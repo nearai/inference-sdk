@@ -784,15 +784,17 @@ async fn encrypted_json_and_sse_preserve_wire_receipts_for_both_algorithms() {
             ..Default::default()
         })
         .await;
-        options.e2ee = true;
+        options.disable_e2ee = false;
         if ecdsa {
             options.signing_algo = SigningAlgo::Ecdsa;
         }
+
         let client = InferenceClient::with_options(options).unwrap();
         let preflight = client.verify("vendor/model").await.unwrap();
         assert_eq!(preflight.models.len(), 4);
         assert!(preflight.models[0].signing_public_key.is_none());
         let expected = vec![preflight.models[1].clone(), preflight.models[3].clone()];
+
         let completion = client.chat_completions(body()).await.unwrap();
         assert_eq!(completion["choices"][0]["message"]["content"], "Hello");
         assert_eq!(
@@ -813,6 +815,7 @@ async fn encrypted_json_and_sse_preserve_wire_receipts_for_both_algorithms() {
             client.verify_response("chat-1").await.unwrap().attestations,
             expected
         );
+
         for (request, response, _) in f.receipts.lock().unwrap().values() {
             assert!(!String::from_utf8_lossy(request).contains("Hello"));
             assert!(!String::from_utf8_lossy(response).contains("Hello"));
@@ -923,4 +926,54 @@ async fn new_completions_keep_unexpired_receipts_verifiable() {
     }
     client.verify_response("chat-0").await.unwrap();
     client.verify_response("chat-1024").await.unwrap();
+}
+
+#[tokio::test]
+async fn automatic_e2ee_uses_verified_model_evidence() {
+    for tee in [false, true] {
+        for disable in [false, true] {
+            for direct in [false, true] {
+                if direct && !tee {
+                    continue;
+                }
+                let (_server, fixture, mut options) = setup(Fixture {
+                    direct,
+                    metadata: Mutex::new(if tee {
+                        None
+                    } else {
+                        Some(json!({
+                            "metadata": {
+                                "providerType": "external",
+                                "attestationSupported": false,
+                            },
+                        }))
+                    }),
+                    ..Default::default()
+                })
+                .await;
+                options.disable_e2ee = disable;
+
+                let completion = if direct {
+                    let client = DirectInferenceClient::with_options(options.into()).unwrap();
+                    let completion = client.chat_completions(body()).await.unwrap();
+                    client.verify_response("chat-0").await.unwrap();
+                    completion
+                } else {
+                    let client = InferenceClient::with_options(options).unwrap();
+                    let completion = client.chat_completions(body()).await.unwrap();
+                    client.verify_response("chat-0").await.unwrap();
+                    completion
+                };
+
+                assert_eq!(completion["choices"][0]["message"]["content"], "Hello");
+
+                let receipts = fixture.receipts.lock().unwrap();
+                let (request, _, _) = receipts.get("chat-0").unwrap();
+                assert_eq!(
+                    String::from_utf8_lossy(request).contains("Hello"),
+                    !tee || disable
+                );
+            }
+        }
+    }
 }

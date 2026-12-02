@@ -86,7 +86,9 @@ export type InferenceClientCommonOptions = {
   readonly responseCacheTimeToLiveMs?: number;
   /**
    * Encrypt supported Chat fields directly to the verified model key.
-   * Defaults to `false` in both Gateway and direct clients.
+   * Defaults to automatic encryption for Chat with verified NEAR model evidence
+   * in both Gateway and direct clients. Set `false` to opt out.
+   * Set `true` to require E2EE and reject models without NEAR model evidence.
    * Enabling E2EE requires verified NEAR model evidence. With E2EE disabled,
    * supported NEAR deployments still use model verification and key routing;
    * Incognito models use Gateway verification only.

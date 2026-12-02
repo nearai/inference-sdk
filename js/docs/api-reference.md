@@ -88,7 +88,7 @@ Model reports through the Gateway use configured authentication after Gateway ve
 | `attestationCacheTimeToLiveMs?` | `number` | No | `3600000` | Reuses a successful session for this many milliseconds per model across `verify()`, Chat, Responses, Messages, and System One. Set `0` to check every request. |
 | `responseCacheTimeToLiveMs?` | `number` | No | `3600000` | Expires response records this many milliseconds after body completion. Successful verification and cached non-retryable failures release the original bodies sooner. Independent of the attestation cache. |
 | `signingAlgo?` | `SigningAlgo` | No | `'ed25519'` | Selects the algorithm for attestation, model-key routing, response signatures, and E2EE. With `ohttp: true`, only `'ed25519'` is accepted. Otherwise `'ecdsa'` selects the legacy secp256k1 ECDH and AES-GCM protocol. |
-| `e2ee?` | `boolean` | No | `false` | Enables Chat field encryption for models with supported model attestation. With `false`, attested models keep verified-key routing; Incognito models use Gateway-only verification without a model routing key. |
+| `e2ee?` | `boolean` | No | automatic | Automatically encrypts Chat fields for models with supported NEAR model attestation. Set `true` to require E2EE, or `false` to opt out. With `false`, attested models keep verified-key routing; Incognito models use Gateway-only verification without a model routing key. |
 | `ohttp?` | `boolean` | No | `false` | Encapsulates Chat, Responses, and Messages HTTP requests and responses to the attested Gateway through `/ohttp`. Independent of field-level E2EE. Requires signed OHTTP key evidence and Ed25519. |
 | `deploymentPolicy?` | `DeploymentPolicy` | No | — | Requires model attestation. Optional model-aware deployment check, run after `modelVerification.verifiers.deployment` when both are configured. No approval policy is provided by default. Throw to reject. |
 | `gatewayVerification?` | `GatewayVerificationOptions` | No | — | Advanced Gateway attestation settings. In the Node entry point, it can also disable direct-Gateway TLS binding. |
@@ -263,9 +263,9 @@ and the [Node examples](../../examples/README.md#javascript-setup) to run it.
 
 ## `DirectInferenceClient`
 
-Uses the same Chat, Fetch, E2EE, and cache options as `InferenceClient`, with E2EE
-disabled by default. Instead of Gateway metadata and evidence, it verifies every
-returned model attestation before sending Chat.
+Uses the same Chat, Fetch, E2EE, and cache options as `InferenceClient`, with Chat E2EE
+enabled automatically for verified NEAR model keys. Instead of Gateway metadata
+and evidence, it verifies every returned model attestation before sending Chat.
 There is no `gatewayVerification` option.
 
 ### Constructor options
@@ -276,7 +276,7 @@ There is no `gatewayVerification` option.
 | `apiKey?` | `string` | No | — | Credential accepted by the direct endpoint; overrides an Authorization header. |
 | `headers?` | `HeadersInit` | No | — | Static request headers; attestation omits `Authorization`, `api-key`, and `x-api-key`. Chat and signatures use configured authentication; per-request Authorization is ignored. |
 | `signingAlgo?` | `SigningAlgo` | No | `'ed25519'` | Algorithm used for evidence, model-key routing, E2EE, and signature lookup. With `ohttp: true`, only `'ed25519'` is accepted. |
-| `e2ee?` | `boolean` | No | `false` | Encrypts supported Chat fields when enabled. `false` preserves model verification and sends plaintext over the selected transport. |
+| `e2ee?` | `boolean` | No | automatic | Encrypts supported Chat fields by default. `false` preserves model verification and sends plaintext over the selected transport. |
 | `ohttp?` | `boolean` | No | `false` | Encapsulates Chat through the direct endpoint's `/ohttp`. Authenticates its configuration with the serving attestation's Ed25519 signer, also selected for model-key routing and response verification. |
 | `attestationCacheTimeToLiveMs?` | `number` | No | `3600000` | Reuses verified model attestations for the same requested model. Set `0` to verify every request. |
 | `responseCacheTimeToLiveMs?` | `number` | No | `3600000` | Retains response verification records after body completion. |

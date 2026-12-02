@@ -84,6 +84,7 @@ class DirectEndpoint(Gateway):
 @pytest.mark.parametrize(
     ('signing_algo', 'e2ee', 'ohttp'),
     [
+        ('ed25519', None, False),
         ('ed25519', False, False),
         ('ed25519', True, False),
         ('ecdsa', True, False),
@@ -135,7 +136,7 @@ async def test_direct_chat_and_stream_verify_the_selected_signer_group(
     assert endpoint.plaintexts == ['Hello', 'Hello']
 
 
-async def test_direct_defaults_to_plaintext_with_preflight_and_response_verification(
+async def test_direct_defaults_to_encryption_with_preflight_and_response_verification(
     monkeypatch,
 ):
     endpoint = DirectEndpoint()
@@ -148,8 +149,8 @@ async def test_direct_defaults_to_plaintext_with_preflight_and_response_verifica
         result = await client.verify_response(completion.id)
         assert len(result.attestations) == 2
     request = endpoint.completion_requests[0]
-    assert 'x-client-pub-key' not in request.headers
-    assert json.loads(request.content)['messages'] == MESSAGES
+    assert 'x-client-pub-key' in request.headers
+    assert json.loads(request.content)['messages'] != MESSAGES
     assert endpoint.model_requests == ['direct']
 
 

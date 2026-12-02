@@ -36,7 +36,8 @@ model verification stops Chat without falling back to Incognito.
 For `provider_tee` receipts, read `verified.attestations` for every report sharing
 the selected signer. For `gateway` receipts, read `verified.attestation`.
 
-E2EE is opt-in for the Gateway client and uses a verified model key. Setting
+Chat E2EE is automatic for supported NEAR TEE models and uses a verified model key.
+Set `e2ee=False` to opt out. Setting
 `e2ee=True`, a model policy, or a deployment callback rejects Incognito models.
 
 `signing_algo` defaults to `'ed25519'` and also accepts `'ecdsa'`. The selected
@@ -182,7 +183,8 @@ Gateway signer. Missing or invalid OHTTP evidence prevents the inference request
 from being sent.
 The authenticated configuration is reused with the attestation cache.
 
-`e2ee` is independent and defaults to `False` for both clients.
+`e2ee` is independent and defaults to `None` for both clients: Chat with
+verified NEAR model evidence is encrypted automatically. Set `False` to opt out.
 OHTTP protects the HTTP exchange to the Gateway, while `e2ee=True` encrypts
 supported Chat fields to the model. Gateway OHTTP
 also works with Incognito models, without providing model encryption.
@@ -255,7 +257,7 @@ receipts authenticate Gateway signing; provider TEE receipts authenticate the
 model signer selected before the request. Self-hosted models use
 `x-model-pub-key` routing, which the endpoint must support.
 
-Use a Gateway client with E2EE and OHTTP disabled (the defaults). System One
+Use a Gateway client with `e2ee=None` or `False`, and OHTTP disabled. System One
 returns a complete JSON response and shares Chat's attestation session per model.
 Response retention and receipt retries follow the same
 lifecycle as Chat. If a receipt is temporarily unavailable, retry
@@ -415,8 +417,9 @@ async with DirectInferenceClient(
     verified = await direct_client.verify_response(completion.id)
 ```
 
-Every supplied report is verified before selecting a model key. E2EE is opt-in,
-as with the Gateway client. The example enables it explicitly. Ed25519/ECDSA,
+Every supplied report is verified before selecting a model key. Chat E2EE is
+enabled by default, as for supported NEAR TEE models on the Gateway. Set
+`e2ee=False` to opt out. Ed25519/ECDSA,
 streaming, OHTTP, and `AsyncOpenAI(http_client=...)` use the same interfaces as
 Gateway Chat. Response verification returns every verified
 report sharing the selected signer, without identifying one particular CVM.

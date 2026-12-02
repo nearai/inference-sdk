@@ -1265,7 +1265,10 @@ describe('inference client', () => {
   test('blocks an E2EE request when model evidence has no signing public key', async () => {
     const gateway = createTestGateway({ includeModelPublicKey: false });
     jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
-    const client = new InferenceClient(inferenceClientOptions(gateway));
+    const client = new InferenceClient({
+      ...inferenceClientOptions(gateway),
+      e2ee: undefined,
+    });
 
     await expect(
       client.fetch(
@@ -1281,6 +1284,48 @@ describe('inference client', () => {
       completionRequests: 0,
     });
   });
+
+  test.each([undefined, true, false])(
+    'selects Chat encryption from verified model evidence with e2ee=%s',
+    async (e2ee) => {
+      for (const tee of [true, false]) {
+        const gateway = createTestGateway({
+          providerType: tee ? 'vllm' : 'external',
+          attestationSupported: tee,
+        });
+        jest
+          .spyOn(globalThis, 'fetch')
+          .mockImplementation(
+            createSignatureFetch(gateway, tee ? 'provider_tee' : 'gateway'),
+          );
+        const options = { ...inferenceClientOptions(gateway), e2ee };
+        const client = new InferenceClient(options);
+        const request = client.fetch(
+          `${baseUrl}chat/completions`,
+          chatRequest({ messages: [{ role: 'user', content: 'hello model' }] }),
+        );
+
+        if (!tee && e2ee === true) {
+          await expect(request).rejects.toMatchObject({
+            failure: { code: 'policy.model_attestation_required' },
+          });
+          expect(gateway.state.completionRequests).toBe(0);
+          continue;
+        }
+
+        const completion = await (await request).json();
+        expect(completion.choices[0].message.content).toBe(
+          tee && e2ee !== false ? 'hello client' : 'plaintext response',
+        );
+        expect(
+          gateway.state.completionRequestsSeen[0].headers.has(
+            'x-client-pub-key',
+          ),
+        ).toBe(tee && e2ee !== false);
+        await client.verifyResponse(completion.id);
+      }
+    },
+  );
 
   test('fetch verifies, encrypts, and decrypts a Chat Completions request', async () => {
     const gateway = createTestGateway();
@@ -2322,7 +2367,7 @@ describe('inference client', () => {
     });
   });
 
-  test.each([undefined, false])(
+  test.each([false])(
     'keeps verification and model routing with e2ee=%s',
     async (e2ee) => {
       const gateway = createTestGateway();

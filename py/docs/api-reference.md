@@ -84,7 +84,7 @@ stream before passing `message_start.message.id` to `verify_response`.
 | `base_url` | `str` | `https://cloud-api.near.ai/v1` | Gateway or compatible aggregator HTTP(S) base URL, without a query or fragment. |
 | `headers` | `Mapping[str, str] \| None` | `None` | Additional request headers; use `api_key` for bearer authentication. |
 | `signing_algo` | `SigningAlgo` | `'ed25519'` | Algorithm for attestation, E2EE, model routing, and response signatures. With OHTTP enabled, only `'ed25519'` is accepted. |
-| `e2ee` | `bool` | `False` | Encrypt supported Chat fields to a verified model key. Requires model attestation. |
+| `e2ee` | `bool \| None` | `None` | Automatically encrypt Chat fields with verified NEAR model evidence. `False` opts out; `True` requires E2EE and rejects models without supported NEAR attestation. |
 | `ohttp` | `bool` | `False` | Encapsulate Chat, Responses, and Messages requests and responses through `/ohttp` using authenticated Gateway key configuration. Independent of field-level E2EE. |
 | `attestation_cache_time_to_live_ms` | `float` | `3600000` | Deployment verification cache duration; `0` verifies each request. |
 | `response_cache_time_to_live_ms` | `float` | `3600000` | Response retention after body completion; `0` disables retention. |
@@ -273,7 +273,8 @@ same common options as `InferenceClient`, with the following differences:
 | `verify(model)` | Returns `DirectAttestationVerificationResult` after verifying every supplied direct report without sending Chat; shares Chat's cache. |
 | `verify_response(id)` | Returns `VerifiedDirectCompletionResult`. |
 
-E2EE defaults to `False` for both clients. Set `e2ee=True` to enable it.
+E2EE defaults to `None` for both clients: Chat with verified NEAR model evidence
+is encrypted automatically. Set `e2ee=False` to opt out or `e2ee=True` to require it.
 
 `DirectAttestationClient(base_url, *, api_key=None, headers=None)` exposes:
 

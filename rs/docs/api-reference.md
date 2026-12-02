@@ -53,7 +53,9 @@ semantics, streaming, and supported privacy options.
 | `api_key` / `headers` | No API key / empty headers. Gateway and direct reports omit `Authorization`, `api-key`, and `x-api-key`. Other requests use configured authentication; an API key overrides Authorization and removes `api-key`. |
 | `base_url` | `https://cloud-api.near.ai/v1` |
 | `signing_algo` | `Ed25519` |
-| `e2ee` / `ohttp` | Both `false` for Gateway clients. OHTTP requires Ed25519. |
+| `e2ee` | `false`; Chat encryption is automatic for verified NEAR model keys. `true` requires E2EE and rejects models without supported NEAR attestation. |
+| `disable_e2ee` | `false`; set `true` to opt out of automatic Chat encryption. Explicit `e2ee: true` takes precedence. |
+| `ohttp` | `false`. OHTTP requires Ed25519. |
 | `attestation_cache_ttl` / `response_cache_ttl` | 60 minutes each. |
 | `gateway_verification` | TLS binding enabled; default TCB policy/verifiers. |
 | `model_verification` | Default TCB/GPU policy/verifiers. |
@@ -119,9 +121,9 @@ method while the response remains cached.
 - `create_ohttp_client(config, base_url, reqwest_client, forwarded_headers)` returns
   `OhttpClient`; its `send` returns `InferenceResponse`. Config bytes must already
   be authenticated, and the supplied HTTP client must disable redirects.
-- `DirectInferenceClient::new(base_url, api_key)` leaves E2EE disabled, as with the
-  Gateway client. Use `with_options` and `DirectInferenceClientOptions { e2ee: true, .. }`
-  to enable it. Chat/transport/receipt methods match
+- `DirectInferenceClient::new(base_url, api_key)` enables Chat E2EE automatically.
+  Use `with_options` and `DirectInferenceClientOptions { disable_e2ee: true, .. }`
+  to opt out. Chat/transport/receipt methods match
   `InferenceClient`; `verify` returns `DirectAttestationVerificationResult`.
 - `DirectAttestationClient::new(base_url, api_key)` retrieves all direct reports
   and direct signatures. `with_headers` configures extra headers.

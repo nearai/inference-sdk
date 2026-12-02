@@ -349,6 +349,7 @@ func fakeClient(t *testing.T, handler http.Handler, modify func(*InferenceOption
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	o := InferenceOptions{
+		DisableE2EE:         true,
 		ClientOptions:       ClientOptions{APIKey: "test", BaseURL: server.URL + "/v1"},
 		DisableTLSBinding:   true,
 		GatewayVerification: VerificationOptions{QuoteVerifier: fakeQuote},

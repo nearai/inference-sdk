@@ -91,7 +91,9 @@ func run() error {
 }
 ```
 
-Gateway E2EE defaults to off; use `E2EE: true` to enable it. A successful deployment
+Gateway Chat E2EE is automatic for supported NEAR TEE models.
+Set `InferenceOptions.DisableE2EE: true` to opt out; `E2EE: true` takes precedence
+and rejects models without supported NEAR attestation. A successful deployment
 check does not verify a future response. Always call `VerifyResponse` explicitly
 when your application requires a verified receipt.
 
@@ -483,8 +485,8 @@ application proxy; consider that changed trust boundary before using it.
 
 ## Experimental direct endpoints
 
-Direct clients require an explicit model endpoint URL. E2EE is disabled by
-default; this example enables it:
+Direct clients require an explicit model endpoint URL. Chat E2EE is enabled by
+default; this example explicitly requires it:
 
 ```go
 client, err := nearai.NewDirectInferenceClient(nearai.DirectInferenceOptions{
@@ -503,7 +505,9 @@ defer client.Close()
 ```
 
 The Chat, OpenAI adapter, streaming, and `VerifyResponse` APIs are the same.
-Use `E2EE` to configure encryption; `DisableE2EE` is deprecated.
+Use `InferenceOptions.DisableE2EE` to opt out of automatic encryption.
+The older `DirectInferenceOptions.DisableE2EE` field is deprecated and still
+takes precedence over `E2EE`.
 
 Direct uses standard HTTPS. The inference request can reach a different instance
 from the one verified during preflight. With E2EE disabled, that instance receives

@@ -299,7 +299,10 @@ func TestSystemOneCompressedResponses(t *testing.T) {
 func TestSystemOneSharesChatSession(t *testing.T) {
 	for _, decisionFirst := range []bool{false, true} {
 		t.Run(fmt.Sprint(decisionFirst), func(t *testing.T) {
-			c, f := systemOneClient(t, true, Ed25519, nil)
+			c, f := systemOneClient(t, true, Ed25519, func(_ *systemOneCloud, o *InferenceOptions) {
+				o.DisableE2EE = false
+			})
+			f.f.encrypt = true
 			ctx := context.Background()
 			chat := func() error {
 				_, err := c.CreateChatCompletion(ctx, chatRequest())

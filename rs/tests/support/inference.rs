@@ -565,6 +565,7 @@ pub(super) async fn setup(fixture: Fixture) -> (MockServer, Arc<Fixture>, Infere
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert("x-test", "custom".parse().unwrap());
     let options = InferenceClientOptions {
+        disable_e2ee: true,
         api_key: Some("fixture".into()),
         base_url: format!("{}/v1", server.uri()),
         headers,

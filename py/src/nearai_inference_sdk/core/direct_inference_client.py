@@ -54,7 +54,9 @@ class DirectInferenceClient(
         VerifiedDirectCompletionResult, DirectAttestationVerificationResult
     ]
 ):
-    """Experimental direct provider client. E2EE is opt-in, as with the Gateway.
+    """Experimental direct provider client with automatic Chat E2EE.
+
+    Pass e2ee=False to opt out of encryption.
 
     Verifies all supplied reports before Chat and retains the selected signer
     group for response verification. Direct clients are not recommended for production.
@@ -66,7 +68,7 @@ class DirectInferenceClient(
         *,
         api_key: str | None = None,
         headers: Mapping[str, str] | None = None,
-        e2ee: bool = False,
+        e2ee: bool | None = None,
         ohttp: bool = False,
         signing_algo: SigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,

@@ -137,11 +137,11 @@ func TestDirectSharedSignerDoesNotAttributeInstance(t *testing.T) {
 	}
 }
 
-func TestDirectClientE2EEIsOptIn(t *testing.T) {
+func TestDirectClientE2EEDefaultAndOptOut(t *testing.T) {
 	for _, e2ee := range []bool{false, true} {
-		name := "default plaintext"
+		name := "explicit plaintext"
 		if e2ee {
-			name = "explicit E2EE"
+			name = "default E2EE"
 		}
 		t.Run(name, func(t *testing.T) {
 			f := newFakeCloud(t)
@@ -152,9 +152,7 @@ func TestDirectClientE2EEIsOptIn(t *testing.T) {
 				ClientOptions:     ClientOptions{APIKey: "test", BaseURL: server.URL + "/v1"},
 				ModelVerification: VerificationOptions{QuoteVerifier: fakeQuote},
 			}}
-			if e2ee {
-				opts.E2EE = true
-			}
+			opts.InferenceOptions.DisableE2EE = !e2ee
 			client, err := NewDirectInferenceClient(opts)
 			if err != nil {
 				t.Fatal(err)

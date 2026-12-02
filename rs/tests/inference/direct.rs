@@ -63,7 +63,7 @@ async fn direct_client_verifies_entire_report_set_and_default_signature_kind() {
     assert_eq!(f.gateway.load(Ordering::SeqCst), 0);
     let receipts = f.receipts.lock().unwrap();
     let request: Value = serde_json::from_slice(&receipts["chat-0"].0).unwrap();
-    assert_eq!(request["messages"][0]["content"], "Hello");
+    assert_ne!(request["messages"][0]["content"], "Hello");
 }
 
 #[tokio::test]

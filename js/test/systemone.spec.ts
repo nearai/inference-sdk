@@ -1373,7 +1373,7 @@ describe('System One decisions', () => {
       jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
       const client = new InferenceClient({
         ...inferenceClientOptions(fixture.gateway),
-        e2ee: false,
+        e2ee: undefined,
       });
       const order =
         first === 'chat' ? ['chat', 'systemone'] : ['systemone', 'chat'];

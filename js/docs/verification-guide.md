@@ -78,7 +78,9 @@ Gateway signer, or the serving model signer for a direct endpoint. Missing or
 invalid OHTTP evidence prevents the inference request from being sent. The
 authenticated configuration is cached with the deployment verification result.
 
-`e2ee` is independent and defaults to `false` for both clients.
+`e2ee` is independent. When omitted, both clients automatically encrypt Chat
+fields to verified NEAR model keys. Set `false` to opt out or `true` to require
+E2EE and reject models without supported NEAR attestation.
 Through the Gateway, OHTTP protects the HTTP exchange to the Gateway, while E2EE
 encrypts supported Chat fields to the model.
 Gateway OHTTP also works with Incognito models; it does not provide model
@@ -461,7 +463,8 @@ for await (const chunk of stream) {
 
 ### Send plaintext after deployment verification
 
-`e2ee: false` is the default. Gateway verification always runs. For attested models,
+Set `e2ee: false` to opt out of automatic Chat encryption. Gateway verification
+always runs. For attested models,
 model verification, deployment policy, and verified-key routing still run.
 For Incognito models, the client skips model attestations, model-key routing, and
 field encryption; response verification accepts only a Gateway signature.
@@ -575,7 +578,8 @@ Direct clients are experimental.
 or model-metadata lookup.
 It fetches and verifies every returned model attestation before
 sending Chat.
-E2EE is opt-in, as with the Gateway client. The example enables it explicitly.
+Chat E2EE is enabled by default, as for supported NEAR TEE models on the Gateway.
+Set `e2ee: false` to opt out; the example explicitly requires encryption.
 The signing algorithm defaults to Ed25519. Both cache defaults are 60 minutes.
 
 ```ts
