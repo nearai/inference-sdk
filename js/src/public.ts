@@ -62,6 +62,7 @@ export type {
   VerifiedCompletionResult,
   VerifiedGatewayCompletionResult,
   VerifiedModelCompletionResult,
+  VerifyOptions,
 } from './types/inference-client';
 export type {
   CreateOhttpFetchParams,

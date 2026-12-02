@@ -119,6 +119,11 @@ type VerifiedGatewayAttestation struct {
 	SPKIFingerprint string
 }
 
+// VerifyOptions controls how VerifyWithOptions uses the model's cached attestation.
+type VerifyOptions struct {
+	ForceRefresh bool
+}
+
 // AttestationVerificationResult contains Gateway preflight evidence.
 type AttestationVerificationResult struct {
 	Gateway    *VerifiedGatewayAttestation

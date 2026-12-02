@@ -161,6 +161,10 @@ func (c *InferenceClient) Close() error {
 }
 
 func (c *InferenceClient) getSession(ctx context.Context, model string) (*session, error) {
+	return c.getSessionWithOptions(ctx, model, VerifyOptions{})
+}
+
+func (c *InferenceClient) getSessionWithOptions(ctx context.Context, model string, options VerifyOptions) (*session, error) {
 	key := model
 
 	if model == "" {
@@ -174,7 +178,7 @@ func (c *InferenceClient) getSession(ctx context.Context, model string) (*sessio
 		c.mu.Unlock()
 		return nil, failure("api.client_closed", nil)
 	}
-	if s := c.sessions[key]; s != nil && time.Now().Before(s.expires) {
+	if s := c.sessions[key]; !options.ForceRefresh && s != nil && time.Now().Before(s.expires) {
 		c.mu.Unlock()
 		return s, nil
 	}

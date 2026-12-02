@@ -16,6 +16,7 @@ import type {
   InferenceResponses,
   NodeInferenceClientOptions,
   VerifiedCompletionResult,
+  VerifyOptions,
 } from '../types/inference-client';
 import type { OhttpAttestation } from '../types/ohttp';
 import type { InferenceSystemOne } from '../types/systemone';
@@ -244,15 +245,11 @@ export abstract class InferenceClientBase {
   }
 
   /** Verify the required deployment attestations before sending a prompt. */
-  async verify(model: string): Promise<AttestationVerificationResult> {
-    if (model === '') {
-      throw invalidInput({
-        field: 'model',
-        reason: 'missing_model',
-        expected: 'a non-empty model ID',
-      });
-    }
-    const session = await this.startVerification(model);
+  async verify(
+    model: string,
+    { forceRefresh = false }: VerifyOptions = {},
+  ): Promise<AttestationVerificationResult> {
+    const session = await this.startVerification(model, forceRefresh);
     return session.attestationResult;
   }
 
@@ -561,12 +558,22 @@ export abstract class InferenceClientBase {
     };
   }
 
-  protected startVerification(model: string): Promise<InferenceSession> {
+  protected startVerification(
+    model: string,
+    forceRefresh = false,
+  ): Promise<InferenceSession> {
+    if (model === '') {
+      throw invalidInput({
+        field: 'model',
+        reason: 'missing_model',
+        expected: 'a non-empty model ID',
+      });
+    }
     const cacheKey = model;
     const now = Date.now();
     this.removeExpiredVerifications(now);
     const cached = this.cachedVerifications.get(cacheKey);
-    if (this.attestationCacheTimeToLiveMs !== 0 && cached !== undefined) {
+    if (!forceRefresh && cached !== undefined) {
       return Promise.resolve(cached.session);
     }
 

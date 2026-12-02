@@ -279,19 +279,11 @@ class InferenceClient:
                 record.expiry.cancel()
         self._responses.clear()
 
-    async def verify(self, model: str) -> AttestationVerificationResult:
-        """Verify the required deployment attestations before sending a prompt."""
-
-        if model == '':
-            raise api_failure(
-                'api.invalid_input',
-                {
-                    'field': 'model',
-                    'reason': 'missing_model',
-                    'expected': 'a non-empty model ID',
-                },
-            )
-        session = await self._start_verification(model)
+    async def verify(
+        self, model: str, *, force_refresh: bool = False
+    ) -> AttestationVerificationResult:
+        """Verify this model's deployment, optionally refreshing its cached session."""
+        session = await self._start_verification(model, force_refresh=force_refresh)
         return session.attestation_result
 
     async def send(self, request: httpx.Request) -> httpx.Response:
@@ -568,7 +560,18 @@ class InferenceClient:
                 record.verification = None
             raise
 
-    async def _start_verification(self, model: str) -> _VerifiedSession:
+    async def _start_verification(
+        self, model: str, *, force_refresh: bool = False
+    ) -> _VerifiedSession:
+        if model == '':
+            raise api_failure(
+                'api.invalid_input',
+                {
+                    'field': 'model',
+                    'reason': 'missing_model',
+                    'expected': 'a non-empty model ID',
+                },
+            )
         if self._chat_client.is_closed:
             raise RuntimeError('InferenceClient is closed')
         cache_key = model
@@ -576,7 +579,7 @@ class InferenceClient:
         self._sessions = {
             name: value for name, value in self._sessions.items() if value[0] > now
         }
-        if self._attestation_ttl != 0 and cache_key in self._sessions:
+        if not force_refresh and cache_key in self._sessions:
             return self._sessions[cache_key][1]
         task = self._pending.get(cache_key)
         if task is None:

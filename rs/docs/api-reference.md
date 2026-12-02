@@ -14,6 +14,7 @@ Construct it with `new(api_key: impl Into<Option<String>>)` or
 | --- | --- | --- |
 | `base_url()` | `&str` | Normalized configured base URL. |
 | `verify(model)` | `AttestationVerificationResult` | Verify deployments without Chat; contains `gateway`, `models`, and Unix-ms `verified_at`. |
+| `verify_with_options(model, VerifyOptions { force_refresh: true })` | `AttestationVerificationResult` | Refresh the cached attestation session for one model. Concurrent refreshes for the same model share one verification. |
 | `chat_request(serde_json::Value)` | `reqwest::Request` | Build a buffered request to the configured Chat endpoint. No network. |
 | `chat_completions(serde_json::Value)` | `serde_json::Value` | Send non-streaming verified Chat. Response signature still requires `verify_response`. |
 | `response_request(serde_json::Value)` | `reqwest::Request` | Build a Gateway Responses request for `send`, including streaming. |

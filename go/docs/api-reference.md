@@ -449,6 +449,7 @@ verification work and active requests, clears retained data, and closes owned
 idle connections. Caller-supplied HTTP clients/transports are borrowed.
 
 `Verify(ctx, model)` returns Gateway evidence, verified model reports, and `VerifiedAt`.
+Pass `VerifyOptions{ForceRefresh: true}` to `VerifyWithOptions` to start or join fresh verification for one model.
 
 `AttestationTTL` and `ResponseTTL` default to one hour. A pointer to zero disables
 that cache. Verify receipts before `ResponseTTL` expires.

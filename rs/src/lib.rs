@@ -64,7 +64,7 @@ mod ohttp;
 mod sse;
 pub use inference::{
     AttestationVerificationResult, GatewayVerificationOptions, InferenceClient,
-    InferenceClientOptions, VerifiedCompletionAttestation, VerifiedCompletionResult,
+    InferenceClientOptions, VerifiedCompletionAttestation, VerifiedCompletionResult, VerifyOptions,
 };
 pub use inference_core::{
     ByteStream, DeploymentPolicy, InferenceResponse, ModelVerificationOptions,

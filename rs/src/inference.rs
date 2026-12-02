@@ -57,6 +57,11 @@ impl Default for InferenceClientOptions {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VerifyOptions {
+    /// Start or join a fresh verification even when this model has an unexpired session.
+    pub force_refresh: bool,
+}
 #[derive(Clone, Debug)]
 pub struct AttestationVerificationResult {
     pub gateway: VerifiedGatewayAttestation,
@@ -103,7 +108,17 @@ impl InferenceClient {
         &self,
         model: &str,
     ) -> Result<AttestationVerificationResult, InferenceError> {
-        let session = self.session(model).await?;
+        self.verify_with_options(model, VerifyOptions::default())
+            .await
+    }
+    /// A successful refresh replaces this model's cached session. Other requests
+    /// can use the previous session until it expires.
+    pub async fn verify_with_options(
+        &self,
+        model: &str,
+        options: VerifyOptions,
+    ) -> Result<AttestationVerificationResult, InferenceError> {
+        let session = self.session_with_options(model, options).await?;
         Ok(AttestationVerificationResult {
             gateway: session.gateway.clone(),
             models: session.models.clone(),

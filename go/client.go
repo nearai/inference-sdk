@@ -13,7 +13,12 @@ func (c *InferenceClient) HTTPClient() *http.Client {
 }
 
 func (c *InferenceClient) Verify(ctx context.Context, model string) (AttestationVerificationResult, error) {
-	s, e := c.getSession(ctx, model)
+	return c.VerifyWithOptions(ctx, model, VerifyOptions{})
+}
+
+// VerifyWithOptions verifies a model's deployment with the requested cache behavior.
+func (c *InferenceClient) VerifyWithOptions(ctx context.Context, model string, options VerifyOptions) (AttestationVerificationResult, error) {
+	s, e := c.getSessionWithOptions(ctx, model, options)
 	if e != nil {
 		return AttestationVerificationResult{}, e
 	}

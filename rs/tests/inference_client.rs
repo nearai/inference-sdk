@@ -1099,6 +1099,63 @@ async fn shares_inflight_verification_and_can_disable_cache() {
     assert_eq!(f.gateway.load(Ordering::SeqCst), 3);
 }
 #[tokio::test]
+async fn forced_refresh_shares_verification_and_keeps_the_current_session_available() {
+    let (_server, fixture, options) = setup(Fixture {
+        shared_model: true,
+        ..Default::default()
+    })
+    .await;
+    let client = InferenceClient::with_options(options).unwrap();
+    let model = "vendor/model";
+    let original = client.verify(model).await.unwrap();
+    let other = client.verify("vendor/other").await.unwrap();
+    let refresh = VerifyOptions {
+        force_refresh: true,
+    };
+    let mut first = Box::pin(client.verify_with_options(model, refresh));
+    assert!(futures_util::poll!(&mut first).is_pending());
+
+    let (cached, second, first) = tokio::join!(
+        biased;
+        client.verify(model),
+        client.verify_with_options(model, refresh),
+        first
+    );
+    assert_eq!(cached.unwrap().models, original.models);
+    let refreshed = first.unwrap().models;
+    assert_ne!(refreshed, original.models);
+    assert_eq!(second.unwrap().models, refreshed);
+    assert_eq!(client.verify(model).await.unwrap().models, refreshed);
+    assert_eq!(
+        client.verify("vendor/other").await.unwrap().models,
+        other.models
+    );
+    assert_eq!(fixture.gateway.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn failed_refresh_preserves_the_cached_session_and_can_be_retried() {
+    let (_server, fixture, options) = setup(Fixture {
+        shared_model: true,
+        ..Default::default()
+    })
+    .await;
+    let client = InferenceClient::with_options(options).unwrap();
+    let model = "vendor/model";
+    let original = client.verify(model).await.unwrap();
+    let refresh = VerifyOptions {
+        force_refresh: true,
+    };
+    *fixture.metadata.lock().unwrap() = Some(json!({"metadata":{}}));
+    assert!(client.verify_with_options(model, refresh).await.is_err());
+    assert_eq!(client.verify(model).await.unwrap().models, original.models);
+    *fixture.metadata.lock().unwrap() = None;
+    let refreshed = client.verify_with_options(model, refresh).await.unwrap();
+    assert_ne!(refreshed.models, original.models);
+    assert_eq!(fixture.gateway.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
 async fn zero_response_ttl_disables_retention() {
     let (_server, _f, mut options) = setup(Fixture::default()).await;
     options.response_cache_ttl = Duration::ZERO;
