@@ -10,6 +10,7 @@ Import `nearai "github.com/nearai/inference-sdk/go"`. For walkthroughs, see the
 func NewInferenceClient(o InferenceOptions) (*InferenceClient, error)
 
 func (c *InferenceClient) Verify(ctx context.Context, model string) (AttestationVerificationResult, error)
+func (c *InferenceClient) VerifyWithOptions(ctx context.Context, model string, options VerifyOptions) (AttestationVerificationResult, error)
 func (c *InferenceClient) CreateChatCompletion(ctx context.Context, request any) (json.RawMessage, error)
 func (c *InferenceClient) CreateResponse(ctx context.Context, request any) (json.RawMessage, error)
 func (c *InferenceClient) CreateMessage(ctx context.Context, request any) (json.RawMessage, error)
