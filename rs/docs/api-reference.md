@@ -25,9 +25,9 @@ Construct it with `new(api_key: impl Into<Option<String>>)` or
 | `verify_response(id)` | `VerifiedCompletionResult` | Verify the response signature against the evidence selected for the request. |
 | `clear_response_cache().await` | `()` | Clear captured request/response bytes and cached receipt results across all clones; preserve attestation sessions. |
 
-`InferenceResponse` exposes `status`, `headers`, and `body: ByteStream`. Consume
-`body` to EOF or call `bytes()` / `json()`. Dropping an incomplete body prevents
-receipt registration. Non-2xx responses pass through `send`; `chat_completions`, `create_response`, and `create_message`
+`InferenceResponse` exposes `status`, `headers`, and `body: ByteStream`. Use
+`bytes()` or `json()` for a buffered response. For streaming, read through the
+terminal event or EOF before verifying the receipt. Non-2xx responses pass through `send`; `chat_completions`, `create_response`, and `create_message`
 turn them into `ApiError::HttpStatus`.
 
 After a valid response ID, Chat and Responses streams can end with `[DONE]` or normal EOF.
@@ -152,6 +152,9 @@ For one three-stage verification operation, pass the same explicit
 The Gateway's report and signature endpoints have different defaults.
 
 ## Gateway client
+
+Metadata, report, and signature requests have a two-minute timeout. The default
+transport rejects redirects.
 
 `AttestationClient` owns the optional API key, Gateway base URL, and its internal
 reqwest clients. Create it once and reuse it for all signature and evidence
@@ -527,9 +530,11 @@ DCAP constructs SGX and TDX collateral paths beneath the PCCS base URL. See
 |  | `tcb_status`, `advisory_ids` | Accepted quote TCB status and authenticated advisory IDs. |
 |  | `deployment` | `MeasuredDeployment` with `app_compose` and derived `RuntimeMeasurements`. |
 |  | `deployment_provenance` | `NotChecked` when no custom deployment verifier was supplied; `Verified` when it accepted the deployment. |
-| `VerifiedModelAttestation` | `evidence` | Shared verified evidence above. |
+| `VerifiedModelAttestation` | `report` | Original model report. |
+|  | `evidence` | Shared verified evidence above. |
 |  | `gpu_evidence` | `GpuEvidenceStatus::NotProvided` or `GpuEvidenceStatus::Verified`. |
-| `VerifiedGatewayAttestation` | `evidence` | Shared verified evidence above. |
+| `VerifiedGatewayAttestation` | `report` | Original gateway report. |
+|  | `evidence` | Shared verified evidence above. |
 |  | `tls_binding` | `GatewayTlsBinding::Attested { spki_fingerprint }` when the quote-bound fingerprint matched the observed peer, or `GatewayTlsBinding::None` when the attestation had no SPKI fingerprint. |
 
 ## Errors

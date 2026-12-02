@@ -360,7 +360,8 @@ contains the decoded inner status, headers, and body.
 
 ## `AttestationClient`
 
-Fetches model metadata, attestations, and response signatures.
+Fetches model metadata, attestations, and response signatures with a two-minute
+timeout. The default transport rejects redirects.
 
 For manual verification in Node, pass the verified Gateway `spkiFingerprint` to
 `createPinnedTlsFetch`. Use the returned fetch for Chat and for the evidence client

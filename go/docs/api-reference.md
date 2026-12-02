@@ -114,6 +114,9 @@ method while the response remains cached.
 
 ## Evidence retrieval
 
+Metadata, report, and signature requests have a two-minute timeout. The default
+transport rejects redirects.
+
 **Gateway signature requests require a bearer credential.** Configure
 `ClientOptions.APIKey`, or supply an `Authorization` header through
 `ClientOptions.Headers` while leaving the API key option unset. A configured API key takes precedence
@@ -354,6 +357,7 @@ type VerificationOptions struct {
 }
 
 type VerifiedAttestation struct {
+	Report                Attestation
 	Signer                SigningIdentity
 	TCBStatus             string
 	AdvisoryIDs           []string

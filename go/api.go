@@ -56,9 +56,13 @@ func newAPIClient(o ClientOptions, direct bool) (*AttestationClient, error) {
 		h.Set("Authorization", "Bearer "+o.APIKey)
 		h.Del("Api-Key")
 	}
-	client := &http.Client{Timeout: 2 * time.Minute}
+	client := &http.Client{}
 	if o.HTTPClient != nil {
 		*client = *o.HTTPClient
+	}
+	const evidenceTimeout = 2 * time.Minute
+	if client.Timeout <= 0 || client.Timeout > evidenceTimeout {
+		client.Timeout = evidenceTimeout
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &AttestationClient{base: u, headers: h, http: client, direct: direct}, nil
@@ -467,6 +471,17 @@ func NewPinnedTransport(base *http.Transport, fingerprint string) (*http.Transpo
 		return nil, failure("api.invalid_input", nil)
 	}
 	t := base.Clone()
+	// Transport selects the proxy for each request before dialing or reusing a connection.
+	proxy := t.Proxy
+	t.Proxy = func(req *http.Request) (*url.URL, error) {
+		if req.URL.Scheme != "https" {
+			return nil, detail("api.invalid_input", "expected", "HTTPS for pinned TLS")
+		}
+		if proxy == nil {
+			return nil, nil
+		}
+		return proxy(req)
+	}
 	if t.IdleConnTimeout == 0 {
 		t.IdleConnTimeout = 90 * time.Second
 	}

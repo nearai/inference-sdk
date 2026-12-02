@@ -405,30 +405,38 @@ async fn get_cloud_api_response(
     } else {
         &client.client
     };
-    let response = http_client
-        .get(url)
-        .headers(headers)
-        .send()
+    let request = async {
+        let response = http_client
+            .get(url)
+            .headers(headers)
+            .send()
+            .await
+            .map_err(|_| ApiError::Transport {
+                resource,
+                reason: ApiTransportReason::Request,
+            })?;
+        let status = response.status().as_u16();
+        let peer_spki_fingerprint = capture_peer_spki_fingerprint
+            .then(|| peer_spki_fingerprint(&response))
+            .flatten();
+        let body = response.text().await.map_err(|_| ApiError::Transport {
+            resource,
+            reason: ApiTransportReason::ResponseBody,
+        })?;
+        if !(200..300).contains(&status) {
+            return Err(ApiError::HttpStatus { resource, status });
+        }
+        Ok(CloudApiResponse {
+            body,
+            peer_spki_fingerprint,
+        })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(120), request)
         .await
         .map_err(|_| ApiError::Transport {
             resource,
             reason: ApiTransportReason::Request,
-        })?;
-    let status = response.status().as_u16();
-    let peer_spki_fingerprint = capture_peer_spki_fingerprint
-        .then(|| peer_spki_fingerprint(&response))
-        .flatten();
-    let body = response.text().await.map_err(|_| ApiError::Transport {
-        resource,
-        reason: ApiTransportReason::ResponseBody,
-    })?;
-    if !(200..300).contains(&status) {
-        return Err(ApiError::HttpStatus { resource, status });
-    }
-    Ok(CloudApiResponse {
-        body,
-        peer_spki_fingerprint,
-    })
+        })?
 }
 
 fn build_cloud_api_headers(

@@ -58,8 +58,8 @@ Add `futures-util = "0.3"` to use `StreamExt`. Raw body chunks are SSE bytes,
 not necessarily individual UTF-8 strings or Chat objects. The E2EE transform
 preserves SSE control lines and record boundaries, including split CRLF and UTF-8.
 
-Consume through HTTP EOF, even after SSE `[DONE]`: trailing bytes and OHTTP final
-chunk authentication are part of verification. Dropping a partial stream leaves
+You can call `verify_response` after reading `[DONE]` or reaching HTTP EOF.
+The SDK includes trailing bytes in the signed response. Dropping a partial stream leaves
 no verifiable receipt. Content delivered before `verify_response` succeeds is
 not yet signature-verified. `bytes()` and `json()` fully consume the body; use
 `json()` for JSON responses. Unlike an OpenAI SDK transport adapter,

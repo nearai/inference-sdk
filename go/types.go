@@ -94,6 +94,7 @@ type VerificationOptions struct {
 	DeploymentVerifier DeploymentVerifier
 }
 type VerifiedAttestation struct {
+	Report                Attestation
 	Signer                SigningIdentity
 	TCBStatus             string
 	AdvisoryIDs           []string

@@ -73,7 +73,7 @@ are pinned to that identity. Clones share the same connections and cache.
    completion signature against the exact request and response bytes and the
    evidence retained for that request. The client captures those bytes
    automatically, including encrypted wire bytes when E2EE is enabled.
-3. **For streaming:** consume the entire response body through HTTP EOF before
+3. **For streaming:** read through the terminal event or HTTP EOF before
    calling `verify_response()`. Output displayed before that call succeeds is
    not yet signature-verified. See the [streaming example](https://github.com/nearai/inference-sdk/blob/main/rs/docs/verification-guide.md#streaming).
 

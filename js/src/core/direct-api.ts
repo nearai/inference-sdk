@@ -15,7 +15,7 @@ import { ApiError, isVerificationError } from '../utils/errors';
 import {
   type CloudApiRequestConfiguration,
   createCloudApiRequestConfiguration,
-  mergeCloudApiRequestHeaders,
+  createEvidenceRequest,
   readCloudApiJson,
   requireMatchingApiNonce,
   resolveCloudApiBaseUrl,
@@ -172,11 +172,10 @@ export class DirectApiClient {
   }
 
   private createRequest(url: URL, authenticate = true): Request {
-    const headers = mergeCloudApiRequestHeaders({
+    return createEvidenceRequest(url, {
       configuration: this.requestConfiguration,
       authenticate,
     });
-    return new Request(url, { headers });
   }
 }
 
