@@ -147,7 +147,7 @@ export async function prepareE2eeV4Request({
   const resolvedPath = resolveV4EndpointPath(
     endpointPath === undefined ? request.url : endpointPath,
   );
-  const { rawBytes, value } = await readRequestJson({ request });
+  const { rawBytes, value } = await readV4RequestJson({ request });
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw invalidInput({
       field: 'request body',
@@ -299,10 +299,9 @@ async function decryptV4Response({
   });
 }
 
-async function readRequestJson({ request }: DecodeChatRequestParams): Promise<{
-  readonly rawBytes: Uint8Array;
-  readonly value: unknown;
-}> {
+async function readRequestBytes({
+  request,
+}: DecodeChatRequestParams): Promise<Uint8Array> {
   request.signal.throwIfAborted();
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   const chunks: Uint8Array[] = [];
@@ -326,11 +325,7 @@ async function readRequestJson({ request }: DecodeChatRequestParams): Promise<{
       rawBytes.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    const text = new TextDecoder('utf-8', {
-      fatal: true,
-      ignoreBOM: true,
-    }).decode(rawBytes);
-    return { rawBytes, value: JSON.parse(text) };
+    return rawBytes;
   } catch (cause) {
     if (request.signal.aborted) {
       // A cloned stream's cancellation may wait for the other branch. Preserve
@@ -351,11 +346,54 @@ async function readRequestJson({ request }: DecodeChatRequestParams): Promise<{
   }
 }
 
+async function readV4RequestJson({
+  request,
+}: DecodeChatRequestParams): Promise<{
+  readonly rawBytes: Uint8Array;
+  readonly value: unknown;
+}> {
+  const bytes = await readRequestBytes({ request });
+  const hasUtf8Bom =
+    bytes.byteLength >= 3 &&
+    bytes[0] === 0xef &&
+    bytes[1] === 0xbb &&
+    bytes[2] === 0xbf;
+  const rawBytes = hasUtf8Bom ? bytes.subarray(3) : bytes;
+  try {
+    const text = new TextDecoder('utf-8', {
+      fatal: true,
+      ignoreBOM: true,
+    }).decode(rawBytes);
+    return { rawBytes, value: JSON.parse(text) };
+  } catch (cause) {
+    throw invalidInput(
+      {
+        field: 'request body',
+        reason: 'invalid_json',
+        expected: 'a JSON Chat Completions request',
+      },
+      cause,
+    );
+  }
+}
+
 /** Internal Chat body reader shared by the public preparation and client paths. */
 export async function decodeChatRequest(
   params: DecodeChatRequestParams,
 ): Promise<unknown> {
-  return (await readRequestJson(params)).value;
+  const bytes = await readRequestBytes(params);
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch (cause) {
+    throw invalidInput(
+      {
+        field: 'request body',
+        reason: 'invalid_json',
+        expected: 'a JSON Chat Completions request',
+      },
+      cause,
+    );
+  }
 }
 
 export function isServerSentEventResponse(response: Response): boolean {
