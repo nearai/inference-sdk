@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -24,7 +25,7 @@ type managerFixture struct {
 
 func loadManagerFixture(t *testing.T) managerFixture {
 	t.Helper()
-	b, e := os.ReadFile("../test-fixtures/compose-manager/deployment.json")
+	b, e := os.ReadFile("testdata/compose-manager/deployment.json")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -163,11 +164,11 @@ func TestStandaloneManagerEvidenceResultsAreIndependent(t *testing.T) {
 
 func TestComposeManagerImagePolicyAndProxy(t *testing.T) {
 	f := loadManagerFixture(t)
-	bundle, e := os.ReadFile("../test-fixtures/provenance/compose-manager-launcher.bundle.json")
+	bundle, e := os.ReadFile("testdata/provenance/compose-manager-launcher.bundle.json")
 	if e != nil {
 		t.Fatal(e)
 	}
-	rootJSON, e := os.ReadFile("../test-fixtures/provenance/trusted-root.json")
+	rootJSON, e := os.ReadFile("testdata/provenance/trusted-root.json")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -317,7 +318,7 @@ func TestDirectDiscardsMalformedNestedManagerEvidenceBeforeDecoding(t *testing.T
 
 func TestComposeFileSizeBoundPrecedesHashAndParsing(t *testing.T) {
 	for _, chunked := range []bool{false, true} {
-		t.Run(itoa(boolInt(chunked)), func(t *testing.T) {
+		t.Run(strconv.FormatBool(chunked), func(t *testing.T) {
 			fixture := loadManagerFixture(t)
 			calls := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -325,7 +326,7 @@ func TestComposeFileSizeBoundPrecedesHashAndParsing(t *testing.T) {
 				if chunked {
 					w.(http.Flusher).Flush()
 				} else {
-					w.Header().Set("Content-Length", itoa(maxComposeFileBytes+1))
+					w.Header().Set("Content-Length", strconv.Itoa(maxComposeFileBytes+1))
 				}
 				_, _ = w.Write(bytes.Repeat([]byte("x"), maxComposeFileBytes+1))
 			}))
