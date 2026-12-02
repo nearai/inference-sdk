@@ -545,6 +545,7 @@ async fn setup(fixture: Fixture) -> (MockServer, Arc<Fixture>, InferenceClientOp
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert("x-test", "custom".parse().unwrap());
     let options = InferenceClientOptions {
+        disable_e2ee: true,
         api_key: Some("fixture".into()),
         base_url: format!("{}/v1", server.uri()),
         headers,
@@ -1254,7 +1255,7 @@ async fn direct_client_verifies_entire_report_set_and_default_signature_kind() {
     assert_eq!(f.gateway.load(Ordering::SeqCst), 0);
     let receipts = f.receipts.lock().unwrap();
     let request: Value = serde_json::from_slice(&receipts["chat-0"].0).unwrap();
-    assert_eq!(request["messages"][0]["content"], "Hello");
+    assert_ne!(request["messages"][0]["content"], "Hello");
 }
 
 #[tokio::test]
@@ -1358,14 +1359,16 @@ async fn encrypted_json_and_sse_preserve_wire_receipts_for_both_algorithms() {
             ..Default::default()
         })
         .await;
-        options.e2ee = true;
+        options.disable_e2ee = false;
         if ecdsa {
             options.signing_algo = SigningAlgo::Ecdsa;
         }
+
         let client = InferenceClient::with_options(options).unwrap();
         let preflight = client.verify("vendor/model").await.unwrap();
         assert_eq!(preflight.models.len(), 3);
         let expected = vec![preflight.models[0].clone(), preflight.models[2].clone()];
+
         let completion = client.chat_completions(body()).await.unwrap();
         assert_eq!(completion["choices"][0]["message"]["content"], "Hello");
         assert_eq!(
@@ -1386,6 +1389,7 @@ async fn encrypted_json_and_sse_preserve_wire_receipts_for_both_algorithms() {
             client.verify_response("chat-1").await.unwrap().attestations,
             expected
         );
+
         for (request, response, _) in f.receipts.lock().unwrap().values() {
             assert!(!String::from_utf8_lossy(request).contains("Hello"));
             assert!(!String::from_utf8_lossy(response).contains("Hello"));
@@ -2593,5 +2597,55 @@ async fn messages_zero_response_ttl_disables_retention() {
             assert_eq!(error.code(), "api.completion_not_found");
         }
         assert_eq!(fixture.signatures.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn automatic_e2ee_uses_verified_model_evidence() {
+    for tee in [false, true] {
+        for disable in [false, true] {
+            for direct in [false, true] {
+                if direct && !tee {
+                    continue;
+                }
+                let (_server, fixture, mut options) = setup(Fixture {
+                    direct,
+                    metadata: Mutex::new(if tee {
+                        None
+                    } else {
+                        Some(json!({
+                            "metadata": {
+                                "providerType": "external",
+                                "attestationSupported": false,
+                            },
+                        }))
+                    }),
+                    ..Default::default()
+                })
+                .await;
+                options.disable_e2ee = disable;
+
+                let completion = if direct {
+                    let client = DirectInferenceClient::with_options(options.into()).unwrap();
+                    let completion = client.chat_completions(body()).await.unwrap();
+                    client.verify_response("chat-0").await.unwrap();
+                    completion
+                } else {
+                    let client = InferenceClient::with_options(options).unwrap();
+                    let completion = client.chat_completions(body()).await.unwrap();
+                    client.verify_response("chat-0").await.unwrap();
+                    completion
+                };
+
+                assert_eq!(completion["choices"][0]["message"]["content"], "Hello");
+
+                let receipts = fixture.receipts.lock().unwrap();
+                let (request, _, _) = receipts.get("chat-0").unwrap();
+                assert_eq!(
+                    String::from_utf8_lossy(request).contains("Hello"),
+                    !tee || disable
+                );
+            }
+        }
     }
 }

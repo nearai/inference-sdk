@@ -77,7 +77,10 @@ pub struct InferenceClientOptions {
     pub api_key: Option<String>,
     pub base_url: String,
     pub headers: HeaderMap,
+    /// Require E2EE, including rejecting models without NEAR attestation.
     pub e2ee: bool,
+    /// Disable automatic Chat E2EE. Explicit `e2ee: true` takes precedence.
+    pub disable_e2ee: bool,
     pub ohttp: bool,
     pub signing_algo: SigningAlgo,
     pub attestation_cache_ttl: Duration,
@@ -93,6 +96,7 @@ impl Default for InferenceClientOptions {
             base_url: DEFAULT_NEAR_AI_CLOUD_BASE_URL.into(),
             headers: HeaderMap::new(),
             e2ee: false,
+            disable_e2ee: false,
             ohttp: false,
             signing_algo: SigningAlgo::Ed25519,
             attestation_cache_ttl: Duration::from_secs(3600),
@@ -591,7 +595,10 @@ impl InferenceClient {
         headers.remove("transfer-encoding");
         headers.remove("trailer");
         *request.headers_mut() = headers;
-        let key = if options.e2ee {
+        let encrypt = options.e2ee
+            || (!options.disable_e2ee && !gateway_only && session.model_key().is_some());
+
+        let key = if encrypt {
             let model_key = session.model_key().ok_or_else(|| {
                 protocol(
                     "policy.model_attestation_required",

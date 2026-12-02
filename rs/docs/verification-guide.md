@@ -102,7 +102,10 @@ caller-authenticated pins; it accepts HTTPS only.
 
 ### Encryption and OHTTP
 
-Set `e2ee: true` for supported Chat fields. Ed25519 uses X25519, HKDF-SHA256,
+Chat fields are encrypted automatically for supported NEAR TEE models.
+Set `disable_e2ee: true` to opt out; `e2ee: true` takes precedence and requires
+E2EE, rejecting models without supported NEAR attestation. Ed25519 uses X25519,
+HKDF-SHA256,
 and XChaCha20-Poly1305; `SigningAlgo::Ecdsa` selects the secp256k1,
 HKDF-SHA256, AES-256-GCM protocol. Every request gets a fresh response key.
 Model keys are authenticated against the verified signing identity, including
@@ -149,10 +152,10 @@ origin; supply a client with redirects disabled (or a pinned client).
 
 ### Experimental direct endpoints
 
-`DirectInferenceClient::new(base_url, api_key)` leaves E2EE disabled, as with the
-Gateway client. Its `verify(model)` returns the complete verified report set,
+`DirectInferenceClient::new(base_url, api_key)` enables Chat E2EE automatically.
+Its `verify(model)` returns the complete verified report set,
 serving report, TLS binding, and verification timestamp. `with_options` accepts
-`DirectInferenceClientOptions`. Set `e2ee: true` to enable encryption.
+`DirectInferenceClientOptions`. Set `disable_e2ee: true` to opt out of encryption.
 
 Direct clients verify every supplied instance, require the serving report to be
 in that set, and retain the selected signer group for receipt verification.

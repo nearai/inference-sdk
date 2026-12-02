@@ -150,8 +150,11 @@ type FetchOptions struct {
 // default to one hour; a pointer to zero disables the corresponding cache.
 type InferenceOptions struct {
 	ClientOptions
-	SigningAlgo         SigningAlgo
-	E2EE                bool
+	SigningAlgo SigningAlgo
+	// E2EE requires encryption and rejects models without NEAR attestation.
+	E2EE bool
+	// DisableE2EE disables automatic Chat E2EE; E2EE takes precedence.
+	DisableE2EE         bool
 	OHTTP               bool
 	DisableTLSBinding   bool
 	AttestationTTL      *time.Duration
@@ -161,11 +164,11 @@ type InferenceOptions struct {
 	DeploymentPolicy    func(context.Context, string, MeasuredDeployment) error
 }
 
-// DirectInferenceOptions uses the same E2EE opt-in as InferenceOptions.
+// DirectInferenceOptions uses the same automatic Chat E2EE as InferenceOptions.
 // Direct TLS identity binding is experimental and disabled in all clients.
 type DirectInferenceOptions struct {
 	InferenceOptions
-	// Deprecated: E2EE is disabled by default. Set InferenceOptions.E2EE to enable it.
+	// Deprecated: use InferenceOptions.DisableE2EE.
 	// When true, DisableE2EE takes precedence over E2EE.
 	DisableE2EE bool
 }

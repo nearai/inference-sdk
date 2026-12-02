@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>Build with familiar APIs. Verify the infrastructure and the response.</strong><br>
-  Attestation, response signatures, and optional encryption for NEAR AI Cloud.<br>
+  Attestation, response signatures, and automatic Chat encryption for NEAR TEE models.<br>
   Available in TypeScript, Python, Rust, and Go.
 </p>
 
@@ -29,8 +29,9 @@
   deployments before inference, with reusable verification caches.
 - **Verify what comes back.** Check response signatures against the exact request
   and response bytes retained by the client, including streamed responses.
-- **Add encryption where you need it.** Enable field-level end-to-end encryption
-  (E2EE) for supported Chat models, or OHTTP for the HTTP exchange with the Gateway.
+- **Encrypt private Chat by default.** Field-level end-to-end encryption (E2EE)
+  is automatic for supported NEAR TEE models. OHTTP is a separate option for the
+  HTTP exchange with the Gateway.
 - **Keep familiar APIs.** Use Chat Completions, Responses, Anthropic Messages, and
   System One across all four languages, with official SDK integrations where
   available.
@@ -51,8 +52,9 @@ See each language guide for runtime requirements and configuration.
 1. **Check the deployment.** The Gateway client verifies Gateway evidence and
    model evidence when supported. Required verification failures stop the request.
 2. **Send the request.** The client retains the exact request and response bytes
-   needed for signature verification. E2EE and OHTTP are optional and disabled by
-   default; their scope depends on the API.
+   needed for signature verification. Chat E2EE is automatic for verified NEAR
+   model keys; other APIs do not enable field-level E2EE automatically. OHTTP is
+   disabled by default.
 3. **Verify the response.** Use the SDK's response verification before using the
    answer. For streaming, consume the entire stream first.
 
@@ -60,6 +62,13 @@ A `provider_tee` signature binds those bytes to an attested model signer; a
 `gateway` signature binds them to an attested Gateway signer. Gateway signatures
 do not prove model TEE execution. See the [verification guides](#documentation)
 for encryption scope, deployment policies, and trust boundaries.
+
+To opt out of automatic Chat encryption, use `e2ee: false` in JavaScript,
+`e2ee=False` in Python, `disable_e2ee: true` in Rust, or
+`InferenceOptions.DisableE2EE: true` in Go. Explicit `e2ee: true`, `e2ee=True`,
+or `E2EE: true` requires encryption and rejects models without supported NEAR
+attestation. In Rust and Go, this explicit requirement takes precedence over
+the new disable option. Direct clients also encrypt Chat by default.
 
 Direct model clients are experimental. See the guides for
 [TypeScript](./js/docs/verification-guide.md#use-a-direct-model-endpoint),

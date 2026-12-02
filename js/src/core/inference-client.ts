@@ -221,6 +221,7 @@ export abstract class VerifiedInferenceClientBase<
   private readonly baseUrl: string;
   private readonly attestationCacheTimeToLiveMs: number;
   protected readonly e2eeEnabled: boolean;
+  private readonly e2eeAutomatic: boolean;
   private readonly responseCacheTimeToLiveMs: number;
   protected responseCacheGeneration = 0;
   private readonly responseRecords = new Map<
@@ -248,7 +249,8 @@ export abstract class VerifiedInferenceClientBase<
     this.baseUrl = resolveCloudApiBaseUrl(options.baseUrl);
     this.attestationCacheTimeToLiveMs =
       options.attestationCacheTimeToLiveMs ?? DEFAULT_CACHE_TIME_TO_LIVE_MS;
-    this.e2eeEnabled = options.e2ee ?? false;
+    this.e2eeEnabled = options.e2ee === true;
+    this.e2eeAutomatic = options.e2ee === undefined;
     this.signingAlgo = options.signingAlgo ?? 'ed25519';
     this.ohttpEnabled = options.ohttp ?? false;
     this.options = options;
@@ -486,7 +488,9 @@ export abstract class VerifiedInferenceClientBase<
       });
     }
     const prepared =
-      this.e2eeEnabled && session.modelKey !== undefined
+      (this.e2eeEnabled ||
+        (this.e2eeAutomatic && parsed.protocol === 'chat')) &&
+      session.modelKey !== undefined
         ? await prepareE2eeChatRequest({
             request: new Request(parsed.request, {
               headers: this.createCompletionHeaders(parsed.request.headers),

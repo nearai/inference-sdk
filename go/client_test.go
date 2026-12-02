@@ -389,6 +389,7 @@ func fakeClient(t *testing.T, f *fakeCloud, modify func(*InferenceOptions)) (*In
 	t.Helper()
 	server := httptest.NewServer(f)
 	o := InferenceOptions{
+		DisableE2EE:         true,
 		ClientOptions:       ClientOptions{APIKey: "test", BaseURL: server.URL + "/v1"},
 		DisableTLSBinding:   true,
 		GatewayVerification: VerificationOptions{QuoteVerifier: fakeQuote},
@@ -1059,11 +1060,11 @@ func TestSuccessfulE2EEInference(t *testing.T) {
 	}
 }
 
-func TestDirectClientE2EEIsOptIn(t *testing.T) {
+func TestDirectClientE2EEDefaultAndOptOut(t *testing.T) {
 	for _, e2ee := range []bool{false, true} {
-		name := "default plaintext"
+		name := "explicit plaintext"
 		if e2ee {
-			name = "explicit E2EE"
+			name = "default E2EE"
 		}
 		t.Run(name, func(t *testing.T) {
 			f := newFakeCloud(t)
@@ -1074,9 +1075,7 @@ func TestDirectClientE2EEIsOptIn(t *testing.T) {
 				ClientOptions:     ClientOptions{APIKey: "test", BaseURL: server.URL + "/v1"},
 				ModelVerification: VerificationOptions{QuoteVerifier: fakeQuote},
 			}}
-			if e2ee {
-				opts.E2EE = true
-			}
+			opts.InferenceOptions.DisableE2EE = !e2ee
 			client, err := NewDirectInferenceClient(opts)
 			if err != nil {
 				t.Fatal(err)
@@ -1342,5 +1341,36 @@ func TestRequestAuthorityUsesConfiguredEndpoint(t *testing.T) {
 	res.Body.Close()
 	if f.chats.Load() != original+1 {
 		t.Fatal("request not served")
+	}
+}
+
+func TestAutomaticE2EEUsesVerifiedModelEvidence(t *testing.T) {
+	for _, tee := range []bool{false, true} {
+		for _, disable := range []bool{false, true} {
+			for _, stream := range []bool{false, true} {
+				t.Run(fmt.Sprintf("tee=%t/disable=%t/stream=%t", tee, disable, stream), func(t *testing.T) {
+					f := newFakeCloud(t)
+					f.tee, f.encrypt, f.stream = tee, tee && !disable, stream
+					c, _ := fakeClient(t, f, func(o *InferenceOptions) { o.DisableE2EE = disable })
+
+					request := chatRequest()
+					request["stream"] = stream
+					body, _ := json.Marshal(request)
+					req, _ := http.NewRequest("POST", c.BaseURL()+"chat/completions", bytes.NewReader(body))
+					res, err := c.HTTPClient().Do(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					visible, err := io.ReadAll(res.Body)
+					res.Body.Close()
+					if err != nil || !bytes.Contains(visible, []byte("answer")) {
+						t.Fatalf("response=%s err=%v", visible, err)
+					}
+					if _, err := c.VerifyResponse(context.Background(), "chat-1"); err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
+		}
 	}
 }

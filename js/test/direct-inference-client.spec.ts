@@ -295,7 +295,7 @@ describe('DirectInferenceClient', () => {
     jest.restoreAllMocks();
   });
 
-  test.each([true, false])(
+  test.each([undefined, true, false])(
     'round-trips OHTTP JSON and SSE with byte-exact response verification and E2EE set to %s',
     async (e2ee) => {
       const provider = createDirectEndpoint({ otherSignerFirst: true });
@@ -347,7 +347,7 @@ describe('DirectInferenceClient', () => {
       expect(provider.state.signatureRequests).toBe(2);
       expect(
         provider.state.requests.every(
-          ({ headers }) => headers.has('x-client-pub-key') === e2ee,
+          ({ headers }) => headers.has('x-client-pub-key') === (e2ee !== false),
         ),
       ).toBe(true);
       expect(
@@ -598,9 +598,11 @@ describe('DirectInferenceClient', () => {
     const response = await client.chat.completions.create({ model, messages });
     expect(endpoint.state.verifiedQuotes).toHaveLength(3);
     expect(endpoint.state.decryptedPrompts).toEqual([prompt]);
-    expect(endpoint.state.requests[0].body.messages[0].content).toBe(prompt);
+    expect(endpoint.state.requests[0].body.messages[0].content).not.toBe(
+      prompt,
+    );
     expect(endpoint.state.requests[0].headers.has('x-client-pub-key')).toBe(
-      false,
+      true,
     );
     const attestationRequest = requestHttps.mock.calls[0][0];
     expect(attestationRequest.capturePeerSpkiFingerprint).toBe(false);
@@ -639,16 +641,18 @@ describe('DirectInferenceClient', () => {
     },
   );
 
-  test('defaults to plaintext without skipping preflight or response verification', async () => {
+  test('defaults to encryption without skipping preflight or response verification', async () => {
     const endpoint = createDirectEndpoint();
     const client = new DirectInferenceClient(endpoint.options);
     const response = await client.fetch(chatRequest());
     const completion = await response.json();
     expect(completion.choices[0].message.content).toBe(answer);
     expect(endpoint.state.verifiedQuotes).toHaveLength(2);
-    expect(endpoint.state.requests[0].body.messages[0].content).toBe(prompt);
+    expect(endpoint.state.requests[0].body.messages[0].content).not.toBe(
+      prompt,
+    );
     expect(endpoint.state.requests[0].headers.has('x-client-pub-key')).toBe(
-      false,
+      true,
     );
     const result = await client.verifyResponse(completion.id);
     expect(result.attestations).toHaveLength(2);

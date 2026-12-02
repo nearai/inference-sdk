@@ -135,7 +135,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         *,
         base_url: str = DEFAULT_NEAR_AI_CLOUD_BASE_URL,
         headers: Mapping[str, str] | None = None,
-        e2ee: bool = False,
+        e2ee: bool | None = None,
         ohttp: bool = False,
         signing_algo: SigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
@@ -321,7 +321,12 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             extensions=request.extensions,
         )
         prepared = None
-        if self._e2ee:
+        encrypt = self._e2ee is True or (
+            self._e2ee is None
+            and not (responses or messages)
+            and session.model_key is not None
+        )
+        if encrypt:
             if session.model_key is None:
                 raise verification_failure('policy.model_attestation_required')
             prepared = await prepare_e2ee_chat_request(
@@ -644,7 +649,8 @@ class InferenceClient(
 ):
     """Gateway Chat and System One with preflight and explicit response verification.
 
-    E2EE is opt-in. NEAR TEE models require model evidence; Incognito models
+    Chat E2EE is automatic for NEAR TEE models; pass e2ee=False to opt out.
+    NEAR TEE models require model evidence; Incognito models
     verify only the Gateway. All calls share the configured authentication.
     """
 
@@ -656,7 +662,7 @@ class InferenceClient(
         *,
         base_url: str = DEFAULT_NEAR_AI_CLOUD_BASE_URL,
         headers: Mapping[str, str] | None = None,
-        e2ee: bool = False,
+        e2ee: bool | None = None,
         ohttp: bool = False,
         signing_algo: SigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,

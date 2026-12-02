@@ -328,6 +328,7 @@ func TestSystemOneSharesChatSession(t *testing.T) {
 	for _, decisionFirst := range []bool{false, true} {
 		t.Run(fmt.Sprint(decisionFirst), func(t *testing.T) {
 			c, f := systemOneClient(t, true, Ed25519, nil)
+			f.f.encrypt = true
 			ctx := context.Background()
 			chat := func() error {
 				_, err := c.CreateChatCompletion(ctx, chatRequest())

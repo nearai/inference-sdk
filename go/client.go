@@ -62,9 +62,10 @@ func NewInferenceClient(o InferenceOptions) (*InferenceClient, error) {
 }
 
 // NewDirectInferenceClient is experimental: no Gateway or direct TLS attestation
-// binding. E2EE is opt-in, as with NewInferenceClient.
+// binding. Chat E2EE is automatic, as with NewInferenceClient.
 func NewDirectInferenceClient(o DirectInferenceOptions) (*InferenceClient, error) {
 	if o.DisableE2EE {
+		o.InferenceOptions.DisableE2EE = true
 		o.E2EE = false
 	}
 	return newInferenceClient(o.InferenceOptions, true)
@@ -497,7 +498,8 @@ func (c *InferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	r.TransferEncoding = nil
 	r.Trailer = nil
 	var prepared *PreparedE2EEChatRequest
-	if c.options.E2EE {
+	encrypt := c.options.E2EE || (!c.options.DisableE2EE && !gatewayOnly && s.selected != nil)
+	if encrypt {
 		if s.selected == nil {
 			stop()
 			cancel()

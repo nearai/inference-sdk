@@ -304,7 +304,7 @@ class Gateway:
         monkeypatch.setattr(InferenceClient, '_create_gateway_client', create_client)
 
     def client(self, api_key: str | None = 'test-key', **options) -> InferenceClient:
-        options.setdefault('e2ee', True)
+        options.setdefault('e2ee', None)
         options.setdefault('signing_algo', self.signing_algo)
         options.setdefault(
             'model_verification',
@@ -1476,3 +1476,35 @@ async def test_native_inference_does_not_replay_server_errors(monkeypatch, endpo
                 await client.chat.completions.create(model=MODEL, messages=MESSAGES)
         assert caught.value.status_code == 500
         assert len(gateway.completion_requests) == 1
+
+
+@pytest.mark.parametrize('e2ee', [None, True, False])
+@pytest.mark.parametrize('tee', [True, False])
+async def test_automatic_e2ee_uses_verified_model_evidence(monkeypatch, e2ee, tee):
+    gateway = Gateway(kind='provider_tee' if tee else 'gateway')
+    gateway.metadata = {
+        'providerType': 'vllm' if tee else 'external',
+        'attestationSupported': tee,
+    }
+    gateway.install(monkeypatch)
+
+    async with gateway.client(e2ee=e2ee) as client:
+        if not tee and e2ee is True:
+            with pytest.raises(VerificationError) as rejected:
+                await client.http_client.post(
+                    BASE_URL + 'chat/completions',
+                    json={'model': MODEL, 'messages': MESSAGES},
+                )
+            assert rejected.value.failure.code == 'policy.model_attestation_required'
+            assert not gateway.completion_requests
+            return
+
+        completion = await client.chat.completions.create(
+            model=MODEL, messages=MESSAGES
+        )
+        assert completion.choices[0].message.content == 'Hello back'
+        await client.verify_response(completion.id)
+
+    assert ('x-client-pub-key' in gateway.completion_requests[0].headers) == (
+        tee and e2ee is not False
+    )

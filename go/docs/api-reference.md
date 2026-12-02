@@ -50,7 +50,8 @@ semantics, streaming, and supported privacy options.
 | `ClientOptions.Headers` | Additional request headers. |
 | `ClientOptions.HTTPClient` | Optional borrowed HTTP client; custom transports are trusted application code. |
 | `SigningAlgo` | `Ed25519`; `ECDSA` is also supported. |
-| `E2EE` | `false` for Gateway and Direct; set it to `true` to enable encryption. |
+| `E2EE` | `false`; Chat encryption is automatic for verified NEAR model keys. `true` requires E2EE and rejects models without supported NEAR attestation. |
+| `DisableE2EE` | `false`; set `InferenceOptions.DisableE2EE: true` to opt out. Explicit `E2EE: true` takes precedence. |
 | `OHTTP` | `false`; requires Ed25519. Independent of E2EE. |
 | `DisableTLSBinding` | `false` for Gateway; direct clients disable attested TLS binding. |
 | `AttestationTTL`, `ResponseTTL` | Nil means one hour. Pointer to zero disables reuse/retention; negative durations are invalid. |
@@ -406,6 +407,7 @@ type InferenceOptions struct {
 	ClientOptions
 	SigningAlgo         SigningAlgo
 	E2EE                bool
+	DisableE2EE         bool
 	OHTTP               bool
 	DisableTLSBinding   bool
 	AttestationTTL      *time.Duration
@@ -415,11 +417,11 @@ type InferenceOptions struct {
 	DeploymentPolicy    func(context.Context, string, MeasuredDeployment) error
 }
 
-// DirectInferenceOptions leaves E2EE disabled by default.
+// DirectInferenceOptions enables Chat E2EE automatically.
 // Direct TLS identity binding is experimental and disabled in all clients.
 type DirectInferenceOptions struct {
 	InferenceOptions
-	// Deprecated: set InferenceOptions.E2EE to enable encryption.
+	// Deprecated: use InferenceOptions.DisableE2EE.
 	// When true, DisableE2EE takes precedence over E2EE.
 	DisableE2EE bool
 }
@@ -435,7 +437,8 @@ type VerifiedDirectModelAttestations struct {
 
 `NewInferenceClient(InferenceOptions)` creates a Gateway client.
 `NewDirectInferenceClient(DirectInferenceOptions)` requires an explicit base URL.
-Both clients leave E2EE disabled unless `InferenceOptions.E2EE` is set to `true`.
+Both clients automatically encrypt Chat with verified NEAR model keys.
+Set `InferenceOptions.DisableE2EE: true` to opt out, or `E2EE: true` to require it.
 Direct clients are experimental: they do not verify a Gateway, and direct TLS
 attestation binding is disabled, matching JavaScript/Python's current direct-endpoint limitation.
 Normal HTTPS verification still applies.
