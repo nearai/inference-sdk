@@ -127,6 +127,8 @@ the quote, event log, and any NVIDIA payload. The sibling fields such as
 Endpoint metadata in `report` is not an additional authenticated claim.
 
 Deployment verification is cached per model for one hour by default.
+Use `await client.verify(model, { forceRefresh: true })` to refresh one model before expiry.
+Other requests can use the current session while it is valid. A successful refresh starts a new cache lifetime.
 Set `attestationCacheTimeToLiveMs` to `0` to verify before each request.
 
 This verifies the deployment, not a particular reply. Use `verifyResponse(completion.id)`

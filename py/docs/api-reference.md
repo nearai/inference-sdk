@@ -107,8 +107,8 @@ E2EE and model deployment policies require model attestation.
 
 ### Attestation results
 
-`verify(model)` returns `AttestationVerificationResult` after all required checks
-pass.
+`verify(model, *, force_refresh=False)` returns `AttestationVerificationResult` after
+all required checks pass. Set `force_refresh=True` to start or join fresh verification for this model.
 
 | Field | Type | Description |
 | --- | --- | --- |

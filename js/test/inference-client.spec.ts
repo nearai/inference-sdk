@@ -1756,6 +1756,55 @@ describe('inference client', () => {
     },
   );
 
+  test('shares a forced refresh while ordinary callers keep the cached session', async () => {
+    const gateway = createTestGateway();
+    jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
+    const client = new InferenceClient(inferenceClientOptions(gateway));
+    const original = await client.verify(model);
+    const other = await client.verify(secondModel);
+
+    const [fresh, cached, joined] = await Promise.all([
+      client.verify(model, { forceRefresh: true }),
+      client.verify(model),
+      client.verify(model, { forceRefresh: true }),
+    ]);
+
+    expect(cached).toEqual(original);
+    expect(fresh.gateway.report.nonce).not.toBe(original.gateway.report.nonce);
+    expect(joined).toEqual(fresh);
+    expect(await client.verify(model)).toEqual(fresh);
+    expect(await client.verify(secondModel)).toEqual(other);
+    expect(gateway.state.modelAttestationModels).toEqual([
+      model,
+      secondModel,
+      model,
+    ]);
+  });
+
+  test('keeps the cached session after a failed refresh and permits retry', async () => {
+    const gateway = createTestGateway();
+    jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
+    const tdxQuote = jest.fn(gateway.tdxQuoteVerifier);
+    const client = new InferenceClient({
+      ...inferenceClientOptions(gateway),
+      gatewayVerification: { verifiers: { tdxQuote } },
+    });
+    const original = await client.verify(model);
+    tdxQuote.mockImplementationOnce(() => {
+      throw new Error('quote rejected');
+    });
+
+    await expect(
+      client.verify(model, { forceRefresh: true }),
+    ).rejects.toMatchObject({
+      failure: { code: 'quote.verification_failed' },
+    });
+    expect(await client.verify(model)).toEqual(original);
+    const fresh = await client.verify(model, { forceRefresh: true });
+    expect(fresh.gateway.report.nonce).not.toBe(original.gateway.report.nonce);
+    expect(gateway.state.gatewayAttestationRequests).toBe(3);
+  });
+
   test('verifies every request when the attestation cache time-to-live is zero', async () => {
     const gateway = createTestGateway();
     jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);

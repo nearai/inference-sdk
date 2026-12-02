@@ -20,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cloudflare/circl/hpke"
@@ -66,6 +67,12 @@ func newFakeCloud(t *testing.T) *fakeCloud {
 	a, q, key := attestationFixture(t, Ed25519)
 	return &fakeCloud{t: t, a: a, q: q, priv: key, signatures: map[string]CompletionSignature{}, authorization: "Bearer test"}
 }
+func (f *fakeCloud) RoundTrip(r *http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	f.ServeHTTP(w, r)
+	return w.Result(), nil
+}
+
 func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/v1/chat/completions" && r.Header.Get("Accept-Encoding") != "identity" {
 		f.t.Errorf("Chat did not force identity encoding")
@@ -86,7 +93,7 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.Contains(r.URL.Path, "/model/"):
 		f.metadata.Add(1)
-		if r.URL.EscapedPath() != "/v1/model/canonical%2Fmodel" {
+		if path := r.URL.EscapedPath(); path != "/v1/model/canonical%2Fmodel" && path != "/v1/model/other%2Fmodel" {
 			f.t.Errorf("model URL %s", r.URL.EscapedPath())
 		}
 		provider := "proxy"
@@ -892,6 +899,69 @@ func TestSharedVerificationCancellation(t *testing.T) {
 		t.Fatal("duplicate verification")
 	}
 }
+func TestRefreshCachedModelAttestation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const model = "canonical/model"
+		f := newFakeCloud(t)
+		f.tee, f.sharedModel = true, true
+		c, err := NewInferenceClient(InferenceOptions{
+			ClientOptions:       ClientOptions{BaseURL: "http://gateway.test/v1", APIKey: "test", HTTPClient: &http.Client{Transport: f}},
+			DisableTLSBinding:   true,
+			GatewayVerification: VerificationOptions{QuoteVerifier: fakeQuote},
+			ModelVerification:   VerificationOptions{QuoteVerifier: fakeQuote},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		verified := func(result AttestationVerificationResult, err error) []VerifiedAttestation {
+			t.Helper()
+			if err != nil {
+				t.Error(err)
+			}
+			return result.Models
+		}
+
+		original := verified(c.Verify(t.Context(), model))
+		other := verified(c.Verify(t.Context(), "other/model"))
+		release := make(chan struct{})
+		f.slow = release
+		refresh := VerifyOptions{ForceRefresh: true}
+		results := make(chan []VerifiedAttestation, 2)
+		for range 2 {
+			go func() {
+				results <- verified(c.VerifyWithOptions(t.Context(), model, refresh))
+			}()
+		}
+		synctest.Wait()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		cached := verified(c.Verify(ctx, model))
+		close(release)
+		fresh, joined := <-results, <-results
+		if !reflect.DeepEqual(cached, original) || reflect.DeepEqual(fresh, original) || !reflect.DeepEqual(joined, fresh) {
+			t.Fatal("ordinary callers should see the original reports and both refreshes should see the new reports")
+		}
+		if !reflect.DeepEqual(verified(c.Verify(t.Context(), model)), fresh) ||
+			!reflect.DeepEqual(verified(c.Verify(t.Context(), "other/model")), other) || f.modelReports.Load() != 3 {
+			t.Fatal("refresh did not replace only the selected model's reports")
+		}
+
+		f.badSharedModel = true
+		if _, err := c.VerifyWithOptions(t.Context(), model, refresh); err == nil {
+			t.Fatal("refresh accepted a rejected quote")
+		}
+		if !reflect.DeepEqual(verified(c.Verify(t.Context(), model)), fresh) {
+			t.Fatal("failed refresh lost the last verified reports")
+		}
+		f.badSharedModel = false
+		retried := verified(c.VerifyWithOptions(t.Context(), model, refresh))
+		if reflect.DeepEqual(retried, fresh) || f.modelReports.Load() != 5 {
+			t.Fatal("retry did not verify fresh reports")
+		}
+	})
+}
+
 func TestZeroTTLAndResponseExpiry(t *testing.T) {
 	f := newFakeCloud(t)
 	zero := time.Duration(0)

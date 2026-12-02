@@ -70,6 +70,7 @@ export type {
   AttestationVerificationResult,
   VerifiedGatewayCompletionResult,
   VerifiedModelCompletionResult,
+  VerifyOptions,
 } from './types/inference-client';
 export type { Awaitable } from './types/shared';
 

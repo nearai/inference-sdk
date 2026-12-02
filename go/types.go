@@ -104,6 +104,12 @@ type VerifiedAttestation struct {
 	SPKIFingerprint       string
 	ModelName, InstanceID string
 }
+
+// VerifyOptions controls how VerifyWithOptions uses the model's cached attestation.
+type VerifyOptions struct {
+	ForceRefresh bool
+}
+
 type AttestationVerificationResult struct {
 	Gateway    *VerifiedAttestation
 	Models     []VerifiedAttestation

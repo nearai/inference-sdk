@@ -25,6 +25,7 @@ import type {
   InferenceResponses,
   NodeInferenceClientOptions,
   VerifiedCompletionResult,
+  VerifyOptions,
 } from '../types/inference-client';
 import type { OhttpAttestation } from '../types/ohttp';
 import type { Awaitable } from '../types/shared';
@@ -286,13 +287,6 @@ export abstract class VerifiedInferenceClientBase<
 
   /** Verify the required deployment attestations before sending a prompt. */
   async verify(model: string): Promise<AttestationResult> {
-    if (model === '') {
-      throw invalidInput({
-        field: 'model',
-        reason: 'missing_model',
-        expected: 'a non-empty model ID',
-      });
-    }
     const session = await this.startVerification(model);
     return session.attestationResult;
   }
@@ -580,12 +574,20 @@ export abstract class VerifiedInferenceClientBase<
 
   protected startVerification(
     model: string,
+    forceRefresh = false,
   ): Promise<InferenceSession<VerificationResult, AttestationResult>> {
+    if (model === '') {
+      throw invalidInput({
+        field: 'model',
+        reason: 'missing_model',
+        expected: 'a non-empty model ID',
+      });
+    }
     const cacheKey = model;
     const now = Date.now();
     this.removeExpiredVerifications(now);
     const cached = this.cachedVerifications.get(cacheKey);
-    if (this.attestationCacheTimeToLiveMs !== 0 && cached !== undefined) {
+    if (!forceRefresh && cached !== undefined) {
       return Promise.resolve(cached.session);
     }
 
@@ -759,6 +761,14 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   private readonly gatewayOptions: NodeInferenceClientOptions;
   protected override readonly supportsGatewayEndpoints = true;
   private readonly anthropic: Anthropic;
+
+  override async verify(
+    model: string,
+    { forceRefresh = false }: VerifyOptions = {},
+  ): Promise<AttestationVerificationResult> {
+    const session = await this.startVerification(model, forceRefresh);
+    return session.attestationResult;
+  }
 
   /** Create a Response, then verify its top-level ID with verifyResponse(). */
   get responses(): InferenceResponses {

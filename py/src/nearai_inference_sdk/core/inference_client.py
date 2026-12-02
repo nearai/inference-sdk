@@ -265,15 +265,6 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
     async def verify(self, model: str) -> AttestationResult:
         """Verify the required deployment attestations before sending a prompt."""
 
-        if model == '':
-            raise api_failure(
-                'api.invalid_input',
-                {
-                    'field': 'model',
-                    'reason': 'missing_model',
-                    'expected': 'a non-empty model ID',
-                },
-            )
         session = await self._start_verification(model)
         return session.attestation_result
 
@@ -528,8 +519,17 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             raise
 
     async def _start_verification(
-        self, model: str
+        self, model: str, *, force_refresh: bool = False
     ) -> _VerifiedSession[Result, AttestationResult]:
+        if model == '':
+            raise api_failure(
+                'api.invalid_input',
+                {
+                    'field': 'model',
+                    'reason': 'missing_model',
+                    'expected': 'a non-empty model ID',
+                },
+            )
         if self._chat_client.is_closed:
             raise RuntimeError('InferenceClient is closed')
         cache_key = model
@@ -537,7 +537,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         self._sessions = {
             name: value for name, value in self._sessions.items() if value[0] > now
         }
-        if self._attestation_ttl != 0 and cache_key in self._sessions:
+        if not force_refresh and cache_key in self._sessions:
             return self._sessions[cache_key][1]
         task = self._pending.get(cache_key)
         if task is None:
@@ -697,6 +697,13 @@ class InferenceClient(
             api_key, base_url=self.base_url, headers=self._headers
         )
         self.systemone = InferenceSystemOne(self)
+
+    async def verify(
+        self, model: str, *, force_refresh: bool = False
+    ) -> AttestationVerificationResult:
+        """Verify this model's deployment, optionally refreshing its cached session."""
+        session = await self._start_verification(model, force_refresh=force_refresh)
+        return session.attestation_result
 
     async def aclose(self) -> None:
         await self._anthropic.close()

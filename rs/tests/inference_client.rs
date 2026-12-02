@@ -1169,6 +1169,7 @@ async fn forced_refresh_shares_verification_and_keeps_the_current_session_availa
     let client = InferenceClient::with_options(options).unwrap();
     let model = "vendor/model";
     let original = client.verify(model).await.unwrap();
+    let other = client.verify("vendor/other").await.unwrap();
     let refresh = VerifyOptions {
         force_refresh: true,
     };
@@ -1186,7 +1187,11 @@ async fn forced_refresh_shares_verification_and_keeps_the_current_session_availa
     assert_ne!(refreshed, original.models);
     assert_eq!(second.unwrap().models, refreshed);
     assert_eq!(client.verify(model).await.unwrap().models, refreshed);
-    assert_eq!(fixture.gateway.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        client.verify("vendor/other").await.unwrap().models,
+        other.models
+    );
+    assert_eq!(fixture.gateway.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]

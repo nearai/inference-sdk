@@ -624,6 +624,49 @@ async def test_attestation_cache_is_scoped_to_the_requested_model(monkeypatch, g
     assert gateway.model_requests == [MODEL, 'another-model']
 
 
+async def test_forced_refresh_shares_verification_while_the_cached_session_is_valid(
+    monkeypatch,
+):
+    gateway = Gateway()
+    gateway.install(monkeypatch)
+    async with gateway.client() as client:
+        original = await client.verify(MODEL)
+        other = await client.verify('another-model')
+        gateway.model_report_count = 2
+        fresh, cached, joined = await asyncio.gather(
+            client.verify(MODEL, force_refresh=True),
+            client.verify(MODEL),
+            client.verify(MODEL, force_refresh=True),
+        )
+
+        assert cached == original
+        assert len(fresh.models) == 2
+        assert joined == fresh
+        assert await client.verify(MODEL) == fresh
+        assert await client.verify('another-model') == other
+    assert gateway.model_requests == [MODEL, 'another-model', MODEL]
+
+
+async def test_failed_refresh_preserves_the_cached_session_and_can_be_retried(
+    monkeypatch,
+):
+    gateway = Gateway()
+    gateway.install(monkeypatch)
+    async with gateway.client() as client:
+        original = await client.verify(MODEL)
+        gateway.bad_quote = True
+        with pytest.raises(VerificationError) as rejected:
+            await client.verify(MODEL, force_refresh=True)
+        assert rejected.value.failure.code == 'policy.debug_enabled'
+        assert await client.verify(MODEL) == original
+
+        gateway.bad_quote = False
+        gateway.model_report_count = 2
+        fresh = await client.verify(MODEL, force_refresh=True)
+        assert len(fresh.models) == 2
+    assert gateway.gateway_requests == 3
+
+
 async def test_expired_attestations_are_refreshed_before_sending_chat(
     monkeypatch, gateway
 ):

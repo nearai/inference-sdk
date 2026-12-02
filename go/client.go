@@ -196,7 +196,12 @@ func cloneResult(r AttestationVerificationResult) AttestationVerificationResult 
 }
 
 func (c *InferenceClient) Verify(ctx context.Context, model string) (AttestationVerificationResult, error) {
-	s, e := c.getSession(ctx, model)
+	return c.VerifyWithOptions(ctx, model, VerifyOptions{})
+}
+
+// VerifyWithOptions verifies a model's deployment with the requested cache behavior.
+func (c *InferenceClient) VerifyWithOptions(ctx context.Context, model string, options VerifyOptions) (AttestationVerificationResult, error) {
+	s, e := c.getSessionWithOptions(ctx, model, options)
 	if e != nil {
 		return AttestationVerificationResult{}, e
 	}
@@ -204,6 +209,10 @@ func (c *InferenceClient) Verify(ctx context.Context, model string) (Attestation
 }
 
 func (c *InferenceClient) getSession(ctx context.Context, model string) (*session, error) {
+	return c.getSessionWithOptions(ctx, model, VerifyOptions{})
+}
+
+func (c *InferenceClient) getSessionWithOptions(ctx context.Context, model string, options VerifyOptions) (*session, error) {
 	key := model
 
 	if model == "" {
@@ -217,7 +226,7 @@ func (c *InferenceClient) getSession(ctx context.Context, model string) (*sessio
 		c.mu.Unlock()
 		return nil, failure("api.client_closed", nil)
 	}
-	if s := c.sessions[key]; s != nil && time.Now().Before(s.expires) {
+	if s := c.sessions[key]; !options.ForceRefresh && s != nil && time.Now().Before(s.expires) {
 		c.mu.Unlock()
 		return s, nil
 	}
