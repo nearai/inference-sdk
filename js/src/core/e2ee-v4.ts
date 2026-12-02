@@ -248,7 +248,7 @@ export type DeriveE2eeV4ResponseKeyParams = {
   readonly requestNonce: Uint8Array;
 };
 
-/** Derive the per-execution symmetric Option A response key via HKDF-SHA256. */
+/** Derive the per-execution symmetric response key via HKDF-SHA256. */
 export function deriveE2eeV4ResponseKey({
   sharedSecret,
   responseSalt,
@@ -290,7 +290,7 @@ export type BuildE2eeV4ResponseAadParams = {
   readonly isFinal: boolean;
 };
 
-/** Build canonical Option A E2EE v4 response AAD. */
+/** Build canonical E2EE v4 response AAD. */
 export function buildE2eeV4ResponseAad({
   replyKey,
   requestNonce,
@@ -550,7 +550,7 @@ export type EncryptE2eeV4BlobParams = {
   readonly nonce?: Uint8Array;
 };
 
-/** Encrypt an Option A v4 response JSON payload using the derived symmetric response key. */
+/** Encrypt a v4 response JSON payload using the derived symmetric response key. */
 export function encryptE2eeV4Blob({
   payload,
   replyKey,
@@ -615,7 +615,7 @@ export type DecryptedE2eeV4Payload = {
   readonly rawText: string;
 };
 
-/** Decrypt one Option A v4 response blob and return its authenticated JSON object and response_salt. */
+/** Decrypt one v4 response blob and return its authenticated JSON object and response_salt. */
 export function decryptE2eeV4Payload({
   ciphertext,
   replyKey,
@@ -706,7 +706,7 @@ export type DecryptE2eeV4ResponseParams = {
 };
 
 /**
- * Decrypt a non-streaming Option A E2EE v4 JSON response.
+ * Decrypt a non-streaming E2EE v4 JSON response.
  *
  * Returns exclusively the authenticated inner JSON payload without merging any
  * untrusted outer envelope fields.
@@ -751,7 +751,7 @@ export type CreateE2eeV4SseTransformParams = {
 };
 
 /**
- * Create a streaming SSE TransformStream that decrypts Option A v4
+ * Create a streaming SSE TransformStream that decrypts E2EE v4
  * `encrypted_event`, `encrypted_end`, and `encrypted_abort` frames in monotonic
  * `chunk_seq` order with a pinned `response_salt`.
  */

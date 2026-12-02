@@ -1,4 +1,4 @@
-"""E2EE v4 Option A whole-body authenticated envelope, Padme framing, and SSE verification."""
+"""E2EE v4 whole-body authenticated envelope, Padme framing, and SSE verification."""
 
 from __future__ import annotations
 
@@ -159,7 +159,7 @@ def derive_e2ee_v4_response_key(
     reply_key: E2eeModelKey,
     request_nonce: bytes,
 ) -> bytes:
-    """Derive the per-execution Option A symmetric response key via HKDF-SHA256."""
+    """Derive the per-execution symmetric response key via HKDF-SHA256."""
     if (
         len(shared_secret) != _SHARED_SECRET_BYTES
         or len(response_salt) != E2EE_V4_RESPONSE_SALT_BYTES
@@ -187,7 +187,7 @@ def build_e2ee_v4_response_aad(
     chunk_seq: int,
     is_final: bool,
 ) -> bytes:
-    """Build canonical Option A E2EE v4 response AAD."""
+    """Build canonical E2EE v4 response AAD."""
     if (
         len(request_nonce) != E2EE_V4_REQUEST_NONCE_BYTES
         or len(response_salt) != E2EE_V4_RESPONSE_SALT_BYTES
@@ -382,7 +382,7 @@ def encrypt_e2ee_v4_blob(
     *,
     nonce: bytes | None = None,
 ) -> str:
-    """Encrypt an Option A v4 response JSON payload using the derived symmetric response key."""
+    """Encrypt a v4 response JSON payload using the derived symmetric response key."""
     response_key = derive_e2ee_v4_response_key(
         request_shared_secret, response_salt, reply_key, request_nonce
     )
@@ -419,7 +419,7 @@ def decrypt_e2ee_v4_payload(
     *,
     expected_response_salt: bytes | None = None,
 ) -> tuple[dict[str, Any], bytes]:
-    """Decrypt one Option A v4 response blob and return `(payload_dict, response_salt)`."""
+    """Decrypt one v4 response blob and return `(payload_dict, response_salt)`."""
     try:
         blob = hex_to_bytes(ciphertext, field)
     except Exception as cause:
@@ -472,7 +472,7 @@ def decrypt_e2ee_v4_response(
     request_nonce: bytes,
     endpoint_path: str,
 ) -> dict[str, Any]:
-    """Decrypt a non-streaming Option A E2EE v4 JSON response.
+    """Decrypt a non-streaming E2EE v4 JSON response.
 
     Returns exclusively the authenticated inner JSON payload without merging any
     untrusted outer envelope fields.
@@ -510,7 +510,7 @@ async def decrypt_e2ee_v4_sse(
     request_nonce: bytes,
     endpoint_path: str,
 ) -> AsyncIterator[bytes]:
-    """Decrypt an Option A E2EE v4 SSE byte stream with pinned `response_salt` and monotonic `chunk_seq`."""
+    """Decrypt an E2EE v4 SSE byte stream with pinned `response_salt` and monotonic `chunk_seq`."""
     decoder = codecs.getincrementaldecoder('utf-8-sig')(errors='strict')
     pending = ''
     chunk_seq = 0

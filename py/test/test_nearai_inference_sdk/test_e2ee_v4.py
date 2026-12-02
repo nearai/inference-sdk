@@ -1,4 +1,4 @@
-"""Cross-language vector and Option A security tests for E2EE v4."""
+"""Cross-language vector and security tests for E2EE v4."""
 
 from __future__ import annotations
 
@@ -139,7 +139,7 @@ async def test_strict_e2ee_version_validation() -> None:
 
 
 @pytest.mark.parametrize('suite', SUITE_VECTORS, ids=lambda s: s['signing_algo'])
-def test_shared_option_a_vectors(suite: dict[str, Any]) -> None:
+def test_shared_v4_vectors(suite: dict[str, Any]) -> None:
     algo: SigningAlgo = suite['signing_algo']
     model_pair = _pair_from_secret(
         algo, suite['model_private_key_hex'], suite['model_public_key_hex']
@@ -389,7 +389,7 @@ async def test_roundtrip_and_malicious_responses(suite: dict[str, Any]) -> None:
     # Malicious non-streaming JSON responses must fail closed.
     for bad_body in (
         {'encrypted_response': enc_resp, 'choices': [{'index': 0}]},
-        {'choices': [{'index': 0, 'encrypted_choice': enc_resp}]},
+        {'choices': [{'index': 0, 'message': {'content': 'forged'}}]},
         {'encrypted_response': enc_resp, 'error': {'message': 'forged'}},
         {'id': 'chatcmpl-real'},
         {'id': 'tampered-outer-id', 'encrypted_response': enc_resp},

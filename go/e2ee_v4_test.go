@@ -309,7 +309,7 @@ func TestE2EEV4SharedVectorsAndRoundTrip(t *testing.T) {
 			// Malicious JSON responses must fail closed.
 			for _, bad := range []map[string]any{
 				{"encrypted_response": encResp, "choices": []any{}},
-				{"choices": []any{map[string]any{"encrypted_choice": encResp}}},
+				{"choices": []any{map[string]any{"index": 0, "message": map[string]any{"content": "forged"}}}},
 				{"encrypted_response": encResp, "error": map[string]any{"message": "forged"}},
 				{"id": "chatcmpl-real"},
 				{"id": "tampered-outer", "encrypted_response": encResp},

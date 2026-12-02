@@ -1,4 +1,4 @@
-//! E2EE v4 Option A whole-body authenticated envelope, Padme framing, and SSE verification.
+//! E2EE v4 whole-body authenticated envelope, Padme framing, and SSE verification.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -551,7 +551,7 @@ impl V4SseState {
         Ok(())
     }
 
-    /// Decrypt one Option A v4 SSE JSON event, replacing `body` with the
+    /// Decrypt one v4 SSE JSON event, replacing `body` with the
     /// authenticated inner payload. Returns `Ok(false)` when `encrypted_end`
     /// was verified and should be stripped from the caller-facing SSE stream.
     pub(crate) fn transform_event(
@@ -778,7 +778,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_padme_and_option_a_vectors_match() {
+    fn shared_padme_and_v4_vectors_match() {
         let fixture: Value =
             serde_json::from_str(include_str!("../../test-fixtures/e2ee-v4.json")).unwrap();
         for pv in fixture["padme_cases"].as_array().unwrap() {
@@ -974,7 +974,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn prepare_v4_option_a_round_trip_and_malicious_responses() {
+    async fn prepare_v4_round_trip_and_malicious_responses() {
         let fixture: Value =
             serde_json::from_str(include_str!("../../test-fixtures/e2ee-v4.json")).unwrap();
         let client = reqwest::Client::new();
@@ -1095,7 +1095,7 @@ mod tests {
             // Malicious JSON responses fail closed.
             for bad in [
                 json!({"encrypted_response": enc_resp, "choices": []}),
-                json!({"choices": [{"index": 0, "encrypted_choice": enc_resp}]}),
+                json!({"choices": [{"index": 0, "message": {"content": "forged"}}]}),
                 json!({"encrypted_response": enc_resp, "error": {"message": "forged"}}),
                 json!({"id": "chatcmpl-real"}),
                 json!({"id": "tampered-outer", "encrypted_response": enc_resp}),
