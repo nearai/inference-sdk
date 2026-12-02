@@ -7,7 +7,8 @@ after the stream finishes; verification failures exit with an error.
 
 ## Configuration
 
-Set your NEAR AI Cloud API key before running an example.
+For Gateway examples, use your NEAR AI Cloud API key. For Direct examples,
+use an API key accepted by the model endpoint.
 
 ```sh
 export NEARAI_API_KEY="your-api-key"
@@ -124,6 +125,7 @@ integration tests are described in the [live E2E guide](../e2e/README.md).
 
 ## Direct endpoints
 
-Set `NEARAI_BASE_URL` and `NEARAI_API_KEY` for the model endpoint. The native
-and OpenAI examples enable E2EE. The standalone example verifies the model
-reports and the signed response over HTTPS.
+Set `NEARAI_BASE_URL` to the model endpoint. The native and OpenAI examples
+enable E2EE. The bare examples send plaintext prompts over standard HTTPS with
+attested TLS pinning disabled. They verify the model reports before sending and
+the response signature afterward.

@@ -136,7 +136,7 @@ For standalone verification, use `NewDirectAttestationClient`, `VerifyDirectMode
 
 - `PrepareE2EEChatRequest` returns a `PreparedE2EEChatRequest` with an encrypted `Request` and matching `DecryptJSON` and `DecryptSSE` methods.
 - `VerifyOHTTPKeyConfig` authenticates the Gateway key configuration. Pass the resulting bytes to `NewOHTTPTransport` to create an OHTTP transport.
-- `NewPinnedTransport` creates an HTTPS transport pinned to one or more verified SPKI fingerprints.
+- `NewPinnedTransport` pins an HTTPS transport to a single verified SPKI fingerprint.
 
 To customize quote or GPU verification, use `CreateTDXQuoteVerifier` or
 `CreateGPUEvidenceVerifier`. [Service configuration](./verification-guide.md#configure-attestation-service-urls)
