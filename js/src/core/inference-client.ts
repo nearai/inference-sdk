@@ -152,6 +152,7 @@ type CapturedSecureCompletion<VerificationResult> = {
 type CapturedResponseEntityBody = {
   readonly response: Response;
   readonly responseBody: Promise<Uint8Array>;
+  readonly hasTerminalEvent?: () => boolean;
 };
 
 export type VerifyCapturedResponseParams<VerificationResult> = {
@@ -505,40 +506,64 @@ export abstract class VerifiedInferenceClientBase<
       'decryptResponse' in prepared ? prepared.decryptResponse : undefined;
 
     const requestBody = captureRequestEntityBody(prepared.request);
-    let response = await this.sendCompletionRequest({
-      request: prepared.request,
-      transport: session.transport,
-    });
-    let wire: Uint8Array[] | undefined;
-    if (decryptResponse && response.ok && isServerSentEventResponse(response)) {
-      const chunks: Uint8Array[] = [];
-      const body = response.body?.pipeThrough(
-        new TransformStream<Uint8Array, Uint8Array>({
-          transform(chunk, controller) {
-            chunks.push(chunk.slice());
-            controller.enqueue(chunk);
-          },
-        }),
-      );
-      response = await decryptResponse(new Response(body, response));
-      wire = chunks;
-      decryptResponse = undefined;
-    }
-    const capturedResponse = captureResponseEntityBody(
-      response,
-      parsed.protocol,
-      wire,
-    );
-    return {
-      response: capturedResponse.response,
-      protocol: parsed.protocol,
-      session,
-      requestBody,
-      responseBody: capturedResponse.responseBody,
-      ...(decryptResponse === undefined
-        ? {}
-        : { decryptJsonResponse: decryptResponse }),
+    // SDK iterators abort their request on break. Keep reading the signed tail
+    // after a terminal event and propagate cancellation everywhere else.
+    const signal = prepared.request.signal;
+    signal.throwIfAborted();
+    const transportController = new AbortController();
+    let hasTerminalEvent: (() => boolean) | undefined;
+    const abort = () => {
+      if (!hasTerminalEvent?.()) transportController.abort(signal.reason);
     };
+    signal.addEventListener('abort', abort, { once: true });
+    const detach = () => signal.removeEventListener('abort', abort);
+    try {
+      let response = await this.sendCompletionRequest({
+        request: new Request(prepared.request, {
+          signal: transportController.signal,
+        }),
+        transport: session.transport,
+      });
+      let wire: Uint8Array[] | undefined;
+      if (
+        decryptResponse &&
+        response.ok &&
+        isServerSentEventResponse(response)
+      ) {
+        const chunks: Uint8Array[] = [];
+        const body = response.body?.pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, controller) {
+              chunks.push(chunk.slice());
+              controller.enqueue(chunk);
+            },
+          }),
+        );
+        response = await decryptResponse(new Response(body, response));
+        wire = chunks;
+        decryptResponse = undefined;
+      }
+      const capturedResponse = captureResponseEntityBody(
+        response,
+        parsed.protocol,
+        wire,
+      );
+      hasTerminalEvent = capturedResponse.hasTerminalEvent;
+      void capturedResponse.responseBody.then(detach, detach);
+      return {
+        response: capturedResponse.response,
+        protocol: parsed.protocol,
+        session,
+        requestBody,
+        responseBody: capturedResponse.responseBody,
+        ...(decryptResponse === undefined
+          ? {}
+          : { decryptJsonResponse: decryptResponse }),
+      };
+    } catch (error) {
+      detach();
+      throw error;
+    }
   }
 
   private async verifyCapturedResponse({
@@ -1278,6 +1303,12 @@ function captureResponseEntityBody(
     }
   };
 
+  const hasTerminalEvent = () =>
+    hasSseCompletionSentinel({
+      chunks,
+      contentType: response.headers.get('content-type'),
+      protocol,
+    });
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       output = controller;
@@ -1285,16 +1316,12 @@ function captureResponseEntityBody(
     pull: read,
     async cancel(reason) {
       output = undefined;
-      if (
-        hasSseCompletionSentinel({
-          chunks,
-          contentType: response.headers.get('content-type'),
-          protocol,
-        })
-      ) {
+      if (hasTerminalEvent()) {
         void read();
       } else {
-        reject(reason);
+        reject(
+          reason ?? new DOMException('Response stream cancelled', 'AbortError'),
+        );
         await reader.cancel(reason);
       }
     },
@@ -1307,6 +1334,7 @@ function captureResponseEntityBody(
       headers: response.headers,
     }),
     responseBody,
+    hasTerminalEvent,
   };
 }
 
@@ -1367,14 +1395,22 @@ function hasSseCompletionSentinel({
   }
   try {
     const body = concatChunks(chunks);
-    if (protocol === 'messages') {
-      validateMessageStream(body);
-      return true;
-    }
     return takeCompleteSseRecords(
       new TextDecoder().decode(body),
       true,
-    ).records.some(({ value }) => getSseRecordData(value) === '[DONE]');
+    ).records.some(({ value }) => {
+      const data = getSseRecordData(value);
+      if (data === '[DONE]') return protocol !== 'messages';
+      if (protocol === 'chat' || !data) return false;
+      const event = JSON.parse(data);
+      if (protocol === 'messages') return event?.type === 'message_stop';
+      return (
+        event?.response !== undefined &&
+        (event.type === 'response.completed' ||
+          event.type === 'response.incomplete' ||
+          event.type === 'response.failed')
+      );
+    });
   } catch {
     return false;
   }

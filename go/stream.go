@@ -127,39 +127,31 @@ func (s *sseReader) Read(p []byte) (int, error) {
 			}
 			return 0, e
 		}
-		if s.terminal != nil && s.terminal() {
-			// Messages clients may stop reading at message_stop. Validate all
-			// remaining records and OHTTP frames before exposing that event.
-			for {
-				tail, _, err := s.readEvent()
-				if err == io.EOF {
+		if done || (s.terminal != nil && s.terminal()) {
+			// Finish the signed body before exposing the terminal event. Bytes
+			// after [DONE] are signed but are no longer SSE events.
+			for !done {
+				var tail []byte
+				tail, done, e = s.readEvent()
+				if e != nil {
 					break
-				}
-				if err != nil {
-					s.ended = true
-					return 0, err
 				}
 				record = append(record, tail...)
 			}
+			if done && e == nil {
+				var tail []byte
+				tail, e = io.ReadAll(s.reader)
+				record = append(record, tail...)
+			}
 			s.ended = true
+			if e != nil && e != io.EOF {
+				return 0, e
+			}
 			if s.finish != nil {
 				if err := s.finish(); err != nil {
 					return 0, err
 				}
 			}
-		} else if done {
-			// Keep trailing bytes without interpreting more events, and
-			// authenticate the complete response before exposing completion.
-			var tail []byte
-			tail, e = io.ReadAll(s.reader)
-			if e == nil && s.finish != nil {
-				e = s.finish()
-			}
-			s.ended = true
-			if e != nil {
-				return 0, e
-			}
-			record = append(record, tail...)
 		}
 		s.pending = record
 	}

@@ -121,7 +121,7 @@ ai := openai.NewClient(
 ```
 
 Both `ai.Chat.Completions.New` and `NewStreaming` use the verified transport.
-Consume the stream to completion, check `stream.Err()`, close it, then call
+Read to the end or stop at the terminal event, check `stream.Err()`, close the stream, then call
 `client.VerifyResponse(ctx, completionID)`. Output shown before verification
 succeeds is not yet signature-verified. Close an abandoned stream to cancel its
 request; incomplete or failed streams are not registered for verification.

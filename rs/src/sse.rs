@@ -115,7 +115,7 @@ pub(crate) struct SseStream {
     first: bool,
     done: bool,
     id: Option<String>,
-    message_stopped: bool,
+    terminal_event_seen: bool,
 }
 
 impl SseStream {
@@ -125,7 +125,7 @@ impl SseStream {
             first: true,
             done: false,
             id: None,
-            message_stopped: false,
+            terminal_event_seen: false,
         }
     }
 
@@ -185,7 +185,7 @@ impl SseStream {
             SseMode::DecryptOnly => return Ok(()),
             SseMode::Messages => {
                 let kind = body["type"].as_str();
-                if self.message_stopped
+                if self.terminal_event_seen
                     || kind.is_none_or(str::is_empty)
                     || kind == Some("error")
                     || event.is_some_and(|name| Some(name) != kind)
@@ -193,7 +193,7 @@ impl SseStream {
                     return Err(invalid_response().into());
                 }
                 if kind == Some("message_stop") {
-                    self.message_stopped = true;
+                    self.terminal_event_seen = true;
                 }
                 if kind != Some("message_start") {
                     return Ok(());
@@ -217,6 +217,12 @@ impl SseStream {
                     let Some(response) = body.get("response") else {
                         return Ok(());
                     };
+                    if matches!(
+                        body["type"].as_str(),
+                        Some("response.completed" | "response.incomplete" | "response.failed")
+                    ) {
+                        self.terminal_event_seen = true;
+                    }
                     response
                 }
             }
@@ -236,11 +242,11 @@ impl SseStream {
     }
 
     pub(crate) fn is_terminal(&self) -> bool {
-        self.done || self.message_stopped
+        self.done || self.terminal_event_seen
     }
 
     pub(crate) fn finish(self) -> Result<String, InferenceError> {
-        if self.mode == SseMode::Messages && !self.message_stopped {
+        if self.mode == SseMode::Messages && !self.terminal_event_seen {
             return Err(invalid_response().into());
         }
         Ok(self.id.ok_or_else(invalid_response)?)

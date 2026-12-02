@@ -212,6 +212,21 @@ function fixtureId(id: string, requestNumber: number): string {
   return requestNumber === 1 ? id : `${id}-${requestNumber}`;
 }
 
+function chunkedBody(
+  bytes: Uint8Array,
+  signal: AbortSignal,
+): ReadableStream<Uint8Array> {
+  let offset = 0;
+  return new ReadableStream({
+    pull(controller) {
+      signal.throwIfAborted();
+      if (offset >= bytes.length) return controller.close();
+      controller.enqueue(bytes.subarray(offset, offset + 7));
+      offset += 7;
+    },
+  });
+}
+
 function streamResponse(events: readonly string[]): Response {
   const encoder = new TextEncoder();
   let index = 0;
@@ -5573,23 +5588,14 @@ describe('Responses API', () => {
           : tamper
             ? Buffer.from(raw.toString().replace('Original', 'Tampered'))
             : raw;
-        return new Response(
-          new ReadableStream({
-            start(controller) {
-              for (let i = 0; i < visible.length; i += 7)
-                controller.enqueue(visible.subarray(i, i + 7));
-              controller.close();
-            },
-          }),
-          {
-            status,
-            headers: {
-              'content-type': streaming
-                ? 'text/event-stream'
-                : 'application/json',
-            },
+        return new Response(chunkedBody(visible, request.signal), {
+          status,
+          headers: {
+            'content-type': streaming
+              ? 'text/event-stream'
+              : 'application/json',
           },
-        );
+        });
       }
       if (url.pathname === '/v1/signature/resp_fixture') {
         signatureCalls++;
@@ -5787,8 +5793,9 @@ describe('Responses API', () => {
   const responseCreated =
     'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_fixture","status":"in_progress"}}\n\n';
   test.each([
+    { name: 'normal EOF', ending: '', valid: true },
     {
-      name: 'completed at EOF',
+      name: 'completed without DONE',
       ending:
         'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_fixture","status":"completed"}}\n\n',
       valid: true,
@@ -5825,31 +5832,34 @@ describe('Responses API', () => {
   ])('Responses stream contract: $name', async ({ ending, valid }) => {
     const fixture = responsesGateway({
       streaming: true,
-      rawBody: Buffer.from(responseCreated + ending),
+      rawBody: Buffer.from(
+        `${responseCreated}${ending}: ${'signed tail '.repeat(8)}\n\n`,
+      ),
     });
     jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
     const client = new InferenceClient({
       ...inferenceClientOptions(fixture.gateway),
       e2ee: false,
     });
-    let body: Buffer | undefined;
-    try {
-      const response = await client.fetch(
-        `${baseUrl}responses`,
-        chatRequest({ input: 'Hello', stream: true }),
-      );
-      body = Buffer.from(await response.arrayBuffer());
-    } catch (error) {
-      if (valid) throw error;
-      expect(error).toBeInstanceOf(ApiError);
-    }
     if (valid) {
-      expect(body).toEqual(fixture.raw);
+      const stream = await client.responses.create({
+        model,
+        input: 'Hello',
+        stream: true,
+      });
+      for await (const event of stream) {
+        if (event.type !== 'response.created') break;
+      }
       await expect(
         client.verifyResponse('resp_fixture'),
       ).resolves.toMatchObject({ signatureKind: 'gateway' });
       expect(fixture.signatureCalls()).toBe(1);
     } else {
+      const response = await client.fetch(
+        `${baseUrl}responses`,
+        chatRequest({ input: 'Hello', stream: true }),
+      );
+      await response.arrayBuffer();
       await expect(
         client.verifyResponse('resp_fixture'),
       ).rejects.toBeInstanceOf(ApiError);
@@ -5971,23 +5981,14 @@ describe('Messages API', () => {
           : tamper
             ? Buffer.from(raw.toString().replace('Hello', 'Altered'))
             : raw;
-        return new Response(
-          new ReadableStream({
-            start(controller) {
-              for (let i = 0; i < visible.length; i += 7)
-                controller.enqueue(visible.subarray(i, i + 7));
-              controller.close();
-            },
-          }),
-          {
-            status,
-            headers: {
-              'content-type': streaming
-                ? 'text/event-stream'
-                : 'application/json',
-            },
+        return new Response(chunkedBody(visible, request.signal), {
+          status,
+          headers: {
+            'content-type': streaming
+              ? 'text/event-stream'
+              : 'application/json',
           },
-        );
+        });
       }
       if (url.pathname === '/v1/signature/msg_fixture') {
         signatureCalls++;
@@ -6212,7 +6213,10 @@ describe('Messages API', () => {
         max_tokens: 128,
         stream: true,
       });
-      for await (const event of stream) events.push(event);
+      for await (const event of stream) {
+        events.push(event);
+        if (event.type === 'message_stop') break;
+      }
       expect(events.map((event) => event.type)).toContain(
         'content_block_delta',
       );
@@ -6487,14 +6491,23 @@ describe('Messages API', () => {
       ...inferenceClientOptions(fixture.gateway),
       e2ee: false,
     });
-    const response = await client.fetch(
-      `${baseUrl}messages`,
-      chatRequest({ stream: true }),
+    const controller = new AbortController();
+    const stream = await client.messages.create(
+      {
+        model,
+        messages: [{ role: 'user', content: 'Hello' }],
+        max_tokens: 16,
+        stream: true,
+      },
+      { signal: controller.signal },
     );
-    if (response.body === null) throw new Error('missing stream');
-    const reader = response.body.getReader();
-    await reader.read();
-    await reader.cancel();
+    for await (const event of stream) {
+      if (event.type === 'message_start') {
+        controller.abort();
+        break;
+      }
+    }
+    expect(fixture.requests[0].signal.aborted).toBe(true);
     await expect(client.verifyResponse('msg_fixture')).rejects.toBeDefined();
     expect(fixture.signatureCalls()).toBe(0);
   });

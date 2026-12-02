@@ -26,11 +26,13 @@ Construct it with `new(api_key: impl Into<Option<String>>)` or
 | `clear_response_cache().await` | `()` | Clear captured request/response bytes and cached receipt results across all clones; preserve attestation sessions. |
 
 `InferenceResponse` exposes `status`, `headers`, and `body: ByteStream`. Use
-`bytes()` or `json()` for a buffered response. For streaming, read through the
-terminal event or EOF before verifying the receipt. Non-2xx responses pass through `send`; `chat_completions`, `create_response`, and `create_message`
-turn them into `ApiError::HttpStatus`.
+`bytes()` or `json()` for a buffered response. Non-2xx responses pass through `send`.
+`chat_completions`, `create_response`, and `create_message` turn them into `ApiError::HttpStatus`.
 
-After a valid response ID, Chat and Responses streams can end with `[DONE]` or normal EOF.
+Call `verify_response(id)` after reading a stream to the end or closing it at its terminal event.
+Chat uses `[DONE]`, Messages uses `message_stop`, and Responses uses
+`response.completed`, `response.incomplete`, `response.failed`, or `[DONE]`.
+Chat and Responses also accept normal EOF after a valid response ID.
 
 For `ProviderTee` receipts, `attestations` contains all verified reports sharing the selected signer.
 The deprecated `Model` variant holds the report selected for the request key.

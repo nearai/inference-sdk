@@ -69,7 +69,7 @@ manager, call `await client.aclose()` when finished.
    verify its signature. The client retains the exact request and response bytes
    and preflight evidence automatically, including encrypted bytes when E2EE is
    enabled. Applications do not need to capture those bytes themselves.
-3. **For streaming:** consume the entire stream before calling `verify_response()`.
+3. **For streaming:** read to the end or close at the terminal event before calling `verify_response()`.
    Content displayed before that call succeeds is not yet signature-verified.
    See the [streaming example](https://github.com/nearai/inference-sdk/blob/main/py/docs/verification-guide.md#verified-chat-client).
 

@@ -959,32 +959,35 @@ class _CapturedResponseStream(httpx.AsyncByteStream):
                     raise _invalid_completion_id()
                 self._done = True
                 return
-            elif self._messages and data:
-                try:
-                    value = parse_sse_json(data)
-                    if value.get('type') == 'message_stop':
+            if not data or (
+                self._registered and not (self._messages or self._responses)
+            ):
+                continue
+            try:
+                value = parse_sse_json(data)
+                if self._messages:
+                    kind = value.get('type')
+                    if kind == 'message_stop':
                         self._done = True
-                    if value.get('type') == 'message_start' and not self._registered:
-                        self._register(
-                            CompletionResponseIdSchema.model_validate(
-                                value.get('message')
-                            ).id
-                        )
-                        self._registered = True
-                except (ValueError, ValidationError, AttributeError):
+                    if kind != 'message_start':
+                        continue
+                    value = value.get('message')
+                elif self._responses:
+                    kind = value.get('type')
+                    value = value.get('response')
+                    if value is not None and kind in (
+                        'response.completed',
+                        'response.incomplete',
+                        'response.failed',
+                    ):
+                        self._done = True
+                if self._registered:
                     continue
-            elif data and not self._registered:
-                try:
-                    value = parse_sse_json(data)
-                    if self._responses:
-                        value = (
-                            value.get('response') if isinstance(value, dict) else None
-                        )
-                    completion_id = CompletionResponseIdSchema.model_validate(value).id
-                except (ValueError, ValidationError):
-                    continue
-                self._register(completion_id)
-                self._registered = True
+                completion_id = CompletionResponseIdSchema.model_validate(value).id
+            except (ValueError, AttributeError):
+                continue
+            self._register(completion_id)
+            self._registered = True
 
     def _complete(self) -> None:
         if self._response_body.done():
@@ -1023,9 +1026,7 @@ class _CapturedResponseStream(httpx.AsyncByteStream):
             return
         if not self._response_body.done():
             if self._done:
-                # OpenAI stops exposing events at [DONE]. Retain any trailing
-                # wire bytes without delaying presentation of the completed
-                # stream. Only verify_response waits for this tail.
+                # Verification includes the signed bytes after the terminal event.
                 self._drain_task = asyncio.create_task(self._drain())
                 self._client._drains.add(self._drain_task)
                 self._drain_task.add_done_callback(self._client._drains.discard)

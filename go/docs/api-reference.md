@@ -70,8 +70,10 @@ this ordering automatically.
 
 See [lifecycle](#clients-and-lifecycle) for cancellation and retention behavior.
 
-Consume the stream before calling `VerifyResponse`. After a valid response ID, Chat and Responses
-streams can end with `[DONE]` or normal EOF. Messages require `message_stop`.
+Call `VerifyResponse(ctx, id)` after reading a stream to the end or closing it at its terminal event.
+Chat uses `[DONE]`, Messages uses `message_stop`, and Responses uses
+`response.completed`, `response.incomplete`, `response.failed`, or `[DONE]`.
+Chat and Responses also accept normal EOF after a valid response ID.
 
 ## System One decisions
 

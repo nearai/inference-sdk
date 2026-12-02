@@ -300,8 +300,8 @@ Responses receipts must have `signature_kind: gateway`: they authenticate the
 Gateway's exact request/response bytes, not a model signature over the final
 Responses object. Receipt persistence is best-effort. A successful inference can
 still have an unavailable receipt; retry receipt lookup when appropriate without
-repeating inference. Consume the entire SSE stream before verifying its nested
-`event.response.id`; output item IDs are not receipt IDs.
+repeating inference. For streams, verify `event.response.id` after reading to EOF
+or closing at a terminal event.
 
 Field-level E2EE and Direct Responses are rejected before network I/O. OHTTP is
 supported with Ed25519. Provider `reasoning.encrypted_content` is passed through

@@ -66,7 +66,7 @@ and pins subsequent requests to that identity.
    verify the completion signature against the exact request and response bytes
    and the evidence retained for that request. Receiving a completion does not
    automatically verify its signature.
-3. **For streaming:** consume the entire stream before calling `verifyResponse()`.
+3. **For streaming:** read to the end or close at the terminal event before calling `verifyResponse()`.
    Any output displayed before that call succeeds is not yet signature-verified.
    See the [streaming example](./docs/verification-guide.md#stream-an-e2ee-completion).
 

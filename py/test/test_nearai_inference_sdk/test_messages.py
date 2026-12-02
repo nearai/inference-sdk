@@ -119,6 +119,8 @@ async def test_messages_wire_receipts(
     gateway = MessagesGateway(
         streaming=streaming, ohttp=ohttp, signing_algo=signing_algo
     )
+    if streaming:
+        gateway.raw += b': signed trailing bytes\n\n'
     if ohttp:
         gateway.metadata = {'providerType': 'openai', 'attestationSupported': False}
     gateway.install(monkeypatch)
@@ -157,7 +159,12 @@ async def test_messages_wire_receipts(
                 model=MODEL, messages=input_items, max_tokens=128, stream=streaming
             )
             if streaming:
-                events = [event async for event in result]
+                events = []
+                async with result:
+                    async for event in result:
+                        events.append(event)
+                        if event.type == 'message_stop':
+                            break
                 assert events[0].message.id == 'msg_fixture'
                 assert events[-1].type == 'message_stop'
                 assert any(event.type == 'content_block_delta' for event in events)

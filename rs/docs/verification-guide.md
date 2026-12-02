@@ -220,7 +220,7 @@ client.verify_response(id).await?;
 ```
 
 For streaming, use `message_request(body)` with `"stream": true`, then `send()`
-and consume `response.body` to completion. Set custom Anthropic headers on the
+and read through `message_stop`. Set custom Anthropic headers on the
 request before sending. See the [example](../../examples/example-rs/src/gateway/messages.rs).
 
 ## Responses API
@@ -236,8 +236,8 @@ Responses receipts must have `signature_kind: gateway`: they authenticate the
 Gateway's exact request/response bytes, not a model signature over the final
 Responses object. Receipt persistence is best-effort. A successful inference can
 still have an unavailable receipt; retry receipt lookup when appropriate without
-repeating inference. Consume the entire SSE stream before verifying its nested
-`event.response.id`; output item IDs are not receipt IDs.
+repeating inference. For streams, verify `event.response.id` after reading to EOF
+or closing at a terminal event.
 
 Field-level E2EE and Direct Responses are rejected before network I/O. OHTTP is
 supported with Ed25519. Provider `reasoning.encrypted_content` is passed through
@@ -254,8 +254,7 @@ let receipt = client.verify_response(id).await?;
 ```
 
 For SSE, build `response_request(json!({ ... , "stream": true }))`, pass it to
-`send`, and consume `InferenceResponse.body` to EOF. It contains original SSE
-bytes; an application SSE decoder can read the nested response ID.
+`send`, and decode the nested response ID from the SSE events in `InferenceResponse.body`.
 
 ## Recommended flow
 

@@ -137,10 +137,12 @@ keep the existing dependencies. Standalone HTTP APIs continue to use HTTPX types
 
 Each access returns a new, non-owning adapter. Closing an adapter or its external
 SDK client does not close the owner or discard receipts. Keep the owner open
-while sending requests and verifying responses, and consume streams completely
-before calling `verify_response()`.
+while sending requests and verifying responses.
 
-After a valid response ID, Chat and Responses streams can end with `[DONE]` or normal EOF.
+Call `verify_response(id)` after reading a stream to the end or closing it at its terminal event.
+Chat uses `[DONE]`, Messages uses `message_stop`, and Responses uses
+`response.completed`, `response.incomplete`, `response.failed`, or `[DONE]`.
+Chat and Responses also accept normal EOF after a valid response ID.
 
 | `VerifiedCompletionResult` field | Type | Description |
 | --- | --- | --- |

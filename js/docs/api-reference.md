@@ -142,8 +142,10 @@ headers. `e2ee: true`,
 OHTTP also supports Incognito models, protecting the exchange to the Gateway.
 A verified Gateway signature does not establish model TEE execution.
 
-Consume the returned `Response` or stream before awaiting `verifyResponse(id)`.
-After a valid response ID, Chat and Responses streams can end with `[DONE]` or normal EOF.
+Call `verifyResponse(id)` after reading a stream to the end or closing it at its terminal event.
+Chat uses `[DONE]`, Messages uses `message_stop`, and Responses uses
+`response.completed`, `response.incomplete`, `response.failed`, or `[DONE]`.
+Chat and Responses also accept normal EOF after a valid response ID.
 
 Records retain complete request and response bodies until verification succeeds
 or returns a cached non-retryable failure. Verification results remain available

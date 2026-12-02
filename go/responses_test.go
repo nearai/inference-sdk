@@ -114,14 +114,17 @@ func sendResponse(t *testing.T, c *InferenceClient, streaming bool) ([]byte, err
 	if !streaming {
 		return c.CreateResponse(context.Background(), responseInput(false))
 	}
-	body, _ := json.Marshal(responseInput(true))
-	req, _ := http.NewRequest("POST", c.BaseURL()+"responses", bytes.NewReader(body))
-	res, e := c.HTTPClient().Do(req)
+	res, e := openResponseStream(c)
 	if e != nil {
 		return nil, e
 	}
 	defer res.Body.Close()
 	return io.ReadAll(res.Body)
+}
+func openResponseStream(c *InferenceClient) (*http.Response, error) {
+	body, _ := json.Marshal(responseInput(true))
+	req, _ := http.NewRequest("POST", c.BaseURL()+"responses", bytes.NewReader(body))
+	return c.HTTPClient().Do(req)
 }
 func TestResponsesClearResponseCache(t *testing.T) {
 	c, _ := responsesClient(t, false, nil)
@@ -221,7 +224,8 @@ func TestResponsesStreamContract(t *testing.T) {
 		name, ending string
 		valid        bool
 	}{
-		{"completed at EOF", "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"completed\"}}\n\n", true},
+		{"normal EOF", "", true},
+		{"completed without DONE", "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"completed\"}}\n\n", true},
 		{"output limit", "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n", true},
 		{"failed response", "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"failed\"}}}\n\n", true},
 		{"DONE with trailing bytes", "data: [DONE]\n\ndata: not-json\n\n", true},
@@ -230,10 +234,20 @@ func TestResponsesStreamContract(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, fixture := responsesClient(t, true, nil)
-			fixture.raw = []byte(start + tc.ending)
-			body, err := sendResponse(t, client, true)
+			events := []byte(start + tc.ending)
+			fixture.raw = []byte(start + tc.ending + ": signed trailing bytes\n\n")
+			res, err := openResponseStream(client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var reader io.Reader = res.Body
+			if tc.valid && tc.ending != "" {
+				reader = io.LimitReader(reader, int64(len(events)))
+			}
+			body, err := io.ReadAll(reader)
+			res.Body.Close()
 			if tc.valid {
-				if err != nil || !bytes.Equal(body, fixture.raw) {
+				if err != nil || !bytes.HasPrefix(body, events) {
 					t.Fatalf("wire response changed: %s, %v", body, err)
 				}
 				receipt, err := client.VerifyResponse(context.Background(), "resp_fixture")
