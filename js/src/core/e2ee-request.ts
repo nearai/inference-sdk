@@ -30,7 +30,7 @@ import {
 } from './e2ee-chat';
 import {
   createE2eeV4SseTransform,
-  decryptE2eeV4Response,
+  decryptE2eeV4ResponseRaw,
   E2EE_V4_SUPPORTED_ENDPOINTS,
   encryptE2eeV4Request,
 } from './e2ee-v4';
@@ -147,7 +147,7 @@ export async function prepareE2eeV4Request({
   const resolvedPath = resolveV4EndpointPath(
     endpointPath === undefined ? request.url : endpointPath,
   );
-  const value = await decodeChatRequest({ request });
+  const { rawBytes, value } = await readRequestJson({ request });
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw invalidInput({
       field: 'request body',
@@ -159,6 +159,7 @@ export async function prepareE2eeV4Request({
   const clientKeyPair = createE2eeClientKeyPair(modelKey.signingAlgo);
   const encrypted = encryptE2eeV4Request({
     body: value as SecureChatJsonObject,
+    rawBodyBytes: rawBytes,
     endpointPath: resolvedPath,
     modelKey,
     clientKeyPair,
@@ -283,7 +284,7 @@ async function decryptV4Response({
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw invalidResponse();
   }
-  const decrypted = decryptE2eeV4Response({
+  const { rawText } = decryptE2eeV4ResponseRaw({
     body: parsed as SecureChatJsonObject,
     replyKey,
     requestSharedSecret,
@@ -291,21 +292,21 @@ async function decryptV4Response({
     endpointPath,
   });
   headers.set('content-type', 'application/json');
-  return new Response(JSON.stringify(decrypted), {
+  return new Response(rawText, {
     status: response.status,
     statusText: response.statusText,
     headers,
   });
 }
 
-/** Internal Chat body reader shared by the public preparation and client paths. */
-export async function decodeChatRequest({
-  request,
-}: DecodeChatRequestParams): Promise<unknown> {
+async function readRequestJson({ request }: DecodeChatRequestParams): Promise<{
+  readonly rawBytes: Uint8Array;
+  readonly value: unknown;
+}> {
   request.signal.throwIfAborted();
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  const decoder = new TextDecoder();
-  let text = '';
+  const chunks: Uint8Array[] = [];
+  let totalLength = 0;
   try {
     reader = request.clone().body?.getReader();
     if (reader !== undefined) {
@@ -315,11 +316,21 @@ export async function decodeChatRequest({
           signal: request.signal,
         });
         if (chunk.done) break;
-        text += decoder.decode(chunk.value, { stream: true });
+        chunks.push(chunk.value);
+        totalLength += chunk.value.byteLength;
       }
-      text += decoder.decode();
     }
-    return JSON.parse(text);
+    const rawBytes = new Uint8Array(totalLength);
+    let offset = 0;
+    for (const chunk of chunks) {
+      rawBytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    const text = new TextDecoder('utf-8', {
+      fatal: true,
+      ignoreBOM: true,
+    }).decode(rawBytes);
+    return { rawBytes, value: JSON.parse(text) };
   } catch (cause) {
     if (request.signal.aborted) {
       // A cloned stream's cancellation may wait for the other branch. Preserve
@@ -338,6 +349,13 @@ export async function decodeChatRequest({
   } finally {
     reader?.releaseLock();
   }
+}
+
+/** Internal Chat body reader shared by the public preparation and client paths. */
+export async function decodeChatRequest(
+  params: DecodeChatRequestParams,
+): Promise<unknown> {
+  return (await readRequestJson(params)).value;
 }
 
 export function isServerSentEventResponse(response: Response): boolean {

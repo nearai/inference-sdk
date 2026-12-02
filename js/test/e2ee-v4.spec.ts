@@ -922,4 +922,175 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
     );
     expect(await decEmbResp.json()).toEqual(innerEmbResp);
   });
+
+  it('preserves large integers (>2^53) losslessly across request, JSON response, and SSE frames', async () => {
+    const modelKey = {
+      signingAlgo: suite.signing_algo,
+      publicKey: modelPair.publicKey,
+    } as const;
+
+    // 1. Request preservation (raw UTF-8 JSON bytes, including >53-bit seed).
+    const rawImageReq =
+      '{ "prompt" : "draw a cat", "model": "flux-model", "seed": 9007199254740993 }';
+    const preparedImg = await prepareE2eeV4Request({
+      request: new Request('https://example.test/v1/images/generations', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: rawImageReq,
+      }),
+      modelKey,
+    });
+    const wireImg = (await preparedImg.request.json()) as Record<
+      string,
+      unknown
+    >;
+    const imgReplyKey = {
+      signingAlgo: suite.signing_algo,
+      publicKey: preparedImg.request.headers.get('x-client-pub-key') ?? '',
+    } as const;
+    const decImgReq = decryptE2eeBytesWithSharedSecret({
+      ciphertext: wireImg.encrypted_request as string,
+      clientKeyPair: modelPair,
+      field: 'encrypted_request',
+      associatedData: buildE2eeV4RequestAad({
+        replyKey: imgReplyKey,
+        endpointPath: '/v1/images/generations',
+        outerModel: 'flux-model',
+        outerStream: false,
+      }),
+    });
+    const decodedImgReqFrame = decodeE2eeV4RequestFrame(decImgReq.plaintext);
+    expect(new TextDecoder().decode(decodedImgReqFrame.innerJsonBytes)).toBe(
+      rawImageReq,
+    );
+
+    // 2. Non-streaming response preservation (calling text() must keep 9007199254740993).
+    const rawImageResp =
+      '{"id":"img-big-seed","created":1,"seed":9007199254740993,"data":[{"b64_json":"AA=="}]}';
+    const encImgResp = encryptE2eeV4Blob({
+      payload: {},
+      rawPayloadBytes: new TextEncoder().encode(rawImageResp),
+      replyKey: imgReplyKey,
+      requestSharedSecret: decImgReq.sharedSecret,
+      requestNonce: decodedImgReqFrame.requestNonce,
+      responseSalt: nacl.randomBytes(16),
+      endpointPath: '/v1/images/generations',
+      outerStream: false,
+      frameKind: E2EE_V4_FRAME_KIND_RESPONSE,
+      chunkSeq: 0,
+      isFinal: true,
+    });
+    const decImgResp = await preparedImg.decryptResponse(
+      new Response(
+        JSON.stringify({
+          id: 'img-big-seed',
+          encrypted_response: encImgResp,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    expect(await decImgResp.text()).toBe(rawImageResp);
+
+    // 3. Streaming SSE preservation (compact >53-bit int AND multi-line JSON framing).
+    const rawChatReq =
+      '{"model":"test-model","stream":true,"seed":9007199254740993,"messages":[{"role":"user","content":"hi"}]}';
+    const preparedSse = await prepareE2eeChatRequest({
+      request: new Request('https://example.test/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: rawChatReq,
+      }),
+      modelKey,
+      version: 4,
+    });
+    const wireSse = (await preparedSse.request.json()) as Record<
+      string,
+      unknown
+    >;
+    const sseReplyKey = {
+      signingAlgo: suite.signing_algo,
+      publicKey: preparedSse.request.headers.get('x-client-pub-key') ?? '',
+    } as const;
+    const decSseReq = decryptE2eeBytesWithSharedSecret({
+      ciphertext: wireSse.encrypted_request as string,
+      clientKeyPair: modelPair,
+      field: 'encrypted_request',
+      associatedData: buildE2eeV4RequestAad({
+        replyKey: sseReplyKey,
+        endpointPath: '/v1/chat/completions',
+        outerModel: 'test-model',
+        outerStream: true,
+      }),
+    });
+    const decodedSseReqFrame = decodeE2eeV4RequestFrame(decSseReq.plaintext);
+    expect(new TextDecoder().decode(decodedSseReqFrame.innerJsonBytes)).toBe(
+      rawChatReq,
+    );
+
+    const sseSalt = nacl.randomBytes(16);
+    const rawEv0 =
+      '{"id":"chat-big","object":"chat.completion.chunk","seed":9007199254740993,"choices":[{"index":0,"delta":{"content":"a"}}]}';
+    const rawEv1Multiline =
+      '{\n  "id": "chat-big",\n  "seed": 9007199254740995,\n  "choices": [{"index": 0, "delta": {"content": "b"}}]\n}';
+    const ev0Ct = encryptE2eeV4Blob({
+      payload: {},
+      rawPayloadBytes: new TextEncoder().encode(rawEv0),
+      replyKey: sseReplyKey,
+      requestSharedSecret: decSseReq.sharedSecret,
+      requestNonce: decodedSseReqFrame.requestNonce,
+      responseSalt: sseSalt,
+      endpointPath: '/v1/chat/completions',
+      outerStream: true,
+      frameKind: E2EE_V4_FRAME_KIND_STREAM_EVENT,
+      chunkSeq: 0,
+      isFinal: false,
+    });
+    const ev1Ct = encryptE2eeV4Blob({
+      payload: {},
+      rawPayloadBytes: new TextEncoder().encode(rawEv1Multiline),
+      replyKey: sseReplyKey,
+      requestSharedSecret: decSseReq.sharedSecret,
+      requestNonce: decodedSseReqFrame.requestNonce,
+      responseSalt: sseSalt,
+      endpointPath: '/v1/chat/completions',
+      outerStream: true,
+      frameKind: E2EE_V4_FRAME_KIND_STREAM_EVENT,
+      chunkSeq: 1,
+      isFinal: false,
+    });
+    const endCt = encryptE2eeV4Blob({
+      payload: { chunk_count: 2 },
+      replyKey: sseReplyKey,
+      requestSharedSecret: decSseReq.sharedSecret,
+      requestNonce: decodedSseReqFrame.requestNonce,
+      responseSalt: sseSalt,
+      endpointPath: '/v1/chat/completions',
+      outerStream: true,
+      frameKind: E2EE_V4_FRAME_KIND_STREAM_END,
+      chunkSeq: 2,
+      isFinal: true,
+    });
+    const sseWire =
+      `data: ${JSON.stringify({ id: 'chat-big', encrypted_event: ev0Ct })}\n\n` +
+      `data: ${JSON.stringify({ id: 'chat-big', encrypted_event: ev1Ct })}\n\n` +
+      `data: ${JSON.stringify({ id: 'chat-big', encrypted_end: endCt })}\n\n` +
+      'data: [DONE]\n\n';
+    const decSseResp = await preparedSse.decryptResponse(
+      new Response(sseWire, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    );
+    const outSse = await decSseResp.text();
+    const records = outSse
+      .split('\n\n')
+      .filter((r) => r.length > 0)
+      .map((r) =>
+        r
+          .split('\n')
+          .map((line) => line.replace(/^data: /, ''))
+          .join('\n'),
+      );
+    expect(records).toEqual([rawEv0, rawEv1Multiline, '[DONE]']);
+  });
 });

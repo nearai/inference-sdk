@@ -441,6 +441,7 @@ export function decodeE2eeV4ResponseFrame(
 
 export type EncryptE2eeV4RequestParams = {
   readonly body: SecureChatJsonObject;
+  readonly rawBodyBytes?: Uint8Array;
   readonly endpointPath: E2eeV4EndpointPath;
   readonly modelKey: E2eeModelKey;
   readonly clientKeyPair: E2eeClientKeyPair;
@@ -459,6 +460,7 @@ export type EncryptedE2eeV4Request = {
 /** Wrap and encrypt a full request JSON body into an E2EE v4 outer envelope. */
 export function encryptE2eeV4Request({
   body,
+  rawBodyBytes,
   endpointPath,
   modelKey,
   clientKeyPair,
@@ -496,7 +498,7 @@ export function encryptE2eeV4Request({
   const outerStream = supportsStream && rawStream === true;
   const nonce = requestNonce ?? nacl.randomBytes(E2EE_V4_REQUEST_NONCE_BYTES);
   const unixSecs = clientUnixSecs ?? BigInt(Math.floor(Date.now() / 1000));
-  const innerJsonBytes = utf8(JSON.stringify(body));
+  const innerJsonBytes = rawBodyBytes ?? utf8(JSON.stringify(body));
   const frame = encodeE2eeV4RequestFrame({
     clientUnixSecs: unixSecs,
     requestNonce: nonce,
@@ -538,6 +540,7 @@ export function encryptE2eeV4Request({
 
 export type EncryptE2eeV4BlobParams = {
   readonly payload: SecureChatJsonObject;
+  readonly rawPayloadBytes?: Uint8Array;
   readonly replyKey: E2eeModelKey;
   readonly requestSharedSecret: Uint8Array;
   readonly requestNonce: Uint8Array;
@@ -553,6 +556,7 @@ export type EncryptE2eeV4BlobParams = {
 /** Encrypt a v4 response JSON payload using the derived symmetric response key. */
 export function encryptE2eeV4Blob({
   payload,
+  rawPayloadBytes,
   replyKey,
   requestSharedSecret,
   requestNonce,
@@ -580,7 +584,9 @@ export function encryptE2eeV4Blob({
     chunkSeq,
     isFinal,
   });
-  const frame = encodeE2eeV4ResponseFrame(utf8(JSON.stringify(payload)));
+  const frame = encodeE2eeV4ResponseFrame(
+    rawPayloadBytes ?? utf8(JSON.stringify(payload)),
+  );
   const encrypted = encryptE2eeSymmetric({
     signingAlgo: replyKey.signingAlgo,
     key: responseKey,
@@ -705,25 +711,29 @@ export type DecryptE2eeV4ResponseParams = {
   readonly endpointPath: string;
 };
 
+export type DecryptedE2eeV4ResponseRaw = {
+  readonly payload: SecureChatJsonObject;
+  readonly rawText: string;
+};
+
 /**
- * Decrypt a non-streaming E2EE v4 JSON response.
- *
- * Returns exclusively the authenticated inner JSON payload without merging any
- * untrusted outer envelope fields.
+ * Decrypt a non-streaming E2EE v4 JSON response, returning both the validated
+ * object and the exact authenticated UTF-8 JSON text so callers can preserve
+ * large JSON numbers losslessly.
  */
-export function decryptE2eeV4Response({
+export function decryptE2eeV4ResponseRaw({
   body,
   replyKey,
   requestSharedSecret,
   requestNonce,
   endpointPath,
-}: DecryptE2eeV4ResponseParams): SecureChatJsonObject {
+}: DecryptE2eeV4ResponseParams): DecryptedE2eeV4ResponseRaw {
   validateV4OuterEnvelope(body, ['encrypted_response'], false);
   const ciphertext = body.encrypted_response;
   if (typeof ciphertext !== 'string' || ciphertext.length === 0) {
     throw decryptionFailed('encrypted_response');
   }
-  const { payload } = decryptE2eeV4Payload({
+  const { payload, rawText } = decryptE2eeV4Payload({
     ciphertext,
     replyKey,
     requestSharedSecret,
@@ -740,7 +750,27 @@ export function decryptE2eeV4Response({
       throw decryptionFailed('id');
     }
   }
-  return payload;
+  return { payload, rawText };
+}
+
+/**
+ * Decrypt a non-streaming E2EE v4 JSON response.
+ *
+ * Returns exclusively the authenticated inner JSON payload without merging any
+ * untrusted outer envelope fields.
+ */
+export function decryptE2eeV4Response(
+  params: DecryptE2eeV4ResponseParams,
+): SecureChatJsonObject {
+  return decryptE2eeV4ResponseRaw(params).payload;
+}
+
+function formatSseDataRecord(rawText: string): string {
+  if (!rawText.includes('\n') && !rawText.includes('\r')) {
+    return `data: ${rawText}\n\n`;
+  }
+  const lines = rawText.split(/\r\n|\r|\n/);
+  return `${lines.map((line) => `data: ${line}`).join('\n')}\n\n`;
 }
 
 export type CreateE2eeV4SseTransformParams = {
@@ -838,7 +868,7 @@ export function createE2eeV4SseTransform({
       if (typeof ciphertext !== 'string' || ciphertext.length === 0) {
         throw decryptionFailed('encrypted_event');
       }
-      const { payload, responseSalt } = decryptE2eeV4Payload({
+      const { payload, responseSalt, rawText } = decryptE2eeV4Payload({
         ciphertext,
         replyKey,
         requestSharedSecret,
@@ -867,7 +897,7 @@ export function createE2eeV4SseTransform({
         }
       }
       chunkSeq += 1;
-      return `data: ${JSON.stringify(payload)}\n\n`;
+      return formatSseDataRecord(rawText);
     }
 
     if (hasEnd) {
