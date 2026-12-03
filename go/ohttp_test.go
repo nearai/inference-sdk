@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/http/httptrace"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -128,65 +129,55 @@ func TestOHTTPDoesNotReplayAfterConnectionFailure(t *testing.T) {
 }
 
 func TestOHTTPWireRoundtripAndFinalAuthentication(t *testing.T) {
+	pub, priv, err := hpke.KEM_X25519_HKDF_SHA256.Scheme().GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubBytes, _ := pub.MarshalBinary()
+	config := append([]byte{1, 0, 32}, pubBytes...)
+	config = append(config, 0, 4, 0, 1, 0, 1)
+
+	bodyFaults := []string{"corrupt final", "omit final", "truncate", "wrong length", "bad padding"}
+	emptyFaults := []string{"corrupt final", "omit final", "truncate", "bad padding"}
 	for _, framing := range []byte{1, 3} {
 		for _, scenario := range []struct {
 			name, method  string
 			encoding      string
-			path          string
+			path, fixture string
 			status        int
 			length        string
 			empty         bool
 			informational int
+			faults        []string
 		}{
-			{name: "stream", method: "POST", status: 200},
+			{name: "stream", method: "POST", status: 200, faults: bodyFaults},
 			{name: "gzip", method: "POST", status: 200, encoding: "gzip"},
 			{name: "brotli", method: "POST", status: 200, encoding: "br"},
-			{name: "responses", method: "POST", status: 200, path: "/v1/responses"},
-			{name: "messages", method: "POST", status: 200, path: "/v1/messages"},
-			{name: "fixed-length", method: "POST", status: 200, length: "48"},
+			{name: "responses", method: "POST", status: 200, path: "/v1/responses", fixture: "testdata/responses/response.sse"},
+			{name: "messages", method: "POST", status: 200, path: "/v1/messages", fixture: "testdata/messages/message.sse"},
+			{name: "fixed-length", method: "POST", status: 200, length: "48", faults: bodyFaults},
 			{name: "32 informational", method: "POST", status: 200, informational: 32},
 			{name: "33 informational", method: "POST", status: 200, informational: 33},
-			{name: "head", method: "HEAD", status: 200, length: "999", empty: true},
-			{name: "204", method: "GET", status: 204, empty: true},
-			{name: "205", method: "GET", status: 205, empty: true},
-			{name: "304", method: "GET", status: 304, length: "999", empty: true},
-			{name: "content-length-zero", method: "GET", status: 200, length: "0", empty: true},
-			{name: "empty-without-content-length", method: "GET", status: 200, empty: true},
+			{name: "head", method: "HEAD", status: 200, length: "999", empty: true, faults: emptyFaults},
+			{name: "204", method: "GET", status: 204, empty: true, faults: []string{"corrupt final"}},
+			{name: "205", method: "GET", status: 205, empty: true, faults: []string{"corrupt final"}},
+			{name: "304", method: "GET", status: 304, length: "999", empty: true, faults: []string{"corrupt final"}},
+			{name: "content-length-zero", method: "GET", status: 200, length: "0", empty: true, faults: emptyFaults},
+			{name: "empty-without-content-length", method: "GET", status: 200, empty: true, faults: emptyFaults},
 		} {
-			for _, variant := range []string{"ok", "corrupt final", "omit final", "truncate", "wrong length", "bad padding"} {
-				if scenario.encoding != "" && variant != "ok" {
-					continue
-				}
-				if scenario.informational > 0 && variant != "ok" {
-					continue
-				}
-				if scenario.empty && variant == "wrong length" {
-					continue
-				}
-				t.Run(itoa(int(framing))+"/"+scenario.name+"/"+variant, func(t *testing.T) {
+			for _, variant := range append([]string{"ok"}, scenario.faults...) {
+				t.Run(strconv.Itoa(int(framing))+"/"+scenario.name+"/"+variant, func(t *testing.T) {
 					path := scenario.path
 					if path == "" {
 						path = "/v1/chat/completions"
 					}
-					pub, priv, e := hpke.KEM_X25519_HKDF_SHA256.Scheme().GenerateKeyPair()
-					if e != nil {
-						t.Fatal(e)
-					}
-					pubBytes, _ := pub.MarshalBinary()
-					config := append([]byte{1, 0, 32}, pubBytes...)
-					config = append(config, 0, 4, 0, 1, 0, 1)
 					reply := []byte("data: {\"id\":\"test\",\"choices\":[]}\n\ndata: [DONE]\n\n")
-					if scenario.name == "responses" {
-						reply, e = os.ReadFile("testdata/responses/response.sse")
-						if e != nil {
-							t.Fatal(e)
+					if scenario.fixture != "" {
+						data, err := os.ReadFile(scenario.fixture)
+						if err != nil {
+							t.Fatal(err)
 						}
-					}
-					if scenario.name == "messages" {
-						reply, e = os.ReadFile("testdata/messages/message.sse")
-						if e != nil {
-							t.Fatal(e)
-						}
+						reply = data
 					}
 					if scenario.empty {
 						reply = nil

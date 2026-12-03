@@ -34,7 +34,10 @@ export type {
   DirectAttestationVerificationResult,
   VerifyDirectModelResponseParams,
 } from './types/direct-inference-client';
-export { prepareE2eeChatRequest } from './core/e2ee-request';
+export {
+  prepareE2eeChatRequest,
+  prepareE2eeV4Request,
+} from './core/e2ee-request';
 export { verifyOhttpKeyConfig } from './core/ohttp-attestation';
 export { createOhttpFetch } from './core/ohttp-fetch';
 export type {
@@ -44,7 +47,10 @@ export type {
 } from './types/ohttp';
 export type {
   E2eeModelKey,
+  E2eeV4EndpointPath,
+  E2eeVersion,
   PrepareE2eeChatRequestParams,
+  PrepareE2eeV4RequestParams,
   PreparedE2eeChatRequest,
 } from './types/e2ee';
 export type {

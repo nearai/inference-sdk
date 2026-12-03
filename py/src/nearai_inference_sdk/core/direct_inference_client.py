@@ -12,7 +12,7 @@ from ..types.direct import (
     VerifiedDirectCompletionResult,
     VerifiedDirectModelAttestation,
 )
-from ..types.e2ee import E2eeModelKey
+from ..types.e2ee import E2eeModelKey, E2eeVersion
 from ..types.inference_client import DeploymentPolicy, ModelVerificationOptions
 from ..utils.common import hex_to_bytes
 from ..utils.errors import verification_failure
@@ -67,6 +67,7 @@ class DirectInferenceClient(
         api_key: str | None = None,
         headers: Mapping[str, str] | None = None,
         e2ee: bool = False,
+        e2ee_version: E2eeVersion = 3,
         ohttp: bool = False,
         signing_algo: SigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
@@ -79,6 +80,7 @@ class DirectInferenceClient(
             base_url=base_url,
             headers=headers,
             e2ee=e2ee,
+            e2ee_version=e2ee_version,
             ohttp=ohttp,
             signing_algo=signing_algo,
             attestation_cache_time_to_live_ms=attestation_cache_time_to_live_ms,

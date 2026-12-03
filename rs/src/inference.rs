@@ -1,7 +1,7 @@
 //! Verified Gateway Chat, shared admission checks, and exact-byte receipts.
 use crate::*;
 use crate::{
-    e2ee::{decode_request, decrypt_response, invalid_response, remove_e2ee_headers},
+    e2ee::{decode_request, decrypt_response_ctx, invalid_response, remove_e2ee_headers},
     errors::protocol,
 };
 use futures_util::{
@@ -78,6 +78,7 @@ pub struct InferenceClientOptions {
     pub base_url: String,
     pub headers: HeaderMap,
     pub e2ee: bool,
+    pub e2ee_version: E2eeVersion,
     pub ohttp: bool,
     pub signing_algo: SigningAlgo,
     pub attestation_cache_ttl: Duration,
@@ -93,6 +94,7 @@ impl Default for InferenceClientOptions {
             base_url: DEFAULT_NEAR_AI_CLOUD_BASE_URL.into(),
             headers: HeaderMap::new(),
             e2ee: false,
+            e2ee_version: E2eeVersion::V3,
             ohttp: false,
             signing_algo: SigningAlgo::Ed25519,
             attestation_cache_ttl: Duration::from_secs(3600),
@@ -591,16 +593,17 @@ impl InferenceClient {
         headers.remove("transfer-encoding");
         headers.remove("trailer");
         *request.headers_mut() = headers;
-        let key = if options.e2ee {
+        let enc_ctx = if options.e2ee {
             let model_key = session.model_key().ok_or_else(|| {
                 protocol(
                     "policy.model_attestation_required",
                     "E2EE requires model evidence",
                 )
             })?;
-            let prepared = prepare_e2ee_chat_request(request, &model_key)?;
+            let prepared =
+                prepare_e2ee_chat_request_with_version(request, &model_key, options.e2ee_version)?;
             request = prepared.request;
-            Some(prepared.key)
+            Some(prepared.ctx)
         } else {
             remove_e2ee_headers(request.headers_mut());
             request
@@ -644,11 +647,18 @@ impl InferenceClient {
         if !response.status.is_success() {
             return Ok(response);
         }
-        let streaming = response
+        let media_type = response
             .headers
             .get("content-type")
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|s| s.to_ascii_lowercase().starts_with("text/event-stream"));
+            .map(|s| {
+                s.split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase()
+            });
+        let streaming = media_type.as_deref() == Some("text/event-stream");
         let mut headers = response.headers;
         for name in [
             "content-length",
@@ -663,6 +673,20 @@ impl InferenceClient {
             headers.remove(name);
         }
         let mut source = response.body;
+        if let Some(v4_ctx) = enc_ctx.as_ref().and_then(|c| c.v4.as_ref()) {
+            let valid_ct = if v4_ctx.outer_stream {
+                streaming
+            } else {
+                !streaming && media_type.as_deref() == Some("application/json")
+            };
+            if !valid_ct {
+                return Err(crate::errors::protocol(
+                    "e2ee.decryption_failed",
+                    "response content type does not match request stream mode",
+                )
+                .into());
+            }
+        }
         let owner = self.clone();
         let stream = async_stream::try_stream! {
             let mut wire = Vec::new();
@@ -680,28 +704,39 @@ impl InferenceClient {
                 wire.extend_from_slice(&chunk);
                 if streaming {
                     for record in decoder.push(&chunk, false) {
-                        yield bytes::Bytes::from(events.transform(record, key.as_ref())?);
+                        let out = events.transform(record, enc_ctx.as_ref())?;
+                        if !out.is_empty() {
+                            yield bytes::Bytes::from(out);
+                        }
                     }
                 }
             }
             if streaming {
                 for record in decoder.push(&[], true) {
-                    yield bytes::Bytes::from(events.transform(record, key.as_ref())?);
+                    let out = events.transform(record, enc_ctx.as_ref())?;
+                    if !out.is_empty() {
+                        yield bytes::Bytes::from(out);
+                    }
                 }
-                let id = events.finish()?;
+                let is_v4 = enc_ctx.as_ref().is_some_and(|c| c.v4.is_some());
+                let emit_done = events.pending_done(is_v4);
+                let id = events.finish(is_v4)?;
                 owner.register(id, request_body, wire, session, gateway_only, generation).await?;
+                if emit_done {
+                    yield bytes::Bytes::from_static(b"data: [DONE]\n\n");
+                }
             } else {
                 let mut value: Value = serde_json::from_slice(&wire).map_err(|_| invalid_response())?;
+                if let Some(ctx) = enc_ctx.as_ref() {
+                    decrypt_response_ctx(&mut value, ctx, false)?;
+                }
                 let id = value
                     .get("id")
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(invalid_response)?
                     .to_owned();
-                if let Some(key) = key.as_ref() {
-                    decrypt_response(&mut value, key, false)?;
-                }
-                let body = if key.is_some() {
+                let body = if enc_ctx.is_some() {
                     value.to_string().into_bytes()
                 } else {
                     wire.clone()

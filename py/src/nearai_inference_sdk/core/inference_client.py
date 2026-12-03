@@ -25,7 +25,7 @@ from ..types.cloud_api import (
     NO_ALIASING_HEADER,
     FetchedGatewayAttestation,
 )
-from ..types.e2ee import E2eeModelKey
+from ..types.e2ee import E2eeModelKey, E2eeVersion
 from ..types.inference_client import (
     AttestationVerificationResult,
     DeploymentPolicy,
@@ -136,6 +136,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         base_url: str = DEFAULT_NEAR_AI_CLOUD_BASE_URL,
         headers: Mapping[str, str] | None = None,
         e2ee: bool = False,
+        e2ee_version: E2eeVersion = 3,
         ohttp: bool = False,
         signing_algo: SigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
@@ -172,8 +173,19 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         if api_key is not None:
             self._headers['authorization'] = f'Bearer {api_key}'
             self._headers.pop('api-key', None)
+        if type(e2ee_version) is not int or e2ee_version not in (3, 4):
+            raise api_failure(
+                'api.invalid_input',
+                {
+                    'field': 'e2ee_version',
+                    'reason': 'unsupported_value',
+                    'expected': '3 or 4',
+                    'actual': str(e2ee_version),
+                },
+            )
         self._signing_algo: SigningAlgo = signing_algo
         self._e2ee = e2ee
+        self._e2ee_version: E2eeVersion = e2ee_version
         self._ohttp = ohttp
         self._attestation_ttl = attestation_cache_time_to_live_ms / 1000
         self._response_ttl = response_cache_time_to_live_ms / 1000
@@ -325,7 +337,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             if session.model_key is None:
                 raise verification_failure('policy.model_attestation_required')
             prepared = await prepare_e2ee_chat_request(
-                prepared_request, session.model_key
+                prepared_request, session.model_key, version=self._e2ee_version
             )
             prepared_request = prepared.request
         else:
@@ -367,7 +379,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             if not is_server_sent_event_response(response):
                 decrypted = await prepared.decrypt_response(response)
                 body = response.content
-                register(_json_completion_id(body))
+                register(_json_completion_id(decrypted.content))
                 response_body.set_result(body)
                 return decrypted
             wire = _WireStream(response)
@@ -392,6 +404,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                 wire=wire,
                 responses=responses,
                 messages=messages,
+                skip_wire_sse_validation=(wire is not None and self._e2ee_version == 4),
             ),
             extensions=response.extensions,
             request=prepared_request,
@@ -657,6 +670,7 @@ class InferenceClient(
         base_url: str = DEFAULT_NEAR_AI_CLOUD_BASE_URL,
         headers: Mapping[str, str] | None = None,
         e2ee: bool = False,
+        e2ee_version: E2eeVersion = 3,
         ohttp: bool = False,
         signing_algo: SigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
@@ -670,6 +684,7 @@ class InferenceClient(
             base_url=base_url,
             headers=headers,
             e2ee=e2ee,
+            e2ee_version=e2ee_version,
             ohttp=ohttp,
             signing_algo=signing_algo,
             attestation_cache_time_to_live_ms=attestation_cache_time_to_live_ms,
@@ -904,6 +919,7 @@ class _CapturedResponseStream(httpx.AsyncByteStream):
         wire: _WireStream | None = None,
         responses: bool = False,
         messages: bool = False,
+        skip_wire_sse_validation: bool = False,
     ) -> None:
         self._response = response
         self._response_body = response_body
@@ -911,6 +927,7 @@ class _CapturedResponseStream(httpx.AsyncByteStream):
         self._client = client
         self._responses = responses
         self._messages = messages
+        self._skip_wire_sse_validation = skip_wire_sse_validation
         self._wire = wire
         self._chunks: list[bytes] = [] if wire is None else wire.chunks
         self._reader = response.aiter_bytes()
@@ -991,6 +1008,12 @@ class _CapturedResponseStream(httpx.AsyncByteStream):
             return
         body = b''.join(self._chunks)
         if self._streaming:
+            if self._skip_wire_sse_validation:
+                if not self._registered:
+                    raise _invalid_completion_id()
+                self._response_body.set_result(body)
+                self._chunks.clear()
+                return
             completion_id = (
                 _validate_message_stream(body)
                 if self._messages

@@ -77,6 +77,9 @@ func newInferenceClient(o InferenceOptions, direct bool) (*InferenceClient, erro
 	if (o.SigningAlgo != Ed25519 && o.SigningAlgo != ECDSA) || (o.OHTTP && o.SigningAlgo != Ed25519) {
 		return nil, failure("api.invalid_input", nil)
 	}
+	if o.E2EEVersion != 0 && o.E2EEVersion != E2EEVersion3 && o.E2EEVersion != E2EEVersion4 {
+		return nil, failure("api.invalid_input", nil)
+	}
 	a, e := newAPIClient(o.ClientOptions, direct)
 	if e != nil {
 		return nil, e
@@ -503,7 +506,7 @@ func (c *InferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 			cancel()
 			return nil, failure("policy.model_attestation_required", nil)
 		}
-		prepared, e = PrepareE2EEChatRequest(r, E2EEModelKey{c.options.SigningAlgo, s.selected.SigningPublicKey})
+		prepared, e = PrepareE2EEChatRequestWithVersion(r, E2EEModelKey{c.options.SigningAlgo, s.selected.SigningPublicKey}, c.options.E2EEVersion)
 		if e != nil {
 			stop()
 			cancel()
@@ -537,20 +540,23 @@ func (c *InferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return response, nil
 	}
-	streaming := strings.HasPrefix(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream")
+	mediaType := mediaTypeEssence(response.Header.Get("Content-Type"))
+	streaming := mediaType == "text/event-stream"
+	if prepared != nil && prepared.version == E2EEVersion4 {
+		if prepared.v4OuterStream && !streaming {
+			source.Close()
+			return nil, failure("e2ee.decryption_failed", nil)
+		}
+		if !prepared.v4OuterStream && (streaming || mediaType != "application/json") {
+			source.Close()
+			return nil, failure("e2ee.decryption_failed", nil)
+		}
+	}
 	if !streaming {
 		defer source.Close()
 		wire, e := io.ReadAll(source)
 		if e != nil {
 			return nil, e
-		}
-		obj, e := decodeObject(wire)
-		if e != nil {
-			return nil, e
-		}
-		id, ok := obj["id"].(string)
-		if !ok || id == "" {
-			return nil, failure("api.invalid_response", nil)
 		}
 		visible := wire
 		if prepared != nil {
@@ -558,6 +564,14 @@ func (c *InferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 			if e != nil {
 				return nil, e
 			}
+		}
+		obj, e := decodeObject(visible)
+		if e != nil {
+			return nil, e
+		}
+		id, ok := obj["id"].(string)
+		if !ok || id == "" {
+			return nil, failure("api.invalid_response", nil)
 		}
 		if e = c.register(id, body, wire, s, gatewayOnly, generation); e != nil {
 			return nil, e
@@ -641,12 +655,37 @@ func (c *InferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 		finish:   finish,
 	}
 	if prepared != nil {
-		events.decrypt = prepared.transformSSE
+		if prepared.version == E2EEVersion4 {
+			dec, decFinish, getStreamID := prepared.newV4SSEDecryptor()
+			events.observe = nil
+			events.decrypt = dec
+			events.strictTail = true
+			events.finish = func() error {
+				if err := decFinish(); err != nil {
+					return err
+				}
+				streamID := getStreamID()
+				if streamID == "" {
+					return failure("api.invalid_response", nil)
+				}
+				return c.register(streamID, body, capture.body.Bytes(), s, gatewayOnly, generation)
+			}
+		} else {
+			dec, _ := prepared.newSSEDecryptor()
+			events.decrypt = dec
+		}
 	}
 	response.Body = events
 	removeBodyHeaders(response.Header)
 	response.ContentLength = -1
 	return response, nil
+}
+
+func mediaTypeEssence(contentType string) string {
+	if idx := strings.IndexByte(contentType, ';'); idx >= 0 {
+		contentType = contentType[:idx]
+	}
+	return strings.TrimSpace(strings.ToLower(contentType))
 }
 
 type cancelBody struct {
