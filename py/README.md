@@ -139,9 +139,6 @@ can keep their current dependencies and calls.
 - **Standalone E2EE:** `prepare_e2ee_chat_request()` encrypts a raw HTTPX Chat
   request and supplies its JSON/SSE decryptor. Key verification and response
   signature verification remain the application's responsibility.
-- **Direct endpoints (experimental):** `DirectInferenceClient` and
-  `DirectAttestationClient` connect to the model endpoint using standard HTTPS
-  without attested TLS pinning. See the [Direct guide](https://github.com/nearai/inference-sdk/blob/main/py/docs/verification-guide.md#direct-model-endpoints).
 
 ## Documentation
 
@@ -150,10 +147,12 @@ can keep their current dependencies and calls.
 - [API reference](https://github.com/nearai/inference-sdk/blob/main/py/docs/api-reference.md):
   client options, public functions, defaults, and result fields.
 - [Runnable Python examples](https://github.com/nearai/inference-sdk/blob/main/examples/README.md#python-setup):
-  Gateway and direct clients, standalone verification, and OpenAI integration.
+  Gateway clients, standalone verification, and OpenAI integration.
 - [Error handling](https://github.com/nearai/inference-sdk/blob/main/py/docs/verification-guide.md#handle-retrieval-and-verification-errors):
   SDK errors, OpenAI exception wrapping, and receipt-only retries.
 
 ## Development checks
 
-See the [Python Makefile](https://github.com/nearai/inference-sdk/blob/main/py/Makefile) for local checks and the [E2E guide](https://github.com/nearai/inference-sdk/blob/main/e2e/README.md) for live tests.
+From `py/`, run `uv sync` and `make check` for formatting, lint, and deterministic
+unit tests; `uv build` creates the distributions. Live service checks are separate:
+see the [E2E guide](https://github.com/nearai/inference-sdk/blob/main/e2e/README.md).

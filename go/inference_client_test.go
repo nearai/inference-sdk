@@ -91,7 +91,7 @@ func TestGatewayOHTTPVerificationPrecedesAuthenticatedRequests(t *testing.T) {
 			if _, ok := session.transport.(*ohttpTransport); !ok {
 				t.Fatal("valid OHTTP configuration was not installed")
 			}
-			if fixture.metadata.Load() != 1 || fixture.attestations.Load() != 2 || len(session.result.Models) != 1 {
+			if fixture.metadata.Load() != 1 || fixture.attestations.Load() != 2 || len(session.models) != 1 {
 				t.Fatal("valid OHTTP evidence did not allow authenticated model verification")
 			}
 		})
@@ -369,7 +369,7 @@ func TestGatewaySharedSignerReportsSurviveResponseAndCache(t *testing.T) {
 					if len(before.Models) != 3 || len(deployments) != 3 || deployments[0] == deployments[2] || before.Models[0].Signer == before.Models[1].Signer {
 						t.Fatalf("expected three verified reports with two keys and distinct deployments: %#v %v", before.Models, deployments)
 					}
-					expected := []VerifiedAttestation{before.Models[0], before.Models[2]}
+					expected := []VerifiedModelAttestation{before.Models[0], before.Models[2]}
 					selected := before.Models[0]
 					if encrypted {
 						selected = before.Models[2]
@@ -633,7 +633,7 @@ func TestRefreshCachedModelAttestation(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer c.Close()
-		verified := func(result AttestationVerificationResult, err error) []VerifiedAttestation {
+		verified := func(result AttestationVerificationResult, err error) []VerifiedModelAttestation {
 			t.Helper()
 			if err != nil {
 				t.Error(err)
@@ -646,7 +646,7 @@ func TestRefreshCachedModelAttestation(t *testing.T) {
 		release := make(chan struct{})
 		f.slow = release
 		refresh := VerifyOptions{ForceRefresh: true}
-		results := make(chan []VerifiedAttestation, 2)
+		results := make(chan []VerifiedModelAttestation, 2)
 		for range 2 {
 			go func() {
 				results <- verified(c.VerifyWithOptions(t.Context(), model, refresh))

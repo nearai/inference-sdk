@@ -300,6 +300,10 @@ impl SseStream {
         Ok(())
     }
 
+    pub(crate) fn is_terminal(&self) -> bool {
+        self.done || self.message_stopped
+    }
+
     pub(crate) fn pending_done(&self, is_v4: bool) -> bool {
         is_v4 && self.done
     }

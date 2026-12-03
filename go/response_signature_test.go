@@ -34,12 +34,12 @@ func TestSignaturesBindExactBytesAndKind(t *testing.T) {
 					compact := secpecdsa.SignCompact(priv, digest, false)
 					sig.Signature = hex.EncodeToString(append(compact[1:], compact[0]))
 				}
-				evidence := VerifiedAttestation{Signer: sig.Signer}
+				evidence := VerifiedAttestationEvidence{Signer: sig.Signer}
 				verify := func(request, response []byte, sig CompletionSignature) error {
 					if kind == "provider_tee" {
-						return VerifyModelResponse(request, response, sig, evidence)
+						return VerifyModelResponse(request, response, sig, VerifiedModelAttestation{VerifiedAttestationEvidence: evidence})
 					}
-					return VerifyGatewayResponse(request, response, sig, evidence)
+					return VerifyGatewayResponse(request, response, sig, VerifiedGatewayAttestation{VerifiedAttestationEvidence: evidence})
 				}
 				if e := verify(request, response, sig); e != nil {
 					t.Fatal(e)

@@ -57,8 +57,6 @@ pub(super) struct Fixture {
     pub(super) retry_signature: bool,
     pub(super) wrong_signer: bool,
     pub(super) wrong_algo: bool,
-    pub(super) direct: bool,
-    pub(super) alternate_direct_signer: bool,
     pub(super) header_auth: bool,
     pub(super) ecdsa: bool,
     pub(super) ohttp: Option<ohttp::KeyConfig>,
@@ -125,13 +123,7 @@ impl Fixture {
             } else {
                 config.encode().unwrap()
             };
-            let signer = key(if self.wrong_ohttp_signer {
-                8
-            } else if self.direct {
-                7
-            } else {
-                9
-            });
+            let signer = key(if self.wrong_ohttp_signer { 8 } else { 9 });
             value["ohttp_attestation"] = json!({"signing_algo":"ed25519","signing_key":hex::encode(signer.verifying_key().as_bytes()),"key_config":hex::encode(&bytes),"signature":hex::encode(signer.sign(&bytes).to_bytes())});
             if self.bad_ohttp_signature {
                 value["ohttp_attestation"]["signature"] = json!("00".repeat(64));
@@ -143,7 +135,7 @@ impl Fixture {
 impl Respond for Fixture {
     fn respond(&self, r: &Request) -> ResponseTemplate {
         if r.url.path() == "/v1/attestation/report"
-            && (self.direct || !r.url.query_pairs().any(|(name, _)| name == "model"))
+            && !r.url.query_pairs().any(|(name, _)| name == "model")
         {
             for name in ["authorization", "api-key", "x-api-key"] {
                 assert!(r.headers.get(name).is_none(), "attestation sent {name}");
@@ -166,28 +158,6 @@ impl Respond for Fixture {
                 let nonce = &q["nonce"];
 
                 assert_eq!(q["include_tls_fingerprint"], "false");
-                if self.direct {
-                    self.model.fetch_add(1, Ordering::SeqCst);
-                    let mut root = self.report(nonce, 7);
-                    root["info"]["instance_id"] = json!("serving");
-                    if self.alternate_direct_signer {
-                        root.as_object_mut().unwrap().remove("signing_public_key");
-                    }
-                    let mut value = root.clone();
-                    let mut other = self.report(nonce, 7);
-                    other["info"]["instance_id"] = json!("other");
-                    if self.alternate_direct_signer {
-                        other["signing_address"] = json!(format!(
-                            "0X{}",
-                            other["signing_address"].as_str().unwrap().to_uppercase()
-                        ));
-                    }
-                    if self.bad_model {
-                        other["report_data"] = json!("ff".repeat(64));
-                    }
-                    value["all_attestations"] = json!([root, other]);
-                    return ResponseTemplate::new(200).set_body_json(self.with_ohttp(value));
-                }
                 if q.contains_key("model") {
                     let generation = self.model.fetch_add(1, Ordering::SeqCst);
                     assert_eq!(r.headers.get("x-no-aliasing").unwrap(), "true");
@@ -479,9 +449,7 @@ impl Respond for Fixture {
                     value["signature"] = json!(encryption::ecdsa_signature(&text, seed));
                 }
 
-                if !self.direct {
-                    value["signature_kind"] = json!(kind);
-                }
+                value["signature_kind"] = json!(kind);
 
                 if self.wrong_algo {
                     value["signing_algo"] = json!("ecdsa");

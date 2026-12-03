@@ -225,7 +225,6 @@ async fn responses_unsupported_modes_are_rejected_before_preflight() {
     );
 
     options.e2ee = false;
-    let direct = DirectInferenceClient::with_options(options.clone().into()).unwrap();
     let client = InferenceClient::with_options(options).unwrap();
 
     assert_eq!(
@@ -233,19 +232,6 @@ async fn responses_unsupported_modes_are_rejected_before_preflight() {
             .create_response(response_request_body(true))
             .await
             .unwrap_err()
-            .code(),
-        "api.invalid_input"
-    );
-    assert_eq!(
-        direct
-            .send(
-                client
-                    .response_request(response_request_body(false))
-                    .unwrap()
-            )
-            .await
-            .err()
-            .unwrap()
             .code(),
         "api.invalid_input"
     );
