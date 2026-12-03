@@ -1898,7 +1898,11 @@ async fn responses_json_and_sse_retain_exact_gateway_receipts() {
                     .unwrap();
                 assert_eq!(
                     response.bytes().await.unwrap(),
-                    include_bytes!("../test-fixtures/responses/response.sse")
+                    include_str!("../test-fixtures/responses/response.sse")
+                        .split_once("data: [DONE]")
+                        .unwrap()
+                        .0
+                        .as_bytes()
                 );
             } else {
                 let response = client.create_response(body).await.unwrap();
@@ -1969,7 +1973,9 @@ async fn chat_stream_receipt() {
                 .await;
             let receipt = client.verify_response("chat-1").await;
             if valid {
-                read.unwrap();
+                assert!(!String::from_utf8(read.unwrap())
+                    .unwrap()
+                    .contains("data: not-json"));
                 assert_eq!(receipt.unwrap().id, "chat-1");
                 assert_eq!(fixture.signatures.load(Ordering::SeqCst), 1);
             } else {
@@ -1993,13 +1999,17 @@ async fn responses_stream_receipt() {
         ("completed without DONE", "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"completed\"}}\n\n", true),
         ("output limit", "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n", true),
         ("failed response", "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"failed\"}}}\n\n", true),
-        ("DONE with trailing bytes", "data: [DONE]\n\ndata: not-json\n\n", true),
+        ("DONE with trailing bytes", "data: [DONE]\n\n", true),
         ("conflicting response ID", "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"other\",\"status\":\"completed\"}}\n\n", false),
         ("stream error", "event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"failed\"}}\n\n", false),
     ] {
         let events = format!("{start}{ending}");
+        let mut wire = events.as_bytes().to_vec();
+        if valid && !ending.is_empty() {
+            wire.extend_from_slice(b"data: tail\n\n\xff");
+        }
         let (_server, f, options) = setup(Fixture {
-            response_body: Some(format!("{events}: signed trailing bytes\n\n").into_bytes()),
+            response_body: Some(wire),
             ..Default::default()
         })
         .await;
@@ -2020,7 +2030,7 @@ async fn responses_stream_receipt() {
                     break;
                 }
             }
-            assert!(received.starts_with(events.as_bytes()), "{name}");
+            assert_eq!(received, events.as_bytes(), "{name}");
             drop(response);
             let receipt = client.verify_response("resp_fixture").await.unwrap();
             assert_eq!(receipt.signature_kind(), CompletionSignatureKind::Gateway);
@@ -2518,9 +2528,13 @@ async fn messages_stream_contract() {
     let cases: Value =
         serde_json::from_str(include_str!("../test-fixtures/messages/streams.json")).unwrap();
     for case in cases.as_array().unwrap() {
-        let raw = case["body"].as_str().unwrap().as_bytes().to_vec();
+        let visible = case["body"].as_str().unwrap().as_bytes();
+        let mut raw = visible.to_vec();
+        if case["valid"].as_bool().unwrap() {
+            raw.extend_from_slice(b"data: tail\n\n\xff");
+        }
         let (_server, fixture, options) = setup(Fixture {
-            response_body: Some(raw.clone()),
+            response_body: Some(raw),
             ..Default::default()
         })
         .await;
@@ -2531,7 +2545,7 @@ async fn messages_stream_contract() {
             .unwrap();
         let body = response.bytes().await;
         if case["valid"].as_bool().unwrap() {
-            assert_eq!(body.unwrap(), raw, "{}", case["name"]);
+            assert_eq!(body.unwrap(), visible, "{}", case["name"]);
             client.verify_response("msg_fixture").await.unwrap();
         } else {
             assert_eq!(

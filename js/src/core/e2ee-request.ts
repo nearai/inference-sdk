@@ -179,7 +179,7 @@ async function decryptResponse({
 }
 
 /** Body metadata from before encryption or decryption no longer applies. */
-function removeTransformedBodyHeaders(headers: Headers): void {
+export function removeTransformedBodyHeaders(headers: Headers): void {
   for (const name of [
     'content-length',
     'content-encoding',

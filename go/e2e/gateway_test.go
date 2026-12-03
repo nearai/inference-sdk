@@ -210,7 +210,6 @@ func readResponse(t *testing.T, res *http.Response) []byte {
 	if res.StatusCode != 200 {
 		t.Fatalf("Chat HTTP %d", res.StatusCode)
 	}
-	// Consume actual EOF, including after SSE [DONE] and OHTTP final authentication.
 	raw, err := io.ReadAll(res.Body)
 	if err != nil {
 		t.Fatal(err)

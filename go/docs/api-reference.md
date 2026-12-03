@@ -74,6 +74,8 @@ Call `VerifyResponse(ctx, id)` after reading a stream to the end or closing it a
 Chat uses `[DONE]`, Messages uses `message_stop`, and Responses uses
 `response.completed`, `response.incomplete`, `response.failed`, or `[DONE]`.
 Chat and Responses also accept normal EOF after a valid response ID.
+The SDK reads the full response before delivering the terminal event.
+Trailing bytes are included in signature verification.
 
 ## System One decisions
 

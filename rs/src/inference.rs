@@ -676,18 +676,19 @@ impl InferenceClient {
             };
             let mut events = crate::sse::SseStream::new(mode);
             if streaming {
-                let mut terminal = Vec::new();
+                let mut terminal = None;
                 loop {
                     let chunk = source.next().await.transpose()?;
                     let eof = chunk.is_none();
                     let bytes = chunk.as_deref().unwrap_or_default();
                     wire.extend_from_slice(bytes);
-                    for record in decoder.push(bytes, eof) {
-                        let record = events.transform(record, key.as_ref())?;
-                        if events.is_terminal() {
-                            // A caller can stop at the terminal event and immediately verify.
-                            terminal.extend(record);
-                        } else {
+                    if terminal.is_none() {
+                        for record in decoder.push(bytes, eof) {
+                            let record = events.transform(record, key.as_ref())?;
+                            if events.is_terminal() {
+                                terminal = Some(record);
+                                break;
+                            }
                             yield bytes::Bytes::from(record);
                         }
                     }
@@ -697,8 +698,8 @@ impl InferenceClient {
                 }
                 let id = events.finish()?;
                 owner.register(id, request_body, wire, session, gateway_only, generation).await?;
-                if !terminal.is_empty() {
-                    yield bytes::Bytes::from(terminal);
+                if let Some(record) = terminal {
+                    yield bytes::Bytes::from(record);
                 }
             } else {
                 while let Some(chunk) = source.next().await {

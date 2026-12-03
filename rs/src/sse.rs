@@ -115,7 +115,6 @@ pub(crate) struct SseStream {
     first: bool,
     done: bool,
     id: Option<String>,
-    terminal_event_seen: bool,
 }
 
 impl SseStream {
@@ -125,7 +124,6 @@ impl SseStream {
             first: true,
             done: false,
             id: None,
-            terminal_event_seen: false,
         }
     }
 
@@ -185,15 +183,14 @@ impl SseStream {
             SseMode::DecryptOnly => return Ok(()),
             SseMode::Messages => {
                 let kind = body["type"].as_str();
-                if self.terminal_event_seen
-                    || kind.is_none_or(str::is_empty)
+                if kind.is_none_or(str::is_empty)
                     || kind == Some("error")
                     || event.is_some_and(|name| Some(name) != kind)
                 {
                     return Err(invalid_response().into());
                 }
                 if kind == Some("message_stop") {
-                    self.terminal_event_seen = true;
+                    self.done = true;
                 }
                 if kind != Some("message_start") {
                     return Ok(());
@@ -221,7 +218,7 @@ impl SseStream {
                         body["type"].as_str(),
                         Some("response.completed" | "response.incomplete" | "response.failed")
                     ) {
-                        self.terminal_event_seen = true;
+                        self.done = true;
                     }
                     response
                 }
@@ -242,11 +239,11 @@ impl SseStream {
     }
 
     pub(crate) fn is_terminal(&self) -> bool {
-        self.done || self.terminal_event_seen
+        self.done
     }
 
     pub(crate) fn finish(self) -> Result<String, InferenceError> {
-        if self.mode == SseMode::Messages && !self.terminal_event_seen {
+        if self.mode == SseMode::Messages && !self.done {
             return Err(invalid_response().into());
         }
         Ok(self.id.ok_or_else(invalid_response)?)

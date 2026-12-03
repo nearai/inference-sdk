@@ -594,7 +594,7 @@ func (c *InferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 			if messages {
 				kind, _ := obj["type"].(string)
-				if kind == "" || (hasEvent && event != kind) || terminalEventSeen {
+				if kind == "" || (hasEvent && event != kind) {
 					return failure("api.invalid_response", nil)
 				}
 				if kind == "message_stop" {

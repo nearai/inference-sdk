@@ -98,8 +98,6 @@ async fn verify_chat(
                 "Chat returned HTTP {}",
                 response.status
             );
-            // Consume HTTP EOF, including any bytes after SSE [DONE] and OHTTP's
-            // authenticated final chunk, before looking up the retained receipt.
             response.bytes().await?
         } else {
             serde_json::to_vec(&client.chat_completions(body).await?)?

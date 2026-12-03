@@ -128,29 +128,22 @@ func (s *sseReader) Read(p []byte) (int, error) {
 			return 0, e
 		}
 		if done || (s.terminal != nil && s.terminal()) {
-			// Finish the signed body before exposing the terminal event. Bytes
-			// after [DONE] are signed but are no longer SSE events.
-			for !done {
-				var tail []byte
-				tail, done, e = s.readEvent()
-				if e != nil {
-					break
-				}
-				record = append(record, tail...)
-			}
-			if done && e == nil {
-				var tail []byte
-				tail, e = io.ReadAll(s.reader)
-				record = append(record, tail...)
-			}
 			s.ended = true
-			if e != nil && e != io.EOF {
-				return 0, e
-			}
 			if s.finish != nil {
+				// Capture and authenticate the entire body before returning the last event.
+				if _, err := io.Copy(io.Discard, s.reader); err != nil {
+					return 0, err
+				}
 				if err := s.finish(); err != nil {
 					return 0, err
 				}
+			} else {
+				// Standalone decryption preserves bytes after the SSE sentinel.
+				tail, err := io.ReadAll(s.reader)
+				if err != nil {
+					return 0, err
+				}
+				record = append(record, tail...)
 			}
 		}
 		s.pending = record

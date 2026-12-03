@@ -411,7 +411,8 @@ async def test_messages_custom_prefix_and_protocol_headers(monkeypatch):
 )
 async def test_messages_stream_contract(monkeypatch, case):
     gateway = MessagesGateway(streaming=True)
-    gateway.raw = case['body'].encode()
+    visible = case['body'].encode()
+    gateway.raw = visible + (b'data: tail\n\n\xff' if case['valid'] else b'')
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
 
@@ -422,7 +423,7 @@ async def test_messages_stream_contract(monkeypatch, case):
             return await response.aread()
 
         if case['valid']:
-            assert await consume() == gateway.raw
+            assert await consume() == visible
             await client.verify_response('msg_fixture')
         else:
             with pytest.raises(ApiError):

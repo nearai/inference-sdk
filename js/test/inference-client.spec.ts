@@ -45,6 +45,7 @@ const aggregatorHeader = {
   value: 'aggregator-token',
 };
 const directApiKey = 'direct-api-key';
+const signedStreamTail = Buffer.from('data: tail\n\n\xff', 'latin1');
 const eventLog = [
   {
     digest: '00'.repeat(48),
@@ -1228,7 +1229,7 @@ describe('inference client', () => {
         chatRequest({ messages: [], stream: true }),
       );
       if (valid) {
-        await response.arrayBuffer();
+        expect(await response.text()).not.toContain('data: not-json');
         await expect(client.verifyResponse('chat-1')).resolves.toMatchObject({
           id: 'chat-1',
         });
@@ -1267,12 +1268,11 @@ describe('inference client', () => {
   });
 
   test.each([false, true])(
-    'Chat finishes at [DONE] while verification waits for the signed tail (E2EE=%s)',
+    'Chat delivers [DONE] after capturing the signed tail (E2EE=%s)',
     async (e2ee) => {
       const prefix = Buffer.from(
         'data: {"id":"chat-1","choices":[]}\n\ndata: [DONE]\n\n',
       );
-      const tail = Buffer.from(': signed tail\n\n');
       let source!: ReadableStreamDefaultController<Uint8Array>;
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -1281,7 +1281,7 @@ describe('inference client', () => {
         },
       });
       const fixture = signedChatResponse(
-        Buffer.concat([prefix, tail]),
+        Buffer.concat([prefix, signedStreamTail]),
         'text/event-stream',
         body,
       );
@@ -1294,14 +1294,22 @@ describe('inference client', () => {
         messages: [],
         stream: true,
       });
-      const ids = [];
-      for await (const chunk of stream) ids.push(chunk.id);
-      expect(ids).toEqual(['chat-1']);
-      const receipt = client.verifyResponse('chat-1');
-      expect(fixture.signatureCalls()).toBe(0);
-      source.enqueue(tail);
-      source.close();
-      await expect(receipt).resolves.toMatchObject({ id: 'chat-1' });
+      const events = stream[Symbol.asyncIterator]();
+      expect((await events.next()).value?.id).toBe('chat-1');
+      const finished = events.next();
+      try {
+        const nextTurn = new Promise((resolve) =>
+          setImmediate(resolve, 'waiting'),
+        );
+        expect(await Promise.race([finished, nextTurn])).toBe('waiting');
+      } finally {
+        source.enqueue(signedStreamTail);
+        source.close();
+      }
+      expect((await finished).done).toBe(true);
+      await expect(client.verifyResponse('chat-1')).resolves.toMatchObject({
+        id: 'chat-1',
+      });
       expect(fixture.signatureCalls()).toBe(1);
     },
   );
@@ -5814,7 +5822,7 @@ describe('Responses API', () => {
     },
     {
       name: 'DONE with trailing bytes',
-      ending: 'data: [DONE]\n\ndata: not-json\n\n',
+      ending: 'data: [DONE]\n\n',
       valid: true,
     },
     {
@@ -5832,9 +5840,10 @@ describe('Responses API', () => {
   ])('Responses stream contract: $name', async ({ ending, valid }) => {
     const fixture = responsesGateway({
       streaming: true,
-      rawBody: Buffer.from(
-        `${responseCreated}${ending}: ${'signed tail '.repeat(8)}\n\n`,
-      ),
+      rawBody: Buffer.concat([
+        Buffer.from(responseCreated + ending),
+        valid && ending ? signedStreamTail : Buffer.alloc(0),
+      ]),
     });
     jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
     const client = new InferenceClient({
@@ -6119,7 +6128,10 @@ describe('Messages API', () => {
   test.each(streamCases)('Messages stream receipt: $name', async (scenario) => {
     const fixture = messagesGateway({
       streaming: true,
-      rawBody: Buffer.from(scenario.body),
+      rawBody: Buffer.concat([
+        Buffer.from(scenario.body),
+        scenario.valid ? signedStreamTail : Buffer.alloc(0),
+      ]),
     });
     jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
     const client = new InferenceClient({

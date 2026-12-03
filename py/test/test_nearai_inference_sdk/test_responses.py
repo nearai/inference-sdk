@@ -284,7 +284,7 @@ async def test_responses_stream_identity_contract(monkeypatch, ending, valid):
     gateway.raw = (
         b'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_fixture","status":"in_progress"}}\n\n'
         + ending
-        + b': signed trailing bytes\n\n'
+        + (b'data: tail\n\n\xff' if valid and ending else b'')
     )
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:

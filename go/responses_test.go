@@ -149,7 +149,8 @@ func TestResponsesExactGatewayReceipts(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if !bytes.Equal(body, f.raw) {
+			visible, _, _ := bytes.Cut(f.raw, []byte("data: [DONE]"))
+			if !bytes.Equal(body, visible) {
 				t.Fatal("response bytes changed")
 			}
 			receipt, e := c.VerifyResponse(context.Background(), "resp_fixture")
@@ -228,14 +229,17 @@ func TestResponsesStreamContract(t *testing.T) {
 		{"completed without DONE", "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"completed\"}}\n\n", true},
 		{"output limit", "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n", true},
 		{"failed response", "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"failed\"}}}\n\n", true},
-		{"DONE with trailing bytes", "data: [DONE]\n\ndata: not-json\n\n", true},
+		{"DONE with trailing bytes", "data: [DONE]\n\n", true},
 		{"conflicting response ID", "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"other\",\"status\":\"completed\"}}\n\n", false},
 		{"stream error", "event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"failed\"}}\n\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, fixture := responsesClient(t, true, nil)
 			events := []byte(start + tc.ending)
-			fixture.raw = []byte(start + tc.ending + ": signed trailing bytes\n\n")
+			fixture.raw = events
+			if tc.valid && tc.ending != "" {
+				fixture.raw = append(fixture.raw, []byte("data: tail\n\n\xff")...)
+			}
 			res, err := openResponseStream(client)
 			if err != nil {
 				t.Fatal(err)
@@ -247,7 +251,7 @@ func TestResponsesStreamContract(t *testing.T) {
 			body, err := io.ReadAll(reader)
 			res.Body.Close()
 			if tc.valid {
-				if err != nil || !bytes.HasPrefix(body, events) {
+				if err != nil || !bytes.Equal(body, events) {
 					t.Fatalf("wire response changed: %s, %v", body, err)
 				}
 				receipt, err := client.VerifyResponse(context.Background(), "resp_fixture")
@@ -312,12 +316,8 @@ func TestResponsesECDSA(t *testing.T) {
 			f.cloud.a.SigningPublicKey = hex.EncodeToString(public)
 			clear(f.cloud.q.ReportData[:32])
 			copy(f.cloud.q.ReportData, address)
-			raw, err := sendResponse(t, c, streaming)
-			if err != nil {
+			if _, err := sendResponse(t, c, streaming); err != nil {
 				t.Fatal(err)
-			}
-			if !bytes.Equal(raw, f.raw) {
-				t.Fatal("response bytes changed")
 			}
 			receipt, err := c.VerifyResponse(t.Context(), "resp_fixture")
 			if err != nil {
