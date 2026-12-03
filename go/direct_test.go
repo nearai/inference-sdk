@@ -136,3 +136,40 @@ func TestDirectSharedSignerDoesNotAttributeInstance(t *testing.T) {
 		t.Fatal("ambiguous instance attribution")
 	}
 }
+
+func TestDirectClientE2EEIsOptIn(t *testing.T) {
+	for _, e2ee := range []bool{false, true} {
+		name := "default plaintext"
+		if e2ee {
+			name = "explicit E2EE"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newFakeCloud(t)
+			f.tee, f.direct, f.encrypt = true, true, e2ee
+			server := httptest.NewServer(f)
+			defer server.Close()
+			opts := DirectInferenceOptions{InferenceOptions: InferenceOptions{
+				ClientOptions:     ClientOptions{APIKey: "test", BaseURL: server.URL + "/v1"},
+				ModelVerification: VerificationOptions{QuoteVerifier: fakeQuote},
+			}}
+			if e2ee {
+				opts.E2EE = true
+			}
+			client, err := NewDirectInferenceClient(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			body, err := client.CreateChatCompletion(context.Background(), chatRequest())
+			if err != nil || !bytes.Contains(body, []byte("answer")) {
+				t.Fatalf("response=%s err=%v", body, err)
+			}
+			if _, err := client.VerifyResponse(context.Background(), "chat-1"); err != nil {
+				t.Fatal(err)
+			}
+			if f.attestations.Load() != 1 {
+				t.Fatal("expected model preflight")
+			}
+		})
+	}
+}

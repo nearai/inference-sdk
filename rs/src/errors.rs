@@ -107,6 +107,13 @@ pub enum ApiError {
         provider_error_code: String,
         provider_message: String,
     },
+
+    #[error("Encrypted stream aborted ({provider_error_type}): {provider_message}")]
+    StreamAborted {
+        provider_error_type: String,
+        provider_error_code: String,
+        provider_message: String,
+    },
 }
 
 impl ApiError {
@@ -127,6 +134,7 @@ impl ApiError {
                 "api.ambiguous_model_attestation_signer"
             }
             Self::CompletionSignatureUnavailable { .. } => "api.completion_signature_unavailable",
+            Self::StreamAborted { .. } => "api.stream_aborted",
         }
     }
 
