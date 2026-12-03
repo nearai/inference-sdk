@@ -115,10 +115,10 @@ test.each(['valid', 'truncated', 'tampered'] as const)(
       baseUrl: BASE_URL,
       fetch: async (input, init) => {
         const request = new Request(input, init);
-        const decrypted = await server.decapsulate(
+        const requestContext = await server.createRequestContext(
           new Uint8Array(await request.arrayBuffer()),
         );
-        const context = await decrypted.createResponseContext();
+        const context = await requestContext.createResponseContext();
         // RFC 9292: indeterminate response, status 200, empty headers,
         // one body chunk "hello", content terminator and empty trailers.
         const bhttp = new Uint8Array([
@@ -216,10 +216,10 @@ test.each(['cancel', 'abort'])(
       baseUrl: BASE_URL,
       fetch: async (input, init) => {
         const request = new Request(input, init);
-        const decrypted = await server.decapsulate(
+        const requestContext = await server.createRequestContext(
           new Uint8Array(await request.arrayBuffer()),
         );
-        const context = await decrypted.createResponseContext();
+        const context = await requestContext.createResponseContext();
         const firstFrame = frameChunk(
           await context.sealChunk(new Uint8Array([3, 0x40, 0xc8, 0, 1, 65])),
           false,
