@@ -302,8 +302,8 @@ await inference.verifyResponse(id);
 console.log(data.answers.billing.noul);
 ```
 
-The adapter accepts uncompressed, nonstreaming JSON requests at the configured
-System One endpoint. Keep E2EE, OHTTP, request compression and automatic inference
+System One supports nonstreaming requests with TypeSafe PNG and JPEG images.
+Keep E2EE, OHTTP, request compression and automatic inference
 retries disabled. Retry a transient receipt lookup through `verifyResponse(id)`.
 
 `X-Generation-Id` identifies the NEAR receipt; the official SDK's `requestId`

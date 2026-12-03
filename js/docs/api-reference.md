@@ -112,7 +112,7 @@ Model reports through the Gateway use configured authentication after Gateway ve
 | --- | --- | --- |
 | `InferenceClient.getBaseUrl()` | `string` | Resolved API base URL used by this client. |
 | `InferenceClient.verify(model: string, options?: VerifyOptions)` | `Promise<AttestationVerificationResult>` | Verify Gateway and model deployments before inference. Pass `{ forceRefresh: true }` to start or join fresh verification for this model. The default uses the same per-model cache as inference requests. |
-| `InferenceClient.fetch(input, init?)` | `Promise<Response>` | Verified transport for Chat Completions, Gateway Responses, Messages, and uncompressed JSON System One requests. Uses the same preflight and receipt capture as the built-in APIs; endpoint-specific encryption settings apply. |
+| `InferenceClient.fetch(input, init?)` | `Promise<Response>` | Verified transport for Chat Completions, Gateway Responses, Messages, and uncompressed System One requests. Uses the preflight, receipt capture, and encryption settings of the corresponding built-in API. |
 | `InferenceClient.chat.completions.create(body, options?)` | OpenAI Chat `create` overloads | Ordinary or streaming OpenAI-compatible Chat Completions call. Its required `model` selects the evidence verified for this request. With E2EE enabled, protocol-covered fields are encrypted and other fields are preserved without E2EE transformation. |
 | `InferenceClient.messages.create(body, options?)` | Anthropic Messages `create` overloads | Creates a Gateway Message as JSON or SSE with field-level E2EE disabled; optional OHTTP. |
 | `InferenceClient.responses.create(body, options?)` | OpenAI Responses `create` overloads | Creates a Gateway Response as JSON or SSE. Requires field-level E2EE disabled; OHTTP is supported. |
@@ -199,6 +199,7 @@ Chat's model session and selected-key routing. See the
 | `client.systemone.create(request, options?)` | `SystemOneRequest`, optional `SystemOneRequestOptions` | `Promise<SystemOneResult>` |
 | `client.verifyResponse(id)` | `result.decisionId` from `X-Generation-Id` | `Promise<VerifiedCompletionResult>` |
 
+TypeSafe PNG and JPEG `Image` inputs work in state, questions, and named assets.
 Use `result.answers`, `result.model`, and `result.usage` as in the TypeSafe SDK.
 `result.decisionId` is the receipt ID. Use `.withResponse()` for the HTTP response.
 

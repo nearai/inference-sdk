@@ -300,10 +300,10 @@ async def decide(api_key: str, model: str) -> None:
         print(result.nouls['billing'].noul)
 ```
 
-Use a canonical Jev model ID from your endpoint's catalog. System One accepts
-uncompressed, nonstreaming JSON requests; keep E2EE, OHTTP, request compression
-and automatic inference retries disabled. Retry transient receipt lookups through
-`verify_response(receipt_id)`.
+Use a canonical Jev model ID from your endpoint's catalog. System One supports
+nonstreaming requests with TypeSafe PNG and JPEG images. Keep E2EE, OHTTP,
+request compression and automatic inference retries disabled. Retry transient
+receipt lookups through `verify_response(receipt_id)`.
 
 Read the receipt ID from `raw_http_response.headers['x-generation-id']`, rather
 than the official SDK's upstream `request_id`. The official SDK parses the

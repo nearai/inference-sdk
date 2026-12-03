@@ -1,3 +1,4 @@
+import { Buffer } from 'buffer';
 import * as v from 'valibot';
 import {
   ChatCompletionRequestSchema,
@@ -6,6 +7,7 @@ import {
 } from '../schemas';
 import type { VerifiedCompletionResult } from '../types/inference-client';
 import type {
+  SystemOneImageAsset,
   SystemOneQuestions,
   SystemOneRequest,
   SystemOneRequestOptions,
@@ -48,7 +50,7 @@ type SendSystemOneParams = {
   ) => void;
 };
 
-/** Preserve the official SDK's wire format and let it parse the response. */
+/** Send the decision once and let the official SDK parse the response. */
 export async function sendSystemOne(
   params: SendSystemOneParams,
 ): Promise<Response> {
@@ -75,19 +77,7 @@ export async function createSystemOne<
     throw invalidInput('System One does not support streaming');
   options?.signal?.throwIfAborted();
   const body = JSON.stringify(request);
-  // These headers must describe the generated JSON, not a caller's old body.
-  for (const name of [
-    'content-length',
-    'content-encoding',
-    'transfer-encoding',
-    'trailer',
-    'content-md5',
-    'digest',
-    'content-digest',
-    'repr-digest',
-  ])
-    headers.delete(name);
-  headers.set('content-type', 'application/json');
+  setJsonBodyHeaders(headers);
   const httpRequest = new Request(new URL('systemone', baseUrl), {
     method: 'POST',
     headers,
@@ -138,20 +128,36 @@ async function captureSystemOne({
     .toLowerCase();
   if (
     (encoding && encoding !== 'identity') ||
-    contentType !== 'application/json'
+    (contentType !== 'application/json' &&
+      contentType !== 'multipart/form-data')
   )
-    throw invalidInput('an uncompressed JSON System One request');
+    throw invalidInput('an uncompressed System One request');
   const body = request.body?.pipeThrough(new TransformStream(), {
     signal: request.signal,
   });
-  const requestBody = new Uint8Array(await new Response(body).arrayBuffer());
+  const source = new Response(body, { headers });
+  let requestBody: Uint8Array<ArrayBuffer>;
   let parsed: unknown;
-  try {
-    parsed = JSON.parse(
-      new TextDecoder('utf-8', { fatal: true }).decode(requestBody),
-    );
-  } catch {
-    throw invalidInput('a JSON System One request with a non-empty model');
+  if (contentType === 'multipart/form-data') {
+    try {
+      parsed = await inlineImageAssets(await source.formData());
+    } catch {
+      request.signal.throwIfAborted();
+      throw invalidInput(
+        'a TypeSafe System One request with PNG or JPEG images',
+      );
+    }
+    requestBody = new TextEncoder().encode(JSON.stringify(parsed));
+    setJsonBodyHeaders(headers);
+  } else {
+    requestBody = new Uint8Array(await source.arrayBuffer());
+    try {
+      parsed = JSON.parse(
+        new TextDecoder('utf-8', { fatal: true }).decode(requestBody),
+      );
+    } catch {
+      throw invalidInput('a JSON System One request with a non-empty model');
+    }
   }
   const result = v.safeParse(ChatCompletionRequestSchema, parsed);
   if (!result.success)
@@ -237,6 +243,44 @@ async function captureSystemOne({
       session,
     },
   };
+}
+
+async function inlineImageAssets(form: FormData) {
+  const json = form.get('request');
+  if (typeof json !== 'string') throw new TypeError('Missing request part');
+  const request: { assets: Record<string, { part: string }> } =
+    JSON.parse(json);
+  const assets: Record<string, SystemOneImageAsset> = Object.create(null);
+  for (const [name, { part }] of Object.entries(request.assets)) {
+    const file = form.get(part);
+    if (
+      !file ||
+      typeof file === 'string' ||
+      (file.type !== 'image/png' && file.type !== 'image/jpeg')
+    )
+      throw new TypeError('Expected a PNG or JPEG image part');
+    assets[name] = {
+      type: 'image',
+      format: file.type === 'image/png' ? 'png' : 'jpeg',
+      data_base64: Buffer.from(await file.arrayBuffer()).toString('base64'),
+    };
+  }
+  return { ...request, assets };
+}
+
+function setJsonBodyHeaders(headers: Headers): void {
+  for (const name of [
+    'content-length',
+    'content-encoding',
+    'transfer-encoding',
+    'trailer',
+    'content-md5',
+    'digest',
+    'content-digest',
+    'repr-digest',
+  ])
+    headers.delete(name);
+  headers.set('content-type', 'application/json');
 }
 
 async function discardResponse(response: Response): Promise<void> {

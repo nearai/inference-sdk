@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+from base64 import b64encode
 from collections.abc import Callable, Mapping
 from contextlib import suppress
+from email import message_from_bytes, policy
 from typing import TYPE_CHECKING, cast
 
 import httpx
@@ -50,21 +52,10 @@ class InferenceSystemOne:
         # Leave request business rules to the server and retain the exact bytes.
         request_headers = client._request_headers(headers or {})
         remove_e2ee_headers(request_headers)
-        for name in (
-            'content-length',
-            'content-encoding',
-            'transfer-encoding',
-            'trailer',
-            'content-md5',
-            'digest',
-            'content-digest',
-            'repr-digest',
-        ):
-            request_headers.pop(name, None)
+        _set_json_body_headers(request_headers)
         request_headers.update(
             {
                 NO_ALIASING_HEADER: 'true',
-                'content-type': 'application/json',
                 'accept': 'application/json',
                 'accept-encoding': 'identity',
             }
@@ -104,19 +95,25 @@ class InferenceSystemOne:
         # also removes headers belonging to the body it replaces.
         request_headers = httpx.Headers(headers)
         encoding = request_headers.get('content-encoding', '').strip().lower()
-        content_type = request_headers.get('content-type', '').split(';')[0].strip()
-        if (
-            encoding not in ('', 'identity')
-            or content_type.lower() != 'application/json'
+        content_type = request_headers.get('content-type', '')
+        media_type = content_type.partition(';')[0].strip().lower()
+        if encoding not in ('', 'identity') or media_type not in (
+            'application/json',
+            'multipart/form-data',
         ):
-            raise _invalid_input('an uncompressed JSON System One request')
+            raise _invalid_input('an uncompressed System One request')
         request_body = await request.aread()
-        try:
-            parsed = json.loads(request_body)
-        except ValueError as cause:
-            raise _invalid_input(
-                'a JSON System One request with a non-empty model'
-            ) from cause
+        if media_type == 'multipart/form-data':
+            parsed = _inline_image_assets(content_type, request_body)
+            request_body = json.dumps(parsed, separators=(',', ':')).encode()
+            _set_json_body_headers(request_headers)
+        else:
+            try:
+                parsed = json.loads(request_body)
+            except ValueError as cause:
+                raise _invalid_input(
+                    'a JSON System One request with a non-empty model'
+                ) from cause
         try:
             model = CompletionRequestModelSchema.model_validate(parsed).model
         except ValidationError as cause:
@@ -200,6 +197,47 @@ class InferenceSystemOne:
             extensions=response.extensions,
             request=http_request,
         ), register
+
+
+def _inline_image_assets(content_type: str, body: bytes) -> dict:
+    try:
+        message = message_from_bytes(
+            b'Content-Type: ' + content_type.encode('ascii') + b'\r\n\r\n' + body,
+            policy=policy.default,
+        )
+        parts = {
+            part.get_param('name', header='content-disposition'): part
+            for part in message.iter_parts()
+        }
+        request = json.loads(parts['request'].get_payload(decode=True))
+        formats = {'image/png': 'png', 'image/jpeg': 'jpeg'}
+        for name, asset in request['assets'].items():
+            part = parts[asset['part']]
+            request['assets'][name] = {
+                'type': 'image',
+                'format': formats[part.get_content_type()],
+                'data_base64': b64encode(part.get_payload(decode=True)).decode('ascii'),
+            }
+        return request
+    except (AttributeError, KeyError, TypeError, ValueError) as cause:
+        raise _invalid_input(
+            'a TypeSafe System One request with PNG or JPEG images'
+        ) from cause
+
+
+def _set_json_body_headers(headers: httpx.Headers) -> None:
+    for name in (
+        'content-length',
+        'content-encoding',
+        'transfer-encoding',
+        'trailer',
+        'content-md5',
+        'digest',
+        'content-digest',
+        'repr-digest',
+    ):
+        headers.pop(name, None)
+    headers['content-type'] = 'application/json'
 
 
 def _invalid_input(expected: str) -> ApiError:

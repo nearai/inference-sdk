@@ -1,5 +1,12 @@
 import { Buffer } from 'node:buffer';
-import { box, choice, noul, score, TypeSafeClient } from '@typesafe-ai/sdk';
+import {
+  box,
+  choice,
+  Image,
+  noul,
+  score,
+  TypeSafeClient,
+} from '@typesafe-ai/sdk';
 import nacl from 'tweetnacl';
 import {
   InferenceClient,
@@ -258,35 +265,52 @@ describe('System One decisions', () => {
     },
   );
 
-  test('TypeSafe SDK forwards OpenRouter image parts and verifies Box receipts', async () => {
-    const fixture = decisionGateway({
-      response: {
-        ...decisionResponse,
-        answers: { region: { type: 'box', box: boxBounds, confidence: 0.82 } },
-      },
-    });
-    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
-    const client = new InferenceClient({
-      ...inferenceClientOptions(fixture.gateway),
-      e2ee: false,
-    });
-    const request = {
-      model,
-      state: [imagePart],
-      questions: { region: box('Locate the rectangle') },
-    };
-    const { data, response } = await officialClient(client)
-      .systemOne(request)
-      .withResponse();
-    expect(await fixture.requests[0].json()).toEqual(request);
-    expect(data.answers.region.box).toEqual(boxBounds);
-    const id = response.headers.get('x-generation-id');
-    if (!id) throw new Error('missing receipt ID');
-    await expect(client.verifyResponse(id)).resolves.toMatchObject({
-      signatureKind: 'gateway',
-    });
-    expect(fixture.requests).toHaveLength(1);
-  });
+  test.each(['native', 'official'] as const)(
+    '%s sends TypeSafe image assets as JSON and verifies the Box receipt',
+    async (api) => {
+      const fixture = decisionGateway({
+        response: {
+          ...decisionResponse,
+          answers: {
+            region: { type: 'box', box: boxBounds, confidence: 0.82 },
+          },
+        },
+      });
+      jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+      const client = new InferenceClient({
+        ...inferenceClientOptions(fixture.gateway),
+        e2ee: false,
+      });
+      const png = 'iVBORw0KGgo=';
+      const jpeg = '/9j/2Q==';
+      const inline = Image.fromBase64(png);
+      const request = {
+        model,
+        state: [imagePart, inline, '<photo>'],
+        assets: { '<photo>': Image.fromBase64(jpeg) },
+        questions: { region: box('Locate the rectangle') },
+      };
+      const sdk = api === 'native' ? client : officialClient(client);
+      const { data, response } = await sdk.systemOne(request).withResponse();
+      const sent = fixture.requests[0];
+      expect(sent.headers.get('content-type')).toBe('application/json');
+      expect(await sent.json()).toEqual({
+        ...request,
+        state: [imagePart, String(inline), '<photo>'],
+        assets: {
+          [String(inline)]: { type: 'image', format: 'png', data_base64: png },
+          '<photo>': { type: 'image', format: 'jpeg', data_base64: jpeg },
+        },
+      });
+      expect(data.answers.region.box).toEqual(boxBounds);
+      const id = response.headers.get('x-generation-id');
+      if (!id) throw new Error('missing receipt ID');
+      await expect(client.verifyResponse(id)).resolves.toMatchObject({
+        signatureKind: 'gateway',
+      });
+      expect(fixture.requests).toHaveLength(1);
+    },
+  );
 
   test.each(['native', 'fetch'])(
     '%s preserves JSON assets, reference strings, and receipt bytes',

@@ -30,7 +30,7 @@ cleanup are synchronous.
 | `inference_client.chat.completions.create` | OpenAI asynchronous Chat Completions parameters | completion or async stream | Verifies deployments before sending, then decrypts Chat. |
 | `inference_client.http_client` | property | `httpx.AsyncClient` | HTTPX adapter for external SDKs using the verified request pipeline. |
 | `inference_client.httpx2_client` | property | `httpx2.AsyncClient` | HTTPX2 adapter sharing the verified HTTPX pipeline. |
-| `inference_client.send` | `(request)` | `httpx.Response` | Verified Chat, Responses, Messages, or uncompressed JSON System One requests, with exact bytes retained for receipts. |
+| `inference_client.send` | `(request)` | `httpx.Response` | Verified Chat, Responses, Messages, or uncompressed System One requests, with exact bytes retained for receipts. |
 | `inference_client.verify` | `(model)` | `AttestationVerificationResult` | Returns verified deployments without sending inference, sharing the cache and in-flight work with Chat, Responses, Messages, and System One. |
 | `inference_client.verify_response` | `(id)` | `VerifiedCompletionResult` | Fetches and verifies a response signature over retained bytes. |
 | `inference_client.clear_response_cache` | `()` | `None` | Clears captured request/response bytes, cached receipt results, and expiry timers. Keeps the client and attestation sessions reusable. |
@@ -205,7 +205,8 @@ The existing `client.systemone.create(request, headers=...)` returns
 Use `inference_client.httpx2_client` with `AsyncTypeSafeClient`. Configure its API
 key, API root, timeout, and disabled request compression/retries as shown in the
 [complete construction example](./verification-guide.md#use-the-official-typesafe-sdk).
-System One accepts uncompressed, nonstreaming JSON requests with E2EE/OHTTP disabled.
+TypeSafe PNG and JPEG `Image` inputs work in state, questions, and named assets.
+System One accepts uncompressed, nonstreaming requests with E2EE/OHTTP disabled.
 Verify `raw_http_response.headers['x-generation-id']` through the owner before
 using the answers.
 

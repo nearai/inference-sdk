@@ -10,6 +10,7 @@ from typesafe_sdk import (
     Box,
     Choice,
     ChoiceAnswer,
+    Image,
     Noul,
     RetryPolicy,
     Score,
@@ -63,27 +64,39 @@ async def test_native_custom_response_model_keeps_the_decision_id(monkeypatch):
         ).id == result.decision_id
 
 
-async def test_typesafe_sdk_box_with_openrouter_image_parts(monkeypatch):
+@pytest.mark.parametrize('api', ['native', 'official'])
+async def test_typesafe_images_sent_as_json_and_box_receipt_verified(monkeypatch, api):
     gateway = DecisionGateway()
     gateway.answers = {'region': {'type': 'box', 'box': BOX_BOUNDS, 'confidence': 0.82}}
     gateway.install(monkeypatch)
-    async with gateway.client(e2ee=False) as client:
-        async with official_client(client) as typesafe:
-            result = await typesafe.system_one(
-                state=[IMAGE_PART],
-                questions={'region': Box(instructions='Locate the rectangle')},
-            )
-            assert result.boxes['region'].box.top == BOX_BOUNDS['top']
-            receipt_id = result.raw_http_response.headers['x-generation-id']
+    png, jpeg = 'iVBORw0KGgo=', '/9j/2Q=='
+    inline = Image.from_base64(png)
+    async with (
+        gateway.client(e2ee=False) as client,
+        official_client(client) as typesafe,
+    ):
+        sdk = client if api == 'native' else typesafe
+        result = await sdk.system_one(
+            model=MODEL,
+            state=[IMAGE_PART, inline, '<photo>'],
+            assets={'<photo>': Image.from_base64(jpeg)},
+            questions={'region': Box(instructions='Locate the rectangle')},
+        )
+        assert result.boxes['region'].box.top == BOX_BOUNDS['top']
+        receipt_id = result.raw_http_response.headers['x-generation-id']
         verified = await client.verify_response(receipt_id)
         assert verified.signature_kind == 'gateway'
+    assert gateway.requests[0].headers['content-type'] == 'application/json'
     sent = json.loads(gateway.requests[0].content)
-    assert sent['state'] == [IMAGE_PART]
+    assert sent['state'] == [IMAGE_PART, str(inline), '<photo>']
     assert sent['questions']['region'] == {
         'type': 'box',
         'instructions': 'Locate the rectangle',
     }
-    assert 'assets' not in sent
+    assert sent['assets'] == {
+        str(inline): {'type': 'image', 'format': 'png', 'data_base64': png},
+        '<photo>': {'type': 'image', 'format': 'jpeg', 'data_base64': jpeg},
+    }
     assert len(gateway.requests) == 1
 
 
