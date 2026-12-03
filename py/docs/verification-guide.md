@@ -159,6 +159,8 @@ set, its serving entry and TLS binding, and `verified_at`. It has no Gateway
 result. In both workflows, response signatures are still checked separately
 with `verify_response(id)` after Chat.
 Chat, Responses, Messages, and System One share the session warmed by `verify(model)`.
+Use `await client.verify(model, force_refresh=True)` to refresh one model before expiry.
+Other requests can use the current session while it is valid. A successful refresh starts a new cache lifetime.
 
 ### Use OHTTP
 

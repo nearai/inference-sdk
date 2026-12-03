@@ -6,7 +6,7 @@ import { decodeDirectModelAttestations } from '../src/boundaries/direct-api';
 import type { MeasuredDeployment } from '../src/types/verification';
 import { sha256 } from './fixtures';
 
-const fixtureDir = resolve(__dirname, '../../test-fixtures');
+const fixtureDir = resolve(__dirname, './fixtures');
 const fixture = JSON.parse(
   readFileSync(resolve(fixtureDir, 'compose-manager/deployment.json'), 'utf8'),
 );

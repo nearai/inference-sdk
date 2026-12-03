@@ -5,6 +5,7 @@ import type { ChatCompletionRequestSchema } from '../schemas';
 import type { SigningAlgo } from './attestation-common';
 import type { CompletionSignature } from './chat';
 import type { AttestationClientOptions } from './cloud-api';
+import type { E2eeVersion } from './e2ee';
 import type { Awaitable } from './shared';
 import type {
   AttestationPolicy,
@@ -93,6 +94,11 @@ export type InferenceClientCommonOptions = {
    */
   readonly e2ee?: boolean;
   /**
+   * E2EE protocol version used when `e2ee` is enabled (`3` or `4`).
+   * Defaults to `3`.
+   */
+  readonly e2eeVersion?: E2eeVersion;
+  /**
    * Optional caller-owned allowlist for authenticated model measurements.
    * It receives the model passed to verify() or named by each Chat or
    * System One request.
@@ -130,6 +136,11 @@ export type NodeInferenceClientOptions = Omit<
   InferenceClientCommonOptions & {
     readonly gatewayVerification?: NodeGatewayVerificationOptions;
   } & InferenceEncryptionOptions;
+
+export type VerifyOptions = {
+  /** Refresh this model's attestation even while its cached session is valid. */
+  readonly forceRefresh?: boolean;
+};
 
 /** Gateway and model attestation results, shared by verify() and Chat for this model. */
 export type AttestationVerificationResult = {

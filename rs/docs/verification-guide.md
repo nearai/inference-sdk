@@ -69,6 +69,10 @@ from a third-party OpenAI crate.
 ### Cache lifetime
 
 Deployment verification and response retention both default to one hour.
+To refresh one model before its session expires, call
+`client.verify_with_options(model, VerifyOptions { force_refresh: true }).await?`.
+Other requests can use the current session until it expires. A successful refresh
+starts a new cache lifetime. A failed refresh leaves the original expiry in place.
 Set `attestation_cache_ttl` to `Duration::ZERO` to verify on every request.
 
 Verify the response before `response_cache_ttl` expires. Set it to `Duration::ZERO` to disable response retention.

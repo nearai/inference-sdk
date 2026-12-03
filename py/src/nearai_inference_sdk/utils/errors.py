@@ -190,6 +190,14 @@ def _format_failure(failure: ApiFailure | VerificationFailure) -> str:
                 f'({_detail(details, "providerErrorCode")}): '
                 f'{_detail(details, "providerMessage")}'
             )
+        case 'api.stream_aborted':
+            err_code = details.get('providerErrorCode', '')
+            suffix = f'/{err_code}' if err_code else ''
+            return (
+                f'[{code}] Encrypted stream aborted '
+                f'({_detail(details, "providerErrorType")}{suffix}): '
+                f'{_detail(details, "providerMessage")}'
+            )
         case 'quote.collateral_unavailable':
             return f'[{code}] Intel quote collateral is unavailable'
         case 'api.duplicate_completion_id':

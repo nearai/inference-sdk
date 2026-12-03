@@ -25,6 +25,7 @@ import type {
   InferenceResponses,
   NodeInferenceClientOptions,
   VerifiedCompletionResult,
+  VerifyOptions,
 } from '../types/inference-client';
 import type { OhttpAttestation } from '../types/ohttp';
 import type { Awaitable } from '../types/shared';
@@ -220,6 +221,7 @@ export abstract class VerifiedInferenceClientBase<
   private readonly baseUrl: string;
   private readonly attestationCacheTimeToLiveMs: number;
   protected readonly e2eeEnabled: boolean;
+  protected readonly e2eeVersion: 3 | 4;
   private readonly responseCacheTimeToLiveMs: number;
   protected responseCacheGeneration = 0;
   private readonly responseRecords = new Map<
@@ -248,6 +250,17 @@ export abstract class VerifiedInferenceClientBase<
     this.attestationCacheTimeToLiveMs =
       options.attestationCacheTimeToLiveMs ?? DEFAULT_CACHE_TIME_TO_LIVE_MS;
     this.e2eeEnabled = options.e2ee ?? false;
+    const e2eeVersion =
+      options.e2eeVersion === undefined ? 3 : options.e2eeVersion;
+    if (e2eeVersion !== 3 && e2eeVersion !== 4) {
+      throw invalidInput({
+        field: 'e2eeVersion',
+        reason: 'unsupported_value',
+        expected: '3 or 4',
+        actual: String(e2eeVersion),
+      });
+    }
+    this.e2eeVersion = e2eeVersion;
     this.signingAlgo = options.signingAlgo ?? 'ed25519';
     this.ohttpEnabled = options.ohttp ?? false;
     this.options = options;
@@ -286,13 +299,6 @@ export abstract class VerifiedInferenceClientBase<
 
   /** Verify the required deployment attestations before sending a prompt. */
   async verify(model: string): Promise<AttestationResult> {
-    if (model === '') {
-      throw invalidInput({
-        field: 'model',
-        reason: 'missing_model',
-        expected: 'a non-empty model ID',
-      });
-    }
     const session = await this.startVerification(model);
     return session.attestationResult;
   }
@@ -364,19 +370,23 @@ export abstract class VerifiedInferenceClientBase<
         generation,
       );
     const decryptJson = completion.decryptJsonResponse;
-    let jsonId: string | undefined;
-    const response = registerCompletionResponse({
-      response: completion.response,
-      protocol: completion.protocol,
-      register: decryptJson
-        ? (id) => {
-            jsonId = id;
-          }
-        : register,
-    });
-    if (!decryptJson) return response;
-    const decrypted = await decryptJson(response);
-    if (jsonId !== undefined) register(jsonId);
+    if (!decryptJson) {
+      return registerCompletionResponse({
+        response: completion.response,
+        protocol: completion.protocol,
+        register,
+      });
+    }
+    const decrypted = await decryptJson(completion.response);
+    let decryptedId: string;
+    try {
+      decryptedId = parseCompletionId(
+        JSON.parse(await decrypted.clone().text()),
+      );
+    } catch (cause) {
+      throw invalidCompletionId(cause);
+    }
+    register(decryptedId);
     return decrypted;
   };
 
@@ -498,6 +508,7 @@ export abstract class VerifiedInferenceClientBase<
               headers: this.createCompletionHeaders(parsed.request.headers),
             }),
             modelKey: session.modelKey,
+            version: this.e2eeVersion,
           })
         : {
             request: this.preparePlaintextRequest({
@@ -534,6 +545,7 @@ export abstract class VerifiedInferenceClientBase<
       response,
       parsed.protocol,
       wire,
+      wire !== undefined && this.e2eeVersion === 4,
     );
     return {
       response: capturedResponse.response,
@@ -580,12 +592,20 @@ export abstract class VerifiedInferenceClientBase<
 
   protected startVerification(
     model: string,
+    forceRefresh = false,
   ): Promise<InferenceSession<VerificationResult, AttestationResult>> {
+    if (model === '') {
+      throw invalidInput({
+        field: 'model',
+        reason: 'missing_model',
+        expected: 'a non-empty model ID',
+      });
+    }
     const cacheKey = model;
     const now = Date.now();
     this.removeExpiredVerifications(now);
     const cached = this.cachedVerifications.get(cacheKey);
-    if (this.attestationCacheTimeToLiveMs !== 0 && cached !== undefined) {
+    if (!forceRefresh && cached !== undefined) {
       return Promise.resolve(cached.session);
     }
 
@@ -759,6 +779,14 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   private readonly gatewayOptions: NodeInferenceClientOptions;
   protected override readonly supportsGatewayEndpoints = true;
   private readonly anthropic: Anthropic;
+
+  override async verify(
+    model: string,
+    { forceRefresh = false }: VerifyOptions = {},
+  ): Promise<AttestationVerificationResult> {
+    const session = await this.startVerification(model, forceRefresh);
+    return session.attestationResult;
+  }
 
   /** Create a Response, then verify its top-level ID with verifyResponse(). */
   get responses(): InferenceResponses {
@@ -1198,6 +1226,7 @@ function captureResponseEntityBody(
   response: Response,
   protocol: CompletionProtocol,
   wire?: Uint8Array[],
+  skipWireSseValidation = false,
 ): CapturedResponseEntityBody {
   if (response.body === null) {
     return {
@@ -1223,7 +1252,11 @@ function captureResponseEntityBody(
     if (settled) return;
     try {
       const body = concatChunks(chunks);
-      if (response.ok && isServerSentEventResponse(response)) {
+      if (
+        !skipWireSseValidation &&
+        response.ok &&
+        isServerSentEventResponse(response)
+      ) {
         if (protocol === 'messages') validateMessageStream(body);
         else validateOpenAiStream(body, protocol);
       }
