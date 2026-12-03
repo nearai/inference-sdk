@@ -1,5 +1,17 @@
 import type { SigningAlgo } from './attestation-common';
 
+/** Supported E2EE protocol versions. */
+export type E2eeVersion = 3 | 4;
+
+/** Endpoint paths supported by the E2EE v4 whole-body envelope protocol. */
+export type E2eeV4EndpointPath =
+  | '/v1/chat/completions'
+  | '/v1/completions'
+  | '/v1/embeddings'
+  | '/v1/rerank'
+  | '/v1/score'
+  | '/v1/images/generations';
+
 /** Model public key and signing algorithm used by the E2EE protocol. */
 export type E2eeModelKey = {
   readonly signingAlgo: SigningAlgo;
@@ -10,6 +22,15 @@ export type E2eeModelKey = {
 export type PrepareE2eeChatRequestParams = {
   readonly request: Request;
   readonly modelKey: E2eeModelKey;
+  /** Protocol version to use (`3` for field-level E2EE, `4` for whole-body v4). Defaults to `3`. */
+  readonly version?: E2eeVersion;
+};
+
+export type PrepareE2eeV4RequestParams = {
+  readonly request: Request;
+  readonly modelKey: E2eeModelKey;
+  /** Canonical endpoint path bound into v4 request AAD. Inferred from `request.url` when omitted. */
+  readonly endpointPath?: E2eeV4EndpointPath;
 };
 
 /** One encrypted request and the matching response decryption operation. */

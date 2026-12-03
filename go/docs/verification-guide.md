@@ -111,6 +111,8 @@ for _, modelAttestation := range evidence.Models {
 ```
 
 `Verify` returns Gateway evidence and every verified model report for a supported provider.
+Use `client.VerifyWithOptions(ctx, model, nearai.VerifyOptions{ForceRefresh: true})` to refresh one model before expiry.
+Other requests can use the current session while it is valid. A successful refresh starts a new cache lifetime.
 Gateway-only models use Gateway verification. E2EE and model deployment policies require model evidence.
 
 ## Use the official OpenAI Go client
