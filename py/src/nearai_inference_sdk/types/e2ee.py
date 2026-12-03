@@ -4,10 +4,21 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Literal
 
 import httpx
 
 from .attestation_common import SigningAlgo
+
+type E2eeVersion = Literal[3, 4]
+type E2eeV4EndpointPath = Literal[
+    '/v1/chat/completions',
+    '/v1/completions',
+    '/v1/embeddings',
+    '/v1/rerank',
+    '/v1/score',
+    '/v1/images/generations',
+]
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -104,6 +104,12 @@ type VerifiedAttestation struct {
 	SPKIFingerprint       string
 	ModelName, InstanceID string
 }
+
+// VerifyOptions controls how VerifyWithOptions uses the model's cached attestation.
+type VerifyOptions struct {
+	ForceRefresh bool
+}
+
 type AttestationVerificationResult struct {
 	Gateway    *VerifiedAttestation
 	Models     []VerifiedAttestation
@@ -140,12 +146,21 @@ type FetchOptions struct {
 	DisableTLSBinding bool
 }
 
+// E2EEVersion selects the end-to-end encryption wire protocol version.
+type E2EEVersion int
+
+const (
+	E2EEVersion3 E2EEVersion = 3
+	E2EEVersion4 E2EEVersion = 4
+)
+
 // InferenceOptions applies to Gateway and experimental direct clients. Nil TTLs
 // default to one hour; a pointer to zero disables the corresponding cache.
 type InferenceOptions struct {
 	ClientOptions
 	SigningAlgo         SigningAlgo
 	E2EE                bool
+	E2EEVersion         E2EEVersion
 	OHTTP               bool
 	DisableTLSBinding   bool
 	AttestationTTL      *time.Duration

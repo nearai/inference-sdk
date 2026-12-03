@@ -10,14 +10,25 @@ import httpx
 from pydantic import ValidationError
 
 from ..schemas import ChatCompletionRequestSchema
-from ..types.e2ee import E2eeModelKey, PreparedE2eeChatRequest
-from ..utils.errors import api_failure
+from ..types.e2ee import (
+    E2eeModelKey,
+    E2eeV4EndpointPath,
+    E2eeVersion,
+    PreparedE2eeChatRequest,
+)
+from ..utils.errors import api_failure, verification_failure
 from .e2ee import E2eeClientKeyPair, build_e2ee_request_aad, create_e2ee_client_key_pair
 from .e2ee_chat import (
     decrypt_e2ee_chat_response,
     decrypt_e2ee_chat_sse,
     encrypt_e2ee_chat_request,
     parse_e2ee_chat_response,
+)
+from .e2ee_v4 import (
+    E2EE_V4_SUPPORTED_ENDPOINTS,
+    decrypt_e2ee_v4_response,
+    decrypt_e2ee_v4_sse,
+    encrypt_e2ee_v4_request,
 )
 
 _REPLACED_BODY_HEADERS = (
@@ -35,14 +46,32 @@ _REPLACED_BODY_HEADERS = (
 
 
 async def prepare_e2ee_chat_request(
-    request: httpx.Request, model_key: E2eeModelKey
+    request: httpx.Request,
+    model_key: E2eeModelKey,
+    *,
+    version: E2eeVersion = 3,
 ) -> PreparedE2eeChatRequest:
-    """Encrypt Chat fields for an already-verified key; perform no network I/O.
+    """Encrypt Chat requests for an already-verified key; perform no network I/O.
 
     Every call creates a fresh response key. The returned decryptor handles JSON
     and streaming SSE without exposing that private key. Keep the original wire
     request and response bytes separately when verifying a completion signature.
     """
+
+    if type(version) is not int or version not in (3, 4):
+        raise api_failure(
+            'api.invalid_input',
+            {
+                'field': 'version',
+                'reason': 'unsupported_value',
+                'expected': '3 or 4',
+                'actual': str(version),
+            },
+        )
+    if version == 4:
+        return await prepare_e2ee_v4_request(
+            request, model_key, endpoint_path='/v1/chat/completions'
+        )
 
     if request.method != 'POST':
         raise api_failure(
@@ -89,6 +118,220 @@ async def prepare_e2ee_chat_request(
     )
 
 
+async def prepare_e2ee_v4_request(
+    request: httpx.Request,
+    model_key: E2eeModelKey,
+    *,
+    endpoint_path: E2eeV4EndpointPath | None = None,
+) -> PreparedE2eeChatRequest:
+    """Prepare any supported E2EE v4 JSON request using the verified model key."""
+
+    if request.method != 'POST':
+        raise api_failure(
+            'api.invalid_input',
+            {
+                'field': 'request',
+                'reason': 'unsupported_value',
+                'expected': 'a POST JSON request',
+                'actual': request.method,
+            },
+        )
+    resolved_path = _resolve_v4_endpoint_path(
+        endpoint_path if endpoint_path is not None else request.url.path
+    )
+    try:
+        raw_body = json.loads((await request.aread()).decode('utf-8'))
+    except (ValueError, UnicodeError) as cause:
+        raise api_failure(
+            'api.invalid_input',
+            {'field': 'request body', 'reason': 'invalid_json'},
+            cause=cause,
+        ) from cause
+    if not isinstance(raw_body, dict):
+        raise api_failure(
+            'api.invalid_input',
+            {
+                'field': 'request body',
+                'reason': 'unsupported_value',
+                'expected': 'a JSON object request with a string model',
+            },
+        )
+    client_key_pair = create_e2ee_client_key_pair(model_key.signing_algo)
+    encrypted = encrypt_e2ee_v4_request(
+        raw_body, resolved_path, model_key, client_key_pair
+    )
+    reply_key = E2eeModelKey(
+        signing_algo=client_key_pair.signing_algo,
+        public_key=client_key_pair.public_key,
+    )
+    headers = httpx.Headers(request.headers)
+    for name in _REPLACED_BODY_HEADERS:
+        headers.pop(name, None)
+    headers['content-type'] = 'application/json'
+    remove_e2ee_headers(headers)
+    headers['x-signing-algo'] = model_key.signing_algo
+    headers['x-client-pub-key'] = client_key_pair.public_key
+    headers['x-model-pub-key'] = model_key.public_key
+    headers['x-encryption-version'] = '4'
+    headers['x-no-aliasing'] = 'true'
+
+    async def decrypt_response(response: httpx.Response) -> httpx.Response:
+        return await _decrypt_v4_response(
+            response,
+            reply_key,
+            encrypted.request_shared_secret,
+            encrypted.request_nonce,
+            encrypted.endpoint_path,
+            encrypted.outer_stream,
+        )
+
+    return PreparedE2eeChatRequest(
+        request=httpx.Request(
+            request.method,
+            request.url,
+            headers=headers,
+            json=encrypted.body,
+            extensions=dict(request.extensions),
+        ),
+        decrypt_response=decrypt_response,
+    )
+
+
+def _resolve_v4_endpoint_path(path: str) -> E2eeV4EndpointPath:
+    for supported in E2EE_V4_SUPPORTED_ENDPOINTS:
+        if path == supported or path.endswith(supported):
+            return supported
+    raise api_failure(
+        'api.invalid_input',
+        {
+            'field': 'endpoint_path',
+            'reason': 'unsupported_value',
+            'expected': ', '.join(E2EE_V4_SUPPORTED_ENDPOINTS),
+            'actual': path,
+        },
+    )
+
+
+async def _decrypt_v4_response(
+    response: httpx.Response,
+    reply_key: E2eeModelKey,
+    request_shared_secret: bytes,
+    request_nonce: bytes,
+    endpoint_path: E2eeV4EndpointPath,
+    outer_stream: bool,
+) -> httpx.Response:
+    if not response.is_success:
+        return response
+    headers = httpx.Headers(response.headers)
+    for name in _REPLACED_BODY_HEADERS:
+        headers.pop(name, None)
+    try:
+        request = response.request
+    except RuntimeError:
+        request = None
+    is_sse = is_server_sent_event_response(response)
+    if outer_stream:
+        if not is_sse:
+            await response.aclose()
+            raise verification_failure(
+                'e2ee.decryption_failed', {'field': 'content_type'}
+            )
+        return httpx.Response(
+            status_code=response.status_code,
+            headers=headers,
+            extensions=dict(response.extensions),
+            request=request,
+            stream=_DecryptedV4SseStream(
+                response,
+                reply_key,
+                request_shared_secret,
+                request_nonce,
+                endpoint_path,
+            ),
+        )
+    if is_sse or not is_json_response(response):
+        await response.aclose()
+        raise verification_failure('e2ee.decryption_failed', {'field': 'content_type'})
+    try:
+        raw = await response.aread()
+    except httpx.HTTPError as cause:
+        raise api_failure(
+            'api.transport_failed',
+            {'resource': 'completion', 'reason': 'response_body'},
+            retryable=True,
+            cause=cause,
+        ) from cause
+    finally:
+        await response.aclose()
+    try:
+        body = json.loads(
+            raw.decode('utf-8'),
+            parse_constant=_reject_json_constant,
+        )
+    except (ValueError, UnicodeError) as cause:
+        raise api_failure(
+            'api.invalid_response',
+            {
+                'path': 'Chat Completions response',
+                'expected': 'a JSON object response',
+                'actual': 'invalid JSON',
+            },
+            cause=cause,
+        ) from cause
+    if not isinstance(body, dict):
+        raise api_failure(
+            'api.invalid_response',
+            {
+                'path': 'Chat Completions response',
+                'expected': 'a JSON object response',
+                'actual': 'invalid',
+            },
+        )
+    decrypted = decrypt_e2ee_v4_response(
+        body, reply_key, request_shared_secret, request_nonce, endpoint_path
+    )
+    headers['content-type'] = 'application/json'
+    return httpx.Response(
+        status_code=response.status_code,
+        headers=headers,
+        extensions=dict(response.extensions),
+        request=request,
+        json=decrypted,
+    )
+
+
+class _DecryptedV4SseStream(httpx.AsyncByteStream):
+    def __init__(
+        self,
+        response: httpx.Response,
+        reply_key: E2eeModelKey,
+        request_shared_secret: bytes,
+        request_nonce: bytes,
+        endpoint_path: E2eeV4EndpointPath,
+    ):
+        self.response = response
+        self.reply_key = reply_key
+        self.request_shared_secret = request_shared_secret
+        self.request_nonce = request_nonce
+        self.endpoint_path = endpoint_path
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        try:
+            async for chunk in decrypt_e2ee_v4_sse(
+                self.response.aiter_bytes(),
+                self.reply_key,
+                self.request_shared_secret,
+                self.request_nonce,
+                self.endpoint_path,
+            ):
+                yield chunk
+        finally:
+            await self.response.aclose()
+
+    async def aclose(self) -> None:
+        await self.response.aclose()
+
+
 async def decode_chat_request(request: httpx.Request) -> dict[str, Any]:
     """Read and validate the external HTTP request's minimal Chat boundary."""
 
@@ -114,9 +357,25 @@ async def decode_chat_request(request: httpx.Request) -> dict[str, Any]:
         ) from cause
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f'non-finite JSON constant: {token}')
+
+
+def _media_type_essence(content_type: str | None) -> str:
+    if not content_type:
+        return ''
+    return content_type.split(';', 1)[0].strip().lower()
+
+
+def is_json_response(response: httpx.Response) -> bool:
+    return (
+        _media_type_essence(response.headers.get('content-type')) == 'application/json'
+    )
+
+
 def is_server_sent_event_response(response: httpx.Response) -> bool:
     return (
-        response.headers.get('content-type', '').lower().startswith('text/event-stream')
+        _media_type_essence(response.headers.get('content-type')) == 'text/event-stream'
     )
 
 

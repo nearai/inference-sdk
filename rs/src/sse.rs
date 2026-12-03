@@ -1,5 +1,5 @@
 use crate::{
-    e2ee::{decrypt_response, invalid_response, ResponseKey},
+    e2ee::{decrypt_response, invalid_response, v4::V4SseState, ResponseContext},
     InferenceError,
 };
 use serde_json::Value;
@@ -116,6 +116,7 @@ pub(crate) struct SseStream {
     done: bool,
     id: Option<String>,
     message_stopped: bool,
+    v4: V4SseState,
 }
 
 impl SseStream {
@@ -126,15 +127,27 @@ impl SseStream {
             done: false,
             id: None,
             message_stopped: false,
+            v4: V4SseState::default(),
         }
     }
 
     pub(crate) fn transform(
         &mut self,
         record: Vec<u8>,
-        key: Option<&ResponseKey>,
+        ctx: Option<&ResponseContext>,
     ) -> Result<Vec<u8>, InferenceError> {
+        let is_v4 = ctx.is_some_and(|c| c.v4.is_some());
         if self.done {
+            if is_v4 {
+                if !record.iter().all(u8::is_ascii_whitespace) {
+                    return Err(crate::errors::protocol(
+                        "e2ee.decryption_failed",
+                        "trailing data after [DONE]",
+                    )
+                    .into());
+                }
+                return Ok(Vec::new());
+            }
             return Ok(record);
         }
         let parsed = if std::mem::take(&mut self.first) {
@@ -151,8 +164,58 @@ impl SseStream {
         {
             return Err(invalid_response().into());
         }
-        if event == Some("error") && self.mode != SseMode::DecryptOnly {
-            return Err(invalid_response().into());
+        if event == Some("error") {
+            if is_v4 {
+                return Err(crate::errors::protocol(
+                    "e2ee.decryption_failed",
+                    "unauthenticated SSE error event",
+                )
+                .into());
+            }
+            if self.mode != SseMode::DecryptOnly {
+                return Err(invalid_response().into());
+            }
+        }
+        if is_v4 {
+            let v4_ctx = ctx.and_then(|c| c.v4.as_ref()).unwrap();
+            if values.is_empty() {
+                // Drop unauthenticated keep-alive comments without forwarding them.
+                return Ok(Vec::new());
+            }
+            if joined.is_empty() {
+                return Err(crate::errors::protocol(
+                    "e2ee.decryption_failed",
+                    "empty SSE data record",
+                )
+                .into());
+            }
+            if joined == "[DONE]" {
+                self.v4.on_done()?;
+                if self.mode == SseMode::Messages
+                    || (self.mode != SseMode::DecryptOnly && self.id.is_none())
+                {
+                    return Err(invalid_response().into());
+                }
+                self.done = true;
+                // Hold `[DONE]` until EOF tail validation and receipt registration complete.
+                return Ok(Vec::new());
+            }
+            let mut body: Value = serde_json::from_str(&joined).map_err(|_| {
+                crate::errors::protocol("e2ee.decryption_failed", "invalid SSE JSON")
+            })?;
+            if !body.is_object() {
+                return Err(crate::errors::protocol(
+                    "e2ee.decryption_failed",
+                    "expected SSE JSON object",
+                )
+                .into());
+            }
+            let emit = self.v4.transform_event(&mut body, v4_ctx)?;
+            if !emit {
+                return Ok(Vec::new());
+            }
+            self.observe(None, &body)?;
+            return Ok(format!("data: {body}\n\n").into_bytes());
         }
         if joined == "[DONE]" {
             if self.mode == SseMode::Messages
@@ -167,13 +230,15 @@ impl SseStream {
                 return Err(invalid_response().into());
             }
             self.observe(event, &body)?;
-            if let Some(key) = key.filter(|_| body.get("choices").is_some()) {
-                decrypt_response(&mut body, key, true)?;
-                return Ok(replace_data(lines, values.len(), &body));
+            if let Some(ctx) = ctx {
+                if body.get("choices").is_some() {
+                    decrypt_response(&mut body, &ctx.key, true)?;
+                    return Ok(replace_data(lines, values.len(), &body));
+                }
             }
         }
         // Preserve the wire representation on plaintext transports.
-        Ok(if key.is_some() && parsed.len() != record.len() {
+        Ok(if ctx.is_some() && parsed.len() != record.len() {
             parsed.to_vec()
         } else {
             record
@@ -235,7 +300,19 @@ impl SseStream {
         Ok(())
     }
 
-    pub(crate) fn finish(self) -> Result<String, InferenceError> {
+    pub(crate) fn pending_done(&self, is_v4: bool) -> bool {
+        is_v4 && self.done
+    }
+
+    pub(crate) fn finish_decrypt(&self, is_v4: bool) -> Result<(), InferenceError> {
+        if is_v4 {
+            self.v4.finish()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(self, is_v4: bool) -> Result<String, InferenceError> {
+        self.finish_decrypt(is_v4)?;
         if self.mode == SseMode::Messages && !self.message_stopped {
             return Err(invalid_response().into());
         }

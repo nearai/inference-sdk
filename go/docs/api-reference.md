@@ -11,6 +11,7 @@ func NewInferenceClient(o InferenceOptions) (*InferenceClient, error)
 func NewDirectInferenceClient(o DirectInferenceOptions) (*InferenceClient, error)
 
 func (c *InferenceClient) Verify(ctx context.Context, model string) (AttestationVerificationResult, error)
+func (c *InferenceClient) VerifyWithOptions(ctx context.Context, model string, options VerifyOptions) (AttestationVerificationResult, error)
 func (c *InferenceClient) CreateChatCompletion(ctx context.Context, request any) (json.RawMessage, error)
 func (c *InferenceClient) CreateResponse(ctx context.Context, request any) (json.RawMessage, error)
 func (c *InferenceClient) CreateMessage(ctx context.Context, request any) (json.RawMessage, error)
@@ -445,6 +446,7 @@ idle connections. Caller-supplied HTTP clients/transports are borrowed.
 
 `Verify(ctx, model)` returns verified model reports and `VerifiedAt`.
 Gateway clients also return Gateway evidence.
+Pass `VerifyOptions{ForceRefresh: true}` to `VerifyWithOptions` to start or join fresh verification for one model.
 
 `AttestationTTL` and `ResponseTTL` default to one hour. A pointer to zero disables
 that cache. Verify receipts before `ResponseTTL` expires.
