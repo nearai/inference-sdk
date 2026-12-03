@@ -69,14 +69,10 @@ from verified fingerprints.
 
 ### Encryption and OHTTP
 
-E2EE requests use `X-Encryption-Version: 3`, binding the reply public key and
-field label through authenticated data. The endpoint must support v3. See the
-[wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
-for the format and supported fields.
-
-Set `e2ee: true` to encrypt supported Chat fields: message content, reasoning,
-audio, tools, and function calls. Response decryption also handles tool results
-and logprobs. Both Ed25519 and ECDSA are supported.
+With `e2ee: true`, Chat uses v3 to encrypt selected fields for the attested model.
+On endpoints that support v4, set `e2ee_version: E2eeVersion::V4` to encrypt the full request and
+response payloads. The model name and stream flag remain visible for routing.
+[Wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
 
 `prepare_e2ee_chat_request(request, &verified_model_key)` returns the encrypted
 request and `decrypt_json` / `decrypt_sse` helpers. Retain the encrypted request
@@ -101,8 +97,8 @@ and result types. To try a complete application, run the
 
 ## Messages API
 
-Gateway clients support Messages creation as JSON or SSE, with optional OHTTP
-(Ed25519). Use field-level E2EE disabled.
+Gateway clients support Messages creation as JSON or SSE. Leave model E2EE
+disabled. OHTTP is available with Ed25519.
 
 Verify the message `id` after reading a JSON response, or `message_start.message.id`
 after consuming the stream. Messages use Gateway receipts.
@@ -123,8 +119,8 @@ request before sending. See the [example](../../examples/example-rs/src/gateway/
 
 ## Responses API
 
-Gateway clients support Responses creation as JSON or SSE, with optional OHTTP
-(Ed25519). Use field-level E2EE disabled.
+Gateway clients support Responses creation as JSON or SSE. Leave model E2EE
+disabled. OHTTP is available with Ed25519.
 
 Verify the response `id` after reading a JSON response, or `event.response.id`
 after consuming the stream. Responses use Gateway receipts.

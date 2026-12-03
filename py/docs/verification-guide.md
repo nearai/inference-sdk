@@ -124,8 +124,7 @@ async with InferenceClient(api_key, ohttp=True) as inference_client:
 OHTTP requires Ed25519 and an endpoint serving `/ohttp`.
 
 OHTTP encrypts encapsulated requests and responses to the Gateway. `Authorization` and configured forwarded headers remain on the outer
-HTTP request. E2EE encrypts supported Chat fields to the model; both options can
-be enabled independently or together.
+HTTP request. Chat E2EE encrypts data for the model and can be combined with OHTTP.
 
 Inference and response-verification calls use the same interfaces with OHTTP enabled.
 
@@ -232,8 +231,8 @@ See the [runnable official SDK example](../../examples/example-py/gateway/system
 
 ## Messages API
 
-Gateway clients support Messages creation as JSON or SSE, with optional OHTTP
-(Ed25519). Use field-level E2EE disabled.
+Gateway clients support Messages creation as JSON or SSE. Leave model E2EE
+disabled. OHTTP is available with Ed25519.
 
 Verify the message `id` after reading a JSON response, or `message_start.message.id`
 after consuming the stream. Messages use Gateway receipts.
@@ -258,8 +257,8 @@ for JSON and streaming calls with receipt verification.
 
 ## Responses API
 
-Gateway clients support Responses creation as JSON or SSE, with optional OHTTP
-(Ed25519). Use field-level E2EE disabled.
+Gateway clients support Responses creation as JSON or SSE. Leave model E2EE
+disabled. OHTTP is available with Ed25519.
 
 Verify the response `id` after reading a JSON response, or `event.response.id`
 after consuming the stream. Responses use Gateway receipts.
@@ -512,10 +511,10 @@ The custom endpoint must preserve GitHub status codes, pagination, and response 
 
 ## 2. Send the completion and retain exact bytes
 
-E2EE requests use `X-Encryption-Version: 3`, binding the reply public key and
-field label through authenticated data. The endpoint must support v3. See the
-[wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
-for the format and supported fields.
+Chat E2EE uses v3 to encrypt selected fields by default. For a v4 endpoint, pass
+`version=4` to `prepare_e2ee_chat_request` to encrypt the full request and response
+payloads. The model name and stream flag remain visible for routing.
+[Wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
 
 After deployment verification succeeds, send the completion with the canonical
 model ID. For model-signature compatibility, send `x-no-aliasing: true` and

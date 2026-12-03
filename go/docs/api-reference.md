@@ -32,7 +32,7 @@ func (c *InferenceClient) CreateChatCompletion(ctx context.Context, request any)
 
 Send an OpenAI Chat request and decode the completion's `id` from the returned
 JSON. Verify it with `client.VerifyResponse(ctx, id)`. Chat supports optional
-field-level E2EE to a verified model key. For streaming, take the ID from a
+E2EE to a verified model key. For streaming, take the ID from a
 completion chunk. [Chat example](../../examples/example-go/gateway/chat-completions/main.go) · [OpenAI SDK example](../../examples/example-go/gateway/chat-completions-with-openai-sdk/main.go)
 
 ## Responses
@@ -83,7 +83,8 @@ image `Assets`. Use `CreateSystemOneWithHeaders` for per-call headers.
 | `ClientOptions.APIKey`, `ClientOptions.Headers` | Bearer credential and additional request headers. |
 | `ClientOptions.BaseURL`, `ClientOptions.HTTPClient` | API root and optional HTTP client. The root defaults to `https://cloud-api.near.ai/v1`. |
 | `SigningAlgo` | `nearai.Ed25519` by default, or `nearai.ECDSA`. |
-| `E2EE`, `OHTTP` | Both default to `false`. OHTTP encrypts supported HTTP exchanges to the Gateway and requires Ed25519. |
+| `E2EE`, `E2EEVersion` | Chat E2EE is off by default. When enabled, v3 encrypts selected fields. Set `E2EEVersion: nearai.E2EEVersion4` to encrypt the full payload. |
+| `OHTTP` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |
 | `AttestationTTL` | How long verified deployments can be reused. Defaults to one hour. A pointer to zero verifies each request. |
 | `ResponseTTL` | How long a completed response can be verified. Defaults to one hour. A pointer to zero disables retention. |
 | `GatewayVerification`, `ModelVerification` | Set attestation policies and quote, deployment, or GPU verifiers. |
@@ -135,6 +136,7 @@ For standalone verification, use `NewDirectAttestationClient`, `VerifyDirectMode
 ## Encryption and transport
 
 - `PrepareE2EEChatRequest` returns a `PreparedE2EEChatRequest` with an encrypted `Request` and matching `DecryptJSON` and `DecryptSSE` methods.
+- `PrepareE2EEV4Request` encrypts the full JSON payload for Chat, text completions, embeddings, rerank, score, and image generation.
 - `VerifyOHTTPKeyConfig` authenticates the Gateway key configuration. Pass the resulting bytes to `NewOHTTPTransport` to create an OHTTP transport.
 - `NewPinnedTransport` pins an HTTPS transport to a single verified SPKI fingerprint.
 

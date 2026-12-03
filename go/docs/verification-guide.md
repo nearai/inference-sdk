@@ -235,8 +235,8 @@ and result types. To try a complete application, run the
 
 ## Messages API
 
-Gateway clients support Messages creation as JSON or SSE, with optional OHTTP
-(Ed25519). Use field-level E2EE disabled.
+Gateway clients support Messages creation as JSON or SSE. Leave model E2EE
+disabled. OHTTP is available with Ed25519.
 
 Verify the message `id` after reading a JSON response, or `message_start.message.id`
 after consuming the stream. Messages use Gateway receipts.
@@ -267,8 +267,8 @@ covers JSON and streaming, then verifies each response before printing it.
 
 ## Responses API
 
-Gateway clients support Responses creation as JSON or SSE, with optional OHTTP
-(Ed25519). Use field-level E2EE disabled.
+Gateway clients support Responses creation as JSON or SSE. Leave model E2EE
+disabled. OHTTP is available with Ed25519.
 
 Verify the response `id` after reading a JSON response, or `event.response.id`
 after consuming the stream. Responses use Gateway receipts.
@@ -411,12 +411,11 @@ from NVIDIA; set `JWKSURL` separately to use another trusted key source.
 
 ## Encryption and TLS binding
 
-E2EE requests use `X-Encryption-Version: 3`, binding the reply public key and
-field label through authenticated data. The endpoint must support v3. See the
-[wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
-for the format and supported fields.
+With `E2EE: true`, Chat uses v3 to encrypt selected fields for the attested model.
+On endpoints that support v4, set `E2EEVersion: nearai.E2EEVersion4` to encrypt the full request and
+response payloads. The model name and stream flag remain visible for routing.
+[Wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
 
-Enable `E2EE: true` to encrypt supported content fields to an attested model key.
 Enable `OHTTP: true` to encrypt encapsulated requests and responses to the Gateway. `Authorization` and configured forwarded headers remain on
 the outer HTTP request. OHTTP requires Ed25519 and can be combined with E2EE. See the
 [encryption reference](./api-reference.md#encryption-and-transport) for standalone transport helpers.

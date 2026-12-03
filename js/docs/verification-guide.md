@@ -66,8 +66,7 @@ const client = new InferenceClient({
 OHTTP requires Ed25519 and an endpoint serving `/ohttp`.
 
 OHTTP encrypts encapsulated requests and responses to the Gateway. `Authorization` and configured forwarded headers remain on the outer
-HTTP request. E2EE encrypts supported Chat fields to the model; both options can
-be enabled independently or together.
+HTTP request. Chat E2EE encrypts data for the model and can be combined with OHTTP.
 
 Chat calls and `verifyResponse(id)` use the same interfaces with OHTTP enabled.
 
@@ -114,8 +113,8 @@ configured, both must pass.
 
 ## Messages API
 
-Gateway clients support Messages creation as JSON or SSE, with optional OHTTP
-(Ed25519). Use field-level E2EE disabled.
+Gateway clients support Messages creation as JSON or SSE. Leave model E2EE
+disabled. OHTTP is available with Ed25519.
 
 Verify the message `id` after reading a JSON response, or `message_start.message.id`
 after consuming the stream. Messages use Gateway receipts.
@@ -143,8 +142,8 @@ for JSON and streaming calls with receipt verification.
 
 ## Responses API
 
-Gateway clients support Responses creation as JSON or SSE, with optional OHTTP
-(Ed25519). Use field-level E2EE disabled.
+Gateway clients support Responses creation as JSON or SSE. Leave model E2EE
+disabled. OHTTP is available with Ed25519.
 
 Verify the response `id` after reading a JSON response, or `event.response.id`
 after consuming the stream. Responses use Gateway receipts.
@@ -322,16 +321,12 @@ separately to use another trusted key source.
 
 ## E2EE scope and response handling
 
-E2EE requests use `X-Encryption-Version: 3`, binding the reply public key and
-field label through authenticated data. The endpoint must support v3. See the
-[wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
-for the format and supported fields.
+With `e2ee: true`, Chat uses v3 to encrypt selected fields for the attested model.
+On endpoints that support v4, set `e2eeVersion: 4` to encrypt the full request and
+response payloads. The model name and stream flag remain visible for routing.
+[Wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
 
-Field-level E2EE supports `POST /v1/chat/completions` with a model public key bound
-to verified attestation. [Responses](#responses-api) supports OHTTP but rejects
-field-level E2EE.
-
-| Capability | E2EE behavior |
+| Chat feature | V3 behavior |
 | --- | --- |
 | String `messages[].content` | Each string is encrypted independently. |
 | Rich message content | An array-valued `messages[].content` is serialized and encrypted as one value. |
@@ -348,7 +343,7 @@ verify its completion ID as shown in [Verify a response](#verify-a-response).
 
 ### Send plaintext after deployment verification
 
-`e2ee: false` disables field encryption while retaining deployment and response
+`e2ee: false` disables Chat E2EE while retaining deployment and response
 verification. This is also the setting for Gateway-only models.
 
 ```ts

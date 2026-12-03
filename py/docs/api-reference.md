@@ -26,7 +26,7 @@ completion = await client.chat.completions.create(model=model, messages=messages
 await client.verify_response(completion.id)
 ```
 
-Chat supports OpenAI messages, streaming, and optional field-level E2EE to a
+Chat supports OpenAI messages, streaming, and optional E2EE to a
 verified model key. With `stream=True`, take the ID from a completion chunk
 and finish reading the stream before verifying it. [Chat example](../../examples/example-py/gateway/chat_completions.py)
 
@@ -77,7 +77,8 @@ JSON with `e2ee` and `ohttp` off. Supply `model`, `state`, and named `noul`,
 | `api_key`, `headers` | Bearer credential and additional request headers. |
 | `base_url` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
 | `signing_algo` | `'ed25519'` by default, or `'ecdsa'`. |
-| `e2ee`, `ohttp` | Both default to `False`. OHTTP encrypts supported HTTP exchanges to the Gateway and requires Ed25519. |
+| `e2ee`, `e2ee_version` | Chat E2EE is off by default. When enabled, v3 encrypts selected fields. Set `e2ee_version=4` to encrypt the full payload. |
+| `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `False` and requires Ed25519. |
 | `attestation_cache_time_to_live_ms` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |
 | `response_cache_time_to_live_ms` | How long a completed response can be verified. Defaults to one hour. Set to `0` to disable retention. |
 | `gateway_verification`, `model_verification` | Set attestation policies and quote, deployment, or GPU verifiers. |
@@ -126,6 +127,7 @@ For standalone verification, use `DirectAttestationClient`, `verify_direct_model
 ## Encryption and transport
 
 - `await prepare_e2ee_chat_request(request, model_key)` returns the encrypted `request` and its matching `decrypt_response` method.
+- `prepare_e2ee_v4_request` encrypts the full JSON payload for Chat, text completions, embeddings, rerank, score, and image generation.
 - `verify_ohttp_key_config` authenticates the Gateway key configuration. Pass the resulting bytes to `create_ohttp_client` to create an OHTTP transport.
 - `create_pinned_tls_client` creates an HTTPS client pinned to one or more verified SPKI fingerprints.
 
