@@ -9,7 +9,10 @@ export {
 } from './core/cloud-api';
 export { verifyComposeManagerDeploymentImageProvenance } from './core/compose-manager-provenance';
 export { verifyDeploymentImageProvenance } from './core/deployment-provenance';
-export { prepareE2eeChatRequest } from './core/e2ee-request';
+export {
+  prepareE2eeChatRequest,
+  prepareE2eeV4Request,
+} from './core/e2ee-request';
 export { InferenceClient } from './core/inference-client';
 export { verifyOhttpKeyConfig } from './core/ohttp-attestation';
 export { createOhttpFetch } from './core/ohttp-fetch';
@@ -46,8 +49,11 @@ export type {
 } from './types/compose-manager';
 export type {
   E2eeModelKey,
+  E2eeV4EndpointPath,
+  E2eeVersion,
   PreparedE2eeChatRequest,
   PrepareE2eeChatRequestParams,
+  PrepareE2eeV4RequestParams,
 } from './types/e2ee';
 export type {
   AttestationVerificationResult,

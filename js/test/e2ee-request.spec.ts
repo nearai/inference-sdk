@@ -7,6 +7,7 @@ import {
   decryptE2eeText,
   encryptE2eeText,
 } from '../src/core/e2ee';
+import { decodeChatRequest } from '../src/core/e2ee-request';
 import type { SigningAlgo } from '../src/types/attestation-common';
 
 const endpoint = 'https://gateway.test/v1/chat/completions';
@@ -453,4 +454,28 @@ test('does not wait for a stalled request body after cancellation', async () => 
   } finally {
     await writer.close();
   }
+});
+
+test('accepts UTF-8 BOM request bodies across shared decoder, v3, and v4', async () => {
+  const { modelKey } = createModelKeys('ed25519');
+  const bomBody = new TextEncoder().encode(`\uFEFF${JSON.stringify(prompt)}`);
+
+  // Shared decoder used by unencrypted and v3 callers preserves prior BOM handling.
+  await expect(
+    decodeChatRequest({ request: chatRequest({ body: bomBody }) }),
+  ).resolves.toEqual(prompt);
+
+  const preparedV3 = await prepareE2eeChatRequest({
+    request: chatRequest({ body: bomBody }),
+    modelKey,
+    version: 3,
+  });
+  expect(preparedV3.request.headers.get('x-encryption-version')).toBe('3');
+
+  const preparedV4 = await prepareE2eeChatRequest({
+    request: chatRequest({ body: bomBody }),
+    modelKey,
+    version: 4,
+  });
+  expect(preparedV4.request.headers.get('x-encryption-version')).toBe('4');
 });

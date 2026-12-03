@@ -37,7 +37,7 @@ jobs:
           package_json_file: js/package.json
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 24
+          node-version-file: js/.nvmrc
       # pnpm audit reads the lockfile; no dependency install or scripts needed.
       - name: Audit runtime and development dependencies
         id: audit
@@ -105,7 +105,7 @@ jobs:
       - name: Audit locked dependencies against RustSec
         id: audit
         continue-on-error: true
-        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
         with:
           manifest-path: ${{ matrix.directory }}/Cargo.toml
           rust-version: stable

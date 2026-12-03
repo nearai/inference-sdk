@@ -13,16 +13,17 @@ import (
 // sseReader preserves exact record separators, including lone CR and split CRLF.
 // Capture occurs below this layer so signature verification uses wire bytes.
 type sseReader struct {
-	source    io.ReadCloser
-	reader    *bufio.Reader
-	observe   func([]byte, string, string, bool) error
-	decrypt   func([]byte) ([]byte, error)
-	terminal  func() bool
-	started   bool
-	finish    func() error
-	pending   []byte
-	ended     bool
-	closeOnce sync.Once
+	source     io.ReadCloser
+	reader     *bufio.Reader
+	observe    func([]byte, string, string, bool) error
+	decrypt    func([]byte) ([]byte, error)
+	terminal   func() bool
+	started    bool
+	strictTail bool
+	finish     func() error
+	pending    []byte
+	ended      bool
+	closeOnce  sync.Once
 }
 
 func (s *sseReader) record() ([]byte, error) {
@@ -57,6 +58,16 @@ func (s *sseReader) record() ([]byte, error) {
 func sseData(record []byte) (string, string) {
 	data, event, _ := sseFields(record)
 	return data, event
+}
+
+func sseHasDataLine(record []byte) bool {
+	text := strings.ReplaceAll(strings.ReplaceAll(string(record), "\r\n", "\n"), "\r", "\n")
+	for _, line := range strings.Split(text, "\n") {
+		if line == "data" || strings.HasPrefix(line, "data:") {
+			return true
+		}
+	}
+	return false
 }
 
 func sseFields(record []byte) (string, string, bool) {
@@ -152,6 +163,9 @@ func (s *sseReader) Read(p []byte) (int, error) {
 			// authenticate the complete response before exposing completion.
 			var tail []byte
 			tail, e = io.ReadAll(s.reader)
+			if e == nil && s.strictTail && len(bytes.TrimSpace(tail)) > 0 {
+				e = failure("e2ee.decryption_failed", nil)
+			}
 			if e == nil && s.finish != nil {
 				e = s.finish()
 			}
@@ -159,7 +173,9 @@ func (s *sseReader) Read(p []byte) (int, error) {
 			if e != nil {
 				return 0, e
 			}
-			record = append(record, tail...)
+			if !s.strictTail {
+				record = append(record, tail...)
+			}
 		}
 		s.pending = record
 	}
@@ -193,6 +209,10 @@ func (p *PreparedE2EEChatRequest) transformSSE(record []byte) ([]byte, error) {
 	if e != nil {
 		return nil, e
 	}
+	return replaceSSEData(record, encoded), nil
+}
+
+func replaceSSEData(record, encoded []byte) []byte {
 	// Preserve controls and each original line ending. Place the transformed JSON
 	// in the final data line so mixed CR/LF cannot consume the record boundary.
 	type line struct{ text, ending string }
@@ -230,12 +250,19 @@ func (p *PreparedE2EEChatRequest) transformSSE(record []byte) ([]byte, error) {
 			out.WriteString(l.ending)
 		}
 	}
-	return []byte(out.String()), nil
+	return []byte(out.String())
 }
 
 // DecryptSSE streams protocol fields while retaining SSE controls. It owns source.
 func (p *PreparedE2EEChatRequest) DecryptSSE(source io.ReadCloser) io.ReadCloser {
-	return &sseReader{source: source, reader: bufio.NewReader(source), decrypt: p.transformSSE}
+	dec, fin := p.newSSEDecryptor()
+	return &sseReader{
+		source:     source,
+		reader:     bufio.NewReader(source),
+		decrypt:    dec,
+		strictTail: p.version == E2EEVersion4,
+		finish:     fin,
+	}
 }
 
 type captureReader struct {
