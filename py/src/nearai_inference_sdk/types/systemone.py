@@ -125,6 +125,7 @@ class SystemOneResponse(TypedDict):
 class SystemOneResult:
     """Unverified output; pass decision_id to client.verify_response()."""
 
+    #: Deprecated: use ``client.system_one()`` to read answers, model, and usage directly.
     data: SystemOneResponse
     # X-Generation-Id indexes the signature independently of optional data['id'].
     decision_id: str

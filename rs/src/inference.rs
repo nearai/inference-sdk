@@ -360,12 +360,14 @@ impl InferenceClient {
         request: &T,
         headers: HeaderMap,
     ) -> Result<crate::SystemOneDecision, InferenceError> {
-        let result = self.systemone_create_with_headers(request, headers).await?;
+        #[allow(deprecated)]
+        let crate::SystemOneResult { data, decision_id } =
+            self.systemone_create_with_headers(request, headers).await?;
         Ok(crate::SystemOneDecision {
-            model: result.data.model,
-            answers: result.data.answers,
-            usage: result.data.usage,
-            decision_id: result.decision_id,
+            model: data.model,
+            answers: data.answers,
+            usage: data.usage,
+            decision_id,
         })
     }
 
@@ -475,7 +477,11 @@ impl InferenceClient {
         let data = crate::systemone::decode_response(&bytes)?;
         self.register(decision_id.clone(), body, bytes, session, false, generation)
             .await?;
-        Ok(crate::SystemOneResult { data, decision_id })
+        Ok(crate::SystemOneResult {
+            #[allow(deprecated)]
+            data,
+            decision_id,
+        })
     }
     /// OpenAI-compatible JSON Chat request. Use `send` for a byte-stream response.
     pub async fn chat_completions(&self, body: Value) -> Result<Value, InferenceError> {

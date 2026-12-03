@@ -228,7 +228,7 @@ annotate application types; `create()` also infers question and choice maps.
 
 | `SystemOneResult` field | Type | Description |
 | --- | --- | --- |
-| `data` | `SystemOneResponse` | Parsed output, unverified until `client.verifyResponse(id)` succeeds. |
+| `data` | `SystemOneResponse` | Deprecated. Use `client.systemOne()` to read `answers`, `model`, and `usage` directly. |
 | `decisionId` | `string` | Decision ID from `X-Generation-Id`, used to retrieve and verify the signature. |
 
 | `SystemOneResponse` field | Type | Description |

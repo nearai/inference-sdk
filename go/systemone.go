@@ -130,6 +130,7 @@ type SystemOneResponse struct {
 // SystemOneResult contains unverified output. Pass DecisionID to VerifyResponse
 // before trusting Data. The receipt always uses the captured original bytes.
 type SystemOneResult struct {
+	// Deprecated: use [InferenceClient.SystemOne] to read Answers, Model, and Usage directly.
 	Data       SystemOneResponse
 	DecisionID string
 }

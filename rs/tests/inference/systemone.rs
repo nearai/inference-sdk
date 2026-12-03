@@ -95,10 +95,10 @@ async fn systemone_preserves_json_images_and_box_receipts() {
             options.signing_algo = SigningAlgo::Ecdsa;
         }
         let client = InferenceClient::with_options(options).unwrap();
-        let mut result = client.systemone_create(&request).await.unwrap();
+        let mut result = client.system_one(&request).await.unwrap();
         let SystemOneAnswer::Box {
             bounds, confidence, ..
-        } = result.data.answers.get_mut("region").unwrap()
+        } = result.answers.get_mut("region").unwrap()
         else {
             panic!("expected box");
         };
@@ -209,7 +209,9 @@ async fn systemone_preserves_structured_legend_numbers_and_receipt_bytes() {
             let client = InferenceClient::with_options(options).unwrap();
 
             let result = client.systemone_create(&systemone_request()).await.unwrap();
-            let value = serde_json::to_value(&result.data).unwrap();
+            #[allow(deprecated)]
+            let data = result.data;
+            let value = serde_json::to_value(&data).unwrap();
             let legend = &value["answers"]["q"]["legend"];
             for value in [
                 &legend["0"]["value"],
@@ -222,7 +224,7 @@ async fn systemone_preserves_structured_legend_numbers_and_receipt_bytes() {
                 assert_eq!(value.to_string(), canonical);
             }
 
-            let encoded = serde_json::to_vec(&result.data).unwrap();
+            let encoded = serde_json::to_vec(&data).unwrap();
             let decoded: SystemOneResponse = serde_json::from_slice(&encoded).unwrap();
             assert_eq!(serde_json::to_value(decoded).unwrap(), value);
 

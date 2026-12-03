@@ -227,7 +227,7 @@ using the answers.
 
 | `SystemOneResult` member | Type | Description |
 | --- | --- | --- |
-| `data` | `SystemOneResponse` | Parsed output; unverified until `client.verify_response(result.decision_id)` succeeds. |
+| `data` | `SystemOneResponse` | Deprecated. Use `client.system_one()` to read `answers`, `model`, and `usage` directly. |
 | `decision_id` | `str` | `X-Generation-Id` header, independent of optional JSON `data['id']`. Pass to `verify_response(id)`. |
 
 | `SystemOneResponse` field | Type | Description |

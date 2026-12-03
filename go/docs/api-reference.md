@@ -79,7 +79,7 @@ streams can end with `[DONE]` or normal EOF. Messages require `message_stop`.
 | --- | --- |
 | `SystemOne(ctx, request)` | `SystemOneDecision{Model, Answers, Usage, DecisionID}` |
 | `SystemOneWithHeaders(ctx, request, headers)` | Same decision, with per-call headers. |
-| `CreateSystemOne(ctx, request)` | `SystemOneResult{Data, DecisionID}` |
+| `CreateSystemOne(ctx, request)` | `SystemOneResult{Data, DecisionID}`. `Data` is deprecated. |
 | `CreateSystemOneWithHeaders(ctx, request, headers)` | Same result, with per-call headers. |
 | `VerifyResponse(ctx, result.DecisionID)` | Verified receipt for the captured request and response. |
 
