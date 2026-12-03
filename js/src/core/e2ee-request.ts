@@ -1,11 +1,21 @@
 import * as v from 'valibot';
 import { ChatCompletionRequestSchema } from '../schemas';
 import type {
+  E2eeV4EndpointPath,
   PreparedE2eeChatRequest,
   PrepareE2eeChatRequestParams,
+  PrepareE2eeV4RequestParams,
 } from '../types/e2ee';
-import type { SecureChatCompletionResponse } from '../types/inference-client';
-import { ApiError, isApiError, isVerificationError } from '../utils/errors';
+import type {
+  SecureChatCompletionResponse,
+  SecureChatJsonObject,
+} from '../types/inference-client';
+import {
+  ApiError,
+  isApiError,
+  isVerificationError,
+  VerificationError,
+} from '../utils/errors';
 import { NO_ALIASING_HEADER } from './cloud-api';
 import {
   buildE2eeRequestAad,
@@ -18,6 +28,12 @@ import {
   encryptE2eeChatRequest,
   parseE2eeChatResponse,
 } from './e2ee-chat';
+import {
+  createE2eeV4SseTransform,
+  decryptE2eeV4ResponseRaw,
+  E2EE_V4_SUPPORTED_ENDPOINTS,
+  encryptE2eeV4Request,
+} from './e2ee-v4';
 
 type DecodeChatRequestParams = {
   readonly request: Request;
@@ -45,7 +61,23 @@ type AwaitWithAbortParams<T> = {
 export async function prepareE2eeChatRequest({
   request,
   modelKey,
+  version = 3,
 }: PrepareE2eeChatRequestParams): Promise<PreparedE2eeChatRequest> {
+  if (version !== 3 && version !== 4) {
+    throw invalidInput({
+      field: 'version',
+      reason: 'unsupported_value',
+      expected: '3 or 4',
+      actual: String(version),
+    });
+  }
+  if (version === 4) {
+    return prepareE2eeV4Request({
+      request,
+      modelKey,
+      endpointPath: '/v1/chat/completions',
+    });
+  }
   request.signal.throwIfAborted();
   if (request.method !== 'POST') {
     throw invalidInput({
@@ -94,14 +126,186 @@ export async function prepareE2eeChatRequest({
   };
 }
 
-/** Internal Chat body reader shared by the public preparation and client paths. */
-export async function decodeChatRequest({
+/**
+ * Prepare any supported E2EE v4 JSON request (chat/text completions,
+ * embeddings, rerank, score, or image generation) using the verified model key.
+ */
+export async function prepareE2eeV4Request({
   request,
-}: DecodeChatRequestParams): Promise<unknown> {
+  modelKey,
+  endpointPath,
+}: PrepareE2eeV4RequestParams): Promise<PreparedE2eeChatRequest> {
+  request.signal.throwIfAborted();
+  if (request.method !== 'POST') {
+    throw invalidInput({
+      field: 'request',
+      reason: 'unsupported_value',
+      expected: 'a POST JSON request',
+      actual: request.method,
+    });
+  }
+  const resolvedPath = resolveV4EndpointPath(
+    endpointPath === undefined ? request.url : endpointPath,
+  );
+  const { rawBytes, value } = await readV4RequestJson({ request });
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw invalidInput({
+      field: 'request body',
+      reason: 'unsupported_value',
+      expected: 'a JSON object request with a string model',
+    });
+  }
+  request.signal.throwIfAborted();
+  const clientKeyPair = createE2eeClientKeyPair(modelKey.signingAlgo);
+  const encrypted = encryptE2eeV4Request({
+    body: value as SecureChatJsonObject,
+    rawBodyBytes: rawBytes,
+    endpointPath: resolvedPath,
+    modelKey,
+    clientKeyPair,
+  });
+  const headers = new Headers(request.headers);
+  removeTransformedBodyHeaders(headers);
+  headers.set('content-type', 'application/json');
+  removeE2eeHeaders(headers);
+  headers.set('x-signing-algo', modelKey.signingAlgo);
+  headers.set('x-client-pub-key', clientKeyPair.publicKey);
+  headers.set('x-model-pub-key', modelKey.publicKey);
+  headers.set('x-encryption-version', '4');
+  headers.set(NO_ALIASING_HEADER, 'true');
+
+  return {
+    request: new Request(request, {
+      headers,
+      body: JSON.stringify(encrypted.body),
+    }),
+    decryptResponse: (response) =>
+      decryptV4Response({
+        response,
+        replyKey: {
+          signingAlgo: clientKeyPair.signingAlgo,
+          publicKey: clientKeyPair.publicKey,
+        },
+        requestSharedSecret: encrypted.requestSharedSecret,
+        requestNonce: encrypted.requestNonce,
+        endpointPath: encrypted.endpointPath,
+        outerStream: encrypted.outerStream,
+      }),
+  };
+}
+
+function resolveV4EndpointPath(url: string): E2eeV4EndpointPath {
+  let pathname: string;
+  try {
+    pathname = new URL(url).pathname;
+  } catch {
+    pathname = url;
+  }
+  for (const supported of E2EE_V4_SUPPORTED_ENDPOINTS) {
+    if (pathname === supported || pathname.endsWith(supported)) {
+      return supported;
+    }
+  }
+  throw invalidInput({
+    field: 'endpointPath',
+    reason: 'unsupported_value',
+    expected: `one of ${E2EE_V4_SUPPORTED_ENDPOINTS.join(', ')}`,
+    actual: pathname,
+  });
+}
+
+async function decryptV4Response({
+  response,
+  replyKey,
+  requestSharedSecret,
+  requestNonce,
+  endpointPath,
+  outerStream,
+}: {
+  readonly response: Response;
+  readonly replyKey: {
+    readonly signingAlgo: E2eeClientKeyPair['signingAlgo'];
+    readonly publicKey: string;
+  };
+  readonly requestSharedSecret: Uint8Array;
+  readonly requestNonce: Uint8Array;
+  readonly endpointPath: E2eeV4EndpointPath;
+  readonly outerStream: boolean;
+}): Promise<Response> {
+  if (!response.ok) return response;
+  const headers = new Headers(response.headers);
+  removeTransformedBodyHeaders(headers);
+  const isSse = isServerSentEventResponse(response);
+  if (outerStream) {
+    if (!isSse || response.body === null) {
+      throw new VerificationError({
+        code: 'e2ee.decryption_failed',
+        details: { field: 'content_type' },
+      });
+    }
+    return new Response(
+      response.body.pipeThrough(
+        createE2eeV4SseTransform({
+          replyKey,
+          requestSharedSecret,
+          requestNonce,
+          endpointPath,
+        }),
+      ),
+      { status: response.status, statusText: response.statusText, headers },
+    );
+  }
+  if (isSse || !isJsonContentType(response.headers.get('content-type'))) {
+    throw new VerificationError({
+      code: 'e2ee.decryption_failed',
+      details: { field: 'content_type' },
+    });
+  }
+  let text: string;
+  try {
+    text = await response.text();
+  } catch (cause) {
+    if (isApiError(cause) || isVerificationError(cause)) throw cause;
+    throw new ApiError(
+      {
+        code: 'api.transport_failed',
+        details: { resource: 'completion', reason: 'response_body' },
+        retryable: true,
+      },
+      { cause },
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (cause) {
+    throw invalidResponse(cause);
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw invalidResponse();
+  }
+  const { rawText } = decryptE2eeV4ResponseRaw({
+    body: parsed as SecureChatJsonObject,
+    replyKey,
+    requestSharedSecret,
+    requestNonce,
+    endpointPath,
+  });
+  headers.set('content-type', 'application/json');
+  return new Response(rawText, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+async function readRequestBytes({
+  request,
+}: DecodeChatRequestParams): Promise<Uint8Array> {
   request.signal.throwIfAborted();
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  const decoder = new TextDecoder();
-  let text = '';
+  const chunks: Uint8Array[] = [];
+  let totalLength = 0;
   try {
     reader = request.clone().body?.getReader();
     if (reader !== undefined) {
@@ -111,11 +315,17 @@ export async function decodeChatRequest({
           signal: request.signal,
         });
         if (chunk.done) break;
-        text += decoder.decode(chunk.value, { stream: true });
+        chunks.push(chunk.value);
+        totalLength += chunk.value.byteLength;
       }
-      text += decoder.decode();
     }
-    return JSON.parse(text);
+    const rawBytes = new Uint8Array(totalLength);
+    let offset = 0;
+    for (const chunk of chunks) {
+      rawBytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return rawBytes;
   } catch (cause) {
     if (request.signal.aborted) {
       // A cloned stream's cancellation may wait for the other branch. Preserve
@@ -136,14 +346,75 @@ export async function decodeChatRequest({
   }
 }
 
+async function readV4RequestJson({
+  request,
+}: DecodeChatRequestParams): Promise<{
+  readonly rawBytes: Uint8Array;
+  readonly value: unknown;
+}> {
+  const bytes = await readRequestBytes({ request });
+  const hasUtf8Bom =
+    bytes.byteLength >= 3 &&
+    bytes[0] === 0xef &&
+    bytes[1] === 0xbb &&
+    bytes[2] === 0xbf;
+  const rawBytes = hasUtf8Bom ? bytes.subarray(3) : bytes;
+  try {
+    const text = new TextDecoder('utf-8', {
+      fatal: true,
+      ignoreBOM: true,
+    }).decode(rawBytes);
+    return { rawBytes, value: JSON.parse(text) };
+  } catch (cause) {
+    throw invalidInput(
+      {
+        field: 'request body',
+        reason: 'invalid_json',
+        expected: 'a JSON Chat Completions request',
+      },
+      cause,
+    );
+  }
+}
+
+/** Internal Chat body reader shared by the public preparation and client paths. */
+export async function decodeChatRequest(
+  params: DecodeChatRequestParams,
+): Promise<unknown> {
+  const bytes = await readRequestBytes(params);
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch (cause) {
+    throw invalidInput(
+      {
+        field: 'request body',
+        reason: 'invalid_json',
+        expected: 'a JSON Chat Completions request',
+      },
+      cause,
+    );
+  }
+}
+
 export function isServerSentEventResponse(response: Response): boolean {
   return isServerSentEventContentType(response.headers.get('content-type'));
+}
+
+export function mediaTypeEssence(contentType: string | null): string {
+  if (contentType === null) return '';
+  const semi = contentType.indexOf(';');
+  const essence = semi === -1 ? contentType : contentType.slice(0, semi);
+  return essence.trim().toLowerCase();
+}
+
+export function isJsonContentType(contentType: string | null): boolean {
+  return mediaTypeEssence(contentType) === 'application/json';
 }
 
 export function isServerSentEventContentType(
   contentType: string | null,
 ): boolean {
-  return contentType?.toLowerCase().startsWith('text/event-stream') ?? false;
+  return mediaTypeEssence(contentType) === 'text/event-stream';
 }
 
 export function removeE2eeHeaders(headers: Headers): void {

@@ -54,7 +54,10 @@ pub use types::*;
 
 mod e2ee;
 mod pinned_tls;
-pub use e2ee::{prepare_e2ee_chat_request, E2eeModelKey, PreparedE2eeChatRequest};
+pub use e2ee::{
+    prepare_e2ee_chat_request, prepare_e2ee_chat_request_with_version, prepare_e2ee_v4_request,
+    E2eeModelKey, E2eeVersion, PreparedE2eeChatRequest,
+};
 pub use pinned_tls::create_pinned_tls_client;
 mod direct;
 mod inference;

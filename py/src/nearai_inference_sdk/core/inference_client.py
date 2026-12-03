@@ -24,7 +24,7 @@ from ..types.cloud_api import (
     NO_ALIASING_HEADER,
     FetchedGatewayAttestation,
 )
-from ..types.e2ee import E2eeModelKey
+from ..types.e2ee import E2eeModelKey, E2eeVersion
 from ..types.inference_client import (
     AttestationVerificationResult,
     DeploymentPolicy,
@@ -136,6 +136,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         base_url: str = DEFAULT_NEAR_AI_CLOUD_BASE_URL,
         headers: Mapping[str, str] | None = None,
         e2ee: bool = False,
+        e2ee_version: E2eeVersion = 3,
         ohttp: bool = False,
         signing_algo: SigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
@@ -172,8 +173,19 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         if api_key is not None:
             self._headers['authorization'] = f'Bearer {api_key}'
             self._headers.pop('api-key', None)
+        if type(e2ee_version) is not int or e2ee_version not in (3, 4):
+            raise api_failure(
+                'api.invalid_input',
+                {
+                    'field': 'e2ee_version',
+                    'reason': 'unsupported_value',
+                    'expected': '3 or 4',
+                    'actual': str(e2ee_version),
+                },
+            )
         self._signing_algo: SigningAlgo = signing_algo
         self._e2ee = e2ee
+        self._e2ee_version: E2eeVersion = e2ee_version
         self._ohttp = ohttp
         self._attestation_ttl = attestation_cache_time_to_live_ms / 1000
         self._response_ttl = response_cache_time_to_live_ms / 1000
@@ -324,7 +336,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             if session.model_key is None:
                 raise verification_failure('policy.model_attestation_required')
             prepared = await prepare_e2ee_chat_request(
-                prepared_request, session.model_key
+                prepared_request, session.model_key, version=self._e2ee_version
             )
             prepared_request = prepared.request
         else:
@@ -366,7 +378,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             if not is_server_sent_event_response(response):
                 decrypted = await prepared.decrypt_response(response)
                 body = response.content
-                register(_json_completion_id(body))
+                register(_json_completion_id(decrypted.content))
                 response_body.set_result(body)
                 return decrypted
             wire = _WireStream(response)
@@ -659,6 +671,7 @@ class InferenceClient(
         base_url: str = DEFAULT_NEAR_AI_CLOUD_BASE_URL,
         headers: Mapping[str, str] | None = None,
         e2ee: bool = False,
+        e2ee_version: E2eeVersion = 3,
         ohttp: bool = False,
         signing_algo: SigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
@@ -672,6 +685,7 @@ class InferenceClient(
             base_url=base_url,
             headers=headers,
             e2ee=e2ee,
+            e2ee_version=e2ee_version,
             ohttp=ohttp,
             signing_algo=signing_algo,
             attestation_cache_time_to_live_ms=attestation_cache_time_to_live_ms,

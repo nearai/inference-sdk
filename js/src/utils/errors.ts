@@ -86,6 +86,14 @@ export type ApiFailure =
   | {
       code: 'api.completion_signature_unavailable';
       details: { providerErrorCode: string; providerMessage: string };
+    }
+  | {
+      code: 'api.stream_aborted';
+      details: {
+        providerErrorType: string;
+        providerErrorCode: string;
+        providerMessage: string;
+      };
     };
 
 /** A JSON-safe description of a local verification failure.
@@ -542,6 +550,8 @@ function formatFailureMessage(failure: SdkFailure): string {
       return `[${failure.code}] Cloud API returned no model attestation for the requested signer`;
     case 'api.completion_signature_unavailable':
       return `[${failure.code}] Cloud API did not provide a completion signature (${failure.details.providerErrorCode}): ${failure.details.providerMessage}`;
+    case 'api.stream_aborted':
+      return `[${failure.code}] Encrypted stream aborted (${failure.details.providerErrorType}${failure.details.providerErrorCode ? `/${failure.details.providerErrorCode}` : ''}): ${failure.details.providerMessage}`;
     case 'quote.collateral_unavailable':
       return `[${failure.code}] Intel quote collateral is unavailable`;
     case 'quote.verification_failed':

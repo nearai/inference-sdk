@@ -218,6 +218,7 @@ export abstract class VerifiedInferenceClientBase<
   private readonly baseUrl: string;
   private readonly attestationCacheTimeToLiveMs: number;
   protected readonly e2eeEnabled: boolean;
+  protected readonly e2eeVersion: 3 | 4;
   private readonly responseCacheTimeToLiveMs: number;
   protected responseCacheGeneration = 0;
   private readonly responseRecords = new Map<
@@ -246,6 +247,17 @@ export abstract class VerifiedInferenceClientBase<
     this.attestationCacheTimeToLiveMs =
       options.attestationCacheTimeToLiveMs ?? DEFAULT_CACHE_TIME_TO_LIVE_MS;
     this.e2eeEnabled = options.e2ee ?? false;
+    const e2eeVersion =
+      options.e2eeVersion === undefined ? 3 : options.e2eeVersion;
+    if (e2eeVersion !== 3 && e2eeVersion !== 4) {
+      throw invalidInput({
+        field: 'e2eeVersion',
+        reason: 'unsupported_value',
+        expected: '3 or 4',
+        actual: String(e2eeVersion),
+      });
+    }
+    this.e2eeVersion = e2eeVersion;
     this.signingAlgo = options.signingAlgo ?? 'ed25519';
     this.ohttpEnabled = options.ohttp ?? false;
     this.options = options;
@@ -353,20 +365,25 @@ export abstract class VerifiedInferenceClientBase<
         generation,
       );
     const decryptJson = completion.decryptJsonResponse;
-    let jsonId: string | undefined;
-    const captured = captureCompletionResponse(
-      completion.response,
-      completion.protocol,
-      completion.wire,
-      decryptJson
-        ? (id) => {
-            jsonId = id;
-          }
-        : register,
+    if (!decryptJson) {
+      return captureCompletionResponse(
+        completion.response,
+        completion.protocol,
+        completion.wire,
+        register,
+      );
+    }
+    const wire = new Uint8Array(await completion.response.arrayBuffer());
+    const decrypted = await decryptJson(
+      new Response(wire, completion.response),
     );
-    if (!decryptJson) return captured.response;
-    const decrypted = await decryptJson(captured.response);
-    if (jsonId !== undefined) register(jsonId, captured.responseBody);
+    let id: string;
+    try {
+      id = parseCompletionId(await decrypted.clone().json());
+    } catch (cause) {
+      throw invalidCompletionId(cause);
+    }
+    register(id, Promise.resolve(wire));
     return decrypted;
   };
 
@@ -488,6 +505,7 @@ export abstract class VerifiedInferenceClientBase<
               headers: this.createCompletionHeaders(parsed.request.headers),
             }),
             modelKey: session.modelKey,
+            version: this.e2eeVersion,
           })
         : {
             request: this.preparePlaintextRequest({
@@ -1134,8 +1152,7 @@ function captureCompletionResponse(
   wire: Uint8Array[] | undefined,
   register: (id: string, body: Promise<Uint8Array>) => void,
 ) {
-  if (!response.body)
-    return { response, responseBody: Promise.resolve(new Uint8Array()) };
+  if (!response.body) return response;
   let resolveBody!: (body: Uint8Array) => void;
   let rejectBody!: (reason: unknown) => void;
   const responseBody = new Promise<Uint8Array>((resolve, reject) => {
@@ -1228,14 +1245,11 @@ function captureCompletionResponse(
     );
   const headers = new Headers(response.headers);
   if (streaming) removeTransformedBodyHeaders(headers);
-  return {
-    response: new Response(transform.readable, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    }),
-    responseBody,
-  };
+  return new Response(transform.readable, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 function concatChunks(chunks: readonly Uint8Array[]): Uint8Array {
