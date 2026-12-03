@@ -451,7 +451,6 @@ describe('System One decisions', () => {
       expect(data.answers.team.choice).toBe('billing');
       expect(data.answers.urgency.score).toBe(0.6);
       expect(requestId).toBeUndefined(); // Upstream request ID is not the NEAR receipt.
-      Object.assign(data.answers.billing, { noul: 0 });
       const id = response.headers.get('x-generation-id');
       expect(id).toBe('header-receipt');
       if (id === null) throw new Error('Missing receipt ID');
@@ -462,7 +461,16 @@ describe('System One decisions', () => {
       ).rejects.toMatchObject({
         failure: { code: 'api.completion_not_found' },
       });
-      await typesafe.systemOne(officialRequest);
+      const { data: native, response: raw } = await client
+        .systemOne(officialRequest)
+        .withResponse();
+      const team: 'billing' | 'support' = native.answers.team.choice;
+      expect(team).toBe('billing');
+      const nativeId = raw.headers.get('x-generation-id');
+      expect(native).toEqual({ ...data, decisionId: nativeId });
+      await expect(
+        client.verifyResponse(native.decisionId),
+      ).resolves.toMatchObject({ id: nativeId });
       expect(fixture.gateway.state.gatewayAttestationRequests).toBe(1);
       expect(fixture.requests).toHaveLength(2);
       for (const request of fixture.requests) {

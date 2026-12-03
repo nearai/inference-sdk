@@ -88,6 +88,7 @@ from .types.provenance import ImageProvenancePolicy, VerifiedImageProvenance
 from .types.systemone import (
     SystemOneAnswer,
     SystemOneBoxCoordinates,
+    SystemOneDecision,
     SystemOneImageAsset,
     SystemOneQuestion,
     SystemOneRequest,
@@ -175,6 +176,7 @@ __all__ = [
     'SigningIdentity',
     'SystemOneAnswer',
     'SystemOneBoxCoordinates',
+    'SystemOneDecision',
     'SystemOneImageAsset',
     'SystemOneQuestion',
     'SystemOneRequest',

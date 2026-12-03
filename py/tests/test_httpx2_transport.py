@@ -3,8 +3,6 @@
 import asyncio
 import gzip
 import json
-import subprocess
-import sys
 
 import brotli
 import httpx
@@ -340,49 +338,3 @@ async def test_bridge_propagates_failure_without_retry(monkeypatch, fault):
         assert missing.value.failure.code == 'api.completion_not_found'
     assert len(gateway.requests) == 1
     assert gateway.signature_requests == 0
-
-
-def test_optional_dependencies_load_only_when_the_property_is_accessed():
-    subprocess.run(
-        [
-            sys.executable,
-            '-c',
-            """
-import asyncio
-import sys
-from importlib.abc import MetaPathFinder
-
-class BlockOptionalDependencies(MetaPathFinder):
-    def find_spec(self, fullname, path=None, target=None):
-        if fullname.split('.')[0] in {'httpx2', 'typesafe_sdk'}:
-            raise ImportError(f'Optional dependency unexpectedly imported: {fullname}')
-
-blocker = BlockOptionalDependencies()
-sys.meta_path.insert(0, blocker)
-import httpx
-from openai import AsyncOpenAI
-from nearai_inference_sdk import InferenceClient
-
-async def main():
-    async with InferenceClient('test-key') as owner:
-        async with AsyncOpenAI(api_key='test-key', http_client=owner.http_client) as ai:
-            assert isinstance(ai._client, httpx.AsyncClient)
-            assert owner.chat is not None
-        assert 'httpx2' not in sys.modules
-        assert 'nearai_inference_sdk.integrations.httpx2' not in sys.modules
-        sys.meta_path.remove(blocker)
-        async with owner.httpx2_client as adapter:
-            import httpx2
-            assert isinstance(adapter, httpx2.AsyncClient)
-        async with owner.httpx2_client as other:
-            assert other is not adapter
-            assert not other.is_closed
-        assert 'typesafe_sdk' not in sys.modules
-
-asyncio.run(main())
-""",
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    )

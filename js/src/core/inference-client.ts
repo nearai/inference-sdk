@@ -1,4 +1,11 @@
 import Anthropic from '@anthropic-ai/sdk';
+import {
+  APIPromise,
+  type Questions,
+  type RequestOptions as TypeSafeRequestOptions,
+  type SystemOneRequest as TypeSafeRequest,
+  TypeSafeClient,
+} from '@typesafe-ai/sdk';
 import OpenAI from 'openai';
 import * as v from 'valibot';
 import {
@@ -29,7 +36,7 @@ import type {
 } from '../types/inference-client';
 import type { OhttpAttestation } from '../types/ohttp';
 import type { Awaitable } from '../types/shared';
-import type { InferenceSystemOne } from '../types/systemone';
+import type { InferenceSystemOne, SystemOneDecision } from '../types/systemone';
 import type {
   ModelAttestationVerifiers,
   VerifiedModelAttestation,
@@ -779,6 +786,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   private readonly gatewayOptions: NodeInferenceClientOptions;
   protected override readonly supportsGatewayEndpoints = true;
   private readonly anthropic: Anthropic;
+  private readonly typesafe: TypeSafeClient;
 
   override async verify(
     model: string,
@@ -796,6 +804,19 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   /** Create a Message; verify its ID after consuming the response or stream. */
   get messages(): InferenceMessages {
     return this.anthropic.messages;
+  }
+
+  /** Send a TypeSafe decision request and verify its decisionId with verifyResponse(). */
+  systemOne<const Q extends Questions>(
+    request: TypeSafeRequest<Q>,
+    options?: TypeSafeRequestOptions,
+  ): APIPromise<SystemOneDecision<Q>> {
+    const decision = this.typesafe.systemOne(request, options);
+    return new APIPromise(decision.asResponse(), async (response) => ({
+      ...(await decision),
+      // The verified transport requires this header before returning a response.
+      decisionId: response.headers.get('x-generation-id') as string,
+    }));
   }
 
   /** Send a decision request; pass result.decisionId to verifyResponse(). */
@@ -822,6 +843,17 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   protected constructor(options: NodeInferenceClientOptions) {
     super(options);
     this.gatewayOptions = options;
+    const systemOneUrl = new URL('systemone', this.getBaseUrl());
+    this.typesafe = new TypeSafeClient({
+      apiKey: '@nearai/inference-sdk-internal',
+      baseURL: this.getBaseUrl(),
+      dangerouslyAllowBrowser: true,
+      compression: false,
+      retry: { maxRetries: 0 },
+      timeout: 120_000,
+      logLevel: 'off',
+      fetch: (_url, init) => this.fetch(systemOneUrl, init),
+    });
     this.anthropic = new Anthropic({
       apiKey: '@nearai/inference-sdk-internal',
       defaultHeaders: {

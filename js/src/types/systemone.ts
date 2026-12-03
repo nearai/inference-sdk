@@ -1,3 +1,7 @@
+import type {
+  Questions,
+  SystemOneResult as TypeSafeResult,
+} from '@typesafe-ai/sdk';
 import type * as v from 'valibot';
 import type { SystemOneResponseSchema } from '../schemas';
 
@@ -68,6 +72,8 @@ export type SystemOneRequest<
 };
 
 export type SystemOneResponse = v.InferOutput<typeof SystemOneResponseSchema>;
+export type SystemOneDecision<Q extends Questions = Questions> =
+  TypeSafeResult<Q> & { readonly decisionId: string };
 export type SystemOneAnswer = SystemOneResponse['answers'][string];
 export type SystemOneBoxCoordinates = Extract<
   SystemOneAnswer,

@@ -184,14 +184,16 @@ func TestSystemOnePlaintextKeyRoutingAndReceipt(t *testing.T) {
 			t.Run(fmt.Sprintf("tee=%t/%s", tee, algo), func(t *testing.T) {
 				c, f := systemOneClient(t, tee, algo, nil)
 				headers := http.Header{"Authorization": {"Bearer bad"}, "Api-Key": {"bad"}, "Accept-Encoding": {"gzip"}, "Content-Encoding": {"gzip"}, "X-Model-Pub-Key": {"bad"}, "Digest": {"bad"}}
-				result, err := c.CreateSystemOneWithHeaders(context.Background(), systemOneRequest(), headers)
+				result, err := c.SystemOneWithHeaders(context.Background(), systemOneRequest(), headers)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if result.DecisionID != f.id || result.Data.ID != nil {
+				if result.DecisionID != f.id {
 					t.Fatal("receipt ID must come from header")
 				}
-				result.Data.Model = "mutated"
+				if result.Model == "" || len(result.Answers) == 0 {
+					t.Fatal("expected model and answers")
+				}
 				receipt, err := c.VerifyResponse(context.Background(), result.DecisionID)
 				if err != nil {
 					t.Fatal(err)

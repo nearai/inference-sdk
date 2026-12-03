@@ -69,13 +69,15 @@ An explicit model policy or deployment callback rejects Gateway-only models.
 
 | Method | Result |
 | --- | --- |
+| `system_one(&request)` | `SystemOneDecision { model, answers, usage, decision_id }` |
+| `system_one_with_headers(&request, headers)` | Same decision, with per-call headers. |
 | `systemone_create(&request)` | `SystemOneResult { data, decision_id }` |
 | `systemone_create_with_headers(&request, headers)` | Same result, with per-call headers. |
 | `verify_response(&result.decision_id)` | Verified receipt for the captured request and response. |
 
 Use a Gateway client with E2EE and OHTTP disabled. Each create call verifies the
 required deployments and sends one nonstreaming request. `decision_id` comes
-from `X-Generation-Id`. Verify the receipt before using `data`.
+from `X-Generation-Id`. Verify the receipt before using the answers.
 
 Requests accept `SystemOneRequest` or another serializable JSON value. Each
 question requires `instructions` as text, an object, or an array. Responses

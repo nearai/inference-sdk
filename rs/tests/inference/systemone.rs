@@ -37,15 +37,13 @@ async fn systemone_plaintext_key_routing_and_receipts() {
                 headers.insert(k, v.parse().unwrap());
             }
 
-            let mut result = client
-                .systemone_create_with_headers(&systemone_request(), headers)
+            let result = client
+                .system_one_with_headers(&systemone_request(), headers)
                 .await
                 .unwrap();
 
             assert_eq!(result.decision_id, "decision/with % space");
-            assert!(result.data.id.is_none());
-
-            result.data.model = "mutated".into();
+            assert!(!result.answers.is_empty());
 
             let receipt = client.verify_response(&result.decision_id).await.unwrap();
             assert_eq!(

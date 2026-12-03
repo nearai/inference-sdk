@@ -165,6 +165,7 @@ export type {
 
 export type {
   InferenceSystemOne,
+  SystemOneDecision,
   SystemOneRequest,
   SystemOneQuestion,
   SystemOneResponse,

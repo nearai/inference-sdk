@@ -25,7 +25,7 @@ func TestSystemOne(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer client.Close()
-			result, err := client.CreateSystemOne(ctx, systemOneRequest(model.ID))
+			result, err := client.SystemOne(ctx, systemOneRequest(model.ID))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -36,12 +36,12 @@ func TestSystemOne(t *testing.T) {
 			if receipt.ID != result.DecisionID || receipt.SignatureKind != "gateway" || receipt.Signature.Signer.SigningAlgo != algo || receipt.Attestation == nil || receipt.Attestation.SPKIFingerprint == "" {
 				t.Fatal("expected TLS-bound Gateway receipt")
 			}
-			team := result.Data.Answers["team"].Choice
-			if result.Data.Model == "" || result.Data.Usage.InputTokens <= 0 || team == nil || (*team != "billing" && *team != "support") {
+			team := result.Answers["team"].Choice
+			if result.Model == "" || result.Usage.InputTokens <= 0 || team == nil || (*team != "billing" && *team != "support") {
 				t.Fatal("incomplete decision response")
 			}
 			for key, kind := range map[string]string{"billing": "noul", "team": "choice", "urgency": "score"} {
-				if result.Data.Answers[key].Type != kind {
+				if result.Answers[key].Type != kind {
 					t.Fatal("missing answer variant", key)
 				}
 			}

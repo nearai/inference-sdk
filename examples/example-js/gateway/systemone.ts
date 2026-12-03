@@ -1,8 +1,6 @@
 import { readFile } from 'node:fs/promises';
-import {
-  InferenceClient,
-  type SystemOneRequest,
-} from '@nearai/inference-sdk/node';
+import { InferenceClient } from '@nearai/inference-sdk/node';
+import type { SystemOneRequest } from '@typesafe-ai/sdk';
 
 async function main(): Promise<void> {
   const apiKey = process.env.NEARAI_API_KEY;
@@ -73,7 +71,7 @@ async function main(): Promise<void> {
       },
     };
   }
-  const result = await client.systemone.create(request, {
+  const result = await client.systemOne(request, {
     signal: AbortSignal.timeout(120_000),
   });
 
@@ -89,11 +87,7 @@ async function main(): Promise<void> {
     `Verified ${verified.signatureKind} receipt ${result.decisionId} (${signingAlgo}).`,
   );
   console.log(
-    JSON.stringify(
-      { answers: result.data.answers, usage: result.data.usage },
-      null,
-      2,
-    ),
+    JSON.stringify({ answers: result.answers, usage: result.usage }, null, 2),
   );
 }
 

@@ -177,8 +177,8 @@ enum variants also require updates to exhaustive matches.
 ## Verify System One decisions
 
 Create a Gateway client with E2EE and OHTTP disabled. Send structured questions
-with `client.systemone_create(&request).await`, then call
-`client.verify_response(&result.decision_id).await` before using `result.data.answers`.
+with `client.system_one(&request).await`, then call
+`client.verify_response(&result.decision_id).await` before using `result.answers`.
 
 Self-hosted models use `x-model-pub-key` routing and verify the response against
 the selected model signer, as Chat does. The endpoint must support this routing.

@@ -158,6 +158,15 @@ pub struct SystemOneResult {
     pub decision_id: String,
 }
 
+/// Named answers and the decision ID used by `verify_response`.
+#[derive(Clone, Debug, Serialize)]
+pub struct SystemOneDecision {
+    pub model: String,
+    pub answers: BTreeMap<String, SystemOneAnswer>,
+    pub usage: SystemOneUsage,
+    pub decision_id: String,
+}
+
 pub(crate) fn decode_response(bytes: &[u8]) -> Result<SystemOneResponse, ApiError> {
     let invalid = || ApiError::InvalidResponse {
         path: "systemone".into(),

@@ -128,7 +128,7 @@ can keep their current dependencies and calls.
   See [Messages API](./docs/verification-guide.md#messages-api).
 - **Responses:** create JSON or streaming responses and verify Gateway receipts.
   See [Responses API](./docs/verification-guide.md#responses-api).
-- **System One decisions:** send structured questions with `client.systemone.create()`
+- **System One decisions:** send structured questions with `client.system_one()`
   and verify the returned decision. See the [System One guide](https://github.com/nearai/inference-sdk/blob/main/py/docs/verification-guide.md#system-one-decisions).
 - **Official TypeSafe SDK:** install `nearai-inference-sdk` and `typesafe-sdk`,
   then pass `inference_client.httpx2_client` to `AsyncTypeSafeClient`.

@@ -20,15 +20,15 @@ async fn verified_systemone_decisions() -> Result<(), Box<dyn Error>> {
 
             let request = systemone_request(&models[0].id);
 
-            let result = client.systemone_create(&request).await?;
+            let result = client.system_one(&request).await?;
 
             let receipt =
                 super::integrated::verify_receipt_with_retry(&client, &result.decision_id).await?;
 
             assert_eq!(receipt.id, result.decision_id);
-            assert!(!result.data.model.is_empty());
-            assert!(result.data.usage.input_tokens > 0);
-            if let SystemOneAnswer::Choice { choice, .. } = &result.data.answers["team"] {
+            assert!(!result.model.is_empty());
+            assert!(result.usage.input_tokens > 0);
+            if let SystemOneAnswer::Choice { choice, .. } = &result.answers["team"] {
                 assert!(["billing", "support"].contains(&choice.as_str()));
             }
             assert_eq!(receipt.signature_kind(), CompletionSignatureKind::Gateway);
@@ -43,15 +43,15 @@ async fn verified_systemone_decisions() -> Result<(), Box<dyn Error>> {
                 _ => unreachable!(),
             }
             assert!(matches!(
-                result.data.answers["billing"],
+                result.answers["billing"],
                 SystemOneAnswer::Noul { .. }
             ));
             assert!(matches!(
-                result.data.answers["team"],
+                result.answers["team"],
                 SystemOneAnswer::Choice { .. }
             ));
             assert!(matches!(
-                result.data.answers["urgency"],
+                result.answers["urgency"],
                 SystemOneAnswer::Score { .. }
             ));
 

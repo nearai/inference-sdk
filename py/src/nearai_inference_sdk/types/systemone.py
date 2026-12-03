@@ -5,6 +5,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal, NotRequired, TypedDict
 
+from typesafe_sdk import SystemOneResponse as TypeSafeResponse
+
+
+class SystemOneDecision(TypeSafeResponse):
+    """A TypeSafe response with the ID used by verify_response()."""
+
+    @property
+    def decision_id(self) -> str:
+        return self.raw_http_response.headers['x-generation-id']
+
+
 SystemOneContent = str | dict[str, Any] | list[Any]
 
 

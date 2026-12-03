@@ -10,13 +10,23 @@ import traceback
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, replace
 from time import monotonic, time
-from typing import TYPE_CHECKING, Self
+from typing import Self, TypedDict, Unpack, overload
 
 import httpx
+import httpx2
 from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
+from typesafe_sdk import (
+    Asset,
+    AsyncTypeSafeClient,
+    Content,
+    JSONValue,
+    Question,
+    RetryPolicy,
+)
 
+from ..integrations.httpx2 import _create_httpx2_client
 from ..schemas import CompletionResponseIdSchema
 from ..types.attestation_common import SigningAlgo
 from ..types.chat import CompletionSignature
@@ -35,6 +45,7 @@ from ..types.inference_client import (
     VerifiedGatewayCompletionResult,
     VerifiedModelCompletionResult,
 )
+from ..types.systemone import SystemOneDecision
 from ..types.verification import (
     MeasuredDeployment,
     ModelAttestationVerifiers,
@@ -74,8 +85,15 @@ from .ohttp_attestation import verify_ohttp_key_config
 from .pinned_tls import create_pinned_tls_client
 from .systemone import InferenceSystemOne
 
-if TYPE_CHECKING:
-    import httpx2
+
+class _SystemOneOptions(TypedDict, total=False):
+    model: str | None
+    assets: Mapping[str, Asset] | None
+    retry: RetryPolicy | None
+    timeout: float | httpx2.Timeout | None
+    extra_headers: Mapping[str, str] | None
+    extra_body: Mapping[str, JSONValue | None] | None
+
 
 DEFAULT_CACHE_TIME_TO_LIVE_MS = 60 * 60 * 1000
 _OPENAI_PLACEHOLDER = 'nearai-inference-sdk-internal'
@@ -229,13 +247,10 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
     def httpx2_client(self) -> httpx2.AsyncClient:
         """Return a non-owning HTTPX2 adapter using the same request pipeline.
 
-        Install ``httpx2`` before accessing this property; it is loaded on demand.
         The adapter shares this client's supported endpoints, verification,
         encryption, and receipts. Each access returns a new adapter that may be
         closed independently. Keep the owner open while sending and verifying.
         """
-        from ..integrations.httpx2 import _create_httpx2_client
-
         return _create_httpx2_client(self)
 
     async def __aenter__(self) -> Self:
@@ -712,6 +727,52 @@ class InferenceClient(
             api_key, base_url=self.base_url, headers=self._headers
         )
         self.systemone = InferenceSystemOne(self)
+        self._typesafe = AsyncTypeSafeClient(
+            api_key='verified-transport',
+            base_url=self.base_url,
+            http_client=_create_httpx2_client(
+                self, endpoint=httpx.URL(self.base_url).join('systemone')
+            ),
+            compression=False,
+            retry=RetryPolicy(max_retries=0),
+            timeout=120,
+        )
+
+    @overload
+    async def system_one(
+        self,
+        state: Content,
+        questions: Mapping[str, Question],
+        *,
+        response_model: None = None,
+        **options: Unpack[_SystemOneOptions],
+    ) -> SystemOneDecision: ...
+
+    @overload
+    async def system_one[Result: BaseModel](
+        self,
+        state: Content,
+        questions: Mapping[str, Question],
+        *,
+        response_model: type[Result],
+        **options: Unpack[_SystemOneOptions],
+    ) -> Result: ...
+
+    async def system_one(
+        self,
+        state: Content,
+        questions: Mapping[str, Question],
+        *,
+        response_model: type[BaseModel] | None = None,
+        **options: Unpack[_SystemOneOptions],
+    ) -> BaseModel:
+        """Send a TypeSafe decision request and verify its decision_id with verify_response()."""
+        return await self._typesafe.system_one(
+            state,
+            questions,
+            response_model=response_model or SystemOneDecision,
+            **options,
+        )
 
     async def verify(
         self, model: str, *, force_refresh: bool = False
@@ -721,6 +782,7 @@ class InferenceClient(
         return session.attestation_result
 
     async def aclose(self) -> None:
+        await self._typesafe.aclose()
         await self._anthropic.close()
         await super().aclose()
 

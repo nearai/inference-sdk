@@ -347,6 +347,28 @@ impl InferenceClient {
         }
         result
     }
+    /// Send a decision request and return its answers and receipt ID.
+    pub async fn system_one<T: serde::Serialize>(
+        &self,
+        request: &T,
+    ) -> Result<crate::SystemOneDecision, InferenceError> {
+        self.system_one_with_headers(request, HeaderMap::new())
+            .await
+    }
+    pub async fn system_one_with_headers<T: serde::Serialize>(
+        &self,
+        request: &T,
+        headers: HeaderMap,
+    ) -> Result<crate::SystemOneDecision, InferenceError> {
+        let result = self.systemone_create_with_headers(request, headers).await?;
+        Ok(crate::SystemOneDecision {
+            model: result.data.model,
+            answers: result.data.answers,
+            usage: result.data.usage,
+            decision_id: result.decision_id,
+        })
+    }
+
     /// Send one plaintext System One decision and retain exact bytes for verify_response.
     pub async fn systemone_create<T: serde::Serialize>(
         &self,

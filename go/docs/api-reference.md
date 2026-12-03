@@ -77,13 +77,15 @@ streams can end with `[DONE]` or normal EOF. Messages require `message_stop`.
 
 | Method | Result |
 | --- | --- |
+| `SystemOne(ctx, request)` | `SystemOneDecision{Model, Answers, Usage, DecisionID}` |
+| `SystemOneWithHeaders(ctx, request, headers)` | Same decision, with per-call headers. |
 | `CreateSystemOne(ctx, request)` | `SystemOneResult{Data, DecisionID}` |
 | `CreateSystemOneWithHeaders(ctx, request, headers)` | Same result, with per-call headers. |
 | `VerifyResponse(ctx, result.DecisionID)` | Verified receipt for the captured request and response. |
 
 Use a Gateway client with E2EE and OHTTP disabled. Each create call verifies the
 required deployments and sends one nonstreaming request. `DecisionID` comes from
-`X-Generation-Id`. Verify the receipt before using `Data`.
+`X-Generation-Id`. Verify the receipt before using the answers.
 
 Requests accept `SystemOneRequest` or another JSON-serializable value. Each
 question requires `Instructions` as text, an object, or an array. Responses

@@ -231,8 +231,8 @@ the response body through EOF and close it; SSE events may span multiple reads.
 ## Verify System One decisions
 
 Create a Gateway client with E2EE and OHTTP disabled. Send structured questions
-with `client.CreateSystemOne(ctx, request)`, then call
-`client.VerifyResponse(ctx, result.DecisionID)` before using `result.Data.Answers`.
+with `client.SystemOne(ctx, request)`, then call
+`client.VerifyResponse(ctx, result.DecisionID)` before using `result.Answers`.
 
 Self-hosted models use `x-model-pub-key` routing and verify the response against
 the selected model signer, as Chat does. The endpoint must support this routing.

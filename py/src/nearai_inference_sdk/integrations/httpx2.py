@@ -53,13 +53,16 @@ class _ResponseStream(httpx2.AsyncByteStream):
 
 
 class _InferenceTransport(httpx2.AsyncBaseTransport):
-    def __init__(self, owner: _VerifiedInferenceClient) -> None:
+    def __init__(
+        self, owner: _VerifiedInferenceClient, endpoint: httpx.URL | None
+    ) -> None:
         self._owner = owner
+        self._endpoint = endpoint
 
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
         native = httpx.Request(
             request.method,
-            str(request.url),
+            self._endpoint or str(request.url),
             headers=request.headers.raw,
             stream=_RequestStream(request.stream),
             extensions=dict(request.extensions),
@@ -97,5 +100,9 @@ class _InferenceTransport(httpx2.AsyncBaseTransport):
                     await response.aclose()
 
 
-def _create_httpx2_client(owner: _VerifiedInferenceClient) -> httpx2.AsyncClient:
-    return httpx2.AsyncClient(transport=_InferenceTransport(owner), timeout=None)
+def _create_httpx2_client(
+    owner: _VerifiedInferenceClient, *, endpoint: httpx.URL | None = None
+) -> httpx2.AsyncClient:
+    return httpx2.AsyncClient(
+        transport=_InferenceTransport(owner, endpoint), timeout=None
+    )

@@ -66,7 +66,7 @@ async fn run() -> Result<()> {
         });
     }
     request["model"] = json!(model);
-    let result = client.systemone_create(&request).await?;
+    let result = client.system_one(&request).await?;
     let receipt = client.verify_response(&result.decision_id).await?;
     if receipt.signature_kind() != expected {
         return Err("Unexpected signature kind".into());
@@ -78,9 +78,7 @@ async fn run() -> Result<()> {
     );
     println!(
         "{}",
-        serde_json::to_string_pretty(
-            &json!({"answers": result.data.answers, "usage": result.data.usage})
-        )?
+        serde_json::to_string_pretty(&json!({"answers": result.answers, "usage": result.usage}))?
     );
     Ok(())
 }

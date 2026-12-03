@@ -29,11 +29,12 @@ cleanup are synchronous.
 | `InferenceClient` | `(api_key=None, *, base_url=..., ...)` | client | Verified Chat, Responses, Messages, and System One; optional Chat encryption. |
 | `inference_client.chat.completions.create` | OpenAI asynchronous Chat Completions parameters | completion or async stream | Verifies deployments before sending, then decrypts Chat. |
 | `inference_client.http_client` | property | `httpx.AsyncClient` | HTTPX adapter for external SDKs using the verified request pipeline. |
-| `inference_client.httpx2_client` | property | `httpx2.AsyncClient` | HTTPX2 adapter sharing the verified HTTPX pipeline, loaded on demand. |
+| `inference_client.httpx2_client` | property | `httpx2.AsyncClient` | HTTPX2 adapter sharing the verified HTTPX pipeline. |
 | `inference_client.send` | `(request)` | `httpx.Response` | Verified Chat, Responses, Messages, or uncompressed JSON System One requests, with exact bytes retained for receipts. |
 | `inference_client.verify` | `(model)` | `AttestationVerificationResult` | Returns verified deployments without sending inference, sharing the cache and in-flight work with Chat, Responses, Messages, and System One. |
 | `inference_client.verify_response` | `(id)` | `VerifiedCompletionResult` | Fetches and verifies a response signature over retained bytes. |
 | `inference_client.clear_response_cache` | `()` | `None` | Clears captured request/response bytes, cached receipt results, and expiry timers. Keeps the client and attestation sessions reusable. |
+| `inference_client.system_one` | `(state, questions, *, model=..., ...)` | `SystemOneDecision` | TypeSafe answers and the decision ID for verification. |
 | `inference_client.systemone.create` | `(request, *, headers=None)` | `SystemOneResult` | Preflights and sends one decision request; response verification is explicit. |
 | `DirectInferenceClient` | `(base_url, *, api_key=None, ...)` | client | Experimental direct Chat, without a Gateway. |
 | `DirectAttestationClient` | `(base_url, *, api_key=None, headers=None)` | client | Experimental retrieval of direct reports and signatures. |
@@ -130,10 +131,7 @@ HTTPX2 converts request/response types and forwards response streams on demand;
 network I/O remains with the owner's HTTPX clients. Both properties are also
 available on `DirectInferenceClient` for Chat.
 
-Install `httpx2` to use `httpx2_client`. It is loaded only when that property is
-accessed. For OpenAI, use a version supporting HTTPX2 and install `openai[httpx2]`;
-the `typesafe-sdk` package already depends on HTTPX2. Regular HTTPX consumers
-keep the existing dependencies. Standalone HTTP APIs continue to use HTTPX types.
+For OpenAI clients using HTTPX2, install `openai[httpx2]`.
 
 Each access returns a new, non-owning adapter. Closing an adapter or its external
 SDK client does not close the owner or discard receipts. Keep the owner open
@@ -193,9 +191,14 @@ except Exception as error:
 
 ## System One
 
-`inference_client.systemone.create(request, *, headers=None)` is asynchronous
-and available on Gateway clients. Use E2EE and OHTTP disabled for nonstreaming
-decision requests. The client verifies deployments before sending.
+Call `await client.system_one(state, questions, model=...)` on a Gateway client
+with E2EE and OHTTP disabled. The default result extends TypeSafe’s
+`SystemOneResponse` with `decision_id` for `verify_response()`. Use the
+official answer accessors, such as `result.choices`. For a custom
+`response_model` with a receipt ID, subclass `SystemOneDecision`.
+
+The existing `client.systemone.create(request, headers=...)` returns
+`SystemOneResult(data, decision_id)`.
 
 ### Official TypeSafe SDK
 
@@ -206,7 +209,7 @@ System One accepts uncompressed, nonstreaming JSON requests with E2EE/OHTTP disa
 Verify `raw_http_response.headers['x-generation-id']` through the owner before
 using the answers.
 
-### Request and result types
+### systemone.create request and result
 
 | `SystemOneRequest` field | Type | Description |
 | --- | --- | --- |

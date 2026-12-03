@@ -134,6 +134,14 @@ type SystemOneResult struct {
 	DecisionID string
 }
 
+// SystemOneDecision contains the named answers and the receipt ID for VerifyResponse.
+type SystemOneDecision struct {
+	Model      string                     `json:"model"`
+	Answers    map[string]SystemOneAnswer `json:"answers"`
+	Usage      SystemOneUsage             `json:"usage"`
+	DecisionID string                     `json:"decision_id"`
+}
+
 func systemOneExtras(extra map[string]json.RawMessage, known ...string) map[string]json.RawMessage {
 	for _, name := range known {
 		delete(extra, name)
@@ -208,6 +216,23 @@ func decodeSystemOneResponse(body []byte) (SystemOneResponse, error) {
 		}
 	}
 	return response, nil
+}
+
+// SystemOne sends a decision request and returns its answers and receipt ID.
+func (c *InferenceClient) SystemOne(ctx context.Context, request any) (SystemOneDecision, error) {
+	return c.SystemOneWithHeaders(ctx, request, nil)
+}
+
+// SystemOneWithHeaders adds headers to a single decision request.
+func (c *InferenceClient) SystemOneWithHeaders(ctx context.Context, request any, headers http.Header) (SystemOneDecision, error) {
+	result, err := c.CreateSystemOneWithHeaders(ctx, request, headers)
+	if err != nil {
+		return SystemOneDecision{}, err
+	}
+	return SystemOneDecision{
+		Model: result.Data.Model, Answers: result.Data.Answers,
+		Usage: result.Data.Usage, DecisionID: result.DecisionID,
+	}, nil
 }
 
 // CreateSystemOne sends a plaintext, nonstreaming Gateway decision once. It

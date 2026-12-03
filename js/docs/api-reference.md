@@ -52,7 +52,7 @@ the attestation socket to be reused.
 ## `InferenceClient`
 
 Provides `chat.completions.create()`, `responses.create()`, `messages.create()`, a reusable `fetch`
-adapter, `systemone.create()`, and `verifyResponse(id)`. Chat, Responses, and Messages
+adapter, `systemOne()`, and `verifyResponse(id)`. Chat, Responses, and Messages
 support JSON and streaming; System One uses non-streaming decisions.
 On a cache miss, the client fetches and verifies Gateway evidence and any
 required OHTTP evidence before sending authenticated model metadata and
@@ -116,7 +116,7 @@ Model reports through the Gateway use configured authentication after Gateway ve
 | `InferenceClient.chat.completions.create(body, options?)` | OpenAI Chat `create` overloads | Ordinary or streaming OpenAI-compatible Chat Completions call. Its required `model` selects the evidence verified for this request. With E2EE enabled, protocol-covered fields are encrypted and other fields are preserved without E2EE transformation. |
 | `InferenceClient.messages.create(body, options?)` | Anthropic Messages `create` overloads | Creates a Gateway Message as JSON or SSE with field-level E2EE disabled; optional OHTTP. |
 | `InferenceClient.responses.create(body, options?)` | OpenAI Responses `create` overloads | Creates a Gateway Response as JSON or SSE. Requires field-level E2EE disabled; OHTTP is supported. |
-| `InferenceClient.systemone.create(request, options?)` | `Promise<SystemOneResult>` | Sends one non-streaming decision request after deployment verification. |
+| `InferenceClient.systemOne(request, options?)` | `APIPromise<SystemOneDecision<Q>>` | TypeSafe answers and the decision ID for verification. |
 | `InferenceClient.verifyResponse(id)` | `Promise<VerifiedCompletionResult>` | Verifies retained bytes and evidence for a Chat, Responses, Messages, or System One result. Concurrent calls share one operation. Retryable API failures and unavailable signatures permit a later lookup; other results remain cached. Unknown or expired IDs reject with `api.completion_not_found`. |
 | `InferenceClient.clearResponseCache()` | `void` | Clears captured request/response bytes, cached receipt results, and expiry timers. Keeps the client and attestation sessions reusable. |
 | `VerifiedCompletionResult.id` | `string` | Chat completion ID, Responses ID, Messages ID, or System One decision ID whose signature was verified. |
@@ -182,7 +182,7 @@ try {
 }
 ```
 
-## System One decisions (`InferenceClient.systemone`)
+## System One decisions (`InferenceClient.systemOne`)
 
 Available on the generic and Node Gateway clients. Use `e2ee: false` and
 `ohttp: false` for nonstreaming decision requests.
@@ -195,8 +195,14 @@ Chat's model session and selected-key routing. See the
 
 | Method | Parameters | Returns |
 | --- | --- | --- |
+| `client.systemOne(request, options?)` | TypeSafe request and per-call options | `APIPromise<SystemOneDecision<Q>>` |
 | `client.systemone.create(request, options?)` | `SystemOneRequest`, optional `SystemOneRequestOptions` | `Promise<SystemOneResult>` |
 | `client.verifyResponse(id)` | `result.decisionId` from `X-Generation-Id` | `Promise<VerifiedCompletionResult>` |
+
+Use `result.answers`, `result.model`, and `result.usage` as in the TypeSafe SDK.
+`result.decisionId` is the receipt ID. Use `.withResponse()` for the HTTP response.
+
+### systemone.create request and result
 
 | `SystemOneRequest` field | Type | Description |
 | --- | --- | --- |

@@ -67,7 +67,7 @@ func run() error {
 			},
 		}
 	}
-	result, err := client.CreateSystemOne(ctx, request)
+	result, err := client.SystemOne(ctx, request)
 	if err != nil {
 		return err
 	}
@@ -79,7 +79,7 @@ func run() error {
 		return fmt.Errorf("expected %s, got %s", expected, receipt.SignatureKind)
 	}
 	fmt.Printf("Verified %s receipt %s.\n", receipt.SignatureKind, result.DecisionID)
-	output, err := json.MarshalIndent(map[string]any{"answers": result.Data.Answers, "usage": result.Data.Usage}, "", "  ")
+	output, err := json.MarshalIndent(map[string]any{"answers": result.Answers, "usage": result.Usage}, "", "  ")
 	if err != nil {
 		return err
 	}

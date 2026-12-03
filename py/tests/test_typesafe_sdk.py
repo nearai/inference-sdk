@@ -9,12 +9,13 @@ from typesafe_sdk import (
     AsyncTypeSafeClient,
     Box,
     Choice,
+    ChoiceAnswer,
     Noul,
     RetryPolicy,
     Score,
 )
 
-from nearai_inference_sdk import ApiError, VerificationError
+from nearai_inference_sdk import ApiError, SystemOneDecision, VerificationError
 
 from .support.gateway import BASE_URL, MODEL
 from .support.systemone import BOX_BOUNDS, IMAGE_PART, REQUEST, DecisionGateway
@@ -34,6 +35,7 @@ def official_client(client):
 
 def decision(typesafe):
     return typesafe.system_one(
+        model=MODEL,
         state={'message': 'Charged twice — please help 🌎'},
         questions={
             'useful': Noul(instructions='Is this useful?'),
@@ -45,6 +47,20 @@ def decision(typesafe):
         },
         extra_headers={'x-model-pub-key': 'stale', 'x-client-pub-key': 'stale'},
     )
+
+
+async def test_native_custom_response_model_keeps_the_decision_id(monkeypatch):
+    class Decision(SystemOneDecision):
+        action: ChoiceAnswer
+
+    gateway = DecisionGateway()
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        result = await client.system_one(**REQUEST, response_model=Decision)
+        assert result.action.choice == 'keep'
+        assert (
+            await client.verify_response(result.decision_id)
+        ).id == result.decision_id
 
 
 async def test_typesafe_sdk_box_with_openrouter_image_parts(monkeypatch):
@@ -83,7 +99,12 @@ async def test_typesafe_sdk_shares_preflight_and_retains_receipts_after_close(
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
         async with official_client(client) as typesafe:
-            first, second = await asyncio.gather(decision(typesafe), decision(typesafe))
+            first, second = await asyncio.gather(decision(typesafe), decision(client))
+            assert second.model_dump() == first.model_dump()
+            assert (
+                second.decision_id
+                == second.raw_http_response.headers['x-generation-id']
+            )
             assert first.nouls['useful'].noul == 0.9
             assert first.choices['action'].choice == 'keep'
             assert first.scores['quality'].score == 1
