@@ -366,7 +366,7 @@ func (c *InferenceClient) createSession(ctx context.Context, model string) (*ses
 		if e != nil {
 			return nil, e
 		}
-		if metadata.ProviderType == "vllm" && metadata.AttestationSupported {
+		if SupportsNearModelAttestation(metadata) {
 			fetchedModelAttestations, e = s.api.FetchModelAttestations(ctx, model, FetchOptions{SigningAlgo: o.SigningAlgo})
 			if e != nil {
 				return nil, e

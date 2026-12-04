@@ -442,6 +442,11 @@ export class AttestationClient extends CloudApiClient {
   }
 }
 
+/** Whether NEAR model attestation reports are expected for this catalog entry. */
+export function supportsNearModelAttestation(metadata: ModelMetadata): boolean {
+  return metadata.providerType === 'vllm' && metadata.attestationSupported;
+}
+
 export async function readCloudApiJson({
   response,
   resource,

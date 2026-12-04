@@ -479,15 +479,21 @@ func manualPreflight(ctx context.Context, opts nearai.ClientOptions, model strin
 	if err != nil {
 		return err
 	}
-	models, err := api.FetchModelAttestations(ctx, model, fetch)
+	metadata, err := api.FetchModelMetadata(ctx, model)
 	if err != nil {
 		return err
 	}
-	for _, report := range models.Attestations {
-		if _, err := nearai.VerifyModelAttestation(
-			ctx, report, models.ClientBinding, nearai.VerificationOptions{},
-		); err != nil {
+	if nearai.SupportsNearModelAttestation(metadata) {
+		models, err := api.FetchModelAttestations(ctx, model, fetch)
+		if err != nil {
 			return err
+		}
+		for _, report := range models.Attestations {
+			if _, err := nearai.VerifyModelAttestation(
+				ctx, report, models.ClientBinding, nearai.VerificationOptions{},
+			); err != nil {
+				return err
+			}
 		}
 	}
 

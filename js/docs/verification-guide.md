@@ -436,6 +436,7 @@ The manual flow below uses a TEE model and has distinct stages:
 import {
   AttestationClient,
   createPinnedTlsFetch,
+  supportsNearModelAttestation,
   verifyGatewayAttestation,
   verifyModelAttestation,
 } from '@nearai/inference-sdk/node';
@@ -459,22 +460,27 @@ const pinnedTlsFetch = createPinnedTlsFetch(
 );
 const client = new AttestationClient({ apiKey, fetch: pinnedTlsFetch });
 
-const fetchedModelAttestations = await client.fetchModelAttestations({
-  model,
-  signingAlgo: 'ed25519',
-});
-if (fetchedModelAttestations.attestations.length === 0) {
-  throw new Error('Gateway returned no model attestation');
-}
+const metadata = await client.fetchModelMetadata(model);
+let modelAttestations: Awaited<ReturnType<typeof verifyModelAttestation>>[] =
+  [];
+if (supportsNearModelAttestation(metadata)) {
+  const fetchedModelAttestations = await client.fetchModelAttestations({
+    model,
+    signingAlgo: 'ed25519',
+  });
+  if (fetchedModelAttestations.attestations.length === 0) {
+    throw new Error('Gateway returned no model attestation');
+  }
 
-const modelAttestations = await Promise.all(
-  fetchedModelAttestations.attestations.map((attestation) =>
-    verifyModelAttestation({
-      attestation,
-      clientBinding: fetchedModelAttestations.clientBinding,
-    }),
-  ),
-);
+  modelAttestations = await Promise.all(
+    fetchedModelAttestations.attestations.map((attestation) =>
+      verifyModelAttestation({
+        attestation,
+        clientBinding: fetchedModelAttestations.clientBinding,
+      }),
+    ),
+  );
+}
 ```
 
 Use `pinnedTlsFetch` instead of `fetch` for raw direct-Gateway requests that

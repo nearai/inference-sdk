@@ -3,6 +3,7 @@ export {
   findModelAttestationForSignature,
   findModelAttestationsForSignature,
   NO_ALIASING_HEADER,
+  supportsNearModelAttestation,
 } from './core/cloud-api';
 export { InferenceClient } from './core/inference-client';
 export {
