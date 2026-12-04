@@ -26,7 +26,7 @@ async fn main() -> Result<()> {
             // Consume EOF even after [DONE], so the exact receipt is retained.
             read_stream(response.body).await?
         } else {
-            serde_json::to_vec(&client.chat_completions(body(false)).await?)?
+            serde_json::to_vec(&client.create_chat_completion(body(false)).await?)?
         };
         let id = completion_id(&bytes, stream)?;
         let receipt = client.verify_response(&id).await?;

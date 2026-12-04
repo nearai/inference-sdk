@@ -8,13 +8,17 @@ import pytest
 from typesafe_sdk import (
     AsyncTypeSafeClient,
     Box,
+    BoxAnswer,
     Choice,
+    ChoiceAnswer,
+    Image,
     Noul,
     RetryPolicy,
     Score,
+    SystemOneResponse,
 )
 
-from nearai_inference_sdk import ApiError, VerificationError
+from nearai_inference_sdk import ApiError, SystemOneDecision, VerificationError
 
 from .support.gateway import BASE_URL, MODEL
 from .support.systemone import BOX_BOUNDS, IMAGE_PART, REQUEST, DecisionGateway
@@ -34,6 +38,7 @@ def official_client(client):
 
 def decision(typesafe):
     return typesafe.system_one(
+        model=MODEL,
         state={'message': 'Charged twice — please help 🌎'},
         questions={
             'useful': Noul(instructions='Is this useful?'),
@@ -47,27 +52,100 @@ def decision(typesafe):
     )
 
 
-async def test_typesafe_sdk_box_with_openrouter_image_parts(monkeypatch):
+async def test_native_requires_a_model(monkeypatch):
+    gateway = DecisionGateway()
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        with pytest.raises(TypeError, match='model'):
+            await client.system_one(REQUEST['state'], REQUEST['questions'])
+    assert not gateway.requests
+
+
+async def test_system_one_preserves_null_and_zero_token_counts(monkeypatch):
+    gateway = DecisionGateway()
+    gateway.usage = {'input_tokens': None, 'output_tokens': 0}
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        decision = await client.system_one(**REQUEST)
+        assert decision.usage.model_dump() == gateway.usage
+
+
+async def test_native_custom_response_model_keeps_the_decision_id(monkeypatch):
+    class Decision(SystemOneDecision):
+        action: ChoiceAnswer
+
+    gateway = DecisionGateway()
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        result = await client.system_one(**REQUEST, response_model=Decision)
+        assert result.action.choice == 'keep'
+        assert (
+            await client.verify_response(result.decision_id)
+        ).id == result.decision_id
+
+
+@pytest.mark.parametrize('model', ['default', 'official', 'custom'])
+async def test_optional_box_confidence_preserves_original_receipt(monkeypatch, model):
+    class Decision(SystemOneDecision):
+        region: BoxAnswer
+
+    gateway = DecisionGateway()
+    gateway.answers = {'region': {'type': 'box', 'box': BOX_BOUNDS}}
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        result = await client.system_one(
+            model=MODEL,
+            state='photo',
+            questions={'region': Box(instructions='Locate the object')},
+            response_model={
+                'default': None,
+                'official': SystemOneResponse,
+                'custom': Decision,
+            }[model],
+        )
+        assert result.boxes['region'].confidence is None
+        assert result.raw_http_response.request.url.path == gateway.requests[0].url.path
+        if model == 'custom':
+            assert result.region.confidence is None
+        assert result.raw_http_response.json()['answers'] == gateway.answers
+        assert (
+            await client.verify_response(result.decision_id)
+        ).id == result.decision_id
+
+
+@pytest.mark.parametrize('api', ['native', 'official'])
+async def test_typesafe_images_sent_as_json_and_box_receipt_verified(monkeypatch, api):
     gateway = DecisionGateway()
     gateway.answers = {'region': {'type': 'box', 'box': BOX_BOUNDS, 'confidence': 0.82}}
     gateway.install(monkeypatch)
-    async with gateway.client(e2ee=False) as client:
-        async with official_client(client) as typesafe:
-            result = await typesafe.system_one(
-                state=[IMAGE_PART],
-                questions={'region': Box(instructions='Locate the rectangle')},
-            )
-            assert result.boxes['region'].box.top == BOX_BOUNDS['top']
-            receipt_id = result.raw_http_response.headers['x-generation-id']
+    png, jpeg = 'iVBORw0KGgo=', '/9j/2Q=='
+    inline = Image.from_base64(png)
+    async with (
+        gateway.client(e2ee=False) as client,
+        official_client(client) as typesafe,
+    ):
+        sdk = client if api == 'native' else typesafe
+        result = await sdk.system_one(
+            model=MODEL,
+            state=[IMAGE_PART, inline, '<photo>'],
+            assets={'<photo>': Image.from_base64(jpeg)},
+            questions={'region': Box(instructions='Locate the rectangle')},
+        )
+        assert result.boxes['region'].box.top == BOX_BOUNDS['top']
+        receipt_id = result.raw_http_response.headers['x-generation-id']
         verified = await client.verify_response(receipt_id)
         assert verified.signature_kind == 'gateway'
+    assert gateway.requests[0].headers['content-type'] == 'application/json'
     sent = json.loads(gateway.requests[0].content)
-    assert sent['state'] == [IMAGE_PART]
+    assert sent['state'] == [IMAGE_PART, str(inline), '<photo>']
     assert sent['questions']['region'] == {
         'type': 'box',
         'instructions': 'Locate the rectangle',
     }
-    assert 'assets' not in sent
+    assert sent['assets'] == {
+        str(inline): {'type': 'image', 'format': 'png', 'data_base64': png},
+        '<photo>': {'type': 'image', 'format': 'jpeg', 'data_base64': jpeg},
+    }
     assert len(gateway.requests) == 1
 
 
@@ -83,7 +161,12 @@ async def test_typesafe_sdk_shares_preflight_and_retains_receipts_after_close(
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
         async with official_client(client) as typesafe:
-            first, second = await asyncio.gather(decision(typesafe), decision(typesafe))
+            first, second = await asyncio.gather(decision(typesafe), decision(client))
+            assert second.model_dump() == first.model_dump()
+            assert (
+                second.decision_id
+                == second.raw_http_response.headers['x-generation-id']
+            )
             assert first.nouls['useful'].noul == 0.9
             assert first.choices['action'].choice == 'keep'
             assert first.scores['quality'].score == 1
@@ -99,7 +182,7 @@ async def test_typesafe_sdk_shares_preflight_and_retains_receipts_after_close(
         with pytest.raises(ApiError):
             await client.verify_response('not-the-receipt-id')
         # Closing the official client closes only its borrowed adapter.
-        third = await client.systemone.create(REQUEST)
+        third = await client.system_one(**REQUEST)
         await client.verify_response(third.decision_id)
     assert gateway.gateway_requests == 1
     assert len(gateway.requests) == 3

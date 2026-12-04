@@ -87,8 +87,8 @@ For manual OHTTP, authenticate the key configuration with
 ## Verify System One decisions
 
 Create a Gateway client with E2EE and OHTTP disabled. Send structured questions
-with `client.systemone_create(&request).await`, then call
-`client.verify_response(&result.decision_id).await` before using `result.data.answers`.
+with `client.system_one(&request).await`, then call
+`client.verify_response(&result.decision_id).await` before using `result.answers`.
 
 The [API reference](./api-reference.md#system-one) describes request
 and result types. To try a complete application, run the

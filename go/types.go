@@ -156,7 +156,7 @@ const (
 	E2EEVersion4 E2EEVersion = 4
 )
 
-// InferenceOptions applies to Gateway and experimental direct clients. Nil TTLs
+// InferenceOptions configures the Gateway inference client. Nil TTLs
 // default to one hour; a pointer to zero disables the corresponding cache.
 type InferenceOptions struct {
 	ClientOptions
@@ -172,14 +172,6 @@ type InferenceOptions struct {
 	DeploymentPolicy    func(context.Context, string, MeasuredDeployment) error
 }
 
-// DirectInferenceOptions uses the same E2EE opt-in as InferenceOptions.
-// Direct TLS identity binding is experimental and disabled in all clients.
-type DirectInferenceOptions struct {
-	InferenceOptions
-	// Deprecated: E2EE is disabled by default. Set InferenceOptions.E2EE to enable it.
-	// When true, DisableE2EE takes precedence over E2EE.
-	DisableE2EE bool
-}
 type VerifiedDirectModelAttestations struct {
 	ServingAttestation VerifiedAttestation
 	Attestations       []VerifiedAttestation

@@ -598,17 +598,20 @@ pub(super) fn ohttp_config() -> ohttp::KeyConfig {
     .unwrap()
 }
 
-pub(super) fn systemone_request() -> Value {
-    json!({
-        "model": "vendor/model",
-        "state": {"text": "hello"},
-        "questions": {
-            "q": {
-                "type": "noul",
-                "instructions": "Is this a greeting?"
-            }
-        }
-    })
+pub(super) fn systemone_request() -> SystemOneRequest {
+    SystemOneRequest {
+        model: "vendor/model".into(),
+        assets: None,
+        state: SystemOneContent::Object([("text".into(), json!("hello"))].into_iter().collect()),
+        questions: [(
+            "__proto__".into(),
+            SystemOneQuestion::Noul {
+                instructions: "Is this a greeting?".into(),
+                criteria: None,
+            },
+        )]
+        .into(),
+    }
 }
 
 pub(super) fn response_request_body(streaming: bool) -> Value {

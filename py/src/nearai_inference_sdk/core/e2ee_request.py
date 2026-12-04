@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 from pydantic import ValidationError
 
-from ..schemas import ChatCompletionRequestSchema
+from ..schemas import CompletionRequestModelSchema
 from ..types.e2ee import (
     E2eeModelKey,
     E2eeV4EndpointPath,
@@ -84,6 +84,17 @@ async def prepare_e2ee_chat_request(
             },
         )
     body = await decode_chat_request(request)
+    return prepare_decoded_chat_request(request, model_key, body, version)
+
+
+def prepare_decoded_chat_request(
+    request: httpx.Request,
+    model_key: E2eeModelKey,
+    body: dict[str, Any],
+    version: E2eeVersion,
+) -> PreparedE2eeChatRequest:
+    if version == 4:
+        return _prepare_v4_body(request, model_key, body, '/v1/chat/completions')
     client_key_pair = create_e2ee_client_key_pair(model_key.signing_algo)
     aad = build_e2ee_request_aad(
         E2eeModelKey(
@@ -154,6 +165,15 @@ async def prepare_e2ee_v4_request(
                 'expected': 'a JSON object request with a string model',
             },
         )
+    return _prepare_v4_body(request, model_key, raw_body, resolved_path)
+
+
+def _prepare_v4_body(
+    request: httpx.Request,
+    model_key: E2eeModelKey,
+    raw_body: dict[str, Any],
+    resolved_path: E2eeV4EndpointPath,
+) -> PreparedE2eeChatRequest:
     client_key_pair = create_e2ee_client_key_pair(model_key.signing_algo)
     encrypted = encrypt_e2ee_v4_request(
         raw_body, resolved_path, model_key, client_key_pair
@@ -342,7 +362,8 @@ async def decode_chat_request(request: httpx.Request) -> dict[str, Any]:
             cause=cause,
         ) from cause
     try:
-        return ChatCompletionRequestSchema.model_validate(body).model_dump()
+        CompletionRequestModelSchema.model_validate(body)
+        return body
     except ValidationError as cause:
         raise api_failure(
             'api.invalid_input',

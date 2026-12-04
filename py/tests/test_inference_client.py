@@ -30,6 +30,18 @@ from .support.gateway import BASE_URL, MESSAGES, MODEL, ChunkStream, Gateway
 from .support.gateway_ohttp import ObliviousGateway
 
 
+async def test_native_resources_expose_only_supported_operations():
+    gateway = Gateway()
+    async with gateway.client(e2ee=False) as client:
+        for resource, unsupported in [
+            (client.chat.completions, 'retrieve'),
+            (client.responses, 'retrieve'),
+            (client.messages, 'count_tokens'),
+        ]:
+            assert callable(resource.create)
+            assert not hasattr(resource, unsupported)
+
+
 @pytest.mark.parametrize('signing_algo', ['ed25519', 'ecdsa'])
 @pytest.mark.parametrize('kind', ['provider_tee', 'gateway'])
 @pytest.mark.parametrize('e2ee', [False, True], ids=['plaintext', 'encrypted'])

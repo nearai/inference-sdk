@@ -61,15 +61,24 @@ Creates an Anthropic Message with a Gateway receipt. For streaming, use
 `POST /v1/systemone`
 
 ```ts
-const decision = await client.systemone.create({ model, state, questions });
+const decision = await client.systemOne({ model, state, questions });
 await client.verifyResponse(decision.decisionId);
 ```
 
-Returns structured answers in `decision.data.answers`. Use `decisionId` from the
+Returns structured answers in `decision.answers`. Use `decisionId` from the
 `X-Generation-Id` response header for verification. Requests use nonstreaming
 JSON with `e2ee` and `ohttp` off. The request accepts named `noul`, `choice`,
 `score`, or `box` questions and optional image `assets`. Per-call options accept
-`headers` and `signal`. [Request and answer types](../src/types/systemone.ts) · [System One example](../../examples/example-js/gateway/systemone.ts) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
+`headers`, `timeout` and `signal`. [Request and answer types](../src/types/systemone.ts) · [System One example](../../examples/example-js/gateway/systemone.ts) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
+
+Each question requires `instructions` containing a string, JSON object, or array.
+The official TypeSafe types allow omission. The native client checks this field
+before sending the request.
+For score questions, the TypeSafe JavaScript client requires at least two criteria.
+
+Each requested question must have an answer of the corresponding type before
+the native client retains a receipt. Receipt verification uses the original
+response bytes.
 
 ## Client options
 
@@ -131,6 +140,7 @@ The default transport rejects redirects for metadata, attestation, and signature
 
 Use `DirectInferenceClient` with the model endpoint in `baseUrl` to send Chat Completions directly.
 Call `verifyResponse(id)` with the completion ID to verify a response.
+The preflight result includes `servingAttestation` and `attestations`. The receipt’s `attestations` contains the reports matching its signer.
 For standalone verification, use `DirectAttestationClient`, `verifyDirectModelAttestations`, and `verifyDirectModelResponse`.
 [Direct usage and examples](./verification-guide.md#use-a-direct-model-endpoint)
 

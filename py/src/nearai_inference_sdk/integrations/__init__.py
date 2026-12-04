@@ -1,1 +1,1 @@
-"""Optional transport implementations loaded when requested by a client."""
+"""Transports for external HTTP clients."""

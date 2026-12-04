@@ -1,5 +1,15 @@
 """Verification helpers for NEAR AI Cloud attestations and signatures."""
 
+from anthropic.types import Message, MessageCreateParams, RawMessageStreamEvent
+from openai.types.chat import (
+    ChatCompletion,
+    ChatCompletionChunk,
+)
+from openai.types.chat import (
+    CompletionCreateParams as ChatCompletionCreateParams,
+)
+from openai.types.responses import Response, ResponseCreateParams, ResponseStreamEvent
+
 from .core.attestation_direct import (
     verify_direct_model_attestation,
     verify_direct_model_attestations,
@@ -83,16 +93,16 @@ from .types.inference_client import (
     VerifiedGatewayCompletionResult,
     VerifiedModelCompletionResult,
 )
+from .types.legacy_systemone import SystemOneImageAsset, SystemOneResult
 from .types.ohttp import OhttpAttestation
 from .types.provenance import ImageProvenancePolicy, VerifiedImageProvenance
 from .types.systemone import (
     SystemOneAnswer,
     SystemOneBoxCoordinates,
-    SystemOneImageAsset,
+    SystemOneDecision,
     SystemOneQuestion,
     SystemOneRequest,
     SystemOneResponse,
-    SystemOneResult,
 )
 from .types.verification import (
     AttestationPolicy,
@@ -133,6 +143,9 @@ __all__ = [
     'AttestationPolicy',
     'AttestationVerificationResult',
     'AttestationVerifiers',
+    'ChatCompletion',
+    'ChatCompletionChunk',
+    'ChatCompletionCreateParams',
     'CompletionSignature',
     'CompletionSignatureKind',
     'CompletionSignatureReference',
@@ -162,6 +175,8 @@ __all__ = [
     'ImageProvenancePolicy',
     'InferenceClient',
     'MeasuredDeployment',
+    'Message',
+    'MessageCreateParams',
     'ModelAttestation',
     'ModelAttestationPolicy',
     'ModelAttestationVerifiers',
@@ -170,11 +185,16 @@ __all__ = [
     'ModelVerificationOptions',
     'OhttpAttestation',
     'PreparedE2eeChatRequest',
+    'RawMessageStreamEvent',
+    'Response',
+    'ResponseCreateParams',
+    'ResponseStreamEvent',
     'RuntimeMeasurements',
     'SigningAlgo',
     'SigningIdentity',
     'SystemOneAnswer',
     'SystemOneBoxCoordinates',
+    'SystemOneDecision',
     'SystemOneImageAsset',
     'SystemOneQuestion',
     'SystemOneRequest',

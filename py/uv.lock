@@ -1322,6 +1322,7 @@ dependencies = [
     { name = "eth-utils" },
     { name = "httpcore" },
     { name = "httpx", extra = ["brotli"] },
+    { name = "httpx2" },
     { name = "multidict" },
     { name = "openai" },
     { name = "pyasn1" },
@@ -1331,15 +1332,15 @@ dependencies = [
     { name = "pynacl" },
     { name = "ruamel-yaml" },
     { name = "sigstore" },
+    { name = "typesafe-sdk" },
+    { name = "typing-extensions" },
 ]
 
 [package.dev-dependencies]
 dev = [
-    { name = "httpx2" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "ruff" },
-    { name = "typesafe-sdk" },
 ]
 
 [package.metadata]
@@ -1353,6 +1354,7 @@ requires-dist = [
     { name = "eth-utils", specifier = ">=2.0.0" },
     { name = "httpcore", specifier = "==1.0.9" },
     { name = "httpx", extras = ["brotli"], specifier = ">=0.28.1,<0.29" },
+    { name = "httpx2", specifier = ">=2.16.0,<3" },
     { name = "multidict", specifier = ">=6.9.1" },
     { name = "openai", specifier = ">=2.0.0,<3" },
     { name = "pyasn1", specifier = ">=0.6.4,<0.7" },
@@ -1362,15 +1364,15 @@ requires-dist = [
     { name = "pynacl", specifier = ">=1.5.0" },
     { name = "ruamel-yaml", specifier = ">=0.19.1,<0.20" },
     { name = "sigstore", specifier = ">=4.5.0,<5" },
+    { name = "typesafe-sdk", specifier = "==0.7.5" },
+    { name = "typing-extensions", specifier = ">=4.13" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "httpx2", specifier = ">=2.16.0,<3" },
     { name = "pytest", specifier = ">=8.0.0" },
     { name = "pytest-asyncio", specifier = ">=0.23.0" },
     { name = "ruff", specifier = ">=0.14.8" },
-    { name = "typesafe-sdk", specifier = "==0.7.5" },
 ]
 
 [[package]]

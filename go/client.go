@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -15,6 +14,7 @@ import (
 
 type session struct {
 	result    AttestationVerificationResult
+	direct    *VerifiedDirectModelAttestations
 	selected  *VerifiedAttestation
 	api       *AttestationClient
 	transport http.RoundTripper
@@ -38,10 +38,16 @@ type pendingResponse struct {
 	err   error
 }
 
-// InferenceClient implements http.RoundTripper for OpenAI-compatible Chat
-// Completions. Always Close it when finished. Verification precedes transmission;
-// callers must explicitly VerifyResponse after consuming a completion or stream.
+// InferenceClient provides verified Gateway inference. Close it when finished.
+// Call VerifyResponse after consuming the result or stream to verify its receipt.
 type InferenceClient struct {
+	*inferenceClient
+	Chat      ChatService
+	Responses ResponsesService
+	Messages  MessagesService
+}
+
+type inferenceClient struct {
 	options                     InferenceOptions
 	api                         *AttestationClient
 	ctx                         context.Context
@@ -58,19 +64,16 @@ type InferenceClient struct {
 }
 
 func NewInferenceClient(o InferenceOptions) (*InferenceClient, error) {
-	return newInferenceClient(o, false)
-}
-
-// NewDirectInferenceClient is experimental: no Gateway or direct TLS attestation
-// binding. E2EE is opt-in, as with NewInferenceClient.
-func NewDirectInferenceClient(o DirectInferenceOptions) (*InferenceClient, error) {
-	if o.DisableE2EE {
-		o.E2EE = false
+	core, err := newInferenceClient(o, false)
+	if err != nil {
+		return nil, err
 	}
-	return newInferenceClient(o.InferenceOptions, true)
+	c := &InferenceClient{inferenceClient: core, Chat: core.chatService()}
+	c.initGatewayServices()
+	return c, nil
 }
 
-func newInferenceClient(o InferenceOptions, direct bool) (*InferenceClient, error) {
+func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, error) {
 	if o.SigningAlgo == "" {
 		o.SigningAlgo = Ed25519
 	}
@@ -95,7 +98,7 @@ func newInferenceClient(o InferenceOptions, direct bool) (*InferenceClient, erro
 		return nil, failure("api.invalid_input", nil)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &InferenceClient{
+	c := &inferenceClient{
 		options:        o,
 		api:            a,
 		ctx:            ctx,
@@ -127,7 +130,7 @@ func newInferenceClient(o InferenceOptions, direct bool) (*InferenceClient, erro
 	return c, nil
 }
 
-func (c *InferenceClient) prune(now time.Time) {
+func (c *inferenceClient) prune(now time.Time) {
 	for k, v := range c.sessions {
 		if !now.Before(v.expires) {
 			delete(c.sessions, k)
@@ -141,27 +144,27 @@ func (c *InferenceClient) prune(now time.Time) {
 }
 
 // HTTPClient returns an adapter that can be supplied to openai-go WithHTTPClient.
-func (c *InferenceClient) HTTPClient() *http.Client {
+func (c *inferenceClient) HTTPClient() *http.Client {
 	return &http.Client{Transport: c, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
-func (c *InferenceClient) BaseURL() string { return c.api.base.String() }
+func (c *inferenceClient) BaseURL() string { return c.api.base.String() }
 
 // ClearResponseCache releases captured responses while keeping the client reusable.
-func (c *InferenceClient) ClearResponseCache() {
+func (c *inferenceClient) ClearResponseCache() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.responseGeneration++
 	clear(c.responses)
 }
 
-func (c *InferenceClient) responseCacheGeneration() uint64 {
+func (c *inferenceClient) responseCacheGeneration() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.responseGeneration
 }
 
-func (c *InferenceClient) Close() error {
+func (c *inferenceClient) Close() error {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -183,6 +186,17 @@ func (c *InferenceClient) Close() error {
 func cloneAttestation(a VerifiedAttestation) VerifiedAttestation {
 	a.AdvisoryIDs = append([]string(nil), a.AdvisoryIDs...)
 	a.Deployment = cloneDeployment(a.Deployment)
+	a.Report.EventLog = bytes.Clone(a.Report.EventLog)
+	if payload := a.Report.NvidiaPayload; payload != nil {
+		value := *payload
+		a.Report.NvidiaPayload = &value
+	}
+	if source := a.Report.ComposeManagerAttestation; source != nil {
+		manager := *source
+		manager.EventLog = bytes.Clone(source.EventLog)
+		manager.Actions = cloneActions(source.Actions)
+		a.Report.ComposeManagerAttestation = &manager
+	}
 	return a
 }
 
@@ -191,11 +205,16 @@ func cloneResult(r AttestationVerificationResult) AttestationVerificationResult 
 		v := cloneAttestation(*r.Gateway)
 		r.Gateway = &v
 	}
-	r.Models = append([]VerifiedAttestation(nil), r.Models...)
-	for i := range r.Models {
-		r.Models[i] = cloneAttestation(r.Models[i])
-	}
+	r.Models = cloneAttestations(r.Models)
 	return r
+}
+
+func cloneAttestations(items []VerifiedAttestation) []VerifiedAttestation {
+	out := append([]VerifiedAttestation(nil), items...)
+	for i := range out {
+		out[i] = cloneAttestation(out[i])
+	}
+	return out
 }
 
 func (c *InferenceClient) Verify(ctx context.Context, model string) (AttestationVerificationResult, error) {
@@ -211,11 +230,11 @@ func (c *InferenceClient) VerifyWithOptions(ctx context.Context, model string, o
 	return cloneResult(s.result), nil
 }
 
-func (c *InferenceClient) getSession(ctx context.Context, model string) (*session, error) {
+func (c *inferenceClient) getSession(ctx context.Context, model string) (*session, error) {
 	return c.getSessionWithOptions(ctx, model, VerifyOptions{})
 }
 
-func (c *InferenceClient) getSessionWithOptions(ctx context.Context, model string, options VerifyOptions) (*session, error) {
+func (c *inferenceClient) getSessionWithOptions(ctx context.Context, model string, options VerifyOptions) (*session, error) {
 	key := model
 
 	if model == "" {
@@ -266,7 +285,7 @@ func (c *InferenceClient) getSessionWithOptions(ctx context.Context, model strin
 	}
 }
 
-func (c *InferenceClient) createSession(ctx context.Context, model string) (*session, error) {
+func (c *inferenceClient) createSession(ctx context.Context, model string) (*session, error) {
 	o := c.options
 	s := &session{api: c.api}
 	transport := c.api.http.Transport
@@ -286,9 +305,6 @@ func (c *InferenceClient) createSession(ctx context.Context, model string) (*ses
 			return o.DeploymentPolicy(ctx, model, d)
 		}
 	}
-	var fetchedModelAttestations FetchedModelAttestations
-	var ohttp *OHTTPAttestation
-	var ohttpSigner SigningIdentity
 	configureOHTTP := func(attestation *OHTTPAttestation, signer SigningIdentity) error {
 		if !o.OHTTP {
 			return nil
@@ -304,12 +320,19 @@ func (c *InferenceClient) createSession(ctx context.Context, model string) (*ses
 		return e
 	}
 	if c.api.direct {
-		var e error
-		fetchedModelAttestations, e = c.api.FetchModelAttestations(ctx, model, FetchOptions{SigningAlgo: o.SigningAlgo})
+		fetched, e := c.api.FetchModelAttestations(ctx, model, FetchOptions{SigningAlgo: o.SigningAlgo})
 		if e != nil {
 			return nil, e
 		}
-		ohttp = fetchedModelAttestations.OHTTPAttestation
+		verified, e := verifyDirectModelAttestations(ctx, fetched, opts)
+		if e != nil {
+			return nil, e
+		}
+		s.direct = &verified
+		s.result.Models = verified.Attestations
+		if e := configureOHTTP(fetched.OHTTPAttestation, verified.ServingAttestation.Signer); e != nil {
+			return nil, e
+		}
 	} else {
 		fetched, e := c.api.FetchGatewayAttestation(ctx, FetchOptions{SigningAlgo: o.SigningAlgo, DisableTLSBinding: o.DisableTLSBinding})
 		if e != nil {
@@ -367,53 +390,38 @@ func (c *InferenceClient) createSession(ctx context.Context, model string) (*ses
 			return nil, e
 		}
 		if metadata.ProviderType == "vllm" && metadata.AttestationSupported {
-			fetchedModelAttestations, e = s.api.FetchModelAttestations(ctx, model, FetchOptions{SigningAlgo: o.SigningAlgo})
+			fetchedModelAttestations, e := s.api.FetchModelAttestations(ctx, model, FetchOptions{SigningAlgo: o.SigningAlgo})
 			if e != nil {
 				return nil, e
 			}
 			if len(fetchedModelAttestations.Attestations) == 0 {
 				return nil, failure("policy.model_attestation_required", nil)
 			}
+			for _, report := range fetchedModelAttestations.Attestations {
+				modelReport, e := VerifyModelAttestation(ctx, report, fetchedModelAttestations.ClientBinding, opts)
+				if e != nil {
+					return nil, e
+				}
+				s.result.Models = append(s.result.Models, modelReport)
+			}
 		} else if o.E2EE || o.DeploymentPolicy != nil || opts.DeploymentVerifier != nil || opts.Policy.AcceptedTCBStatuses != nil || opts.Policy.RequireGPUEvidence {
 			return nil, failure("policy.model_attestation_required", nil)
 		}
 	}
-	for _, report := range fetchedModelAttestations.Attestations {
-		var verified VerifiedAttestation
-		var e error
-		if c.api.direct {
-			verified, e = VerifyDirectModelAttestation(ctx, report, fetchedModelAttestations.ClientBinding, opts)
-		} else {
-			verified, e = VerifyModelAttestation(ctx, report, fetchedModelAttestations.ClientBinding, opts)
+	for i := range s.result.Models {
+		candidate := &s.result.Models[i]
+		if candidate.Signer.SigningAlgo != o.SigningAlgo || candidate.SigningPublicKey == "" {
+			continue
 		}
-		if e != nil {
-			return nil, e
+		if s.direct != nil && o.OHTTP && (candidate.Signer.SigningAlgo != s.direct.ServingAttestation.Signer.SigningAlgo || !sameHex(candidate.Signer.SigningAddress, s.direct.ServingAttestation.Signer.SigningAddress)) {
+			continue
 		}
-		s.result.Models = append(s.result.Models, verified)
-		if c.api.direct && fetchedModelAttestations.ServingAttestation != nil && sameAttestation(report, *fetchedModelAttestations.ServingAttestation) {
-			ohttpSigner = verified.Signer
-		}
-		if s.selected == nil &&
-			verified.Signer.SigningAlgo == o.SigningAlgo &&
-			verified.SigningPublicKey != "" &&
-			(!c.api.direct || !o.OHTTP ||
-				(fetchedModelAttestations.ServingAttestation != nil &&
-					verified.Signer.SigningAlgo == fetchedModelAttestations.ServingAttestation.Signer.SigningAlgo &&
-					sameHex(verified.Signer.SigningAddress, fetchedModelAttestations.ServingAttestation.Signer.SigningAddress))) {
-			copy := verified
-			s.selected = &copy
-		}
+		s.selected = candidate
+		break
 	}
+
 	if len(s.result.Models) > 0 && s.selected == nil {
 		return nil, failure("e2ee.model_public_key_required", nil)
-	}
-	if c.api.direct && len(s.result.Models) == 0 {
-		return nil, failure("policy.model_attestation_required", nil)
-	}
-	if c.api.direct {
-		if e := configureOHTTP(ohttp, ohttpSigner); e != nil {
-			return nil, e
-		}
 	}
 	s.result.VerifiedAt = time.Now()
 	return s, nil
@@ -428,7 +436,7 @@ func headerNames(h http.Header) []string {
 }
 
 // RoundTrip accepts POSTs to Chat Completions, Responses, and Messages creation.
-func (c *InferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
+func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	generation := c.responseCacheGeneration()
 	expected := *c.api.base
 	expected.Path += "chat/completions"
@@ -700,7 +708,7 @@ type cancelBody struct {
 
 func (b *cancelBody) Close() error { e := b.ReadCloser.Close(); b.once.Do(b.cancel); return e }
 
-func (c *InferenceClient) register(id string, request, response []byte, s *session, gatewayOnly bool, generation uint64) error {
+func (c *inferenceClient) register(id string, request, response []byte, s *session, gatewayOnly bool, generation uint64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -726,7 +734,7 @@ func (c *InferenceClient) register(id string, request, response []byte, s *sessi
 	return nil
 }
 
-func (c *InferenceClient) VerifyResponse(ctx context.Context, id string) (VerifiedCompletionResult, error) {
+func (c *inferenceClient) VerifyResponse(ctx context.Context, id string) (VerifiedCompletionResult, error) {
 	c.mu.Lock()
 	record := c.responses[id]
 	if record == nil || !time.Now().Before(record.expires) {
@@ -771,12 +779,12 @@ func (c *InferenceClient) VerifyResponse(ctx context.Context, id string) (Verifi
 			a := cloneAttestation(*result.Attestation)
 			result.Attestation = &a
 		}
-		result.Attestations = cloneResult(AttestationVerificationResult{Models: result.Attestations}).Models
+		result.Attestations = cloneAttestations(result.Attestations)
 		return result, p.err
 	}
 }
 
-func (c *InferenceClient) verifyRecord(ctx context.Context, id string, r *responseRecord) (VerifiedCompletionResult, error) {
+func (c *inferenceClient) verifyRecord(ctx context.Context, id string, r *responseRecord) (VerifiedCompletionResult, error) {
 	sig, e := r.session.api.FetchCompletionSignature(ctx, id, c.options.SigningAlgo)
 	if e != nil {
 		return VerifiedCompletionResult{}, e
@@ -805,65 +813,18 @@ func (c *InferenceClient) verifyRecord(ctx context.Context, id string, r *respon
 	if e != nil {
 		return VerifiedCompletionResult{}, e
 	}
-	if c.api.direct {
-		return VerifyDirectModelResponse(id, r.request, r.response, sig, r.session.result.Models)
-	}
 	var attestations []VerifiedAttestation
 	if sig.Kind == "provider_tee" {
 		// The selected-key check above still applies; a different preflight-verified
 		// signer must not satisfy a request routed to the selected key.
-		attestations, e = FindModelAttestationsForSignature(r.session.result.Models, sig)
+		attestations, e = matchingModelAttestations(r.session.result.Models, sig)
 		if e != nil {
 			return VerifiedCompletionResult{}, e
 		}
 	}
-	copy := *a
-	return VerifiedCompletionResult{ID: id, CompletionID: id, SignatureKind: sig.Kind, Signature: sig, Attestation: &copy, Attestations: attestations}, nil
-}
-
-// CreateChatCompletion accepts ordinary or future OpenAI fields and returns JSON.
-// For streaming or typed requests, use HTTPClient with the official Go OpenAI SDK.
-func (c *InferenceClient) CreateChatCompletion(ctx context.Context, request any) (json.RawMessage, error) {
-	return c.createJSON(ctx, "chat/completions", request)
-}
-
-// CreateResponse sends a Gateway Responses request and retains its exact wire
-// bytes for VerifyResponse. Use HTTPClient with openai-go for typed SSE events.
-func (c *InferenceClient) CreateResponse(ctx context.Context, request any) (json.RawMessage, error) {
-	return c.createJSON(ctx, "responses", request)
-}
-
-// CreateMessage sends an Anthropic Messages request and captures a Gateway receipt.
-// For streaming, send POST messages with HTTPClient and read through message_stop.
-func (c *InferenceClient) CreateMessage(ctx context.Context, request any) (json.RawMessage, error) {
-	return c.createJSON(ctx, "messages", request)
-}
-
-func (c *InferenceClient) createJSON(ctx context.Context, path string, request any) (json.RawMessage, error) {
-	body, e := json.Marshal(request)
-	if e != nil {
-		return nil, e
+	result := VerifiedCompletionResult{ID: id, CompletionID: id, SignatureKind: sig.Kind, Signature: sig, Attestations: attestations}
+	if !c.api.direct {
+		result.Attestation = a
 	}
-	if path == "responses" || path == "messages" {
-		parsed, err := decodeObject(body)
-		if err != nil {
-			return nil, err
-		}
-		if parsed["stream"] == true {
-			return nil, detail("api.invalid_input", "expected", "use HTTPClient for streaming Responses or Messages")
-		}
-	}
-	req, e := http.NewRequestWithContext(ctx, "POST", c.api.endpoint(path, nil), bytes.NewReader(body))
-	if e != nil {
-		return nil, e
-	}
-	res, e := c.HTTPClient().Do(req)
-	if e != nil {
-		return nil, e
-	}
-	defer res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return nil, detail("api.http_status", "status", res.StatusCode)
-	}
-	return io.ReadAll(res.Body)
+	return result, nil
 }

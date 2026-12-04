@@ -31,7 +31,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         e2ee: true,
         ..Default::default()
     })?;
-    let completion = client.chat_completions(json!({
+    let completion = client.create_chat_completion(json!({
         "model": "z-ai/glm-5.3-flash",
         "messages": [{"role": "user", "content": "Hello!"}]
     })).await?;
@@ -47,7 +47,7 @@ The client uses the NEAR AI Cloud Gateway by default. It verifies the Gateway an
 every returned model report before inference. Call `verify_response(id)` to verify
 the response signature. For streams, you can verify as soon as the terminal event arrives.
 
-Use `chat_completions()` for JSON, or `chat_request()` and `send()` for streaming.
+Use `create_chat_completion()` for JSON, or `chat_request()` and `send()` for streaming.
 The [runnable project](../examples/example-rs) includes the Tokio setup.
 
 ## Configuration

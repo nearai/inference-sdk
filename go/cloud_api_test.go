@@ -264,25 +264,32 @@ func TestOptionalAPIKeyAndAttestationHeaders(t *testing.T) {
 					if customHeaders {
 						options.Headers = http.Header{"Authorization": {"Bearer custom"}, "Api-Key": {"api-key"}, "X-Api-Key": {"x-api-key"}, "X-Tenant": {"tenant"}}
 					}
-					constructor := NewAttestationClient
-					if direct {
-						constructor = NewDirectAttestationClient
-					}
-					client, err := constructor(options)
-					if err != nil {
-						t.Fatal(err)
-					}
 					ctx := context.Background()
-					if !direct {
+					if direct {
+						client, err := NewDirectAttestationClient(options)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if _, err = client.FetchModelAttestations(ctx, FetchOptions{}); err != nil {
+							t.Fatal(err)
+						}
+						if _, err = client.FetchCompletionSignature(ctx, "test", Ed25519); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						client, err := NewAttestationClient(options)
+						if err != nil {
+							t.Fatal(err)
+						}
 						if _, err = client.FetchGatewayAttestation(ctx, FetchOptions{DisableTLSBinding: true}); err != nil {
 							t.Fatal(err)
 						}
-					}
-					if _, err = client.FetchModelAttestations(ctx, "canonical/model", FetchOptions{}); err != nil {
-						t.Fatal(err)
-					}
-					if _, err = client.FetchCompletionSignature(ctx, "test", Ed25519); err != nil {
-						t.Fatal(err)
+						if _, err = client.FetchModelAttestations(ctx, "canonical/model", FetchOptions{}); err != nil {
+							t.Fatal(err)
+						}
+						if _, err = client.FetchCompletionSignature(ctx, "test", Ed25519); err != nil {
+							t.Fatal(err)
+						}
 					}
 				})
 			}

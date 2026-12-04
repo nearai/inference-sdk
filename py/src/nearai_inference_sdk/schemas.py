@@ -243,16 +243,6 @@ class CompletionRequestModelSchema(ApiSchema):
         return value
 
 
-class ChatCompletionRequestSchema(CompletionRequestModelSchema):
-    """Only identify the model; leave Chat field validation to the server."""
-
-    model_config = ConfigDict(extra='allow', strict=True)
-
-
-class ChatCompletionResponseSchema(RootModel[dict[str, Any]]):
-    model_config = ConfigDict(strict=True)
-
-
 class CompletionResponseIdSchema(ApiSchema):
     id: StrictStr = Field(min_length=1)
 
@@ -301,8 +291,8 @@ class SystemOneBoxAnswerSchema(ApiSchema):
 
 class SystemOneUsageSchema(ApiSchema):
     model_config = ConfigDict(extra='allow', strict=True)
-    input_tokens: StrictInt = Field(ge=0)
-    output_tokens: StrictInt = Field(ge=0)
+    input_tokens: StrictInt | None = Field(ge=0)
+    output_tokens: StrictInt | None = Field(ge=0)
 
 
 class SystemOneResponseSchema(ApiSchema):

@@ -54,6 +54,7 @@ pub(crate) fn pinned_client(
         .https_only(true)
         .tls_info(true)
         .no_proxy()
+        .retry(reqwest::retry::never())
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| protocol("input.invalid", "could not create pinned TLS client"))

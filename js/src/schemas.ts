@@ -111,14 +111,40 @@ function dictionarySchema<TValue extends v.GenericSchema>(value: TValue) {
   );
 }
 
-const SystemOneContentSchema = v.union([
-  v.string(),
-  NonArrayObjectSchema,
-  v.array(v.unknown()),
-]);
+const SystemOneContentSchema = v.custom<
+  string | Record<string, unknown> | unknown[]
+>(
+  (value) =>
+    typeof value === 'string' || (value !== null && typeof value === 'object'),
+);
+
+export function hasSystemOneDecisionFields(
+  body: Record<string, unknown>,
+): body is Record<string, unknown> & {
+  questions: Record<string, { type: string }>;
+} {
+  if (
+    !v.is(SystemOneContentSchema, body.state) ||
+    !isNonArrayObject(body.questions)
+  )
+    return false;
+  const questions = Object.values(body.questions);
+  return (
+    questions.length > 0 &&
+    questions.every(
+      (q) =>
+        isNonArrayObject(q) &&
+        typeof q.type === 'string' &&
+        v.is(SystemOneContentSchema, q.instructions),
+    )
+  );
+}
+
 const ProbabilitySchema = v.pipe(v.number(), v.minValue(0), v.maxValue(1));
 const ProbabilitiesSchema = dictionarySchema(ProbabilitySchema);
-const TokenCountSchema = v.pipe(v.number(), v.integer(), v.minValue(0));
+const TokenCountSchema = v.nullable(
+  v.pipe(v.number(), v.integer(), v.minValue(0)),
+);
 
 export const SystemOneResponseSchema = looseObjectSchema({
   id: v.pipe(
@@ -309,9 +335,14 @@ export const CloudApiGatewayAttestationResponseSchema = objectSchema({
 // This is the minimal external boundary for secure Chat Completions requests.
 // The inference client knows how to encrypt selected protocol fields, but leaves
 // ordinary and future Chat fields to the Gateway and model to interpret.
-export const ChatCompletionRequestSchema = looseObjectSchema({
-  model: v.pipe(v.string(), v.minLength(1)),
-});
+export const ChatCompletionRequestSchema = v.custom<
+  Record<string, unknown> & { model: string }
+>(
+  (value) =>
+    isNonArrayObject(value) &&
+    typeof value.model === 'string' &&
+    value.model.length > 0,
+);
 
 // The server can add valid OpenAI-compatible fields faster than the SDK can
 // learn to transform them. These schemas only establish that a response/event

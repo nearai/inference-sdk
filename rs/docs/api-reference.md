@@ -21,12 +21,12 @@ read SSE events from the returned `InferenceResponse.body`.
 `POST /v1/chat/completions`
 
 ```rust
-let completion = client.chat_completions(body).await?;
+let completion = client.create_chat_completion(body).await?;
 let id = completion["id"].as_str().ok_or("missing completion ID")?;
 client.verify_response(id).await?;
 ```
 
-`chat_completions` accepts and returns `serde_json::Value`. Chat supports optional
+`create_chat_completion` accepts and returns `serde_json::Value`. Chat supports optional
 E2EE to a verified model key. For streaming, set `"stream": true`,
 build the request with `chat_request`, and take the ID from a completion chunk.
 [Chat example](../../examples/example-rs/src/gateway/chat_completions.rs)
@@ -66,16 +66,32 @@ Creates an Anthropic Message with a Gateway receipt. The body takes `model`,
 `POST /v1/systemone`
 
 ```rust
-let decision = client.systemone_create(&request).await?;
+let request = SystemOneRequest {
+    model, state: "I was charged twice.".into(), assets: None,
+    questions: [("team".into(), SystemOneQuestion::Choice {
+        instructions: "Which team should handle this?".into(),
+        criteria: [("billing".into(), None), ("support".into(), None)].into(),
+    })].into(),
+};
+let decision = client.system_one(&request).await?;
 client.verify_response(&decision.decision_id).await?;
+if let Some(SystemOneAnswer::Choice { choice, .. }) = decision.answers.get("team") {
+    println!("{choice}");
+}
 ```
 
-Returns structured answers in `decision.data.answers`. Use `decision_id` from
+Returns structured answers in `decision.answers`. Use `decision_id` from
 the `X-Generation-Id` response header for verification. Requests use nonstreaming
 JSON with `e2ee` and `ohttp` off. `SystemOneRequest` accepts `model`, `state`,
 named `noul`, `choice`, `score`, or `box` questions, and optional image `assets`.
-Use `systemone_create_with_headers` for per-call headers.
+Use `system_one_with_headers` for per-call headers.
 [Request and answer types](../src/systemone.rs) · [System One example](../../examples/example-rs/src/gateway/systemone.rs)
+
+Each question requires `instructions` containing a string, JSON object, or array.
+
+Each requested question must have an answer of the corresponding type before
+the native client retains a receipt. The response types ignore unknown fields.
+Receipt verification uses the original response bytes.
 
 ## Client options
 
@@ -138,6 +154,7 @@ The default transport rejects redirects for metadata, attestation, and signature
 
 Pass the model endpoint to `DirectInferenceClient::new` to send Chat Completions directly.
 Call `verify_response(id)` with the completion ID to verify a response.
+Supply an explicit model URL with either constructor. `verify` returns the serving report and verified model reports. `verify_response` returns a `VerifiedDirectCompletionResult` with matching reports in `attestations`.
 For standalone verification, use `DirectAttestationClient`, `verify_direct_model_attestations`, and `verify_direct_model_response`.
 [Direct usage and examples](./verification-guide.md#experimental-direct-endpoints)
 

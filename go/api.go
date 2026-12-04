@@ -32,10 +32,6 @@ type AttestationClient struct {
 
 func NewAttestationClient(o ClientOptions) (*AttestationClient, error) { return newAPIClient(o, false) }
 
-func NewDirectAttestationClient(o ClientOptions) (*AttestationClient, error) {
-	return newAPIClient(o, true)
-}
-
 func newAPIClient(o ClientOptions, direct bool) (*AttestationClient, error) {
 	if o.BaseURL == "" {
 		if direct {
@@ -511,13 +507,21 @@ func NewPinnedTransport(base *http.Transport, fingerprint string) (*http.Transpo
 // FindModelAttestationsForSignature returns every verified report sharing the
 // response signer. Use VerifyModelResponse to verify the signature.
 func FindModelAttestationsForSignature(items []VerifiedAttestation, sig CompletionSignature) ([]VerifiedAttestation, error) {
+	matches, err := matchingModelAttestations(items, sig)
+	for i := range matches {
+		matches[i] = cloneAttestation(matches[i])
+	}
+	return matches, err
+}
+
+func matchingModelAttestations(items []VerifiedAttestation, sig CompletionSignature) ([]VerifiedAttestation, error) {
 	var matches []VerifiedAttestation
 	if sig.Kind != "provider_tee" {
 		return nil, failure("api.invalid_input", nil)
 	}
 	for _, a := range items {
 		if a.Signer.SigningAlgo == sig.Signer.SigningAlgo && sameHex(a.Signer.SigningAddress, sig.Signer.SigningAddress) {
-			matches = append(matches, cloneAttestation(a))
+			matches = append(matches, a)
 		}
 	}
 	if len(matches) == 0 {

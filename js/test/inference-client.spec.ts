@@ -3108,19 +3108,29 @@ describe('native inference retry policy', () => {
         ...inferenceClientOptions(gateway),
         e2ee: false,
       });
+      // Shared per-call options may also come from untyped JavaScript.
+      const options = { timeout: 10_000, maxRetries: 1 };
+      expect(client.responses).not.toHaveProperty('retrieve');
+      expect(client.messages).not.toHaveProperty('countTokens');
       const call =
         endpoint === 'messages'
-          ? client.messages.create({
-              model,
-              messages: [{ role: 'user', content: 'Hello' }],
-              max_tokens: 128,
-            })
-          : endpoint === 'responses'
-            ? client.responses.create({ model, input: 'Hello' })
-            : client.chat.completions.create({
+          ? client.messages.create(
+              {
                 model,
                 messages: [{ role: 'user', content: 'Hello' }],
-              });
+                max_tokens: 128,
+              },
+              options,
+            )
+          : endpoint === 'responses'
+            ? client.responses.create({ model, input: 'Hello' }, options)
+            : client.chat.completions.create(
+                {
+                  model,
+                  messages: [{ role: 'user', content: 'Hello' }],
+                },
+                options,
+              );
       await expect(call).rejects.toMatchObject({ status: 500 });
       expect(inferenceRequests).toBe(1);
     },

@@ -175,10 +175,10 @@ for (const model of MODELS.filter(({ provider }) => provider !== 'near')) {
           }).chat
         : inferenceClient.chat;
       if (model.provider === 'chutes') {
-        const completion = await chat.completions.create(
-          { ...CHAT_REQUEST, model: model.id },
-          { maxRetries: 0 },
-        );
+        const completion = await chat.completions.create({
+          ...CHAT_REQUEST,
+          model: model.id,
+        });
         assert.ok(completion.id);
         assert.equal(completion.choices[0]?.finish_reason, 'stop');
         assert.ok(completion.choices[0]?.message.content?.trim());
@@ -238,9 +238,7 @@ async function verifyClientCompletions({
   expectedSignatureKind,
 }: VerifyClientCompletionsParams): Promise<void> {
   const request = { ...CHAT_REQUEST, model };
-  const completion = await chat.completions.create(request, {
-    maxRetries: 0,
-  });
+  const completion = await chat.completions.create(request);
   assert.ok(completion.id);
   assert.equal(completion.choices[0]?.finish_reason, 'stop');
   assert.ok(completion.choices[0]?.message.content?.trim());
@@ -253,10 +251,7 @@ async function verifyClientCompletions({
     assert.equal(verified.signature.kind, expectedSignatureKind);
   }
 
-  const stream = await chat.completions.create(
-    { ...request, stream: true },
-    { maxRetries: 0 },
-  );
+  const stream = await chat.completions.create({ ...request, stream: true });
   let completionId: string | undefined;
   let content = '';
   let finishReason: string | undefined;

@@ -9,13 +9,22 @@ import traceback
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, replace
 from time import monotonic, time
-from typing import TYPE_CHECKING, Self
+from typing import Self, TypedDict, Unpack, overload
 
 import httpx
+import httpx2
 from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
+from typesafe_sdk import (
+    Asset,
+    Content,
+    JSONValue,
+    Question,
+)
+from typing_extensions import deprecated
 
+from ..integrations.httpx2 import _create_httpx2_client
 from ..schemas import CompletionResponseIdSchema
 from ..types.attestation_common import SigningAlgo
 from ..types.chat import CompletionSignature
@@ -34,6 +43,7 @@ from ..types.inference_client import (
     VerifiedGatewayCompletionResult,
     VerifiedModelCompletionResult,
 )
+from ..types.systemone import SystemOneDecision, SystemOneResponse
 from ..types.verification import (
     MeasuredDeployment,
     ModelAttestationVerifiers,
@@ -65,17 +75,33 @@ from .cloud_api import (
 from .e2ee_request import (
     decode_chat_request,
     is_server_sent_event_response,
-    prepare_e2ee_chat_request,
+    prepare_decoded_chat_request,
     remove_e2ee_headers,
     transformed_body_headers,
 )
+from .legacy_systemone import InferenceSystemOne
 from .ohttp import create_ohttp_client
 from .ohttp_attestation import verify_ohttp_key_config
 from .pinned_tls import create_pinned_tls_client
-from .systemone import InferenceSystemOne
+from .systemone import native_system_one_client, send_system_one
 
-if TYPE_CHECKING:
-    import httpx2
+
+@dataclass(frozen=True, slots=True)
+class _CreateResource[Create]:
+    create: Create
+
+
+class _Chat:
+    def __init__(self, client: AsyncOpenAI) -> None:
+        self.completions = _CreateResource(client.chat.completions.create)
+
+
+class _SystemOneOptions(TypedDict, total=False):
+    assets: Mapping[str, Asset] | None
+    timeout: float | httpx2.Timeout | None
+    extra_headers: Mapping[str, str] | None
+    extra_body: Mapping[str, JSONValue | None] | None
+
 
 DEFAULT_CACHE_TIME_TO_LIVE_MS = 60 * 60 * 1000
 _OPENAI_PLACEHOLDER = 'nearai-inference-sdk-internal'
@@ -213,7 +239,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             http_client=self._chat_client,
             max_retries=0,
         )
-        self.chat = self._openai.chat
+        self.chat = _Chat(self._openai)
 
     @property
     def http_client(self) -> httpx.AsyncClient:
@@ -228,14 +254,11 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
     def httpx2_client(self) -> httpx2.AsyncClient:
         """Return a non-owning HTTPX2 adapter using the same request pipeline.
 
-        Install ``httpx2`` before accessing this property; it is loaded on demand.
         The adapter shares this client's supported endpoints, verification,
         encryption, and receipts. Each access returns a new adapter that may be
         closed independently. Keep the owner open while sending and verifying.
         """
-        from ..integrations.httpx2 import _create_httpx2_client
-
-        return _create_httpx2_client(self)
+        return _create_httpx2_client(self.send)
 
     async def __aenter__(self) -> Self:
         return self
@@ -273,10 +296,11 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                 record.expiry.cancel()
         self._responses.clear()
 
-    async def verify(self, model: str) -> AttestationResult:
-        """Verify the required deployment attestations before sending a prompt."""
-
-        session = await self._start_verification(model)
+    async def verify(
+        self, model: str, *, force_refresh: bool = False
+    ) -> AttestationResult:
+        """Verify this model's deployment, optionally refreshing its cached session."""
+        session = await self._start_verification(model, force_refresh=force_refresh)
         return session.attestation_result
 
     async def send(self, request: httpx.Request) -> httpx.Response:
@@ -335,8 +359,8 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         if self._e2ee:
             if session.model_key is None:
                 raise verification_failure('policy.model_attestation_required')
-            prepared = await prepare_e2ee_chat_request(
-                prepared_request, session.model_key, version=self._e2ee_version
+            prepared = prepare_decoded_chat_request(
+                prepared_request, session.model_key, parsed, self._e2ee_version
             )
             prepared_request = prepared.request
         else:
@@ -694,7 +718,7 @@ class InferenceClient(
             deployment_policy=deployment_policy,
         )
         self._gateway_options = gateway_verification or GatewayVerificationOptions()
-        self.responses = self._openai.responses
+        self.responses = _CreateResource(self._openai.responses.create)
         self._anthropic = AsyncAnthropic(
             api_key='@nearai/inference-sdk-internal',
             base_url=self.base_url,
@@ -708,18 +732,64 @@ class InferenceClient(
                 transport=_InferenceTransport(self, anthropic=True), timeout=None
             ),
         )
-        self.messages = self._anthropic.messages
+        self.messages = _CreateResource(self._anthropic.messages.create)
         self._attestation_client = AttestationClient(
             api_key, base_url=self.base_url, headers=self._headers
         )
-        self.systemone = InferenceSystemOne(self)
+        self._legacy_systemone = InferenceSystemOne(self)
 
-    async def verify(
-        self, model: str, *, force_refresh: bool = False
-    ) -> AttestationVerificationResult:
-        """Verify this model's deployment, optionally refreshing its cached session."""
-        session = await self._start_verification(model, force_refresh=force_refresh)
-        return session.attestation_result
+    @property
+    @deprecated('Use client.system_one() instead.', category=None)
+    def systemone(self) -> InferenceSystemOne:
+        return self._legacy_systemone
+
+    @overload
+    async def system_one(
+        self,
+        state: Content,
+        questions: Mapping[str, Question],
+        *,
+        model: str,
+        response_model: None = None,
+        **options: Unpack[_SystemOneOptions],
+    ) -> SystemOneDecision: ...
+
+    @overload
+    async def system_one[Result: BaseModel](
+        self,
+        state: Content,
+        questions: Mapping[str, Question],
+        *,
+        model: str,
+        response_model: type[Result],
+        **options: Unpack[_SystemOneOptions],
+    ) -> Result: ...
+
+    async def system_one(
+        self,
+        state: Content,
+        questions: Mapping[str, Question],
+        *,
+        model: str,
+        response_model: type[BaseModel] | None = None,
+        **options,
+    ) -> BaseModel:
+        """Return a TypeSafe decision. Verify its decision_id with verify_response().
+
+        For a custom response_model that exposes the receipt ID, subclass SystemOneDecision.
+        """
+        # Ignore retry overrides forwarded by dynamically typed callers.
+        options.pop('retry', None)
+        async with native_system_one_client(self) as client:
+            return await client.system_one(
+                state,
+                questions,
+                model=model,
+                response_model=SystemOneDecision
+                if response_model in (None, SystemOneResponse)
+                else response_model,
+                **options,
+            )
 
     async def aclose(self) -> None:
         await self._anthropic.close()
@@ -730,7 +800,7 @@ class InferenceClient(
         if request.method == 'POST' and request.url.copy_with(query=None) == httpx.URL(
             self.base_url
         ).join('systemone'):
-            return await self.systemone._send(request)
+            return await send_system_one(self, request)
         return await super().send(request)
 
     async def _create_session(

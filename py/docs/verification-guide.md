@@ -160,23 +160,21 @@ decision content is not encrypted by this SDK.
 
 ## System One decisions
 
-`systemone.create()` sends one non-streaming decision request. Use an active
+`system_one()` sends a non-streaming decision request. Use an active
 decision model and an endpoint serving `/v1/systemone`. The client verifies the
 Gateway and all applicable model reports before sending the request.
 
 ```python
 async with InferenceClient(api_key, base_url=base_url) as inference_client:
-    result = await inference_client.systemone.create(
-        {
-            'model': decision_model,
-            'state': {'message': 'Please explain this briefly.'},
-            'questions': {
-                'brief': {'type': 'noul', 'instructions': 'Should the answer be brief?'}
-            },
-        }
+    result = await inference_client.system_one(
+        model=decision_model,
+        state={'message': 'Please explain this briefly.'},
+        questions={
+            'brief': {'type': 'noul', 'instructions': 'Should the answer be brief?'}
+        },
     )
     verified = await inference_client.verify_response(result.decision_id)
-    print(result.data['answers'])
+    print(result.nouls['brief'].noul)
 ```
 
 `result.decision_id` comes from `X-Generation-Id`. Pass it to `verify_response()`
@@ -219,10 +217,10 @@ async def decide(api_key: str, model: str) -> None:
         print(result.nouls['billing'].noul)
 ```
 
-Use a canonical Jev model ID from your endpoint's catalog. System One accepts
-uncompressed, nonstreaming JSON requests; keep E2EE, OHTTP, request compression
-and automatic inference retries disabled. Retry transient receipt lookups through
-`verify_response(receipt_id)`.
+Use a canonical Jev model ID from your endpoint's catalog. System One supports
+nonstreaming requests with TypeSafe PNG and JPEG images. Keep E2EE, OHTTP,
+request compression and automatic inference retries disabled. Retry transient
+receipt lookups through `verify_response(receipt_id)`.
 
 Read the receipt ID from `raw_http_response.headers['x-generation-id']` and
 verify it through the inference client.
