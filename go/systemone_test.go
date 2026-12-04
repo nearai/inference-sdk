@@ -61,13 +61,11 @@ func TestSystemOneResponseVectors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		noul, ok := data.Answers["__proto__"].(SystemOneNoulAnswer)
-		if !ok || data.Extra["future"] == nil || data.Usage.Extra["extra_tokens"] == nil || noul.Extra["future"] == nil {
-			t.Fatal("lost unknown fields or opaque keys")
+		if _, ok := data.Answers["__proto__"].(SystemOneNoulAnswer); !ok {
+			t.Fatal("missing named noul answer")
 		}
-		answer := data.Answers["region"].(SystemOneBoxAnswer)
-		if string(answer.Box.Extra["future"]) != "true" || string(answer.Extra["future"]) != "true" {
-			t.Fatal("lost Box coordinates or unknown fields")
+		if _, ok := data.Answers["region"].(SystemOneBoxAnswer); !ok {
+			t.Fatal("missing named box answer")
 		}
 	}
 	for name, body := range fixture.Invalid {

@@ -84,17 +84,15 @@ fn external_callers_can_read_every_answer_payload() {
         "usage": {"input_tokens": 1, "output_tokens": 1}
     }))
     .unwrap();
-    let SystemOneAnswer::Noul { noul, extra } = &response.answers["yes_no"] else {
+    let SystemOneAnswer::Noul { noul } = &response.answers["yes_no"] else {
         panic!("expected noul");
     };
     assert_eq!(*noul, 0.9);
-    assert_eq!(extra["future"], true);
 
     let SystemOneAnswer::Choice {
         choice,
         confidence,
         probabilities,
-        extra,
     } = &response.answers["category"]
     else {
         panic!("expected choice");
@@ -102,14 +100,12 @@ fn external_callers_can_read_every_answer_payload() {
     assert_eq!(choice, "billing");
     assert_eq!(*confidence, 0.8);
     assert_eq!(probabilities["billing"], 0.8);
-    assert_eq!(extra["future"], true);
 
     let SystemOneAnswer::Score {
         score,
         confidence,
         probabilities,
         legend,
-        extra,
     } = &response.answers["priority"]
     else {
         panic!("expected score");
@@ -118,14 +114,8 @@ fn external_callers_can_read_every_answer_payload() {
     assert_eq!(*confidence, 0.7);
     assert_eq!(probabilities["1"], 0.7);
     assert!(matches!(&legend["1"], SystemOneContent::Text(value) if value == "Urgent"));
-    assert_eq!(extra["future"], true);
 
-    let SystemOneAnswer::Box {
-        bounds,
-        confidence,
-        extra,
-    } = &response.answers["region"]
-    else {
+    let SystemOneAnswer::Box { bounds, confidence } = &response.answers["region"] else {
         panic!("expected box");
     };
     let bounds: &SystemOneBoxCoordinates = bounds;
@@ -134,6 +124,4 @@ fn external_callers_can_read_every_answer_payload() {
         [0.31, 0.69, 0.25, 0.75]
     );
     assert_eq!(*confidence, Some(0.82));
-    assert_eq!(bounds.extra["future"], true);
-    assert_eq!(extra["future"], true);
 }

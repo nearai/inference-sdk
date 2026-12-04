@@ -4,7 +4,7 @@ use serde_json::json;
 
 #[tokio::test]
 #[allow(deprecated)]
-async fn systemone_create_preserves_the_original_response_and_receipt_id() {
+async fn systemone_create_preserves_body_and_receipt_ids() {
     let fixture = Fixture {
         systemone_body: Some(
             json!({
@@ -21,5 +21,4 @@ async fn systemone_create_preserves_the_original_response_and_receipt_id() {
     let result = client.systemone_create(&systemone_request()).await.unwrap();
     assert_eq!(result.decision_id, "receipt-id");
     assert_eq!(result.data.id.as_deref(), Some("body-id"));
-    assert_eq!(result.data.extra["future"], true);
 }

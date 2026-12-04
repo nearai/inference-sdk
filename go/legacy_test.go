@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestLegacySystemOneKeepsBodyFields(t *testing.T) {
+func TestLegacySystemOneKeepsBodyID(t *testing.T) {
 	c, _ := systemOneClient(t, false, Ed25519, func(f *systemOneCloud, _ *InferenceOptions) {
 		f.body = `{"id":"body-id","future":true,"model":"canonical/model","answers":{},"usage":{"input_tokens":1,"output_tokens":1}}`
 	})
@@ -14,8 +14,8 @@ func TestLegacySystemOneKeepsBodyFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Data.ID == nil || *result.Data.ID != "body-id" || string(result.Data.Extra["future"]) != "true" {
-		t.Fatal("legacy result lost the original response fields")
+	if result.Data.ID == nil || *result.Data.ID != "body-id" {
+		t.Fatal("legacy result lost the body ID")
 	}
 }
 

@@ -90,8 +90,8 @@ image `Assets`. Use `SystemOneWithHeaders` for per-call headers.
 Each question requires `instructions` containing a string, JSON object, or array.
 
 Each requested question must have an answer of the corresponding type before
-the native client retains a receipt. Receipt verification uses the original
-response bytes.
+the native client retains a receipt. The response types ignore unknown fields.
+Receipt verification uses the original response bytes.
 
 ## Client options
 

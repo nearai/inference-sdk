@@ -109,8 +109,6 @@ pub enum SystemOneAnswer {
     Noul {
         #[serde(deserialize_with = "deserialize_json_number_field")]
         noul: f64,
-        #[serde(flatten)]
-        extra: BTreeMap<String, Value>,
     },
     Choice {
         choice: String,
@@ -118,8 +116,6 @@ pub enum SystemOneAnswer {
         confidence: f64,
         #[serde(deserialize_with = "deserialize_json_number_field")]
         probabilities: BTreeMap<String, f64>,
-        #[serde(flatten)]
-        extra: BTreeMap<String, Value>,
     },
     Score {
         #[serde(deserialize_with = "deserialize_json_number_field")]
@@ -129,8 +125,6 @@ pub enum SystemOneAnswer {
         #[serde(deserialize_with = "deserialize_json_number_field")]
         probabilities: BTreeMap<String, f64>,
         legend: BTreeMap<String, SystemOneContent>,
-        #[serde(flatten)]
-        extra: BTreeMap<String, Value>,
     },
     Box {
         #[serde(rename = "box", deserialize_with = "deserialize_json_number_field")]
@@ -141,8 +135,6 @@ pub enum SystemOneAnswer {
             deserialize_with = "deserialize_json_number_field"
         )]
         confidence: Option<f64>,
-        #[serde(flatten)]
-        extra: BTreeMap<String, Value>,
     },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -151,8 +143,6 @@ pub struct SystemOneBoxCoordinates {
     pub bottom: f64,
     pub left: f64,
     pub right: f64,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
 }
 impl SystemOneAnswer {
     pub(crate) fn matches(&self, question: &SystemOneQuestion) -> bool {
@@ -171,8 +161,6 @@ pub struct SystemOneUsage {
     pub input_tokens: Option<u64>,
     #[serde(deserialize_with = "Option::deserialize")]
     pub output_tokens: Option<u64>,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SystemOneResponse {
@@ -181,8 +169,6 @@ pub struct SystemOneResponse {
     pub model: String,
     pub answers: BTreeMap<String, SystemOneAnswer>,
     pub usage: SystemOneUsage,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
 }
 /// Unverified decision data. Call verify_response(decision_id) before using it.
 #[derive(Clone, Debug)]
@@ -293,18 +279,13 @@ mod tests {
                 .unwrap();
         for value in fixture["valid"].as_array().unwrap() {
             let response = decode_response(&serde_json::to_vec(value).unwrap()).unwrap();
-            assert_eq!(
-                serde_json::to_value(&response.usage).unwrap(),
-                value["usage"]
-            );
+            let encoded = serde_json::to_value(&response).unwrap();
+            assert!(encoded.get("future").is_none());
+            assert!(encoded["usage"].get("extra_tokens").is_none());
+            assert!(encoded["answers"]["__proto__"].get("future").is_none());
+            assert!(encoded["answers"]["region"]["box"].get("future").is_none());
             assert!(response.answers.contains_key("__proto__"));
-            assert_eq!(response.extra["future"], value["future"]);
-            let SystemOneAnswer::Box {
-                bounds,
-                confidence,
-                extra,
-            } = &response.answers["region"]
-            else {
+            let SystemOneAnswer::Box { bounds, confidence } = &response.answers["region"] else {
                 panic!("expected box");
             };
             assert_eq!(
@@ -315,8 +296,6 @@ mod tests {
                 *confidence,
                 value["answers"]["region"]["confidence"].as_f64()
             );
-            assert_eq!(bounds.extra["future"], true);
-            assert_eq!(extra["future"], true);
         }
         for (name, value) in fixture["invalid"].as_object().unwrap() {
             assert!(

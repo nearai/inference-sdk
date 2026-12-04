@@ -151,11 +151,10 @@ type SystemOneImageAsset struct {
 	DataBase64 string               `json:"data_base64"`
 }
 type SystemOneBoxCoordinates struct {
-	Top    float64                    `json:"top"`
-	Bottom float64                    `json:"bottom"`
-	Left   float64                    `json:"left"`
-	Right  float64                    `json:"right"`
-	Extra  map[string]json.RawMessage `json:"-"`
+	Top    float64 `json:"top"`
+	Bottom float64 `json:"bottom"`
+	Left   float64 `json:"left"`
+	Right  float64 `json:"right"`
 }
 
 func (b *SystemOneBoxCoordinates) UnmarshalJSON(body []byte) error {
@@ -169,13 +168,8 @@ func (b *SystemOneBoxCoordinates) UnmarshalJSON(body []byte) error {
 	if coordinates.Top == nil || coordinates.Bottom == nil || coordinates.Left == nil || coordinates.Right == nil {
 		return errors.New("System One box requires top, bottom, left, and right numbers")
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil {
-		return err
-	}
 	*b = SystemOneBoxCoordinates{
 		Top: *coordinates.Top, Bottom: *coordinates.Bottom, Left: *coordinates.Left, Right: *coordinates.Right,
-		Extra: systemOneExtras(fields, "top", "bottom", "left", "right"),
 	}
 	return nil
 }
@@ -184,8 +178,7 @@ func (b *SystemOneBoxCoordinates) UnmarshalJSON(body []byte) error {
 type SystemOneAnswer interface{ answerType() string }
 
 type systemOneAnswerFields struct {
-	Type  string                     `json:"type"`
-	Extra map[string]json.RawMessage `json:"-"`
+	Type string `json:"type"`
 }
 
 func (a systemOneAnswerFields) answerType() string { return a.Type }
@@ -243,15 +236,12 @@ func decodeSystemOneAnswer(raw json.RawMessage) (SystemOneAnswer, error) {
 	if err := json.Unmarshal(fields["type"], &common.Type); err != nil {
 		return nil, err
 	}
-	delete(fields, "type")
-	common.Extra = fields
-	// Consume only the selected variant's fields, preserving all other keys in Extra.
+
 	read := func(key string, target any) error {
 		value := fields[key]
 		if len(value) == 0 || string(value) == "null" {
 			return errors.New("missing System One answer field: " + key)
 		}
-		delete(fields, key)
 		decoder := json.NewDecoder(bytes.NewReader(value))
 		decoder.UseNumber()
 		return decoder.Decode(target)
@@ -277,7 +267,7 @@ func decodeSystemOneAnswer(raw json.RawMessage) (SystemOneAnswer, error) {
 			if err := json.Unmarshal(v, &answer.Confidence); err != nil {
 				return nil, err
 			}
-			delete(fields, "confidence")
+
 		}
 		return answer, nil
 	case "choice", "score":
@@ -322,16 +312,14 @@ func decodeSystemOneAnswer(raw json.RawMessage) (SystemOneAnswer, error) {
 }
 
 type SystemOneUsage struct {
-	InputTokens  *uint64                    `json:"input_tokens"`
-	OutputTokens *uint64                    `json:"output_tokens"`
-	Extra        map[string]json.RawMessage `json:"-"`
+	InputTokens  *uint64 `json:"input_tokens"`
+	OutputTokens *uint64 `json:"output_tokens"`
 }
 type SystemOneResponse struct {
-	ID      *string                    `json:"id,omitempty"`
-	Model   string                     `json:"model"`
-	Answers SystemOneAnswers           `json:"answers"`
-	Usage   SystemOneUsage             `json:"usage"`
-	Extra   map[string]json.RawMessage `json:"-"`
+	ID      *string          `json:"id,omitempty"`
+	Model   string           `json:"model"`
+	Answers SystemOneAnswers `json:"answers"`
+	Usage   SystemOneUsage   `json:"usage"`
 }
 
 // SystemOneDecision contains the named answers and the receipt ID for VerifyResponse.
@@ -340,13 +328,6 @@ type SystemOneDecision struct {
 	Answers    SystemOneAnswers `json:"answers"`
 	Usage      SystemOneUsage   `json:"usage"`
 	DecisionID string           `json:"decision_id"`
-}
-
-func systemOneExtras(extra map[string]json.RawMessage, known ...string) map[string]json.RawMessage {
-	for _, name := range known {
-		delete(extra, name)
-	}
-	return extra
 }
 
 func decodeSystemOneResponse(body []byte) (SystemOneResponse, error) {
@@ -365,8 +346,6 @@ func decodeSystemOneResponse(body []byte) (SystemOneResponse, error) {
 	if json.Unmarshal(raw["usage"], &usage) != nil || usage["input_tokens"] == nil || usage["output_tokens"] == nil {
 		return invalid()
 	}
-	response.Extra = systemOneExtras(raw, "id", "model", "answers", "usage")
-	response.Usage.Extra = systemOneExtras(usage, "input_tokens", "output_tokens")
 	return response, nil
 }
 

@@ -233,7 +233,10 @@ async fn systemone_preserves_structured_legend_numbers_and_receipt_bytes() {
 
             let encoded = serde_json::to_vec(&result).unwrap();
             let decoded: SystemOneResponse = serde_json::from_slice(&encoded).unwrap();
-            assert_eq!(serde_json::to_value(decoded).unwrap(), value);
+            assert_eq!(
+                serde_json::to_value(decoded.answers).unwrap(),
+                value["answers"]
+            );
 
             client.verify_response(&result.decision_id).await.unwrap();
             assert_eq!(f.systemone.load(Ordering::SeqCst), 1);
