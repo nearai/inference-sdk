@@ -40,15 +40,13 @@ type pendingResponse struct {
 // InferenceClient provides verified Gateway inference. Close it when finished.
 // Call VerifyResponse after consuming the result or stream to verify its receipt.
 type InferenceClient struct {
-	*ChatClient
+	*inferenceClient
+	Chat      ChatService
 	Responses ResponsesService
 	Messages  MessagesService
 }
 
-// ChatClient provides verified Chat Completions and receipt verification for
-// both direct and Gateway connections.
-type ChatClient struct {
-	Chat                        ChatService
+type inferenceClient struct {
 	options                     InferenceOptions
 	api                         *AttestationClient
 	ctx                         context.Context
@@ -65,25 +63,16 @@ type ChatClient struct {
 }
 
 func NewInferenceClient(o InferenceOptions) (*InferenceClient, error) {
-	chat, err := newChatClient(o, false)
+	core, err := newInferenceClient(o, false)
 	if err != nil {
 		return nil, err
 	}
-	c := &InferenceClient{ChatClient: chat}
+	c := &InferenceClient{inferenceClient: core, Chat: core.chatService()}
 	c.initGatewayServices()
 	return c, nil
 }
 
-// NewDirectInferenceClient is experimental: no Gateway or direct TLS attestation
-// binding. E2EE is opt-in, as with NewInferenceClient.
-func NewDirectInferenceClient(o DirectInferenceOptions) (*ChatClient, error) {
-	if o.DisableE2EE {
-		o.E2EE = false
-	}
-	return newChatClient(o.InferenceOptions, true)
-}
-
-func newChatClient(o InferenceOptions, direct bool) (*ChatClient, error) {
+func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, error) {
 	if o.SigningAlgo == "" {
 		o.SigningAlgo = Ed25519
 	}
@@ -108,7 +97,7 @@ func newChatClient(o InferenceOptions, direct bool) (*ChatClient, error) {
 		return nil, failure("api.invalid_input", nil)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &ChatClient{
+	c := &inferenceClient{
 		options:        o,
 		api:            a,
 		ctx:            ctx,
@@ -120,7 +109,6 @@ func newChatClient(o InferenceOptions, direct bool) (*ChatClient, error) {
 		attestationTTL: at,
 		responseTTL:    rt,
 	}
-	c.initChatService()
 	// Expiry also runs while idle so sensitive retained bodies do not linger.
 	c.wg.Add(1)
 	go func() {
@@ -141,7 +129,7 @@ func newChatClient(o InferenceOptions, direct bool) (*ChatClient, error) {
 	return c, nil
 }
 
-func (c *ChatClient) prune(now time.Time) {
+func (c *inferenceClient) prune(now time.Time) {
 	for k, v := range c.sessions {
 		if !now.Before(v.expires) {
 			delete(c.sessions, k)
@@ -155,27 +143,27 @@ func (c *ChatClient) prune(now time.Time) {
 }
 
 // HTTPClient returns an adapter that can be supplied to openai-go WithHTTPClient.
-func (c *ChatClient) HTTPClient() *http.Client {
+func (c *inferenceClient) HTTPClient() *http.Client {
 	return &http.Client{Transport: c, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
-func (c *ChatClient) BaseURL() string { return c.api.base.String() }
+func (c *inferenceClient) BaseURL() string { return c.api.base.String() }
 
 // ClearResponseCache releases captured responses while keeping the client reusable.
-func (c *ChatClient) ClearResponseCache() {
+func (c *inferenceClient) ClearResponseCache() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.responseGeneration++
 	clear(c.responses)
 }
 
-func (c *ChatClient) responseCacheGeneration() uint64 {
+func (c *inferenceClient) responseCacheGeneration() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.responseGeneration
 }
 
-func (c *ChatClient) Close() error {
+func (c *inferenceClient) Close() error {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -212,12 +200,12 @@ func cloneResult(r AttestationVerificationResult) AttestationVerificationResult 
 	return r
 }
 
-func (c *ChatClient) Verify(ctx context.Context, model string) (AttestationVerificationResult, error) {
+func (c *inferenceClient) Verify(ctx context.Context, model string) (AttestationVerificationResult, error) {
 	return c.VerifyWithOptions(ctx, model, VerifyOptions{})
 }
 
 // VerifyWithOptions verifies a model's deployment with the requested cache behavior.
-func (c *ChatClient) VerifyWithOptions(ctx context.Context, model string, options VerifyOptions) (AttestationVerificationResult, error) {
+func (c *inferenceClient) VerifyWithOptions(ctx context.Context, model string, options VerifyOptions) (AttestationVerificationResult, error) {
 	s, e := c.getSessionWithOptions(ctx, model, options)
 	if e != nil {
 		return AttestationVerificationResult{}, e
@@ -225,11 +213,11 @@ func (c *ChatClient) VerifyWithOptions(ctx context.Context, model string, option
 	return cloneResult(s.result), nil
 }
 
-func (c *ChatClient) getSession(ctx context.Context, model string) (*session, error) {
+func (c *inferenceClient) getSession(ctx context.Context, model string) (*session, error) {
 	return c.getSessionWithOptions(ctx, model, VerifyOptions{})
 }
 
-func (c *ChatClient) getSessionWithOptions(ctx context.Context, model string, options VerifyOptions) (*session, error) {
+func (c *inferenceClient) getSessionWithOptions(ctx context.Context, model string, options VerifyOptions) (*session, error) {
 	key := model
 
 	if model == "" {
@@ -280,7 +268,7 @@ func (c *ChatClient) getSessionWithOptions(ctx context.Context, model string, op
 	}
 }
 
-func (c *ChatClient) createSession(ctx context.Context, model string) (*session, error) {
+func (c *inferenceClient) createSession(ctx context.Context, model string) (*session, error) {
 	o := c.options
 	s := &session{api: c.api}
 	transport := c.api.http.Transport
@@ -442,7 +430,7 @@ func headerNames(h http.Header) []string {
 }
 
 // RoundTrip accepts POSTs to Chat Completions, Responses, and Messages creation.
-func (c *ChatClient) RoundTrip(req *http.Request) (*http.Response, error) {
+func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	generation := c.responseCacheGeneration()
 	expected := *c.api.base
 	expected.Path += "chat/completions"
@@ -710,7 +698,7 @@ type cancelBody struct {
 
 func (b *cancelBody) Close() error { e := b.ReadCloser.Close(); b.once.Do(b.cancel); return e }
 
-func (c *ChatClient) register(id string, request, response []byte, s *session, gatewayOnly bool, generation uint64) error {
+func (c *inferenceClient) register(id string, request, response []byte, s *session, gatewayOnly bool, generation uint64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -736,7 +724,7 @@ func (c *ChatClient) register(id string, request, response []byte, s *session, g
 	return nil
 }
 
-func (c *ChatClient) VerifyResponse(ctx context.Context, id string) (VerifiedCompletionResult, error) {
+func (c *inferenceClient) VerifyResponse(ctx context.Context, id string) (VerifiedCompletionResult, error) {
 	c.mu.Lock()
 	record := c.responses[id]
 	if record == nil || !time.Now().Before(record.expires) {
@@ -786,7 +774,7 @@ func (c *ChatClient) VerifyResponse(ctx context.Context, id string) (VerifiedCom
 	}
 }
 
-func (c *ChatClient) verifyRecord(ctx context.Context, id string, r *responseRecord) (VerifiedCompletionResult, error) {
+func (c *inferenceClient) verifyRecord(ctx context.Context, id string, r *responseRecord) (VerifiedCompletionResult, error) {
 	sig, e := r.session.api.FetchCompletionSignature(ctx, id, c.options.SigningAlgo)
 	if e != nil {
 		return VerifiedCompletionResult{}, e

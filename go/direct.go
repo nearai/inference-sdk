@@ -2,6 +2,25 @@ package nearai
 
 import "context"
 
+// DirectInferenceClient provides verified Chat Completions at a direct model endpoint.
+type DirectInferenceClient struct {
+	*inferenceClient
+	Chat ChatService
+}
+
+// NewDirectInferenceClient is experimental: no Gateway or direct TLS attestation
+// binding. E2EE is opt-in, as with NewInferenceClient.
+func NewDirectInferenceClient(o DirectInferenceOptions) (*DirectInferenceClient, error) {
+	if o.DisableE2EE {
+		o.E2EE = false
+	}
+	core, err := newInferenceClient(o.InferenceOptions, true)
+	if err != nil {
+		return nil, err
+	}
+	return &DirectInferenceClient{inferenceClient: core, Chat: core.chatService()}, nil
+}
+
 // VerifyDirectModelAttestations checks every instance, even with shared signers.
 // When reports contain TLS fingerprints, the serving report must match the peer.
 func VerifyDirectModelAttestations(ctx context.Context, fetched FetchedModelAttestations, o VerificationOptions) (VerifiedDirectModelAttestations, error) {

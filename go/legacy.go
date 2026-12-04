@@ -11,7 +11,7 @@ import (
 // CreateChatCompletion accepts ordinary or future OpenAI fields and returns JSON.
 //
 // Deprecated: Use Chat.Completions.New instead.
-func (c *ChatClient) CreateChatCompletion(ctx context.Context, request any) (json.RawMessage, error) {
+func (c *inferenceClient) CreateChatCompletion(ctx context.Context, request any) (json.RawMessage, error) {
 	return c.createJSON(ctx, "chat/completions", request)
 }
 
@@ -30,7 +30,7 @@ func (c *InferenceClient) CreateMessage(ctx context.Context, request any) (json.
 	return c.createJSON(ctx, "messages", request)
 }
 
-func (c *ChatClient) createJSON(ctx context.Context, path string, request any) (json.RawMessage, error) {
+func (c *inferenceClient) createJSON(ctx context.Context, path string, request any) (json.RawMessage, error) {
 	body, e := json.Marshal(request)
 	if e != nil {
 		return nil, e

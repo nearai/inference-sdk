@@ -131,7 +131,7 @@ Signature lookup requires a bearer credential with access to the completion.
 
 ## Experimental Direct client
 
-Set `ClientOptions.BaseURL` to the model endpoint and call `NewDirectInferenceClient` to get a `*ChatClient` for direct Chat Completions.
+Set `ClientOptions.BaseURL` to the model endpoint and call `NewDirectInferenceClient` to get a `*DirectInferenceClient` for direct Chat Completions.
 Call `VerifyResponse(ctx, id)` with the completion ID to verify a response.
 For standalone verification, use `NewDirectAttestationClient`, `VerifyDirectModelAttestations`, and `VerifyDirectModelResponse`.
 [Direct usage and examples](./verification-guide.md#experimental-direct-endpoints)

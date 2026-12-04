@@ -279,21 +279,7 @@ func DisplayChat(raw []byte, stream bool) error {
 
 // RunIntegrated uses the verified transport for both JSON and SSE.
 func RunIntegrated(ctx context.Context, c Config, direct bool) error {
-	opts := nearai.InferenceOptions{
-		ClientOptions: nearai.ClientOptions{APIKey: c.Key, BaseURL: c.BaseURL},
-		SigningAlgo:   c.Algo,
-		OHTTP:         c.OHTTP,
-		E2EE:          true,
-	}
-	client, err := newChatClient(opts, direct)
-	if err != nil {
-		return err
-	}
-	defer client.Close()
-	if _, err = client.Verify(ctx, c.Model); err != nil {
-		return err
-	}
-	return runChat(ctx, c, direct, client, client.Chat.Completions)
+	return runChatExample(ctx, c, direct, false)
 }
 
 // RunBare authenticates reports before selecting an E2EE key, pins Gateway TLS,
@@ -463,47 +449,56 @@ func RunBare(ctx context.Context, c Config, direct bool) error {
 
 // RunOpenAI covers the official OpenAI SDK through the verified Gateway transport.
 func RunOpenAI(ctx context.Context, c Config) error {
-	return runOpenAI(ctx, c, false)
+	return runChatExample(ctx, c, false, true)
 }
 
 // RunDirectOpenAI is experimental and does not authenticate direct TLS with attestation.
 func RunDirectOpenAI(ctx context.Context, c Config) error {
-	return runOpenAI(ctx, c, true)
+	return runChatExample(ctx, c, true, true)
 }
 
-func runOpenAI(ctx context.Context, c Config, direct bool) error {
+func runChatExample(ctx context.Context, c Config, direct, official bool) error {
 	opts := nearai.InferenceOptions{
 		ClientOptions: nearai.ClientOptions{APIKey: c.Key, BaseURL: c.BaseURL},
 		SigningAlgo:   c.Algo,
 		OHTTP:         c.OHTTP,
 		E2EE:          true,
 	}
-	client, err := newChatClient(opts, direct)
+	if direct {
+		client, err := nearai.NewDirectInferenceClient(nearai.DirectInferenceOptions{InferenceOptions: opts})
+		if err != nil {
+			return err
+		}
+		defer client.Close()
+		return runChat(ctx, c, direct, official, client, client.Chat.Completions)
+	}
+	client, err := nearai.NewInferenceClient(opts)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
-	ai := openai.NewClient(
-		option.WithAPIKey(c.Key),
-		option.WithBaseURL(client.BaseURL()),
-		option.WithHTTPClient(client.HTTPClient()),
-		option.WithMaxRetries(0),
-	)
-	return runChat(ctx, c, direct, client, &ai.Chat.Completions)
+	return runChat(ctx, c, direct, official, client, client.Chat.Completions)
 }
 
-func newChatClient(opts nearai.InferenceOptions, direct bool) (*nearai.ChatClient, error) {
-	if direct {
-		return nearai.NewDirectInferenceClient(nearai.DirectInferenceOptions{InferenceOptions: opts})
-	}
-	gateway, err := nearai.NewInferenceClient(opts)
-	if err != nil {
-		return nil, err
-	}
-	return gateway.ChatClient, nil
+type chatConnection interface {
+	BaseURL() string
+	HTTPClient() *http.Client
+	Verify(context.Context, string) (nearai.AttestationVerificationResult, error)
+	VerifyResponse(context.Context, string) (nearai.VerifiedCompletionResult, error)
 }
 
-func runChat(ctx context.Context, c Config, direct bool, client *nearai.ChatClient, completions nearai.ChatCompletionsService) error {
+func runChat(ctx context.Context, c Config, direct, official bool, client chatConnection, completions nearai.ChatCompletionsService) error {
+	if official {
+		ai := openai.NewClient(
+			option.WithAPIKey(c.Key),
+			option.WithBaseURL(client.BaseURL()),
+			option.WithHTTPClient(client.HTTPClient()),
+			option.WithMaxRetries(0),
+		)
+		completions = &ai.Chat.Completions
+	} else if _, err := client.Verify(ctx, c.Model); err != nil {
+		return err
+	}
 	params := openai.ChatCompletionNewParams{
 		Model:               c.Model,
 		Messages:            []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Reply with the word ok.")},

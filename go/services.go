@@ -50,13 +50,13 @@ func verified[P, R, S, O any](api resource[P, R, S, O], opts ...O) verifiedResou
 	return verifiedResource[P, R, S, O]{api: api, options: opts}
 }
 
-func (c *ChatClient) openAIOptions() []option.RequestOption {
+func (c *inferenceClient) openAIOptions() []option.RequestOption {
 	return []option.RequestOption{option.WithBaseURL(c.BaseURL()), option.WithHTTPClient(c.HTTPClient()), option.WithMaxRetries(0)}
 }
 
-func (c *ChatClient) initChatService() {
+func (c *inferenceClient) chatService() ChatService {
 	chat := openai.NewChatCompletionService()
-	c.Chat.Completions = verified(&chat, c.openAIOptions()...)
+	return ChatService{Completions: verified(&chat, c.openAIOptions()...)}
 }
 
 func (c *InferenceClient) initGatewayServices() {
