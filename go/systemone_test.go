@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptrace"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -33,6 +34,26 @@ func systemOneVectors(t *testing.T) systemOneResponseFixture {
 	}
 	return fixture
 }
+func TestSystemOneRequestJSONRoundTrip(t *testing.T) {
+	const wire = `{"model":"m","state":{"n":9007199254740993},"questions":{"n":{"type":"noul","instructions":"Urgent?","criteria":{"true":"Urgent"}},"c":{"type":"choice","instructions":"Team?","criteria":{"billing":null}},"s":{"type":"score","instructions":"Priority?","criteria":["Low","High"]},"b":{"type":"box","instructions":"Locate the logo"}}}`
+	var request SystemOneRequest
+	if err := json.Unmarshal([]byte(wire), &request); err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := decodeObject([]byte(wire))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := decodeObject(body)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("question round trip: %s, %v", body, err)
+	}
+}
+
 func TestSystemOneResponseVectors(t *testing.T) {
 	fixture := systemOneVectors(t)
 	for _, body := range fixture.Valid {
@@ -40,11 +61,12 @@ func TestSystemOneResponseVectors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if data.Answers["__proto__"].Noul == nil || data.Extra["future"] == nil || data.Usage.Extra["extra_tokens"] == nil || data.Answers["__proto__"].Extra["future"] == nil {
+		noul, ok := data.Answers["__proto__"].(SystemOneNoulAnswer)
+		if !ok || data.Extra["future"] == nil || data.Usage.Extra["extra_tokens"] == nil || noul.Extra["future"] == nil {
 			t.Fatal("lost unknown fields or opaque keys")
 		}
-		answer := data.Answers["region"]
-		if answer.Box == nil || string(answer.Box.Extra["future"]) != "true" || string(answer.Extra["future"]) != "true" {
+		answer := data.Answers["region"].(SystemOneBoxAnswer)
+		if string(answer.Box.Extra["future"]) != "true" || string(answer.Extra["future"]) != "true" {
 			t.Fatal("lost Box coordinates or unknown fields")
 		}
 	}
@@ -158,8 +180,8 @@ func systemOneClient(t *testing.T, tee bool, algo SigningAlgo, modify func(*syst
 	})
 	return c, f
 }
-func systemOneRequest() any {
-	return map[string]any{"model": "canonical/model", "state": map[string]string{"text": "hello"}, "questions": map[string]any{"__proto__": map[string]string{"type": "noul", "instructions": "Is this a greeting?"}}}
+func systemOneRequest() SystemOneRequest {
+	return SystemOneRequest{Model: "canonical/model", State: map[string]string{"text": "hello"}, Questions: SystemOneQuestions{"__proto__": SystemOneNoulQuestion{Instructions: "Is this a greeting?"}}}
 }
 
 func TestSystemOneClearResponseCache(t *testing.T) {
@@ -218,17 +240,17 @@ func TestSystemOnePreservesJSONImagesAndBoxReceipts(t *testing.T) {
 	image := map[string]any{"type": "image_url", "image_url": map[string]string{"url": "data:image/png;base64,ZmFrZS1pbWFnZQ=="}}
 	request := SystemOneRequest{
 		Model: "canonical/model", State: map[string]any{"canvas": image},
-		Questions: map[string]SystemOneQuestion{
-			"region":    {Type: "box", Instructions: []any{"Locate the rectangle", image}},
-			"__proto__": {Type: "noul", Instructions: "Does the canvas match?", Criteria: map[string]any{"true": image}},
+		Questions: SystemOneQuestions{
+			"region":    SystemOneBoxQuestion{Instructions: []any{"Locate the rectangle", image}},
+			"__proto__": SystemOneNoulQuestion{Instructions: "Does the canvas match?", Criteria: &SystemOneNoulCriteria{Yes: image}},
 		},
 	}
 	for _, assets := range []bool{false, true} {
 		if assets {
-			request.Assets = map[string]SystemOneImageAsset{"<photo>": {Format: "png", DataBase64: "ZmFrZS1pbWFnZQ=="}}
+			request.Assets = map[string]SystemOneImageAsset{"<photo>": {Format: SystemOnePNG, DataBase64: "ZmFrZS1pbWFnZQ=="}}
 			request.State = map[string]any{"canvas": []any{"<photo>", image}}
-			request.Questions["region"] = SystemOneQuestion{Type: "box", Instructions: "Locate <photo> now"}
-			request.Questions["__proto__"] = SystemOneQuestion{Type: "noul", Instructions: "Does it match?", Criteria: map[string]any{"true": "<photo>"}}
+			request.Questions["region"] = SystemOneBoxQuestion{Instructions: "Locate <photo> now"}
+			request.Questions["__proto__"] = SystemOneNoulQuestion{Instructions: "Does it match?", Criteria: &SystemOneNoulCriteria{Yes: "<photo>"}}
 		}
 		expected, err := json.Marshal(request)
 		if err != nil {
@@ -243,8 +265,8 @@ func TestSystemOnePreservesJSONImagesAndBoxReceipts(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				answer := result.Answers["region"]
-				if answer.Box == nil || answer.Box.Top != 0.31 || answer.Confidence == nil || *answer.Confidence != 0.82 {
+				answer := result.Answers["region"].(SystemOneBoxAnswer)
+				if answer.Box.Top != 0.31 || answer.Confidence == nil || *answer.Confidence != 0.82 {
 					t.Fatalf("wrong box answer: %+v", answer)
 				}
 				answer.Box.Top = 0
@@ -331,7 +353,7 @@ func TestSystemOneSharesChatSession(t *testing.T) {
 }
 
 func TestSystemOneFailuresAndUnsupportedRequests(t *testing.T) {
-	for _, mode := range []string{"429", "503", "truncated", "invalid", "non-json", "probability", "missing-answer", "id", "tamper", "signer", "bad-model", "missing-key", "e2ee", "ohttp", "stream", "direct", "no-state", "no-questions", "missing-instructions"} {
+	for _, mode := range []string{"429", "503", "truncated", "invalid", "non-json", "probability", "missing-answer", "id", "tamper", "signer", "bad-model", "missing-key", "e2ee", "ohttp", "direct", "no-state", "no-questions", "missing-instructions"} {
 		t.Run(mode, func(t *testing.T) {
 			c, f := systemOneClient(t, true, Ed25519, func(f *systemOneCloud, o *InferenceOptions) {
 				switch mode {
@@ -365,18 +387,15 @@ func TestSystemOneFailuresAndUnsupportedRequests(t *testing.T) {
 					o.OHTTP = true
 				}
 			})
-			request := systemOneRequest().(map[string]any)
+			request := systemOneRequest()
 			if mode == "missing-instructions" {
-				request["questions"] = map[string]any{"q": map[string]any{"type": "choice", "criteria": map[string]any{"keep": nil}}}
+				request.Questions = SystemOneQuestions{"q": SystemOneChoiceQuestion{Criteria: map[string]SystemOneContent{"keep": nil}}}
 			}
 			if mode == "no-state" {
-				delete(request, "state")
+				request.State = nil
 			}
 			if mode == "no-questions" {
-				request["questions"] = map[string]any{}
-			}
-			if mode == "stream" {
-				request["stream"] = false
+				request.Questions = nil
 			}
 			if mode == "direct" {
 				c.api.direct = true
@@ -412,7 +431,7 @@ func TestSystemOneFailuresAndUnsupportedRequests(t *testing.T) {
 				}
 			}
 			want := int32(1)
-			if mode == "bad-model" || mode == "missing-key" || mode == "e2ee" || mode == "ohttp" || mode == "stream" || mode == "direct" || mode == "no-state" || mode == "no-questions" || mode == "missing-instructions" {
+			if mode == "bad-model" || mode == "missing-key" || mode == "e2ee" || mode == "ohttp" || mode == "direct" || mode == "no-state" || mode == "no-questions" || mode == "missing-instructions" {
 				want = 0
 			}
 			if f.calls.Load() != want {
@@ -496,13 +515,13 @@ func TestSystemOnePreservesStructuredLegendNumbers(t *testing.T) {
 		t.Run(number, func(t *testing.T) {
 			wire := fmt.Sprintf(`{"id":"body-id","future":true,"model":"canonical/model","answers":{"q":{"type":"score","score":1.5,"confidence":0.9,"probabilities":{"1":1},"legend":{"1":{"value":%s},"2":[%s,{"value":%s}],"3":"text"}}},"usage":{"input_tokens":1,"output_tokens":1}}`, number, number, number)
 			c, _ := systemOneClient(t, false, Ed25519, func(f *systemOneCloud, _ *InferenceOptions) { f.body = wire })
-			request := systemOneRequest().(map[string]any)
-			request["questions"] = map[string]any{"q": SystemOneQuestion{Type: "score", Instructions: "Rate this", Criteria: []string{"low", "high"}}}
+			request := systemOneRequest()
+			request.Questions = SystemOneQuestions{"q": SystemOneScoreQuestion{Instructions: "Rate this", Criteria: []SystemOneContent{"low", "high"}}}
 			result, err := c.SystemOne(context.Background(), request)
 			if err != nil {
 				t.Fatal(err)
 			}
-			answer := result.Answers["q"]
+			answer := result.Answers["q"].(SystemOneScoreAnswer)
 			nested := answer.Legend["1"].(map[string]any)["value"]
 			array := answer.Legend["2"].([]any)
 			for _, value := range []any{nested, array[0], array[1].(map[string]any)["value"]} {
@@ -511,7 +530,7 @@ func TestSystemOnePreservesStructuredLegendNumbers(t *testing.T) {
 					t.Fatalf("number changed: %#v (%T), want json.Number(%s)", value, value, number)
 				}
 			}
-			if answer.Score == nil || *answer.Score != 1.5 || answer.Probabilities["1"] != 1 {
+			if answer.Score != 1.5 || answer.Probabilities["1"] != 1 {
 				t.Fatal("typed numeric answer fields changed")
 			}
 			encoded, err := json.Marshal(answer.Legend)

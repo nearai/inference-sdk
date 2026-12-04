@@ -209,8 +209,14 @@ async fn systemone_preserves_structured_legend_numbers_and_receipt_bytes() {
             let client = InferenceClient::with_options(options).unwrap();
 
             let mut request = systemone_request();
-            request["questions"] =
-                json!({"q":{"type":"score","instructions":"Rate this","criteria":["low","high"]}});
+            request.questions = [(
+                "q".into(),
+                SystemOneQuestion::Score {
+                    instructions: "Rate this".into(),
+                    criteria: vec!["low".into(), "high".into()],
+                },
+            )]
+            .into();
             let result = client.system_one(&request).await.unwrap();
             let value = serde_json::to_value(&result).unwrap();
             let legend = &value["answers"]["q"]["legend"];
@@ -237,16 +243,8 @@ async fn systemone_preserves_structured_legend_numbers_and_receipt_bytes() {
 }
 
 #[tokio::test]
-async fn systemone_rejects_bad_evidence_unsupported_modes_and_stream_before_send() {
-    for mode in [
-        "e2ee",
-        "ohttp",
-        "bad-model",
-        "stream",
-        "no-state",
-        "no-questions",
-        "missing-instructions",
-    ] {
+async fn systemone_rejects_bad_evidence_unsupported_modes_and_empty_questions_before_send() {
+    for mode in ["e2ee", "ohttp", "bad-model", "no-questions"] {
         let (_server, f, mut options) = setup(Fixture {
             bad_model: mode == "bad-model",
             ..Default::default()
@@ -256,14 +254,8 @@ async fn systemone_rejects_bad_evidence_unsupported_modes_and_stream_before_send
         options.ohttp = mode == "ohttp";
         let client = InferenceClient::with_options(options).unwrap();
         let mut request = systemone_request();
-        match mode {
-            "stream" => request["stream"] = json!(false),
-            "missing-instructions" => {
-                request["questions"] = json!({"q":{"type":"choice","criteria":{"keep":null}}})
-            }
-            "no-state" => request["state"] = Value::Null,
-            "no-questions" => request["questions"] = json!({}),
-            _ => {}
+        if mode == "no-questions" {
+            request.questions.clear();
         }
 
         assert!(client.system_one(&request).await.is_err());

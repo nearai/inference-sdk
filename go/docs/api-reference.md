@@ -65,7 +65,19 @@ and `max_tokens`, then verify the returned message `id`. For streaming, call `Me
 `POST /v1/systemone`
 
 ```go
-func (c *InferenceClient) SystemOne(ctx context.Context, request any) (SystemOneDecision, error)
+request := nearai.SystemOneRequest{
+    Model: model, State: "I was charged twice.",
+    Questions: nearai.SystemOneQuestions{"team": nearai.SystemOneChoiceQuestion{
+        Instructions: "Which team should handle this?",
+        Criteria: map[string]nearai.SystemOneContent{"billing": nil, "support": nil},
+    }},
+}
+result, err := client.SystemOne(ctx, request)
+if err != nil { return err }
+if _, err := client.VerifyResponse(ctx, result.DecisionID); err != nil { return err }
+if team, ok := result.Answers["team"].(nearai.SystemOneChoiceAnswer); ok {
+    fmt.Println(team.Choice)
+}
 ```
 
 Returns structured answers in `result.Answers`. Pass `result.DecisionID`
@@ -73,7 +85,7 @@ from the `X-Generation-Id` response header to `client.VerifyResponse`. Requests
 use nonstreaming JSON with `E2EE` and `OHTTP` off. `SystemOneRequest` accepts
 `Model`, `State`, named `noul`, `choice`, `score`, or `box` questions, and optional
 image `Assets`. Use `SystemOneWithHeaders` for per-call headers.
-[Request and answer types](../systemone.go) · [System One example](../../examples/example-go/gateway/systemone/main.go)
+[Request and answer types](../systemone_types.go) · [System One example](../../examples/example-go/gateway/systemone/main.go)
 
 Each question requires `instructions` containing a string, JSON object, or array.
 

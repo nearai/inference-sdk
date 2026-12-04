@@ -1,5 +1,6 @@
 use nearai_inference_sdk::{
     CompletionSignatureKind, InferenceClient, InferenceClientOptions, SigningAlgo, SystemOneAnswer,
+    SystemOneContent, SystemOneQuestion, SystemOneRequest,
 };
 use serde_json::json;
 use std::{error::Error, time::Duration};
@@ -63,32 +64,51 @@ async fn verified_systemone_decisions() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn systemone_request(model: &str) -> serde_json::Value {
-    json!({
-        "model": model,
-        "state": {
-            "message": "I was charged twice for my subscription. Please help."
-        },
-        "questions": {
-            "billing": {
-                "type": "noul",
-                "instructions": "Is this about billing?"
-            },
-            "team": {
-                "type": "choice",
-                "instructions": "Which team should handle this?",
-                "criteria": {
-                    "billing": "Payments and subscriptions",
-                    "support": "Technical issues"
-                }
-            },
-            "urgency": {
-                "type": "score",
-                "instructions": "How urgent is this request?",
-                "criteria": ["Routine", "Needs prompt attention", "Critical"]
-            }
-        }
-    })
+fn systemone_request(model: &str) -> SystemOneRequest {
+    SystemOneRequest {
+        model: model.into(),
+        state: SystemOneContent::Object(
+            [(
+                "message".into(),
+                json!("I was charged twice for my subscription. Please help."),
+            )]
+            .into_iter()
+            .collect(),
+        ),
+        questions: [
+            (
+                "billing".into(),
+                SystemOneQuestion::Noul {
+                    instructions: "Is this about billing?".into(),
+                    criteria: None,
+                },
+            ),
+            (
+                "team".into(),
+                SystemOneQuestion::Choice {
+                    instructions: "Which team should handle this?".into(),
+                    criteria: [
+                        ("billing".into(), Some("Payments and subscriptions".into())),
+                        ("support".into(), Some("Technical issues".into())),
+                    ]
+                    .into(),
+                },
+            ),
+            (
+                "urgency".into(),
+                SystemOneQuestion::Score {
+                    instructions: "How urgent is this request?".into(),
+                    criteria: vec![
+                        "Routine".into(),
+                        "Needs prompt attention".into(),
+                        "Critical".into(),
+                    ],
+                },
+            ),
+        ]
+        .into(),
+        assets: None,
+    }
 }
 
 #[tokio::test]

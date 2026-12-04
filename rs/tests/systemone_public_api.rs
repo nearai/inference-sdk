@@ -1,6 +1,6 @@
 use nearai_inference_sdk::{
-    SystemOneAnswer, SystemOneBoxCoordinates, SystemOneContent, SystemOneQuestion,
-    SystemOneRequest, SystemOneResponse,
+    SystemOneAnswer, SystemOneBoxCoordinates, SystemOneContent, SystemOneNoulCriteria,
+    SystemOneQuestion, SystemOneRequest, SystemOneResponse,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -16,7 +16,10 @@ fn external_callers_can_construct_every_question_variant() {
                 "yes_no".into(),
                 SystemOneQuestion::Noul {
                     instructions: SystemOneContent::Text("Is this urgent?".into()),
-                    criteria: None,
+                    criteria: Some(SystemOneNoulCriteria {
+                        yes: Some("Urgent".into()),
+                        no: None,
+                    }),
                 },
             ),
             (
@@ -43,6 +46,10 @@ fn external_callers_can_construct_every_question_variant() {
     };
     let encoded = serde_json::to_value(request).unwrap();
     assert_eq!(encoded["questions"]["yes_no"]["type"], "noul");
+    assert_eq!(
+        encoded["questions"]["yes_no"]["criteria"],
+        json!({"true":"Urgent"})
+    );
     assert_eq!(encoded["questions"]["region"]["type"], "box");
     assert!(encoded["questions"]["region"].get("criteria").is_none());
     assert_eq!(

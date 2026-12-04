@@ -346,16 +346,16 @@ impl InferenceClient {
         result
     }
     /// Send a decision request and return its answers and receipt ID.
-    pub async fn system_one<T: serde::Serialize>(
+    pub async fn system_one(
         &self,
-        request: &T,
+        request: &crate::SystemOneRequest,
     ) -> Result<crate::SystemOneDecision, InferenceError> {
         self.system_one_with_headers(request, HeaderMap::new())
             .await
     }
-    pub async fn system_one_with_headers<T: serde::Serialize>(
+    pub async fn system_one_with_headers(
         &self,
-        request: &T,
+        request: &crate::SystemOneRequest,
         headers: HeaderMap,
     ) -> Result<crate::SystemOneDecision, InferenceError> {
         let (data, decision_id) = self.send_system_one(request, headers, true).await?;
@@ -414,24 +414,12 @@ impl InferenceClient {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| input("model", "missing model"))?;
         let questions = if validate_questions {
-            let is_content =
-                |v: &Value| matches!(v, Value::String(_) | Value::Object(_) | Value::Array(_));
-            let questions = value["questions"]
-                .as_object()
-                .filter(|q| !q.is_empty())
-                .ok_or_else(|| input("systemone.questions", "expected named questions"))?;
-            if !is_content(&value["state"])
-                || !questions
-                    .values()
-                    .all(|q| q["type"].is_string() && is_content(&q["instructions"]))
-            {
-                return Err(input(
-                    "systemone",
-                    "expected a state and named questions with instructions",
-                )
-                .into());
-            }
-            Some(questions)
+            Some(
+                value["questions"]
+                    .as_object()
+                    .filter(|q| !q.is_empty())
+                    .ok_or_else(|| input("systemone.questions", "expected named questions"))?,
+            )
         } else {
             None
         };

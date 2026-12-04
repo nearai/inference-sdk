@@ -12,6 +12,17 @@ pub enum SystemOneContent {
     Array(Vec<Value>),
 }
 
+impl From<&str> for SystemOneContent {
+    fn from(text: &str) -> Self {
+        Self::Text(text.to_owned())
+    }
+}
+impl From<String> for SystemOneContent {
+    fn from(text: String) -> Self {
+        Self::Text(text)
+    }
+}
+
 impl<'de> Deserialize<'de> for SystemOneContent {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         // Decode JSON numbers before selecting the content shape. Serde's
@@ -41,7 +52,7 @@ pub enum SystemOneQuestion {
     Noul {
         instructions: SystemOneContent,
         #[serde(skip_serializing_if = "Option::is_none")]
-        criteria: Option<BTreeMap<String, SystemOneContent>>,
+        criteria: Option<SystemOneNoulCriteria>,
     },
     Choice {
         instructions: SystemOneContent,
@@ -55,7 +66,16 @@ pub enum SystemOneQuestion {
         instructions: SystemOneContent,
     },
 }
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SystemOneNoulCriteria {
+    #[serde(rename = "true", default, skip_serializing_if = "Option::is_none")]
+    pub yes: Option<SystemOneContent>,
+    #[serde(rename = "false", default, skip_serializing_if = "Option::is_none")]
+    pub no: Option<SystemOneContent>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SystemOneRequest {
     pub model: String,
     pub state: SystemOneContent,
