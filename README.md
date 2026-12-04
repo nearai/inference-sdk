@@ -19,10 +19,12 @@
 
 ## Why NEAR AI Inference SDK?
 
-Use Chat Completions, Responses, Messages, or System One on NEAR AI Cloud. The
-client verifies deployments before inference and reuses that verification across
-requests. After inference, you can check the response signature against the
-exact request and response bytes.
+Use Chat Completions, Responses, Messages, or System One on NEAR AI Cloud.
+You can enable built-in **end-to-end encryption (E2EE)** for supported Chat models.
+
+The client verifies deployments before inference and reuses that verification
+across requests. After inference, you can check the response signature against
+the exact request and response bytes.
 
 ## SDKs and installation
 
