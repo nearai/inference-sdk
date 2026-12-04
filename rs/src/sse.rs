@@ -115,7 +115,6 @@ pub(crate) struct SseStream {
     first: bool,
     done: bool,
     id: Option<String>,
-    message_stopped: bool,
     v4: V4SseState,
 }
 
@@ -126,7 +125,6 @@ impl SseStream {
             first: true,
             done: false,
             id: None,
-            message_stopped: false,
             v4: V4SseState::default(),
         }
     }
@@ -250,15 +248,14 @@ impl SseStream {
             SseMode::DecryptOnly => return Ok(()),
             SseMode::Messages => {
                 let kind = body["type"].as_str();
-                if self.message_stopped
-                    || kind.is_none_or(str::is_empty)
+                if kind.is_none_or(str::is_empty)
                     || kind == Some("error")
                     || event.is_some_and(|name| Some(name) != kind)
                 {
                     return Err(invalid_response().into());
                 }
                 if kind == Some("message_stop") {
-                    self.message_stopped = true;
+                    self.done = true;
                 }
                 if kind != Some("message_start") {
                     return Ok(());
@@ -282,6 +279,12 @@ impl SseStream {
                     let Some(response) = body.get("response") else {
                         return Ok(());
                     };
+                    if matches!(
+                        body["type"].as_str(),
+                        Some("response.completed" | "response.incomplete" | "response.failed")
+                    ) {
+                        self.done = true;
+                    }
                     response
                 }
             }
@@ -300,8 +303,8 @@ impl SseStream {
         Ok(())
     }
 
-    pub(crate) fn pending_done(&self, is_v4: bool) -> bool {
-        is_v4 && self.done
+    pub(crate) fn is_terminal(&self) -> bool {
+        self.done
     }
 
     pub(crate) fn finish_decrypt(&self, is_v4: bool) -> Result<(), InferenceError> {
@@ -313,7 +316,7 @@ impl SseStream {
 
     pub(crate) fn finish(self, is_v4: bool) -> Result<String, InferenceError> {
         self.finish_decrypt(is_v4)?;
-        if self.mode == SseMode::Messages && !self.message_stopped {
+        if self.mode == SseMode::Messages && !self.done {
             return Err(invalid_response().into());
         }
         Ok(self.id.ok_or_else(invalid_response)?)

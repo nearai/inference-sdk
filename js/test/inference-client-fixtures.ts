@@ -25,6 +25,23 @@ import {
   tlsFingerprint,
 } from './fixtures';
 
+export const signedStreamTail = Buffer.from('data: tail\n\n\xff', 'latin1');
+
+export function chunkedBody(
+  bytes: Uint8Array,
+  signal: AbortSignal,
+): ReadableStream<Uint8Array> {
+  let offset = 0;
+  return new ReadableStream({
+    pull(controller) {
+      signal.throwIfAborted();
+      if (offset >= bytes.length) return controller.close();
+      controller.enqueue(bytes.subarray(offset, offset + 7));
+      offset += 7;
+    },
+  });
+}
+
 export const baseUrl = 'https://gateway.test/v1/';
 
 export const model = 'glm-5.3-flash';

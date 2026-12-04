@@ -7,6 +7,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 from nearai_inference_sdk import (
     ApiError,
@@ -27,7 +29,11 @@ from nearai_inference_sdk import (
 from nearai_inference_sdk.core import cloud_api
 from nearai_inference_sdk.utils.fetch import FetchResponse
 
-from .support.attestation import SIGNING_ADDRESS, cloud_attestation
+from .support.attestation import (
+    SIGNING_ADDRESS,
+    cloud_attestation,
+    create_model_attestation,
+)
 
 API_KEY = 'test'
 BASE_URL = 'https://cloud.example/v1'
@@ -46,11 +52,25 @@ def cloud_client() -> AttestationClient:
     return AttestationClient(API_KEY, base_url=BASE_URL)
 
 
+async def test_default_client_rejects_evidence_redirects():
+    async def redirect(_request):
+        raise web.HTTPFound('/redirected')
+
+    app = web.Application()
+    app.router.add_get('/model/model', redirect)
+    async with TestServer(app) as server:
+        client = AttestationClient(base_url=str(server.make_url('/')))
+        with pytest.raises(ApiError) as raised:
+            await client.fetch_model_metadata('model')
+        assert raised.value.failure.details['status'] == 302
+
+
 @pytest.mark.parametrize('include_spki_fingerprint', [False, True])
 async def test_gateway_bootstrap_keeps_its_own_peer_capturing_transport(
     monkeypatch, include_spki_fingerprint
 ):
-    async def bootstrap_fetch(url, *, headers, _capture_peer_spki):
+    async def bootstrap_fetch(url, *, headers, _capture_peer_spki, allow_redirects):
+        assert not allow_redirects
         assert _capture_peer_spki is include_spki_fingerprint
         assert 'authorization' not in headers
         nonce = parse_qs(urlsplit(url).query)['nonce'][0]
@@ -362,6 +382,7 @@ def verified_model_attestation_for_signer(
     signer: SigningIdentity,
 ) -> VerifiedModelAttestation:
     return VerifiedModelAttestation(
+        report=create_model_attestation(signer=signer),
         signer=signer,
         tcb_status='UpToDate',
         advisory_ids=(),

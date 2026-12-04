@@ -16,7 +16,6 @@ from ..types.e2ee import E2eeModelKey, E2eeVersion
 from ..types.inference_client import DeploymentPolicy, ModelVerificationOptions
 from ..utils.common import hex_to_bytes
 from ..utils.errors import verification_failure
-from ..utils.fetch import FetchResponse
 from .attestation_direct import verify_direct_model_attestations
 from .chat import _parse_signature_hex, verify_model_response
 from .direct_api import DirectAttestationClient
@@ -39,14 +38,6 @@ class _DirectSessionAttestationClient(DirectAttestationClient):
     ) -> None:
         super().__init__(base_url, api_key=api_key, headers=headers)
         self._http_client = client
-
-    async def _fetch(
-        self, url: str, *, headers: Mapping[str, str], _capture_peer_spki: bool = False
-    ) -> FetchResponse:
-        response = await self._http_client.get(url, headers=headers)
-        return FetchResponse(
-            status=response.status_code, body=response.content, headers=response.headers
-        )
 
 
 class DirectInferenceClient(

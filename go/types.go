@@ -94,6 +94,8 @@ type VerificationOptions struct {
 	DeploymentVerifier DeploymentVerifier
 }
 type VerifiedAttestation struct {
+	// Report is the original decoded attestation for read-only inspection.
+	Report                Attestation
 	Signer                SigningIdentity
 	TCBStatus             string
 	AdvisoryIDs           []string

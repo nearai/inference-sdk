@@ -8,12 +8,14 @@ import { tlsFingerprint } from './fixtures';
 import {
   baseUrl,
   chatRequest,
+  chunkedBody,
   createTestGateway,
   inferenceClientOptions,
   jsonResponse,
   keyPair,
   mockNodeGatewayAttestation,
   model,
+  signedStreamTail,
   TestNodeInferenceClient,
 } from './inference-client-fixtures';
 import { createOhttpEndpoint } from './ohttp-fixtures';
@@ -72,23 +74,14 @@ describe('Messages API', () => {
           : tamper
             ? Buffer.from(raw.toString().replace('Hello', 'Altered'))
             : raw;
-        return new Response(
-          new ReadableStream({
-            start(controller) {
-              for (let i = 0; i < visible.length; i += 7)
-                controller.enqueue(visible.subarray(i, i + 7));
-              controller.close();
-            },
-          }),
-          {
-            status,
-            headers: {
-              'content-type': streaming
-                ? 'text/event-stream'
-                : 'application/json',
-            },
+        return new Response(chunkedBody(visible, request.signal), {
+          status,
+          headers: {
+            'content-type': streaming
+              ? 'text/event-stream'
+              : 'application/json',
           },
-        );
+        });
       }
       if (url.pathname === '/v1/signature/msg_fixture') {
         signatureCalls++;
@@ -240,7 +233,10 @@ describe('Messages API', () => {
   ])('Messages stream receipt: $name', async ({ ending, valid }) => {
     const fixture = messagesGateway({
       streaming: true,
-      rawBody: Buffer.from(messageStart + ending),
+      rawBody: Buffer.concat([
+        Buffer.from(messageStart + ending),
+        valid ? signedStreamTail : Buffer.alloc(0),
+      ]),
     });
     jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
     const client = new InferenceClient({
@@ -327,7 +323,10 @@ describe('Messages API', () => {
         max_tokens: 128,
         stream: true,
       });
-      for await (const event of stream) events.push(event);
+      for await (const event of stream) {
+        events.push(event);
+        if (event.type === 'message_stop') break;
+      }
       expect(events.map((event) => event.type)).toContain(
         'content_block_delta',
       );
@@ -571,14 +570,23 @@ describe('Messages API', () => {
       ...inferenceClientOptions(fixture.gateway),
       e2ee: false,
     });
-    const response = await client.fetch(
-      `${baseUrl}messages`,
-      chatRequest({ stream: true }),
+    const controller = new AbortController();
+    const stream = await client.messages.create(
+      {
+        model,
+        messages: [{ role: 'user', content: 'Hello' }],
+        max_tokens: 16,
+        stream: true,
+      },
+      { signal: controller.signal },
     );
-    if (response.body === null) throw new Error('missing stream');
-    const reader = response.body.getReader();
-    await reader.read();
-    await reader.cancel();
+    for await (const event of stream) {
+      if (event.type === 'message_start') {
+        controller.abort();
+        break;
+      }
+    }
+    expect(fixture.requests[0].signal.aborted).toBe(true);
     await expect(client.verifyResponse('msg_fixture')).rejects.toBeDefined();
     expect(fixture.signatureCalls()).toBe(0);
   });

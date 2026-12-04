@@ -17,7 +17,7 @@ verification. E2EE and model deployment policies require model attestation.
 
 ### Streaming
 
-Create a streaming Chat request and consume `InferenceResponse.body` to EOF:
+Read streaming Chat events from `InferenceResponse.body`.
 
 ```rust,no_run
 # async fn example(client: nearai_inference_sdk::InferenceClient) -> Result<(), Box<dyn std::error::Error>> {
@@ -45,8 +45,7 @@ while let Some(chunk) = response.body.next().await {
 Add `futures-util` to use `StreamExt`. Body chunks contain SSE bytes; use an
 SSE decoder to extract events, as in the [examples](../../examples/README.md#rust-setup).
 
-For streaming Chat, read the response body through HTTP EOF before calling
-`verify_response()`, including after `[DONE]`. For JSON, read the body with `bytes()` or `json()`.
+Call `verify_response()` after `[DONE]` or EOF. For JSON, read the body with `bytes()` or `json()`.
 
 ### Cache lifetime
 
@@ -100,8 +99,8 @@ and result types. To try a complete application, run the
 Gateway clients support Messages creation as JSON or SSE. Leave model E2EE
 disabled. OHTTP is available with Ed25519.
 
-Verify the message `id` after reading a JSON response, or `message_start.message.id`
-after consuming the stream. Messages use Gateway receipts.
+Verify the message `id` for JSON responses. For streams, verify
+`message_start.message.id` after `message_stop`. Messages use Gateway receipts.
 
 ```rust
 let message = client.create_message(serde_json::json!({
@@ -114,7 +113,7 @@ client.verify_response(id).await?;
 ```
 
 For streaming, use `message_request(body)` with `"stream": true`, then `send()`
-and consume `response.body` to completion. Set custom Anthropic headers on the
+and read `response.body` through `message_stop`. Set custom Anthropic headers on the
 request before sending. See the [example](../../examples/example-rs/src/gateway/messages.rs).
 
 ## Responses API
@@ -122,8 +121,8 @@ request before sending. See the [example](../../examples/example-rs/src/gateway/
 Gateway clients support Responses creation as JSON or SSE. Leave model E2EE
 disabled. OHTTP is available with Ed25519.
 
-Verify the response `id` after reading a JSON response, or `event.response.id`
-after consuming the stream. Responses use Gateway receipts.
+Verify the response `id` for JSON responses. For streams, verify
+`event.response.id` after a terminal event or EOF. Responses use Gateway receipts.
 
 ```rust
 let response = client.create_response(serde_json::json!({
@@ -134,8 +133,7 @@ let receipt = client.verify_response(id).await?;
 ```
 
 For SSE, build `response_request(json!({ ... , "stream": true }))`, pass it to
-`send`, and consume `InferenceResponse.body` to EOF. It contains original SSE
-bytes; an application SSE decoder can read the nested response ID.
+`send`, and decode the nested response ID from the SSE events in `InferenceResponse.body`.
 
 ## Recommended flow
 

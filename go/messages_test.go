@@ -261,13 +261,17 @@ func TestMessagesStreamContract(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, fixture := messagesClient(t, true, nil)
-			fixture.raw = []byte(start + tc.ending)
+			visible := []byte(start + tc.ending)
+			fixture.raw = visible
+			if tc.valid {
+				fixture.raw = append(fixture.raw, []byte("data: tail\n\n\xff")...)
+			}
 			body, err := sendMessage(t, client, true)
 			if tc.valid {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !bytes.Equal(body, fixture.raw) {
+				if !bytes.Equal(body, visible) {
 					t.Fatal("response bytes changed")
 				}
 				if _, err = client.VerifyResponse(context.Background(), "msg_fixture"); err != nil {

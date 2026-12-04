@@ -119,24 +119,6 @@ class _ApiClient:
         )
         return self._decode_signature(response.json)
 
-    async def _fetch(
-        self,
-        url: str,
-        *,
-        headers: Mapping[str, str],
-        _capture_peer_spki: bool = False,
-    ) -> FetchResponse:
-        if self._http_client is None or _capture_peer_spki:
-            return await default_fetch(
-                url, headers=headers, _capture_peer_spki=_capture_peer_spki
-            )
-        response = await self._http_client.get(
-            url, headers=headers, follow_redirects=False
-        )
-        return FetchResponse(
-            status=response.status_code, body=response.content, headers=response.headers
-        )
-
     async def _get_json(
         self,
         url: str,
@@ -157,12 +139,22 @@ class _ApiClient:
         try:
             # Bootstrap must observe the peer on its own evidence connection;
             # a caller-supplied ordinary API transport cannot replace it.
-            fetch = default_fetch if resource == 'gateway_attestation' else self._fetch
-            response = await fetch(
-                url,
-                headers=headers,
-                _capture_peer_spki=capture_peer_spki,
-            )
+            if self._http_client is None or resource == 'gateway_attestation':
+                response = await default_fetch(
+                    url,
+                    headers=headers,
+                    _capture_peer_spki=capture_peer_spki,
+                    allow_redirects=False,
+                )
+            else:
+                http_response = await self._http_client.get(
+                    url, headers=headers, follow_redirects=False
+                )
+                response = FetchResponse(
+                    status=http_response.status_code,
+                    body=http_response.content,
+                    headers=http_response.headers,
+                )
         except VerificationError:
             # A pinned internal transport has already started TLS verification.
             raise

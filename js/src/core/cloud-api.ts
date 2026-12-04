@@ -387,13 +387,22 @@ export class CloudApiClient {
     extraHeaders = {},
     authenticate = true,
   }: CreateCloudApiRequestParams): Request {
-    const headers = mergeCloudApiRequestHeaders({
+    return createEvidenceRequest(url, {
       configuration: this.requestConfiguration,
       requestHeaders: extraHeaders,
       authenticate,
     });
-    return new Request(url, { headers });
   }
+}
+
+export function createEvidenceRequest(
+  url: URL,
+  options: MergeCloudApiRequestHeadersParams,
+): Request {
+  return new Request(url, {
+    headers: mergeCloudApiRequestHeaders(options),
+    redirect: 'error',
+  });
 }
 
 function invalidHeaderInput(

@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import type {
   AttestationClientOptions,
   CompletionSignature,
@@ -422,6 +424,30 @@ describe('AttestationClient', () => {
   });
 
   describe('model metadata', () => {
+    test('rejects a redirect when fetching evidence', async () => {
+      await using server = createServer((request, response) => {
+        if (request.url === '/model/model') {
+          response.writeHead(302, { location: '/redirected' }).end();
+        } else {
+          response.end(
+            JSON.stringify({
+              metadata: { providerType: 'vllm', attestationSupported: true },
+            }),
+          );
+        }
+      });
+      await new Promise<void>((resolve) =>
+        server.listen(0, '127.0.0.1', resolve),
+      );
+      const { port } = server.address() as AddressInfo;
+      const client = new AttestationClient({
+        baseUrl: `http://127.0.0.1:${port}`,
+      });
+      await expect(client.fetchModelMetadata('model')).rejects.toMatchObject({
+        failure: { code: 'api.transport_failed' },
+      });
+    });
+
     test.each([
       { providerType: 'vllm', attestationSupported: true },
       { providerType: 'vllm', attestationSupported: false },

@@ -27,8 +27,8 @@ await client.verify_response(completion.id)
 ```
 
 Chat supports OpenAI messages, streaming, and optional E2EE to a
-verified model key. With `stream=True`, take the ID from a completion chunk
-and finish reading the stream before verifying it. [Chat example](../../examples/example-py/gateway/chat_completions.py)
+verified model key. With `stream=True`, take the ID from a completion chunk.
+[Chat example](../../examples/example-py/gateway/chat_completions.py)
 
 ## Responses
 
@@ -101,11 +101,17 @@ an HTTP endpoint, use `GatewayVerificationOptions(include_spki_fingerprint=False
 **Before inference.** `await client.verify(model)` returns `gateway`, `models`,
 and `verified_at`. Every returned model report must verify. Models without NEAR
 model attestation use Gateway-only verification. Model E2EE and model deployment
-policies require verified model evidence.
+policies require verified model evidence. The verified Gateway and model
+attestations expose their original decoded reports in `report`.
 Pass `force_refresh=True` to refresh the model's cached reports.
 
 **After inference.** `await client.verify_response(id)` verifies the signature
-over the original request and response bytes. Finish reading the response first.
+over the original request and response bytes. Read JSON responses before verification.
+For streams, you can verify as soon as the terminal event arrives. Chat ends with
+`[DONE]`, Messages with `message_stop`, and Responses with `response.completed`,
+`response.incomplete`, `response.failed`, or `[DONE]`. Chat and Responses also
+accept EOF after a valid response ID. The signature covers any trailing bytes.
+
 The result contains `id`, `signature`, and `signature_kind`.
 
 - `provider_tee` — `attestations` contains every verified report sharing the selected model signer. The deprecated `attestation` holds the report used to select the request key.
@@ -123,6 +129,7 @@ Create `evidence = AttestationClient(api_key=api_key)` to manage evidence and si
 4. Use `verify_model_response` or `verify_gateway_response` with the request bytes, response bytes, signature, and corresponding verified attestation. These functions are synchronous and raise on verification failure. For E2EE, supply the encrypted wire bytes.
 
 Signature lookup requires a bearer credential with access to the completion.
+The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#standalone-workflow) · [Verification types](../src/nearai_inference_sdk/types/verification.py)
 
 ## Experimental Direct client

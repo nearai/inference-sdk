@@ -486,12 +486,16 @@ describe('DirectInferenceClient', () => {
     });
     let id = '';
     let content = '';
-    for await (const event of stream) {
-      id = event.id;
-      content += event.choices[0]?.delta.content ?? '';
-    }
+    await expect(
+      (async () => {
+        for await (const event of stream) {
+          id = event.id;
+          content += event.choices[0]?.delta.content ?? '';
+          if (content === answer) endpoint.finishResponse();
+        }
+      })(),
+    ).rejects.toMatchObject({ failure: { code: 'ohttp.decryption_failed' } });
     expect(content).toBe(answer);
-    endpoint.finishResponse();
     await expect(client.verifyResponse(id)).rejects.toMatchObject({
       failure: { code: 'ohttp.decryption_failed' },
     });

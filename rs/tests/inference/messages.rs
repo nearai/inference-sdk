@@ -240,9 +240,13 @@ async fn messages_stream_contract() {
         ("second message ID", "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"other\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", false),
         ("stream error", "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"overloaded\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", false),
     ] {
-        let raw = format!("{start}{ending}").into_bytes();
+        let visible = format!("{start}{ending}");
+        let mut raw = visible.as_bytes().to_vec();
+        if valid {
+            raw.extend_from_slice(b"data: tail\n\n\xff");
+        }
         let (_server, fixture, options) = setup(Fixture {
-            response_body: Some(raw.clone()),
+            response_body: Some(raw),
             ..Default::default()
         })
         .await;
@@ -253,7 +257,7 @@ async fn messages_stream_contract() {
             .unwrap();
         let body = response.bytes().await;
         if valid {
-            assert_eq!(body.unwrap(), raw, "{name}");
+            assert_eq!(body.unwrap(), visible.as_bytes(), "{name}");
             client.verify_response("msg_fixture").await.unwrap();
         } else {
             assert_eq!(

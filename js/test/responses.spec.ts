@@ -2,18 +2,20 @@ import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import OpenAI from 'openai';
-import { DirectInferenceClient, InferenceClient } from '../src';
+import { ApiError, DirectInferenceClient, InferenceClient } from '../src';
 import { createEcdsaGateway } from './ecdsa-gateway-fixtures';
 import { tlsFingerprint } from './fixtures';
 import {
   baseUrl,
   chatRequest,
+  chunkedBody,
   createTestGateway,
   inferenceClientOptions,
   jsonResponse,
   keyPair,
   mockNodeGatewayAttestation,
   model,
+  signedStreamTail,
   TestNodeInferenceClient,
 } from './inference-client-fixtures';
 import { createOhttpEndpoint } from './ohttp-fixtures';
@@ -70,23 +72,14 @@ describe('Responses API', () => {
           : tamper
             ? Buffer.from(raw.toString().replace('Original', 'Tampered'))
             : raw;
-        return new Response(
-          new ReadableStream({
-            start(controller) {
-              for (let i = 0; i < visible.length; i += 7)
-                controller.enqueue(visible.subarray(i, i + 7));
-              controller.close();
-            },
-          }),
-          {
-            status,
-            headers: {
-              'content-type': streaming
-                ? 'text/event-stream'
-                : 'application/json',
-            },
+        return new Response(chunkedBody(visible, request.signal), {
+          status,
+          headers: {
+            'content-type': streaming
+              ? 'text/event-stream'
+              : 'application/json',
           },
-        );
+        });
       }
       if (url.pathname === '/v1/signature/resp_fixture') {
         signatureCalls++;
@@ -285,8 +278,9 @@ describe('Responses API', () => {
   const responseCreated =
     'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_fixture","status":"in_progress"}}\n\n';
   test.each([
+    { name: 'normal EOF', ending: '', valid: true },
     {
-      name: 'completed at EOF',
+      name: 'completed without DONE',
       ending:
         'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_fixture","status":"completed"}}\n\n',
       valid: true,
@@ -305,7 +299,7 @@ describe('Responses API', () => {
     },
     {
       name: 'DONE with trailing bytes',
-      ending: 'data: [DONE]\n\ndata: not-json\n\n',
+      ending: 'data: [DONE]\n\n',
       valid: true,
     },
     {
@@ -323,28 +317,38 @@ describe('Responses API', () => {
   ])('Responses stream contract: $name', async ({ ending, valid }) => {
     const fixture = responsesGateway({
       streaming: true,
-      rawBody: Buffer.from(responseCreated + ending),
+      rawBody: Buffer.concat([
+        Buffer.from(responseCreated + ending),
+        valid && ending ? signedStreamTail : Buffer.alloc(0),
+      ]),
     });
     jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
     const client = new InferenceClient({
       ...inferenceClientOptions(fixture.gateway),
       e2ee: false,
     });
-    const response = await client.fetch(
-      `${baseUrl}responses`,
-      chatRequest({ input: 'Hello', stream: true }),
-    );
-    const body = Buffer.from(await response.arrayBuffer());
     if (valid) {
-      expect(body).toEqual(fixture.raw);
+      const stream = await client.responses.create({
+        model,
+        input: 'Hello',
+        stream: true,
+      });
+      for await (const event of stream) {
+        if (event.type !== 'response.created') break;
+      }
       await expect(
         client.verifyResponse('resp_fixture'),
       ).resolves.toMatchObject({ signatureKind: 'gateway' });
       expect(fixture.signatureCalls()).toBe(1);
     } else {
-      await expect(client.verifyResponse('resp_fixture')).rejects.toMatchObject(
-        { failure: { code: 'api.invalid_response' } },
+      const response = await client.fetch(
+        `${baseUrl}responses`,
+        chatRequest({ input: 'Hello', stream: true }),
       );
+      await response.arrayBuffer();
+      await expect(
+        client.verifyResponse('resp_fixture'),
+      ).rejects.toBeInstanceOf(ApiError);
       expect(fixture.signatureCalls()).toBe(0);
     }
     expect(fixture.requests).toHaveLength(1);

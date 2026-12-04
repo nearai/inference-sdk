@@ -22,7 +22,7 @@ use std::{
 use tokio::sync::Mutex;
 
 pub type ByteStream = Pin<Box<dyn Stream<Item = Result<bytes::Bytes, InferenceError>> + Send>>;
-/// Consume the entire body (including the EOF after SSE [DONE]) before verification.
+/// Read a stream through its terminal event or EOF before verifying the receipt.
 pub struct InferenceResponse {
     pub status: StatusCode,
     pub headers: HeaderMap,
@@ -782,33 +782,43 @@ impl InferenceClient {
                 crate::sse::SseMode::Chat
             };
             let mut events = crate::sse::SseStream::new(mode);
-            while let Some(chunk) = source.next().await {
-                let chunk = chunk?;
-                wire.extend_from_slice(&chunk);
-                if streaming {
-                    for record in decoder.push(&chunk, false) {
-                        let out = events.transform(record, enc_ctx.as_ref())?;
-                        if !out.is_empty() {
-                            yield bytes::Bytes::from(out);
+            if streaming {
+                let is_v4 = enc_ctx.as_ref().is_some_and(|c| c.v4.is_some());
+                let mut terminal = None;
+                loop {
+                    let chunk = source.next().await.transpose()?;
+                    let eof = chunk.is_none();
+                    let bytes = chunk.as_deref().unwrap_or_default();
+                    wire.extend_from_slice(bytes);
+                    if terminal.is_none() {
+                        for record in decoder.push(bytes, eof) {
+                            let record = events.transform(record, enc_ctx.as_ref())?;
+                            if record.is_empty() {
+                                continue;
+                            }
+                            if events.is_terminal() {
+                                terminal = Some(record);
+                                break;
+                            }
+                            yield bytes::Bytes::from(record);
                         }
                     }
-                }
-            }
-            if streaming {
-                for record in decoder.push(&[], true) {
-                    let out = events.transform(record, enc_ctx.as_ref())?;
-                    if !out.is_empty() {
-                        yield bytes::Bytes::from(out);
+                    if eof {
+                        break;
                     }
                 }
-                let is_v4 = enc_ctx.as_ref().is_some_and(|c| c.v4.is_some());
-                let emit_done = events.pending_done(is_v4);
+                if is_v4 && events.is_terminal() {
+                    terminal = Some(b"data: [DONE]\n\n".to_vec());
+                }
                 let id = events.finish(is_v4)?;
                 owner.register(id, request_body, wire.into(), session, gateway_only, generation).await?;
-                if emit_done {
-                    yield bytes::Bytes::from_static(b"data: [DONE]\n\n");
+                if let Some(record) = terminal {
+                    yield bytes::Bytes::from(record);
                 }
             } else {
+                while let Some(chunk) = source.next().await {
+                    wire.extend_from_slice(&chunk?);
+                }
                 let mut value: Value = serde_json::from_slice(&wire).map_err(|_| invalid_response())?;
                 if let Some(ctx) = enc_ctx.as_ref() {
                     decrypt_response_ctx(&mut value, ctx, false)?;

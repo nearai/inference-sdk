@@ -114,6 +114,8 @@ async def test_messages_wire_receipts(monkeypatch, streaming, transport, signing
     gateway = MessagesGateway(
         streaming=streaming, ohttp=ohttp, signing_algo=signing_algo
     )
+    if streaming:
+        gateway.raw += b': signed trailing bytes\n\n'
     if ohttp:
         gateway.metadata = {'providerType': 'openai', 'attestationSupported': False}
     gateway.install(monkeypatch)
@@ -152,7 +154,12 @@ async def test_messages_wire_receipts(monkeypatch, streaming, transport, signing
             model=MODEL, messages=input_items, max_tokens=128, stream=streaming
         )
         if streaming:
-            events = [event async for event in result]
+            events = []
+            async with result:
+                async for event in result:
+                    events.append(event)
+                    if event.type == 'message_stop':
+                        break
             assert events[0].message.id == 'msg_fixture'
             assert events[-1].type == 'message_stop'
             assert any(event.type == 'content_block_delta' for event in events)
@@ -364,17 +371,18 @@ async def test_messages_custom_prefix_and_protocol_headers(monkeypatch):
 )
 async def test_messages_stream_contract(monkeypatch, ending, valid):
     gateway = MessagesGateway(streaming=True)
-    gateway.raw = (
+    visible = (
         b'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_fixture"}}\n\n'
         + ending
     )
+    gateway.raw = visible + (b'data: tail\n\n\xff' if valid else b'')
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
         response = await client.send(
             httpx.Request('POST', BASE_URL + 'messages', json={'model': MODEL})
         )
         if valid:
-            assert await response.aread() == gateway.raw
+            assert await response.aread() == visible
             await client.verify_response('msg_fixture')
         else:
             with pytest.raises(ApiError, match='api.invalid_response'):

@@ -164,9 +164,8 @@ Completions and Gateway [Responses creation](#responses-api); use
 
 ## Streaming
 
-Add `"strings"` to the imports above for the streaming example. Consume every
-chunk, check the stream error, close the stream, and then verify its completion ID. This example buffers display text
-until signature verification succeeds:
+Add `"strings"` to the imports above. Iterate the Chat stream, check
+`stream.Err()`, close it, and verify the completion ID before displaying the text.
 
 ```go
 func streamCompletion(ctx context.Context, client *nearai.InferenceClient, apiKey, model string) error {
@@ -214,8 +213,7 @@ func streamCompletion(ctx context.Context, client *nearai.InferenceClient, apiKe
 }
 ```
 
-With raw `net/http`, consume the response body to EOF before verification.
-Close the body when finished.
+With raw `net/http`, you can close the body after `[DONE]` or EOF and verify the completion ID.
 
 ## Verify System One decisions
 
@@ -232,8 +230,8 @@ and result types. To try a complete application, run the
 Gateway clients support Messages creation as JSON or SSE. Leave model E2EE
 disabled. OHTTP is available with Ed25519.
 
-Verify the message `id` after reading a JSON response, or `message_start.message.id`
-after consuming the stream. Messages use Gateway receipts.
+Verify the message `id` for JSON responses. For streams, verify
+`message_start.message.id` after `message_stop`. Messages use Gateway receipts.
 
 ```go
 message, err := client.Messages.New(ctx, nearai.MessageNewParams{
@@ -244,7 +242,7 @@ if err != nil { return err }
 _, err = client.VerifyResponse(ctx, message.ID)
 ```
 
-For streaming, use `client.Messages.NewStreaming(ctx, params)`. Finish iteration, check `stream.Err()`, and close the stream before verification. Configure
+For streaming, use `client.Messages.NewStreaming(ctx, params)`. You can verify when `message_stop` arrives. Check `stream.Err()` after iteration and close the stream when finished. Configure
 custom Anthropic headers on the request or in `ClientOptions.Headers`.
 See the [native example](../../examples/example-go/gateway/messages/main.go).
 
@@ -260,8 +258,8 @@ covers JSON and streaming, then verifies each response before printing it.
 Gateway clients support Responses creation as JSON or SSE. Leave model E2EE
 disabled. OHTTP is available with Ed25519.
 
-Verify the response `id` after reading a JSON response, or `event.response.id`
-after consuming the stream. Responses use Gateway receipts.
+Verify the response `id` for JSON responses. For streams, verify
+`event.response.id` after a terminal event or EOF. Responses use Gateway receipts.
 
 ```go
 response, err := client.Responses.New(ctx, nearai.ResponseNewParams{
@@ -272,8 +270,7 @@ if err != nil { return err }
 receipt, err := client.VerifyResponse(ctx, response.ID)
 ```
 
-Use `client.Responses.NewStreaming(ctx, params)` for SSE. Finish iteration and check
-`stream.Err()` before verifying `event.Response.ID` from a response lifecycle event.
+Use `client.Responses.NewStreaming(ctx, params)` for SSE. Verify `event.Response.ID` when the stream emits `response.completed`, `response.incomplete`, or `response.failed`. Check `stream.Err()` after iteration.
 
 ## Configure verification and deployment policies
 

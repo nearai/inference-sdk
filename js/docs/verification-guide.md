@@ -116,8 +116,8 @@ configured, both must pass.
 Gateway clients support Messages creation as JSON or SSE. Leave model E2EE
 disabled. OHTTP is available with Ed25519.
 
-Verify the message `id` after reading a JSON response, or `message_start.message.id`
-after consuming the stream. Messages use Gateway receipts.
+Verify the message `id` for JSON responses. For streams, verify
+`message_start.message.id` after `message_stop`. Messages use Gateway receipts.
 
 ```ts
 const message = await client.messages.create({
@@ -145,8 +145,8 @@ for JSON and streaming calls with receipt verification.
 Gateway clients support Responses creation as JSON or SSE. Leave model E2EE
 disabled. OHTTP is available with Ed25519.
 
-Verify the response `id` after reading a JSON response, or `event.response.id`
-after consuming the stream. Responses use Gateway receipts.
+Verify the response `id` for JSON responses. For streams, verify
+`event.response.id` after a terminal event or EOF. Responses use Gateway receipts.
 
 ```ts
 const response = await client.responses.create({
@@ -367,7 +367,7 @@ render(completion.choices[0]?.message.content);
 console.log(verified.signatureKind);
 ```
 
-For streams, consume the stream before awaiting verification:
+For streaming Chat, verify the completion ID when iteration finishes.
 
 ```ts
 const stream = await client.chat.completions.create({

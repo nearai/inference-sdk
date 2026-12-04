@@ -3,6 +3,7 @@ package nearai
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -106,7 +107,7 @@ func TestModelAttestationSuccess(t *testing.T) {
 	a, q, _ := attestationFixture(t, Ed25519)
 	o := VerificationOptions{QuoteVerifier: fixedQuote(q)}
 	v, e := VerifyModelAttestation(context.Background(), a, ClientBinding{Nonce: a.Nonce}, o)
-	if e != nil || v.GPUEvidence != "not_provided" {
+	if e != nil || v.GPUEvidence != "not_provided" || !reflect.DeepEqual(v.Report, a) {
 		t.Fatalf("%+v %v", v, e)
 	}
 }

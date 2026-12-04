@@ -161,7 +161,10 @@ pub fn signed_signature(
 }
 
 pub fn verified_model_attestation(signer: SigningIdentity) -> VerifiedModelAttestation {
+    let mut report = model_attestation(None);
+    report.evidence.signer = signer.clone();
     VerifiedModelAttestation {
+        report: report.into(),
         signing_public_key: None,
         evidence: verified_evidence(signer),
         gpu_evidence: GpuEvidenceStatus::NotProvided,
@@ -169,7 +172,10 @@ pub fn verified_model_attestation(signer: SigningIdentity) -> VerifiedModelAttes
 }
 
 pub fn verified_gateway_attestation(signer: SigningIdentity) -> VerifiedGatewayAttestation {
+    let mut report = gateway_attestation();
+    report.evidence.signer = signer.clone();
     VerifiedGatewayAttestation {
+        report: report.into(),
         evidence: verified_evidence(signer),
         tls_binding: nearai_inference_sdk::GatewayTlsBinding::Attested {
             spki_fingerprint: TLS_FINGERPRINT.to_owned(),

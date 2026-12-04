@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import codecs
 import math
 import re
 import traceback
@@ -78,6 +77,7 @@ from .e2ee_request import (
     is_server_sent_event_response,
     prepare_decoded_chat_request,
     remove_e2ee_headers,
+    transformed_body_headers,
 )
 from .legacy_systemone import InferenceSystemOne
 from .ohttp import create_ohttp_client
@@ -228,7 +228,6 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         self._http_clients: dict[str | tuple[str, ...] | None, httpx.AsyncClient] = {}
         self._responses: dict[str, _ResponseRecord[Result, AttestationResult]] = {}
         self._response_generation = 0
-        self._drains: set[asyncio.Task[None]] = set()
         self._chat_client = httpx.AsyncClient(
             transport=_InferenceTransport(self), timeout=None
         )
@@ -272,7 +271,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         await self._close_sessions()
 
     async def _close_sessions(self) -> None:
-        pending = [*self._pending.values(), *self._drains]
+        pending = list(self._pending.values())
         pending.extend(
             record.verification
             for record in self._responses.values()
@@ -419,16 +418,18 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
 
         return httpx.Response(
             response.status_code,
-            headers=_decoded_headers(response.headers),
+            headers=(
+                transformed_body_headers(response.headers)
+                if is_server_sent_event_response(response)
+                else _decoded_headers(response.headers)
+            ),
             stream=_CapturedResponseStream(
                 response,
                 response_body,
                 register,
-                self,
                 wire=wire,
                 responses=responses,
                 messages=messages,
-                skip_wire_sse_validation=(wire is not None and self._e2ee_version == 4),
             ),
             extensions=response.extensions,
             request=prepared_request,
@@ -977,125 +978,133 @@ class _WireStream(httpx.AsyncByteStream):
 
 
 class _CapturedResponseStream(httpx.AsyncByteStream):
-    """Finish the receipt after the visible stream reaches EOF successfully."""
+    """Expose the terminal event after capturing the complete signed response."""
 
     def __init__(
         self,
         response: httpx.Response,
         response_body: asyncio.Future[bytes],
         register: Callable[[str], None],
-        client: _VerifiedInferenceClient,
         *,
         wire: _WireStream | None = None,
         responses: bool = False,
         messages: bool = False,
-        skip_wire_sse_validation: bool = False,
     ) -> None:
         self._response = response
         self._response_body = response_body
         self._register = register
-        self._client = client
+        self._wire = wire
+        self._chunks = [] if wire is None else wire.chunks
         self._responses = responses
         self._messages = messages
-        self._skip_wire_sse_validation = skip_wire_sse_validation
-        self._wire = wire
-        self._chunks: list[bytes] = [] if wire is None else wire.chunks
-        self._reader = response.aiter_bytes()
-        self._streaming = is_server_sent_event_response(response)
-        self._decoder = codecs.getincrementaldecoder('utf-8-sig')(errors='replace')
-        self._pending = ''
-        self._registered = False
-        self._done = False
-        self._drain_task: asyncio.Task[None] | None = None
+        self._id: str | None = None
 
-    def __aiter__(self) -> AsyncIterator[bytes]:
-        return self
-
-    async def __anext__(self) -> bytes:
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        streaming = is_server_sent_event_response(self._response)
+        terminal = None
+        pending = b''
+        first = True
         try:
-            chunk = await anext(self._reader)
-            self._capture(chunk)
-            return chunk
-        except StopAsyncIteration:
-            try:
-                self._complete()
-            except BaseException as error:
-                self._fail(error)
-                raise
-            finally:
-                await self._response.aclose()
-            raise
+            async for chunk in self._response.aiter_bytes():
+                if self._wire is None:
+                    self._chunks.append(chunk)
+                if not streaming:
+                    yield chunk
+                    continue
+                if terminal is not None:
+                    continue
+                data = pending + chunk
+                framed = take_complete_sse_records(data.decode('latin1'))
+                start = 0
+                for record in framed.records:
+                    end = start + len(record.value) + len(record.separator)
+                    raw = data[start:end]
+                    start = end
+                    if self._observe(raw, first=first, complete=True):
+                        terminal = raw
+                        break
+                    first = False
+                    yield raw
+                pending = b'' if terminal is not None else data[start:]
+            if streaming and pending:
+                # Resolve a final CR as a line ending at EOF.
+                framed = take_complete_sse_records(pending.decode('latin1'), eof=True)
+                complete = bool(framed.records)
+                if self._observe(pending, first=first, complete=complete):
+                    terminal = pending
+                else:
+                    yield pending
+            body = b''.join(self._chunks)
+            if self._response_body.done():
+                self._response_body.result()
+            if not streaming:
+                self._register(_json_completion_id(body))
+            elif self._id is None or (self._messages and terminal is None):
+                raise _invalid_completion_id()
+            self._response_body.set_result(body)
+            self._chunks.clear()
+            if terminal is not None:
+                yield terminal
         except BaseException as error:
             self._fail(error)
-            await self._response.aclose()
             raise
+        finally:
+            await self._response.aclose()
 
-    def _capture(self, chunk: bytes) -> None:
-        if self._wire is None:
-            self._chunks.append(chunk)
-        if not self._streaming or (self._done and not self._messages):
-            return
-        self._pending += self._decoder.decode(chunk)
-        # The optional LF after a blank CR cannot change the event or its ID.
-        parsed = take_complete_sse_records(self._pending, eof=True)
-        self._pending = parsed.pending
-        for record in parsed.records:
-            data = get_sse_record_data(record.value)
-            if data == '[DONE]':
-                if not self._registered:
+    def _observe(self, raw: bytes, *, first: bool, complete: bool) -> bool:
+        try:
+            text = raw.decode('utf-8-sig' if first else 'utf-8')
+            event_name = get_sse_event(text)
+            if event_name == 'error' or (self._messages and not complete):
+                raise ValueError
+            data = get_sse_record_data(text)
+            if not data:
+                return False
+            if data == '[DONE]' and not self._messages:
+                if self._id is None:
                     raise _invalid_completion_id()
-                self._done = True
-                return
-            elif self._messages and data:
-                try:
-                    value = parse_sse_json(data)
-                    if value.get('type') == 'message_stop':
-                        self._done = True
-                    if value.get('type') == 'message_start' and not self._registered:
-                        self._register(
-                            CompletionResponseIdSchema.model_validate(
-                                value.get('message')
-                            ).id
-                        )
-                        self._registered = True
-                except (ValueError, ValidationError, AttributeError):
-                    continue
-            elif data and not self._registered:
-                try:
-                    value = parse_sse_json(data)
-                    if self._responses:
-                        value = (
-                            value.get('response') if isinstance(value, dict) else None
-                        )
-                    completion_id = CompletionResponseIdSchema.model_validate(value).id
-                except (ValueError, ValidationError):
-                    continue
-                self._register(completion_id)
-                self._registered = True
-
-    def _complete(self) -> None:
-        if self._response_body.done():
-            return
-        body = b''.join(self._chunks)
-        if self._streaming:
-            if self._skip_wire_sse_validation:
-                if not self._registered:
-                    raise _invalid_completion_id()
-                self._response_body.set_result(body)
-                self._chunks.clear()
-                return
-            completion_id = (
-                _validate_message_stream(body)
-                if self._messages
-                else _validate_openai_stream(body, responses=self._responses)
-            )
-        else:
-            completion_id = _json_completion_id(body)
-        if not self._registered:
-            self._register(completion_id)
-            self._registered = True
-        self._response_body.set_result(body)
-        self._chunks.clear()
+                return True
+            event = parse_sse_json(data)
+            if not isinstance(event, dict) or event.get('type') == 'error':
+                raise ValueError
+            kind = event.get('type')
+            if self._messages:
+                if (
+                    not isinstance(kind, str)
+                    or not kind
+                    or (event_name is not None and event_name != kind)
+                ):
+                    raise ValueError
+                if kind == 'message_stop':
+                    if self._id is None:
+                        raise _invalid_completion_id()
+                    return True
+                if kind != 'message_start':
+                    return False
+                if self._id is not None:
+                    raise ValueError
+                value = event.get('message')
+            else:
+                if 'error' in event:
+                    raise ValueError
+                if ('response' if self._responses else 'id') not in event:
+                    return False
+                value = event['response'] if self._responses else event
+            current_id = CompletionResponseIdSchema.model_validate(value).id
+            if self._id is not None and current_id != self._id:
+                raise ValueError
+        except ValueError as error:
+            # Let native SDKs consume error events, while keeping the receipt invalid.
+            self._fail(_invalid_completion_id(error))
+            return False
+        if self._id is None:
+            self._register(current_id)
+            self._id = current_id
+        return self._responses and kind in (
+            'response.completed',
+            'response.incomplete',
+            'response.failed',
+        )
 
     def _fail(self, cause: BaseException) -> None:
         if not self._response_body.done():
@@ -1112,34 +1121,9 @@ class _CapturedResponseStream(httpx.AsyncByteStream):
             self._chunks.clear()
 
     async def aclose(self) -> None:
-        if self._drain_task is not None:
-            return
         if not self._response_body.done():
-            if self._done:
-                # OpenAI stops exposing events at [DONE]. Retain any trailing
-                # wire bytes without delaying presentation of the completed
-                # stream. Only verify_response waits for this tail.
-                self._drain_task = asyncio.create_task(self._drain())
-                self._client._drains.add(self._drain_task)
-                self._drain_task.add_done_callback(self._client._drains.discard)
-                return
-            else:
-                self._fail(RuntimeError('Response body was closed before completion'))
+            self._fail(RuntimeError('Response body was closed before completion'))
         await self._response.aclose()
-
-    async def _drain(self) -> None:
-        try:
-            async for chunk in self._reader:
-                self._capture(chunk)
-            self._complete()
-        except asyncio.CancelledError as error:
-            self._fail(error)
-            raise
-        except Exception as error:  # noqa: BLE001
-            # Forward background reader failures to verify_response's future.
-            self._fail(error)
-        finally:
-            await self._response.aclose()
 
 
 def _json_completion_id(body: bytes) -> str:
@@ -1147,88 +1131,6 @@ def _json_completion_id(body: bytes) -> str:
         return CompletionResponseIdSchema.model_validate_json(body).id
     except ValidationError as error:
         raise _invalid_completion_id(error) from error
-
-
-def _validate_openai_stream(body: bytes, *, responses: bool) -> str:
-    response_id = None
-    framing = body.removeprefix(codecs.BOM_UTF8).decode('latin1')
-    parsed = take_complete_sse_records(framing, eof=True)
-    for raw_record in [*(item.value for item in parsed.records), parsed.pending]:
-        try:
-            record = raw_record.encode('latin1').decode('utf-8')
-        except UnicodeDecodeError as error:
-            raise _invalid_completion_id(error) from error
-        data = get_sse_record_data(record)
-        if get_sse_event(record) == 'error':
-            raise _invalid_completion_id()
-        if data == '[DONE]':
-            break
-        if not data:
-            continue
-        try:
-            event = parse_sse_json(data)
-            if not isinstance(event, dict):
-                raise _invalid_completion_id()
-            if event.get('type') == 'error' or 'error' in event:
-                raise _invalid_completion_id()
-            if responses:
-                if 'response' not in event:
-                    continue
-                event = event['response']
-            elif 'id' not in event:
-                continue
-            current_id = CompletionResponseIdSchema.model_validate(event).id
-            if response_id is not None and current_id != response_id:
-                raise _invalid_completion_id()
-            response_id = current_id
-        except (ValueError, ValidationError) as error:
-            raise _invalid_completion_id(error) from error
-    if response_id is None:
-        raise _invalid_completion_id()
-    return response_id
-
-
-def _validate_message_stream(body: bytes) -> str:
-    """Only a complete message_start/message_stop sequence can have a receipt."""
-    try:
-        parsed = take_complete_sse_records(body.decode('utf-8-sig'), eof=True)
-    except UnicodeDecodeError as error:
-        raise _invalid_completion_id(error) from error
-    message_id = None
-    stopped = False
-    if parsed.pending:
-        raise _invalid_completion_id()
-    for record in parsed.records:
-        event_name = get_sse_event(record.value)
-        if event_name == 'error':
-            raise _invalid_completion_id()
-        data = get_sse_record_data(record.value)
-        if not data:
-            continue
-        try:
-            event = parse_sse_json(data)
-            kind = event.get('type')
-            if (
-                not isinstance(kind, str)
-                or not kind
-                or kind == 'error'
-                or stopped
-                or (event_name is not None and event_name != kind)
-            ):
-                raise _invalid_completion_id()
-            if kind == 'message_start':
-                if message_id is not None:
-                    raise _invalid_completion_id()
-                message_id = CompletionResponseIdSchema.model_validate(
-                    event.get('message')
-                ).id
-            if kind == 'message_stop':
-                stopped = True
-        except (ValueError, AttributeError) as error:
-            raise _invalid_completion_id(error) from error
-    if message_id is None or not stopped:
-        raise _invalid_completion_id()
-    return message_id
 
 
 def _invalid_completion_id(cause: BaseException | None = None) -> ApiError:

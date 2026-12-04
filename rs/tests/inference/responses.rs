@@ -1,4 +1,5 @@
 use super::fixture::{ohttp_config, response_request_body, setup, Fixture};
+use futures_util::StreamExt;
 use nearai_inference_sdk::*;
 use std::sync::atomic::Ordering;
 
@@ -27,7 +28,11 @@ async fn responses_json_and_sse_retain_exact_gateway_receipts() {
                 .unwrap();
             assert_eq!(
                 response.bytes().await.unwrap(),
-                include_bytes!("../fixtures/responses/response.sse")
+                include_str!("../fixtures/responses/response.sse")
+                    .split_once("data: [DONE]")
+                    .unwrap()
+                    .0
+                    .as_bytes()
             );
         } else {
             let response = client.create_response(body).await.unwrap();
@@ -56,38 +61,49 @@ async fn responses_json_and_sse_retain_exact_gateway_receipts() {
 async fn responses_stream_receipt() {
     let start = "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"in_progress\"}}\n\n";
     for (name, ending, valid) in [
-        ("completed at EOF", "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"completed\"}}\n\n", true),
+        ("normal EOF", "", true),
+        ("completed without DONE", "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"completed\"}}\n\n", true),
         ("output limit", "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n", true),
         ("failed response", "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"failed\"}}}\n\n", true),
-        ("DONE with trailing bytes", "data: [DONE]\n\ndata: not-json\n\n", true),
+        ("DONE with trailing bytes", "data: [DONE]\n\n", true),
         ("conflicting response ID", "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"other\",\"status\":\"completed\"}}\n\n", false),
         ("stream error", "event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"failed\"}}\n\n", false),
     ] {
-        let raw = format!("{start}{ending}").into_bytes();
+        let events = format!("{start}{ending}");
+        let mut wire = events.as_bytes().to_vec();
+        if valid && !ending.is_empty() {
+            wire.extend_from_slice(b"data: tail\n\n\xff");
+        }
         let (_server, f, options) = setup(Fixture {
-            response_body: Some(raw.clone()),
+            response_body: Some(wire),
             ..Default::default()
         })
         .await;
         let client = InferenceClient::with_options(options).unwrap();
-        let result = client
+        let mut response = client
             .send(
                 client
                     .response_request(response_request_body(true))
                     .unwrap(),
             )
             .await
-            .unwrap()
-            .bytes()
-            .await;
+            .unwrap();
         if valid {
-            assert_eq!(result.unwrap(), raw, "{name}");
+            let mut received = Vec::new();
+            while let Some(chunk) = response.body.next().await {
+                received.extend_from_slice(&chunk.unwrap());
+                if !ending.is_empty() && received.len() >= events.len() {
+                    break;
+                }
+            }
+            assert_eq!(received, events.as_bytes(), "{name}");
+            drop(response);
             let receipt = client.verify_response("resp_fixture").await.unwrap();
             assert_eq!(receipt.signature_kind(), CompletionSignatureKind::Gateway);
             assert!(receipt.attestations.is_empty());
             assert_eq!(f.signatures.load(Ordering::SeqCst), 1, "{name}");
         } else {
-            assert_eq!(result.unwrap_err().code(), "api.invalid_response", "{name}");
+            assert_eq!(response.bytes().await.unwrap_err().code(), "api.invalid_response", "{name}");
             assert_eq!(
                 client
                     .verify_response("resp_fixture")

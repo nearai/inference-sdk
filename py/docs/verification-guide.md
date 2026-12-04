@@ -36,7 +36,7 @@ Set `e2ee=True` to encrypt supported Chat fields. `signing_algo` defaults to
 Gateway requests use attested TLS pinning by default. For an application proxy,
 set `GatewayVerificationOptions(include_spki_fingerprint=False)`.
 
-Consume a stream before calling `verify_response()`:
+For streaming Chat, call `verify_response()` when iteration finishes.
 
 ```python
 stream = await inference_client.chat.completions.create(
@@ -232,8 +232,8 @@ See the [runnable official SDK example](../../examples/example-py/gateway/system
 Gateway clients support Messages creation as JSON or SSE. Leave model E2EE
 disabled. OHTTP is available with Ed25519.
 
-Verify the message `id` after reading a JSON response, or `message_start.message.id`
-after consuming the stream. Messages use Gateway receipts.
+Verify the message `id` for JSON responses. For streams, verify
+`message_start.message.id` after `message_stop`. Messages use Gateway receipts.
 
 ```python
 message = await client.messages.create(
@@ -258,8 +258,8 @@ for JSON and streaming calls with receipt verification.
 Gateway clients support Responses creation as JSON or SSE. Leave model E2EE
 disabled. OHTTP is available with Ed25519.
 
-Verify the response `id` after reading a JSON response, or `event.response.id`
-after consuming the stream. Responses use Gateway receipts.
+Verify the response `id` for JSON responses. For streams, verify
+`event.response.id` after a terminal event or EOF. Responses use Gateway receipts.
 
 ```python
 response = await client.responses.create(

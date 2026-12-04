@@ -14,7 +14,7 @@ let client = InferenceClient::new(api_key)?;
 
 Use `InferenceClient::with_options` to configure the client. `base_url()` returns
 the API root. For streaming, pass the API's request builder to `client.send` and
-read the returned `InferenceResponse.body` to completion before verifying the receipt.
+read SSE events from the returned `InferenceResponse.body`.
 
 ## Chat Completions
 
@@ -116,12 +116,18 @@ an HTTP endpoint, set `gateway_verification.include_spki_fingerprint` to `false`
 **Before inference.** `client.verify(model).await?` returns `gateway`, `models`,
 and `verified_at`. Every returned model report must verify. Models without NEAR
 model attestation use Gateway-only verification. Model E2EE and model deployment
-policies require verified model evidence.
+policies require verified model evidence. The verified Gateway and model
+attestations expose their original decoded reports in `report`.
 Call `verify_with_options(model, VerifyOptions { force_refresh: true })` to
 refresh the model's cached reports.
 
 **After inference.** `client.verify_response(id).await?` verifies the signature
-over the original request and response bytes. Finish reading the response first.
+over the original request and response bytes. Read JSON responses before verification.
+For streams, you can verify as soon as the terminal event arrives. Chat ends with
+`[DONE]`, Messages with `message_stop`, and Responses with `response.completed`,
+`response.incomplete`, `response.failed`, or `[DONE]`. Chat and Responses also
+accept EOF after a valid response ID. The signature covers any trailing bytes.
+
 `VerifiedCompletionResult` exposes `id`, `signature`, and `signature_kind()`.
 
 - `CompletionSignatureKind::ProviderTee` — `attestations` contains every verified report sharing the selected model signer. The deprecated `VerifiedCompletionAttestation::Model` variant holds the report used to select the request key.
@@ -141,6 +147,7 @@ for evidence and signature lookups.
 4. Use `verify_model_response` or `verify_gateway_response` with the request bytes, response bytes, signature, and corresponding verified attestation. Both return `Result<(), VerificationError>`. For E2EE, supply the encrypted wire bytes.
 
 Signature lookup requires a bearer credential with access to the completion.
+The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#recommended-flow) · [Evidence and result types](../src/types.rs)
 
 ## Experimental Direct client

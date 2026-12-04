@@ -717,7 +717,7 @@ impl PreparedE2eeChatRequest {
             }
             let is_v4 = self.ctx.v4.is_some();
             events.finish_decrypt(is_v4)?;
-            if events.pending_done(is_v4) {
+            if is_v4 && events.is_terminal() {
                 yield bytes::Bytes::from_static(b"data: [DONE]\n\n");
             }
         })

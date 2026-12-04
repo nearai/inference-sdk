@@ -81,6 +81,36 @@ const CLIENT_CASES: readonly ClientCase[] = [
       ohttp: true,
     },
   },
+  {
+    name: 'Ed25519 E2EE v4',
+    options: {
+      apiKey: API_KEY,
+      baseUrl: BASE_URL,
+      e2ee: true,
+      e2eeVersion: 4,
+      signingAlgo: 'ed25519',
+    },
+  },
+  {
+    name: 'ECDSA E2EE v4',
+    options: {
+      apiKey: API_KEY,
+      baseUrl: BASE_URL,
+      e2ee: true,
+      e2eeVersion: 4,
+      signingAlgo: 'ecdsa',
+    },
+  },
+  {
+    name: 'OHTTP with Ed25519 E2EE v4',
+    options: {
+      apiKey: API_KEY,
+      baseUrl: BASE_URL,
+      e2ee: true,
+      e2eeVersion: 4,
+      ohttp: true,
+    },
+  },
 ];
 
 for (const { id: model } of MODELS.filter(
@@ -111,11 +141,12 @@ for (const { id: model } of MODELS.filter(
             : inferenceClient.chat,
           signingAlgo: options.signingAlgo,
           expectedSignatureKind:
-            model === MODEL &&
-            options.e2ee &&
-            options.signingAlgo === 'ed25519' &&
-            !options.ohttp &&
-            !official
+            options.e2eeVersion === 4 ||
+            (model === MODEL &&
+              options.e2ee &&
+              options.signingAlgo === 'ed25519' &&
+              !options.ohttp &&
+              !official)
               ? 'provider_tee'
               : undefined,
         });
@@ -169,21 +200,25 @@ for (const model of MODELS.filter(({ provider }) => provider !== 'near')) {
   }
 }
 
-test('Generic entry verifies JSON and SSE without peer TLS binding', {
-  timeout: 180_000,
-}, async () => {
-  // Exercise the browser-compatible entry in Node, not browser networking/CORS.
-  const inferenceClient = new GenericInferenceClient({
-    apiKey: API_KEY,
-    baseUrl: BASE_URL,
-    e2ee: true,
+for (const e2eeVersion of [3, 4] as const) {
+  test(`Generic entry verifies E2EE v${e2eeVersion} JSON and SSE without peer TLS binding`, {
+    timeout: 180_000,
+  }, async () => {
+    // Exercise the browser-compatible entry in Node, not browser networking/CORS.
+    const inferenceClient = new GenericInferenceClient({
+      apiKey: API_KEY,
+      baseUrl: BASE_URL,
+      e2ee: true,
+      e2eeVersion,
+    });
+    await verifyClientCompletions({
+      inferenceClient,
+      preflight: await inferenceClient.verify(CHAT_REQUEST.model),
+      chat: inferenceClient.chat,
+      expectedSignatureKind: e2eeVersion === 4 ? 'provider_tee' : undefined,
+    });
   });
-  await verifyClientCompletions({
-    inferenceClient,
-    preflight: await inferenceClient.verify(CHAT_REQUEST.model),
-    chat: inferenceClient.chat,
-  });
-});
+}
 
 type VerifyClientCompletionsParams = {
   inferenceClient: Pick<InferenceClient, 'verifyResponse'>;

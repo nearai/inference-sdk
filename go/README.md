@@ -79,8 +79,7 @@ func run() error {
 
 The client uses the NEAR AI Cloud Gateway by default. It verifies the Gateway and
 every returned model report before inference. Call `VerifyResponse(ctx, id)` to verify
-the response signature. Streamed output remains unverified until you consume the
-full stream and this call succeeds.
+the response signature. For streams, you can verify as soon as the terminal event arrives.
 
 Use `Chat.Completions.NewStreaming` for streaming. Close the client and response bodies when finished.
 

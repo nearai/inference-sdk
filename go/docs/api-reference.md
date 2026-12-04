@@ -19,8 +19,7 @@ defer client.Close()
 ```
 
 Use `client.HTTPClient()` as the transport for an external SDK.
-`client.BaseURL()` returns the configured API root. Read streamed response
-bodies to completion and close them before verifying the receipt.
+`client.BaseURL()` returns the configured API root. Close streamed response bodies when finished.
 
 ## Chat Completions
 
@@ -116,12 +115,18 @@ HTTP endpoint, set `DisableTLSBinding` to `true`.
 **Before inference.** `client.Verify(ctx, model)` returns `Gateway`, `Models`,
 and `VerifiedAt`. Every returned model report must verify. Models without NEAR
 model attestation use Gateway-only verification. Model E2EE and model deployment
-policies require verified model evidence.
+policies require verified model evidence. The verified Gateway and model
+attestations expose their original decoded reports in `Report`.
 Call `VerifyWithOptions(ctx, model, nearai.VerifyOptions{ForceRefresh: true})`
 to refresh the model's cached reports.
 
 **After inference.** `client.VerifyResponse(ctx, id)` verifies the signature
-over the original request and response bytes. Finish reading the response first.
+over the original request and response bytes. Read JSON responses before verification.
+For streams, you can verify as soon as the terminal event arrives. Chat ends with
+`[DONE]`, Messages with `message_stop`, and Responses with `response.completed`,
+`response.incomplete`, `response.failed`, or `[DONE]`. Chat and Responses also
+accept EOF after a valid response ID. The signature covers any trailing bytes.
+
 `VerifiedCompletionResult` contains `ID`, `Signature`, and `SignatureKind`.
 
 - `provider_tee` — `Attestations` contains every verified report sharing the selected model signer. The singular `Attestation` holds the report used to select the request key and is deprecated for model receipts.
@@ -141,6 +146,7 @@ and signed bytes yourself. Use the same signing algorithm for evidence and signa
 4. Use `VerifyModelResponse` or `VerifyGatewayResponse` with the request bytes, response bytes, signature, and corresponding verified attestation. Each returns an error if verification fails. For E2EE, supply the encrypted wire bytes.
 
 Signature lookup requires a bearer credential with access to the completion.
+The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#manual-verification) · [Evidence and result types](../types.go)
 
 ## Experimental Direct client

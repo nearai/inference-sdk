@@ -463,6 +463,17 @@ func NewPinnedTransport(base *http.Transport, fingerprint string) (*http.Transpo
 		return nil, failure("api.invalid_input", nil)
 	}
 	t := base.Clone()
+	// Transport selects the proxy for each request before dialing or reusing a connection.
+	proxy := t.Proxy
+	t.Proxy = func(req *http.Request) (*url.URL, error) {
+		if req.URL.Scheme != "https" {
+			return nil, detail("api.invalid_input", "expected", "HTTPS for pinned TLS")
+		}
+		if proxy == nil {
+			return nil, nil
+		}
+		return proxy(req)
+	}
 	if t.IdleConnTimeout == 0 {
 		t.IdleConnTimeout = 90 * time.Second
 	}

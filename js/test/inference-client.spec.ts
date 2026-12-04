@@ -31,6 +31,7 @@ import {
   model,
   type NodeAttestationClientPrototype,
   retainedCapture,
+  signedStreamTail,
   streamResponse,
   TestNodeInferenceClient,
 } from './inference-client-fixtures';
@@ -322,7 +323,7 @@ describe('inference client', () => {
         chatRequest({ messages: [], stream: true }),
       );
       if (valid) {
-        await response.arrayBuffer();
+        expect(await response.text()).not.toContain('data: not-json');
         await expect(client.verifyResponse('chat-1')).resolves.toMatchObject({
           id: 'chat-1',
         });
@@ -361,12 +362,11 @@ describe('inference client', () => {
   });
 
   test.each([false, true])(
-    'Chat finishes at [DONE] while verification waits for the signed tail (E2EE=%s)',
+    'Chat delivers [DONE] after capturing the signed tail (E2EE=%s)',
     async (e2ee) => {
       const prefix = Buffer.from(
         'data: {"id":"chat-1","choices":[]}\n\ndata: [DONE]\n\n',
       );
-      const tail = Buffer.from(': signed tail\n\n');
       let source!: ReadableStreamDefaultController<Uint8Array>;
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -375,7 +375,7 @@ describe('inference client', () => {
         },
       });
       const fixture = signedChatResponse(
-        Buffer.concat([prefix, tail]),
+        Buffer.concat([prefix, signedStreamTail]),
         'text/event-stream',
         body,
       );
@@ -388,14 +388,22 @@ describe('inference client', () => {
         messages: [],
         stream: true,
       });
-      const ids = [];
-      for await (const chunk of stream) ids.push(chunk.id);
-      expect(ids).toEqual(['chat-1']);
-      const receipt = client.verifyResponse('chat-1');
-      expect(fixture.signatureCalls()).toBe(0);
-      source.enqueue(tail);
-      source.close();
-      await expect(receipt).resolves.toMatchObject({ id: 'chat-1' });
+      const events = stream[Symbol.asyncIterator]();
+      expect((await events.next()).value?.id).toBe('chat-1');
+      const finished = events.next();
+      try {
+        const nextTurn = new Promise((resolve) =>
+          setImmediate(resolve, 'waiting'),
+        );
+        expect(await Promise.race([finished, nextTurn])).toBe('waiting');
+      } finally {
+        source.enqueue(signedStreamTail);
+        source.close();
+      }
+      expect((await finished).done).toBe(true);
+      await expect(client.verifyResponse('chat-1')).resolves.toMatchObject({
+        id: 'chat-1',
+      });
       expect(fixture.signatureCalls()).toBe(1);
     },
   );

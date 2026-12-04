@@ -27,8 +27,8 @@ await client.verifyResponse(completion.id);
 ```
 
 Chat supports OpenAI messages, streaming, and optional E2EE to a
-verified model key. With `stream: true`, take the ID from a completion chunk
-and finish reading the stream before verifying it. [Chat example](../../examples/example-js/gateway/chat-completions.ts)
+verified model key. With `stream: true`, take the ID from a completion chunk.
+[Chat example](../../examples/example-js/gateway/chat-completions.ts)
 
 ## Responses
 
@@ -103,11 +103,17 @@ For a proxy that terminates TLS, or an HTTP endpoint, set
 **Before inference.** `await client.verify(model)` returns `gateway`, `models`,
 and `verifiedAt`. Every returned model report must verify. Models without NEAR
 model attestation use Gateway-only verification. Model E2EE and model deployment
-policies require verified model evidence.
+policies require verified model evidence. The verified Gateway and model
+attestations expose their original decoded reports in `report`.
 Pass `{ forceRefresh: true }` as the second argument to refresh the model's cached reports.
 
 **After inference.** `await client.verifyResponse(id)` verifies the signature
-over the original request and response bytes. Finish reading the response first.
+over the original request and response bytes. Read JSON responses before verification.
+For streams, you can verify as soon as the terminal event arrives. Chat ends with
+`[DONE]`, Messages with `message_stop`, and Responses with `response.completed`,
+`response.incomplete`, `response.failed`, or `[DONE]`. Chat and Responses also
+accept EOF after a valid response ID. The signature covers any trailing bytes.
+
 The result contains `id`, `signature`, and `signatureKind`.
 
 - `provider_tee` — `attestations` contains every verified report sharing the selected model signer. The deprecated `attestation` holds the report used to select the request key.
@@ -127,6 +133,7 @@ yourself. Use the same signing algorithm for evidence and signature lookups.
 4. Use `verifyModelResponse` or `verifyGatewayResponse` with `requestBody`, `responseBody`, `signature`, and the corresponding `attestation`. These functions throw on verification failure. For E2EE, supply the encrypted wire bytes.
 
 Signature lookup requires a bearer credential with access to the completion.
+The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#verify-gateway-requests-manually) · [Verification types](../src/types/verification.ts)
 
 ## Experimental Direct client
