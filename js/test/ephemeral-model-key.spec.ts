@@ -84,22 +84,32 @@ test.each([
   },
 );
 
-test('the v4 helper pins an ephemeral ECDSA encryption key for Chat', async () => {
-  const prepared = await prepareE2eeV4Request({
-    request: new Request('https://example.test/v1/chat/completions', {
-      method: 'POST',
-      body: JSON.stringify({ model: fixture.model, messages: [] }),
-    }),
-    modelKey: { signingAlgo: 'ecdsa', publicKey: fixture.ecdsa_public_key },
-    keyMode: 'ephemeral',
-  });
+test.each([
+  ['raw', fixture.ecdsa_public_key],
+  ['SEC1', `04${fixture.ecdsa_public_key}`],
+  ['0x-prefixed SEC1', `0x04${fixture.ecdsa_public_key}`],
+])(
+  'the v4 helper pins a canonical %s ECDSA key for Chat',
+  async (_, publicKey) => {
+    const prepared = await prepareE2eeV4Request({
+      request: new Request('https://example.test/v1/chat/completions', {
+        method: 'POST',
+        body: JSON.stringify({ model: fixture.model, messages: [] }),
+      }),
+      modelKey: { signingAlgo: 'ecdsa', publicKey },
+      keyMode: 'ephemeral',
+    });
 
-  expect(prepared.request.headers.get('x-key-mode')).toBe('ephemeral');
-  expect(prepared.request.headers.get('x-signing-algo')).toBe('ecdsa');
-  expect(prepared.request.headers.get('x-model-pub-key')).toBe(
-    fixture.ecdsa_public_key,
-  );
-});
+    expect(prepared.request.headers.get('x-key-mode')).toBe('ephemeral');
+    expect(prepared.request.headers.get('x-signing-algo')).toBe('ecdsa');
+    expect(prepared.request.headers.get('x-model-pub-key')).toBe(
+      fixture.ecdsa_public_key,
+    );
+    expect(await prepared.request.json()).toMatchObject({
+      encrypted_request: expect.any(String),
+    });
+  },
+);
 
 test('ephemeral ECDSA evidence binds the full secp256k1 public key', async () => {
   const evidence = Buffer.from(fixture.ecdsa_report_data, 'hex');

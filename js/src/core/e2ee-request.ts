@@ -1,3 +1,4 @@
+import { Buffer } from 'buffer';
 import * as v from 'valibot';
 import { ChatCompletionRequestSchema } from '../schemas';
 import type {
@@ -19,6 +20,7 @@ import {
 import { NO_ALIASING_HEADER } from './cloud-api';
 import {
   buildE2eeRequestAad,
+  canonicalE2eePublicKey,
   createE2eeClientKeyPair,
   type E2eeClientKeyPair,
 } from './e2ee';
@@ -190,9 +192,19 @@ export async function prepareE2eeV4Request({
   removeE2eeHeaders(headers);
   headers.set('x-signing-algo', modelKey.signingAlgo);
   headers.set('x-client-pub-key', clientKeyPair.publicKey);
-  headers.set('x-model-pub-key', modelKey.publicKey);
   headers.set('x-encryption-version', '4');
-  if (keyMode === 'ephemeral') headers.set('x-key-mode', keyMode);
+  if (keyMode === 'ephemeral') {
+    const canonicalKey = canonicalE2eePublicKey(modelKey);
+    // The routing pin uses X || Y without the SEC1 format byte for ECDSA.
+    const pinnedKey =
+      modelKey.signingAlgo === 'ecdsa'
+        ? canonicalKey.subarray(1)
+        : canonicalKey;
+    headers.set('x-model-pub-key', Buffer.from(pinnedKey).toString('hex'));
+    headers.set('x-key-mode', keyMode);
+  } else {
+    headers.set('x-model-pub-key', modelKey.publicKey);
+  }
   headers.set(NO_ALIASING_HEADER, 'true');
 
   return {
