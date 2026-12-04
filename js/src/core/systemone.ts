@@ -2,8 +2,7 @@ import { Buffer } from 'buffer';
 import * as v from 'valibot';
 import {
   ChatCompletionRequestSchema,
-  CompletionResponseIdSchema,
-  SystemOneDecisionInputSchema,
+  hasSystemOneDecisionFields,
   SystemOneResponseSchema,
 } from '../schemas';
 import type { VerifiedCompletionResult } from '../types/inference-client';
@@ -93,12 +92,12 @@ export async function captureSystemOne({
     throw invalidInput('a JSON System One request with a non-empty model');
   if ('stream' in result.output)
     throw invalidInput('System One does not support streaming');
-  const decision = validateDecision
-    ? v.safeParse(SystemOneDecisionInputSchema, parsed)
-    : undefined;
-  if (decision && !decision.success)
-    throw invalidInput('a state and named questions with instructions');
-  const questions = decision?.output.questions;
+  let questions: Record<string, { type: string }> | undefined;
+  if (validateDecision) {
+    if (!hasSystemOneDecisionFields(result.output))
+      throw invalidInput('a state and named questions with instructions');
+    questions = result.output.questions;
+  }
   const session = await getSession(result.output.model);
   request.signal.throwIfAborted();
   removeE2eeHeaders(headers);
@@ -139,14 +138,11 @@ export async function captureSystemOne({
       retryable: false,
     });
   }
-  const parsedId = v.safeParse(CompletionResponseIdSchema, {
-    id: response.headers.get('x-generation-id'),
-  });
-  if (!parsedId.success) {
+  const decisionId = response.headers.get('x-generation-id');
+  if (!decisionId) {
     await discardResponse(response);
     throw invalidResponse('System One X-Generation-Id');
   }
-  const decisionId = parsedId.output.id;
   let responseBody: Uint8Array<ArrayBuffer>;
   try {
     responseBody = new Uint8Array(await response.arrayBuffer());

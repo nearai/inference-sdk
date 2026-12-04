@@ -243,16 +243,6 @@ class CompletionRequestModelSchema(ApiSchema):
         return value
 
 
-class ChatCompletionRequestSchema(CompletionRequestModelSchema):
-    """Only identify the model; leave Chat field validation to the server."""
-
-    model_config = ConfigDict(extra='allow', strict=True)
-
-
-class ChatCompletionResponseSchema(RootModel[dict[str, Any]]):
-    model_config = ConfigDict(strict=True)
-
-
 class CompletionResponseIdSchema(ApiSchema):
     id: StrictStr = Field(min_length=1)
 

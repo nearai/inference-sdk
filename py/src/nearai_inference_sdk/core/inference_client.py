@@ -76,7 +76,7 @@ from .cloud_api import (
 from .e2ee_request import (
     decode_chat_request,
     is_server_sent_event_response,
-    prepare_e2ee_chat_request,
+    prepare_decoded_chat_request,
     remove_e2ee_headers,
 )
 from .legacy_systemone import InferenceSystemOne
@@ -360,8 +360,8 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         if self._e2ee:
             if session.model_key is None:
                 raise verification_failure('policy.model_attestation_required')
-            prepared = await prepare_e2ee_chat_request(
-                prepared_request, session.model_key, version=self._e2ee_version
+            prepared = prepare_decoded_chat_request(
+                prepared_request, session.model_key, parsed, self._e2ee_version
             )
             prepared_request = prepared.request
         else:

@@ -106,13 +106,13 @@ def test_v3_validates_rich_content_parts(algo, streaming):
             {'choices': [{field: {'content': content}}]}, key, streaming=streaming
         )
 
-    assert decrypt([part])['choices'][0][field]['content'] == [
+    assert decrypt([dict(part)])['choices'][0][field]['content'] == [
         {'type': 'text', 'text': 'answer'}
     ]
     assert decrypt([])['choices'][0][field]['content'] == []
     for invalid in ['plaintext', 0, True, None, ['nested']]:
         with pytest.raises(VerificationError) as error:
-            decrypt([part, invalid])
+            decrypt([dict(part), invalid])
         assert error.value.failure.code == 'e2ee.decryption_failed'
 
 

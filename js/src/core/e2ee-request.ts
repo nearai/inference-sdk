@@ -7,6 +7,7 @@ import type {
   PrepareE2eeV4RequestParams,
 } from '../types/e2ee';
 import type {
+  SecureChatCompletionRequest,
   SecureChatCompletionResponse,
   SecureChatJsonObject,
 } from '../types/inference-client';
@@ -87,15 +88,24 @@ export async function prepareE2eeChatRequest({
       actual: request.method,
     });
   }
-  const value = await decodeChatRequest({ request });
-  const parsed = v.safeParse(ChatCompletionRequestSchema, value);
-  if (!parsed.success) {
-    throw invalidInput({
-      field: 'request body',
-      reason: 'unsupported_value',
-      expected: 'a JSON Chat Completions request with a string model',
-    });
-  }
+  return prepareDecodedChatRequest(
+    { request, modelKey, version },
+    await decodeChatRequest({ request }),
+  );
+}
+
+export function prepareDecodedChatRequest(
+  { request, modelKey, version }: PrepareE2eeChatRequestParams,
+  decoded: { body: SecureChatCompletionRequest; rawBytes: Uint8Array },
+): PreparedE2eeChatRequest {
+  if (version === 4)
+    return prepareV4Body(
+      request,
+      modelKey,
+      '/v1/chat/completions',
+      decoded.body,
+      decoded.rawBytes,
+    );
   request.signal.throwIfAborted();
   const clientKeyPair = createE2eeClientKeyPair(modelKey.signingAlgo);
   const associatedData = buildE2eeRequestAad({
@@ -103,7 +113,7 @@ export async function prepareE2eeChatRequest({
     publicKey: clientKeyPair.publicKey,
   });
   const encrypted = encryptE2eeChatRequest({
-    body: parsed.output,
+    body: decoded.body,
     modelKey: { ...modelKey, associatedData },
   });
   const headers = new Headers(request.headers);
@@ -147,7 +157,7 @@ export async function prepareE2eeV4Request({
   const resolvedPath = resolveV4EndpointPath(
     endpointPath === undefined ? request.url : endpointPath,
   );
-  const { rawBytes, value } = await readV4RequestJson({ request });
+  const { rawBytes, value } = await readRequestJson({ request }, true);
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw invalidInput({
       field: 'request body',
@@ -155,10 +165,26 @@ export async function prepareE2eeV4Request({
       expected: 'a JSON object request with a string model',
     });
   }
+  return prepareV4Body(
+    request,
+    modelKey,
+    resolvedPath,
+    value as SecureChatJsonObject,
+    rawBytes,
+  );
+}
+
+function prepareV4Body(
+  request: Request,
+  modelKey: PrepareE2eeChatRequestParams['modelKey'],
+  resolvedPath: E2eeV4EndpointPath,
+  body: SecureChatJsonObject,
+  rawBytes: Uint8Array,
+): PreparedE2eeChatRequest {
   request.signal.throwIfAborted();
   const clientKeyPair = createE2eeClientKeyPair(modelKey.signingAlgo);
   const encrypted = encryptE2eeV4Request({
-    body: value as SecureChatJsonObject,
+    body,
     rawBodyBytes: rawBytes,
     endpointPath: resolvedPath,
     modelKey,
@@ -346,9 +372,10 @@ async function readRequestBytes({
   }
 }
 
-async function readV4RequestJson({
-  request,
-}: DecodeChatRequestParams): Promise<{
+async function readRequestJson(
+  { request }: DecodeChatRequestParams,
+  strictUtf8: boolean,
+): Promise<{
   readonly rawBytes: Uint8Array;
   readonly value: unknown;
 }> {
@@ -361,7 +388,7 @@ async function readV4RequestJson({
   const rawBytes = hasUtf8Bom ? bytes.subarray(3) : bytes;
   try {
     const text = new TextDecoder('utf-8', {
-      fatal: true,
+      fatal: strictUtf8,
       ignoreBOM: true,
     }).decode(rawBytes);
     return { rawBytes, value: JSON.parse(text) };
@@ -380,20 +407,17 @@ async function readV4RequestJson({
 /** Internal Chat body reader shared by the public preparation and client paths. */
 export async function decodeChatRequest(
   params: DecodeChatRequestParams,
-): Promise<unknown> {
-  const bytes = await readRequestBytes(params);
-  try {
-    return JSON.parse(new TextDecoder().decode(bytes));
-  } catch (cause) {
-    throw invalidInput(
-      {
-        field: 'request body',
-        reason: 'invalid_json',
-        expected: 'a JSON Chat Completions request',
-      },
-      cause,
-    );
-  }
+  strictUtf8 = false,
+) {
+  const { rawBytes, value } = await readRequestJson(params, strictUtf8);
+  const parsed = v.safeParse(ChatCompletionRequestSchema, value);
+  if (!parsed.success)
+    throw invalidInput({
+      field: 'request body',
+      reason: 'unsupported_value',
+      expected: 'a JSON inference request with a string model',
+    });
+  return { rawBytes, body: parsed.output };
 }
 
 export function isServerSentEventResponse(response: Response): boolean {

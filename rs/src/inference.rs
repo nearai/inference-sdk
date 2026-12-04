@@ -162,7 +162,7 @@ impl EvidenceApi {
 pub(crate) struct Session {
     pub gateway: Option<VerifiedGatewayAttestation>,
     pub models: Vec<VerifiedModelAttestation>,
-    pub selected: Option<VerifiedModelAttestation>,
+    pub selected_index: Option<usize>,
     pub direct: Option<crate::direct::DirectAttestationVerificationResult>,
     pub verified_at: u64,
     pub client: reqwest::Client,
@@ -170,8 +170,16 @@ pub(crate) struct Session {
     pub ohttp: Option<crate::OhttpClient>,
 }
 impl Session {
+    fn selected_model(&self) -> Option<&VerifiedModelAttestation> {
+        let index = self.selected_index?;
+        match &self.direct {
+            Some(direct) => direct.attestations.get(index).map(|a| &a.attestation),
+            None => self.models.get(index),
+        }
+    }
+
     fn model_key(&self) -> Option<E2eeModelKey> {
-        self.selected.as_ref().and_then(|m| {
+        self.selected_model().and_then(|m| {
             m.signing_public_key.as_ref().map(|key| E2eeModelKey {
                 signing_algo: m.evidence.signer.signing_algo,
                 public_key: key.clone(),
@@ -187,12 +195,12 @@ struct Record {
     state: StdMutex<RecordState>,
 }
 struct RecordState {
-    captured: Option<CapturedResponse>,
+    captured: Option<Arc<CapturedResponse>>,
     verification: Option<ReceiptFuture>,
 }
 struct CapturedResponse {
-    request: Arc<[u8]>,
-    response: Arc<[u8]>,
+    request: Vec<u8>,
+    response: bytes::Bytes,
     session: Arc<Session>,
     gateway_only: bool,
 }
@@ -510,8 +518,15 @@ impl InferenceClient {
                 }
             }
         }
-        self.register(decision_id.clone(), body, bytes, session, false, generation)
-            .await?;
+        self.register(
+            decision_id.clone(),
+            body,
+            bytes.into(),
+            session,
+            false,
+            generation,
+        )
+        .await?;
         Ok((data, decision_id))
     }
     /// OpenAI-compatible JSON Chat request. Use `send` for a byte-stream response.
@@ -785,7 +800,7 @@ impl InferenceClient {
                 let is_v4 = enc_ctx.as_ref().is_some_and(|c| c.v4.is_some());
                 let emit_done = events.pending_done(is_v4);
                 let id = events.finish(is_v4)?;
-                owner.register(id, request_body, wire, session, gateway_only, generation).await?;
+                owner.register(id, request_body, wire.into(), session, gateway_only, generation).await?;
                 if emit_done {
                     yield bytes::Bytes::from_static(b"data: [DONE]\n\n");
                 }
@@ -800,13 +815,14 @@ impl InferenceClient {
                     .filter(|s| !s.is_empty())
                     .ok_or_else(invalid_response)?
                     .to_owned();
+                let wire = bytes::Bytes::from(wire);
                 let body = if enc_ctx.is_some() {
-                    value.to_string().into_bytes()
+                    bytes::Bytes::from(value.to_string())
                 } else {
                     wire.clone()
                 };
                 owner.register(id, request_body, wire, session, gateway_only, generation).await?;
-                yield bytes::Bytes::from(body);
+                yield body;
             }
         };
         Ok(InferenceResponse {
@@ -819,7 +835,7 @@ impl InferenceClient {
         &self,
         id: String,
         request: Vec<u8>,
-        response: Vec<u8>,
+        response: bytes::Bytes,
         session: Arc<Session>,
         gateway_only: bool,
         generation: u64,
@@ -844,12 +860,12 @@ impl InferenceClient {
             Arc::new(Record {
                 finished: Instant::now(),
                 state: StdMutex::new(RecordState {
-                    captured: Some(CapturedResponse {
-                        request: request.into(),
-                        response: response.into(),
+                    captured: Some(Arc::new(CapturedResponse {
+                        request,
+                        response,
                         session,
                         gateway_only,
-                    }),
+                    })),
                     verification: None,
                 }),
             }),
@@ -874,21 +890,21 @@ impl InferenceClient {
         let future = {
             let mut state = record.state.lock().expect("response record mutex poisoned");
             if state.verification.is_none() {
-                let captured = state.captured.as_ref().expect("unverified response bytes");
-                // Do not capture Record itself: the cached future must not form an Arc cycle.
-                let request = captured.request.clone();
-                let response = captured.response.clone();
-                let session = captured.session.clone();
-                let gateway_only = captured.gateway_only;
+                // Capture only the evidence to avoid a cycle with the cached future.
+                let captured =
+                    Arc::clone(state.captured.as_ref().expect("unverified response bytes"));
                 let id = id.to_owned();
                 let algo = self.inner.options.signing_algo;
                 state.verification = Some(
                     async move {
+                        let session = &captured.session;
                         let signature = session.api.signature(&id, algo).await?;
                         if signature.signer.signing_algo != algo {
                             return Err(VerificationError::SignatureSignerMismatch.into());
                         }
-                        if gateway_only && signature.kind != CompletionSignatureKind::Gateway {
+                        if captured.gateway_only
+                            && signature.kind != CompletionSignatureKind::Gateway
+                        {
                             return Err(VerificationError::SignatureKindMismatch {
                                 expected: CompletionSignatureKind::Gateway,
                                 actual: signature.kind,
@@ -904,19 +920,24 @@ impl InferenceClient {
                                         actual: signature.kind,
                                     },
                                 )?;
-                                verify_gateway_response(&request, &response, &signature, gateway)?;
+                                verify_gateway_response(
+                                    &captured.request,
+                                    &captured.response,
+                                    &signature,
+                                    gateway,
+                                )?;
                                 VerifiedCompletionAttestation::Gateway(gateway.clone())
                             }
                             CompletionSignatureKind::ProviderTee => {
-                                let selected_model_attestation = session.selected.as_ref().ok_or(
+                                let selected_model_attestation = session.selected_model().ok_or(
                                     VerificationError::SignatureKindMismatch {
                                         expected: CompletionSignatureKind::Gateway,
                                         actual: signature.kind,
                                     },
                                 )?;
                                 verify_model_response(
-                                    &request,
-                                    &response,
+                                    &captured.request,
+                                    &captured.response,
                                     &signature,
                                     selected_model_attestation,
                                 )?;
@@ -1147,14 +1168,11 @@ async fn create_session(
     // Authenticate the Gateway before sending configured credentials to it.
     let (gateway, ohttp) = gateway.await?;
     let model_attestations = model_attestations.await?;
-    let selected_model_attestation = model_attestations
-        .iter()
-        .find(|model_attestation| {
-            model_attestation.evidence.signer.signing_algo == options.signing_algo
-                && model_attestation.signing_public_key.is_some()
-        })
-        .cloned();
-    if !model_attestations.is_empty() && selected_model_attestation.is_none() {
+    let selected_index = model_attestations.iter().position(|model_attestation| {
+        model_attestation.evidence.signer.signing_algo == options.signing_algo
+            && model_attestation.signing_public_key.is_some()
+    });
+    if !model_attestations.is_empty() && selected_index.is_none() {
         return Err(protocol(
             "e2ee.model_public_key_required",
             "no matching verified model public key",
@@ -1164,7 +1182,7 @@ async fn create_session(
     Ok(Arc::new(Session {
         gateway: Some(gateway),
         models: model_attestations,
-        selected: selected_model_attestation,
+        selected_index,
         direct: None,
         verified_at: verified_at(),
         client,
@@ -1183,7 +1201,7 @@ mod cache_tests {
         let session = Arc::new(Session {
             gateway: None,
             models: Vec::new(),
-            selected: None,
+            selected_index: None,
             direct: None,
             verified_at: 0,
             client: reqwest::Client::new(),
@@ -1194,7 +1212,7 @@ mod cache_tests {
             .register(
                 "receipt".into(),
                 vec![1; 1024],
-                vec![2; 1024],
+                vec![2; 1024].into(),
                 session,
                 false,
                 0,
@@ -1230,14 +1248,10 @@ mod cache_tests {
         ] {
             let (client, record) = captured_client().await;
             let finished = record.finished;
-            let (request, response, session) = {
+            let (capture, session) = {
                 let mut state = record.state.lock().expect("response record mutex poisoned");
                 let captured = state.captured.as_ref().unwrap();
-                let refs = (
-                    Arc::downgrade(&captured.request),
-                    Arc::downgrade(&captured.response),
-                    Arc::downgrade(&captured.session),
-                );
+                let refs = (Arc::downgrade(captured), Arc::downgrade(&captured.session));
                 // Isolate retention from the cryptographic verification covered by integration tests.
                 state.verification =
                     Some(futures_util::future::ready(result.clone()).boxed().shared());
@@ -1250,8 +1264,7 @@ mod cache_tests {
                     Err(expected) => assert_eq!(actual.unwrap_err().code(), expected.code()),
                 }
             }
-            assert!(request.upgrade().is_none());
-            assert!(response.upgrade().is_none());
+            assert!(capture.upgrade().is_none());
             assert!(session.upgrade().is_none());
             assert_eq!(record.finished, finished);
             assert!(Arc::ptr_eq(
@@ -1283,14 +1296,10 @@ mod cache_tests {
             }
             .boxed()
             .shared();
-            let (request, response, session) = {
+            let (capture, session) = {
                 let mut state = record.state.lock().expect("response record mutex poisoned");
                 let captured = state.captured.as_ref().unwrap();
-                let refs = (
-                    Arc::downgrade(&captured.request),
-                    Arc::downgrade(&captured.response),
-                    Arc::downgrade(&captured.session),
-                );
+                let refs = (Arc::downgrade(captured), Arc::downgrade(&captured.session));
                 state.verification = Some(verification.clone());
                 refs
             };
@@ -1303,10 +1312,9 @@ mod cache_tests {
                 "verification reached a terminal result"
             );
             assert!(
-                request.upgrade().is_none(),
-                "request retained after terminal verification"
+                capture.upgrade().is_none(),
+                "capture retained after terminal verification"
             );
-            assert!(response.upgrade().is_none());
             assert!(session.upgrade().is_none());
             let cached = client.verify_response("receipt").await;
             match result {
@@ -1329,13 +1337,10 @@ mod cache_tests {
             },
         ] {
             let (client, record) = captured_client().await;
-            let (request, response) = {
+            let capture = {
                 let mut state = record.state.lock().expect("response record mutex poisoned");
                 let captured = state.captured.as_ref().unwrap();
-                let refs = (
-                    Arc::downgrade(&captured.request),
-                    Arc::downgrade(&captured.response),
-                );
+                let refs = Arc::downgrade(captured);
                 state.verification = Some(
                     futures_util::future::ready(Err(error.into()))
                         .boxed()
@@ -1350,8 +1355,7 @@ mod cache_tests {
                 .expect("response record mutex poisoned")
                 .verification
                 .is_none());
-            assert!(request.upgrade().is_some());
-            assert!(response.upgrade().is_some());
+            assert!(capture.upgrade().is_some());
             record
                 .state
                 .lock()
@@ -1362,8 +1366,7 @@ mod cache_tests {
                     .shared(),
             );
             client.verify_response("receipt").await.unwrap();
-            assert!(request.upgrade().is_none());
-            assert!(response.upgrade().is_none());
+            assert!(capture.upgrade().is_none());
         }
     }
 }

@@ -2,10 +2,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { APIPromise, type Questions, TypeSafeClient } from '@typesafe-ai/sdk';
 import OpenAI from 'openai';
 import * as v from 'valibot';
-import {
-  ChatCompletionRequestSchema,
-  CompletionResponseIdSchema,
-} from '../schemas';
+import { CompletionResponseIdSchema } from '../schemas';
 import type { SigningAlgo, SigningIdentity } from '../types/attestation-common';
 import type { CompletionSignature } from '../types/chat';
 import type {
@@ -69,7 +66,7 @@ import {
   decodeChatRequest,
   isServerSentEventContentType,
   isServerSentEventResponse,
-  prepareE2eeChatRequest,
+  prepareDecodedChatRequest,
   removeE2eeHeaders,
 } from './e2ee-request';
 import { verifyOhttpKeyConfig } from './ohttp-attestation';
@@ -132,7 +129,7 @@ type ResponseRecord<VerificationResult> = {
 };
 
 type ParsedSecureRequest = {
-  readonly model: string;
+  readonly decoded: Awaited<ReturnType<typeof decodeChatRequest>>;
   readonly request: Request;
   readonly protocol: CompletionProtocol;
 };
@@ -503,7 +500,7 @@ export abstract class VerifiedInferenceClientBase<
       throw parsed.request.signal.reason;
     }
     const session = await awaitWithAbort({
-      operation: this.startVerification(parsed.model),
+      operation: this.startVerification(parsed.decoded.body.model),
       signal: parsed.request.signal,
     });
 
@@ -514,13 +511,16 @@ export abstract class VerifiedInferenceClientBase<
     }
     const prepared =
       this.e2eeEnabled && session.modelKey !== undefined
-        ? await prepareE2eeChatRequest({
-            request: new Request(parsed.request, {
-              headers: this.createCompletionHeaders(parsed.request.headers),
-            }),
-            modelKey: session.modelKey,
-            version: this.e2eeVersion,
-          })
+        ? prepareDecodedChatRequest(
+            {
+              request: new Request(parsed.request, {
+                headers: this.createCompletionHeaders(parsed.request.headers),
+              }),
+              modelKey: session.modelKey,
+              version: this.e2eeVersion,
+            },
+            parsed.decoded,
+          )
         : {
             request: this.preparePlaintextRequest({
               request: parsed.request,
@@ -682,17 +682,11 @@ export abstract class VerifiedInferenceClientBase<
   ): Promise<ParsedSecureRequest> {
     const request = createRequest(input, init);
     const protocol = this.requireSupportedEndpoint(request);
-    const value = await decodeChatRequest({ request });
-    const generic = v.safeParse(ChatCompletionRequestSchema, value);
-    if (!generic.success) {
-      throw invalidInput({
-        field: 'request body',
-        reason: 'unsupported_value',
-        expected: 'a JSON inference request with a string model',
-      });
-    }
-    const model = generic.output.model;
-    return { model, request, protocol };
+    const decoded = await decodeChatRequest(
+      { request },
+      this.e2eeEnabled && this.e2eeVersion === 4,
+    );
+    return { decoded, request, protocol };
   }
 
   private requireSupportedEndpoint(request: Request): CompletionProtocol {

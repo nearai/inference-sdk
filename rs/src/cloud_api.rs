@@ -617,16 +617,20 @@ where
         if error.inner().is_syntax() || error.inner().is_eof() {
             return ApiError::InvalidJson { resource };
         }
-        ApiError::InvalidResponse {
-            path: response_error_path(root_path, &error.path().to_string()),
-            expected: "the documented Cloud API response shape".to_owned(),
-            actual: "invalid".to_owned(),
-        }
+        invalid_wire_shape(root_path, error.path())
     })?;
     deserializer
         .end()
         .map_err(|_| ApiError::InvalidJson { resource })?;
     Ok(response)
+}
+
+fn invalid_wire_shape(root_path: &str, path: &serde_path_to_error::Path) -> ApiError {
+    ApiError::InvalidResponse {
+        path: response_error_path(root_path, &path.to_string()),
+        expected: "the documented Cloud API response shape".to_owned(),
+        actual: "invalid".to_owned(),
+    }
 }
 
 fn response_error_path(root_path: &str, nested_path: &str) -> String {
@@ -939,11 +943,8 @@ fn require_signature_field<T>(
 }
 
 pub(crate) fn decode_model_value(value: &serde_json::Value) -> Result<ModelAttestation, ApiError> {
-    let wire = decode_wire_response(
-        &value.to_string(),
-        ApiResource::ModelAttestation,
-        "attestation",
-    )?;
+    let wire = serde_path_to_error::deserialize(value)
+        .map_err(|error| invalid_wire_shape("attestation", error.path()))?;
     map_model_attestation(wire, "attestation")
 }
 

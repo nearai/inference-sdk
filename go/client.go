@@ -313,7 +313,7 @@ func (c *inferenceClient) createSession(ctx context.Context, model string) (*ses
 		if e != nil {
 			return nil, e
 		}
-		verified, e := VerifyDirectModelAttestations(ctx, fetched, opts)
+		verified, e := verifyDirectModelAttestations(ctx, fetched, opts)
 		if e != nil {
 			return nil, e
 		}
@@ -802,15 +802,14 @@ func (c *inferenceClient) verifyRecord(ctx context.Context, id string, r *respon
 	if sig.Kind == "provider_tee" {
 		// The selected-key check above still applies; a different preflight-verified
 		// signer must not satisfy a request routed to the selected key.
-		attestations, e = FindModelAttestationsForSignature(r.session.result.Models, sig)
+		attestations, e = matchingModelAttestations(r.session.result.Models, sig)
 		if e != nil {
 			return VerifiedCompletionResult{}, e
 		}
 	}
 	result := VerifiedCompletionResult{ID: id, CompletionID: id, SignatureKind: sig.Kind, Signature: sig, Attestations: attestations}
 	if !c.api.direct {
-		copy := cloneAttestation(*a)
-		result.Attestation = &copy
+		result.Attestation = a
 	}
 	return result, nil
 }

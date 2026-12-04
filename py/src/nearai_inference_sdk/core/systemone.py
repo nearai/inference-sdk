@@ -17,7 +17,6 @@ from typesafe_sdk import AsyncTypeSafeClient, RetryPolicy
 from ..integrations.httpx2 import _create_httpx2_client
 from ..schemas import (
     CompletionRequestModelSchema,
-    CompletionResponseIdSchema,
     SystemOneResponseSchema,
 )
 from ..types.cloud_api import NO_ALIASING_HEADER
@@ -86,7 +85,7 @@ async def send_system_one(
 async def _capture(
     client: InferenceClient,
     request: httpx.Request,
-    headers: httpx.Headers,
+    request_headers: httpx.Headers,
     *,
     validate_decision: bool = False,
 ) -> tuple[httpx.Response, Callable[[], None]]:
@@ -95,7 +94,6 @@ async def _capture(
         raise _invalid_input('System One requires e2ee=False and ohttp=False')
     # Both entry points merge configured headers exactly once. Native create()
     # also removes headers belonging to the body it replaces.
-    request_headers = httpx.Headers(headers)
     encoding = request_headers.get('content-encoding', '').strip().lower()
     content_type = request_headers.get('content-type', '')
     media_type = content_type.partition(';')[0].strip().lower()
@@ -176,12 +174,9 @@ async def _capture(
                 'api.http_status',
                 {'resource': 'systemone', 'status': response.status_code},
             )
-        try:
-            decision_id = CompletionResponseIdSchema.model_validate(
-                {'id': response.headers.get('x-generation-id')}
-            ).id
-        except ValidationError:
-            raise _invalid_response('System One X-Generation-Id') from None
+        decision_id = response.headers.get('x-generation-id')
+        if not decision_id:
+            raise _invalid_response('System One X-Generation-Id')
         try:
             response_body = await response.aread()
         except httpx.HTTPError as error:

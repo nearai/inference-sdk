@@ -85,6 +85,14 @@ func (c *DirectInferenceClient) VerifyWithOptions(ctx context.Context, model str
 // VerifyDirectModelAttestations checks every instance, even with shared signers.
 // When reports contain TLS fingerprints, the serving report must match the peer.
 func VerifyDirectModelAttestations(ctx context.Context, fetched FetchedModelAttestations, o VerificationOptions) (VerifiedDirectModelAttestations, error) {
+	result, err := verifyDirectModelAttestations(ctx, fetched, o)
+	if err == nil {
+		result.ServingAttestation = cloneAttestation(result.ServingAttestation)
+	}
+	return result, err
+}
+
+func verifyDirectModelAttestations(ctx context.Context, fetched FetchedModelAttestations, o VerificationOptions) (VerifiedDirectModelAttestations, error) {
 	var out VerifiedDirectModelAttestations
 	if len(fetched.Attestations) == 0 || fetched.ServingAttestation == nil {
 		return out, failure("policy.model_attestation_required", nil)
@@ -112,7 +120,6 @@ func VerifyDirectModelAttestations(ctx context.Context, fetched FetchedModelAtte
 	if out.ServingAttestation.SPKIFingerprint != "" && !sameHex(out.ServingAttestation.SPKIFingerprint, fetched.ClientBinding.SPKIFingerprint) {
 		return VerifiedDirectModelAttestations{}, failure("binding.spki_fingerprint_mismatch", nil)
 	}
-	out.ServingAttestation = cloneAttestation(out.ServingAttestation)
 	return out, nil
 }
 
