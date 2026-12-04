@@ -3,9 +3,9 @@ import * as v from 'valibot';
 import {
   ChatCompletionRequestSchema,
   CompletionResponseIdSchema,
+  SystemOneDecisionInputSchema,
   SystemOneResponseSchema,
 } from '../schemas';
-import type { Questions } from '@typesafe-ai/sdk';
 import type { VerifiedCompletionResult } from '../types/inference-client';
 import { ApiError, isApiError, isVerificationError } from '../utils/errors';
 import { NO_ALIASING_HEADER } from './cloud-api';
@@ -93,6 +93,12 @@ export async function captureSystemOne({
     throw invalidInput('a JSON System One request with a non-empty model');
   if ('stream' in result.output)
     throw invalidInput('System One does not support streaming');
+  const decision = validateDecision
+    ? v.safeParse(SystemOneDecisionInputSchema, parsed)
+    : undefined;
+  if (decision && !decision.success)
+    throw invalidInput('a state and named questions with instructions');
+  const questions = decision?.output.questions;
   const session = await getSession(result.output.model);
   request.signal.throwIfAborted();
   removeE2eeHeaders(headers);
@@ -155,10 +161,8 @@ export async function captureSystemOne({
       { cause },
     );
   }
-  if (validateDecision) {
+  if (questions) {
     const { answers } = parseSystemOneResponse(responseBody);
-    // The native TypeSafe client has already validated and serialized these questions.
-    const { questions } = parsed as { questions: Questions };
     for (const [name, question] of Object.entries(questions)) {
       if (!Object.hasOwn(answers, name) || answers[name].type !== question.type)
         throw invalidResponse('System One answers');

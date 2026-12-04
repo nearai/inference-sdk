@@ -238,23 +238,37 @@ async fn systemone_preserves_structured_legend_numbers_and_receipt_bytes() {
 
 #[tokio::test]
 async fn systemone_rejects_bad_evidence_unsupported_modes_and_stream_before_send() {
-    for mode in 0..4 {
+    for mode in [
+        "e2ee",
+        "ohttp",
+        "bad-model",
+        "stream",
+        "no-state",
+        "no-questions",
+        "missing-instructions",
+    ] {
         let (_server, f, mut options) = setup(Fixture {
-            bad_model: mode == 3,
+            bad_model: mode == "bad-model",
             ..Default::default()
         })
         .await;
-        options.e2ee = mode == 0;
-        options.ohttp = mode == 1;
+        options.e2ee = mode == "e2ee";
+        options.ohttp = mode == "ohttp";
         let client = InferenceClient::with_options(options).unwrap();
         let mut request = systemone_request();
-        if mode == 2 {
-            request["stream"] = json!(false);
+        match mode {
+            "stream" => request["stream"] = json!(false),
+            "missing-instructions" => {
+                request["questions"] = json!({"q":{"type":"choice","criteria":{"keep":null}}})
+            }
+            "no-state" => request["state"] = Value::Null,
+            "no-questions" => request["questions"] = json!({}),
+            _ => {}
         }
 
         assert!(client.system_one(&request).await.is_err());
         assert_eq!(f.systemone.load(Ordering::SeqCst), 0);
-        if mode < 3 {
+        if mode != "bad-model" {
             assert_eq!(f.gateway.load(Ordering::SeqCst), 0);
         }
     }

@@ -75,6 +75,8 @@ use nonstreaming JSON with `E2EE` and `OHTTP` off. `SystemOneRequest` accepts
 image `Assets`. Use `SystemOneWithHeaders` for per-call headers.
 [Request and answer types](../systemone.go) · [System One example](../../examples/example-go/gateway/systemone/main.go)
 
+Each question requires `instructions` containing a string, JSON object, or array.
+
 Each requested question must have an answer of the corresponding type before
 the native client retains a receipt. Receipt verification uses the original
 response bytes.
@@ -133,7 +135,8 @@ Signature lookup requires a bearer credential with access to the completion.
 
 Set `ClientOptions.BaseURL` to the model endpoint and call `NewDirectInferenceClient` to get a `*DirectInferenceClient` for direct Chat Completions.
 Call `VerifyResponse(ctx, id)` with the completion ID to verify a response.
-For standalone verification, use `NewDirectAttestationClient`, `VerifyDirectModelAttestations`, and `VerifyDirectModelResponse`.
+Pass model connection and verification settings in `DirectInferenceOptions`. `Verify` returns the serving report and all verified model reports. The receipt’s `Attestations` contains the reports matching its signer.
+For standalone verification, call `FetchModelAttestations(ctx, opts)` on the direct attestation client. `VerifyDirectModelResponse(request, response, signature, attestations)` returns the matching reports.
 [Direct usage and examples](./verification-guide.md#experimental-direct-endpoints)
 
 ## Encryption and transport

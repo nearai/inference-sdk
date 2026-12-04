@@ -286,25 +286,39 @@ func RunIntegrated(ctx context.Context, c Config, direct bool) error {
 // captures exact ciphertext below decryption, and verifies receipts after EOF.
 func RunBare(ctx context.Context, c Config, direct bool) error {
 	opts := nearai.ClientOptions{APIKey: c.Key, BaseURL: c.BaseURL}
-	var api *nearai.AttestationClient
+	var api interface {
+		FetchCompletionSignature(context.Context, string, nearai.SigningAlgo) (nearai.CompletionSignature, error)
+	}
 	var gateway nearai.VerifiedAttestation
-	var err error
+	var modelAttestations []nearai.VerifiedAttestation
+	fetch := nearai.FetchOptions{SigningAlgo: c.Algo}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	defer transport.CloseIdleConnections()
 	if direct {
-		api, err = nearai.NewDirectAttestationClient(opts)
-	} else {
-		api, err = nearai.NewAttestationClient(opts)
-	}
-	if err != nil {
-		return err
-	}
-	if !direct {
-		fetched, err := api.FetchGatewayAttestation(ctx, nearai.FetchOptions{SigningAlgo: c.Algo})
+		directAPI, err := nearai.NewDirectAttestationClient(opts)
 		if err != nil {
 			return err
 		}
-		gateway, err = nearai.VerifyGatewayAttestation(ctx, fetched.Attestation, fetched.ClientBinding, nearai.VerificationOptions{})
+		fetched, err := directAPI.FetchModelAttestations(ctx, fetch)
+		if err != nil {
+			return err
+		}
+		verified, err := nearai.VerifyDirectModelAttestations(ctx, fetched, nearai.VerificationOptions{})
+		if err != nil {
+			return err
+		}
+		api = directAPI
+		modelAttestations = verified.Attestations
+	} else {
+		gatewayAPI, err := nearai.NewAttestationClient(opts)
+		if err != nil {
+			return err
+		}
+		report, err := gatewayAPI.FetchGatewayAttestation(ctx, fetch)
+		if err != nil {
+			return err
+		}
+		gateway, err = nearai.VerifyGatewayAttestation(ctx, report.Attestation, report.ClientBinding, nearai.VerificationOptions{})
 		if err != nil {
 			return err
 		}
@@ -319,23 +333,15 @@ func RunBare(ctx context.Context, c Config, direct bool) error {
 		defer pinned.CloseIdleConnections()
 		transport = pinned
 		opts.HTTPClient = &http.Client{Transport: pinned}
-		api, err = nearai.NewAttestationClient(opts)
+		gatewayAPI, err = nearai.NewAttestationClient(opts)
 		if err != nil {
 			return err
 		}
-	}
-	fetched, err := api.FetchModelAttestations(ctx, c.Model, nearai.FetchOptions{SigningAlgo: c.Algo})
-	if err != nil {
-		return err
-	}
-	var modelAttestations []nearai.VerifiedAttestation
-	if direct {
-		verified, err := nearai.VerifyDirectModelAttestations(ctx, fetched, nearai.VerificationOptions{})
+		api = gatewayAPI
+		fetched, err := gatewayAPI.FetchModelAttestations(ctx, c.Model, fetch)
 		if err != nil {
 			return err
 		}
-		modelAttestations = verified.Attestations
-	} else {
 		if len(fetched.Attestations) == 0 {
 			return fmt.Errorf("Gateway returned no model attestations")
 		}
@@ -419,7 +425,7 @@ func RunBare(ctx context.Context, c Config, direct bool) error {
 			return err
 		}
 		if direct {
-			_, err = nearai.VerifyDirectModelResponse(id, wireRequest, wire.Bytes(), sig, modelAttestations)
+			_, err = nearai.VerifyDirectModelResponse(wireRequest, wire.Bytes(), sig, modelAttestations)
 		} else if sig.Kind == "gateway" {
 			err = nearai.VerifyGatewayResponse(wireRequest, wire.Bytes(), sig, gateway)
 		} else {
@@ -458,32 +464,40 @@ func RunDirectOpenAI(ctx context.Context, c Config) error {
 }
 
 func runChatExample(ctx context.Context, c Config, direct, official bool) error {
-	opts := nearai.InferenceOptions{
-		ClientOptions: nearai.ClientOptions{APIKey: c.Key, BaseURL: c.BaseURL},
-		SigningAlgo:   c.Algo,
-		OHTTP:         c.OHTTP,
-		E2EE:          true,
-	}
+	connection := nearai.ClientOptions{APIKey: c.Key, BaseURL: c.BaseURL}
 	if direct {
-		client, err := nearai.NewDirectInferenceClient(nearai.DirectInferenceOptions{InferenceOptions: opts})
+		client, err := nearai.NewDirectInferenceClient(nearai.DirectInferenceOptions{
+			ClientOptions: connection, SigningAlgo: c.Algo, OHTTP: c.OHTTP, E2EE: true,
+		})
 		if err != nil {
 			return err
 		}
 		defer client.Close()
+		if !official {
+			if _, err := client.Verify(ctx, c.Model); err != nil {
+				return err
+			}
+		}
 		return runChat(ctx, c, direct, official, client, client.Chat.Completions)
 	}
-	client, err := nearai.NewInferenceClient(opts)
+	client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
+		ClientOptions: connection, SigningAlgo: c.Algo, OHTTP: c.OHTTP, E2EE: true,
+	})
 	if err != nil {
 		return err
 	}
 	defer client.Close()
+	if !official {
+		if _, err := client.Verify(ctx, c.Model); err != nil {
+			return err
+		}
+	}
 	return runChat(ctx, c, direct, official, client, client.Chat.Completions)
 }
 
 type chatConnection interface {
 	BaseURL() string
 	HTTPClient() *http.Client
-	Verify(context.Context, string) (nearai.AttestationVerificationResult, error)
 	VerifyResponse(context.Context, string) (nearai.VerifiedCompletionResult, error)
 }
 
@@ -496,8 +510,6 @@ func runChat(ctx context.Context, c Config, direct, official bool, client chatCo
 			option.WithMaxRetries(0),
 		)
 		completions = &ai.Chat.Completions
-	} else if _, err := client.Verify(ctx, c.Model); err != nil {
-		return err
 	}
 	params := openai.ChatCompletionNewParams{
 		Model:               c.Model,

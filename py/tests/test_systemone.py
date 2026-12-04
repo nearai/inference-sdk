@@ -45,6 +45,25 @@ async def test_invalid_decision_has_no_receipt(monkeypatch, fault):
     assert gateway.signature_requests == 0
 
 
+@pytest.mark.parametrize(
+    'extra_body',
+    [
+        {'state': None},
+        {'questions': {}},
+        {'questions': {'q': {'type': 'box', 'instructions': None}}},
+        {'questions': {'q': {'type': 'choice', 'criteria': {'keep': None}}}},
+    ],
+)
+async def test_invalid_final_request_is_rejected_before_send(monkeypatch, extra_body):
+    gateway = DecisionGateway()
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        with pytest.raises(ApiError) as failed:
+            await client.system_one(**REQUEST, extra_body=extra_body)
+        assert failed.value.failure.code == 'api.invalid_input'
+    assert not gateway.requests
+
+
 async def test_failed_custom_decision_model_has_no_receipt(monkeypatch):
     class CustomDecision(BaseModel):
         required_custom_field: str

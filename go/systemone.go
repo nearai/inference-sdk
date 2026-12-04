@@ -211,6 +211,14 @@ func decodeSystemOneResponse(body []byte) (SystemOneResponse, error) {
 	return response, nil
 }
 
+func isSystemOneContent(value any) bool {
+	switch value.(type) {
+	case string, map[string]any, []any:
+		return true
+	}
+	return false
+}
+
 // SystemOne sends a decision request and returns its answers and receipt ID.
 func (c *InferenceClient) SystemOne(ctx context.Context, request any) (SystemOneDecision, error) {
 	return c.SystemOneWithHeaders(ctx, request, nil)
@@ -245,6 +253,18 @@ func (c *InferenceClient) sendSystemOne(ctx context.Context, request any, header
 	_, stream := parsed["stream"]
 	if !ok || model == "" || stream {
 		return SystemOneResponse{}, "", detail("api.invalid_input", "resource", "systemone")
+	}
+	questions, _ := parsed["questions"].(map[string]any)
+	if validateQuestions {
+		if !isSystemOneContent(parsed["state"]) || len(questions) == 0 {
+			return SystemOneResponse{}, "", detail("api.invalid_input", "expected", "a state and at least one question")
+		}
+		for _, question := range questions {
+			fields, _ := question.(map[string]any)
+			if _, ok := fields["type"].(string); !ok || !isSystemOneContent(fields["instructions"]) {
+				return SystemOneResponse{}, "", detail("api.invalid_input", "expected", "named questions with a type and instructions")
+			}
+		}
 	}
 	s, err := c.getSession(ctx, model)
 	if err != nil {
@@ -309,7 +329,6 @@ func (c *InferenceClient) sendSystemOne(ctx context.Context, request any, header
 		return SystemOneResponse{}, "", err
 	}
 	if validateQuestions {
-		questions, _ := parsed["questions"].(map[string]any)
 		for name, question := range questions {
 			fields, _ := question.(map[string]any)
 			if answer, ok := data.Answers[name]; !ok || answer.Type != fields["type"] {

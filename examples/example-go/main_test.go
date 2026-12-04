@@ -186,7 +186,7 @@ func testOpenAIClientIntegration(t *testing.T, direct bool, protocol string, alg
 	if direct {
 		// These adapter fixtures are plaintext; E2EE has dedicated SDK coverage.
 		c, e = nearai.NewDirectInferenceClient(nearai.DirectInferenceOptions{
-			InferenceOptions: opts,
+			ClientOptions: opts.ClientOptions, SigningAlgo: algo, ModelVerification: opts.ModelVerification,
 		})
 	} else {
 		c, e = nearai.NewInferenceClient(opts)

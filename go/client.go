@@ -14,6 +14,7 @@ import (
 
 type session struct {
 	result    AttestationVerificationResult
+	direct    *VerifiedDirectModelAttestations
 	selected  *VerifiedAttestation
 	api       *AttestationClient
 	transport http.RoundTripper
@@ -193,19 +194,24 @@ func cloneResult(r AttestationVerificationResult) AttestationVerificationResult 
 		v := cloneAttestation(*r.Gateway)
 		r.Gateway = &v
 	}
-	r.Models = append([]VerifiedAttestation(nil), r.Models...)
-	for i := range r.Models {
-		r.Models[i] = cloneAttestation(r.Models[i])
-	}
+	r.Models = cloneAttestations(r.Models)
 	return r
 }
 
-func (c *inferenceClient) Verify(ctx context.Context, model string) (AttestationVerificationResult, error) {
+func cloneAttestations(items []VerifiedAttestation) []VerifiedAttestation {
+	out := append([]VerifiedAttestation(nil), items...)
+	for i := range out {
+		out[i] = cloneAttestation(out[i])
+	}
+	return out
+}
+
+func (c *InferenceClient) Verify(ctx context.Context, model string) (AttestationVerificationResult, error) {
 	return c.VerifyWithOptions(ctx, model, VerifyOptions{})
 }
 
 // VerifyWithOptions verifies a model's deployment with the requested cache behavior.
-func (c *inferenceClient) VerifyWithOptions(ctx context.Context, model string, options VerifyOptions) (AttestationVerificationResult, error) {
+func (c *InferenceClient) VerifyWithOptions(ctx context.Context, model string, options VerifyOptions) (AttestationVerificationResult, error) {
 	s, e := c.getSessionWithOptions(ctx, model, options)
 	if e != nil {
 		return AttestationVerificationResult{}, e
@@ -288,9 +294,6 @@ func (c *inferenceClient) createSession(ctx context.Context, model string) (*ses
 			return o.DeploymentPolicy(ctx, model, d)
 		}
 	}
-	var fetchedModelAttestations FetchedModelAttestations
-	var ohttp *OHTTPAttestation
-	var ohttpSigner SigningIdentity
 	configureOHTTP := func(attestation *OHTTPAttestation, signer SigningIdentity) error {
 		if !o.OHTTP {
 			return nil
@@ -306,12 +309,19 @@ func (c *inferenceClient) createSession(ctx context.Context, model string) (*ses
 		return e
 	}
 	if c.api.direct {
-		var e error
-		fetchedModelAttestations, e = c.api.FetchModelAttestations(ctx, model, FetchOptions{SigningAlgo: o.SigningAlgo})
+		fetched, e := c.api.FetchModelAttestations(ctx, model, FetchOptions{SigningAlgo: o.SigningAlgo})
 		if e != nil {
 			return nil, e
 		}
-		ohttp = fetchedModelAttestations.OHTTPAttestation
+		verified, e := VerifyDirectModelAttestations(ctx, fetched, opts)
+		if e != nil {
+			return nil, e
+		}
+		s.direct = &verified
+		s.result.Models = verified.Attestations
+		if e := configureOHTTP(fetched.OHTTPAttestation, verified.ServingAttestation.Signer); e != nil {
+			return nil, e
+		}
 	} else {
 		fetched, e := c.api.FetchGatewayAttestation(ctx, FetchOptions{SigningAlgo: o.SigningAlgo, DisableTLSBinding: o.DisableTLSBinding})
 		if e != nil {
@@ -369,53 +379,38 @@ func (c *inferenceClient) createSession(ctx context.Context, model string) (*ses
 			return nil, e
 		}
 		if metadata.ProviderType == "vllm" && metadata.AttestationSupported {
-			fetchedModelAttestations, e = s.api.FetchModelAttestations(ctx, model, FetchOptions{SigningAlgo: o.SigningAlgo})
+			fetchedModelAttestations, e := s.api.FetchModelAttestations(ctx, model, FetchOptions{SigningAlgo: o.SigningAlgo})
 			if e != nil {
 				return nil, e
 			}
 			if len(fetchedModelAttestations.Attestations) == 0 {
 				return nil, failure("policy.model_attestation_required", nil)
 			}
+			for _, report := range fetchedModelAttestations.Attestations {
+				modelReport, e := VerifyModelAttestation(ctx, report, fetchedModelAttestations.ClientBinding, opts)
+				if e != nil {
+					return nil, e
+				}
+				s.result.Models = append(s.result.Models, modelReport)
+			}
 		} else if o.E2EE || o.DeploymentPolicy != nil || opts.DeploymentVerifier != nil || opts.Policy.AcceptedTCBStatuses != nil || opts.Policy.RequireGPUEvidence {
 			return nil, failure("policy.model_attestation_required", nil)
 		}
 	}
-	for _, report := range fetchedModelAttestations.Attestations {
-		var verified VerifiedAttestation
-		var e error
-		if c.api.direct {
-			verified, e = VerifyDirectModelAttestation(ctx, report, fetchedModelAttestations.ClientBinding, opts)
-		} else {
-			verified, e = VerifyModelAttestation(ctx, report, fetchedModelAttestations.ClientBinding, opts)
+	for i := range s.result.Models {
+		candidate := &s.result.Models[i]
+		if candidate.Signer.SigningAlgo != o.SigningAlgo || candidate.SigningPublicKey == "" {
+			continue
 		}
-		if e != nil {
-			return nil, e
+		if s.direct != nil && o.OHTTP && (candidate.Signer.SigningAlgo != s.direct.ServingAttestation.Signer.SigningAlgo || !sameHex(candidate.Signer.SigningAddress, s.direct.ServingAttestation.Signer.SigningAddress)) {
+			continue
 		}
-		s.result.Models = append(s.result.Models, verified)
-		if c.api.direct && fetchedModelAttestations.ServingAttestation != nil && sameAttestation(report, *fetchedModelAttestations.ServingAttestation) {
-			ohttpSigner = verified.Signer
-		}
-		if s.selected == nil &&
-			verified.Signer.SigningAlgo == o.SigningAlgo &&
-			verified.SigningPublicKey != "" &&
-			(!c.api.direct || !o.OHTTP ||
-				(fetchedModelAttestations.ServingAttestation != nil &&
-					verified.Signer.SigningAlgo == fetchedModelAttestations.ServingAttestation.Signer.SigningAlgo &&
-					sameHex(verified.Signer.SigningAddress, fetchedModelAttestations.ServingAttestation.Signer.SigningAddress))) {
-			copy := verified
-			s.selected = &copy
-		}
+		s.selected = candidate
+		break
 	}
+
 	if len(s.result.Models) > 0 && s.selected == nil {
 		return nil, failure("e2ee.model_public_key_required", nil)
-	}
-	if c.api.direct && len(s.result.Models) == 0 {
-		return nil, failure("policy.model_attestation_required", nil)
-	}
-	if c.api.direct {
-		if e := configureOHTTP(ohttp, ohttpSigner); e != nil {
-			return nil, e
-		}
 	}
 	s.result.VerifiedAt = time.Now()
 	return s, nil
@@ -769,7 +764,7 @@ func (c *inferenceClient) VerifyResponse(ctx context.Context, id string) (Verifi
 			a := cloneAttestation(*result.Attestation)
 			result.Attestation = &a
 		}
-		result.Attestations = cloneResult(AttestationVerificationResult{Models: result.Attestations}).Models
+		result.Attestations = cloneAttestations(result.Attestations)
 		return result, p.err
 	}
 }
@@ -803,9 +798,6 @@ func (c *inferenceClient) verifyRecord(ctx context.Context, id string, r *respon
 	if e != nil {
 		return VerifiedCompletionResult{}, e
 	}
-	if c.api.direct {
-		return VerifyDirectModelResponse(id, r.request, r.response, sig, r.session.result.Models)
-	}
 	var attestations []VerifiedAttestation
 	if sig.Kind == "provider_tee" {
 		// The selected-key check above still applies; a different preflight-verified
@@ -815,6 +807,10 @@ func (c *inferenceClient) verifyRecord(ctx context.Context, id string, r *respon
 			return VerifiedCompletionResult{}, e
 		}
 	}
-	copy := *a
-	return VerifiedCompletionResult{ID: id, CompletionID: id, SignatureKind: sig.Kind, Signature: sig, Attestation: &copy, Attestations: attestations}, nil
+	result := VerifiedCompletionResult{ID: id, CompletionID: id, SignatureKind: sig.Kind, Signature: sig, Attestations: attestations}
+	if !c.api.direct {
+		copy := cloneAttestation(*a)
+		result.Attestation = &copy
+	}
+	return result, nil
 }

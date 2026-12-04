@@ -130,13 +130,11 @@ pub enum VerifiedCompletionAttestation {
 pub struct VerifiedCompletionResult {
     pub id: String,
     pub signature: CompletionSignature,
-    /// Gateway or Direct evidence, or the deprecated single-model representative.
-    /// For model receipts from a Gateway client, use [`Self::attestations`].
-    /// Gateway-signed receipts and Direct clients continue to use this field.
+    /// Gateway evidence or the deprecated single-model representative.
+    /// For model receipts, use [`Self::attestations`].
     pub attestation: VerifiedCompletionAttestation,
     /// Every verified Gateway model report sharing this response's signer.
-    /// Empty for Gateway-signed receipts and Direct clients, whose reports remain
-    /// in `VerifiedCompletionAttestation::Direct`.
+    /// Empty for Gateway-signed receipts.
     pub attestations: Vec<VerifiedModelAttestation>,
 }
 impl VerifiedCompletionResult {
@@ -286,7 +284,7 @@ impl InferenceClient {
         self.session_with_options(model, VerifyOptions::default())
             .await
     }
-    async fn session_with_options(
+    pub(crate) async fn session_with_options(
         &self,
         model: &str,
         verify_options: VerifyOptions,
@@ -415,6 +413,28 @@ impl InferenceClient {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| input("model", "missing model"))?;
+        let questions = if validate_questions {
+            let is_content =
+                |v: &Value| matches!(v, Value::String(_) | Value::Object(_) | Value::Array(_));
+            let questions = value["questions"]
+                .as_object()
+                .filter(|q| !q.is_empty())
+                .ok_or_else(|| input("systemone.questions", "expected named questions"))?;
+            if !is_content(&value["state"])
+                || !questions
+                    .values()
+                    .all(|q| q["type"].is_string() && is_content(&q["instructions"]))
+            {
+                return Err(input(
+                    "systemone",
+                    "expected a state and named questions with instructions",
+                )
+                .into());
+            }
+            Some(questions)
+        } else {
+            None
+        };
         let mut owned = options.headers.clone();
         owned.extend(headers);
         for name in ["authorization", "api-key"] {
@@ -489,18 +509,16 @@ impl InferenceClient {
             bytes.extend_from_slice(&chunk);
         }
         let data = crate::systemone::decode_response(&bytes)?;
-        if validate_questions {
-            if let Some(questions) = value["questions"].as_object() {
-                for (name, question) in questions {
-                    let kind = data.answers.get(name).map(crate::SystemOneAnswer::kind);
-                    if kind.is_none() || kind != question["type"].as_str() {
-                        return Err(ApiError::InvalidResponse {
-                            path: "systemone.answers".into(),
-                            expected: "an answer of the requested type for each question".into(),
-                            actual: "missing or mismatched answer".into(),
-                        }
-                        .into());
+        if let Some(questions) = questions {
+            for (name, question) in questions {
+                let kind = data.answers.get(name).map(crate::SystemOneAnswer::kind);
+                if kind.is_none() || kind != question["type"].as_str() {
+                    return Err(ApiError::InvalidResponse {
+                        path: "systemone.answers".into(),
+                        expected: "an answer of the requested type for each question".into(),
+                        actual: "missing or mismatched answer".into(),
                     }
+                    .into());
                 }
             }
         }

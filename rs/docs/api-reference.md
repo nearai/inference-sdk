@@ -77,6 +77,8 @@ named `noul`, `choice`, `score`, or `box` questions, and optional image `assets`
 Use `system_one_with_headers` for per-call headers.
 [Request and answer types](../src/systemone.rs) · [System One example](../../examples/example-rs/src/gateway/systemone.rs)
 
+Each question requires `instructions` containing a string, JSON object, or array.
+
 Each requested question must have an answer of the corresponding type before
 the native client retains a receipt. Receipt verification uses the original
 response bytes.
@@ -135,6 +137,7 @@ Signature lookup requires a bearer credential with access to the completion.
 
 Pass the model endpoint to `DirectInferenceClient::new` to send Chat Completions directly.
 Call `verify_response(id)` with the completion ID to verify a response.
+Supply an explicit model URL with either constructor. `verify` returns the serving report and verified model reports. `verify_response` returns a `VerifiedDirectCompletionResult` with matching reports in `attestations`.
 For standalone verification, use `DirectAttestationClient`, `verify_direct_model_attestations`, and `verify_direct_model_response`.
 [Direct usage and examples](./verification-guide.md#experimental-direct-endpoints)
 

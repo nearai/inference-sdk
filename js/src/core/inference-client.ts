@@ -306,8 +306,11 @@ export abstract class VerifiedInferenceClientBase<
   }
 
   /** Verify the required deployment attestations before sending a prompt. */
-  async verify(model: string): Promise<AttestationResult> {
-    const session = await this.startVerification(model);
+  async verify(
+    model: string,
+    { forceRefresh = false }: VerifyOptions = {},
+  ): Promise<AttestationResult> {
+    const session = await this.startVerification(model, forceRefresh);
     return session.attestationResult;
   }
 
@@ -789,14 +792,6 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   readonly responses: InferenceResponses;
   readonly messages: InferenceMessages;
   private readonly typesafe: TypeSafeClient;
-
-  override async verify(
-    model: string,
-    { forceRefresh = false }: VerifyOptions = {},
-  ): Promise<AttestationVerificationResult> {
-    const session = await this.startVerification(model, forceRefresh);
-    return session.attestationResult;
-  }
 
   /** Send a TypeSafe decision request and verify its decisionId with verifyResponse(). */
   systemOne<const Q extends Questions>(

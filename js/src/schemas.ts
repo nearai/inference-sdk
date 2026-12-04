@@ -116,6 +116,16 @@ const SystemOneContentSchema = v.union([
   NonArrayObjectSchema,
   v.array(v.unknown()),
 ]);
+export const SystemOneDecisionInputSchema = objectSchema({
+  state: SystemOneContentSchema,
+  questions: v.pipe(
+    dictionarySchema(
+      objectSchema({ type: v.string(), instructions: SystemOneContentSchema }),
+    ),
+    v.check((questions) => Object.keys(questions).length > 0),
+  ),
+});
+
 const ProbabilitySchema = v.pipe(v.number(), v.minValue(0), v.maxValue(1));
 const ProbabilitiesSchema = dictionarySchema(ProbabilitySchema);
 const TokenCountSchema = v.nullable(

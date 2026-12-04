@@ -41,6 +41,18 @@ pub struct DirectAttestationVerificationResult {
     pub spki_fingerprints: Vec<String>,
     pub verified_at: u64,
 }
+/// Verified receipt and every direct model report matching its signer.
+#[derive(Clone, Debug)]
+pub struct VerifiedDirectCompletionResult {
+    pub id: String,
+    pub signature: CompletionSignature,
+    pub attestations: Vec<VerifiedDirectModelAttestation>,
+}
+impl VerifiedDirectCompletionResult {
+    pub fn signature_kind(&self) -> CompletionSignatureKind {
+        self.signature.kind
+    }
+}
 #[derive(Clone)]
 pub struct DirectAttestationClient {
     api: AttestationClient,
@@ -312,7 +324,11 @@ pub struct DirectInferenceClientOptions {
 }
 impl Default for DirectInferenceClientOptions {
     fn default() -> Self {
-        InferenceClientOptions::default().into()
+        InferenceClientOptions {
+            base_url: String::new(),
+            ..Default::default()
+        }
+        .into()
     }
 }
 impl From<InferenceClientOptions> for DirectInferenceClientOptions {
@@ -371,8 +387,17 @@ impl DirectInferenceClient {
         &self,
         model: &str,
     ) -> Result<DirectAttestationVerificationResult, InferenceError> {
+        self.verify_with_options(model, VerifyOptions::default())
+            .await
+    }
+    /// Refresh cached model evidence when requested, as on the Gateway client.
+    pub async fn verify_with_options(
+        &self,
+        model: &str,
+        options: VerifyOptions,
+    ) -> Result<DirectAttestationVerificationResult, InferenceError> {
         self.client
-            .session(model)
+            .session_with_options(model, options)
             .await?
             .direct
             .clone()
@@ -414,8 +439,16 @@ impl DirectInferenceClient {
     pub async fn verify_response(
         &self,
         id: &str,
-    ) -> Result<VerifiedCompletionResult, InferenceError> {
-        self.client.verify_response(id).await
+    ) -> Result<VerifiedDirectCompletionResult, InferenceError> {
+        let receipt = self.client.verify_response(id).await?;
+        let VerifiedCompletionAttestation::Direct(attestations) = receipt.attestation else {
+            return Err(input("client", "expected direct receipt").into());
+        };
+        Ok(VerifiedDirectCompletionResult {
+            id: receipt.id,
+            signature: receipt.signature,
+            attestations,
+        })
     }
 }
 pub(crate) async fn create_session(

@@ -32,10 +32,6 @@ type AttestationClient struct {
 
 func NewAttestationClient(o ClientOptions) (*AttestationClient, error) { return newAPIClient(o, false) }
 
-func NewDirectAttestationClient(o ClientOptions) (*AttestationClient, error) {
-	return newAPIClient(o, true)
-}
-
 func newAPIClient(o ClientOptions, direct bool) (*AttestationClient, error) {
 	if o.BaseURL == "" {
 		if direct {

@@ -130,6 +130,19 @@ async def _capture(
         ) from cause
     if 'stream' in parsed:
         raise _invalid_input('System One does not support streaming')
+    questions = parsed.get('questions')
+    if validate_decision and (
+        not isinstance(parsed.get('state'), (str, dict, list))
+        or not isinstance(questions, dict)
+        or not questions
+        or not all(
+            isinstance(q, dict)
+            and isinstance(q.get('type'), str)
+            and isinstance(q.get('instructions'), (str, dict, list))
+            for q in questions.values()
+        )
+    ):
+        raise _invalid_input('a state and named questions with instructions')
     remove_e2ee_headers(request_headers)
     for name in ('content-length', 'transfer-encoding', 'trailer'):
         request_headers.pop(name, None)

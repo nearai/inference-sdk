@@ -331,7 +331,7 @@ func TestSystemOneSharesChatSession(t *testing.T) {
 }
 
 func TestSystemOneFailuresAndUnsupportedRequests(t *testing.T) {
-	for _, mode := range []string{"429", "503", "truncated", "invalid", "non-json", "probability", "missing-answer", "id", "tamper", "signer", "bad-model", "missing-key", "e2ee", "ohttp", "stream", "direct"} {
+	for _, mode := range []string{"429", "503", "truncated", "invalid", "non-json", "probability", "missing-answer", "id", "tamper", "signer", "bad-model", "missing-key", "e2ee", "ohttp", "stream", "direct", "no-state", "no-questions", "missing-instructions"} {
 		t.Run(mode, func(t *testing.T) {
 			c, f := systemOneClient(t, true, Ed25519, func(f *systemOneCloud, o *InferenceOptions) {
 				switch mode {
@@ -366,6 +366,15 @@ func TestSystemOneFailuresAndUnsupportedRequests(t *testing.T) {
 				}
 			})
 			request := systemOneRequest().(map[string]any)
+			if mode == "missing-instructions" {
+				request["questions"] = map[string]any{"q": map[string]any{"type": "choice", "criteria": map[string]any{"keep": nil}}}
+			}
+			if mode == "no-state" {
+				delete(request, "state")
+			}
+			if mode == "no-questions" {
+				request["questions"] = map[string]any{}
+			}
 			if mode == "stream" {
 				request["stream"] = false
 			}
@@ -403,7 +412,7 @@ func TestSystemOneFailuresAndUnsupportedRequests(t *testing.T) {
 				}
 			}
 			want := int32(1)
-			if mode == "bad-model" || mode == "missing-key" || mode == "e2ee" || mode == "ohttp" || mode == "stream" || mode == "direct" {
+			if mode == "bad-model" || mode == "missing-key" || mode == "e2ee" || mode == "ohttp" || mode == "stream" || mode == "direct" || mode == "no-state" || mode == "no-questions" || mode == "missing-instructions" {
 				want = 0
 			}
 			if f.calls.Load() != want {

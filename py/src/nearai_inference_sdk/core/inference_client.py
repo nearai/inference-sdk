@@ -297,10 +297,11 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                 record.expiry.cancel()
         self._responses.clear()
 
-    async def verify(self, model: str) -> AttestationResult:
-        """Verify the required deployment attestations before sending a prompt."""
-
-        session = await self._start_verification(model)
+    async def verify(
+        self, model: str, *, force_refresh: bool = False
+    ) -> AttestationResult:
+        """Verify this model's deployment, optionally refreshing its cached session."""
+        session = await self._start_verification(model, force_refresh=force_refresh)
         return session.attestation_result
 
     async def send(self, request: httpx.Request) -> httpx.Response:
@@ -788,13 +789,6 @@ class InferenceClient(
                 else response_model,
                 **options,
             )
-
-    async def verify(
-        self, model: str, *, force_refresh: bool = False
-    ) -> AttestationVerificationResult:
-        """Verify this model's deployment, optionally refreshing its cached session."""
-        session = await self._start_verification(model, force_refresh=force_refresh)
-        return session.attestation_result
 
     async def aclose(self) -> None:
         await self._anthropic.close()

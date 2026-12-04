@@ -48,6 +48,27 @@ describe('systemone decisions', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  test.each([{}, { instructions: null }])(
+    'rejects missing or null instructions before sending',
+    async (fields) => {
+      const fixture = decisionGateway();
+      jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+      const client = new InferenceClient({
+        ...inferenceClientOptions(fixture.gateway),
+        e2ee: false,
+      });
+      await expect(
+        client.systemOne({
+          ...officialRequest,
+          questions: {
+            q: { type: 'choice', ...fields, criteria: { keep: null } },
+          },
+        }),
+      ).rejects.toMatchObject({ failure: { code: 'api.invalid_input' } });
+      expect(fixture.requests).toHaveLength(0);
+    },
+  );
+
   test('preserves the official status error for a rate-limited decision', async () => {
     const fixture = decisionGateway({ status: 429 });
     jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);

@@ -86,17 +86,19 @@ func testDirectRoute(t *testing.T, ohttp, sharedSigner bool) {
 	calls := 0
 	check := func(context.Context, MeasuredDeployment) error { calls++; return nil }
 	client, e := NewDirectInferenceClient(DirectInferenceOptions{
-		InferenceOptions: InferenceOptions{
-			ClientOptions:     ClientOptions{BaseURL: server.URL + "/v1"},
-			E2EE:              true,
-			OHTTP:             ohttp,
-			ModelVerification: VerificationOptions{QuoteVerifier: fakeQuote, DeploymentVerifier: check},
-		},
+		ClientOptions:     ClientOptions{BaseURL: server.URL + "/v1"},
+		E2EE:              true,
+		OHTTP:             ohttp,
+		ModelVerification: VerificationOptions{QuoteVerifier: fakeQuote, DeploymentVerifier: check},
 	})
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer client.Close()
+	preflight, e := client.Verify(context.Background(), "canonical/model")
+	if e != nil || preflight.ServingAttestation.InstanceID != "serving" || len(preflight.Attestations) != 2 || preflight.VerifiedAt.IsZero() {
+		t.Fatalf("unexpected direct preflight: %+v, %v", preflight, e)
+	}
 	session, e := client.getSession(context.Background(), "canonical/model")
 	if e != nil {
 		t.Fatal(e)
@@ -126,15 +128,12 @@ func TestDirectSharedSignerDoesNotAttributeInstance(t *testing.T) {
 	text := "canonical/model:" + hashText(request) + ":" + hashText(response)
 	sig := CompletionSignature{"provider_tee", text, hex.EncodeToString(ed25519.Sign(priv, []byte(text))), a.Signer}
 	items := []VerifiedAttestation{{Signer: a.Signer, InstanceID: "one"}, {Signer: a.Signer, InstanceID: "two"}}
-	result, e := VerifyDirectModelResponse("chat", request, response, sig, items)
+	reports, e := VerifyDirectModelResponse(request, response, sig, items)
 	if e != nil {
 		t.Fatal(e)
 	}
-	if result.ID != "chat" || result.CompletionID != result.ID {
-		t.Fatal("receipt ID alias mismatch")
-	}
-	if result.Attestation != nil || len(result.Attestations) != 2 {
-		t.Fatal("ambiguous instance attribution")
+	if len(reports) != 2 || reports[0].InstanceID != "one" || reports[1].InstanceID != "two" {
+		t.Fatal("expected both reports sharing the signer")
 	}
 }
 
@@ -149,10 +148,10 @@ func TestDirectClientE2EEIsOptIn(t *testing.T) {
 			f.tee, f.direct, f.encrypt = true, true, e2ee
 			server := httptest.NewServer(f)
 			defer server.Close()
-			opts := DirectInferenceOptions{InferenceOptions: InferenceOptions{
+			opts := DirectInferenceOptions{
 				ClientOptions:     ClientOptions{APIKey: "test", BaseURL: server.URL + "/v1"},
 				ModelVerification: VerificationOptions{QuoteVerifier: fakeQuote},
-			}}
+			}
 			if e2ee {
 				opts.E2EE = true
 			}

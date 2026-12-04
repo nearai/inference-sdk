@@ -254,7 +254,7 @@ func TestDirectManagerEvidenceOnlyComesFromEnvelope(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	result, e := client.FetchModelAttestations(context.Background(), "test", FetchOptions{})
+	result, e := client.FetchModelAttestations(context.Background(), FetchOptions{})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -292,7 +292,7 @@ func TestDirectDiscardsMalformedNestedManagerEvidenceBeforeDecoding(t *testing.T
 				if err != nil {
 					t.Fatal(err)
 				}
-				result, err := client.FetchModelAttestations(context.Background(), "test", FetchOptions{})
+				result, err := client.FetchModelAttestations(context.Background(), FetchOptions{})
 				if envelope == "invalid" {
 					requireCode(t, err, "api.invalid_response")
 					return
