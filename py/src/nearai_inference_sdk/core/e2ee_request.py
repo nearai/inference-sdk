@@ -383,6 +383,7 @@ def remove_e2ee_headers(headers: httpx.Headers) -> None:
         'x-client-pub-key',
         'x-model-pub-key',
         'x-encryption-version',
+        'x-key-mode',
         'x-encrypt-all-fields',
     ):
         headers.pop(name, None)

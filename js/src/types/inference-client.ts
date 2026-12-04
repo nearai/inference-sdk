@@ -98,6 +98,8 @@ export type InferenceClientCommonOptions = {
    * Defaults to `4`.
    */
   readonly e2eeVersion?: E2eeVersion;
+  /** Request an attested process-scoped model key through the Gateway (v4 Ed25519 only). */
+  readonly modelKeyMode?: 'ephemeral';
   /**
    * Optional caller-owned allowlist for authenticated model measurements.
    * It receives the model passed to verify() or named by each Chat or

@@ -1,3 +1,4 @@
+import { Buffer } from 'buffer';
 import * as v from 'valibot';
 import { ChatCompletionRequestSchema } from '../schemas';
 import type {
@@ -19,6 +20,7 @@ import {
 import { NO_ALIASING_HEADER } from './cloud-api';
 import {
   buildE2eeRequestAad,
+  canonicalE2eePublicKey,
   createE2eeClientKeyPair,
   type E2eeClientKeyPair,
 } from './e2ee';
@@ -62,6 +64,7 @@ export async function prepareE2eeChatRequest({
   request,
   modelKey,
   version = 4,
+  keyMode,
 }: PrepareE2eeChatRequestParams): Promise<PreparedE2eeChatRequest> {
   if (version !== 3 && version !== 4) {
     throw invalidInput({
@@ -71,10 +74,18 @@ export async function prepareE2eeChatRequest({
       actual: String(version),
     });
   }
+  if (keyMode !== undefined && version !== 4) {
+    throw invalidInput({
+      field: 'keyMode',
+      reason: 'unsupported_value',
+      expected: 'ephemeral with E2EE v4',
+    });
+  }
   if (version === 4) {
     return prepareE2eeV4Request({
       request,
       modelKey,
+      ...(keyMode === undefined ? {} : { keyMode }),
       endpointPath: '/v1/chat/completions',
     });
   }
@@ -134,6 +145,7 @@ export async function prepareE2eeV4Request({
   request,
   modelKey,
   endpointPath,
+  keyMode,
 }: PrepareE2eeV4RequestParams): Promise<PreparedE2eeChatRequest> {
   request.signal.throwIfAborted();
   if (request.method !== 'POST') {
@@ -147,6 +159,16 @@ export async function prepareE2eeV4Request({
   const resolvedPath = resolveV4EndpointPath(
     endpointPath === undefined ? request.url : endpointPath,
   );
+  if (
+    keyMode !== undefined &&
+    (keyMode !== 'ephemeral' || resolvedPath !== '/v1/chat/completions')
+  ) {
+    throw invalidInput({
+      field: 'keyMode',
+      reason: 'unsupported_value',
+      expected: 'ephemeral with v4 Chat Completions',
+    });
+  }
   const { rawBytes, value } = await readV4RequestJson({ request });
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw invalidInput({
@@ -170,8 +192,19 @@ export async function prepareE2eeV4Request({
   removeE2eeHeaders(headers);
   headers.set('x-signing-algo', modelKey.signingAlgo);
   headers.set('x-client-pub-key', clientKeyPair.publicKey);
-  headers.set('x-model-pub-key', modelKey.publicKey);
   headers.set('x-encryption-version', '4');
+  if (keyMode === 'ephemeral') {
+    const canonicalKey = canonicalE2eePublicKey(modelKey);
+    // The routing pin uses X || Y without the SEC1 format byte for ECDSA.
+    const pinnedKey =
+      modelKey.signingAlgo === 'ecdsa'
+        ? canonicalKey.subarray(1)
+        : canonicalKey;
+    headers.set('x-model-pub-key', Buffer.from(pinnedKey).toString('hex'));
+    headers.set('x-key-mode', keyMode);
+  } else {
+    headers.set('x-model-pub-key', modelKey.publicKey);
+  }
   headers.set(NO_ALIASING_HEADER, 'true');
 
   return {
@@ -418,6 +451,7 @@ export function isServerSentEventContentType(
 }
 
 export function removeE2eeHeaders(headers: Headers): void {
+  headers.delete('x-key-mode');
   headers.delete('x-signing-algo');
   headers.delete('x-client-pub-key');
   headers.delete('x-model-pub-key');

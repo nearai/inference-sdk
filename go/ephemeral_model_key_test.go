@@ -1,0 +1,175 @@
+package nearai
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"sync/atomic"
+	"testing"
+)
+
+func TestEphemeralModelKeyBinding(t *testing.T) {
+	payload, err := os.ReadFile("../test-fixtures/ephemeral-model-key.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Model, Signer, Nonce string
+		ReportData           string `json:"report_data"`
+		ECDSAPublicKey       string `json:"ecdsa_public_key"`
+		ECDSAReportData      string `json:"ecdsa_report_data"`
+	}
+	if err := json.Unmarshal(payload, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	signer, err := hex.DecodeString(fixture.Signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, err := hex.DecodeString(fixture.ReportData)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := ephemeralModelBinding(signer, fixture.Model, Ed25519)
+	if !bytes.Equal(got[:], expected[:32]) {
+		t.Fatal("report does not match the proxy binding")
+	}
+	if got == ephemeralModelBinding(signer, "different-model", Ed25519) ||
+		got == ephemeralModelBinding(bytes.Repeat([]byte{0x11}, 32), fixture.Model, Ed25519) ||
+		bytes.Equal(got[:], signer) {
+		t.Fatal("unexpected binding match")
+	}
+
+	key, err := hex.DecodeString(fixture.ECDSAPublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = ephemeralModelBinding(key, fixture.Model, ECDSA)
+	if hex.EncodeToString(got[:])+fixture.Nonce != fixture.ECDSAReportData {
+		t.Fatal("ECDSA report does not match the proxy binding")
+	}
+	if got == ephemeralModelBinding(key, fixture.Model, Ed25519) ||
+		got == ephemeralModelBinding(bytes.Repeat([]byte{0x11}, 64), fixture.Model, ECDSA) {
+		t.Fatal("unexpected ECDSA binding match")
+	}
+}
+
+func TestEphemeralModeRequiresGatewayV4(t *testing.T) {
+	for _, options := range []InferenceOptions{
+		{E2EE: true, E2EEVersion: E2EEVersion3, ModelKeyMode: "ephemeral"},
+		{E2EEVersion: E2EEVersion4, ModelKeyMode: "ephemeral"},
+	} {
+		if _, err := NewInferenceClient(options); err == nil {
+			t.Fatal("invalid ephemeral configuration was accepted")
+		}
+	}
+}
+
+func TestFetchAndVerifyEphemeralModelAttestation(t *testing.T) {
+	for _, algo := range []SigningAlgo{Ed25519, ECDSA} {
+		t.Run(string(algo), func(t *testing.T) {
+			testFetchAndVerifyEphemeralModelAttestation(t, algo)
+		})
+	}
+}
+
+func testFetchAndVerifyEphemeralModelAttestation(t *testing.T, algo SigningAlgo) {
+	const model = "canonical/model"
+	cloud := newFakeCloud(t)
+	if algo == ECDSA {
+		cloud.useECDSA()
+	}
+	server := httptest.NewServer(cloud)
+	defer server.Close()
+	ctx := context.Background()
+	client, err := NewAttestationClient(ClientOptions{APIKey: "test", BaseURL: server.URL + "/v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fetched, err := client.FetchModelAttestations(ctx, model, FetchOptions{
+		SigningAlgo: algo,
+		KeyMode:     "ephemeral",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fetched.Attestations) != 1 {
+		t.Fatalf("got %d reports", len(fetched.Attestations))
+	}
+
+	report, binding := fetched.Attestations[0], fetched.ClientBinding
+	options := VerificationOptions{QuoteVerifier: fakeQuote}
+	if _, err := VerifyModelAttestation(ctx, report, binding, options); err != nil {
+		t.Fatal(err)
+	}
+	wrongAlgo := binding
+	if algo == ECDSA {
+		wrongAlgo.SigningAlgo = Ed25519
+	} else {
+		wrongAlgo.SigningAlgo = ECDSA
+	}
+	_, err = VerifyModelAttestation(ctx, report, wrongAlgo, options)
+	requireCode(t, err, "binding.model_public_key_mismatch")
+
+	report.ModelName = "another/model"
+	binding.ModelName = report.ModelName
+	_, err = VerifyModelAttestation(ctx, report, binding, options)
+	requireCode(t, err, "binding.report_data_mismatch")
+}
+
+func TestCreateChatCompletionSurfacesStaleKeyAndReattestsOnCallerRetry(t *testing.T) {
+	for _, algo := range []SigningAlgo{Ed25519, ECDSA} {
+		t.Run(string(algo), func(t *testing.T) { testStaleModelKey(t, algo) })
+	}
+}
+
+func testStaleModelKey(t *testing.T, algo SigningAlgo) {
+	cloud := newFakeCloud(t)
+	if algo == ECDSA {
+		cloud.useECDSA()
+	}
+	cloud.tee = true
+	var submitted atomic.Int32
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			cloud.ServeHTTP(w, r)
+			return
+		}
+		if r.Header.Get("X-Key-Mode") != "ephemeral" {
+			t.Error("missing ephemeral key mode")
+		}
+		if r.Header.Get("X-Signing-Algo") != string(algo) || r.Header.Get("X-Model-Pub-Key") != cloud.a.SigningPublicKey {
+			t.Error("incorrect signing algorithm or model pin")
+		}
+		submitted.Add(1)
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":{"code":"stale_model_key"}}`))
+	})
+	client, _ := fakeClient(t, handler, func(o *InferenceOptions) {
+		o.E2EE = true
+		o.E2EEVersion = 0
+		o.ModelKeyMode = "ephemeral"
+		o.SigningAlgo = algo
+	})
+
+	for attempt := int32(1); attempt <= 2; attempt++ {
+		_, err := client.CreateChatCompletion(context.Background(), chatRequest())
+
+		requireCode(t, err, "api.stale_model_key")
+		var sdkErr *Error
+		if !errors.As(err, &sdkErr) || sdkErr.Retryable ||
+			sdkErr.Details["provider_error_code"] != "stale_model_key" {
+			t.Fatalf("unexpected stale-key error: %v", err)
+		}
+		if submitted.Load() != attempt || cloud.modelReports.Load() != attempt {
+			t.Fatal("expected one attestation and one dispatch per caller request")
+		}
+	}
+}

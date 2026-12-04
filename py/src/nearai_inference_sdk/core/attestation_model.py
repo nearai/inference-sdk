@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from hashlib import sha256
 from typing import Literal
 
 from cryptography.hazmat.primitives.asymmetric import ec
 from eth_utils.crypto import keccak
 
+from ..types.attestation_common import SigningAlgo
 from ..types.attestation_model import ModelAttestation
 from ..types.verification import (
     GpuEvidenceVerifier,
@@ -23,7 +25,11 @@ from ..utils.errors import (
     verification_failure,
 )
 from ..utils.nvidia import decode_nvidia_payload_nonce, verify_nvidia_nras
-from .attestation_common import verify_report_data_binding, verify_reported_nonce
+from .attestation_common import (
+    _verify_quote_report_data_length_and_nonce,
+    verify_report_data_binding,
+    verify_reported_nonce,
+)
 from .compose_manager_attestation import verify_compose_manager_attestation
 from .deployment_verifier import run_deployment_verifier
 from .dstack_attestation import (
@@ -77,14 +83,59 @@ async def _verify_model_cpu(
         policy=policy,
         tdx_quote_verifier=None if verifiers is None else verifiers.tdx_quote,
     )
-    verify_report_data_binding(
-        report_data=verified_quote.quote.report_data,
-        nonce=nonce,
-        signer=verified_quote.signer,
-    )
+    if client_binding.ephemeral_model is None:
+        if attestation.key_mode is not None:
+            raise verification_failure('binding.model_public_key_mismatch')
+        verify_report_data_binding(
+            report_data=verified_quote.quote.report_data,
+            nonce=nonce,
+            signer=verified_quote.signer,
+        )
+    else:
+        if (
+            attestation.key_mode != 'ephemeral'
+            or attestation.reported_model_name != client_binding.ephemeral_model
+            or verified_quote.signer.signing_algo
+            != (client_binding.ephemeral_signing_algo or 'ed25519')
+        ):
+            raise verification_failure('binding.model_public_key_mismatch')
+        key = _verify_signing_public_key(attestation)
+        if key is None:
+            raise verification_failure('binding.model_public_key_mismatch')
+        verify_ephemeral_model_report_data(
+            verified_quote.quote.report_data,
+            nonce,
+            key,
+            client_binding.ephemeral_model,
+            verified_quote.signer.signing_algo,
+        )
     return await verify_model_deployment(
         attestation, verified_quote, nonce, policy, verifiers
     )
+
+
+def verify_ephemeral_model_report_data(
+    report_data: bytes,
+    nonce: str,
+    public_key: str,
+    model: str,
+    signing_algo: SigningAlgo = 'ed25519',
+) -> None:
+    _verify_quote_report_data_length_and_nonce(report_data, nonce)
+    key = hex_to_bytes(public_key, 'attestation.signing_public_key')
+    model_bytes = model.encode('utf-8')
+    if len(key) != (64 if signing_algo == 'ecdsa' else 32):
+        raise verification_failure('binding.model_public_key_mismatch')
+    domain = (
+        b'nearai-ephemeral-ecdsa-model-key-v1\0'
+        if signing_algo == 'ecdsa'
+        else b'nearai-ephemeral-ed25519-model-key-v1\0'
+    )
+    binding = sha256(
+        domain + key + len(model_bytes).to_bytes(4, 'big') + model_bytes + b'\0'
+    ).digest()
+    if report_data[:32] != binding:
+        raise verification_failure('binding.model_public_key_mismatch')
 
 
 async def verify_model_deployment(

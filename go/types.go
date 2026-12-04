@@ -35,9 +35,17 @@ type Attestation struct {
 	NvidiaPayload             *string
 	SPKIFingerprint           string
 	ModelName                 string
+	KeyMode                   string
 	InstanceID                string
 }
-type ClientBinding struct{ Nonce, SPKIFingerprint string }
+type ClientBinding struct {
+	Nonce           string
+	SPKIFingerprint string
+	// ModelName and KeyMode identify the requested ephemeral evidence.
+	ModelName   string
+	KeyMode     string
+	SigningAlgo SigningAlgo
+}
 type OHTTPAttestation struct {
 	SigningAlgo SigningAlgo `json:"signing_algo"`
 	SigningKey  string      `json:"signing_key"`
@@ -143,6 +151,7 @@ type ClientOptions struct {
 	HTTPClient *http.Client
 }
 type FetchOptions struct {
+	KeyMode           string // "ephemeral" selects an attested process key.
 	SigningAlgo       SigningAlgo
 	SigningAddress    string
 	DisableTLSBinding bool
@@ -163,6 +172,7 @@ type InferenceOptions struct {
 	SigningAlgo         SigningAlgo
 	E2EE                bool
 	E2EEVersion         E2EEVersion
+	ModelKeyMode        string // "ephemeral" requires Gateway E2EE v4.
 	OHTTP               bool
 	DisableTLSBinding   bool
 	AttestationTTL      *time.Duration

@@ -186,6 +186,17 @@ impl AttestationClient {
         signing_algo: Option<SigningAlgo>,
         signing_address: Option<&str>,
     ) -> Result<FetchedModelAttestations, ApiError> {
+        self.fetch_model_attestations_in_mode(model, signing_algo, signing_address, false)
+            .await
+    }
+
+    pub(crate) async fn fetch_model_attestations_in_mode(
+        &self,
+        model: &str,
+        signing_algo: Option<SigningAlgo>,
+        signing_address: Option<&str>,
+        ephemeral: bool,
+    ) -> Result<FetchedModelAttestations, ApiError> {
         if let Some(signing_address) = signing_address {
             validate_input_signing_address(signing_address, signing_algo, "signing_address")?;
         }
@@ -197,6 +208,9 @@ impl AttestationClient {
             query.append_pair("provider", "near");
             query.append_pair("nonce", &nonce);
             query.append_pair("include_tls_fingerprint", "false");
+            if ephemeral {
+                query.append_pair("key_mode", "ephemeral");
+            }
             if let Some(signing_algo) = signing_algo {
                 query.append_pair("signing_algo", &signing_algo.to_string());
             }

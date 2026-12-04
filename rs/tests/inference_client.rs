@@ -113,6 +113,47 @@ async fn chat_http_errors_keep_completion_resource_and_retryability() {
 }
 
 #[tokio::test]
+async fn chat_surfaces_stale_model_key_and_reattests_on_caller_retry() {
+    for algo in [SigningAlgo::Ed25519, SigningAlgo::Ecdsa] {
+        assert_ephemeral_stale_key_recovery(algo).await;
+    }
+}
+
+async fn assert_ephemeral_stale_key_recovery(algo: SigningAlgo) {
+    let (server, fixture, mut options) = setup(Fixture {
+        ecdsa: algo == SigningAlgo::Ecdsa,
+        ..Default::default()
+    })
+    .await;
+    Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .and(wiremock::matchers::header("x-key-mode", "ephemeral"))
+        .respond_with(
+            ResponseTemplate::new(409).set_body_json(json!({"error": {"code": "stale_model_key"}})),
+        )
+        .with_priority(1)
+        .expect(2)
+        .mount(&server)
+        .await;
+    options.e2ee = true;
+    options.e2ee_version = E2eeVersion::default();
+    options.ephemeral_model_key = true;
+    options.signing_algo = algo;
+    let client = InferenceClient::with_options(options).unwrap();
+
+    for attempt in 1..=2 {
+        let error = client.chat_completions(body()).await.unwrap_err();
+
+        assert!(matches!(
+            error,
+            InferenceError::Api(ApiError::StaleModelKey)
+        ));
+        assert_eq!(error.code(), "api.stale_model_key");
+        assert!(!error.retryable());
+        assert_eq!(fixture.model.load(Ordering::SeqCst), attempt);
+    }
+}
+
+#[tokio::test]
 async fn verifies_before_chat_and_retains_exact_bytes_and_cached_evidence() {
     let (_server, f, options) = setup(Fixture::default()).await;
     let client = InferenceClient::with_options(options).unwrap();

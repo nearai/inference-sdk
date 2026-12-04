@@ -73,6 +73,10 @@ pub enum ApiError {
     #[error("API {resource} returned HTTP {status}")]
     HttpStatus { resource: ApiResource, status: u16 },
 
+    /// The cached key was discarded. A new caller-initiated request re-attests the model.
+    #[error("model key is stale; refresh attestation before retrying")]
+    StaleModelKey,
+
     #[error("API {resource} returned invalid JSON")]
     InvalidJson { resource: ApiResource },
 
@@ -125,6 +129,7 @@ impl ApiError {
             Self::InvalidInput { .. } => "api.invalid_input",
             Self::Transport { .. } => "api.transport_failed",
             Self::HttpStatus { .. } => "api.http_status",
+            Self::StaleModelKey => "api.stale_model_key",
             Self::InvalidJson { .. } => "api.invalid_json",
             Self::BodyTooLarge { .. } => "api.body_too_large",
             Self::InvalidResponse { .. } => "api.invalid_response",

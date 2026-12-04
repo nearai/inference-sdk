@@ -46,6 +46,7 @@ _INNER_HEADERS = {
     'x-client-pub-key',
     'x-model-pub-key',
     'x-encryption-version',
+    'x-key-mode',
     'x-encrypt-all-fields',
 }
 

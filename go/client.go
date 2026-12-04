@@ -77,6 +77,10 @@ func newInferenceClient(o InferenceOptions, direct bool) (*InferenceClient, erro
 	if (o.SigningAlgo != Ed25519 && o.SigningAlgo != ECDSA) || (o.OHTTP && o.SigningAlgo != Ed25519) {
 		return nil, failure("api.invalid_input", nil)
 	}
+	if o.ModelKeyMode != "" && (o.ModelKeyMode != "ephemeral" || direct || !o.E2EE ||
+		(o.E2EEVersion != 0 && o.E2EEVersion != E2EEVersion4)) {
+		return nil, failure("api.invalid_input", nil)
+	}
 	if o.E2EEVersion != 0 && o.E2EEVersion != E2EEVersion3 && o.E2EEVersion != E2EEVersion4 {
 		return nil, failure("api.invalid_input", nil)
 	}
@@ -367,7 +371,7 @@ func (c *InferenceClient) createSession(ctx context.Context, model string) (*ses
 			return nil, e
 		}
 		if metadata.ProviderType == "vllm" && metadata.AttestationSupported {
-			fetchedModelAttestations, e = s.api.FetchModelAttestations(ctx, model, FetchOptions{SigningAlgo: o.SigningAlgo})
+			fetchedModelAttestations, e = s.api.FetchModelAttestations(ctx, model, FetchOptions{SigningAlgo: o.SigningAlgo, KeyMode: o.ModelKeyMode})
 			if e != nil {
 				return nil, e
 			}
@@ -513,6 +517,9 @@ func (c *InferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, e
 		}
 		r = prepared.Request
+		if c.options.ModelKeyMode == "ephemeral" {
+			r.Header.Set("X-Key-Mode", "ephemeral")
+		}
 		body, e = io.ReadAll(r.Body)
 		if e != nil {
 			stop()
@@ -538,6 +545,21 @@ func (c *InferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	source := response.Body
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if c.options.ModelKeyMode == "ephemeral" && response.StatusCode == http.StatusConflict {
+			body, err := io.ReadAll(source)
+			source.Close()
+			if err != nil {
+				return nil, err
+			}
+			if isStaleModelKey(body) {
+				c.mu.Lock()
+				if c.sessions[model] == s {
+					delete(c.sessions, model)
+				}
+				c.mu.Unlock()
+			}
+			response.Body = io.NopCloser(bytes.NewReader(body))
+		}
 		return response, nil
 	}
 	mediaType := mediaTypeEssence(response.Header.Get("Content-Type"))
@@ -784,6 +806,9 @@ func (c *InferenceClient) verifyRecord(ctx context.Context, id string, r *respon
 	if sig.Signer.SigningAlgo != c.options.SigningAlgo {
 		return VerifiedCompletionResult{}, failure("signature.signer_mismatch", nil)
 	}
+	if c.options.ModelKeyMode == "ephemeral" && sig.Kind != "provider_tee" {
+		return VerifiedCompletionResult{}, failure("signature.kind_mismatch", nil)
+	}
 	if r.gatewayOnly && sig.Kind != "gateway" {
 		return VerifiedCompletionResult{}, failure("signature.kind_mismatch", nil)
 	}
@@ -863,7 +888,32 @@ func (c *InferenceClient) createJSON(ctx context.Context, path string, request a
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		if path == "chat/completions" && c.options.ModelKeyMode == "ephemeral" &&
+			res.StatusCode == http.StatusConflict {
+			body, err := io.ReadAll(res.Body)
+			if err != nil {
+				return nil, err
+			}
+			if isStaleModelKey(body) {
+				return nil, &Error{
+					Code: "api.stale_model_key",
+					Details: map[string]any{
+						"provider_error_code": staleModelKeyCode,
+						"status":              res.StatusCode,
+					},
+				}
+			}
+		}
 		return nil, detail("api.http_status", "status", res.StatusCode)
 	}
 	return io.ReadAll(res.Body)
+}
+
+const staleModelKeyCode = "stale_model_key"
+
+func isStaleModelKey(body []byte) bool {
+	var rejection struct {
+		Error struct{ Code string } `json:"error"`
+	}
+	return json.Unmarshal(body, &rejection) == nil && rejection.Error.Code == staleModelKeyCode
 }

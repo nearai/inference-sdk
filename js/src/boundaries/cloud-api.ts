@@ -184,6 +184,12 @@ export function mapModelAttestation(
   const evidence = mapAttestationEvidence({ attestation, label });
   return {
     ...evidence,
+    ...(attestation.model_name === undefined
+      ? {}
+      : { modelName: attestation.model_name }),
+    ...(attestation.key_mode === undefined
+      ? {}
+      : { keyMode: attestation.key_mode }),
     ...(attestation.signing_public_key === undefined
       ? {}
       : {

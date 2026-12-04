@@ -536,7 +536,7 @@ func decryptLogprobs(value any, f func(string) (string, error)) error {
 }
 
 func removeE2EEHeaders(h http.Header) {
-	for _, name := range []string{"X-Signing-Algo", "X-Client-Pub-Key", "X-Model-Pub-Key", "X-Encryption-Version", "X-Encrypt-All-Fields"} {
+	for _, name := range []string{"X-Signing-Algo", "X-Client-Pub-Key", "X-Model-Pub-Key", "X-Encryption-Version", "X-Encrypt-All-Fields", "X-Key-Mode"} {
 		h.Del(name)
 	}
 }

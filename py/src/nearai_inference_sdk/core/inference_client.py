@@ -9,7 +9,7 @@ import traceback
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, replace
 from time import monotonic, time
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Literal, Self
 
 import httpx
 from anthropic import AsyncAnthropic
@@ -137,6 +137,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         headers: Mapping[str, str] | None = None,
         e2ee: bool = False,
         e2ee_version: E2eeVersion = 4,
+        model_key_mode: Literal['ephemeral'] | None = None,
         ohttp: bool = False,
         signing_algo: SigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
@@ -186,6 +187,21 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         self._signing_algo: SigningAlgo = signing_algo
         self._e2ee = e2ee
         self._e2ee_version: E2eeVersion = e2ee_version
+        if model_key_mode is not None and (
+            model_key_mode != 'ephemeral'
+            or not self._supports_gateway_endpoints
+            or not e2ee
+            or e2ee_version != 4
+        ):
+            raise api_failure(
+                'api.invalid_input',
+                {
+                    'field': 'model_key_mode',
+                    'reason': 'unsupported_value',
+                    'expected': 'ephemeral with Gateway E2EE v4',
+                },
+            )
+        self._model_key_mode = model_key_mode
         self._ohttp = ohttp
         self._attestation_ttl = attestation_cache_time_to_live_ms / 1000
         self._response_ttl = response_cache_time_to_live_ms / 1000
@@ -339,6 +355,8 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                 prepared_request, session.model_key, version=self._e2ee_version
             )
             prepared_request = prepared.request
+            if self._model_key_mode == 'ephemeral':
+                prepared_request.headers['x-key-mode'] = 'ephemeral'
         else:
             remove_e2ee_headers(prepared_request.headers)
             prepared_request.headers[NO_ALIASING_HEADER] = 'true'
@@ -358,6 +376,21 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                 cause=error,
             ) from error
         if not response.is_success:
+            if self._model_key_mode == 'ephemeral' and response.status_code == 409:
+                await response.aread()
+                try:
+                    rejection = response.json()
+                except ValueError:
+                    rejection = None
+                if isinstance(rejection, dict):
+                    error = rejection.get('error')
+                    if (
+                        isinstance(error, dict)
+                        and error.get('code') == 'stale_model_key'
+                    ):
+                        cached = self._sessions.get(parsed['model'])
+                        if cached is not None and cached[1] is session:
+                            self._sessions.pop(parsed['model'], None)
             return response
         response_body = asyncio.get_running_loop().create_future()
         response_body.add_done_callback(_observe_exception)
@@ -672,6 +705,7 @@ class InferenceClient(
         headers: Mapping[str, str] | None = None,
         e2ee: bool = False,
         e2ee_version: E2eeVersion = 4,
+        model_key_mode: Literal['ephemeral'] | None = None,
         ohttp: bool = False,
         signing_algo: SigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
@@ -686,6 +720,7 @@ class InferenceClient(
             headers=headers,
             e2ee=e2ee,
             e2ee_version=e2ee_version,
+            model_key_mode=model_key_mode,
             ohttp=ohttp,
             signing_algo=signing_algo,
             attestation_cache_time_to_live_ms=attestation_cache_time_to_live_ms,
@@ -791,6 +826,14 @@ class InferenceClient(
             response_body: bytes,
             signature: CompletionSignature,
         ) -> VerifiedCompletionResult:
+            if self._model_key_mode == 'ephemeral' and signature.kind != 'provider_tee':
+                raise verification_failure(
+                    'signature.kind_mismatch',
+                    {
+                        'expected': 'provider_tee',
+                        'actual': signature.kind,
+                    },
+                )
             if signature.kind == 'provider_tee':
                 if selected_model_attestation is None:
                     raise verification_failure(
@@ -864,7 +907,7 @@ class InferenceClient(
                 raise verification_failure('policy.model_attestation_required')
             return ()
         fetched = await client.fetch_model_attestations(
-            model, signing_algo=self._signing_algo
+            model, signing_algo=self._signing_algo, key_mode=self._model_key_mode
         )
         if not fetched.attestations:
             raise verification_failure('policy.model_attestation_required')
