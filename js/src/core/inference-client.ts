@@ -1,10 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
-import {
-  APIPromise,
-  type Questions,
-  type RequestOptions as TypeSafeRequestOptions,
-  TypeSafeClient,
-} from '@typesafe-ai/sdk';
+import { APIPromise, type Questions, TypeSafeClient } from '@typesafe-ai/sdk';
 import OpenAI from 'openai';
 import * as v from 'valibot';
 import {
@@ -36,7 +31,11 @@ import type {
 import type { OhttpAttestation } from '../types/ohttp';
 import type { Awaitable } from '../types/shared';
 import type { InferenceSystemOne } from '../types/legacy-systemone';
-import type { SystemOneRequest, SystemOneDecision } from '../types/systemone';
+import type {
+  SystemOneRequest,
+  SystemOneDecision,
+  SystemOneRequestOptions,
+} from '../types/systemone';
 import type {
   ModelAttestationVerifiers,
   VerifiedModelAttestation,
@@ -810,9 +809,12 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   /** Send a TypeSafe decision request and verify its decisionId with verifyResponse(). */
   systemOne<const Q extends Questions>(
     request: SystemOneRequest<Q>,
-    options?: TypeSafeRequestOptions,
+    options?: SystemOneRequestOptions,
   ): APIPromise<SystemOneDecision<Q>> {
-    const decision = this.typesafe.systemOne(request, options);
+    const decision = this.typesafe.systemOne(request, {
+      ...options,
+      retry: { maxRetries: 0 },
+    });
     const response = decision.asResponse().catch((error: unknown) => {
       options?.signal?.throwIfAborted();
       if (

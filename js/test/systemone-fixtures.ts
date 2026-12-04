@@ -69,7 +69,7 @@ type DecisionGatewayParams = {
   omitBodyId?: boolean;
   unknownSigner?: boolean;
   includeModelPublicKey?: boolean;
-  response?: Record<string, unknown>;
+  response?: Record<string, unknown> | string;
 };
 
 export function decisionGateway({
@@ -106,7 +106,10 @@ export function decisionGateway({
       requests.push(request.clone());
       const id = fixtureId(decisionId, requests.length);
       const requestBytes = new Uint8Array(await request.arrayBuffer());
-      const responseText = `${JSON.stringify({ ...response, ...(omitBodyId ? { id: undefined } : {}) }, null, 2)}\n`;
+      const responseText =
+        typeof response === 'string'
+          ? response
+          : `${JSON.stringify({ ...response, ...(omitBodyId ? { id: undefined } : {}) }, null, 2)}\n`;
       const responseBytes = new TextEncoder().encode(responseText);
       let receipt = tee
         ? gateway.createProviderSignature(requestBytes, responseBytes)

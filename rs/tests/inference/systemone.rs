@@ -279,6 +279,8 @@ fn systemone_transport_failure_does_not_suggest_replay() {
 
 #[tokio::test]
 async fn systemone_errors_do_not_retry_or_cache_unusable_responses() {
+    let vectors: Value =
+        serde_json::from_str(include_str!("../../test-fixtures/systemone-responses.json")).unwrap();
     for fixture in [
         Fixture {
             systemone_status: Some(429),
@@ -293,15 +295,27 @@ async fn systemone_errors_do_not_retry_or_cache_unusable_responses() {
             ..Default::default()
         },
         Fixture {
+            systemone_body: Some("not JSON".into()),
+            ..Default::default()
+        },
+        Fixture {
+            systemone_body: Some(vectors["invalid"]["noul above one"].to_string()),
+            ..Default::default()
+        },
+        Fixture {
             systemone_id: Some(String::new()),
             ..Default::default()
         },
     ] {
+        let malformed = fixture.systemone_body.is_some();
         let (_server, f, options) = setup(fixture).await;
         let client = InferenceClient::with_options(options).unwrap();
 
         let error = client.system_one(&systemone_request()).await.unwrap_err();
 
+        if malformed {
+            assert_eq!(error.code(), "api.invalid_response");
+        }
         assert!(
             !error.retryable(),
             "inference failure must not suggest replay: {error}"
@@ -315,6 +329,7 @@ async fn systemone_errors_do_not_retry_or_cache_unusable_responses() {
                 .code(),
             "api.completion_not_found"
         );
+        assert_eq!(f.signatures.load(Ordering::SeqCst), 0);
     }
 }
 

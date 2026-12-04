@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING
 
 import httpx
 import httpx2
 
 from ..utils.errors import ApiError
 
-if TYPE_CHECKING:
-    from ..core.inference_client import _VerifiedInferenceClient
+type _Send = Callable[[httpx.Request], Awaitable[httpx.Response]]
 
 
 @contextmanager
@@ -55,10 +53,8 @@ class _ResponseStream(httpx2.AsyncByteStream):
 
 
 class _InferenceTransport(httpx2.AsyncBaseTransport):
-    def __init__(
-        self, owner: _VerifiedInferenceClient, endpoint: httpx.URL | None
-    ) -> None:
-        self._owner = owner
+    def __init__(self, send: _Send, endpoint: httpx.URL | None) -> None:
+        self._send = send
         self._endpoint = endpoint
 
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
@@ -71,7 +67,7 @@ class _InferenceTransport(httpx2.AsyncBaseTransport):
         )
         with _httpx2_errors(request):
             try:
-                response = await self._owner.send(native)
+                response = await self._send(native)
             except ApiError as exc:
                 if self._endpoint is None or exc.failure.code != 'api.http_status':
                     raise
@@ -108,8 +104,8 @@ class _InferenceTransport(httpx2.AsyncBaseTransport):
 
 
 def _create_httpx2_client(
-    owner: _VerifiedInferenceClient, *, endpoint: httpx.URL | None = None
+    send: _Send, *, endpoint: httpx.URL | None = None
 ) -> httpx2.AsyncClient:
     return httpx2.AsyncClient(
-        transport=_InferenceTransport(owner, endpoint), timeout=None
+        transport=_InferenceTransport(send, endpoint), timeout=None
     )

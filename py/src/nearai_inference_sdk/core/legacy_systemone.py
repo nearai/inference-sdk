@@ -7,12 +7,8 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, cast
 
 import httpx
-from pydantic import ValidationError
 from typing_extensions import deprecated
 
-from ..schemas import (
-    SystemOneResponseSchema,
-)
 from ..types.cloud_api import NO_ALIASING_HEADER
 from ..types.legacy_systemone import (
     SystemOneRequest,
@@ -23,7 +19,7 @@ from .e2ee_request import remove_e2ee_headers
 from .systemone import (
     _capture,
     _invalid_input,
-    _invalid_response,
+    _parse_system_one_response,
     _set_json_body_headers,
 )
 
@@ -68,10 +64,7 @@ class InferenceSystemOne:
             content=request_body,
         )
         response, register = await _capture(client, http_request, request_headers)
-        try:
-            data = SystemOneResponseSchema.model_validate_json(response.content)
-        except ValidationError:
-            raise _invalid_response('System One response') from None
+        data = _parse_system_one_response(response.content)
         register()
         return SystemOneResult(
             data=cast(SystemOneResponse, data.model_dump(exclude_unset=True)),

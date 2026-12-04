@@ -8,6 +8,7 @@ import pytest
 from typesafe_sdk import (
     AsyncTypeSafeClient,
     Box,
+    BoxAnswer,
     Choice,
     ChoiceAnswer,
     Image,
@@ -77,6 +78,30 @@ async def test_native_custom_response_model_keeps_the_decision_id(monkeypatch):
     async with gateway.client(e2ee=False) as client:
         result = await client.system_one(**REQUEST, response_model=Decision)
         assert result.action.choice == 'keep'
+        assert (
+            await client.verify_response(result.decision_id)
+        ).id == result.decision_id
+
+
+@pytest.mark.parametrize('custom', [False, True])
+async def test_optional_box_confidence_preserves_original_receipt(monkeypatch, custom):
+    class Decision(SystemOneDecision):
+        region: BoxAnswer
+
+    gateway = DecisionGateway()
+    gateway.answers = {'region': {'type': 'box', 'box': BOX_BOUNDS}}
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        result = await client.system_one(
+            model=MODEL,
+            state='photo',
+            questions={'region': Box(instructions='Locate the object')},
+            response_model=Decision if custom else None,
+        )
+        assert result.boxes['region'].confidence is None
+        if custom:
+            assert result.region.confidence is None
+        assert result.raw_http_response.json()['answers'] == gateway.answers
         assert (
             await client.verify_response(result.decision_id)
         ).id == result.decision_id

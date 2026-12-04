@@ -4,7 +4,12 @@ import asyncio
 
 import httpx
 import pytest
-from typesafe_sdk import TypeSafeInternalServerError
+from pydantic import BaseModel
+from typesafe_sdk import (
+    RetryPolicy,
+    TypeSafeAPIResponseValidationError,
+    TypeSafeInternalServerError,
+)
 
 from nearai_inference_sdk import (
     ApiError,
@@ -20,6 +25,49 @@ from .support.systemone import (
     REQUEST,
     DecisionGateway,
 )
+
+
+@pytest.mark.parametrize('fault', ['probability', 'json'])
+async def test_invalid_decision_has_no_receipt(monkeypatch, fault):
+    gateway = DecisionGateway()
+    gateway.response_fault = fault
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        with pytest.raises(ApiError) as failed:
+            await client.system_one(**REQUEST)
+        assert failed.value.failure.code == 'api.invalid_response'
+        with pytest.raises(ApiError) as missing:
+            await client.verify_response('systemone-1')
+        assert missing.value.failure.code == 'api.completion_not_found'
+    assert len(gateway.requests) == 1
+    assert gateway.signature_requests == 0
+
+
+async def test_failed_custom_decision_model_has_no_receipt(monkeypatch):
+    class CustomDecision(BaseModel):
+        required_custom_field: str
+
+    gateway = DecisionGateway()
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        with pytest.raises(TypeSafeAPIResponseValidationError):
+            await client.system_one(**REQUEST, response_model=CustomDecision)
+        with pytest.raises(ApiError) as missing:
+            await client.verify_response('systemone-1')
+        assert missing.value.failure.code == 'api.completion_not_found'
+    assert len(gateway.requests) == 1
+    assert gateway.signature_requests == 0
+
+
+async def test_forwarded_retry_options_do_not_repeat_inference(monkeypatch):
+    gateway = DecisionGateway()
+    gateway.response_fault = 'status'
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        with pytest.raises(TypeSafeInternalServerError) as failed:
+            await client.system_one(**REQUEST, retry=RetryPolicy(max_retries=1))
+        assert failed.value.status == 503
+    assert len(gateway.requests) == 1
 
 
 async def test_clear_response_cache_allows_reusing_decision_id(monkeypatch):

@@ -197,7 +197,7 @@ The default result extends TypeSafe’s
 official answer accessors, such as `result.choices`. For a custom
 `response_model` with a receipt ID, subclass `SystemOneDecision`.
 
-Pass per-request headers to `client.system_one()` as `extra_headers`.
+Pass per-request headers as `extra_headers`. Each `system_one()` call sends at most one inference request. A decision becomes available to `verify_response()` after the response passes protocol validation and TypeSafe constructs the requested response model.
 
 ### Official TypeSafe SDK
 

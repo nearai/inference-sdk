@@ -5,17 +5,20 @@ from __future__ import annotations
 import asyncio
 import json
 from base64 import b64encode
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager, suppress
 from email import message_from_bytes, policy
 from typing import TYPE_CHECKING
 
 import httpx
 from pydantic import ValidationError
+from typesafe_sdk import AsyncTypeSafeClient, RetryPolicy
 
+from ..integrations.httpx2 import _create_httpx2_client
 from ..schemas import (
     CompletionRequestModelSchema,
     CompletionResponseIdSchema,
+    SystemOneResponseSchema,
 )
 from ..types.cloud_api import NO_ALIASING_HEADER
 from ..utils.errors import (
@@ -27,6 +30,45 @@ from .e2ee_request import remove_e2ee_headers
 
 if TYPE_CHECKING:
     from .inference_client import InferenceClient
+
+
+@asynccontextmanager
+async def native_system_one_client(
+    owner: InferenceClient,
+) -> AsyncIterator[AsyncTypeSafeClient]:
+    # Each call owns its pending receipt. The owner shares the verified connections.
+    register: Callable[[], None] | None = None
+
+    async def send(request: httpx.Request) -> httpx.Response:
+        nonlocal register
+        response, register = await _capture(
+            owner, request, owner._request_headers(request.headers)
+        )
+        _parse_system_one_response(response.content)
+        return response
+
+    async with AsyncTypeSafeClient(
+        api_key='verified-transport',
+        base_url=owner.base_url,
+        model='',
+        http_client=_create_httpx2_client(
+            send, endpoint=httpx.URL(owner.base_url).join('systemone')
+        ),
+        compression=False,
+        retry=RetryPolicy(max_retries=0),
+        timeout=120,
+    ) as client:
+        yield client
+    # Reached only after the official SDK has also constructed the requested model.
+    if register is not None:
+        register()
+
+
+def _parse_system_one_response(body: bytes) -> SystemOneResponseSchema:
+    try:
+        return SystemOneResponseSchema.model_validate_json(body)
+    except ValidationError:
+        raise _invalid_response('System One response') from None
 
 
 async def send_system_one(

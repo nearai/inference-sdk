@@ -181,11 +181,14 @@ export type {
 export type {
   BoxCoordinates as SystemOneBoxCoordinates,
   Question as SystemOneQuestion,
-  RequestOptions as SystemOneRequestOptions,
   ResultFor,
   SystemOneResult as SystemOneResponse,
 } from '@typesafe-ai/sdk';
-export type { SystemOneRequest, SystemOneDecision } from './types/systemone';
+export type {
+  SystemOneRequest,
+  SystemOneDecision,
+  SystemOneRequestOptions,
+} from './types/systemone';
 export type {
   InferenceSystemOne,
   SystemOneResult,

@@ -331,7 +331,7 @@ func TestSystemOneSharesChatSession(t *testing.T) {
 }
 
 func TestSystemOneFailuresAndUnsupportedRequests(t *testing.T) {
-	for _, mode := range []string{"429", "503", "truncated", "invalid", "id", "tamper", "signer", "bad-model", "missing-key", "e2ee", "ohttp", "stream", "direct"} {
+	for _, mode := range []string{"429", "503", "truncated", "invalid", "non-json", "probability", "id", "tamper", "signer", "bad-model", "missing-key", "e2ee", "ohttp", "stream", "direct"} {
 		t.Run(mode, func(t *testing.T) {
 			c, f := systemOneClient(t, true, Ed25519, func(f *systemOneCloud, o *InferenceOptions) {
 				switch mode {
@@ -343,6 +343,10 @@ func TestSystemOneFailuresAndUnsupportedRequests(t *testing.T) {
 					f.truncateBody = true
 				case "invalid":
 					f.body = "{}"
+				case "non-json":
+					f.body = "not JSON"
+				case "probability":
+					f.body = string(systemOneVectors(t).Invalid["noul above one"])
 				case "id":
 					f.id = ""
 				case "tamper":
@@ -380,6 +384,14 @@ func TestSystemOneFailuresAndUnsupportedRequests(t *testing.T) {
 				requireCode(t, err, "api.http_status")
 				if err.(*Error).Retryable {
 					t.Fatal("inference failure must not suggest replay")
+				}
+			}
+			if mode == "invalid" || mode == "non-json" || mode == "probability" {
+				requireCode(t, err, "api.invalid_response")
+				_, receiptErr := c.VerifyResponse(context.Background(), f.id)
+				requireCode(t, receiptErr, "api.completion_not_found")
+				if f.f.signatureCalls.Load() != 0 {
+					t.Fatal("looked up an invalid decision")
 				}
 			}
 			if mode == "truncated" {

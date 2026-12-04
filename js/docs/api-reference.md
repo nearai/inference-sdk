@@ -199,7 +199,7 @@ Chat's model session and selected-key routing. See the
 | `client.verifyResponse(id)` | `result.decisionId` from `X-Generation-Id` | `Promise<VerifiedCompletionResult>` |
 
 TypeSafe PNG and JPEG `Image` inputs work in state, questions, and named assets.
-Use `result.answers`, `result.model`, and `result.usage` as in the TypeSafe SDK.
+Each `systemOne()` call sends at most one inference request. After the response passes protocol validation, use `result.answers`, `result.model`, and `result.usage` as in the TypeSafe SDK.
 `result.decisionId` is the receipt ID. Use `.withResponse()` for the HTTP response.
 
 See the [native image example](../../examples/example-js/gateway/systemone.ts) and

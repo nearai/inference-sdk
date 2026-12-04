@@ -62,9 +62,14 @@ describe('systemone decisions', () => {
   });
   test.each([
     {},
+    'not JSON',
     {
       ...decisionResponse,
       answers: { billing: { type: 'noul', noul: 'yes' } },
+    },
+    {
+      ...decisionResponse,
+      answers: { billing: { type: 'noul', noul: 2 } },
     },
   ])(
     'rejects a malformed decision before recording its receipt',
@@ -88,6 +93,22 @@ describe('systemone decisions', () => {
       expect(fixture.signaturePaths).toHaveLength(0);
     },
   );
+
+  test('forwarded retry options cannot replay a failed inference', async () => {
+    const fixture = decisionGateway({ status: 503 });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+    const client = new InferenceClient({
+      ...inferenceClientOptions(fixture.gateway),
+      e2ee: false,
+    });
+    await expect(
+      client.systemOne(officialRequest, {
+        // @ts-expect-error Retry overrides are not part of the native API.
+        retry: { maxRetries: 1 },
+      }),
+    ).rejects.toMatchObject({ status: 503 });
+    expect(fixture.requests).toHaveLength(1);
+  });
 
   test('preserves null and zero token counts on System One decisions', async () => {
     const usage = { input_tokens: null, output_tokens: 0 };

@@ -19,11 +19,9 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel, ValidationError
 from typesafe_sdk import (
     Asset,
-    AsyncTypeSafeClient,
     Content,
     JSONValue,
     Question,
-    RetryPolicy,
 )
 from typing_extensions import deprecated
 
@@ -85,12 +83,21 @@ from .legacy_systemone import InferenceSystemOne
 from .ohttp import create_ohttp_client
 from .ohttp_attestation import verify_ohttp_key_config
 from .pinned_tls import create_pinned_tls_client
-from .systemone import send_system_one
+from .systemone import native_system_one_client, send_system_one
+
+
+@dataclass(frozen=True, slots=True)
+class _CreateResource[Create]:
+    create: Create
+
+
+class _Chat:
+    def __init__(self, client: AsyncOpenAI) -> None:
+        self.completions = _CreateResource(client.chat.completions.create)
 
 
 class _SystemOneOptions(TypedDict, total=False):
     assets: Mapping[str, Asset] | None
-    retry: RetryPolicy | None
     timeout: float | httpx2.Timeout | None
     extra_headers: Mapping[str, str] | None
     extra_body: Mapping[str, JSONValue | None] | None
@@ -233,7 +240,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             http_client=self._chat_client,
             max_retries=0,
         )
-        self.chat = self._openai.chat
+        self.chat = _Chat(self._openai)
 
     @property
     def http_client(self) -> httpx.AsyncClient:
@@ -252,7 +259,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         encryption, and receipts. Each access returns a new adapter that may be
         closed independently. Keep the owner open while sending and verifying.
         """
-        return _create_httpx2_client(self)
+        return _create_httpx2_client(self.send)
 
     async def __aenter__(self) -> Self:
         return self
@@ -709,7 +716,7 @@ class InferenceClient(
             deployment_policy=deployment_policy,
         )
         self._gateway_options = gateway_verification or GatewayVerificationOptions()
-        self.responses = self._openai.responses
+        self.responses = _CreateResource(self._openai.responses.create)
         self._anthropic = AsyncAnthropic(
             api_key='@nearai/inference-sdk-internal',
             base_url=self.base_url,
@@ -723,22 +730,11 @@ class InferenceClient(
                 transport=_InferenceTransport(self, anthropic=True), timeout=None
             ),
         )
-        self.messages = self._anthropic.messages
+        self.messages = _CreateResource(self._anthropic.messages.create)
         self._attestation_client = AttestationClient(
             api_key, base_url=self.base_url, headers=self._headers
         )
         self._legacy_systemone = InferenceSystemOne(self)
-        self._typesafe = AsyncTypeSafeClient(
-            api_key='verified-transport',
-            base_url=self.base_url,
-            model='',  # Require the caller's model for deployment verification.
-            http_client=_create_httpx2_client(
-                self, endpoint=httpx.URL(self.base_url).join('systemone')
-            ),
-            compression=False,
-            retry=RetryPolicy(max_retries=0),
-            timeout=120,
-        )
 
     @property
     @deprecated('Use client.system_one() instead.', category=None)
@@ -774,19 +770,22 @@ class InferenceClient(
         *,
         model: str,
         response_model: type[BaseModel] | None = None,
-        **options: Unpack[_SystemOneOptions],
+        **options,
     ) -> BaseModel:
         """Return a TypeSafe decision. Verify its decision_id with verify_response().
 
         For a custom response_model that exposes the receipt ID, subclass SystemOneDecision.
         """
-        return await self._typesafe.system_one(
-            state,
-            questions,
-            model=model,
-            response_model=response_model or SystemOneDecision,
-            **options,
-        )
+        # Ignore retry overrides forwarded by dynamically typed callers.
+        options.pop('retry', None)
+        async with native_system_one_client(self) as client:
+            return await client.system_one(
+                state,
+                questions,
+                model=model,
+                response_model=response_model or SystemOneDecision,
+                **options,
+            )
 
     async def verify(
         self, model: str, *, force_refresh: bool = False
@@ -796,7 +795,6 @@ class InferenceClient(
         return session.attestation_result
 
     async def aclose(self) -> None:
-        await self._typesafe.aclose()
         await self._anthropic.close()
         await super().aclose()
 
