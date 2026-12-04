@@ -285,13 +285,7 @@ func RunIntegrated(ctx context.Context, c Config, direct bool) error {
 		OHTTP:         c.OHTTP,
 		E2EE:          true,
 	}
-	var client *nearai.InferenceClient
-	var err error
-	if direct {
-		client, err = nearai.NewDirectInferenceClient(nearai.DirectInferenceOptions{InferenceOptions: opts})
-	} else {
-		client, err = nearai.NewInferenceClient(opts)
-	}
+	client, err := newChatClient(opts, direct)
 	if err != nil {
 		return err
 	}
@@ -484,15 +478,7 @@ func runOpenAI(ctx context.Context, c Config, direct bool) error {
 		OHTTP:         c.OHTTP,
 		E2EE:          true,
 	}
-	var client *nearai.InferenceClient
-	var err error
-	if direct {
-		client, err = nearai.NewDirectInferenceClient(nearai.DirectInferenceOptions{
-			InferenceOptions: opts,
-		})
-	} else {
-		client, err = nearai.NewInferenceClient(opts)
-	}
+	client, err := newChatClient(opts, direct)
 	if err != nil {
 		return err
 	}
@@ -506,7 +492,18 @@ func runOpenAI(ctx context.Context, c Config, direct bool) error {
 	return runChat(ctx, c, direct, client, &ai.Chat.Completions)
 }
 
-func runChat(ctx context.Context, c Config, direct bool, client *nearai.InferenceClient, completions nearai.ChatCompletionsService) error {
+func newChatClient(opts nearai.InferenceOptions, direct bool) (*nearai.ChatClient, error) {
+	if direct {
+		return nearai.NewDirectInferenceClient(nearai.DirectInferenceOptions{InferenceOptions: opts})
+	}
+	gateway, err := nearai.NewInferenceClient(opts)
+	if err != nil {
+		return nil, err
+	}
+	return gateway.ChatClient, nil
+}
+
+func runChat(ctx context.Context, c Config, direct bool, client *nearai.ChatClient, completions nearai.ChatCompletionsService) error {
 	params := openai.ChatCompletionNewParams{
 		Model:               c.Model,
 		Messages:            []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Reply with the word ok.")},

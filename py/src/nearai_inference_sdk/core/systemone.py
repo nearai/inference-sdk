@@ -42,9 +42,11 @@ async def native_system_one_client(
     async def send(request: httpx.Request) -> httpx.Response:
         nonlocal register
         response, register = await _capture(
-            owner, request, owner._request_headers(request.headers)
+            owner,
+            request,
+            owner._request_headers(request.headers),
+            validate_decision=True,
         )
-        _parse_system_one_response(response.content)
         return response
 
     async with AsyncTypeSafeClient(
@@ -82,7 +84,11 @@ async def send_system_one(
 
 
 async def _capture(
-    client: InferenceClient, request: httpx.Request, headers: httpx.Headers
+    client: InferenceClient,
+    request: httpx.Request,
+    headers: httpx.Headers,
+    *,
+    validate_decision: bool = False,
 ) -> tuple[httpx.Response, Callable[[], None]]:
     generation = client._response_generation
     if client._e2ee or client._ohttp:
@@ -174,6 +180,12 @@ async def _capture(
     finally:
         with suppress(Exception):
             await response.aclose()
+
+    if validate_decision:
+        answers = _parse_system_one_response(response_body).answers
+        for name, question in parsed['questions'].items():
+            if name not in answers or answers[name].type != question['type']:
+                raise _invalid_response('System One answers')
 
     def register() -> None:
         captured = asyncio.get_running_loop().create_future()

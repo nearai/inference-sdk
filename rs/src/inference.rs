@@ -360,7 +360,7 @@ impl InferenceClient {
         request: &T,
         headers: HeaderMap,
     ) -> Result<crate::SystemOneDecision, InferenceError> {
-        let (data, decision_id) = self.send_system_one(request, headers).await?;
+        let (data, decision_id) = self.send_system_one(request, headers, true).await?;
         Ok(crate::SystemOneDecision {
             model: data.model,
             answers: data.answers,
@@ -376,7 +376,9 @@ impl InferenceClient {
         &self,
         request: &T,
     ) -> Result<crate::SystemOneResult, InferenceError> {
-        let (data, decision_id) = self.send_system_one(request, HeaderMap::new()).await?;
+        let (data, decision_id) = self
+            .send_system_one(request, HeaderMap::new(), false)
+            .await?;
         Ok(crate::SystemOneResult { data, decision_id })
     }
     #[allow(deprecated)]
@@ -386,7 +388,7 @@ impl InferenceClient {
         request: &T,
         headers: HeaderMap,
     ) -> Result<crate::SystemOneResult, InferenceError> {
-        let (data, decision_id) = self.send_system_one(request, headers).await?;
+        let (data, decision_id) = self.send_system_one(request, headers, false).await?;
         Ok(crate::SystemOneResult { data, decision_id })
     }
 
@@ -394,6 +396,7 @@ impl InferenceClient {
         &self,
         request: &T,
         headers: HeaderMap,
+        validate_questions: bool,
     ) -> Result<(crate::SystemOneResponse, String), InferenceError> {
         let generation = self.inner.state.lock().await.response_generation;
         let options = &self.inner.options;
@@ -486,6 +489,21 @@ impl InferenceClient {
             bytes.extend_from_slice(&chunk);
         }
         let data = crate::systemone::decode_response(&bytes)?;
+        if validate_questions {
+            if let Some(questions) = value["questions"].as_object() {
+                for (name, question) in questions {
+                    let kind = data.answers.get(name).map(crate::SystemOneAnswer::kind);
+                    if kind.is_none() || kind != question["type"].as_str() {
+                        return Err(ApiError::InvalidResponse {
+                            path: "systemone.answers".into(),
+                            expected: "an answer of the requested type for each question".into(),
+                            actual: "missing or mismatched answer".into(),
+                        }
+                        .into());
+                    }
+                }
+            }
+        }
         self.register(decision_id.clone(), body, bytes, session, false, generation)
             .await?;
         Ok((data, decision_id))
@@ -987,6 +1005,7 @@ pub(crate) fn verified_at() -> u64 {
 }
 pub(crate) fn ordinary_client() -> Result<reqwest::Client, InferenceError> {
     reqwest::Client::builder()
+        .retry(reqwest::retry::never())
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| input("client", "invalid HTTP configuration").into())

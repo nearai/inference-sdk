@@ -245,7 +245,11 @@ func TestResponsesRejectUnsupportedBeforeIO(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer direct.Close()
-	_, e = direct.Responses.New(context.Background(), ResponseNewParams{}, option.WithRequestBody("application/json", fixtureJSON(t, responseInput(false))))
+	req, err := http.NewRequest("POST", direct.BaseURL()+"responses", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, e = direct.RoundTrip(req)
 	requireCode(t, e, "api.invalid_input")
 	if f.cloud.attestations.Load() != 0 {
 		t.Fatal("unsupported endpoint triggered I/O")

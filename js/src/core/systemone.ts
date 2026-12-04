@@ -5,6 +5,7 @@ import {
   CompletionResponseIdSchema,
   SystemOneResponseSchema,
 } from '../schemas';
+import type { Questions } from '@typesafe-ai/sdk';
 import type { VerifiedCompletionResult } from '../types/inference-client';
 import { ApiError, isApiError, isVerificationError } from '../utils/errors';
 import { NO_ALIASING_HEADER } from './cloud-api';
@@ -17,6 +18,7 @@ import type {
 type SendSystemOneParams = {
   readonly request: Request;
   readonly encryptionEnabled: boolean;
+  readonly validateDecision?: boolean;
   readonly headers: Headers;
   readonly getSession: (
     model: string,
@@ -37,6 +39,7 @@ export function parseSystemOneResponse(bytes: Uint8Array) {
 export async function captureSystemOne({
   request,
   encryptionEnabled,
+  validateDecision,
   headers,
   getSession,
 }: SendSystemOneParams): Promise<{
@@ -151,6 +154,15 @@ export async function captureSystemOne({
       },
       { cause },
     );
+  }
+  if (validateDecision) {
+    const { answers } = parseSystemOneResponse(responseBody);
+    // The native TypeSafe client has already validated and serialized these questions.
+    const { questions } = parsed as { questions: Questions };
+    for (const [name, question] of Object.entries(questions)) {
+      if (!Object.hasOwn(answers, name) || answers[name].type !== question.type)
+        throw invalidResponse('System One answers');
+    }
   }
   // Fetch may retain compression headers after decoding the body.
   const responseHeaders = new Headers(response.headers);

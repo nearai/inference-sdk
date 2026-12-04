@@ -19,6 +19,7 @@ import type { E2eeModelKey, PreparedE2eeChatRequest } from '../types/e2ee';
 import type {
   AttestationVerificationResult,
   InferenceChat,
+  InferenceChatCompletions,
   InferenceClientCommonOptions,
   InferenceClientOptions,
   InferenceEncryptionOptions,
@@ -73,7 +74,7 @@ import {
 } from './e2ee-request';
 import { verifyOhttpKeyConfig } from './ohttp-attestation';
 import { createOhttpFetch } from './ohttp-fetch';
-import { captureSystemOne, parseSystemOneResponse } from './systemone';
+import { captureSystemOne } from './systemone';
 import { createSystemOne } from './legacy-systemone';
 
 // OpenAI's client requires an API key even when a compatible aggregator uses
@@ -291,7 +292,7 @@ export abstract class VerifiedInferenceClientBase<
       fetch: this.fetch,
       requestConfiguration: this.requestConfiguration,
     });
-    this.chat = this.openai.chat;
+    this.chat = { completions: createOnly(this.openai.chat.completions) };
   }
 
   /** Verify every required report before creating a session. */
@@ -785,7 +786,8 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
 > {
   private readonly gatewayOptions: NodeInferenceClientOptions;
   protected override readonly supportsGatewayEndpoints = true;
-  private readonly anthropic: Anthropic;
+  readonly responses: InferenceResponses;
+  readonly messages: InferenceMessages;
   private readonly typesafe: TypeSafeClient;
 
   override async verify(
@@ -794,16 +796,6 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   ): Promise<AttestationVerificationResult> {
     const session = await this.startVerification(model, forceRefresh);
     return session.attestationResult;
-  }
-
-  /** Create a Response, then verify its top-level ID with verifyResponse(). */
-  get responses(): InferenceResponses {
-    return this.openai.responses;
-  }
-
-  /** Create a Message; verify its ID after consuming the response or stream. */
-  get messages(): InferenceMessages {
-    return this.anthropic.messages;
   }
 
   /** Send a TypeSafe decision request and verify its decisionId with verifyResponse(). */
@@ -825,11 +817,17 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       }
       throw error;
     });
-    return new APIPromise(response, async (response) => ({
-      ...(await decision),
-      // The verified transport requires this header before returning a response.
-      decisionId: response.headers.get('x-generation-id') as string,
-    }));
+    return new APIPromise(response, async (response) => {
+      const result = await decision;
+      for (const answer of Object.values(result.answers)) {
+        if (answer.type === 'box' && !('confidence' in answer))
+          Object.assign(answer, { confidence: null });
+      }
+      return {
+        ...result,
+        decisionId: response.headers.get('x-generation-id') as string,
+      };
+    });
   }
 
   /** @deprecated Use systemOne() instead. */
@@ -880,7 +878,8 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
         }
       },
     });
-    this.anthropic = new Anthropic({
+    this.responses = createOnly(this.openai.responses);
+    const anthropic = new Anthropic({
       apiKey: '@nearai/inference-sdk-internal',
       defaultHeaders: {
         'anthropic-version':
@@ -901,6 +900,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
         return this.fetch(new Request(url, request));
       },
     });
+    this.messages = createOnly(anthropic.messages);
   }
 
   protected override async sendSystemOneRequest(
@@ -910,6 +910,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     const generation = this.responseCacheGeneration;
     const captured = await captureSystemOne({
       request,
+      validateDecision: mode === 'decision',
       encryptionEnabled: this.e2eeEnabled || this.ohttpEnabled,
       headers: this.createCompletionHeaders(request.headers),
       // Official clients use Chat's selected-key routing contract for self-hosted models.
@@ -919,8 +920,6 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
           signal: request.signal,
         }),
     });
-    if (mode === 'decision')
-      parseSystemOneResponse(await captured.record.responseBody);
     this.registerResponse(captured.record, generation);
     return captured.response;
   }
@@ -1127,6 +1126,20 @@ export class InferenceClient extends InferenceClientBase {
   protected override createGatewayFetch(): typeof globalThis.fetch {
     return globalThis.fetch.bind(globalThis);
   }
+}
+
+function createOnly(
+  resource: OpenAI.Chat.Completions,
+): InferenceChatCompletions;
+function createOnly(resource: OpenAI.Responses): InferenceResponses;
+function createOnly(resource: Anthropic.Messages): InferenceMessages;
+function createOnly(resource: {
+  create(body: never, options: { maxRetries: number }): unknown;
+}) {
+  return {
+    create: (body: never, options?: object) =>
+      resource.create(body, { ...options, maxRetries: 0 }),
+  };
 }
 
 function createOpenAiClient({

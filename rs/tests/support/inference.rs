@@ -603,7 +603,7 @@ pub(super) fn systemone_request() -> Value {
         "model": "vendor/model",
         "state": {"text": "hello"},
         "questions": {
-            "q": {
+            "__proto__": {
                 "type": "noul",
                 "instructions": "Is this a greeting?"
             }

@@ -68,7 +68,11 @@ await client.verify_response(decision.decision_id)
 Returns structured answers in `decision.answers`. Use `decision_id` from
 the `X-Generation-Id` response header for verification. Requests use nonstreaming
 JSON with `e2ee` and `ohttp` off. Supply `model`, `state`, and named `noul`,
-`choice`, `score`, or `box` questions. Use `assets` for images and `extra_headers` for per-call headers. [Request and answer types](../src/nearai_inference_sdk/types/systemone.py) · [System One example](../../examples/example-py/gateway/systemone.py) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
+`choice`, `score`, or `box` questions. The default `SystemOneDecision` extends the official `SystemOneResponse`. A custom `response_model` is constructed before the client retains the receipt. Use `assets` for images and `extra_headers` for per-call headers. [Request and answer types](../src/nearai_inference_sdk/types/systemone.py) · [System One example](../../examples/example-py/gateway/systemone.py) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
+
+Each requested question must have an answer of the corresponding type before
+the native client retains a receipt. Receipt verification uses the original
+response bytes.
 
 ## Client options
 

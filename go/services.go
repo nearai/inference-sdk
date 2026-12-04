@@ -50,16 +50,21 @@ func verified[P, R, S, O any](api resource[P, R, S, O], opts ...O) verifiedResou
 	return verifiedResource[P, R, S, O]{api: api, options: opts}
 }
 
-func (c *InferenceClient) initServices() {
-	transport := c.HTTPClient()
-	options := []option.RequestOption{option.WithBaseURL(c.BaseURL()), option.WithHTTPClient(transport), option.WithMaxRetries(0)}
+func (c *ChatClient) openAIOptions() []option.RequestOption {
+	return []option.RequestOption{option.WithBaseURL(c.BaseURL()), option.WithHTTPClient(c.HTTPClient()), option.WithMaxRetries(0)}
+}
+
+func (c *ChatClient) initChatService() {
 	chat := openai.NewChatCompletionService()
+	c.Chat.Completions = verified(&chat, c.openAIOptions()...)
+}
+
+func (c *InferenceClient) initGatewayServices() {
 	response := responses.NewResponseService()
-	c.Chat.Completions = verified(&chat, options...)
-	c.Responses = verified(&response, options...)
+	c.Responses = verified(&response, c.openAIOptions()...)
 
 	messages := anthropic.NewMessageService()
-	c.Messages = verified(&messages, aoption.WithBaseURL(c.BaseURL()), aoption.WithMaxRetries(0), aoption.WithHTTPClient(transport), aoption.WithMiddleware(c.routeMessages))
+	c.Messages = verified(&messages, aoption.WithBaseURL(c.BaseURL()), aoption.WithMaxRetries(0), aoption.WithHTTPClient(c.HTTPClient()), aoption.WithMiddleware(c.routeMessages))
 }
 
 // The Anthropic SDK appends v1/messages to the configured API prefix.

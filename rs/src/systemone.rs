@@ -134,6 +134,16 @@ pub struct SystemOneBoxCoordinates {
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
+impl SystemOneAnswer {
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Box { .. } => "box",
+            Self::Noul { .. } => "noul",
+            Self::Choice { .. } => "choice",
+            Self::Score { .. } => "score",
+        }
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SystemOneUsage {
     // Both keys are required even when a count is null.

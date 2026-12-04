@@ -63,6 +63,7 @@ describe('systemone decisions', () => {
   test.each([
     {},
     'not JSON',
+    { ...decisionResponse, answers: {} },
     {
       ...decisionResponse,
       answers: { billing: { type: 'noul', noul: 'yes' } },
@@ -131,7 +132,7 @@ describe('systemone decisions', () => {
         response: {
           ...decisionResponse,
           answers: {
-            region: { type: 'box', box: boxBounds, confidence: 0.82 },
+            region: { type: 'box', box: boxBounds },
           },
         },
       });
@@ -162,6 +163,7 @@ describe('systemone decisions', () => {
         },
       });
       expect(data.answers.region.box).toEqual(boxBounds);
+      if (api === 'native') expect(data.answers.region.confidence).toBeNull();
       const id = response.headers.get('x-generation-id');
       if (!id) throw new Error('missing receipt ID');
       await expect(client.verifyResponse(id)).resolves.toMatchObject({

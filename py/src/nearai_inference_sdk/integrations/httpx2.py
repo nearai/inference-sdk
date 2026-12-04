@@ -58,9 +58,11 @@ class _InferenceTransport(httpx2.AsyncBaseTransport):
         self._endpoint = endpoint
 
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        if self._endpoint is not None:
+            request.url = httpx2.URL(str(self._endpoint))
         native = httpx.Request(
             request.method,
-            self._endpoint or str(request.url),
+            str(request.url),
             headers=request.headers.raw,
             stream=_RequestStream(request.stream),
             extensions=dict(request.extensions),

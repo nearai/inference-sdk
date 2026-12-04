@@ -177,14 +177,18 @@ func testOpenAIClientIntegration(t *testing.T, direct bool, protocol string, alg
 		GatewayVerification: nearai.VerificationOptions{QuoteVerifier: quoteVerifier},
 		ModelVerification:   nearai.VerificationOptions{QuoteVerifier: quoteVerifier},
 	}
-	var c *nearai.InferenceClient
+	var c *nearai.ChatClient
 	if direct {
 		// These adapter fixtures are plaintext; E2EE has dedicated SDK coverage.
 		c, e = nearai.NewDirectInferenceClient(nearai.DirectInferenceOptions{
 			InferenceOptions: opts,
 		})
 	} else {
-		c, e = nearai.NewInferenceClient(opts)
+		gateway, err := nearai.NewInferenceClient(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c = gateway.ChatClient
 	}
 	if e != nil {
 		t.Fatal(e)

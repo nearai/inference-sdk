@@ -49,6 +49,8 @@ streaming, supported encryption modes, and receipt verification.
 | Messages | `messages.create` | `messages.create` | `Messages.New` | `create_message` |
 | System One | `systemOne` | `system_one` | `SystemOne` | `system_one` |
 
+Direct model clients expose Chat Completions. Native creation methods disable automatic inference retries. You can retry receipt verification independently without resending the request.
+
 ## How verification works
 
 1. **Check the deployment.** The Gateway client verifies Gateway evidence and

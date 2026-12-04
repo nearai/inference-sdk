@@ -29,13 +29,13 @@ package main
 
 import (
 	"context"
-	"github.com/openai/openai-go/v3"
 	"fmt"
 	"log"
 	"os"
 	"time"
 
 	nearai "github.com/nearai/inference-sdk/go"
+	"github.com/openai/openai-go/v3"
 )
 
 func main() {
@@ -62,10 +62,12 @@ func run() error {
 	defer client.Close()
 
 	completion, err := client.Chat.Completions.New(ctx, nearai.ChatCompletionNewParams{
-	    Model: "z-ai/glm-5.3-flash",
-	    Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Hello!")},
+		Model:    "z-ai/glm-5.3-flash",
+		Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Hello!")},
 	})
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	if completion.ID == "" {
 		return fmt.Errorf("completion has no ID")
 	}
@@ -75,7 +77,7 @@ func run() error {
 		return err
 	}
 	fmt.Println(verified.SignatureKind)
-	fmt.Println(completion.Choices[0].Message.Content)
+	fmt.Println(completion.RawJSON())
 	return nil
 }
 ```
@@ -242,7 +244,7 @@ if err != nil { return err }
 _, err = client.VerifyResponse(ctx, message.ID)
 ```
 
-For streaming, use `client.Messages.NewStreaming(ctx, params)`. Consume and close the body before verification. Configure
+For streaming, use `client.Messages.NewStreaming(ctx, params)`. Finish iteration, check `stream.Err()`, and close the stream before verification. Configure
 custom Anthropic headers on the request or in `ClientOptions.Headers`.
 See the [native example](../../examples/example-go/gateway/messages/main.go).
 
@@ -270,11 +272,8 @@ if err != nil { return err }
 receipt, err := client.VerifyResponse(ctx, response.ID)
 ```
 
-For typed JSON or SSE, use the official OpenAI Go client with
-`option.WithHTTPClient(client.HTTPClient())` and
-`option.WithBaseURL(client.BaseURL())`. Call `Responses.New` or
-`Responses.NewStreaming`; finish iteration and check `stream.Err()` before
-verifying `event.Response.ID` from a response lifecycle event.
+Use `client.Responses.NewStreaming(ctx, params)` for SSE. Finish iteration and check
+`stream.Err()` before verifying `event.Response.ID` from a response lifecycle event.
 
 ## Configure verification and deployment policies
 

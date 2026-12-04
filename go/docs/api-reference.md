@@ -28,11 +28,10 @@ bodies to completion and close them before verifying the receipt.
 
 ```go
 result, err := client.Chat.Completions.New(ctx, params)
-stream := client.Chat.Completions.NewStreaming(ctx, params)
 ```
 
 Send an OpenAI Chat request and read `result.ID` from the returned completion. Verify it with `client.VerifyResponse(ctx, id)`. Chat supports optional
-E2EE to a verified model key. For streaming, take the ID from a
+E2EE to a verified model key. For streaming, call `Chat.Completions.NewStreaming` and take the ID from a
 completion chunk. [Chat example](../../examples/example-go/gateway/chat-completions/main.go) · [OpenAI SDK example](../../examples/example-go/gateway/chat-completions-with-openai-sdk/main.go)
 
 ## Responses
@@ -41,11 +40,10 @@ completion chunk. [Chat example](../../examples/example-go/gateway/chat-completi
 
 ```go
 result, err := client.Responses.New(ctx, params)
-stream := client.Responses.NewStreaming(ctx, params)
 ```
 
 Creates a stateless OpenAI Response with a Gateway receipt. Send `model` and
-`input`, then verify the returned response `id`. For streaming, take
+`input`, then verify the returned response `id`. For streaming, call `Responses.NewStreaming` and take
 `response.id` from a response lifecycle event. Keep `E2EE` off. OHTTP is available.
 [Responses example](../../examples/example-go/gateway/responses/main.go)
 
@@ -55,11 +53,10 @@ Creates a stateless OpenAI Response with a Gateway receipt. Send `model` and
 
 ```go
 result, err := client.Messages.New(ctx, params)
-stream := client.Messages.NewStreaming(ctx, params)
 ```
 
 Creates an Anthropic Message with a Gateway receipt. Send `model`, `messages`,
-and `max_tokens`, then verify the returned message `id`. For streaming, take
+and `max_tokens`, then verify the returned message `id`. For streaming, call `Messages.NewStreaming` and take
 `message.id` from the `message_start` event. Keep `E2EE` off. OHTTP is available.
 [Messages example](../../examples/example-go/gateway/messages/main.go) · [Anthropic SDK example](../../examples/example-go/gateway/messages-with-anthropic-sdk/main.go)
 
@@ -77,6 +74,10 @@ use nonstreaming JSON with `E2EE` and `OHTTP` off. `SystemOneRequest` accepts
 `Model`, `State`, named `noul`, `choice`, `score`, or `box` questions, and optional
 image `Assets`. Use `SystemOneWithHeaders` for per-call headers.
 [Request and answer types](../systemone.go) · [System One example](../../examples/example-go/gateway/systemone/main.go)
+
+Each requested question must have an answer of the corresponding type before
+the native client retains a receipt. Receipt verification uses the original
+response bytes.
 
 ## Client options
 
@@ -130,7 +131,7 @@ Signature lookup requires a bearer credential with access to the completion.
 
 ## Experimental Direct client
 
-Set `ClientOptions.BaseURL` to the model endpoint and call `NewDirectInferenceClient` to send Chat Completions directly.
+Set `ClientOptions.BaseURL` to the model endpoint and call `NewDirectInferenceClient` to get a `*ChatClient` for direct Chat Completions.
 Call `VerifyResponse(ctx, id)` with the completion ID to verify a response.
 For standalone verification, use `NewDirectAttestationClient`, `VerifyDirectModelAttestations`, and `VerifyDirectModelResponse`.
 [Direct usage and examples](./verification-guide.md#experimental-direct-endpoints)

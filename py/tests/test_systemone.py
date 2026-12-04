@@ -27,10 +27,12 @@ from .support.systemone import (
 )
 
 
-@pytest.mark.parametrize('fault', ['probability', 'json'])
+@pytest.mark.parametrize('fault', ['probability', 'json', 'missing-answer'])
 async def test_invalid_decision_has_no_receipt(monkeypatch, fault):
     gateway = DecisionGateway()
     gateway.response_fault = fault
+    if fault == 'missing-answer':
+        gateway.answers = {}
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
         with pytest.raises(ApiError) as failed:

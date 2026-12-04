@@ -48,7 +48,7 @@ every returned model report before inference. Call `verify_response(id)` to veri
 the response signature. Streamed output remains unverified until you consume the
 full stream and this call succeeds.
 
-Use `chat_completions()` for JSON, or `chat_request()` and `send()` for streaming.
+Use `create_chat_completion()` for JSON, or `chat_request()` and `send()` for streaming.
 The [runnable project](../examples/example-rs) includes the Tokio setup.
 
 ## Configuration

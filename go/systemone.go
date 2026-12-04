@@ -218,7 +218,7 @@ func (c *InferenceClient) SystemOne(ctx context.Context, request any) (SystemOne
 
 // SystemOneWithHeaders adds headers to a single decision request.
 func (c *InferenceClient) SystemOneWithHeaders(ctx context.Context, request any, headers http.Header) (SystemOneDecision, error) {
-	data, decisionID, err := c.sendSystemOne(ctx, request, headers)
+	data, decisionID, err := c.sendSystemOne(ctx, request, headers, true)
 	if err != nil {
 		return SystemOneDecision{}, err
 	}
@@ -228,7 +228,7 @@ func (c *InferenceClient) SystemOneWithHeaders(ctx context.Context, request any,
 	}, nil
 }
 
-func (c *InferenceClient) sendSystemOne(ctx context.Context, request any, headers http.Header) (SystemOneResponse, string, error) {
+func (c *InferenceClient) sendSystemOne(ctx context.Context, request any, headers http.Header, validateQuestions bool) (SystemOneResponse, string, error) {
 	generation := c.responseCacheGeneration()
 	if c.api.direct || c.options.E2EE || c.options.OHTTP {
 		return SystemOneResponse{}, "", detail("api.invalid_input", "resource", "systemone")
@@ -307,6 +307,15 @@ func (c *InferenceClient) sendSystemOne(ctx context.Context, request any, header
 	data, err := decodeSystemOneResponse(wire)
 	if err != nil {
 		return SystemOneResponse{}, "", err
+	}
+	if validateQuestions {
+		questions, _ := parsed["questions"].(map[string]any)
+		for name, question := range questions {
+			fields, _ := question.(map[string]any)
+			if answer, ok := data.Answers[name]; !ok || answer.Type != fields["type"] {
+				return SystemOneResponse{}, "", detail("api.invalid_response", "resource", "systemone.answers")
+			}
+		}
 	}
 	if err = c.register(id, body, wire, s, false, generation); err != nil {
 		return SystemOneResponse{}, "", err

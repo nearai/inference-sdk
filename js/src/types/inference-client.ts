@@ -187,11 +187,23 @@ export type InferenceChat = {
   readonly completions: InferenceChatCompletions;
 };
 
-/** Standard Chat Completions operations. */
-export type InferenceChatCompletions = Pick<OpenAI.Chat.Completions, 'create'>;
+// Each official create method overloads JSON, streaming and a runtime stream flag.
+// Keep its request and result types while removing the per-call retry override.
+type SingleAttempt<Options> = Omit<NonNullable<Options>, 'maxRetries'>;
+type InferenceResource<Create> = Create extends {
+  (body: infer Json, options?: infer Options): infer JsonResult;
+  (body: infer Stream, options?: infer Options): infer StreamResult;
+  (body: infer Body, options?: infer Options): infer Result;
+}
+  ? {
+      create(body: Json, options?: SingleAttempt<Options>): JsonResult;
+      create(body: Stream, options?: SingleAttempt<Options>): StreamResult;
+      create(body: Body, options?: SingleAttempt<Options>): Result;
+    }
+  : never;
 
-/** Gateway Responses creation with the official OpenAI request and event types. */
-export type InferenceResponses = Pick<OpenAI.Responses, 'create'>;
-
-/** Gateway Messages creation with the official Anthropic request and event types. */
-export type InferenceMessages = Pick<Anthropic.Messages, 'create'>;
+export type InferenceChatCompletions = InferenceResource<
+  OpenAI.Chat.Completions['create']
+>;
+export type InferenceResponses = InferenceResource<OpenAI.Responses['create']>;
+export type InferenceMessages = InferenceResource<Anthropic.Messages['create']>;

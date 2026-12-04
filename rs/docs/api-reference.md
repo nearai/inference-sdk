@@ -26,7 +26,7 @@ let id = completion["id"].as_str().ok_or("missing completion ID")?;
 client.verify_response(id).await?;
 ```
 
-`chat_completions` accepts and returns `serde_json::Value`. Chat supports optional
+`create_chat_completion` accepts and returns `serde_json::Value`. Chat supports optional
 E2EE to a verified model key. For streaming, set `"stream": true`,
 build the request with `chat_request`, and take the ID from a completion chunk.
 [Chat example](../../examples/example-rs/src/gateway/chat_completions.rs)
@@ -76,6 +76,10 @@ JSON with `e2ee` and `ohttp` off. `SystemOneRequest` accepts `model`, `state`,
 named `noul`, `choice`, `score`, or `box` questions, and optional image `assets`.
 Use `system_one_with_headers` for per-call headers.
 [Request and answer types](../src/systemone.rs) · [System One example](../../examples/example-rs/src/gateway/systemone.rs)
+
+Each requested question must have an answer of the corresponding type before
+the native client retains a receipt. Receipt verification uses the original
+response bytes.
 
 ## Client options
 

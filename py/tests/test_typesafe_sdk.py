@@ -15,6 +15,7 @@ from typesafe_sdk import (
     Noul,
     RetryPolicy,
     Score,
+    SystemOneResponse,
 )
 
 from nearai_inference_sdk import ApiError, SystemOneDecision, VerificationError
@@ -83,8 +84,8 @@ async def test_native_custom_response_model_keeps_the_decision_id(monkeypatch):
         ).id == result.decision_id
 
 
-@pytest.mark.parametrize('custom', [False, True])
-async def test_optional_box_confidence_preserves_original_receipt(monkeypatch, custom):
+@pytest.mark.parametrize('model', ['default', 'official', 'custom'])
+async def test_optional_box_confidence_preserves_original_receipt(monkeypatch, model):
     class Decision(SystemOneDecision):
         region: BoxAnswer
 
@@ -96,10 +97,15 @@ async def test_optional_box_confidence_preserves_original_receipt(monkeypatch, c
             model=MODEL,
             state='photo',
             questions={'region': Box(instructions='Locate the object')},
-            response_model=Decision if custom else None,
+            response_model={
+                'default': None,
+                'official': SystemOneResponse,
+                'custom': Decision,
+            }[model],
         )
         assert result.boxes['region'].confidence is None
-        if custom:
+        assert result.raw_http_response.request.url.path == gateway.requests[0].url.path
+        if model == 'custom':
             assert result.region.confidence is None
         assert result.raw_http_response.json()['answers'] == gateway.answers
         assert (

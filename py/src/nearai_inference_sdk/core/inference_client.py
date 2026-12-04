@@ -44,7 +44,7 @@ from ..types.inference_client import (
     VerifiedGatewayCompletionResult,
     VerifiedModelCompletionResult,
 )
-from ..types.systemone import SystemOneDecision
+from ..types.systemone import SystemOneDecision, SystemOneResponse
 from ..types.verification import (
     MeasuredDeployment,
     ModelAttestationVerifiers,
@@ -783,7 +783,9 @@ class InferenceClient(
                 state,
                 questions,
                 model=model,
-                response_model=response_model or SystemOneDecision,
+                response_model=SystemOneDecision
+                if response_model in (None, SystemOneResponse)
+                else response_model,
                 **options,
             )
 

@@ -69,7 +69,11 @@ Returns structured answers in `decision.answers`. Use `decisionId` from the
 `X-Generation-Id` response header for verification. Requests use nonstreaming
 JSON with `e2ee` and `ohttp` off. The request accepts named `noul`, `choice`,
 `score`, or `box` questions and optional image `assets`. Per-call options accept
-`headers` and `signal`. [Request and answer types](../src/types/systemone.ts) · [System One example](../../examples/example-js/gateway/systemone.ts) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
+`headers`, `timeout` and `signal`. [Request and answer types](../src/types/systemone.ts) · [System One example](../../examples/example-js/gateway/systemone.ts) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
+
+Each requested question must have an answer of the corresponding type before
+the native client retains a receipt. Receipt verification uses the original
+response bytes.
 
 ## Client options
 

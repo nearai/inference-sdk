@@ -70,7 +70,7 @@ async fn systemone_preserves_json_images_and_box_receipts() {
         "state": {"canvas": image},
         "questions": {
             "region": {"type": "box", "instructions": ["Locate the rectangle", image]},
-            "present": {"type": "noul", "instructions": "Does the canvas match?", "criteria": {"true": image}}
+            "__proto__": {"type": "noul", "instructions": "Does the canvas match?", "criteria": {"true": image}}
         }
     });
     for (ecdsa, assets) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -80,7 +80,7 @@ async fn systemone_preserves_json_images_and_box_receipts() {
                 json!({"<photo>": {"format": "png", "data_base64": "ZmFrZS1pbWFnZQ=="}});
             expected["state"] = json!({"canvas": ["<photo>", image]});
             expected["questions"]["region"]["instructions"] = json!("Locate <photo> now");
-            expected["questions"]["present"]["criteria"] = json!({"true": "<photo>"});
+            expected["questions"]["__proto__"]["criteria"] = json!({"true": "<photo>"});
         }
         let request: SystemOneRequest = serde_json::from_value(expected.clone()).unwrap();
         let fixture = Fixture {
@@ -208,7 +208,10 @@ async fn systemone_preserves_structured_legend_numbers_and_receipt_bytes() {
             let (_server, f, options) = setup(fixture).await;
             let client = InferenceClient::with_options(options).unwrap();
 
-            let result = client.system_one(&systemone_request()).await.unwrap();
+            let mut request = systemone_request();
+            request["questions"] =
+                json!({"q":{"type":"score","instructions":"Rate this","criteria":["low","high"]}});
+            let result = client.system_one(&request).await.unwrap();
             let value = serde_json::to_value(&result).unwrap();
             let legend = &value["answers"]["q"]["legend"];
             for value in [
@@ -292,6 +295,10 @@ async fn systemone_errors_do_not_retry_or_cache_unusable_responses() {
         },
         Fixture {
             systemone_body: Some("{}".into()),
+            ..Default::default()
+        },
+        Fixture {
+            systemone_body: Some(json!({"model":"vendor/model","answers":{},"usage":{"input_tokens":1,"output_tokens":1}}).to_string()),
             ..Default::default()
         },
         Fixture {

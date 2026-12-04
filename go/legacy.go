@@ -9,15 +9,14 @@ import (
 )
 
 // CreateChatCompletion accepts ordinary or future OpenAI fields and returns JSON.
-// For streaming or typed requests, use HTTPClient with the official Go OpenAI SDK.
 //
 // Deprecated: Use Chat.Completions.New instead.
-func (c *InferenceClient) CreateChatCompletion(ctx context.Context, request any) (json.RawMessage, error) {
+func (c *ChatClient) CreateChatCompletion(ctx context.Context, request any) (json.RawMessage, error) {
 	return c.createJSON(ctx, "chat/completions", request)
 }
 
 // CreateResponse sends a Gateway Responses request and retains its exact wire
-// bytes for VerifyResponse. Use HTTPClient with openai-go for typed SSE events.
+// bytes for VerifyResponse.
 //
 // Deprecated: Use Responses.New instead.
 func (c *InferenceClient) CreateResponse(ctx context.Context, request any) (json.RawMessage, error) {
@@ -25,14 +24,13 @@ func (c *InferenceClient) CreateResponse(ctx context.Context, request any) (json
 }
 
 // CreateMessage sends an Anthropic Messages request and captures a Gateway receipt.
-// For streaming, send POST messages with HTTPClient and consume the full body.
 //
 // Deprecated: Use Messages.New instead.
 func (c *InferenceClient) CreateMessage(ctx context.Context, request any) (json.RawMessage, error) {
 	return c.createJSON(ctx, "messages", request)
 }
 
-func (c *InferenceClient) createJSON(ctx context.Context, path string, request any) (json.RawMessage, error) {
+func (c *ChatClient) createJSON(ctx context.Context, path string, request any) (json.RawMessage, error) {
 	body, e := json.Marshal(request)
 	if e != nil {
 		return nil, e
@@ -75,7 +73,7 @@ type SystemOneResult struct {
 //
 // Deprecated: Use [InferenceClient.SystemOne] instead.
 func (c *InferenceClient) CreateSystemOne(ctx context.Context, request any) (SystemOneResult, error) {
-	data, decisionID, err := c.sendSystemOne(ctx, request, nil)
+	data, decisionID, err := c.sendSystemOne(ctx, request, nil, false)
 	return SystemOneResult{Data: data, DecisionID: decisionID}, err
 }
 
@@ -84,6 +82,6 @@ func (c *InferenceClient) CreateSystemOne(ctx context.Context, request any) (Sys
 //
 // Deprecated: Use [InferenceClient.SystemOneWithHeaders] instead.
 func (c *InferenceClient) CreateSystemOneWithHeaders(ctx context.Context, request any, headers http.Header) (SystemOneResult, error) {
-	data, decisionID, err := c.sendSystemOne(ctx, request, headers)
+	data, decisionID, err := c.sendSystemOne(ctx, request, headers, false)
 	return SystemOneResult{Data: data, DecisionID: decisionID}, err
 }
