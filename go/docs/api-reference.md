@@ -129,8 +129,7 @@ and signed bytes yourself. Use the same signing algorithm for evidence and signa
 4. Use `VerifyModelResponse` or `VerifyGatewayResponse` with the request bytes, response bytes, signature, and corresponding verified attestation. Each returns an error if verification fails. For E2EE, supply the encrypted wire bytes.
 
 Signature lookup requires a bearer credential with access to the completion.
-Metadata, attestation, and signature requests time out after two minutes.
-The default transport rejects redirects.
+The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#manual-verification) · [Evidence and result types](../types.go)
 
 ## Experimental Direct client

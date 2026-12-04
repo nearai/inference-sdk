@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -140,23 +139,22 @@ class _ApiClient:
         try:
             # Bootstrap must observe the peer on its own evidence connection;
             # a caller-supplied ordinary API transport cannot replace it.
-            async with asyncio.timeout(120):
-                if self._http_client is None or resource == 'gateway_attestation':
-                    response = await default_fetch(
-                        url,
-                        headers=headers,
-                        _capture_peer_spki=capture_peer_spki,
-                        allow_redirects=False,
-                    )
-                else:
-                    http_response = await self._http_client.get(
-                        url, headers=headers, follow_redirects=False
-                    )
-                    response = FetchResponse(
-                        status=http_response.status_code,
-                        body=http_response.content,
-                        headers=http_response.headers,
-                    )
+            if self._http_client is None or resource == 'gateway_attestation':
+                response = await default_fetch(
+                    url,
+                    headers=headers,
+                    _capture_peer_spki=capture_peer_spki,
+                    allow_redirects=False,
+                )
+            else:
+                http_response = await self._http_client.get(
+                    url, headers=headers, follow_redirects=False
+                )
+                response = FetchResponse(
+                    status=http_response.status_code,
+                    body=http_response.content,
+                    headers=http_response.headers,
+                )
         except VerificationError:
             # A pinned internal transport has already started TLS verification.
             raise

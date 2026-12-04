@@ -402,7 +402,6 @@ export function createEvidenceRequest(
   return new Request(url, {
     headers: mergeCloudApiRequestHeaders(options),
     redirect: 'error',
-    signal: AbortSignal.timeout(120_000),
   });
 }
 

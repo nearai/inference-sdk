@@ -56,13 +56,9 @@ func newAPIClient(o ClientOptions, direct bool) (*AttestationClient, error) {
 		h.Set("Authorization", "Bearer "+o.APIKey)
 		h.Del("Api-Key")
 	}
-	client := &http.Client{}
+	client := &http.Client{Timeout: 2 * time.Minute}
 	if o.HTTPClient != nil {
 		*client = *o.HTTPClient
-	}
-	const evidenceTimeout = 2 * time.Minute
-	if client.Timeout <= 0 || client.Timeout > evidenceTimeout {
-		client.Timeout = evidenceTimeout
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &AttestationClient{base: u, headers: h, http: client, direct: direct}, nil

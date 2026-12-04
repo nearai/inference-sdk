@@ -131,8 +131,7 @@ for evidence and signature lookups.
 4. Use `verify_model_response` or `verify_gateway_response` with the request bytes, response bytes, signature, and corresponding verified attestation. Both return `Result<(), VerificationError>`. For E2EE, supply the encrypted wire bytes.
 
 Signature lookup requires a bearer credential with access to the completion.
-Metadata, attestation, and signature requests time out after two minutes.
-The default transport rejects redirects.
+The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#recommended-flow) · [Evidence and result types](../src/types.rs)
 
 ## Experimental Direct client

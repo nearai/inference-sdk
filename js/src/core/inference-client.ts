@@ -892,12 +892,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       // Evidence requests share the transport and cancellation owned by preflight.
       fetch: (input, init) => {
         signal.throwIfAborted();
-        const request = new Request(input, init);
-        return gatewayFetch(
-          new Request(request, {
-            signal: AbortSignal.any([signal, request.signal]),
-          }),
-        );
+        return gatewayFetch(new Request(input, { ...init, signal }));
       },
     });
     const transport: GatewaySessionTransport = {

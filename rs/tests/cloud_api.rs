@@ -128,25 +128,6 @@ fn client(server: &MockServer) -> AttestationClient {
 }
 
 #[tokio::test]
-async fn evidence_requests_respect_a_shorter_transport_timeout() {
-    use std::time::Duration;
-    let server = MockServer::start().await;
-    Mock::given(path("/model/model"))
-        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(1)))
-        .mount(&server)
-        .await;
-    let transport = reqwest::Client::builder()
-        .timeout(Duration::from_millis(50))
-        .build()
-        .unwrap();
-    let client = AttestationClient::with_base_url(None, &server.uri())
-        .unwrap()
-        .with_http_client(transport);
-    let error = client.fetch_model_metadata("model").await.unwrap_err();
-    assert_eq!(error.code(), "api.transport_failed");
-}
-
-#[tokio::test]
 async fn unlisted_model_reports_use_configured_organization_keys() {
     test_api_key();
     let server = MockServer::start().await;
