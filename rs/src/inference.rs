@@ -14,7 +14,7 @@ use reqwest::{
 };
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     pin::Pin,
     sync::{Arc, Mutex as StdMutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -366,7 +366,10 @@ impl InferenceClient {
         request: &crate::SystemOneRequest,
         headers: HeaderMap,
     ) -> Result<crate::SystemOneDecision, InferenceError> {
-        let (data, decision_id) = self.send_system_one(request, headers, true).await?;
+        let body = self.system_one_body(request)?;
+        let (data, decision_id) = self
+            .send_system_one(&request.model, body, headers, Some(&request.questions))
+            .await?;
         Ok(crate::SystemOneDecision {
             model: data.model,
             answers: data.answers,
@@ -382,10 +385,8 @@ impl InferenceClient {
         &self,
         request: &T,
     ) -> Result<crate::SystemOneResult, InferenceError> {
-        let (data, decision_id) = self
-            .send_system_one(request, HeaderMap::new(), false)
-            .await?;
-        Ok(crate::SystemOneResult { data, decision_id })
+        self.systemone_create_with_headers(request, HeaderMap::new())
+            .await
     }
     #[allow(deprecated)]
     #[deprecated(note = "use InferenceClient::system_one_with_headers instead")]
@@ -394,23 +395,7 @@ impl InferenceClient {
         request: &T,
         headers: HeaderMap,
     ) -> Result<crate::SystemOneResult, InferenceError> {
-        let (data, decision_id) = self.send_system_one(request, headers, false).await?;
-        Ok(crate::SystemOneResult { data, decision_id })
-    }
-
-    async fn send_system_one<T: serde::Serialize>(
-        &self,
-        request: &T,
-        headers: HeaderMap,
-        validate_questions: bool,
-    ) -> Result<(crate::SystemOneResponse, String), InferenceError> {
-        let generation = self.inner.state.lock().await.response_generation;
-        let options = &self.inner.options;
-        if self.inner.direct || options.e2ee || options.ohttp {
-            return Err(input("systemone", "requires a plaintext Gateway client").into());
-        }
-        let body =
-            serde_json::to_vec(request).map_err(|_| input("systemone", "expected JSON request"))?;
+        let body = self.system_one_body(request)?;
         let value: Value = serde_json::from_slice(&body)
             .map_err(|_| input("systemone", "expected JSON object"))?;
         if !value.is_object() || value.get("stream").is_some() {
@@ -419,18 +404,34 @@ impl InferenceClient {
         let model = value
             .get("model")
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
             .ok_or_else(|| input("model", "missing model"))?;
-        let questions = if validate_questions {
-            Some(
-                value["questions"]
-                    .as_object()
-                    .filter(|q| !q.is_empty())
-                    .ok_or_else(|| input("systemone.questions", "expected named questions"))?,
-            )
-        } else {
-            None
-        };
+        let (data, decision_id) = self.send_system_one(model, body, headers, None).await?;
+        Ok(crate::SystemOneResult { data, decision_id })
+    }
+
+    fn system_one_body(&self, request: &impl serde::Serialize) -> Result<Vec<u8>, ApiError> {
+        let options = &self.inner.options;
+        if self.inner.direct || options.e2ee || options.ohttp {
+            return Err(input("systemone", "requires a plaintext Gateway client"));
+        }
+        serde_json::to_vec(request).map_err(|_| input("systemone", "expected JSON request"))
+    }
+
+    async fn send_system_one(
+        &self,
+        model: &str,
+        body: Vec<u8>,
+        headers: HeaderMap,
+        questions: Option<&BTreeMap<String, SystemOneQuestion>>,
+    ) -> Result<(crate::SystemOneResponse, String), InferenceError> {
+        let generation = self.inner.state.lock().await.response_generation;
+        let options = &self.inner.options;
+        if model.is_empty() {
+            return Err(input("model", "missing model").into());
+        }
+        if questions.is_some_and(BTreeMap::is_empty) {
+            return Err(input("systemone.questions", "expected named questions").into());
+        }
         let mut owned = options.headers.clone();
         owned.extend(headers);
         for name in ["authorization", "api-key"] {
@@ -507,8 +508,11 @@ impl InferenceClient {
         let data = crate::systemone::decode_response(&bytes)?;
         if let Some(questions) = questions {
             for (name, question) in questions {
-                let kind = data.answers.get(name).map(crate::SystemOneAnswer::kind);
-                if kind.is_none() || kind != question["type"].as_str() {
+                if !data
+                    .answers
+                    .get(name)
+                    .is_some_and(|answer| answer.matches(question))
+                {
                     return Err(ApiError::InvalidResponse {
                         path: "systemone.answers".into(),
                         expected: "an answer of the requested type for each question".into(),

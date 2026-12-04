@@ -14,9 +14,14 @@ async fn run() -> Result<()> {
     })?;
     let mut request = SystemOneRequest {
         model,
-        state: serde_json::from_value(
-            json!({"message":"I was charged twice for my subscription. Please help."}),
-        )?,
+        state: SystemOneContent::Object(
+            [(
+                "message".into(),
+                "I was charged twice for my subscription. Please help.".into(),
+            )]
+            .into_iter()
+            .collect(),
+        ),
         questions: [
             (
                 "billing".into(),
@@ -53,9 +58,17 @@ async fn run() -> Result<()> {
     };
     if let Some(image_path) = image_path {
         let image_base64 = STANDARD.encode(std::fs::read(image_path)?);
-        request.state = serde_json::from_value(json!({
-            "photo": {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{image_base64}")}}
-        }))?;
+        request.state = SystemOneContent::Object(
+            [(
+                "photo".into(),
+                json!({
+                    "type": "image_url",
+                    "image_url": {"url": format!("data:image/png;base64,{image_base64}")}
+                }),
+            )]
+            .into_iter()
+            .collect(),
+        );
         request.questions = [(
             "region".into(),
             SystemOneQuestion::Box {
@@ -71,10 +84,7 @@ async fn run() -> Result<()> {
         receipt.signature_kind(),
         result.decision_id
     );
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&json!({"answers": result.answers, "usage": result.usage}))?
-    );
+    println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(())
 }
 #[tokio::main]

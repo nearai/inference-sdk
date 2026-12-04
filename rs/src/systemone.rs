@@ -155,12 +155,12 @@ pub struct SystemOneBoxCoordinates {
     pub extra: BTreeMap<String, Value>,
 }
 impl SystemOneAnswer {
-    pub(crate) fn kind(&self) -> &'static str {
-        match self {
-            Self::Box { .. } => "box",
-            Self::Noul { .. } => "noul",
-            Self::Choice { .. } => "choice",
-            Self::Score { .. } => "score",
+    pub(crate) fn matches(&self, question: &SystemOneQuestion) -> bool {
+        match question {
+            SystemOneQuestion::Box { .. } => matches!(self, Self::Box { .. }),
+            SystemOneQuestion::Noul { .. } => matches!(self, Self::Noul { .. }),
+            SystemOneQuestion::Choice { .. } => matches!(self, Self::Choice { .. }),
+            SystemOneQuestion::Score { .. } => matches!(self, Self::Score { .. }),
         }
     }
 }

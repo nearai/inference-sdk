@@ -150,22 +150,15 @@ impl AttestationClient {
             true,
         )
         .await?;
-        let mut value: serde_json::Value = decode_wire_response(
+        let mut wire: WireCompletionSignatureResponse = decode_wire_response(
             &response.body,
             ApiResource::CompletionSignature,
             "signature",
         )?;
-        if value.get("signature").is_some() && value.get("signature_kind").is_none() {
-            value
-                .as_object_mut()
-                .ok_or_else(|| invalid_api_input("signature", "expected object", None, None))?
-                .insert("signature_kind".into(), serde_json::json!("provider_tee"));
+        if !wire.signature.is_missing() && wire.signature_kind.is_missing() {
+            wire.signature_kind =
+                OptionalSignatureField::Value(CompletionSignatureKind::ProviderTee);
         }
-        let wire = decode_wire_response(
-            &value.to_string(),
-            ApiResource::CompletionSignature,
-            "signature",
-        )?;
         let signature = map_completion_signature(wire)?;
         require_provider_signature(&signature)?;
         Ok(signature)

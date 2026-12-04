@@ -288,8 +288,10 @@ fn systemone_transport_failure_does_not_suggest_replay() {
 
 #[tokio::test]
 async fn systemone_errors_do_not_retry_or_cache_unusable_responses() {
-    let vectors: Value =
+    let mut vectors: Value =
         serde_json::from_str(include_str!("../../test-fixtures/systemone-responses.json")).unwrap();
+    let mut wrong_type = vectors["valid"][0].take();
+    wrong_type["answers"] = json!({"__proto__": wrong_type["answers"]["choice"].take()});
     for fixture in [
         Fixture {
             systemone_status: Some(429),
@@ -305,6 +307,10 @@ async fn systemone_errors_do_not_retry_or_cache_unusable_responses() {
         },
         Fixture {
             systemone_body: Some(json!({"model":"vendor/model","answers":{},"usage":{"input_tokens":1,"output_tokens":1}}).to_string()),
+            ..Default::default()
+        },
+        Fixture {
+            systemone_body: Some(wrong_type.to_string()),
             ..Default::default()
         },
         Fixture {
