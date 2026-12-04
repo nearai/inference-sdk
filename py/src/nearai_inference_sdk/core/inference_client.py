@@ -83,7 +83,7 @@ from .e2ee_request import (
 from .ohttp import create_ohttp_client
 from .ohttp_attestation import verify_ohttp_key_config
 from .pinned_tls import create_pinned_tls_client
-from .systemone import InferenceSystemOne
+from .systemone import InferenceSystemOne, send_system_one
 
 
 class _SystemOneOptions(TypedDict, total=False):
@@ -795,7 +795,7 @@ class InferenceClient(
         if request.method == 'POST' and request.url.copy_with(query=None) == httpx.URL(
             self.base_url
         ).join('systemone'):
-            return await self.systemone._send(request)
+            return await send_system_one(self, request)
         return await super().send(request)
 
     async def _create_session(

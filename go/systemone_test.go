@@ -165,7 +165,7 @@ func systemOneRequest() any {
 func TestSystemOneClearResponseCache(t *testing.T) {
 	c, _ := systemOneClient(t, true, Ed25519, nil)
 	for i := 0; i < 2; i++ {
-		result, err := c.CreateSystemOne(context.Background(), systemOneRequest())
+		result, err := c.SystemOne(context.Background(), systemOneRequest())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -239,11 +239,11 @@ func TestSystemOnePreservesJSONImagesAndBoxReceipts(t *testing.T) {
 				c, f := systemOneClient(t, false, algo, func(f *systemOneCloud, _ *InferenceOptions) {
 					f.expectedRequest = expected
 				})
-				result, err := c.CreateSystemOne(context.Background(), request)
+				result, err := c.SystemOne(context.Background(), request)
 				if err != nil {
 					t.Fatal(err)
 				}
-				answer := result.Data.Answers["region"]
+				answer := result.Answers["region"]
 				if answer.Box == nil || answer.Box.Top != 0.31 || answer.Confidence == nil || *answer.Confidence != 0.82 {
 					t.Fatalf("wrong box answer: %+v", answer)
 				}
@@ -264,7 +264,7 @@ func TestSystemOneRejectsAnotherVerifiedSigner(t *testing.T) {
 	c, _ := systemOneClient(t, true, Ed25519, func(f *systemOneCloud, _ *InferenceOptions) {
 		f.f.extraModel = true
 	})
-	result, err := c.CreateSystemOne(context.Background(), systemOneRequest())
+	result, err := c.SystemOne(context.Background(), systemOneRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestSystemOneCompressedResponses(t *testing.T) {
 						f.body += strings.Repeat(" ", 4096)
 					}
 				})
-				result, err := c.CreateSystemOne(context.Background(), systemOneRequest())
+				result, err := c.SystemOne(context.Background(), systemOneRequest())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -311,7 +311,7 @@ func TestSystemOneSharesChatSession(t *testing.T) {
 				return err
 			}
 			decision := func() error {
-				_, err := c.CreateSystemOne(ctx, systemOneRequest())
+				_, err := c.SystemOne(ctx, systemOneRequest())
 				return err
 			}
 			calls := []func() error{chat, decision}
@@ -366,7 +366,7 @@ func TestSystemOneFailuresAndUnsupportedRequests(t *testing.T) {
 			if mode == "direct" {
 				c.api.direct = true
 			}
-			result, err := c.CreateSystemOne(context.Background(), request)
+			result, err := c.SystemOne(context.Background(), request)
 			if mode == "tamper" || mode == "signer" {
 				if err != nil {
 					t.Fatal(err)
@@ -402,14 +402,14 @@ func TestSystemOneCancellationAndClose(t *testing.T) {
 	c, _ := systemOneClient(t, false, Ed25519, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := c.CreateSystemOne(ctx, systemOneRequest())
+	_, err := c.SystemOne(ctx, systemOneRequest())
 	if err != context.Canceled {
 		t.Fatal(err)
 	}
 	_ = c.Close()
 	ctx, cancel = context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	_, err = c.CreateSystemOne(ctx, systemOneRequest())
+	_, err = c.SystemOne(ctx, systemOneRequest())
 	requireCode(t, err, "api.client_closed")
 }
 
@@ -438,7 +438,7 @@ func TestSystemOneDoesNotReplayAfterConnectionFailure(t *testing.T) {
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if _, err := c.CreateSystemOne(ctx, systemOneRequest()); err != nil {
+			if _, err := c.SystemOne(ctx, systemOneRequest()); err != nil {
 				t.Fatal(err)
 			}
 			var reused atomic.Bool
@@ -453,7 +453,7 @@ func TestSystemOneDoesNotReplayAfterConnectionFailure(t *testing.T) {
 			if strings.HasPrefix(tc.source, "call") {
 				headers = http.Header{tc.header: tc.value}
 			}
-			_, err := c.CreateSystemOneWithHeaders(ctx, systemOneRequest(), headers)
+			_, err := c.SystemOneWithHeaders(ctx, systemOneRequest(), headers)
 			if !reused.Load() {
 				t.Fatal("did not exercise a reused connection")
 			}
@@ -471,11 +471,14 @@ func TestSystemOneDoesNotReplayAfterConnectionFailure(t *testing.T) {
 func TestSystemOnePreservesStructuredLegendNumbers(t *testing.T) {
 	for _, number := range []string{"9007199254740993", "-9007199254740993", "0.12345678901234567890123456789", "1e400", "-0"} {
 		t.Run(number, func(t *testing.T) {
-			wire := fmt.Sprintf(`{"model":"canonical/model","answers":{"q":{"type":"score","score":1.5,"confidence":0.9,"probabilities":{"1":1},"legend":{"1":{"value":%s},"2":[%s,{"value":%s}],"3":"text"}}},"usage":{"input_tokens":1,"output_tokens":1}}`, number, number, number)
+			wire := fmt.Sprintf(`{"id":"body-id","future":true,"model":"canonical/model","answers":{"q":{"type":"score","score":1.5,"confidence":0.9,"probabilities":{"1":1},"legend":{"1":{"value":%s},"2":[%s,{"value":%s}],"3":"text"}}},"usage":{"input_tokens":1,"output_tokens":1}}`, number, number, number)
 			c, _ := systemOneClient(t, false, Ed25519, func(f *systemOneCloud, _ *InferenceOptions) { f.body = wire })
 			result, err := c.CreateSystemOne(context.Background(), systemOneRequest())
 			if err != nil {
 				t.Fatal(err)
+			}
+			if result.Data.ID == nil || *result.Data.ID != "body-id" || string(result.Data.Extra["future"]) != "true" {
+				t.Fatal("wrapped result lost fields from the response body")
 			}
 			answer := result.Data.Answers["q"]
 			nested := answer.Legend["1"].(map[string]any)["value"]

@@ -360,9 +360,7 @@ impl InferenceClient {
         request: &T,
         headers: HeaderMap,
     ) -> Result<crate::SystemOneDecision, InferenceError> {
-        #[allow(deprecated)]
-        let crate::SystemOneResult { data, decision_id } =
-            self.systemone_create_with_headers(request, headers).await?;
+        let (data, decision_id) = self.send_system_one(request, headers).await?;
         Ok(crate::SystemOneDecision {
             model: data.model,
             answers: data.answers,
@@ -372,18 +370,29 @@ impl InferenceClient {
     }
 
     /// Send one plaintext System One decision and retain exact bytes for verify_response.
+    #[deprecated(note = "use InferenceClient::system_one instead")]
     pub async fn systemone_create<T: serde::Serialize>(
         &self,
         request: &T,
     ) -> Result<crate::SystemOneResult, InferenceError> {
-        self.systemone_create_with_headers(request, HeaderMap::new())
-            .await
+        let (data, decision_id) = self.send_system_one(request, HeaderMap::new()).await?;
+        Ok(crate::SystemOneResult { data, decision_id })
     }
+    #[deprecated(note = "use InferenceClient::system_one_with_headers instead")]
     pub async fn systemone_create_with_headers<T: serde::Serialize>(
         &self,
         request: &T,
         headers: HeaderMap,
     ) -> Result<crate::SystemOneResult, InferenceError> {
+        let (data, decision_id) = self.send_system_one(request, headers).await?;
+        Ok(crate::SystemOneResult { data, decision_id })
+    }
+
+    async fn send_system_one<T: serde::Serialize>(
+        &self,
+        request: &T,
+        headers: HeaderMap,
+    ) -> Result<(crate::SystemOneResponse, String), InferenceError> {
         let generation = self.inner.state.lock().await.response_generation;
         let options = &self.inner.options;
         if self.inner.direct || options.e2ee || options.ohttp {
@@ -477,11 +486,7 @@ impl InferenceClient {
         let data = crate::systemone::decode_response(&bytes)?;
         self.register(decision_id.clone(), body, bytes, session, false, generation)
             .await?;
-        Ok(crate::SystemOneResult {
-            #[allow(deprecated)]
-            data,
-            decision_id,
-        })
+        Ok((data, decision_id))
     }
     /// OpenAI-compatible JSON Chat request. Use `send` for a byte-stream response.
     pub async fn chat_completions(&self, body: Value) -> Result<Value, InferenceError> {

@@ -354,7 +354,7 @@ async fn clear_response_cache_allows_reusing_response_and_decision_ids() {
             .create_response(response_request_body(false))
             .await
             .unwrap();
-        let decision = client.systemone_create(&systemone_request()).await.unwrap();
+        let decision = client.system_one(&systemone_request()).await.unwrap();
         let ids = [
             response["id"].as_str().unwrap(),
             decision.decision_id.as_str(),

@@ -87,13 +87,13 @@ export type SystemOneRequestOptions = {
 
 /** Unverified output; pass decisionId to client.verifyResponse() to verify it. */
 export type SystemOneResult = {
-  /** @deprecated Use `client.systemOne()` to read answers, model, and usage directly. */
   readonly data: SystemOneResponse;
   /** Generation ID from X-Generation-Id, used to retrieve and verify the signature. */
   readonly decisionId: string;
 };
 
 export type InferenceSystemOne = {
+  /** @deprecated Use `client.systemOne()` instead. */
   readonly create: <
     const Questions extends object & SystemOneQuestions<Questions>,
   >(

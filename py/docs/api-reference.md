@@ -35,7 +35,7 @@ cleanup are synchronous.
 | `inference_client.verify_response` | `(id)` | `VerifiedCompletionResult` | Fetches and verifies a response signature over retained bytes. |
 | `inference_client.clear_response_cache` | `()` | `None` | Clears captured request/response bytes, cached receipt results, and expiry timers. Keeps the client and attestation sessions reusable. |
 | `inference_client.system_one` | `(state, questions, *, model, ...)` | `SystemOneDecision` | TypeSafe answers and the decision ID for verification. |
-| `inference_client.systemone.create` | `(request, *, headers=None)` | `SystemOneResult` | Preflights and sends one decision request; response verification is explicit. |
+| `inference_client.systemone.create` | `(request, *, headers=None)` | `SystemOneResult` | Deprecated. Use `inference_client.system_one()`. |
 | `DirectInferenceClient` | `(base_url, *, api_key=None, ...)` | client | Experimental direct Chat, without a Gateway. |
 | `DirectAttestationClient` | `(base_url, *, api_key=None, headers=None)` | client | Experimental retrieval of direct reports and signatures. |
 | `verify_direct_model_attestation` | `(attestation, client_binding, *, policy=None, verifiers=None)` | `VerifiedDirectModelAttestation` | Verifies one direct model report and its optional quote-bound fingerprint. |
@@ -198,8 +198,8 @@ The default result extends TypeSafe’s
 official answer accessors, such as `result.choices`. For a custom
 `response_model` with a receipt ID, subclass `SystemOneDecision`.
 
-The existing `client.systemone.create(request, headers=...)` returns
-`SystemOneResult(data, decision_id)`.
+The deprecated `client.systemone.create()` returns `SystemOneResult(data, decision_id)`.
+Pass per-request headers to `client.system_one()` as `extra_headers`.
 
 ### Official TypeSafe SDK
 
@@ -229,7 +229,7 @@ using the answers.
 
 | `SystemOneResult` member | Type | Description |
 | --- | --- | --- |
-| `data` | `SystemOneResponse` | Deprecated. Use `client.system_one()` to read `answers`, `model`, and `usage` directly. |
+| `data` | `SystemOneResponse` | Parsed decision response. |
 | `decision_id` | `str` | `X-Generation-Id` header, independent of optional JSON `data['id']`. Pass to `verify_response(id)`. |
 
 | `SystemOneResponse` field | Type | Description |

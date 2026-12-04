@@ -65,7 +65,8 @@ async def test_system_one_preserves_null_and_zero_token_counts(monkeypatch):
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
         decision = await client.system_one(**REQUEST)
-        wrapped = await client.systemone.create(REQUEST)
+        with pytest.warns(DeprecationWarning, match=r'client\.system_one\('):
+            wrapped = await client.systemone.create(REQUEST)
     assert decision.usage.model_dump() == wrapped.data['usage'] == gateway.usage
 
 

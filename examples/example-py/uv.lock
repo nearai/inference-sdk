@@ -1363,6 +1363,7 @@ dependencies = [
     { name = "ruamel-yaml" },
     { name = "sigstore" },
     { name = "typesafe-sdk" },
+    { name = "typing-extensions" },
 ]
 
 [package.metadata]
@@ -1387,6 +1388,7 @@ requires-dist = [
     { name = "ruamel-yaml", specifier = ">=0.19.1,<0.20" },
     { name = "sigstore", specifier = ">=4.5.0,<5" },
     { name = "typesafe-sdk", specifier = "==0.7.5" },
+    { name = "typing-extensions", specifier = ">=4.13" },
 ]
 
 [package.metadata.requires-dev]

@@ -71,8 +71,8 @@ An explicit model policy or deployment callback rejects Gateway-only models.
 | --- | --- |
 | `system_one(&request)` | `SystemOneDecision { model, answers, usage, decision_id }` |
 | `system_one_with_headers(&request, headers)` | Same decision, with per-call headers. |
-| `systemone_create(&request)` | `SystemOneResult { data, decision_id }`. `data` is deprecated. |
-| `systemone_create_with_headers(&request, headers)` | Same result, with per-call headers. |
+| `systemone_create(&request)` (deprecated) | `SystemOneResult { data, decision_id }` |
+| `systemone_create_with_headers(&request, headers)` (deprecated) | Same result, with per-call headers. |
 | `verify_response(&result.decision_id)` | Verified receipt for the captured request and response. |
 
 Use a Gateway client with E2EE and OHTTP disabled. Each create call verifies the

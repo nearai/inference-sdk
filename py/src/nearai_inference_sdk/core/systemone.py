@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, cast
 
 import httpx
 from pydantic import ValidationError
+from typing_extensions import deprecated
 
 from ..schemas import (
     CompletionRequestModelSchema,
@@ -35,6 +36,7 @@ class InferenceSystemOne:
     def __init__(self, client: InferenceClient) -> None:
         self._client = client
 
+    @deprecated('Use client.system_one() instead.')
     async def create(
         self, request: SystemOneRequest, *, headers: Mapping[str, str] | None = None
     ) -> SystemOneResult:
@@ -66,7 +68,7 @@ class InferenceSystemOne:
             headers=request_headers,
             content=request_body,
         )
-        response, register = await self._capture(http_request, request_headers)
+        response, register = await _capture(client, http_request, request_headers)
         try:
             data = SystemOneResponseSchema.model_validate_json(response.content)
         except ValidationError:
@@ -77,126 +79,129 @@ class InferenceSystemOne:
             decision_id=response.headers['x-generation-id'],
         )
 
-    async def _send(self, request: httpx.Request) -> httpx.Response:
-        """Retain exact JSON bytes; the external SDK owns response parsing."""
-        headers = self._client._request_headers(request.headers)
-        response, register = await self._capture(request, headers)
-        register()
-        return response
 
-    async def _capture(
-        self, request: httpx.Request, headers: httpx.Headers
-    ) -> tuple[httpx.Response, Callable[[], None]]:
-        client = self._client
-        generation = client._response_generation
-        if client._e2ee or client._ohttp:
-            raise _invalid_input('System One requires e2ee=False and ohttp=False')
-        # Both entry points merge configured headers exactly once. Native create()
-        # also removes headers belonging to the body it replaces.
-        request_headers = httpx.Headers(headers)
-        encoding = request_headers.get('content-encoding', '').strip().lower()
-        content_type = request_headers.get('content-type', '')
-        media_type = content_type.partition(';')[0].strip().lower()
-        if encoding not in ('', 'identity') or media_type not in (
-            'application/json',
-            'multipart/form-data',
-        ):
-            raise _invalid_input('an uncompressed System One request')
-        request_body = await request.aread()
-        if media_type == 'multipart/form-data':
-            parsed = _inline_image_assets(content_type, request_body)
-            request_body = json.dumps(parsed, separators=(',', ':')).encode()
-            _set_json_body_headers(request_headers)
-        else:
-            try:
-                parsed = json.loads(request_body)
-            except ValueError as cause:
-                raise _invalid_input(
-                    'a JSON System One request with a non-empty model'
-                ) from cause
+async def send_system_one(
+    client: InferenceClient, request: httpx.Request
+) -> httpx.Response:
+    """Retain exact JSON bytes; the external SDK owns response parsing."""
+    headers = client._request_headers(request.headers)
+    response, register = await _capture(client, request, headers)
+    register()
+    return response
+
+
+async def _capture(
+    client: InferenceClient, request: httpx.Request, headers: httpx.Headers
+) -> tuple[httpx.Response, Callable[[], None]]:
+    generation = client._response_generation
+    if client._e2ee or client._ohttp:
+        raise _invalid_input('System One requires e2ee=False and ohttp=False')
+    # Both entry points merge configured headers exactly once. Native create()
+    # also removes headers belonging to the body it replaces.
+    request_headers = httpx.Headers(headers)
+    encoding = request_headers.get('content-encoding', '').strip().lower()
+    content_type = request_headers.get('content-type', '')
+    media_type = content_type.partition(';')[0].strip().lower()
+    if encoding not in ('', 'identity') or media_type not in (
+        'application/json',
+        'multipart/form-data',
+    ):
+        raise _invalid_input('an uncompressed System One request')
+    request_body = await request.aread()
+    if media_type == 'multipart/form-data':
+        parsed = _inline_image_assets(content_type, request_body)
+        request_body = json.dumps(parsed, separators=(',', ':')).encode()
+        _set_json_body_headers(request_headers)
+    else:
         try:
-            model = CompletionRequestModelSchema.model_validate(parsed).model
-        except ValidationError as cause:
-            raise api_failure(
-                'api.invalid_input',
-                {
-                    'field': 'model',
-                    'reason': 'missing_model',
-                    'expected': 'a non-empty model ID',
-                },
-                cause=cause,
+            parsed = json.loads(request_body)
+        except ValueError as cause:
+            raise _invalid_input(
+                'a JSON System One request with a non-empty model'
             ) from cause
-        if 'stream' in parsed:
-            raise _invalid_input('System One does not support streaming')
-        remove_e2ee_headers(request_headers)
-        for name in ('content-length', 'transfer-encoding', 'trailer'):
-            request_headers.pop(name, None)
-        request_headers[NO_ALIASING_HEADER] = 'true'
-        request_headers['accept'] = 'application/json'
-        request_headers['accept-encoding'] = 'identity'
-        http_request = httpx.Request(
-            request.method,
-            request.url,
-            headers=request_headers,
-            content=request_body,
-            extensions=request.extensions,
-        )
-        session = await client._start_verification(model)
-        if session.model_key is not None:
-            http_request.headers['x-model-pub-key'] = session.model_key.public_key
+    try:
+        model = CompletionRequestModelSchema.model_validate(parsed).model
+    except ValidationError as cause:
+        raise api_failure(
+            'api.invalid_input',
+            {
+                'field': 'model',
+                'reason': 'missing_model',
+                'expected': 'a non-empty model ID',
+            },
+            cause=cause,
+        ) from cause
+    if 'stream' in parsed:
+        raise _invalid_input('System One does not support streaming')
+    remove_e2ee_headers(request_headers)
+    for name in ('content-length', 'transfer-encoding', 'trailer'):
+        request_headers.pop(name, None)
+    request_headers[NO_ALIASING_HEADER] = 'true'
+    request_headers['accept'] = 'application/json'
+    request_headers['accept-encoding'] = 'identity'
+    http_request = httpx.Request(
+        request.method,
+        request.url,
+        headers=request_headers,
+        content=request_body,
+        extensions=request.extensions,
+    )
+    session = await client._start_verification(model)
+    if session.model_key is not None:
+        http_request.headers['x-model-pub-key'] = session.model_key.public_key
+    try:
+        response = await session.http_client.send(http_request, stream=True)
+    except (ApiError, VerificationError):
+        raise
+    except httpx.HTTPError as error:
+        raise api_failure(
+            'api.transport_failed',
+            {'resource': 'systemone', 'reason': 'request'},
+            cause=error,
+        ) from error
+    try:
+        if not response.is_success:
+            # Do not retain error bodies, which can contain private state.
+            raise api_failure(
+                'api.http_status',
+                {'resource': 'systemone', 'status': response.status_code},
+            )
         try:
-            response = await session.http_client.send(http_request, stream=True)
-        except (ApiError, VerificationError):
-            raise
+            decision_id = CompletionResponseIdSchema.model_validate(
+                {'id': response.headers.get('x-generation-id')}
+            ).id
+        except ValidationError:
+            raise _invalid_response('System One X-Generation-Id') from None
+        try:
+            response_body = await response.aread()
         except httpx.HTTPError as error:
             raise api_failure(
                 'api.transport_failed',
-                {'resource': 'systemone', 'reason': 'request'},
+                {'resource': 'systemone', 'reason': 'response_body'},
                 cause=error,
             ) from error
-        try:
-            if not response.is_success:
-                # Do not retain error bodies, which can contain private state.
-                raise api_failure(
-                    'api.http_status',
-                    {'resource': 'systemone', 'status': response.status_code},
-                )
-            try:
-                decision_id = CompletionResponseIdSchema.model_validate(
-                    {'id': response.headers.get('x-generation-id')}
-                ).id
-            except ValidationError:
-                raise _invalid_response('System One X-Generation-Id') from None
-            try:
-                response_body = await response.aread()
-            except httpx.HTTPError as error:
-                raise api_failure(
-                    'api.transport_failed',
-                    {'resource': 'systemone', 'reason': 'response_body'},
-                    cause=error,
-                ) from error
-        finally:
-            with suppress(Exception):
-                await response.aclose()
+    finally:
+        with suppress(Exception):
+            await response.aclose()
 
-        def register() -> None:
-            captured = asyncio.get_running_loop().create_future()
-            captured.set_result(response_body)
-            client._register_response(
-                decision_id, request_body, captured, session, generation=generation
-            )
+    def register() -> None:
+        captured = asyncio.get_running_loop().create_future()
+        captured.set_result(response_body)
+        client._register_response(
+            decision_id, request_body, captured, session, generation=generation
+        )
 
-        # HTTPX decodes the body but retains the original compression headers.
-        response_headers = response.headers.copy()
-        response_headers.pop('content-encoding', None)
-        response_headers.pop('content-length', None)
-        return httpx.Response(
-            response.status_code,
-            headers=response_headers,
-            content=response_body,
-            extensions=response.extensions,
-            request=http_request,
-        ), register
+    # HTTPX decodes the body but retains the original compression headers.
+    response_headers = response.headers.copy()
+    response_headers.pop('content-encoding', None)
+    response_headers.pop('content-length', None)
+    return httpx.Response(
+        response.status_code,
+        headers=response_headers,
+        content=response_body,
+        extensions=response.extensions,
+        request=http_request,
+    ), register
 
 
 def _inline_image_assets(content_type: str, body: bytes) -> dict:

@@ -196,7 +196,7 @@ Chat's model session and selected-key routing. See the
 | Method | Parameters | Returns |
 | --- | --- | --- |
 | `client.systemOne(request, options?)` | TypeSafe request with a model ID and instructions for each question | `APIPromise<SystemOneDecision<Q>>` |
-| `client.systemone.create(request, options?)` | `SystemOneRequest`, optional `SystemOneRequestOptions` | `Promise<SystemOneResult>` |
+| `client.systemone.create(request, options?)` (deprecated) | `SystemOneRequest`, optional `SystemOneRequestOptions` | `Promise<SystemOneResult>` |
 | `client.verifyResponse(id)` | `result.decisionId` from `X-Generation-Id` | `Promise<VerifiedCompletionResult>` |
 
 TypeSafe PNG and JPEG `Image` inputs work in state, questions, and named assets.
@@ -229,7 +229,7 @@ annotate application types; `create()` also infers question and choice maps.
 
 | `SystemOneResult` field | Type | Description |
 | --- | --- | --- |
-| `data` | `SystemOneResponse` | Deprecated. Use `client.systemOne()` to read `answers`, `model`, and `usage` directly. |
+| `data` | `SystemOneResponse` | Parsed decision response. |
 | `decisionId` | `string` | Decision ID from `X-Generation-Id`, used to retrieve and verify the signature. |
 
 | `SystemOneResponse` field | Type | Description |

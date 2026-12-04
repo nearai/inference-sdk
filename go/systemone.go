@@ -130,7 +130,6 @@ type SystemOneResponse struct {
 // SystemOneResult contains unverified output. Pass DecisionID to VerifyResponse
 // before trusting Data. The receipt always uses the captured original bytes.
 type SystemOneResult struct {
-	// Deprecated: use [InferenceClient.SystemOne] to read Answers, Model, and Usage directly.
 	Data       SystemOneResponse
 	DecisionID string
 }
@@ -226,46 +225,55 @@ func (c *InferenceClient) SystemOne(ctx context.Context, request any) (SystemOne
 
 // SystemOneWithHeaders adds headers to a single decision request.
 func (c *InferenceClient) SystemOneWithHeaders(ctx context.Context, request any, headers http.Header) (SystemOneDecision, error) {
-	result, err := c.CreateSystemOneWithHeaders(ctx, request, headers)
+	data, decisionID, err := c.sendSystemOne(ctx, request, headers)
 	if err != nil {
 		return SystemOneDecision{}, err
 	}
 	return SystemOneDecision{
-		Model: result.Data.Model, Answers: result.Data.Answers,
-		Usage: result.Data.Usage, DecisionID: result.DecisionID,
+		Model: data.Model, Answers: data.Answers,
+		Usage: data.Usage, DecisionID: decisionID,
 	}, nil
 }
 
 // CreateSystemOne sends a plaintext, nonstreaming Gateway decision once. It
 // verifies attestation before sending, then retains exact bytes for VerifyResponse.
+//
+// Deprecated: Use [InferenceClient.SystemOne] instead.
 func (c *InferenceClient) CreateSystemOne(ctx context.Context, request any) (SystemOneResult, error) {
-	return c.CreateSystemOneWithHeaders(ctx, request, nil)
+	data, decisionID, err := c.sendSystemOne(ctx, request, nil)
+	return SystemOneResult{Data: data, DecisionID: decisionID}, err
 }
 
 // CreateSystemOneWithHeaders adds per-call headers while preserving client-owned
 // authentication and the generated body's identity encoding and integrity headers.
+//
+// Deprecated: Use [InferenceClient.SystemOneWithHeaders] instead.
 func (c *InferenceClient) CreateSystemOneWithHeaders(ctx context.Context, request any, headers http.Header) (SystemOneResult, error) {
+	data, decisionID, err := c.sendSystemOne(ctx, request, headers)
+	return SystemOneResult{Data: data, DecisionID: decisionID}, err
+}
+
+func (c *InferenceClient) sendSystemOne(ctx context.Context, request any, headers http.Header) (SystemOneResponse, string, error) {
 	generation := c.responseCacheGeneration()
-	var result SystemOneResult
 	if c.api.direct || c.options.E2EE || c.options.OHTTP {
-		return result, detail("api.invalid_input", "resource", "systemone")
+		return SystemOneResponse{}, "", detail("api.invalid_input", "resource", "systemone")
 	}
 	body, err := json.Marshal(request)
 	if err != nil {
-		return result, failure("api.invalid_input", err)
+		return SystemOneResponse{}, "", failure("api.invalid_input", err)
 	}
 	parsed, err := decodeObject(body)
 	if err != nil {
-		return result, failure("api.invalid_input", err)
+		return SystemOneResponse{}, "", failure("api.invalid_input", err)
 	}
 	model, ok := parsed["model"].(string)
 	_, stream := parsed["stream"]
 	if !ok || model == "" || stream {
-		return result, detail("api.invalid_input", "resource", "systemone")
+		return SystemOneResponse{}, "", detail("api.invalid_input", "resource", "systemone")
 	}
 	s, err := c.getSession(ctx, model)
 	if err != nil {
-		return result, err
+		return SystemOneResponse{}, "", err
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(c.ctx, cancel)
@@ -273,7 +281,7 @@ func (c *InferenceClient) CreateSystemOneWithHeaders(ctx context.Context, reques
 	defer stop()
 	req, err := http.NewRequestWithContext(ctx, "POST", c.api.endpoint("systemone", nil), bytes.NewReader(body))
 	if err != nil {
-		return result, err
+		return SystemOneResponse{}, "", err
 	}
 	// System One is dispatched once, even when callers supply an idempotency
 	// header. Prevent the standard transport from replaying this nonempty body
@@ -300,33 +308,33 @@ func (c *InferenceClient) CreateSystemOneWithHeaders(ctx context.Context, reques
 	req.Header.Set(NoAliasingHeader, "true")
 	res, err := s.transport.RoundTrip(req)
 	if err != nil {
-		return result, &Error{Code: "api.transport_failed", Details: map[string]any{"resource": "systemone", "reason": "request"}, Cause: err}
+		return SystemOneResponse{}, "", &Error{Code: "api.transport_failed", Details: map[string]any{"resource": "systemone", "reason": "request"}, Cause: err}
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return result, &Error{Code: "api.http_status", Details: map[string]any{"resource": "systemone", "status": res.StatusCode}}
+		return SystemOneResponse{}, "", &Error{Code: "api.http_status", Details: map[string]any{"resource": "systemone", "status": res.StatusCode}}
 	}
 	id := res.Header.Get("X-Generation-Id")
 	if id == "" {
-		return result, detail("api.invalid_response", "resource", "systemone.x-generation-id")
+		return SystemOneResponse{}, "", detail("api.invalid_response", "resource", "systemone.x-generation-id")
 	}
 	if err := decodeResponse(res); err != nil {
-		return result, &Error{Code: "api.transport_failed", Details: map[string]any{"resource": "systemone", "reason": "response_body"}, Cause: err}
+		return SystemOneResponse{}, "", &Error{Code: "api.transport_failed", Details: map[string]any{"resource": "systemone", "reason": "response_body"}, Cause: err}
 	}
 	wire, err := io.ReadAll(res.Body)
 	if err != nil {
 		var sdk *Error
 		if errors.As(err, &sdk) {
-			return result, err
+			return SystemOneResponse{}, "", err
 		}
-		return result, &Error{Code: "api.transport_failed", Details: map[string]any{"resource": "systemone", "reason": "response_body"}, Cause: err}
+		return SystemOneResponse{}, "", &Error{Code: "api.transport_failed", Details: map[string]any{"resource": "systemone", "reason": "response_body"}, Cause: err}
 	}
 	data, err := decodeSystemOneResponse(wire)
 	if err != nil {
-		return result, err
+		return SystemOneResponse{}, "", err
 	}
 	if err = c.register(id, body, wire, s, false, generation); err != nil {
-		return result, err
+		return SystemOneResponse{}, "", err
 	}
-	return SystemOneResult{Data: data, DecisionID: id}, nil
+	return data, id, nil
 }

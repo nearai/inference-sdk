@@ -157,9 +157,6 @@ pub struct SystemOneResponse {
 /// Unverified decision data. Call verify_response(decision_id) before using it.
 #[derive(Clone, Debug)]
 pub struct SystemOneResult {
-    #[deprecated(
-        note = "use InferenceClient::system_one to read answers, model, and usage directly"
-    )]
     pub data: SystemOneResponse,
     pub decision_id: String,
 }

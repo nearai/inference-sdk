@@ -133,7 +133,7 @@ async fn systemone_compressed_responses() {
             })
             .await;
             let client = InferenceClient::with_options(options).unwrap();
-            let result = client.systemone_create(&systemone_request()).await;
+            let result = client.system_one(&systemone_request()).await;
             let receipt = client.verify_response(&result.unwrap().decision_id).await;
             if mode == "tamper" {
                 assert_eq!(receipt.unwrap_err().code(), "signature.payload_mismatch");
@@ -153,7 +153,7 @@ async fn systemone_shares_chat_session() {
 
         for decision in [decision_first, !decision_first] {
             if decision {
-                client.systemone_create(&systemone_request()).await.unwrap();
+                client.system_one(&systemone_request()).await.unwrap();
             } else {
                 client.chat_completions(body()).await.unwrap();
             }
@@ -173,7 +173,7 @@ async fn systemone_requires_model_public_key_before_send() {
     .await;
     let client = InferenceClient::with_options(options).unwrap();
 
-    assert!(client.systemone_create(&systemone_request()).await.is_err());
+    assert!(client.system_one(&systemone_request()).await.is_err());
     assert_eq!(f.systemone.load(Ordering::SeqCst), 0);
 }
 
@@ -191,7 +191,7 @@ async fn systemone_preserves_structured_legend_numbers_and_receipt_bytes() {
     ] {
         for gateway_only in [false, true] {
             let response = format!(
-                r#" {{"model":"vendor/model","answers":{{"q":{{"type":"score","score":0.5,"confidence":0.75,"probabilities":{{"0":0.5}},"legend":{{"0":{{"value":{number},"nested":[{number},{{"value":{number}}}]}},"1":[{number},{{"value":{number}}}]}}}}}},"usage":{{"input_tokens":1,"output_tokens":1}}}} "#
+                r#" {{"id":"body-id","future":true,"model":"vendor/model","answers":{{"q":{{"type":"score","score":0.5,"confidence":0.75,"probabilities":{{"0":0.5}},"legend":{{"0":{{"value":{number},"nested":[{number},{{"value":{number}}}]}},"1":[{number},{{"value":{number}}}]}}}}}},"usage":{{"input_tokens":1,"output_tokens":1}}}} "#
             );
             let fixture = Fixture {
                 systemone_body: Some(response),
@@ -208,9 +208,11 @@ async fn systemone_preserves_structured_legend_numbers_and_receipt_bytes() {
             let (_server, f, options) = setup(fixture).await;
             let client = InferenceClient::with_options(options).unwrap();
 
-            let result = client.systemone_create(&systemone_request()).await.unwrap();
             #[allow(deprecated)]
+            let result = client.systemone_create(&systemone_request()).await.unwrap();
             let data = result.data;
+            assert_eq!(data.id.as_deref(), Some("body-id"));
+            assert_eq!(data.extra["future"], true);
             let value = serde_json::to_value(&data).unwrap();
             let legend = &value["answers"]["q"]["legend"];
             for value in [
@@ -251,7 +253,7 @@ async fn systemone_rejects_bad_evidence_unsupported_modes_and_stream_before_send
             request["stream"] = json!(false);
         }
 
-        assert!(client.systemone_create(&request).await.is_err());
+        assert!(client.system_one(&request).await.is_err());
         assert_eq!(f.systemone.load(Ordering::SeqCst), 0);
         if mode < 3 {
             assert_eq!(f.gateway.load(Ordering::SeqCst), 0);
@@ -302,10 +304,7 @@ async fn systemone_errors_do_not_retry_or_cache_unusable_responses() {
         let (_server, f, options) = setup(fixture).await;
         let client = InferenceClient::with_options(options).unwrap();
 
-        let error = client
-            .systemone_create(&systemone_request())
-            .await
-            .unwrap_err();
+        let error = client.system_one(&systemone_request()).await.unwrap_err();
 
         assert!(
             !error.retryable(),
@@ -345,7 +344,7 @@ async fn systemone_rejects_wire_tampering_and_wrong_signers() {
     ] {
         let (_server, _, options) = setup(fixture).await;
         let client = InferenceClient::with_options(options).unwrap();
-        let result = client.systemone_create(&systemone_request()).await.unwrap();
+        let result = client.system_one(&systemone_request()).await.unwrap();
 
         assert!(client.verify_response(&result.decision_id).await.is_err());
     }
