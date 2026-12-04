@@ -90,7 +90,7 @@ pub(crate) fn verify_ephemeral_model_binding(
 ) -> Result<(), VerificationError> {
     verify_quote_report_data_nonce(report_data, nonce)?;
     let (key_len, domain) = match signing_algo {
-        crate::SigningAlgo::Ed25519 => (32, b"nearai-ephemeral-model-key-v1\0".as_slice()),
+        crate::SigningAlgo::Ed25519 => (32, b"nearai-ephemeral-ed25519-model-key-v1\0".as_slice()),
         crate::SigningAlgo::Ecdsa => (64, b"nearai-ephemeral-ecdsa-model-key-v1\0".as_slice()),
     };
     let key = require_hex_length(public_key, key_len).map_err(|_| {

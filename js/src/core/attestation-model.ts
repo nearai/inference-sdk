@@ -131,7 +131,7 @@ export async function verifyEphemeralModelReportData(
       utf8(
         signingAlgo === 'ecdsa'
           ? 'nearai-ephemeral-ecdsa-model-key-v1\0'
-          : 'nearai-ephemeral-model-key-v1\0',
+          : 'nearai-ephemeral-ed25519-model-key-v1\0',
       ),
       key,
       length,

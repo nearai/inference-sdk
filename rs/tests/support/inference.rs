@@ -197,7 +197,7 @@ impl Respond for Fixture {
                         let domain = if self.ecdsa {
                             b"nearai-ephemeral-ecdsa-model-key-v1\0".as_slice()
                         } else {
-                            b"nearai-ephemeral-model-key-v1\0".as_slice()
+                            b"nearai-ephemeral-ed25519-model-key-v1\0".as_slice()
                         };
                         let mut binding = domain.to_vec();
                         binding.extend(

@@ -157,7 +157,7 @@ func verifyAttestation(ctx context.Context, a Attestation, b ClientBinding, o Ve
 }
 
 func ephemeralModelBinding(key []byte, model string, algo SigningAlgo) [32]byte {
-	domain := "nearai-ephemeral-model-key-v1\x00"
+	domain := "nearai-ephemeral-ed25519-model-key-v1\x00"
 	if algo == ECDSA {
 		domain = "nearai-ephemeral-ecdsa-model-key-v1\x00"
 	}

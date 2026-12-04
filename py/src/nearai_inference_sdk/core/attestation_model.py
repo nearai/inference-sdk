@@ -129,7 +129,7 @@ def verify_ephemeral_model_report_data(
     domain = (
         b'nearai-ephemeral-ecdsa-model-key-v1\0'
         if signing_algo == 'ecdsa'
-        else b'nearai-ephemeral-model-key-v1\0'
+        else b'nearai-ephemeral-ed25519-model-key-v1\0'
     )
     binding = sha256(
         domain + key + len(model_bytes).to_bytes(4, 'big') + model_bytes + b'\0'

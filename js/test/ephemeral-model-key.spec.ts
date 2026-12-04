@@ -172,7 +172,7 @@ test('a stale key evicts evidence without submitting inference again', async () 
       return Response.json({
         model_attestations: reports.map((report) => {
           const digest = createHash('sha256')
-            .update('nearai-ephemeral-model-key-v1\0')
+            .update('nearai-ephemeral-ed25519-model-key-v1\0')
             .update(Buffer.from(report.signing_address, 'hex'))
             .update(modelLength)
             .update(modelBytes)
