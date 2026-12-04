@@ -257,7 +257,7 @@ impl InferenceClient {
         state.response_generation = state.response_generation.wrapping_add(1);
         state.responses.clear();
     }
-    /// Gateway and model evidence; cache hits preserve the original verification time.
+    /// Verify the required deployment attestations before sending a prompt.
     pub async fn verify(
         &self,
         model: &str,

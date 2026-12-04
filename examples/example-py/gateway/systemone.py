@@ -5,24 +5,19 @@ import os
 from base64 import b64encode
 from pathlib import Path
 
-from nearai_inference_sdk import (
-    InferenceClient,
-    ModelAttestationPolicy,
-    ModelVerificationOptions,
-)
+from nearai_inference_sdk import InferenceClient, SystemOneRequest
 
 
 async def main() -> None:
     api_key = os.environ['NEARAI_API_KEY']
     base_url = os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/')
     model = os.environ['NEARAI_MODEL']
-    expected_kind = os.environ.get('NEARAI_EXPECT_SIGNATURE_KIND', 'gateway')
     signing_algo = os.environ.get('NEARAI_SIGNING_ALGO', 'ed25519')
+    image_path = os.environ.get('NEARAI_IMAGE_PATH')
+
     if signing_algo not in ('ed25519', 'ecdsa'):
         raise ValueError('NEARAI_SIGNING_ALGO must be ed25519 or ecdsa')
-    if expected_kind not in ('provider_tee', 'gateway'):
-        raise ValueError('NEARAI_EXPECT_SIGNATURE_KIND must be provider_tee or gateway')
-    request = {
+    request: SystemOneRequest = {
         'model': model,
         'state': {'message': 'I was charged twice for my subscription. Please help.'},
         'questions': {
@@ -42,7 +37,7 @@ async def main() -> None:
             },
         },
     }
-    if image_path := os.environ.get('NEARAI_IMAGE_PATH'):
+    if image_path:
         image_base64 = b64encode(Path(image_path).read_bytes()).decode('ascii')
         request = {
             'model': model,
@@ -63,17 +58,10 @@ async def main() -> None:
             api_key,
             base_url=base_url,
             signing_algo=signing_algo,
-            model_verification=ModelVerificationOptions(policy=ModelAttestationPolicy())
-            if expected_kind == 'provider_tee'
-            else None,
         ) as client,
     ):
         result = await client.system_one(**request)
         verified = await client.verify_response(result.decision_id)
-        if verified.signature_kind != expected_kind:
-            raise RuntimeError(
-                f'Expected {expected_kind}, got {verified.signature_kind}'
-            )
         print(f'Verified {verified.signature_kind} receipt {result.decision_id}.')
         print(result.model_dump_json(include={'answers', 'usage'}, indent=2))
 

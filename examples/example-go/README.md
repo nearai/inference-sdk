@@ -1,9 +1,7 @@
 # Go examples
 
-Use Go 1.27.0+; the SDK embeds the DCAP verifier.
-Set `NEARAI_API_KEY` and run from this directory. The
-[shared example guide](../README.md) describes configuration, verification order,
-and the matching JavaScript, Python, and Rust examples.
+Set `NEARAI_API_KEY` and run the commands below from this directory with Go
+1.27.0 or later. The [shared example guide](../README.md) covers all four languages.
 
 | Command | Demonstrates |
 | --- | --- |
@@ -16,21 +14,16 @@ and the matching JavaScript, Python, and Rust examples.
 | `go run ./gateway/messages-with-anthropic-sdk` | Official Anthropic Messages JSON/SSE and Gateway receipts |
 | `go run ./gateway/systemone` | Text decisions or PNG image/Box decisions with verified receipts |
 | `go run ./direct/chat-completions` | Experimental native direct Chat with E2EE and receipts |
-| `go run ./direct/chat-completions-bare` | Experimental standalone direct verification over plaintext HTTPS |
+| `go run ./direct/chat-completions-bare` | Experimental standalone Direct verification of plaintext Chat bodies over HTTPS |
 | `go run ./direct/chat-completions-with-openai-sdk` | Experimental official OpenAI direct Chat with E2EE and receipts |
 
-`go run .` remains an alias for `gateway/chat-completions-with-openai-sdk`. `NEARAI_BASE_URL`,
-`NEARAI_MODEL`, `NEARAI_SIGNING_ALGO`, and `NEARAI_OHTTP` select the endpoint,
-model, signature algorithm, and optional OHTTP. Set `NEARAI_MODEL` for System One;
-`NEARAI_EXPECT_SIGNATURE_KIND` defaults to `gateway`, with `provider_tee` available
-for verified self-hosted decision models.
-Set `NEARAI_IMAGE_PATH` for the shared [PNG image/Box example](../README.md#system-one-images).
+For System One, set `NEARAI_MODEL` to your System One model ID. The example
+also accepts a [PNG image](../README.md#system-one-images).
 
-JSON answers are printed after receipt verification. SSE text is printed as it
-arrives; the example consumes through EOF and verifies the receipt afterward.
-Verification failures exit with an error. Official clients reuse
-`inference.HTTPClient()` and disable automatic inference retries. Responses and
-Messages keep field-level E2EE disabled; OHTTP requires Ed25519.
+`go run .` runs the OpenAI Chat example.
+
+JSON answers are printed after verification. SSE text is printed as it arrives,
+with response verification after EOF.
 
 ```sh
 go vet ./...
@@ -39,6 +32,3 @@ go test -tags=e2e -run '^TestLive' -v .
 ```
 
 The last command requires the shared [live configuration](../../e2e/README.md).
-Offline tests exercise official SDK parsing against signed Chat, Responses, and
-Messages fixtures. The module uses a local SDK replacement; use a released module
-version when copying it outside this repository.

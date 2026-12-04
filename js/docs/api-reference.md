@@ -1,811 +1,161 @@
 # TypeScript SDK API reference
 
-This page describes the attestation, E2EE, and response verification APIs in
-`@nearai/inference-sdk`. For integration steps and examples, see the
-[verification guide](./verification-guide.md).
+`InferenceClient` verifies Gateway and model deployments before sending inference requests.
 
-## Package entry points
+[Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
-Both entry points export the same verification APIs. Their Gateway clients differ
-in whether they can bind endpoint evidence to the TLS peer that returned it.
+## Client setup
 
-| Import | TLS behavior |
-| --- | --- |
-| `@nearai/inference-sdk` | Gateway clients use `include_tls_fingerprint=false`; their `includeSpkiFingerprint` option can only be `false`. The matching attestation verifier returns `tlsBinding.kind: 'none'`. |
-| `@nearai/inference-sdk/node` | Gateway attestation clients request SPKI evidence and capture the attestation request's TLS peer by default. `InferenceClient` pins later requests to that observed key and verifies it against Gateway attestation before sending Chat. Disable this through `gatewayVerification.includeSpkiFingerprint` or `includeSpkiFingerprint` on `AttestationClient.fetchGatewayAttestation()`. |
+```ts
+import { InferenceClient } from '@nearai/inference-sdk/node';
 
-Experimental Direct clients use standard HTTPS without attested TLS pinning.
-
-TLS binding requires an HTTPS endpoint. For an HTTP custom endpoint, set
-the relevant `includeSpkiFingerprint` option to `false`.
-
-Node request pinning checks every later TLS peer. It permits a new HTTPS
-connection when that peer presents an allowed attested SPKI; it does not require
-the attestation socket to be reused.
-
-## Runtime exports
-
-| Export | Signature or value | Purpose |
-| --- | --- | --- |
-| `InferenceClient` | `new InferenceClient(options)` | Chat Completions, Responses, Messages, and System One with deployment and response verification; optional Chat E2EE. |
-| `AttestationClient` | `new AttestationClient(options)` | Fetches model metadata, Gateway signatures, and attestation evidence. |
-| `DirectInferenceClient` | `new DirectInferenceClient(options)` | Experimental. Verified Chat and E2EE through a model endpoint, without Gateway verification. |
-| `DirectAttestationClient` | `new DirectAttestationClient(options)` | Experimental. Fetches direct model attestations and signatures. |
-| `prepareE2eeChatRequest` | `(params: PrepareE2eeChatRequestParams) => Promise<PreparedE2eeChatRequest>` | Encrypts a Chat request to a model public key and returns its matching response decryptor. |
-| `verifyOhttpKeyConfig` | `(params: VerifyOhttpKeyConfigParams) => Uint8Array` | Authenticates an OHTTP key configuration against a verified Ed25519 signer. |
-| `createOhttpFetch` | `(params: CreateOhttpFetchParams) => typeof fetch` | Encapsulates requests using an authenticated OHTTP configuration and returns decrypted inner responses. |
-| `createPinnedTlsFetch` from `@nearai/inference-sdk/node` | `(spkiFingerprints: string \| readonly string[]) => typeof fetch` | Pins each HTTPS connection to one of the supplied, already verified SHA-256 SPKI fingerprints. Requires a nonempty set; certificate-chain and hostname checks still run. |
-| `verifyModelAttestation` | `(params: VerifyModelAttestationParams) => Promise<VerifiedModelAttestation>` | Verifies model evidence. |
-| `verifyModelResponse` | `(params: VerifyModelResponseParams) => void` | Verifies a `provider_tee` completion signature and its verified model evidence. |
-| `verifyGatewayAttestation` | `(params: VerifyGatewayAttestationParams) => Promise<VerifiedGatewayAttestation>` | Verifies Gateway evidence and its TLS binding when the returned attestation includes an SPKI fingerprint. |
-| `verifyGatewayResponse` | `(params: VerifyGatewayResponseParams) => void` | Verifies a `gateway` completion signature and its verified gateway evidence. |
-| `verifyDirectModelAttestation` | `(params: VerifyDirectModelAttestationParams) => Promise<VerifiedDirectModelAttestation>` | Verifies one direct model attestation, including its quote-authenticated SPKI when present. |
-| `verifyDirectModelAttestations` | `(params: VerifyDirectModelAttestationsParams) => Promise<VerifiedDirectModelAttestations>` | Verifies all supplied model attestations and checks the serving attestation's observed TLS binding when SPKI evidence is supplied. |
-| `verifyDirectModelResponse` | `(params: VerifyDirectModelResponseParams) => readonly VerifiedDirectModelAttestation[]` | Verifies exact completion bytes and returns the verified attestations sharing its model signer. |
-| `findModelAttestationsForSignature` | `(params: FindModelAttestationsForSignatureParams) => readonly VerifiedModelAttestation[]` | Returns all verified reports matching a `provider_tee` signer. |
-| `findModelAttestationForSignature` | `(params: FindModelAttestationForSignatureParams) => VerifiedModelAttestation` | Deprecated. Returns the first matching report. |
-| `fetchImageProvenance` | `(params: FetchImageProvenanceParams) => Promise<readonly string[]>` | Fetches serialized Sigstore bundles from GitHub. |
-| `verifyImageProvenance` | `(params: VerifyImageProvenanceParams) => Promise<VerifiedImageProvenance>` | Verifies image build provenance against caller-owned policy. |
-| `verifyDeploymentImageProvenance` | `(params: VerifyDeploymentImageProvenanceParams) => Promise<void>` | Verifies images listed in the quote-bound `docker_compose_file`. |
-| `verifyComposeManagerDeploymentImageProvenance` | `(params: VerifyComposeManagerDeploymentImageProvenanceParams) => Promise<void>` | Verifies image builds selected from Compose Manager's authenticated action log and recorded compose file. |
-
-## `InferenceClient`
-
-Provides `chat.completions.create()`, `responses.create()`, `messages.create()`, a reusable `fetch`
-adapter, `systemOne()`, and `verifyResponse(id)`. Chat, Responses, and Messages
-support JSON and streaming; System One uses non-streaming decisions.
-On a cache miss, the client fetches and verifies Gateway evidence and any
-required OHTTP evidence before sending authenticated model metadata and
-attestation requests. All required checks must pass before the session is
-cached or an inference request is sent.
-
-The client reads `metadata.providerType` and `metadata.attestationSupported` from
-`GET /v1/model/{model}`, with the model ID URL-encoded. A `vllm` provider with
-attestation support requires NEAR model verification. Other models use the
-Incognito flow, which verifies only the Gateway. HTTP errors, malformed metadata,
-and failed model verification reject the request without falling back to
-Gateway-only mode.
-See the [guide](./verification-guide.md#e2ee-scope-and-response-handling)
-for supported encryption fields and protocols.
-
-See [Messages API](./verification-guide.md#messages-api) and
-[Responses API](./verification-guide.md#responses-api) for Gateway receipt
-semantics, streaming, and supported privacy options.
-
-### Constructor options
-
-`InferenceClientOptions` configures the client. All options are optional;
-`new InferenceClient()` uses the defaults. Configure `apiKey` or `headers`
-when the inference endpoint requires authentication. Gateway and direct
-attestation requests omit `Authorization`, `api-key`, and `x-api-key` headers.
-Model reports through the Gateway use configured authentication after Gateway verification.
-
-| Field | Type | Required | Default | Description |
-| --- | --- | --- | --- | --- |
-| `apiKey?` | `string` | No | — | Bearer credential for model reports, metadata, signature, and inference requests; overrides `headers.Authorization`. |
-| `headers?` | `HeadersInit` | No | — | Static request headers. Gateway reports omit authentication headers; model reports use them for organization access. Other requests use configured authorization; per-request Authorization is ignored. Other headers can be overridden per request; SDK protocol headers override conflicts. |
-| `baseUrl?` | `string` | No | `https://cloud-api.near.ai/v1` | Absolute API base URL without a query or fragment. This may be a compatible proxy endpoint. |
-| `attestationCacheTimeToLiveMs?` | `number` | No | `3600000` | Reuses a successful session for this many milliseconds per model across `verify()`, Chat, Responses, Messages, and System One. Set `0` to check every request. |
-| `responseCacheTimeToLiveMs?` | `number` | No | `3600000` | Expires response records this many milliseconds after body completion. Successful verification and cached non-retryable failures release the original bodies sooner. Independent of the attestation cache. |
-| `signingAlgo?` | `SigningAlgo` | No | `'ed25519'` | Selects the algorithm for attestation, model-key routing, response signatures, and E2EE. With `ohttp: true`, only `'ed25519'` is accepted. Otherwise `'ecdsa'` selects the legacy secp256k1 ECDH and AES-GCM protocol. |
-| `e2ee?` | `boolean` | No | `false` | Enables Chat field encryption for models with supported model attestation. With `false`, attested models keep verified-key routing; Incognito models use Gateway-only verification without a model routing key. |
-| `ohttp?` | `boolean` | No | `false` | Encapsulates Chat, Responses, and Messages HTTP requests and responses to the attested Gateway through `/ohttp`. Independent of field-level E2EE. Requires signed OHTTP key evidence and Ed25519. |
-| `deploymentPolicy?` | `DeploymentPolicy` | No | — | Requires model attestation. Optional model-aware deployment check, run after `modelVerification.verifiers.deployment` when both are configured. No approval policy is provided by default. Throw to reject. |
-| `gatewayVerification?` | `GatewayVerificationOptions` | No | — | Advanced Gateway attestation settings. In the Node entry point, it can also disable direct-Gateway TLS binding. |
-| `modelVerification?` | `ModelVerificationOptions` | No | — | Advanced model attestation policy and verifier overrides. An explicit `policy` or `verifiers.deployment` requires model attestation; quote/GPU verifier overrides alone do not. |
-
-| Type | Field or signature | Description |
-| --- | --- | --- |
-| `DeploymentPolicy` | `(params: DeploymentPolicyParams) => Awaitable<void>` | Resolves only for an accepted model deployment. |
-| `DeploymentPolicyParams` | `model: string` | Model passed to `verify(model)` or named by the current inference request. |
-|  | `deployment: MeasuredDeployment` | Authenticated deployment measurements to approve or reject. |
-| `GatewayVerificationOptions` | `policy?: AttestationPolicy` | Gateway TCB policy override. |
-|  | `verifiers?: AttestationVerifiers` | Gateway quote and deployment verifier overrides. |
-|  | `includeSpkiFingerprint?: false` | Generic entry point only. Gateway TLS binding is unavailable, so this may only be `false`. |
-| `GatewayVerificationOptions` from `@nearai/inference-sdk/node` | `includeSpkiFingerprint?: boolean` | Defaults to `true`. Set `false` for a proxy or HTTP endpoint, where the observed TLS peer is not the attested Gateway. |
-| `ModelVerificationOptions` | `policy?: ModelAttestationPolicy` | Model TCB and GPU-evidence policy override. |
-|  | `verifiers?: ModelAttestationVerifiers` | Model quote, deployment, and GPU verifiers. A deployment check must pass before `deploymentPolicy` runs. |
-
-### Methods and result
-
-| Method or type | Signature or field | Description |
-| --- | --- | --- |
-| `InferenceClient.getBaseUrl()` | `string` | Resolved API base URL used by this client. |
-| `InferenceClient.verify(model: string, options?: VerifyOptions)` | `Promise<AttestationVerificationResult>` | Verify Gateway and model deployments before inference. Pass `{ forceRefresh: true }` to start or join fresh verification for this model. The default uses the same per-model cache as inference requests. |
-| `InferenceClient.fetch(input, init?)` | `Promise<Response>` | Verified transport for Chat Completions, Gateway Responses, Messages, and uncompressed System One requests. Uses the preflight, receipt capture, and encryption settings of the corresponding built-in API. |
-| `InferenceClient.chat.completions.create(body, options?)` | OpenAI Chat `create` overloads | Ordinary or streaming OpenAI-compatible Chat Completions call. Its required `model` selects the evidence verified for this request. With E2EE enabled, protocol-covered fields are encrypted and other fields are preserved without E2EE transformation. |
-| `InferenceClient.messages.create(body, options?)` | Anthropic Messages `create` overloads | Creates a Gateway Message as JSON or SSE with field-level E2EE disabled; optional OHTTP. |
-| `InferenceClient.responses.create(body, options?)` | OpenAI Responses `create` overloads | Creates a Gateway Response as JSON or SSE. Requires field-level E2EE disabled; OHTTP is supported. |
-| `InferenceClient.systemOne(request, options?)` | `APIPromise<SystemOneDecision<Q>>` | TypeSafe answers and the decision ID for verification. |
-| `InferenceClient.verifyResponse(id)` | `Promise<VerifiedCompletionResult>` | Verifies retained bytes and evidence for a Chat, Responses, Messages, or System One result. Concurrent calls share one operation. Retryable API failures and unavailable signatures permit a later lookup; other results remain cached. Unknown or expired IDs reject with `api.completion_not_found`. |
-| `InferenceClient.clearResponseCache()` | `void` | Clears captured request/response bytes, cached receipt results, and expiry timers. Keeps the client and attestation sessions reusable. |
-| `VerifiedCompletionResult.id` | `string` | Chat completion ID, Responses ID, Messages ID, or System One decision ID whose signature was verified. |
-| `VerifiedCompletionResult.completionId` | `string` | Deprecated alias of `id`. |
-| `VerifiedModelCompletionResult.attestations` | `readonly VerifiedModelAttestation[]` | Every verified report sharing the request's selected signer, in response order. |
-| `VerifiedModelCompletionResult.attestation` | `VerifiedModelAttestation` | Deprecated: use `attestations` for all matching verified reports. Retains the report used to select the request's model public key. |
-| `VerifiedCompletionResult.signatureKind` | `'provider_tee' \| 'gateway'` | `provider_tee` matches the model signer selected before the request. `gateway` uses Gateway evidence and is the only accepted kind for Incognito sessions. |
-
-| `AttestationVerificationResult` field | Type | Description |
-| --- | --- | --- |
-| `gateway` | `VerifiedGatewayAttestation` | Verified Gateway result and original `report`. |
-| `models` | `readonly VerifiedModelAttestation[]` | Every verified model report, in response order. Empty for Gateway-only models. |
-| `verifiedAt` | `number` | Unix time in milliseconds when verification completed. |
-
-For attested models, every returned report must pass before the client
-selects a routing key. With `e2ee: false`, `X-Model-Pub-Key` contains the verified model
-signing key, without field-encryption headers. Incognito models make no
-model-attestation request and send no model routing key or field-encryption
-headers. `e2ee: true`,
-`deploymentPolicy`, `modelVerification.policy`, or
-`modelVerification.verifiers.deployment` reject such models before Chat;
-`modelVerification: {}` and quote/GPU verifier overrides alone are allowed.
-OHTTP also supports Incognito models, protecting the exchange to the Gateway.
-A verified Gateway signature does not establish model TEE execution.
-
-Consume the returned `Response` or stream before awaiting `verifyResponse(id)`.
-After a valid response ID, Chat and Responses streams can end with `[DONE]` or normal EOF.
-
-Records retain complete request and response bodies until verification succeeds
-or returns a cached non-retryable failure. Verification results remain available
-until the original TTL expires. Unverified responses and retryable lookups retain
-their bodies until that deadline. TTL starts at body completion;
-`responseCacheTimeToLiveMs: 0` disables retention. Both TTL options accept finite,
-non-negative durations. Expired records are unavailable immediately; timers release
-retained bodies while idle. A duplicate retained ID fails with
-`api.duplicate_completion_id` and preserves the original receipt. An expired ID
-can be reused.
-
-Call `clearResponseCache()` when discarding a conversation. Cleared IDs become
-unavailable to `verifyResponse`. Ongoing response captures stay discarded when
-they finish. To end active work and release its buffers,
-also cancel the requests and finish any ongoing verification. Direct clients
-support the same cleanup method.
-
-### Errors wrapped by official SDKs
-
-OpenAI and Anthropic clients can wrap transport errors. Use `getSdkError(error)`
-to retrieve an `ApiError` or `VerificationError` from the cause chain; it returns
-`undefined` when no SDK error is present. This also applies to the native Chat,
-Responses, and Messages facades, which use official SDK clients internally.
-Inference retries are disabled; callers choose whether to retry after inspecting
-the error.
-
-```typescript
-import { getSdkError } from '@nearai/inference-sdk/node';
-
-try {
-  await client.messages.create({ model, max_tokens: 128, messages });
-} catch (error) {
-  const sdkError = getSdkError(error);
-  if (sdkError !== undefined) console.error(sdkError.failure.code);
-  throw error;
-}
+const client = new InferenceClient({ apiKey });
 ```
 
-## System One decisions (`InferenceClient.systemOne`)
-
-Available on the generic and Node Gateway clients. Use `e2ee: false` and
-`ohttp: false` for nonstreaming decision requests.
-
-For `@typesafe-ai/sdk`, inject `client.fetch` into `TypeSafeClient` and disable
-request compression and inference retries. The official SDK parses the response;
-pass its `X-Generation-Id` header to `verifyResponse`. This transport shares
-Chat's model session and selected-key routing. See the
-[official SDK guide](./verification-guide.md#use-the-official-typesafe-sdk).
-
-| Method | Parameters | Returns |
-| --- | --- | --- |
-| `client.systemOne(request, options?)` | TypeSafe request with a model ID and instructions for each question | `APIPromise<SystemOneDecision<Q>>` |
-| `client.verifyResponse(id)` | `result.decisionId` from `X-Generation-Id` | `Promise<VerifiedCompletionResult>` |
-
-TypeSafe PNG and JPEG `Image` inputs work in state, questions, and named assets.
-Each `systemOne()` call sends at most one inference request. After the response passes protocol validation, use `result.answers`, `result.model`, and `result.usage` as in the TypeSafe SDK.
-`result.decisionId` is the receipt ID. Use `.withResponse()` for the HTTP response.
-
-See the [native image example](../../examples/example-js/gateway/systemone.ts) and
-[run instructions](../../examples/README.md#system-one-images).
-
-Attestation sessions are cached per model and shared with Chat and `verify()`.
-Response records use the client's `responseCacheTimeToLiveMs`. Provider TEE
-receipts return the selected signer group's verified reports in `attestations`.
-
-Inference is sent once. Its transport failures use `api.transport_failed` with
-`retryable: false`.
-Retry transient receipt lookups with `verifyResponse(result.decisionId)` while
-the response remains cached.
-
-See the [guide](./verification-guide.md#system-one-decisions) for a complete call
-and the [Node examples](../../examples/README.md#javascript-setup) to run it.
-
-## `DirectInferenceClient`
-
-Uses the same Chat, Fetch, E2EE, and cache options as `InferenceClient`, with E2EE
-disabled by default. Instead of Gateway metadata and evidence, it verifies every
-returned model attestation before sending Chat.
-There is no `gatewayVerification` option.
-
-### Constructor options
-
-| Field | Type | Required | Default | Description |
-| --- | --- | --- | --- | --- |
-| `baseUrl` | `string` | Yes | — | Direct model API base URL, including `/v1` where applicable. |
-| `apiKey?` | `string` | No | — | Credential accepted by the direct endpoint; overrides an Authorization header. |
-| `headers?` | `HeadersInit` | No | — | Static request headers; attestation omits `Authorization`, `api-key`, and `x-api-key`. Chat and signatures use configured authentication; per-request Authorization is ignored. |
-| `signingAlgo?` | `SigningAlgo` | No | `'ed25519'` | Algorithm used for evidence, model-key routing, E2EE, and signature lookup. With `ohttp: true`, only `'ed25519'` is accepted. |
-| `e2ee?` | `boolean` | No | `false` | Encrypts supported Chat fields when enabled. `false` preserves model verification and sends plaintext over the selected transport. |
-| `ohttp?` | `boolean` | No | `false` | Encapsulates Chat through the direct endpoint's `/ohttp`. Authenticates its configuration with the serving attestation's Ed25519 signer, also selected for model-key routing and response verification. |
-| `attestationCacheTimeToLiveMs?` | `number` | No | `3600000` | Reuses verified model attestations for the same requested model. Set `0` to verify every request. |
-| `responseCacheTimeToLiveMs?` | `number` | No | `3600000` | Retains response verification records after body completion. |
-| `deploymentPolicy?` | `DeploymentPolicy` | No | — | Additional model-aware deployment check. No approval policy is supplied by default. |
-| `modelVerification?` | `DirectModelVerificationOptions` | No | — | Model `policy` and `verifiers`. |
-
-### Methods and response result
-
-| Method | Returns | Description |
-| --- | --- | --- |
-| `getBaseUrl()` | `string` | Resolved direct API base URL. |
-| `verify(model: string)` | `Promise<DirectAttestationVerificationResult>` | Returns all direct model attestation verification results without sending Chat. Requires a non-empty model ID. Uses the same checks and cache as Chat. |
-| `chat.completions.create(body, options?)` | OpenAI Chat `create` overloads | Streaming or non-streaming Chat after model verification. |
-| `fetch(input, init?)` | `Promise<Response>` | Reusable Chat transport, including for an OpenAI client. |
-| `verifyResponse(id)` | `Promise<VerifiedDirectCompletionResult>` | Verifies retained bytes against the model signer selected for the request. |
-| `clearResponseCache()` | `void` | Clears captured responses, cached receipt results, and expiry timers; preserves verified model sessions. |
-
-| `DirectAttestationVerificationResult` field | Type | Description |
-| --- | --- | --- |
-| `attestations` | `readonly VerifiedDirectModelAttestation[]` | Every verified report, including reports with a signer not selected for Chat. Each includes its original `report`. |
-| `servingAttestation` | `VerifiedDirectModelAttestation` | Verified entry for the endpoint that returned the report. |
-| `tlsBinding` | `DirectTlsBinding` | Observed endpoint TLS binding, when enabled. |
-| `spkiFingerprints` | `readonly string[]` | Distinct quote-authenticated fingerprints from all returned reports. |
-| `verifiedAt` | `number` | Unix time in milliseconds when verification completed. |
-
-| `VerifiedDirectCompletionResult` field | Type | Description |
-| --- | --- | --- |
-| `id` | `string` | Verified response ID. |
-| `completionId` | `string` | Deprecated alias of `id`. |
-| `signatureKind` | `'provider_tee'` | Direct responses use model signatures. |
-| `signature` | `CompletionSignature` | Verified signature record. |
-| `attestations` | `readonly VerifiedDirectModelAttestation[]` | All verified attestations sharing the selected model signer, which must match the response signature. |
-
-## `prepareE2eeChatRequest`
-
-Prepares one encrypted request for an application-owned Fetch transport. It
-performs no networking, attestation verification, or completion-signature
-verification. Supply the algorithm and public key obtained from model
-verification. The helper selects the encryption algorithm from
-`modelKey.signingAlgo` and creates a fresh response key pair for each call.
-
-| Structure | Field | Type | Description |
-| --- | --- | --- | --- |
-| `PrepareE2eeChatRequestParams` | `request` | `Request` | Required POST request with a JSON Chat Completions body containing a string `model`. |
-|  | `modelKey` | `E2eeModelKey` | Required model encryption key. |
-| `E2eeModelKey` | `signingAlgo` | `SigningAlgo` | `'ed25519'` or `'ecdsa'`. |
-|  | `publicKey` | `string` | Hexadecimal model public key taken from the verified model attestation's `signingPublicKey`. |
-| `PreparedE2eeChatRequest` | `request` | `Request` | Request with supported Chat fields encrypted, protocol headers set, and other JSON fields preserved. |
-|  | `decryptResponse` | `(response: Response) => Promise<Response>` | Matching JSON or SSE response decryptor. Unsuccessful HTTP responses pass through unchanged. |
-
-Send the returned `request` with your chosen transport, then pass its response to
-the paired `decryptResponse`. The private response key stays inside that
-operation. For Gateway TLS pinning in Node, use `createPinnedTlsFetch` with a
-previously verified `attested` Gateway binding. See the
-[guide](./verification-guide.md#e2ee-scope-and-response-handling) for field coverage.
-
-## OHTTP helpers
-
-Inference clients perform these steps automatically when `ohttp: true`.
-For a manual flow, verify the endpoint's attestation first, authenticate the
-advertised configuration with `verifyOhttpKeyConfig`, then pass its returned
-bytes to `createOhttpFetch`. The Fetch adapter supports JSON and streaming
-responses without changing their inner body bytes.
-
-| Structure | Field | Type | Description |
-| --- | --- | --- | --- |
-| `VerifyOhttpKeyConfigParams` | `ohttpAttestation` | `OhttpAttestation` | Signed configuration supplied by the attestation endpoint. |
-|  | `signer` | `SigningIdentity` | Already verified Gateway signer, or direct serving model signer. Must be Ed25519 and match the configuration's signing key. |
-| `CreateOhttpFetchParams` | `keyConfig` | `Uint8Array` | Authenticated raw configuration returned by `verifyOhttpKeyConfig`. |
-|  | `baseUrl` | `string` | Endpoint whose origin serves `/ohttp`. Inner requests must have the same origin. |
-|  | `fetch?` | `typeof fetch` | Outer transport; defaults to global Fetch. Pass a pinned Fetch adapter to preserve Node TLS binding. |
-|  | `forwardedHeaders?` | `readonly string[]` | Additional inner header names to expose on the outer request. Authorization is forwarded automatically. Content and encryption-protocol headers remain inner-only. |
-| `OhttpAttestation` | `signingAlgo` | `'ed25519'` | Configuration signature algorithm. |
-|  | `signingKey` | `string` | Hexadecimal signing public key. |
-|  | `keyConfig` | `string` | Hexadecimal encoded OHTTP key configuration. |
-|  | `signature` | `string` | Hexadecimal signature over the raw configuration bytes. |
-
-`createOhttpFetch` does not fetch or verify attestations, encrypt Chat fields,
-or retain response bytes for signature verification. Its returned `Response`
-contains the decoded inner status, headers, and body.
-
-## `AttestationClient`
-
-Fetches model metadata, attestations, and response signatures.
-
-For manual verification in Node, pass the verified Gateway `spkiFingerprint` to
-`createPinnedTlsFetch`. Use the returned fetch for Chat and for the evidence client
-that retrieves model reports and response signatures.
-
-For one three-stage verification operation, pass the same explicit
-`signingAlgo` to both attestation fetches and `fetchCompletionSignature`.
-The Gateway's report and signature endpoints have different defaults.
-
-### Constructor
-
-| Field | Type | Required | Default | Description |
-| --- | --- | --- | --- | --- |
-| `apiKey?` | `string` | No | — | Bearer credential for model reports, metadata, and signature requests; overrides `headers.Authorization`. |
-| `headers?` | `HeadersInit` | No | — | Additional request headers; use `apiKey` for bearer authentication. |
-| `baseUrl?` | `string` | No | `https://cloud-api.near.ai/v1` | Absolute HTTP(S) Gateway API base URL without a query or fragment. Include the API path when using a custom endpoint. |
-| `fetch?` | `typeof globalThis.fetch` | No | Runtime Fetch | Transport for model reports, metadata, and completion signatures. Gateway attestation keeps its default transport and same-request TLS peer capture. |
-
-Gateway and Direct attestation report requests omit `Authorization`, `api-key`,
-and `x-api-key`. Model reports fetched through the Gateway, model metadata,
-inference, and response signatures use the configured credentials.
-
-**Gateway signature requests require a bearer credential.** Configure
-`apiKey`, or supply an `Authorization` header through `headers.Authorization`
-while leaving the API key option unset. A configured API key takes precedence
-over the supplied header. Optional constructor credentials allow unauthenticated
-attestation report retrieval; signature lookup requires authentication. For
-workspace-scoped lookup, use credentials from the completion's organization and
-workspace, and configure a separate attestation client explicitly. See
-[signature lookup access](./verification-guide.md#signature-lookup-access-and-retries).
-
-### Methods
-
-| Method | Params | Resolves to | Behavior |
-| --- | --- | --- | --- |
-| `fetchCompletionSignature(params)` | `FetchCompletionSignatureParams` | `CompletionSignature` | Returns the completion signature. A service-provided unavailable result fails the request with a structured API error. |
-| `fetchModelMetadata(model)` | `model: string` | `ModelMetadata` | Returns the provider type and model attestation support. |
-| `fetchModelAttestations(params)` | `FetchModelAttestationsParams` | `FetchedModelAttestations` | Creates a fresh client nonce and fetches model attestations matching the requested model and optional signing filters. Verify every returned attestation for a deployment check. |
-| `fetchGatewayAttestation(params?)` | `FetchGatewayAttestationParams` | `FetchedGatewayAttestation` | Creates a fresh client nonce, fetches Gateway evidence, and rejects a mismatched echoed nonce. Its SPKI behavior depends on the package entry point above. |
-
-`ModelMetadata` contains `providerType: string` and `attestationSupported: boolean`.
-`InferenceClient` uses model verification only when `providerType === 'vllm'`
-and `attestationSupported` is `true`.
-
-### Operation-specific parameter fields
-
-| Type | Field | Type | Required | Description |
-| --- | --- | --- | --- | --- |
-| `FetchCompletionSignatureParams` | `completionId` | `string` | Yes | Completion ID returned by the API response. |
-|  | `signingAlgo?` | `SigningAlgo` | No | Signing algorithm to request. Omitting it follows the service default. |
-| `FetchModelAttestationsParams` | `model` | `string` | Yes | Canonical model ID. |
-|  | `signingAlgo?` | `SigningAlgo` | No | Optional signing-algorithm filter for narrowing the Gateway response. |
-|  | `signingAddress?` | `string` | No | Optional signing-address filter for narrowing the Gateway response. It must be hexadecimal: 20 or 32 bytes without `signingAlgo`, or the matching length when an algorithm is selected. Invalid input throws `ApiError` before a request. |
-| `FetchGatewayAttestationParams` | `signingAlgo?` | `SigningAlgo` | No | Gateway signing algorithm. Omit to use the service default. Use the same algorithm when fetching a response signature. |
-| `FetchGatewayAttestationParams` from `@nearai/inference-sdk` | `includeSpkiFingerprint?` | `false` | No | `false`. The generic client defaults to `include_tls_fingerprint=false`. |
-| `FetchGatewayAttestationParams` from `@nearai/inference-sdk/node` | `includeSpkiFingerprint?` | `boolean` | No | `true`. Requests `include_tls_fingerprint=true` by default and captures the matching TLS peer fingerprint. Set `false` for the signer-and-nonce quote layout. |
-
-### Attestation fetch result types
-
-Pass each fetch result's `clientBinding` and attestation together to the
-corresponding verifier.
-
-| Type | Field | Type | Description |
-| --- | --- | --- | --- |
-| `FetchedModelAttestations` | `clientBinding` | `ModelClientBinding` | Client values associated with this evidence request. Pass it to `verifyModelAttestation`. |
-|  | `attestations` | `readonly ModelAttestation[]` | Gateway-returned `model_attestations`. Verify every returned attestation before a completion. |
-| `FetchedGatewayAttestation` | `attestation` | `GatewayAttestation` | Returned Gateway attestation. |
-|  | `clientBinding` | `GatewayClientBinding` | Client values associated with this evidence request. Pass it to `verifyGatewayAttestation`. |
-| `ModelClientBinding` | `nonce` | `string` | Client nonce generated and sent by the SDK. |
-| `GatewayClientBinding` | `nonce` | `string` | Client nonce generated and sent by the SDK. |
-|  | `spkiFingerprint?` | `string` | SHA-256 SPKI fingerprint observed for the HTTPS request that returned this evidence. The Node client supplies it when `includeSpkiFingerprint` is `true`; the generic client does not. |
-
-## `DirectAttestationClient`
-
-Fetches `/attestation/report` and `/signature/{id}` relative to a direct model API
-base URL. Attestation requests omit `Authorization`, `api-key`, and `x-api-key`;
-signature requests use any configured authentication.
-Both entry points request `include_tls_fingerprint=false`; this is not configurable.
-
-| Constructor field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `baseUrl` | `string` | Yes | Absolute HTTP(S) provider API base URL, including its version path. |
-| `apiKey?` | `string` | No | Endpoint bearer credential; overrides `headers.Authorization`. |
-| `headers?` | `HeadersInit` | No | Additional request headers. |
-
-| Method | Params | Resolves to | Description |
-| --- | --- | --- | --- |
-| `fetchModelAttestations(params?)` | `FetchDirectModelAttestationsParams` | `FetchedDirectModelAttestations` | Generates a nonce and fetches the serving attestation and returned model-attestation set matching the optional signing filters; checks echoed nonces before returning. The endpoint may omit other serving instances. |
-| `fetchCompletionSignature(params)` | `FetchCompletionSignatureParams` | `CompletionSignature` | Fetches a direct model signature, normalized to `kind: 'provider_tee'`. |
-
-| `FetchDirectModelAttestationsParams` field | Type | Default | Description |
-| --- | --- | --- | --- |
-| `signingAlgo?` | `SigningAlgo` | Service default | Requested signing algorithm. Use the same algorithm for signature lookup. |
-| `signingAddress?` | `string` | — | Optional signing-address filter. Omit to fetch the endpoint's unfiltered attestation set. |
-
-| Result type | Field | Type | Description |
-| --- | --- | --- | --- |
-| `FetchedDirectModelAttestations` | `servingAttestation` | `DirectModelAttestation` | Attestation returned by the endpoint serving this request; it is also an entry in `attestations`. |
-|  | `attestations` | `readonly DirectModelAttestation[]` | Returned model-attestation set matching the requested filters, including `servingAttestation`; not guaranteed to cover the serving fleet. |
-|  | `clientBinding` | `DirectClientBinding` | Client values for the matching verification call. |
-|  | `ohttpAttestation?` | `OhttpAttestation` | Signed OHTTP configuration; authenticate against the verified serving signer before use. |
-| `DirectClientBinding` | `nonce` | `string` | Fresh client nonce sent with this request. |
-|  | `spkiFingerprint?` | `string` | Optional observed TLS peer SPKI for manually supplied evidence. Direct fetch helpers currently omit it. |
-| `DirectModelAttestations` | `servingAttestation` | `DirectModelAttestation` | Attestation returned by the endpoint serving this request; it is also an entry in `attestations`. |
-|  | `attestations` | `readonly DirectModelAttestation[]` | Returned model-attestation set matching the requested filters, including `servingAttestation`; not guaranteed to cover the serving fleet. |
-|  | `ohttpAttestation?` | `OhttpAttestation` | Signed OHTTP configuration for the serving endpoint. |
-| `DirectModelAttestation` | Base fields | `ModelAttestation` | Quote, nonce, signer, measurements, and available GPU evidence. |
-|  | `modelName` | `string` | Metadata, not a model-name claim authenticated by the quote. |
-|  | `instanceId?` | `string` | Instance metadata when supplied by the endpoint. |
-|  | `spkiFingerprint?` | `string` | Reported TLS SPKI; must be authenticated by quote verification before use. |
-
-## Direct verification functions
-
-| Parameter type | Field | Type | Required | Description |
-| --- | --- | --- | --- | --- |
-| `VerifyDirectModelAttestationsParams` | `servingAttestation` | `DirectModelAttestation` | Yes | Serving report; its contents must match an entry in `attestations`. |
-|  | `attestations` | `readonly DirectModelAttestation[]` | Yes | Returned model-attestation set from the fetch helper. Every entry is checked. |
-|  | `clientBinding` | `DirectClientBinding` | Yes | Nonce from the matching request, plus an observed peer fingerprint when verifying manually supplied TLS-bound evidence. |
-|  | `policy?` | `ModelAttestationPolicy` | No | Accepted TCB statuses and GPU-evidence requirements. |
-|  | `verifiers?` | `ModelAttestationVerifiers` | No | Quote, deployment, and GPU verifier overrides. |
-| `VerifyDirectModelAttestationParams` | `attestation` | `DirectModelAttestation` | Yes | One direct model attestation. |
-|  | `clientBinding` | `ModelClientBinding` | Yes | Client nonce; this operation does not compare an observed TLS peer. |
-|  | `policy?` | `ModelAttestationPolicy` | No | TCB and GPU requirements. |
-|  | `verifiers?` | `ModelAttestationVerifiers` | No | Quote, deployment, and GPU verifier overrides. |
-| `VerifyDirectModelResponseParams` | `requestBody` | `Uint8Array` | Yes | Exact request bytes sent. |
-|  | `responseBody` | `Uint8Array` | Yes | Exact response bytes received, before E2EE decryption if applicable. |
-|  | `signature` | `CompletionSignature` | Yes | Direct model signature with `kind: 'provider_tee'`. |
-|  | `attestations` | `readonly VerifiedDirectModelAttestation[]` | Yes | Previously verified model attestations. All signer matches are returned after byte and signature checks pass. |
-
-| Result type | Field | Type | Description |
-| --- | --- | --- | --- |
-| `VerifiedDirectModelAttestations` | `servingAttestation` | `VerifiedDirectModelAttestation` | Verified serving attestation from the returned set. |
-|  | `attestations` | `readonly VerifiedDirectModelAttestation[]` | Verified returned model-attestation set. |
-|  | `tlsBinding` | `GatewayTlsBinding` | `attested` when the serving quote's SPKI matches the observed peer, or `none` when no TLS evidence is requested. |
-|  | `spkiFingerprints` | `readonly string[]` | Distinct quote-authenticated SPKI fingerprints from the verified model attestations. |
-| `VerifiedDirectModelAttestation` | Base fields | `VerifiedModelAttestation` | Verified quote, signer, measurements, and GPU result. |
-|  | `report` | `DirectModelAttestation` | Original direct report retained for inspection. |
-|  | `modelName` / `instanceId?` | `string` | Preserved metadata, not additional quote-authenticated claims. |
-|  | `spkiFingerprint?` | `string` | Quote-authenticated TLS key; this alone does not claim observation of that instance's TLS peer. |
-
-`verifyDirectModelAttestations` verifies every returned attestation and compares
-the serving attestation with the observed TLS peer when SPKI evidence is supplied.
-For reports fetched by `DirectAttestationClient`, `tlsBinding.kind` is `'none'`
-and `spkiFingerprints` is empty.
-
-## Model attestation selection
-
-### `findModelAttestationsForSignature`
-
-Returns all verified reports matching a `provider_tee` signature, in input order.
-An unmatched signer raises `ApiError`. Use `verifyModelResponse` to verify the signature.
-
-The deprecated `findModelAttestationForSignature` returns the first matching report in input order.
-
-#### `FindModelAttestationsForSignatureParams`
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `attestations` | `readonly VerifiedModelAttestation[]` | Yes | Successful results from `verifyModelAttestation`. At least one item must match `signature.signer`. |
-| `signature` | `CompletionSignatureReference` | Yes | `provider_tee` signature whose signer is used for matching. A full `CompletionSignature` can be passed directly. |
-
-## Verification functions
-
-| Function | Params | Returns | Description |
-| --- | --- | --- | --- |
-| `verifyModelAttestation(params)` | `VerifyModelAttestationParams` | `Promise<VerifiedModelAttestation>` | Verifies model attestation evidence and optional GPU evidence. |
-| `verifyModelResponse(params)` | `VerifyModelResponseParams` | `void` | Verifies exact completion body bytes, a `provider_tee` signature, and the supplied model-attestation signer. |
-| `verifyGatewayAttestation(params)` | `VerifyGatewayAttestationParams` | `Promise<VerifiedGatewayAttestation>` | Verifies Gateway evidence. A returned `attestation.spkiFingerprint` requires and checks `clientBinding.spkiFingerprint`. |
-| `verifyGatewayResponse(params)` | `VerifyGatewayResponseParams` | `void` | Verifies exact completion body bytes, a `gateway` signature, and the supplied gateway-attestation signer. |
-
-### Attestation verification parameters
-
-| Type | Field | Type | Required | Description |
-| --- | --- | --- | --- | --- |
-| `VerifyModelAttestationParams` | `attestation` | `ModelAttestation` | Yes | Raw model evidence. |
-|  | `clientBinding` | `ModelClientBinding` | Yes | Client values returned by the matching model-attestation fetch result. |
-|  | `policy?` | `ModelAttestationPolicy` | No | TCB and GPU evidence requirements. |
-|  | `verifiers?` | `ModelAttestationVerifiers` | No | Quote, deployment, and GPU verifier overrides. |
-| `VerifyGatewayAttestationParams` | `attestation` | `GatewayAttestation` | Yes | Raw gateway evidence. |
-|  | `clientBinding` | `GatewayClientBinding` | Yes | Client values returned with the matching Gateway-attestation fetch result. |
-|  | `policy?` | `AttestationPolicy` | No | Accepted TCB statuses. |
-|  | `verifiers?` | `AttestationVerifiers` | No | Quote and deployment verifier overrides. |
-
-`clientBinding.nonce` must be the nonce returned with the matching evidence.
-The Gateway attestation itself selects the quote layout: a returned
-`spkiFingerprint` requires it to match the client-observed peer; no fingerprint
-uses the signer-and-nonce layout and returns `tlsBinding.kind: 'none'`. The
-generic client defaults to the latter. The Node client requests and captures the
-fingerprint by default. An `attested` binding can be passed to
-`createPinnedTlsFetch`; a `none` binding cannot pin later HTTPS requests.
-
-`verifyGatewayResponse` verifies gateway-service provenance and integrity for
-the exact completion body bytes. It matches the signature to the signer bound to
-verified gateway deployment evidence; it does not establish model execution.
-
-### Response verification parameters
-
-| Type | Field | Type | Required | Description |
-| --- | --- | --- | --- | --- |
-| `VerifyModelResponseParams` | `requestBody` | `Uint8Array` | Yes | Exact request body bytes sent to the completion endpoint. |
-|  | `responseBody` | `Uint8Array` | Yes | Exact response body bytes received from the completion endpoint. |
-|  | `signature` | `CompletionSignature` | Yes | Signature with `kind: 'provider_tee'`. |
-|  | `attestation` | `VerifiedModelAttestation` | Yes | Successful model-attestation result whose signer must match the signature. |
-| `VerifyGatewayResponseParams` | `requestBody` | `Uint8Array` | Yes | Exact request body bytes sent to the completion endpoint. |
-|  | `responseBody` | `Uint8Array` | Yes | Exact response body bytes received from the completion endpoint. |
-|  | `signature` | `CompletionSignature` | Yes | Signature with `kind: 'gateway'`. |
-|  | `attestation` | `VerifiedGatewayAttestation` | Yes | Successful gateway-attestation result whose signer must match the signature. |
-
-Call both attestation verifiers before sending a completion. Later, pass the
-matching previously verified attestation selected by `signature.kind` to the
-response verifier.
+The Node entry point binds the Gateway's TLS key to its attestation by default.
+Use `@nearai/inference-sdk` in browsers. The browser entry point verifies the Gateway
+report without TLS peer binding. For external SDKs, pass `client.fetch` as their
+transport. `client.getBaseUrl()` returns the configured API base URL.
+
+## Chat Completions
+
+`POST /v1/chat/completions`
+
+```ts
+const completion = await client.chat.completions.create({ model, messages });
+await client.verifyResponse(completion.id);
+```
+
+Chat supports OpenAI messages, streaming, and optional E2EE to a
+verified model key. With `stream: true`, take the ID from a completion chunk
+and finish reading the stream before verifying it. [Chat example](../../examples/example-js/gateway/chat-completions.ts)
+
+## Responses
+
+`POST /v1/responses`
+
+```ts
+const response = await client.responses.create({ model, input, store: false });
+await client.verifyResponse(response.id);
+```
+
+Creates a stateless OpenAI Response with a Gateway receipt. For streaming,
+use `event.response.id` from a response lifecycle event. Keep `e2ee` off.
+OHTTP is available. [Responses example](../../examples/example-js/gateway/responses.ts)
+
+## Messages
+
+`POST /v1/messages`
+
+```ts
+const message = await client.messages.create({ model, messages, max_tokens: 128 });
+await client.verifyResponse(message.id);
+```
+
+Creates an Anthropic Message with a Gateway receipt. For streaming, use
+`message_start.message.id`. Keep `e2ee` off. OHTTP is available.
+[Messages example](../../examples/example-js/gateway/messages.ts)
+
+## System One
+
+`POST /v1/systemone`
+
+```ts
+const decision = await client.systemOne({ model, state, questions });
+await client.verifyResponse(decision.decisionId);
+```
+
+Returns structured answers in `decision.answers`. Use `decisionId` from the
+`X-Generation-Id` response header for verification. Requests use nonstreaming
+JSON with `e2ee` and `ohttp` off. The request accepts named `noul`, `choice`,
+`score`, or `box` questions and optional image `assets`. Per-call options accept
+`headers` and `signal`. [Request and answer types](../src/types/systemone.ts) · [System One example](../../examples/example-js/gateway/systemone.ts) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
+
+## Client options
+
+| Option | Use |
+| --- | --- |
+| `apiKey`, `headers` | Bearer credential and additional request headers. |
+| `baseUrl` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
+| `signingAlgo` | `ed25519` by default, or `ecdsa`. |
+| `e2ee`, `e2eeVersion` | Chat E2EE is off by default. When enabled, v3 encrypts selected fields. Set `e2eeVersion: 4` to encrypt the full payload. |
+| `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |
+| `attestationCacheTimeToLiveMs` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |
+| `responseCacheTimeToLiveMs` | How long a completed response can be verified. Defaults to one hour. Set to `0` to disable retention. |
+| `gatewayVerification`, `modelVerification` | Set attestation policies and quote, deployment, or GPU verifiers. |
+| `deploymentPolicy` | Check the requested model and its measured deployment. Throw to reject it. |
+
+For a proxy that terminates TLS, or an HTTP endpoint, set
+`gatewayVerification.includeSpkiFingerprint` to `false` in Node.
+[Client option types](../src/types/inference-client.ts) · [Verification guide](./verification-guide.md)
+
+## Deployments and receipts
+
+**Before inference.** `await client.verify(model)` returns `gateway`, `models`,
+and `verifiedAt`. Every returned model report must verify. Models without NEAR
+model attestation use Gateway-only verification. Model E2EE and model deployment
+policies require verified model evidence.
+Pass `{ forceRefresh: true }` as the second argument to refresh the model's cached reports.
+
+**After inference.** `await client.verifyResponse(id)` verifies the signature
+over the original request and response bytes. Finish reading the response first.
+The result contains `id`, `signature`, and `signatureKind`.
+
+- `provider_tee` — `attestations` contains every verified report sharing the selected model signer. The deprecated `attestation` holds the report used to select the request key.
+- `gateway` — `attestation` contains the verified Gateway report.
+
+`completionId` is a deprecated alias for `id`. Use `client.clearResponseCache()`
+to discard retained responses.
+
+## Standalone verification
+
+Use `new AttestationClient({ apiKey })` when managing evidence and signed bytes
+yourself. Use the same signing algorithm for evidence and signature lookups.
+
+1. `fetchModelMetadata(model)` reports attestation support. `fetchGatewayAttestation({ signingAlgo })` returns `attestation` and `clientBinding`. `fetchModelAttestations({ model, signingAlgo })` returns `attestations` and `clientBinding`. Use `signingAddress` to filter model reports.
+2. Pass each report and its matching `clientBinding` to `verifyGatewayAttestation` or `verifyModelAttestation`. Verified evidence includes the signer, TCB status, and measured deployment.
+3. After inference, call `fetchCompletionSignature({ completionId, signingAlgo })`. For `provider_tee`, `findModelAttestationsForSignature` selects verified reports with the same signing algorithm and address. The deprecated `findModelAttestationForSignature` returns the first match.
+4. Use `verifyModelResponse` or `verifyGatewayResponse` with `requestBody`, `responseBody`, `signature`, and the corresponding `attestation`. These functions throw on verification failure. For E2EE, supply the encrypted wire bytes.
+
+Signature lookup requires a bearer credential with access to the completion.
+[Manual workflow](./verification-guide.md#verify-gateway-requests-manually) · [Verification types](../src/types/verification.ts)
+
+## Experimental Direct client
+
+Use `DirectInferenceClient` with the model endpoint in `baseUrl` to send Chat Completions directly.
+Call `verifyResponse(id)` with the completion ID to verify a response.
+For standalone verification, use `DirectAttestationClient`, `verifyDirectModelAttestations`, and `verifyDirectModelResponse`.
+[Direct usage and examples](./verification-guide.md#use-a-direct-model-endpoint)
+
+## Encryption and transport
+
+- `prepareE2eeChatRequest({ request, modelKey })` returns an encrypted `request` and its `decryptResponse` function.
+- `prepareE2eeV4Request` encrypts the full JSON payload for Chat, text completions, embeddings, rerank, score, and image generation.
+- `verifyOhttpKeyConfig` authenticates the Gateway key configuration. Pass the resulting bytes to `createOhttpFetch` to create an OHTTP transport.
+- `createPinnedTlsFetch` from the Node entry point creates an HTTPS transport pinned to one or more verified SPKI fingerprints.
+
+To customize quote or GPU verification, use `createTdxQuoteVerifier` or
+`createGpuEvidenceVerifier`. [Service configuration](./verification-guide.md#configure-attestation-service-urls)
+
 ## Image build provenance
 
-### `verifyDeploymentImageProvenance`
+`verifyDeploymentImageProvenance` checks the digest-pinned images in a verified
+`appCompose` against the required `imagePolicies`. Each policy identifies a build
+repository and workflow and can restrict its source ref, commit, or signing identity.
 
-Parses JSON `appCompose` and its YAML `docker_compose_file`, then fetches and
-verifies build proofs for the required images. Returns `Promise<void>`.
-Use in a deployment callback: this helper does not authenticate `appCompose`
-against a quote itself.
+`verifyComposeManagerDeploymentImageProvenance` checks images from the recorded
+Compose file and the Compose Manager startup image. Pass the measured `deployment`,
+`imagePolicies`, and `composeManagerImagePolicy`. Use `composeFile` to select a
+specific file and `composeRepository` to select its repository.
 
-| `VerifyDeploymentImageProvenanceParams` field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `appCompose` | `string` | Yes | Measurement-bound deployment configuration. |
-| `imagePolicies` | `Readonly<Record<string, ImageProvenancePolicy>>` | Yes | Nonempty map from container image repository to required GitHub build identity. |
-| `githubToken` | `string` | No | GitHub token for direct requests; ignored when `githubApiUrl` is set. |
-| `githubApiUrl` | `string` | No | GitHub API base URL (default: `https://api.github.com`). For frontends without a token, use a [backend endpoint](verification-guide.md#github-api-access). |
+For a single digest, `fetchImageProvenance` retrieves the Sigstore bundles and
+`verifyImageProvenance` returns the verified build identity. Use `githubToken`
+for GitHub or `githubApiUrl` for a compatible backend.
+[Provenance options](../src/types/provenance.ts) · [Compose Manager example](./verification-guide.md#model-images-deployed-by-compose-manager)
 
-Every configured repository must appear in Compose `services`. Each matching
-reference must have a literal `sha256:` digest, optionally preceded by a tag.
-An optional `docker.io/` prefix is normalized. YAML anchors and merges are
-supported; image interpolation is not. Unlisted literal images are ignored.
+## Errors
 
-Throws `VerificationError`: `provenance.deployment_images_invalid` for invalid
-configuration, `provenance.image_request_failed` for proof retrieval errors, or
-`provenance.image_verification_failed` for rejected proofs. Retrieval errors
-preserve the `ApiError` cause and retryability.
-
-### `verifyComposeManagerDeploymentImageProvenance`
-
-Use after model verification or in its deployment callback. Returns `Promise<void>`.
-The latest matching `compose_up` supplies the commit, file path and SHA-256 hash.
-Image selection uses the action's named `services`. Independently, the latest
-manager-start action must name an image satisfying `composeManagerImagePolicy`.
-An omitted or empty service list selects all services in the file.
-Unknown service names fail with `provenance.deployment_images_invalid`
-(`reason: 'service_missing'`); images in unselected services cannot satisfy a policy.
-
-| `VerifyComposeManagerDeploymentImageProvenanceParams` field | Type | Required | Default | Description |
-| --- | --- | --- | --- | --- |
-| `deployment` | `MeasuredDeployment` | Yes | — | Verified deployment with authenticated `composeManager` actions. |
-| `imagePolicies` | `Readonly<Record<string, ImageProvenancePolicy>>` | Yes | — | Nonempty map of required image repositories and approved build identities. |
-| `composeManagerImagePolicy` | `ImageProvenancePolicy & { imageRepository: string }` | Yes | — | Required image repository and build identity for the Compose Manager startup image. |
-| `composeRepository` | `string` | No | `nearai/cvm-compose-files` | GitHub repository holding the recorded compose file. |
-| `composeFile` | `string` | No | Latest `compose_up` | Restricts selection to the latest action for this exact file path. |
-| `githubToken` | `string` | No | — | GitHub token for direct requests; ignored when `githubApiUrl` is set. |
-| `githubApiUrl` | `string` | No | — | GitHub API base URL (default: `https://api.github.com`). For frontends without a token, use a [backend endpoint](verification-guide.md#github-api-access). |
-
-Compose files are limited to 8 MiB before hashing or parsing.
-
-Fails with `VerificationError` if manager evidence or a matching action is missing,
-the file cannot be retrieved, its hash differs, or an image policy fails. See the
-[guide](./verification-guide.md#model-images-deployed-by-compose-manager) for the evidence scope.
-
-| Type | Field | Type | Description |
-| --- | --- | --- | --- |
-| `ComposeManagerAttestation` | `actions` | `readonly ComposeManagerAction[]` | Raw signed action fields, retaining wire names and unknown string/string-array fields. |
-|  | `actionsHash` | `string` | Reported SHA-256 of canonical action JSON. |
-|  | `nonce` | `string` | Echoed challenge. |
-|  | `intelQuote` | `string` | TDX quote binding the action hash and nonce. |
-|  | `eventLog` | `AttestationEventLog` | Event log to replay against RTMR3. |
-|  | `reportedQuoteData?` | `string` | Optional copy checked against verified quote report data. |
-| `VerifiedComposeManagerAttestation` | `actions` | `readonly ComposeManagerAction[]` | Quote-authenticated action log. |
-|  | `tcbStatus` | `TcbStatus` | Accepted manager quote status. |
-|  | `advisoryIds` | `readonly string[]` | Manager quote advisory IDs. |
-|  | `runtimeMeasurements` | `RuntimeMeasurements` | Measurements derived from its verified event log. |
-
-Model reports retain optional `composeManagerAttestation`; successful model
-verification exposes its authenticated form as `deployment.composeManager`.
-When supplied, manager evidence is checked even without an image policy.
-
-### `fetchImageProvenance`
-
-Returns all inline Sigstore bundles as JSON strings. Does not verify them.
-
-| `FetchImageProvenanceParams` field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `repository` | `string` | Yes | GitHub `owner/repo` publishing the proofs. |
-| `digest` | `string` | Yes | Image manifest digest in `sha256:<64 hex characters>` form. |
-| `githubToken` | `string` | No | GitHub token for direct requests; ignored when `githubApiUrl` is set. |
-| `githubApiUrl` | `string` | No | GitHub API base URL (default: `https://api.github.com`). For frontends without a token, use a [backend endpoint](verification-guide.md#github-api-access). |
-
-Responses use the GitHub API format. Pagination stays on the configured
-base URL; redirects and returned bundle URLs are not followed. See
-[GitHub API access](verification-guide.md#github-api-access)
-for endpoint requirements.
-
-### `verifyImageProvenance`
-
-Verifies supplied Sigstore bundles against a digest and build policy. Both
-deployment helpers call this after selecting images and fetching their proofs.
-
-Accepts a matching GitHub Actions SLSA v1 or v0.2 proof. Sigstore verifies the
-certificate, DSSE signature and transparency log before the SDK checks the
-artifact digest and signed source. The statement's source commit must match the
-certificate's authenticated source SHA, even when `policy.commit` is omitted.
-The source repository and ref must also match the certificate's source claims.
-No deployment allowlist is provided.
-Rekor entries must use the `dsse` format; legacy `intoto` entries are not supported.
-
-| `VerifyImageProvenanceParams` field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `bundles` | `readonly string[]` | Yes | Serialized bundles from the fetch helper or another source. At least one must satisfy every check. |
-| `digest` | `string` | Yes | Expected `sha256:` image manifest digest. |
-| `policy` | `ImageProvenancePolicy` | Yes | Required build identity and optional approved version. |
-
-| `ImageProvenancePolicy` field | Type | Required | Default | Description |
-| --- | --- | --- | --- | --- |
-| `repository` | `string` | Yes | — | Expected source/caller repository, `owner/repo`; also used to fetch its attestations. |
-| `workflow` | `string` | Yes | — | Caller workflow path within the source repository, such as `.github/workflows/build.yml`. |
-| `ref` | `string` | No | Any matching source ref | Restricts the source to one full Git ref, such as `refs/heads/main`. |
-| `commit` | `string` | No | Any matching source commit | Restricts the signed source to one full, 40-character Git commit. |
-| `signerIdentity` | `string` | No | Source workflow at its authenticated source ref | Exact certificate SAN URI of a reusable signing workflow, including its ref or SHA. Does not change the source policy or fetch repository. |
-| `issuer` | `string` | No | `https://token.actions.githubusercontent.com` | Expected certificate OIDC issuer. |
-
-| `VerifiedImageProvenance` field | Type | Description |
-| --- | --- | --- |
-| `digest` | `string` | Verified image manifest digest, normalized to lowercase. |
-| `repository` | `string` | Matched source/caller repository. |
-| `workflow` | `string` | Matched caller workflow path. |
-| `ref` | `string` | Source Git ref matched between the certificate's source claims and the signed statement. Independent of a reusable signing workflow's ref. |
-| `commit` | `string` | Source commit matched against the verified certificate, normalized to lowercase. |
-| `certificateIdentity` | `string` | Verified certificate's signing-workflow SAN URI. |
-| `issuer` | `string` | Verified OIDC issuer. |
-| `predicateType` | `string` | Verified statement's SLSA predicate version. |
-
-## Completion signatures and evidence
-
-### Signature kinds
-
-`CompletionSignature.kind` selects the response verifier and the previously
-verified attestation to use.
-
-| Kind | Signed at | Required verified evidence | A successful response verification establishes |
-| --- | --- | --- | --- |
-| `provider_tee` | Model-serving TEE | `VerifiedModelAttestation` | A verified model TEE signer signed the exact request and response body bytes. |
-| `gateway` | Gateway TEE | `VerifiedGatewayAttestation` | A verified Gateway signer signed the exact client-visible request and response body bytes. It does not establish model execution. |
-
-The Gateway returns a `gateway` signature when it rewrites a response and
-the provider signature no longer matches the client-visible bytes.
-
-### Completion signatures
-
-| Type | Field | Type | Description |
-| --- | --- | --- | --- |
-| `SigningIdentity` | `signingAlgo` | `SigningAlgo` | Signing algorithm. |
-|  | `signingAddress` | `string` | Hexadecimal signing identity: 20 bytes for ECDSA or 32 bytes for Ed25519. |
-| `CompletionSignature` | `kind` | `'provider_tee' \| 'gateway'` | Selects model or Gateway response verification. |
-|  | `signedText` | `string` | Text covered by the signature. |
-|  | `signature` | `string` | Hexadecimal signature: 65 bytes for ECDSA or 64 bytes for Ed25519. |
-|  | `signer` | `SigningIdentity` | Signing identity that must match verified evidence. |
-| `CompletionSignatureReference` | `kind` | `'provider_tee' \| 'gateway'` | Signature kind. Model-attestation selection helpers accept only `provider_tee`. |
-|  | `signer` | `SigningIdentity` | Signing identity used when selecting evidence. |
-
-`CompletionSignatureKind` is the union `'provider_tee' | 'gateway'`.
-`SigningAlgo` is the union `'ecdsa' | 'ed25519'`.
-
-### Attestation evidence
-
-`AttestationEventLog` is `string | readonly unknown[]`.
-
-| Field | Type | Description |
-| --- | --- | --- |
-| `nonce` | `string` | Nonce echoed by the service. The client method validates it against, and separately returns, its client nonce. |
-| `signer` | `SigningIdentity` | Advertised signing identity. |
-| `intelQuote` | `string` | Intel TDX quote. |
-| `eventLog` | `AttestationEventLog` | Input used to replay RTMR3 measurements. |
-| `appCompose` | `string` | Measured compose configuration text. |
-
-`AttestationEvidence` contains the fields above. `ModelAttestation` and
-`GatewayAttestation` extend it as follows:
-
-| Type | Additional field | Type | Required | Description |
-| --- | --- | --- | --- | --- |
-| `ModelAttestation` | `reportedQuoteData?` | `string` | No | Optional report-data copy cross-checked against the authenticated quote. |
-|  | `composeManagerAttestation?` | `ComposeManagerAttestation` | No | Deployment-control evidence, authenticated during model verification when present. |
-|  | `signingPublicKey?` | `string` | No | E2EE model public key supplied by the service. Verification binds an Ed25519 key directly, or derives an ECDSA signing address, from the quote-bound signer before returning it. |
-|  | `nvidiaPayload?` | `string` | No | GPU attestation payload. |
-| `GatewayAttestation` | `spkiFingerprint?` | `string` | No | Gateway-reported TLS SPKI fingerprint. When present, it must match the client-observed fingerprint before verification returns an attested TLS binding. |
-|  | `reportedQuoteData` | `string` | Yes | Gateway report-data copy. |
-|  | `ohttpAttestation?` | `OhttpAttestation` | No | Signed OHTTP configuration. Authenticate separately with `verifyOhttpKeyConfig` and the verified Gateway signer before use. |
-
-## Configurable verification services
-
-Both factories return callbacks for the existing `verifiers` parameter. They
-retain the built-in verification checks and accept custom service or proxy URLs.
-PCCS and NRAS default to NEAR AI's proxies in browsers and the official services
-in Node.js. NVIDIA signing keys use the official JWKS URL in both runtimes.
-
-| Function | Parameter type | Returns |
-| --- | --- | --- |
-| `createTdxQuoteVerifier(params?)` | `CreateTdxQuoteVerifierParams` | `TdxQuoteVerifier` |
-| `createGpuEvidenceVerifier(params?)` | `CreateGpuEvidenceVerifierParams` | `GpuEvidenceVerifier` |
-
-| Parameter type | Field | Type | Default | Description |
-| --- | --- | --- | --- | --- |
-| `CreateTdxQuoteVerifierParams` | `pccsUrl?` | `string` | NEAR AI proxy (browser); Intel PCS (Node.js) | PCCS base URL. DCAP constructs SGX and TDX collateral paths below this base. |
-| `CreateGpuEvidenceVerifierParams` | `nrasUrl?` | `string` | NEAR AI proxy (browser); NVIDIA NRAS (Node.js) | Complete GPU evidence POST URL. |
-|  | `jwksUrl?` | `string` | `https://nras.attestation.nvidia.com/.well-known/jwks.json` | Full URL for the signing-key GET. Must be a trusted source of NVIDIA keys. |
-
-The NVIDIA callback verifies the signed JWT nonce against the submitted payload
-nonce. `verifyModelAttestation` additionally binds that nonce to
-`clientBinding.nonce`; standalone callers must supply fresh evidence themselves.
-The expected NVIDIA issuer remains fixed when either URL changes.
-See [service URL configuration](./verification-guide.md#configure-attestation-service-urls)
-for default URLs and custom configuration.
-
-## Policies and verifier callbacks
-
-### Policies
-
-| Type | Field | Type | Default | Description |
-| --- | --- | --- | --- | --- |
-| `AttestationPolicy` | `acceptedTcbStatuses?` | `readonly TcbStatus[]` | `['UpToDate', 'OutOfDate', 'TDRelaunchAdvised']` | TCB statuses accepted by verification. |
-| `ModelAttestationPolicy` | `acceptedTcbStatuses?` | `readonly TcbStatus[]` | `['UpToDate', 'OutOfDate', 'TDRelaunchAdvised']` | TCB statuses accepted by verification. |
-|  | `gpuEvidence?` | `'if-present' \| 'required'` | `'if-present'` | Whether a model report without GPU evidence is accepted. |
-
-`TcbStatus` is one of `UpToDate`, `SWHardeningNeeded`,
-`ConfigurationNeeded`, `ConfigurationAndSWHardeningNeeded`, `OutOfDate`,
-`OutOfDateConfigurationNeeded`, `TDRelaunchAdvised`,
-`TDRelaunchAdvisedConfigurationNeeded`, `Revoked`, or `Unknown`.
-
-### Verifier bags and callbacks
-
-| Type | Field or signature | Description |
-| --- | --- | --- |
-| `AttestationVerifiers` | `tdxQuote?: TdxQuoteVerifier` | Replaces the built-in Intel DCAP quote verifier. |
-|  | `deployment?: DeploymentVerifier` | Applies caller-defined deployment acceptance. |
-| `ModelAttestationVerifiers` | `tdxQuote?: TdxQuoteVerifier` | Replaces the built-in Intel DCAP quote verifier. |
-|  | `deployment?: DeploymentVerifier` | Applies caller-defined deployment acceptance. |
-|  | `gpuEvidence?: GpuEvidenceVerifier` | Replaces the default NVIDIA NRAS verifier. |
-| `TdxQuoteVerifier` | `(quote: string) => Awaitable<TdxQuoteVerificationResult>` | Authenticates a quote and returns the verified quote fields. |
-| `DeploymentVerifier` | `(deployment: MeasuredDeployment) => Awaitable<void>` | Resolves only for an accepted deployment. |
-| `GpuEvidenceVerifier` | `(payload: string) => Awaitable<void>` | Resolves only for accepted GPU evidence. |
-
-`Awaitable<T>` is `T | PromiseLike<T>`, so a callback may return its result
-directly or asynchronously.
-
-The default NVIDIA verifier verifies NRAS's overall JWT signature, issuer,
-timestamps, signed nonce, and boolean verdict. Provide `gpuEvidence` to use different
-trust roots or another verification service.
-
-### Quote and deployment values
-
-| Type | Field | Type | Description |
-| --- | --- | --- | --- |
-| `TdxQuoteVerificationResult` | `tcbStatus` | `TcbStatus` | Authenticated TCB status. |
-|  | `advisoryIds` | `readonly string[]` | Authenticated advisory IDs. |
-|  | `debugEnabled` | `boolean` | Whether the authenticated quote enables debug mode. |
-|  | `reportData` | `Uint8Array` | Authenticated quote report data. |
-|  | `mrConfigId` | `Uint8Array` | Authenticated quote MRCONFIGID. |
-|  | `rtMr3` | `Uint8Array` | Authenticated quote RTMR3. |
-| `MeasuredDeployment` | `readonly appCompose` | `string` | Configuration text bound to MRCONFIGID. |
-|  | `readonly runtimeMeasurements` | `RuntimeMeasurements` | Runtime measurements derived from verified event-log entries. |
-|  | `readonly composeManager?` | `VerifiedComposeManagerAttestation` | Optional authenticated model deployment-control evidence. |
-| `RuntimeMeasurements` | `readonly osImageHash?` | `string` | Optional measured OS image hash. |
-|  | `readonly composeHash?` | `string` | Optional measured compose hash. |
-
-## Verified results
-
-`VerifiedAttestationEvidence` is shared by both verified attestation results.
-
-| Field | Type | Description |
-| --- | --- | --- |
-| `signer` | `Readonly<SigningIdentity>` | Verified signing identity. |
-| `tcbStatus` | `TcbStatus` | Accepted TCB status. |
-| `advisoryIds` | `readonly string[]` | Quote advisory IDs. |
-| `deployment` | `MeasuredDeployment` | Verified deployment measurements. |
-| `deploymentProvenance` | `DeploymentProvenanceStatus` | Whether a supplied `DeploymentVerifier` accepted the deployment. |
-
-| Type | Additional field | Type | Description |
-| --- | --- | --- | --- |
-| `VerifiedModelAttestation` | `gpuEvidence` | `GpuEvidenceStatus` | GPU evidence result. Cloud model verification does not establish a client-to-model TLS binding. |
-|  | `signingPublicKey?` | `string` | Quote-bound model key available for E2EE. |
-|  | `report` | `ModelAttestation` | Original input report retained for inspection, separate from the verified conclusions. |
-| `VerifiedGatewayAttestation` | `tlsBinding` | `GatewayTlsBinding` | Gateway TLS binding established by the returned quote layout. Its `attested` SPKI can pin later Node HTTPS requests. |
-|  | `report` | `GatewayAttestation` | Original input report retained for inspection, separate from the verified conclusions. |
-
-| Alias | Definition |
-| --- | --- |
-| `GatewayTlsBinding` | `{ kind: 'none' } \| { kind: 'attested'; spkiFingerprint: string }` |
-| `GpuEvidenceStatus` | `'not_provided' \| 'verified'` |
-| `DeploymentProvenanceStatus` | `'not_checked' \| 'verified'` |
+`ApiError` reports request or retrieval failures. `VerificationError` reports
+rejected evidence or signatures. Use `failure.code` to identify the failure
+and `retryable` to decide whether to try the operation again.
+`getSdkError(error)` extracts an SDK error wrapped by OpenAI or Anthropic.
