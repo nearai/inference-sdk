@@ -68,6 +68,13 @@ func TestSystemOneResponseVectors(t *testing.T) {
 			t.Fatal("missing named box answer")
 		}
 	}
+	for _, field := range []string{"model", "answers", "top"} {
+		key := []byte(`"` + field + `"`)
+		body := bytes.Replace(fixture.Valid[0], key, bytes.ToUpper(key), 1)
+		if _, err := decodeSystemOneResponse(body); err == nil {
+			t.Errorf("accepted a response missing the lowercase %q field", field)
+		}
+	}
 	for name, body := range fixture.Invalid {
 		t.Run(name, func(t *testing.T) {
 			if _, err := decodeSystemOneResponse(body); err == nil {

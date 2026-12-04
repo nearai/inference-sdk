@@ -409,9 +409,14 @@ func TestGatewaySharedSignerReportsSurviveResponseAndCache(t *testing.T) {
 					if !reflect.DeepEqual(first.Attestations, expected) || !reflect.DeepEqual(first.Attestation, &selected) {
 						t.Fatal("response did not retain the preflight evidence and compatibility representative")
 					}
+					original := first.Attestations[0].Report.EventLog[0]
+					first.Attestations[0].Report.EventLog[0] ^= 1
 					cached, err := client.VerifyResponse(ctx, "chat-1")
 					if err != nil {
 						t.Fatal(err)
+					}
+					if cached.Attestations[0].Report.EventLog[0] != original {
+						t.Fatal("mutating a returned report changed the cached receipt")
 					}
 					after, err := client.Verify(ctx, "canonical/model")
 					if err != nil {

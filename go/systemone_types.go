@@ -158,19 +158,20 @@ type SystemOneBoxCoordinates struct {
 }
 
 func (b *SystemOneBoxCoordinates) UnmarshalJSON(body []byte) error {
-	// Missing/null coordinates are not zero-valued edges.
-	var coordinates struct {
-		Top, Bottom, Left, Right *float64
-	}
-	if err := json.Unmarshal(body, &coordinates); err != nil {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
 		return err
 	}
-	if coordinates.Top == nil || coordinates.Bottom == nil || coordinates.Left == nil || coordinates.Right == nil {
-		return errors.New("System One box requires top, bottom, left, and right numbers")
+	var bounds SystemOneBoxCoordinates
+	for key, target := range map[string]*float64{
+		"top": &bounds.Top, "bottom": &bounds.Bottom, "left": &bounds.Left, "right": &bounds.Right,
+	} {
+		value := fields[key]
+		if string(value) == "null" || json.Unmarshal(value, target) != nil {
+			return errors.New("System One box requires top, bottom, left, and right numbers")
+		}
 	}
-	*b = SystemOneBoxCoordinates{
-		Top: *coordinates.Top, Bottom: *coordinates.Bottom, Left: *coordinates.Left, Right: *coordinates.Right,
-	}
+	*b = bounds
 	return nil
 }
 
@@ -335,15 +336,23 @@ func decodeSystemOneResponse(body []byte) (SystemOneResponse, error) {
 	invalid := func() (SystemOneResponse, error) {
 		return SystemOneResponse{}, detail("api.invalid_response", "resource", "systemone")
 	}
-	if !utf8.Valid(body) || json.Unmarshal(body, &response) != nil || response.Model == "" || response.Answers == nil {
+	var fields map[string]json.RawMessage
+	if !utf8.Valid(body) || json.Unmarshal(body, &fields) != nil {
 		return invalid()
 	}
-	var raw map[string]json.RawMessage
-	if json.Unmarshal(body, &raw) != nil {
+	if id, ok := fields["id"]; ok && json.Unmarshal(id, &response.ID) != nil {
+		return invalid()
+	}
+	if json.Unmarshal(fields["model"], &response.Model) != nil || response.Model == "" {
+		return invalid()
+	}
+	if json.Unmarshal(fields["answers"], &response.Answers) != nil || response.Answers == nil {
 		return invalid()
 	}
 	var usage map[string]json.RawMessage
-	if json.Unmarshal(raw["usage"], &usage) != nil || usage["input_tokens"] == nil || usage["output_tokens"] == nil {
+	if json.Unmarshal(fields["usage"], &usage) != nil ||
+		json.Unmarshal(usage["input_tokens"], &response.Usage.InputTokens) != nil ||
+		json.Unmarshal(usage["output_tokens"], &response.Usage.OutputTokens) != nil {
 		return invalid()
 	}
 	return response, nil

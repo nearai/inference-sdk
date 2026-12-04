@@ -186,6 +186,17 @@ func (c *inferenceClient) Close() error {
 func cloneAttestation(a VerifiedAttestation) VerifiedAttestation {
 	a.AdvisoryIDs = append([]string(nil), a.AdvisoryIDs...)
 	a.Deployment = cloneDeployment(a.Deployment)
+	a.Report.EventLog = bytes.Clone(a.Report.EventLog)
+	if payload := a.Report.NvidiaPayload; payload != nil {
+		value := *payload
+		a.Report.NvidiaPayload = &value
+	}
+	if source := a.Report.ComposeManagerAttestation; source != nil {
+		manager := *source
+		manager.EventLog = bytes.Clone(source.EventLog)
+		manager.Actions = cloneActions(source.Actions)
+		a.Report.ComposeManagerAttestation = &manager
+	}
 	return a
 }
 
