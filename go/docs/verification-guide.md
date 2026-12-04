@@ -32,7 +32,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"github.com/openai/openai-go/v3"
 	"fmt"
 	"log"
 	"os"
@@ -64,19 +64,11 @@ func run() error {
 	}
 	defer client.Close()
 
-	body, err := client.CreateChatCompletion(ctx, map[string]any{
-		"model":    "z-ai/glm-5.3-flash",
-		"messages": []map[string]string{{"role": "user", "content": "Hello!"}},
+	completion, err := client.Chat.Completions.New(ctx, nearai.ChatCompletionNewParams{
+	    Model: "z-ai/glm-5.3-flash",
+	    Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Hello!")},
 	})
-	if err != nil {
-		return err
-	}
-	var completion struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal(body, &completion); err != nil {
-		return err
-	}
+	if err != nil { return err }
 	if completion.ID == "" {
 		return fmt.Errorf("completion has no ID")
 	}
@@ -86,7 +78,7 @@ func run() error {
 		return err
 	}
 	fmt.Println(verified.SignatureKind)
-	fmt.Println(string(body))
+	fmt.Println(completion.Choices[0].Message.Content)
 	return nil
 }
 ```
@@ -264,19 +256,15 @@ Messages field-level E2EE and Direct clients are rejected before network I/O,
 matching the server's supported contract. Only Messages creation is supported.
 
 ```go
-raw, err := client.CreateMessage(ctx, map[string]any{
-    "model": "anthropic/claude-haiku-4-5",
-    "max_tokens": 128,
-    "messages": []map[string]any{{"role": "user", "content": "Hello"}},
+message, err := client.Messages.New(ctx, nearai.MessageNewParams{
+    Model: "anthropic/claude-haiku-4-5", MaxTokens: 128,
+    Messages: []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock("Hello"))},
 })
 if err != nil { return err }
-var message struct { ID string `json:"id"` }
-if err = json.Unmarshal(raw, &message); err != nil { return err }
 _, err = client.VerifyResponse(ctx, message.ID)
 ```
 
-For streaming, POST to `client.BaseURL()+"messages"` through `client.HTTPClient()`
-with `"stream": true`. Consume and close the body before verification. Configure
+For streaming, use `client.Messages.NewStreaming(ctx, params)`. Consume and close the body before verification. Configure
 custom Anthropic headers on the request or in `ClientOptions.Headers`.
 See the [native example](../../examples/example-go/gateway/messages/main.go).
 
@@ -310,12 +298,11 @@ supported; response retrieval, cancellation, deletion, and history endpoints are
 outside this transport.
 
 ```go
-body, err := client.CreateResponse(ctx, map[string]any{
-    "model": "z-ai/glm-5.3-flash", "input": "Reply with the word ok.", "store": false,
+response, err := client.Responses.New(ctx, nearai.ResponseNewParams{
+    Model: "z-ai/glm-5.3-flash", Store: openai.Bool(false),
+    Input: responses.ResponseNewParamsInputUnion{OfString: openai.String("Reply with the word ok.")},
 })
 if err != nil { return err }
-var response struct { ID string `json:"id"` }
-if err := json.Unmarshal(body, &response); err != nil { return err }
 receipt, err := client.VerifyResponse(ctx, response.ID)
 ```
 

@@ -46,6 +46,18 @@
 
 See each language guide for runtime requirements and configuration.
 
+## Gateway inference methods
+
+Call these methods on an inference client. The language guides cover request types,
+streaming, supported encryption modes, and receipt verification.
+
+| API | JavaScript / TypeScript | Python | Go | Rust |
+| --- | --- | --- | --- | --- |
+| Chat Completions | `chat.completions.create` | `chat.completions.create` | `Chat.Completions.New` | `create_chat_completion` |
+| Responses | `responses.create` | `responses.create` | `Responses.New` | `create_response` |
+| Messages | `messages.create` | `messages.create` | `Messages.New` | `create_message` |
+| System One | `systemOne` | `system_one` | `SystemOne` | `system_one` |
+
 ## How verification works
 
 1. **Check the deployment.** The Gateway client verifies Gateway evidence and

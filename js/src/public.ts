@@ -164,14 +164,33 @@ export type {
 } from './utils/errors';
 
 export type {
+  ChatCompletion,
+  ChatCompletionChunk,
+  ChatCompletionCreateParams,
+} from 'openai/resources/chat/completions';
+export type {
+  Response,
+  ResponseCreateParams,
+  ResponseStreamEvent,
+} from 'openai/resources/responses/responses';
+export type {
+  Message,
+  MessageCreateParams,
+  RawMessageStreamEvent,
+} from '@anthropic-ai/sdk/resources/messages';
+export type {
+  BoxCoordinates as SystemOneBoxCoordinates,
+  Question as SystemOneQuestion,
+  RequestOptions as SystemOneRequestOptions,
+  ResultFor,
+  SystemOneResult as SystemOneResponse,
+} from '@typesafe-ai/sdk';
+export type { SystemOneRequest, SystemOneDecision } from './types/systemone';
+export type {
   InferenceSystemOne,
-  SystemOneDecision,
-  SystemOneRequest,
-  SystemOneQuestion,
-  SystemOneResponse,
-  SystemOneAnswer,
-  SystemOneBoxCoordinates,
-  SystemOneImageAsset,
-  SystemOneRequestOptions,
   SystemOneResult,
-} from './types/systemone';
+  SystemOneImageAsset,
+} from './types/legacy-systemone';
+export type SystemOneAnswer = import('@typesafe-ai/sdk').ResultFor<
+  import('@typesafe-ai/sdk').Question
+>;

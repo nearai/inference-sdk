@@ -65,9 +65,7 @@ async def test_system_one_preserves_null_and_zero_token_counts(monkeypatch):
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
         decision = await client.system_one(**REQUEST)
-        with pytest.warns(DeprecationWarning, match=r'client\.system_one\('):
-            wrapped = await client.systemone.create(REQUEST)
-    assert decision.usage.model_dump() == wrapped.data['usage'] == gateway.usage
+        assert decision.usage.model_dump() == gateway.usage
 
 
 async def test_native_custom_response_model_keeps_the_decision_id(monkeypatch):
@@ -153,7 +151,7 @@ async def test_typesafe_sdk_shares_preflight_and_retains_receipts_after_close(
         with pytest.raises(ApiError):
             await client.verify_response('not-the-receipt-id')
         # Closing the official client closes only its borrowed adapter.
-        third = await client.systemone.create(REQUEST)
+        third = await client.system_one(**REQUEST)
         await client.verify_response(third.decision_id)
     assert gateway.gateway_requests == 1
     assert len(gateway.requests) == 3

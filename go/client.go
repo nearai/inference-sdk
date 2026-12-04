@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -42,6 +41,9 @@ type pendingResponse struct {
 // Completions. Always Close it when finished. Verification precedes transmission;
 // callers must explicitly VerifyResponse after consuming a completion or stream.
 type InferenceClient struct {
+	Chat                        ChatService
+	Responses                   ResponsesService
+	Messages                    MessagesService
 	options                     InferenceOptions
 	api                         *AttestationClient
 	ctx                         context.Context
@@ -107,6 +109,7 @@ func newInferenceClient(o InferenceOptions, direct bool) (*InferenceClient, erro
 		attestationTTL: at,
 		responseTTL:    rt,
 	}
+	c.initServices()
 	// Expiry also runs while idle so sensitive retained bodies do not linger.
 	c.wg.Add(1)
 	go func() {
@@ -815,51 +818,4 @@ func (c *InferenceClient) verifyRecord(ctx context.Context, id string, r *respon
 	}
 	copy := *a
 	return VerifiedCompletionResult{ID: id, CompletionID: id, SignatureKind: sig.Kind, Signature: sig, Attestation: &copy, Attestations: attestations}, nil
-}
-
-// CreateChatCompletion accepts ordinary or future OpenAI fields and returns JSON.
-// For streaming or typed requests, use HTTPClient with the official Go OpenAI SDK.
-func (c *InferenceClient) CreateChatCompletion(ctx context.Context, request any) (json.RawMessage, error) {
-	return c.createJSON(ctx, "chat/completions", request)
-}
-
-// CreateResponse sends a Gateway Responses request and retains its exact wire
-// bytes for VerifyResponse. Use HTTPClient with openai-go for typed SSE events.
-func (c *InferenceClient) CreateResponse(ctx context.Context, request any) (json.RawMessage, error) {
-	return c.createJSON(ctx, "responses", request)
-}
-
-// CreateMessage sends an Anthropic Messages request and captures a Gateway receipt.
-// For streaming, send POST messages with HTTPClient and consume the full body.
-func (c *InferenceClient) CreateMessage(ctx context.Context, request any) (json.RawMessage, error) {
-	return c.createJSON(ctx, "messages", request)
-}
-
-func (c *InferenceClient) createJSON(ctx context.Context, path string, request any) (json.RawMessage, error) {
-	body, e := json.Marshal(request)
-	if e != nil {
-		return nil, e
-	}
-	if path == "responses" || path == "messages" {
-		parsed, err := decodeObject(body)
-		if err != nil {
-			return nil, err
-		}
-		if parsed["stream"] == true {
-			return nil, detail("api.invalid_input", "expected", "use HTTPClient for streaming Responses or Messages")
-		}
-	}
-	req, e := http.NewRequestWithContext(ctx, "POST", c.api.endpoint(path, nil), bytes.NewReader(body))
-	if e != nil {
-		return nil, e
-	}
-	res, e := c.HTTPClient().Do(req)
-	if e != nil {
-		return nil, e
-	}
-	defer res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return nil, detail("api.http_status", "status", res.StatusCode)
-	}
-	return io.ReadAll(res.Body)
 }

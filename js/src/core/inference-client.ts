@@ -3,7 +3,6 @@ import {
   APIPromise,
   type Questions,
   type RequestOptions as TypeSafeRequestOptions,
-  type SystemOneRequest as TypeSafeRequest,
   TypeSafeClient,
 } from '@typesafe-ai/sdk';
 import OpenAI from 'openai';
@@ -36,7 +35,8 @@ import type {
 } from '../types/inference-client';
 import type { OhttpAttestation } from '../types/ohttp';
 import type { Awaitable } from '../types/shared';
-import type { InferenceSystemOne, SystemOneDecision } from '../types/systemone';
+import type { InferenceSystemOne } from '../types/legacy-systemone';
+import type { SystemOneRequest, SystemOneDecision } from '../types/systemone';
 import type {
   ModelAttestationVerifiers,
   VerifiedModelAttestation,
@@ -74,7 +74,8 @@ import {
 } from './e2ee-request';
 import { verifyOhttpKeyConfig } from './ohttp-attestation';
 import { createOhttpFetch } from './ohttp-fetch';
-import { createSystemOne, sendSystemOne } from './systemone';
+import { sendSystemOne } from './systemone';
+import { createSystemOne } from './legacy-systemone';
 
 // OpenAI's client requires an API key even when a compatible aggregator uses
 // another authentication header. `createOpenAiDefaultHeaders` removes this
@@ -808,18 +809,28 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
 
   /** Send a TypeSafe decision request and verify its decisionId with verifyResponse(). */
   systemOne<const Q extends Questions>(
-    request: TypeSafeRequest<Q> & { model: string },
+    request: SystemOneRequest<Q>,
     options?: TypeSafeRequestOptions,
   ): APIPromise<SystemOneDecision<Q>> {
     const decision = this.typesafe.systemOne(request, options);
-    return new APIPromise(decision.asResponse(), async (response) => ({
+    const response = decision.asResponse().catch((error: unknown) => {
+      options?.signal?.throwIfAborted();
+      if (
+        error instanceof Error &&
+        (isApiError(error.cause) || isVerificationError(error.cause))
+      ) {
+        throw error.cause;
+      }
+      throw error;
+    });
+    return new APIPromise(response, async (response) => ({
       ...(await decision),
       // The verified transport requires this header before returning a response.
       decisionId: response.headers.get('x-generation-id') as string,
     }));
   }
 
-  /** Send a decision request; pass result.decisionId to verifyResponse(). */
+  /** @deprecated Use systemOne() instead. */
   readonly systemone: InferenceSystemOne = {
     create: async (request, options) => {
       const generation = this.responseCacheGeneration;
@@ -853,7 +864,16 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       retry: { maxRetries: 0 },
       timeout: 120_000,
       logLevel: 'off',
-      fetch: (_url, init) => this.fetch(systemOneUrl, init),
+      fetch: async (_url, init) => {
+        try {
+          return await this.fetch(systemOneUrl, init);
+        } catch (error) {
+          if (isApiError(error) && error.failure.code === 'api.http_status') {
+            return new Response(null, { status: error.failure.details.status });
+          }
+          throw error;
+        }
+      },
     });
     this.anthropic = new Anthropic({
       apiKey: '@nearai/inference-sdk-internal',

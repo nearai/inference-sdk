@@ -156,6 +156,7 @@ pub struct SystemOneResponse {
 }
 /// Unverified decision data. Call verify_response(decision_id) before using it.
 #[derive(Clone, Debug)]
+#[deprecated(note = "use SystemOneDecision instead")]
 pub struct SystemOneResult {
     pub data: SystemOneResponse,
     pub decision_id: String,

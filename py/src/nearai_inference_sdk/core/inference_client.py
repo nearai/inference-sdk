@@ -25,6 +25,7 @@ from typesafe_sdk import (
     Question,
     RetryPolicy,
 )
+from typing_extensions import deprecated
 
 from ..integrations.httpx2 import _create_httpx2_client
 from ..schemas import CompletionResponseIdSchema
@@ -80,10 +81,11 @@ from .e2ee_request import (
     prepare_e2ee_chat_request,
     remove_e2ee_headers,
 )
+from .legacy_systemone import InferenceSystemOne
 from .ohttp import create_ohttp_client
 from .ohttp_attestation import verify_ohttp_key_config
 from .pinned_tls import create_pinned_tls_client
-from .systemone import InferenceSystemOne, send_system_one
+from .systemone import send_system_one
 
 
 class _SystemOneOptions(TypedDict, total=False):
@@ -725,7 +727,7 @@ class InferenceClient(
         self._attestation_client = AttestationClient(
             api_key, base_url=self.base_url, headers=self._headers
         )
-        self.systemone = InferenceSystemOne(self)
+        self._legacy_systemone = InferenceSystemOne(self)
         self._typesafe = AsyncTypeSafeClient(
             api_key='verified-transport',
             base_url=self.base_url,
@@ -737,6 +739,11 @@ class InferenceClient(
             retry=RetryPolicy(max_retries=0),
             timeout=120,
         )
+
+    @property
+    @deprecated('Use client.system_one() instead.', category=None)
+    def systemone(self) -> InferenceSystemOne:
+        return self._legacy_systemone
 
     @overload
     async def system_one(
@@ -769,7 +776,10 @@ class InferenceClient(
         response_model: type[BaseModel] | None = None,
         **options: Unpack[_SystemOneOptions],
     ) -> BaseModel:
-        """Send a TypeSafe decision request and verify its decision_id with verify_response()."""
+        """Return a TypeSafe decision. Verify its decision_id with verify_response().
+
+        For a custom response_model that exposes the receipt ID, subclass SystemOneDecision.
+        """
         return await self._typesafe.system_one(
             state,
             questions,

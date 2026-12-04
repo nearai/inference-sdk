@@ -222,7 +222,7 @@ async def test_bridge_preserves_bytes_query_headers_and_timeouts(
         assert sent.url.raw_path == httpx2.URL(url).raw_path
         assert sent.headers.get_list('x-probe') == ['first', 'second']
         assert sent.extensions['timeout'] == timeout.as_dict()
-        result = await owner.systemone.create(REQUEST)
+        result = await owner.system_one(**REQUEST)
         await owner.verify_response(result.decision_id)
     assert gateway.gateway_requests == 1
     assert len(gateway.requests) == 2

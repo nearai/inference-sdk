@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/cloudflare/circl/hpke"
@@ -160,9 +161,9 @@ func TestDirectClientE2EEIsOptIn(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer client.Close()
-			body, err := client.CreateChatCompletion(context.Background(), chatRequest())
-			if err != nil || !bytes.Contains(body, []byte("answer")) {
-				t.Fatalf("response=%s err=%v", body, err)
+			body, err := client.Chat.Completions.New(context.Background(), typedChatRequest())
+			if err != nil || !strings.Contains(body.RawJSON(), "answer") {
+				t.Fatalf("response=%v err=%v", body, err)
 			}
 			if _, err := client.VerifyResponse(context.Background(), "chat-1"); err != nil {
 				t.Fatal(err)

@@ -113,7 +113,7 @@ func TestClientDoesNotReplayAfterConnectionFailure(t *testing.T) {
 				})
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
-				if _, err := client.CreateChatCompletion(ctx, chatRequest()); err != nil {
+				if _, err := client.Chat.Completions.New(ctx, typedChatRequest()); err != nil {
 					t.Fatal(err)
 				}
 
@@ -121,7 +121,7 @@ func TestClientDoesNotReplayAfterConnectionFailure(t *testing.T) {
 				ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 					GotConn: func(info httptrace.GotConnInfo) { reused.Store(info.Reused) },
 				})
-				_, err := client.CreateChatCompletion(ctx, chatRequest())
+				_, err := client.Chat.Completions.New(ctx, typedChatRequest())
 
 				if !reused.Load() {
 					t.Fatal("did not exercise a reused connection")
@@ -253,7 +253,7 @@ func TestClearResponseCachePreservesSession(t *testing.T) {
 			f.tee = tee
 			c, _ := fakeClient(t, f, nil)
 			ctx := context.Background()
-			if _, err := c.CreateChatCompletion(ctx, chatRequest()); err != nil {
+			if _, err := c.Chat.Completions.New(ctx, typedChatRequest()); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := c.VerifyResponse(ctx, "chat-1"); err != nil {
@@ -264,7 +264,7 @@ func TestClearResponseCachePreservesSession(t *testing.T) {
 			c.ClearResponseCache()
 			_, err := c.VerifyResponse(ctx, "chat-1")
 			requireCode(t, err, "api.completion_not_found")
-			if _, err := c.CreateChatCompletion(ctx, chatRequest()); err != nil {
+			if _, err := c.Chat.Completions.New(ctx, typedChatRequest()); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := c.VerifyResponse(ctx, "chat-2"); err != nil {
@@ -476,7 +476,7 @@ func TestGatewayRejectsUnacceptedSharedSignerReportBeforeChat(t *testing.T) {
 					}
 				}
 			})
-			_, err := client.CreateChatCompletion(context.Background(), chatRequest())
+			_, err := client.Chat.Completions.New(context.Background(), typedChatRequest())
 			if name == "evidence" {
 				requireCode(t, err, "policy.debug_enabled")
 			} else {
@@ -501,7 +501,7 @@ func TestGatewayReceiptRejectsDifferentPreflightVerifiedKey(t *testing.T) {
 	if len(verified.Models) != 2 || verified.Models[0].Signer == f.a.Signer || verified.Models[1].Signer != f.a.Signer {
 		t.Fatal("fixture must select a key different from the response signer")
 	}
-	if _, err = client.CreateChatCompletion(ctx, chatRequest()); err != nil {
+	if _, err = client.Chat.Completions.New(ctx, typedChatRequest()); err != nil {
 		t.Fatal(err)
 	}
 	_, err = client.VerifyResponse(ctx, "chat-1")
@@ -541,7 +541,7 @@ func TestClientDeploymentPoliciesReceiveManagerEvidence(t *testing.T) {
 	if !reflect.DeepEqual(calls, []string{"verifier", "policy"}) || result.Models[0].DeploymentProvenance != "verified" {
 		t.Fatal("deployment policy order or result changed", calls)
 	}
-	if _, err := client.CreateChatCompletion(context.Background(), chatRequest()); err != nil {
+	if _, err := client.Chat.Completions.New(context.Background(), typedChatRequest()); err != nil {
 		t.Fatal(err)
 	}
 	receipt, err := client.VerifyResponse(context.Background(), "chat-1")
@@ -558,7 +558,7 @@ func TestClientRejectsTamperingAndUnsupportedPrivacy(t *testing.T) {
 		f := newFakeCloud(t)
 		f.tamper = true
 		c, _ := fakeClient(t, f, nil)
-		if _, e := c.CreateChatCompletion(context.Background(), chatRequest()); e != nil {
+		if _, e := c.Chat.Completions.New(context.Background(), typedChatRequest()); e != nil {
 			t.Fatal(e)
 		}
 		_, e := c.VerifyResponse(context.Background(), "chat-1")
@@ -582,7 +582,7 @@ func TestClientRejectsTamperingAndUnsupportedPrivacy(t *testing.T) {
 					o.ModelVerification.Policy.RequireGPUEvidence = true
 				}
 			})
-			_, e := c.CreateChatCompletion(context.Background(), chatRequest())
+			_, e := c.Chat.Completions.New(context.Background(), typedChatRequest())
 			if name == "empty model reports" {
 				requireCode(t, e, "policy.model_attestation_required")
 			}
@@ -693,7 +693,7 @@ func TestZeroTTLAndResponseExpiry(t *testing.T) {
 	if f.attestations.Load() != 2 {
 		t.Fatal("zero TTL cached")
 	}
-	if _, e := c.CreateChatCompletion(context.Background(), chatRequest()); e != nil {
+	if _, e := c.Chat.Completions.New(context.Background(), typedChatRequest()); e != nil {
 		t.Fatal(e)
 	}
 	if len(c.responses) != 0 {
@@ -815,7 +815,7 @@ func TestVerificationRetriesTransientSignatureStatus(t *testing.T) {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			f := newFakeCloud(t)
 			c, _ := fakeClient(t, f, nil)
-			if _, err := c.CreateChatCompletion(context.Background(), chatRequest()); err != nil {
+			if _, err := c.Chat.Completions.New(context.Background(), typedChatRequest()); err != nil {
 				t.Fatal(err)
 			}
 			if status == 200 {
@@ -864,7 +864,7 @@ func TestSharedResponseVerificationCancellation(t *testing.T) {
 	defer release()
 	f.signatureWait = wait
 	c, _ := fakeClient(t, f, nil)
-	if _, err := c.CreateChatCompletion(context.Background(), chatRequest()); err != nil {
+	if _, err := c.Chat.Completions.New(context.Background(), typedChatRequest()); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

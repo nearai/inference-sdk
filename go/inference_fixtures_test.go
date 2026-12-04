@@ -24,6 +24,7 @@ import (
 	"github.com/andybalholm/brotli"
 	secp "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	secpecdsa "github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
+	"github.com/openai/openai-go/v3"
 )
 
 type fakeCloud struct {
@@ -414,4 +415,17 @@ func writeChunkedResponse(w http.ResponseWriter, body []byte, streaming bool, st
 		w.Write(body[i:min(i+7, len(body))])
 		w.(http.Flusher).Flush()
 	}
+}
+
+func typedChatRequest() ChatCompletionNewParams {
+	return ChatCompletionNewParams{Model: "canonical/model", Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("review")}}
+}
+
+func fixtureJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }

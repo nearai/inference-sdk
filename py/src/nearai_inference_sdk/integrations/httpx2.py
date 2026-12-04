@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 import httpx
 import httpx2
 
+from ..utils.errors import ApiError
+
 if TYPE_CHECKING:
     from ..core.inference_client import _VerifiedInferenceClient
 
@@ -68,7 +70,12 @@ class _InferenceTransport(httpx2.AsyncBaseTransport):
             extensions=dict(request.extensions),
         )
         with _httpx2_errors(request):
-            response = await self._owner.send(native)
+            try:
+                response = await self._owner.send(native)
+            except ApiError as exc:
+                if self._endpoint is None or exc.failure.code != 'api.http_status':
+                    raise
+                return httpx2.Response(exc.failure.details['status'], request=request)
             headers = response.headers.raw
             try:
                 if response.is_stream_consumed:

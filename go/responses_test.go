@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/option"
 )
 
 type responsesFixture struct {
@@ -73,7 +77,11 @@ func responsesClient(t *testing.T, streaming bool, modify func(*InferenceOptions
 func sendResponse(t *testing.T, c *InferenceClient, streaming bool) ([]byte, error) {
 	t.Helper()
 	if !streaming {
-		return c.CreateResponse(context.Background(), responseInput(false))
+		result, err := c.Responses.New(context.Background(), ResponseNewParams{}, option.WithRequestBody("application/json", fixtureJSON(t, responseInput(false))))
+		if err != nil {
+			return nil, err
+		}
+		return []byte(result.RawJSON()), nil
 	}
 	body, _ := json.Marshal(responseInput(true))
 	req, _ := http.NewRequest("POST", c.BaseURL()+"responses", bytes.NewReader(body))
@@ -117,7 +125,11 @@ func TestResponsesExactGatewayReceipts(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if !bytes.Equal(body, f.raw) {
+			expected := f.raw
+			if !tc.streaming {
+				expected = bytes.TrimSpace(expected)
+			}
+			if !bytes.Equal(body, expected) {
 				t.Fatal("response bytes changed")
 			}
 			receipt, e := c.VerifyResponse(context.Background(), "resp_fixture")
@@ -166,7 +178,10 @@ func TestResponsesMissingIDsAndHTTPErrors(t *testing.T) {
 	c, f := responsesClient(t, false, nil)
 	f.status = 400
 	_, e := sendResponse(t, c, false)
-	requireCode(t, e, "api.http_status")
+	var status *openai.Error
+	if !errors.As(e, &status) || status.StatusCode != f.status {
+		t.Fatalf("expected HTTP %d, got %v", f.status, e)
+	}
 	_, e = c.VerifyResponse(context.Background(), "resp_fixture")
 	requireCode(t, e, "api.completion_not_found")
 }
@@ -220,8 +235,6 @@ func TestResponsesRejectUnsupportedBeforeIO(t *testing.T) {
 		t.Fatal("E2EE triggered I/O")
 	}
 	c, f = responsesClient(t, false, nil)
-	_, e = c.CreateResponse(context.Background(), responseInput(true))
-	requireCode(t, e, "api.invalid_input")
 	for _, path := range []string{c.BaseURL() + "responses/resp_fixture", "https://other.test/v1/responses"} {
 		req, _ := http.NewRequest("POST", path, strings.NewReader(`{"model":"canonical/model","input":"Hi"}`))
 		_, e = c.RoundTrip(req)
@@ -232,7 +245,7 @@ func TestResponsesRejectUnsupportedBeforeIO(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer direct.Close()
-	_, e = direct.CreateResponse(context.Background(), responseInput(false))
+	_, e = direct.Responses.New(context.Background(), ResponseNewParams{}, option.WithRequestBody("application/json", fixtureJSON(t, responseInput(false))))
 	requireCode(t, e, "api.invalid_input")
 	if f.cloud.attestations.Load() != 0 {
 		t.Fatal("unsupported endpoint triggered I/O")

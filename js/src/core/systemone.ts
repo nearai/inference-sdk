@@ -3,17 +3,8 @@ import * as v from 'valibot';
 import {
   ChatCompletionRequestSchema,
   CompletionResponseIdSchema,
-  SystemOneResponseSchema,
 } from '../schemas';
 import type { VerifiedCompletionResult } from '../types/inference-client';
-import type {
-  SystemOneImageAsset,
-  SystemOneQuestions,
-  SystemOneRequest,
-  SystemOneRequestOptions,
-  SystemOneResponse,
-  SystemOneResult,
-} from '../types/systemone';
 import { ApiError, isApiError, isVerificationError } from '../utils/errors';
 import { NO_ALIASING_HEADER } from './cloud-api';
 import { removeE2eeHeaders } from './e2ee-request';
@@ -21,22 +12,6 @@ import type {
   InferenceSession,
   VerifyCapturedResponseParams,
 } from './inference-client';
-
-type CreateSystemOneParams<
-  Questions extends object & SystemOneQuestions<Questions>,
-> = {
-  readonly request: SystemOneRequest<Questions>;
-  readonly options?: SystemOneRequestOptions;
-  readonly baseUrl: string;
-  readonly encryptionEnabled: boolean;
-  readonly headers: Headers;
-  readonly getSession: (
-    model: string,
-  ) => Promise<InferenceSession<VerifiedCompletionResult>>;
-  readonly registerResponse: (
-    params: VerifyCapturedResponseParams<VerifiedCompletionResult>,
-  ) => void;
-};
 
 type SendSystemOneParams = {
   readonly request: Request;
@@ -59,56 +34,7 @@ export async function sendSystemOne(
   return captured.response;
 }
 
-/** Send once and retain exact bytes for the client's ordinary verifyResponse API. */
-export async function createSystemOne<
-  Questions extends object & SystemOneQuestions<Questions>,
->({
-  request,
-  options,
-  baseUrl,
-  encryptionEnabled,
-  headers,
-  getSession,
-  registerResponse,
-}: CreateSystemOneParams<Questions>): Promise<SystemOneResult> {
-  if (encryptionEnabled)
-    throw invalidInput('System One requires e2ee: false and ohttp: false');
-  if ('stream' in request)
-    throw invalidInput('System One does not support streaming');
-  options?.signal?.throwIfAborted();
-  const body = JSON.stringify(request);
-  setJsonBodyHeaders(headers);
-  const httpRequest = new Request(new URL('systemone', baseUrl), {
-    method: 'POST',
-    headers,
-    body,
-    signal: options?.signal,
-  });
-  const captured = await captureSystemOne({
-    request: httpRequest,
-    encryptionEnabled,
-    headers,
-    getSession,
-    registerResponse,
-  });
-  let data: SystemOneResponse;
-  try {
-    data = v.parse(
-      SystemOneResponseSchema,
-      JSON.parse(
-        new TextDecoder('utf-8', { fatal: true }).decode(
-          await captured.response.arrayBuffer(),
-        ),
-      ),
-    );
-  } catch {
-    throw invalidResponse('System One response');
-  }
-  registerResponse(captured.record);
-  return { data, decisionId: captured.record.id };
-}
-
-async function captureSystemOne({
+export async function captureSystemOne({
   request,
   encryptionEnabled,
   headers,
@@ -250,7 +176,10 @@ async function inlineImageAssets(form: FormData) {
   if (typeof json !== 'string') throw new TypeError('Missing request part');
   const request: { assets: Record<string, { part: string }> } =
     JSON.parse(json);
-  const assets: Record<string, SystemOneImageAsset> = Object.create(null);
+  const assets: Record<
+    string,
+    { type: 'image'; format: 'png' | 'jpeg'; data_base64: string }
+  > = Object.create(null);
   for (const [name, { part }] of Object.entries(request.assets)) {
     const file = form.get(part);
     if (
@@ -268,7 +197,7 @@ async function inlineImageAssets(form: FormData) {
   return { ...request, assets };
 }
 
-function setJsonBodyHeaders(headers: Headers): void {
+export function setJsonBodyHeaders(headers: Headers): void {
   for (const name of [
     'content-length',
     'content-encoding',
@@ -291,14 +220,14 @@ async function discardResponse(response: Response): Promise<void> {
   }
 }
 
-function invalidInput(expected: string): ApiError {
+export function invalidInput(expected: string): ApiError {
   return new ApiError({
     code: 'api.invalid_input',
     details: { field: 'systemone', reason: 'unsupported_value', expected },
   });
 }
 
-function invalidResponse(path: string): ApiError {
+export function invalidResponse(path: string): ApiError {
   return new ApiError({
     code: 'api.invalid_response',
     details: {

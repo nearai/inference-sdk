@@ -44,7 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         e2ee: true,
         ..Default::default()
     })?;
-    let completion = client.chat_completions(json!({
+    let completion = client.create_chat_completion(json!({
         "model": "z-ai/glm-5.3-flash",
         "messages": [{"role": "user", "content": "Hello!"}]
     })).await?;
@@ -114,7 +114,7 @@ and [image build provenance](https://github.com/nearai/inference-sdk/blob/main/r
 
 ## Rust HTTP transport
 
-Use `chat_completions()` for JSON or `chat_request()` and `send(reqwest::Request)`
+Use `create_chat_completion()` for JSON or `chat_request()` and `send(reqwest::Request)`
 for streaming. Rust exposes its own reqwest transport API; it does not provide an
 adapter for a third-party OpenAI Rust crate. See the
 [runnable Rust examples](https://github.com/nearai/inference-sdk/blob/main/examples/README.md#rust-setup) for JSON and SSE workflows.

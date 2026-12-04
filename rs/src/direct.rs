@@ -391,11 +391,19 @@ impl DirectInferenceClient {
     ) -> Result<reqwest::Request, InferenceError> {
         self.client.chat_request(body)
     }
+    #[deprecated(note = "use create_chat_completion instead")]
     pub async fn chat_completions(
         &self,
         body: serde_json::Value,
     ) -> Result<serde_json::Value, InferenceError> {
-        self.client.chat_completions(body).await
+        self.create_chat_completion(body).await
+    }
+
+    pub async fn create_chat_completion(
+        &self,
+        body: serde_json::Value,
+    ) -> Result<serde_json::Value, InferenceError> {
+        self.client.create_chat_completion(body).await
     }
     pub async fn send(
         &self,

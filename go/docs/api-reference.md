@@ -12,9 +12,6 @@ func NewDirectInferenceClient(o DirectInferenceOptions) (*InferenceClient, error
 
 func (c *InferenceClient) Verify(ctx context.Context, model string) (AttestationVerificationResult, error)
 func (c *InferenceClient) VerifyWithOptions(ctx context.Context, model string, options VerifyOptions) (AttestationVerificationResult, error)
-func (c *InferenceClient) CreateChatCompletion(ctx context.Context, request any) (json.RawMessage, error)
-func (c *InferenceClient) CreateResponse(ctx context.Context, request any) (json.RawMessage, error)
-func (c *InferenceClient) CreateMessage(ctx context.Context, request any) (json.RawMessage, error)
 func (c *InferenceClient) VerifyResponse(ctx context.Context, id string) (VerifiedCompletionResult, error)
 func (c *InferenceClient) ClearResponseCache()
 func (c *InferenceClient) HTTPClient() *http.Client
@@ -23,8 +20,9 @@ func (c *InferenceClient) RoundTrip(req *http.Request) (*http.Response, error)
 func (c *InferenceClient) Close() error
 ```
 
-`CreateChatCompletion`, `CreateResponse`, and `CreateMessage` send non-streaming JSON requests.
-Use `HTTPClient` for streaming or the official OpenAI Go SDK. `RoundTrip` accepts
+`client.Chat.Completions.New`, `client.Responses.New`, and `client.Messages.New` return
+typed results. Each resource also exposes `NewStreaming` with its official SDK parameters.
+`RoundTrip` accepts
 POST requests at the configured Chat Completions, Gateway Responses, and Messages creation
 endpoints. It verifies deployments before transmission and retains the exact wire
 bytes after complete body consumption. It does not automatically verify receipts.
@@ -32,10 +30,6 @@ bytes after complete body consumption. It does not automatically verify receipts
 `HTTPClient` uses the inference client as its transport. `BaseURL` supplies the
 matching API URL for OpenAI client configuration. Close response bodies and the
 inference client when finished.
-
-`CreateMessage(ctx, request)` returns Anthropic JSON as `json.RawMessage`. Use
-`HTTPClient()` for streaming Messages. Both require a Gateway client with
-field-level E2EE disabled.
 
 See [Messages API](./verification-guide.md#messages-api) and
 [Responses API](./verification-guide.md#responses-api) for Gateway receipt
@@ -79,8 +73,6 @@ streams can end with `[DONE]` or normal EOF. Messages require `message_stop`.
 | --- | --- |
 | `SystemOne(ctx, request)` | `SystemOneDecision{Model, Answers, Usage, DecisionID}` |
 | `SystemOneWithHeaders(ctx, request, headers)` | Same decision, with per-call headers. |
-| `CreateSystemOne(ctx, request)` (deprecated) | `SystemOneResult{Data, DecisionID}` |
-| `CreateSystemOneWithHeaders(ctx, request, headers)` (deprecated) | Same result, with per-call headers. |
 | `VerifyResponse(ctx, result.DecisionID)` | Verified receipt for the captured request and response. |
 
 Use a Gateway client with E2EE and OHTTP disabled. Each create call verifies the

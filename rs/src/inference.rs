@@ -370,6 +370,7 @@ impl InferenceClient {
     }
 
     /// Send one plaintext System One decision and retain exact bytes for verify_response.
+    #[allow(deprecated)]
     #[deprecated(note = "use InferenceClient::system_one instead")]
     pub async fn systemone_create<T: serde::Serialize>(
         &self,
@@ -378,6 +379,7 @@ impl InferenceClient {
         let (data, decision_id) = self.send_system_one(request, HeaderMap::new()).await?;
         Ok(crate::SystemOneResult { data, decision_id })
     }
+    #[allow(deprecated)]
     #[deprecated(note = "use InferenceClient::system_one_with_headers instead")]
     pub async fn systemone_create_with_headers<T: serde::Serialize>(
         &self,
@@ -489,7 +491,12 @@ impl InferenceClient {
         Ok((data, decision_id))
     }
     /// OpenAI-compatible JSON Chat request. Use `send` for a byte-stream response.
+    #[deprecated(note = "use create_chat_completion instead")]
     pub async fn chat_completions(&self, body: Value) -> Result<Value, InferenceError> {
+        self.create_chat_completion(body).await
+    }
+
+    pub async fn create_chat_completion(&self, body: Value) -> Result<Value, InferenceError> {
         if body.get("stream") == Some(&Value::Bool(true)) {
             return Err(input("stream", "use send for streaming Chat").into());
         }

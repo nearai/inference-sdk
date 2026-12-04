@@ -27,7 +27,7 @@ for provenance, resource limits, and the maintainer-only artifact rebuild.
 Install the released SDK in your Go project:
 
 ```sh
-go get github.com/nearai/inference-sdk/go@v0.1.0
+go get github.com/nearai/inference-sdk/go@latest
 ```
 
 Go module releases use `go/vX.Y.Z` repository tags. See the
@@ -40,7 +40,7 @@ package main
 
 import (
     "context"
-    "encoding/json"
+    "github.com/openai/openai-go/v3"
     "fmt"
     "log"
     "os"
@@ -72,19 +72,11 @@ func run() error {
     }
     defer client.Close()
 
-    body, err := client.CreateChatCompletion(ctx, map[string]any{
-        "model": "z-ai/glm-5.3-flash",
-        "messages": []map[string]string{{"role": "user", "content": "Hello!"}},
+    completion, err := client.Chat.Completions.New(ctx, nearai.ChatCompletionNewParams{
+        Model: "z-ai/glm-5.3-flash",
+        Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Hello!")},
     })
-    if err != nil {
-        return err
-    }
-    var completion struct {
-        ID string `json:"id"`
-    }
-    if err := json.Unmarshal(body, &completion); err != nil {
-        return err
-    }
+    if err != nil { return err }
     if completion.ID == "" {
         return fmt.Errorf("completion has no ID")
     }
@@ -94,7 +86,7 @@ func run() error {
         return err
     }
     fmt.Println(verified.SignatureKind)
-    fmt.Println(string(body))
+    fmt.Println(completion.Choices[0].Message.Content)
     return nil
 }
 ```
@@ -146,7 +138,7 @@ are preserved; the SDK encrypts only the documented protocol fields.
 | Intel TDX/DCAP and NVIDIA NRAS | Default verifiers, configurable hooks | Enabled; GPU evidence checked when supplied |
 | Attested Gateway TLS pinning | `NewPinnedTransport`, inference client | Enabled |
 | Exact response signatures | `VerifyResponse`, `VerifyModelResponse`, `VerifyGatewayResponse` | Explicit call |
-| JSON and streaming Chat | `CreateChatCompletion`, `HTTPClient` | Both supported |
+| JSON and streaming Chat | `Chat.Completions.New`, `Chat.Completions.NewStreaming` | Both supported |
 | Ed25519 and ECDSA | `SigningAlgo` | Ed25519 |
 | Field E2EE | `E2EE`, `PrepareE2EEChatRequest` | Off; set `E2EE: true` to enable |
 | Chunked OHTTP / BHTTP | `OHTTP`, `NewOHTTPTransport`, `VerifyOHTTPKeyConfig` | Off; requires Ed25519 |

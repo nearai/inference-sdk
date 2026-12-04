@@ -307,7 +307,7 @@ func TestSystemOneSharesChatSession(t *testing.T) {
 			c, f := systemOneClient(t, true, Ed25519, nil)
 			ctx := context.Background()
 			chat := func() error {
-				_, err := c.CreateChatCompletion(ctx, chatRequest())
+				_, err := c.Chat.Completions.New(ctx, typedChatRequest())
 				return err
 			}
 			decision := func() error {
@@ -473,14 +473,11 @@ func TestSystemOnePreservesStructuredLegendNumbers(t *testing.T) {
 		t.Run(number, func(t *testing.T) {
 			wire := fmt.Sprintf(`{"id":"body-id","future":true,"model":"canonical/model","answers":{"q":{"type":"score","score":1.5,"confidence":0.9,"probabilities":{"1":1},"legend":{"1":{"value":%s},"2":[%s,{"value":%s}],"3":"text"}}},"usage":{"input_tokens":1,"output_tokens":1}}`, number, number, number)
 			c, _ := systemOneClient(t, false, Ed25519, func(f *systemOneCloud, _ *InferenceOptions) { f.body = wire })
-			result, err := c.CreateSystemOne(context.Background(), systemOneRequest())
+			result, err := c.SystemOne(context.Background(), systemOneRequest())
 			if err != nil {
 				t.Fatal(err)
 			}
-			if result.Data.ID == nil || *result.Data.ID != "body-id" || string(result.Data.Extra["future"]) != "true" {
-				t.Fatal("wrapped result lost fields from the response body")
-			}
-			answer := result.Data.Answers["q"]
+			answer := result.Answers["q"]
 			nested := answer.Legend["1"].(map[string]any)["value"]
 			array := answer.Legend["2"].([]any)
 			for _, value := range []any{nested, array[0], array[1].(map[string]any)["value"]} {

@@ -35,7 +35,6 @@ cleanup are synchronous.
 | `inference_client.verify_response` | `(id)` | `VerifiedCompletionResult` | Fetches and verifies a response signature over retained bytes. |
 | `inference_client.clear_response_cache` | `()` | `None` | Clears captured request/response bytes, cached receipt results, and expiry timers. Keeps the client and attestation sessions reusable. |
 | `inference_client.system_one` | `(state, questions, *, model, ...)` | `SystemOneDecision` | TypeSafe answers and the decision ID for verification. |
-| `inference_client.systemone.create` | `(request, *, headers=None)` | `SystemOneResult` | Deprecated. Use `inference_client.system_one()`. |
 | `DirectInferenceClient` | `(base_url, *, api_key=None, ...)` | client | Experimental direct Chat, without a Gateway. |
 | `DirectAttestationClient` | `(base_url, *, api_key=None, headers=None)` | client | Experimental retrieval of direct reports and signatures. |
 | `verify_direct_model_attestation` | `(attestation, client_binding, *, policy=None, verifiers=None)` | `VerifiedDirectModelAttestation` | Verifies one direct model report and its optional quote-bound fingerprint. |
@@ -198,7 +197,6 @@ The default result extends TypeSafe’s
 official answer accessors, such as `result.choices`. For a custom
 `response_model` with a receipt ID, subclass `SystemOneDecision`.
 
-The deprecated `client.systemone.create()` returns `SystemOneResult(data, decision_id)`.
 Pass per-request headers to `client.system_one()` as `extra_headers`.
 
 ### Official TypeSafe SDK
@@ -210,48 +208,6 @@ TypeSafe PNG and JPEG `Image` inputs work in state, questions, and named assets.
 System One accepts uncompressed, nonstreaming requests with E2EE/OHTTP disabled.
 Verify `raw_http_response.headers['x-generation-id']` through the owner before
 using the answers.
-
-### systemone.create request and result
-
-| `SystemOneRequest` field | Type | Description |
-| --- | --- | --- |
-| `model` | `str` | Canonical decision-model ID. |
-| `state` | `str \| dict \| list` | Text or structured decision context. |
-| `questions` | `dict[str, SystemOneQuestion]` | Named questions; request business rules are checked by the server. |
-| `assets` | Optional `dict[str, SystemOneImageAsset]` | Named images referenced from the request content. |
-
-| Question `type` | Required `instructions` | `criteria` |
-| --- | --- | --- |
-| `noul` | Text, object, or array | Optional object with `true` and/or `false` descriptions. |
-| `choice` | Text, object, or array | Required mapping of labels to descriptions or `None`. |
-| `score` | Text, object, or array | Required list of level descriptions. |
-| `box` | Text, object, or array | Omitted. |
-
-| `SystemOneResult` member | Type | Description |
-| --- | --- | --- |
-| `data` | `SystemOneResponse` | Parsed decision response. |
-| `decision_id` | `str` | `X-Generation-Id` header, independent of optional JSON `data['id']`. Pass to `verify_response(id)`. |
-
-| `SystemOneResponse` field | Type | Description |
-| --- | --- | --- |
-| `id` | Optional `str \| None` | Upstream ID; not used for receipt lookup. |
-| `model` | `str` | Reported model ID. |
-| `answers` | `dict[str, SystemOneAnswer]` | Named answers, preserving every dictionary key. |
-| `usage` | Object with `input_tokens` and `output_tokens` | Each count is a nonnegative integer or `None` when unreported. |
-
-| Answer `type` | Fields |
-| --- | --- |
-| `noul` | `noul`: probability in `[0, 1]`. |
-| `choice` | `choice`: string label; `confidence` and per-label `probabilities` in `[0, 1]`. |
-| `score` | `score`: finite number; `confidence` and per-level `probabilities` in `[0, 1]`; `legend`: descriptions keyed by level. |
-| `box` | `box`: `SystemOneBoxCoordinates` with finite `top`, `bottom`, `left`, and `right` numbers; optional `confidence`: finite number or `None`. |
-
-Structured content accepts OpenRouter `image_url` JSON parts in state,
-instructions, and criteria. An optional JSON `assets` map holds PNG/JPEG images
-by reference: `format` (`png`, `jpg`, or `jpeg`), `data_base64` (standard base64),
-and optional `type: "image"`. Reference each asset from the request content.
-Assets and references pass through unchanged,
-including references returned in a Score's `legend`.
 
 See the [native image example](../../examples/example-py/gateway/systemone.py) and
 [run instructions](../../examples/README.md#system-one-images).

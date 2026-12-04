@@ -155,7 +155,7 @@ async fn systemone_shares_chat_session() {
             if decision {
                 client.system_one(&systemone_request()).await.unwrap();
             } else {
-                client.chat_completions(body()).await.unwrap();
+                client.create_chat_completion(body()).await.unwrap();
             }
         }
 
@@ -208,12 +208,8 @@ async fn systemone_preserves_structured_legend_numbers_and_receipt_bytes() {
             let (_server, f, options) = setup(fixture).await;
             let client = InferenceClient::with_options(options).unwrap();
 
-            #[allow(deprecated)]
-            let result = client.systemone_create(&systemone_request()).await.unwrap();
-            let data = result.data;
-            assert_eq!(data.id.as_deref(), Some("body-id"));
-            assert_eq!(data.extra["future"], true);
-            let value = serde_json::to_value(&data).unwrap();
+            let result = client.system_one(&systemone_request()).await.unwrap();
+            let value = serde_json::to_value(&result).unwrap();
             let legend = &value["answers"]["q"]["legend"];
             for value in [
                 &legend["0"]["value"],
@@ -226,7 +222,7 @@ async fn systemone_preserves_structured_legend_numbers_and_receipt_bytes() {
                 assert_eq!(value.to_string(), canonical);
             }
 
-            let encoded = serde_json::to_vec(&data).unwrap();
+            let encoded = serde_json::to_vec(&result).unwrap();
             let decoded: SystemOneResponse = serde_json::from_slice(&encoded).unwrap();
             assert_eq!(serde_json::to_value(decoded).unwrap(), value);
 

@@ -24,7 +24,7 @@ async fn main() -> Result<()> {
             }
             read_stream(response.body).await?
         } else {
-            serde_json::to_vec(&client.chat_completions(body(false)).await?)?
+            serde_json::to_vec(&client.create_chat_completion(body(false)).await?)?
         };
         let id = completion_id(&bytes, stream)?;
         client.verify_response(&id).await?;

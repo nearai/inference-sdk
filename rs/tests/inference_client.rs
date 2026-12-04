@@ -2,6 +2,8 @@
 mod direct;
 #[path = "support/inference.rs"]
 mod fixture;
+#[path = "inference/legacy.rs"]
+mod legacy;
 #[path = "inference/messages.rs"]
 mod messages;
 #[path = "inference/responses.rs"]
@@ -97,7 +99,7 @@ async fn chat_http_errors_keep_completion_resource_and_retryability() {
             .mount(&server)
             .await;
         let client = InferenceClient::with_options(options).unwrap();
-        let error = client.chat_completions(body()).await.unwrap_err();
+        let error = client.create_chat_completion(body()).await.unwrap_err();
         assert!(error.retryable(), "{error}");
         assert!(matches!(
             error,
@@ -118,7 +120,7 @@ async fn verifies_before_chat_and_retains_exact_bytes_and_cached_evidence() {
     let second = client.verify("vendor/model").await.unwrap();
     assert_eq!(first.verified_at, second.verified_at);
     assert_eq!(first.models.len(), 1);
-    let completion = client.chat_completions(body()).await.unwrap();
+    let completion = client.create_chat_completion(body()).await.unwrap();
     let id = completion["id"].as_str().unwrap();
     let verified = client.verify_response(id).await.unwrap();
     assert_eq!(
@@ -151,7 +153,7 @@ async fn gateway_shared_signer_preserves_all_verified_reports() {
         preflight.models[1].evidence.signer
     );
     let expected = vec![preflight.models[0].clone(), preflight.models[2].clone()];
-    client.chat_completions(body()).await.unwrap();
+    client.create_chat_completion(body()).await.unwrap();
     let receipt = client.verify_response("chat-0").await.unwrap();
     assert_eq!(receipt.attestations, expected);
     // The deprecated representative remains available to existing callers.
@@ -220,7 +222,7 @@ async fn gateway_shared_signer_rejects_second_report_evidence_and_policy_failure
                 Some(Arc::new(RejectSecond(AtomicUsize::new(0))));
         }
         let client = InferenceClient::with_options(options).unwrap();
-        assert!(client.chat_completions(body()).await.is_err());
+        assert!(client.create_chat_completion(body()).await.is_err());
         assert_eq!(fixture.chat.load(Ordering::SeqCst), 0);
     }
 }
@@ -235,7 +237,7 @@ async fn gateway_receipt_rejects_another_verified_routing_key() {
     let client = InferenceClient::with_options(options).unwrap();
     assert_eq!(client.verify("vendor/model").await.unwrap().models.len(), 2);
     // The first key (seed 8) is selected, but the fixture signs with seed 7.
-    client.chat_completions(body()).await.unwrap();
+    client.create_chat_completion(body()).await.unwrap();
     assert_eq!(
         client.verify_response("chat-0").await.unwrap_err().code(),
         "signature.signer_mismatch"
@@ -251,7 +253,7 @@ async fn gateway_receipt_keeps_its_original_signer_group_after_refresh() {
     .await;
     options.attestation_cache_ttl = Duration::ZERO;
     let client = InferenceClient::with_options(options).unwrap();
-    client.chat_completions(body()).await.unwrap();
+    client.create_chat_completion(body()).await.unwrap();
     let refreshed = client.verify("vendor/model").await.unwrap();
     assert!(refreshed.models[1]
         .evidence
@@ -325,7 +327,7 @@ async fn clear_response_cache_preserves_session_and_applies_to_clones() {
         }
         let (_server, f, options) = setup(fixture).await;
         let client = InferenceClient::with_options(options).unwrap();
-        let first = client.chat_completions(body()).await.unwrap();
+        let first = client.create_chat_completion(body()).await.unwrap();
         let id = first["id"].as_str().unwrap();
         client.verify_response(id).await.unwrap();
         client.clone().clear_response_cache().await;
@@ -335,7 +337,7 @@ async fn clear_response_cache_preserves_session_and_applies_to_clones() {
             "api.completion_not_found"
         );
 
-        let next = client.chat_completions(body()).await.unwrap();
+        let next = client.create_chat_completion(body()).await.unwrap();
         client
             .verify_response(next["id"].as_str().unwrap())
             .await
@@ -416,7 +418,7 @@ async fn incognito_requires_explicitly_valid_metadata_and_rejects_model_policy()
         .unwrap()
         .models
         .is_empty());
-    let c = client.chat_completions(body()).await.unwrap();
+    let c = client.create_chat_completion(body()).await.unwrap();
     assert_eq!(
         client
             .verify_response(c["id"].as_str().unwrap())
@@ -461,7 +463,7 @@ async fn malformed_metadata_never_falls_back_to_incognito() {
         .await;
         assert!(InferenceClient::with_options(options)
             .unwrap()
-            .chat_completions(body())
+            .create_chat_completion(body())
             .await
             .is_err());
         assert_eq!(f.chat.load(Ordering::SeqCst), 0);
@@ -486,7 +488,7 @@ async fn empty_reports_invalid_candidate_and_unbound_keys_block_chat() {
         let (_server, f, options) = setup(fixture).await;
         assert!(InferenceClient::with_options(options)
             .unwrap()
-            .chat_completions(body())
+            .create_chat_completion(body())
             .await
             .is_err());
         assert_eq!(f.chat.load(Ordering::SeqCst), 0);
@@ -612,7 +614,7 @@ async fn permanent_receipt_failure_is_cached() {
     })
     .await;
     let client = InferenceClient::with_options(options).unwrap();
-    client.chat_completions(body()).await.unwrap();
+    client.create_chat_completion(body()).await.unwrap();
     for _ in 0..2 {
         assert_eq!(
             client.verify_response("chat-0").await.unwrap_err().code(),
@@ -696,7 +698,7 @@ async fn zero_response_ttl_disables_retention() {
     let (_server, _f, mut options) = setup(Fixture::default()).await;
     options.response_cache_ttl = Duration::ZERO;
     let client = InferenceClient::with_options(options).unwrap();
-    client.chat_completions(body()).await.unwrap();
+    client.create_chat_completion(body()).await.unwrap();
     assert_eq!(
         client.verify_response("chat-0").await.unwrap_err().code(),
         "api.completion_not_found"
@@ -754,7 +756,7 @@ async fn shares_concurrent_receipt_fetches_and_retries_transient_failures() {
     })
     .await;
     let client = InferenceClient::with_options(options).unwrap();
-    client.chat_completions(body()).await.unwrap();
+    client.create_chat_completion(body()).await.unwrap();
     let (a, b) = tokio::join!(
         client.verify_response("chat-0"),
         client.verify_response("chat-0")
@@ -793,7 +795,7 @@ async fn encrypted_json_and_sse_preserve_wire_receipts_for_both_algorithms() {
         assert_eq!(preflight.models.len(), 4);
         assert!(preflight.models[0].signing_public_key.is_none());
         let expected = vec![preflight.models[1].clone(), preflight.models[3].clone()];
-        let completion = client.chat_completions(body()).await.unwrap();
+        let completion = client.create_chat_completion(body()).await.unwrap();
         assert_eq!(completion["choices"][0]["message"]["content"], "Hello");
         assert_eq!(
             client.verify_response("chat-0").await.unwrap().attestations,
@@ -919,7 +921,7 @@ async fn new_completions_keep_unexpired_receipts_verifiable() {
     let (_server, _, options) = setup(Fixture::default()).await;
     let client = InferenceClient::with_options(options).unwrap();
     for _ in 0..=1024 {
-        client.chat_completions(body()).await.unwrap();
+        client.create_chat_completion(body()).await.unwrap();
     }
     client.verify_response("chat-0").await.unwrap();
     client.verify_response("chat-1024").await.unwrap();

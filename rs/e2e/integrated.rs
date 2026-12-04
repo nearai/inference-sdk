@@ -103,7 +103,7 @@ async fn verify_chat(
             // authenticated final chunk, before looking up the retained receipt.
             response.bytes().await?
         } else {
-            serde_json::to_vec(&client.chat_completions(body).await?)?
+            serde_json::to_vec(&client.create_chat_completion(body).await?)?
         };
         let id = read_completion_id(&response, stream)?;
         let receipt = verify_receipt_with_retry(&client, &id).await?;

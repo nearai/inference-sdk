@@ -23,7 +23,7 @@ async fn direct_deployment_verifier_checks_every_report() {
     let verified = client.verify("vendor/model").await.unwrap();
     assert_eq!(verified.attestations.len(), 2);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    client.chat_completions(body()).await.unwrap();
+    client.create_chat_completion(body()).await.unwrap();
     match client.verify_response("chat-0").await.unwrap().attestation {
         VerifiedCompletionAttestation::Direct(reports) => {
             assert_eq!(reports.len(), 2);
@@ -54,7 +54,7 @@ async fn direct_client_verifies_entire_report_set_and_default_signature_kind() {
     let verified = client.verify("vendor/model").await.unwrap();
     assert_eq!(verified.attestations.len(), 2);
     assert_eq!(verified.tls_binding, GatewayTlsBinding::None);
-    client.chat_completions(body()).await.unwrap();
+    client.create_chat_completion(body()).await.unwrap();
     let receipt = client.verify_response("chat-0").await.unwrap();
     match receipt.attestation {
         VerifiedCompletionAttestation::Direct(reports) => assert_eq!(reports.len(), 2),
@@ -75,7 +75,7 @@ async fn direct_rejects_invalid_nonserving_report_before_chat() {
     })
     .await;
     let client = DirectInferenceClient::with_options(options.into()).unwrap();
-    assert!(client.chat_completions(body()).await.is_err());
+    assert!(client.create_chat_completion(body()).await.is_err());
     assert_eq!(f.chat.load(Ordering::SeqCst), 0);
 }
 

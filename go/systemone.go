@@ -127,13 +127,6 @@ type SystemOneResponse struct {
 	Extra   map[string]json.RawMessage `json:"-"`
 }
 
-// SystemOneResult contains unverified output. Pass DecisionID to VerifyResponse
-// before trusting Data. The receipt always uses the captured original bytes.
-type SystemOneResult struct {
-	Data       SystemOneResponse
-	DecisionID string
-}
-
 // SystemOneDecision contains the named answers and the receipt ID for VerifyResponse.
 type SystemOneDecision struct {
 	Model      string                     `json:"model"`
@@ -233,24 +226,6 @@ func (c *InferenceClient) SystemOneWithHeaders(ctx context.Context, request any,
 		Model: data.Model, Answers: data.Answers,
 		Usage: data.Usage, DecisionID: decisionID,
 	}, nil
-}
-
-// CreateSystemOne sends a plaintext, nonstreaming Gateway decision once. It
-// verifies attestation before sending, then retains exact bytes for VerifyResponse.
-//
-// Deprecated: Use [InferenceClient.SystemOne] instead.
-func (c *InferenceClient) CreateSystemOne(ctx context.Context, request any) (SystemOneResult, error) {
-	data, decisionID, err := c.sendSystemOne(ctx, request, nil)
-	return SystemOneResult{Data: data, DecisionID: decisionID}, err
-}
-
-// CreateSystemOneWithHeaders adds per-call headers while preserving client-owned
-// authentication and the generated body's identity encoding and integrity headers.
-//
-// Deprecated: Use [InferenceClient.SystemOneWithHeaders] instead.
-func (c *InferenceClient) CreateSystemOneWithHeaders(ctx context.Context, request any, headers http.Header) (SystemOneResult, error) {
-	data, decisionID, err := c.sendSystemOne(ctx, request, headers)
-	return SystemOneResult{Data: data, DecisionID: decisionID}, err
 }
 
 func (c *InferenceClient) sendSystemOne(ctx context.Context, request any, headers http.Header) (SystemOneResponse, string, error) {

@@ -196,62 +196,11 @@ Chat's model session and selected-key routing. See the
 | Method | Parameters | Returns |
 | --- | --- | --- |
 | `client.systemOne(request, options?)` | TypeSafe request with a model ID and instructions for each question | `APIPromise<SystemOneDecision<Q>>` |
-| `client.systemone.create(request, options?)` (deprecated) | `SystemOneRequest`, optional `SystemOneRequestOptions` | `Promise<SystemOneResult>` |
 | `client.verifyResponse(id)` | `result.decisionId` from `X-Generation-Id` | `Promise<VerifiedCompletionResult>` |
 
 TypeSafe PNG and JPEG `Image` inputs work in state, questions, and named assets.
 Use `result.answers`, `result.model`, and `result.usage` as in the TypeSafe SDK.
 `result.decisionId` is the receipt ID. Use `.withResponse()` for the HTTP response.
-
-### systemone.create request and result
-
-| `SystemOneRequest` field | Type | Description |
-| --- | --- | --- |
-| `model` | `string` | Canonical decision-model ID used to select deployment evidence. |
-| `state` | Text, object, or array | Decision context forwarded as JSON. |
-| `questions` | Named `SystemOneQuestion` map | Named `noul`, `choice`, `score`, or `box` questions. Names and choice labels may be any string. |
-| `assets?` | `Record<string, SystemOneImageAsset>` | Optional named images referenced from the request content. |
-
-| Question `type` | Required `instructions` | `criteria` |
-| --- | --- | --- |
-| `noul` | Text, object, or array | Optional object with `true` and/or `false` descriptions. |
-| `choice` | Text, object, or array | Mapping of labels to descriptions or `null`. |
-| `score` | Text, object, or array | Ordered array of level descriptions. |
-| `box` | Text, object, or array | Omitted. |
-
-Use `SystemOneRequest<MyQuestions>` and `SystemOneQuestion<MyChoices>` to
-annotate application types; `create()` also infers question and choice maps.
-
-| `SystemOneRequestOptions` field | Type | Description |
-| --- | --- | --- |
-| `headers?` | `HeadersInit` | Per-request headers, following the client's configured authorization rules. |
-| `signal?` | `AbortSignal` | Cancels this caller's preflight wait and inference fetch, without cancelling shared evidence work or later response verification. |
-
-| `SystemOneResult` field | Type | Description |
-| --- | --- | --- |
-| `data` | `SystemOneResponse` | Parsed decision response. |
-| `decisionId` | `string` | Decision ID from `X-Generation-Id`, used to retrieve and verify the signature. |
-
-| `SystemOneResponse` field | Type | Description |
-| --- | --- | --- |
-| `id?` | `string` | Optional upstream ID; JSON `null` is normalized to `undefined`. |
-| `model` | `string` | Reported model ID. |
-| `answers` | `Record<string, SystemOneAnswer>` | Named answers. |
-| `usage` | Object with `input_tokens` and `output_tokens` | Each count is a nonnegative integer or `null` when unreported. |
-
-| Answer `type` | Fields |
-| --- | --- |
-| `noul` | `noul`: probability in `[0, 1]`. |
-| `choice` | `choice`: selected label; `confidence` and `probabilities`: probabilities in `[0, 1]`. |
-| `score` | `score`: numeric score; `confidence`, `probabilities`, and `legend`: confidence, level probabilities, and descriptions. |
-| `box` | `box`: `SystemOneBoxCoordinates` with finite `top`, `bottom`, `left`, and `right` numbers; optional `confidence`: finite number or `null`. |
-
-Structured content accepts OpenRouter `image_url` JSON parts in state,
-instructions, and criteria. An optional JSON `assets` map holds PNG/JPEG images
-by reference: `format` (`png`, `jpg`, or `jpeg`), `data_base64` (standard base64),
-and optional `type: "image"`. Reference each asset from the request content.
-Assets and references pass through unchanged,
-including references returned in a Score's `legend`.
 
 See the [native image example](../../examples/example-js/gateway/systemone.ts) and
 [run instructions](../../examples/README.md#system-one-images).

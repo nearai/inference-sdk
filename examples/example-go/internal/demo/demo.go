@@ -299,37 +299,7 @@ func RunIntegrated(ctx context.Context, c Config, direct bool) error {
 	if _, err = client.Verify(ctx, c.Model); err != nil {
 		return err
 	}
-	for _, stream := range []bool{false, true} {
-		r, err := request(ctx, c, stream)
-		if err != nil {
-			return err
-		}
-		res, err := client.HTTPClient().Do(r)
-		if err != nil {
-			return err
-		}
-		raw, err := ReadBody(res.Body, stream)
-		res.Body.Close()
-		if err != nil {
-			return err
-		}
-		if res.StatusCode != 200 {
-			return fmt.Errorf("Chat HTTP %d", res.StatusCode)
-		}
-		id, err := CompletionID(raw, stream)
-		if err != nil {
-			return err
-		}
-		receipt, err := client.VerifyResponse(ctx, id)
-		if err != nil {
-			return err
-		}
-		fmt.Printf("Verified %s receipt, stream=%t\n", receipt.SignatureKind, stream)
-		if err = DisplayChat(raw, stream); err != nil {
-			return err
-		}
-	}
-	return nil
+	return runChat(ctx, c, direct, client, client.Chat.Completions)
 }
 
 // RunBare authenticates reports before selecting an E2EE key, pins Gateway TLS,
@@ -533,12 +503,16 @@ func runOpenAI(ctx context.Context, c Config, direct bool) error {
 		option.WithHTTPClient(client.HTTPClient()),
 		option.WithMaxRetries(0),
 	)
+	return runChat(ctx, c, direct, client, &ai.Chat.Completions)
+}
+
+func runChat(ctx context.Context, c Config, direct bool, client *nearai.InferenceClient, completions nearai.ChatCompletionsService) error {
 	params := openai.ChatCompletionNewParams{
 		Model:               c.Model,
 		Messages:            []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Reply with the word ok.")},
 		MaxCompletionTokens: openai.Int(1024),
 	}
-	completion, err := ai.Chat.Completions.New(ctx, params)
+	completion, err := completions.New(ctx, params)
 	if err != nil {
 		return err
 	}
@@ -554,7 +528,7 @@ func runOpenAI(ctx context.Context, c Config, direct bool) error {
 		text = completion.Choices[0].Message.Content
 	}
 	fmt.Println(text)
-	stream := ai.Chat.Completions.NewStreaming(ctx, params)
+	stream := completions.NewStreaming(ctx, params)
 	defer stream.Close()
 	id := ""
 	for stream.Next() {
