@@ -154,6 +154,7 @@ func TestDirectClientE2EEIsOptIn(t *testing.T) {
 			}}
 			if e2ee {
 				opts.E2EE = true
+				opts.E2EEVersion = E2EEVersion3
 			}
 			client, err := NewDirectInferenceClient(opts)
 			if err != nil {

@@ -568,7 +568,12 @@ func decodeObject(b []byte) (map[string]any, error) {
 	return v, nil
 }
 
+// PrepareE2EEChatRequest encrypts a Chat request using the default E2EE version.
 func PrepareE2EEChatRequest(req *http.Request, key E2EEModelKey) (*PreparedE2EEChatRequest, error) {
+	return PrepareE2EEChatRequestWithVersion(req, key, 0)
+}
+
+func prepareE2EEV3ChatRequest(req *http.Request, key E2EEModelKey) (*PreparedE2EEChatRequest, error) {
 	if req.Method != "POST" || req.Body == nil {
 		return nil, failure("api.invalid_input", nil)
 	}

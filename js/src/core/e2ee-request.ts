@@ -53,15 +53,15 @@ type AwaitWithAbortParams<T> = {
  * Prepare one Chat Completions request using the supplied model E2EE key.
  *
  * Each call creates a fresh response key pair. The returned decryption
- * operation handles JSON and SSE without exposing the private key. Only
- * protocol-defined Chat fields are encrypted; other JSON is preserved.
+ * operation handles JSON and SSE without exposing the private key. By default, v4 encrypts the full
+ * payload. Select v3 to encrypt individual Chat fields.
  * The caller verifies the key's attestation before preparing the request.
  * This operation performs no network requests or completion-signature checks.
  */
 export async function prepareE2eeChatRequest({
   request,
   modelKey,
-  version = 3,
+  version = 4,
 }: PrepareE2eeChatRequestParams): Promise<PreparedE2eeChatRequest> {
   if (version !== 3 && version !== 4) {
     throw invalidInput({

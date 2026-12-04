@@ -94,7 +94,7 @@ impl Default for InferenceClientOptions {
             base_url: DEFAULT_NEAR_AI_CLOUD_BASE_URL.into(),
             headers: HeaderMap::new(),
             e2ee: false,
-            e2ee_version: E2eeVersion::V3,
+            e2ee_version: E2eeVersion::default(),
             ohttp: false,
             signing_algo: SigningAlgo::Ed25519,
             attestation_cache_ttl: Duration::from_secs(3600),

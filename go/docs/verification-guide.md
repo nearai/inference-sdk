@@ -409,9 +409,8 @@ from NVIDIA; set `JWKSURL` separately to use another trusted key source.
 
 ## Encryption and TLS binding
 
-With `E2EE: true`, Chat uses v3 to encrypt selected fields for the attested model.
-On endpoints that support v4, set `E2EEVersion: nearai.E2EEVersion4` to encrypt the full request and
-response payloads. The model name and stream flag remain visible for routing.
+Chat E2EE uses v4 to encrypt the full request and response payloads. The model name and stream flag remain visible for routing.
+Set `E2EEVersion: nearai.E2EEVersion3` to use v3 field encryption.
 [Wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
 
 Enable `OHTTP: true` to encrypt encapsulated requests and responses to the Gateway. `Authorization` and configured forwarded headers remain on

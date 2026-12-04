@@ -11,7 +11,7 @@ verification. E2EE and model deployment policies require model attestation.
 ## Send an E2EE chat completion
 
 `InferenceClient` uses OpenAI Chat Completions types. Set `e2ee: true` to
-encrypt supported fields to an attested model. Before sending a request, the
+encrypt the Chat payload to an attested model. Before sending a request, the
 client verifies Gateway and model evidence or reuses cached results. A
 verification failure prevents the request from being sent.
 
@@ -321,9 +321,8 @@ separately to use another trusted key source.
 
 ## E2EE scope and response handling
 
-With `e2ee: true`, Chat uses v3 to encrypt selected fields for the attested model.
-On endpoints that support v4, set `e2eeVersion: 4` to encrypt the full request and
-response payloads. The model name and stream flag remain visible for routing.
+Chat E2EE uses v4 to encrypt the full request and response payloads. The model name and stream flag remain visible for routing.
+Set `e2eeVersion: 3` to use v3 field encryption.
 [Wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
 
 | Chat feature | V3 behavior |

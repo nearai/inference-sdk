@@ -1806,6 +1806,7 @@ describe('inference client', () => {
       baseUrl,
       headers: { authorization: 'Bearer browser-token' },
       e2ee: true,
+      e2eeVersion: 3,
       gatewayVerification: {
         verifiers: { tdxQuote: gateway.tdxQuoteVerifier },
       },
@@ -3155,6 +3156,7 @@ describe('ECDSA Chat', () => {
         headers: { authorization: 'Bearer test-token' },
         signingAlgo: 'ecdsa',
         e2ee,
+        e2eeVersion: 3,
         gatewayVerification: {
           verifiers: { tdxQuote: gateway.tdxQuoteVerifier },
         },

@@ -238,7 +238,7 @@ describe('E2EE v4 Padme bucket vectors and framing', () => {
       },
     });
 
-    // Explicit e2eeVersion: null must reject instead of defaulting to 3.
+    // Explicit e2eeVersion: null must reject instead of using the default.
     expect(
       () =>
         new InferenceClient({

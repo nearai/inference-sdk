@@ -298,6 +298,7 @@ class Gateway:
 
     def client(self, api_key: str | None = 'test-key', **options) -> InferenceClient:
         options.setdefault('e2ee', True)
+        options.setdefault('e2ee_version', 3)
         options.setdefault('signing_algo', self.signing_algo)
         options.setdefault(
             'model_verification',

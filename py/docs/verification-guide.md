@@ -30,7 +30,7 @@ verification. E2EE and model deployment policies require model attestation.
 `verified.attestations` contains all reports sharing the selected model signer.
 For a Gateway receipt, use `verified.attestation`.
 
-Set `e2ee=True` to encrypt supported Chat fields. `signing_algo` defaults to
+Set `e2ee=True` to encrypt the Chat payload. `signing_algo` defaults to
 `'ed25519'` and also accepts `'ecdsa'`.
 
 Gateway requests use attested TLS pinning by default. For an application proxy,
@@ -155,7 +155,7 @@ Forward `/v1/model/{model}`, `/v1/attestation/report`, `/v1/chat/completions`,
 `X-Generation-Id` response header. Preserve URL-encoded model and signature IDs,
 bodies, model-key routing, and encryption headers. A browser-facing proxy must
 expose `X-Generation-Id` through CORS. The device verifies evidence and response
-signatures; the proxy can only forward the encrypted Chat fields. System One
+signatures; the proxy can only forward the encrypted Chat payload. System One
 decision content is not encrypted by this SDK.
 
 ## System One decisions
@@ -511,9 +511,8 @@ The custom endpoint must preserve GitHub status codes, pagination, and response 
 
 ## 2. Send the completion and retain exact bytes
 
-Chat E2EE uses v3 to encrypt selected fields by default. For a v4 endpoint, pass
-`version=4` to `prepare_e2ee_chat_request` to encrypt the full request and response
-payloads. The model name and stream flag remain visible for routing.
+Chat E2EE uses v4 to encrypt the full request and response payloads. The model name and stream flag remain visible for routing.
+Set `version=3` on `prepare_e2ee_chat_request` to use v3 field encryption.
 [Wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
 
 After deployment verification succeeds, send the completion with the canonical
@@ -559,7 +558,7 @@ prepared = await prepare_e2ee_chat_request(request, model_key)
 request_body = prepared.request.content
 ```
 
-`prepared.request` contains the encrypted fields and E2EE/routing headers.
+`prepared.request` contains the encrypted payload and E2EE/routing headers.
 Send it using the same `pinned_tls_client`, inside the `async with` block from stage 1.
 Pass the response to `await prepared.decrypt_response(response)` for JSON or SSE
 decryption. Retain the original encrypted response bytes separately for step 3.

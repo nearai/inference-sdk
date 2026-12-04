@@ -96,7 +96,7 @@ async def send_completion(
             'stream': stream,
         },
     )
-    # The helper encrypts supported fields and creates a fresh response key. It
+    # The helper encrypts the payload and creates a fresh response key. It
     # does not send the request or repeat attestation verification.
     prepared = await prepare_e2ee_chat_request(request, model_key)
     request_body = prepared.request.content

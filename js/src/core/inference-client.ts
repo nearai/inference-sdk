@@ -248,7 +248,7 @@ export abstract class VerifiedInferenceClientBase<
       options.attestationCacheTimeToLiveMs ?? DEFAULT_CACHE_TIME_TO_LIVE_MS;
     this.e2eeEnabled = options.e2ee ?? false;
     const e2eeVersion =
-      options.e2eeVersion === undefined ? 3 : options.e2eeVersion;
+      options.e2eeVersion === undefined ? 4 : options.e2eeVersion;
     if (e2eeVersion !== 3 && e2eeVersion !== 4) {
       throw invalidInput({
         field: 'e2eeVersion',
