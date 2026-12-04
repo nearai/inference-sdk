@@ -9,6 +9,7 @@ from typing import Literal
 from cryptography.hazmat.primitives.asymmetric import ec
 from eth_utils.crypto import keccak
 
+from ..types.attestation_common import SigningAlgo
 from ..types.attestation_model import ModelAttestation
 from ..types.verification import (
     GpuEvidenceVerifier,
@@ -94,15 +95,19 @@ async def _verify_model_cpu(
         if (
             attestation.key_mode != 'ephemeral'
             or attestation.reported_model_name != client_binding.ephemeral_model
-            or verified_quote.signer.signing_algo != 'ed25519'
-            or attestation.signing_public_key is None
+            or verified_quote.signer.signing_algo
+            != (client_binding.ephemeral_signing_algo or 'ed25519')
         ):
+            raise verification_failure('binding.model_public_key_mismatch')
+        key = _verify_signing_public_key(attestation)
+        if key is None:
             raise verification_failure('binding.model_public_key_mismatch')
         verify_ephemeral_model_report_data(
             verified_quote.quote.report_data,
             nonce,
-            verified_quote.signer.signing_address,
+            key,
             client_binding.ephemeral_model,
+            verified_quote.signer.signing_algo,
         )
     return await verify_model_deployment(
         attestation, verified_quote, nonce, policy, verifiers
@@ -110,19 +115,24 @@ async def _verify_model_cpu(
 
 
 def verify_ephemeral_model_report_data(
-    report_data: bytes, nonce: str, signing_address: str, model: str
+    report_data: bytes,
+    nonce: str,
+    public_key: str,
+    model: str,
+    signing_algo: SigningAlgo = 'ed25519',
 ) -> None:
     _verify_quote_report_data_length_and_nonce(report_data, nonce)
-    key = hex_to_bytes(signing_address, 'signer.signing_address')
+    key = hex_to_bytes(public_key, 'attestation.signing_public_key')
     model_bytes = model.encode('utf-8')
-    if len(key) != 32:
+    if len(key) != (64 if signing_algo == 'ecdsa' else 32):
         raise verification_failure('binding.model_public_key_mismatch')
+    domain = (
+        b'nearai-ephemeral-ecdsa-model-key-v1\0'
+        if signing_algo == 'ecdsa'
+        else b'nearai-ephemeral-model-key-v1\0'
+    )
     binding = sha256(
-        b'nearai-ephemeral-model-key-v1\0'
-        + key
-        + len(model_bytes).to_bytes(4, 'big')
-        + model_bytes
-        + b'\0'
+        domain + key + len(model_bytes).to_bytes(4, 'big') + model_bytes + b'\0'
     ).digest()
     if report_data[:32] != binding:
         raise verification_failure('binding.model_public_key_mismatch')

@@ -253,7 +253,11 @@ class AttestationClient(_ApiClient):
         return FetchedModelAttestations(
             attestations=attestations,
             client_binding=ModelClientBinding(
-                nonce=nonce, ephemeral_model=model if key_mode == 'ephemeral' else None
+                nonce=nonce,
+                ephemeral_model=model if key_mode == 'ephemeral' else None,
+                ephemeral_signing_algo=signing_algo
+                if key_mode == 'ephemeral'
+                else None,
             ),
         )
 

@@ -138,8 +138,8 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		model := r.URL.Query().Get("model")
 		keyMode := r.URL.Query().Get("key_mode")
 		if keyMode == "ephemeral" {
-			address, _ := hex.DecodeString(f.a.Signer.SigningAddress)
-			binding := ephemeralModelBinding(address, model)
+			key, _ := hex.DecodeString(f.a.SigningPublicKey)
+			binding := ephemeralModelBinding(key, model, f.a.Signer.SigningAlgo)
 			copy(report[:32], binding[:])
 		}
 		q := f.q

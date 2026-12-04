@@ -76,7 +76,7 @@ export async function prepareE2eeChatRequest({
     throw invalidInput({
       field: 'keyMode',
       reason: 'unsupported_value',
-      expected: 'ephemeral with E2EE v4 and Ed25519',
+      expected: 'ephemeral with E2EE v4',
     });
   }
   if (version === 4) {
@@ -159,14 +159,12 @@ export async function prepareE2eeV4Request({
   );
   if (
     keyMode !== undefined &&
-    (keyMode !== 'ephemeral' ||
-      modelKey.signingAlgo !== 'ed25519' ||
-      resolvedPath !== '/v1/chat/completions')
+    (keyMode !== 'ephemeral' || resolvedPath !== '/v1/chat/completions')
   ) {
     throw invalidInput({
       field: 'keyMode',
       reason: 'unsupported_value',
-      expected: 'ephemeral with Ed25519 Chat Completions',
+      expected: 'ephemeral with v4 Chat Completions',
     });
   }
   const { rawBytes, value } = await readV4RequestJson({ request });

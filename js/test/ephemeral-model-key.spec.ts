@@ -35,7 +35,7 @@ test('ephemeral evidence authenticates the selected model, signer and nonce', as
   }
 });
 
-test('the verified client accepts ephemeral keys only for Ed25519 E2EE v4', () => {
+test('the verified client requires E2EE v4 for ephemeral keys', () => {
   expect(
     () =>
       new InferenceClient({
@@ -52,7 +52,7 @@ test('the verified client accepts ephemeral keys only for Ed25519 E2EE v4', () =
         signingAlgo: 'ecdsa',
         modelKeyMode: 'ephemeral',
       }),
-  ).toThrow();
+  ).not.toThrow();
   expect(
     () =>
       new InferenceClient({
@@ -63,7 +63,7 @@ test('the verified client accepts ephemeral keys only for Ed25519 E2EE v4', () =
 });
 
 test.each([
-  ['ecdsa', '/v1/chat/completions'],
+  ['ecdsa', '/v1/embeddings'],
   ['ed25519', '/v1/embeddings'],
 ] as const)(
   'rejects ephemeral %s requests to %s through the v4 helper',
@@ -83,6 +83,46 @@ test.each([
     });
   },
 );
+
+test('the v4 helper pins an ephemeral ECDSA encryption key for Chat', async () => {
+  const prepared = await prepareE2eeV4Request({
+    request: new Request('https://example.test/v1/chat/completions', {
+      method: 'POST',
+      body: JSON.stringify({ model: fixture.model, messages: [] }),
+    }),
+    modelKey: { signingAlgo: 'ecdsa', publicKey: fixture.ecdsa_public_key },
+    keyMode: 'ephemeral',
+  });
+
+  expect(prepared.request.headers.get('x-key-mode')).toBe('ephemeral');
+  expect(prepared.request.headers.get('x-signing-algo')).toBe('ecdsa');
+  expect(prepared.request.headers.get('x-model-pub-key')).toBe(
+    fixture.ecdsa_public_key,
+  );
+});
+
+test('ephemeral ECDSA evidence binds the full secp256k1 public key', async () => {
+  const evidence = Buffer.from(fixture.ecdsa_report_data, 'hex');
+  await expect(
+    verifyEphemeralModelReportData(
+      evidence,
+      fixture.nonce,
+      fixture.ecdsa_public_key,
+      fixture.model,
+      'ecdsa',
+    ),
+  ).resolves.toBeUndefined();
+
+  for (const [key, model, algo] of [
+    ['11'.repeat(64), fixture.model, 'ecdsa'],
+    [fixture.ecdsa_public_key, 'different-model', 'ecdsa'],
+    [fixture.signer, fixture.model, 'ed25519'],
+  ] as const) {
+    await expect(
+      verifyEphemeralModelReportData(evidence, fixture.nonce, key, model, algo),
+    ).rejects.toThrow();
+  }
+});
 
 test('a stale key evicts evidence without submitting inference again', async () => {
   const gateway = createTestGateway();

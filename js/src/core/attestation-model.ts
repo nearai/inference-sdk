@@ -74,16 +74,24 @@ async function verifyModelCpuAttestation({
     if (
       attestation.keyMode !== 'ephemeral' ||
       attestation.modelName !== clientBinding.ephemeralModel ||
-      verifiedQuote.signer.signingAlgo !== 'ed25519' ||
+      verifiedQuote.signer.signingAlgo !==
+        (clientBinding.ephemeralSigningAlgo ?? 'ed25519') ||
       attestation.signingPublicKey === undefined
     )
       throw modelKeyBindingMismatch();
 
+    const key = verifySigningPublicKey({
+      attestation,
+      signingAlgo: verifiedQuote.signer.signingAlgo,
+      signingAddress: verifiedQuote.signer.signingAddress,
+    });
+    if (key === undefined) throw modelKeyBindingMismatch();
     await verifyEphemeralModelReportData(
       verifiedQuote.quote.reportData,
       nonce,
-      verifiedQuote.signer.signingAddress,
+      key,
       clientBinding.ephemeralModel,
+      verifiedQuote.signer.signingAlgo,
     );
   }
   return verifyModelDeployment({
@@ -103,22 +111,28 @@ function modelKeyBindingMismatch(): VerificationError {
 export async function verifyEphemeralModelReportData(
   evidence: Uint8Array,
   nonce: string,
-  signingAddress: string,
+  publicKey: string,
   model: string,
+  signingAlgo: 'ed25519' | 'ecdsa' = 'ed25519',
 ): Promise<void> {
   const reportData = verifyQuoteReportDataNonce({
     reportData: evidence,
     nonce,
   });
-  const key = hexToBuffer(signingAddress, 'signer.signingAddress');
+  const key = hexToBuffer(publicKey, 'attestation.signingPublicKey');
   const modelBytes = utf8(model);
   const length = Buffer.alloc(4);
   length.writeUInt32BE(modelBytes.length);
-  if (key.length !== 32) throw modelKeyBindingMismatch();
+  if (key.length !== (signingAlgo === 'ecdsa' ? 64 : 32))
+    throw modelKeyBindingMismatch();
 
   const digest = await sha256(
     Buffer.concat([
-      utf8('nearai-ephemeral-model-key-v1\0'),
+      utf8(
+        signingAlgo === 'ecdsa'
+          ? 'nearai-ephemeral-ecdsa-model-key-v1\0'
+          : 'nearai-ephemeral-model-key-v1\0',
+      ),
       key,
       length,
       modelBytes,

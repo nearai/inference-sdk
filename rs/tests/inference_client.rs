@@ -114,7 +114,17 @@ async fn chat_http_errors_keep_completion_resource_and_retryability() {
 
 #[tokio::test]
 async fn chat_surfaces_stale_model_key_and_reattests_on_caller_retry() {
-    let (server, fixture, mut options) = setup(Fixture::default()).await;
+    for algo in [SigningAlgo::Ed25519, SigningAlgo::Ecdsa] {
+        assert_ephemeral_stale_key_recovery(algo).await;
+    }
+}
+
+async fn assert_ephemeral_stale_key_recovery(algo: SigningAlgo) {
+    let (server, fixture, mut options) = setup(Fixture {
+        ecdsa: algo == SigningAlgo::Ecdsa,
+        ..Default::default()
+    })
+    .await;
     Mock::given(wiremock::matchers::path("/v1/chat/completions"))
         .and(wiremock::matchers::header("x-key-mode", "ephemeral"))
         .respond_with(
@@ -127,6 +137,7 @@ async fn chat_surfaces_stale_model_key_and_reattests_on_caller_retry() {
     options.e2ee = true;
     options.e2ee_version = E2eeVersion::default();
     options.ephemeral_model_key = true;
+    options.signing_algo = algo;
     let client = InferenceClient::with_options(options).unwrap();
 
     for attempt in 1..=2 {

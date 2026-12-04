@@ -29,3 +29,11 @@ def test_ephemeral_model_key_binds_model_signer_and_nonce() -> None:
             verify_ephemeral_model_report_data(
                 evidence, expected_nonce, key, requested_model
             )
+
+    key = fixture['ecdsa_public_key']
+    report = bytes.fromhex(fixture['ecdsa_report_data'])
+    verify_ephemeral_model_report_data(report, nonce, key, model, 'ecdsa')
+    with pytest.raises(VerificationError):
+        verify_ephemeral_model_report_data(report, nonce, '11' * 64, model, 'ecdsa')
+    with pytest.raises(VerificationError):
+        verify_ephemeral_model_report_data(report, nonce, signer, model, 'ed25519')

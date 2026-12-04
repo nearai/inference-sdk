@@ -253,8 +253,11 @@ func (c *AttestationClient) FetchGatewayAttestation(ctx context.Context, o Fetch
 
 func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model string, o FetchOptions) (FetchedModelAttestations, error) {
 	var out FetchedModelAttestations
-	if o.KeyMode != "" && (o.KeyMode != "ephemeral" || c.direct || o.SigningAlgo != Ed25519) {
+	if o.KeyMode != "" && (o.KeyMode != "ephemeral" || c.direct) {
 		return out, failure("api.invalid_input", nil)
+	}
+	if o.KeyMode == "ephemeral" && o.SigningAlgo == "" {
+		o.SigningAlgo = Ed25519
 	}
 	q, e := optionsQuery(o)
 	if e != nil {
@@ -343,6 +346,7 @@ func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model st
 	if o.KeyMode == "ephemeral" {
 		out.ClientBinding.ModelName = model
 		out.ClientBinding.KeyMode = o.KeyMode
+		out.ClientBinding.SigningAlgo = o.SigningAlgo
 	}
 	return out, nil
 }

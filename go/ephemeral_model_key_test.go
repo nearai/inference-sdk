@@ -21,6 +21,8 @@ func TestEphemeralModelKeyBinding(t *testing.T) {
 	var fixture struct {
 		Model, Signer, Nonce string
 		ReportData           string `json:"report_data"`
+		ECDSAPublicKey       string `json:"ecdsa_public_key"`
+		ECDSAReportData      string `json:"ecdsa_report_data"`
 	}
 	if err := json.Unmarshal(payload, &fixture); err != nil {
 		t.Fatal(err)
@@ -34,21 +36,33 @@ func TestEphemeralModelKeyBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := ephemeralModelBinding(signer, fixture.Model)
+	got := ephemeralModelBinding(signer, fixture.Model, Ed25519)
 	if !bytes.Equal(got[:], expected[:32]) {
 		t.Fatal("report does not match the proxy binding")
 	}
-	if got == ephemeralModelBinding(signer, "different-model") ||
-		got == ephemeralModelBinding(bytes.Repeat([]byte{0x11}, 32), fixture.Model) ||
+	if got == ephemeralModelBinding(signer, "different-model", Ed25519) ||
+		got == ephemeralModelBinding(bytes.Repeat([]byte{0x11}, 32), fixture.Model, Ed25519) ||
 		bytes.Equal(got[:], signer) {
 		t.Fatal("unexpected binding match")
 	}
+
+	key, err := hex.DecodeString(fixture.ECDSAPublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = ephemeralModelBinding(key, fixture.Model, ECDSA)
+	if hex.EncodeToString(got[:])+fixture.Nonce != fixture.ECDSAReportData {
+		t.Fatal("ECDSA report does not match the proxy binding")
+	}
+	if got == ephemeralModelBinding(key, fixture.Model, Ed25519) ||
+		got == ephemeralModelBinding(bytes.Repeat([]byte{0x11}, 64), fixture.Model, ECDSA) {
+		t.Fatal("unexpected ECDSA binding match")
+	}
 }
 
-func TestEphemeralModeRequiresGatewayV4WithEd25519(t *testing.T) {
+func TestEphemeralModeRequiresGatewayV4(t *testing.T) {
 	for _, options := range []InferenceOptions{
 		{E2EE: true, E2EEVersion: E2EEVersion3, ModelKeyMode: "ephemeral"},
-		{SigningAlgo: ECDSA, E2EE: true, E2EEVersion: E2EEVersion4, ModelKeyMode: "ephemeral"},
 		{E2EEVersion: E2EEVersion4, ModelKeyMode: "ephemeral"},
 	} {
 		if _, err := NewInferenceClient(options); err == nil {
@@ -58,8 +72,19 @@ func TestEphemeralModeRequiresGatewayV4WithEd25519(t *testing.T) {
 }
 
 func TestFetchAndVerifyEphemeralModelAttestation(t *testing.T) {
+	for _, algo := range []SigningAlgo{Ed25519, ECDSA} {
+		t.Run(string(algo), func(t *testing.T) {
+			testFetchAndVerifyEphemeralModelAttestation(t, algo)
+		})
+	}
+}
+
+func testFetchAndVerifyEphemeralModelAttestation(t *testing.T, algo SigningAlgo) {
 	const model = "canonical/model"
 	cloud := newFakeCloud(t)
+	if algo == ECDSA {
+		cloud.useECDSA()
+	}
 	server := httptest.NewServer(cloud)
 	defer server.Close()
 	ctx := context.Background()
@@ -69,7 +94,7 @@ func TestFetchAndVerifyEphemeralModelAttestation(t *testing.T) {
 	}
 
 	fetched, err := client.FetchModelAttestations(ctx, model, FetchOptions{
-		SigningAlgo: Ed25519,
+		SigningAlgo: algo,
 		KeyMode:     "ephemeral",
 	})
 	if err != nil {
@@ -84,6 +109,14 @@ func TestFetchAndVerifyEphemeralModelAttestation(t *testing.T) {
 	if _, err := VerifyModelAttestation(ctx, report, binding, options); err != nil {
 		t.Fatal(err)
 	}
+	wrongAlgo := binding
+	if algo == ECDSA {
+		wrongAlgo.SigningAlgo = Ed25519
+	} else {
+		wrongAlgo.SigningAlgo = ECDSA
+	}
+	_, err = VerifyModelAttestation(ctx, report, wrongAlgo, options)
+	requireCode(t, err, "binding.model_public_key_mismatch")
 
 	report.ModelName = "another/model"
 	binding.ModelName = report.ModelName
@@ -92,7 +125,16 @@ func TestFetchAndVerifyEphemeralModelAttestation(t *testing.T) {
 }
 
 func TestCreateChatCompletionSurfacesStaleKeyAndReattestsOnCallerRetry(t *testing.T) {
+	for _, algo := range []SigningAlgo{Ed25519, ECDSA} {
+		t.Run(string(algo), func(t *testing.T) { testStaleModelKey(t, algo) })
+	}
+}
+
+func testStaleModelKey(t *testing.T, algo SigningAlgo) {
 	cloud := newFakeCloud(t)
+	if algo == ECDSA {
+		cloud.useECDSA()
+	}
 	cloud.tee = true
 	var submitted atomic.Int32
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -103,6 +145,9 @@ func TestCreateChatCompletionSurfacesStaleKeyAndReattestsOnCallerRetry(t *testin
 		if r.Header.Get("X-Key-Mode") != "ephemeral" {
 			t.Error("missing ephemeral key mode")
 		}
+		if r.Header.Get("X-Signing-Algo") != string(algo) || r.Header.Get("X-Model-Pub-Key") != cloud.a.SigningPublicKey {
+			t.Error("incorrect signing algorithm or model pin")
+		}
 		submitted.Add(1)
 		w.WriteHeader(http.StatusConflict)
 		_, _ = w.Write([]byte(`{"error":{"code":"stale_model_key"}}`))
@@ -111,6 +156,7 @@ func TestCreateChatCompletionSurfacesStaleKeyAndReattestsOnCallerRetry(t *testin
 		o.E2EE = true
 		o.E2EEVersion = 0
 		o.ModelKeyMode = "ephemeral"
+		o.SigningAlgo = algo
 	})
 
 	for attempt := int32(1); attempt <= 2; attempt++ {

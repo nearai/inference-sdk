@@ -42,8 +42,9 @@ type ClientBinding struct {
 	Nonce           string
 	SPKIFingerprint string
 	// ModelName and KeyMode identify the requested ephemeral evidence.
-	ModelName string
-	KeyMode   string
+	ModelName   string
+	KeyMode     string
+	SigningAlgo SigningAlgo
 }
 type OHTTPAttestation struct {
 	SigningAlgo SigningAlgo `json:"signing_algo"`
@@ -171,7 +172,7 @@ type InferenceOptions struct {
 	SigningAlgo         SigningAlgo
 	E2EE                bool
 	E2EEVersion         E2EEVersion
-	ModelKeyMode        string // "ephemeral" requires Gateway E2EE v4 with Ed25519.
+	ModelKeyMode        string // "ephemeral" requires Gateway E2EE v4.
 	OHTTP               bool
 	DisableTLSBinding   bool
 	AttestationTTL      *time.Duration

@@ -233,16 +233,9 @@ impl InferenceClient {
     ) -> Result<Self, InferenceError> {
         options.base_url = crate::cloud_api::parse_base_url(&options.base_url)?.to_string();
         if options.ephemeral_model_key
-            && (direct
-                || !options.e2ee
-                || options.e2ee_version != E2eeVersion::V4
-                || options.signing_algo != SigningAlgo::Ed25519)
+            && (direct || !options.e2ee || options.e2ee_version != E2eeVersion::V4)
         {
-            return Err(input(
-                "ephemeral_model_key",
-                "requires Gateway E2EE v4 with Ed25519",
-            )
-            .into());
+            return Err(input("ephemeral_model_key", "requires Gateway E2EE v4").into());
         }
         if options.ohttp && options.signing_algo != SigningAlgo::Ed25519 {
             return Err(input("signing_algo", "OHTTP requires Ed25519").into());
@@ -1152,7 +1145,9 @@ async fn create_session(
                     deployment,
                 },
                 None,
-                options.ephemeral_model_key.then_some(model),
+                options
+                    .ephemeral_model_key
+                    .then_some((model, options.signing_algo)),
             )
         }))
         .await?;

@@ -194,8 +194,15 @@ impl Respond for Fixture {
                     let mut value = self.report(nonce, 7);
                     if q.get("key_mode").is_some_and(|mode| mode == "ephemeral") {
                         let model = q["model"].as_bytes();
-                        let mut binding = b"nearai-ephemeral-model-key-v1\0".to_vec();
-                        binding.extend_from_slice(key(7).verifying_key().as_bytes());
+                        let domain = if self.ecdsa {
+                            b"nearai-ephemeral-ecdsa-model-key-v1\0".as_slice()
+                        } else {
+                            b"nearai-ephemeral-model-key-v1\0".as_slice()
+                        };
+                        let mut binding = domain.to_vec();
+                        binding.extend(
+                            hex::decode(value["signing_public_key"].as_str().unwrap()).unwrap(),
+                        );
                         binding.extend_from_slice(&(model.len() as u32).to_be_bytes());
                         binding.extend_from_slice(model);
                         binding.push(0);

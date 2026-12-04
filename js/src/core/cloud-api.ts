@@ -232,7 +232,12 @@ export class CloudApiClient {
       attestations,
       clientBinding: {
         nonce: clientNonce,
-        ...(keyMode === 'ephemeral' ? { ephemeralModel: model } : {}),
+        ...(keyMode === 'ephemeral'
+          ? {
+              ephemeralModel: model,
+              ephemeralSigningAlgo: signingAlgo ?? 'ed25519',
+            }
+          : {}),
       },
     };
   }

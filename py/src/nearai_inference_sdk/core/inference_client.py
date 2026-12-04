@@ -192,14 +192,13 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             or not self._supports_gateway_endpoints
             or not e2ee
             or e2ee_version != 4
-            or signing_algo != 'ed25519'
         ):
             raise api_failure(
                 'api.invalid_input',
                 {
                     'field': 'model_key_mode',
                     'reason': 'unsupported_value',
-                    'expected': 'ephemeral with Gateway E2EE v4 and Ed25519',
+                    'expected': 'ephemeral with Gateway E2EE v4',
                 },
             )
         self._model_key_mode = model_key_mode

@@ -265,13 +265,12 @@ export abstract class VerifiedInferenceClientBase<
       this.modelKeyMode !== undefined &&
       (this.modelKeyMode !== 'ephemeral' ||
         !this.e2eeEnabled ||
-        e2eeVersion !== 4 ||
-        this.signingAlgo !== 'ed25519')
+        e2eeVersion !== 4)
     ) {
       throw invalidInput({
         field: 'modelKeyMode',
         reason: 'unsupported_value',
-        expected: 'ephemeral with E2EE v4 and Ed25519',
+        expected: 'ephemeral with E2EE v4',
       });
     }
     this.ohttpEnabled = options.ohttp ?? false;

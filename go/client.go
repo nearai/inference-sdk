@@ -78,7 +78,7 @@ func newInferenceClient(o InferenceOptions, direct bool) (*InferenceClient, erro
 		return nil, failure("api.invalid_input", nil)
 	}
 	if o.ModelKeyMode != "" && (o.ModelKeyMode != "ephemeral" || direct || !o.E2EE ||
-		(o.E2EEVersion != 0 && o.E2EEVersion != E2EEVersion4) || o.SigningAlgo != Ed25519) {
+		(o.E2EEVersion != 0 && o.E2EEVersion != E2EEVersion4)) {
 		return nil, failure("api.invalid_input", nil)
 	}
 	if o.E2EEVersion != 0 && o.E2EEVersion != E2EEVersion3 && o.E2EEVersion != E2EEVersion4 {

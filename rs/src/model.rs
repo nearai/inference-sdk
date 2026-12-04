@@ -47,7 +47,7 @@ pub(crate) async fn verify_model_with_binding(
     policy: Option<&ModelAttestationPolicy>,
     verifiers: ModelAttestationVerifiers<'_>,
     fingerprint: Option<&str>,
-    ephemeral_model: Option<&str>,
+    ephemeral_model: Option<(&str, crate::SigningAlgo)>,
 ) -> Result<VerifiedModelAttestation, VerificationError> {
     let common_policy = policy.map(|policy| AttestationPolicy {
         accepted_tcb_statuses: policy.accepted_tcb_statuses.clone(),
@@ -60,35 +60,43 @@ pub(crate) async fn verify_model_with_binding(
         attestation.reported_quote_data.as_deref(),
     )
     .await?;
-    if let Some(model) = ephemeral_model {
-        if verified_quote.signer.signing_algo != crate::SigningAlgo::Ed25519
-            || attestation.signing_public_key.is_none()
-        {
+    let verified_key = if let Some((model, algo)) = ephemeral_model {
+        if verified_quote.signer.signing_algo != algo {
             return Err(VerificationError::ReportDataMismatch {
                 binding: "ephemeral_model",
             });
         }
+        let key = verify_signing_public_key(attestation)?.ok_or(
+            VerificationError::ReportDataMismatch {
+                binding: "ephemeral_model",
+            },
+        )?;
         crate::bindings::verify_ephemeral_model_binding(
             &verified_quote.quote.report_data,
             &client_binding.nonce,
-            &verified_quote.signer.signing_address,
+            &key,
             model,
+            algo,
         )?;
-    } else if let Some(fingerprint) = fingerprint {
-        crate::bindings::verify_report_data_binding_with_tls_fingerprint(
-            &verified_quote.quote.report_data,
-            &client_binding.nonce,
-            &verified_quote.signer.signing_address,
-            fingerprint,
-            fingerprint,
-        )?;
+        Some(key)
     } else {
-        verify_report_data_binding(
-            &verified_quote.quote.report_data,
-            &client_binding.nonce,
-            &verified_quote.signer.signing_address,
-        )?;
-    }
+        if let Some(fingerprint) = fingerprint {
+            crate::bindings::verify_report_data_binding_with_tls_fingerprint(
+                &verified_quote.quote.report_data,
+                &client_binding.nonce,
+                &verified_quote.signer.signing_address,
+                fingerprint,
+                fingerprint,
+            )?;
+        } else {
+            verify_report_data_binding(
+                &verified_quote.quote.report_data,
+                &client_binding.nonce,
+                &verified_quote.signer.signing_address,
+            )?;
+        }
+        verify_signing_public_key(attestation)?
+    };
     let manager = if let Some(manager) = &attestation.compose_manager_attestation {
         Some(
             crate::compose_manager::verify_compose_manager_attestation(
@@ -124,7 +132,7 @@ pub(crate) async fn verify_model_with_binding(
     .await?;
     Ok(VerifiedModelAttestation {
         report: std::sync::Arc::new(attestation.clone()),
-        signing_public_key: verify_signing_public_key(attestation)?,
+        signing_public_key: verified_key,
         evidence,
         gpu_evidence,
     })
