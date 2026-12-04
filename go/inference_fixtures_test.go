@@ -135,6 +135,13 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		nb, _ := unhex(n)
 		report := append([]byte(nil), f.q.ReportData...)
 		copy(report[32:], nb)
+		model := r.URL.Query().Get("model")
+		keyMode := r.URL.Query().Get("key_mode")
+		if keyMode == "ephemeral" {
+			address, _ := hex.DecodeString(f.a.Signer.SigningAddress)
+			binding := ephemeralModelBinding(address, model)
+			copy(report[:32], binding[:])
+		}
 		q := f.q
 		q.ReportData = report
 		quote, _ := json.Marshal(q)
@@ -147,6 +154,10 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"event_log":          f.a.EventLog,
 			"report_data":        hex.EncodeToString(report),
 			"info":               map[string]any{"tcb_info": map[string]any{"app_compose": f.a.AppCompose}},
+		}
+		if keyMode == "ephemeral" {
+			a["key_mode"] = keyMode
+			a["model_name"] = model
 		}
 		if f.a.ComposeManagerAttestation != nil && (f.direct || r.URL.Query().Get("model") != "") {
 			manager := *f.a.ComposeManagerAttestation
@@ -349,6 +360,7 @@ func fakeClient(t *testing.T, handler http.Handler, modify func(*InferenceOption
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	o := InferenceOptions{
+		E2EEVersion:         E2EEVersion3,
 		ClientOptions:       ClientOptions{APIKey: "test", BaseURL: server.URL + "/v1"},
 		DisableTLSBinding:   true,
 		GatewayVerification: VerificationOptions{QuoteVerifier: fakeQuote},

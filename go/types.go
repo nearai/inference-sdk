@@ -38,7 +38,13 @@ type Attestation struct {
 	KeyMode                   string
 	InstanceID                string
 }
-type ClientBinding struct{ Nonce, SPKIFingerprint string }
+type ClientBinding struct {
+	Nonce           string
+	SPKIFingerprint string
+	// ModelName and KeyMode identify the requested ephemeral evidence.
+	ModelName string
+	KeyMode   string
+}
 type OHTTPAttestation struct {
 	SigningAlgo SigningAlgo `json:"signing_algo"`
 	SigningKey  string      `json:"signing_key"`

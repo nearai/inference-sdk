@@ -150,6 +150,7 @@ function isInnerHeader(name: string): boolean {
     name === 'x-client-pub-key' ||
     name === 'x-model-pub-key' ||
     name === 'x-encryption-version' ||
+    name === 'x-key-mode' ||
     name === 'x-encrypt-all-fields'
   );
 }

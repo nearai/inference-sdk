@@ -78,7 +78,7 @@ func newInferenceClient(o InferenceOptions, direct bool) (*InferenceClient, erro
 		return nil, failure("api.invalid_input", nil)
 	}
 	if o.ModelKeyMode != "" && (o.ModelKeyMode != "ephemeral" || direct || !o.E2EE ||
-		o.E2EEVersion != E2EEVersion4 || o.SigningAlgo != Ed25519) {
+		(o.E2EEVersion != 0 && o.E2EEVersion != E2EEVersion4) || o.SigningAlgo != Ed25519) {
 		return nil, failure("api.invalid_input", nil)
 	}
 	if o.E2EEVersion != 0 && o.E2EEVersion != E2EEVersion3 && o.E2EEVersion != E2EEVersion4 {
@@ -387,8 +387,6 @@ func (c *InferenceClient) createSession(ctx context.Context, model string) (*ses
 		var e error
 		if c.api.direct {
 			verified, e = VerifyDirectModelAttestation(ctx, report, fetchedModelAttestations.ClientBinding, opts)
-		} else if o.ModelKeyMode == "ephemeral" {
-			verified, e = verifyEphemeralModelAttestation(ctx, report, fetchedModelAttestations.ClientBinding, opts, model)
 		} else {
 			verified, e = VerifyModelAttestation(ctx, report, fetchedModelAttestations.ClientBinding, opts)
 		}
@@ -553,10 +551,7 @@ func (c *InferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 			if err != nil {
 				return nil, err
 			}
-			var rejection struct {
-				Error struct{ Code string } `json:"error"`
-			}
-			if json.Unmarshal(body, &rejection) == nil && rejection.Error.Code == "stale_model_key" {
+			if isStaleModelKey(body) {
 				c.mu.Lock()
 				if c.sessions[model] == s {
 					delete(c.sessions, model)
@@ -893,7 +888,32 @@ func (c *InferenceClient) createJSON(ctx context.Context, path string, request a
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		if path == "chat/completions" && c.options.ModelKeyMode == "ephemeral" &&
+			res.StatusCode == http.StatusConflict {
+			body, err := io.ReadAll(res.Body)
+			if err != nil {
+				return nil, err
+			}
+			if isStaleModelKey(body) {
+				return nil, &Error{
+					Code: "api.stale_model_key",
+					Details: map[string]any{
+						"provider_error_code": staleModelKeyCode,
+						"status":              res.StatusCode,
+					},
+				}
+			}
+		}
 		return nil, detail("api.http_status", "status", res.StatusCode)
 	}
 	return io.ReadAll(res.Body)
+}
+
+const staleModelKeyCode = "stale_model_key"
+
+func isStaleModelKey(body []byte) bool {
+	var rejection struct {
+		Error struct{ Code string } `json:"error"`
+	}
+	return json.Unmarshal(body, &rejection) == nil && rejection.Error.Code == staleModelKeyCode
 }

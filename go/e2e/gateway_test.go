@@ -341,11 +341,29 @@ func standalone(t *testing.T, algo nearai.SigningAlgo) {
 		})
 	}
 }
-func TestIntegratedPlaintext(t *testing.T)   { integrated(t, false, nearai.Ed25519, false) }
-func TestIntegratedEd25519E2EE(t *testing.T) { integrated(t, true, nearai.Ed25519, false) }
-func TestIntegratedECDSAE2EE(t *testing.T)   { integrated(t, true, nearai.ECDSA, false) }
-func TestIntegratedOHTTPE2EE(t *testing.T)   { integrated(t, true, nearai.Ed25519, true) }
-func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool) {
+func TestIntegratedPlaintext(t *testing.T) {
+	integrated(t, false, nearai.Ed25519, false, nearai.E2EEVersion3)
+}
+func TestIntegratedEd25519E2EE(t *testing.T) {
+	integrated(t, true, nearai.Ed25519, false, nearai.E2EEVersion3)
+}
+func TestIntegratedECDSAE2EE(t *testing.T) {
+	integrated(t, true, nearai.ECDSA, false, nearai.E2EEVersion3)
+}
+func TestIntegratedOHTTPE2EE(t *testing.T) {
+	integrated(t, true, nearai.Ed25519, true, nearai.E2EEVersion3)
+}
+func TestIntegratedEd25519E2EEV4(t *testing.T) {
+	integrated(t, true, nearai.Ed25519, false, nearai.E2EEVersion4)
+}
+func TestIntegratedECDSAE2EEV4(t *testing.T) {
+	integrated(t, true, nearai.ECDSA, false, nearai.E2EEVersion4)
+}
+func TestIntegratedOHTTPE2EEV4(t *testing.T) {
+	integrated(t, true, nearai.Ed25519, true, nearai.E2EEVersion4)
+}
+
+func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool, version nearai.E2EEVersion) {
 	base, key := required(t, "NEARAI_BASE_URL"), required(t, "NEARAI_API_KEY")
 	for index, m := range models(t, e2ee || ohttp) {
 		t.Run(m.Provider+"/"+m.ID, func(t *testing.T) {
@@ -355,6 +373,7 @@ func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool) {
 				ClientOptions: nearai.ClientOptions{APIKey: key, BaseURL: base},
 				SigningAlgo:   algo,
 				E2EE:          e2ee,
+				E2EEVersion:   version,
 				OHTTP:         ohttp,
 			})
 			if err != nil {
@@ -388,7 +407,7 @@ func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool) {
 				if receipt.Signature.Signer.SigningAlgo != algo {
 					t.Fatal("wrong receipt algorithm")
 				}
-				if index == 0 && e2ee && algo == nearai.Ed25519 && !ohttp && receipt.SignatureKind != "provider_tee" {
+				if (version == nearai.E2EEVersion4 || (index == 0 && e2ee && algo == nearai.Ed25519 && !ohttp)) && receipt.SignatureKind != "provider_tee" {
 					t.Fatal("expected model-signed receipt")
 				}
 				if m.Provider != "near" && receipt.SignatureKind != "gateway" {
@@ -436,7 +455,7 @@ func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool) {
 				if err != nil || !again.VerifiedAt.Equal(verified.VerifiedAt) {
 					t.Fatalf("cached preflight: %v", err)
 				}
-				t.Logf("%s e2ee=%t ohttp=%t stream=%t: verified %s receipt", algo, e2ee, ohttp, stream, receipt.SignatureKind)
+				t.Logf("%s e2ee=%t version=%d ohttp=%t stream=%t: verified %s receipt", algo, e2ee, version, ohttp, stream, receipt.SignatureKind)
 			}
 		})
 	}

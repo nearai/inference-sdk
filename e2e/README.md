@@ -99,10 +99,15 @@ The selector checks each configured model ID and its capabilities against `/mode
 | Deployment | Gateway attestation and TLS identity, plus model and GPU evidence for NEAR TEE models. |
 | Chat | JSON and streaming receipts, matching model reports, and rejection of altered responses. |
 | Responses and Messages | JSON and streaming receipts through the native clients and supported official SDKs. |
-| Encryption | Chat E2EE with Ed25519 and ECDSA, and OHTTP with Ed25519. |
+| Encryption | Chat E2EE v3 and v4 with Ed25519 and ECDSA, and OHTTP with Ed25519 for both versions. |
 | System One | Decision receipts for the configured deployment. |
 
 The live suites exercise the Gateway. Experimental Direct clients have separate offline coverage.
+
+E2EE v4 Chat cases require complete JSON and streaming answers and model-signed
+receipts tied to the verified model evidence. They cover all four native SDKs,
+the JavaScript, Python, and Go OpenAI integrations, and the JavaScript generic
+entry point. Non-Chat v4 endpoints are not part of these live cases.
 
 ## Official TypeSafe SDK integration
 

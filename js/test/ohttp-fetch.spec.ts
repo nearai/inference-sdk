@@ -44,6 +44,7 @@ test('round-trips exact bytes, status and headers while exposing only configured
       expect(request.url).toBe(URL);
       expect(request.method).toBe('POST');
       expect(request.headers.get('x-model-pub-key')).toBe('private-model-key');
+      expect(request.headers.get('x-key-mode')).toBe('ephemeral');
       expect(request.headers.get('x-client-pub-key')).toBe(
         'private-client-key',
       );
@@ -63,7 +64,7 @@ test('round-trips exact bytes, status and headers while exposing only configured
     keyConfig: config,
     baseUrl: BASE_URL,
     fetch: transport,
-    forwardedHeaders: ['X-Proxy-Token', 'X-Model-Pub-Key'],
+    forwardedHeaders: ['X-Proxy-Token', 'X-Model-Pub-Key', 'X-Key-Mode'],
   });
   const response = await ohttp(URL, {
     method: 'POST',
@@ -72,6 +73,7 @@ test('round-trips exact bytes, status and headers while exposing only configured
       'x-proxy-token': 'per-call-token',
       'x-model-pub-key': 'private-model-key',
       'x-client-pub-key': 'private-client-key',
+      'x-key-mode': 'ephemeral',
       'content-type': 'application/octet-stream',
     },
     body: requestBody,

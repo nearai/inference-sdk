@@ -717,7 +717,10 @@ impl V4SseState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::e2ee::{encrypt_symmetric, prepare_e2ee_chat_request_with_version, E2eeVersion};
+    use crate::e2ee::{
+        encrypt_symmetric, prepare_e2ee_chat_request, prepare_e2ee_chat_request_with_version,
+        E2eeVersion,
+    };
     use futures_util::StreamExt;
     use serde_json::json;
     use sha2::{Digest, Sha512};
@@ -1006,8 +1009,7 @@ mod tests {
                 )
                 .build()
                 .unwrap();
-            let prepared =
-                prepare_e2ee_chat_request_with_version(req, &model, E2eeVersion::V4).unwrap();
+            let prepared = prepare_e2ee_chat_request(req, &model).unwrap();
             assert_eq!(prepared.request.headers()["x-encryption-version"], "4");
             assert!(prepared
                 .request

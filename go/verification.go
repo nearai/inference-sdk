@@ -129,6 +129,16 @@ func VerifyModelAttestation(ctx context.Context, a Attestation, b ClientBinding,
 	if a.SPKIFingerprint != "" {
 		return VerifiedAttestation{}, failure("input.invalid", nil)
 	}
+	if b.KeyMode == "ephemeral" {
+		if a.KeyMode != b.KeyMode || a.ModelName != b.ModelName || b.ModelName == "" ||
+			a.Signer.SigningAlgo != Ed25519 || a.SigningPublicKey == "" {
+			return VerifiedAttestation{}, failure("binding.model_public_key_mismatch", nil)
+		}
+		return verifyAttestationWithModel(ctx, a, b, o, false, b.ModelName)
+	}
+	if b.KeyMode != "" || a.KeyMode != "" {
+		return VerifiedAttestation{}, failure("input.invalid", nil)
+	}
 	return verifyAttestation(ctx, a, b, o, false)
 }
 
@@ -140,14 +150,6 @@ func VerifyDirectModelAttestation(ctx context.Context, a Attestation, b ClientBi
 
 func verifyAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, gateway bool) (VerifiedAttestation, error) {
 	return verifyAttestationWithModel(ctx, a, b, o, gateway, "")
-}
-
-func verifyEphemeralModelAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, model string) (VerifiedAttestation, error) {
-	if a.KeyMode != "ephemeral" || a.ModelName != model || model == "" ||
-		a.SPKIFingerprint != "" || a.Signer.SigningAlgo != Ed25519 || a.SigningPublicKey == "" {
-		return VerifiedAttestation{}, failure("binding.model_public_key_mismatch", nil)
-	}
-	return verifyAttestationWithModel(ctx, a, b, o, false, model)
 }
 
 func ephemeralModelBinding(signer []byte, model string) [32]byte {

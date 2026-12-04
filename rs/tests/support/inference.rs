@@ -192,6 +192,19 @@ impl Respond for Fixture {
                     let generation = self.model.fetch_add(1, Ordering::SeqCst);
                     assert_eq!(r.headers.get("x-no-aliasing").unwrap(), "true");
                     let mut value = self.report(nonce, 7);
+                    if q.get("key_mode").is_some_and(|mode| mode == "ephemeral") {
+                        let model = q["model"].as_bytes();
+                        let mut binding = b"nearai-ephemeral-model-key-v1\0".to_vec();
+                        binding.extend_from_slice(key(7).verifying_key().as_bytes());
+                        binding.extend_from_slice(&(model.len() as u32).to_be_bytes());
+                        binding.extend_from_slice(model);
+                        binding.push(0);
+
+                        let report_data = format!("{}{nonce}", sha256_hex(&binding));
+                        value["key_mode"] = json!("ephemeral");
+                        value["intel_quote"] = json!(report_data);
+                        value["report_data"] = json!(report_data);
+                    }
                     if self.bad_key {
                         value["signing_public_key"] =
                             json!(hex::encode(key(8).verifying_key().as_bytes()));
@@ -565,6 +578,7 @@ pub(super) async fn setup(fixture: Fixture) -> (MockServer, Arc<Fixture>, Infere
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert("x-test", "custom".parse().unwrap());
     let options = InferenceClientOptions {
+        e2ee_version: E2eeVersion::V3,
         api_key: Some("fixture".into()),
         base_url: format!("{}/v1", server.uri()),
         headers,

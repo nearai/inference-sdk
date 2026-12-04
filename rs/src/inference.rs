@@ -96,7 +96,7 @@ impl Default for InferenceClientOptions {
             base_url: DEFAULT_NEAR_AI_CLOUD_BASE_URL.into(),
             headers: HeaderMap::new(),
             e2ee: false,
-            e2ee_version: E2eeVersion::V3,
+            e2ee_version: E2eeVersion::default(),
             ephemeral_model_key: false,
             ohttp: false,
             signing_algo: SigningAlgo::Ed25519,
@@ -478,9 +478,17 @@ impl InferenceClient {
         let request = self.chat_request(body)?;
         let response = self.send(request).await?;
         if !response.status.is_success() {
+            let status = response.status;
+            if self.inner.options.ephemeral_model_key
+                && status == StatusCode::CONFLICT
+                && is_stale_model_key(&response.bytes().await?)
+            {
+                return Err(ApiError::StaleModelKey.into());
+            }
+
             return Err(ApiError::HttpStatus {
                 resource: ApiResource::Completion,
-                status: response.status.as_u16(),
+                status: status.as_u16(),
             }
             .into());
         }
@@ -666,13 +674,7 @@ impl InferenceClient {
                 let status = response.status;
                 let headers = response.headers.clone();
                 let body = bytes::Bytes::from(response.bytes().await?);
-                if serde_json::from_slice::<Value>(&body)
-                    .ok()
-                    .is_some_and(|error| {
-                        error.pointer("/error/code").and_then(Value::as_str)
-                            == Some("stale_model_key")
-                    })
-                {
+                if is_stale_model_key(&body) {
                     let mut state = self.inner.state.lock().await;
                     if state
                         .sessions
@@ -999,6 +1001,14 @@ fn transport(reason: ApiTransportReason) -> ApiError {
         resource: ApiResource::Completion,
         reason,
     }
+}
+
+fn is_stale_model_key(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .is_some_and(|error| {
+            error.pointer("/error/code").and_then(Value::as_str) == Some("stale_model_key")
+        })
 }
 
 pub(crate) fn verified_at() -> u64 {

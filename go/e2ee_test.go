@@ -170,7 +170,7 @@ func TestE2EEV3Vectors(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			prepared, err := PrepareE2EEChatRequest(request, E2EEModelKey{v.Algo, v.ModelPublic})
+			prepared, err := PrepareE2EEChatRequestWithVersion(request, E2EEModelKey{v.Algo, v.ModelPublic}, E2EEVersion3)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import fixture from '../../test-fixtures/ephemeral-model-key.json';
 import { verifyEphemeralModelReportData } from '../src/core/attestation-model';
+import { prepareE2eeV4Request } from '../src/core/e2ee-request';
 import { InferenceClient } from '../src/core/inference-client';
 import {
   createTestGateway,
@@ -36,7 +37,12 @@ test('ephemeral evidence authenticates the selected model, signer and nonce', as
 
 test('the verified client accepts ephemeral keys only for Ed25519 E2EE v4', () => {
   expect(
-    () => new InferenceClient({ e2ee: true, modelKeyMode: 'ephemeral' }),
+    () =>
+      new InferenceClient({
+        e2ee: true,
+        e2eeVersion: 3,
+        modelKeyMode: 'ephemeral',
+      }),
   ).toThrow();
   expect(
     () =>
@@ -51,11 +57,32 @@ test('the verified client accepts ephemeral keys only for Ed25519 E2EE v4', () =
     () =>
       new InferenceClient({
         e2ee: true,
-        e2eeVersion: 4,
         modelKeyMode: 'ephemeral',
       }),
   ).not.toThrow();
 });
+
+test.each([
+  ['ecdsa', '/v1/chat/completions'],
+  ['ed25519', '/v1/embeddings'],
+] as const)(
+  'rejects ephemeral %s requests to %s through the v4 helper',
+  async (signingAlgo, endpointPath) => {
+    const request = new Request(`https://example.test${endpointPath}`, {
+      method: 'POST',
+    });
+
+    await expect(
+      prepareE2eeV4Request({
+        request,
+        modelKey: { signingAlgo, publicKey: fixture.signer },
+        keyMode: 'ephemeral',
+      }),
+    ).rejects.toMatchObject({
+      failure: { code: 'api.invalid_input', details: { field: 'keyMode' } },
+    });
+  },
+);
 
 test('a stale key evicts evidence without submitting inference again', async () => {
   const gateway = createTestGateway();

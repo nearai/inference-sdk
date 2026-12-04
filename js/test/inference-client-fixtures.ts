@@ -817,6 +817,7 @@ export function inferenceClientOptions(
   return {
     baseUrl,
     e2ee: true,
+    e2eeVersion: 3,
     headers: { [aggregatorHeader.name]: aggregatorHeader.value },
     gatewayVerification: { verifiers: { tdxQuote: gateway.tdxQuoteVerifier } },
     modelVerification: { verifiers: { tdxQuote: gateway.tdxQuoteVerifier } },

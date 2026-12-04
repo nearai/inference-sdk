@@ -68,9 +68,8 @@ from verified fingerprints.
 
 ### Encryption and OHTTP
 
-With `e2ee: true`, Chat uses v3 to encrypt selected fields for the attested model.
-On endpoints that support v4, set `e2ee_version: E2eeVersion::V4` to encrypt the full request and
-response payloads. The model name and stream flag remain visible for routing.
+Chat E2EE uses v4 to encrypt the full request and response payloads. The model name and stream flag remain visible for routing.
+Set `e2ee_version: E2eeVersion::V3` to use v3 field encryption.
 [Wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
 
 `prepare_e2ee_chat_request(request, &verified_model_key)` returns the encrypted

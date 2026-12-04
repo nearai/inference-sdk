@@ -18,9 +18,9 @@ func TestGatewayAttestationTLSBinding(t *testing.T) {
 	copy(q.ReportData, binding[:])
 	a.SPKIFingerprint = hex.EncodeToString(fp)
 	o.QuoteVerifier = fixedQuote(q)
-	if _, e := VerifyGatewayAttestation(context.Background(), a, ClientBinding{a.Nonce, a.SPKIFingerprint}, o); e != nil {
+	if _, e := VerifyGatewayAttestation(context.Background(), a, ClientBinding{Nonce: a.Nonce, SPKIFingerprint: a.SPKIFingerprint}, o); e != nil {
 		t.Fatal(e)
 	}
-	_, e := VerifyGatewayAttestation(context.Background(), a, ClientBinding{a.Nonce, strings.Repeat("22", 32)}, o)
+	_, e := VerifyGatewayAttestation(context.Background(), a, ClientBinding{Nonce: a.Nonce, SPKIFingerprint: strings.Repeat("22", 32)}, o)
 	requireCode(t, e, "binding.spki_fingerprint_mismatch")
 }

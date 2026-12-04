@@ -70,6 +70,7 @@ class DirectEndpoint(Gateway):
         )
 
     def client(self, **options):
+        options.setdefault('e2ee_version', 3)
         return DirectInferenceClient(
             BASE_URL,
             signing_algo=self.signing_algo,

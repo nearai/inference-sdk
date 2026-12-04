@@ -53,15 +53,15 @@ type AwaitWithAbortParams<T> = {
  * Prepare one Chat Completions request using the supplied model E2EE key.
  *
  * Each call creates a fresh response key pair. The returned decryption
- * operation handles JSON and SSE without exposing the private key. Only
- * protocol-defined Chat fields are encrypted; other JSON is preserved.
+ * operation handles JSON and SSE without exposing the private key. By default, v4 encrypts the full
+ * payload. Select v3 to encrypt individual Chat fields.
  * The caller verifies the key's attestation before preparing the request.
  * This operation performs no network requests or completion-signature checks.
  */
 export async function prepareE2eeChatRequest({
   request,
   modelKey,
-  version = 3,
+  version = 4,
   keyMode,
 }: PrepareE2eeChatRequestParams): Promise<PreparedE2eeChatRequest> {
   if (version !== 3 && version !== 4) {
@@ -72,10 +72,7 @@ export async function prepareE2eeChatRequest({
       actual: String(version),
     });
   }
-  if (
-    keyMode !== undefined &&
-    (version !== 4 || modelKey.signingAlgo !== 'ed25519')
-  ) {
+  if (keyMode !== undefined && version !== 4) {
     throw invalidInput({
       field: 'keyMode',
       reason: 'unsupported_value',
@@ -160,6 +157,18 @@ export async function prepareE2eeV4Request({
   const resolvedPath = resolveV4EndpointPath(
     endpointPath === undefined ? request.url : endpointPath,
   );
+  if (
+    keyMode !== undefined &&
+    (keyMode !== 'ephemeral' ||
+      modelKey.signingAlgo !== 'ed25519' ||
+      resolvedPath !== '/v1/chat/completions')
+  ) {
+    throw invalidInput({
+      field: 'keyMode',
+      reason: 'unsupported_value',
+      expected: 'ephemeral with Ed25519 Chat Completions',
+    });
+  }
   const { rawBytes, value } = await readV4RequestJson({ request });
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw invalidInput({

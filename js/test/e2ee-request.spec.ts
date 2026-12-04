@@ -65,6 +65,7 @@ describe.each(['ed25519', 'ecdsa'] as const)(
         },
       });
       const prepared = await prepareE2eeChatRequest({
+        version: 3,
         request: original,
         modelKey,
       });
@@ -123,6 +124,7 @@ describe.each(['ed25519', 'ecdsa'] as const)(
     test('decrypts JSON with the request key and rejects tampered ciphertext', async () => {
       const { modelKey } = createModelKeys(signingAlgo);
       const prepared = await prepareE2eeChatRequest({
+        version: 3,
         request: chatRequest(),
         modelKey,
       });
@@ -202,6 +204,7 @@ describe.each(['ed25519', 'ecdsa'] as const)(
       async ({ lineEnding, separator, fragmented }) => {
         const { modelKey } = createModelKeys(signingAlgo);
         const prepared = await prepareE2eeChatRequest({
+          version: 3,
           request: chatRequest({
             body: JSON.stringify({ ...prompt, stream: true }),
           }),
@@ -282,8 +285,16 @@ describe.each(['ed25519', 'ecdsa'] as const)(
     test('uses separate response keys for concurrent requests', async () => {
       const { modelKey } = createModelKeys(signingAlgo);
       const prepared = await Promise.all([
-        prepareE2eeChatRequest({ request: chatRequest(), modelKey }),
-        prepareE2eeChatRequest({ request: chatRequest(), modelKey }),
+        prepareE2eeChatRequest({
+          version: 3,
+          request: chatRequest(),
+          modelKey,
+        }),
+        prepareE2eeChatRequest({
+          version: 3,
+          request: chatRequest(),
+          modelKey,
+        }),
       ]);
       const firstKey = prepared[0].request.headers.get('x-client-pub-key');
       const secondKey = prepared[1].request.headers.get('x-client-pub-key');
@@ -335,6 +346,7 @@ test.each([
   async ({ content, code }) => {
     const { modelKey } = createModelKeys();
     const prepared = await prepareE2eeChatRequest({
+      version: 3,
       request: chatRequest(),
       modelKey,
     });
@@ -379,6 +391,7 @@ test.each([
 test('preserves OHTTP authentication failures while reading encrypted JSON', async () => {
   const { modelKey } = createModelKeys();
   const prepared = await prepareE2eeChatRequest({
+    version: 3,
     request: chatRequest(),
     modelKey,
   });
@@ -397,6 +410,7 @@ test('preserves OHTTP authentication failures while reading encrypted JSON', asy
 test('passes unsuccessful HTTP responses through without consuming them', async () => {
   const { modelKey } = createModelKeys();
   const prepared = await prepareE2eeChatRequest({
+    version: 3,
     request: chatRequest(),
     modelKey,
   });
@@ -416,7 +430,11 @@ test.each([
 ])('rejects invalid request body: $reason', async ({ body, reason }) => {
   const { modelKey } = createModelKeys();
   await expect(
-    prepareE2eeChatRequest({ request: chatRequest({ body }), modelKey }),
+    prepareE2eeChatRequest({
+      version: 3,
+      request: chatRequest({ body }),
+      modelKey,
+    }),
   ).rejects.toMatchObject({
     failure: { code: 'api.invalid_input', details: { reason } },
   });
@@ -427,6 +445,7 @@ test('rejects an already aborted request with the original reason', async () => 
   const reason = new Error('Cancelled before preparation');
   await expect(
     prepareE2eeChatRequest({
+      version: 3,
       request: chatRequest({ signal: AbortSignal.abort(reason) }),
       modelKey,
     }),
@@ -446,7 +465,7 @@ test('does not wait for a stalled request body after cancellation', async () => 
   };
   const request = new Request(endpoint, options);
   const reason = new Error('Cancelled during upload');
-  const preparation = prepareE2eeChatRequest({ request, modelKey });
+  const preparation = prepareE2eeChatRequest({ version: 3, request, modelKey });
   await writer.write(new TextEncoder().encode('{"model":'));
   controller.abort(reason);
   try {
@@ -475,7 +494,6 @@ test('accepts UTF-8 BOM request bodies across shared decoder, v3, and v4', async
   const preparedV4 = await prepareE2eeChatRequest({
     request: chatRequest({ body: bomBody }),
     modelKey,
-    version: 4,
   });
   expect(preparedV4.request.headers.get('x-encryption-version')).toBe('4');
 });

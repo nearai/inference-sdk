@@ -248,7 +248,7 @@ func (c *AttestationClient) FetchGatewayAttestation(ctx context.Context, o Fetch
 	if !o.DisableTLSBinding && fp == "" {
 		return out, failure("binding.spki_fingerprint_required", nil)
 	}
-	return FetchedGatewayAttestation{a, ClientBinding{n, fp}, raw.OHTTP}, nil
+	return FetchedGatewayAttestation{a, ClientBinding{Nonce: n, SPKIFingerprint: fp}, raw.OHTTP}, nil
 }
 
 func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model string, o FetchOptions) (FetchedModelAttestations, error) {
@@ -340,6 +340,10 @@ func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model st
 		}
 	}
 	out.ClientBinding = ClientBinding{Nonce: n}
+	if o.KeyMode == "ephemeral" {
+		out.ClientBinding.ModelName = model
+		out.ClientBinding.KeyMode = o.KeyMode
+	}
 	return out, nil
 }
 

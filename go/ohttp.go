@@ -230,6 +230,7 @@ func (t *ohttpTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			n != "x-client-pub-key" &&
 			n != "x-model-pub-key" &&
 			n != "x-encryption-version" &&
+			n != "x-key-mode" &&
 			n != "x-encrypt-all-fields" {
 			outer.Header[name] = append([]string(nil), values...)
 		}
