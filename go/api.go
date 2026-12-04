@@ -253,6 +253,9 @@ func (c *AttestationClient) FetchGatewayAttestation(ctx context.Context, o Fetch
 
 func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model string, o FetchOptions) (FetchedModelAttestations, error) {
 	var out FetchedModelAttestations
+	if o.KeyMode != "" && (o.KeyMode != "ephemeral" || c.direct || o.SigningAlgo != Ed25519) {
+		return out, failure("api.invalid_input", nil)
+	}
 	q, e := optionsQuery(o)
 	if e != nil {
 		return out, e
@@ -266,6 +269,9 @@ func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model st
 		}
 		q.Set("model", model)
 		q.Set("provider", "near")
+		if o.KeyMode != "" {
+			q.Set("key_mode", o.KeyMode)
+		}
 	}
 	b, _, e := c.get(ctx, "attestation/report", q)
 	if e != nil {
@@ -413,6 +419,7 @@ func decodeAttestation(data []byte) (Attestation, error) {
 		GPU       *string                    `json:"nvidia_payload"`
 		FP        string                     `json:"tls_cert_fingerprint"`
 		Model     string                     `json:"model_name"`
+		KeyMode   string                     `json:"key_mode"`
 	}
 	if e := json.Unmarshal(data, &raw); e != nil {
 		return a, failure("api.invalid_response", e)
@@ -442,6 +449,7 @@ func decodeAttestation(data []byte) (Attestation, error) {
 		NvidiaPayload:             raw.GPU,
 		SPKIFingerprint:           raw.FP,
 		ModelName:                 raw.Model,
+		KeyMode:                   raw.KeyMode,
 		InstanceID:                raw.Info.InstanceID,
 	}
 	if _, e := hexSize(a.Nonce, 32); e != nil {

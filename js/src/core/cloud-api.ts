@@ -191,6 +191,7 @@ export class CloudApiClient {
     model,
     signingAlgo,
     signingAddress,
+    keyMode,
   }: FetchModelAttestationsParams): Promise<FetchedModelAttestations> {
     if (signingAddress !== undefined) {
       validateApiSigningAddress({
@@ -205,6 +206,7 @@ export class CloudApiClient {
     url.searchParams.set('provider', 'near');
     url.searchParams.set('nonce', clientNonce);
     url.searchParams.set('include_tls_fingerprint', 'false');
+    if (keyMode === 'ephemeral') url.searchParams.set('key_mode', keyMode);
     if (signingAlgo !== undefined) {
       url.searchParams.set('signing_algo', signingAlgo);
     }
@@ -226,7 +228,13 @@ export class CloudApiClient {
         resource: 'model_attestation',
       });
     }
-    return { attestations, clientBinding: { nonce: clientNonce } };
+    return {
+      attestations,
+      clientBinding: {
+        nonce: clientNonce,
+        ...(keyMode === 'ephemeral' ? { ephemeralModel: model } : {}),
+      },
+    };
   }
 
   /**

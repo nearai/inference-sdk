@@ -12,11 +12,12 @@ import { computeAddress } from 'ethers';
 import { decodeNvidiaPayloadNonce } from '../boundaries/nvidia';
 import type { SigningAlgo } from '../types/attestation-common';
 import type { ModelAttestation } from '../types/attestation-model';
-import { hexToBuffer } from '../utils/common';
+import { hexToBuffer, sha256, utf8 } from '../utils/common';
 import { VerificationError, wrapVerificationError } from '../utils/errors';
 import { createGpuEvidenceVerifier } from '../utils/nvidia';
 import {
   verifyReportDataBinding,
+  verifyQuoteReportDataNonce,
   verifyReportedNonce,
 } from './attestation-common';
 import {
@@ -62,11 +63,29 @@ async function verifyModelCpuAttestation({
     tdxQuoteVerifier: verifiers?.tdxQuote,
     advertisedReportData: attestation.reportedQuoteData,
   });
-  verifyReportDataBinding({
-    reportData: verifiedQuote.quote.reportData,
-    nonce,
-    signingAddress: verifiedQuote.signer.signingAddress,
-  });
+  if (clientBinding.ephemeralModel === undefined) {
+    if (attestation.keyMode !== undefined) throw modelKeyBindingMismatch();
+    verifyReportDataBinding({
+      reportData: verifiedQuote.quote.reportData,
+      nonce,
+      signingAddress: verifiedQuote.signer.signingAddress,
+    });
+  } else {
+    if (
+      attestation.keyMode !== 'ephemeral' ||
+      attestation.modelName !== clientBinding.ephemeralModel ||
+      verifiedQuote.signer.signingAlgo !== 'ed25519' ||
+      attestation.signingPublicKey === undefined
+    )
+      throw modelKeyBindingMismatch();
+
+    await verifyEphemeralModelReportData(
+      verifiedQuote.quote.reportData,
+      nonce,
+      verifiedQuote.signer.signingAddress,
+      clientBinding.ephemeralModel,
+    );
+  }
   return verifyModelDeployment({
     attestation,
     verifiedQuote,
@@ -75,6 +94,39 @@ async function verifyModelCpuAttestation({
     policy,
     tdxQuoteVerifier: verifiers?.tdxQuote,
   });
+}
+
+function modelKeyBindingMismatch(): VerificationError {
+  return new VerificationError({ code: 'binding.model_public_key_mismatch' });
+}
+
+export async function verifyEphemeralModelReportData(
+  evidence: Uint8Array,
+  nonce: string,
+  signingAddress: string,
+  model: string,
+): Promise<void> {
+  const reportData = verifyQuoteReportDataNonce({
+    reportData: evidence,
+    nonce,
+  });
+  const key = hexToBuffer(signingAddress, 'signer.signingAddress');
+  const modelBytes = utf8(model);
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(modelBytes.length);
+  if (key.length !== 32) throw modelKeyBindingMismatch();
+
+  const digest = await sha256(
+    Buffer.concat([
+      utf8('nearai-ephemeral-model-key-v1\0'),
+      key,
+      length,
+      modelBytes,
+      Buffer.from([0]),
+    ]),
+  );
+  if (!reportData.subarray(0, 32).equals(digest))
+    throw modelKeyBindingMismatch();
 }
 
 type VerifyModelDeploymentParams = {

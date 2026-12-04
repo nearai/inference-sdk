@@ -68,6 +68,7 @@ class ModelClientBinding:
     """Values supplied by the client for a model-attestation request."""
 
     nonce: str
+    ephemeral_model: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -62,6 +62,7 @@ export async function prepareE2eeChatRequest({
   request,
   modelKey,
   version = 3,
+  keyMode,
 }: PrepareE2eeChatRequestParams): Promise<PreparedE2eeChatRequest> {
   if (version !== 3 && version !== 4) {
     throw invalidInput({
@@ -71,10 +72,21 @@ export async function prepareE2eeChatRequest({
       actual: String(version),
     });
   }
+  if (
+    keyMode !== undefined &&
+    (version !== 4 || modelKey.signingAlgo !== 'ed25519')
+  ) {
+    throw invalidInput({
+      field: 'keyMode',
+      reason: 'unsupported_value',
+      expected: 'ephemeral with E2EE v4 and Ed25519',
+    });
+  }
   if (version === 4) {
     return prepareE2eeV4Request({
       request,
       modelKey,
+      ...(keyMode === undefined ? {} : { keyMode }),
       endpointPath: '/v1/chat/completions',
     });
   }
@@ -134,6 +146,7 @@ export async function prepareE2eeV4Request({
   request,
   modelKey,
   endpointPath,
+  keyMode,
 }: PrepareE2eeV4RequestParams): Promise<PreparedE2eeChatRequest> {
   request.signal.throwIfAborted();
   if (request.method !== 'POST') {
@@ -172,6 +185,7 @@ export async function prepareE2eeV4Request({
   headers.set('x-client-pub-key', clientKeyPair.publicKey);
   headers.set('x-model-pub-key', modelKey.publicKey);
   headers.set('x-encryption-version', '4');
+  if (keyMode === 'ephemeral') headers.set('x-key-mode', keyMode);
   headers.set(NO_ALIASING_HEADER, 'true');
 
   return {
@@ -418,6 +432,7 @@ export function isServerSentEventContentType(
 }
 
 export function removeE2eeHeaders(headers: Headers): void {
+  headers.delete('x-key-mode');
   headers.delete('x-signing-algo');
   headers.delete('x-client-pub-key');
   headers.delete('x-model-pub-key');

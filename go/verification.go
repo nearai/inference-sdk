@@ -139,6 +139,25 @@ func VerifyDirectModelAttestation(ctx context.Context, a Attestation, b ClientBi
 }
 
 func verifyAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, gateway bool) (VerifiedAttestation, error) {
+	return verifyAttestationWithModel(ctx, a, b, o, gateway, "")
+}
+
+func verifyEphemeralModelAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, model string) (VerifiedAttestation, error) {
+	if a.KeyMode != "ephemeral" || a.ModelName != model || model == "" ||
+		a.SPKIFingerprint != "" || a.Signer.SigningAlgo != Ed25519 || a.SigningPublicKey == "" {
+		return VerifiedAttestation{}, failure("binding.model_public_key_mismatch", nil)
+	}
+	return verifyAttestationWithModel(ctx, a, b, o, false, model)
+}
+
+func ephemeralModelBinding(signer []byte, model string) [32]byte {
+	data := append([]byte("nearai-ephemeral-model-key-v1\x00"), signer...)
+	data = binary.BigEndian.AppendUint32(data, uint32(len(model)))
+	data = append(data, model...)
+	return sha256.Sum256(append(data, 0))
+}
+
+func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, gateway bool, ephemeralModel string) (VerifiedAttestation, error) {
 	var v VerifiedAttestation
 	nonce, e := hexSize(b.Nonce, 32)
 	if e != nil {
@@ -166,7 +185,10 @@ func verifyAttestation(ctx context.Context, a Attestation, b ClientBinding, o Ve
 	}
 	binding := make([]byte, 32)
 	copy(binding, signer)
-	if a.SPKIFingerprint != "" {
+	if ephemeralModel != "" {
+		h := ephemeralModelBinding(signer, ephemeralModel)
+		binding = h[:]
+	} else if a.SPKIFingerprint != "" {
 		fp, e := hexSize(a.SPKIFingerprint, 32)
 		if e != nil {
 			return v, e

@@ -79,6 +79,8 @@ pub struct InferenceClientOptions {
     pub headers: HeaderMap,
     pub e2ee: bool,
     pub e2ee_version: E2eeVersion,
+    /// Select process-scoped model keys for Gateway E2EE v4.
+    pub ephemeral_model_key: bool,
     pub ohttp: bool,
     pub signing_algo: SigningAlgo,
     pub attestation_cache_ttl: Duration,
@@ -95,6 +97,7 @@ impl Default for InferenceClientOptions {
             headers: HeaderMap::new(),
             e2ee: false,
             e2ee_version: E2eeVersion::V3,
+            ephemeral_model_key: false,
             ohttp: false,
             signing_algo: SigningAlgo::Ed25519,
             attestation_cache_ttl: Duration::from_secs(3600),
@@ -229,6 +232,18 @@ impl InferenceClient {
         direct: bool,
     ) -> Result<Self, InferenceError> {
         options.base_url = crate::cloud_api::parse_base_url(&options.base_url)?.to_string();
+        if options.ephemeral_model_key
+            && (direct
+                || !options.e2ee
+                || options.e2ee_version != E2eeVersion::V4
+                || options.signing_algo != SigningAlgo::Ed25519)
+        {
+            return Err(input(
+                "ephemeral_model_key",
+                "requires Gateway E2EE v4 with Ed25519",
+            )
+            .into());
+        }
         if options.ohttp && options.signing_algo != SigningAlgo::Ed25519 {
             return Err(input("signing_algo", "OHTTP requires Ed25519").into());
         }
@@ -561,13 +576,10 @@ impl InferenceClient {
             .into());
         }
         let parsed = decode_request(&request)?;
-        let session = self
-            .session(
-                parsed["model"]
-                    .as_str()
-                    .ok_or_else(|| input("model", "missing model"))?,
-            )
-            .await?;
+        let model = parsed["model"]
+            .as_str()
+            .ok_or_else(|| input("model", "missing model"))?;
+        let session = self.session(model).await?;
         let options = &self.inner.options;
         let mut headers = options.headers.clone();
         headers.extend(request.headers().clone());
@@ -603,6 +615,11 @@ impl InferenceClient {
             let prepared =
                 prepare_e2ee_chat_request_with_version(request, &model_key, options.e2ee_version)?;
             request = prepared.request;
+            if options.ephemeral_model_key {
+                request
+                    .headers_mut()
+                    .insert("x-key-mode", HeaderValue::from_static("ephemeral"));
+            }
             Some(prepared.ctx)
         } else {
             remove_e2ee_headers(request.headers_mut());
@@ -645,6 +662,33 @@ impl InferenceClient {
             }
         };
         if !response.status.is_success() {
+            if options.ephemeral_model_key && response.status == StatusCode::CONFLICT {
+                let status = response.status;
+                let headers = response.headers.clone();
+                let body = bytes::Bytes::from(response.bytes().await?);
+                if serde_json::from_slice::<Value>(&body)
+                    .ok()
+                    .is_some_and(|error| {
+                        error.pointer("/error/code").and_then(Value::as_str)
+                            == Some("stale_model_key")
+                    })
+                {
+                    let mut state = self.inner.state.lock().await;
+                    if state
+                        .sessions
+                        .get(model)
+                        .is_some_and(|(_, cached)| Arc::ptr_eq(cached, &session))
+                    {
+                        state.sessions.remove(model);
+                    }
+                }
+
+                return Ok(InferenceResponse {
+                    status,
+                    headers,
+                    body: Box::pin(futures_util::stream::once(async move { Ok(body) })),
+                });
+            }
             return Ok(response);
         }
         let media_type = response
@@ -828,6 +872,7 @@ impl InferenceClient {
                 let gateway_only = captured.gateway_only;
                 let id = id.to_owned();
                 let algo = self.inner.options.signing_algo;
+                let ephemeral = self.inner.options.ephemeral_model_key;
                 state.verification = Some(
                     async move {
                         let signature = session.api.signature(&id, algo).await?;
@@ -837,6 +882,13 @@ impl InferenceClient {
                         if gateway_only && signature.kind != CompletionSignatureKind::Gateway {
                             return Err(VerificationError::SignatureKindMismatch {
                                 expected: CompletionSignatureKind::Gateway,
+                                actual: signature.kind,
+                            }
+                            .into());
+                        }
+                        if ephemeral && signature.kind != CompletionSignatureKind::ProviderTee {
+                            return Err(VerificationError::SignatureKindMismatch {
+                                expected: CompletionSignatureKind::ProviderTee,
                                 actual: signature.kind,
                             }
                             .into());
@@ -1055,7 +1107,12 @@ async fn create_session(
             return Ok(Vec::new());
         }
         let fetched = api
-            .fetch_model_attestations(model, Some(options.signing_algo), None)
+            .fetch_model_attestations_in_mode(
+                model,
+                Some(options.signing_algo),
+                None,
+                options.ephemeral_model_key,
+            )
             .await?;
         if fetched.attestations.is_empty() {
             return Err(protocol(
@@ -1075,7 +1132,7 @@ async fn create_session(
             None
         };
         let results = try_join_all(fetched.attestations.iter().map(|report| {
-            verify_model_attestation(
+            crate::model::verify_model_with_binding(
                 report,
                 &fetched.client_binding,
                 o.policy.as_ref(),
@@ -1084,6 +1141,8 @@ async fn create_session(
                     gpu_evidence: o.gpu_evidence.as_deref(),
                     deployment,
                 },
+                None,
+                options.ephemeral_model_key.then_some(model),
             )
         }))
         .await?;

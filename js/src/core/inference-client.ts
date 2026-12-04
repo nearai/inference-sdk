@@ -219,6 +219,7 @@ export abstract class VerifiedInferenceClientBase<
   private readonly attestationCacheTimeToLiveMs: number;
   protected readonly e2eeEnabled: boolean;
   protected readonly e2eeVersion: 3 | 4;
+  protected readonly modelKeyMode?: 'ephemeral';
   private readonly responseCacheTimeToLiveMs: number;
   protected responseCacheGeneration = 0;
   private readonly responseRecords = new Map<
@@ -259,6 +260,20 @@ export abstract class VerifiedInferenceClientBase<
     }
     this.e2eeVersion = e2eeVersion;
     this.signingAlgo = options.signingAlgo ?? 'ed25519';
+    this.modelKeyMode = options.modelKeyMode;
+    if (
+      this.modelKeyMode !== undefined &&
+      (this.modelKeyMode !== 'ephemeral' ||
+        !this.e2eeEnabled ||
+        e2eeVersion !== 4 ||
+        this.signingAlgo !== 'ed25519')
+    ) {
+      throw invalidInput({
+        field: 'modelKeyMode',
+        reason: 'unsupported_value',
+        expected: 'ephemeral with E2EE v4 and Ed25519',
+      });
+    }
     this.ohttpEnabled = options.ohttp ?? false;
     this.options = options;
     this.requestConfiguration = createCloudApiRequestConfiguration(options);
@@ -506,6 +521,9 @@ export abstract class VerifiedInferenceClientBase<
             }),
             modelKey: session.modelKey,
             version: this.e2eeVersion,
+            ...(this.modelKeyMode === undefined
+              ? {}
+              : { keyMode: this.modelKeyMode }),
           })
         : {
             request: this.preparePlaintextRequest({
@@ -523,6 +541,23 @@ export abstract class VerifiedInferenceClientBase<
       request: prepared.request,
       transport: session.transport,
     });
+    if (this.modelKeyMode === 'ephemeral' && response.status === 409) {
+      const rejection: unknown = await response
+        .clone()
+        .json()
+        .catch(() => undefined);
+      const code = v.safeParse(
+        v.object({ error: v.object({ code: v.literal('stale_model_key') }) }),
+        rejection,
+      );
+      if (
+        code.success &&
+        this.cachedVerifications.get(parsed.model)?.session === session
+      ) {
+        this.cachedVerifications.delete(parsed.model);
+      }
+    }
+
     let wire: Uint8Array[] | undefined;
     if (decryptResponse && response.ok && isServerSentEventResponse(response)) {
       const chunks: Uint8Array[] = [];
@@ -942,6 +977,15 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
         fetch: completionFetch,
       },
       verifyResponse: ({ id, requestBody, responseBody, signature }) => {
+        if (
+          this.modelKeyMode === 'ephemeral' &&
+          signature.kind !== 'provider_tee'
+        ) {
+          throw new VerificationError({
+            code: 'signature.kind_mismatch',
+            details: { expected: 'provider_tee', actual: signature.kind },
+          });
+        }
         if (signature.kind === 'provider_tee') {
           if (selectedModelAttestation === undefined) {
             throw new VerificationError({
@@ -1011,6 +1055,9 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     const fetchedModelAttestations = await transport.fetchModelAttestations({
       model,
       signingAlgo: this.signingAlgo,
+      ...(this.modelKeyMode === undefined
+        ? {}
+        : { keyMode: this.modelKeyMode }),
     });
     signal.throwIfAborted();
     if (fetchedModelAttestations.attestations.length === 0) {

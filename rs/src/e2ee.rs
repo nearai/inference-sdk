@@ -638,6 +638,7 @@ pub(crate) fn remove_body_headers(headers: &mut reqwest::header::HeaderMap) {
     }
 }
 pub(crate) fn remove_e2ee_headers(headers: &mut reqwest::header::HeaderMap) {
+    headers.remove("x-key-mode");
     for name in [
         "x-signing-algo",
         "x-client-pub-key",

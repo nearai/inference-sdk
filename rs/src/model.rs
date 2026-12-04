@@ -20,7 +20,7 @@ pub async fn verify_model_attestation(
     policy: Option<&ModelAttestationPolicy>,
     verifiers: ModelAttestationVerifiers<'_>,
 ) -> Result<VerifiedModelAttestation, VerificationError> {
-    verify_model_with_tls(attestation, client_binding, policy, verifiers, None).await
+    verify_model_with_binding(attestation, client_binding, policy, verifiers, None, None).await
 }
 
 pub(crate) async fn verify_model_with_tls(
@@ -29,6 +29,25 @@ pub(crate) async fn verify_model_with_tls(
     policy: Option<&ModelAttestationPolicy>,
     verifiers: ModelAttestationVerifiers<'_>,
     fingerprint: Option<&str>,
+) -> Result<VerifiedModelAttestation, VerificationError> {
+    verify_model_with_binding(
+        attestation,
+        client_binding,
+        policy,
+        verifiers,
+        fingerprint,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn verify_model_with_binding(
+    attestation: &ModelAttestation,
+    client_binding: &ModelClientBinding,
+    policy: Option<&ModelAttestationPolicy>,
+    verifiers: ModelAttestationVerifiers<'_>,
+    fingerprint: Option<&str>,
+    ephemeral_model: Option<&str>,
 ) -> Result<VerifiedModelAttestation, VerificationError> {
     let common_policy = policy.map(|policy| AttestationPolicy {
         accepted_tcb_statuses: policy.accepted_tcb_statuses.clone(),
@@ -41,7 +60,21 @@ pub(crate) async fn verify_model_with_tls(
         attestation.reported_quote_data.as_deref(),
     )
     .await?;
-    if let Some(fingerprint) = fingerprint {
+    if let Some(model) = ephemeral_model {
+        if verified_quote.signer.signing_algo != crate::SigningAlgo::Ed25519
+            || attestation.signing_public_key.is_none()
+        {
+            return Err(VerificationError::ReportDataMismatch {
+                binding: "ephemeral_model",
+            });
+        }
+        crate::bindings::verify_ephemeral_model_binding(
+            &verified_quote.quote.report_data,
+            &client_binding.nonce,
+            &verified_quote.signer.signing_address,
+            model,
+        )?;
+    } else if let Some(fingerprint) = fingerprint {
         crate::bindings::verify_report_data_binding_with_tls_fingerprint(
             &verified_quote.quote.report_data,
             &client_binding.nonce,

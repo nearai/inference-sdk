@@ -340,6 +340,7 @@ impl From<DirectInferenceClientOptions> for InferenceClientOptions {
             headers: options.headers,
             e2ee: options.e2ee,
             e2ee_version: options.e2ee_version,
+            ephemeral_model_key: false,
             ohttp: options.ohttp,
             signing_algo: options.signing_algo,
             attestation_cache_ttl: options.attestation_cache_ttl,

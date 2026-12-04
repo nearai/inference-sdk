@@ -81,6 +81,35 @@ pub fn verify_report_data_binding(
     Ok(())
 }
 
+pub(crate) fn verify_ephemeral_model_binding(
+    report_data: &[u8],
+    nonce: &str,
+    signer: &str,
+    model: &str,
+) -> Result<(), VerificationError> {
+    verify_quote_report_data_nonce(report_data, nonce)?;
+    let signer =
+        require_hex_length(signer, 32).map_err(|_| VerificationError::ReportDataInvalid {
+            reason: "ephemeral_signer",
+        })?;
+    let model_len =
+        u32::try_from(model.len()).map_err(|_| VerificationError::ReportDataInvalid {
+            reason: "model_length",
+        })?;
+    let mut binding = b"nearai-ephemeral-model-key-v1\0".to_vec();
+    binding.extend_from_slice(&signer);
+    binding.extend_from_slice(&model_len.to_be_bytes());
+    binding.extend_from_slice(model.as_bytes());
+    binding.push(0);
+    if report_data[..32] != sha256(binding) {
+        return Err(VerificationError::ReportDataMismatch {
+            binding: "ephemeral_model",
+        });
+    }
+
+    Ok(())
+}
+
 /// Verify the signer-and-TLS report-data layout held inside an Intel-signed
 /// quote:
 ///
@@ -172,4 +201,31 @@ fn decode_signing_address(value: &str) -> Result<Vec<u8>, VerificationError> {
         field: "attestation.signer.signing_address".to_owned(),
         reason: "expected hexadecimal signing address".to_owned(),
     })
+}
+
+#[cfg(test)]
+mod ephemeral_model_tests {
+    use super::*;
+
+    #[test]
+    fn ephemeral_evidence_binds_model_signer_and_nonce() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/ephemeral-model-key.json"))
+                .unwrap();
+        let nonce = fixture["nonce"].as_str().unwrap();
+        let signer = fixture["signer"].as_str().unwrap();
+        let model = fixture["model"].as_str().unwrap();
+        let report = hex::decode(fixture["report_data"].as_str().unwrap()).unwrap();
+        let default_mode = hex::decode(format!("{signer}{nonce}")).unwrap();
+
+        verify_ephemeral_model_binding(&report, nonce, signer, model).unwrap();
+        for (report, nonce, signer, model) in [
+            (report.as_slice(), nonce, signer, "different-model"),
+            (report.as_slice(), nonce, &"11".repeat(32), model),
+            (report.as_slice(), &"11".repeat(32), signer, model),
+            (default_mode.as_slice(), nonce, signer, model),
+        ] {
+            assert!(verify_ephemeral_model_binding(report, nonce, signer, model).is_err());
+        }
+    }
 }
