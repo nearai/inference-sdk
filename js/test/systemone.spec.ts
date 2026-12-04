@@ -210,6 +210,42 @@ describe('System One decisions', () => {
     },
   };
 
+  test('requires a model before sending a System One request', async () => {
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error());
+    const client = new InferenceClient({
+      baseUrl,
+      apiKey: 'test-key',
+      e2ee: false,
+    });
+    const { state, questions } = officialRequest;
+    await expect(
+      // @ts-expect-error The model is required by the verified client.
+      client.systemOne({ state, questions }),
+    ).rejects.toMatchObject({
+      cause: { failure: { code: 'api.invalid_input' } },
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test('preserves null and zero token counts on both System One methods', async () => {
+    const usage = { input_tokens: null, output_tokens: 0 };
+    const fixture = decisionGateway({
+      response: { ...decisionResponse, usage },
+    });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+    const client = new InferenceClient({
+      ...inferenceClientOptions(fixture.gateway),
+      e2ee: false,
+    });
+
+    expect((await client.systemOne(officialRequest)).usage).toEqual(usage);
+    expect((await client.systemone.create(decisionRequest)).data.usage).toEqual(
+      usage,
+    );
+  });
+
   const imagePart = {
     type: 'image_url',
     image_url: { url: 'data:image/png;base64,ZmFrZS1pbWFnZQ==' },

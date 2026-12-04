@@ -87,7 +87,6 @@ from .systemone import InferenceSystemOne
 
 
 class _SystemOneOptions(TypedDict, total=False):
-    model: str | None
     assets: Mapping[str, Asset] | None
     retry: RetryPolicy | None
     timeout: float | httpx2.Timeout | None
@@ -730,6 +729,7 @@ class InferenceClient(
         self._typesafe = AsyncTypeSafeClient(
             api_key='verified-transport',
             base_url=self.base_url,
+            model='',  # Require the caller's model for deployment verification.
             http_client=_create_httpx2_client(
                 self, endpoint=httpx.URL(self.base_url).join('systemone')
             ),
@@ -744,6 +744,7 @@ class InferenceClient(
         state: Content,
         questions: Mapping[str, Question],
         *,
+        model: str,
         response_model: None = None,
         **options: Unpack[_SystemOneOptions],
     ) -> SystemOneDecision: ...
@@ -754,6 +755,7 @@ class InferenceClient(
         state: Content,
         questions: Mapping[str, Question],
         *,
+        model: str,
         response_model: type[Result],
         **options: Unpack[_SystemOneOptions],
     ) -> Result: ...
@@ -763,6 +765,7 @@ class InferenceClient(
         state: Content,
         questions: Mapping[str, Question],
         *,
+        model: str,
         response_model: type[BaseModel] | None = None,
         **options: Unpack[_SystemOneOptions],
     ) -> BaseModel:
@@ -770,6 +773,7 @@ class InferenceClient(
         return await self._typesafe.system_one(
             state,
             questions,
+            model=model,
             response_model=response_model or SystemOneDecision,
             **options,
         )

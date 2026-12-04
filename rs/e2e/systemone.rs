@@ -27,7 +27,6 @@ async fn verified_systemone_decisions() -> Result<(), Box<dyn Error>> {
 
             assert_eq!(receipt.id, result.decision_id);
             assert!(!result.model.is_empty());
-            assert!(result.usage.input_tokens > 0);
             if let SystemOneAnswer::Choice { choice, .. } = &result.answers["team"] {
                 assert!(["billing", "support"].contains(&choice.as_str()));
             }

@@ -110,8 +110,8 @@ SystemOneAnswer = (
 
 
 class SystemOneUsage(TypedDict):
-    input_tokens: int
-    output_tokens: int
+    input_tokens: int | None
+    output_tokens: int | None
 
 
 class SystemOneResponse(TypedDict):

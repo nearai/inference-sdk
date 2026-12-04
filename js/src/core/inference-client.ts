@@ -808,7 +808,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
 
   /** Send a TypeSafe decision request and verify its decisionId with verifyResponse(). */
   systemOne<const Q extends Questions>(
-    request: TypeSafeRequest<Q>,
+    request: TypeSafeRequest<Q> & { model: string },
     options?: TypeSafeRequestOptions,
   ): APIPromise<SystemOneDecision<Q>> {
     const decision = this.typesafe.systemOne(request, options);
@@ -847,6 +847,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     this.typesafe = new TypeSafeClient({
       apiKey: '@nearai/inference-sdk-internal',
       baseURL: this.getBaseUrl(),
+      defaultModel: '', // Require the caller's model for deployment verification.
       dangerouslyAllowBrowser: true,
       compression: false,
       retry: { maxRetries: 0 },

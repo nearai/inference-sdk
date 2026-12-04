@@ -34,7 +34,7 @@ cleanup are synchronous.
 | `inference_client.verify` | `(model)` | `AttestationVerificationResult` | Returns verified deployments without sending inference, sharing the cache and in-flight work with Chat, Responses, Messages, and System One. |
 | `inference_client.verify_response` | `(id)` | `VerifiedCompletionResult` | Fetches and verifies a response signature over retained bytes. |
 | `inference_client.clear_response_cache` | `()` | `None` | Clears captured request/response bytes, cached receipt results, and expiry timers. Keeps the client and attestation sessions reusable. |
-| `inference_client.system_one` | `(state, questions, *, model=..., ...)` | `SystemOneDecision` | TypeSafe answers and the decision ID for verification. |
+| `inference_client.system_one` | `(state, questions, *, model, ...)` | `SystemOneDecision` | TypeSafe answers and the decision ID for verification. |
 | `inference_client.systemone.create` | `(request, *, headers=None)` | `SystemOneResult` | Preflights and sends one decision request; response verification is explicit. |
 | `DirectInferenceClient` | `(base_url, *, api_key=None, ...)` | client | Experimental direct Chat, without a Gateway. |
 | `DirectAttestationClient` | `(base_url, *, api_key=None, headers=None)` | client | Experimental retrieval of direct reports and signatures. |
@@ -192,7 +192,8 @@ except Exception as error:
 ## System One
 
 Call `await client.system_one(state, questions, model=...)` on a Gateway client
-with E2EE and OHTTP disabled. The default result extends TypeSafe’s
+with E2EE and OHTTP disabled. Supply instructions for each question.
+The default result extends TypeSafe’s
 `SystemOneResponse` with `decision_id` for `verify_response()`. Use the
 official answer accessors, such as `result.choices`. For a custom
 `response_model` with a receipt ID, subclass `SystemOneDecision`.
@@ -236,7 +237,7 @@ using the answers.
 | `id` | Optional `str \| None` | Upstream ID; not used for receipt lookup. |
 | `model` | `str` | Reported model ID. |
 | `answers` | `dict[str, SystemOneAnswer]` | Named answers, preserving every dictionary key. |
-| `usage` | Object with `input_tokens`, `output_tokens` | Nonnegative integer counts. |
+| `usage` | Object with `input_tokens` and `output_tokens` | Each count is a nonnegative integer or `None` when unreported. |
 
 | Answer `type` | Fields |
 | --- | --- |

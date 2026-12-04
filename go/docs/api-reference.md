@@ -87,6 +87,8 @@ Use a Gateway client with E2EE and OHTTP disabled. Each create call verifies the
 required deployments and sends one nonstreaming request. `DecisionID` comes from
 `X-Generation-Id`. Verify the receipt before using the answers.
 
+`Usage.InputTokens` and `Usage.OutputTokens` are `*uint64`. An unreported count is `nil`.
+
 Requests accept `SystemOneRequest` or another JSON-serializable value. Each
 question requires `Instructions` as text, an object, or an array. Responses
 support `noul`, `choice`, `score`, and `box`; `Extra` preserves unknown fields.

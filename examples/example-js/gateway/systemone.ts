@@ -34,7 +34,6 @@ async function main(): Promise<void> {
       expectedKind === 'provider_tee' ? { policy: {} } : undefined,
   });
   let request: SystemOneRequest = {
-    model,
     state: {
       message: 'I was charged twice for my subscription. Please help.',
     },
@@ -59,7 +58,6 @@ async function main(): Promise<void> {
   if (imagePath) {
     const imageBase64 = (await readFile(imagePath)).toString('base64');
     request = {
-      model,
       state: {
         photo: {
           type: 'image_url',
@@ -71,9 +69,12 @@ async function main(): Promise<void> {
       },
     };
   }
-  const result = await client.systemOne(request, {
-    signal: AbortSignal.timeout(120_000),
-  });
+  const result = await client.systemOne(
+    { ...request, model },
+    {
+      signal: AbortSignal.timeout(120_000),
+    },
+  );
 
   // decisionId comes from X-Generation-Id.
   // Verification hashes the exact bytes sent/received. Wait before acting on answers.

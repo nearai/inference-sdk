@@ -136,8 +136,11 @@ pub struct SystemOneBoxCoordinates {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SystemOneUsage {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
+    // Both keys are required even when a count is null.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub input_tokens: Option<u64>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub output_tokens: Option<u64>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -262,6 +265,10 @@ mod tests {
                 .unwrap();
         for value in fixture["valid"].as_array().unwrap() {
             let response = decode_response(&serde_json::to_vec(value).unwrap()).unwrap();
+            assert_eq!(
+                serde_json::to_value(&response.usage).unwrap(),
+                value["usage"]
+            );
             assert!(response.answers.contains_key("__proto__"));
             assert_eq!(response.extra["future"], value["future"]);
             let SystemOneAnswer::Box {

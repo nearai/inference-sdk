@@ -301,8 +301,8 @@ class SystemOneBoxAnswerSchema(ApiSchema):
 
 class SystemOneUsageSchema(ApiSchema):
     model_config = ConfigDict(extra='allow', strict=True)
-    input_tokens: StrictInt = Field(ge=0)
-    output_tokens: StrictInt = Field(ge=0)
+    input_tokens: StrictInt | None = Field(ge=0)
+    output_tokens: StrictInt | None = Field(ge=0)
 
 
 class SystemOneResponseSchema(ApiSchema):

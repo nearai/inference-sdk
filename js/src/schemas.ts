@@ -118,7 +118,9 @@ const SystemOneContentSchema = v.union([
 ]);
 const ProbabilitySchema = v.pipe(v.number(), v.minValue(0), v.maxValue(1));
 const ProbabilitiesSchema = dictionarySchema(ProbabilitySchema);
-const TokenCountSchema = v.pipe(v.number(), v.integer(), v.minValue(0));
+const TokenCountSchema = v.nullable(
+  v.pipe(v.number(), v.integer(), v.minValue(0)),
+);
 
 export const SystemOneResponseSchema = looseObjectSchema({
   id: v.pipe(

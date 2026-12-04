@@ -115,8 +115,8 @@ func (a *SystemOneAnswer) UnmarshalJSON(body []byte) error {
 }
 
 type SystemOneUsage struct {
-	InputTokens  uint64                     `json:"input_tokens"`
-	OutputTokens uint64                     `json:"output_tokens"`
+	InputTokens  *uint64                    `json:"input_tokens"`
+	OutputTokens *uint64                    `json:"output_tokens"`
 	Extra        map[string]json.RawMessage `json:"-"`
 }
 type SystemOneResponse struct {
@@ -163,7 +163,7 @@ func decodeSystemOneResponse(body []byte) (SystemOneResponse, error) {
 		return invalid()
 	}
 	var usage map[string]json.RawMessage
-	if json.Unmarshal(raw["usage"], &usage) != nil || usage["input_tokens"] == nil || usage["output_tokens"] == nil || bytes.Equal(bytes.TrimSpace(usage["input_tokens"]), []byte("null")) || bytes.Equal(bytes.TrimSpace(usage["output_tokens"]), []byte("null")) {
+	if json.Unmarshal(raw["usage"], &usage) != nil || usage["input_tokens"] == nil || usage["output_tokens"] == nil {
 		return invalid()
 	}
 	var answers map[string]json.RawMessage

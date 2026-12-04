@@ -37,7 +37,7 @@ func TestSystemOne(t *testing.T) {
 				t.Fatal("expected TLS-bound Gateway receipt")
 			}
 			team := result.Answers["team"].Choice
-			if result.Model == "" || result.Usage.InputTokens <= 0 || team == nil || (*team != "billing" && *team != "support") {
+			if result.Model == "" || team == nil || (*team != "billing" && *team != "support") {
 				t.Fatal("incomplete decision response")
 			}
 			for key, kind := range map[string]string{"billing": "noul", "team": "choice", "urgency": "score"} {

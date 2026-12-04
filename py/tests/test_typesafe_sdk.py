@@ -50,6 +50,25 @@ def decision(typesafe):
     )
 
 
+async def test_native_requires_a_model(monkeypatch):
+    gateway = DecisionGateway()
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        with pytest.raises(TypeError, match='model'):
+            await client.system_one(REQUEST['state'], REQUEST['questions'])
+    assert not gateway.requests
+
+
+async def test_system_one_preserves_null_and_zero_token_counts(monkeypatch):
+    gateway = DecisionGateway()
+    gateway.usage = {'input_tokens': None, 'output_tokens': 0}
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        decision = await client.system_one(**REQUEST)
+        wrapped = await client.systemone.create(REQUEST)
+    assert decision.usage.model_dump() == wrapped.data['usage'] == gateway.usage
+
+
 async def test_native_custom_response_model_keeps_the_decision_id(monkeypatch):
     class Decision(SystemOneDecision):
         action: ChoiceAnswer

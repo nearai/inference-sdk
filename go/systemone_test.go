@@ -194,6 +194,9 @@ func TestSystemOnePlaintextKeyRoutingAndReceipt(t *testing.T) {
 				if result.Model == "" || len(result.Answers) == 0 {
 					t.Fatal("expected model and answers")
 				}
+				if result.Usage.InputTokens != nil || result.Usage.OutputTokens == nil || *result.Usage.OutputTokens != 0 {
+					t.Fatalf("expected null input tokens and zero output tokens, got %+v", result.Usage)
+				}
 				receipt, err := c.VerifyResponse(context.Background(), result.DecisionID)
 				if err != nil {
 					t.Fatal(err)

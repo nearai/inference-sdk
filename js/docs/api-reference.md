@@ -195,7 +195,7 @@ Chat's model session and selected-key routing. See the
 
 | Method | Parameters | Returns |
 | --- | --- | --- |
-| `client.systemOne(request, options?)` | TypeSafe request and per-call options | `APIPromise<SystemOneDecision<Q>>` |
+| `client.systemOne(request, options?)` | TypeSafe request with a model ID and instructions for each question | `APIPromise<SystemOneDecision<Q>>` |
 | `client.systemone.create(request, options?)` | `SystemOneRequest`, optional `SystemOneRequestOptions` | `Promise<SystemOneResult>` |
 | `client.verifyResponse(id)` | `result.decisionId` from `X-Generation-Id` | `Promise<VerifiedCompletionResult>` |
 
@@ -237,7 +237,7 @@ annotate application types; `create()` also infers question and choice maps.
 | `id?` | `string` | Optional upstream ID; JSON `null` is normalized to `undefined`. |
 | `model` | `string` | Reported model ID. |
 | `answers` | `Record<string, SystemOneAnswer>` | Named answers. |
-| `usage` | `{ input_tokens: number; output_tokens: number }` | Nonnegative integer token counts. |
+| `usage` | Object with `input_tokens` and `output_tokens` | Each count is a nonnegative integer or `null` when unreported. |
 
 | Answer `type` | Fields |
 | --- | --- |
