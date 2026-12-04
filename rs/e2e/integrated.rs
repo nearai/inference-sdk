@@ -1,7 +1,7 @@
 //! Real Gateway coverage for the integrated transport; never use mock verifiers.
 use super::{read_completion_id, required_env, select_models, LiveModel};
 use nearai_inference_sdk::{
-    CompletionSignatureKind, GatewayTlsBinding, GpuEvidenceStatus, InferenceClient,
+    CompletionSignatureKind, E2eeVersion, GatewayTlsBinding, GpuEvidenceStatus, InferenceClient,
     InferenceClientOptions, InferenceError, SigningAlgo, VerifiedCompletionResult,
 };
 use serde_json::json;
@@ -10,31 +10,50 @@ use std::{error::Error, time::Duration};
 #[tokio::test]
 #[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
 async fn unencrypted_chat_receipts() -> Result<(), Box<dyn Error>> {
-    verify_models(false, SigningAlgo::Ed25519, false).await
+    verify_models(false, SigningAlgo::Ed25519, false, E2eeVersion::V3).await
 }
 
 #[tokio::test]
 #[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
 async fn ed25519_e2ee_chat_receipts() -> Result<(), Box<dyn Error>> {
-    verify_models(true, SigningAlgo::Ed25519, false).await
+    verify_models(true, SigningAlgo::Ed25519, false, E2eeVersion::V3).await
 }
 
 #[tokio::test]
 #[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
 async fn ecdsa_e2ee_chat_receipts() -> Result<(), Box<dyn Error>> {
-    verify_models(true, SigningAlgo::Ecdsa, false).await
+    verify_models(true, SigningAlgo::Ecdsa, false, E2eeVersion::V3).await
 }
 
 #[tokio::test]
 #[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
 async fn ohttp_e2ee_chat_receipts() -> Result<(), Box<dyn Error>> {
-    verify_models(true, SigningAlgo::Ed25519, true).await
+    verify_models(true, SigningAlgo::Ed25519, true, E2eeVersion::V3).await
+}
+
+#[tokio::test]
+#[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
+async fn ed25519_e2ee_v4_chat_receipts() -> Result<(), Box<dyn Error>> {
+    verify_models(true, SigningAlgo::Ed25519, false, E2eeVersion::V4).await
+}
+
+#[tokio::test]
+#[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
+async fn ecdsa_e2ee_v4_chat_receipts() -> Result<(), Box<dyn Error>> {
+    verify_models(true, SigningAlgo::Ecdsa, false, E2eeVersion::V4).await
+}
+
+#[tokio::test]
+#[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
+async fn ohttp_e2ee_v4_chat_receipts() -> Result<(), Box<dyn Error>> {
+    verify_models(true, SigningAlgo::Ed25519, true, E2eeVersion::V4).await
 }
 
 async fn verify_models(
     e2ee: bool,
     signing_algo: SigningAlgo,
     ohttp: bool,
+    e2ee_version: E2eeVersion,
 ) -> Result<(), Box<dyn Error>> {
     let models = select_models(&required_env("NEARAI_E2E_MODELS")?, "chat")?;
     let selected: Vec<_> = if e2ee || ohttp {
@@ -47,17 +66,19 @@ async fn verify_models(
     } else {
         models.iter().collect()
     };
+
     for (index, model) in selected.into_iter().enumerate() {
         println!(
-            "integrated {}: {}, {signing_algo}, e2ee={e2ee}, ohttp={ohttp}",
+            "integrated {}: {}, {signing_algo}, e2ee={e2ee}, version={e2ee_version:?}, ohttp={ohttp}",
             model.provider, model.id
         );
         tokio::time::timeout(
             Duration::from_secs(180),
-            verify_chat(model, e2ee, signing_algo, ohttp, index == 0),
+            verify_chat(model, e2ee, signing_algo, ohttp, e2ee_version, index == 0),
         )
         .await??;
     }
+
     Ok(())
 }
 
@@ -66,32 +87,38 @@ async fn verify_chat(
     e2ee: bool,
     signing_algo: SigningAlgo,
     ohttp: bool,
+    e2ee_version: E2eeVersion,
     primary: bool,
 ) -> Result<(), Box<dyn Error>> {
     let client = InferenceClient::with_options(InferenceClientOptions {
         api_key: Some(required_env("NEARAI_API_KEY")?),
         base_url: required_env("NEARAI_BASE_URL")?,
         e2ee,
+        e2ee_version,
         signing_algo,
         ohttp,
         ..Default::default()
     })?;
+
     // Cover explicit preflight as well as automatic preflight on the first Chat.
     let preflight = if e2ee {
         None
     } else {
         Some(client.verify(&model.id).await?)
     };
+
     for stream in [false, true] {
         if model.provider == "chutes" && stream {
             continue;
         }
+
         let body = json!({
             "model": model.id,
             "messages": [{"role": "user", "content": "Reply with the single word OK."}],
             "max_completion_tokens": 1024,
             "stream": stream,
         });
+
         let response = if stream {
             let response = client.send(client.chat_request(body)?).await?;
             assert!(
@@ -103,10 +130,14 @@ async fn verify_chat(
         } else {
             serde_json::to_vec(&client.chat_completions(body).await?)?
         };
+
         let id = read_completion_id(&response, stream)?;
         let receipt = verify_receipt_with_retry(&client, &id).await?;
+
         assert_eq!(receipt.signature.signer.signing_algo, signing_algo);
-        if primary && e2ee && signing_algo == SigningAlgo::Ed25519 && !ohttp {
+        if e2ee_version == E2eeVersion::V4
+            || (primary && e2ee && signing_algo == SigningAlgo::Ed25519 && !ohttp)
+        {
             assert_eq!(
                 receipt.signature_kind(),
                 CompletionSignatureKind::ProviderTee
@@ -114,6 +145,7 @@ async fn verify_chat(
         } else if model.provider != "near" {
             assert_eq!(receipt.signature_kind(), CompletionSignatureKind::Gateway);
         }
+
         let cached_receipt = client.verify_response(&id).await?;
         assert_eq!(
             cached_receipt.signature.signature,
@@ -121,6 +153,7 @@ async fn verify_chat(
         );
 
         let verified = client.verify(&model.id).await?;
+
         assert!(matches!(
             verified.gateway.tls_binding,
             GatewayTlsBinding::Attested { .. }
@@ -170,10 +203,11 @@ async fn verify_chat(
             assert!(receipt.attestations.is_empty());
         }
         println!(
-            "integrated {signing_algo}, e2ee={e2ee}, ohttp={ohttp}, stream={stream}: verified {:?} receipt",
+            "integrated {signing_algo}, e2ee={e2ee}, version={e2ee_version:?}, ohttp={ohttp}, stream={stream}: verified {:?} receipt",
             receipt.signature_kind()
         );
     }
+
     Ok(())
 }
 
