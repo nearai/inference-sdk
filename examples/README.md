@@ -7,29 +7,14 @@ after the stream finishes; verification failures exit with an error.
 
 ## Configuration
 
-All four languages use the same environment variables:
+For Gateway examples, use your NEAR AI Cloud API key. For Direct examples,
+use an API key accepted by the model endpoint.
 
-| Variable | Meaning and default |
-| --- | --- |
-| `NEARAI_API_KEY` | Required credential for the selected endpoint |
-| `NEARAI_BASE_URL` | Gateway: `https://cloud-api.near.ai/v1/`; direct: `https://glm-5-3-flash.completions.near.ai/v1/` |
-| `NEARAI_MODEL` | Chat/Responses: `z-ai/glm-5.3-flash`; Messages: `anthropic/claude-haiku-4-5`; required for System One |
-| `NEARAI_SIGNING_ALGO` | `ed25519` (default) or `ecdsa`, used for evidence and receipts, and for Chat E2EE |
-| `NEARAI_OHTTP` | `true` enables OHTTP for integrated Chat, Responses, and Messages clients; requires Ed25519 |
-| `NEARAI_EXPECT_SIGNATURE_KIND` | System One: `gateway` (default) or `provider_tee`; the latter requires verified model evidence |
-| `NEARAI_IMAGE_PATH` | Optional PNG file path for the native System One image/Box example |
+```sh
+export NEARAI_API_KEY="your-api-key"
+```
 
-Choose a model available in the selected endpoint's catalog. Chat client examples
-and the standalone Gateway Chat examples explicitly enable field-level E2EE;
-use a NEAR TEE model for those examples. Responses, Messages, and System One keep
-E2EE disabled. OHTTP is independent of E2EE and requires signed key configuration
-and an `/ohttp` endpoint. System One uses neither E2EE nor OHTTP.
-
-Runnable examples make one explicit receipt-verification call and propagate failure.
-Native clients and official SDK adapters disable automatic inference retries.
-
-Bare Gateway Chat examples verify the response with the model key selected for the
-request, then show how many verified reports share the response signer.
+Set `NEARAI_MODEL` to override an example's default model.
 
 ## Entry points
 
@@ -58,28 +43,19 @@ underscores in place of hyphens.
 | Direct Chat, standalone verification | `node direct/chat-completions-bare.ts` | `uv run python -m direct.chat_completions_bare` | `cargo run --bin direct-chat-completions-bare` | `go run ./direct/chat-completions-bare` |
 | Direct Chat, official OpenAI SDK | `node direct/chat-completions-with-openai-sdk.ts` | `uv run python -m direct.chat_completions_with_openai_sdk` | — | `go run ./direct/chat-completions-with-openai-sdk` |
 
-A dash means the vendor has no official SDK for that language. Official SDK
-examples share the inference client's verified transport and verify receipts
-through that same owner. OpenAI uses the `/v1/` base URL; Anthropic and TypeSafe examples
-derive their API root from it. System One examples disable compression and inference
-retries, and use `X-Generation-Id` as the receipt ID. Native and official examples ask
-the same billing, team, and urgency questions by default and print answers after
-verification.
+For System One, set `NEARAI_MODEL` to your System One model ID.
 
 ### System One images
 
-The native System One examples in all four languages can locate the main object
-in a PNG. Select a Box-capable model from your Gateway's catalog, such as Jev 1.14,
-and set the image path before running the native System One command above:
+To locate the main object in a PNG, choose a model that supports Box questions
+and set the image path before running the native System One example.
 
 ```sh
 export NEARAI_MODEL=typesafe/jev-1.14
 export NEARAI_IMAGE_PATH=/absolute/path/to/photo.png
 ```
 
-The example sends an `image_url` JSON part and a `box` question, then prints the
-coordinates and confidence after verifying the receipt. Unset `NEARAI_IMAGE_PATH`
-to run the text example.
+Unset `NEARAI_IMAGE_PATH` to run the text example again.
 
 ### JavaScript setup
 
@@ -93,10 +69,7 @@ cd examples/example-js
 node gateway/chat-completions.ts
 ```
 
-Use `pnpm start:<entry-name>` for Gateway examples, such as
-`pnpm start:chat-completions-with-openai-sdk`, and `start:direct-<entry-name>`
-for direct examples. Existing `start:client`, `start:bare`,
-`start:client-openai-sdk`, and existing direct aliases remain available.
+Package scripts are also available, such as `pnpm start:chat-completions`.
 
 ### Python setup
 
@@ -122,9 +95,6 @@ cd examples/example-rs
 cargo run --locked --bin gateway-chat-completions
 ```
 
-`cargo run` and `cargo run --bin client` remain aliases for Gateway standalone
-and integrated Chat. The Rust client exposes its reqwest transport directly.
-
 ### Go setup
 
 Requires Go 1.27.0+. The SDK embeds the DCAP verifier. The example module
@@ -132,12 +102,11 @@ replaces the SDK dependency with the sibling source.
 
 ```sh
 cd examples/example-go
-go run ./gateway/chat-completions-with-openai-sdk
+go run ./gateway/chat-completions
 ```
 
-`go run .` remains an alias for the official OpenAI Gateway example. See the
-[Go example guide](example-go/README.md). Replace local path/link dependencies
-with released package versions when copying examples out of this repository.
+Replace local path dependencies with released packages when copying an example
+out of this repository.
 
 ## Shared helpers and tests
 
@@ -156,13 +125,7 @@ integration tests are described in the [live E2E guide](../e2e/README.md).
 
 ## Direct endpoints
 
-Direct clients are experimental. Set `NEARAI_BASE_URL` and `NEARAI_API_KEY` for the model endpoint.
-
-Direct examples verify every returned model report and use standard HTTPS without
-attested TLS pinning. Integrated
-clients use E2EE and require response signatures from the selected model signer.
-Standalone direct examples send plaintext over HTTPS and verify exact response
-bytes against the matching attestation group.
-
-See the [live E2E guide](../e2e/README.md) to run the integration tests with your
-endpoint credentials and selected models.
+Set `NEARAI_BASE_URL` to the model endpoint. The native and OpenAI examples
+enable E2EE. The bare examples send plaintext prompts over standard HTTPS with
+attested TLS pinning disabled. They verify the model reports before sending and
+the response signature afterward.

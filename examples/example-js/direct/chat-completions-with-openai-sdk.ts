@@ -1,4 +1,3 @@
-import type { SigningAlgo } from '@nearai/inference-sdk/node';
 import { DirectInferenceClient } from '@nearai/inference-sdk/node';
 // Experimental direct-endpoint example. Use the Gateway examples for production.
 import OpenAI from 'openai';
@@ -7,8 +6,6 @@ import { transportOptions } from '../utils/transport-options.ts';
 const BASE_URL =
   process.env.NEARAI_BASE_URL ?? 'https://glm-5-3-flash.completions.near.ai/v1';
 const MODEL = process.env.NEARAI_MODEL ?? 'z-ai/glm-5.3-flash';
-const SIGNING_ALGO = (process.env.NEARAI_SIGNING_ALGO ??
-  'ed25519') as SigningAlgo;
 
 async function main(): Promise<void> {
   const apiKey = process.env.NEARAI_API_KEY;
@@ -19,7 +16,7 @@ async function main(): Promise<void> {
   const directClient = new DirectInferenceClient({
     baseUrl: BASE_URL,
     apiKey,
-    ...transportOptions(SIGNING_ALGO),
+    ...transportOptions(),
     e2ee: true,
   });
 

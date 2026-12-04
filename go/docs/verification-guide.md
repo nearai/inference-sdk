@@ -3,7 +3,7 @@
 Use the Go SDK to verify deployments before sending a prompt and explicitly
 verify response signatures after receiving a completion. This guide covers
 Gateway clients, the official OpenAI Go client, streaming, policies, encryption,
-and experimental direct endpoints. See the [API reference](./api-reference.md)
+and response verification. See the [API reference](./api-reference.md)
 for signatures, options, and result fields.
 
 ## Install
@@ -11,7 +11,7 @@ for signatures, options, and result fields.
 Requires Go 1.27.0 or later. In your Go module:
 
 ```sh
-go get github.com/nearai/inference-sdk/go@v0.1.0
+go get github.com/nearai/inference-sdk/go
 ```
 
 Set `NEARAI_API_KEY` for the examples below. The SDK itself takes credentials
@@ -20,12 +20,9 @@ supported attestation and encryption keys.
 
 ## Send and verify a completion
 
-The client first verifies Gateway evidence without authentication headers, including
-the OHTTP key configuration when OHTTP is enabled. It then uses configured
-authentication to fetch metadata and model reports before sending Chat.
-`VerifyResponse` then verifies the exact request and response bytes against the
-evidence captured before transmission. This example enables E2EE and prints the
-response only after its receipt verifies.
+The Gateway client verifies Gateway evidence and every returned model report
+before inference. This example enables E2EE and verifies the response before
+printing it.
 
 ```go
 package main
@@ -91,9 +88,7 @@ func run() error {
 }
 ```
 
-Gateway E2EE defaults to off; use `E2EE: true` to enable it. A successful deployment
-check does not verify a future response. Always call `VerifyResponse` explicitly
-when your application requires a verified receipt.
+E2EE defaults to `false`; set `E2EE: true` to enable it.
 
 ## Verify a deployment before Chat
 
@@ -105,15 +100,17 @@ if err != nil {
 	return err
 }
 fmt.Println("Verified at:", evidence.VerifiedAt)
-for _, modelAttestation := range evidence.Models {
-	fmt.Println(modelAttestation.ModelName, modelAttestation.TCBStatus)
+for i, modelAttestation := range evidence.Models {
+	fmt.Printf("Report %d TCB: %s\n", i+1, modelAttestation.TCBStatus)
 }
 ```
 
-`Verify` returns Gateway evidence and every verified model report for a supported provider.
+`Verify` returns the verified Gateway, all model reports, and the verification
+time. Models without model attestation use Gateway-only verification.
+E2EE and model deployment policies require model attestation.
+
 Use `client.VerifyWithOptions(ctx, model, nearai.VerifyOptions{ForceRefresh: true})` to refresh one model before expiry.
-Other requests can use the current session while it is valid. A successful refresh starts a new cache lifetime.
-Gateway-only models use Gateway verification. E2EE and model deployment policies require model evidence.
+Other requests can use the current session until it expires or a successful refresh replaces it.
 
 ## Use the official OpenAI Go client
 
@@ -173,9 +170,8 @@ Completions and Gateway [Responses creation](#responses-api); use
 
 ## Streaming
 
-Add `"strings"` to the imports above for the streaming example. Consume every
-chunk, check the stream error, close the stream, and then verify its completion ID. This example buffers display text
-until signature verification succeeds:
+Add `"strings"` to the imports above. Iterate the Chat stream, check
+`stream.Err()`, close it, and verify the completion ID before displaying the text.
 
 ```go
 func streamCompletion(ctx context.Context, client *nearai.InferenceClient, apiKey, model string) error {
@@ -223,10 +219,7 @@ func streamCompletion(ctx context.Context, client *nearai.InferenceClient, apiKe
 }
 ```
 
-You can display chunks immediately, but that output is not signature-verified
-until `VerifyResponse` succeeds. Close abandoned streams to cancel their requests.
-Incomplete or failed bodies cannot be verified later. With raw `net/http`, consume
-the response body through EOF and close it; SSE events may span multiple reads.
+With raw `net/http`, you can close the body after `[DONE]` or EOF and verify the completion ID.
 
 ## Verify System One decisions
 
@@ -234,34 +227,17 @@ Create a Gateway client with E2EE and OHTTP disabled. Send structured questions
 with `client.CreateSystemOne(ctx, request)`, then call
 `client.VerifyResponse(ctx, result.DecisionID)` before using `result.Data.Answers`.
 
-Self-hosted models use `x-model-pub-key` routing and verify the response against
-the selected model signer, as Chat does. The endpoint must support this routing.
-External models use Gateway signatures.
-
-The [API reference](./api-reference.md#system-one-decisions) describes request
+The [API reference](./api-reference.md#system-one) describes request
 and result types. To try a complete application, run the
 [decision example](../../examples/example-go/gateway/systemone/main.go).
 
 ## Messages API
 
-The Gateway client supports `POST /v1/messages` with attestation preflight,
-TLS binding where available, and optional OHTTP (Ed25519). Requests preserve
-Anthropic system/content blocks, tools, tool results, and other JSON fields;
-available features depend on the Gateway and model. `anthropic-version` and
-`anthropic-beta` headers are preserved. The built-in interface defaults to
-`anthropic-version: 2023-06-01`.
+Gateway clients support Messages creation as JSON or SSE. Leave model E2EE
+disabled. OHTTP is available with Ed25519.
 
-Verify the top-level message `id` after JSON consumption, or
-`message_start.message.id` after consuming the complete SSE stream through
-`message_stop`. Tool-use IDs and the billing `Inference-Id` header are separate.
-Verification uses the original request and response bytes and requires a
-`gateway` receipt. This authenticates the Gateway's observation, not external
-Anthropic model execution inside a TEE. Failed, incomplete, and cancelled streams
-cannot yield a verified complete response. If receipt lookup is temporarily
-unavailable, retry verification without sending inference again.
-
-Messages field-level E2EE and Direct clients are rejected before network I/O,
-matching the server's supported contract. Only Messages creation is supported.
+Verify the message `id` for JSON responses. For streams, verify
+`message_start.message.id` after `message_stop`. Messages use Gateway receipts.
 
 ```go
 raw, err := client.CreateMessage(ctx, map[string]any{
@@ -276,7 +252,7 @@ _, err = client.VerifyResponse(ctx, message.ID)
 ```
 
 For streaming, POST to `client.BaseURL()+"messages"` through `client.HTTPClient()`
-with `"stream": true`. Consume and close the body before verification. Configure
+with `"stream": true`. Close the body after `message_stop`. Configure
 custom Anthropic headers on the request or in `ClientOptions.Headers`.
 See the [native example](../../examples/example-go/gateway/messages/main.go).
 
@@ -289,25 +265,11 @@ covers JSON and streaming, then verifies each response before printing it.
 
 ## Responses API
 
-The Gateway client supports `POST /v1/responses` with the same authentication,
-attestation preflight, TLS settings, and optional OHTTP as Chat. It preserves
-input items, function tools, reasoning fields, and output events. The SDK forwards
-`store: false` unchanged; stateless behavior is provided by the server. For
-client-managed context, replay function calls with their matching outputs in
-subsequent requests. Available features depend on the server and model.
+Gateway clients support Responses creation as JSON or SSE. Leave model E2EE
+disabled. OHTTP is available with Ed25519.
 
-Responses receipts must have `signature_kind: gateway`: they authenticate the
-Gateway's exact request/response bytes, not a model signature over the final
-Responses object. Receipt persistence is best-effort. A successful inference can
-still have an unavailable receipt; retry receipt lookup when appropriate without
-repeating inference. For streams, verify `event.response.id` after reading to EOF
-or closing at a terminal event.
-
-Field-level E2EE and Direct Responses are rejected before network I/O. OHTTP is
-supported with Ed25519. Provider `reasoning.encrypted_content` is passed through
-as opaque data and is separate from NEAR field encryption. Only creation is
-supported; response retrieval, cancellation, deletion, and history endpoints are
-outside this transport.
+Verify the response `id` for JSON responses. For streams, verify
+`event.response.id` after a terminal event or EOF. Responses use Gateway receipts.
 
 ```go
 body, err := client.CreateResponse(ctx, map[string]any{
@@ -344,9 +306,7 @@ options := nearai.InferenceOptions{
 }
 ```
 
-Pass `options` to `NewInferenceClient`. An explicitly empty status list rejects
-all statuses; nil selects the defaults. A valid quote does not automatically
-approve a particular application image or source revision.
+Pass these options to `NewInferenceClient`.
 
 Use `DeploymentPolicy` for model-aware admission. For example, this function
 checks every configured image repository against your application-owned build
@@ -371,7 +331,7 @@ func imagePolicy(
 Assign the returned callback to `options.DeploymentPolicy`. Supply nonempty
 policies keyed by image repository, specifying the trusted GitHub repository,
 workflow, and source constraints. Use `Commit` to pin reviewed source. See the
-[image provenance API](./api-reference.md#image-provenance-api) for policy configuration.
+[image provenance API](./api-reference.md#image-build-provenance) for policy configuration.
 The `imagePolicy` helper applies only to `options.DeploymentPolicy`, which runs
 for model deployments. Gateway verification uses a callback without a model
 argument. Use a separate helper for `options.GatewayVerification.DeploymentVerifier`:
@@ -389,11 +349,7 @@ func gatewayImagePolicy(
 }
 ```
 
-Configure the two callbacks with separate model and Gateway image policies.
-`DeploymentPolicy` is not applied to Gateway evidence.
-
-Custom quote, GPU, and deployment verifiers are trusted application code. They
-must authenticate evidence, rather than merely parse it.
+Use separate callbacks for model and Gateway image policies.
 
 ## Images deployed by Compose Manager
 
@@ -417,14 +373,13 @@ check := func(ctx context.Context, deployment nearai.MeasuredDeployment) error {
             },
         })
 }
-// Gateway and Direct: ModelVerification: nearai.VerificationOptions{DeploymentVerifier: check}
+// Gateway: ModelVerification: nearai.VerificationOptions{DeploymentVerifier: check}
 ```
 
-The policy runs for every model report and requires Compose Manager evidence in
-each one. Pin source commits or refs according to your release policy. The evidence
-covers recorded deployment actions and image builds. Current runtime state
-requires separate evidence. See the [API reference](./api-reference.md#compose-manager-deployment-provenance)
-for file selection and GitHub access.
+This checks container image builds recorded by Compose Manager. Set source
+commit or ref pins to restrict accepted builds. See the
+[API reference](./api-reference.md#image-build-provenance) for file
+selection and GitHub access options.
 
 ## Configure attestation service URLs
 
@@ -454,63 +409,17 @@ from NVIDIA; set `JWKSURL` separately to use another trusted key source.
 
 ## Encryption and TLS binding
 
-Enable `E2EE: true` to encrypt supported content fields to an attested model key.
-Both suites send `X-Encryption-Version: 3`. Each encrypted request field
-authenticates the fresh reply public key and a fixed field label through AEAD
-associated data.
+With `E2EE: true`, Chat uses v3 to encrypt selected fields for the attested model.
+On endpoints that support v4, set `E2EEVersion: nearai.E2EEVersion4` to encrypt the full request and
+response payloads. The model name and stream flag remain visible for routing.
+[Wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
 
-V3 applies encryption to supported content when present, including tool calls
-and logprob tokens/bytes, independently of `X-Encrypt-All-Fields`. Required
-fields follow the Chat Completions API schema. Protected response containers must
-have the expected types, and protected values must decrypt successfully. Partial
-tool-call deltas are supported.
-Model IDs, roles, tool-call IDs, and other protocol metadata remain visible.
+Enable `OHTTP: true` to encrypt encapsulated requests and responses to the Gateway. `Authorization` and configured forwarded headers remain on
+the outer HTTP request. OHTTP requires Ed25519 and can be combined with E2EE. See the
+[encryption reference](./api-reference.md#encryption-and-transport) for standalone transport helpers.
 
-V3 requires support in the model proxy and any gateway on the request path.
-The SDK does not downgrade on failure. See the
-[wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
-for AAD encoding, ciphertext format, and field validation.
-
-Enable `OHTTP: true` independently to encrypt the inner Chat HTTP exchange to
-the Gateway; it requires Ed25519 and can be combined with E2EE. Authorization
-remains visible to the receiving endpoint. See the
-[encryption reference](./api-reference.md#encryption) for exact field coverage.
-
-Gateway clients bind TLS to the attested Gateway identity before sending prompts
-and subsequent evidence/signature requests. Keep normal TLS validation enabled.
-`DisableTLSBinding: true` opts out of this attested identity check for an
-application proxy; consider that changed trust boundary before using it.
-
-## Experimental direct endpoints
-
-Direct clients require an explicit model endpoint URL. E2EE is disabled by
-default; this example enables it:
-
-```go
-client, err := nearai.NewDirectInferenceClient(nearai.DirectInferenceOptions{
-	InferenceOptions: nearai.InferenceOptions{
-		ClientOptions: nearai.ClientOptions{
-			APIKey:  apiKey,
-			BaseURL: directBaseURL,
-		},
-		E2EE: true,
-	},
-})
-if err != nil {
-	return err
-}
-defer client.Close()
-```
-
-The Chat, OpenAI adapter, streaming, and `VerifyResponse` APIs are the same.
-Use `E2EE` to configure encryption; `DisableE2EE` is deprecated.
-
-Direct uses standard HTTPS. The inference request can reach a different instance
-from the one verified during preflight. With E2EE disabled, that instance receives
-the plaintext prompt.
-
-Direct response results include all matching deployments in `Attestations` and
-leave `Attestation` nil.
+Gateway requests use attested TLS pinning by default. For an application proxy,
+set `DisableTLSBinding: true`.
 
 ## Manual verification
 
@@ -524,9 +433,8 @@ For applications that own HTTP requests, use the standalone APIs in this order:
 1. Create an `AttestationClient` and fetch Gateway evidence with a fresh binding.
 2. Authenticate the report with `VerifyGatewayAttestation`.
 3. Build a pinned transport with `NewPinnedTransport` using the verified Gateway
-   fingerprint. Rebuild the attestation client with that transport before fetching
-   model evidence or signatures; creating a pinned transport does not modify the
-   original client. Use the pinned HTTP client for Chat as well.
+   fingerprint. Use the pinned HTTP client for Chat and as `ClientOptions.HTTPClient`
+   when fetching model evidence or signatures.
 4. Fetch model evidence and verify every returned report with
    `VerifyModelAttestation`, applying your deployment policy.
 5. If encrypting manually, pass a verified model key to `PrepareE2EEChatRequest`.
@@ -592,27 +500,28 @@ func manualPreflight(ctx context.Context, opts nearai.ClientOptions, model strin
 This preflight demonstrates transport setup; the bare examples include Chat,
 encryption, response signatures, and application deployment policies.
 
-Fetching evidence and decrypting output alone do not verify a receipt. Do not
-reserialize JSON for signature checking. For direct endpoints, use the direct
-attestation client and plural direct verification helpers. The
-[bare examples](../../examples/example-go/README.md) implement the full flows,
-including streaming and exact ciphertext retention.
+Keep the exact encrypted request and response bytes for signature verification.
+See the [bare examples](../../examples/example-go/README.md) for the complete flow.
 
-A `provider_tee` receipt authenticates the model signer's exact bytes and canonical
-model ID. A `gateway` receipt authenticates the Gateway's exact client-visible
-bytes. Neither by itself proves a complete chain through intermediary rewrites.
+`provider_tee` receipts verify a model signature; `gateway` receipts verify a
+Gateway signature over the request and response bytes.
 
 ## Retention and lifecycle
 
-Reuse a client across requests and close it when your application shuts down.
-Close every response body. `Close` cancels shared work and active requests;
-caller-supplied HTTP clients and transports remain caller-owned.
+Reuse the client across requests and close it when finished. Close each response body.
 
-Attestation reuse and response retention default to one hour. Set `AttestationTTL`
-or `ResponseTTL` to a duration pointer to customize them. Pointer-to-zero disables
-the corresponding cache; disabling response retention prevents later receipt
-verification. Expired receipts cannot be verified. See
-[client lifecycle](./api-reference.md#clients-and-lifecycle) for retention behavior.
+Set `AttestationTTL` to control deployment verification reuse; a pointer to zero
+verifies every request. Verify responses before `ResponseTTL` expires.
+Both default to one hour.
+
+## Experimental direct endpoints
+
+The experimental Direct client sends Chat requests to the configured model
+endpoint. It verifies every supplied model report before inference. E2EE is off
+by default. Enable it to encrypt the prompt with a verified model key. A receipt
+must match the selected model signer and includes all matching reports.
+
+[Native Chat example](../../examples/example-go/direct/chat-completions/main.go) · [Standalone verification example](../../examples/example-go/direct/chat-completions-bare/main.go)
 
 ## Signature lookup access and retries
 
@@ -641,8 +550,7 @@ available. Do not repeat inference to recover a missing receipt.
 Use the original workspace's credentials for later retrieval, including after
 switching workspaces. Historical signatures without recorded ownership may remain
 unavailable regardless of retries. Already retrieved signatures can still be
-verified locally with the corresponding bytes and attestation evidence. These
-Gateway access rules do not change the Direct endpoint's authentication policy.
+verified locally with the corresponding bytes and attestation evidence.
 
 ## Handle errors
 
@@ -660,7 +568,4 @@ func inspectError(err error) {
 }
 ```
 
-Retryable signature retrieval failures can be retried by calling `VerifyResponse`
-again while its receipt remains retained. Use bounded retries and a context
-deadline. Do not replay Chat just because a receipt fetch failed. Verification
-failures remain failures; the SDK never silently falls back to unverified Chat.
+If signature retrieval fails transiently, retry `VerifyResponse` for the existing completion.
