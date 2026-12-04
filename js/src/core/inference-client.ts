@@ -74,7 +74,7 @@ import {
 } from './e2ee-request';
 import { verifyOhttpKeyConfig } from './ohttp-attestation';
 import { createOhttpFetch } from './ohttp-fetch';
-import { sendSystemOne } from './systemone';
+import { captureSystemOne, parseSystemOneResponse } from './systemone';
 import { createSystemOne } from './legacy-systemone';
 
 // OpenAI's client requires an API key even when a compatible aggregator uses
@@ -866,7 +866,10 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       logLevel: 'off',
       fetch: async (_url, init) => {
         try {
-          return await this.fetch(systemOneUrl, init);
+          return await this.sendSystemOneRequest(
+            createRequest(systemOneUrl, init),
+            'decision',
+          );
         } catch (error) {
           if (isApiError(error) && error.failure.code === 'api.http_status') {
             return new Response(null, { status: error.failure.details.status });
@@ -898,9 +901,12 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     });
   }
 
-  protected override sendSystemOneRequest(request: Request): Promise<Response> {
+  protected override async sendSystemOneRequest(
+    request: Request,
+    mode: 'raw' | 'decision' = 'raw',
+  ): Promise<Response> {
     const generation = this.responseCacheGeneration;
-    return sendSystemOne({
+    const captured = await captureSystemOne({
       request,
       encryptionEnabled: this.e2eeEnabled || this.ohttpEnabled,
       headers: this.createCompletionHeaders(request.headers),
@@ -910,8 +916,11 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
           operation: this.startVerification(model),
           signal: request.signal,
         }),
-      registerResponse: (record) => this.registerResponse(record, generation),
     });
+    if (mode === 'decision')
+      parseSystemOneResponse(await captured.record.responseBody);
+    this.registerResponse(captured.record, generation);
+    return captured.response;
   }
 
   protected abstract fetchGatewayAttestation(): Promise<FetchedGatewayAttestation>;

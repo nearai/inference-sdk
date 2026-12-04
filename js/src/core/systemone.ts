@@ -3,6 +3,7 @@ import * as v from 'valibot';
 import {
   ChatCompletionRequestSchema,
   CompletionResponseIdSchema,
+  SystemOneResponseSchema,
 } from '../schemas';
 import type { VerifiedCompletionResult } from '../types/inference-client';
 import { ApiError, isApiError, isVerificationError } from '../utils/errors';
@@ -20,18 +21,17 @@ type SendSystemOneParams = {
   readonly getSession: (
     model: string,
   ) => Promise<InferenceSession<VerifiedCompletionResult>>;
-  readonly registerResponse: (
-    params: VerifyCapturedResponseParams<VerifiedCompletionResult>,
-  ) => void;
 };
 
-/** Send the decision once and let the official SDK parse the response. */
-export async function sendSystemOne(
-  params: SendSystemOneParams,
-): Promise<Response> {
-  const captured = await captureSystemOne(params);
-  params.registerResponse(captured.record);
-  return captured.response;
+export function parseSystemOneResponse(bytes: Uint8Array) {
+  try {
+    return v.parse(
+      SystemOneResponseSchema,
+      JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)),
+    );
+  } catch {
+    throw invalidResponse('System One response');
+  }
 }
 
 export async function captureSystemOne({
@@ -227,7 +227,7 @@ export function invalidInput(expected: string): ApiError {
   });
 }
 
-export function invalidResponse(path: string): ApiError {
+function invalidResponse(path: string): ApiError {
   return new ApiError({
     code: 'api.invalid_response',
     details: {

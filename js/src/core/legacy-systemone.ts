@@ -1,11 +1,8 @@
-import * as v from 'valibot';
-import { SystemOneResponseSchema } from '../schemas';
 import type { VerifiedCompletionResult } from '../types/inference-client';
 import type {
   SystemOneQuestions,
   SystemOneRequest,
   SystemOneRequestOptions,
-  SystemOneResponse,
   SystemOneResult,
 } from '../types/legacy-systemone';
 import type {
@@ -16,7 +13,7 @@ import type {
 import {
   captureSystemOne,
   invalidInput,
-  invalidResponse,
+  parseSystemOneResponse,
   setJsonBodyHeaders,
 } from './systemone';
 
@@ -66,21 +63,8 @@ export async function createSystemOne<
     encryptionEnabled,
     headers,
     getSession,
-    registerResponse,
   });
-  let data: SystemOneResponse;
-  try {
-    data = v.parse(
-      SystemOneResponseSchema,
-      JSON.parse(
-        new TextDecoder('utf-8', { fatal: true }).decode(
-          await captured.response.arrayBuffer(),
-        ),
-      ),
-    );
-  } catch {
-    throw invalidResponse('System One response');
-  }
+  const data = parseSystemOneResponse(await captured.record.responseBody);
   registerResponse(captured.record);
   return { data, decisionId: captured.record.id };
 }

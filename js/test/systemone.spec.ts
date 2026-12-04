@@ -60,6 +60,35 @@ describe('systemone decisions', () => {
     });
     expect(fixture.requests).toHaveLength(1);
   });
+  test.each([
+    {},
+    {
+      ...decisionResponse,
+      answers: { billing: { type: 'noul', noul: 'yes' } },
+    },
+  ])(
+    'rejects a malformed decision before recording its receipt',
+    async (response) => {
+      const fixture = decisionGateway({ response });
+      jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+      const client = new InferenceClient({
+        ...inferenceClientOptions(fixture.gateway),
+        e2ee: false,
+      });
+
+      await expect(client.systemOne(officialRequest)).rejects.toMatchObject({
+        failure: { code: 'api.invalid_response' },
+      });
+      await expect(
+        client.verifyResponse('decision-receipt'),
+      ).rejects.toMatchObject({
+        failure: { code: 'api.completion_not_found' },
+      });
+      expect(fixture.requests).toHaveLength(1);
+      expect(fixture.signaturePaths).toHaveLength(0);
+    },
+  );
+
   test('preserves null and zero token counts on System One decisions', async () => {
     const usage = { input_tokens: null, output_tokens: 0 };
     const fixture = decisionGateway({
