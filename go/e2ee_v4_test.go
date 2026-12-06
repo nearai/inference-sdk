@@ -323,7 +323,7 @@ func TestE2EEV4SharedVectorsAndRoundTrip(t *testing.T) {
 
 			// 4. Streaming SSE round-trip + malicious SSE + authenticated encrypted_abort
 			sseReq, _ := http.NewRequest("POST", "https://example.test/v1/chat/completions", strings.NewReader(`{"model":"test-model","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
-			preparedSSE, err := PrepareE2EEChatRequestWithVersion(sseReq, pubModel, E2EEVersion4)
+			preparedSSE, err := PrepareE2EEChatRequest(sseReq, pubModel)
 			if err != nil {
 				t.Fatalf("PrepareE2EEChatRequestWithVersion sse: %v", err)
 			}

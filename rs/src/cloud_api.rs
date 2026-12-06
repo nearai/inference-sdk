@@ -342,7 +342,6 @@ impl AttestationClient {
         };
         let response = http_client
             .get(url)
-            .timeout(std::time::Duration::from_secs(120))
             .headers(headers)
             .send()
             .await

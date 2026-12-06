@@ -25,7 +25,7 @@ func TestPinnedTransportRejectsPlainHTTP(t *testing.T) {
 	}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport}
-	res, err := client.Post(server.URL, "text/plain", strings.NewReader("private prompt"))
+	res, err := client.Get(server.URL)
 	if res != nil {
 		res.Body.Close()
 	}

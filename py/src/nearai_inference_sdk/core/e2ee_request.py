@@ -49,7 +49,7 @@ async def prepare_e2ee_chat_request(
     request: httpx.Request,
     model_key: E2eeModelKey,
     *,
-    version: E2eeVersion = 3,
+    version: E2eeVersion = 4,
 ) -> PreparedE2eeChatRequest:
     """Encrypt Chat requests for an already-verified key; perform no network I/O.
 
@@ -91,9 +91,7 @@ async def prepare_e2ee_chat_request(
         )
     )
     encrypted = encrypt_e2ee_chat_request(body, model_key, aad)
-    headers = httpx.Headers(request.headers)
-    for name in _REPLACED_BODY_HEADERS:
-        headers.pop(name, None)
+    headers = transformed_body_headers(request.headers)
     headers['content-type'] = 'application/json'
     remove_e2ee_headers(headers)
     headers['x-signing-algo'] = model_key.signing_algo
@@ -390,16 +388,19 @@ def remove_e2ee_headers(headers: httpx.Headers) -> None:
         headers.pop(name, None)
 
 
+def transformed_body_headers(headers: httpx.Headers) -> httpx.Headers:
+    result = httpx.Headers(headers)
+    for name in _REPLACED_BODY_HEADERS:
+        result.pop(name, None)
+    return result
+
+
 async def _decrypt_response(
     response: httpx.Response, client_key_pair: E2eeClientKeyPair
 ) -> httpx.Response:
     if not response.is_success:
         return response
-    headers = httpx.Headers(response.headers)
-    # Decryption invalidates body metadata and cache validators. HTTPX already
-    # decompresses source bytes, so the transformed body must not be decoded again.
-    for name in _REPLACED_BODY_HEADERS:
-        headers.pop(name, None)
+    headers = transformed_body_headers(response.headers)
     try:
         request = response.request
     except RuntimeError:

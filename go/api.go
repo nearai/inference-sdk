@@ -115,8 +115,6 @@ func readResponseBounded(res *http.Response, limit int64) ([]byte, error) {
 }
 
 func (c *AttestationClient) get(ctx context.Context, path string, q url.Values) ([]byte, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
 	req, e := http.NewRequestWithContext(ctx, "GET", c.endpoint(path, q), nil)
 	if e != nil {
 		return nil, "", e
@@ -433,7 +431,7 @@ func NewPinnedTransport(base *http.Transport, fingerprints ...string) (*http.Tra
 		return nil, failure("api.invalid_input", nil)
 	}
 	t := base.Clone()
-	// Proxy selection runs before dialing, including when a connection is reused.
+	// Transport selects the proxy for each request before dialing or reusing a connection.
 	proxy := t.Proxy
 	t.Proxy = func(req *http.Request) (*url.URL, error) {
 		if req.URL.Scheme != "https" {

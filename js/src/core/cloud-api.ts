@@ -392,11 +392,7 @@ export class CloudApiClient {
       requestHeaders: extraHeaders,
       authenticate,
     });
-    return new Request(url, {
-      headers,
-      redirect: 'error',
-      signal: AbortSignal.timeout(120_000),
-    });
+    return new Request(url, { headers, redirect: 'error' });
   }
 }
 

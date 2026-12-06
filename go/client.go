@@ -46,7 +46,7 @@ func (c *InferenceClient) CreateResponse(ctx context.Context, request any) (json
 }
 
 // CreateMessage sends an Anthropic Messages request and captures a Gateway receipt.
-// For streaming, send POST messages with HTTPClient and consume the full body.
+// For streaming, send POST messages with HTTPClient and read through message_stop.
 func (c *InferenceClient) CreateMessage(ctx context.Context, request any) (json.RawMessage, error) {
 	return c.createJSON(ctx, "messages", request)
 }

@@ -22,7 +22,7 @@ use std::{
 use tokio::sync::Mutex;
 
 pub type ByteStream = Pin<Box<dyn Stream<Item = Result<bytes::Bytes, InferenceError>> + Send>>;
-/// Consume the entire response body before verification.
+/// Read a stream through its terminal event or EOF before verifying the receipt.
 pub struct InferenceResponse {
     pub status: StatusCode,
     pub headers: HeaderMap,
@@ -403,30 +403,38 @@ impl InferenceClient {
             };
             let mut events = crate::sse::SseStream::new(mode);
             if streaming {
-                let mut terminal = Vec::new();
+                let is_v4 = enc_ctx.as_ref().is_some_and(|c| c.v4.is_some());
+                let mut terminal = None;
                 loop {
                     let chunk = source.next().await.transpose()?;
                     let eof = chunk.is_none();
                     let bytes = chunk.as_deref().unwrap_or_default();
                     wire.extend_from_slice(bytes);
-                    for record in decoder.push(bytes, eof) {
-                        let record = events.transform(record, enc_ctx.as_ref())?;
-                        if events.is_terminal() {
-                            // A caller can stop at the terminal event and immediately verify.
-                            terminal.extend(record);
-                        } else if !record.is_empty() {
+                    if terminal.is_none() {
+                        for record in decoder.push(bytes, eof) {
+                            let record = events.transform(record, enc_ctx.as_ref())?;
+                            if record.is_empty() {
+                                continue;
+                            }
+                            if events.is_terminal() {
+                                terminal = Some(record);
+                                break;
+                            }
                             yield bytes::Bytes::from(record);
                         }
                     }
-                    if eof { break; }
+                    if eof {
+                        break;
+                    }
                 }
-                let is_v4 = enc_ctx.as_ref().is_some_and(|c| c.v4.is_some());
-                if events.pending_done(is_v4) {
-                    terminal.extend_from_slice(b"data: [DONE]\n\n");
+                if is_v4 && events.is_terminal() {
+                    terminal = Some(b"data: [DONE]\n\n".to_vec());
                 }
                 let id = events.finish(is_v4)?;
                 owner.register(id, request_body, wire, session, gateway_only, generation).await?;
-                if !terminal.is_empty() { yield bytes::Bytes::from(terminal); }
+                if let Some(record) = terminal {
+                    yield bytes::Bytes::from(record);
+                }
             } else {
                 while let Some(chunk) = source.next().await {
                     wire.extend_from_slice(&chunk?);

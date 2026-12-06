@@ -791,8 +791,11 @@ func TestChatStreamReceipt(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				_, readErr := io.ReadAll(res.Body)
+				visible, readErr := io.ReadAll(res.Body)
 				res.Body.Close()
+				if bytes.Contains(visible, []byte("data: not-json")) {
+					t.Fatal("received an event after the terminal marker")
+				}
 				receipt, err := c.VerifyResponse(context.Background(), "chat-1")
 				if tc.valid {
 					if readErr != nil || err != nil || receipt.ID != "chat-1" || f.signatureCalls.Load() != 1 {

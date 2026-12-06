@@ -50,13 +50,17 @@ func liveModels(t *testing.T, endpoint string) []liveModel {
 type liveMode struct {
 	algo        nearai.SigningAlgo
 	e2ee, ohttp bool
+	version     nearai.E2EEVersion
 }
 
 func liveOpenAI(t *testing.T, mode liveMode) (*nearai.InferenceClient, openai.Client) {
 	t.Helper()
 	owner, err := nearai.NewInferenceClient(nearai.InferenceOptions{
 		ClientOptions: nearai.ClientOptions{APIKey: os.Getenv("NEARAI_API_KEY"), BaseURL: os.Getenv("NEARAI_BASE_URL")},
-		SigningAlgo:   mode.algo, E2EE: mode.e2ee, OHTTP: mode.ohttp,
+		SigningAlgo:   mode.algo,
+		E2EE:          mode.e2ee,
+		OHTTP:         mode.ohttp,
+		E2EEVersion:   mode.version,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -113,12 +117,18 @@ func assertLiveChatEvidence(t *testing.T, receipt nearai.VerifiedCompletionResul
 }
 func TestLiveOpenAIChat(t *testing.T) {
 	for _, model := range liveModels(t, "chat") {
-		modes := []liveMode{{nearai.Ed25519, false, false}}
+		modes := []liveMode{{algo: nearai.Ed25519}}
 		if model.Provider == "near" {
-			modes = append(modes, liveMode{nearai.Ed25519, true, false}, liveMode{nearai.ECDSA, true, false}, liveMode{nearai.Ed25519, true, true})
+			for _, version := range []nearai.E2EEVersion{nearai.E2EEVersion3, nearai.E2EEVersion4} {
+				modes = append(modes,
+					liveMode{algo: nearai.Ed25519, e2ee: true, version: version},
+					liveMode{algo: nearai.ECDSA, e2ee: true, version: version},
+					liveMode{algo: nearai.Ed25519, e2ee: true, ohttp: true, version: version},
+				)
+			}
 		}
 		for _, mode := range modes {
-			t.Run(fmt.Sprintf("%s/%s/e2ee=%t/ohttp=%t", model.ID, mode.algo, mode.e2ee, mode.ohttp), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/%s/e2ee=%t/ohttp=%t/v%d", model.ID, mode.algo, mode.e2ee, mode.ohttp, mode.version), func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 				defer cancel()
 				owner, client := liveOpenAI(t, mode)
@@ -143,6 +153,9 @@ func TestLiveOpenAIChat(t *testing.T) {
 					t.Fatal("expected complete JSON answer")
 				}
 				receipt := verifyLiveReceipt(t, ctx, owner, completion.ID, mode.algo, model.Provider != "near")
+				if mode.version == nearai.E2EEVersion4 && receipt.SignatureKind != "provider_tee" {
+					t.Fatal("expected model-signed E2EE v4 receipt")
+				}
 				assertLiveChatEvidence(t, receipt, preflight)
 				if model.Provider == "chutes" {
 					return
@@ -170,6 +183,9 @@ func TestLiveOpenAIChat(t *testing.T) {
 					t.Fatal("expected complete SSE answer")
 				}
 				receipt = verifyLiveReceipt(t, ctx, owner, id, mode.algo, model.Provider != "near")
+				if mode.version == nearai.E2EEVersion4 && receipt.SignatureKind != "provider_tee" {
+					t.Fatal("expected model-signed E2EE v4 receipt")
+				}
 				assertLiveChatEvidence(t, receipt, preflight)
 			})
 		}
@@ -181,7 +197,7 @@ func TestLiveOpenAIResponses(t *testing.T) {
 		t.Fatal("expected NEAR and external Responses models")
 	}
 	for _, model := range models {
-		for _, mode := range []liveMode{{nearai.Ed25519, false, false}, {nearai.ECDSA, false, false}, {nearai.Ed25519, false, true}} {
+		for _, mode := range []liveMode{{algo: nearai.Ed25519}, {algo: nearai.ECDSA}, {algo: nearai.Ed25519, ohttp: true}} {
 			t.Run(fmt.Sprintf("%s/%s/ohttp=%t", model.ID, mode.algo, mode.ohttp), func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 				defer cancel()

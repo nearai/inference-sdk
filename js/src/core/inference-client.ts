@@ -50,10 +50,10 @@ import {
 } from './cloud-api';
 import {
   decodeChatRequest,
-  isServerSentEventContentType,
   isServerSentEventResponse,
   prepareE2eeChatRequest,
   removeE2eeHeaders,
+  removeTransformedBodyHeaders,
 } from './e2ee-request';
 import { verifyOhttpKeyConfig } from './ohttp-attestation';
 import { createOhttpFetch } from './ohttp-fetch';
@@ -109,14 +109,11 @@ type CapturedSecureCompletion = {
   readonly response: Response;
   readonly protocol: CompletionProtocol;
   readonly session: InferenceSession;
-  readonly decryptJsonResponse?: PreparedE2eeChatRequest['decryptResponse'];
+  readonly decryptJsonResponse:
+    | PreparedE2eeChatRequest['decryptResponse']
+    | undefined;
   readonly requestBody: Promise<Uint8Array>;
-  readonly responseBody: Promise<Uint8Array>;
-};
-
-type CapturedResponseEntityBody = {
-  readonly response: Response;
-  readonly responseBody: Promise<Uint8Array>;
+  readonly wire: Uint8Array[] | undefined;
 };
 
 export type VerifyCapturedResponseParams = {
@@ -193,7 +190,7 @@ export abstract class InferenceClientBase {
       options.attestationCacheTimeToLiveMs ?? DEFAULT_CACHE_TIME_TO_LIVE_MS;
     this.e2eeEnabled = options.e2ee ?? false;
     const e2eeVersion =
-      options.e2eeVersion === undefined ? 3 : options.e2eeVersion;
+      options.e2eeVersion === undefined ? 4 : options.e2eeVersion;
     if (e2eeVersion !== 3 && e2eeVersion !== 4) {
       throw invalidInput({
         field: 'e2eeVersion',
@@ -317,10 +314,8 @@ export abstract class InferenceClientBase {
       input: request,
     });
     const requestBody = await completion.requestBody;
-    const responseBody = completion.responseBody;
-
     if (!completion.response.ok) return completion.response;
-    const register = (id: string) =>
+    const register = (id: string, responseBody: Promise<Uint8Array>) =>
       this.registerResponse(
         {
           id,
@@ -333,22 +328,24 @@ export abstract class InferenceClientBase {
       );
     const decryptJson = completion.decryptJsonResponse;
     if (!decryptJson) {
-      return registerCompletionResponse({
-        response: completion.response,
-        protocol: completion.protocol,
+      return captureCompletionResponse(
+        completion.response,
+        completion.protocol,
+        completion.wire,
         register,
-      });
-    }
-    const decrypted = await decryptJson(completion.response);
-    let decryptedId: string;
-    try {
-      decryptedId = parseCompletionId(
-        JSON.parse(await decrypted.clone().text()),
       );
+    }
+    const wire = new Uint8Array(await completion.response.arrayBuffer());
+    const decrypted = await decryptJson(
+      new Response(wire, completion.response),
+    );
+    let id: string;
+    try {
+      id = parseCompletionId(await decrypted.clone().json());
     } catch (cause) {
       throw invalidCompletionId(cause);
     }
-    register(decryptedId);
+    register(id, Promise.resolve(wire));
     return decrypted;
   };
 
@@ -491,21 +488,13 @@ export abstract class InferenceClientBase {
       wire = chunks;
       decryptResponse = undefined;
     }
-    const capturedResponse = captureResponseEntityBody(
-      response,
-      parsed.protocol,
-      wire,
-      wire !== undefined && this.e2eeVersion === 4,
-    );
     return {
-      response: capturedResponse.response,
+      response,
       protocol: parsed.protocol,
       session,
       requestBody,
-      responseBody: capturedResponse.responseBody,
-      ...(decryptResponse === undefined
-        ? {}
-        : { decryptJsonResponse: decryptResponse }),
+      wire,
+      decryptJsonResponse: decryptResponse,
     };
   }
 
@@ -844,12 +833,7 @@ export abstract class InferenceClientBase {
       // Evidence requests share the transport and cancellation owned by preflight.
       fetch: (input, init) => {
         signal.throwIfAborted();
-        const request = new Request(input, init);
-        return gatewayFetch(
-          new Request(request, {
-            signal: AbortSignal.any([signal, request.signal]),
-          }),
-        );
+        return gatewayFetch(new Request(input, { ...init, signal }));
       },
     });
 
@@ -1040,77 +1024,6 @@ function createRequest(
   }
 }
 
-type RegisterCompletionResponseParams = {
-  readonly response: Response;
-  readonly protocol: CompletionProtocol;
-  readonly register: (id: string) => void;
-};
-
-/** Register IDs before forwarding their bytes; streaming follows consumer backpressure. */
-function registerCompletionResponse({
-  response,
-  protocol,
-  register,
-}: RegisterCompletionResponseParams): Response {
-  if (response.body === null) return response;
-  const streaming = isServerSentEventResponse(response);
-  const decoder = new TextDecoder('utf-8', { fatal: !streaming });
-  let pending = '';
-  let registered = false;
-  const body = response.body.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        if (!registered) {
-          pending += decoder.decode(chunk, { stream: true });
-          if (streaming) {
-            // The optional LF after a blank CR cannot change the event or its ID.
-            const complete = takeCompleteSseRecords(pending, true);
-            pending = complete.pending;
-            for (const record of complete.records) {
-              if (
-                protocol !== 'messages' &&
-                getSseRecordData(record.value) === '[DONE]'
-              ) {
-                throw invalidCompletionId();
-              }
-              let id: string;
-              try {
-                id = getSseCompletionId(record.value, protocol);
-              } catch {
-                continue;
-              }
-              register(id);
-              registered = true;
-              pending = '';
-              break;
-            }
-          }
-        }
-        controller.enqueue(chunk);
-      },
-      flush() {
-        if (!registered) {
-          pending += decoder.decode();
-          let id: string;
-          try {
-            id = streaming
-              ? getSseCompletionId(pending, protocol)
-              : parseCompletionId(JSON.parse(pending));
-          } catch (cause) {
-            throw invalidCompletionId(cause);
-          }
-          register(id);
-        }
-      },
-    }),
-  );
-  return new Response(body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
-}
-
 function captureRequestEntityBody(request: Request): Promise<Uint8Array> {
   const body = request
     .clone()
@@ -1120,110 +1033,111 @@ function captureRequestEntityBody(request: Request): Promise<Uint8Array> {
   return body;
 }
 
-function captureResponseEntityBody(
+/** Capture full signed bytes while exposing SSE records only through the terminal event. */
+function captureCompletionResponse(
   response: Response,
   protocol: CompletionProtocol,
-  wire?: Uint8Array[],
-  skipWireSseValidation = false,
-): CapturedResponseEntityBody {
-  if (response.body === null) {
-    return {
-      response,
-      responseBody: Promise.resolve(new Uint8Array()),
-    };
-  }
-
-  let resolveBody: (body: Uint8Array) => void;
-  let rejectBody: (cause: unknown) => void;
+  wire: Uint8Array[] | undefined,
+  register: (id: string, body: Promise<Uint8Array>) => void,
+) {
+  if (!response.body) return response;
+  let resolveBody!: (body: Uint8Array) => void;
+  let rejectBody!: (reason: unknown) => void;
   const responseBody = new Promise<Uint8Array>((resolve, reject) => {
     resolveBody = resolve;
     rejectBody = reject;
   });
-  // Response verification is optional. Preserve a rejection for a caller that
-  // later awaits it without reporting an unhandled rejection in the meantime.
   void responseBody.catch(() => undefined);
 
-  const reader = response.body.getReader();
   const chunks = wire ?? [];
-  let settled = false;
-  const resolve = (): void => {
-    if (settled) return;
-    try {
-      const body = concatChunks(chunks);
-      if (
-        !skipWireSseValidation &&
-        response.ok &&
-        isServerSentEventResponse(response)
-      ) {
-        if (protocol === 'messages') validateMessageStream(body);
-        else validateOpenAiStream(body, protocol);
+  const streaming = isServerSentEventResponse(response);
+  const framing = new TextDecoder('latin1');
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let pending: Uint8Array = new Uint8Array();
+  let terminal: Uint8Array | undefined;
+  let id: string | undefined;
+  function frame(
+    chunk: Uint8Array,
+    eof: boolean,
+    controller: TransformStreamDefaultController<Uint8Array>,
+  ) {
+    if (terminal) return;
+    const bytes = pending.length ? concatChunks([pending, chunk]) : chunk;
+    const { records, pending: rest } = takeCompleteSseRecords(
+      framing.decode(bytes),
+      eof,
+    );
+    let offset = 0;
+    for (const { value, separator } of eof && rest
+      ? [...records, { value: rest, separator: '' }]
+      : records) {
+      const end = offset + value.length + separator.length;
+      const record = bytes.subarray(offset, end);
+      offset = end;
+      let observed: ReturnType<typeof observeReceiptEvent>;
+      try {
+        const text = decoder.decode(record, { stream: separator !== '' });
+        observed = observeReceiptEvent(protocol, text, separator !== '', id);
+      } catch (cause) {
+        // Preserve upstream error events for native SDKs while rejecting their receipt.
+        rejectBody(isApiError(cause) ? cause : invalidCompletionId(cause));
+        controller.enqueue(record);
+        continue;
       }
-      settled = true;
-      resolveBody(body);
-    } catch (cause) {
-      reject(cause);
+      if (observed.id !== undefined && id === undefined) {
+        register(observed.id, responseBody);
+        id = observed.id;
+      }
+      if (observed.terminal) {
+        if (id === undefined) throw invalidCompletionId();
+        terminal = record;
+        break;
+      }
+      controller.enqueue(record);
     }
-  };
-  const reject = (cause: unknown): void => {
-    if (settled) return;
-    settled = true;
-    rejectBody(cause);
-  };
-
-  let output: ReadableStreamDefaultController<Uint8Array> | undefined;
-  let reading = false;
-  const read = async (): Promise<void> => {
-    if (reading) return;
-    reading = true;
-    try {
-      do {
-        const next = await reader.read();
-        if (next.done) {
-          resolve();
-          output?.close();
-          return;
-        }
-        if (!wire) chunks.push(next.value.slice());
-        output?.enqueue(next.value);
-      } while (output === undefined && !settled);
-    } catch (cause) {
-      reject(cause);
-      output?.error(cause);
-    } finally {
-      reading = false;
-    }
-  };
-
-  const body = new ReadableStream<Uint8Array>({
-    start(controller) {
-      output = controller;
+    pending = terminal ? new Uint8Array() : bytes.subarray(offset);
+  }
+  const transform = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      if (!wire) chunks.push(chunk.slice());
+      if (streaming) frame(chunk, false, controller);
+      else controller.enqueue(chunk);
     },
-    pull: read,
-    async cancel(reason) {
-      output = undefined;
-      if (
-        hasSseCompletionSentinel({
-          chunks,
-          contentType: response.headers.get('content-type'),
-          protocol,
-        })
-      ) {
-        void read();
+    flush(controller) {
+      const bytes = concatChunks(chunks);
+      chunks.length = 0;
+      if (streaming) {
+        frame(new Uint8Array(), true, controller);
+        if (id === undefined) throw invalidCompletionId();
+        if (protocol === 'messages' && !terminal)
+          rejectBody(invalidCompletionId());
       } else {
-        reject(reason);
-        await reader.cancel(reason);
+        let jsonId: string;
+        try {
+          jsonId = parseCompletionId(JSON.parse(decoder.decode(bytes)));
+        } catch (cause) {
+          throw invalidCompletionId(cause);
+        }
+        register(jsonId, responseBody);
       }
+      resolveBody(bytes);
+      if (terminal) controller.enqueue(terminal);
     },
   });
-
-  return {
-    response: new Response(body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers: response.headers,
-    }),
-    responseBody,
-  };
+  void response.body
+    .pipeTo(transform.writable)
+    .catch((cause: unknown) =>
+      rejectBody(
+        cause ?? new DOMException('Response stream cancelled', 'AbortError'),
+      ),
+    );
+  const headers = new Headers(response.headers);
+  if (streaming) removeTransformedBodyHeaders(headers);
+  return new Response(transform.readable, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 function concatChunks(chunks: readonly Uint8Array[]): Uint8Array {
@@ -1237,159 +1151,53 @@ function concatChunks(chunks: readonly Uint8Array[]): Uint8Array {
   return body;
 }
 
-function getSseCompletionId(
-  text: string,
+function observeReceiptEvent(
   protocol: CompletionProtocol,
-): string {
-  const data = getSseRecordData(text);
-  let value: unknown;
-  try {
-    value = JSON.parse(data);
-  } catch (cause) {
-    throw invalidCompletionId(cause);
-  }
-  if (protocol === 'responses') {
-    value =
-      value !== null && typeof value === 'object' && 'response' in value
-        ? value.response
-        : undefined;
+  record: string,
+  complete: boolean,
+  previousId: string | undefined,
+): { id?: string; terminal?: boolean } {
+  const eventName = getSseEvent(record);
+  if (eventName === 'error' || (protocol === 'messages' && !complete))
+    throw invalidCompletionId();
+  const data = getSseRecordData(record);
+  if (!data) return {};
+  if (data === '[DONE]' && protocol !== 'messages') return { terminal: true };
+  const event: Record<string, unknown> = JSON.parse(data);
+  if (
+    !event ||
+    typeof event !== 'object' ||
+    Array.isArray(event) ||
+    event.type === 'error'
+  ) {
+    throw invalidCompletionId();
   }
   if (protocol === 'messages') {
-    value =
-      value !== null &&
-      typeof value === 'object' &&
-      'type' in value &&
-      value.type === 'message_start' &&
-      'message' in value
-        ? value.message
-        : undefined;
-  }
-  return parseCompletionId(value);
-}
-
-type HasSseCompletionSentinelParams = {
-  readonly chunks: readonly Uint8Array[];
-  readonly contentType: string | null;
-  readonly protocol: CompletionProtocol;
-};
-
-function hasSseCompletionSentinel({
-  chunks,
-  contentType,
-  protocol,
-}: HasSseCompletionSentinelParams): boolean {
-  if (!isServerSentEventContentType(contentType)) {
-    return false;
-  }
-  try {
-    const body = concatChunks(chunks);
-    if (protocol === 'messages') {
-      validateMessageStream(body);
-      return true;
-    }
-    return takeCompleteSseRecords(
-      new TextDecoder().decode(body),
-      true,
-    ).records.some(({ value }) => getSseRecordData(value) === '[DONE]');
-  } catch {
-    return false;
-  }
-}
-
-function validateOpenAiStream(
-  body: Uint8Array,
-  protocol: 'chat' | 'responses',
-): void {
-  // SSE delimiters are ASCII. A single-byte view keeps offsets into the signed body.
-  const framing = new TextDecoder('latin1').decode(body);
-  const { records, pending } = takeCompleteSseRecords(framing, true);
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let offset = 0;
-  let id: string | undefined;
-  for (const { value, separator } of [
-    ...records,
-    { value: pending, separator: '' },
-  ]) {
-    const end = offset + value.length + separator.length;
-    let record: string;
-    try {
-      record = decoder.decode(body.subarray(offset, end), {
-        stream: separator !== '',
-      });
-    } catch (cause) {
-      throw invalidCompletionId(cause);
-    }
-    offset = end;
-    const data = getSseRecordData(record);
-    if (getSseEvent(record) === 'error') throw invalidCompletionId();
-    if (data === '[DONE]') break;
-    if (data === '') continue;
-    let event: unknown;
-    try {
-      event = JSON.parse(data);
-    } catch (cause) {
-      throw invalidCompletionId(cause);
-    }
     if (
-      event === null ||
-      typeof event !== 'object' ||
-      Array.isArray(event) ||
-      'error' in event ||
-      ('type' in event && event.type === 'error')
-    )
-      throw invalidCompletionId();
-    // Responses nests the receipt ID. Top-level output item IDs are unrelated.
-    if (protocol === 'responses') {
-      if (!('response' in event)) continue;
-      event = event.response;
-    } else if (!('id' in event)) {
-      continue;
-    }
-    const candidate = parseCompletionId(event);
-    if (id !== undefined && id !== candidate) throw invalidCompletionId();
-    id = candidate;
-  }
-  if (id === undefined) throw invalidCompletionId();
-}
-
-/** EOF or a tool block alone cannot complete a signed Messages stream. */
-function validateMessageStream(body: Uint8Array): void {
-  let text: string;
-  try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(body);
-  } catch (cause) {
-    throw invalidCompletionId(cause);
-  }
-  const { records, pending } = takeCompleteSseRecords(text, true);
-  let id: string | undefined;
-  let stopped = false;
-  if (pending !== '') throw invalidCompletionId();
-  for (const record of records) {
-    const eventName = getSseEvent(record.value);
-    if (eventName === 'error') throw invalidCompletionId();
-    const data = getSseRecordData(record.value);
-    if (data === '') continue;
-    let event: { type?: unknown };
-    try {
-      event = JSON.parse(data);
-    } catch {
+      typeof event.type !== 'string' ||
+      !event.type ||
+      (eventName !== undefined && eventName !== event.type)
+    ) {
       throw invalidCompletionId();
     }
-    if (
-      typeof event?.type !== 'string' ||
-      event.type === '' ||
-      event.type === 'error' ||
-      stopped ||
-      (eventName !== undefined && eventName !== event?.type)
-    )
-      throw invalidCompletionId();
-    if (event?.type === 'message_start') {
-      if (id !== undefined) throw invalidCompletionId();
-      id = getSseCompletionId(record.value, 'messages');
-    }
-    if (event?.type === 'message_stop') stopped = true;
+    if (event.type === 'message_stop') return { terminal: true };
+    if (event.type !== 'message_start') return {};
+    if (previousId !== undefined) throw invalidCompletionId();
+    return { id: parseCompletionId(event.message) };
   }
-  if (id === undefined || !stopped) throw invalidCompletionId();
+  if ('error' in event) throw invalidCompletionId();
+  if (!((protocol === 'responses' ? 'response' : 'id') in event)) return {};
+  const id = parseCompletionId(
+    protocol === 'responses' ? event.response : event,
+  );
+  if (previousId !== undefined && id !== previousId)
+    throw invalidCompletionId();
+  const terminal =
+    protocol === 'responses' &&
+    (event.type === 'response.completed' ||
+      event.type === 'response.incomplete' ||
+      event.type === 'response.failed');
+  return { id, terminal };
 }
 
 function parseCompletionId(value: unknown): string {

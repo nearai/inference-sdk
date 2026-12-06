@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import type {
   AttestationClientOptions,
   CompletionSignature,
@@ -423,6 +424,33 @@ describe('AttestationClient', () => {
   });
 
   describe('model metadata', () => {
+    test.each([AttestationClient, NodeAttestationClient])(
+      'rejects evidence redirects with %p',
+      async (Client) => {
+        await using server = createServer((request, response) => {
+          if (request.url === '/model/model') {
+            response.writeHead(302, { location: '/redirected' }).end();
+          } else {
+            response.end(
+              JSON.stringify({
+                metadata: { providerType: 'vllm', attestationSupported: true },
+              }),
+            );
+          }
+        });
+        await new Promise<void>((resolve) =>
+          server.listen(0, '127.0.0.1', resolve),
+        );
+        const { port } = server.address() as AddressInfo;
+        const client = new Client({
+          baseUrl: `http://127.0.0.1:${port}`,
+        });
+        await expect(client.fetchModelMetadata('model')).rejects.toMatchObject({
+          failure: { code: 'api.transport_failed' },
+        });
+      },
+    );
+
     test.each([
       { providerType: 'vllm', attestationSupported: true },
       { providerType: 'vllm', attestationSupported: false },
@@ -1194,38 +1222,4 @@ describe('AttestationClient', () => {
       });
     });
   });
-});
-
-describe('evidence redirects', () => {
-  it.each([AttestationClient, NodeAttestationClient])(
-    'rejects redirects with %p',
-    async (Client) => {
-      const paths: string[] = [];
-      const server = createServer((request, response) => {
-        paths.push(request.url ?? '');
-        response.writeHead(302, { location: '/redirected' });
-        response.end();
-      });
-      await new Promise<void>((resolve) =>
-        server.listen(0, '127.0.0.1', resolve),
-      );
-      try {
-        const address = server.address();
-        if (address === null || typeof address === 'string')
-          throw new Error('missing port');
-        const client = new Client({
-          baseUrl: `http://127.0.0.1:${address.port}`,
-        });
-        await expect(client.fetchModelMetadata('model')).rejects.toMatchObject({
-          failure: { code: 'api.transport_failed' },
-        });
-        expect(paths).toEqual(['/model/model']);
-      } finally {
-        server.closeAllConnections();
-        await new Promise<void>((resolve, reject) =>
-          server.close((error) => (error ? reject(error) : resolve())),
-        );
-      }
-    },
-  );
 });

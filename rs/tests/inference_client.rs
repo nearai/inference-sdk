@@ -69,7 +69,9 @@ async fn chat_stream_receipt() {
                 .await;
             let receipt = client.verify_response("chat-1").await;
             if valid {
-                read.unwrap();
+                assert!(!String::from_utf8(read.unwrap())
+                    .unwrap()
+                    .contains("data: not-json"));
                 assert_eq!(receipt.unwrap().id, "chat-1");
                 assert_eq!(fixture.signatures.load(Ordering::SeqCst), 1);
             } else {
@@ -546,7 +548,6 @@ async fn streaming_retains_tail_and_does_not_verify_partial_responses() {
     );
     let terminal = response.body.next().await.unwrap().unwrap();
     assert!(terminal.starts_with(b"data: [DONE]"));
-    assert!(terminal.ends_with(b": tail\n\n"));
     drop(response);
     client.verify_response("chat-0").await.unwrap();
     let mut response = client

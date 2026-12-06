@@ -108,6 +108,7 @@ type VerifiedAttestationEvidence struct {
 
 type VerifiedModelAttestation struct {
 	VerifiedAttestationEvidence
+	// Report is the original decoded attestation for read-only inspection.
 	Report           *ModelAttestation
 	GPUEvidence      string
 	SigningPublicKey string
@@ -115,6 +116,7 @@ type VerifiedModelAttestation struct {
 
 type VerifiedGatewayAttestation struct {
 	VerifiedAttestationEvidence
+	// Report is the original decoded attestation for read-only inspection.
 	Report          *GatewayAttestation
 	SPKIFingerprint string
 }

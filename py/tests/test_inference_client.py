@@ -1048,7 +1048,7 @@ async def test_chat_stream_receipt(monkeypatch, gateway, ending, valid):
                 )
             )
             if valid:
-                await response.aread()
+                assert b'data: not-json' not in await response.aread()
                 assert (await client.verify_response('chat-1')).id == 'chat-1'
             else:
                 with pytest.raises(ApiError):
@@ -1111,7 +1111,7 @@ async def test_early_stream_close_is_not_a_verifiable_receipt(
 
 
 @pytest.mark.parametrize('adapter_name', ['http_client', 'httpx2_client'])
-async def test_done_finishes_chat_while_receipt_waits_for_trailing_wire_bytes(
+async def test_chat_finishes_after_capturing_the_signed_tail(
     monkeypatch, gateway, adapter_name
 ):
     gateway.tail_gate = asyncio.Event()
@@ -1129,14 +1129,13 @@ async def test_done_finishes_chat_while_receipt_waits_for_trailing_wire_bytes(
             model=MODEL, messages=MESSAGES, stream=True
         )
         try:
-            # OpenAI ends at [DONE]; receipt capture must continue independently.
-            async with asyncio.timeout(1):
-                chunks = [chunk async for chunk in stream]
-            verification = asyncio.create_task(client.verify_response(chunks[0].id))
+            first = await anext(stream)
+            finished = asyncio.create_task(anext(stream, None))
             await asyncio.sleep(0)
-            assert not verification.done()
+            assert not finished.done()
             gateway.tail_gate.set()
-            verified = await verification
+            assert await finished is None
+            verified = await client.verify_response(first.id)
             assert verified.signature_kind == 'provider_tee'
         finally:
             gateway.tail_gate.set()

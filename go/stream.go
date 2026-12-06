@@ -138,43 +138,34 @@ func (s *sseReader) Read(p []byte) (int, error) {
 			}
 			return 0, e
 		}
-		if s.terminal != nil && s.terminal() {
-			// Messages clients may stop reading at message_stop. Validate all
-			// remaining records and OHTTP frames before exposing that event.
-			for {
-				tail, _, err := s.readEvent()
-				if err == io.EOF {
-					break
-				}
+		if done || (s.terminal != nil && s.terminal()) {
+			s.ended = true
+			if s.strictTail {
+				// E2EE v4 requires its encrypted transport to end cleanly.
+				tail, err := io.ReadAll(s.reader)
 				if err != nil {
-					s.ended = true
+					return 0, err
+				}
+				if len(bytes.TrimSpace(tail)) != 0 {
+					return 0, failure("e2ee.decryption_failed", nil)
+				}
+			} else if s.finish != nil {
+				// Capture the entire body before returning the last event.
+				if _, err := io.Copy(io.Discard, s.reader); err != nil {
+					return 0, err
+				}
+			} else {
+				// Standalone decryption preserves bytes after the SSE sentinel.
+				tail, err := io.ReadAll(s.reader)
+				if err != nil {
 					return 0, err
 				}
 				record = append(record, tail...)
 			}
-			s.ended = true
 			if s.finish != nil {
 				if err := s.finish(); err != nil {
 					return 0, err
 				}
-			}
-		} else if done {
-			// Keep trailing bytes without interpreting more events, and
-			// authenticate the complete response before exposing completion.
-			var tail []byte
-			tail, e = io.ReadAll(s.reader)
-			if e == nil && s.strictTail && len(bytes.TrimSpace(tail)) > 0 {
-				e = failure("e2ee.decryption_failed", nil)
-			}
-			if e == nil && s.finish != nil {
-				e = s.finish()
-			}
-			s.ended = true
-			if e != nil {
-				return 0, e
-			}
-			if !s.strictTail {
-				record = append(record, tail...)
 			}
 		}
 		s.pending = record

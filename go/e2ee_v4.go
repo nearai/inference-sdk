@@ -290,10 +290,10 @@ func resolveV4EndpointPath(path string) (string, error) {
 // PrepareE2EEChatRequestWithVersion prepares a Chat Completions request using
 // the selected E2EE protocol version (E2EEVersion3 or E2EEVersion4).
 func PrepareE2EEChatRequestWithVersion(req *http.Request, key E2EEModelKey, version E2EEVersion) (*PreparedE2EEChatRequest, error) {
-	if version == 0 || version == E2EEVersion3 {
-		return PrepareE2EEChatRequest(req, key)
+	if version == E2EEVersion3 {
+		return prepareE2EEV3ChatRequest(req, key)
 	}
-	if version == E2EEVersion4 {
+	if version == 0 || version == E2EEVersion4 {
 		return PrepareE2EEV4Request(req, key, "/v1/chat/completions")
 	}
 	return nil, failure("api.invalid_input", nil)

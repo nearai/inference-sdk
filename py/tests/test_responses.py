@@ -221,10 +221,11 @@ async def test_responses_json_requires_an_id(monkeypatch):
 @pytest.mark.parametrize(
     'ending, valid',
     [
+        pytest.param(b'', True, id='normal-EOF'),
         pytest.param(
             b'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_fixture","status":"completed"}}\n\n',
             True,
-            id='completed-at-EOF',
+            id='completed-without-DONE',
         ),
         pytest.param(
             b'event: response.incomplete\ndata: {"type":"response.incomplete","response":{"id":"resp_fixture","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}\n\n',
@@ -256,16 +257,17 @@ async def test_responses_stream_identity_contract(monkeypatch, ending, valid):
     gateway.raw = (
         b'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_fixture","status":"in_progress"}}\n\n'
         + ending
+        + (b'data: tail\n\n\xff' if valid and ending else b'')
     )
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
-        response = await client.send(
-            httpx.Request(
-                'POST', BASE_URL + 'responses', json={'model': MODEL, 'input': 'Hi'}
-            )
-        )
         if valid:
-            assert await response.aread() == gateway.raw
+            async with await client.responses.create(
+                model=MODEL, input='Hi', stream=True
+            ) as stream:
+                async for event in stream:
+                    if event.type != 'response.created':
+                        break
             receipt = await client.verify_response('resp_fixture')
             assert receipt.signature_kind == 'gateway'
             assert receipt.signature.signed_text == (
@@ -274,6 +276,11 @@ async def test_responses_stream_identity_contract(monkeypatch, ending, valid):
             )
             assert gateway.signature_requests == 1
         else:
+            response = await client.send(
+                httpx.Request(
+                    'POST', BASE_URL + 'responses', json={'model': MODEL, 'input': 'Hi'}
+                )
+            )
             with pytest.raises(ApiError, match='api.invalid_response'):
                 await response.aread()
             with pytest.raises(ApiError):

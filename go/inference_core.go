@@ -477,7 +477,7 @@ func (c *InferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	capture := &captureReader{ReadCloser: source}
 	id := ""
 	failed := false
-	messageStarted, messageStopped := false, false
+	messageStarted, terminalEventSeen := false, false
 	observe := func(record []byte, data, event string, hasEvent bool) error {
 		if messages && (!completeSSERecord(record) || event == "error" || data == "[DONE]") {
 			return failure("api.invalid_response", nil)
@@ -501,11 +501,11 @@ func (c *InferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 			if messages {
 				kind, _ := obj["type"].(string)
-				if kind == "" || (hasEvent && event != kind) || messageStopped {
+				if kind == "" || (hasEvent && event != kind) {
 					return failure("api.invalid_response", nil)
 				}
 				if kind == "message_stop" {
-					messageStopped = true
+					terminalEventSeen = true
 				}
 				if kind == "message_start" {
 					if messageStarted {
@@ -524,6 +524,10 @@ func (c *InferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 				if !exists {
 					return nil
 				}
+				switch obj["type"] {
+				case "response.completed", "response.incomplete", "response.failed":
+					terminalEventSeen = true
+				}
 				obj, _ = response.(map[string]any)
 			} else if _, exists := obj["id"]; !exists {
 				return nil
@@ -537,14 +541,14 @@ func (c *InferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil
 	}
 	finish := func() error {
-		if failed || id == "" || (messages && !messageStopped) {
+		if failed || id == "" || (messages && !terminalEventSeen) {
 			return failure("api.invalid_response", nil)
 		}
 		return c.register(id, body, capture.body.Bytes(), s, gatewayOnly, generation)
 	}
 	events := &sseReader{
 		source: capture, reader: bufio.NewReader(capture), observe: observe,
-		terminal: func() bool { return messages && messageStopped },
+		terminal: func() bool { return terminalEventSeen },
 		finish:   finish,
 	}
 	if prepared != nil {

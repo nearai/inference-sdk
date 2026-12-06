@@ -22,7 +22,7 @@ export type E2eeModelKey = {
 export type PrepareE2eeChatRequestParams = {
   readonly request: Request;
   readonly modelKey: E2eeModelKey;
-  /** Protocol version to use (`3` for field-level E2EE, `4` for whole-body v4). Defaults to `3`. */
+  /** Protocol version to use (`3` for field-level E2EE, `4` for whole-body v4). Defaults to `4`. */
   readonly version?: E2eeVersion;
 };
 

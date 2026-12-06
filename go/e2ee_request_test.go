@@ -52,12 +52,12 @@ func TestE2EEChatFieldContract(t *testing.T) {
 			request.Header.Set("Authorization", "Bearer caller")
 			request.Header.Set("Content-Digest", "stale")
 			request.Header.Set("X-Encryption-Version", "stale")
-			prepared, err := PrepareE2EEChatRequest(request, E2EEModelKey{algo, modelKey.public})
+			prepared, err := PrepareE2EEChatRequestWithVersion(request, E2EEModelKey{algo, modelKey.public}, E2EEVersion3)
 			if err != nil {
 				t.Fatal(err)
 			}
 			otherRequest, _ := http.NewRequest("POST", request.URL.String(), strings.NewReader(input))
-			otherPrepared, err := PrepareE2EEChatRequest(otherRequest, E2EEModelKey{algo, modelKey.public})
+			otherPrepared, err := PrepareE2EEChatRequestWithVersion(otherRequest, E2EEModelKey{algo, modelKey.public}, E2EEVersion3)
 			if err != nil {
 				t.Fatal(err)
 			}

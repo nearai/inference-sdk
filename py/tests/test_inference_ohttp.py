@@ -136,10 +136,12 @@ async def test_missing_ohttp_final_tag_after_done_prevents_receipt_verification(
         stream = await client.chat.completions.create(
             model=MODEL, messages=MESSAGES, stream=True
         )
-        chunks = [chunk async for chunk in stream]
-        assert chunks[0].choices[0].delta.content == 'Hello back'
+        first = await anext(stream)
+        assert first.choices[0].delta.content == 'Hello back'
+        with pytest.raises(VerificationError, match='ohttp.decryption_failed'):
+            await anext(stream)
         with pytest.raises(VerificationError) as raised:
-            await client.verify_response(chunks[0].id)
+            await client.verify_response(first.id)
 
     assert raised.value.failure.code == 'ohttp.decryption_failed'
     assert gateway.signature_requests == 0

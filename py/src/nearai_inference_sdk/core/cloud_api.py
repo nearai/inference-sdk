@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -123,28 +122,6 @@ class AttestationClient:
         )
         return _decode_completion_signature(response.json)
 
-    async def _fetch(
-        self,
-        url: str,
-        *,
-        headers: Mapping[str, str],
-        _capture_peer_spki: bool = False,
-        allow_redirects: bool = False,
-    ) -> FetchResponse:
-        if self._http_client is None or _capture_peer_spki:
-            return await default_fetch(
-                url,
-                headers=headers,
-                _capture_peer_spki=_capture_peer_spki,
-                allow_redirects=allow_redirects,
-            )
-        response = await self._http_client.get(
-            url, headers=headers, follow_redirects=allow_redirects
-        )
-        return FetchResponse(
-            status=response.status_code, body=response.content, headers=response.headers
-        )
-
     async def _get_json(
         self,
         url: str,
@@ -165,13 +142,21 @@ class AttestationClient:
         try:
             # Bootstrap must observe the peer on its own evidence connection;
             # a caller-supplied ordinary API transport cannot replace it.
-            fetch = default_fetch if resource == 'gateway_attestation' else self._fetch
-            async with asyncio.timeout(120):
-                response = await fetch(
+            if self._http_client is None or resource == 'gateway_attestation':
+                response = await default_fetch(
                     url,
                     headers=headers,
                     _capture_peer_spki=capture_peer_spki,
                     allow_redirects=False,
+                )
+            else:
+                http_response = await self._http_client.get(
+                    url, headers=headers, follow_redirects=False
+                )
+                response = FetchResponse(
+                    status=http_response.status_code,
+                    body=http_response.content,
+                    headers=http_response.headers,
                 )
         except VerificationError:
             # A pinned internal transport has already started TLS verification.

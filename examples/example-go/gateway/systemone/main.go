@@ -21,13 +21,7 @@ func run() error {
 	if c.Model == "" {
 		return fmt.Errorf("NEARAI_MODEL is required")
 	}
-	expected := os.Getenv("NEARAI_EXPECT_SIGNATURE_KIND")
-	if expected == "" {
-		expected = "gateway"
-	}
-	if expected != "gateway" && expected != "provider_tee" {
-		return fmt.Errorf("NEARAI_EXPECT_SIGNATURE_KIND must be gateway or provider_tee")
-	}
+	imagePath := os.Getenv("NEARAI_IMAGE_PATH")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	client, err := nearai.NewInferenceClient(nearai.InferenceOptions{ClientOptions: nearai.ClientOptions{APIKey: c.Key, BaseURL: c.BaseURL}, SigningAlgo: c.Algo})
@@ -35,21 +29,12 @@ func run() error {
 		return err
 	}
 	defer client.Close()
-	if expected == "provider_tee" {
-		verified, err := client.Verify(ctx, c.Model)
-		if err != nil {
-			return err
-		}
-		if len(verified.Models) == 0 {
-			return fmt.Errorf("model evidence is required")
-		}
-	}
 	request := nearai.SystemOneRequest{Model: c.Model, State: map[string]string{"message": "I was charged twice for my subscription. Please help."}, Questions: map[string]nearai.SystemOneQuestion{
 		"billing": {Type: "noul", Instructions: "Is this about billing?"},
 		"team":    {Type: "choice", Instructions: "Which team should handle this?", Criteria: map[string]string{"billing": "Payments and subscriptions", "support": "Technical issues"}},
 		"urgency": {Type: "score", Instructions: "How urgent is this request?", Criteria: []string{"Routine", "Needs prompt attention", "Critical"}},
 	}}
-	if imagePath := os.Getenv("NEARAI_IMAGE_PATH"); imagePath != "" {
+	if imagePath != "" {
 		image, err := os.ReadFile(imagePath)
 		if err != nil {
 			return err
@@ -74,9 +59,6 @@ func run() error {
 	receipt, err := client.VerifyResponse(ctx, result.DecisionID)
 	if err != nil {
 		return err
-	}
-	if receipt.SignatureKind != expected {
-		return fmt.Errorf("expected %s, got %s", expected, receipt.SignatureKind)
 	}
 	fmt.Printf("Verified %s receipt %s.\n", receipt.SignatureKind, result.DecisionID)
 	output, err := json.MarshalIndent(map[string]any{"answers": result.Data.Answers, "usage": result.Data.Usage}, "", "  ")
