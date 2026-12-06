@@ -133,14 +133,19 @@ async def test_decoded_response_verifies_exact_json_bytes(monkeypatch, encoding)
     gateway = DecisionGateway()
     gateway.response_encoding = encoding
     gateway.install(monkeypatch)
-    async with gateway.client(e2ee=False) as client:
+    async with gateway.client(
+        e2ee=False, headers={'Content-Encoding': 'gzip'}
+    ) as client:
         result = await client.system_one(
-            **REQUEST, extra_headers={'Accept-Encoding': 'gzip'}
+            **REQUEST,
+            extra_headers={'Accept-Encoding': 'gzip', 'Content-Digest': 'stale'},
         )
         assert result.nouls['useful'].noul == 0.9
         receipt = await client.verify_response(result.decision_id)
         assert receipt.id == result.decision_id
     assert gateway.requests[0].headers['accept-encoding'] == 'identity'
+    assert 'content-encoding' not in gateway.requests[0].headers
+    assert 'content-digest' not in gateway.requests[0].headers
     assert len(gateway.requests) == 1
 
 

@@ -92,12 +92,12 @@ async def _capture(
     generation = client._response_generation
     if client._e2ee or client._ohttp:
         raise _invalid_input('System One requires e2ee=False and ohttp=False')
-    # Both entry points merge configured headers exactly once. Native create()
-    # also removes headers belonging to the body it replaces.
     encoding = request_headers.get('content-encoding', '').strip().lower()
     content_type = request_headers.get('content-type', '')
     media_type = content_type.partition(';')[0].strip().lower()
-    if encoding not in ('', 'identity') or media_type not in (
+    if (
+        not validate_decision and encoding not in ('', 'identity')
+    ) or media_type not in (
         'application/json',
         'multipart/form-data',
     ):
@@ -106,7 +106,6 @@ async def _capture(
     if media_type == 'multipart/form-data':
         parsed = _inline_image_assets(content_type, request_body)
         request_body = json.dumps(parsed, separators=(',', ':')).encode()
-        _set_json_body_headers(request_headers)
     else:
         try:
             parsed = json.loads(request_body)
@@ -114,6 +113,9 @@ async def _capture(
             raise _invalid_input(
                 'a JSON System One request with a non-empty model'
             ) from cause
+    # Native calls generate uncompressed bodies. Keep the multipart boundary until parsing finishes.
+    if validate_decision or media_type == 'multipart/form-data':
+        _set_json_body_headers(request_headers)
     try:
         model = CompletionRequestModelSchema.model_validate(parsed).model
     except ValidationError as cause:

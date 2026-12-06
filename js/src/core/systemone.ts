@@ -55,7 +55,7 @@ export async function captureSystemOne({
     .trim()
     .toLowerCase();
   if (
-    (encoding && encoding !== 'identity') ||
+    (!validateDecision && encoding && encoding !== 'identity') ||
     (contentType !== 'application/json' &&
       contentType !== 'multipart/form-data')
   )
@@ -76,7 +76,6 @@ export async function captureSystemOne({
       );
     }
     requestBody = new TextEncoder().encode(JSON.stringify(parsed));
-    setJsonBodyHeaders(headers);
   } else {
     requestBody = new Uint8Array(await source.arrayBuffer());
     try {
@@ -87,6 +86,9 @@ export async function captureSystemOne({
       throw invalidInput('a JSON System One request with a non-empty model');
     }
   }
+  // Native calls generate uncompressed bodies. Keep the multipart boundary until parsing finishes.
+  if (validateDecision || contentType === 'multipart/form-data')
+    setJsonBodyHeaders(headers);
   const result = v.safeParse(ChatCompletionRequestSchema, parsed);
   if (!result.success)
     throw invalidInput('a JSON System One request with a non-empty model');

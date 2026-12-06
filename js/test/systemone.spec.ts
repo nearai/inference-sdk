@@ -132,6 +132,26 @@ describe('systemone decisions', () => {
     expect(fixture.requests).toHaveLength(1);
   });
 
+  test('drops stale body headers from native System One requests', async () => {
+    const fixture = decisionGateway({});
+    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+    const options = inferenceClientOptions(fixture.gateway);
+    const client = new InferenceClient({
+      ...options,
+      e2ee: false,
+      headers: { ...options.headers, 'content-encoding': 'gzip' },
+    });
+    const result = await client.systemOne(officialRequest, {
+      headers: { 'content-digest': 'stale' },
+    });
+    const { headers } = fixture.requests[0];
+    expect(headers.has('content-encoding')).toBe(false);
+    expect(headers.has('content-digest')).toBe(false);
+    await expect(
+      client.verifyResponse(result.decisionId),
+    ).resolves.toBeDefined();
+  });
+
   test('preserves null and zero token counts on System One decisions', async () => {
     const usage = { input_tokens: null, output_tokens: 0 };
     const fixture = decisionGateway({
