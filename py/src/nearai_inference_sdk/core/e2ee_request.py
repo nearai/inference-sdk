@@ -49,7 +49,7 @@ async def prepare_e2ee_chat_request(
     request: httpx.Request,
     model_key: E2eeModelKey,
     *,
-    version: E2eeVersion = 3,
+    version: E2eeVersion = 4,
 ) -> PreparedE2eeChatRequest:
     """Encrypt Chat requests for an already-verified key; perform no network I/O.
 

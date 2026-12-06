@@ -105,7 +105,7 @@ async def test_prepares_headers_and_encrypts_supported_request_fields(signing_al
         },
         extensions={'timeout': {'read': None}},
     )
-    prepared = await prepare_e2ee_chat_request(original, model_key)
+    prepared = await prepare_e2ee_chat_request(original, model_key, version=3)
     headers = prepared.request.headers
     assert headers['authorization'] == 'Bearer caller-owned'
     assert headers['x-signing-algo'] == signing_algo
@@ -236,7 +236,7 @@ async def test_encrypts_async_request_body_with_buffered_framing():
         headers={'Content-Type': 'application/json', 'Trailer': 'Digest'},
     )
 
-    prepared = await prepare_e2ee_chat_request(request, model_key)
+    prepared = await prepare_e2ee_chat_request(request, model_key, version=3)
 
     assert 'transfer-encoding' not in prepared.request.headers
     assert 'trailer' not in prepared.request.headers
@@ -265,7 +265,7 @@ async def test_encrypts_async_request_body_with_buffered_framing():
 async def test_decrypts_json_fields_and_preserves_http_metadata(signing_algo):
     model_key, _ = model_keys(signing_algo)
     prepared = await prepare_e2ee_chat_request(
-        httpx.Request('POST', ENDPOINT, json=PROMPT), model_key
+        httpx.Request('POST', ENDPOINT, json=PROMPT), model_key, version=3
     )
     client_key = response_key(prepared, signing_algo)
 
@@ -372,7 +372,9 @@ async def test_decrypts_multiline_sse_across_split_bytes(
 ):
     model_key, _ = model_keys(signing_algo)
     prepared = await prepare_e2ee_chat_request(
-        httpx.Request('POST', ENDPOINT, json={**PROMPT, 'stream': True}), model_key
+        httpx.Request('POST', ENDPOINT, json={**PROMPT, 'stream': True}),
+        model_key,
+        version=3,
     )
     client_key = response_key(prepared, signing_algo)
     delta = {
@@ -431,10 +433,10 @@ async def test_decrypts_multiline_sse_across_split_bytes(
 async def test_rejects_ciphertext_for_a_different_request_key(signing_algo):
     model_key, _ = model_keys(signing_algo)
     first = await prepare_e2ee_chat_request(
-        httpx.Request('POST', ENDPOINT, json=PROMPT), model_key
+        httpx.Request('POST', ENDPOINT, json=PROMPT), model_key, version=3
     )
     second = await prepare_e2ee_chat_request(
-        httpx.Request('POST', ENDPOINT, json=PROMPT), model_key
+        httpx.Request('POST', ENDPOINT, json=PROMPT), model_key, version=3
     )
     ciphertext = encrypt_e2ee_text(
         'only for first request', response_key(first, signing_algo)
@@ -454,7 +456,7 @@ async def test_rejects_ciphertext_for_a_different_request_key(signing_algo):
 async def test_closing_a_decrypted_stream_closes_its_source():
     model_key, _ = model_keys('ed25519')
     prepared = await prepare_e2ee_chat_request(
-        httpx.Request('POST', ENDPOINT, json=PROMPT), model_key
+        httpx.Request('POST', ENDPOINT, json=PROMPT), model_key, version=3
     )
     source = ByteStream(b'data: [DONE]\n\n')
     response = await prepared.decrypt_response(
@@ -484,7 +486,7 @@ async def test_stream_failure_closes_source_and_reports_the_failed_boundary(
 ):
     model_key, _ = model_keys('ed25519')
     prepared = await prepare_e2ee_chat_request(
-        httpx.Request('POST', ENDPOINT, json=PROMPT), model_key
+        httpx.Request('POST', ENDPOINT, json=PROMPT), model_key, version=3
     )
     source = ByteStream(content)
     response = await prepared.decrypt_response(
@@ -503,11 +505,11 @@ async def test_rejects_invalid_http_bodies_without_leaking_schema_errors():
     model_key, _ = model_keys('ed25519')
     with pytest.raises(ApiError) as error:
         await prepare_e2ee_chat_request(
-            httpx.Request('POST', ENDPOINT, json={'model': 123}), model_key
+            httpx.Request('POST', ENDPOINT, json={'model': 123}), model_key, version=3
         )
     assert error.value.failure.code == 'api.invalid_input'
     prepared = await prepare_e2ee_chat_request(
-        httpx.Request('POST', ENDPOINT, json=PROMPT), model_key
+        httpx.Request('POST', ENDPOINT, json=PROMPT), model_key, version=3
     )
     with pytest.raises(ApiError) as error:
         await prepared.decrypt_response(httpx.Response(200, json=[]))

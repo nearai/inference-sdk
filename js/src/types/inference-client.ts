@@ -86,7 +86,7 @@ export type InferenceClientCommonOptions = {
   /** Retain response verification records for this long after the body finishes. Defaults to 60 minutes. */
   readonly responseCacheTimeToLiveMs?: number;
   /**
-   * Encrypt supported Chat fields directly to the verified model key.
+   * Encrypt Chat payloads directly to the verified model key.
    * Defaults to `false` in both Gateway and direct clients.
    * Enabling E2EE requires verified NEAR model evidence. With E2EE disabled,
    * supported NEAR deployments still use model verification and key routing;
@@ -95,7 +95,7 @@ export type InferenceClientCommonOptions = {
   readonly e2ee?: boolean;
   /**
    * E2EE protocol version used when `e2ee` is enabled (`3` or `4`).
-   * Defaults to `3`.
+   * Defaults to `4`.
    */
   readonly e2eeVersion?: E2eeVersion;
   /**
@@ -111,7 +111,7 @@ export type InferenceClientCommonOptions = {
 /** OHTTP key attestations are signed with Ed25519 on both endpoint types. */
 export type InferenceEncryptionOptions =
   | {
-      /** Encapsulate Chat requests with OHTTP. Defaults to false. Independent of field-level E2EE. */
+      /** Encapsulate Chat requests with OHTTP. Defaults to false. Independent of Chat E2EE. */
       readonly ohttp?: false;
       /** Signing and field-encryption algorithm. Defaults to ed25519. */
       readonly signingAlgo?: SigningAlgo;

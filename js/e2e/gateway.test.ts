@@ -60,6 +60,7 @@ const CLIENT_CASES: readonly ClientCase[] = [
       apiKey: API_KEY,
       baseUrl: BASE_URL,
       e2ee: true,
+      e2eeVersion: 3,
       signingAlgo: 'ed25519',
     },
   },
@@ -69,6 +70,7 @@ const CLIENT_CASES: readonly ClientCase[] = [
       apiKey: API_KEY,
       baseUrl: BASE_URL,
       e2ee: true,
+      e2eeVersion: 3,
       signingAlgo: 'ecdsa',
     },
   },
@@ -78,16 +80,16 @@ const CLIENT_CASES: readonly ClientCase[] = [
       apiKey: API_KEY,
       baseUrl: BASE_URL,
       e2ee: true,
+      e2eeVersion: 3,
       ohttp: true,
     },
   },
   {
-    name: 'Ed25519 E2EE v4',
+    name: 'Ed25519 E2EE v4 (default)',
     options: {
       apiKey: API_KEY,
       baseUrl: BASE_URL,
       e2ee: true,
-      e2eeVersion: 4,
       signingAlgo: 'ed25519',
     },
   },
@@ -141,7 +143,7 @@ for (const { id: model } of MODELS.filter(
             : inferenceClient.chat,
           signingAlgo: options.signingAlgo,
           expectedSignatureKind:
-            options.e2eeVersion === 4 ||
+            (options.e2ee && options.e2eeVersion !== 3) ||
             (model === MODEL &&
               options.e2ee &&
               options.signingAlgo === 'ed25519' &&

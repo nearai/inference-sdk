@@ -284,6 +284,7 @@ function createDirectEndpoint({
     return quote;
   };
   const options: DirectInferenceClientOptions = {
+    e2eeVersion: 3,
     baseUrl,
     modelVerification: { verifiers: { tdxQuote: tdxQuoteVerifier } },
   };

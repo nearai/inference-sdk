@@ -19,8 +19,8 @@ pub use v4::prepare_e2ee_v4_request;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum E2eeVersion {
-    #[default]
     V3,
+    #[default]
     V4,
 }
 
@@ -654,11 +654,20 @@ pub fn prepare_e2ee_chat_request_with_version(
     version: E2eeVersion,
 ) -> Result<PreparedE2eeChatRequest, InferenceError> {
     match version {
-        E2eeVersion::V3 => prepare_e2ee_chat_request(request, model),
+        E2eeVersion::V3 => prepare_e2ee_v3_chat_request(request, model),
         E2eeVersion::V4 => prepare_e2ee_v4_request(request, model, Some("/v1/chat/completions")),
     }
 }
+
+/// Prepare a Chat request using the default E2EE version.
 pub fn prepare_e2ee_chat_request(
+    request: reqwest::Request,
+    model: &E2eeModelKey,
+) -> Result<PreparedE2eeChatRequest, InferenceError> {
+    prepare_e2ee_chat_request_with_version(request, model, E2eeVersion::default())
+}
+
+fn prepare_e2ee_v3_chat_request(
     mut request: reqwest::Request,
     model: &E2eeModelKey,
 ) -> Result<PreparedE2eeChatRequest, InferenceError> {
@@ -809,7 +818,9 @@ mod tests {
                 "https://example.com/v1/chat/completions".parse().unwrap(),
             );
             *request.body_mut() = Some(original.to_string().into());
-            let prepared = prepare_e2ee_chat_request(request, &model_key).unwrap();
+            let prepared =
+                prepare_e2ee_chat_request_with_version(request, &model_key, E2eeVersion::V3)
+                    .unwrap();
             let aad = request_aad(
                 algo,
                 prepared.request.headers()["x-client-pub-key"]
@@ -969,8 +980,10 @@ mod tests {
                 }
                 r
             };
-            let a = prepare_e2ee_chat_request(request(), &model).unwrap();
-            let b = prepare_e2ee_chat_request(request(), &model).unwrap();
+            let a =
+                prepare_e2ee_chat_request_with_version(request(), &model, E2eeVersion::V3).unwrap();
+            let b =
+                prepare_e2ee_chat_request_with_version(request(), &model, E2eeVersion::V3).unwrap();
             assert_ne!(
                 a.request.headers()["x-client-pub-key"],
                 b.request.headers()["x-client-pub-key"]

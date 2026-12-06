@@ -302,7 +302,7 @@ async def test_roundtrip_and_malicious_responses(suite: dict[str, Any]) -> None:
             'tools': [{'type': 'web_context_search'}],
         },
     )
-    prepared_json = await prepare_e2ee_chat_request(json_req, model_key, version=4)
+    prepared_json = await prepare_e2ee_chat_request(json_req, model_key)
     assert prepared_json.request.headers['x-encryption-version'] == '4'
     assert 'x-encrypt-all-fields' not in prepared_json.request.headers
     wire_json = json.loads(prepared_json.request.content.decode('utf-8'))

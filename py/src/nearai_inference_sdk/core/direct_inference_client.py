@@ -58,7 +58,7 @@ class DirectInferenceClient(
         api_key: str | None = None,
         headers: Mapping[str, str] | None = None,
         e2ee: bool = False,
-        e2ee_version: E2eeVersion = 3,
+        e2ee_version: E2eeVersion = 4,
         ohttp: bool = False,
         signing_algo: SigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
