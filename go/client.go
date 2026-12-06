@@ -30,6 +30,7 @@ func (c *InferenceClient) VerifyResponse(ctx context.Context, id string) (Verifi
 	if err != nil {
 		return VerifiedCompletionResult{}, err
 	}
+	result.Attestations = slices.Clone(result.Attestations)
 	switch a := result.Attestation.(type) {
 	case *VerifiedGatewayAttestation:
 		result.Attestation = new(*a)

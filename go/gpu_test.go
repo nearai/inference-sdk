@@ -119,12 +119,6 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 	}
 }
 
-type gpuTestTransport func(*http.Request) (*http.Response, error)
-
-func (f gpuTestTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	return f(r)
-}
-
 func TestGPUServiceURLs(t *testing.T) {
 	for _, tc := range []struct {
 		name, nrasURL, attestURL string
@@ -134,7 +128,7 @@ func TestGPUServiceURLs(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var requests []string
-			client := &http.Client{Transport: gpuTestTransport(func(r *http.Request) (*http.Response, error) {
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				requests = append(requests, r.Method+" "+r.URL.String())
 				body := `[["JWT","invalid-test-token"]]`
 				if r.Method == "GET" {

@@ -14,7 +14,6 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -592,47 +591,72 @@ func TestClientRejectsTamperingAndUnsupportedPrivacy(t *testing.T) {
 		})
 	}
 }
+
 func TestSharedVerificationCancellation(t *testing.T) {
-	f := newFakeCloud(t)
-	release := make(chan struct{})
-	f.slow = release
-	c, _ := fakeClient(t, f, nil)
-	ctx, cancel := context.WithCancel(context.Background())
-	first := make(chan error, 1)
-	go func() { _, e := c.Verify(ctx, "canonical/model"); first <- e }()
-	deadline := time.Now().Add(time.Second)
-	for f.attestations.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	second := make(chan error, 1)
-	go func() { _, e := c.Verify(context.Background(), "canonical/model"); second <- e }()
-	cancel()
-	if e := <-first; e != context.Canceled {
-		t.Fatal(e)
-	}
-	close(release)
-	if e := <-second; e != nil {
-		t.Fatal(e)
-	}
-	if f.attestations.Load() != 1 {
-		t.Fatal("duplicate verification")
+	for _, tc := range []struct{ name, path string }{
+		{"model refresh", "/v1/attestation/report"},
+		{"receipt", "/v1/signature/chat-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cloud := newFakeCloud(t)
+				var stalled context.Context
+				var attempts int
+				client := newInProcessClient(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if r.URL.Path == tc.path {
+						attempts++
+						if attempts == 1 {
+							stalled = r.Context()
+							<-stalled.Done()
+							return nil, stalled.Err()
+						}
+					}
+					return cloud.RoundTrip(r)
+				}))
+				verify := func(ctx context.Context) error {
+					_, err := client.VerifyWithOptions(ctx, "canonical/model", VerifyOptions{ForceRefresh: true})
+					return err
+				}
+				if tc.name == "receipt" {
+					if _, err := client.CreateChatCompletion(t.Context(), chatRequest()); err != nil {
+						t.Fatal(err)
+					}
+					verify = func(ctx context.Context) error {
+						_, err := client.VerifyResponse(ctx, "chat-1")
+						return err
+					}
+				}
+				start := func() (context.CancelFunc, <-chan error) {
+					ctx, cancel := context.WithCancel(t.Context())
+					result := make(chan error, 1)
+					go func() { result <- verify(ctx) }()
+					return cancel, result
+				}
+				cancelFirst, first := start()
+				cancelSecond, second := start()
+				synctest.Wait()
+				cancelFirst()
+				if err := <-first; err != context.Canceled || attempts != 1 || stalled.Err() != nil {
+					t.Fatalf("canceling one of two waiters interrupted shared verification: %v (attempts %d)", err, attempts)
+				}
+				cancelSecond()
+				if err := <-second; err != context.Canceled || stalled.Err() != context.Canceled {
+					t.Fatalf("last waiter left an active request: caller %v, request %v", err, stalled.Err())
+				}
+				if err := verify(t.Context()); err != nil || attempts != 2 {
+					t.Fatalf("retry failed: %v (attempts %d)", err, attempts)
+				}
+			})
+		})
 	}
 }
+
 func TestRefreshCachedModelAttestation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const model = "canonical/model"
 		f := newFakeCloud(t)
 		f.tee, f.sharedModel = true, true
-		c, err := NewInferenceClient(InferenceOptions{
-			ClientOptions:       ClientOptions{BaseURL: "http://gateway.test/v1", APIKey: "test", HTTPClient: &http.Client{Transport: f}},
-			DisableTLSBinding:   true,
-			GatewayVerification: VerificationOptions{QuoteVerifier: fakeQuote},
-			ModelVerification:   VerificationOptions{QuoteVerifier: fakeQuote},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer c.Close()
+		c := newInProcessClient(t, f)
 		verified := func(result AttestationVerificationResult, err error) []VerifiedModelAttestation {
 			t.Helper()
 			if err != nil {
@@ -857,55 +881,6 @@ func TestVerificationRetriesTransientSignatureStatus(t *testing.T) {
 				t.Fatal("successful retry retained captured bodies")
 			}
 		})
-	}
-}
-
-func TestSharedResponseVerificationCancellation(t *testing.T) {
-	f := newFakeCloud(t)
-	wait := make(chan struct{})
-	release := sync.OnceFunc(func() { close(wait) })
-	defer release()
-	f.signatureWait = wait
-	c, _ := fakeClient(t, f, nil)
-	if _, err := c.CreateChatCompletion(context.Background(), chatRequest()); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	first := make(chan error, 1)
-	go func() { _, err := c.VerifyResponse(ctx, "chat-1"); first <- err }()
-	deadline := time.Now().Add(time.Second)
-	for f.signatureCalls.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if f.signatureCalls.Load() != 1 {
-		t.Fatal("signature lookup did not start")
-	}
-	second := make(chan error, 1)
-	go func() { _, err := c.VerifyResponse(context.Background(), "chat-1"); second <- err }()
-	cancel()
-	if err := <-first; err != context.Canceled {
-		t.Fatal(err)
-	}
-	c.mu.Lock()
-	record := c.responses["chat-1"]
-	retained := len(record.request) > 0 && len(record.response) > 0 && record.session != nil
-	c.mu.Unlock()
-	if !retained {
-		t.Fatal("canceled waiter discarded shared verification bodies")
-	}
-	release()
-	if err := <-second; err != nil {
-		t.Fatal(err)
-	}
-	if f.signatureCalls.Load() != 1 {
-		t.Fatal("shared verification fetched the signature again")
-	}
-	c.mu.Lock()
-	released := record.request == nil && record.response == nil && record.session == nil
-	c.mu.Unlock()
-	if !released {
-		t.Fatal("completed shared verification retained captured bodies")
 	}
 }
 

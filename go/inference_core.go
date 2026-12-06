@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,22 +22,59 @@ type session struct {
 	transport  http.RoundTripper
 	expires    time.Time
 }
-type pendingSession struct {
-	done  chan struct{}
-	value *session
-	err   error
-}
 type responseRecord struct {
 	request, response []byte
 	session           *session
 	expires           time.Time
-	verifying         *pendingResponse
+	verifying         *pendingVerification[VerifiedCompletionResult]
 	gatewayOnly       bool
 }
-type pendingResponse struct {
-	done  chan struct{}
-	value VerifiedCompletionResult
-	err   error
+type pendingVerification[T any] struct {
+	done    chan struct{}
+	value   T
+	err     error
+	waiters int
+	cancel  context.CancelFunc
+}
+
+func startVerification[T any](c *InferenceClient, verify func(context.Context) (T, error), complete func(T, error)) *pendingVerification[T] {
+	ctx, cancel := context.WithCancel(c.ctx)
+	p := &pendingVerification[T]{done: make(chan struct{}), cancel: cancel}
+	c.wg.Go(func() {
+		defer cancel()
+		value, err := verify(ctx)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		// An abandoned lookup may already have been replaced by a retry.
+		if p.waiters > 0 {
+			complete(value, err)
+		}
+		p.value, p.err = value, err
+		p.cancel = nil
+		close(p.done)
+	})
+	return p
+}
+
+func (p *pendingVerification[T]) wait(ctx context.Context, c *InferenceClient, removePending func()) (T, error) {
+	defer func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		p.waiters--
+		if p.waiters == 0 && p.cancel != nil {
+			p.cancel()
+			removePending()
+		}
+	}()
+	var zero T
+	select {
+	case <-ctx.Done():
+		return zero, ctx.Err()
+	case <-c.ctx.Done():
+		return zero, failure("api.client_closed", nil)
+	case <-p.done:
+		return p.value, p.err
+	}
 }
 
 // InferenceClient verifies Gateway inference and manages response verification.
@@ -49,7 +85,7 @@ type InferenceClient struct {
 	cancel                      context.CancelFunc
 	mu                          sync.Mutex
 	sessions                    map[string]*session
-	pending                     map[string]*pendingSession
+	pending                     map[string]*pendingVerification[*session]
 	responses                   map[string]*responseRecord
 	responseGeneration          uint64
 	transports                  map[string]*http.Transport
@@ -89,7 +125,7 @@ func NewInferenceClient(o InferenceOptions) (*InferenceClient, error) {
 		ctx:            ctx,
 		cancel:         cancel,
 		sessions:       map[string]*session{},
-		pending:        map[string]*pendingSession{},
+		pending:        map[string]*pendingVerification[*session]{},
 		responses:      map[string]*responseRecord{},
 		transports:     map[string]*http.Transport{},
 		attestationTTL: at,
@@ -187,35 +223,21 @@ func (c *InferenceClient) getSessionWithOptions(ctx context.Context, model strin
 	}
 	p := c.pending[key]
 	if p == nil {
-		p = &pendingSession{done: make(chan struct{})}
-		c.pending[key] = p
-		c.wg.Add(1)
-		go func() {
-			defer c.wg.Done()
-			ctx, cancel := context.WithCancel(c.ctx)
-			defer cancel()
-			s, e := c.createSession(ctx, model)
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			p.value, p.err = s, e
+		p = startVerification(c, func(ctx context.Context) (*session, error) {
+			return c.createSession(ctx, model)
+		}, func(s *session, err error) {
 			delete(c.pending, key)
-			if e == nil && !c.closed && c.attestationTTL > 0 {
+			if err == nil && !c.closed && c.attestationTTL > 0 {
 				c.prune(time.Now())
 				s.expires = time.Now().Add(c.attestationTTL)
 				c.sessions[key] = s
 			}
-			close(p.done)
-		}()
+		})
+		c.pending[key] = p
 	}
+	p.waiters++
 	c.mu.Unlock()
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-c.ctx.Done():
-		return nil, failure("api.client_closed", nil)
-	case <-p.done:
-		return p.value, p.err
-	}
+	return p.wait(ctx, c, func() { delete(c.pending, key) })
 }
 
 func (c *InferenceClient) createSession(ctx context.Context, model string) (*session, error) {
@@ -628,41 +650,27 @@ func (c *InferenceClient) verifyResponse(ctx context.Context, id string) (Verifi
 	}
 	p := record.verifying
 	if p == nil {
-		p = &pendingResponse{done: make(chan struct{})}
-		record.verifying = p
-		c.wg.Add(1)
-		go func() {
-			defer c.wg.Done()
-			ctx, cancel := context.WithCancel(c.ctx)
-			defer cancel()
-			value, e := c.verifyRecord(ctx, id, record)
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			p.value, p.err = value, e
+		// A retry may release the cached bodies while a canceled lookup is returning.
+		captured := *record
+		p = startVerification(c, func(ctx context.Context) (VerifiedCompletionResult, error) {
+			return c.verifyRecord(ctx, id, &captured)
+		}, func(_ VerifiedCompletionResult, err error) {
 			var sdk *Error
-			if e != nil &&
-				(errors.Is(e, context.Canceled) ||
-					errors.Is(e, context.DeadlineExceeded) ||
-					(errors.As(e, &sdk) && (sdk.Retryable || sdk.Code == "api.completion_signature_unavailable"))) {
+			if err != nil &&
+				(errors.Is(err, context.Canceled) ||
+					errors.Is(err, context.DeadlineExceeded) ||
+					(errors.As(err, &sdk) && (sdk.Retryable || sdk.Code == "api.completion_signature_unavailable"))) {
 				record.verifying = nil
 			} else {
 				// Cached outcomes no longer need the captured wire bytes.
 				record.request, record.response, record.session = nil, nil, nil
 			}
-			close(p.done)
-		}()
+		})
+		record.verifying = p
 	}
+	p.waiters++
 	c.mu.Unlock()
-	select {
-	case <-ctx.Done():
-		return VerifiedCompletionResult{}, ctx.Err()
-	case <-c.ctx.Done():
-		return VerifiedCompletionResult{}, failure("api.client_closed", nil)
-	case <-p.done:
-		result := p.value
-		result.Attestations = slices.Clone(result.Attestations)
-		return result, p.err
-	}
+	return p.wait(ctx, c, func() { record.verifying = nil })
 }
 
 func (c *InferenceClient) verifyRecord(ctx context.Context, id string, r *responseRecord) (VerifiedCompletionResult, error) {

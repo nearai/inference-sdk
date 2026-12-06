@@ -42,7 +42,6 @@ type fakeCloud struct {
 	signatureStatus  atomic.Int32
 	signatureCalls   atomic.Int32
 	unavailable      atomic.Bool
-	signatureWait    <-chan struct{}
 	signatures       map[string]CompletionSignature
 	next             int
 	metadata         atomic.Int32
@@ -67,6 +66,12 @@ type fakeCloud struct {
 func newFakeCloud(t *testing.T) *fakeCloud {
 	a, q, key := attestationFixture(t, Ed25519)
 	return &fakeCloud{t: t, a: a, q: q, priv: key, signatures: map[string]CompletionSignature{}, authorization: "Bearer test"}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
 }
 
 func (f *fakeCloud) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -302,13 +307,6 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeEncodedResponse(f.t, w, []byte(reply), f.encoding)
 	case strings.Contains(r.URL.Path, "/signature/"):
 		f.signatureCalls.Add(1)
-		if f.signatureWait != nil {
-			select {
-			case <-f.signatureWait:
-			case <-r.Context().Done():
-				return
-			}
-		}
 		if f.unavailable.Load() {
 			json.NewEncoder(w).Encode(map[string]string{"error_code": "pending", "message": "Try later"})
 			return
@@ -336,6 +334,21 @@ func fakeQuote(ctx context.Context, raw string) (QuoteVerificationResult, error)
 	var q QuoteVerificationResult
 	e := json.Unmarshal([]byte(raw), &q)
 	return q, e
+}
+
+func newInProcessClient(t *testing.T, transport http.RoundTripper) *InferenceClient {
+	t.Helper()
+	client, err := NewInferenceClient(InferenceOptions{
+		ClientOptions:       ClientOptions{BaseURL: "http://gateway.test/v1", APIKey: "test", HTTPClient: &http.Client{Transport: transport}},
+		DisableTLSBinding:   true,
+		GatewayVerification: VerificationOptions{QuoteVerifier: fakeQuote},
+		ModelVerification:   VerificationOptions{QuoteVerifier: fakeQuote},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.Close() })
+	return client
 }
 
 func fakeClient(t *testing.T, handler http.Handler, modify func(*InferenceOptions)) (*InferenceClient, *httptest.Server) {
