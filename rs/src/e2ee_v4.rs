@@ -1182,7 +1182,7 @@ mod tests {
                 json!({"id": "c1", "model": "outer-model", "encrypted_event": ev0}),
                 json!({"id": "c1", "encrypted_end": end1})
             );
-            let mut events = crate::sse::SseStream::new(crate::sse::SseMode::Chat);
+            let mut events = crate::sse::OpenAiSseStream::new(crate::sse::OpenAiMode::Chat);
             let chunks: Vec<Value> = crate::sse::SseDecoder::default()
                 .push(full_sse.as_bytes(), true)
                 .into_iter()
