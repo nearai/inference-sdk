@@ -1,4 +1,6 @@
+import type * as anthropicStreaming from '@anthropic-ai/sdk/core/streaming';
 import type * as anthropicMessages from '@anthropic-ai/sdk/resources/messages';
+import type * as openaiStreaming from 'openai/core/streaming';
 import type * as openaiChat from 'openai/resources/chat/completions';
 import type * as openaiResponses from 'openai/resources/responses/responses';
 import type * as v from 'valibot';
@@ -17,6 +19,9 @@ import type {
   VerifiedGatewayAttestation,
   VerifiedModelAttestation,
 } from './verification';
+
+export type OpenAIStream<T> = openaiStreaming.Stream<T>;
+export type AnthropicStream<T> = anthropicStreaming.Stream<T>;
 
 export type ChatCompletionsCreateParams = openaiChat.ChatCompletionCreateParams;
 export type ChatCompletion = openaiChat.ChatCompletion;

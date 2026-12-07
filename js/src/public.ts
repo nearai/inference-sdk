@@ -64,6 +64,8 @@ export type {
   ModelMetadata,
 } from './types/cloud-api';
 export type {
+  OpenAIStream,
+  AnthropicStream,
   ChatCompletion,
   ChatCompletionChunk,
   ChatCompletionsCreateParams,

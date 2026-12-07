@@ -6,7 +6,9 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal
 
+import anthropic as anthropic_sdk
 import anthropic.types as anthropic_types
+import openai as openai_sdk
 import openai.types.chat as openai_chat
 import openai.types.responses as openai_responses
 
@@ -20,6 +22,9 @@ from .verification import (
     VerifiedGatewayAttestation,
     VerifiedModelAttestation,
 )
+
+OpenAIAsyncStream = openai_sdk.AsyncStream
+AnthropicAsyncStream = anthropic_sdk.AsyncStream
 
 ChatCompletionsCreateParams = openai_chat.CompletionCreateParams
 ChatCompletion = openai_chat.ChatCompletion

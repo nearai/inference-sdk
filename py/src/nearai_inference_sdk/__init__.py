@@ -75,6 +75,7 @@ from .types.e2ee import (
     PreparedE2eeChatRequest,
 )
 from .types.inference_client import (
+    AnthropicAsyncStream,
     AttestationVerificationResult,
     ChatCompletion,
     ChatCompletionChunk,
@@ -84,6 +85,7 @@ from .types.inference_client import (
     Message,
     MessagesCreateParams,
     ModelVerificationOptions,
+    OpenAIAsyncStream,
     RawMessageStreamEvent,
     Response,
     ResponsesCreateParams,
@@ -138,6 +140,7 @@ from .utils.nvidia import create_gpu_evidence_verifier
 __all__ = [
     'DEFAULT_NEAR_AI_CLOUD_BASE_URL',
     'NO_ALIASING_HEADER',
+    'AnthropicAsyncStream',
     'ApiError',
     'ApiFailure',
     'AttestationClient',
@@ -187,6 +190,7 @@ __all__ = [
     'ModelMetadata',
     'ModelVerificationOptions',
     'OhttpAttestation',
+    'OpenAIAsyncStream',
     'PreparedE2eeChatRequest',
     'RawMessageStreamEvent',
     'Response',

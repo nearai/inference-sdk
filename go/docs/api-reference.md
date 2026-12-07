@@ -21,6 +21,10 @@ defer client.Close()
 Use `client.HTTPClient()` as the transport for an external SDK.
 `client.BaseURL()` returns the configured API root. Close streamed response bodies when finished.
 
+`NewStreaming` returns `*nearai.OpenAIStream[nearai.ChatCompletionChunk]` for Chat,
+`*nearai.OpenAIStream[nearai.ResponseStreamEvent]` for Responses, and
+`*nearai.AnthropicStream[nearai.MessageStreamEvent]` for Messages.
+
 ## Chat Completions
 
 `POST /v1/chat/completions`
