@@ -4,8 +4,9 @@ export type SystemOneQuestion = typesafe.Question;
 export type SystemOneBoxCoordinates = typesafe.BoxCoordinates;
 export type ResultFor<Q extends SystemOneQuestion> = typesafe.ResultFor<Q>;
 export type SystemOneAnswer = ResultFor<SystemOneQuestion>;
-export type SystemOneResponse<Q extends typesafe.Questions> =
-  typesafe.SystemOneResult<Q>;
+export type SystemOneResponse<
+  Q extends typesafe.Questions = typesafe.Questions,
+> = typesafe.SystemOneResult<Q>;
 
 /** A TypeSafe request with the model used for deployment verification. */
 export type SystemOneParams<Q extends typesafe.Questions = typesafe.Questions> =
