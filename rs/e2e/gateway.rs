@@ -239,7 +239,10 @@ async fn fetch_signature_with_retry(
             .fetch_completion_signature(id, Some(signing_algo))
             .await
         {
-            Err(error) if error.retryable() => {
+            Err(error)
+                if error.retryable()
+                    || matches!(error, ApiError::CompletionSignatureUnavailable { .. }) =>
+            {
                 tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
             }
             result => return result,
