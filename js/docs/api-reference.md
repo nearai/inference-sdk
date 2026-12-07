@@ -18,8 +18,8 @@ report without TLS peer binding. For external SDKs, pass `client.fetch` as their
 transport. `client.getBaseUrl()` returns the configured API base URL.
 
 Import request types such as `ChatCompletionsCreateParams`, stream types, and events from the same entry point as `InferenceClient`.
-Use `OpenAIStream<ChatCompletionChunk>` for Chat,
-`OpenAIStream<ResponseStreamEvent>` for Responses, and `AnthropicStream<RawMessageStreamEvent>` for Messages.
+Use `ChatCompletionsStream`, `ResponsesStream`, or `MessagesStream` to annotate
+the stream returned by the corresponding endpoint.
 
 ## Chat Completions
 

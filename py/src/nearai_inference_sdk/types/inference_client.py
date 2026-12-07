@@ -23,18 +23,18 @@ from .verification import (
     VerifiedModelAttestation,
 )
 
-OpenAIAsyncStream = openai_sdk.AsyncStream
-AnthropicAsyncStream = anthropic_sdk.AsyncStream
-
 ChatCompletionsCreateParams = openai_chat.CompletionCreateParams
 ChatCompletion = openai_chat.ChatCompletion
 ChatCompletionChunk = openai_chat.ChatCompletionChunk
+ChatCompletionsStream = openai_sdk.AsyncStream[ChatCompletionChunk]
 ResponsesCreateParams = openai_responses.ResponseCreateParams
 Response = openai_responses.Response
 ResponseStreamEvent = openai_responses.ResponseStreamEvent
+ResponsesStream = openai_sdk.AsyncStream[ResponseStreamEvent]
 MessagesCreateParams = anthropic_types.MessageCreateParams
 Message = anthropic_types.Message
 RawMessageStreamEvent = anthropic_types.RawMessageStreamEvent
+MessagesStream = anthropic_sdk.AsyncStream[RawMessageStreamEvent]
 
 
 type DeploymentPolicy = Callable[[str, MeasuredDeployment], Awaitable[None] | None]

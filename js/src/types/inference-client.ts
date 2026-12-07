@@ -20,18 +20,18 @@ import type {
   VerifiedModelAttestation,
 } from './verification';
 
-export type OpenAIStream<T> = openaiStreaming.Stream<T>;
-export type AnthropicStream<T> = anthropicStreaming.Stream<T>;
-
 export type ChatCompletionsCreateParams = openaiChat.ChatCompletionCreateParams;
 export type ChatCompletion = openaiChat.ChatCompletion;
 export type ChatCompletionChunk = openaiChat.ChatCompletionChunk;
+export type ChatCompletionsStream = openaiStreaming.Stream<ChatCompletionChunk>;
 export type ResponsesCreateParams = openaiResponses.ResponseCreateParams;
 export type Response = openaiResponses.Response;
 export type ResponseStreamEvent = openaiResponses.ResponseStreamEvent;
+export type ResponsesStream = openaiStreaming.Stream<ResponseStreamEvent>;
 export type MessagesCreateParams = anthropicMessages.MessageCreateParams;
 export type Message = anthropicMessages.Message;
 export type RawMessageStreamEvent = anthropicMessages.RawMessageStreamEvent;
+export type MessagesStream = anthropicStreaming.Stream<RawMessageStreamEvent>;
 
 /** Parsed JSON used to identify a Chat Completions request. */
 export type ChatCompletionRequest = v.InferOutput<

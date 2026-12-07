@@ -14,23 +14,23 @@ import (
 	"github.com/openai/openai-go/v3/responses"
 )
 
-type OpenAIStream[T any] = ssestream.Stream[T]
-type AnthropicStream[T any] = asse.Stream[T]
-
 type ChatCompletionsNewParams = openai.ChatCompletionNewParams
 type ChatCompletion = openai.ChatCompletion
 type ChatCompletionChunk = openai.ChatCompletionChunk
+type ChatCompletionsStream = *ssestream.Stream[ChatCompletionChunk]
 type ResponsesNewParams = responses.ResponseNewParams
 type Response = responses.Response
 type ResponseStreamEvent = responses.ResponseStreamEventUnion
+type ResponsesStream = *ssestream.Stream[ResponseStreamEvent]
 type MessagesNewParams = anthropic.MessageNewParams
 type Message = anthropic.Message
 type MessageStreamEvent = anthropic.MessageStreamEventUnion
+type MessagesStream = *asse.Stream[MessageStreamEvent]
 
 type ChatService struct{ Completions ChatCompletionsService }
-type ChatCompletionsService = resource[ChatCompletionsNewParams, ChatCompletion, *OpenAIStream[ChatCompletionChunk], option.RequestOption]
-type ResponsesService = resource[ResponsesNewParams, Response, *OpenAIStream[ResponseStreamEvent], option.RequestOption]
-type MessagesService = resource[MessagesNewParams, Message, *AnthropicStream[MessageStreamEvent], aoption.RequestOption]
+type ChatCompletionsService = resource[ChatCompletionsNewParams, ChatCompletion, ChatCompletionsStream, option.RequestOption]
+type ResponsesService = resource[ResponsesNewParams, Response, ResponsesStream, option.RequestOption]
+type MessagesService = resource[MessagesNewParams, Message, MessagesStream, aoption.RequestOption]
 
 type resource[Params, Result, Stream, Option any] interface {
 	New(context.Context, Params, ...Option) (*Result, error)

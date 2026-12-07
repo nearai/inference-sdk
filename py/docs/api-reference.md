@@ -18,8 +18,8 @@ external SDKs that accept HTTPX, or `client.httpx2_client` for HTTPX2. Install
 `httpx2` to use that adapter. `await client.send(request)` accepts an `httpx.Request`.
 
 Import request types such as `ChatCompletionsCreateParams`, stream types, and events from `nearai_inference_sdk`.
-Use `OpenAIAsyncStream[ChatCompletionChunk]` for Chat,
-`OpenAIAsyncStream[ResponseStreamEvent]` for Responses, and `AnthropicAsyncStream[RawMessageStreamEvent]` for Messages.
+Use `ChatCompletionsStream`, `ResponsesStream`, or `MessagesStream` to annotate
+the stream returned by the corresponding endpoint.
 
 ## Chat Completions
 
