@@ -1,6 +1,6 @@
 use nearai_inference_sdk::{
     CompletionSignatureKind, InferenceClient, InferenceClientOptions, SigningAlgo, SystemOneAnswer,
-    SystemOneContent, SystemOneQuestion, SystemOneRequest,
+    SystemOneContent, SystemOneParams, SystemOneQuestion,
 };
 use serde_json::json;
 use std::{error::Error, time::Duration};
@@ -64,8 +64,8 @@ async fn verified_systemone_decisions() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn systemone_request(model: &str) -> SystemOneRequest {
-    SystemOneRequest {
+fn systemone_request(model: &str) -> SystemOneParams {
+    SystemOneParams {
         model: model.into(),
         state: SystemOneContent::Object(
             [(

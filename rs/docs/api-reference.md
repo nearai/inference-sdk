@@ -16,6 +16,9 @@ Use `InferenceClient::with_options` to configure the client. `base_url()` return
 the API root. For streaming, pass the API's request builder to `client.send` and
 read SSE events from the returned `InferenceResponse.body`.
 
+`CreateChatCompletionParams`, `CreateResponseParams`, and `CreateMessageParams`
+are aliases for `serde_json::Value`. Each create method returns a JSON value.
+
 ## Chat Completions
 
 `POST /v1/chat/completions`
@@ -26,8 +29,7 @@ let id = completion["id"].as_str().ok_or("missing completion ID")?;
 client.verify_response(id).await?;
 ```
 
-`create_chat_completion` accepts and returns `serde_json::Value`. Chat supports optional
-E2EE to a verified model key. For streaming, set `"stream": true`,
+Chat supports optional E2EE to a verified model key. For streaming, set `"stream": true`,
 build the request with `chat_request`, and take the ID from a completion chunk.
 [Chat example](../../examples/example-rs/src/gateway/chat_completions.rs)
 
@@ -66,7 +68,7 @@ Creates an Anthropic Message with a Gateway receipt. The body takes `model`,
 `POST /v1/systemone`
 
 ```rust
-let request = SystemOneRequest {
+let request = SystemOneParams {
     model, state: "I was charged twice.".into(), assets: None,
     questions: [("team".into(), SystemOneQuestion::Choice {
         instructions: "Which team should handle this?".into(),
@@ -82,7 +84,7 @@ if let Some(SystemOneAnswer::Choice { choice, .. }) = decision.answers.get("team
 
 Returns structured answers in `decision.answers`. Use `decision_id` from
 the `X-Generation-Id` response header for verification. Requests use nonstreaming
-JSON with `e2ee` and `ohttp` off. `SystemOneRequest` accepts `model`, `state`,
+JSON with `e2ee` and `ohttp` off. `SystemOneParams` accepts `model`, `state`,
 named `noul`, `choice`, `score`, or `box` questions, and optional image `assets`.
 Use `system_one_with_headers` for per-call headers.
 [Request and answer types](../src/systemone.rs) · [System One example](../../examples/example-rs/src/gateway/systemone.rs)

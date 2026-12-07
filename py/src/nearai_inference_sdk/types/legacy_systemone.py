@@ -53,6 +53,7 @@ SystemOneQuestion = (
 )
 
 
+@deprecated('Use SystemOneParams with system_one().', category=None)
 class SystemOneRequest(TypedDict):
     model: str
     state: SystemOneContent

@@ -36,7 +36,7 @@ func TestResponsesJSONAndSSE(t *testing.T) {
 				}
 				defer client.Close()
 				for _, stream := range []bool{false, true} {
-					request := nearai.ResponseNewParams{
+					request := nearai.ResponsesNewParams{
 						Model: model, Store: openai.Bool(false), MaxOutputTokens: openai.Int(1024),
 						Input: responses.ResponseNewParamsInputUnion{OfString: openai.String("Reply with the word OK.")},
 					}

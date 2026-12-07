@@ -7,9 +7,9 @@ import pytest
 
 from nearai_inference_sdk import (
     ApiError,
+    SystemOneRequest,
     VerifiedModelCompletionResult,
 )
-from nearai_inference_sdk.types.legacy_systemone import SystemOneRequest
 
 from .support.gateway import MODEL
 from .support.systemone import (

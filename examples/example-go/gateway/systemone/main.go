@@ -29,7 +29,7 @@ func run() error {
 		return err
 	}
 	defer client.Close()
-	request := nearai.SystemOneRequest{
+	request := nearai.SystemOneParams{
 		Model: c.Model,
 		State: map[string]string{"message": "I was charged twice for my subscription. Please help."},
 		Questions: nearai.SystemOneQuestions{
@@ -51,7 +51,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		request = nearai.SystemOneRequest{
+		request = nearai.SystemOneParams{
 			Model: c.Model,
 			State: map[string]any{
 				"photo": map[string]any{

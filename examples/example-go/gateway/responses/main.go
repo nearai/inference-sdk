@@ -30,7 +30,7 @@ func run() error {
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	request := responses.ResponseNewParams{
+	request := nearai.ResponsesNewParams{
 		Model:           c.Model,
 		Input:           responses.ResponseNewParamsInputUnion{OfString: openai.String("Reply with the word ok.")},
 		Store:           openai.Bool(false),

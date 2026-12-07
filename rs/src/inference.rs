@@ -21,6 +21,10 @@ use std::{
 };
 use tokio::sync::Mutex;
 
+pub type CreateChatCompletionParams = Value;
+pub type CreateResponseParams = Value;
+pub type CreateMessageParams = Value;
+
 pub type ByteStream = Pin<Box<dyn Stream<Item = Result<bytes::Bytes, InferenceError>> + Send>>;
 /// Read a stream through its terminal event or EOF before verifying the receipt.
 pub struct InferenceResponse {
@@ -356,14 +360,14 @@ impl InferenceClient {
     /// Send a decision request and return its answers and receipt ID.
     pub async fn system_one(
         &self,
-        request: &crate::SystemOneRequest,
+        request: &crate::SystemOneParams,
     ) -> Result<crate::SystemOneDecision, InferenceError> {
         self.system_one_with_headers(request, HeaderMap::new())
             .await
     }
     pub async fn system_one_with_headers(
         &self,
-        request: &crate::SystemOneRequest,
+        request: &crate::SystemOneParams,
         headers: HeaderMap,
     ) -> Result<crate::SystemOneDecision, InferenceError> {
         let body = self.system_one_body(request)?;
@@ -539,7 +543,10 @@ impl InferenceClient {
         self.create_chat_completion(body).await
     }
 
-    pub async fn create_chat_completion(&self, body: Value) -> Result<Value, InferenceError> {
+    pub async fn create_chat_completion(
+        &self,
+        body: CreateChatCompletionParams,
+    ) -> Result<Value, InferenceError> {
         if body.get("stream") == Some(&Value::Bool(true)) {
             return Err(input("stream", "use send for streaming Chat").into());
         }
@@ -554,12 +561,18 @@ impl InferenceClient {
         }
         response.json().await
     }
-    pub fn chat_request(&self, body: Value) -> Result<reqwest::Request, InferenceError> {
+    pub fn chat_request(
+        &self,
+        body: CreateChatCompletionParams,
+    ) -> Result<reqwest::Request, InferenceError> {
         self.json_request("chat/completions", body)
     }
     /// Create a Gateway Response and retain its bytes for `verify_response`.
     /// Use `response_request` and `send` for streaming responses.
-    pub async fn create_response(&self, body: Value) -> Result<Value, InferenceError> {
+    pub async fn create_response(
+        &self,
+        body: CreateResponseParams,
+    ) -> Result<Value, InferenceError> {
         if body.get("stream") == Some(&Value::Bool(true)) {
             return Err(input("stream", "use send for streaming Responses").into());
         }
@@ -574,12 +587,15 @@ impl InferenceClient {
         response.json().await
     }
     /// Build a Responses creation request. `send` performs preflight and capture.
-    pub fn response_request(&self, body: Value) -> Result<reqwest::Request, InferenceError> {
+    pub fn response_request(
+        &self,
+        body: CreateResponseParams,
+    ) -> Result<reqwest::Request, InferenceError> {
         self.json_request("responses", body)
     }
     /// Create an Anthropic Message and retain its bytes for `verify_response`.
     /// Use `message_request` and `send` for streaming events.
-    pub async fn create_message(&self, body: Value) -> Result<Value, InferenceError> {
+    pub async fn create_message(&self, body: CreateMessageParams) -> Result<Value, InferenceError> {
         if body.get("stream") == Some(&Value::Bool(true)) {
             return Err(input("stream", "use send for streaming Messages").into());
         }
@@ -594,7 +610,10 @@ impl InferenceClient {
         response.json().await
     }
     /// Build a Messages creation request. `send` performs preflight and capture.
-    pub fn message_request(&self, body: Value) -> Result<reqwest::Request, InferenceError> {
+    pub fn message_request(
+        &self,
+        body: CreateMessageParams,
+    ) -> Result<reqwest::Request, InferenceError> {
         self.json_request("messages", body)
     }
     fn json_request(&self, path: &str, body: Value) -> Result<reqwest::Request, InferenceError> {

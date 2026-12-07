@@ -115,7 +115,7 @@ func (q *SystemOneQuestions) UnmarshalJSON(body []byte) error {
 	return nil
 }
 
-type SystemOneRequest struct {
+type SystemOneParams struct {
 	Model     string                         `json:"model"`
 	State     SystemOneContent               `json:"state"`
 	Questions SystemOneQuestions             `json:"questions"`
@@ -123,8 +123,8 @@ type SystemOneRequest struct {
 }
 
 // UnmarshalJSON keeps numbers in arbitrary state content exact.
-func (r *SystemOneRequest) UnmarshalJSON(body []byte) error {
-	type fields SystemOneRequest
+func (r *SystemOneParams) UnmarshalJSON(body []byte) error {
+	type fields SystemOneParams
 	var decoded fields
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
@@ -132,7 +132,7 @@ func (r *SystemOneRequest) UnmarshalJSON(body []byte) error {
 	if err := decoder.Decode(&decoded); err != nil {
 		return err
 	}
-	*r = SystemOneRequest(decoded)
+	*r = SystemOneParams(decoded)
 	return nil
 }
 

@@ -599,8 +599,8 @@ pub(super) fn ohttp_config() -> ohttp::KeyConfig {
     .unwrap()
 }
 
-pub(super) fn systemone_request() -> SystemOneRequest {
-    SystemOneRequest {
+pub(super) fn systemone_request() -> SystemOneParams {
+    SystemOneParams {
         model: "vendor/model".into(),
         assets: None,
         state: SystemOneContent::Object([("text".into(), json!("hello"))].into_iter().collect()),

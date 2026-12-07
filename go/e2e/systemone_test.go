@@ -50,8 +50,8 @@ func TestSystemOne(t *testing.T) {
 	}
 }
 
-func systemOneRequest(model string) nearai.SystemOneRequest {
-	return nearai.SystemOneRequest{
+func systemOneRequest(model string) nearai.SystemOneParams {
+	return nearai.SystemOneParams{
 		Model: model,
 		State: map[string]string{"message": "I was charged twice for my subscription. Please help."},
 		Questions: nearai.SystemOneQuestions{

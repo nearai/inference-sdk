@@ -16,13 +16,13 @@ __all__ = [
     'SystemOneAnswer',
     'SystemOneBoxCoordinates',
     'SystemOneDecision',
+    'SystemOneParams',
     'SystemOneQuestion',
-    'SystemOneRequest',
     'SystemOneResponse',
 ]
 
 
-class SystemOneRequest(TypedDict):
+class SystemOneParams(TypedDict):
     """Keyword arguments accepted by InferenceClient.system_one."""
 
     model: str

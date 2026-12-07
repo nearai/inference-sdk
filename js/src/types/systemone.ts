@@ -8,7 +8,7 @@ export type SystemOneResponse<Q extends typeSafeSdk.Questions> =
   typeSafeSdk.SystemOneResult<Q>;
 
 /** A TypeSafe request with the model used for deployment verification. */
-export type SystemOneRequest<
+export type SystemOneParams<
   Q extends typeSafeSdk.Questions = typeSafeSdk.Questions,
 > = typeSafeSdk.SystemOneRequest<Q> & { model: string };
 export type SystemOneDecision<

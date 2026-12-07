@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import * as typeSafeSdk from '@typesafe-ai/sdk';
 import nacl from 'tweetnacl';
-import type { SystemOneRequest } from '../src';
+import type { SystemOneParams } from '../src';
 import {
   createSignatureFetch,
   createTestGateway,
@@ -31,7 +31,7 @@ export const decisionRequest = {
       criteria: ['Low', 'High'],
     },
   },
-} satisfies SystemOneRequest;
+} satisfies SystemOneParams;
 export const decisionResponse = {
   id: 'decision-receipt',
   model,

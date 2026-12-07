@@ -30,7 +30,7 @@ import type { OhttpAttestation } from '../types/ohttp';
 import type { Awaitable } from '../types/shared';
 import type { InferenceSystemOne } from '../types/legacy-systemone';
 import type {
-  SystemOneRequest,
+  SystemOneParams,
   SystemOneDecision,
   SystemOneRequestOptions,
 } from '../types/systemone';
@@ -778,7 +778,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
 
   /** Send a TypeSafe decision request and verify its decisionId with verifyResponse(). */
   systemOne<const Q extends typeSafeSdk.Questions>(
-    request: SystemOneRequest<Q>,
+    request: SystemOneParams<Q>,
     options?: SystemOneRequestOptions,
   ): typeSafeSdk.APIPromise<SystemOneDecision<Q>> {
     const decision = this.typesafe.systemOne(request, {

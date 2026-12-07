@@ -36,7 +36,7 @@ func TestMessagesJSONAndSSE(t *testing.T) {
 			}
 			defer client.Close()
 			for _, stream := range []bool{false, true} {
-				request := nearai.MessageNewParams{Model: anthropic.Model(selected[0].ID), MaxTokens: 128,
+				request := nearai.MessagesNewParams{Model: anthropic.Model(selected[0].ID), MaxTokens: 128,
 					Messages: []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock("Reply with the word OK."))},
 				}
 				id, text := "", ""

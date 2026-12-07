@@ -28,7 +28,7 @@ func run() error {
 	defer inference.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	request := anthropic.MessageNewParams{
+	request := nearai.MessagesNewParams{
 		Model:     anthropic.Model(c.Model),
 		MaxTokens: 128,
 		Messages: []anthropic.MessageParam{

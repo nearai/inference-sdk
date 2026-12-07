@@ -17,7 +17,7 @@ receipt verification. Use `client.http_client` for
 external SDKs that accept HTTPX, or `client.httpx2_client` for HTTPX2. Install
 `httpx2` to use that adapter. `await client.send(request)` accepts an `httpx.Request`.
 
-Import public types such as `ChatCompletionCreateParams` and `ChatCompletionChunk`
+Import public types such as `ChatCompletionsCreateParams` and `ChatCompletionChunk`
 from `nearai_inference_sdk`. These aliases preserve the OpenAI types.
 
 ## Chat Completions

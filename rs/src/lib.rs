@@ -71,8 +71,9 @@ pub use direct::{
     VerifiedDirectModelAttestation,
 };
 pub use inference::{
-    AttestationVerificationResult, ByteStream, DeploymentPolicy, GatewayVerificationOptions,
-    InferenceClient, InferenceClientOptions, InferenceResponse, ModelVerificationOptions,
+    AttestationVerificationResult, ByteStream, CreateChatCompletionParams, CreateMessageParams,
+    CreateResponseParams, DeploymentPolicy, GatewayVerificationOptions, InferenceClient,
+    InferenceClientOptions, InferenceResponse, ModelVerificationOptions,
     VerifiedCompletionAttestation, VerifiedCompletionResult, VerifyOptions,
 };
 pub use ohttp::{create_ohttp_client, verify_ohttp_key_config, OhttpClient};

@@ -56,7 +56,7 @@ func run() error {
     }
     defer client.Close()
 
-    completion, err := client.Chat.Completions.New(ctx, nearai.ChatCompletionNewParams{
+    completion, err := client.Chat.Completions.New(ctx, nearai.ChatCompletionsNewParams{
         Model: "z-ai/glm-5.3-flash",
         Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Hello!")},
     })

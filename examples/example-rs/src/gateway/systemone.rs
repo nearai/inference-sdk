@@ -12,7 +12,7 @@ async fn run() -> Result<()> {
         signing_algo: algo()?,
         ..Default::default()
     })?;
-    let mut request = SystemOneRequest {
+    let mut request = SystemOneParams {
         model,
         state: SystemOneContent::Object(
             [(

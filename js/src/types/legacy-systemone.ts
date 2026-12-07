@@ -57,7 +57,7 @@ export type SystemOneQuestions<Questions> = {
   >;
 };
 
-/** Text or structured context for a decision. */
+/** @deprecated Use SystemOneParams with client.systemOne(). */
 export type SystemOneRequest<
   Questions extends object & SystemOneQuestions<Questions> = Readonly<
     Record<string, SystemOneQuestion>

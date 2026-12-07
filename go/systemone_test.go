@@ -36,7 +36,7 @@ func systemOneVectors(t *testing.T) systemOneResponseFixture {
 }
 func TestSystemOneRequestJSONRoundTrip(t *testing.T) {
 	const wire = `{"model":"m","state":{"n":9007199254740993},"questions":{"n":{"type":"noul","instructions":"Urgent?","criteria":{"true":"Urgent"}},"c":{"type":"choice","instructions":"Team?","criteria":{"billing":null}},"s":{"type":"score","instructions":"Priority?","criteria":["Low","High"]},"b":{"type":"box","instructions":"Locate the logo"}}}`
-	var request SystemOneRequest
+	var request SystemOneParams
 	if err := json.Unmarshal([]byte(wire), &request); err != nil {
 		t.Fatal(err)
 	}
@@ -185,8 +185,8 @@ func systemOneClient(t *testing.T, tee bool, algo SigningAlgo, modify func(*syst
 	})
 	return c, f
 }
-func systemOneRequest() SystemOneRequest {
-	return SystemOneRequest{Model: "canonical/model", State: map[string]string{"text": "hello"}, Questions: SystemOneQuestions{"__proto__": SystemOneNoulQuestion{Instructions: "Is this a greeting?"}}}
+func systemOneRequest() SystemOneParams {
+	return SystemOneParams{Model: "canonical/model", State: map[string]string{"text": "hello"}, Questions: SystemOneQuestions{"__proto__": SystemOneNoulQuestion{Instructions: "Is this a greeting?"}}}
 }
 
 func TestSystemOneClearResponseCache(t *testing.T) {
@@ -243,7 +243,7 @@ func TestSystemOnePlaintextKeyRoutingAndReceipt(t *testing.T) {
 }
 func TestSystemOnePreservesJSONImagesAndBoxReceipts(t *testing.T) {
 	image := map[string]any{"type": "image_url", "image_url": map[string]string{"url": "data:image/png;base64,ZmFrZS1pbWFnZQ=="}}
-	request := SystemOneRequest{
+	request := SystemOneParams{
 		Model: "canonical/model", State: map[string]any{"canvas": image},
 		Questions: SystemOneQuestions{
 			"region":    SystemOneBoxQuestion{Instructions: []any{"Locate the rectangle", image}},

@@ -8,6 +8,9 @@ import (
 	"net/http"
 )
 
+// Deprecated: Use SystemOneParams instead.
+type SystemOneRequest = SystemOneParams
+
 // CreateChatCompletion accepts ordinary or future OpenAI fields and returns JSON.
 //
 // Deprecated: Use Chat.Completions.New instead.

@@ -79,7 +79,7 @@ func messagesClient(t *testing.T, streaming bool, modify func(*InferenceOptions)
 func sendMessage(t *testing.T, c *InferenceClient, streaming bool) ([]byte, error) {
 	t.Helper()
 	if !streaming {
-		result, err := c.Messages.New(context.Background(), MessageNewParams{}, option.WithRequestBody("application/json", fixtureJSON(t, messageInput(false))))
+		result, err := c.Messages.New(context.Background(), MessagesNewParams{}, option.WithRequestBody("application/json", fixtureJSON(t, messageInput(false))))
 		if err != nil {
 			return nil, err
 		}

@@ -66,12 +66,12 @@ export type {
 export type {
   ChatCompletion,
   ChatCompletionChunk,
-  ChatCompletionCreateParams,
+  ChatCompletionsCreateParams,
   Message,
-  MessageCreateParams,
+  MessagesCreateParams,
   RawMessageStreamEvent,
   Response,
-  ResponseCreateParams,
+  ResponsesCreateParams,
   ResponseStreamEvent,
   DeploymentPolicy,
   DeploymentPolicyParams,
@@ -178,12 +178,13 @@ export type {
   SystemOneBoxCoordinates,
   SystemOneDecision,
   SystemOneQuestion,
-  SystemOneRequest,
+  SystemOneParams,
   SystemOneRequestOptions,
   SystemOneResponse,
 } from './types/systemone';
 export type {
   InferenceSystemOne,
+  SystemOneRequest,
   SystemOneResult,
   SystemOneImageAsset,
 } from './types/legacy-systemone';

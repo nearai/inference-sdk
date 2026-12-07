@@ -82,7 +82,7 @@ async fn systemone_preserves_json_images_and_box_receipts() {
             expected["questions"]["region"]["instructions"] = json!("Locate <photo> now");
             expected["questions"]["__proto__"]["criteria"] = json!({"true": "<photo>"});
         }
-        let request: SystemOneRequest = serde_json::from_value(expected.clone()).unwrap();
+        let request: SystemOneParams = serde_json::from_value(expected.clone()).unwrap();
         let fixture = Fixture {
             ecdsa,
             ..Default::default()

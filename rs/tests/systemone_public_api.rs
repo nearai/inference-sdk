@@ -1,13 +1,13 @@
 use nearai_inference_sdk::{
     SystemOneAnswer, SystemOneBoxCoordinates, SystemOneContent, SystemOneNoulCriteria,
-    SystemOneQuestion, SystemOneRequest, SystemOneResponse,
+    SystemOneParams, SystemOneQuestion, SystemOneResponse,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
 
 #[test]
 fn external_callers_can_construct_every_question_variant() {
-    let request = SystemOneRequest {
+    let request = SystemOneParams {
         model: "decision-model".into(),
         assets: None,
         state: SystemOneContent::Text("A customer request".into()),

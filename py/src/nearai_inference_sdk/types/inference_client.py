@@ -21,13 +21,13 @@ from .verification import (
     VerifiedModelAttestation,
 )
 
-ChatCompletionCreateParams = openai_chat.CompletionCreateParams
+ChatCompletionsCreateParams = openai_chat.CompletionCreateParams
 ChatCompletion = openai_chat.ChatCompletion
 ChatCompletionChunk = openai_chat.ChatCompletionChunk
-ResponseCreateParams = openai_responses.ResponseCreateParams
+ResponsesCreateParams = openai_responses.ResponseCreateParams
 Response = openai_responses.Response
 ResponseStreamEvent = openai_responses.ResponseStreamEvent
-MessageCreateParams = anthropic_types.MessageCreateParams
+MessagesCreateParams = anthropic_types.MessageCreateParams
 Message = anthropic_types.Message
 RawMessageStreamEvent = anthropic_types.RawMessageStreamEvent
 

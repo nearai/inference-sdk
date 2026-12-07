@@ -18,13 +18,13 @@ import type {
   VerifiedModelAttestation,
 } from './verification';
 
-export type ChatCompletionCreateParams = openaiChat.ChatCompletionCreateParams;
+export type ChatCompletionsCreateParams = openaiChat.ChatCompletionCreateParams;
 export type ChatCompletion = openaiChat.ChatCompletion;
 export type ChatCompletionChunk = openaiChat.ChatCompletionChunk;
-export type ResponseCreateParams = openaiResponses.ResponseCreateParams;
+export type ResponsesCreateParams = openaiResponses.ResponseCreateParams;
 export type Response = openaiResponses.Response;
 export type ResponseStreamEvent = openaiResponses.ResponseStreamEvent;
-export type MessageCreateParams = anthropicMessages.MessageCreateParams;
+export type MessagesCreateParams = anthropicMessages.MessageCreateParams;
 export type Message = anthropicMessages.Message;
 export type RawMessageStreamEvent = anthropicMessages.RawMessageStreamEvent;
 

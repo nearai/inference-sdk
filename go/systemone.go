@@ -10,12 +10,12 @@ import (
 )
 
 // SystemOne sends a decision request and returns its answers and receipt ID.
-func (c *InferenceClient) SystemOne(ctx context.Context, request SystemOneRequest) (SystemOneDecision, error) {
+func (c *InferenceClient) SystemOne(ctx context.Context, request SystemOneParams) (SystemOneDecision, error) {
 	return c.SystemOneWithHeaders(ctx, request, nil)
 }
 
 // SystemOneWithHeaders adds headers to a single decision request.
-func (c *InferenceClient) SystemOneWithHeaders(ctx context.Context, request SystemOneRequest, headers http.Header) (SystemOneDecision, error) {
+func (c *InferenceClient) SystemOneWithHeaders(ctx context.Context, request SystemOneParams, headers http.Header) (SystemOneDecision, error) {
 	data, decisionID, err := c.sendSystemOne(ctx, request, headers, true)
 	if err != nil {
 		return SystemOneDecision{}, err
