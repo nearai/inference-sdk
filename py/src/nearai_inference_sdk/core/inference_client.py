@@ -11,10 +11,10 @@ from dataclasses import dataclass, replace
 from time import monotonic, time
 from typing import Self, TypedDict, Unpack, overload
 
-import anthropic as anthropic_sdk
+import anthropic
 import httpx
 import httpx2
-import openai as openai_sdk
+import openai
 import typesafe_sdk
 from pydantic import BaseModel, ValidationError
 from typing_extensions import deprecated
@@ -87,7 +87,7 @@ class _CreateResource[Create]:
 
 
 class _Chat:
-    def __init__(self, client: openai_sdk.AsyncOpenAI) -> None:
+    def __init__(self, client: openai.AsyncOpenAI) -> None:
         self.completions = _CreateResource(client.chat.completions.create)
 
 
@@ -228,7 +228,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         )
         # The wrapper requires a key even when an aggregator uses custom
         # authentication. send() replaces its headers with this configuration.
-        self._openai = openai_sdk.AsyncOpenAI(
+        self._openai = openai.AsyncOpenAI(
             api_key=api_key or _OPENAI_PLACEHOLDER,
             base_url=self.base_url,
             http_client=self._chat_client,
@@ -714,7 +714,7 @@ class InferenceClient(
         )
         self._gateway_options = gateway_verification or GatewayVerificationOptions()
         self.responses = _CreateResource(self._openai.responses.create)
-        self._anthropic = anthropic_sdk.AsyncAnthropic(
+        self._anthropic = anthropic.AsyncAnthropic(
             api_key='@nearai/inference-sdk-internal',
             base_url=self.base_url,
             default_headers={

@@ -6,11 +6,9 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal
 
-import anthropic as anthropic_sdk
-import anthropic.types as anthropic_types
-import openai as openai_sdk
-import openai.types.chat as openai_chat
-import openai.types.responses as openai_responses
+import anthropic
+import openai.types.chat
+import openai.types.responses
 
 from .chat import CompletionSignature
 from .verification import (
@@ -23,18 +21,18 @@ from .verification import (
     VerifiedModelAttestation,
 )
 
-ChatCompletionsCreateParams = openai_chat.CompletionCreateParams
-ChatCompletion = openai_chat.ChatCompletion
-ChatCompletionChunk = openai_chat.ChatCompletionChunk
-ChatCompletionsStream = openai_sdk.AsyncStream[ChatCompletionChunk]
-ResponsesCreateParams = openai_responses.ResponseCreateParams
-Response = openai_responses.Response
-ResponseStreamEvent = openai_responses.ResponseStreamEvent
-ResponsesStream = openai_sdk.AsyncStream[ResponseStreamEvent]
-MessagesCreateParams = anthropic_types.MessageCreateParams
-Message = anthropic_types.Message
-RawMessageStreamEvent = anthropic_types.RawMessageStreamEvent
-MessagesStream = anthropic_sdk.AsyncStream[RawMessageStreamEvent]
+ChatCompletionsCreateParams = openai.types.chat.CompletionCreateParams
+ChatCompletion = openai.types.chat.ChatCompletion
+ChatCompletionChunk = openai.types.chat.ChatCompletionChunk
+ChatCompletionsStream = openai.AsyncStream[ChatCompletionChunk]
+ResponsesCreateParams = openai.types.responses.ResponseCreateParams
+Response = openai.types.responses.Response
+ResponseStreamEvent = openai.types.responses.ResponseStreamEvent
+ResponsesStream = openai.AsyncStream[ResponseStreamEvent]
+MessagesCreateParams = anthropic.types.MessageCreateParams
+Message = anthropic.types.Message
+RawMessageStreamEvent = anthropic.types.RawMessageStreamEvent
+MessagesStream = anthropic.AsyncStream[RawMessageStreamEvent]
 
 
 type DeploymentPolicy = Callable[[str, MeasuredDeployment], Awaitable[None] | None]
