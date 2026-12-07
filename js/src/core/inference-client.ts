@@ -1281,9 +1281,8 @@ function captureCompletionResponse(
       chunks.length = 0;
       if (streaming) {
         frame(new Uint8Array(), true, controller);
-        if (id === undefined) throw invalidCompletionId();
-        if (protocol === 'messages' && !terminal)
-          rejectBody(invalidCompletionId());
+        if (id === undefined || (protocol === 'messages' && !terminal))
+          throw invalidCompletionId();
       } else {
         let jsonId: string;
         try {
