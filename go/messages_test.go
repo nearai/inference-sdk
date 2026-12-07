@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/anthropics/anthropic-sdk-go/v2"
+	ant "github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
 )
 
@@ -165,7 +165,7 @@ func TestMessagesMissingIDsAndHTTPErrors(t *testing.T) {
 	c, f := messagesClient(t, false, nil)
 	f.status = 400
 	_, e := sendMessage(t, c, false)
-	var status *anthropic.Error
+	var status *ant.Error
 	if !errors.As(e, &status) || status.StatusCode != f.status {
 		t.Fatalf("expected HTTP %d, got %v", f.status, e)
 	}

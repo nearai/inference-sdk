@@ -7,7 +7,7 @@ import json
 import brotli
 import httpx
 import httpx2
-import openai as openai_sdk
+import openai
 import pytest
 
 from nearai_inference_sdk import ApiError, VerificationError
@@ -33,18 +33,18 @@ async def test_openai_json_and_sse_share_verification(
     gateway.install(monkeypatch)
     async with (
         gateway.client(e2ee=e2ee) as owner,
-        openai_sdk.AsyncOpenAI(
+        openai.AsyncOpenAI(
             api_key='external-key',
             base_url=owner.base_url,
             http_client=getattr(owner, adapter_name),
-        ) as openai,
+        ) as openai_client,
     ):
-        completion = await openai.chat.completions.create(
+        completion = await openai_client.chat.completions.create(
             model=MODEL, messages=MESSAGES
         )
         assert completion.choices[0].message.content == 'Hello back'
         assert (await owner.verify_response(completion.id)).signature_kind == kind
-        async with await openai.chat.completions.create(
+        async with await openai_client.chat.completions.create(
             model=MODEL, messages=MESSAGES, stream=True
         ) as stream:
             chunks = [chunk async for chunk in stream]

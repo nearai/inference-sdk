@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import ed2curve from 'ed2curve';
-import * as openaiSdk from 'openai';
+import * as openai from 'openai';
 import nacl from 'tweetnacl';
 import {
   type DirectAttestationVerificationResult,
@@ -559,12 +559,12 @@ describe('DirectInferenceClient', () => {
       ...endpoint.options,
       e2ee: true,
     });
-    const openai = new openaiSdk.OpenAI({
+    const openaiClient = new openai.OpenAI({
       baseURL: client.getBaseUrl(),
       apiKey: 'test-only',
       fetch: client.fetch,
     });
-    const stream = await openai.chat.completions.create({
+    const stream = await openaiClient.chat.completions.create({
       model,
       messages,
       stream: true,

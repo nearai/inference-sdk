@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/anthropics/anthropic-sdk-go/v2"
+	ant "github.com/anthropics/anthropic-sdk-go/v2"
 	nearai "github.com/nearai/inference-sdk/go"
 )
 
@@ -36,8 +36,8 @@ func TestMessagesJSONAndSSE(t *testing.T) {
 			}
 			defer client.Close()
 			for _, stream := range []bool{false, true} {
-				request := nearai.MessagesNewParams{Model: anthropic.Model(selected[0].ID), MaxTokens: 128,
-					Messages: []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock("Reply with the word OK."))},
+				request := nearai.MessagesNewParams{Model: ant.Model(selected[0].ID), MaxTokens: 128,
+					Messages: []ant.MessageParam{ant.NewUserMessage(ant.NewTextBlock("Reply with the word OK."))},
 				}
 				id, text := "", ""
 				if stream {

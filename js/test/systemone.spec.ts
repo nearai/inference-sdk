@@ -1,4 +1,4 @@
-import * as typeSafeSdk from '@typesafe-ai/sdk';
+import * as typesafe from '@typesafe-ai/sdk';
 import { InferenceClient, VerificationError } from '../src';
 import { createEcdsaGateway, modelPublicKey } from './ecdsa-gateway-fixtures';
 import { tlsFingerprint } from './fixtures';
@@ -184,12 +184,12 @@ describe('systemone decisions', () => {
       });
       const png = 'iVBORw0KGgo=';
       const jpeg = '/9j/2Q==';
-      const inline = typeSafeSdk.Image.fromBase64(png);
+      const inline = typesafe.Image.fromBase64(png);
       const request = {
         model,
         state: [imagePart, inline, '<photo>'],
-        assets: { '<photo>': typeSafeSdk.Image.fromBase64(jpeg) },
-        questions: { region: typeSafeSdk.box('Locate the rectangle') },
+        assets: { '<photo>': typesafe.Image.fromBase64(jpeg) },
+        questions: { region: typesafe.box('Locate the rectangle') },
       };
       const sdk = api === 'native' ? client : officialClient(client);
       const { data, response } = await sdk.systemOne(request).withResponse();
@@ -265,8 +265,8 @@ describe('systemone decisions', () => {
         },
         fixture.fetch,
       );
-      const typesafe = officialClient(client);
-      const { data, response, requestId } = await typesafe
+      const typesafeClient = officialClient(client);
+      const { data, response, requestId } = await typesafeClient
         .systemOne(officialRequest, {
           headers: { 'x-model-pub-key': 'stale', 'x-client-pub-key': 'stale' },
         })

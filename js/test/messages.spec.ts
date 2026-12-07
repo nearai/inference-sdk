@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as anthropicSdk from '@anthropic-ai/sdk';
+import * as ant from '@anthropic-ai/sdk';
 import { getSdkError, DirectInferenceClient, InferenceClient } from '../src';
 import { createEcdsaGateway } from './ecdsa-gateway-fixtures';
 import { tlsFingerprint } from './fixtures';
@@ -290,14 +290,14 @@ describe('Messages API', () => {
       signingAlgo: 'ed25519',
     });
     const api = external
-      ? new anthropicSdk.Anthropic({
+      ? new ant.Anthropic({
           apiKey: 'external',
           maxRetries: 0,
           baseURL: new URL('..', baseUrl).toString(),
           fetch: client.fetch,
         }).messages
       : client.messages;
-    const messages: anthropicSdk.Anthropic.MessageParam[] = [
+    const messages: ant.Anthropic.MessageParam[] = [
       {
         role: 'assistant',
         content: [
@@ -522,7 +522,7 @@ describe('Messages API', () => {
           expect(event.type).toBe('message_start');
         }
       })(),
-    ).rejects.toBeInstanceOf(anthropicSdk.Anthropic.APIError);
+    ).rejects.toBeInstanceOf(ant.Anthropic.APIError);
     await expect(client.verifyResponse('msg_fixture')).rejects.toMatchObject({
       failure: { code: 'api.invalid_response' },
     });

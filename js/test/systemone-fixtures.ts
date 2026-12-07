@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import * as typeSafeSdk from '@typesafe-ai/sdk';
+import * as typesafe from '@typesafe-ai/sdk';
 import nacl from 'tweetnacl';
 import type { SystemOneParams } from '../src';
 import {
@@ -162,7 +162,7 @@ export function decisionGateway({
 }
 
 export function officialClient(client: { fetch: typeof globalThis.fetch }) {
-  return new typeSafeSdk.TypeSafeClient({
+  return new typesafe.TypeSafeClient({
     apiKey: 'external-key',
     baseURL: 'https://gateway.test',
     fetch: client.fetch,
@@ -176,12 +176,12 @@ export const officialRequest = {
   model,
   state: { message: 'Charged twice — please help 🌎' },
   questions: {
-    billing: typeSafeSdk.noul('Is this about billing?'),
-    team: typeSafeSdk.choice('Choose a team.', {
+    billing: typesafe.noul('Is this about billing?'),
+    team: typesafe.choice('Choose a team.', {
       billing: null,
       support: 'Other issues',
     }),
-    urgency: typeSafeSdk.score('Rate the urgency.', ['Low', 'High']),
+    urgency: typesafe.score('Rate the urgency.', ['Low', 'High']),
   },
 };
 

@@ -5,12 +5,12 @@ from typing import NotRequired, Self, TypedDict
 from warnings import warn
 
 import httpx2
-import typesafe_sdk
+import typesafe_sdk as typesafe
 
-SystemOneAnswer = typesafe_sdk.Answer
-SystemOneBoxCoordinates = typesafe_sdk.BoxCoordinates
-SystemOneQuestion = typesafe_sdk.Question
-SystemOneResponse = typesafe_sdk.SystemOneResponse
+SystemOneAnswer = typesafe.Answer
+SystemOneBoxCoordinates = typesafe.BoxCoordinates
+SystemOneQuestion = typesafe.Question
+SystemOneResponse = typesafe.SystemOneResponse
 
 __all__ = [
     'SystemOneAnswer',
@@ -26,9 +26,9 @@ class SystemOneParams(TypedDict):
     """Keyword arguments accepted by InferenceClient.system_one."""
 
     model: str
-    state: typesafe_sdk.Content
+    state: typesafe.Content
     questions: Mapping[str, SystemOneQuestion]
-    assets: NotRequired[Mapping[str, typesafe_sdk.Asset]]
+    assets: NotRequired[Mapping[str, typesafe.Asset]]
 
 
 class SystemOneDecision(SystemOneResponse):
@@ -38,7 +38,7 @@ class SystemOneDecision(SystemOneResponse):
     def _decode(cls, response: httpx2.Response) -> Self:
         try:
             return super()._decode(response)
-        except typesafe_sdk.TypeSafeAPIResponseValidationError as error:
+        except typesafe.TypeSafeAPIResponseValidationError as error:
             if not error.field_path.endswith('.confidence'):
                 raise
             # TypeSafe requires nullable confidence on box answers. Adapt only

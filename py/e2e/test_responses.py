@@ -2,7 +2,7 @@
 
 import asyncio
 
-import openai as openai_sdk
+import openai
 import pytest
 
 from e2e.helpers import required_env, retry_receipt, selected_models
@@ -30,7 +30,7 @@ async def test_responses_json_and_sse(
             ohttp=ohttp,
             signing_algo=signing_algo,
         ) as client,
-        openai_sdk.AsyncOpenAI(
+        openai.AsyncOpenAI(
             api_key=api_key,
             base_url=base_url,
             http_client=client.http_client,

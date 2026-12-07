@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import * as openaiSdk from 'openai';
+import * as openai from 'openai';
 import nacl from 'tweetnacl';
 import {
   ApiError,
@@ -224,17 +224,17 @@ describe('inference client', () => {
     const inferenceClient = new InferenceClient(
       inferenceClientOptions(gateway),
     );
-    const openai = new openaiSdk.OpenAI({
+    const openaiClient = new openai.OpenAI({
       apiKey: directApiKey,
       baseURL: baseUrl,
       fetch: inferenceClient.fetch,
     });
     const [completion, stream] = await Promise.all([
-      openai.chat.completions.create({
+      openaiClient.chat.completions.create({
         model,
         messages: [{ role: 'user', content: 'first' }],
       }),
-      openai.chat.completions.create({
+      openaiClient.chat.completions.create({
         model,
         messages: [{ role: 'user', content: 'second' }],
         stream: true,
@@ -691,14 +691,14 @@ describe('inference client', () => {
       ...inferenceClientOptions(gateway),
       headers: { Authorization: authorization },
     });
-    const openai = new openaiSdk.OpenAI({
+    const openaiClient = new openai.OpenAI({
       apiKey: 'unused-placeholder',
       baseURL: baseUrl,
       fetch: inferenceClient.fetch,
       maxRetries: 0,
     });
 
-    const completion = await openai.chat.completions.create({
+    const completion = await openaiClient.chat.completions.create({
       model,
       messages: [{ role: 'user', content: 'hello' }],
     });
@@ -727,14 +727,14 @@ describe('inference client', () => {
         headers: { 'X-API-Key': 'proxy-key' },
         e2ee,
       });
-      const openai = new openaiSdk.OpenAI({
+      const openaiClient = new openai.OpenAI({
         apiKey: 'unused-placeholder',
         baseURL: baseUrl,
         fetch: inferenceClient.fetch,
         maxRetries: 0,
       });
 
-      const completion = await openai.chat.completions.create({
+      const completion = await openaiClient.chat.completions.create({
         model,
         messages: [{ role: 'user', content: 'hello' }],
       });
@@ -764,12 +764,12 @@ describe('inference client', () => {
     const inferenceClient = new InferenceClient(
       inferenceClientOptions(gateway),
     );
-    const openai = new openaiSdk.OpenAI({
+    const openaiClient = new openai.OpenAI({
       apiKey: directApiKey,
       baseURL: baseUrl,
       fetch: inferenceClient.fetch,
     });
-    const completion = await openai.chat.completions.create({
+    const completion = await openaiClient.chat.completions.create({
       model,
       messages: [{ role: 'user', content: 'hello' }],
     });

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/anthropics/anthropic-sdk-go/v2"
+	ant "github.com/anthropics/anthropic-sdk-go/v2"
 	aoption "github.com/anthropics/anthropic-sdk-go/v2/option"
 	asse "github.com/anthropics/anthropic-sdk-go/v2/packages/ssestream"
 	"github.com/openai/openai-go/v3"
@@ -22,9 +22,9 @@ type ResponsesNewParams = responses.ResponseNewParams
 type Response = responses.Response
 type ResponseStreamEvent = responses.ResponseStreamEventUnion
 type ResponsesStream = *ssestream.Stream[ResponseStreamEvent]
-type MessagesNewParams = anthropic.MessageNewParams
-type Message = anthropic.Message
-type MessageStreamEvent = anthropic.MessageStreamEventUnion
+type MessagesNewParams = ant.MessageNewParams
+type Message = ant.Message
+type MessageStreamEvent = ant.MessageStreamEventUnion
 type MessagesStream = *asse.Stream[MessageStreamEvent]
 
 type ChatService struct{ Completions ChatCompletionsService }
@@ -66,7 +66,7 @@ func (c *InferenceClient) initGatewayServices() {
 	response := responses.NewResponseService()
 	c.Responses = verified(&response, c.openAIOptions()...)
 
-	messages := anthropic.NewMessageService()
+	messages := ant.NewMessageService()
 	c.Messages = verified(&messages, aoption.WithBaseURL(c.BaseURL()), aoption.WithMaxRetries(0), aoption.WithHTTPClient(c.HTTPClient()), aoption.WithMiddleware(c.routeMessages))
 }
 

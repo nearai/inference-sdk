@@ -1,7 +1,5 @@
-import type * as anthropicSdk from '@anthropic-ai/sdk';
-import type * as anthropicStreaming from '@anthropic-ai/sdk/core/streaming';
-import type * as openaiSdk from 'openai';
-import type * as openaiStreaming from 'openai/core/streaming';
+import type * as ant from '@anthropic-ai/sdk';
+import type * as openai from 'openai';
 import type * as v from 'valibot';
 import type { ChatCompletionRequestSchema } from '../schemas';
 import type { SigningAlgo } from './attestation-common';
@@ -20,21 +18,16 @@ import type {
 } from './verification';
 
 export type ChatCompletionsCreateParams =
-  openaiSdk.OpenAI.ChatCompletionCreateParams;
-export type ChatCompletion = openaiSdk.OpenAI.ChatCompletion;
-export type ChatCompletionChunk = openaiSdk.OpenAI.ChatCompletionChunk;
-export type ChatCompletionsStream = openaiStreaming.Stream<ChatCompletionChunk>;
+  openai.OpenAI.ChatCompletionCreateParams;
+export type ChatCompletion = openai.OpenAI.ChatCompletion;
+export type ChatCompletionChunk = openai.OpenAI.ChatCompletionChunk;
 export type ResponsesCreateParams =
-  openaiSdk.OpenAI.Responses.ResponseCreateParams;
-export type Response = openaiSdk.OpenAI.Responses.Response;
-export type ResponseStreamEvent =
-  openaiSdk.OpenAI.Responses.ResponseStreamEvent;
-export type ResponsesStream = openaiStreaming.Stream<ResponseStreamEvent>;
-export type MessagesCreateParams = anthropicSdk.Anthropic.MessageCreateParams;
-export type Message = anthropicSdk.Anthropic.Message;
-export type RawMessageStreamEvent =
-  anthropicSdk.Anthropic.RawMessageStreamEvent;
-export type MessagesStream = anthropicStreaming.Stream<RawMessageStreamEvent>;
+  openai.OpenAI.Responses.ResponseCreateParams;
+export type Response = openai.OpenAI.Responses.Response;
+export type ResponseStreamEvent = openai.OpenAI.Responses.ResponseStreamEvent;
+export type MessagesCreateParams = ant.Anthropic.MessageCreateParams;
+export type Message = ant.Anthropic.Message;
+export type RawMessageStreamEvent = ant.Anthropic.RawMessageStreamEvent;
 
 /** Parsed JSON used to identify a Chat Completions request. */
 export type ChatCompletionRequest = v.InferOutput<
@@ -222,11 +215,11 @@ type InferenceResource<Create> = Create extends {
   : never;
 
 export type InferenceChatCompletions = InferenceResource<
-  openaiSdk.OpenAI.Chat.Completions['create']
+  openai.OpenAI.Chat.Completions['create']
 >;
 export type InferenceResponses = InferenceResource<
-  openaiSdk.OpenAI.Responses['create']
+  openai.OpenAI.Responses['create']
 >;
 export type InferenceMessages = InferenceResource<
-  anthropicSdk.Anthropic.Messages['create']
+  ant.Anthropic.Messages['create']
 >;

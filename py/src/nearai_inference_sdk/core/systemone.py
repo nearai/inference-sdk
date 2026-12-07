@@ -11,7 +11,7 @@ from email import message_from_bytes, policy
 from typing import TYPE_CHECKING
 
 import httpx
-import typesafe_sdk
+import typesafe_sdk as typesafe
 from pydantic import ValidationError
 
 from ..integrations.httpx2 import _create_httpx2_client
@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 @asynccontextmanager
 async def native_system_one_client(
     owner: InferenceClient,
-) -> AsyncIterator[typesafe_sdk.AsyncTypeSafeClient]:
+) -> AsyncIterator[typesafe.AsyncTypeSafeClient]:
     # Each call owns its pending receipt. The owner shares the verified connections.
     register: Callable[[], None] | None = None
 
@@ -48,7 +48,7 @@ async def native_system_one_client(
         )
         return response
 
-    async with typesafe_sdk.AsyncTypeSafeClient(
+    async with typesafe.AsyncTypeSafeClient(
         api_key='verified-transport',
         base_url=owner.base_url,
         model='',
@@ -56,7 +56,7 @@ async def native_system_one_client(
             send, endpoint=httpx.URL(owner.base_url).join('systemone')
         ),
         compression=False,
-        retry=typesafe_sdk.RetryPolicy(max_retries=0),
+        retry=typesafe.RetryPolicy(max_retries=0),
         timeout=120,
     ) as client:
         yield client

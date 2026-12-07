@@ -2,7 +2,7 @@
 
 import asyncio
 
-import anthropic as anthropic_sdk
+import anthropic as ant
 import pytest
 
 from e2e.helpers import required_env, retry_receipt, selected_models
@@ -29,7 +29,7 @@ async def test_messages_json_and_sse(
             e2ee=False,
             ohttp=ohttp,
         ) as client,
-        anthropic_sdk.AsyncAnthropic(
+        ant.AsyncAnthropic(
             api_key=api_key,
             base_url=client.base_url.removesuffix('v1/'),
             default_headers={'anthropic-version': '2023-06-01'},

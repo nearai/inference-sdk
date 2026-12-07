@@ -67,15 +67,12 @@ export type {
   ChatCompletion,
   ChatCompletionChunk,
   ChatCompletionsCreateParams,
-  ChatCompletionsStream,
   Message,
   MessagesCreateParams,
   RawMessageStreamEvent,
-  MessagesStream,
   Response,
   ResponsesCreateParams,
   ResponseStreamEvent,
-  ResponsesStream,
   DeploymentPolicy,
   DeploymentPolicyParams,
   ModelVerificationOptions,
@@ -90,6 +87,11 @@ export type {
   VerifiedModelCompletionResult,
   VerifyOptions,
 } from './types/inference-client';
+export type {
+  ChatCompletionsStream,
+  ResponsesStream,
+  MessagesStream,
+} from './types/streams';
 export type { Awaitable } from './types/shared';
 
 export { verifyModelAttestation } from './core/attestation-model';

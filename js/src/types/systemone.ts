@@ -1,18 +1,17 @@
-import type * as typeSafeSdk from '@typesafe-ai/sdk';
+import type * as typesafe from '@typesafe-ai/sdk';
 
-export type SystemOneQuestion = typeSafeSdk.Question;
-export type SystemOneBoxCoordinates = typeSafeSdk.BoxCoordinates;
-export type ResultFor<Q extends SystemOneQuestion> = typeSafeSdk.ResultFor<Q>;
+export type SystemOneQuestion = typesafe.Question;
+export type SystemOneBoxCoordinates = typesafe.BoxCoordinates;
+export type ResultFor<Q extends SystemOneQuestion> = typesafe.ResultFor<Q>;
 export type SystemOneAnswer = ResultFor<SystemOneQuestion>;
-export type SystemOneResponse<Q extends typeSafeSdk.Questions> =
-  typeSafeSdk.SystemOneResult<Q>;
+export type SystemOneResponse<Q extends typesafe.Questions> =
+  typesafe.SystemOneResult<Q>;
 
 /** A TypeSafe request with the model used for deployment verification. */
-export type SystemOneParams<
-  Q extends typeSafeSdk.Questions = typeSafeSdk.Questions,
-> = typeSafeSdk.SystemOneRequest<Q> & { model: string };
+export type SystemOneParams<Q extends typesafe.Questions = typesafe.Questions> =
+  typesafe.SystemOneRequest<Q> & { model: string };
 export type SystemOneDecision<
-  Q extends typeSafeSdk.Questions = typeSafeSdk.Questions,
+  Q extends typesafe.Questions = typesafe.Questions,
 > = SystemOneResponse<Q> & { readonly decisionId: string };
 
-export type SystemOneRequestOptions = Omit<typeSafeSdk.RequestOptions, 'retry'>;
+export type SystemOneRequestOptions = Omit<typesafe.RequestOptions, 'retry'>;

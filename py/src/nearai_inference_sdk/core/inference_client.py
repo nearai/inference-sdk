@@ -11,11 +11,11 @@ from dataclasses import dataclass, replace
 from time import monotonic, time
 from typing import Self, TypedDict, Unpack, overload
 
-import anthropic
+import anthropic as ant
 import httpx
 import httpx2
 import openai
-import typesafe_sdk
+import typesafe_sdk as typesafe
 from pydantic import BaseModel, ValidationError
 from typing_extensions import deprecated
 
@@ -92,10 +92,10 @@ class _Chat:
 
 
 class _SystemOneOptions(TypedDict, total=False):
-    assets: Mapping[str, typesafe_sdk.Asset] | None
+    assets: Mapping[str, typesafe.Asset] | None
     timeout: float | httpx2.Timeout | None
     extra_headers: Mapping[str, str] | None
-    extra_body: Mapping[str, typesafe_sdk.JSONValue | None] | None
+    extra_body: Mapping[str, typesafe.JSONValue | None] | None
 
 
 DEFAULT_CACHE_TIME_TO_LIVE_MS = 60 * 60 * 1000
@@ -714,7 +714,7 @@ class InferenceClient(
         )
         self._gateway_options = gateway_verification or GatewayVerificationOptions()
         self.responses = _CreateResource(self._openai.responses.create)
-        self._anthropic = anthropic.AsyncAnthropic(
+        self._anthropic = ant.AsyncAnthropic(
             api_key='@nearai/inference-sdk-internal',
             base_url=self.base_url,
             default_headers={
@@ -741,7 +741,7 @@ class InferenceClient(
     @overload
     async def system_one(
         self,
-        state: typesafe_sdk.Content,
+        state: typesafe.Content,
         questions: Mapping[str, SystemOneQuestion],
         *,
         model: str,
@@ -752,7 +752,7 @@ class InferenceClient(
     @overload
     async def system_one[Result: BaseModel](
         self,
-        state: typesafe_sdk.Content,
+        state: typesafe.Content,
         questions: Mapping[str, SystemOneQuestion],
         *,
         model: str,
@@ -762,7 +762,7 @@ class InferenceClient(
 
     async def system_one(
         self,
-        state: typesafe_sdk.Content,
+        state: typesafe.Content,
         questions: Mapping[str, SystemOneQuestion],
         *,
         model: str,
