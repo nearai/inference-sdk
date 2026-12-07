@@ -5,7 +5,7 @@ import json
 from urllib.parse import urljoin
 
 import pytest
-from typesafe_sdk import AsyncTypeSafeClient, Choice, Noul, RetryPolicy, Score
+import typesafe_sdk
 
 from e2e.helpers import decision_request, required_env, retry_receipt, same_signer
 from nearai_inference_sdk import (
@@ -159,24 +159,24 @@ async def test_typesafe_sdk_verifies_live_receipt(kind, signing_algo):
 
         adapter = inference.httpx2_client
         adapter.event_hooks['request'].append(count_request)
-        async with AsyncTypeSafeClient(
+        async with typesafe_sdk.AsyncTypeSafeClient(
             api_key=required_env('NEARAI_API_KEY'),
             base_url=urljoin(inference.base_url, '../'),
             http_client=adapter,
             compression=False,
-            retry=RetryPolicy(max_retries=0),
+            retry=typesafe_sdk.RetryPolicy(max_retries=0),
             timeout=60,
         ) as typesafe:
             result = await typesafe.system_one(
                 model=model,
                 state=decision_request()['state'],
                 questions={
-                    'billing': Noul(instructions='Is this about billing?'),
-                    'team': Choice(
+                    'billing': typesafe_sdk.Noul(instructions='Is this about billing?'),
+                    'team': typesafe_sdk.Choice(
                         instructions='Which team should handle this?',
                         criteria=decision_request()['questions']['team']['criteria'],
                     ),
-                    'urgency': Score(
+                    'urgency': typesafe_sdk.Score(
                         instructions='How urgent is this request?',
                         criteria=decision_request()['questions']['urgency']['criteria'],
                     ),

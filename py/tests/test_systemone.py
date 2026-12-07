@@ -4,12 +4,8 @@ import asyncio
 
 import httpx
 import pytest
+import typesafe_sdk
 from pydantic import BaseModel
-from typesafe_sdk import (
-    RetryPolicy,
-    TypeSafeAPIResponseValidationError,
-    TypeSafeInternalServerError,
-)
 
 from nearai_inference_sdk import (
     ApiError,
@@ -71,7 +67,7 @@ async def test_failed_custom_decision_model_has_no_receipt(monkeypatch):
     gateway = DecisionGateway()
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
-        with pytest.raises(TypeSafeAPIResponseValidationError):
+        with pytest.raises(typesafe_sdk.TypeSafeAPIResponseValidationError):
             await client.system_one(**REQUEST, response_model=CustomDecision)
         with pytest.raises(ApiError) as missing:
             await client.verify_response('systemone-1')
@@ -85,8 +81,10 @@ async def test_forwarded_retry_options_do_not_repeat_inference(monkeypatch):
     gateway.response_fault = 'status'
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
-        with pytest.raises(TypeSafeInternalServerError) as failed:
-            await client.system_one(**REQUEST, retry=RetryPolicy(max_retries=1))
+        with pytest.raises(typesafe_sdk.TypeSafeInternalServerError) as failed:
+            await client.system_one(
+                **REQUEST, retry=typesafe_sdk.RetryPolicy(max_retries=1)
+            )
         assert failed.value.status == 503
     assert len(gateway.requests) == 1
 
@@ -271,7 +269,7 @@ async def test_response_cleanup_preserves_the_primary_error(monkeypatch, fault, 
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
         if fault == 'status':
-            with pytest.raises(TypeSafeInternalServerError) as raised:
+            with pytest.raises(typesafe_sdk.TypeSafeInternalServerError) as raised:
                 await client.system_one(**REQUEST)
             assert raised.value.status == 503
         else:

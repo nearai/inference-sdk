@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import OpenAI from 'openai';
+import * as openaiSdk from 'openai';
 import { InferenceClient as GenericInferenceClient } from '../dist/index.js';
 import type {
   AttestationVerificationResult,
@@ -42,7 +42,7 @@ const CHAT_REQUEST = {
   messages: [{ role: 'user', content: 'Reply with the single word OK.' }],
   // Reasoning tokens share this budget; leave room for a visible answer.
   max_completion_tokens: 1024,
-} satisfies OpenAI.ChatCompletionCreateParamsNonStreaming;
+} satisfies openaiSdk.OpenAI.ChatCompletionCreateParamsNonStreaming;
 
 type ClientCase = {
   name: string;
@@ -134,7 +134,7 @@ for (const { id: model } of MODELS.filter(
           preflight,
           model,
           chat: official
-            ? new OpenAI({
+            ? new openaiSdk.OpenAI({
                 apiKey: API_KEY,
                 baseURL: BASE_URL,
                 fetch: inferenceClient.fetch,
@@ -169,7 +169,7 @@ for (const model of MODELS.filter(({ provider }) => provider !== 'near')) {
       });
       const preflight = await inferenceClient.verify(model.id);
       const chat = official
-        ? new OpenAI({
+        ? new openaiSdk.OpenAI({
             apiKey: API_KEY,
             baseURL: BASE_URL,
             fetch: inferenceClient.fetch,

@@ -1,6 +1,6 @@
-import Anthropic from '@anthropic-ai/sdk';
-import { APIPromise, type Questions, TypeSafeClient } from '@typesafe-ai/sdk';
-import OpenAI from 'openai';
+import * as anthropicSdk from '@anthropic-ai/sdk';
+import * as typeSafeSdk from '@typesafe-ai/sdk';
+import * as openaiSdk from 'openai';
 import * as v from 'valibot';
 import { CompletionResponseIdSchema } from '../schemas';
 import type { SigningAlgo, SigningIdentity } from '../types/attestation-common';
@@ -231,7 +231,7 @@ export abstract class VerifiedInferenceClientBase<
     ResponseRecord<VerificationResult>
   >();
   readonly chat: InferenceChat;
-  protected readonly openai: OpenAI;
+  protected readonly openai: openaiSdk.OpenAI;
   protected readonly supportsGatewayEndpoints: boolean = false;
   protected readonly signingAlgo: SigningAlgo;
   protected readonly ohttpEnabled: boolean;
@@ -774,13 +774,13 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   protected override readonly supportsGatewayEndpoints = true;
   readonly responses: InferenceResponses;
   readonly messages: InferenceMessages;
-  private readonly typesafe: TypeSafeClient;
+  private readonly typesafe: typeSafeSdk.TypeSafeClient;
 
   /** Send a TypeSafe decision request and verify its decisionId with verifyResponse(). */
-  systemOne<const Q extends Questions>(
+  systemOne<const Q extends typeSafeSdk.Questions>(
     request: SystemOneRequest<Q>,
     options?: SystemOneRequestOptions,
-  ): APIPromise<SystemOneDecision<Q>> {
+  ): typeSafeSdk.APIPromise<SystemOneDecision<Q>> {
     const decision = this.typesafe.systemOne(request, {
       ...options,
       retry: { maxRetries: 0 },
@@ -795,7 +795,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       }
       throw error;
     });
-    return new APIPromise(response, async (response) => {
+    return new typeSafeSdk.APIPromise(response, async (response) => {
       const result = await decision;
       for (const answer of Object.values(result.answers)) {
         if (answer.type === 'box' && !('confidence' in answer))
@@ -833,7 +833,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     super(options);
     this.gatewayOptions = options;
     const systemOneUrl = new URL('systemone', this.getBaseUrl());
-    this.typesafe = new TypeSafeClient({
+    this.typesafe = new typeSafeSdk.TypeSafeClient({
       apiKey: '@nearai/inference-sdk-internal',
       baseURL: this.getBaseUrl(),
       defaultModel: '', // Require the caller's model for deployment verification.
@@ -857,7 +857,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       },
     });
     this.responses = createOnly(this.openai.responses);
-    const anthropic = new Anthropic({
+    const anthropic = new anthropicSdk.Anthropic({
       apiKey: '@nearai/inference-sdk-internal',
       defaultHeaders: {
         'anthropic-version':
@@ -1107,10 +1107,12 @@ export class InferenceClient extends InferenceClientBase {
 }
 
 function createOnly(
-  resource: OpenAI.Chat.Completions,
+  resource: openaiSdk.OpenAI.Chat.Completions,
 ): InferenceChatCompletions;
-function createOnly(resource: OpenAI.Responses): InferenceResponses;
-function createOnly(resource: Anthropic.Messages): InferenceMessages;
+function createOnly(resource: openaiSdk.OpenAI.Responses): InferenceResponses;
+function createOnly(
+  resource: anthropicSdk.Anthropic.Messages,
+): InferenceMessages;
 function createOnly(resource: {
   create(body: never, options: { maxRetries: number }): unknown;
 }) {
@@ -1124,8 +1126,8 @@ function createOpenAiClient({
   baseUrl,
   fetch,
   requestConfiguration,
-}: CreateOpenAiClientParams): OpenAI {
-  return new OpenAI({
+}: CreateOpenAiClientParams): openaiSdk.OpenAI {
+  return new openaiSdk.OpenAI({
     apiKey: requestConfiguration.apiKey ?? OPENAI_WRAPPER_API_KEY,
     baseURL: baseUrl,
     maxRetries: 0,

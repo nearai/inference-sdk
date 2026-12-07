@@ -1,12 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import {
-  choice,
-  noul,
-  score,
-  type SystemOneRequest,
-  TypeSafeClient,
-} from '@typesafe-ai/sdk';
+import * as typeSafeSdk from '@typesafe-ai/sdk';
 import { InferenceClient as GenericInferenceClient } from '../dist/index.js';
 import {
   AttestationClient,
@@ -50,7 +44,7 @@ const REQUEST = {
       criteria: ['Routine', 'Needs prompt attention', 'Critical'],
     },
   },
-} satisfies SystemOneRequest;
+} satisfies typeSafeSdk.SystemOneRequest;
 
 for (const signingAlgo of ['ed25519', 'ecdsa'] as const) {
   test(`Node client verifies Jev decisions with ${signingAlgo}`, {
@@ -212,7 +206,7 @@ for (const kind of ['gateway', 'provider_tee'] as const) {
       else assert.equal(preflight.models.length, 0);
 
       let inferenceRequests = 0;
-      const typesafe = new TypeSafeClient({
+      const typesafe = new typeSafeSdk.TypeSafeClient({
         apiKey,
         baseURL: new URL('../', inference.getBaseUrl()).toString(),
         fetch: (input, init) => {
@@ -228,12 +222,12 @@ for (const kind of ['gateway', 'provider_tee'] as const) {
           model,
           state: REQUEST.state,
           questions: {
-            billing: noul('Is this about billing?'),
-            team: choice(
+            billing: typeSafeSdk.noul('Is this about billing?'),
+            team: typeSafeSdk.choice(
               REQUEST.questions.team.instructions,
               REQUEST.questions.team.criteria,
             ),
-            urgency: score(
+            urgency: typeSafeSdk.score(
               REQUEST.questions.urgency.instructions,
               REQUEST.questions.urgency.criteria,
             ),

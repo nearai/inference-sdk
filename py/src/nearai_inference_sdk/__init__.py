@@ -1,15 +1,5 @@
 """Verification helpers for NEAR AI Cloud attestations and signatures."""
 
-from anthropic.types import Message, MessageCreateParams, RawMessageStreamEvent
-from openai.types.chat import (
-    ChatCompletion,
-    ChatCompletionChunk,
-)
-from openai.types.chat import (
-    CompletionCreateParams as ChatCompletionCreateParams,
-)
-from openai.types.responses import Response, ResponseCreateParams, ResponseStreamEvent
-
 from .core.attestation_direct import (
     verify_direct_model_attestation,
     verify_direct_model_attestations,
@@ -86,9 +76,18 @@ from .types.e2ee import (
 )
 from .types.inference_client import (
     AttestationVerificationResult,
+    ChatCompletion,
+    ChatCompletionChunk,
+    ChatCompletionCreateParams,
     DeploymentPolicy,
     GatewayVerificationOptions,
+    Message,
+    MessageCreateParams,
     ModelVerificationOptions,
+    RawMessageStreamEvent,
+    Response,
+    ResponseCreateParams,
+    ResponseStreamEvent,
     VerifiedCompletionResult,
     VerifiedGatewayCompletionResult,
     VerifiedModelCompletionResult,

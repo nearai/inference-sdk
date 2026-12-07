@@ -1,8 +1,8 @@
 import json
 
 import httpx
+import openai as openai_sdk
 import pytest
-from openai import AsyncOpenAI
 
 from nearai_inference_sdk import (
     DirectAttestationVerificationResult,
@@ -119,7 +119,7 @@ async def test_direct_chat_and_stream_verify_the_selected_signer_group(
         assert result.signature_kind == 'provider_tee'
         assert result.attestations == attestations.attestations
 
-        openai = AsyncOpenAI(
+        openai = openai_sdk.AsyncOpenAI(
             api_key='unused',
             base_url=BASE_URL,
             http_client=getattr(client, adapter_name),

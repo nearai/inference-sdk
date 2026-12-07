@@ -1,4 +1,4 @@
-import { box, Image } from '@typesafe-ai/sdk';
+import * as typeSafeSdk from '@typesafe-ai/sdk';
 import { InferenceClient, VerificationError } from '../src';
 import { createEcdsaGateway, modelPublicKey } from './ecdsa-gateway-fixtures';
 import { tlsFingerprint } from './fixtures';
@@ -184,12 +184,12 @@ describe('systemone decisions', () => {
       });
       const png = 'iVBORw0KGgo=';
       const jpeg = '/9j/2Q==';
-      const inline = Image.fromBase64(png);
+      const inline = typeSafeSdk.Image.fromBase64(png);
       const request = {
         model,
         state: [imagePart, inline, '<photo>'],
-        assets: { '<photo>': Image.fromBase64(jpeg) },
-        questions: { region: box('Locate the rectangle') },
+        assets: { '<photo>': typeSafeSdk.Image.fromBase64(jpeg) },
+        questions: { region: typeSafeSdk.box('Locate the rectangle') },
       };
       const sdk = api === 'native' ? client : officialClient(client);
       const { data, response } = await sdk.systemOne(request).withResponse();

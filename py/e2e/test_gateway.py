@@ -3,9 +3,9 @@
 import asyncio
 import json
 
+import openai as openai_sdk
+import openai.resources.chat as openai_chat
 import pytest
-from openai import AsyncOpenAI
-from openai.resources.chat import AsyncChat
 
 from e2e.helpers import required_env, retry_receipt, same_signer, selected_models
 from nearai_inference_sdk import (
@@ -71,7 +71,7 @@ async def test_inference_client_verifies_json_and_streams(
                     policy=ModelAttestationPolicy(gpu_evidence='required'),
                 ),
             ) as inference_client,
-            AsyncOpenAI(
+            openai_sdk.AsyncOpenAI(
                 api_key=required_env('NEARAI_API_KEY'),
                 base_url=required_env('NEARAI_BASE_URL'),
                 http_client=inference_client.http_client,
@@ -112,7 +112,7 @@ async def test_inference_client_verifies_gateway_only_receipts(
                 base_url=required_env('NEARAI_BASE_URL'),
                 e2ee=False,
             ) as inference_client,
-            AsyncOpenAI(
+            openai_sdk.AsyncOpenAI(
                 api_key=required_env('NEARAI_API_KEY'),
                 base_url=required_env('NEARAI_BASE_URL'),
                 http_client=inference_client.http_client,
@@ -136,7 +136,7 @@ async def test_inference_client_verifies_gateway_only_receipts(
 
 async def verify_client_chat(
     inference_client: InferenceClient,
-    chat: AsyncChat,
+    chat: openai_chat.AsyncChat,
     model: str,
     signing_algo: SigningAlgo,
     stream: bool,

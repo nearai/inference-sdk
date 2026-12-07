@@ -10,9 +10,9 @@ import weakref
 from dataclasses import replace
 
 import httpx
+import openai as openai_sdk
 import pytest
 from eth_account.messages import encode_defunct
-from openai import AsyncOpenAI
 
 from nearai_inference_sdk import (
     ApiError,
@@ -138,7 +138,7 @@ async def test_one_openai_client_can_reuse_the_verified_transport(
     gateway.install(monkeypatch)
 
     async with gateway.client() as client:
-        openai = AsyncOpenAI(
+        openai = openai_sdk.AsyncOpenAI(
             api_key='test-key',
             base_url=BASE_URL,
             http_client=getattr(client, adapter_name),
@@ -292,7 +292,7 @@ async def test_external_openai_close_preserves_receipts_and_owner(
     gateway.install(monkeypatch)
 
     async with gateway.client() as client:
-        async with AsyncOpenAI(
+        async with openai_sdk.AsyncOpenAI(
             api_key='test-key',
             base_url=BASE_URL,
             http_client=getattr(client, adapter_name),
@@ -308,7 +308,7 @@ async def test_external_openai_close_preserves_receipts_and_owner(
             model=MODEL, messages=MESSAGES
         )
         await client.verify_response(completion.id)
-        async with AsyncOpenAI(
+        async with openai_sdk.AsyncOpenAI(
             api_key='test-key',
             base_url=BASE_URL,
             http_client=getattr(client, adapter_name),
@@ -989,7 +989,7 @@ async def test_external_openai_uses_configured_header_only_authentication(
     async with gateway.client(
         api_key=None, headers={'X-API-Key': 'aggregator-key'}
     ) as client:
-        openai_client = AsyncOpenAI(
+        openai_client = openai_sdk.AsyncOpenAI(
             api_key='placeholder',
             base_url=BASE_URL,
             http_client=getattr(client, adapter_name),
@@ -1105,7 +1105,7 @@ async def test_early_stream_close_is_not_a_verifiable_receipt(
 
     async with (
         gateway.client() as client,
-        AsyncOpenAI(
+        openai_sdk.AsyncOpenAI(
             api_key='test-key',
             base_url=BASE_URL,
             http_client=getattr(client, adapter_name),
@@ -1131,7 +1131,7 @@ async def test_chat_finishes_after_capturing_the_signed_tail(
 
     async with (
         gateway.client() as client,
-        AsyncOpenAI(
+        openai_sdk.AsyncOpenAI(
             api_key='test-key',
             base_url=BASE_URL,
             http_client=getattr(client, adapter_name),

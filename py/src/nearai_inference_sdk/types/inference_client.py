@@ -6,6 +6,10 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal
 
+import anthropic.types as anthropic_types
+import openai.types.chat as openai_chat
+import openai.types.responses as openai_responses
+
 from .chat import CompletionSignature
 from .verification import (
     AttestationPolicy,
@@ -16,6 +20,17 @@ from .verification import (
     VerifiedGatewayAttestation,
     VerifiedModelAttestation,
 )
+
+ChatCompletionCreateParams = openai_chat.CompletionCreateParams
+ChatCompletion = openai_chat.ChatCompletion
+ChatCompletionChunk = openai_chat.ChatCompletionChunk
+ResponseCreateParams = openai_responses.ResponseCreateParams
+Response = openai_responses.Response
+ResponseStreamEvent = openai_responses.ResponseStreamEvent
+MessageCreateParams = anthropic_types.MessageCreateParams
+Message = anthropic_types.Message
+RawMessageStreamEvent = anthropic_types.RawMessageStreamEvent
+
 
 type DeploymentPolicy = Callable[[str, MeasuredDeployment], Awaitable[None] | None]
 

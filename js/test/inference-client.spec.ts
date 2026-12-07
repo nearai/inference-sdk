@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import OpenAI from 'openai';
+import * as openaiSdk from 'openai';
 import nacl from 'tweetnacl';
 import {
   ApiError,
@@ -224,7 +224,7 @@ describe('inference client', () => {
     const inferenceClient = new InferenceClient(
       inferenceClientOptions(gateway),
     );
-    const openai = new OpenAI({
+    const openai = new openaiSdk.OpenAI({
       apiKey: directApiKey,
       baseURL: baseUrl,
       fetch: inferenceClient.fetch,
@@ -691,7 +691,7 @@ describe('inference client', () => {
       ...inferenceClientOptions(gateway),
       headers: { Authorization: authorization },
     });
-    const openai = new OpenAI({
+    const openai = new openaiSdk.OpenAI({
       apiKey: 'unused-placeholder',
       baseURL: baseUrl,
       fetch: inferenceClient.fetch,
@@ -727,7 +727,7 @@ describe('inference client', () => {
         headers: { 'X-API-Key': 'proxy-key' },
         e2ee,
       });
-      const openai = new OpenAI({
+      const openai = new openaiSdk.OpenAI({
         apiKey: 'unused-placeholder',
         baseURL: baseUrl,
         fetch: inferenceClient.fetch,
@@ -764,7 +764,7 @@ describe('inference client', () => {
     const inferenceClient = new InferenceClient(
       inferenceClientOptions(gateway),
     );
-    const openai = new OpenAI({
+    const openai = new openaiSdk.OpenAI({
       apiKey: directApiKey,
       baseURL: baseUrl,
       fetch: inferenceClient.fetch,

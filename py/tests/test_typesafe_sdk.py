@@ -5,18 +5,7 @@ import json
 
 import httpx2
 import pytest
-from typesafe_sdk import (
-    AsyncTypeSafeClient,
-    Box,
-    BoxAnswer,
-    Choice,
-    ChoiceAnswer,
-    Image,
-    Noul,
-    RetryPolicy,
-    Score,
-    SystemOneResponse,
-)
+import typesafe_sdk
 
 from nearai_inference_sdk import ApiError, SystemOneDecision, VerificationError
 
@@ -25,13 +14,13 @@ from .support.systemone import BOX_BOUNDS, IMAGE_PART, REQUEST, DecisionGateway
 
 
 def official_client(client):
-    return AsyncTypeSafeClient(
+    return typesafe_sdk.AsyncTypeSafeClient(
         api_key='external-key',
         base_url=BASE_URL.removesuffix('v1/'),
         http_client=client.httpx2_client,
         model=MODEL,
         compression=False,
-        retry=RetryPolicy(max_retries=0),
+        retry=typesafe_sdk.RetryPolicy(max_retries=0),
         timeout=httpx2.Timeout(60),
     )
 
@@ -41,12 +30,14 @@ def decision(typesafe):
         model=MODEL,
         state={'message': 'Charged twice — please help 🌎'},
         questions={
-            'useful': Noul(instructions='Is this useful?'),
-            'action': Choice(
+            'useful': typesafe_sdk.Noul(instructions='Is this useful?'),
+            'action': typesafe_sdk.Choice(
                 instructions='Choose an action.',
                 criteria={'keep': 'Use it', 'skip': None},
             ),
-            'quality': Score(instructions='Rate quality.', criteria=['low', 'high']),
+            'quality': typesafe_sdk.Score(
+                instructions='Rate quality.', criteria=['low', 'high']
+            ),
         },
         extra_headers={'x-model-pub-key': 'stale', 'x-client-pub-key': 'stale'},
     )
@@ -72,7 +63,7 @@ async def test_system_one_preserves_null_and_zero_token_counts(monkeypatch):
 
 async def test_native_custom_response_model_keeps_the_decision_id(monkeypatch):
     class Decision(SystemOneDecision):
-        action: ChoiceAnswer
+        action: typesafe_sdk.ChoiceAnswer
 
     gateway = DecisionGateway()
     gateway.install(monkeypatch)
@@ -87,7 +78,7 @@ async def test_native_custom_response_model_keeps_the_decision_id(monkeypatch):
 @pytest.mark.parametrize('model', ['default', 'official', 'custom'])
 async def test_optional_box_confidence_preserves_original_receipt(monkeypatch, model):
     class Decision(SystemOneDecision):
-        region: BoxAnswer
+        region: typesafe_sdk.BoxAnswer
 
     gateway = DecisionGateway()
     gateway.answers = {'region': {'type': 'box', 'box': BOX_BOUNDS}}
@@ -96,10 +87,10 @@ async def test_optional_box_confidence_preserves_original_receipt(monkeypatch, m
         result = await client.system_one(
             model=MODEL,
             state='photo',
-            questions={'region': Box(instructions='Locate the object')},
+            questions={'region': typesafe_sdk.Box(instructions='Locate the object')},
             response_model={
                 'default': None,
-                'official': SystemOneResponse,
+                'official': typesafe_sdk.SystemOneResponse,
                 'custom': Decision,
             }[model],
         )
@@ -119,7 +110,7 @@ async def test_typesafe_images_sent_as_json_and_box_receipt_verified(monkeypatch
     gateway.answers = {'region': {'type': 'box', 'box': BOX_BOUNDS, 'confidence': 0.82}}
     gateway.install(monkeypatch)
     png, jpeg = 'iVBORw0KGgo=', '/9j/2Q=='
-    inline = Image.from_base64(png)
+    inline = typesafe_sdk.Image.from_base64(png)
     async with (
         gateway.client(e2ee=False) as client,
         official_client(client) as typesafe,
@@ -128,8 +119,8 @@ async def test_typesafe_images_sent_as_json_and_box_receipt_verified(monkeypatch
         result = await sdk.system_one(
             model=MODEL,
             state=[IMAGE_PART, inline, '<photo>'],
-            assets={'<photo>': Image.from_base64(jpeg)},
-            questions={'region': Box(instructions='Locate the rectangle')},
+            assets={'<photo>': typesafe_sdk.Image.from_base64(jpeg)},
+            questions={'region': typesafe_sdk.Box(instructions='Locate the rectangle')},
         )
         assert result.boxes['region'].box.top == BOX_BOUNDS['top']
         receipt_id = result.raw_http_response.headers['x-generation-id']

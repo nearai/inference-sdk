@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import ed2curve from 'ed2curve';
-import OpenAI from 'openai';
+import * as openaiSdk from 'openai';
 import nacl from 'tweetnacl';
 import {
   type DirectAttestationVerificationResult,
@@ -559,7 +559,7 @@ describe('DirectInferenceClient', () => {
       ...endpoint.options,
       e2ee: true,
     });
-    const openai = new OpenAI({
+    const openai = new openaiSdk.OpenAI({
       baseURL: client.getBaseUrl(),
       apiKey: 'test-only',
       fetch: client.fetch,

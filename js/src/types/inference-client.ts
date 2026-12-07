@@ -1,5 +1,6 @@
-import type Anthropic from '@anthropic-ai/sdk';
-import type OpenAI from 'openai';
+import type * as anthropicMessages from '@anthropic-ai/sdk/resources/messages';
+import type * as openaiChat from 'openai/resources/chat/completions';
+import type * as openaiResponses from 'openai/resources/responses/responses';
 import type * as v from 'valibot';
 import type { ChatCompletionRequestSchema } from '../schemas';
 import type { SigningAlgo } from './attestation-common';
@@ -16,6 +17,16 @@ import type {
   VerifiedGatewayAttestation,
   VerifiedModelAttestation,
 } from './verification';
+
+export type ChatCompletionCreateParams = openaiChat.ChatCompletionCreateParams;
+export type ChatCompletion = openaiChat.ChatCompletion;
+export type ChatCompletionChunk = openaiChat.ChatCompletionChunk;
+export type ResponseCreateParams = openaiResponses.ResponseCreateParams;
+export type Response = openaiResponses.Response;
+export type ResponseStreamEvent = openaiResponses.ResponseStreamEvent;
+export type MessageCreateParams = anthropicMessages.MessageCreateParams;
+export type Message = anthropicMessages.Message;
+export type RawMessageStreamEvent = anthropicMessages.RawMessageStreamEvent;
 
 /** Parsed JSON used to identify a Chat Completions request. */
 export type ChatCompletionRequest = v.InferOutput<
@@ -203,7 +214,11 @@ type InferenceResource<Create> = Create extends {
   : never;
 
 export type InferenceChatCompletions = InferenceResource<
-  OpenAI.Chat.Completions['create']
+  openaiChat.Completions['create']
 >;
-export type InferenceResponses = InferenceResource<OpenAI.Responses['create']>;
-export type InferenceMessages = InferenceResource<Anthropic.Messages['create']>;
+export type InferenceResponses = InferenceResource<
+  openaiResponses.Responses['create']
+>;
+export type InferenceMessages = InferenceResource<
+  anthropicMessages.Messages['create']
+>;

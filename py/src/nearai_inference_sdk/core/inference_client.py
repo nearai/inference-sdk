@@ -11,17 +11,12 @@ from dataclasses import dataclass, replace
 from time import monotonic, time
 from typing import Self, TypedDict, Unpack, overload
 
+import anthropic as anthropic_sdk
 import httpx
 import httpx2
-from anthropic import AsyncAnthropic
-from openai import AsyncOpenAI
+import openai as openai_sdk
+import typesafe_sdk
 from pydantic import BaseModel, ValidationError
-from typesafe_sdk import (
-    Asset,
-    Content,
-    JSONValue,
-    Question,
-)
 from typing_extensions import deprecated
 
 from ..integrations.httpx2 import _create_httpx2_client
@@ -43,7 +38,7 @@ from ..types.inference_client import (
     VerifiedGatewayCompletionResult,
     VerifiedModelCompletionResult,
 )
-from ..types.systemone import SystemOneDecision, SystemOneResponse
+from ..types.systemone import SystemOneDecision, SystemOneQuestion, SystemOneResponse
 from ..types.verification import (
     MeasuredDeployment,
     ModelAttestationVerifiers,
@@ -92,15 +87,15 @@ class _CreateResource[Create]:
 
 
 class _Chat:
-    def __init__(self, client: AsyncOpenAI) -> None:
+    def __init__(self, client: openai_sdk.AsyncOpenAI) -> None:
         self.completions = _CreateResource(client.chat.completions.create)
 
 
 class _SystemOneOptions(TypedDict, total=False):
-    assets: Mapping[str, Asset] | None
+    assets: Mapping[str, typesafe_sdk.Asset] | None
     timeout: float | httpx2.Timeout | None
     extra_headers: Mapping[str, str] | None
-    extra_body: Mapping[str, JSONValue | None] | None
+    extra_body: Mapping[str, typesafe_sdk.JSONValue | None] | None
 
 
 DEFAULT_CACHE_TIME_TO_LIVE_MS = 60 * 60 * 1000
@@ -233,7 +228,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         )
         # The wrapper requires a key even when an aggregator uses custom
         # authentication. send() replaces its headers with this configuration.
-        self._openai = AsyncOpenAI(
+        self._openai = openai_sdk.AsyncOpenAI(
             api_key=api_key or _OPENAI_PLACEHOLDER,
             base_url=self.base_url,
             http_client=self._chat_client,
@@ -719,7 +714,7 @@ class InferenceClient(
         )
         self._gateway_options = gateway_verification or GatewayVerificationOptions()
         self.responses = _CreateResource(self._openai.responses.create)
-        self._anthropic = AsyncAnthropic(
+        self._anthropic = anthropic_sdk.AsyncAnthropic(
             api_key='@nearai/inference-sdk-internal',
             base_url=self.base_url,
             default_headers={
@@ -746,8 +741,8 @@ class InferenceClient(
     @overload
     async def system_one(
         self,
-        state: Content,
-        questions: Mapping[str, Question],
+        state: typesafe_sdk.Content,
+        questions: Mapping[str, SystemOneQuestion],
         *,
         model: str,
         response_model: None = None,
@@ -757,8 +752,8 @@ class InferenceClient(
     @overload
     async def system_one[Result: BaseModel](
         self,
-        state: Content,
-        questions: Mapping[str, Question],
+        state: typesafe_sdk.Content,
+        questions: Mapping[str, SystemOneQuestion],
         *,
         model: str,
         response_model: type[Result],
@@ -767,8 +762,8 @@ class InferenceClient(
 
     async def system_one(
         self,
-        state: Content,
-        questions: Mapping[str, Question],
+        state: typesafe_sdk.Content,
+        questions: Mapping[str, SystemOneQuestion],
         *,
         model: str,
         response_model: type[BaseModel] | None = None,

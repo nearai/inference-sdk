@@ -17,6 +17,9 @@ Use `@nearai/inference-sdk` in browsers. The browser entry point verifies the Ga
 report without TLS peer binding. For external SDKs, pass `client.fetch` as their
 transport. `client.getBaseUrl()` returns the configured API base URL.
 
+Import public types such as `ChatCompletionCreateParams` and `ChatCompletionChunk`
+from the same SDK entry point as `InferenceClient`. These aliases preserve the OpenAI types.
+
 ## Chat Completions
 
 `POST /v1/chat/completions`
