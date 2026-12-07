@@ -110,6 +110,28 @@ pub(crate) enum SseMode {
     Messages,
 }
 
+/// Both consumers share framing, decryption and validation. Encode SSE only for byte consumers.
+pub(crate) trait SseOutput: Sized {
+    fn control(bytes: Vec<u8>) -> Option<Self>;
+    fn event(value: Value, encode: impl FnOnce(&Value) -> Vec<u8>) -> Self;
+}
+impl SseOutput for bytes::Bytes {
+    fn control(bytes: Vec<u8>) -> Option<Self> {
+        Some(bytes.into())
+    }
+    fn event(value: Value, encode: impl FnOnce(&Value) -> Vec<u8>) -> Self {
+        encode(&value).into()
+    }
+}
+impl SseOutput for Value {
+    fn control(_: Vec<u8>) -> Option<Self> {
+        None
+    }
+    fn event(value: Value, _: impl FnOnce(&Value) -> Vec<u8>) -> Self {
+        value
+    }
+}
+
 pub(crate) struct SseStream {
     mode: SseMode,
     first: bool,
@@ -129,11 +151,11 @@ impl SseStream {
         }
     }
 
-    pub(crate) fn transform(
+    pub(crate) fn transform<T: SseOutput>(
         &mut self,
         record: Vec<u8>,
         ctx: Option<&ResponseContext>,
-    ) -> Result<Vec<u8>, InferenceError> {
+    ) -> Result<Option<T>, InferenceError> {
         let is_v4 = ctx.is_some_and(|c| c.v4.is_some());
         if self.done {
             if is_v4 {
@@ -144,9 +166,9 @@ impl SseStream {
                     )
                     .into());
                 }
-                return Ok(Vec::new());
+                return Ok(None);
             }
-            return Ok(record);
+            return Ok(T::control(record));
         }
         let parsed = if std::mem::take(&mut self.first) {
             record.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&record)
@@ -178,7 +200,7 @@ impl SseStream {
             let v4_ctx = ctx.and_then(|c| c.v4.as_ref()).unwrap();
             if values.is_empty() {
                 // Drop unauthenticated keep-alive comments without forwarding them.
-                return Ok(Vec::new());
+                return Ok(None);
             }
             if joined.is_empty() {
                 return Err(crate::errors::protocol(
@@ -196,7 +218,7 @@ impl SseStream {
                 }
                 self.done = true;
                 // Hold `[DONE]` until EOF tail validation and receipt registration complete.
-                return Ok(Vec::new());
+                return Ok(None);
             }
             let mut body: Value = serde_json::from_str(&joined).map_err(|_| {
                 crate::errors::protocol("e2ee.decryption_failed", "invalid SSE JSON")
@@ -210,11 +232,14 @@ impl SseStream {
             }
             let emit = self.v4.transform_event(&mut body, v4_ctx)?;
             if !emit {
-                return Ok(Vec::new());
+                return Ok(None);
             }
             self.observe(None, &body)?;
-            return Ok(format!("data: {body}\n\n").into_bytes());
+            return Ok(Some(T::event(body, |body| {
+                format!("data: {body}\n\n").into_bytes()
+            })));
         }
+        let mut event_value = None;
         if joined == "[DONE]" {
             if self.mode == SseMode::Messages
                 || (self.mode != SseMode::DecryptOnly && self.id.is_none())
@@ -231,15 +256,24 @@ impl SseStream {
             if let Some(ctx) = ctx {
                 if body.get("choices").is_some() {
                     decrypt_response(&mut body, &ctx.key, true)?;
-                    return Ok(replace_data(lines, values.len(), &body));
+                    return Ok(Some(T::event(body, |body| {
+                        replace_data(lines, values.len(), body)
+                    })));
                 }
+            }
+            if self.mode != SseMode::Messages || body["type"] != "ping" {
+                event_value = Some(body);
             }
         }
         // Preserve the wire representation on plaintext transports.
-        Ok(if ctx.is_some() && parsed.len() != record.len() {
+        let bytes = if ctx.is_some() && parsed.len() != record.len() {
             parsed.to_vec()
         } else {
             record
+        };
+        Ok(match event_value {
+            Some(body) => Some(T::event(body, |_| bytes)),
+            None => T::control(bytes),
         })
     }
 

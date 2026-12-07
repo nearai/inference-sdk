@@ -1,6 +1,8 @@
 use example_rs::utils::*;
+use futures_util::TryStreamExt;
 use nearai_inference_sdk::{InferenceClient, InferenceClientOptions};
 use serde_json::json;
+use std::io::{self, Write};
 
 async fn run() -> Result<()> {
     let client = InferenceClient::with_options(InferenceClientOptions {
@@ -10,7 +12,7 @@ async fn run() -> Result<()> {
         ohttp: ohttp(),
         ..Default::default()
     })?;
-    let mut request = json!({
+    let request = json!({
         "model": model(),
         "input": "Reply with the word ok.",
         "max_output_tokens": 1024,
@@ -31,17 +33,21 @@ async fn run() -> Result<()> {
             .collect::<String>()
     );
 
-    request["stream"] = json!(true);
-    let response = client.send(client.response_request(request)?).await?;
-    if !response.status.is_success() {
-        return Err(format!("HTTP status: {}", response.status).into());
+    let mut stream = client.create_response_stream(request).await?;
+    let mut id = None;
+    while let Some(event) = stream.try_next().await? {
+        if let Some(value) = event["response"]["id"].as_str() {
+            id.get_or_insert_with(|| value.to_owned());
+        }
+        if event["type"] == "response.output_text.delta" {
+            print!("{}", event["delta"].as_str().unwrap_or_default());
+            io::stdout().flush()?;
+        }
     }
-    let events = events(&read_stream(response.body).await?)?;
-    let id = events
-        .iter()
-        .find_map(|event| event["response"]["id"].as_str())
-        .ok_or("missing response ID")?;
-    let receipt = client.verify_response(id).await?;
+    println!();
+    let receipt = client
+        .verify_response(&id.ok_or("missing response ID")?)
+        .await?;
     println!(
         "Verified {:?} streaming response.",
         receipt.signature_kind()

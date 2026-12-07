@@ -1,5 +1,5 @@
 use super::fixture::{ohttp_config, setup, Fixture};
-use futures_util::StreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use nearai_inference_sdk::*;
 use serde_json::{json, Value};
 use std::{sync::atomic::Ordering, time::Duration};
@@ -30,17 +30,19 @@ async fn messages_json_and_sse_retain_exact_gateway_receipts() {
         options.ohttp = oblivious;
         options.signing_algo = algo;
         let client = InferenceClient::with_options(options).unwrap();
-        let body = message_request_body(streaming);
+        let body = message_request_body(false);
 
         if streaming {
-            let response = client
-                .send(client.message_request(body).unwrap())
+            let events: Vec<_> = client
+                .create_message_stream(body)
+                .await
+                .unwrap()
+                .try_collect()
                 .await
                 .unwrap();
-            assert_eq!(
-                response.bytes().await.unwrap(),
-                include_bytes!("../fixtures/messages/message.sse")
-            );
+            assert_eq!(events.first().unwrap()["message"]["id"], "msg_fixture");
+            assert_eq!(events.last().unwrap()["type"], "message_stop");
+            assert!(events.iter().all(|event| event["type"] != "ping"));
         } else {
             let response = client.create_message(body).await.unwrap();
             assert_eq!(response["id"], "msg_fixture");

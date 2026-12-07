@@ -1,5 +1,5 @@
 use super::fixture::{ohttp_config, response_request_body, setup, Fixture};
-use futures_util::StreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use nearai_inference_sdk::*;
 use std::sync::atomic::Ordering;
 
@@ -19,21 +19,20 @@ async fn responses_json_and_sse_retain_exact_gateway_receipts() {
         options.ohttp = oblivious;
         options.signing_algo = algo;
         let client = InferenceClient::with_options(options).unwrap();
-        let body = response_request_body(streaming);
+        let body = response_request_body(false);
 
         if streaming {
-            let response = client
-                .send(client.response_request(body).unwrap())
+            let events: Vec<_> = client
+                .create_response_stream(body)
+                .await
+                .unwrap()
+                .try_collect()
                 .await
                 .unwrap();
-            assert_eq!(
-                response.bytes().await.unwrap(),
-                include_str!("../fixtures/responses/response.sse")
-                    .split_once("data: [DONE]")
-                    .unwrap()
-                    .0
-                    .as_bytes()
-            );
+            assert_eq!(events.len(), 5);
+            assert_eq!(events[0]["type"], "response.created");
+            assert_eq!(events[4]["type"], "response.completed");
+            assert_eq!(events[4]["response"]["future_field"]["preserved"], true);
         } else {
             let response = client.create_response(body).await.unwrap();
             assert_eq!(response["id"], "resp_fixture");

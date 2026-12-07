@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use fixture::{
     body, ohttp_config, response_request_body, setup, systemone_request, Fixture, Quote,
 };
-use futures_util::StreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use nearai_inference_sdk::*;
 use serde_json::json;
 use std::{
@@ -63,19 +63,17 @@ async fn chat_stream_receipt() {
             .await;
             options.e2ee = e2ee;
             let client = InferenceClient::with_options(options).unwrap();
-            let mut request = body();
-            request["stream"] = json!(true);
             let read = client
-                .send(client.chat_request(request).unwrap())
+                .create_chat_completion_stream(body())
                 .await
                 .unwrap()
-                .bytes()
+                .try_collect::<Vec<_>>()
                 .await;
             let receipt = client.verify_response("chat-1").await;
             if valid {
-                assert!(!String::from_utf8(read.unwrap())
-                    .unwrap()
-                    .contains("data: not-json"));
+                let chunks = read.unwrap();
+                assert_eq!(chunks.len(), if name == "normal EOF" { 2 } else { 1 });
+                assert!(chunks.iter().all(|chunk| chunk["id"] == "chat-1"));
                 assert_eq!(receipt.unwrap().id, "chat-1");
                 assert_eq!(fixture.signatures.load(Ordering::SeqCst), 1);
             } else {
@@ -101,17 +99,55 @@ async fn chat_http_errors_keep_completion_resource_and_retryability() {
             .mount(&server)
             .await;
         let client = InferenceClient::with_options(options).unwrap();
-        let error = client.create_chat_completion(body()).await.unwrap_err();
-        assert!(error.retryable(), "{error}");
-        assert!(matches!(
-            error,
-            InferenceError::Api(ApiError::HttpStatus {
-                resource: ApiResource::Completion,
-                status: actual,
-                ..
-            }) if actual == status
-        ));
+        let errors = [
+            client.create_chat_completion(body()).await.unwrap_err(),
+            client
+                .create_chat_completion_stream(body())
+                .await
+                .err()
+                .unwrap(),
+        ];
+        for error in errors {
+            assert!(error.retryable(), "{error}");
+            assert!(matches!(
+                error,
+                InferenceError::Api(ApiError::HttpStatus {
+                    resource: ApiResource::Completion,
+                    status: actual,
+                    ..
+                }) if actual == status
+            ));
+        }
     }
+}
+
+#[tokio::test]
+async fn streaming_creation_rejects_a_json_response_without_retaining_a_receipt() {
+    let (server, _, options) = setup(Fixture::default()).await;
+    Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"stream": true}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"unexpected"})))
+        .expect(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let client = InferenceClient::with_options(options).unwrap();
+    let error = client
+        .create_chat_completion_stream(body())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code(), "api.invalid_response");
+    assert_eq!(
+        client
+            .verify_response("unexpected")
+            .await
+            .unwrap_err()
+            .code(),
+        "api.completion_not_found"
+    );
 }
 
 #[tokio::test]
@@ -381,22 +417,23 @@ async fn clear_response_cache_during_stream_prevents_late_registration() {
     for responses in [false, true] {
         let (_server, _f, options) = setup(Fixture::default()).await;
         let client = InferenceClient::with_options(options).unwrap();
-        let (request, id) = if responses {
+        let (mut stream, id) = if responses {
             (
                 client
-                    .response_request(response_request_body(true))
+                    .create_response_stream(response_request_body(false))
+                    .await
                     .unwrap(),
                 "resp_fixture",
             )
         } else {
-            let mut value = body();
-            value["stream"] = json!(true);
-            (client.chat_request(value).unwrap(), "chat-0")
+            (
+                client.create_chat_completion_stream(body()).await.unwrap(),
+                "chat-0",
+            )
         };
-        let mut response = client.send(request).await.unwrap();
-        assert!(!response.body.next().await.unwrap().unwrap().is_empty());
+        assert!(stream.try_next().await.unwrap().is_some());
         client.clear_response_cache().await;
-        response.bytes().await.unwrap();
+        while stream.try_next().await.unwrap().is_some() {}
         assert_eq!(
             client.verify_response(id).await.unwrap_err().code(),
             "api.completion_not_found"
@@ -804,16 +841,16 @@ async fn encrypted_json_and_sse_preserve_wire_receipts_for_both_algorithms() {
             client.verify_response("chat-0").await.unwrap().attestations,
             expected
         );
-        let mut request = body();
-        request["stream"] = json!(true);
-        let response = client
-            .send(client.chat_request(request).unwrap())
+        let chunks: Vec<_> = client
+            .create_chat_completion_stream(body())
             .await
             .unwrap()
-            .bytes()
+            .try_collect()
             .await
             .unwrap();
-        assert!(String::from_utf8(response).unwrap().contains("Hello"));
+        assert!(chunks
+            .iter()
+            .any(|chunk| chunk["choices"][0]["delta"]["content"] == "Hello"));
         assert_eq!(
             client.verify_response("chat-1").await.unwrap().attestations,
             expected

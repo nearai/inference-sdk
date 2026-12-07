@@ -13,11 +13,13 @@ let client = InferenceClient::new(api_key)?;
 ```
 
 Use `InferenceClient::with_options` to configure the client. `base_url()` returns
-the API root. For streaming, pass the API's request builder to `client.send` and
-read SSE events from the returned `InferenceResponse.body`.
+the API root. Use the corresponding `create_*_stream` method for streaming.
+It sets the request's `stream` field to `true`. The returned `ChatCompletionsStream`,
+`ResponsesStream`, or `MessagesStream` yields one `Result<serde_json::Value, InferenceError>`
+per JSON event. SSE comments, Messages pings, and `[DONE]` are skipped.
 
 `CreateChatCompletionParams`, `CreateResponseParams`, and `CreateMessageParams`
-are aliases for `serde_json::Value`. Each create method returns a JSON value.
+are aliases for `serde_json::Value`. The nonstreaming methods return a JSON value.
 
 ## Chat Completions
 
@@ -29,8 +31,8 @@ let id = completion["id"].as_str().ok_or("missing completion ID")?;
 client.verify_response(id).await?;
 ```
 
-Chat supports optional E2EE to a verified model key. For streaming, set `"stream": true`,
-build the request with `chat_request`, and take the ID from a completion chunk.
+Chat supports optional E2EE to a verified model key. For streaming, call
+`create_chat_completion_stream` and take the ID from a completion chunk.
 [Chat example](../../examples/example-rs/src/gateway/chat_completions.rs)
 
 ## Responses
@@ -44,7 +46,7 @@ client.verify_response(id).await?;
 ```
 
 Creates a stateless OpenAI Response with a Gateway receipt. The body takes
-`model` and `input`. For streaming, set `"stream": true`, use `response_request`,
+`model` and `input`. For streaming, use `create_response_stream`
 and take `response.id` from a response lifecycle event. Keep `e2ee` off.
 OHTTP is available. [Responses example](../../examples/example-rs/src/gateway/responses.rs)
 
@@ -59,8 +61,8 @@ client.verify_response(id).await?;
 ```
 
 Creates an Anthropic Message with a Gateway receipt. The body takes `model`,
-`messages`, and `max_tokens`. For streaming, set `"stream": true`, use
-`message_request`, and take `message.id` from the `message_start` event. Keep
+`messages`, and `max_tokens`. For streaming, use
+`create_message_stream` and take `message.id` from the `message_start` event. Keep
 `e2ee` off. OHTTP is available. [Messages example](../../examples/example-rs/src/gateway/messages.rs)
 
 ## System One
@@ -125,7 +127,8 @@ refresh the model's cached reports.
 
 **After inference.** `client.verify_response(id).await?` verifies the signature
 over the original request and response bytes. Read JSON responses before verification.
-For streams, you can verify as soon as the terminal event arrives. Chat ends with
+With the high-level stream methods, verify after iteration finishes, or as soon as
+Messages or Responses yields its terminal JSON event. On the wire, Chat ends with
 `[DONE]`, Messages with `message_stop`, and Responses with `response.completed`,
 `response.incomplete`, `response.failed`, or `[DONE]`. Chat and Responses also
 accept EOF after a valid response ID. The signature covers any trailing bytes.

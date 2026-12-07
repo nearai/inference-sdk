@@ -6,6 +6,7 @@ use crate::{
 };
 use futures_util::{
     future::{try_join_all, BoxFuture, Shared, WeakShared},
+    stream::BoxStream,
     FutureExt, Stream, StreamExt,
 };
 use reqwest::{
@@ -15,7 +16,6 @@ use reqwest::{
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap},
-    pin::Pin,
     sync::{Arc, Mutex as StdMutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -25,7 +25,11 @@ pub type CreateChatCompletionParams = Value;
 pub type CreateResponseParams = Value;
 pub type CreateMessageParams = Value;
 
-pub type ByteStream = Pin<Box<dyn Stream<Item = Result<bytes::Bytes, InferenceError>> + Send>>;
+pub type ChatCompletionsStream = BoxStream<'static, Result<Value, InferenceError>>;
+pub type ResponsesStream = BoxStream<'static, Result<Value, InferenceError>>;
+pub type MessagesStream = BoxStream<'static, Result<Value, InferenceError>>;
+
+pub type ByteStream = BoxStream<'static, Result<bytes::Bytes, InferenceError>>;
 /// Read a stream through its terminal event or EOF before verifying the receipt.
 pub struct InferenceResponse {
     pub status: StatusCode,
@@ -33,6 +37,14 @@ pub struct InferenceResponse {
     pub body: ByteStream,
 }
 impl InferenceResponse {
+    fn has_media_type(&self, expected: &str) -> bool {
+        self.headers
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(';').next())
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case(expected))
+    }
+
     pub async fn bytes(mut self) -> Result<Vec<u8>, InferenceError> {
         let mut bytes = Vec::new();
         while let Some(chunk) = self.body.next().await {
@@ -224,6 +236,91 @@ struct Inner {
 pub struct InferenceClient {
     inner: Arc<Inner>,
 }
+struct ResponseCapture {
+    owner: InferenceClient,
+    mode: crate::sse::SseMode,
+    session: Arc<Session>,
+    enc_ctx: Option<crate::e2ee::ResponseContext>,
+    request_body: Vec<u8>,
+    generation: u64,
+}
+
+impl ResponseCapture {
+    async fn register(self, id: String, wire: bytes::Bytes) -> Result<(), InferenceError> {
+        self.owner
+            .register(
+                id,
+                self.request_body,
+                wire,
+                self.session,
+                self.mode != crate::sse::SseMode::Chat,
+                self.generation,
+            )
+            .await
+    }
+
+    fn records<T: crate::sse::SseOutput + Send>(
+        self,
+        mut source: ByteStream,
+    ) -> impl Stream<Item = Result<T, InferenceError>> + Send {
+        async_stream::try_stream! {
+            let mut wire = Vec::new();
+            let mut decoder = crate::sse::SseDecoder::default();
+            let mut events = crate::sse::SseStream::new(self.mode);
+            let is_v4 = self.enc_ctx.as_ref().is_some_and(|c| c.v4.is_some());
+            let mut terminal = None;
+            loop {
+                let chunk = source.next().await.transpose()?;
+                let eof = chunk.is_none();
+                let bytes = chunk.as_deref().unwrap_or_default();
+                wire.extend_from_slice(bytes);
+                if is_v4 || !events.is_terminal() {
+                    for record in decoder.push(bytes, eof) {
+                        let output = events.transform::<T>(record, self.enc_ctx.as_ref())?;
+                        if !is_v4 && events.is_terminal() {
+                            terminal = output;
+                            break;
+                        }
+                        if let Some(item) = output {
+                            yield item;
+                        }
+                    }
+                }
+                if eof { break; }
+            }
+            if is_v4 && events.is_terminal() {
+                terminal = T::control(b"data: [DONE]\n\n".to_vec());
+            }
+            let id = events.finish(is_v4)?;
+            self.register(id, wire.into()).await?;
+            if let Some(item) = terminal { yield item; }
+        }
+    }
+
+    async fn read_json(
+        self,
+        mut source: ByteStream,
+    ) -> Result<(bytes::Bytes, Value), InferenceError> {
+        let mut wire = Vec::new();
+        while let Some(chunk) = source.next().await {
+            wire.extend_from_slice(&chunk?);
+        }
+        let mut value: Value = serde_json::from_slice(&wire).map_err(|_| invalid_response())?;
+        if let Some(ctx) = self.enc_ctx.as_ref() {
+            decrypt_response_ctx(&mut value, ctx, false)?;
+        }
+        let id = value
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(invalid_response)?
+            .to_owned();
+        let wire = bytes::Bytes::from(wire);
+        self.register(id, wire.clone()).await?;
+        Ok((wire, value))
+    }
+}
+
 impl InferenceClient {
     pub fn new(api_key: impl Into<Option<String>>) -> Result<Self, InferenceError> {
         Self::with_options(InferenceClientOptions {
@@ -537,7 +634,7 @@ impl InferenceClient {
         .await?;
         Ok((data, decision_id))
     }
-    /// OpenAI-compatible JSON Chat request. Use `send` for a byte-stream response.
+    /// OpenAI-compatible JSON Chat request.
     #[deprecated(note = "use create_chat_completion instead")]
     pub async fn chat_completions(&self, body: Value) -> Result<Value, InferenceError> {
         self.create_chat_completion(body).await
@@ -547,59 +644,98 @@ impl InferenceClient {
         &self,
         body: CreateChatCompletionParams,
     ) -> Result<Value, InferenceError> {
-        if body.get("stream") == Some(&Value::Bool(true)) {
-            return Err(input("stream", "use send for streaming Chat").into());
-        }
-        let request = self.chat_request(body)?;
-        let response = self.send(request).await?;
-        if !response.status.is_success() {
-            return Err(ApiError::HttpStatus {
-                resource: ApiResource::Completion,
-                status: response.status.as_u16(),
-            }
-            .into());
-        }
-        response.json().await
+        self.create_json("chat/completions", body).await
     }
+
+    /// Stream decoded Chat completion chunks.
+    pub async fn create_chat_completion_stream(
+        &self,
+        body: CreateChatCompletionParams,
+    ) -> Result<ChatCompletionsStream, InferenceError> {
+        self.create_stream("chat/completions", body).await
+    }
+
     pub fn chat_request(
         &self,
         body: CreateChatCompletionParams,
     ) -> Result<reqwest::Request, InferenceError> {
         self.json_request("chat/completions", body)
     }
-    /// Create a Gateway Response and retain its bytes for `verify_response`.
-    /// Use `response_request` and `send` for streaming responses.
+
     pub async fn create_response(
         &self,
         body: CreateResponseParams,
     ) -> Result<Value, InferenceError> {
-        if body.get("stream") == Some(&Value::Bool(true)) {
-            return Err(input("stream", "use send for streaming Responses").into());
-        }
-        let response = self.send(self.response_request(body)?).await?;
-        if !response.status.is_success() {
-            return Err(ApiError::HttpStatus {
-                resource: ApiResource::Completion,
-                status: response.status.as_u16(),
-            }
-            .into());
-        }
-        response.json().await
+        self.create_json("responses", body).await
     }
-    /// Build a Responses creation request. `send` performs preflight and capture.
+
+    /// Stream decoded Responses events.
+    pub async fn create_response_stream(
+        &self,
+        body: CreateResponseParams,
+    ) -> Result<ResponsesStream, InferenceError> {
+        self.create_stream("responses", body).await
+    }
+
     pub fn response_request(
         &self,
         body: CreateResponseParams,
     ) -> Result<reqwest::Request, InferenceError> {
         self.json_request("responses", body)
     }
-    /// Create an Anthropic Message and retain its bytes for `verify_response`.
-    /// Use `message_request` and `send` for streaming events.
+
     pub async fn create_message(&self, body: CreateMessageParams) -> Result<Value, InferenceError> {
+        self.create_json("messages", body).await
+    }
+
+    /// Stream decoded Messages events.
+    pub async fn create_message_stream(
+        &self,
+        body: CreateMessageParams,
+    ) -> Result<MessagesStream, InferenceError> {
+        self.create_stream("messages", body).await
+    }
+
+    pub fn message_request(
+        &self,
+        body: CreateMessageParams,
+    ) -> Result<reqwest::Request, InferenceError> {
+        self.json_request("messages", body)
+    }
+
+    async fn create_json(&self, path: &str, body: Value) -> Result<Value, InferenceError> {
         if body.get("stream") == Some(&Value::Bool(true)) {
-            return Err(input("stream", "use send for streaming Messages").into());
+            return Err(input("stream", "use the streaming creation method").into());
         }
-        let response = self.send(self.message_request(body)?).await?;
+        let (response, capture) = self.send_creation(path, body).await?;
+        if response.has_media_type("text/event-stream") {
+            return Err(invalid_response().into());
+        }
+        let (_, json) = capture.read_json(response.body).await?;
+        Ok(json)
+    }
+
+    async fn create_stream(
+        &self,
+        path: &str,
+        mut body: Value,
+    ) -> Result<BoxStream<'static, Result<Value, InferenceError>>, InferenceError> {
+        body.as_object_mut()
+            .ok_or_else(|| input("body", "expected a JSON object"))?
+            .insert("stream".into(), Value::Bool(true));
+        let (response, capture) = self.send_creation(path, body).await?;
+        if !response.has_media_type("text/event-stream") {
+            return Err(invalid_response().into());
+        }
+        Ok(Box::pin(capture.records(response.body)))
+    }
+
+    async fn send_creation(
+        &self,
+        path: &str,
+        body: Value,
+    ) -> Result<(InferenceResponse, ResponseCapture), InferenceError> {
+        let (response, capture) = self.exchange(self.json_request(path, body)?).await?;
         if !response.status.is_success() {
             return Err(ApiError::HttpStatus {
                 resource: ApiResource::Completion,
@@ -607,15 +743,9 @@ impl InferenceClient {
             }
             .into());
         }
-        response.json().await
+        Ok((response, capture))
     }
-    /// Build a Messages creation request. `send` performs preflight and capture.
-    pub fn message_request(
-        &self,
-        body: CreateMessageParams,
-    ) -> Result<reqwest::Request, InferenceError> {
-        self.json_request("messages", body)
-    }
+
     fn json_request(&self, path: &str, body: Value) -> Result<reqwest::Request, InferenceError> {
         let url = crate::cloud_api::parse_base_url(self.base_url())?
             .join(path)
@@ -631,8 +761,31 @@ impl InferenceClient {
     /// is always supplied by this client, including evidence and signature calls.
     pub async fn send(
         &self,
-        mut request: reqwest::Request,
+        request: reqwest::Request,
     ) -> Result<InferenceResponse, InferenceError> {
+        let (mut response, capture) = self.exchange(request).await?;
+        if response.status.is_success() {
+            response.body = if response.has_media_type("text/event-stream") {
+                Box::pin(capture.records(response.body))
+            } else {
+                let encrypted = capture.enc_ctx.is_some();
+                Box::pin(futures_util::stream::once(async move {
+                    let (wire, value) = capture.read_json(response.body).await?;
+                    Ok(if encrypted {
+                        value.to_string().into()
+                    } else {
+                        wire
+                    })
+                }))
+            };
+        }
+        Ok(response)
+    }
+
+    async fn exchange(
+        &self,
+        mut request: reqwest::Request,
+    ) -> Result<(InferenceResponse, ResponseCapture), InferenceError> {
         let generation = self.inner.state.lock().await.response_generation;
         let mut actual = request.url().clone();
         actual.set_query(None);
@@ -725,7 +878,7 @@ impl InferenceClient {
             .and_then(reqwest::Body::as_bytes)
             .ok_or_else(|| input("body", "buffered body required"))?
             .to_vec();
-        let response = if let Some(ohttp) = &session.ohttp {
+        let mut response = if let Some(ohttp) = &session.ohttp {
             ohttp.send(request).await?
         } else {
             let response = session
@@ -746,123 +899,51 @@ impl InferenceClient {
                 body,
             }
         };
-        if !response.status.is_success() {
-            return Ok(response);
-        }
-        let media_type = response
-            .headers
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| {
-                s.split(';')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .to_ascii_lowercase()
-            });
-        let streaming = media_type.as_deref() == Some("text/event-stream");
-        let mut headers = response.headers;
-        for name in [
-            "content-length",
-            "content-encoding",
-            "etag",
-            "content-md5",
-            "digest",
-            "content-digest",
-            "repr-digest",
-            "last-modified",
-        ] {
-            headers.remove(name);
-        }
-        let mut source = response.body;
-        if let Some(v4_ctx) = enc_ctx.as_ref().and_then(|c| c.v4.as_ref()) {
-            let valid_ct = if v4_ctx.outer_stream {
-                streaming
-            } else {
-                !streaming && media_type.as_deref() == Some("application/json")
-            };
-            if !valid_ct {
-                return Err(crate::errors::protocol(
-                    "e2ee.decryption_failed",
-                    "response content type does not match request stream mode",
-                )
-                .into());
-            }
-        }
-        let owner = self.clone();
-        let stream = async_stream::try_stream! {
-            let mut wire = Vec::new();
-            let mut decoder = crate::sse::SseDecoder::default();
-            let mode = if responses {
-                crate::sse::SseMode::Responses
-            } else if messages {
-                crate::sse::SseMode::Messages
-            } else {
-                crate::sse::SseMode::Chat
-            };
-            let mut events = crate::sse::SseStream::new(mode);
-            if streaming {
-                let is_v4 = enc_ctx.as_ref().is_some_and(|c| c.v4.is_some());
-                let mut terminal = None;
-                loop {
-                    let chunk = source.next().await.transpose()?;
-                    let eof = chunk.is_none();
-                    let bytes = chunk.as_deref().unwrap_or_default();
-                    wire.extend_from_slice(bytes);
-                    if terminal.is_none() {
-                        for record in decoder.push(bytes, eof) {
-                            let record = events.transform(record, enc_ctx.as_ref())?;
-                            if record.is_empty() {
-                                continue;
-                            }
-                            if events.is_terminal() {
-                                terminal = Some(record);
-                                break;
-                            }
-                            yield bytes::Bytes::from(record);
-                        }
-                    }
-                    if eof {
-                        break;
-                    }
-                }
-                if is_v4 && events.is_terminal() {
-                    terminal = Some(b"data: [DONE]\n\n".to_vec());
-                }
-                let id = events.finish(is_v4)?;
-                owner.register(id, request_body, wire.into(), session, gateway_only, generation).await?;
-                if let Some(record) = terminal {
-                    yield bytes::Bytes::from(record);
-                }
-            } else {
-                while let Some(chunk) = source.next().await {
-                    wire.extend_from_slice(&chunk?);
-                }
-                let mut value: Value = serde_json::from_slice(&wire).map_err(|_| invalid_response())?;
-                if let Some(ctx) = enc_ctx.as_ref() {
-                    decrypt_response_ctx(&mut value, ctx, false)?;
-                }
-                let id = value
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(invalid_response)?
-                    .to_owned();
-                let wire = bytes::Bytes::from(wire);
-                let body = if enc_ctx.is_some() {
-                    bytes::Bytes::from(value.to_string())
-                } else {
-                    wire.clone()
-                };
-                owner.register(id, request_body, wire, session, gateway_only, generation).await?;
-                yield body;
-            }
+        let mode = if responses {
+            crate::sse::SseMode::Responses
+        } else if messages {
+            crate::sse::SseMode::Messages
+        } else {
+            crate::sse::SseMode::Chat
         };
-        Ok(InferenceResponse {
-            status: response.status,
-            headers,
-            body: Box::pin(stream),
-        })
+        let capture = ResponseCapture {
+            owner: self.clone(),
+            mode,
+            session,
+            enc_ctx,
+            request_body,
+            generation,
+        };
+        if response.status.is_success() {
+            if let Some(v4_ctx) = capture.enc_ctx.as_ref().and_then(|c| c.v4.as_ref()) {
+                let expected = if v4_ctx.outer_stream {
+                    "text/event-stream"
+                } else {
+                    "application/json"
+                };
+                if !response.has_media_type(expected) {
+                    return Err(crate::errors::protocol(
+                        "e2ee.decryption_failed",
+                        "response content type does not match request stream mode",
+                    )
+                    .into());
+                }
+            }
+            let headers = &mut response.headers;
+            for name in [
+                "content-length",
+                "content-encoding",
+                "etag",
+                "content-md5",
+                "digest",
+                "content-digest",
+                "repr-digest",
+                "last-modified",
+            ] {
+                headers.remove(name);
+            }
+        }
+        Ok((response, capture))
     }
     pub(crate) async fn register(
         &self,

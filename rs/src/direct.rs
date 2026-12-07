@@ -428,6 +428,13 @@ impl DirectInferenceClient {
     ) -> Result<serde_json::Value, InferenceError> {
         self.client.create_chat_completion(body).await
     }
+    pub async fn create_chat_completion_stream(
+        &self,
+        body: CreateChatCompletionParams,
+    ) -> Result<ChatCompletionsStream, InferenceError> {
+        self.client.create_chat_completion_stream(body).await
+    }
+
     pub async fn send(
         &self,
         request: reqwest::Request,

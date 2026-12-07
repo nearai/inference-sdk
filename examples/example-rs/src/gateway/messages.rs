@@ -1,25 +1,23 @@
 use example_rs::utils::*;
 use futures_util::StreamExt;
-use nearai_inference_sdk::{ByteStream, InferenceClient, InferenceClientOptions};
+use nearai_inference_sdk::{InferenceClient, InferenceClientOptions, MessagesStream};
 use serde_json::json;
 use std::io::{self, Write};
 
-async fn display_stream(mut body: ByteStream, output: &mut impl Write) -> Result<String> {
+async fn display_stream(mut stream: MessagesStream, output: &mut impl Write) -> Result<String> {
     let mut id = None;
-    let mut decoder = EventDecoder::default();
-    while let Some(record) = body.next().await {
-        for event in decoder.push(&record?, false)? {
-            if event["type"] == "message_start" {
-                id = event["message"]["id"].as_str().map(str::to_owned);
-            }
-            if event["type"] == "content_block_delta" && event["delta"]["type"] == "text_delta" {
-                write!(
-                    output,
-                    "{}",
-                    event["delta"]["text"].as_str().unwrap_or_default()
-                )?;
-                output.flush()?;
-            }
+    while let Some(event) = stream.next().await {
+        let event = event?;
+        if event["type"] == "message_start" {
+            id = event["message"]["id"].as_str().map(str::to_owned);
+        }
+        if event["type"] == "content_block_delta" && event["delta"]["type"] == "text_delta" {
+            write!(
+                output,
+                "{}",
+                event["delta"]["text"].as_str().unwrap_or_default()
+            )?;
+            output.flush()?;
         }
     }
     writeln!(output)?;
@@ -55,14 +53,8 @@ async fn run() -> Result<()> {
             .collect::<String>()
     );
 
-    let mut request = request;
-    request["stream"] = json!(true);
-    let response = client.send(client.message_request(request)?).await?;
-    if !response.status.is_success() {
-        return Err(format!("Messages HTTP status: {}", response.status).into());
-    }
-    // Display text as it arrives, then verify only after consuming the full body.
-    let id = display_stream(response.body, &mut io::stdout()).await?;
+    let stream = client.create_message_stream(request).await?;
+    let id = display_stream(stream, &mut io::stdout()).await?;
     let verified = client.verify_response(&id).await?;
     println!(
         "Verified {:?} streaming response.",

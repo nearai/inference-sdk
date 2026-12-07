@@ -1,3 +1,4 @@
+use futures_util::TryStreamExt;
 use nearai_inference_sdk::{
     CompletionSignatureKind, InferenceClient, InferenceClientOptions, SigningAlgo,
 };
@@ -46,18 +47,15 @@ async fn verify_responses(
             "input": "Reply with the word OK.",
             "store": false,
             "max_output_tokens": 1024,
-            "stream": stream,
+
         });
 
         let result = if stream {
-            let response = client.send(client.response_request(request)?).await?;
-            assert!(response.status.is_success());
-            let bytes = response.bytes().await?;
-            let events: Vec<Value> = super::sse_data(&bytes)?
-                .into_iter()
-                .filter(|data| data != "[DONE]")
-                .map(|data| serde_json::from_str(&data))
-                .collect::<Result<_, _>>()?;
+            let events: Vec<Value> = client
+                .create_response_stream(request)
+                .await?
+                .try_collect()
+                .await?;
             let created = events
                 .iter()
                 .find(|e| e["type"] == "response.created")

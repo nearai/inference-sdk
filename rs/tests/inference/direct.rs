@@ -62,7 +62,14 @@ async fn direct_client_verifies_entire_report_set_and_default_signature_kind() {
     let verified = client.verify("vendor/model").await.unwrap();
     assert_eq!(verified.attestations.len(), 2);
     assert_eq!(verified.tls_binding, GatewayTlsBinding::None);
-    client.create_chat_completion(body()).await.unwrap();
+    let chunks: Vec<_> = client
+        .create_chat_completion_stream(body())
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert!(chunks.iter().any(|chunk| chunk["id"] == "chat-0"));
     let receipt = client.verify_response("chat-0").await.unwrap();
     assert_eq!(receipt.attestations.len(), 2);
     assert_eq!(f.gateway.load(Ordering::SeqCst), 0);

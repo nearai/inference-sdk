@@ -45,9 +45,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 The client uses the NEAR AI Cloud Gateway by default. It verifies the Gateway and
 every returned model report before inference. Call `verify_response(id)` to verify
-the response signature. For streams, you can verify as soon as the terminal event arrives.
+the response signature. For streaming Chat, finish iterating before verifying the completion ID.
 
-Use `create_chat_completion()` for JSON, or `chat_request()` and `send()` for streaming.
+Use `create_chat_completion()` for JSON and `create_chat_completion_stream()` for streaming.
 The [runnable project](../examples/example-rs) includes the Tokio setup.
 
 ## Configuration

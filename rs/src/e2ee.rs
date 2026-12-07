@@ -712,16 +712,14 @@ impl PreparedE2eeChatRequest {
             while let Some(chunk) = source.next().await {
                 let chunk = chunk?;
                 for record in decoder.push(&chunk, false) {
-                    let out = events.transform(record, Some(&self.ctx))?;
-                    if !out.is_empty() {
-                        yield bytes::Bytes::from(out);
+                    if let Some(out) = events.transform(record, Some(&self.ctx))? {
+                        yield out;
                     }
                 }
             }
             for record in decoder.push(&[], true) {
-                let out = events.transform(record, Some(&self.ctx))?;
-                if !out.is_empty() {
-                    yield bytes::Bytes::from(out);
+                if let Some(out) = events.transform(record, Some(&self.ctx))? {
+                    yield out;
                 }
             }
             let is_v4 = self.ctx.v4.is_some();
