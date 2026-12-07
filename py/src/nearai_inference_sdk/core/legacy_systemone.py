@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from .inference_client import InferenceClient
 
 
+@deprecated('Use client.system_one() instead.', category=None)
 class InferenceSystemOne:
     def __init__(self, client: InferenceClient) -> None:
         self._client = client

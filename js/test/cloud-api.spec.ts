@@ -8,8 +8,8 @@ import type {
 import {
   AttestationClient,
   InferenceClient,
-  findModelAttestationForSignature,
   findModelAttestationsForSignature,
+  findModelAttestationForSignature,
 } from '../src';
 import {
   createCloudApiRequestConfiguration,
@@ -594,11 +594,11 @@ describe('AttestationClient', () => {
       });
 
       expect(
-        findModelAttestationForSignature({
+        findModelAttestationsForSignature({
           attestations: [attestation],
           signature,
         }),
-      ).toBe(attestation);
+      ).toEqual([attestation]);
     });
 
     test.each(['ed25519', 'ecdsa'] as const)(
@@ -646,12 +646,6 @@ describe('AttestationClient', () => {
           firstModelAttestation,
           firstModelAttestation,
         ]);
-        expect(
-          findModelAttestationForSignature({
-            attestations: modelAttestations,
-            signature,
-          }),
-        ).toBe(secondModelAttestation);
         expect(() =>
           findModelAttestationsForSignature({ attestations: [], signature }),
         ).toThrow(
@@ -860,7 +854,7 @@ describe('AttestationClient', () => {
       },
     ])('rejects $label', ({ attestations, signature, failure }) => {
       expect(() =>
-        findModelAttestationForSignature({ attestations, signature }),
+        findModelAttestationsForSignature({ attestations, signature }),
       ).toThrow(expect.objectContaining({ failure }));
     });
 
@@ -868,7 +862,7 @@ describe('AttestationClient', () => {
       const signature = modelSignature('not hexadecimal');
 
       expect(() =>
-        findModelAttestationForSignature({
+        findModelAttestationsForSignature({
           attestations: [verifiedModelAttestation()],
           signature,
         }),
@@ -1219,4 +1213,15 @@ describe('AttestationClient', () => {
       });
     });
   });
+});
+
+test('legacy signer selection returns the first matching report', () => {
+  const first = verifiedModelAttestation();
+  const second = verifiedModelAttestation();
+  expect(
+    findModelAttestationForSignature({
+      attestations: [first, second],
+      signature: { ...modelSignature(), signer: first.signer },
+    }),
+  ).toBe(first);
 });

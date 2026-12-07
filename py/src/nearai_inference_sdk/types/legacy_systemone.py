@@ -17,29 +17,34 @@ class SystemOneImageAsset(TypedDict):
     data_base64: str
 
 
+@deprecated('Use SystemOneParams and SystemOneDecision instead.', category=None)
 class SystemOneNoulCriteria(TypedDict, total=False):
     true: SystemOneContent
     false: SystemOneContent
 
 
+@deprecated('Use SystemOneParams and SystemOneDecision instead.', category=None)
 class SystemOneNoulQuestion(TypedDict):
     type: Literal['noul']
     instructions: SystemOneContent
     criteria: NotRequired[SystemOneNoulCriteria]
 
 
+@deprecated('Use SystemOneParams and SystemOneDecision instead.', category=None)
 class SystemOneChoiceQuestion(TypedDict):
     type: Literal['choice']
     instructions: SystemOneContent
     criteria: dict[str, SystemOneContent | None]
 
 
+@deprecated('Use SystemOneParams and SystemOneDecision instead.', category=None)
 class SystemOneScoreQuestion(TypedDict):
     type: Literal['score']
     instructions: SystemOneContent
     criteria: list[SystemOneContent]
 
 
+@deprecated('Use SystemOneParams and SystemOneDecision instead.', category=None)
 class SystemOneBoxQuestion(TypedDict):
     type: Literal['box']
     instructions: SystemOneContent
@@ -61,11 +66,13 @@ class SystemOneRequest(TypedDict):
     assets: NotRequired[dict[str, SystemOneImageAsset]]
 
 
+@deprecated('Use SystemOneParams and SystemOneDecision instead.', category=None)
 class SystemOneNoulAnswer(TypedDict):
     type: Literal['noul']
     noul: float
 
 
+@deprecated('Use SystemOneParams and SystemOneDecision instead.', category=None)
 class SystemOneChoiceAnswer(TypedDict):
     type: Literal['choice']
     choice: str
@@ -73,6 +80,7 @@ class SystemOneChoiceAnswer(TypedDict):
     probabilities: dict[str, float]
 
 
+@deprecated('Use SystemOneParams and SystemOneDecision instead.', category=None)
 class SystemOneScoreAnswer(TypedDict):
     type: Literal['score']
     score: float
@@ -81,6 +89,7 @@ class SystemOneScoreAnswer(TypedDict):
     legend: dict[str, SystemOneContent]
 
 
+@deprecated('Use SystemOneParams and SystemOneDecision instead.', category=None)
 class SystemOneBoxCoordinates(TypedDict):
     top: float
     bottom: float
@@ -88,6 +97,7 @@ class SystemOneBoxCoordinates(TypedDict):
     right: float
 
 
+@deprecated('Use SystemOneParams and SystemOneDecision instead.', category=None)
 class SystemOneBoxAnswer(TypedDict):
     type: Literal['box']
     box: SystemOneBoxCoordinates
@@ -102,11 +112,13 @@ SystemOneAnswer = (
 )
 
 
+@deprecated('Use SystemOneParams and SystemOneDecision instead.', category=None)
 class SystemOneUsage(TypedDict):
     input_tokens: int | None
     output_tokens: int | None
 
 
+@deprecated('Use SystemOneParams and SystemOneDecision instead.', category=None)
 class SystemOneResponse(TypedDict):
     id: NotRequired[str | None]
     model: str

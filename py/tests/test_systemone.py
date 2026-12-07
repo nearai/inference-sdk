@@ -1,6 +1,7 @@
 """Decision requests preserve the public protocol and verify exact signed bytes."""
 
 import asyncio
+import json
 
 import httpx
 import pytest
@@ -18,9 +19,161 @@ from nearai_inference_sdk import (
 
 from .support.gateway import MESSAGES, MODEL
 from .support.systemone import (
+    BOX_BOUNDS,
+    IMAGE_PART,
     REQUEST,
     DecisionGateway,
 )
+
+
+@pytest.mark.parametrize('entrypoint', ['httpx', 'httpx2'])
+@pytest.mark.parametrize('signing_algo', ['ed25519', 'ecdsa'])
+async def test_json_assets_preserve_references_and_receipt_bytes(
+    monkeypatch, entrypoint, signing_algo
+):
+    request = {
+        'model': MODEL,
+        'assets': {'<photo>': {'format': 'png', 'data_base64': 'ZmFrZS1pbWFnZQ=='}},
+        'state': {'<photo>': ['<photo>', IMAGE_PART]},
+        'questions': {
+            'region': {'type': 'box', 'instructions': 'Locate <photo> — now'},
+            'match': {
+                'type': 'score',
+                'instructions': 'Rate the match.',
+                'criteria': ['Different', '<photo>'],
+            },
+        },
+    }
+    legend = {'0': 'Different', '1': '<photo>'}
+    gateway = DecisionGateway(signing_algo)
+    gateway.answers = {
+        'region': {'type': 'box', 'box': BOX_BOUNDS},
+        'match': {
+            'type': 'score',
+            'score': 1,
+            'confidence': 0.9,
+            'probabilities': {'0': 0.1, '1': 0.9},
+            'legend': legend,
+        },
+    }
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        body = (json.dumps(request, ensure_ascii=False, indent=2) + '\n').encode()
+        http_client = (
+            client.http_client if entrypoint == 'httpx' else client.httpx2_client
+        )
+        response = await http_client.post(
+            client.base_url + 'systemone',
+            headers={'content-type': 'application/json'},
+            content=body,
+        )
+        assert response.json()['answers']['match']['legend'] == legend
+        receipt_id = response.headers['x-generation-id']
+        assert gateway.requests[0].content == body
+        assert (await client.verify_response(receipt_id)).signature_kind == 'gateway'
+    assert len(gateway.requests) == 1
+
+
+@pytest.mark.parametrize(
+    'answer',
+    [
+        {'type': 'box'},
+        {'type': 'box', 'box': None},
+        {'type': 'box', 'box': {'bottom': 1, 'left': 0, 'right': 1}},
+        *[
+            {'type': 'box', 'box': {**BOX_BOUNDS, 'top': top}}
+            for top in (None, True, '0.31', float('inf'))
+        ],
+        {'type': 'box', 'box': BOX_BOUNDS, 'confidence': '0.82'},
+    ],
+)
+async def test_malformed_box_is_not_retained_or_retried(monkeypatch, answer):
+    gateway = DecisionGateway()
+    gateway.answers = {'region': answer}
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        with pytest.raises(ApiError, match='api.invalid_response'):
+            await client.system_one(
+                model=MODEL,
+                state='image',
+                questions={
+                    'region': {'type': 'box', 'instructions': 'Locate the rectangle'}
+                },
+            )
+        with pytest.raises(ApiError, match='api.completion_not_found'):
+            await client.verify_response('systemone-1')
+    assert len(gateway.requests) == 1
+
+
+@pytest.mark.parametrize('signing_algo', ['ed25519', 'ecdsa'])
+@pytest.mark.parametrize('kind', ['gateway', 'provider_tee'])
+async def test_decisions_verify_exact_bytes_with_the_selected_signer(
+    monkeypatch, signing_algo, kind
+):
+    gateway = DecisionGateway(signing_algo, kind)
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        result = await client.system_one(
+            **REQUEST,
+            extra_headers={
+                'Authorization': 'Bearer ignored',
+                'Content-Length': '0',
+                'Content-Encoding': 'gzip',
+                'Transfer-Encoding': 'chunked',
+                'Trailer': 'Digest',
+                'Content-MD5': 'old',
+                'Digest': 'old',
+                'Content-Digest': 'old',
+                'Repr-Digest': 'old',
+            },
+        )
+        assert result.decision_id == 'systemone-1'
+        verified, concurrent = await asyncio.gather(
+            client.verify_response(result.decision_id),
+            client.verify_response(result.decision_id),
+        )
+        assert verified.signature_kind == kind
+        assert verified.id == result.decision_id
+        assert concurrent is verified
+        assert await client.verify_response(result.decision_id) is verified
+    assert len(gateway.requests) == 1
+    assert all(
+        headers['authorization'] == 'Bearer test-key' for headers in gateway.headers
+    )
+    assert gateway.requests[0].headers.get('x-model-pub-key') == (
+        gateway.public_key if kind == 'provider_tee' else None
+    )
+    assert 'x-client-pub-key' not in gateway.requests[0].headers
+    assert gateway.signature_requests == 1
+    sent = gateway.requests[0]
+    assert json.loads(sent.content) == REQUEST
+    assert sent.headers['content-length'] == str(len(sent.content))
+    for name in (
+        'content-encoding',
+        'transfer-encoding',
+        'trailer',
+        'content-md5',
+        'digest',
+        'content-digest',
+        'repr-digest',
+    ):
+        assert name not in sent.headers
+
+
+@pytest.mark.parametrize(
+    'header',
+    ['content-encoding', 'content-md5', 'digest', 'content-digest', 'repr-digest'],
+)
+async def test_native_decisions_strip_configured_body_headers(monkeypatch, header):
+    gateway = DecisionGateway()
+    gateway.install(monkeypatch)
+    value = 'gzip' if header == 'content-encoding' else 'stale'
+
+    async with gateway.client(e2ee=False, headers={header: value}) as client:
+        result = await client.system_one(**REQUEST)
+        await client.verify_response(result.decision_id)
+
+    assert header not in gateway.requests[0].headers
 
 
 @pytest.mark.parametrize('fault', ['probability', 'json', 'missing-answer'])

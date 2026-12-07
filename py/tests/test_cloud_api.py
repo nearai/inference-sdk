@@ -23,7 +23,6 @@ from nearai_inference_sdk import (
     RuntimeMeasurements,
     SigningIdentity,
     VerifiedModelAttestation,
-    find_model_attestation_for_signature,
     find_model_attestations_for_signature,
 )
 from nearai_inference_sdk.core import cloud_api
@@ -481,7 +480,7 @@ def test_model_selection_matches_equivalent_hex_signer_formats() -> None:
             signing_address=f'0X{SIGNING_ADDRESS.removeprefix("0x").upper()}',
         )
     )
-    selected = find_model_attestation_for_signature([verified], model_signature())
+    (selected,) = find_model_attestations_for_signature([verified], model_signature())
 
     assert selected is verified
     assert selected.signer.signing_address.startswith('0X')
@@ -962,38 +961,24 @@ def test_plural_matcher_preserves_nonadjacent_and_repeated_reports(
         second_model_attestation,
         second_model_attestation,
     )
-    assert (
-        find_model_attestation_for_signature(model_attestations, signature)
-        is first_model_attestation
-    )
-    for find in (
-        find_model_attestation_for_signature,
-        find_model_attestations_for_signature,
+    for candidates in (
+        [],
+        [other_model_attestation],
+        [other_algorithm_attestation],
     ):
-        for candidates in (
-            [],
-            [other_model_attestation],
-            [other_algorithm_attestation],
-        ):
-            with pytest.raises(ApiError) as missing:
-                find(candidates, signature)
-            assert (
-                missing.value.failure.code == 'api.model_attestation_signer_not_found'
-            )
+        with pytest.raises(ApiError) as missing:
+            find_model_attestations_for_signature(candidates, signature)
+        assert missing.value.failure.code == 'api.model_attestation_signer_not_found'
 
 
-@pytest.mark.parametrize(
-    'find_attestations',
-    [find_model_attestation_for_signature, find_model_attestations_for_signature],
-)
-def test_model_signature_helpers_reject_a_gateway_signature(find_attestations) -> None:
+def test_model_signature_helpers_reject_a_gateway_signature() -> None:
     signature = CompletionSignatureReference(
         kind='gateway',
         signer=SigningIdentity(signing_algo='ecdsa', signing_address=SIGNING_ADDRESS),
     )
 
     with pytest.raises(ApiError) as raised:
-        find_attestations(
+        find_model_attestations_for_signature(
             [verified_model_attestation_for_signer(signature.signer)],
             signature,
         )
@@ -1066,7 +1051,7 @@ def test_model_selection_rejects_malformed_manual_signer_input_as_api_error(
     )
 
     with pytest.raises(ApiError) as raised:
-        find_model_attestation_for_signature([], signature)
+        find_model_attestations_for_signature([], signature)
 
     assert raised.value.failure.code == 'api.invalid_input'
     assert raised.value.failure.details == details
@@ -1122,3 +1107,17 @@ async def test_non_utf8_success_response_is_an_api_error(
 
     assert raised.value.failure.code == 'api.invalid_json'
     assert raised.value.failure.details == {'resource': 'model_attestation'}
+
+
+def test_legacy_selector_warns_and_returns_the_first_report() -> None:
+    from nearai_inference_sdk import find_model_attestation_for_signature
+
+    signature = model_signature()
+    first = verified_model_attestation_for_signer(signature.signer)
+    with pytest.warns(
+        DeprecationWarning, match='find_model_attestations_for_signature'
+    ):
+        selected = find_model_attestation_for_signature(
+            [first, replace(first)], signature
+        )
+    assert selected is first

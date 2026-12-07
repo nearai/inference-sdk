@@ -353,6 +353,13 @@ pub fn find_model_attestations_for_signature<'a>(
     attestations: &'a [VerifiedModelAttestation],
     signature: &CompletionSignature,
 ) -> Result<Vec<&'a VerifiedModelAttestation>, ApiError> {
+    matching_model_attestations(attestations, signature)
+}
+
+fn matching_model_attestations<'a>(
+    attestations: &'a [VerifiedModelAttestation],
+    signature: &CompletionSignature,
+) -> Result<Vec<&'a VerifiedModelAttestation>, ApiError> {
     require_provider_signature(signature)?;
     let requested_signing_address = validate_input_signer(&signature.signer, "signature.signer")?;
     let mut matching = Vec::new();
@@ -377,11 +384,12 @@ pub fn find_model_attestations_for_signature<'a>(
 
 /// Return the first verified report matching the response signer.
 /// Use [`find_model_attestations_for_signature`] for all matching reports.
+#[deprecated(note = "use find_model_attestations_for_signature instead")]
 pub fn find_model_attestation_for_signature<'a>(
     attestations: &'a [VerifiedModelAttestation],
     signature: &CompletionSignature,
 ) -> Result<&'a VerifiedModelAttestation, ApiError> {
-    Ok(find_model_attestations_for_signature(attestations, signature)?[0])
+    Ok(matching_model_attestations(attestations, signature)?[0])
 }
 
 async fn get_cloud_api_response(

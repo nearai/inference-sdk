@@ -11,6 +11,7 @@ from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 import httpx
 from pydantic import ValidationError
 from pydantic_core import ErrorDetails
+from typing_extensions import deprecated
 
 from ..schemas import (
     CloudCompletionSignatureSchema,
@@ -309,6 +310,13 @@ def find_model_attestations_for_signature(
     Use ``verify_model_response`` to verify the response signature.
     """
 
+    return _matching_model_attestations(attestations, signature)
+
+
+def _matching_model_attestations(
+    attestations: tuple[VerifiedModelAttestation, ...] | list[VerifiedModelAttestation],
+    signature: CompletionSignatureReference,
+) -> tuple[VerifiedModelAttestation, ...]:
     if signature.kind != 'provider_tee':
         raise _invalid_input(
             'signature.kind',
@@ -338,6 +346,7 @@ def find_model_attestations_for_signature(
     return tuple(matches)
 
 
+@deprecated('Use find_model_attestations_for_signature instead.')
 def find_model_attestation_for_signature(
     attestations: tuple[VerifiedModelAttestation, ...] | list[VerifiedModelAttestation],
     signature: CompletionSignatureReference,
@@ -346,7 +355,7 @@ def find_model_attestation_for_signature(
 
     Deprecated: use ``find_model_attestations_for_signature`` for shared signers.
     """
-    return find_model_attestations_for_signature(attestations, signature)[0]
+    return _matching_model_attestations(attestations, signature)[0]
 
 
 def _authorization_header(api_key: str) -> str:

@@ -419,7 +419,7 @@ impl DirectInferenceClient {
         &self,
         body: serde_json::Value,
     ) -> Result<serde_json::Value, InferenceError> {
-        self.create_chat_completion(body).await
+        self.client.create_json("chat/completions", body).await
     }
 
     pub async fn create_chat_completion(

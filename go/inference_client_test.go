@@ -172,8 +172,8 @@ func TestClientPreflightAndSignature(t *testing.T) {
 				if e != nil {
 					t.Fatal(e)
 				}
-				if verified.ID != "chat-1" || verified.CompletionID != verified.ID {
-					t.Fatal("receipt ID alias mismatch")
+				if verified.ID != "chat-1" {
+					t.Fatal("unexpected receipt ID")
 				}
 				want := "gateway"
 				if tee {
@@ -370,10 +370,6 @@ func TestGatewaySharedSignerReportsSurviveResponseAndCache(t *testing.T) {
 						t.Fatalf("expected three verified reports with two keys and distinct deployments: %#v %v", before.Models, deployments)
 					}
 					expected := []VerifiedAttestation{before.Models[0], before.Models[2]}
-					selected := before.Models[0]
-					if encrypted {
-						selected = before.Models[2]
-					}
 					input := chatRequest()
 					input["stream"] = streaming
 					body, _ := json.Marshal(input)
@@ -403,11 +399,11 @@ func TestGatewaySharedSignerReportsSurviveResponseAndCache(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if len(first.Attestations) != 2 || first.Attestation == nil {
+					if len(first.Attestations) != 2 {
 						t.Fatalf("response lost shared-signer reports: %#v", first)
 					}
-					if !reflect.DeepEqual(first.Attestations, expected) || !reflect.DeepEqual(first.Attestation, &selected) {
-						t.Fatal("response did not retain the preflight evidence and compatibility representative")
+					if !reflect.DeepEqual(first.Attestations, expected) {
+						t.Fatal("response did not retain the preflight evidence")
 					}
 					original := first.Attestations[0].Report.EventLog[0]
 					first.Attestations[0].Report.EventLog[0] ^= 1
@@ -422,7 +418,7 @@ func TestGatewaySharedSignerReportsSurviveResponseAndCache(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if !reflect.DeepEqual(cached.Attestations, expected) || !reflect.DeepEqual(after.Models, refreshed.Models) || !reflect.DeepEqual(cached.Attestation, &selected) {
+					if !reflect.DeepEqual(cached.Attestations, expected) || !reflect.DeepEqual(after.Models, refreshed.Models) {
 						t.Fatal("cached receipts and current sessions must retain their own preflight evidence")
 					}
 					if f.attestations.Load() != 4 || f.signatureCalls.Load() != 1 || len(deployments) != 6 {
@@ -553,7 +549,7 @@ func TestClientDeploymentPoliciesReceiveManagerEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(receipt.Attestations, result.Models) || !reflect.DeepEqual(receipt.Attestation, &result.Models[0]) {
+	if !reflect.DeepEqual(receipt.Attestations, result.Models) {
 		t.Fatal("receipt did not retain the verified manager evidence")
 	}
 }

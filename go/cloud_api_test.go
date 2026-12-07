@@ -131,10 +131,6 @@ func TestFindModelAttestationsForSignature(t *testing.T) {
 			if err != nil || len(matchingAttestations) != 3 || matchingAttestations[0].InstanceID != "first" || matchingAttestations[1].InstanceID != "second" || matchingAttestations[2].InstanceID != "second" {
 				t.Fatalf("shared-signer reports and duplicates: %#v %v", matchingAttestations, err)
 			}
-			first, err := FindModelAttestationForSignature(items, sig)
-			if err != nil || first.InstanceID != "first" {
-				t.Fatalf("first matching report: %#v %v", first, err)
-			}
 			one, err := FindModelAttestationsForSignature(items[1:2], sig)
 			if err != nil || len(one) != 1 {
 				t.Fatalf("single match: %v", err)
@@ -151,9 +147,7 @@ func TestFindModelAttestationsForSignature(t *testing.T) {
 				{"wrong algorithm", CompletionSignature{Kind: "provider_tee", Signer: SigningIdentity{SigningAlgo: otherAlgo, SigningAddress: signer.SigningAddress}}, "api.model_attestation_not_found"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					_, err := FindModelAttestationForSignature(items, tc.sig)
-					requireCode(t, err, tc.code)
-					_, err = FindModelAttestationsForSignature(items, tc.sig)
+					_, err := FindModelAttestationsForSignature(items, tc.sig)
 					requireCode(t, err, tc.code)
 				})
 			}

@@ -741,7 +741,7 @@ describe('inference client', () => {
       const verified = await inferenceClient.verifyResponse(completion.id);
 
       expect(verified.id).toBe(completion.id);
-      expect(verified.completionId).toBe(completion.id);
+
       for (const request of requests) {
         expect(request.headers.has('authorization')).toBe(false);
       }
@@ -1418,7 +1418,6 @@ describe('inference client', () => {
       throw new Error('Expected model receipt');
     expect(result.models[0].signingPublicKey).toBeUndefined();
     expect(receipt.attestations).toEqual([result.models[1], result.models[3]]);
-    expect(receipt.attestation).toBe(result.models[1]);
   });
 
   test.each(
@@ -1467,7 +1466,7 @@ describe('inference client', () => {
       expect(verified.attestations).toEqual(preflight.models);
       expect(verified.attestations[0]).toBe(preflight.models[0]);
       expect(verified.attestations[1]).toBe(preflight.models[1]);
-      expect(verified.attestation).toBe(preflight.models[0]);
+
       expect(gateway.state.modelAttestationRequests).toBe(1);
     },
   );
@@ -3198,7 +3197,6 @@ describe('ECDSA Chat', () => {
       expect(receipt.signatureKind).toBe(signatureKind);
       if (receipt.signatureKind === 'provider_tee') {
         expect(receipt.attestations).toEqual(preflight.models);
-        expect(receipt.attestation).toBe(preflight.models[0]);
       } else {
         expect(receipt.attestation).toBe(preflight.gateway);
         expect(receipt).not.toHaveProperty('attestations');

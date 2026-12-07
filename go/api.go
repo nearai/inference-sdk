@@ -530,17 +530,6 @@ func matchingModelAttestations(items []VerifiedAttestation, sig CompletionSignat
 	return matches, nil
 }
 
-// FindModelAttestationForSignature returns the first report matching the response signer.
-//
-// Deprecated: use FindModelAttestationsForSignature to support shared signers.
-func FindModelAttestationForSignature(items []VerifiedAttestation, sig CompletionSignature) (VerifiedAttestation, error) {
-	matches, err := FindModelAttestationsForSignature(items, sig)
-	if err != nil {
-		return VerifiedAttestation{}, err
-	}
-	return matches[0], nil
-}
-
 // Compare parsed event logs so JSON whitespace/key ordering cannot affect routing.
 // UseNumber preserves large integer values, and arrays remain ordered.
 func sameAttestation(a, b Attestation) bool {

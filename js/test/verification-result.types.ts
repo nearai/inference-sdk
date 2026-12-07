@@ -1,4 +1,4 @@
-// Both receipt IDs are available as strings.
+// Gateway and Direct receipts expose the verified ID.
 import type {
   VerifiedDirectCompletionResult,
   VerifiedGatewayCompletionResult,
@@ -10,14 +10,7 @@ declare const gateway: VerifiedGatewayCompletionResult;
 declare const model: VerifiedModelCompletionResult;
 declare const direct: VerifiedDirectCompletionResult;
 
-const ids: string[] = [
-  gateway.id,
-  model.id,
-  direct.id,
-  gateway.completionId,
-  model.completionId,
-  direct.completionId,
-];
+const ids: string[] = [gateway.id, model.id, direct.id];
 void ids;
 
 const modelReports: readonly VerifiedModelAttestation[] = model.attestations;

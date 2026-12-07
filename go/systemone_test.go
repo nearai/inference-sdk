@@ -34,7 +34,7 @@ func systemOneVectors(t *testing.T) systemOneResponseFixture {
 	}
 	return fixture
 }
-func TestSystemOneRequestJSONRoundTrip(t *testing.T) {
+func TestSystemOneParamsJSONRoundTrip(t *testing.T) {
 	const wire = `{"model":"m","state":{"n":9007199254740993},"questions":{"n":{"type":"noul","instructions":"Urgent?","criteria":{"true":"Urgent"}},"c":{"type":"choice","instructions":"Team?","criteria":{"billing":null}},"s":{"type":"score","instructions":"Priority?","criteria":["Low","High"]},"b":{"type":"box","instructions":"Locate the logo"}}}`
 	var request SystemOneParams
 	if err := json.Unmarshal([]byte(wire), &request); err != nil {
@@ -228,8 +228,8 @@ func TestSystemOnePlaintextKeyRoutingAndReceipt(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if receipt.ID != result.DecisionID || receipt.CompletionID != receipt.ID {
-					t.Fatal("receipt ID alias mismatch")
+				if receipt.ID != result.DecisionID {
+					t.Fatal("unexpected receipt ID")
 				}
 				if receipt.SignatureKind != map[bool]string{true: "provider_tee", false: "gateway"}[tee] {
 					t.Fatal("wrong attribution")

@@ -637,7 +637,7 @@ impl InferenceClient {
     /// OpenAI-compatible JSON Chat request.
     #[deprecated(note = "use create_chat_completion instead")]
     pub async fn chat_completions(&self, body: Value) -> Result<Value, InferenceError> {
-        self.create_chat_completion(body).await
+        self.create_json("chat/completions", body).await
     }
 
     pub async fn create_chat_completion(
@@ -703,7 +703,11 @@ impl InferenceClient {
         self.json_request("messages", body)
     }
 
-    async fn create_json(&self, path: &str, body: Value) -> Result<Value, InferenceError> {
+    pub(crate) async fn create_json(
+        &self,
+        path: &str,
+        body: Value,
+    ) -> Result<Value, InferenceError> {
         if body.get("stream") == Some(&Value::Bool(true)) {
             return Err(input("stream", "use the streaming creation method").into());
         }

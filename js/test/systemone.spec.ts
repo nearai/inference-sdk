@@ -29,6 +29,145 @@ describe('systemone decisions', () => {
     jest.useRealTimers();
   });
 
+  test('fetch preserves JSON assets, reference strings, and receipt bytes', async () => {
+    const request = {
+      model,
+      assets: {
+        '<photo>': { format: 'png', data_base64: 'ZmFrZS1pbWFnZQ==' },
+      },
+      state: { '<photo>': ['<photo>', imagePart] },
+      questions: {
+        region: { type: 'box', instructions: 'Locate <photo> — now' },
+        match: {
+          type: 'score',
+          instructions: 'Rate the match.',
+          criteria: ['Different', '<photo>'],
+        },
+      },
+    };
+    const legend = { '0': 'Different', '1': '<photo>' };
+    const fixture = decisionGateway({
+      response: {
+        ...decisionResponse,
+        answers: {
+          region: { type: 'box', box: boxBounds },
+          match: {
+            type: 'score',
+            score: 1,
+            confidence: 0.9,
+            probabilities: { '0': 0.1, '1': 0.9 },
+            legend,
+          },
+        },
+      },
+    });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+    const client = new InferenceClient({
+      ...inferenceClientOptions(fixture.gateway),
+      e2ee: false,
+    });
+    const body = `${JSON.stringify(request, null, 2)}\n`;
+    const response = await client.fetch(`${baseUrl}systemone`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body,
+    });
+    expect((await response.json()).answers.match.legend).toEqual(legend);
+    const id = response.headers.get('x-generation-id') ?? '';
+    expect(await fixture.requests[0].text()).toBe(body);
+    await expect(client.verifyResponse(id)).resolves.toMatchObject({
+      signatureKind: 'gateway',
+    });
+    expect(fixture.requests).toHaveLength(1);
+  });
+
+  test.each([
+    { type: 'box' },
+    { type: 'box', box: null },
+    { type: 'box', box: { bottom: 1, left: 0, right: 1 } },
+    ...[null, true, '0.31'].map((top) => ({
+      type: 'box',
+      box: { ...boxBounds, top },
+    })),
+    { type: 'box', box: boxBounds, confidence: '0.82' },
+  ])(
+    'rejects malformed Box answer %j without retaining a receipt',
+    async (answer) => {
+      const fixture = decisionGateway({
+        response: {
+          ...decisionResponse,
+          answers: { region: answer },
+        },
+      });
+      jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+      const client = new InferenceClient({
+        ...inferenceClientOptions(fixture.gateway),
+        e2ee: false,
+      });
+      await expect(
+        client.systemOne({
+          ...officialRequest,
+          questions: { region: typesafe.box('Locate the rectangle') },
+        }),
+      ).rejects.toMatchObject({
+        failure: { code: 'api.invalid_response' },
+      });
+      await expect(
+        client.verifyResponse('decision-receipt'),
+      ).rejects.toMatchObject({
+        failure: { code: 'api.completion_not_found' },
+      });
+      expect(fixture.requests).toHaveLength(1);
+    },
+  );
+
+  test.each([
+    { status: 400, missingId: false, code: 'api.http_status' },
+    { status: 200, missingId: true, code: 'api.invalid_response' },
+  ])('preserves $code when response cleanup fails', async (scenario) => {
+    for (const alreadyErrored of [false, true]) {
+      const fixture = decisionGateway(scenario);
+      const cause = new Error('response cleanup failed');
+      jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          const url = input instanceof Request ? input.url : String(input);
+          const response = await fixture.fetch(input, init);
+          if (url.endsWith('/systemone')) {
+            return new Response(
+              new ReadableStream({
+                start(controller) {
+                  if (alreadyErrored) controller.error(cause);
+                },
+                cancel() {
+                  return Promise.reject(cause);
+                },
+              }),
+              response,
+            );
+          }
+          return response;
+        });
+      const client = new InferenceClient({
+        ...inferenceClientOptions(fixture.gateway),
+        e2ee: false,
+      });
+      await expect(
+        client.fetch(new URL('systemone', baseUrl), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(decisionRequest),
+        }),
+      ).rejects.toMatchObject({
+        name: 'ApiError',
+        failure: { code: scenario.code },
+        retryable: false,
+      });
+      expect(fixture.requests).toHaveLength(1);
+      expect(fixture.signaturePaths).toHaveLength(0);
+    }
+  });
+
   test('requires a model before sending a System One request', async () => {
     const fetch = jest
       .spyOn(globalThis, 'fetch')
@@ -597,7 +736,6 @@ describe('systemone decisions', () => {
     expect(preflight.models).toHaveLength(2);
     const result = await client.systemOne(decisionRequest);
     const verified = await client.verifyResponse(result.decisionId);
-    expect(verified.attestation).toBe(preflight.models[0]);
     if (verified.signatureKind !== 'provider_tee')
       throw new Error('Expected model receipt');
     expect(verified.attestations).toEqual(preflight.models);
@@ -972,23 +1110,24 @@ describe('systemone decisions', () => {
       const order =
         first === 'chat' ? ['chat', 'systemone'] : ['systemone', 'chat'];
       for (const endpoint of [...order, ...order]) {
+        let id: string;
         if (endpoint === 'chat') {
           await client.verify(model);
           const completion = await client.chat.completions.create({
             model,
             messages: [{ role: 'user', content: 'Hello' }],
           });
-          const verified = await client.verifyResponse(completion.id);
-          expect(verified.attestation.signer.signingAddress).toBe(
-            keyHex(keyPair(2).publicKey),
-          );
+          id = completion.id;
         } else {
           const result = await client.systemOne(decisionRequest);
-          const verified = await client.verifyResponse(result.decisionId);
-          expect(verified.attestation.signer.signingAddress).toBe(
-            keyHex(keyPair(2).publicKey),
-          );
+          id = result.decisionId;
         }
+        const verified = await client.verifyResponse(id);
+        if (verified.signatureKind !== 'provider_tee')
+          throw new Error('Expected model receipt');
+        expect(verified.attestations[0].signer.signingAddress).toBe(
+          keyHex(keyPair(2).publicKey),
+        );
       }
       expect(fixture.gateway.state.gatewayAttestationRequests).toBe(1);
       expect(fixture.gateway.state.modelAttestationRequests).toBe(1);

@@ -483,7 +483,13 @@ export async function readCloudApiJson({
  * Return every verified report matching a provider_tee signature's signer.
  * Use `verifyModelResponse` to verify the response signature.
  */
-export function findModelAttestationsForSignature({
+export function findModelAttestationsForSignature(
+  params: FindModelAttestationsForSignatureParams,
+): readonly VerifiedModelAttestation[] {
+  return matchingModelAttestations(params);
+}
+
+function matchingModelAttestations({
   attestations,
   signature,
 }: FindModelAttestationsForSignatureParams): readonly VerifiedModelAttestation[] {
@@ -523,7 +529,7 @@ export function findModelAttestationsForSignature({
 export function findModelAttestationForSignature(
   params: FindModelAttestationForSignatureParams,
 ): VerifiedModelAttestation {
-  return findModelAttestationsForSignature(params)[0];
+  return matchingModelAttestations(params)[0];
 }
 
 function requireProviderSignature(

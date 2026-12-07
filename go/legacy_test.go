@@ -3,6 +3,7 @@ package nearai
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -24,5 +25,14 @@ func TestLegacyJSONMethodsRejectStreaming(t *testing.T) {
 	for _, send := range []func(context.Context, any) (json.RawMessage, error){c.CreateResponse, c.CreateMessage} {
 		_, err := send(context.Background(), map[string]any{"model": "canonical/model", "stream": true})
 		requireCode(t, err, "api.invalid_input")
+	}
+}
+
+func TestLegacySelectorReturnsFirstReport(t *testing.T) {
+	signer := SigningIdentity{SigningAlgo: Ed25519, SigningAddress: strings.Repeat("ab", 32)}
+	items := []VerifiedAttestation{{Signer: signer, InstanceID: "first"}, {Signer: signer, InstanceID: "second"}}
+	first, err := FindModelAttestationForSignature(items, CompletionSignature{Kind: "provider_tee", Signer: signer})
+	if err != nil || first.InstanceID != "first" {
+		t.Fatalf("first matching report: %v, %v", first.InstanceID, err)
 	}
 }

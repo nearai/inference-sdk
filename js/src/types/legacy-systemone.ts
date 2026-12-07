@@ -1,17 +1,23 @@
 import type * as v from 'valibot';
 import type { SystemOneResponseSchema } from '../schemas';
 
-/** Text or structured JSON passed through to the decision model. */
+/**
+ * Text or structured JSON passed through to the decision model.
+ * @deprecated Use the state type from SystemOneParams.
+ */
 export type SystemOneContent = string | object;
 
-/** JSON image data referenced by its key in the request's assets map. */
-/** @deprecated Use the System One decision API and TypeSafe question and image types. */
+/**
+ * JSON image data referenced by its key in the request's assets map.
+ * @deprecated Use the System One decision API and TypeSafe question and image types.
+ */
 export type SystemOneImageAsset = {
   readonly type?: 'image';
   readonly format: 'png' | 'jpg' | 'jpeg';
   readonly data_base64: string;
 };
 
+/** @deprecated Use SystemOneQuestion from the SDK entry point. */
 export type SystemOneQuestion<
   Choices extends Readonly<
     Record<keyof Choices, SystemOneContent | null>
@@ -49,8 +55,10 @@ type CheckedSystemOneQuestion<Question> = Question extends {
   ? SystemOneQuestion<Readonly<Record<keyof Choices, SystemOneContent | null>>>
   : SystemOneQuestion;
 
-/** Validate the named questions without requiring a string index signature. */
-/** @deprecated Use the System One decision API and TypeSafe question and image types. */
+/**
+ * Validate the named questions without requiring a string index signature.
+ * @deprecated Use the System One decision API and TypeSafe question and image types.
+ */
 export type SystemOneQuestions<Questions> = {
   readonly [Name in keyof Questions as Name]: CheckedSystemOneQuestion<
     Questions[Name]
@@ -69,20 +77,26 @@ export type SystemOneRequest<
   readonly assets?: Readonly<Record<string, SystemOneImageAsset>>;
 };
 
+/** @deprecated Use SystemOneResponse from the SDK entry point. */
 export type SystemOneResponse = v.InferOutput<typeof SystemOneResponseSchema>;
+/** @deprecated Use SystemOneAnswer from the SDK entry point. */
 export type SystemOneAnswer = SystemOneResponse['answers'][string];
+/** @deprecated Use SystemOneBoxCoordinates from the SDK entry point. */
 export type SystemOneBoxCoordinates = Extract<
   SystemOneAnswer,
   { type: 'box' }
 >['box'];
 
+/** @deprecated Use SystemOneRequestOptions from the SDK entry point. */
 export type SystemOneRequestOptions = {
   readonly headers?: HeadersInit;
   readonly signal?: AbortSignal;
 };
 
-/** Unverified output; pass decisionId to client.verifyResponse() to verify it. */
-/** @deprecated Use the System One decision API and TypeSafe question and image types. */
+/**
+ * Unverified output; pass decisionId to client.verifyResponse() to verify it.
+ * @deprecated Use the System One decision API and TypeSafe question and image types.
+ */
 export type SystemOneResult = {
   readonly data: SystemOneResponse;
   /** Generation ID from X-Generation-Id, used to retrieve and verify the signature. */

@@ -108,7 +108,6 @@ async def test_chat_json_and_stream_receipts_keep_their_preflight_snapshot(
                         receipt.attestations, preflight.models, strict=True
                     )
                 )
-                assert receipt.attestation is preflight.models[0]
             else:
                 assert receipt.attestation is preflight.gateway
                 assert not hasattr(receipt, 'attestations')
@@ -462,7 +461,7 @@ async def test_verify_checks_deployments_without_chat_and_obeys_cache_ttl(
         )
         receipt = await client.verify_response(completion.id)
         if ttl_ms != 0:
-            assert receipt.attestation is first.models[0]
+            assert receipt.attestations[0] is first.models[0]
     assert gateway.gateway_requests == (3 if ttl_ms == 0 else 1)
     assert len(gateway.model_requests) == gateway.gateway_requests
 
@@ -549,7 +548,6 @@ async def test_response_stays_bound_to_selected_key_in_a_mixed_signer_group(
         else:
             receipt = await client.verify_response(completion.id)
             assert receipt.attestations == (preflight.models[1], preflight.models[3])
-            assert receipt.attestation is preflight.models[1]
 
 
 @pytest.mark.parametrize('e2ee', [False, True])
