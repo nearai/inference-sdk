@@ -35,7 +35,7 @@ import (
 	"time"
 
 	nearai "github.com/nearai/inference-sdk/go"
-	"github.com/openai/openai-go/v3"
+	"github.com/nearai/inference-sdk/go/openai"
 )
 
 func main() {
@@ -227,6 +227,7 @@ and result types. To try a complete application, run the
 
 ## Messages API
 
+Import `github.com/nearai/inference-sdk/go/ant` to build message content.
 Gateway clients support Messages creation as JSON or SSE. Leave model E2EE
 disabled. OHTTP is available with Ed25519.
 
@@ -236,7 +237,7 @@ Verify the message `id` for JSON responses. For streams, verify
 ```go
 message, err := client.Messages.New(ctx, nearai.MessagesNewParams{
     Model: "anthropic/claude-haiku-4-5", MaxTokens: 128,
-    Messages: []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock("Hello"))},
+    Messages: []ant.MessageParam{ant.NewUserMessage(ant.NewTextBlock("Hello"))},
 })
 if err != nil { return err }
 _, err = client.VerifyResponse(ctx, message.ID)
@@ -264,7 +265,7 @@ Verify the response `id` for JSON responses. For streams, verify
 ```go
 response, err := client.Responses.New(ctx, nearai.ResponsesNewParams{
     Model: "z-ai/glm-5.3-flash", Store: openai.Bool(false),
-    Input: responses.ResponseNewParamsInputUnion{OfString: openai.String("Reply with the word ok.")},
+    Input: openai.TextInput("Reply with the word ok."),
 })
 if err != nil { return err }
 receipt, err := client.VerifyResponse(ctx, response.ID)

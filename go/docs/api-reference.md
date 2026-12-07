@@ -6,7 +6,16 @@
 
 ## Client setup
 
-Import `nearai "github.com/nearai/inference-sdk/go"`.
+The root package provides the client and the request, response, and stream types.
+Use the `openai` and `ant` subpackages to construct common request fields.
+
+```go
+import (
+    nearai "github.com/nearai/inference-sdk/go"
+    "github.com/nearai/inference-sdk/go/openai"
+    "github.com/nearai/inference-sdk/go/ant"
+)
+```
 
 ```go
 client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
@@ -29,6 +38,9 @@ or `nearai.MessagesStream` according to the endpoint.
 `POST /v1/chat/completions`
 
 ```go
+params := nearai.ChatCompletionsNewParams{
+    Model: model, Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Hello")},
+}
 result, err := client.Chat.Completions.New(ctx, params)
 ```
 
@@ -41,6 +53,7 @@ completion chunk. [Chat example](../../examples/example-go/gateway/chat-completi
 `POST /v1/responses`
 
 ```go
+params := nearai.ResponsesNewParams{Model: model, Input: openai.TextInput("Hello")}
 result, err := client.Responses.New(ctx, params)
 ```
 
@@ -54,6 +67,10 @@ Creates a stateless OpenAI Response with a Gateway receipt. Send `model` and
 `POST /v1/messages`
 
 ```go
+params := nearai.MessagesNewParams{
+    Model: model, MaxTokens: 128,
+    Messages: []ant.MessageParam{ant.NewUserMessage(ant.NewTextBlock("Hello"))},
+}
 result, err := client.Messages.New(ctx, params)
 ```
 

@@ -24,7 +24,7 @@ import (
 	"github.com/andybalholm/brotli"
 	secp "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	secpecdsa "github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
-	"github.com/openai/openai-go/v3"
+	"github.com/nearai/inference-sdk/go/openai"
 )
 
 type fakeCloud struct {

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	ant "github.com/anthropics/anthropic-sdk-go/v2"
 	nearai "github.com/nearai/inference-sdk/go"
+	"github.com/nearai/inference-sdk/go/ant"
 )
 
 func TestMessagesJSONAndSSE(t *testing.T) {

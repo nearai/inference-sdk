@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"example.com/nearai-inference-example/internal/demo"
-	"github.com/anthropics/anthropic-sdk-go/v2"
 	nearai "github.com/nearai/inference-sdk/go"
+	"github.com/nearai/inference-sdk/go/ant"
 )
 
 func run() error {
@@ -29,10 +29,10 @@ func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	request := nearai.MessagesNewParams{
-		Model:     anthropic.Model(c.Model),
+		Model:     ant.Model(c.Model),
 		MaxTokens: 128,
-		Messages: []anthropic.MessageParam{
-			anthropic.NewUserMessage(anthropic.NewTextBlock("Reply with the word ok.")),
+		Messages: []ant.MessageParam{
+			ant.NewUserMessage(ant.NewTextBlock("Reply with the word ok.")),
 		},
 	}
 	message, err := inference.Messages.New(ctx, request)
@@ -52,7 +52,7 @@ func run() error {
 
 	stream := inference.Messages.NewStreaming(ctx, request)
 	defer stream.Close()
-	accumulated := anthropic.Message{}
+	accumulated := nearai.Message{}
 	// Display deltas as they arrive; verify the receipt after stream completion.
 	for stream.Next() {
 		event := stream.Current()
