@@ -193,6 +193,8 @@ export class CloudApiClient {
     signingAddress,
     keyMode,
   }: FetchModelAttestationsParams): Promise<FetchedModelAttestations> {
+    if (keyMode === 'ephemeral') signingAlgo ??= 'ed25519';
+
     if (signingAddress !== undefined) {
       validateApiSigningAddress({
         signingAddress,

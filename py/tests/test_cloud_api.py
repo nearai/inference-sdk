@@ -1121,3 +1121,29 @@ def test_legacy_selector_warns_and_returns_the_first_report() -> None:
             [first, replace(first)], signature
         )
     assert selected is first
+
+
+@pytest.mark.parametrize('signing_algo', [None, 'ed25519', 'ecdsa'])
+async def test_ephemeral_fetch_sends_and_binds_selected_algorithm(
+    monkeypatch, signing_algo
+):
+    requested = {}
+
+    async def fake_fetch(url: str, _: Mapping[str, str]) -> FetchResponse:
+        requested.update(parse_qs(urlsplit(url).query))
+        return FetchResponse(
+            status=200,
+            body=json.dumps(
+                {'model_attestations': [cloud_attestation(requested['nonce'][0])]}
+            ).encode(),
+        )
+
+    use_fake_cloud_api_fetch(monkeypatch, fake_fetch)
+
+    fetched = await cloud_client().fetch_model_attestations(
+        'canonical-model', key_mode='ephemeral', signing_algo=signing_algo
+    )
+
+    assert requested['key_mode'] == ['ephemeral']
+    assert requested['signing_algo'] == [signing_algo or 'ed25519']
+    assert fetched.client_binding.ephemeral_signing_algo == requested['signing_algo'][0]

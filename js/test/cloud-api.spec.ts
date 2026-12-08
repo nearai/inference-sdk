@@ -692,6 +692,28 @@ describe('AttestationClient', () => {
       expect(query.has('signing_address')).toBe(false);
     });
 
+    test.each([undefined, 'ed25519', 'ecdsa'] as const)(
+      'ephemeral fetch sends and binds the selected algorithm (%s)',
+      async (signingAlgo) => {
+        const api = cloudFor((request) =>
+          jsonResponse(modelReport(requestNonce(request))),
+        );
+
+        const fetched = await api.client.fetchModelAttestations({
+          model: 'canonical-model',
+          keyMode: 'ephemeral',
+          signingAlgo,
+        });
+
+        const query = new URL(api.request().url).searchParams;
+        expect(query.get('key_mode')).toBe('ephemeral');
+        expect(query.get('signing_algo')).toBe(signingAlgo ?? 'ed25519');
+        expect(fetched.clientBinding.ephemeralSigningAlgo).toBe(
+          query.get('signing_algo'),
+        );
+      },
+    );
+
     test('rejects an invalid signer filter before requesting model evidence', async () => {
       const api = cloudFor(() => {
         throw new Error('The client must reject this before making a request');

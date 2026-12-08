@@ -224,6 +224,9 @@ class AttestationClient(_ApiClient):
     ) -> FetchedModelAttestations:
         """Fetch the current NEAR model evidence with a fresh client nonce."""
 
+        if key_mode == 'ephemeral' and signing_algo is None:
+            signing_algo = 'ed25519'
+
         if signing_address is not None:
             _validate_input_signing_address(
                 signing_address,
