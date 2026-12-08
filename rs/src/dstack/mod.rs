@@ -145,7 +145,23 @@ impl Evidence {
             "oversized dstack attestation"
         );
         let bytes = hex::decode(encoded).context("invalid dstack attestation hex")?;
-        match bytes.as_slice() {
+        let evidence = Self::decode_envelope(&bytes)?;
+        if let Platform::Snp(snp) = &evidence.platform {
+            let header = snp
+                .report
+                .get(..4)
+                .context("truncated SNP report version")?;
+            let version = u32::from_le_bytes(header.try_into()?);
+            ensure!(
+                version == 5,
+                "unsupported dstack SNP report version {version}: expected 5"
+            );
+        }
+        Ok(evidence)
+    }
+
+    fn decode_envelope(bytes: &[u8]) -> Result<Self> {
+        match bytes {
             [0, tag, rest @ ..] => {
                 let mut tail = rest;
                 let platform = match tag {
@@ -164,7 +180,7 @@ impl Evidence {
                 })
             }
             [0x80..=0x8f | 0xde | 0xdf, ..] => {
-                let mut reader = Cursor::new(&bytes);
+                let mut reader = Cursor::new(bytes);
                 let wire: Envelope = rmp_serde::from_read(&mut reader)?;
                 ensure!(
                     wire.version == 1 && reader.position() == bytes.len() as u64,

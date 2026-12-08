@@ -182,15 +182,21 @@ async fn rejects_an_empty_gpu_payload() {
 }
 
 #[tokio::test]
-async fn amd_model_requires_snp_policy() {
+async fn amd_report_version_is_checked_before_the_snp_policy() {
     let mut model = model_attestation(None);
-    model.dstack_attestation = Some(hex::encode(include_bytes!(
-        "../src/dstack/fixtures/milan.scale"
-    )));
-    let error = verify_model_attestation(&model, &client_binding(), None, Default::default())
-        .await
-        .unwrap_err();
-    assert_eq!(error.code(), "policy.snp_policy_required");
+    let mut evidence = include_bytes!("../src/dstack/fixtures/milan.scale").to_vec();
+    for (version, code) in [
+        (3u32, "quote.verification_failed"),
+        (5, "policy.snp_policy_required"),
+    ] {
+        // Only the header is needed to reach the policy check.
+        evidence[4..8].copy_from_slice(&version.to_le_bytes());
+        model.dstack_attestation = Some(hex::encode(&evidence));
+        let error = verify_model_attestation(&model, &client_binding(), None, Default::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), code);
+    }
 }
 
 #[tokio::test]

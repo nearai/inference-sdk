@@ -57,7 +57,7 @@ Direct model clients are experimental. See the guides for
 
 ### AMD model attestation
 
-For a model that returns AMD SEV-SNP evidence, configure the SNP reference policy in
+Dstack AMD model verification requires SNP hardware report version 5. Configure the SNP reference policy in
 the model verification options (`policy.snp` in TypeScript, Python and Rust,
 or `Policy.SNP` in Go). All four SDKs require both of the following inputs.
 

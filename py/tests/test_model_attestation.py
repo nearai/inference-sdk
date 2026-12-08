@@ -203,12 +203,22 @@ async def test_nras_factory_compares_payload_and_signed_nonce_as_bytes(
     await verifier(json.dumps({'nonce': '0X' + 'ab' * 32}))
 
 
-async def test_amd_model_requires_snp_policy() -> None:
-    evidence = Path(__file__).with_name('fixtures').joinpath('milan.scale').read_bytes()
+@pytest.mark.parametrize(
+    ('version', 'code'),
+    [(3, 'quote.verification_failed'), (5, 'policy.snp_policy_required')],
+)
+async def test_amd_report_version_is_checked_before_the_snp_policy(
+    version: int, code: str
+) -> None:
+    evidence = bytearray(
+        Path(__file__).with_name('fixtures').joinpath('milan.scale').read_bytes()
+    )
+    # Only the header is needed to reach the policy check.
+    evidence[4:8] = version.to_bytes(4, 'little')
     model = create_model_attestation(dstack_attestation=evidence.hex())
     with pytest.raises(VerificationError) as error:
         await verify_model_attestation(model, MODEL_CLIENT_BINDING)
-    assert error.value.failure.code == 'policy.snp_policy_required'
+    assert error.value.failure.code == code
 
 
 async def test_invalid_dstack_evidence_cannot_use_a_valid_intel_quote() -> None:

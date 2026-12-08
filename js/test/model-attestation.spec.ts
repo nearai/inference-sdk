@@ -96,19 +96,25 @@ describe('model attestation verification', () => {
     expect(result.deployment).toEqual({ appCompose, runtimeMeasurements: {} });
   });
 
-  test('requires an SNP policy for an AMD model report', async () => {
-    const evidence = readFileSync(resolve(__dirname, 'fixtures/milan.scale'));
-    await expect(
-      verifyModelAttestation({
-        attestation: createModelAttestation({
-          dstackAttestation: evidence.toString('hex'),
+  test.each([
+    [3, 'quote.verification_failed'],
+    [5, 'policy.snp_policy_required'],
+  ] as const)(
+    'checks SNP report version %i before the policy',
+    async (version, code) => {
+      const evidence = readFileSync(resolve(__dirname, 'fixtures/milan.scale'));
+      // Only the header is needed to reach the policy check.
+      evidence.writeUInt32LE(version, 4);
+      await expect(
+        verifyModelAttestation({
+          attestation: createModelAttestation({
+            dstackAttestation: evidence.toString('hex'),
+          }),
+          clientBinding: { nonce },
         }),
-        clientBinding: { nonce },
-      }),
-    ).rejects.toMatchObject({
-      failure: { code: 'policy.snp_policy_required' },
-    });
-  });
+      ).rejects.toMatchObject({ failure: { code } });
+    },
+  );
 
   test('rejects a report whose echoed nonce is not the caller nonce', async () => {
     await expect(

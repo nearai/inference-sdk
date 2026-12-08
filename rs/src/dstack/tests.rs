@@ -17,8 +17,8 @@ fn policy() -> SnpPolicy {
 }
 
 #[test]
-fn verifies_signed_milan_evidence_in_both_encodings() {
-    let scale = Evidence::decode(&hex::encode(MILAN)).unwrap();
+fn checks_milan_v3_signature_and_policy_but_rejects_model_admission() {
+    let scale = Evidence::decode_envelope(MILAN).unwrap();
     let Platform::Snp(raw) = &scale.platform else {
         panic!("expected SNP")
     };
@@ -37,7 +37,14 @@ fn verifies_signed_milan_evidence_in_both_encodings() {
     };
     let v1 = rmp_serde::to_vec_named(&v1).unwrap();
     for bytes in [MILAN, &v1] {
-        let mut evidence = Evidence::decode(&hex::encode(bytes)).unwrap();
+        let error = Evidence::decode(&hex::encode(bytes)).err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "unsupported dstack SNP report version 3: expected 5"
+        );
+
+        // Exercise the version-independent signature and policy checks with this signed fixture.
+        let mut evidence = Evidence::decode_envelope(bytes).unwrap();
         let policy = policy();
         let collateral = || Collateral {
             crl: CRL,
@@ -159,7 +166,7 @@ fn verifies_messagepack_v2_runtime_events_against_the_signed_rtmr() {
 
 #[test]
 fn prepares_v5_turin_collateral_from_signed_field_layout() {
-    let mut evidence = Evidence::decode(&hex::encode(MILAN)).unwrap();
+    let mut evidence = Evidence::decode_envelope(MILAN).unwrap();
     let Platform::Snp(snp) = &mut evidence.platform else {
         unreachable!()
     };
@@ -186,6 +193,23 @@ fn prepares_v5_turin_collateral_from_signed_field_layout() {
     assert!(vcek.contains("fmcSPL=1"));
     assert_eq!(chain_path.as_deref(), Some("/vcek/v1/Turin/cert_chain"));
     assert_eq!(crl_path, "/vcek/v1/Turin/crl");
-    snp.report[..4].copy_from_slice(&u32::MAX.to_le_bytes());
-    assert!(snp.prepare().is_err());
+}
+
+#[test]
+fn admits_only_version_five_at_the_snp_header() {
+    let mut envelope = MILAN.to_vec();
+    // The SCALE envelope and compact report length occupy the first four bytes.
+    for version in [0u32, 1, 2, 3, 4, 6, 0x105, u32::MAX] {
+        envelope[4..8].copy_from_slice(&version.to_le_bytes());
+        let error = Evidence::decode(&hex::encode(&envelope)).err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            format!("unsupported dstack SNP report version {version}: expected 5")
+        );
+    }
+    envelope[4..8].copy_from_slice(&5u32.to_le_bytes());
+    assert!(Evidence::decode(&hex::encode(&envelope))
+        .unwrap()
+        .prepare()
+        .is_ok());
 }

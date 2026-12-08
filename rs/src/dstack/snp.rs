@@ -50,19 +50,17 @@ pub(super) fn cert_der(input: &[u8]) -> Result<Vec<u8>> {
 }
 
 impl Snp {
-    fn check_report(report: &Report) -> Result<()> {
+    fn check_signing_key(report: &Report) -> Result<()> {
         ensure!(
-            matches!(report.version(), 3..=5)
-                && report.signing_key() == SigningKey::Vcek
-                && !report.mask_chip_key(),
-            "expected an unmasked SNP v3–v5 VCEK report"
+            report.signing_key() == SigningKey::Vcek && !report.mask_chip_key(),
+            "expected an unmasked SNP VCEK report"
         );
         Ok(())
     }
 
     pub(super) fn prepare(&self) -> Result<Prepared> {
         let report = Report::parse(&self.report)?;
-        Self::check_report(&report)?;
+        Self::check_signing_key(&report)?;
         let product = report.product().context("missing signed CPU type")?;
         let vcek_path = if self.cert_chain.is_empty() {
             Some(kds::vcek_path(
@@ -130,7 +128,7 @@ impl Snp {
         };
         let verified = amd::verify(&self.report, &certs, &rules, now)?;
         let report = verified.report();
-        Self::check_report(report)?;
+        Self::check_signing_key(report)?;
         let policy_bits = report.guest_policy();
         let info = report.platform_info();
         ensure!(
