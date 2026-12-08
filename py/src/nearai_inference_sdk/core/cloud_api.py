@@ -414,6 +414,7 @@ def _map_model_attestation(
     return ModelAttestation(
         nonce=_validate_api_nonce(raw.request_nonce, f'{label}.request_nonce'),
         signer=_api_signer(raw.signing_algo, raw.signing_address, label),
+        dstack_attestation=raw.dstack_attestation,
         intel_quote=raw.intel_quote,
         event_log=raw.event_log,
         app_compose=raw.info.tcb_info.app_compose,

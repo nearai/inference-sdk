@@ -27,6 +27,7 @@ type Attestation struct {
 	ComposeManagerAttestation *ComposeManagerAttestation
 	Nonce                     string
 	Signer                    SigningIdentity
+	DstackAttestation         string
 	IntelQuote                string
 	EventLog                  json.RawMessage
 	AppCompose                string
@@ -78,7 +79,26 @@ type MeasuredDeployment struct {
 	AppCompose          string
 	RuntimeMeasurements RuntimeMeasurements
 }
+type SNPPolicy struct {
+	Launches    []SNPLaunch  `json:"launches"`
+	MinimumTCBs []MinimumTCB `json:"minimum_tcbs"`
+}
+type SNPLaunch struct {
+	Measurement string `json:"measurement"`
+	OSImageHash string `json:"os_image_hash"`
+	ComposeHash string `json:"compose_hash"`
+}
+type MinimumTCB struct {
+	CPUID      string `json:"cpuid"`
+	Bootloader uint8  `json:"bootloader"`
+	TEE        uint8  `json:"tee"`
+	SNP        uint8  `json:"snp"`
+	Microcode  uint8  `json:"microcode"`
+	FMC        *uint8 `json:"fmc,omitempty"`
+}
+
 type AttestationPolicy struct {
+	SNP                 *SNPPolicy
 	AcceptedTCBStatuses []string
 	RequireGPUEvidence  bool
 }

@@ -55,6 +55,24 @@ Direct model clients are experimental. See the guides for
 [Rust](./rs/docs/verification-guide.md#experimental-direct-endpoints), and
 [Go](./go/docs/verification-guide.md#experimental-direct-endpoints).
 
+### AMD model attestation
+
+For a model that returns AMD SEV-SNP evidence, configure the SNP reference policy in
+the model verification options (`policy.snp` in TypeScript, Python and Rust,
+or `Policy.SNP` in Go). All four SDKs require both of the following inputs.
+
+- Each approved launch pairs the 48-byte SNP launch measurement with the
+  32-byte OS image hash and the SHA-256 hash of the exact dstack app compose.
+  Obtain the reference values independently of the report being verified.
+- Each minimum TCB identifies a CPU by CPUID and specifies minimum bootloader,
+  TEE, SNP and microcode versions. Turin also requires an FMC minimum.
+
+Verification authenticates the hardware report against AMD's certificate chain
+and current revocation list, then checks the launch, firmware policy, compose,
+signing address and client nonce. An accepted SNP result uses `UpToDate` to
+indicate that the configured firmware floor was met. GPU verification and any
+TLS fingerprint binding have their own evidence requirements.
+
 ## Documentation
 
 | SDK | Verification guide | API reference |

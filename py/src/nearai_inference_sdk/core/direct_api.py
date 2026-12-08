@@ -128,6 +128,7 @@ def _map_direct_attestation(
     return DirectModelAttestation(
         nonce=model.nonce,
         signer=model.signer,
+        dstack_attestation=model.dstack_attestation,
         intel_quote=model.intel_quote,
         event_log=model.event_log,
         app_compose=model.app_compose,

@@ -182,13 +182,25 @@ async fn rejects_an_empty_gpu_payload() {
 }
 
 #[tokio::test]
+async fn amd_model_requires_snp_policy() {
+    let mut model = model_attestation(None);
+    model.dstack_attestation = Some(hex::encode(include_bytes!(
+        "../src/dstack/fixtures/milan.scale"
+    )));
+    let error = verify_model_attestation(&model, &client_binding(), None, Default::default())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "policy.snp_policy_required");
+}
+
+#[tokio::test]
 async fn enforces_required_gpu_policy() {
     let tdx_quote = FixtureTdxQuoteVerifier(model_quote(TcbStatus::UpToDate));
     let attestation = model_attestation(None);
     let client_binding = client_binding();
     let policy = ModelAttestationPolicy {
-        accepted_tcb_statuses: None,
         gpu_evidence: GpuEvidenceRequirement::Required,
+        ..Default::default()
     };
 
     let error = verify_model_attestation(

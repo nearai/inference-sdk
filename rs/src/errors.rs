@@ -165,7 +165,7 @@ pub enum VerificationError {
     #[error("invalid input {field}: {reason}")]
     InvalidInput { field: String, reason: String },
 
-    #[error("Intel quote collateral is unavailable")]
+    #[error("CPU attestation collateral is unavailable")]
     QuoteCollateralUnavailable,
 
     #[error("Intel quote verification failed: {reason}")]

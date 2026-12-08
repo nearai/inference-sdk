@@ -1,0 +1,28 @@
+[package]
+name = "nearai-model-evidence-wasm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+hex = "0.4"
+parity-scale-codec = { version = "3.7", features = ["derive"] }
+rmp-serde = "1.3"
+serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
+serde_json = "1"
+sha2 = "0.10"
+stogas-sev-snp = { version = "=0.1.0-alpha.17", features = ["serde"] }
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+lto = true
+codegen-units = 1
+strip = true

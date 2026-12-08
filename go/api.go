@@ -234,7 +234,7 @@ func (c *AttestationClient) FetchGatewayAttestation(ctx context.Context, o Fetch
 	if e = json.Unmarshal(b, &raw); e != nil {
 		return out, failure("api.invalid_response", e)
 	}
-	a, e := decodeAttestation(raw.Gateway)
+	a, e := decodeAttestation(raw.Gateway, false)
 	if e != nil {
 		return out, e
 	}
@@ -295,7 +295,7 @@ func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model st
 				return out, failure("api.invalid_response", e)
 			}
 		}
-		a, e := decodeAttestation(entry)
+		a, e := decodeAttestation(entry, true)
 		if e != nil {
 			return out, e
 		}
@@ -305,7 +305,7 @@ func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model st
 		out.Attestations = append(out.Attestations, a)
 	}
 	if c.direct {
-		a, e := decodeAttestation(b)
+		a, e := decodeAttestation(b, true)
 		if e != nil {
 			return out, e
 		}
@@ -391,12 +391,13 @@ func (c *AttestationClient) FetchCompletionSignature(ctx context.Context, id str
 	return sig, nil
 }
 
-func decodeAttestation(data []byte) (Attestation, error) {
+func decodeAttestation(data []byte, model bool) (Attestation, error) {
 	var a Attestation
 	var raw struct {
 		Nonce    string          `json:"request_nonce"`
 		Algo     SigningAlgo     `json:"signing_algo"`
 		Address  string          `json:"signing_address"`
+		Dstack   json.RawMessage `json:"dstack_attestation"`
 		Quote    string          `json:"intel_quote"`
 		EventLog json.RawMessage `json:"event_log"`
 		Info     struct {
@@ -423,13 +424,25 @@ func decodeAttestation(data []byte) (Attestation, error) {
 	var tcb struct {
 		Compose *string `json:"app_compose"`
 	}
-	if e := json.Unmarshal(raw.Info.TCB, &tcb); e != nil || tcb.Compose == nil || raw.Quote == "" || len(raw.EventLog) == 0 {
+	if e := json.Unmarshal(raw.Info.TCB, &tcb); e != nil || tcb.Compose == nil {
 		return a, failure("api.invalid_response", e)
+	}
+	var dstack string
+	if model && raw.Dstack != nil {
+		if err := json.Unmarshal(raw.Dstack, &dstack); err != nil || dstack == "" {
+			return a, failure("api.invalid_response", err)
+		}
+		if raw.EventLog == nil {
+			raw.EventLog = json.RawMessage("[]")
+		}
+	} else if raw.Quote == "" || len(raw.EventLog) == 0 {
+		return a, failure("api.invalid_response", nil)
 	}
 	a = Attestation{
 		ComposeManagerAttestation: raw.Manager,
 		Nonce:                     raw.Nonce,
 		Signer:                    SigningIdentity{raw.Algo, raw.Address},
+		DstackAttestation:         dstack,
 		IntelQuote:                raw.Quote,
 		EventLog:                  raw.EventLog,
 		AppCompose:                *tcb.Compose,

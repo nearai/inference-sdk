@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { Buffer } from 'node:buffer';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { SigningKey, computeAddress } from 'ethers';
@@ -92,6 +94,20 @@ describe('model attestation verification', () => {
       report: attestation,
     });
     expect(result.deployment).toEqual({ appCompose, runtimeMeasurements: {} });
+  });
+
+  test('requires an SNP policy for an AMD model report', async () => {
+    const evidence = readFileSync(resolve(__dirname, 'fixtures/milan.scale'));
+    await expect(
+      verifyModelAttestation({
+        attestation: createModelAttestation({
+          dstackAttestation: evidence.toString('hex'),
+        }),
+        clientBinding: { nonce },
+      }),
+    ).rejects.toMatchObject({
+      failure: { code: 'policy.snp_policy_required' },
+    });
   });
 
   test('rejects a report whose echoed nonce is not the caller nonce', async () => {

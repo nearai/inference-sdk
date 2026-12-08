@@ -127,6 +127,7 @@ pub struct AttestationEvidence {
 /// Raw model-serving TEE evidence returned through NEAR AI Cloud.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ModelAttestation {
+    pub dstack_attestation: Option<String>,
     /// Optional encryption key; authenticated against the signer during verification.
     pub signing_public_key: Option<String>,
     pub compose_manager_attestation: Option<crate::ComposeManagerAttestation>,
@@ -231,6 +232,7 @@ pub enum GpuEvidenceRequirement {
 
 #[derive(Clone, Debug, Default)]
 pub struct ModelAttestationPolicy {
+    pub snp: Option<crate::SnpPolicy>,
     pub accepted_tcb_statuses: Option<Vec<TcbStatus>>,
     pub gpu_evidence: GpuEvidenceRequirement,
 }

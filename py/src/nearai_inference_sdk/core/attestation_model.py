@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Literal
 
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -11,26 +10,33 @@ from eth_utils.crypto import keccak
 from ..types.attestation_model import ModelAttestation
 from ..types.verification import (
     GpuEvidenceVerifier,
+    MeasuredDeployment,
     ModelAttestationPolicy,
     ModelAttestationVerifiers,
     ModelClientBinding,
     VerifiedAttestationEvidence,
     VerifiedModelAttestation,
 )
-from ..utils.common import gather_cancel_on_error, hex_to_bytes, maybe_await
+from ..utils.common import (
+    gather_cancel_on_error,
+    hex_to_bytes,
+    maybe_await,
+    require_byte_length,
+)
 from ..utils.errors import (
     VerificationError,
     verification_failure,
 )
 from ..utils.nvidia import decode_nvidia_payload_nonce, verify_nvidia_nras
-from .attestation_common import verify_report_data_binding, verify_reported_nonce
+from .attestation_common import (
+    verify_advertised_report_data,
+    verify_report_data_binding,
+    verify_report_data_binding_with_tls_fingerprint,
+    verify_reported_nonce,
+)
 from .compose_manager_attestation import verify_compose_manager_attestation
 from .deployment_verifier import run_deployment_verifier
-from .dstack_attestation import (
-    VerifiedDstackQuote,
-    verify_dstack_deployment,
-    verify_dstack_quote,
-)
+from .model_hardware import verify_model_hardware
 
 
 async def verify_model_attestation(
@@ -43,7 +49,7 @@ async def verify_model_attestation(
     """Verify model evidence returned through NEAR AI Cloud."""
 
     evidence, gpu_evidence = await gather_cancel_on_error(
-        _verify_model_cpu(attestation, client_binding, policy, verifiers),
+        verify_model_cpu(attestation, client_binding, policy, verifiers),
         _verify_gpu_evidence(
             payload=attestation.nvidia_payload,
             nonce=client_binding.nonce,
@@ -63,37 +69,34 @@ async def verify_model_attestation(
     )
 
 
-async def _verify_model_cpu(
+async def verify_model_cpu(
     attestation: ModelAttestation,
     client_binding: ModelClientBinding,
     policy: ModelAttestationPolicy | None,
     verifiers: ModelAttestationVerifiers | None,
+    fingerprint: str | None = None,
 ) -> VerifiedAttestationEvidence:
     nonce = client_binding.nonce
-    verified_quote = await verify_dstack_quote(
-        attestation=attestation,
-        advertised_report_data=attestation.reported_quote_data,
-        nonce=nonce,
-        policy=policy,
-        tdx_quote_verifier=None if verifiers is None else verifiers.tdx_quote,
+    verify_reported_nonce(attestation.nonce, nonce)
+    signer = attestation.signer
+    require_byte_length(
+        signer.signing_address,
+        20 if signer.signing_algo == 'ecdsa' else 32,
+        'attestation.signer.signing_address',
     )
-    verify_report_data_binding(
-        report_data=verified_quote.quote.report_data,
-        nonce=nonce,
-        signer=verified_quote.signer,
+    data, status, advisories, measurements = await verify_model_hardware(
+        attestation, policy, None if verifiers is None else verifiers.tdx_quote
     )
-    return await verify_model_deployment(
-        attestation, verified_quote, nonce, policy, verifiers
-    )
-
-
-async def verify_model_deployment(
-    attestation: ModelAttestation,
-    verified_quote: VerifiedDstackQuote,
-    nonce: str,
-    policy: ModelAttestationPolicy | None,
-    verifiers: ModelAttestationVerifiers | None,
-) -> VerifiedAttestationEvidence:
+    verify_advertised_report_data(attestation.reported_quote_data, data)
+    if fingerprint is None:
+        verify_report_data_binding(report_data=data, nonce=nonce, signer=signer)
+    else:
+        verify_report_data_binding_with_tls_fingerprint(
+            report_data=data,
+            nonce=nonce,
+            signer=signer,
+            reported_spki_fingerprint=fingerprint,
+        )
     manager = None
     if attestation.compose_manager_attestation is not None:
         manager = await verify_compose_manager_attestation(
@@ -103,16 +106,18 @@ async def verify_model_deployment(
             policy,
             None if verifiers is None else verifiers.tdx_quote,
         )
-    deployment = await verify_dstack_deployment(verified_quote)
-    if manager is not None:
-        deployment = replace(deployment, compose_manager=manager)
+    deployment = MeasuredDeployment(
+        app_compose=attestation.app_compose,
+        runtime_measurements=measurements,
+        compose_manager=manager,
+    )
     provenance = await run_deployment_verifier(
         deployment, None if verifiers is None else verifiers.deployment
     )
     return VerifiedAttestationEvidence(
-        signer=verified_quote.signer,
-        tcb_status=verified_quote.quote.tcb_status,
-        advisory_ids=tuple(verified_quote.quote.advisory_ids),
+        signer=signer,
+        tcb_status=status,
+        advisory_ids=advisories,
         deployment=deployment,
         deployment_provenance=provenance,
     )

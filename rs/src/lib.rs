@@ -13,10 +13,12 @@ mod compose_manager;
 mod compose_manager_provenance;
 mod deployment_provenance;
 mod deployment_verifier;
+mod dstack;
 mod errors;
 mod event_log;
 mod gateway;
 mod model;
+mod model_hardware;
 mod nvidia;
 mod provenance;
 mod quote;
@@ -42,6 +44,7 @@ pub use deployment_provenance::{
     verify_deployment_image_provenance, verify_deployment_image_provenance_with_options,
     verify_deployment_image_provenance_with_signer_identities, DeploymentImageProvenanceOptions,
 };
+pub use dstack::{MinimumTcb, SnpLaunch, SnpPolicy};
 pub use errors::{ApiError, ApiResource, ApiTransportReason, InferenceError, VerificationError};
 pub use gateway::verify_gateway_attestation;
 pub use model::verify_model_attestation;
@@ -52,6 +55,7 @@ pub use provenance::{
 };
 pub use quote::{verify_tdx_quote, DefaultTdxQuoteVerifier, DEFAULT_INTEL_PCCS_URL};
 pub use response::{verify_gateway_response, verify_model_response};
+pub use stogas_sev_snp::TcbVersion as SnpTcbVersion;
 pub use types::*;
 
 mod e2ee;

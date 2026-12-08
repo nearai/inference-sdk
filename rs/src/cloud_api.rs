@@ -655,7 +655,8 @@ fn map_model_attestation(
     value: WireModelAttestation,
     path: &str,
 ) -> Result<ModelAttestation, ApiError> {
-    let (evidence, reported_quote_data) = map_evidence(value.attestation, path)?;
+    let (evidence, reported_quote_data) =
+        map_evidence(value.attestation, path, value.dstack_attestation.is_some())?;
     if let Some(key) = &value.signing_public_key {
         decode_hex(key).map_err(|_| ApiError::InvalidResponse {
             path: format!("{path}.signing_public_key"),
@@ -664,6 +665,7 @@ fn map_model_attestation(
         })?;
     }
     Ok(ModelAttestation {
+        dstack_attestation: value.dstack_attestation,
         signing_public_key: value.signing_public_key,
         compose_manager_attestation: value.compose_manager_attestation,
         evidence,
@@ -677,7 +679,7 @@ fn map_gateway_attestation(
     path: &str,
 ) -> Result<GatewayAttestation, ApiError> {
     let spki_fingerprint = value.tls_cert_fingerprint.clone();
-    let (evidence, reported_quote_data) = map_evidence(value, path)?;
+    let (evidence, reported_quote_data) = map_evidence(value, path, false)?;
     let reported_quote_data = reported_quote_data.ok_or_else(|| ApiError::InvalidResponse {
         path: format!("{path}.report_data"),
         expected: "a string".to_owned(),
@@ -693,6 +695,7 @@ fn map_gateway_attestation(
 fn map_evidence(
     value: WireAttestation,
     path: &str,
+    has_envelope: bool,
 ) -> Result<(AttestationEvidence, Option<String>), ApiError> {
     validate_api_nonce(&value.request_nonce, &format!("{path}.request_nonce"))?;
     validate_api_signing_identity(
@@ -707,8 +710,22 @@ fn map_evidence(
                 signing_algo: value.signing_algo,
                 signing_address: value.signing_address,
             },
-            intel_quote: value.intel_quote,
-            event_log: value.event_log,
+            intel_quote: value
+                .intel_quote
+                .or_else(|| has_envelope.then(String::new))
+                .ok_or_else(|| ApiError::InvalidResponse {
+                    path: format!("{path}.intel_quote"),
+                    expected: "an Intel quote".into(),
+                    actual: "missing".into(),
+                })?,
+            event_log: value
+                .event_log
+                .or_else(|| has_envelope.then(|| AttestationEventLog::Entries(vec![])))
+                .ok_or_else(|| ApiError::InvalidResponse {
+                    path: format!("{path}.event_log"),
+                    expected: "an event log".into(),
+                    actual: "missing".into(),
+                })?,
             app_compose: value.info.tcb_info.app_compose,
         },
         value.report_data,
@@ -779,8 +796,18 @@ struct WireGatewayAttestationResponse {
     gateway_attestation: WireAttestation,
 }
 
+fn present_dstack_attestation<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let value = String::deserialize(d)?;
+    if value.is_empty() {
+        return Err(D::Error::custom("empty dstack attestation"));
+    }
+    Ok(Some(value))
+}
+
 #[derive(Deserialize)]
 struct WireModelAttestation {
+    #[serde(default, deserialize_with = "present_dstack_attestation")]
+    dstack_attestation: Option<String>,
     signing_public_key: Option<String>,
     compose_manager_attestation: Option<crate::ComposeManagerAttestation>,
     #[serde(flatten)]
@@ -793,8 +820,8 @@ struct WireAttestation {
     request_nonce: String,
     signing_algo: SigningAlgo,
     signing_address: String,
-    intel_quote: String,
-    event_log: AttestationEventLog,
+    intel_quote: Option<String>,
+    event_log: Option<AttestationEventLog>,
     tls_cert_fingerprint: Option<String>,
     report_data: Option<String>,
     info: WireInfo,

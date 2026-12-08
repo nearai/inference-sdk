@@ -151,7 +151,15 @@ func verifyAttestation(ctx context.Context, a Attestation, b ClientBinding, o Ve
 	if e != nil {
 		return v, e
 	}
-	q, e := verifyQuote(ctx, a.IntelQuote, o)
+	var q QuoteVerificationResult
+	var deployment MeasuredDeployment
+	envelope := !gateway && a.DstackAttestation != ""
+	if envelope {
+		q, deployment.RuntimeMeasurements, e = verifyModelHardware(ctx, a, o)
+		deployment.AppCompose = a.AppCompose
+	} else {
+		q, e = verifyQuote(ctx, a.IntelQuote, o)
+	}
 	if e != nil {
 		return v, e
 	}
@@ -177,9 +185,11 @@ func verifyAttestation(ctx context.Context, a Attestation, b ClientBinding, o Ve
 	if !bytes.Equal(binding, q.ReportData[:32]) {
 		return v, failure("binding.report_data_mismatch", nil)
 	}
-	deployment, e := verifyDstackDeployment(a, q)
-	if e != nil {
-		return v, e
+	if !envelope {
+		deployment, e = verifyDstackDeployment(a, q)
+		if e != nil {
+			return v, e
+		}
 	}
 	v = VerifiedAttestation{
 		Report:               a,

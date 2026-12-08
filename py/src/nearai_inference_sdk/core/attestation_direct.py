@@ -11,21 +11,17 @@ from ..types.verification import (
     ModelAttestationPolicy,
     ModelAttestationVerifiers,
     ModelClientBinding,
-    VerifiedAttestationEvidence,
 )
-from ..utils.common import gather_cancel_on_error
+from ..utils.common import gather_cancel_on_error, hex_to_bytes
 from ..utils.errors import verification_failure
 from .attestation_common import (
     verify_peer_spki_fingerprint,
-    verify_report_data_binding,
-    verify_report_data_binding_with_tls_fingerprint,
 )
 from .attestation_model import (
     _verify_gpu_evidence,
     _verify_signing_public_key,
-    verify_model_deployment,
+    verify_model_cpu,
 )
-from .dstack_attestation import verify_dstack_quote
 
 
 async def verify_direct_model_attestation(
@@ -37,8 +33,10 @@ async def verify_direct_model_attestation(
 ) -> VerifiedDirectModelAttestation:
     """Verify one report, authenticating its optional SPKI without observing a peer."""
 
-    (evidence, fingerprint), gpu = await gather_cancel_on_error(
-        _verify_direct_cpu(attestation, client_binding, policy, verifiers),
+    evidence, gpu = await gather_cancel_on_error(
+        verify_model_cpu(
+            attestation, client_binding, policy, verifiers, attestation.spki_fingerprint
+        ),
         _verify_gpu_evidence(
             payload=attestation.nvidia_payload,
             nonce=client_binding.nonce,
@@ -57,41 +55,12 @@ async def verify_direct_model_attestation(
         signing_public_key=_verify_signing_public_key(attestation),
         model_name=attestation.model_name,
         instance_id=attestation.instance_id,
-        spki_fingerprint=fingerprint,
+        spki_fingerprint=(
+            None
+            if attestation.spki_fingerprint is None
+            else hex_to_bytes(attestation.spki_fingerprint).hex()
+        ),
     )
-
-
-async def _verify_direct_cpu(
-    attestation: DirectModelAttestation,
-    client_binding: ModelClientBinding,
-    policy: ModelAttestationPolicy | None,
-    verifiers: ModelAttestationVerifiers | None,
-) -> tuple[VerifiedAttestationEvidence, str | None]:
-    quote = await verify_dstack_quote(
-        attestation=attestation,
-        advertised_report_data=attestation.reported_quote_data,
-        nonce=client_binding.nonce,
-        policy=policy,
-        tdx_quote_verifier=None if verifiers is None else verifiers.tdx_quote,
-    )
-    fingerprint = None
-    if attestation.spki_fingerprint is None:
-        verify_report_data_binding(
-            report_data=quote.quote.report_data,
-            nonce=client_binding.nonce,
-            signer=quote.signer,
-        )
-    else:
-        fingerprint = verify_report_data_binding_with_tls_fingerprint(
-            report_data=quote.quote.report_data,
-            nonce=client_binding.nonce,
-            signer=quote.signer,
-            reported_spki_fingerprint=attestation.spki_fingerprint,
-        )
-    evidence = await verify_model_deployment(
-        attestation, quote, client_binding.nonce, policy, verifiers
-    )
-    return evidence, fingerprint
 
 
 async def verify_direct_model_attestations(

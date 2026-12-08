@@ -1,4 +1,3 @@
-use crate::attestation::{verify_dstack_deployment, verify_dstack_quote};
 use crate::bindings::{verify_report_data_binding, verify_reported_nonce};
 use crate::deployment_verifier::run_deployment_verifier;
 use crate::errors::VerificationError;
@@ -33,27 +32,33 @@ pub(crate) async fn verify_model_with_tls(
     let common_policy = policy.map(|policy| AttestationPolicy {
         accepted_tcb_statuses: policy.accepted_tcb_statuses.clone(),
     });
-    let verified_quote = verify_dstack_quote(
-        &attestation.evidence,
-        &client_binding.nonce,
+    let model = &attestation.evidence;
+    verify_reported_nonce(&model.nonce, &client_binding.nonce, "attestation_nonce")?;
+    let signer = crate::bindings::validate_signing_identity(&model.signer)?;
+    let hardware = crate::model_hardware::verify_model_hardware(
+        attestation,
         common_policy.as_ref(),
+        policy.and_then(|p| p.snp.as_ref()),
         verifiers.tdx_quote,
-        attestation.reported_quote_data.as_deref(),
     )
     .await?;
+    crate::bindings::verify_advertised_report_data(
+        attestation.reported_quote_data.as_deref(),
+        &hardware.report_data,
+    )?;
     if let Some(fingerprint) = fingerprint {
         crate::bindings::verify_report_data_binding_with_tls_fingerprint(
-            &verified_quote.quote.report_data,
+            &hardware.report_data,
             &client_binding.nonce,
-            &verified_quote.signer.signing_address,
+            &signer.signing_address,
             fingerprint,
             fingerprint,
         )?;
     } else {
         verify_report_data_binding(
-            &verified_quote.quote.report_data,
+            &hardware.report_data,
             &client_binding.nonce,
-            &verified_quote.signer.signing_address,
+            &signer.signing_address,
         )?;
     }
     let manager = if let Some(manager) = &attestation.compose_manager_attestation {
@@ -70,13 +75,16 @@ pub(crate) async fn verify_model_with_tls(
     } else {
         None
     };
-    let mut deployment = verify_dstack_deployment(&verified_quote)?;
-    deployment.compose_manager = manager;
+    let deployment = crate::MeasuredDeployment {
+        compose_manager: manager,
+        app_compose: model.app_compose.clone(),
+        runtime_measurements: hardware.measurements,
+    };
     let deployment_provenance = run_deployment_verifier(&deployment, verifiers.deployment).await?;
     let evidence = VerifiedAttestationEvidence {
-        signer: verified_quote.signer,
-        tcb_status: verified_quote.quote.tcb_status,
-        advisory_ids: verified_quote.quote.advisory_ids,
+        signer,
+        tcb_status: hardware.tcb_status,
+        advisory_ids: hardware.advisory_ids,
         deployment,
         deployment_provenance,
     };

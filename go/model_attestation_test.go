@@ -2,11 +2,24 @@ package nearai
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestAMDModelRequiresSNPPolicy(t *testing.T) {
+	proof, err := os.ReadFile("testdata/milan.scale")
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, _, _ := attestationFixture(t, Ed25519)
+	model.DstackAttestation = hex.EncodeToString(proof)
+	_, err = VerifyModelAttestation(context.Background(), model, ClientBinding{Nonce: model.Nonce}, VerificationOptions{})
+	requireCode(t, err, "policy.snp_policy_required")
+}
 
 func TestAttestationRejectsTampering(t *testing.T) {
 	tests := []struct {

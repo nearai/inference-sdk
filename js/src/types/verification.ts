@@ -66,7 +66,25 @@ export type AttestationPolicy = {
   readonly acceptedTcbStatuses?: readonly TcbStatus[];
 };
 
+/** Reference measurements and minimum firmware versions for AMD SEV-SNP. */
+export type SnpPolicy = {
+  readonly launches: readonly {
+    measurement: string;
+    os_image_hash: string;
+    compose_hash: string;
+  }[];
+  readonly minimum_tcbs: readonly {
+    cpuid: string;
+    bootloader: number;
+    tee: number;
+    snp: number;
+    microcode: number;
+    fmc?: number;
+  }[];
+};
+
 export type ModelAttestationPolicy = AttestationPolicy & {
+  readonly snp?: SnpPolicy;
   readonly gpuEvidence?: 'if-present' | 'required';
 };
 
@@ -134,10 +152,10 @@ export type DeploymentProvenanceStatus = 'not_checked' | 'verified';
 export type VerifiedAttestationEvidence = {
   /** Verified signer that a later response signature must match. */
   readonly signer: Readonly<SigningIdentity>;
-  /** Intel TDX TCB status accepted under the applied policy. */
+  /** CPU TCB status accepted under the applied policy. */
   readonly tcbStatus: TcbStatus;
   readonly advisoryIds: readonly string[];
-  /** Deployment measurements authenticated by MRCONFIGID and RTMR3. */
+  /** Deployment measurements authenticated by hardware evidence. */
   readonly deployment: MeasuredDeployment;
   /** `verified` when a supplied deployment verifier accepted the deployment. */
   readonly deploymentProvenance: DeploymentProvenanceStatus;
