@@ -230,7 +230,23 @@ impl AttestationClient {
             .into_iter()
             .enumerate()
             .map(|(index, attestation)| {
-                map_model_attestation(attestation, &format!("model_attestations[{index}]"))
+                let path = format!("model_attestations[{index}]");
+                if ephemeral {
+                    for (field, actual, expected) in [
+                        ("key_mode", attestation.key_mode.as_deref(), "ephemeral"),
+                        ("model_name", attestation.model_name.as_deref(), model),
+                    ] {
+                        if actual != Some(expected) {
+                            return Err(ApiError::InvalidResponse {
+                                path: format!("{path}.{field}"),
+                                expected: expected.to_owned(),
+                                actual: actual.unwrap_or("missing").to_owned(),
+                            });
+                        }
+                    }
+                }
+
+                map_model_attestation(attestation, &path)
             })
             .collect::<Result<Vec<_>, _>>()?;
         for attestation in &attestations {
@@ -795,6 +811,8 @@ struct WireGatewayAttestationResponse {
 
 #[derive(Deserialize)]
 struct WireModelAttestation {
+    key_mode: Option<String>,
+    model_name: Option<String>,
     signing_public_key: Option<String>,
     compose_manager_attestation: Option<crate::ComposeManagerAttestation>,
     #[serde(flatten)]

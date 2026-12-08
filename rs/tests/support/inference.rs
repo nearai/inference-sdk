@@ -42,6 +42,7 @@ pub(super) struct Fixture {
     pub(super) systemone_id: Option<String>,
     pub(super) systemone_status: Option<u16>,
     pub(super) missing_model_key: bool,
+    pub(super) model_metadata_override: Option<(&'static str, Option<&'static str>)>,
     pub(super) first_model_key_missing: bool,
     pub(super) extra_model: bool,
     pub(super) shared_model: bool,
@@ -194,6 +195,13 @@ impl Respond for Fixture {
                     let mut value = self.report(nonce, 7);
                     if q.get("key_mode").is_some_and(|mode| mode == "ephemeral") {
                         value["key_mode"] = json!("ephemeral");
+                    }
+                    if let Some((field, override_value)) = self.model_metadata_override {
+                        if let Some(override_value) = override_value {
+                            value[field] = json!(override_value);
+                        } else {
+                            value.as_object_mut().unwrap().remove(field);
+                        }
                     }
                     if self.bad_key {
                         value["signing_public_key"] =

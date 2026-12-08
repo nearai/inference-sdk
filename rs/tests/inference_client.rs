@@ -1006,3 +1006,36 @@ async fn new_completions_keep_unexpired_receipts_verifiable() {
     client.verify_response("chat-0").await.unwrap();
     client.verify_response("chat-1024").await.unwrap();
 }
+
+#[tokio::test]
+async fn ephemeral_verification_rejects_missing_or_mismatched_metadata() {
+    for algo in [SigningAlgo::Ed25519, SigningAlgo::Ecdsa] {
+        for (field, value) in [
+            ("key_mode", None),
+            ("key_mode", Some("kms")),
+            ("model_name", None),
+            ("model_name", Some("other/model")),
+        ] {
+            let (_server, fixture, mut options) = setup(Fixture {
+                ecdsa: algo == SigningAlgo::Ecdsa,
+                model_metadata_override: Some((field, value)),
+                ..Default::default()
+            })
+            .await;
+            options.e2ee = true;
+            options.e2ee_version = E2eeVersion::V4;
+            options.ephemeral_model_key = true;
+            options.signing_algo = algo;
+            let client = InferenceClient::with_options(options).unwrap();
+
+            let error = client.verify("vendor/model").await.unwrap_err();
+
+            assert!(matches!(
+                error,
+                InferenceError::Api(ApiError::InvalidResponse { ref path, .. })
+                    if path == &format!("model_attestations[0].{field}")
+            ));
+            assert_eq!(fixture.chat.load(Ordering::SeqCst), 0);
+        }
+    }
+}
