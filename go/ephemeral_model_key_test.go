@@ -5,61 +5,13 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
-
-func TestEphemeralModelKeyBinding(t *testing.T) {
-	payload, err := os.ReadFile("../test-fixtures/ephemeral-model-key.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fixture struct {
-		Model, Signer, Nonce string
-		ReportData           string `json:"report_data"`
-		ECDSAPublicKey       string `json:"ecdsa_public_key"`
-		ECDSAReportData      string `json:"ecdsa_report_data"`
-	}
-	if err := json.Unmarshal(payload, &fixture); err != nil {
-		t.Fatal(err)
-	}
-	signer, err := hex.DecodeString(fixture.Signer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	expected, err := hex.DecodeString(fixture.ReportData)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	got := ephemeralModelBinding(signer, fixture.Model, Ed25519)
-	if !bytes.Equal(got[:], expected[:32]) {
-		t.Fatal("report does not match the proxy binding")
-	}
-	if got == ephemeralModelBinding(signer, "different-model", Ed25519) ||
-		got == ephemeralModelBinding(bytes.Repeat([]byte{0x11}, 32), fixture.Model, Ed25519) ||
-		bytes.Equal(got[:], signer) {
-		t.Fatal("unexpected binding match")
-	}
-
-	key, err := hex.DecodeString(fixture.ECDSAPublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got = ephemeralModelBinding(key, fixture.Model, ECDSA)
-	if hex.EncodeToString(got[:])+fixture.Nonce != fixture.ECDSAReportData {
-		t.Fatal("ECDSA report does not match the proxy binding")
-	}
-	if got == ephemeralModelBinding(key, fixture.Model, Ed25519) ||
-		got == ephemeralModelBinding(bytes.Repeat([]byte{0x11}, 64), fixture.Model, ECDSA) {
-		t.Fatal("unexpected ECDSA binding match")
-	}
-}
 
 func TestEphemeralModeRequiresGatewayV4(t *testing.T) {
 	for _, options := range []InferenceOptions{
@@ -120,9 +72,19 @@ func testFetchAndVerifyEphemeralModelAttestation(t *testing.T, algo SigningAlgo)
 	requireCode(t, err, "binding.model_public_key_mismatch")
 
 	report.ModelName = "another/model"
-	binding.ModelName = report.ModelName
 	_, err = VerifyModelAttestation(ctx, report, binding, options)
-	requireCode(t, err, "binding.report_data_mismatch")
+	requireCode(t, err, "binding.model_public_key_mismatch")
+
+	// Model metadata is checked against the request, not committed in report data.
+	binding.ModelName = report.ModelName
+	if _, err := VerifyModelAttestation(ctx, report, binding, options); err != nil {
+		t.Fatal(err)
+	}
+
+	wrongKey := report
+	wrongKey.SigningPublicKey = strings.Repeat("11", len(report.SigningPublicKey)/2)
+	_, err = VerifyModelAttestation(ctx, wrongKey, binding, options)
+	requireCode(t, err, "binding.model_public_key_mismatch")
 }
 
 func TestCreateChatCompletionSurfacesStaleKeyAndReattestsOnCallerRetry(t *testing.T) {

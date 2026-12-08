@@ -81,41 +81,6 @@ pub fn verify_report_data_binding(
     Ok(())
 }
 
-pub(crate) fn verify_ephemeral_model_binding(
-    report_data: &[u8],
-    nonce: &str,
-    public_key: &str,
-    model: &str,
-    signing_algo: crate::SigningAlgo,
-) -> Result<(), VerificationError> {
-    verify_quote_report_data_nonce(report_data, nonce)?;
-    let (key_len, domain) = match signing_algo {
-        crate::SigningAlgo::Ed25519 => (32, b"nearai-ephemeral-ed25519-model-key-v1\0".as_slice()),
-        crate::SigningAlgo::Ecdsa => (64, b"nearai-ephemeral-ecdsa-model-key-v1\0".as_slice()),
-    };
-    let key = require_hex_length(public_key, key_len).map_err(|_| {
-        VerificationError::ReportDataInvalid {
-            reason: "ephemeral_signer",
-        }
-    })?;
-    let model_len =
-        u32::try_from(model.len()).map_err(|_| VerificationError::ReportDataInvalid {
-            reason: "model_length",
-        })?;
-    let mut binding = domain.to_vec();
-    binding.extend_from_slice(&key);
-    binding.extend_from_slice(&model_len.to_be_bytes());
-    binding.extend_from_slice(model.as_bytes());
-    binding.push(0);
-    if report_data[..32] != sha256(binding) {
-        return Err(VerificationError::ReportDataMismatch {
-            binding: "ephemeral_model",
-        });
-    }
-
-    Ok(())
-}
-
 /// Verify the signer-and-TLS report-data layout held inside an Intel-signed
 /// quote:
 ///
@@ -214,53 +179,30 @@ mod ephemeral_model_tests {
     use super::*;
 
     #[test]
-    fn ephemeral_evidence_binds_model_signer_and_nonce() {
+    fn ephemeral_reports_use_the_kms_identity_layout() {
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("../../test-fixtures/ephemeral-model-key.json"))
                 .unwrap();
         let nonce = fixture["nonce"].as_str().unwrap();
-        let signer = fixture["signer"].as_str().unwrap();
-        let model = fixture["model"].as_str().unwrap();
-        let report = hex::decode(fixture["report_data"].as_str().unwrap()).unwrap();
-        let default_mode = hex::decode(format!("{signer}{nonce}")).unwrap();
 
-        verify_ephemeral_model_binding(&report, nonce, signer, model, crate::SigningAlgo::Ed25519)
-            .unwrap();
-        for (report, nonce, signer, model) in [
-            (report.as_slice(), nonce, signer, "different-model"),
-            (report.as_slice(), nonce, &"11".repeat(32), model),
-            (report.as_slice(), &"11".repeat(32), signer, model),
-            (default_mode.as_slice(), nonce, signer, model),
+        for (signer_field, report_field) in [
+            ("signer", "report_data"),
+            ("ecdsa_signer", "ecdsa_report_data"),
         ] {
-            assert!(verify_ephemeral_model_binding(
-                report,
-                nonce,
-                signer,
-                model,
-                crate::SigningAlgo::Ed25519
-            )
-            .is_err());
-        }
+            let signer = fixture[signer_field].as_str().unwrap();
+            let report = hex::decode(fixture[report_field].as_str().unwrap()).unwrap();
 
-        let ecdsa = crate::SigningAlgo::Ecdsa;
-        let ecdsa_key = fixture["ecdsa_public_key"].as_str().unwrap();
-        let ecdsa_report = hex::decode(fixture["ecdsa_report_data"].as_str().unwrap()).unwrap();
-        verify_ephemeral_model_binding(&ecdsa_report, nonce, ecdsa_key, model, ecdsa).unwrap();
-        assert!(verify_ephemeral_model_binding(
-            &ecdsa_report,
-            nonce,
-            &"11".repeat(64),
-            model,
-            ecdsa
-        )
-        .is_err());
-        assert!(verify_ephemeral_model_binding(
-            &ecdsa_report,
-            nonce,
-            signer,
-            model,
-            crate::SigningAlgo::Ed25519
-        )
-        .is_err());
+            verify_report_data_binding(&report, nonce, signer).unwrap();
+
+            assert!(verify_report_data_binding(&report, &"11".repeat(32), signer).is_err());
+            assert!(
+                verify_report_data_binding(&report, nonce, &"11".repeat(signer.len() / 2)).is_err()
+            );
+
+            let mut altered = report;
+            altered[31] ^= 1;
+
+            assert!(verify_report_data_binding(&altered, nonce, signer).is_err());
+        }
     }
 }

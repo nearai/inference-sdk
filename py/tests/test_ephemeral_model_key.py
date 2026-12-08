@@ -1,42 +1,33 @@
+import hashlib
 import json
 from pathlib import Path
 
 import pytest
 
-from nearai_inference_sdk.core.attestation_model import (
-    verify_ephemeral_model_report_data,
-)
+from nearai_inference_sdk.core.attestation_common import verify_report_data_binding
+from nearai_inference_sdk.types.attestation_common import SigningIdentity
 from nearai_inference_sdk.utils.errors import VerificationError
 
 
-def test_ephemeral_model_key_binds_model_signer_and_nonce() -> None:
+@pytest.mark.parametrize('algo', ['ed25519', 'ecdsa'])
+def test_ephemeral_report_uses_kms_identity_layout(algo) -> None:
     source = (
         Path(__file__).resolve().parents[2] / 'test-fixtures/ephemeral-model-key.json'
     )
     fixture = json.loads(source.read_text())
-    nonce, signer, model = (fixture[field] for field in ('nonce', 'signer', 'model'))
-    report = bytes.fromhex(fixture['report_data'])
-    verify_ephemeral_model_report_data(report, nonce, signer, model)
+    identity = fixture['signer' if algo == 'ed25519' else 'ecdsa_signer']
+    report = bytes.fromhex(
+        fixture['report_data' if algo == 'ed25519' else 'ecdsa_report_data']
+    )
+    signer = SigningIdentity(signing_algo=algo, signing_address=identity)
+    nonce = fixture['nonce']
 
-    kms_binding = bytes.fromhex(signer + nonce)
-    for evidence, expected_nonce, key, requested_model in (
-        (report, nonce, signer, 'different-model'),
-        (report, nonce, '11' * 32, model),
-        (report, '11' * 32, signer, model),
-        (kms_binding, nonce, signer, model),
-    ):
+    verify_report_data_binding(report_data=report, nonce=nonce, signer=signer)
+
+    altered = report[:31] + bytes([report[31] ^ 1]) + report[32:]
+    for data, challenge in [(report, '11' * 32), (altered, nonce)]:
         with pytest.raises(VerificationError):
-            verify_ephemeral_model_report_data(
-                evidence, expected_nonce, key, requested_model
-            )
-
-    key = fixture['ecdsa_public_key']
-    report = bytes.fromhex(fixture['ecdsa_report_data'])
-    verify_ephemeral_model_report_data(report, nonce, key, model, 'ecdsa')
-    with pytest.raises(VerificationError):
-        verify_ephemeral_model_report_data(report, nonce, '11' * 64, model, 'ecdsa')
-    with pytest.raises(VerificationError):
-        verify_ephemeral_model_report_data(report, nonce, signer, model, 'ed25519')
+            verify_report_data_binding(report_data=data, nonce=challenge, signer=signer)
 
 
 @pytest.mark.parametrize('selected_index', [0, 1])
@@ -45,8 +36,6 @@ def test_ephemeral_model_key_binds_model_signer_and_nonce() -> None:
 async def test_session_selects_once_and_binds_receipts(
     monkeypatch, selected_index, signing_algo, ephemeral
 ):
-    import hashlib
-    from dataclasses import replace
     from unittest.mock import Mock
 
     import httpx
@@ -71,23 +60,8 @@ async def test_session_selects_once_and_binds_receipts(
             nonce = request.url.params['nonce']
             reports = [g.attestation(nonce) for g in gateways]
             if ephemeral:
-                model_bytes = MODEL.encode()
                 for report in reports:
-                    digest = hashlib.sha256(
-                        f'nearai-ephemeral-{signing_algo}-model-key-v1\0'.encode()
-                        + bytes.fromhex(report['signing_public_key'])
-                        + len(model_bytes).to_bytes(4, 'big')
-                        + model_bytes
-                        + b'\0'
-                    ).digest()
-                    data = digest + bytes.fromhex(nonce)
-                    report.update(
-                        key_mode='ephemeral', model_name=MODEL, report_data=data.hex()
-                    )
-                    quote_id = report['intel_quote']
-                    gateway.quotes[quote_id] = replace(
-                        gateway.quotes[quote_id], report_data=data
-                    )
+                    report.update(key_mode='ephemeral', model_name=MODEL)
             return httpx.Response(200, json={'model_attestations': reports})
         return await original_handle(request)
 

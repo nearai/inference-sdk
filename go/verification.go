@@ -156,17 +156,6 @@ func verifyAttestation(ctx context.Context, a Attestation, b ClientBinding, o Ve
 	return verifyAttestationWithModel(ctx, a, b, o, gateway, "")
 }
 
-func ephemeralModelBinding(key []byte, model string, algo SigningAlgo) [32]byte {
-	domain := "nearai-ephemeral-ed25519-model-key-v1\x00"
-	if algo == ECDSA {
-		domain = "nearai-ephemeral-ecdsa-model-key-v1\x00"
-	}
-	data := append([]byte(domain), key...)
-	data = binary.BigEndian.AppendUint32(data, uint32(len(model)))
-	data = append(data, model...)
-	return sha256.Sum256(append(data, 0))
-}
-
 func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, gateway bool, ephemeralModel string) (VerifiedAttestation, error) {
 	var v VerifiedAttestation
 	nonce, e := hexSize(b.Nonce, 32)
@@ -201,9 +190,8 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 		if e != nil {
 			return v, e
 		}
-		h := ephemeralModelBinding(publicKey, ephemeralModel, a.Signer.SigningAlgo)
-		binding = h[:]
-	} else if a.SPKIFingerprint != "" {
+	}
+	if a.SPKIFingerprint != "" {
 		fp, e := hexSize(a.SPKIFingerprint, 32)
 		if e != nil {
 			return v, e

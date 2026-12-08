@@ -138,11 +138,7 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		copy(report[32:], nb)
 		model := r.URL.Query().Get("model")
 		keyMode := r.URL.Query().Get("key_mode")
-		if keyMode == "ephemeral" {
-			key, _ := hex.DecodeString(f.a.SigningPublicKey)
-			binding := ephemeralModelBinding(key, model, f.a.Signer.SigningAlgo)
-			copy(report[:32], binding[:])
-		}
+
 		q := f.q
 		q.ReportData = report
 		quote, _ := json.Marshal(q)
