@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
+import nacl from 'tweetnacl';
 import fixture from '../../test-fixtures/ephemeral-model-key.json';
 import { verifyEphemeralModelReportData } from '../src/core/attestation-model';
 import { prepareE2eeV4Request } from '../src/core/e2ee-request';
@@ -236,6 +237,159 @@ test('a stale key evicts evidence without submitting inference again', async () 
     expect(sent).toBe(2);
     expect(gateway.state.modelAttestationRequests).toBe(2);
   } finally {
+    fetch.mockRestore();
+  }
+});
+
+class SessionTestClient extends InferenceClient {
+  session(forceRefresh = false) {
+    return this.startVerification(model, forceRefresh);
+  }
+}
+
+test.each([0, 1])(
+  'ephemeral sessions pin choice %i for encryption and receipt verification',
+  async (chosen) => {
+    const gateway = createTestGateway({ includeSecondModelAttestation: true });
+    const quotes = new Map<string, Buffer>();
+    const modelBytes = Buffer.from(model);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(modelBytes.length);
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input, init) => {
+        const request = new Request(input, init);
+        const response = await gateway.fetch(request);
+        if (!new URL(request.url).searchParams.has('model')) return response;
+        const payload = (await response.json()) as {
+          model_attestations: Array<{
+            intel_quote: string;
+            signing_address: string;
+            request_nonce: string;
+          }>;
+        };
+        return Response.json({
+          model_attestations: payload.model_attestations.map((report) => {
+            const digest = createHash('sha256')
+              .update('nearai-ephemeral-ed25519-model-key-v1\0')
+              .update(Buffer.from(report.signing_address, 'hex'))
+              .update(length)
+              .update(modelBytes)
+              .update(Buffer.from([0]))
+              .digest();
+            const reportData = Buffer.concat([
+              digest,
+              Buffer.from(report.request_nonce, 'hex'),
+            ]);
+            quotes.set(report.intel_quote, reportData);
+            return {
+              ...report,
+              key_mode: 'ephemeral',
+              model_name: model,
+              report_data: reportData.toString('hex'),
+            };
+          }),
+        });
+      });
+    const random = jest
+      .spyOn(Math, 'random')
+      .mockReturnValue(chosen === 0 ? 0 : 0.999999);
+
+    try {
+      const client = new SessionTestClient({
+        ...inferenceClientOptions(gateway),
+        e2eeVersion: 4,
+        modelKeyMode: 'ephemeral',
+        modelVerification: {
+          verifiers: {
+            tdxQuote: (quote) => {
+              const original = gateway.tdxQuoteVerifier(quote);
+              const reportData = quotes.get(quote);
+              if (reportData === undefined)
+                throw new Error('missing quote binding');
+              return { ...original, reportData };
+            },
+          },
+        },
+      });
+      const session = await client.session();
+      const reports = session.attestationResult.models;
+      expect(reports).toHaveLength(2);
+      expect(session.modelKey?.publicKey).toBe(
+        reports[chosen]?.signingPublicKey,
+      );
+      expect(await client.session()).toBe(session);
+      expect(random).toHaveBeenCalledTimes(1);
+
+      random.mockReturnValue(chosen === 0 ? 0.999999 : 0);
+      const refreshed = await client.session(true);
+      expect(refreshed.modelKey?.publicKey).toBe(
+        reports[1 - chosen]?.signingPublicKey,
+      );
+      expect(random).toHaveBeenCalledTimes(2);
+      expect(session.modelKey?.publicKey).toBe(
+        reports[chosen]?.signingPublicKey,
+      );
+
+      const requestBody = Buffer.from(JSON.stringify({ model }));
+      const responseBody = Buffer.from('{}');
+      const signedText = `${model}:${createHash('sha256').update(requestBody).digest('hex')}:${createHash('sha256').update(responseBody).digest('hex')}`;
+      for (const index of [0, 1]) {
+        const key = nacl.sign.keyPair.fromSeed(
+          new Uint8Array(32).fill(index + 2),
+        );
+        const signature = {
+          kind: 'provider_tee' as const,
+          signer: {
+            signingAlgo: 'ed25519' as const,
+            signingAddress: Buffer.from(key.publicKey).toString('hex'),
+          },
+          signedText,
+          signature: Buffer.from(
+            nacl.sign.detached(Buffer.from(signedText), key.secretKey),
+          ).toString('hex'),
+        };
+        const verify = () =>
+          session.verifyResponse({
+            id: 'receipt',
+            requestBody,
+            responseBody,
+            signature,
+          });
+        if (index === chosen) {
+          expect(verify()).toMatchObject({ attestations: [reports[chosen]] });
+        } else {
+          expect(verify).toThrow(
+            expect.objectContaining({
+              failure: expect.objectContaining({
+                code: 'signature.signer_mismatch',
+              }),
+            }),
+          );
+        }
+      }
+    } finally {
+      random.mockRestore();
+      fetch.mockRestore();
+    }
+  },
+);
+
+test('default mode keeps the first eligible report without random selection', async () => {
+  const gateway = createTestGateway({ includeSecondModelAttestation: true });
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(gateway.fetch);
+  const random = jest.spyOn(Math, 'random');
+  try {
+    const client = new SessionTestClient(inferenceClientOptions(gateway));
+    const session = await client.session();
+    expect(session.modelKey?.publicKey).toBe(
+      session.attestationResult.models[0]?.signingPublicKey,
+    );
+    expect(random).not.toHaveBeenCalled();
+  } finally {
+    random.mockRestore();
     fetch.mockRestore();
   }
 });

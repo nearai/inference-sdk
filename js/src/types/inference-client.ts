@@ -110,7 +110,10 @@ export type InferenceClientCommonOptions = {
    * Defaults to `4`.
    */
   readonly e2eeVersion?: E2eeVersion;
-  /** Request an attested process-scoped model key through the Gateway (v4 Ed25519 only). */
+  /**
+   * Request an attested process-scoped model key through the Gateway (E2EE v4).
+   * Choose an eligible verified report uniformly once per verification session.
+   */
   readonly modelKeyMode?: 'ephemeral';
   /**
    * Optional caller-owned allowlist for authenticated model measurements.

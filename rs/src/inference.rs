@@ -9,6 +9,7 @@ use futures_util::{
     stream::BoxStream,
     FutureExt, Stream, StreamExt,
 };
+use rand::Rng;
 use reqwest::{
     header::{HeaderMap, HeaderValue},
     StatusCode,
@@ -1352,10 +1353,12 @@ async fn create_session(
     // Authenticate the Gateway before sending configured credentials to it.
     let (gateway, ohttp) = gateway.await?;
     let model_attestations = model_attestations.await?;
-    let selected_index = model_attestations.iter().position(|model_attestation| {
-        model_attestation.evidence.signer.signing_algo == options.signing_algo
-            && model_attestation.signing_public_key.is_some()
-    });
+    let selected_index = select_model_index(
+        &model_attestations,
+        options.signing_algo,
+        options.ephemeral_model_key,
+        |count| rand::thread_rng().gen_range(0..count),
+    );
     if !model_attestations.is_empty() && selected_index.is_none() {
         return Err(protocol(
             "e2ee.model_public_key_required",
@@ -1375,10 +1378,156 @@ async fn create_session(
     }))
 }
 
+fn select_model_index(
+    models: &[VerifiedModelAttestation],
+    signing_algo: SigningAlgo,
+    ephemeral: bool,
+    choose: impl FnOnce(usize) -> usize,
+) -> Option<usize> {
+    let eligible: Vec<_> = models
+        .iter()
+        .enumerate()
+        .filter(|(_, report)| {
+            report.evidence.signer.signing_algo == signing_algo
+                && report.signing_public_key.is_some()
+        })
+        .map(|(index, _)| index)
+        .collect();
+
+    if ephemeral && eligible.len() > 1 {
+        Some(eligible[choose(eligible.len())])
+    } else {
+        eligible.first().copied()
+    }
+}
+
 #[cfg(test)]
 mod cache_tests {
     use super::*;
     use std::future::{poll_fn, Future};
+
+    fn selection_report(seed: u8) -> VerifiedModelAttestation {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+        let public_key = hex::encode(key.verifying_key().as_bytes());
+        let signer = SigningIdentity {
+            signing_algo: SigningAlgo::Ed25519,
+            signing_address: public_key.clone(),
+        };
+
+        VerifiedModelAttestation {
+            report: Arc::new(ModelAttestation {
+                signing_public_key: Some(public_key.clone()),
+                compose_manager_attestation: None,
+                evidence: AttestationEvidence {
+                    nonce: String::new(),
+                    signer: signer.clone(),
+                    intel_quote: String::new(),
+                    event_log: AttestationEventLog::Entries(Vec::new()),
+                    app_compose: String::new(),
+                },
+                reported_quote_data: None,
+                nvidia_payload: None,
+            }),
+            signing_public_key: Some(public_key),
+            evidence: VerifiedAttestationEvidence {
+                signer,
+                tcb_status: TcbStatus::UpToDate,
+                advisory_ids: Vec::new(),
+                deployment: MeasuredDeployment {
+                    compose_manager: None,
+                    app_compose: String::new(),
+                    runtime_measurements: RuntimeMeasurements::default(),
+                },
+                deployment_provenance: DeploymentProvenanceStatus::NotChecked,
+            },
+            gpu_evidence: GpuEvidenceStatus::NotProvided,
+        }
+    }
+
+    #[test]
+    fn ephemeral_selection_pins_encryption_and_receipt_signer() {
+        use ed25519_dalek::Signer;
+
+        let mut missing_key = selection_report(9);
+        missing_key.signing_public_key = None;
+        let mut other_algorithm = selection_report(10);
+        other_algorithm.evidence.signer.signing_algo = SigningAlgo::Ecdsa;
+        let models = vec![
+            missing_key,
+            selection_report(7),
+            other_algorithm,
+            selection_report(8),
+        ];
+        let request = br#"{"model":"test-model"}"#;
+        let response = b"{}";
+        let text = format!(
+            "test-model:{}:{}",
+            hex::encode(crate::util::sha256(request)),
+            hex::encode(crate::util::sha256(response)),
+        );
+
+        for choice in 0..2 {
+            let selected_index = select_model_index(&models, SigningAlgo::Ed25519, true, |count| {
+                assert_eq!(count, 2);
+                choice
+            });
+            let session = Session {
+                gateway: None,
+                models: models.clone(),
+                selected_index,
+                direct: None,
+                verified_at: 0,
+                client: reqwest::Client::new(),
+                api: EvidenceApi::Gateway(AttestationClient::new(None)),
+                ohttp: None,
+            };
+            let selected = session.selected_model().unwrap();
+
+            assert_eq!(selected_index, Some(if choice == 0 { 1 } else { 3 }));
+            assert_eq!(
+                session.model_key().unwrap().public_key,
+                selected.signing_public_key.clone().unwrap()
+            );
+            assert!(std::ptr::eq(selected, session.selected_model().unwrap()));
+
+            for (signer_index, seed) in [7, 8].into_iter().enumerate() {
+                let key = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+                let signature = CompletionSignature {
+                    kind: CompletionSignatureKind::ProviderTee,
+                    signer: SigningIdentity {
+                        signing_algo: SigningAlgo::Ed25519,
+                        signing_address: hex::encode(key.verifying_key().as_bytes()),
+                    },
+                    signed_text: text.clone(),
+                    signature: hex::encode(key.sign(text.as_bytes()).to_bytes()),
+                };
+                let result = verify_model_response(request, response, &signature, selected);
+
+                if signer_index == choice {
+                    assert!(result.is_ok());
+                } else {
+                    assert!(matches!(
+                        result,
+                        Err(VerificationError::SignatureSignerMismatch)
+                    ));
+                }
+            }
+        }
+
+        let no_random = |_| panic!("unexpected random selection");
+        assert_eq!(
+            select_model_index(&models, SigningAlgo::Ed25519, false, no_random),
+            Some(1)
+        );
+        assert_eq!(
+            select_model_index(&models[..2], SigningAlgo::Ed25519, true, no_random),
+            Some(1)
+        );
+        assert_eq!(
+            select_model_index(&models[..1], SigningAlgo::Ed25519, true, no_random),
+            None
+        );
+    }
 
     async fn captured_client() -> (InferenceClient, Arc<Record>) {
         let client = InferenceClient::new(None).unwrap();

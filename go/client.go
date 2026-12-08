@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"sync"
@@ -413,6 +414,17 @@ func (c *inferenceClient) createSession(ctx context.Context, model string) (*ses
 			return nil, failure("policy.model_attestation_required", nil)
 		}
 	}
+	s.selected = selectModelAttestation(s, o, rand.IntN)
+
+	if len(s.result.Models) > 0 && s.selected == nil {
+		return nil, failure("e2ee.model_public_key_required", nil)
+	}
+	s.result.VerifiedAt = time.Now()
+	return s, nil
+}
+
+func selectModelAttestation(s *session, o InferenceOptions, choose func(int) int) *VerifiedAttestation {
+	var eligible []*VerifiedAttestation
 	for i := range s.result.Models {
 		candidate := &s.result.Models[i]
 		if candidate.Signer.SigningAlgo != o.SigningAlgo || candidate.SigningPublicKey == "" {
@@ -421,15 +433,16 @@ func (c *inferenceClient) createSession(ctx context.Context, model string) (*ses
 		if s.direct != nil && o.OHTTP && (candidate.Signer.SigningAlgo != s.direct.ServingAttestation.Signer.SigningAlgo || !sameHex(candidate.Signer.SigningAddress, s.direct.ServingAttestation.Signer.SigningAddress)) {
 			continue
 		}
-		s.selected = candidate
-		break
+		eligible = append(eligible, candidate)
 	}
 
-	if len(s.result.Models) > 0 && s.selected == nil {
-		return nil, failure("e2ee.model_public_key_required", nil)
+	if len(eligible) == 0 {
+		return nil
 	}
-	s.result.VerifiedAt = time.Now()
-	return s, nil
+	if o.ModelKeyMode == "ephemeral" && len(eligible) > 1 {
+		return eligible[choose(len(eligible))]
+	}
+	return eligible[0]
 }
 
 func headerNames(h http.Header) []string {

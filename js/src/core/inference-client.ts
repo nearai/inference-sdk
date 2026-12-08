@@ -999,11 +999,17 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       controller.abort(cause);
       throw cause;
     });
-    const selectedModelAttestation = modelAttestations.find(
+    const eligibleModelAttestations = modelAttestations.filter(
       (attestation) =>
         attestation.signer.signingAlgo === this.signingAlgo &&
         attestation.signingPublicKey !== undefined,
     );
+    const selectedModelAttestation =
+      this.modelKeyMode === 'ephemeral' && eligibleModelAttestations.length > 1
+        ? eligibleModelAttestations[
+            Math.floor(Math.random() * eligibleModelAttestations.length)
+          ]
+        : eligibleModelAttestations[0];
     if (
       modelAttestations.length > 0 &&
       selectedModelAttestation === undefined

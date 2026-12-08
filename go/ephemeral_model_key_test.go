@@ -3,6 +3,7 @@ package nearai
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -171,5 +172,68 @@ func testStaleModelKey(t *testing.T, algo SigningAlgo) {
 		if submitted.Load() != attempt || cloud.modelReports.Load() != attempt {
 			t.Fatal("expected one attestation and one dispatch per caller request")
 		}
+	}
+}
+
+func TestEphemeralSelectionPinsReceiptSigner(t *testing.T) {
+	request := []byte(`{"model":"canonical/model"}`)
+	response := []byte(`{"id":"receipt"}`)
+	text := "canonical/model:" + hashText(request) + ":" + hashText(response)
+	keys := []ed25519.PrivateKey{
+		ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32)),
+		ed25519.NewKeyFromSeed(bytes.Repeat([]byte{8}, 32)),
+	}
+	s := &session{}
+	for _, key := range keys {
+		public := hex.EncodeToString(key.Public().(ed25519.PublicKey))
+		s.result.Models = append(s.result.Models, VerifiedAttestation{
+			Signer: SigningIdentity{Ed25519, public}, SigningPublicKey: public,
+		})
+	}
+	// Ineligible evidence must not change the selection range.
+	s.result.Models = append(s.result.Models,
+		VerifiedAttestation{Signer: SigningIdentity{Ed25519, "missing-key"}},
+		VerifiedAttestation{Signer: SigningIdentity{ECDSA, "other-algorithm"}, SigningPublicKey: "other-key"},
+	)
+	options := InferenceOptions{SigningAlgo: Ed25519, ModelKeyMode: "ephemeral"}
+	for chosen := range keys {
+		s.selected = selectModelAttestation(s, options, func(count int) int {
+			if count != 2 {
+				t.Fatalf("eligible count = %d", count)
+			}
+			return chosen
+		})
+		if s.selected != &s.result.Models[chosen] {
+			t.Fatal("wrong selected report")
+		}
+		for signer, key := range keys {
+			sig := CompletionSignature{
+				Kind: "provider_tee", SignedText: text,
+				Signer:    s.result.Models[signer].Signer,
+				Signature: hex.EncodeToString(ed25519.Sign(key, []byte(text))),
+			}
+			err := VerifyModelResponse(request, response, sig, *s.selected)
+			if signer == chosen {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				requireCode(t, err, "signature.signer_mismatch")
+			}
+		}
+	}
+	noRandom := func(int) int { t.Fatal("unexpected random selection"); return 0 }
+	options.ModelKeyMode = ""
+	if selectModelAttestation(s, options, noRandom) != &s.result.Models[0] {
+		t.Fatal("default selection changed")
+	}
+	options.ModelKeyMode = "ephemeral"
+	s.result.Models = s.result.Models[:1]
+	if selectModelAttestation(s, options, noRandom) != &s.result.Models[0] {
+		t.Fatal("single report not selected")
+	}
+	s.result.Models = nil
+	if selectModelAttestation(s, options, noRandom) != nil {
+		t.Fatal("selected absent report")
 	}
 }

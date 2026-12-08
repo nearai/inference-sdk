@@ -49,6 +49,13 @@ See each language guide for runtime requirements and configuration.
 A `provider_tee` receipt is signed by an attested model signer. A `gateway`
 receipt is signed by an attested Gateway signer.
 
+Ephemeral model keys are opt-in for Gateway E2EE v4. In this mode, each new
+verification session chooses uniformly among eligible verified model reports
+and retains that report for encryption and receipt verification. Response order
+expresses no preference. Requests sharing a cached session keep the same key;
+refreshing the session makes a new choice. Default key mode retains its existing
+first-eligible-report selection.
+
 Direct model clients are experimental. See the guides for
 [TypeScript](./js/docs/verification-guide.md#use-a-direct-model-endpoint),
 [Python](./py/docs/verification-guide.md#direct-model-endpoints),

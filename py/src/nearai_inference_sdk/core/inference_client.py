@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import random
 import re
 import traceback
 from collections.abc import AsyncIterator, Callable, Mapping
@@ -864,14 +865,16 @@ class InferenceClient(
         model_attestations = await self._verify_model_attestations(
             model, attestation_client
         )
-        selected_model_attestation = next(
-            (
-                attestation
-                for attestation in model_attestations
-                if attestation.signer.signing_algo == self._signing_algo
-                and attestation.signing_public_key is not None
-            ),
-            None,
+        eligible_attestations = [
+            attestation
+            for attestation in model_attestations
+            if attestation.signer.signing_algo == self._signing_algo
+            and attestation.signing_public_key is not None
+        ]
+        selected_model_attestation = (
+            random.choice(eligible_attestations)
+            if self._model_key_mode == 'ephemeral' and len(eligible_attestations) > 1
+            else next(iter(eligible_attestations), None)
         )
         model_key = None
         if (
