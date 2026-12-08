@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import Anthropic from '@anthropic-ai/sdk';
+import * as ant from '@anthropic-ai/sdk';
 import { InferenceClient } from '../dist/node.js';
 import { requiredEnv, retryReceipt, selectedModels } from './helpers.ts';
 
@@ -26,7 +26,7 @@ for (const { id: model } of models) {
           ...scenario,
           e2ee: false,
         });
-        const anthropic = new Anthropic({
+        const anthropic = new ant.Anthropic({
           apiKey,
           baseURL: client.getBaseUrl().replace(/v1\/$/, ''),
           defaultHeaders: { 'anthropic-version': '2023-06-01' },
@@ -34,7 +34,7 @@ for (const { id: model } of models) {
           maxRetries: 0,
         });
         const messages = external ? anthropic.messages : client.messages;
-        const request: Anthropic.MessageCreateParamsNonStreaming = {
+        const request: ant.Anthropic.MessageCreateParamsNonStreaming = {
           model,
           messages: [{ role: 'user', content: 'Reply with the word OK.' }],
           max_tokens: 128,

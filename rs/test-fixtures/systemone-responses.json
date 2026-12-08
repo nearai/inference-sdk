@@ -51,8 +51,8 @@
         }
       },
       "usage": {
-        "input_tokens": 4,
-        "output_tokens": 2,
+        "input_tokens": null,
+        "output_tokens": 0,
         "extra_tokens": 1
       },
       "future": {
@@ -276,14 +276,6 @@
       },
       "usage": {
         "input_tokens": 4,
-        "output_tokens": 2
-      }
-    },
-    "null input tokens": {
-      "model": "vendor/model",
-      "answers": {},
-      "usage": {
-        "input_tokens": null,
         "output_tokens": 2
       }
     },

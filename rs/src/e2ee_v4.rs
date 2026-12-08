@@ -1182,6 +1182,15 @@ mod tests {
                 json!({"id": "c1", "model": "outer-model", "encrypted_event": ev0}),
                 json!({"id": "c1", "encrypted_end": end1})
             );
+            let mut events = crate::sse::OpenAiSseStream::new(crate::sse::OpenAiMode::Chat);
+            let chunks: Vec<Value> = crate::sse::SseDecoder::default()
+                .push(full_sse.as_bytes(), true)
+                .into_iter()
+                .filter_map(|record| events.transform(record, Some(&p_ok.ctx)).unwrap())
+                .collect();
+            assert_eq!(events.finish(true).unwrap(), "c1");
+            assert_eq!(chunks.len(), 1);
+            assert_eq!(chunks[0]["choices"][0]["delta"]["content"], "Hi");
             let combined: String = p_ok
                 .decrypt_sse(Box::pin(futures_util::stream::once(async move {
                     Ok(bytes::Bytes::from(full_sse))

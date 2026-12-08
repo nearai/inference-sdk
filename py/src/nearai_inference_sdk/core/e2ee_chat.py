@@ -5,12 +5,8 @@ from __future__ import annotations
 import codecs
 import json
 from collections.abc import AsyncIterable, AsyncIterator
-from copy import deepcopy
 from typing import Any
 
-from pydantic import ValidationError
-
-from ..schemas import ChatCompletionResponseSchema
 from ..types.e2ee import E2eeModelKey
 from ..utils.errors import ApiError, api_failure, verification_failure
 from ..utils.sse import (
@@ -32,19 +28,17 @@ from .e2ee import (
 def parse_e2ee_chat_response(body: object) -> dict[str, Any]:
     """Establish the JSON-object boundary without restricting future fields."""
 
-    try:
-        return ChatCompletionResponseSchema.model_validate(body).root
-    except ValidationError as cause:
-        raise _invalid_response('Chat Completions response', cause) from cause
+    if not isinstance(body, dict):
+        raise _invalid_response('Chat Completions response')
+    return body
 
 
 def encrypt_e2ee_chat_request(
     body: dict[str, Any], model_key: E2eeModelKey, aad: bytes = b''
 ) -> dict[str, Any]:
-    """Encrypt only protocol-supported fields, leaving ordinary Chat JSON alone."""
+    """Encrypt the supported fields of a freshly decoded request in place."""
 
-    encrypted = deepcopy(body)
-    for message in _objects(encrypted.get('messages')):
+    for message in _objects(body.get('messages')):
         content = message.get('content')
         if isinstance(content, str):
             message['content'] = encrypt_e2ee_text(
@@ -83,7 +77,7 @@ def encrypt_e2ee_chat_request(
                 'messages[].function_call',
             )
 
-    for tool in _objects(encrypted.get('tools')):
+    for tool in _objects(body.get('tools')):
         function = tool.get('function')
         if not isinstance(function, dict):
             continue
@@ -96,25 +90,24 @@ def encrypt_e2ee_chat_request(
                 model_key,
                 e2ee_field_aad(aad, 'tools[].function.parameters'),
             )
-    tool_choice = encrypted.get('tool_choice')
+    tool_choice = body.get('tool_choice')
     if isinstance(tool_choice, dict) and isinstance(tool_choice.get('function'), dict):
         _encrypt_fields(
             tool_choice['function'], ('name',), model_key, aad, 'tool_choice.function'
         )
-    if isinstance(encrypted.get('function_call'), dict):
+    if isinstance(body.get('function_call'), dict):
         _encrypt_fields(
-            encrypted['function_call'], ('name',), model_key, aad, 'function_call'
+            body['function_call'], ('name',), model_key, aad, 'function_call'
         )
-    return encrypted
+    return body
 
 
 def decrypt_e2ee_chat_response(
     body: dict[str, Any], client_key_pair: E2eeClientKeyPair, *, streaming: bool = False
 ) -> dict[str, Any]:
-    """Decrypt documented response fields without modifying the wire body."""
+    """Decrypt documented fields in a freshly decoded response or SSE event."""
 
-    decrypted = deepcopy(body)
-    choices = _response_objects(decrypted.get('choices'), 'choices')
+    choices = _response_objects(body.get('choices'), 'choices')
     for index, choice in enumerate(choices):
         path = f'choices[{index}]'
         field = 'delta' if streaming else 'message'
@@ -144,7 +137,7 @@ def decrypt_e2ee_chat_response(
                     client_key_pair,
                     f'{path}.logprobs.{logprob_field}',
                 )
-    return decrypted
+    return body
 
 
 async def decrypt_e2ee_chat_sse(
@@ -234,7 +227,7 @@ def _decrypt_message(
     content = message.get('content')
     if not isinstance(content, list):
         _decrypt_fields(message, ('content',), client_key_pair, path)
-    if isinstance(content, list):
+    else:
         for index, part in enumerate(content):
             if not isinstance(part, dict):
                 raise verification_failure(
@@ -269,11 +262,11 @@ def _decrypt_logprobs(
         entry_path = f'{path}[{index}]'
         _decrypt_fields(entry, ('token',), client_key_pair, entry_path)
         raw_bytes = entry.get('bytes')
-        if raw_bytes is not None and not isinstance(raw_bytes, str):
-            raise verification_failure(
-                'e2ee.decryption_failed', {'field': f'{entry_path}.bytes'}
-            )
-        if isinstance(raw_bytes, str):
+        if raw_bytes is not None:
+            if not isinstance(raw_bytes, str):
+                raise verification_failure(
+                    'e2ee.decryption_failed', {'field': f'{entry_path}.bytes'}
+                )
             field_path = f'{entry_path}.bytes'
             value = decrypt_e2ee_text(raw_bytes, client_key_pair, field_path)
             try:
@@ -352,7 +345,7 @@ def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
 
 
-def _invalid_response(path: str, cause: BaseException) -> ApiError:
+def _invalid_response(path: str, cause: BaseException | None = None) -> ApiError:
     return api_failure(
         'api.invalid_response',
         {

@@ -2,8 +2,8 @@
 
 import asyncio
 
+import openai
 import pytest
-from openai import AsyncOpenAI
 
 from e2e.helpers import required_env, retry_receipt, selected_models
 from nearai_inference_sdk import InferenceClient
@@ -30,7 +30,7 @@ async def test_responses_json_and_sse(
             ohttp=ohttp,
             signing_algo=signing_algo,
         ) as client,
-        AsyncOpenAI(
+        openai.AsyncOpenAI(
             api_key=api_key,
             base_url=base_url,
             http_client=client.http_client,

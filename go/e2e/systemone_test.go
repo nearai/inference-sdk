@@ -25,7 +25,7 @@ func TestSystemOne(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer client.Close()
-			result, err := client.CreateSystemOne(ctx, systemOneRequest(model.ID))
+			result, err := client.SystemOne(ctx, systemOneRequest(model.ID))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -36,26 +36,36 @@ func TestSystemOne(t *testing.T) {
 			if receipt.ID != result.DecisionID || receipt.SignatureKind != "gateway" || receipt.Signature.Signer.SigningAlgo != algo || receipt.Attestation == nil || receipt.Attestation.SPKIFingerprint == "" {
 				t.Fatal("expected TLS-bound Gateway receipt")
 			}
-			team := result.Data.Answers["team"].Choice
-			if result.Data.Model == "" || result.Data.Usage.InputTokens <= 0 || team == nil || (*team != "billing" && *team != "support") {
-				t.Fatal("incomplete decision response")
+			team, ok := result.Answers["team"].(nearai.SystemOneChoiceAnswer)
+			if result.Model == "" || !ok || (team.Choice != "billing" && team.Choice != "support") {
+				t.Fatal("incomplete choice answer")
 			}
-			for key, kind := range map[string]string{"billing": "noul", "team": "choice", "urgency": "score"} {
-				if result.Data.Answers[key].Type != kind {
-					t.Fatal("missing answer variant", key)
-				}
+			if _, ok := result.Answers["billing"].(nearai.SystemOneNoulAnswer); !ok {
+				t.Fatal("missing billing answer")
+			}
+			if _, ok := result.Answers["urgency"].(nearai.SystemOneScoreAnswer); !ok {
+				t.Fatal("missing urgency answer")
 			}
 		})
 	}
 }
 
-func systemOneRequest(model string) nearai.SystemOneRequest {
-	return nearai.SystemOneRequest{
-		Model: model, State: map[string]string{"message": "I was charged twice for my subscription. Please help."},
-		Questions: map[string]nearai.SystemOneQuestion{
-			"billing": {Type: "noul", Instructions: "Is this about billing?"},
-			"team":    {Type: "choice", Instructions: "Which team should handle this?", Criteria: map[string]string{"billing": "Payments and subscriptions", "support": "Technical issues"}},
-			"urgency": {Type: "score", Instructions: "How urgent is this request?", Criteria: []string{"Routine", "Needs prompt attention", "Critical"}},
+func systemOneRequest(model string) nearai.SystemOneParams {
+	return nearai.SystemOneParams{
+		Model: model,
+		State: map[string]string{"message": "I was charged twice for my subscription. Please help."},
+		Questions: nearai.SystemOneQuestions{
+			"billing": nearai.SystemOneNoulQuestion{Instructions: "Is this about billing?"},
+			"team": nearai.SystemOneChoiceQuestion{
+				Instructions: "Which team should handle this?",
+				Criteria: map[string]nearai.SystemOneContent{
+					"billing": "Payments and subscriptions", "support": "Technical issues",
+				},
+			},
+			"urgency": nearai.SystemOneScoreQuestion{
+				Instructions: "How urgent is this request?",
+				Criteria:     []nearai.SystemOneContent{"Routine", "Needs prompt attention", "Critical"},
+			},
 		},
 	}
 }

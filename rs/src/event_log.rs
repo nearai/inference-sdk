@@ -68,21 +68,23 @@ pub fn verify_and_replay_rtmr3(
 fn parse_event_log(
     event_log: &AttestationEventLog,
 ) -> Result<Vec<EventLogEntry>, VerificationError> {
-    let value = match event_log {
-        AttestationEventLog::Json(value) => {
-            serde_json::from_str(value).map_err(|_| VerificationError::EventLogInvalid {
-                path: "event_log".to_owned(),
-                reason: "invalid_json",
-            })?
+    let decoded: Value;
+    let entries = match event_log {
+        AttestationEventLog::Json(json) => {
+            decoded =
+                serde_json::from_str(json).map_err(|_| VerificationError::EventLogInvalid {
+                    path: "event_log".to_owned(),
+                    reason: "invalid_json",
+                })?;
+            decoded
+                .as_array()
+                .ok_or_else(|| VerificationError::EventLogInvalid {
+                    path: "event_log".to_owned(),
+                    reason: "invalid_type",
+                })?
         }
-        AttestationEventLog::Entries(entries) => Value::Array(entries.clone()),
+        AttestationEventLog::Entries(entries) => entries,
     };
-    let entries = value
-        .as_array()
-        .ok_or_else(|| VerificationError::EventLogInvalid {
-            path: "event_log".to_owned(),
-            reason: "invalid_type",
-        })?;
     entries
         .iter()
         .enumerate()

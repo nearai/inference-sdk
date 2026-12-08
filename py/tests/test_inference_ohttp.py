@@ -59,7 +59,6 @@ async def test_ohttp_json_and_sse_verify_the_exact_inner_bytes(monkeypatch, e2ee
                 signed_text = f'{MODEL}:{signed_text}'
                 assert receipt.attestations == preflight.models
                 assert len(receipt.attestations) == 2
-                assert receipt.attestation is preflight.models[0]
             else:
                 assert receipt.attestation is preflight.gateway
                 assert not hasattr(receipt, 'attestations')

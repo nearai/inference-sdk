@@ -24,9 +24,11 @@ mod response;
 mod types;
 mod util;
 
+#[allow(deprecated)]
+pub use cloud_api::find_model_attestation_for_signature;
 pub use cloud_api::{
-    find_model_attestation_for_signature, find_model_attestations_for_signature, AttestationClient,
-    DEFAULT_NEAR_AI_CLOUD_BASE_URL, NO_ALIASING_HEADER,
+    find_model_attestations_for_signature, AttestationClient, DEFAULT_NEAR_AI_CLOUD_BASE_URL,
+    NO_ALIASING_HEADER,
 };
 pub use compose_manager::{
     ComposeManagerAction, ComposeManagerActionValue, ComposeManagerAttestation,
@@ -67,12 +69,15 @@ pub use direct::{
     verify_direct_model_attestation, verify_direct_model_attestations,
     verify_direct_model_response, DirectAttestationClient, DirectAttestationVerificationResult,
     DirectClientBinding, DirectInferenceClient, DirectInferenceClientOptions,
-    DirectModelAttestation, FetchedDirectModelAttestations, VerifiedDirectModelAttestation,
+    DirectModelAttestation, FetchedDirectModelAttestations, VerifiedDirectCompletionResult,
+    VerifiedDirectModelAttestation,
 };
 pub use inference::{
-    AttestationVerificationResult, ByteStream, DeploymentPolicy, GatewayVerificationOptions,
-    InferenceClient, InferenceClientOptions, InferenceResponse, ModelVerificationOptions,
-    VerifiedCompletionAttestation, VerifiedCompletionResult, VerifyOptions,
+    AttestationVerificationResult, ByteStream, ChatCompletionsStream, CreateChatCompletionParams,
+    CreateMessageParams, CreateResponseParams, DeploymentPolicy, GatewayVerificationOptions,
+    InferenceClient, InferenceClientOptions, InferenceResponse, MessagesStream,
+    ModelVerificationOptions, ResponsesStream, VerifiedCompletionAttestation,
+    VerifiedCompletionResult, VerifyOptions,
 };
 pub use ohttp::{create_ohttp_client, verify_ohttp_key_config, OhttpClient};
 

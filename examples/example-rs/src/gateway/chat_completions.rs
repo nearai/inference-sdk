@@ -17,21 +17,18 @@ async fn main() -> Result<()> {
         "Gateway and model attestations verified at {}",
         verified.verified_at
     );
-    for stream in [false, true] {
-        let bytes = if stream {
-            let response = client.send(client.chat_request(body(true))?).await?;
-            if !response.status.is_success() {
-                return Err(format!("Chat failed: {}", response.status).into());
-            }
-            // Consume EOF even after [DONE], so the exact receipt is retained.
-            read_stream(response.body).await?
-        } else {
-            serde_json::to_vec(&client.chat_completions(body(false)).await?)?
-        };
-        let id = completion_id(&bytes, stream)?;
-        let receipt = client.verify_response(&id).await?;
-        println!("Verified {:?} receipt", receipt.signature_kind());
-        display(&bytes, stream)?;
-    }
+    let completion = client.create_chat_completion(chat_params()).await?;
+    let id = completion["id"].as_str().ok_or("missing completion ID")?;
+    client.verify_response(id).await?;
+    println!(
+        "{}",
+        completion["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or_default()
+    );
+
+    let stream = client.create_chat_completion_stream(chat_params()).await?;
+    let id = display_chat_stream(stream).await?;
+    client.verify_response(&id).await?;
     Ok(())
 }

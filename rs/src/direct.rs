@@ -41,6 +41,18 @@ pub struct DirectAttestationVerificationResult {
     pub spki_fingerprints: Vec<String>,
     pub verified_at: u64,
 }
+/// Verified receipt and every direct model report matching its signer.
+#[derive(Clone, Debug)]
+pub struct VerifiedDirectCompletionResult {
+    pub id: String,
+    pub signature: CompletionSignature,
+    pub attestations: Vec<VerifiedDirectModelAttestation>,
+}
+impl VerifiedDirectCompletionResult {
+    pub fn signature_kind(&self) -> CompletionSignatureKind {
+        self.signature.kind
+    }
+}
 #[derive(Clone)]
 pub struct DirectAttestationClient {
     api: AttestationClient,
@@ -78,37 +90,35 @@ impl DirectAttestationClient {
         if let Some(address) = address {
             query.push(("signing_address", address.into()));
         }
-        let value = self
+        let mut value = self
             .api
             .fetch_value("attestation/report", &query, ApiResource::ModelAttestation)
             .await?;
-        let serving = decode(&value)?;
+        let mut serving = decode(&value)?;
         let reports = value
-            .get("all_attestations")
-            .and_then(serde_json::Value::as_array)
+            .get_mut("all_attestations")
+            .and_then(serde_json::Value::as_array_mut)
             .filter(|v| !v.is_empty())
             .ok_or_else(|| invalid("all_attestations"))?;
         let mut attestations = reports
-            .iter()
+            .iter_mut()
             .map(|value| {
                 // Only the serving envelope supplies manager evidence. Ignore
                 // nested payloads before decoding even if their shape is unknown.
-                let mut value = value.clone();
                 value
                     .as_object_mut()
                     .ok_or_else(|| invalid("all_attestations"))?
                     .remove("compose_manager_attestation");
-                decode(&value)
+                decode(value)
             })
             .collect::<Result<Vec<_>, ApiError>>()?;
-        let mut bare = serving.clone();
-        bare.attestation.compose_manager_attestation = None;
+        let manager = serving.attestation.compose_manager_attestation.take();
         let index = attestations
             .iter()
-            .position(|report| report == &bare)
+            .position(|report| report == &serving)
             .ok_or_else(|| invalid("serving_attestation"))?;
-        attestations[index].attestation.compose_manager_attestation =
-            serving.attestation.compose_manager_attestation.clone();
+        attestations[index].attestation.compose_manager_attestation = manager.clone();
+        serving.attestation.compose_manager_attestation = manager;
         for item in &attestations {
             if item.spki_fingerprint.is_some() {
                 return Err(invalid("tls_cert_fingerprint"));
@@ -122,7 +132,7 @@ impl DirectAttestationClient {
         let ohttp_attestation = value
             .get("ohttp_attestation")
             .filter(|v| !v.is_null())
-            .map(|v| serde_json::from_value(v.clone()).map_err(|_| invalid("ohttp_attestation")))
+            .map(|v| serde::Deserialize::deserialize(v).map_err(|_| invalid("ohttp_attestation")))
             .transpose()?;
         Ok(FetchedDirectModelAttestations {
             serving_attestation: serving,
@@ -312,7 +322,11 @@ pub struct DirectInferenceClientOptions {
 }
 impl Default for DirectInferenceClientOptions {
     fn default() -> Self {
-        InferenceClientOptions::default().into()
+        InferenceClientOptions {
+            base_url: String::new(),
+            ..Default::default()
+        }
+        .into()
     }
 }
 impl From<InferenceClientOptions> for DirectInferenceClientOptions {
@@ -372,8 +386,17 @@ impl DirectInferenceClient {
         &self,
         model: &str,
     ) -> Result<DirectAttestationVerificationResult, InferenceError> {
+        self.verify_with_options(model, VerifyOptions::default())
+            .await
+    }
+    /// Refresh cached model evidence when requested, as on the Gateway client.
+    pub async fn verify_with_options(
+        &self,
+        model: &str,
+        options: VerifyOptions,
+    ) -> Result<DirectAttestationVerificationResult, InferenceError> {
         self.client
-            .session(model)
+            .session_with_options(model, options)
             .await?
             .direct
             .clone()
@@ -388,16 +411,31 @@ impl DirectInferenceClient {
     }
     pub fn chat_request(
         &self,
-        body: serde_json::Value,
+        body: CreateChatCompletionParams,
     ) -> Result<reqwest::Request, InferenceError> {
         self.client.chat_request(body)
     }
+    #[deprecated(note = "use create_chat_completion instead")]
     pub async fn chat_completions(
         &self,
         body: serde_json::Value,
     ) -> Result<serde_json::Value, InferenceError> {
-        self.client.chat_completions(body).await
+        self.client.create_json("chat/completions", body).await
     }
+
+    pub async fn create_chat_completion(
+        &self,
+        body: CreateChatCompletionParams,
+    ) -> Result<serde_json::Value, InferenceError> {
+        self.client.create_chat_completion(body).await
+    }
+    pub async fn create_chat_completion_stream(
+        &self,
+        body: CreateChatCompletionParams,
+    ) -> Result<ChatCompletionsStream, InferenceError> {
+        self.client.create_chat_completion_stream(body).await
+    }
+
     pub async fn send(
         &self,
         request: reqwest::Request,
@@ -407,8 +445,16 @@ impl DirectInferenceClient {
     pub async fn verify_response(
         &self,
         id: &str,
-    ) -> Result<VerifiedCompletionResult, InferenceError> {
-        self.client.verify_response(id).await
+    ) -> Result<VerifiedDirectCompletionResult, InferenceError> {
+        let receipt = self.client.verify_response(id).await?;
+        let VerifiedCompletionAttestation::Direct(attestations) = receipt.attestation else {
+            return Err(input("client", "expected direct receipt").into());
+        };
+        Ok(VerifiedDirectCompletionResult {
+            id: receipt.id,
+            signature: receipt.signature,
+            attestations,
+        })
     }
 }
 pub(crate) async fn create_session(
@@ -442,21 +488,24 @@ pub(crate) async fn create_session(
     )
     .await?;
     let serving = &verified.serving_attestation.attestation.evidence.signer;
-    let selected = verified
+    let selected_index = verified
         .attestations
         .iter()
         .map(|a| &a.attestation)
-        .find(|a| {
+        .position(|a| {
             a.evidence.signer.signing_algo == options.signing_algo
                 && a.signing_public_key.is_some()
                 && (!options.ohttp || same_signer(&a.evidence.signer, serving))
         })
-        .cloned()
         .ok_or_else(|| protocol("e2ee.model_public_key_required", "no matching model key"))?;
+    let signer = &verified.attestations[selected_index]
+        .attestation
+        .evidence
+        .signer;
     let pins: Vec<_> = verified
         .attestations
         .iter()
-        .filter(|a| same_signer(&a.attestation.evidence.signer, &selected.evidence.signer))
+        .filter(|a| same_signer(&a.attestation.evidence.signer, signer))
         .filter_map(|a| a.spki_fingerprint.clone())
         .collect();
     let client = if matches!(verified.tls_binding, GatewayTlsBinding::Attested { .. }) {
@@ -483,12 +532,8 @@ pub(crate) async fn create_session(
     };
     Ok(Arc::new(Session {
         gateway: None,
-        models: verified
-            .attestations
-            .iter()
-            .map(|a| a.attestation.clone())
-            .collect(),
-        selected: Some(selected),
+        models: Vec::new(),
+        selected_index: Some(selected_index),
         verified_at: verified.verified_at,
         direct: Some(verified),
         client: client.clone(),

@@ -1,17 +1,11 @@
+import { Buffer } from 'buffer';
 import * as v from 'valibot';
 import {
   ChatCompletionRequestSchema,
-  CompletionResponseIdSchema,
+  hasSystemOneDecisionFields,
   SystemOneResponseSchema,
 } from '../schemas';
 import type { VerifiedCompletionResult } from '../types/inference-client';
-import type {
-  SystemOneQuestions,
-  SystemOneRequest,
-  SystemOneRequestOptions,
-  SystemOneResponse,
-  SystemOneResult,
-} from '../types/systemone';
 import { ApiError, isApiError, isVerificationError } from '../utils/errors';
 import { NO_ALIASING_HEADER } from './cloud-api';
 import { removeE2eeHeaders } from './e2ee-request';
@@ -20,107 +14,31 @@ import type {
   VerifyCapturedResponseParams,
 } from './inference-client';
 
-type CreateSystemOneParams<
-  Questions extends object & SystemOneQuestions<Questions>,
-> = {
-  readonly request: SystemOneRequest<Questions>;
-  readonly options?: SystemOneRequestOptions;
-  readonly baseUrl: string;
-  readonly encryptionEnabled: boolean;
-  readonly headers: Headers;
-  readonly getSession: (
-    model: string,
-  ) => Promise<InferenceSession<VerifiedCompletionResult>>;
-  readonly registerResponse: (
-    params: VerifyCapturedResponseParams<VerifiedCompletionResult>,
-  ) => void;
-};
-
 type SendSystemOneParams = {
   readonly request: Request;
   readonly encryptionEnabled: boolean;
+  readonly validateDecision?: boolean;
   readonly headers: Headers;
   readonly getSession: (
     model: string,
   ) => Promise<InferenceSession<VerifiedCompletionResult>>;
-  readonly registerResponse: (
-    params: VerifyCapturedResponseParams<VerifiedCompletionResult>,
-  ) => void;
 };
 
-/** Preserve the official SDK's wire format and let it parse the response. */
-export async function sendSystemOne(
-  params: SendSystemOneParams,
-): Promise<Response> {
-  const captured = await captureSystemOne(params);
-  params.registerResponse(captured.record);
-  return captured.response;
-}
-
-/** Send once and retain exact bytes for the client's ordinary verifyResponse API. */
-export async function createSystemOne<
-  Questions extends object & SystemOneQuestions<Questions>,
->({
-  request,
-  options,
-  baseUrl,
-  encryptionEnabled,
-  headers,
-  getSession,
-  registerResponse,
-}: CreateSystemOneParams<Questions>): Promise<SystemOneResult> {
-  if (encryptionEnabled)
-    throw invalidInput('System One requires e2ee: false and ohttp: false');
-  if ('stream' in request)
-    throw invalidInput('System One does not support streaming');
-  options?.signal?.throwIfAborted();
-  const body = JSON.stringify(request);
-  // These headers must describe the generated JSON, not a caller's old body.
-  for (const name of [
-    'content-length',
-    'content-encoding',
-    'transfer-encoding',
-    'trailer',
-    'content-md5',
-    'digest',
-    'content-digest',
-    'repr-digest',
-  ])
-    headers.delete(name);
-  headers.set('content-type', 'application/json');
-  const httpRequest = new Request(new URL('systemone', baseUrl), {
-    method: 'POST',
-    headers,
-    body,
-    signal: options?.signal,
-  });
-  const captured = await captureSystemOne({
-    request: httpRequest,
-    encryptionEnabled,
-    headers,
-    getSession,
-    registerResponse,
-  });
-  let data: SystemOneResponse;
+export function parseSystemOneResponse(bytes: Uint8Array) {
   try {
-    data = v.parse(
+    return v.parse(
       SystemOneResponseSchema,
-      JSON.parse(
-        new TextDecoder('utf-8', { fatal: true }).decode(
-          await captured.response.arrayBuffer(),
-        ),
-      ),
+      JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)),
     );
   } catch {
     throw invalidResponse('System One response');
   }
-  registerResponse(captured.record);
-  return { data, decisionId: captured.record.id };
 }
 
-async function captureSystemOne({
+export async function captureSystemOne({
   request,
   encryptionEnabled,
+  validateDecision,
   headers,
   getSession,
 }: SendSystemOneParams): Promise<{
@@ -137,27 +55,51 @@ async function captureSystemOne({
     .trim()
     .toLowerCase();
   if (
-    (encoding && encoding !== 'identity') ||
-    contentType !== 'application/json'
+    (!validateDecision && encoding && encoding !== 'identity') ||
+    (contentType !== 'application/json' &&
+      contentType !== 'multipart/form-data')
   )
-    throw invalidInput('an uncompressed JSON System One request');
+    throw invalidInput('an uncompressed System One request');
   const body = request.body?.pipeThrough(new TransformStream(), {
     signal: request.signal,
   });
-  const requestBody = new Uint8Array(await new Response(body).arrayBuffer());
+  const source = new Response(body, { headers });
+  let requestBody: Uint8Array<ArrayBuffer>;
   let parsed: unknown;
-  try {
-    parsed = JSON.parse(
-      new TextDecoder('utf-8', { fatal: true }).decode(requestBody),
-    );
-  } catch {
-    throw invalidInput('a JSON System One request with a non-empty model');
+  if (contentType === 'multipart/form-data') {
+    try {
+      parsed = await inlineImageAssets(await source.formData());
+    } catch {
+      request.signal.throwIfAborted();
+      throw invalidInput(
+        'a TypeSafe System One request with PNG or JPEG images',
+      );
+    }
+    requestBody = new TextEncoder().encode(JSON.stringify(parsed));
+  } else {
+    requestBody = new Uint8Array(await source.arrayBuffer());
+    try {
+      parsed = JSON.parse(
+        new TextDecoder('utf-8', { fatal: true }).decode(requestBody),
+      );
+    } catch {
+      throw invalidInput('a JSON System One request with a non-empty model');
+    }
   }
+  // Native calls generate uncompressed bodies. Keep the multipart boundary until parsing finishes.
+  if (validateDecision || contentType === 'multipart/form-data')
+    setJsonBodyHeaders(headers);
   const result = v.safeParse(ChatCompletionRequestSchema, parsed);
   if (!result.success)
     throw invalidInput('a JSON System One request with a non-empty model');
   if ('stream' in result.output)
     throw invalidInput('System One does not support streaming');
+  let questions: Record<string, { type: string }> | undefined;
+  if (validateDecision) {
+    if (!hasSystemOneDecisionFields(result.output))
+      throw invalidInput('a state and named questions with instructions');
+    questions = result.output.questions;
+  }
   const session = await getSession(result.output.model);
   request.signal.throwIfAborted();
   removeE2eeHeaders(headers);
@@ -198,14 +140,11 @@ async function captureSystemOne({
       retryable: false,
     });
   }
-  const parsedId = v.safeParse(CompletionResponseIdSchema, {
-    id: response.headers.get('x-generation-id'),
-  });
-  if (!parsedId.success) {
+  const decisionId = response.headers.get('x-generation-id');
+  if (!decisionId) {
     await discardResponse(response);
     throw invalidResponse('System One X-Generation-Id');
   }
-  const decisionId = parsedId.output.id;
   let responseBody: Uint8Array<ArrayBuffer>;
   try {
     responseBody = new Uint8Array(await response.arrayBuffer());
@@ -219,6 +158,13 @@ async function captureSystemOne({
       },
       { cause },
     );
+  }
+  if (questions) {
+    const { answers } = parseSystemOneResponse(responseBody);
+    for (const [name, question] of Object.entries(questions)) {
+      if (!Object.hasOwn(answers, name) || answers[name].type !== question.type)
+        throw invalidResponse('System One answers');
+    }
   }
   // Fetch may retain compression headers after decoding the body.
   const responseHeaders = new Headers(response.headers);
@@ -239,6 +185,47 @@ async function captureSystemOne({
   };
 }
 
+async function inlineImageAssets(form: FormData) {
+  const json = form.get('request');
+  if (typeof json !== 'string') throw new TypeError('Missing request part');
+  const request: { assets: Record<string, { part: string }> } =
+    JSON.parse(json);
+  const assets: Record<
+    string,
+    { type: 'image'; format: 'png' | 'jpeg'; data_base64: string }
+  > = Object.create(null);
+  for (const [name, { part }] of Object.entries(request.assets)) {
+    const file = form.get(part);
+    if (
+      !file ||
+      typeof file === 'string' ||
+      (file.type !== 'image/png' && file.type !== 'image/jpeg')
+    )
+      throw new TypeError('Expected a PNG or JPEG image part');
+    assets[name] = {
+      type: 'image',
+      format: file.type === 'image/png' ? 'png' : 'jpeg',
+      data_base64: Buffer.from(await file.arrayBuffer()).toString('base64'),
+    };
+  }
+  return { ...request, assets };
+}
+
+export function setJsonBodyHeaders(headers: Headers): void {
+  for (const name of [
+    'content-length',
+    'content-encoding',
+    'transfer-encoding',
+    'trailer',
+    'content-md5',
+    'digest',
+    'content-digest',
+    'repr-digest',
+  ])
+    headers.delete(name);
+  headers.set('content-type', 'application/json');
+}
+
 async function discardResponse(response: Response): Promise<void> {
   try {
     await response.body?.cancel();
@@ -247,7 +234,7 @@ async function discardResponse(response: Response): Promise<void> {
   }
 }
 
-function invalidInput(expected: string): ApiError {
+export function invalidInput(expected: string): ApiError {
   return new ApiError({
     code: 'api.invalid_input',
     details: { field: 'systemone', reason: 'unsupported_value', expected },

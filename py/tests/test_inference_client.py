@@ -10,9 +10,9 @@ import weakref
 from dataclasses import replace
 
 import httpx
+import openai
 import pytest
 from eth_account.messages import encode_defunct
-from openai import AsyncOpenAI
 
 from nearai_inference_sdk import (
     ApiError,
@@ -28,6 +28,18 @@ from nearai_inference_sdk.core import inference_client
 from .support.attestation import APP_COMPOSE
 from .support.gateway import BASE_URL, MESSAGES, MODEL, ChunkStream, Gateway
 from .support.gateway_ohttp import ObliviousGateway
+
+
+async def test_native_resources_expose_only_supported_operations():
+    gateway = Gateway()
+    async with gateway.client(e2ee=False) as client:
+        for resource, unsupported in [
+            (client.chat.completions, 'retrieve'),
+            (client.responses, 'retrieve'),
+            (client.messages, 'count_tokens'),
+        ]:
+            assert callable(resource.create)
+            assert not hasattr(resource, unsupported)
 
 
 @pytest.mark.parametrize('signing_algo', ['ed25519', 'ecdsa'])
@@ -96,7 +108,6 @@ async def test_chat_json_and_stream_receipts_keep_their_preflight_snapshot(
                         receipt.attestations, preflight.models, strict=True
                     )
                 )
-                assert receipt.attestation is preflight.models[0]
             else:
                 assert receipt.attestation is preflight.gateway
                 assert not hasattr(receipt, 'attestations')
@@ -126,14 +137,14 @@ async def test_one_openai_client_can_reuse_the_verified_transport(
     gateway.install(monkeypatch)
 
     async with gateway.client() as client:
-        openai = AsyncOpenAI(
+        openai_client = openai.AsyncOpenAI(
             api_key='test-key',
             base_url=BASE_URL,
             http_client=getattr(client, adapter_name),
         )
         first, second = await asyncio.gather(
-            openai.chat.completions.create(model=MODEL, messages=MESSAGES),
-            openai.chat.completions.create(model=MODEL, messages=MESSAGES),
+            openai_client.chat.completions.create(model=MODEL, messages=MESSAGES),
+            openai_client.chat.completions.create(model=MODEL, messages=MESSAGES),
         )
         await asyncio.gather(
             client.verify_response(first.id), client.verify_response(second.id)
@@ -280,12 +291,12 @@ async def test_external_openai_close_preserves_receipts_and_owner(
     gateway.install(monkeypatch)
 
     async with gateway.client() as client:
-        async with AsyncOpenAI(
+        async with openai.AsyncOpenAI(
             api_key='test-key',
             base_url=BASE_URL,
             http_client=getattr(client, adapter_name),
-        ) as openai:
-            completion = await openai.chat.completions.create(
+        ) as openai_client:
+            completion = await openai_client.chat.completions.create(
                 model=MODEL, messages=MESSAGES
             )
         verified = await client.verify_response(completion.id)
@@ -296,12 +307,12 @@ async def test_external_openai_close_preserves_receipts_and_owner(
             model=MODEL, messages=MESSAGES
         )
         await client.verify_response(completion.id)
-        async with AsyncOpenAI(
+        async with openai.AsyncOpenAI(
             api_key='test-key',
             base_url=BASE_URL,
             http_client=getattr(client, adapter_name),
-        ) as openai:
-            completion = await openai.chat.completions.create(
+        ) as openai_client:
+            completion = await openai_client.chat.completions.create(
                 model=MODEL, messages=MESSAGES
             )
         await client.verify_response(completion.id)
@@ -450,7 +461,7 @@ async def test_verify_checks_deployments_without_chat_and_obeys_cache_ttl(
         )
         receipt = await client.verify_response(completion.id)
         if ttl_ms != 0:
-            assert receipt.attestation is first.models[0]
+            assert receipt.attestations[0] is first.models[0]
     assert gateway.gateway_requests == (3 if ttl_ms == 0 else 1)
     assert len(gateway.model_requests) == gateway.gateway_requests
 
@@ -537,7 +548,6 @@ async def test_response_stays_bound_to_selected_key_in_a_mixed_signer_group(
         else:
             receipt = await client.verify_response(completion.id)
             assert receipt.attestations == (preflight.models[1], preflight.models[3])
-            assert receipt.attestation is preflight.models[1]
 
 
 @pytest.mark.parametrize('e2ee', [False, True])
@@ -977,7 +987,7 @@ async def test_external_openai_uses_configured_header_only_authentication(
     async with gateway.client(
         api_key=None, headers={'X-API-Key': 'aggregator-key'}
     ) as client:
-        openai_client = AsyncOpenAI(
+        openai_client = openai.AsyncOpenAI(
             api_key='placeholder',
             base_url=BASE_URL,
             http_client=getattr(client, adapter_name),
@@ -1093,13 +1103,13 @@ async def test_early_stream_close_is_not_a_verifiable_receipt(
 
     async with (
         gateway.client() as client,
-        AsyncOpenAI(
+        openai.AsyncOpenAI(
             api_key='test-key',
             base_url=BASE_URL,
             http_client=getattr(client, adapter_name),
-        ) as openai,
+        ) as openai_client,
     ):
-        stream = await openai.chat.completions.create(
+        stream = await openai_client.chat.completions.create(
             model=MODEL, messages=MESSAGES, stream=True
         )
         chunk = await anext(stream)
@@ -1119,13 +1129,13 @@ async def test_chat_finishes_after_capturing_the_signed_tail(
 
     async with (
         gateway.client() as client,
-        AsyncOpenAI(
+        openai.AsyncOpenAI(
             api_key='test-key',
             base_url=BASE_URL,
             http_client=getattr(client, adapter_name),
-        ) as openai,
+        ) as openai_client,
     ):
-        stream = await openai.chat.completions.create(
+        stream = await openai_client.chat.completions.create(
             model=MODEL, messages=MESSAGES, stream=True
         )
         try:

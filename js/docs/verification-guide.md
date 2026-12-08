@@ -164,7 +164,7 @@ The same API works with an external OpenAI client using `fetch: client.fetch`.
 
 ## System One decisions
 
-Use `systemone.create()` for Jev decision models. It verifies the required
+Use `systemOne()` for Jev decision models. It verifies the required
 deployments before sending state, using the client's attestation cache and
 policies. Use a Gateway client with `e2ee: false` and `ohttp: false`;
 System One returns a complete JSON response.
@@ -173,7 +173,7 @@ System One returns a complete JSON response.
 import { InferenceClient } from '@nearai/inference-sdk/node';
 
 const client = new InferenceClient({ apiKey, baseUrl, e2ee: false, ohttp: false });
-const result = await client.systemone.create({
+const result = await client.systemOne({
   model: canonicalModelId,
   state: { message: 'I was charged twice.' },
   questions: {
@@ -182,7 +182,7 @@ const result = await client.systemone.create({
 });
 
 const verified = await client.verifyResponse(result.decisionId);
-console.log(verified.signatureKind, result.data.answers);
+console.log(verified.signatureKind, result.answers);
 ```
 
 `result.decisionId` comes from `X-Generation-Id`. Pass it to `verifyResponse()`

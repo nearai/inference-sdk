@@ -11,6 +11,9 @@ dependencies = [
     "certifi>=2026.10.19",
     "multidict>=6.9.1",
     "httpx[brotli]>=0.28.1,<0.29",
+    "httpx2>=2.16.0,<3",
+    "typesafe-sdk==0.7.5",
+    "typing-extensions>=4.13",
     # TLS pinning uses this version's documented handshake trace event.
     "httpcore==1.0.9",
     "openai>=2.0.0,<3",
@@ -30,11 +33,9 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "httpx2>=2.16.0,<3",
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",
     "ruff>=0.14.8",
-    "typesafe-sdk==0.7.5",
 ]
 
 [build-system]

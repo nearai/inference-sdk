@@ -12,62 +12,79 @@ async fn run() -> Result<()> {
         signing_algo: algo()?,
         ..Default::default()
     })?;
-    let mut request = json!({
-        "state": {
-            "message": "I was charged twice for my subscription. Please help."
-        },
-        "questions": {
-            "billing": {
-                "type": "noul",
-                "instructions": "Is this about billing?"
-            },
-            "team": {
-                "type": "choice",
-                "instructions": "Which team should handle this?",
-                "criteria": {
-                    "billing": "Payments and subscriptions",
-                    "support": "Technical issues"
-                }
-            },
-            "urgency": {
-                "type": "score",
-                "instructions": "How urgent is this request?",
-                "criteria": [
-                    "Routine",
-                    "Needs prompt attention",
-                    "Critical"
-                ]
-            }
-        }
-    });
+    let mut request = SystemOneParams {
+        model,
+        state: SystemOneContent::Object(
+            [(
+                "message".into(),
+                "I was charged twice for my subscription. Please help.".into(),
+            )]
+            .into_iter()
+            .collect(),
+        ),
+        questions: [
+            (
+                "billing".into(),
+                SystemOneQuestion::Noul {
+                    instructions: "Is this about billing?".into(),
+                    criteria: None,
+                },
+            ),
+            (
+                "team".into(),
+                SystemOneQuestion::Choice {
+                    instructions: "Which team should handle this?".into(),
+                    criteria: [
+                        ("billing".into(), Some("Payments and subscriptions".into())),
+                        ("support".into(), Some("Technical issues".into())),
+                    ]
+                    .into(),
+                },
+            ),
+            (
+                "urgency".into(),
+                SystemOneQuestion::Score {
+                    instructions: "How urgent is this request?".into(),
+                    criteria: vec![
+                        "Routine".into(),
+                        "Needs prompt attention".into(),
+                        "Critical".into(),
+                    ],
+                },
+            ),
+        ]
+        .into(),
+        assets: None,
+    };
     if let Some(image_path) = image_path {
         let image_base64 = STANDARD.encode(std::fs::read(image_path)?);
-        request = json!({
-            "state": {
-                "photo": {
+        request.state = SystemOneContent::Object(
+            [(
+                "photo".into(),
+                json!({
                     "type": "image_url",
                     "image_url": {"url": format!("data:image/png;base64,{image_base64}")}
-                }
+                }),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        request.questions = [(
+            "region".into(),
+            SystemOneQuestion::Box {
+                instructions: "the main object in `photo`".into(),
             },
-            "questions": {
-                "region": {"type": "box", "instructions": "the main object in `photo`"}
-            }
-        });
+        )]
+        .into();
     }
-    request["model"] = json!(model);
-    let result = client.systemone_create(&request).await?;
+    let result = client.system_one(&request).await?;
     let receipt = client.verify_response(&result.decision_id).await?;
     println!(
         "Verified {:?} receipt {}.",
         receipt.signature_kind(),
         result.decision_id
     );
-    println!(
-        "{}",
-        serde_json::to_string_pretty(
-            &json!({"answers": result.data.answers, "usage": result.data.usage})
-        )?
-    );
+    println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(())
 }
 #[tokio::main]

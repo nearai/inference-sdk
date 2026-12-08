@@ -1,8 +1,8 @@
 import json
 
 import httpx
+import openai
 import pytest
-from openai import AsyncOpenAI
 
 from nearai_inference_sdk import (
     DirectAttestationVerificationResult,
@@ -119,12 +119,12 @@ async def test_direct_chat_and_stream_verify_the_selected_signer_group(
         assert result.signature_kind == 'provider_tee'
         assert result.attestations == attestations.attestations
 
-        openai = AsyncOpenAI(
+        openai_client = openai.AsyncOpenAI(
             api_key='unused',
             base_url=BASE_URL,
             http_client=getattr(client, adapter_name),
         )
-        stream = await openai.chat.completions.create(
+        stream = await openai_client.chat.completions.create(
             model=MODEL, messages=MESSAGES, stream=True
         )
         chunks = [chunk async for chunk in stream]

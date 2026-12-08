@@ -239,7 +239,10 @@ async fn fetch_signature_with_retry(
             .fetch_completion_signature(id, Some(signing_algo))
             .await
         {
-            Err(error) if error.retryable() => {
+            Err(error)
+                if error.retryable()
+                    || matches!(error, ApiError::CompletionSignatureUnavailable { .. }) =>
+            {
                 tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
             }
             result => return result,
@@ -253,18 +256,7 @@ async fn fetch_signature_with_retry(
 fn read_completion_id(response_body: &[u8], stream: bool) -> Result<String, Box<dyn Error>> {
     if !stream {
         let completion: Value = serde_json::from_slice(response_body)?;
-        let content = completion["choices"][0]["message"]["content"]
-            .as_str()
-            .unwrap_or_default();
-        assert_eq!(
-            completion["choices"][0]["finish_reason"].as_str(),
-            Some("stop")
-        );
-        assert!(
-            !content.trim().is_empty(),
-            "Expected non-empty Chat content"
-        );
-        return completion_id(&completion);
+        return checked_completion_id(&completion);
     }
 
     let events = sse_data(response_body)?;
@@ -273,11 +265,34 @@ fn read_completion_id(response_body: &[u8], stream: bool) -> Result<String, Box<
         Some("[DONE]"),
         "Expected a complete SSE response"
     );
+    let chunks = events
+        .into_iter()
+        .filter(|event| event != "[DONE]")
+        .map(|event| serde_json::from_str(&event))
+        .collect::<Result<Vec<Value>, _>>()?;
+    chat_chunks_id(chunks)
+}
+
+fn checked_completion_id(completion: &Value) -> Result<String, Box<dyn Error>> {
+    let content = completion["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(
+        completion["choices"][0]["finish_reason"].as_str(),
+        Some("stop")
+    );
+    assert!(
+        !content.trim().is_empty(),
+        "Expected non-empty Chat content"
+    );
+    completion_id(completion)
+}
+
+fn chat_chunks_id(chunks: Vec<Value>) -> Result<String, Box<dyn Error>> {
     let mut id = None;
     let mut content = String::new();
     let mut finish_reason = None;
-    for event in events.into_iter().filter(|event| *event != "[DONE]") {
-        let chunk: Value = serde_json::from_str(&event)?;
+    for chunk in chunks {
         let chunk_id = completion_id(&chunk)?;
         if let Some(id) = &id {
             assert_eq!(id, &chunk_id);

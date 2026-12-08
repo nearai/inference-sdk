@@ -29,17 +29,29 @@ func run() error {
 		return err
 	}
 	defer client.Close()
-	request := nearai.SystemOneRequest{Model: c.Model, State: map[string]string{"message": "I was charged twice for my subscription. Please help."}, Questions: map[string]nearai.SystemOneQuestion{
-		"billing": {Type: "noul", Instructions: "Is this about billing?"},
-		"team":    {Type: "choice", Instructions: "Which team should handle this?", Criteria: map[string]string{"billing": "Payments and subscriptions", "support": "Technical issues"}},
-		"urgency": {Type: "score", Instructions: "How urgent is this request?", Criteria: []string{"Routine", "Needs prompt attention", "Critical"}},
-	}}
+	request := nearai.SystemOneParams{
+		Model: c.Model,
+		State: map[string]string{"message": "I was charged twice for my subscription. Please help."},
+		Questions: nearai.SystemOneQuestions{
+			"billing": nearai.SystemOneNoulQuestion{Instructions: "Is this about billing?"},
+			"team": nearai.SystemOneChoiceQuestion{
+				Instructions: "Which team should handle this?",
+				Criteria: map[string]nearai.SystemOneContent{
+					"billing": "Payments and subscriptions", "support": "Technical issues",
+				},
+			},
+			"urgency": nearai.SystemOneScoreQuestion{
+				Instructions: "How urgent is this request?",
+				Criteria:     []nearai.SystemOneContent{"Routine", "Needs prompt attention", "Critical"},
+			},
+		},
+	}
 	if imagePath != "" {
 		image, err := os.ReadFile(imagePath)
 		if err != nil {
 			return err
 		}
-		request = nearai.SystemOneRequest{
+		request = nearai.SystemOneParams{
 			Model: c.Model,
 			State: map[string]any{
 				"photo": map[string]any{
@@ -47,12 +59,12 @@ func run() error {
 					"image_url": map[string]string{"url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(image)},
 				},
 			},
-			Questions: map[string]nearai.SystemOneQuestion{
-				"region": {Type: "box", Instructions: "the main object in `photo`"},
+			Questions: nearai.SystemOneQuestions{
+				"region": nearai.SystemOneBoxQuestion{Instructions: "the main object in `photo`"},
 			},
 		}
 	}
-	result, err := client.CreateSystemOne(ctx, request)
+	result, err := client.SystemOne(ctx, request)
 	if err != nil {
 		return err
 	}
@@ -61,7 +73,7 @@ func run() error {
 		return err
 	}
 	fmt.Printf("Verified %s receipt %s.\n", receipt.SignatureKind, result.DecisionID)
-	output, err := json.MarshalIndent(map[string]any{"answers": result.Data.Answers, "usage": result.Data.Usage}, "", "  ")
+	output, err := json.MarshalIndent(map[string]any{"answers": result.Answers, "usage": result.Usage}, "", "  ")
 	if err != nil {
 		return err
 	}

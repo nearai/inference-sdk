@@ -38,19 +38,24 @@ func cloneDeployment(deployment MeasuredDeployment) MeasuredDeployment {
 	if deployment.ComposeManager != nil {
 		manager := *deployment.ComposeManager
 		manager.AdvisoryIDs = slices.Clone(manager.AdvisoryIDs)
-		manager.Actions = slices.Clone(manager.Actions)
-		for i, action := range manager.Actions {
-			copied := maps.Clone(action)
-			for key, value := range copied {
-				if values, ok := value.([]string); ok {
-					copied[key] = slices.Clone(values)
-				}
-			}
-			manager.Actions[i] = copied
-		}
+		manager.Actions = cloneActions(manager.Actions)
 		deployment.ComposeManager = &manager
 	}
 	return deployment
+}
+
+func cloneActions(actions []ComposeManagerAction) []ComposeManagerAction {
+	actions = slices.Clone(actions)
+	for i, action := range actions {
+		copied := maps.Clone(action)
+		for key, value := range copied {
+			if values, ok := value.([]string); ok {
+				copied[key] = slices.Clone(values)
+			}
+		}
+		actions[i] = copied
+	}
+	return actions
 }
 
 func (a *ComposeManagerAction) UnmarshalJSON(raw []byte) error {

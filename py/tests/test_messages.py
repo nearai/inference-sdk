@@ -6,9 +6,9 @@ import hashlib
 import json
 from contextlib import nullcontext
 
+import anthropic as ant
 import httpx
 import pytest
-from anthropic import APIStatusError, AsyncAnthropic
 from eth_account.messages import encode_defunct
 
 from nearai_inference_sdk import (
@@ -140,7 +140,7 @@ async def test_messages_wire_receipts(monkeypatch, streaming, transport, signing
     async with (
         gateway.client(e2ee=False, ohttp=ohttp) as client,
         (
-            AsyncAnthropic(
+            ant.AsyncAnthropic(
                 api_key='external',
                 max_retries=0,
                 base_url=BASE_URL.removesuffix('v1/'),
@@ -276,7 +276,7 @@ async def test_messages_cannot_verify_after_sdk_rejects_error_header(monkeypatch
             messages=[{'role': 'user', 'content': 'Hello'}],
             stream=True,
         )
-        with pytest.raises(APIStatusError):
+        with pytest.raises(ant.APIStatusError):
             async with stream:
                 async for event in stream:
                     assert event.type == 'message_start'

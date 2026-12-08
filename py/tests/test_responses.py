@@ -7,9 +7,9 @@ import json
 from contextlib import nullcontext
 
 import httpx
+import openai
 import pytest
 from eth_account.messages import encode_defunct
-from openai import AsyncOpenAI
 
 from nearai_inference_sdk import ApiError, DirectInferenceClient, VerificationError
 
@@ -141,7 +141,7 @@ async def test_responses_wire_receipts(monkeypatch, streaming, transport, signin
     async with (
         gateway.client(e2ee=False, ohttp=ohttp) as client,
         (
-            AsyncOpenAI(
+            openai.AsyncOpenAI(
                 api_key='external',
                 base_url=BASE_URL,
                 http_client=client.httpx2_client,

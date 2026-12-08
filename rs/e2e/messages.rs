@@ -1,3 +1,4 @@
+use futures_util::TryStreamExt;
 use nearai_inference_sdk::{
     CompletionSignatureKind, InferenceClient, InferenceClientOptions, SigningAlgo,
 };
@@ -37,18 +38,15 @@ async fn verify_messages(
     })?;
     for stream in [false, true] {
         let request = json!({
-            "model": model, "max_tokens": 128, "stream": stream,
+            "model": model, "max_tokens": 128,
             "messages": [{"role": "user", "content": "Reply with the word OK."}],
         });
         let (id, text) = if stream {
-            let response = client.send(client.message_request(request)?).await?;
-            assert!(response.status.is_success());
-            let bytes = response.bytes().await?;
-            let events: Vec<Value> = super::sse_data(&bytes)?
-                .into_iter()
-                .filter(|data| data != "[DONE]")
-                .map(|data| serde_json::from_str(&data))
-                .collect::<Result<_, _>>()?;
+            let events: Vec<Value> = client
+                .create_message_stream(request)
+                .await?
+                .try_collect()
+                .await?;
             let start = events
                 .iter()
                 .find(|event| event["type"] == "message_start")

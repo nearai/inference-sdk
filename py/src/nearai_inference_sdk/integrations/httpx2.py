@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING
 
 import httpx
 import httpx2
 
-if TYPE_CHECKING:
-    from ..core.inference_client import _VerifiedInferenceClient
+from ..utils.errors import ApiError
+
+type _Send = Callable[[httpx.Request], Awaitable[httpx.Response]]
 
 
 @contextmanager
@@ -53,10 +53,13 @@ class _ResponseStream(httpx2.AsyncByteStream):
 
 
 class _InferenceTransport(httpx2.AsyncBaseTransport):
-    def __init__(self, owner: _VerifiedInferenceClient) -> None:
-        self._owner = owner
+    def __init__(self, send: _Send, endpoint: httpx.URL | None) -> None:
+        self._send = send
+        self._endpoint = endpoint
 
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        if self._endpoint is not None:
+            request.url = httpx2.URL(str(self._endpoint))
         native = httpx.Request(
             request.method,
             str(request.url),
@@ -65,7 +68,12 @@ class _InferenceTransport(httpx2.AsyncBaseTransport):
             extensions=dict(request.extensions),
         )
         with _httpx2_errors(request):
-            response = await self._owner.send(native)
+            try:
+                response = await self._send(native)
+            except ApiError as exc:
+                if self._endpoint is None or exc.failure.code != 'api.http_status':
+                    raise
+                return httpx2.Response(exc.failure.details['status'], request=request)
             headers = response.headers.raw
             try:
                 if response.is_stream_consumed:
@@ -97,5 +105,9 @@ class _InferenceTransport(httpx2.AsyncBaseTransport):
                     await response.aclose()
 
 
-def _create_httpx2_client(owner: _VerifiedInferenceClient) -> httpx2.AsyncClient:
-    return httpx2.AsyncClient(transport=_InferenceTransport(owner), timeout=None)
+def _create_httpx2_client(
+    send: _Send, *, endpoint: httpx.URL | None = None
+) -> httpx2.AsyncClient:
+    return httpx2.AsyncClient(
+        transport=_InferenceTransport(send, endpoint), timeout=None
+    )

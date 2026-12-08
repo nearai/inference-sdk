@@ -74,13 +74,9 @@ pub(crate) async fn verify_compose_manager_attestation(
         &quote.report_data,
     )?;
     crate::bindings::verify_quote_report_data_nonce(&quote.report_data, nonce)?;
-    // BTreeMap makes key ordering explicit even if serde_json enables preserve_order.
-    let actions: Vec<BTreeMap<String, serde_json::Value>> = attestation
-        .actions
-        .iter()
-        .map(|action| serde_json::to_value(action).and_then(serde_json::from_value))
-        .collect::<Result<_, _>>()
+    let mut actions = serde_json::to_value(&attestation.actions)
         .map_err(|_| VerificationError::ComposeManagerActionsMismatch)?;
+    actions.sort_all_objects();
     let canonical = serde_json::to_vec(&actions)
         .map_err(|_| VerificationError::ComposeManagerActionsMismatch)?;
     let hash = sha256(&canonical);

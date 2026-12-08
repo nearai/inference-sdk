@@ -3,16 +3,13 @@
 package e2e
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"strings"
 	"testing"
 	"time"
 
 	nearai "github.com/nearai/inference-sdk/go"
+	"github.com/nearai/inference-sdk/go/openai"
 )
 
 func TestResponsesJSONAndSSE(t *testing.T) {
@@ -38,67 +35,36 @@ func TestResponsesJSONAndSSE(t *testing.T) {
 				}
 				defer client.Close()
 				for _, stream := range []bool{false, true} {
-					request := map[string]any{
-						"model": model, "input": "Reply with the word OK.",
-						"store": false, "max_output_tokens": 1024, "stream": stream,
+					request := nearai.ResponsesNewParams{
+						Model: model, Store: openai.Bool(false), MaxOutputTokens: openai.Int(1024),
+						Input: openai.TextInput("Reply with the word OK."),
 					}
-					var result struct {
-						ID, Status string
-						Output     []json.RawMessage
-					}
+					var result *nearai.Response
 					if stream {
-						body, err := json.Marshal(request)
-						if err != nil {
-							t.Fatal(err)
-						}
-						req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-							strings.TrimRight(client.BaseURL(), "/")+"/responses", bytes.NewReader(body))
-						if err != nil {
-							t.Fatal(err)
-						}
-						req.Header.Set("Content-Type", "application/json")
-						res, err := client.HTTPClient().Do(req)
-						if err != nil {
-							t.Fatal(err)
-						}
-						raw := readResponse(t, res)
-						createdID, completed := "", false
-						for _, data := range sseData(raw) {
-							if data == "[DONE]" {
-								continue
-							}
-							var event struct {
-								Type     string
-								Response json.RawMessage
-							}
-							if err := json.Unmarshal([]byte(data), &event); err != nil {
-								t.Fatal(err)
-							}
+						events := client.Responses.NewStreaming(ctx, request)
+						defer events.Close()
+						createdID := ""
+						for events.Next() {
+							event := events.Current()
 							switch event.Type {
 							case "response.created":
-								if err := json.Unmarshal(event.Response, &result); err != nil {
-									t.Fatal(err)
-								}
-								createdID = result.ID
+								createdID = event.Response.ID
 							case "response.completed":
-								if err := json.Unmarshal(event.Response, &result); err != nil {
-									t.Fatal(err)
-								}
-								if result.ID != createdID {
+								if createdID == "" || event.Response.ID != createdID {
 									t.Fatal("conflicting response IDs")
 								}
-								completed = true
+								result = &event.Response
 							}
 						}
-						if createdID == "" || !completed {
+						if err := events.Err(); err != nil {
+							t.Fatal(err)
+						}
+						if result == nil {
 							t.Fatal("SSE must reach response.completed and EOF")
 						}
 					} else {
-						raw, err := client.CreateResponse(ctx, request)
+						result, err = client.Responses.New(ctx, request)
 						if err != nil {
-							t.Fatal(err)
-						}
-						if err := json.Unmarshal(raw, &result); err != nil {
 							t.Fatal(err)
 						}
 					}

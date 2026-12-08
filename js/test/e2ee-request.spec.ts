@@ -479,10 +479,11 @@ test('accepts UTF-8 BOM request bodies across shared decoder, v3, and v4', async
   const { modelKey } = createModelKeys('ed25519');
   const bomBody = new TextEncoder().encode(`\uFEFF${JSON.stringify(prompt)}`);
 
-  // Shared decoder used by unencrypted and v3 callers preserves prior BOM handling.
-  await expect(
-    decodeChatRequest({ request: chatRequest({ body: bomBody }) }),
-  ).resolves.toEqual(prompt);
+  const decoded = await decodeChatRequest({
+    request: chatRequest({ body: bomBody }),
+  });
+  expect(decoded.body).toEqual(prompt);
+  expect(decoded.rawBytes).toEqual(bomBody.subarray(3));
 
   const preparedV3 = await prepareE2eeChatRequest({
     request: chatRequest({ body: bomBody }),

@@ -1,10 +1,8 @@
-import Anthropic from '@anthropic-ai/sdk';
-import OpenAI from 'openai';
+import * as ant from '@anthropic-ai/sdk';
+import * as typesafe from '@typesafe-ai/sdk';
+import * as openai from 'openai';
 import * as v from 'valibot';
-import {
-  ChatCompletionRequestSchema,
-  CompletionResponseIdSchema,
-} from '../schemas';
+import { CompletionResponseIdSchema } from '../schemas';
 import type { SigningAlgo, SigningIdentity } from '../types/attestation-common';
 import type { CompletionSignature } from '../types/chat';
 import type {
@@ -18,6 +16,7 @@ import type { E2eeModelKey, PreparedE2eeChatRequest } from '../types/e2ee';
 import type {
   AttestationVerificationResult,
   InferenceChat,
+  InferenceChatCompletions,
   InferenceClientCommonOptions,
   InferenceClientOptions,
   InferenceEncryptionOptions,
@@ -29,7 +28,12 @@ import type {
 } from '../types/inference-client';
 import type { OhttpAttestation } from '../types/ohttp';
 import type { Awaitable } from '../types/shared';
-import type { InferenceSystemOne } from '../types/systemone';
+import type { InferenceSystemOne } from '../types/legacy-systemone';
+import type {
+  SystemOneParams,
+  SystemOneDecision,
+  SystemOneRequestOptions,
+} from '../types/systemone';
 import type {
   ModelAttestationVerifiers,
   VerifiedModelAttestation,
@@ -61,13 +65,14 @@ import {
 import {
   decodeChatRequest,
   isServerSentEventResponse,
-  prepareE2eeChatRequest,
+  prepareDecodedChatRequest,
   removeE2eeHeaders,
   removeTransformedBodyHeaders,
 } from './e2ee-request';
 import { verifyOhttpKeyConfig } from './ohttp-attestation';
 import { createOhttpFetch } from './ohttp-fetch';
-import { createSystemOne, sendSystemOne } from './systemone';
+import { captureSystemOne } from './systemone';
+import { createSystemOne } from './legacy-systemone';
 
 // OpenAI's client requires an API key even when a compatible aggregator uses
 // another authentication header. `createOpenAiDefaultHeaders` removes this
@@ -124,7 +129,7 @@ type ResponseRecord<VerificationResult> = {
 };
 
 type ParsedSecureRequest = {
-  readonly model: string;
+  readonly decoded: Awaited<ReturnType<typeof decodeChatRequest>>;
   readonly request: Request;
   readonly protocol: CompletionProtocol;
 };
@@ -227,7 +232,7 @@ export abstract class VerifiedInferenceClientBase<
     ResponseRecord<VerificationResult>
   >();
   readonly chat: InferenceChat;
-  protected readonly openai: OpenAI;
+  protected readonly openai: openai.OpenAI;
   protected readonly supportsGatewayEndpoints: boolean = false;
   protected readonly signingAlgo: SigningAlgo;
   protected readonly ohttpEnabled: boolean;
@@ -295,7 +300,7 @@ export abstract class VerifiedInferenceClientBase<
       fetch: this.fetch,
       requestConfiguration: this.requestConfiguration,
     });
-    this.chat = this.openai.chat;
+    this.chat = { completions: createOnly(this.openai.chat.completions) };
   }
 
   /** Verify every required report before creating a session. */
@@ -309,8 +314,11 @@ export abstract class VerifiedInferenceClientBase<
   }
 
   /** Verify the required deployment attestations before sending a prompt. */
-  async verify(model: string): Promise<AttestationResult> {
-    const session = await this.startVerification(model);
+  async verify(
+    model: string,
+    { forceRefresh = false }: VerifyOptions = {},
+  ): Promise<AttestationResult> {
+    const session = await this.startVerification(model, forceRefresh);
     return session.attestationResult;
   }
 
@@ -503,7 +511,7 @@ export abstract class VerifiedInferenceClientBase<
       throw parsed.request.signal.reason;
     }
     const session = await awaitWithAbort({
-      operation: this.startVerification(parsed.model),
+      operation: this.startVerification(parsed.decoded.body.model),
       signal: parsed.request.signal,
     });
 
@@ -514,16 +522,19 @@ export abstract class VerifiedInferenceClientBase<
     }
     const prepared =
       this.e2eeEnabled && session.modelKey !== undefined
-        ? await prepareE2eeChatRequest({
-            request: new Request(parsed.request, {
-              headers: this.createCompletionHeaders(parsed.request.headers),
-            }),
-            modelKey: session.modelKey,
-            version: this.e2eeVersion,
-            ...(this.modelKeyMode === undefined
-              ? {}
-              : { keyMode: this.modelKeyMode }),
-          })
+        ? prepareDecodedChatRequest(
+            {
+              request: new Request(parsed.request, {
+                headers: this.createCompletionHeaders(parsed.request.headers),
+              }),
+              modelKey: session.modelKey,
+              version: this.e2eeVersion,
+              ...(this.modelKeyMode === undefined
+                ? {}
+                : { keyMode: this.modelKeyMode }),
+            },
+            parsed.decoded,
+          )
         : {
             request: this.preparePlaintextRequest({
               request: parsed.request,
@@ -551,9 +562,10 @@ export abstract class VerifiedInferenceClientBase<
       );
       if (
         code.success &&
-        this.cachedVerifications.get(parsed.model)?.session === session
+        this.cachedVerifications.get(parsed.decoded.body.model)?.session ===
+          session
       ) {
-        this.cachedVerifications.delete(parsed.model);
+        this.cachedVerifications.delete(parsed.decoded.body.model);
       }
     }
 
@@ -694,17 +706,11 @@ export abstract class VerifiedInferenceClientBase<
   ): Promise<ParsedSecureRequest> {
     const request = createRequest(input, init);
     const protocol = this.requireSupportedEndpoint(request);
-    const value = await decodeChatRequest({ request });
-    const generic = v.safeParse(ChatCompletionRequestSchema, value);
-    if (!generic.success) {
-      throw invalidInput({
-        field: 'request body',
-        reason: 'unsupported_value',
-        expected: 'a JSON inference request with a string model',
-      });
-    }
-    const model = generic.output.model;
-    return { model, request, protocol };
+    const decoded = await decodeChatRequest(
+      { request },
+      this.e2eeEnabled && this.e2eeVersion === 4,
+    );
+    return { decoded, request, protocol };
   }
 
   private requireSupportedEndpoint(request: Request): CompletionProtocol {
@@ -801,27 +807,43 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
 > {
   private readonly gatewayOptions: NodeInferenceClientOptions;
   protected override readonly supportsGatewayEndpoints = true;
-  private readonly anthropic: Anthropic;
+  readonly responses: InferenceResponses;
+  readonly messages: InferenceMessages;
+  private readonly typesafe: typesafe.TypeSafeClient;
 
-  override async verify(
-    model: string,
-    { forceRefresh = false }: VerifyOptions = {},
-  ): Promise<AttestationVerificationResult> {
-    const session = await this.startVerification(model, forceRefresh);
-    return session.attestationResult;
+  /** Send a TypeSafe decision request and verify its decisionId with verifyResponse(). */
+  systemOne<const Q extends typesafe.Questions>(
+    request: SystemOneParams<Q>,
+    options?: SystemOneRequestOptions,
+  ): typesafe.APIPromise<SystemOneDecision<Q>> {
+    const decision = this.typesafe.systemOne(request, {
+      ...options,
+      retry: { maxRetries: 0 },
+    });
+    const response = decision.asResponse().catch((error: unknown) => {
+      options?.signal?.throwIfAborted();
+      if (
+        error instanceof Error &&
+        (isApiError(error.cause) || isVerificationError(error.cause))
+      ) {
+        throw error.cause;
+      }
+      throw error;
+    });
+    return new typesafe.APIPromise(response, async (response) => {
+      const result = await decision;
+      for (const answer of Object.values(result.answers)) {
+        if (answer.type === 'box' && !('confidence' in answer))
+          Object.assign(answer, { confidence: null });
+      }
+      return {
+        ...result,
+        decisionId: response.headers.get('x-generation-id') as string,
+      };
+    });
   }
 
-  /** Create a Response, then verify its top-level ID with verifyResponse(). */
-  get responses(): InferenceResponses {
-    return this.openai.responses;
-  }
-
-  /** Create a Message; verify its ID after consuming the response or stream. */
-  get messages(): InferenceMessages {
-    return this.anthropic.messages;
-  }
-
-  /** Send a decision request; pass result.decisionId to verifyResponse(). */
+  /** @deprecated Use systemOne() instead. */
   readonly systemone: InferenceSystemOne = {
     create: async (request, options) => {
       const generation = this.responseCacheGeneration;
@@ -845,7 +867,32 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   protected constructor(options: NodeInferenceClientOptions) {
     super(options);
     this.gatewayOptions = options;
-    this.anthropic = new Anthropic({
+    const systemOneUrl = new URL('systemone', this.getBaseUrl());
+    this.typesafe = new typesafe.TypeSafeClient({
+      apiKey: '@nearai/inference-sdk-internal',
+      baseURL: this.getBaseUrl(),
+      defaultModel: '', // Require the caller's model for deployment verification.
+      dangerouslyAllowBrowser: true,
+      compression: false,
+      retry: { maxRetries: 0 },
+      timeout: 120_000,
+      logLevel: 'off',
+      fetch: async (_url, init) => {
+        try {
+          return await this.sendSystemOneRequest(
+            createRequest(systemOneUrl, init),
+            'decision',
+          );
+        } catch (error) {
+          if (isApiError(error) && error.failure.code === 'api.http_status') {
+            return new Response(null, { status: error.failure.details.status });
+          }
+          throw error;
+        }
+      },
+    });
+    this.responses = createOnly(this.openai.responses);
+    const anthropic = new ant.Anthropic({
       apiKey: '@nearai/inference-sdk-internal',
       defaultHeaders: {
         'anthropic-version':
@@ -866,12 +913,17 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
         return this.fetch(new Request(url, request));
       },
     });
+    this.messages = createOnly(anthropic.messages);
   }
 
-  protected override sendSystemOneRequest(request: Request): Promise<Response> {
+  protected override async sendSystemOneRequest(
+    request: Request,
+    mode: 'raw' | 'decision' = 'raw',
+  ): Promise<Response> {
     const generation = this.responseCacheGeneration;
-    return sendSystemOne({
+    const captured = await captureSystemOne({
       request,
+      validateDecision: mode === 'decision',
       encryptionEnabled: this.e2eeEnabled || this.ohttpEnabled,
       headers: this.createCompletionHeaders(request.headers),
       // Official clients use Chat's selected-key routing contract for self-hosted models.
@@ -880,8 +932,9 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
           operation: this.startVerification(model),
           signal: request.signal,
         }),
-      registerResponse: (record) => this.registerResponse(record, generation),
     });
+    this.registerResponse(captured.record, generation);
+    return captured.response;
   }
 
   protected abstract fetchGatewayAttestation(): Promise<FetchedGatewayAttestation>;
@@ -1100,12 +1153,26 @@ export class InferenceClient extends InferenceClientBase {
   }
 }
 
+function createOnly(
+  resource: openai.OpenAI.Chat.Completions,
+): InferenceChatCompletions;
+function createOnly(resource: openai.OpenAI.Responses): InferenceResponses;
+function createOnly(resource: ant.Anthropic.Messages): InferenceMessages;
+function createOnly(resource: {
+  create(body: never, options: { maxRetries: number }): unknown;
+}) {
+  return {
+    create: (body: never, options?: object) =>
+      resource.create(body, { ...options, maxRetries: 0 }),
+  };
+}
+
 function createOpenAiClient({
   baseUrl,
   fetch,
   requestConfiguration,
-}: CreateOpenAiClientParams): OpenAI {
-  return new OpenAI({
+}: CreateOpenAiClientParams): openai.OpenAI {
+  return new openai.OpenAI({
     apiKey: requestConfiguration.apiKey ?? OPENAI_WRAPPER_API_KEY,
     baseURL: baseUrl,
     maxRetries: 0,
@@ -1261,9 +1328,8 @@ function captureCompletionResponse(
       chunks.length = 0;
       if (streaming) {
         frame(new Uint8Array(), true, controller);
-        if (id === undefined) throw invalidCompletionId();
-        if (protocol === 'messages' && !terminal)
-          rejectBody(invalidCompletionId());
+        if (id === undefined || (protocol === 'messages' && !terminal))
+          throw invalidCompletionId();
       } else {
         let jsonId: string;
         try {

@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import OpenAI from 'openai';
+import * as openai from 'openai';
 import nacl from 'tweetnacl';
 import {
   ApiError,
@@ -224,17 +224,17 @@ describe('inference client', () => {
     const inferenceClient = new InferenceClient(
       inferenceClientOptions(gateway),
     );
-    const openai = new OpenAI({
+    const openaiClient = new openai.OpenAI({
       apiKey: directApiKey,
       baseURL: baseUrl,
       fetch: inferenceClient.fetch,
     });
     const [completion, stream] = await Promise.all([
-      openai.chat.completions.create({
+      openaiClient.chat.completions.create({
         model,
         messages: [{ role: 'user', content: 'first' }],
       }),
-      openai.chat.completions.create({
+      openaiClient.chat.completions.create({
         model,
         messages: [{ role: 'user', content: 'second' }],
         stream: true,
@@ -691,14 +691,14 @@ describe('inference client', () => {
       ...inferenceClientOptions(gateway),
       headers: { Authorization: authorization },
     });
-    const openai = new OpenAI({
+    const openaiClient = new openai.OpenAI({
       apiKey: 'unused-placeholder',
       baseURL: baseUrl,
       fetch: inferenceClient.fetch,
       maxRetries: 0,
     });
 
-    const completion = await openai.chat.completions.create({
+    const completion = await openaiClient.chat.completions.create({
       model,
       messages: [{ role: 'user', content: 'hello' }],
     });
@@ -727,21 +727,21 @@ describe('inference client', () => {
         headers: { 'X-API-Key': 'proxy-key' },
         e2ee,
       });
-      const openai = new OpenAI({
+      const openaiClient = new openai.OpenAI({
         apiKey: 'unused-placeholder',
         baseURL: baseUrl,
         fetch: inferenceClient.fetch,
         maxRetries: 0,
       });
 
-      const completion = await openai.chat.completions.create({
+      const completion = await openaiClient.chat.completions.create({
         model,
         messages: [{ role: 'user', content: 'hello' }],
       });
       const verified = await inferenceClient.verifyResponse(completion.id);
 
       expect(verified.id).toBe(completion.id);
-      expect(verified.completionId).toBe(completion.id);
+
       for (const request of requests) {
         expect(request.headers.has('authorization')).toBe(false);
       }
@@ -764,12 +764,12 @@ describe('inference client', () => {
     const inferenceClient = new InferenceClient(
       inferenceClientOptions(gateway),
     );
-    const openai = new OpenAI({
+    const openaiClient = new openai.OpenAI({
       apiKey: directApiKey,
       baseURL: baseUrl,
       fetch: inferenceClient.fetch,
     });
-    const completion = await openai.chat.completions.create({
+    const completion = await openaiClient.chat.completions.create({
       model,
       messages: [{ role: 'user', content: 'hello' }],
     });
@@ -1418,7 +1418,6 @@ describe('inference client', () => {
       throw new Error('Expected model receipt');
     expect(result.models[0].signingPublicKey).toBeUndefined();
     expect(receipt.attestations).toEqual([result.models[1], result.models[3]]);
-    expect(receipt.attestation).toBe(result.models[1]);
   });
 
   test.each(
@@ -1467,7 +1466,7 @@ describe('inference client', () => {
       expect(verified.attestations).toEqual(preflight.models);
       expect(verified.attestations[0]).toBe(preflight.models[0]);
       expect(verified.attestations[1]).toBe(preflight.models[1]);
-      expect(verified.attestation).toBe(preflight.models[0]);
+
       expect(gateway.state.modelAttestationRequests).toBe(1);
     },
   );
@@ -3109,19 +3108,29 @@ describe('native inference retry policy', () => {
         ...inferenceClientOptions(gateway),
         e2ee: false,
       });
+      // Shared per-call options may also come from untyped JavaScript.
+      const options = { timeout: 10_000, maxRetries: 1 };
+      expect(client.responses).not.toHaveProperty('retrieve');
+      expect(client.messages).not.toHaveProperty('countTokens');
       const call =
         endpoint === 'messages'
-          ? client.messages.create({
-              model,
-              messages: [{ role: 'user', content: 'Hello' }],
-              max_tokens: 128,
-            })
-          : endpoint === 'responses'
-            ? client.responses.create({ model, input: 'Hello' })
-            : client.chat.completions.create({
+          ? client.messages.create(
+              {
                 model,
                 messages: [{ role: 'user', content: 'Hello' }],
-              });
+                max_tokens: 128,
+              },
+              options,
+            )
+          : endpoint === 'responses'
+            ? client.responses.create({ model, input: 'Hello' }, options)
+            : client.chat.completions.create(
+                {
+                  model,
+                  messages: [{ role: 'user', content: 'Hello' }],
+                },
+                options,
+              );
       await expect(call).rejects.toMatchObject({ status: 500 });
       expect(inferenceRequests).toBe(1);
     },
@@ -3188,7 +3197,6 @@ describe('ECDSA Chat', () => {
       expect(receipt.signatureKind).toBe(signatureKind);
       if (receipt.signatureKind === 'provider_tee') {
         expect(receipt.attestations).toEqual(preflight.models);
-        expect(receipt.attestation).toBe(preflight.models[0]);
       } else {
         expect(receipt.attestation).toBe(preflight.gateway);
         expect(receipt).not.toHaveProperty('attestations');

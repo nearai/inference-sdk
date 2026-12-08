@@ -37,15 +37,13 @@ async fn systemone_plaintext_key_routing_and_receipts() {
                 headers.insert(k, v.parse().unwrap());
             }
 
-            let mut result = client
-                .systemone_create_with_headers(&systemone_request(), headers)
+            let result = client
+                .system_one_with_headers(&systemone_request(), headers)
                 .await
                 .unwrap();
 
             assert_eq!(result.decision_id, "decision/with % space");
-            assert!(result.data.id.is_none());
-
-            result.data.model = "mutated".into();
+            assert!(!result.answers.is_empty());
 
             let receipt = client.verify_response(&result.decision_id).await.unwrap();
             assert_eq!(
@@ -72,7 +70,7 @@ async fn systemone_preserves_json_images_and_box_receipts() {
         "state": {"canvas": image},
         "questions": {
             "region": {"type": "box", "instructions": ["Locate the rectangle", image]},
-            "present": {"type": "noul", "instructions": "Does the canvas match?", "criteria": {"true": image}}
+            "__proto__": {"type": "noul", "instructions": "Does the canvas match?", "criteria": {"true": image}}
         }
     });
     for (ecdsa, assets) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -82,9 +80,9 @@ async fn systemone_preserves_json_images_and_box_receipts() {
                 json!({"<photo>": {"format": "png", "data_base64": "ZmFrZS1pbWFnZQ=="}});
             expected["state"] = json!({"canvas": ["<photo>", image]});
             expected["questions"]["region"]["instructions"] = json!("Locate <photo> now");
-            expected["questions"]["present"]["criteria"] = json!({"true": "<photo>"});
+            expected["questions"]["__proto__"]["criteria"] = json!({"true": "<photo>"});
         }
-        let request: SystemOneRequest = serde_json::from_value(expected.clone()).unwrap();
+        let request: SystemOneParams = serde_json::from_value(expected.clone()).unwrap();
         let fixture = Fixture {
             ecdsa,
             ..Default::default()
@@ -97,10 +95,10 @@ async fn systemone_preserves_json_images_and_box_receipts() {
             options.signing_algo = SigningAlgo::Ecdsa;
         }
         let client = InferenceClient::with_options(options).unwrap();
-        let mut result = client.systemone_create(&request).await.unwrap();
+        let mut result = client.system_one(&request).await.unwrap();
         let SystemOneAnswer::Box {
             bounds, confidence, ..
-        } = result.data.answers.get_mut("region").unwrap()
+        } = result.answers.get_mut("region").unwrap()
         else {
             panic!("expected box");
         };
@@ -135,7 +133,7 @@ async fn systemone_compressed_responses() {
             })
             .await;
             let client = InferenceClient::with_options(options).unwrap();
-            let result = client.systemone_create(&systemone_request()).await;
+            let result = client.system_one(&systemone_request()).await;
             let receipt = client.verify_response(&result.unwrap().decision_id).await;
             if mode == "tamper" {
                 assert_eq!(receipt.unwrap_err().code(), "signature.payload_mismatch");
@@ -155,9 +153,9 @@ async fn systemone_shares_chat_session() {
 
         for decision in [decision_first, !decision_first] {
             if decision {
-                client.systemone_create(&systemone_request()).await.unwrap();
+                client.system_one(&systemone_request()).await.unwrap();
             } else {
-                client.chat_completions(body()).await.unwrap();
+                client.create_chat_completion(body()).await.unwrap();
             }
         }
 
@@ -175,7 +173,7 @@ async fn systemone_requires_model_public_key_before_send() {
     .await;
     let client = InferenceClient::with_options(options).unwrap();
 
-    assert!(client.systemone_create(&systemone_request()).await.is_err());
+    assert!(client.system_one(&systemone_request()).await.is_err());
     assert_eq!(f.systemone.load(Ordering::SeqCst), 0);
 }
 
@@ -193,7 +191,7 @@ async fn systemone_preserves_structured_legend_numbers_and_receipt_bytes() {
     ] {
         for gateway_only in [false, true] {
             let response = format!(
-                r#" {{"model":"vendor/model","answers":{{"q":{{"type":"score","score":0.5,"confidence":0.75,"probabilities":{{"0":0.5}},"legend":{{"0":{{"value":{number},"nested":[{number},{{"value":{number}}}]}},"1":[{number},{{"value":{number}}}]}}}}}},"usage":{{"input_tokens":1,"output_tokens":1}}}} "#
+                r#" {{"id":"body-id","future":true,"model":"vendor/model","answers":{{"q":{{"type":"score","score":0.5,"confidence":0.75,"probabilities":{{"0":0.5}},"legend":{{"0":{{"value":{number},"nested":[{number},{{"value":{number}}}]}},"1":[{number},{{"value":{number}}}]}}}}}},"usage":{{"input_tokens":1,"output_tokens":1}}}} "#
             );
             let fixture = Fixture {
                 systemone_body: Some(response),
@@ -210,8 +208,17 @@ async fn systemone_preserves_structured_legend_numbers_and_receipt_bytes() {
             let (_server, f, options) = setup(fixture).await;
             let client = InferenceClient::with_options(options).unwrap();
 
-            let result = client.systemone_create(&systemone_request()).await.unwrap();
-            let value = serde_json::to_value(&result.data).unwrap();
+            let mut request = systemone_request();
+            request.questions = [(
+                "q".into(),
+                SystemOneQuestion::Score {
+                    instructions: "Rate this".into(),
+                    criteria: vec!["low".into(), "high".into()],
+                },
+            )]
+            .into();
+            let result = client.system_one(&request).await.unwrap();
+            let value = serde_json::to_value(&result).unwrap();
             let legend = &value["answers"]["q"]["legend"];
             for value in [
                 &legend["0"]["value"],
@@ -224,9 +231,12 @@ async fn systemone_preserves_structured_legend_numbers_and_receipt_bytes() {
                 assert_eq!(value.to_string(), canonical);
             }
 
-            let encoded = serde_json::to_vec(&result.data).unwrap();
+            let encoded = serde_json::to_vec(&result).unwrap();
             let decoded: SystemOneResponse = serde_json::from_slice(&encoded).unwrap();
-            assert_eq!(serde_json::to_value(decoded).unwrap(), value);
+            assert_eq!(
+                serde_json::to_value(decoded.answers).unwrap(),
+                value["answers"]
+            );
 
             client.verify_response(&result.decision_id).await.unwrap();
             assert_eq!(f.systemone.load(Ordering::SeqCst), 1);
@@ -236,24 +246,24 @@ async fn systemone_preserves_structured_legend_numbers_and_receipt_bytes() {
 }
 
 #[tokio::test]
-async fn systemone_rejects_bad_evidence_unsupported_modes_and_stream_before_send() {
-    for mode in 0..4 {
+async fn systemone_rejects_bad_evidence_unsupported_modes_and_empty_questions_before_send() {
+    for mode in ["e2ee", "ohttp", "bad-model", "no-questions"] {
         let (_server, f, mut options) = setup(Fixture {
-            bad_model: mode == 3,
+            bad_model: mode == "bad-model",
             ..Default::default()
         })
         .await;
-        options.e2ee = mode == 0;
-        options.ohttp = mode == 1;
+        options.e2ee = mode == "e2ee";
+        options.ohttp = mode == "ohttp";
         let client = InferenceClient::with_options(options).unwrap();
         let mut request = systemone_request();
-        if mode == 2 {
-            request["stream"] = json!(false);
+        if mode == "no-questions" {
+            request.questions.clear();
         }
 
-        assert!(client.systemone_create(&request).await.is_err());
+        assert!(client.system_one(&request).await.is_err());
         assert_eq!(f.systemone.load(Ordering::SeqCst), 0);
-        if mode < 3 {
+        if mode != "bad-model" {
             assert_eq!(f.gateway.load(Ordering::SeqCst), 0);
         }
     }
@@ -281,6 +291,10 @@ fn systemone_transport_failure_does_not_suggest_replay() {
 
 #[tokio::test]
 async fn systemone_errors_do_not_retry_or_cache_unusable_responses() {
+    let mut vectors: Value =
+        serde_json::from_str(include_str!("../../test-fixtures/systemone-responses.json")).unwrap();
+    let mut wrong_type = vectors["valid"][0].take();
+    wrong_type["answers"] = json!({"__proto__": wrong_type["answers"]["choice"].take()});
     for fixture in [
         Fixture {
             systemone_status: Some(429),
@@ -295,18 +309,35 @@ async fn systemone_errors_do_not_retry_or_cache_unusable_responses() {
             ..Default::default()
         },
         Fixture {
+            systemone_body: Some(json!({"model":"vendor/model","answers":{},"usage":{"input_tokens":1,"output_tokens":1}}).to_string()),
+            ..Default::default()
+        },
+        Fixture {
+            systemone_body: Some(wrong_type.to_string()),
+            ..Default::default()
+        },
+        Fixture {
+            systemone_body: Some("not JSON".into()),
+            ..Default::default()
+        },
+        Fixture {
+            systemone_body: Some(vectors["invalid"]["noul above one"].to_string()),
+            ..Default::default()
+        },
+        Fixture {
             systemone_id: Some(String::new()),
             ..Default::default()
         },
     ] {
+        let malformed = fixture.systemone_body.is_some();
         let (_server, f, options) = setup(fixture).await;
         let client = InferenceClient::with_options(options).unwrap();
 
-        let error = client
-            .systemone_create(&systemone_request())
-            .await
-            .unwrap_err();
+        let error = client.system_one(&systemone_request()).await.unwrap_err();
 
+        if malformed {
+            assert_eq!(error.code(), "api.invalid_response");
+        }
         assert!(
             !error.retryable(),
             "inference failure must not suggest replay: {error}"
@@ -320,6 +351,7 @@ async fn systemone_errors_do_not_retry_or_cache_unusable_responses() {
                 .code(),
             "api.completion_not_found"
         );
+        assert_eq!(f.signatures.load(Ordering::SeqCst), 0);
     }
 }
 
@@ -345,7 +377,7 @@ async fn systemone_rejects_wire_tampering_and_wrong_signers() {
     ] {
         let (_server, _, options) = setup(fixture).await;
         let client = InferenceClient::with_options(options).unwrap();
-        let result = client.systemone_create(&systemone_request()).await.unwrap();
+        let result = client.system_one(&systemone_request()).await.unwrap();
 
         assert!(client.verify_response(&result.decision_id).await.is_err());
     }

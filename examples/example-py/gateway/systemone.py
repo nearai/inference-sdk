@@ -1,12 +1,11 @@
 """System One decisions: verify captured bytes before using the answers."""
 
 import asyncio
-import json
 import os
 from base64 import b64encode
 from pathlib import Path
 
-from nearai_inference_sdk import InferenceClient, SystemOneRequest
+from nearai_inference_sdk import InferenceClient, SystemOneParams
 
 
 async def main() -> None:
@@ -18,7 +17,7 @@ async def main() -> None:
 
     if signing_algo not in ('ed25519', 'ecdsa'):
         raise ValueError('NEARAI_SIGNING_ALGO must be ed25519 or ecdsa')
-    request: SystemOneRequest = {
+    request: SystemOneParams = {
         'model': model,
         'state': {'message': 'I was charged twice for my subscription. Please help.'},
         'questions': {
@@ -61,16 +60,10 @@ async def main() -> None:
             signing_algo=signing_algo,
         ) as client,
     ):
-        result = await client.systemone.create(request)
+        result = await client.system_one(**request)
         verified = await client.verify_response(result.decision_id)
         print(f'Verified {verified.signature_kind} receipt {result.decision_id}.')
-        print(
-            json.dumps(
-                {'answers': result.data['answers'], 'usage': result.data['usage']},
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
+        print(result.model_dump_json(include={'answers', 'usage'}, indent=2))
 
 
 if __name__ == '__main__':

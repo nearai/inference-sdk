@@ -13,22 +13,26 @@ let client = InferenceClient::new(api_key)?;
 ```
 
 Use `InferenceClient::with_options` to configure the client. `base_url()` returns
-the API root. For streaming, pass the API's request builder to `client.send` and
-read SSE events from the returned `InferenceResponse.body`.
+the API root. Use the corresponding `create_*_stream` method for streaming.
+It sets the request's `stream` field to `true`. The returned `ChatCompletionsStream`,
+`ResponsesStream`, or `MessagesStream` yields one `Result<serde_json::Value, InferenceError>`
+per JSON event. SSE comments, Messages pings, and `[DONE]` are skipped.
+
+`CreateChatCompletionParams`, `CreateResponseParams`, and `CreateMessageParams`
+are aliases for `serde_json::Value`. The nonstreaming methods return a JSON value.
 
 ## Chat Completions
 
 `POST /v1/chat/completions`
 
 ```rust
-let completion = client.chat_completions(body).await?;
+let completion = client.create_chat_completion(body).await?;
 let id = completion["id"].as_str().ok_or("missing completion ID")?;
 client.verify_response(id).await?;
 ```
 
-`chat_completions` accepts and returns `serde_json::Value`. Chat supports optional
-E2EE to a verified model key. For streaming, set `"stream": true`,
-build the request with `chat_request`, and take the ID from a completion chunk.
+Chat supports optional E2EE to a verified model key. For streaming, call
+`create_chat_completion_stream` and take the ID from a completion chunk.
 [Chat example](../../examples/example-rs/src/gateway/chat_completions.rs)
 
 ## Responses
@@ -42,7 +46,7 @@ client.verify_response(id).await?;
 ```
 
 Creates a stateless OpenAI Response with a Gateway receipt. The body takes
-`model` and `input`. For streaming, set `"stream": true`, use `response_request`,
+`model` and `input`. For streaming, use `create_response_stream`
 and take `response.id` from a response lifecycle event. Keep `e2ee` off.
 OHTTP is available. [Responses example](../../examples/example-rs/src/gateway/responses.rs)
 
@@ -57,8 +61,8 @@ client.verify_response(id).await?;
 ```
 
 Creates an Anthropic Message with a Gateway receipt. The body takes `model`,
-`messages`, and `max_tokens`. For streaming, set `"stream": true`, use
-`message_request`, and take `message.id` from the `message_start` event. Keep
+`messages`, and `max_tokens`. For streaming, use
+`create_message_stream` and take `message.id` from the `message_start` event. Keep
 `e2ee` off. OHTTP is available. [Messages example](../../examples/example-rs/src/gateway/messages.rs)
 
 ## System One
@@ -66,16 +70,32 @@ Creates an Anthropic Message with a Gateway receipt. The body takes `model`,
 `POST /v1/systemone`
 
 ```rust
-let decision = client.systemone_create(&request).await?;
+let request = SystemOneParams {
+    model, state: "I was charged twice.".into(), assets: None,
+    questions: [("team".into(), SystemOneQuestion::Choice {
+        instructions: "Which team should handle this?".into(),
+        criteria: [("billing".into(), None), ("support".into(), None)].into(),
+    })].into(),
+};
+let decision = client.system_one(&request).await?;
 client.verify_response(&decision.decision_id).await?;
+if let Some(SystemOneAnswer::Choice { choice, .. }) = decision.answers.get("team") {
+    println!("{choice}");
+}
 ```
 
-Returns structured answers in `decision.data.answers`. Use `decision_id` from
+Returns structured answers in `decision.answers`. Use `decision_id` from
 the `X-Generation-Id` response header for verification. Requests use nonstreaming
-JSON with `e2ee` and `ohttp` off. `SystemOneRequest` accepts `model`, `state`,
+JSON with `e2ee` and `ohttp` off. `SystemOneParams` accepts `model`, `state`,
 named `noul`, `choice`, `score`, or `box` questions, and optional image `assets`.
-Use `systemone_create_with_headers` for per-call headers.
+Use `system_one_with_headers` for per-call headers.
 [Request and answer types](../src/systemone.rs) · [System One example](../../examples/example-rs/src/gateway/systemone.rs)
+
+Each question requires `instructions` containing a string, JSON object, or array.
+
+Each requested question must have an answer of the corresponding type before
+the native client retains a receipt. The response types ignore unknown fields.
+Receipt verification uses the original response bytes.
 
 ## Client options
 
@@ -107,7 +127,8 @@ refresh the model's cached reports.
 
 **After inference.** `client.verify_response(id).await?` verifies the signature
 over the original request and response bytes. Read JSON responses before verification.
-For streams, you can verify as soon as the terminal event arrives. Chat ends with
+With the high-level stream methods, verify after iteration finishes, or as soon as
+Messages or Responses yields its terminal JSON event. On the wire, Chat ends with
 `[DONE]`, Messages with `message_stop`, and Responses with `response.completed`,
 `response.incomplete`, `response.failed`, or `[DONE]`. Chat and Responses also
 accept EOF after a valid response ID. The signature covers any trailing bytes.
@@ -127,7 +148,7 @@ for evidence and signature lookups.
 
 1. `fetch_model_metadata` reports attestation support. `fetch_gateway_attestation` returns `attestation` and `client_binding`. `fetch_model_attestations` returns `attestations` and `client_binding` and accepts optional algorithm and signing-address filters.
 2. Pass each report and its matching `client_binding` to `verify_gateway_attestation` or `verify_model_attestation`. Verified evidence includes the signer, TCB status, and measured deployment.
-3. After inference, use `fetch_completion_signature` to retrieve the receipt. For `ProviderTee`, `find_model_attestations_for_signature` selects verified reports with the same signing algorithm and address. The singular `find_model_attestation_for_signature` returns the first match.
+3. After inference, use `fetch_completion_signature` to retrieve the receipt. For `ProviderTee`, `find_model_attestations_for_signature` selects verified reports with the same signing algorithm and address. The deprecated `find_model_attestation_for_signature` returns the first match.
 4. Use `verify_model_response` or `verify_gateway_response` with the request bytes, response bytes, signature, and corresponding verified attestation. Both return `Result<(), VerificationError>`. For E2EE, supply the encrypted wire bytes.
 
 Signature lookup requires a bearer credential with access to the completion.
@@ -138,6 +159,7 @@ The default transport rejects redirects for metadata, attestation, and signature
 
 Pass the model endpoint to `DirectInferenceClient::new` to send Chat Completions directly.
 Call `verify_response(id)` with the completion ID to verify a response.
+Supply an explicit model URL with either constructor. `verify` returns the serving report and verified model reports. `verify_response` returns a `VerifiedDirectCompletionResult` with matching reports in `attestations`.
 For standalone verification, use `DirectAttestationClient`, `verify_direct_model_attestations`, and `verify_direct_model_response`.
 [Direct usage and examples](./verification-guide.md#experimental-direct-endpoints)
 

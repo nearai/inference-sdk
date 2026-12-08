@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import OpenAI from 'openai';
+import * as openai from 'openai';
 import { ApiError, DirectInferenceClient, InferenceClient } from '../src';
 import { createEcdsaGateway } from './ecdsa-gateway-fixtures';
 import { tlsFingerprint } from './fixtures';
@@ -143,7 +143,7 @@ describe('Responses API', () => {
       signingAlgo: 'ed25519',
     });
     const responses = external
-      ? new OpenAI({
+      ? new openai.OpenAI({
           apiKey: 'external',
           baseURL: baseUrl,
           fetch: client.fetch,

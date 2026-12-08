@@ -150,13 +150,13 @@ func TestStandaloneManagerEvidenceResultsAreIndependent(t *testing.T) {
 	if !reflect.DeepEqual(result.Attestations[0], baseline) {
 		t.Error("serving result changed the attestation list")
 	}
-	selected, err := FindModelAttestationForSignature(result.Attestations, CompletionSignature{
+	selected, err := FindModelAttestationsForSignature(result.Attestations, CompletionSignature{
 		Kind: "provider_tee", Signer: result.Attestations[0].Signer,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mutateManagerEvidence(selected.Deployment.ComposeManager, "changed selected result")
+	mutateManagerEvidence(selected[0].Deployment.ComposeManager, "changed selected result")
 	if !reflect.DeepEqual(result.Attestations[0], baseline) {
 		t.Error("selected result changed the input attestation list")
 	}
@@ -254,7 +254,7 @@ func TestDirectManagerEvidenceOnlyComesFromEnvelope(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	result, e := client.FetchModelAttestations(context.Background(), "test", FetchOptions{})
+	result, e := client.FetchModelAttestations(context.Background(), FetchOptions{})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -292,7 +292,7 @@ func TestDirectDiscardsMalformedNestedManagerEvidenceBeforeDecoding(t *testing.T
 				if err != nil {
 					t.Fatal(err)
 				}
-				result, err := client.FetchModelAttestations(context.Background(), "test", FetchOptions{})
+				result, err := client.FetchModelAttestations(context.Background(), FetchOptions{})
 				if envelope == "invalid" {
 					requireCode(t, err, "api.invalid_response")
 					return

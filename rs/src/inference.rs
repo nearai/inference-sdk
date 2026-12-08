@@ -6,6 +6,7 @@ use crate::{
 };
 use futures_util::{
     future::{try_join_all, BoxFuture, Shared, WeakShared},
+    stream::BoxStream,
     FutureExt, Stream, StreamExt,
 };
 use reqwest::{
@@ -14,14 +15,21 @@ use reqwest::{
 };
 use serde_json::Value;
 use std::{
-    collections::HashMap,
-    pin::Pin,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex as StdMutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Mutex;
 
-pub type ByteStream = Pin<Box<dyn Stream<Item = Result<bytes::Bytes, InferenceError>> + Send>>;
+pub type CreateChatCompletionParams = Value;
+pub type CreateResponseParams = Value;
+pub type CreateMessageParams = Value;
+
+pub type ChatCompletionsStream = BoxStream<'static, Result<Value, InferenceError>>;
+pub type ResponsesStream = BoxStream<'static, Result<Value, InferenceError>>;
+pub type MessagesStream = BoxStream<'static, Result<Value, InferenceError>>;
+
+pub type ByteStream = BoxStream<'static, Result<bytes::Bytes, InferenceError>>;
 /// Read a stream through its terminal event or EOF before verifying the receipt.
 pub struct InferenceResponse {
     pub status: StatusCode,
@@ -29,6 +37,14 @@ pub struct InferenceResponse {
     pub body: ByteStream,
 }
 impl InferenceResponse {
+    fn has_media_type(&self, expected: &str) -> bool {
+        self.headers
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(';').next())
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case(expected))
+    }
+
     pub async fn bytes(mut self) -> Result<Vec<u8>, InferenceError> {
         let mut bytes = Vec::new();
         while let Some(chunk) = self.body.next().await {
@@ -133,13 +149,11 @@ pub enum VerifiedCompletionAttestation {
 pub struct VerifiedCompletionResult {
     pub id: String,
     pub signature: CompletionSignature,
-    /// Gateway or Direct evidence, or the deprecated single-model representative.
-    /// For model receipts from a Gateway client, use [`Self::attestations`].
-    /// Gateway-signed receipts and Direct clients continue to use this field.
+    /// Gateway evidence or the deprecated single-model representative.
+    /// For model receipts, use [`Self::attestations`].
     pub attestation: VerifiedCompletionAttestation,
     /// Every verified Gateway model report sharing this response's signer.
-    /// Empty for Gateway-signed receipts and Direct clients, whose reports remain
-    /// in `VerifiedCompletionAttestation::Direct`.
+    /// Empty for Gateway-signed receipts.
     pub attestations: Vec<VerifiedModelAttestation>,
 }
 impl VerifiedCompletionResult {
@@ -167,7 +181,7 @@ impl EvidenceApi {
 pub(crate) struct Session {
     pub gateway: Option<VerifiedGatewayAttestation>,
     pub models: Vec<VerifiedModelAttestation>,
-    pub selected: Option<VerifiedModelAttestation>,
+    pub selected_index: Option<usize>,
     pub direct: Option<crate::direct::DirectAttestationVerificationResult>,
     pub verified_at: u64,
     pub client: reqwest::Client,
@@ -175,8 +189,16 @@ pub(crate) struct Session {
     pub ohttp: Option<crate::OhttpClient>,
 }
 impl Session {
+    fn selected_model(&self) -> Option<&VerifiedModelAttestation> {
+        let index = self.selected_index?;
+        match &self.direct {
+            Some(direct) => direct.attestations.get(index).map(|a| &a.attestation),
+            None => self.models.get(index),
+        }
+    }
+
     fn model_key(&self) -> Option<E2eeModelKey> {
-        self.selected.as_ref().and_then(|m| {
+        self.selected_model().and_then(|m| {
             m.signing_public_key.as_ref().map(|key| E2eeModelKey {
                 signing_algo: m.evidence.signer.signing_algo,
                 public_key: key.clone(),
@@ -192,12 +214,12 @@ struct Record {
     state: StdMutex<RecordState>,
 }
 struct RecordState {
-    captured: Option<CapturedResponse>,
+    captured: Option<Arc<CapturedResponse>>,
     verification: Option<ReceiptFuture>,
 }
 struct CapturedResponse {
-    request: Arc<[u8]>,
-    response: Arc<[u8]>,
+    request: Vec<u8>,
+    response: bytes::Bytes,
     session: Arc<Session>,
     gateway_only: bool,
 }
@@ -217,6 +239,91 @@ struct Inner {
 pub struct InferenceClient {
     inner: Arc<Inner>,
 }
+struct ResponseCapture {
+    owner: InferenceClient,
+    mode: crate::sse::SseMode,
+    session: Arc<Session>,
+    enc_ctx: Option<crate::e2ee::ResponseContext>,
+    request_body: Vec<u8>,
+    generation: u64,
+}
+
+impl ResponseCapture {
+    async fn register(self, id: String, wire: bytes::Bytes) -> Result<(), InferenceError> {
+        self.owner
+            .register(
+                id,
+                self.request_body,
+                wire,
+                self.session,
+                self.mode != crate::sse::SseMode::Chat,
+                self.generation,
+            )
+            .await
+    }
+
+    fn records<T: crate::sse::SseOutput + Send>(
+        self,
+        mut source: ByteStream,
+    ) -> impl Stream<Item = Result<T, InferenceError>> + Send {
+        async_stream::try_stream! {
+            let mut wire = Vec::new();
+            let mut decoder = crate::sse::SseDecoder::default();
+            let mut events = crate::sse::SseStream::new(self.mode);
+            let is_v4 = self.enc_ctx.as_ref().is_some_and(|c| c.v4.is_some());
+            let mut terminal = None;
+            loop {
+                let chunk = source.next().await.transpose()?;
+                let eof = chunk.is_none();
+                let bytes = chunk.as_deref().unwrap_or_default();
+                wire.extend_from_slice(bytes);
+                if is_v4 || !events.is_terminal() {
+                    for record in decoder.push(bytes, eof) {
+                        let output = events.transform::<T>(record, self.enc_ctx.as_ref())?;
+                        if !is_v4 && events.is_terminal() {
+                            terminal = output;
+                            break;
+                        }
+                        if let Some(item) = output {
+                            yield item;
+                        }
+                    }
+                }
+                if eof { break; }
+            }
+            if is_v4 && events.is_terminal() {
+                terminal = T::control(b"data: [DONE]\n\n".to_vec());
+            }
+            let id = events.finish(is_v4)?;
+            self.register(id, wire.into()).await?;
+            if let Some(item) = terminal { yield item; }
+        }
+    }
+
+    async fn read_json(
+        self,
+        mut source: ByteStream,
+    ) -> Result<(bytes::Bytes, Value), InferenceError> {
+        let mut wire = Vec::new();
+        while let Some(chunk) = source.next().await {
+            wire.extend_from_slice(&chunk?);
+        }
+        let mut value: Value = serde_json::from_slice(&wire).map_err(|_| invalid_response())?;
+        if let Some(ctx) = self.enc_ctx.as_ref() {
+            decrypt_response_ctx(&mut value, ctx, false)?;
+        }
+        let id = value
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(invalid_response)?
+            .to_owned();
+        let wire = bytes::Bytes::from(wire);
+        self.register(id, wire.clone()).await?;
+        Ok((wire, value))
+    }
+}
+
 impl InferenceClient {
     pub fn new(api_key: impl Into<Option<String>>) -> Result<Self, InferenceError> {
         Self::with_options(InferenceClientOptions {
@@ -294,7 +401,7 @@ impl InferenceClient {
         self.session_with_options(model, VerifyOptions::default())
             .await
     }
-    async fn session_with_options(
+    pub(crate) async fn session_with_options(
         &self,
         model: &str,
         verify_options: VerifyOptions,
@@ -355,7 +462,34 @@ impl InferenceClient {
         }
         result
     }
+    /// Send a decision request and return its answers and receipt ID.
+    pub async fn system_one(
+        &self,
+        request: &crate::SystemOneParams,
+    ) -> Result<crate::SystemOneDecision, InferenceError> {
+        self.system_one_with_headers(request, HeaderMap::new())
+            .await
+    }
+    pub async fn system_one_with_headers(
+        &self,
+        request: &crate::SystemOneParams,
+        headers: HeaderMap,
+    ) -> Result<crate::SystemOneDecision, InferenceError> {
+        let body = self.system_one_body(request)?;
+        let (data, decision_id) = self
+            .send_system_one(&request.model, body, headers, Some(&request.questions))
+            .await?;
+        Ok(crate::SystemOneDecision {
+            model: data.model,
+            answers: data.answers,
+            usage: data.usage,
+            decision_id,
+        })
+    }
+
     /// Send one plaintext System One decision and retain exact bytes for verify_response.
+    #[allow(deprecated)]
+    #[deprecated(note = "use InferenceClient::system_one instead")]
     pub async fn systemone_create<T: serde::Serialize>(
         &self,
         request: &T,
@@ -363,18 +497,14 @@ impl InferenceClient {
         self.systemone_create_with_headers(request, HeaderMap::new())
             .await
     }
+    #[allow(deprecated)]
+    #[deprecated(note = "use InferenceClient::system_one_with_headers instead")]
     pub async fn systemone_create_with_headers<T: serde::Serialize>(
         &self,
         request: &T,
         headers: HeaderMap,
     ) -> Result<crate::SystemOneResult, InferenceError> {
-        let generation = self.inner.state.lock().await.response_generation;
-        let options = &self.inner.options;
-        if self.inner.direct || options.e2ee || options.ohttp {
-            return Err(input("systemone", "requires a plaintext Gateway client").into());
-        }
-        let body =
-            serde_json::to_vec(request).map_err(|_| input("systemone", "expected JSON request"))?;
+        let body = self.system_one_body(request)?;
         let value: Value = serde_json::from_slice(&body)
             .map_err(|_| input("systemone", "expected JSON object"))?;
         if !value.is_object() || value.get("stream").is_some() {
@@ -383,8 +513,34 @@ impl InferenceClient {
         let model = value
             .get("model")
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
             .ok_or_else(|| input("model", "missing model"))?;
+        let (data, decision_id) = self.send_system_one(model, body, headers, None).await?;
+        Ok(crate::SystemOneResult { data, decision_id })
+    }
+
+    fn system_one_body(&self, request: &impl serde::Serialize) -> Result<Vec<u8>, ApiError> {
+        let options = &self.inner.options;
+        if self.inner.direct || options.e2ee || options.ohttp {
+            return Err(input("systemone", "requires a plaintext Gateway client"));
+        }
+        serde_json::to_vec(request).map_err(|_| input("systemone", "expected JSON request"))
+    }
+
+    async fn send_system_one(
+        &self,
+        model: &str,
+        body: Vec<u8>,
+        headers: HeaderMap,
+        questions: Option<&BTreeMap<String, SystemOneQuestion>>,
+    ) -> Result<(crate::SystemOneResponse, String), InferenceError> {
+        let generation = self.inner.state.lock().await.response_generation;
+        let options = &self.inner.options;
+        if model.is_empty() {
+            return Err(input("model", "missing model").into());
+        }
+        if questions.is_some_and(BTreeMap::is_empty) {
+            return Err(input("systemone.questions", "expected named questions").into());
+        }
         let mut owned = options.headers.clone();
         owned.extend(headers);
         for name in ["authorization", "api-key"] {
@@ -459,17 +615,139 @@ impl InferenceClient {
             bytes.extend_from_slice(&chunk);
         }
         let data = crate::systemone::decode_response(&bytes)?;
-        self.register(decision_id.clone(), body, bytes, session, false, generation)
-            .await?;
-        Ok(crate::SystemOneResult { data, decision_id })
-    }
-    /// OpenAI-compatible JSON Chat request. Use `send` for a byte-stream response.
-    pub async fn chat_completions(&self, body: Value) -> Result<Value, InferenceError> {
-        if body.get("stream") == Some(&Value::Bool(true)) {
-            return Err(input("stream", "use send for streaming Chat").into());
+        if let Some(questions) = questions {
+            for (name, question) in questions {
+                if !data
+                    .answers
+                    .get(name)
+                    .is_some_and(|answer| answer.matches(question))
+                {
+                    return Err(ApiError::InvalidResponse {
+                        path: "systemone.answers".into(),
+                        expected: "an answer of the requested type for each question".into(),
+                        actual: "missing or mismatched answer".into(),
+                    }
+                    .into());
+                }
+            }
         }
-        let request = self.chat_request(body)?;
-        let response = self.send(request).await?;
+        self.register(
+            decision_id.clone(),
+            body,
+            bytes.into(),
+            session,
+            false,
+            generation,
+        )
+        .await?;
+        Ok((data, decision_id))
+    }
+    /// OpenAI-compatible JSON Chat request.
+    #[deprecated(note = "use create_chat_completion instead")]
+    pub async fn chat_completions(&self, body: Value) -> Result<Value, InferenceError> {
+        self.create_json("chat/completions", body).await
+    }
+
+    pub async fn create_chat_completion(
+        &self,
+        body: CreateChatCompletionParams,
+    ) -> Result<Value, InferenceError> {
+        self.create_json("chat/completions", body).await
+    }
+
+    /// Stream decoded Chat completion chunks.
+    pub async fn create_chat_completion_stream(
+        &self,
+        body: CreateChatCompletionParams,
+    ) -> Result<ChatCompletionsStream, InferenceError> {
+        self.create_stream("chat/completions", body).await
+    }
+
+    pub fn chat_request(
+        &self,
+        body: CreateChatCompletionParams,
+    ) -> Result<reqwest::Request, InferenceError> {
+        self.json_request("chat/completions", body)
+    }
+
+    pub async fn create_response(
+        &self,
+        body: CreateResponseParams,
+    ) -> Result<Value, InferenceError> {
+        self.create_json("responses", body).await
+    }
+
+    /// Stream decoded Responses events.
+    pub async fn create_response_stream(
+        &self,
+        body: CreateResponseParams,
+    ) -> Result<ResponsesStream, InferenceError> {
+        self.create_stream("responses", body).await
+    }
+
+    pub fn response_request(
+        &self,
+        body: CreateResponseParams,
+    ) -> Result<reqwest::Request, InferenceError> {
+        self.json_request("responses", body)
+    }
+
+    pub async fn create_message(&self, body: CreateMessageParams) -> Result<Value, InferenceError> {
+        self.create_json("messages", body).await
+    }
+
+    /// Stream decoded Messages events.
+    pub async fn create_message_stream(
+        &self,
+        body: CreateMessageParams,
+    ) -> Result<MessagesStream, InferenceError> {
+        self.create_stream("messages", body).await
+    }
+
+    pub fn message_request(
+        &self,
+        body: CreateMessageParams,
+    ) -> Result<reqwest::Request, InferenceError> {
+        self.json_request("messages", body)
+    }
+
+    pub(crate) async fn create_json(
+        &self,
+        path: &str,
+        body: Value,
+    ) -> Result<Value, InferenceError> {
+        if body.get("stream") == Some(&Value::Bool(true)) {
+            return Err(input("stream", "use the streaming creation method").into());
+        }
+        let (response, capture) = self.send_creation(path, body).await?;
+        if response.has_media_type("text/event-stream") {
+            return Err(invalid_response().into());
+        }
+        let (_, json) = capture.read_json(response.body).await?;
+        Ok(json)
+    }
+
+    async fn create_stream(
+        &self,
+        path: &str,
+        mut body: Value,
+    ) -> Result<BoxStream<'static, Result<Value, InferenceError>>, InferenceError> {
+        body.as_object_mut()
+            .ok_or_else(|| input("body", "expected a JSON object"))?
+            .insert("stream".into(), Value::Bool(true));
+        let (response, capture) = self.send_creation(path, body).await?;
+        if !response.has_media_type("text/event-stream") {
+            return Err(invalid_response().into());
+        }
+        Ok(Box::pin(capture.records(response.body)))
+    }
+
+    async fn send_creation(
+        &self,
+        path: &str,
+        body: Value,
+    ) -> Result<(InferenceResponse, ResponseCapture), InferenceError> {
+        let (response, capture) = self.exchange(self.json_request(path, body)?).await?;
         if !response.status.is_success() {
             let status = response.status;
             if self.inner.options.ephemeral_model_key
@@ -485,51 +763,9 @@ impl InferenceClient {
             }
             .into());
         }
-        response.json().await
+        Ok((response, capture))
     }
-    pub fn chat_request(&self, body: Value) -> Result<reqwest::Request, InferenceError> {
-        self.json_request("chat/completions", body)
-    }
-    /// Create a Gateway Response and retain its bytes for `verify_response`.
-    /// Use `response_request` and `send` for streaming responses.
-    pub async fn create_response(&self, body: Value) -> Result<Value, InferenceError> {
-        if body.get("stream") == Some(&Value::Bool(true)) {
-            return Err(input("stream", "use send for streaming Responses").into());
-        }
-        let response = self.send(self.response_request(body)?).await?;
-        if !response.status.is_success() {
-            return Err(ApiError::HttpStatus {
-                resource: ApiResource::Completion,
-                status: response.status.as_u16(),
-            }
-            .into());
-        }
-        response.json().await
-    }
-    /// Build a Responses creation request. `send` performs preflight and capture.
-    pub fn response_request(&self, body: Value) -> Result<reqwest::Request, InferenceError> {
-        self.json_request("responses", body)
-    }
-    /// Create an Anthropic Message and retain its bytes for `verify_response`.
-    /// Use `message_request` and `send` for streaming events.
-    pub async fn create_message(&self, body: Value) -> Result<Value, InferenceError> {
-        if body.get("stream") == Some(&Value::Bool(true)) {
-            return Err(input("stream", "use send for streaming Messages").into());
-        }
-        let response = self.send(self.message_request(body)?).await?;
-        if !response.status.is_success() {
-            return Err(ApiError::HttpStatus {
-                resource: ApiResource::Completion,
-                status: response.status.as_u16(),
-            }
-            .into());
-        }
-        response.json().await
-    }
-    /// Build a Messages creation request. `send` performs preflight and capture.
-    pub fn message_request(&self, body: Value) -> Result<reqwest::Request, InferenceError> {
-        self.json_request("messages", body)
-    }
+
     fn json_request(&self, path: &str, body: Value) -> Result<reqwest::Request, InferenceError> {
         let url = crate::cloud_api::parse_base_url(self.base_url())?
             .join(path)
@@ -545,8 +781,31 @@ impl InferenceClient {
     /// is always supplied by this client, including evidence and signature calls.
     pub async fn send(
         &self,
-        mut request: reqwest::Request,
+        request: reqwest::Request,
     ) -> Result<InferenceResponse, InferenceError> {
+        let (mut response, capture) = self.exchange(request).await?;
+        if response.status.is_success() {
+            response.body = if response.has_media_type("text/event-stream") {
+                Box::pin(capture.records(response.body))
+            } else {
+                let encrypted = capture.enc_ctx.is_some();
+                Box::pin(futures_util::stream::once(async move {
+                    let (wire, value) = capture.read_json(response.body).await?;
+                    Ok(if encrypted {
+                        value.to_string().into()
+                    } else {
+                        wire
+                    })
+                }))
+            };
+        }
+        Ok(response)
+    }
+
+    async fn exchange(
+        &self,
+        mut request: reqwest::Request,
+    ) -> Result<(InferenceResponse, ResponseCapture), InferenceError> {
         let generation = self.inner.state.lock().await.response_generation;
         let mut actual = request.url().clone();
         actual.set_query(None);
@@ -641,7 +900,7 @@ impl InferenceClient {
             .and_then(reqwest::Body::as_bytes)
             .ok_or_else(|| input("body", "buffered body required"))?
             .to_vec();
-        let response = if let Some(ohttp) = &session.ohttp {
+        let mut response = if let Some(ohttp) = &session.ohttp {
             ohttp.send(request).await?
         } else {
             let response = session
@@ -662,149 +921,80 @@ impl InferenceClient {
                 body,
             }
         };
-        if !response.status.is_success() {
-            if options.ephemeral_model_key && response.status == StatusCode::CONFLICT {
-                let status = response.status;
-                let headers = response.headers.clone();
-                let body = bytes::Bytes::from(response.bytes().await?);
-                if is_stale_model_key(&body) {
-                    let mut state = self.inner.state.lock().await;
-                    if state
-                        .sessions
-                        .get(model)
-                        .is_some_and(|(_, cached)| Arc::ptr_eq(cached, &session))
-                    {
-                        state.sessions.remove(model);
-                    }
-                }
+        if options.ephemeral_model_key && response.status == StatusCode::CONFLICT {
+            let status = response.status;
+            let headers = response.headers.clone();
+            let body = bytes::Bytes::from(response.bytes().await?);
 
-                return Ok(InferenceResponse {
-                    status,
-                    headers,
-                    body: Box::pin(futures_util::stream::once(async move { Ok(body) })),
-                });
+            if is_stale_model_key(&body) {
+                let mut state = self.inner.state.lock().await;
+                if state
+                    .sessions
+                    .get(model)
+                    .is_some_and(|(_, cached)| Arc::ptr_eq(cached, &session))
+                {
+                    state.sessions.remove(model);
+                }
             }
-            return Ok(response);
-        }
-        let media_type = response
-            .headers
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| {
-                s.split(';')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .to_ascii_lowercase()
-            });
-        let streaming = media_type.as_deref() == Some("text/event-stream");
-        let mut headers = response.headers;
-        for name in [
-            "content-length",
-            "content-encoding",
-            "etag",
-            "content-md5",
-            "digest",
-            "content-digest",
-            "repr-digest",
-            "last-modified",
-        ] {
-            headers.remove(name);
-        }
-        let mut source = response.body;
-        if let Some(v4_ctx) = enc_ctx.as_ref().and_then(|c| c.v4.as_ref()) {
-            let valid_ct = if v4_ctx.outer_stream {
-                streaming
-            } else {
-                !streaming && media_type.as_deref() == Some("application/json")
+
+            response = InferenceResponse {
+                status,
+                headers,
+                body: Box::pin(futures_util::stream::once(async move { Ok(body) })),
             };
-            if !valid_ct {
-                return Err(crate::errors::protocol(
-                    "e2ee.decryption_failed",
-                    "response content type does not match request stream mode",
-                )
-                .into());
-            }
         }
-        let owner = self.clone();
-        let stream = async_stream::try_stream! {
-            let mut wire = Vec::new();
-            let mut decoder = crate::sse::SseDecoder::default();
-            let mode = if responses {
-                crate::sse::SseMode::Responses
-            } else if messages {
-                crate::sse::SseMode::Messages
-            } else {
-                crate::sse::SseMode::Chat
-            };
-            let mut events = crate::sse::SseStream::new(mode);
-            if streaming {
-                let is_v4 = enc_ctx.as_ref().is_some_and(|c| c.v4.is_some());
-                let mut terminal = None;
-                loop {
-                    let chunk = source.next().await.transpose()?;
-                    let eof = chunk.is_none();
-                    let bytes = chunk.as_deref().unwrap_or_default();
-                    wire.extend_from_slice(bytes);
-                    if terminal.is_none() {
-                        for record in decoder.push(bytes, eof) {
-                            let record = events.transform(record, enc_ctx.as_ref())?;
-                            if record.is_empty() {
-                                continue;
-                            }
-                            if events.is_terminal() {
-                                terminal = Some(record);
-                                break;
-                            }
-                            yield bytes::Bytes::from(record);
-                        }
-                    }
-                    if eof {
-                        break;
-                    }
-                }
-                if is_v4 && events.is_terminal() {
-                    terminal = Some(b"data: [DONE]\n\n".to_vec());
-                }
-                let id = events.finish(is_v4)?;
-                owner.register(id, request_body, wire, session, gateway_only, generation).await?;
-                if let Some(record) = terminal {
-                    yield bytes::Bytes::from(record);
-                }
-            } else {
-                while let Some(chunk) = source.next().await {
-                    wire.extend_from_slice(&chunk?);
-                }
-                let mut value: Value = serde_json::from_slice(&wire).map_err(|_| invalid_response())?;
-                if let Some(ctx) = enc_ctx.as_ref() {
-                    decrypt_response_ctx(&mut value, ctx, false)?;
-                }
-                let id = value
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(invalid_response)?
-                    .to_owned();
-                let body = if enc_ctx.is_some() {
-                    value.to_string().into_bytes()
-                } else {
-                    wire.clone()
-                };
-                owner.register(id, request_body, wire, session, gateway_only, generation).await?;
-                yield bytes::Bytes::from(body);
-            }
+
+        let mode = if responses {
+            crate::sse::SseMode::Responses
+        } else if messages {
+            crate::sse::SseMode::Messages
+        } else {
+            crate::sse::SseMode::Chat
         };
-        Ok(InferenceResponse {
-            status: response.status,
-            headers,
-            body: Box::pin(stream),
-        })
+        let capture = ResponseCapture {
+            owner: self.clone(),
+            mode,
+            session,
+            enc_ctx,
+            request_body,
+            generation,
+        };
+        if response.status.is_success() {
+            if let Some(v4_ctx) = capture.enc_ctx.as_ref().and_then(|c| c.v4.as_ref()) {
+                let expected = if v4_ctx.outer_stream {
+                    "text/event-stream"
+                } else {
+                    "application/json"
+                };
+                if !response.has_media_type(expected) {
+                    return Err(crate::errors::protocol(
+                        "e2ee.decryption_failed",
+                        "response content type does not match request stream mode",
+                    )
+                    .into());
+                }
+            }
+            let headers = &mut response.headers;
+            for name in [
+                "content-length",
+                "content-encoding",
+                "etag",
+                "content-md5",
+                "digest",
+                "content-digest",
+                "repr-digest",
+                "last-modified",
+            ] {
+                headers.remove(name);
+            }
+        }
+        Ok((response, capture))
     }
     pub(crate) async fn register(
         &self,
         id: String,
         request: Vec<u8>,
-        response: Vec<u8>,
+        response: bytes::Bytes,
         session: Arc<Session>,
         gateway_only: bool,
         generation: u64,
@@ -829,12 +1019,12 @@ impl InferenceClient {
             Arc::new(Record {
                 finished: Instant::now(),
                 state: StdMutex::new(RecordState {
-                    captured: Some(CapturedResponse {
-                        request: request.into(),
-                        response: response.into(),
+                    captured: Some(Arc::new(CapturedResponse {
+                        request,
+                        response,
                         session,
                         gateway_only,
-                    }),
+                    })),
                     verification: None,
                 }),
             }),
@@ -859,22 +1049,22 @@ impl InferenceClient {
         let future = {
             let mut state = record.state.lock().expect("response record mutex poisoned");
             if state.verification.is_none() {
-                let captured = state.captured.as_ref().expect("unverified response bytes");
-                // Do not capture Record itself: the cached future must not form an Arc cycle.
-                let request = captured.request.clone();
-                let response = captured.response.clone();
-                let session = captured.session.clone();
-                let gateway_only = captured.gateway_only;
+                // Capture only the evidence to avoid a cycle with the cached future.
+                let captured =
+                    Arc::clone(state.captured.as_ref().expect("unverified response bytes"));
                 let id = id.to_owned();
                 let algo = self.inner.options.signing_algo;
                 let ephemeral = self.inner.options.ephemeral_model_key;
                 state.verification = Some(
                     async move {
+                        let session = &captured.session;
                         let signature = session.api.signature(&id, algo).await?;
                         if signature.signer.signing_algo != algo {
                             return Err(VerificationError::SignatureSignerMismatch.into());
                         }
-                        if gateway_only && signature.kind != CompletionSignatureKind::Gateway {
+                        if captured.gateway_only
+                            && signature.kind != CompletionSignatureKind::Gateway
+                        {
                             return Err(VerificationError::SignatureKindMismatch {
                                 expected: CompletionSignatureKind::Gateway,
                                 actual: signature.kind,
@@ -897,19 +1087,24 @@ impl InferenceClient {
                                         actual: signature.kind,
                                     },
                                 )?;
-                                verify_gateway_response(&request, &response, &signature, gateway)?;
+                                verify_gateway_response(
+                                    &captured.request,
+                                    &captured.response,
+                                    &signature,
+                                    gateway,
+                                )?;
                                 VerifiedCompletionAttestation::Gateway(gateway.clone())
                             }
                             CompletionSignatureKind::ProviderTee => {
-                                let selected_model_attestation = session.selected.as_ref().ok_or(
+                                let selected_model_attestation = session.selected_model().ok_or(
                                     VerificationError::SignatureKindMismatch {
                                         expected: CompletionSignatureKind::Gateway,
                                         actual: signature.kind,
                                     },
                                 )?;
                                 verify_model_response(
-                                    &request,
-                                    &response,
+                                    &captured.request,
+                                    &captured.response,
                                     &signature,
                                     selected_model_attestation,
                                 )?;
@@ -1012,6 +1207,7 @@ pub(crate) fn verified_at() -> u64 {
 }
 pub(crate) fn ordinary_client() -> Result<reqwest::Client, InferenceError> {
     reqwest::Client::builder()
+        .retry(reqwest::retry::never())
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| input("client", "invalid HTTP configuration").into())
@@ -1156,14 +1352,11 @@ async fn create_session(
     // Authenticate the Gateway before sending configured credentials to it.
     let (gateway, ohttp) = gateway.await?;
     let model_attestations = model_attestations.await?;
-    let selected_model_attestation = model_attestations
-        .iter()
-        .find(|model_attestation| {
-            model_attestation.evidence.signer.signing_algo == options.signing_algo
-                && model_attestation.signing_public_key.is_some()
-        })
-        .cloned();
-    if !model_attestations.is_empty() && selected_model_attestation.is_none() {
+    let selected_index = model_attestations.iter().position(|model_attestation| {
+        model_attestation.evidence.signer.signing_algo == options.signing_algo
+            && model_attestation.signing_public_key.is_some()
+    });
+    if !model_attestations.is_empty() && selected_index.is_none() {
         return Err(protocol(
             "e2ee.model_public_key_required",
             "no matching verified model public key",
@@ -1173,7 +1366,7 @@ async fn create_session(
     Ok(Arc::new(Session {
         gateway: Some(gateway),
         models: model_attestations,
-        selected: selected_model_attestation,
+        selected_index,
         direct: None,
         verified_at: verified_at(),
         client,
@@ -1192,7 +1385,7 @@ mod cache_tests {
         let session = Arc::new(Session {
             gateway: None,
             models: Vec::new(),
-            selected: None,
+            selected_index: None,
             direct: None,
             verified_at: 0,
             client: reqwest::Client::new(),
@@ -1203,7 +1396,7 @@ mod cache_tests {
             .register(
                 "receipt".into(),
                 vec![1; 1024],
-                vec![2; 1024],
+                vec![2; 1024].into(),
                 session,
                 false,
                 0,
@@ -1239,14 +1432,10 @@ mod cache_tests {
         ] {
             let (client, record) = captured_client().await;
             let finished = record.finished;
-            let (request, response, session) = {
+            let (capture, session) = {
                 let mut state = record.state.lock().expect("response record mutex poisoned");
                 let captured = state.captured.as_ref().unwrap();
-                let refs = (
-                    Arc::downgrade(&captured.request),
-                    Arc::downgrade(&captured.response),
-                    Arc::downgrade(&captured.session),
-                );
+                let refs = (Arc::downgrade(captured), Arc::downgrade(&captured.session));
                 // Isolate retention from the cryptographic verification covered by integration tests.
                 state.verification =
                     Some(futures_util::future::ready(result.clone()).boxed().shared());
@@ -1259,8 +1448,7 @@ mod cache_tests {
                     Err(expected) => assert_eq!(actual.unwrap_err().code(), expected.code()),
                 }
             }
-            assert!(request.upgrade().is_none());
-            assert!(response.upgrade().is_none());
+            assert!(capture.upgrade().is_none());
             assert!(session.upgrade().is_none());
             assert_eq!(record.finished, finished);
             assert!(Arc::ptr_eq(
@@ -1292,14 +1480,10 @@ mod cache_tests {
             }
             .boxed()
             .shared();
-            let (request, response, session) = {
+            let (capture, session) = {
                 let mut state = record.state.lock().expect("response record mutex poisoned");
                 let captured = state.captured.as_ref().unwrap();
-                let refs = (
-                    Arc::downgrade(&captured.request),
-                    Arc::downgrade(&captured.response),
-                    Arc::downgrade(&captured.session),
-                );
+                let refs = (Arc::downgrade(captured), Arc::downgrade(&captured.session));
                 state.verification = Some(verification.clone());
                 refs
             };
@@ -1312,10 +1496,9 @@ mod cache_tests {
                 "verification reached a terminal result"
             );
             assert!(
-                request.upgrade().is_none(),
-                "request retained after terminal verification"
+                capture.upgrade().is_none(),
+                "capture retained after terminal verification"
             );
-            assert!(response.upgrade().is_none());
             assert!(session.upgrade().is_none());
             let cached = client.verify_response("receipt").await;
             match result {
@@ -1338,13 +1521,10 @@ mod cache_tests {
             },
         ] {
             let (client, record) = captured_client().await;
-            let (request, response) = {
+            let capture = {
                 let mut state = record.state.lock().expect("response record mutex poisoned");
                 let captured = state.captured.as_ref().unwrap();
-                let refs = (
-                    Arc::downgrade(&captured.request),
-                    Arc::downgrade(&captured.response),
-                );
+                let refs = Arc::downgrade(captured);
                 state.verification = Some(
                     futures_util::future::ready(Err(error.into()))
                         .boxed()
@@ -1359,8 +1539,7 @@ mod cache_tests {
                 .expect("response record mutex poisoned")
                 .verification
                 .is_none());
-            assert!(request.upgrade().is_some());
-            assert!(response.upgrade().is_some());
+            assert!(capture.upgrade().is_some());
             record
                 .state
                 .lock()
@@ -1371,8 +1550,7 @@ mod cache_tests {
                     .shared(),
             );
             client.verify_response("receipt").await.unwrap();
-            assert!(request.upgrade().is_none());
-            assert!(response.upgrade().is_none());
+            assert!(capture.upgrade().is_none());
         }
     }
 }

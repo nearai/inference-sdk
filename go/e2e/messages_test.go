@@ -3,16 +3,14 @@
 package e2e
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	nearai "github.com/nearai/inference-sdk/go"
+	"github.com/nearai/inference-sdk/go/ant"
 )
 
 func TestMessagesJSONAndSSE(t *testing.T) {
@@ -38,68 +36,38 @@ func TestMessagesJSONAndSSE(t *testing.T) {
 			}
 			defer client.Close()
 			for _, stream := range []bool{false, true} {
-				request := map[string]any{
-					"model": selected[0].ID, "max_tokens": 128, "stream": stream,
-					"messages": []map[string]string{{"role": "user", "content": "Reply with the word OK."}},
+				request := nearai.MessagesNewParams{Model: ant.Model(selected[0].ID), MaxTokens: 128,
+					Messages: []ant.MessageParam{ant.NewUserMessage(ant.NewTextBlock("Reply with the word OK."))},
 				}
 				id, text := "", ""
 				if stream {
-					body, err := json.Marshal(request)
-					if err != nil {
-						t.Fatal(err)
-					}
-					req, err := http.NewRequestWithContext(ctx, http.MethodPost, client.BaseURL()+"messages", bytes.NewReader(body))
-					if err != nil {
-						t.Fatal(err)
-					}
-					res, err := client.HTTPClient().Do(req)
-					if err != nil {
-						t.Fatal(err)
-					}
-					raw := readResponse(t, res)
+					events := client.Messages.NewStreaming(ctx, request)
+					defer events.Close()
 					stopped, stopReason := false, ""
-					for _, data := range sseData(raw) {
-						if data == "[DONE]" {
-							continue
-						}
-						var event struct {
-							Type    string
-							Message struct{ ID string }
-							Delta   struct {
-								Type, Text string
-								StopReason string `json:"stop_reason"`
-							}
-						}
-						if err := json.Unmarshal([]byte(data), &event); err != nil {
-							t.Fatal(err)
-						}
+					for events.Next() {
+						event := events.Current()
 						switch event.Type {
 						case "message_start":
 							id = event.Message.ID
 						case "message_stop":
 							stopped = true
 						case "message_delta":
-							stopReason = event.Delta.StopReason
+							stopReason = string(event.Delta.StopReason)
 						case "content_block_delta":
 							if event.Delta.Type == "text_delta" {
 								text += event.Delta.Text
 							}
 						}
 					}
+					if err := events.Err(); err != nil {
+						t.Fatal(err)
+					}
 					if !stopped || stopReason != "end_turn" {
 						t.Fatal("SSE must reach end_turn, message_stop and EOF")
 					}
 				} else {
-					raw, err := client.CreateMessage(ctx, request)
+					message, err := client.Messages.New(ctx, request)
 					if err != nil {
-						t.Fatal(err)
-					}
-					var message struct {
-						ID, Type   string
-						StopReason string `json:"stop_reason"`
-						Content    []struct{ Type, Text string }
-					}
-					if err := json.Unmarshal(raw, &message); err != nil {
 						t.Fatal(err)
 					}
 					if message.Type != "message" || message.StopReason != "end_turn" {

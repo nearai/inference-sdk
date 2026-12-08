@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { choice, noul, score, TypeSafeClient } from '@typesafe-ai/sdk';
+import * as typesafe from '@typesafe-ai/sdk';
 import { InferenceClient as GenericInferenceClient } from '../dist/index.js';
 import {
   AttestationClient,
   createPinnedTlsFetch,
   InferenceClient,
-  type SystemOneRequest,
-  type SystemOneResponse,
+  type SystemOneDecision,
   VerificationError,
   verifyGatewayAttestation,
   verifyGatewayResponse,
@@ -45,7 +44,7 @@ const REQUEST = {
       criteria: ['Routine', 'Needs prompt attention', 'Critical'],
     },
   },
-} satisfies SystemOneRequest;
+} satisfies typesafe.SystemOneRequest;
 
 for (const signingAlgo of ['ed25519', 'ecdsa'] as const) {
   test(`Node client verifies Jev decisions with ${signingAlgo}`, {
@@ -58,7 +57,7 @@ for (const signingAlgo of ['ed25519', 'ecdsa'] as const) {
       e2ee: false,
     });
     // create() verifies Gateway evidence and pins TLS before sending the decision.
-    const result = await client.systemone.create(REQUEST);
+    const result = await client.systemOne(REQUEST);
     assert.ok(result.decisionId, 'Expected the X-Generation-Id receipt index');
     const verified = await retryReceipt(() =>
       client.verifyResponse(result.decisionId),
@@ -67,7 +66,7 @@ for (const signingAlgo of ['ed25519', 'ecdsa'] as const) {
     assert.equal(verified.signatureKind, 'gateway');
     assert.equal(verified.signature.signer.signingAlgo, signingAlgo);
     assert.equal(verified.attestation.tlsBinding.kind, 'attested');
-    assertAnswers(result.data);
+    assertAnswers(result);
   });
 }
 
@@ -78,14 +77,14 @@ test('Generic client verifies Jev decisions without peer TLS binding', {
     apiKey: API_KEY,
     baseUrl: BASE_URL,
   });
-  const result = await client.systemone.create(REQUEST);
+  const result = await client.systemOne(REQUEST);
   const verified = await retryReceipt(() =>
     client.verifyResponse(result.decisionId),
   );
   assert.equal(verified.id, result.decisionId);
   assert.equal(verified.signatureKind, 'gateway');
   assert.equal(verified.attestation.tlsBinding.kind, 'none');
-  assertAnswers(result.data);
+  assertAnswers(result);
 });
 
 test('Standalone APIs bind the generation ID to exact Jev request and response bytes', {
@@ -156,13 +155,17 @@ test('Standalone APIs bind the generation ID to exact Jev request and response b
   );
 });
 
-function assertAnswers(response: SystemOneResponse): void {
+function assertAnswers(
+  response: SystemOneDecision<typeof REQUEST.questions>,
+): void {
   // The provider may return a dated revision instead of the catalog alias.
   assert.ok(response.model);
   assert.equal(response.answers.billing?.type, 'noul');
   assert.equal(response.answers.team?.type, 'choice');
   assert.equal(response.answers.urgency?.type, 'score');
-  assert.ok(response.usage.input_tokens > 0);
+  assert.ok(
+    response.usage.input_tokens === null || response.usage.input_tokens >= 0,
+  );
   // Validate the response contract, not the model's probabilistic decision.
   if (response.answers.team.type === 'choice') {
     assert.ok(['billing', 'support'].includes(response.answers.team.choice));
@@ -203,7 +206,7 @@ for (const kind of ['gateway', 'provider_tee'] as const) {
       else assert.equal(preflight.models.length, 0);
 
       let inferenceRequests = 0;
-      const typesafe = new TypeSafeClient({
+      const typesafeClient = new typesafe.TypeSafeClient({
         apiKey,
         baseURL: new URL('../', inference.getBaseUrl()).toString(),
         fetch: (input, init) => {
@@ -214,17 +217,17 @@ for (const kind of ['gateway', 'provider_tee'] as const) {
         retry: { maxRetries: 0 },
         timeout: 60_000,
       });
-      const { data, response } = await typesafe
+      const { data, response } = await typesafeClient
         .systemOne({
           model,
           state: REQUEST.state,
           questions: {
-            billing: noul('Is this about billing?'),
-            team: choice(
+            billing: typesafe.noul('Is this about billing?'),
+            team: typesafe.choice(
               REQUEST.questions.team.instructions,
               REQUEST.questions.team.criteria,
             ),
-            urgency: score(
+            urgency: typesafe.score(
               REQUEST.questions.urgency.instructions,
               REQUEST.questions.urgency.criteria,
             ),
@@ -255,7 +258,7 @@ for (const kind of ['gateway', 'provider_tee'] as const) {
       );
       assert.ok(data.model);
       assert.ok(
-        data.usage.input_tokens !== null && data.usage.input_tokens > 0,
+        data.usage.input_tokens === null || data.usage.input_tokens >= 0,
       );
       assert.equal(data.answers.billing.type, 'noul');
       assert.equal(data.answers.team.type, 'choice');

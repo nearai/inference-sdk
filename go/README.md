@@ -24,13 +24,13 @@ package main
 
 import (
     "context"
-    "encoding/json"
     "fmt"
     "log"
     "os"
     "time"
 
     nearai "github.com/nearai/inference-sdk/go"
+    "github.com/nearai/inference-sdk/go/openai"
 )
 
 func main() {
@@ -56,17 +56,11 @@ func run() error {
     }
     defer client.Close()
 
-    body, err := client.CreateChatCompletion(ctx, map[string]any{
-        "model": "z-ai/glm-5.3-flash",
-        "messages": []map[string]string{{"role": "user", "content": "Hello!"}},
+    completion, err := client.Chat.Completions.New(ctx, nearai.ChatCompletionsNewParams{
+        Model: "z-ai/glm-5.3-flash",
+        Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Hello!")},
     })
     if err != nil {
-        return err
-    }
-    var completion struct {
-        ID string `json:"id"`
-    }
-    if err := json.Unmarshal(body, &completion); err != nil {
         return err
     }
     if completion.ID == "" {
@@ -78,7 +72,7 @@ func run() error {
         return err
     }
     fmt.Println(verified.SignatureKind)
-    fmt.Println(string(body))
+    fmt.Println(completion.RawJSON())
     return nil
 }
 ```
@@ -87,8 +81,7 @@ The client uses the NEAR AI Cloud Gateway by default. It verifies the Gateway an
 every returned model report before inference. Call `VerifyResponse(ctx, id)` to verify
 the response signature. For streams, you can verify as soon as the terminal event arrives.
 
-Use `CreateChatCompletion` for JSON or `HTTPClient()` with the official OpenAI
-SDK for streaming. Close the client and response bodies when finished.
+Use `Chat.Completions.NewStreaming` for streaming. Close the client and response bodies when finished.
 
 ## Configuration
 

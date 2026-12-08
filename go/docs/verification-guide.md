@@ -29,13 +29,13 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
 	"os"
 	"time"
 
 	nearai "github.com/nearai/inference-sdk/go"
+	"github.com/nearai/inference-sdk/go/openai"
 )
 
 func main() {
@@ -61,17 +61,11 @@ func run() error {
 	}
 	defer client.Close()
 
-	body, err := client.CreateChatCompletion(ctx, map[string]any{
-		"model":    "z-ai/glm-5.3-flash",
-		"messages": []map[string]string{{"role": "user", "content": "Hello!"}},
+	completion, err := client.Chat.Completions.New(ctx, nearai.ChatCompletionsNewParams{
+		Model:    "z-ai/glm-5.3-flash",
+		Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Hello!")},
 	})
 	if err != nil {
-		return err
-	}
-	var completion struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal(body, &completion); err != nil {
 		return err
 	}
 	if completion.ID == "" {
@@ -83,7 +77,7 @@ func run() error {
 		return err
 	}
 	fmt.Println(verified.SignatureKind)
-	fmt.Println(string(body))
+	fmt.Println(completion.RawJSON())
 	return nil
 }
 ```
@@ -224,8 +218,8 @@ With raw `net/http`, you can close the body after `[DONE]` or EOF and verify the
 ## Verify System One decisions
 
 Create a Gateway client with E2EE and OHTTP disabled. Send structured questions
-with `client.CreateSystemOne(ctx, request)`, then call
-`client.VerifyResponse(ctx, result.DecisionID)` before using `result.Data.Answers`.
+with `client.SystemOne(ctx, request)`, then call
+`client.VerifyResponse(ctx, result.DecisionID)` before using `result.Answers`.
 
 The [API reference](./api-reference.md#system-one) describes request
 and result types. To try a complete application, run the
@@ -233,6 +227,7 @@ and result types. To try a complete application, run the
 
 ## Messages API
 
+Import `github.com/nearai/inference-sdk/go/ant` to build message content.
 Gateway clients support Messages creation as JSON or SSE. Leave model E2EE
 disabled. OHTTP is available with Ed25519.
 
@@ -240,19 +235,15 @@ Verify the message `id` for JSON responses. For streams, verify
 `message_start.message.id` after `message_stop`. Messages use Gateway receipts.
 
 ```go
-raw, err := client.CreateMessage(ctx, map[string]any{
-    "model": "anthropic/claude-haiku-4-5",
-    "max_tokens": 128,
-    "messages": []map[string]any{{"role": "user", "content": "Hello"}},
+message, err := client.Messages.New(ctx, nearai.MessagesNewParams{
+    Model: "anthropic/claude-haiku-4-5", MaxTokens: 128,
+    Messages: []ant.MessageParam{ant.NewUserMessage(ant.NewTextBlock("Hello"))},
 })
 if err != nil { return err }
-var message struct { ID string `json:"id"` }
-if err = json.Unmarshal(raw, &message); err != nil { return err }
 _, err = client.VerifyResponse(ctx, message.ID)
 ```
 
-For streaming, POST to `client.BaseURL()+"messages"` through `client.HTTPClient()`
-with `"stream": true`. Close the body after `message_stop`. Configure
+For streaming, use `client.Messages.NewStreaming(ctx, params)`. You can verify when `message_stop` arrives. Check `stream.Err()` after iteration and close the stream when finished. Configure
 custom Anthropic headers on the request or in `ClientOptions.Headers`.
 See the [native example](../../examples/example-go/gateway/messages/main.go).
 
@@ -272,20 +263,15 @@ Verify the response `id` for JSON responses. For streams, verify
 `event.response.id` after a terminal event or EOF. Responses use Gateway receipts.
 
 ```go
-body, err := client.CreateResponse(ctx, map[string]any{
-    "model": "z-ai/glm-5.3-flash", "input": "Reply with the word ok.", "store": false,
+response, err := client.Responses.New(ctx, nearai.ResponsesNewParams{
+    Model: "z-ai/glm-5.3-flash", Store: openai.Bool(false),
+    Input: openai.TextInput("Reply with the word ok."),
 })
 if err != nil { return err }
-var response struct { ID string `json:"id"` }
-if err := json.Unmarshal(body, &response); err != nil { return err }
 receipt, err := client.VerifyResponse(ctx, response.ID)
 ```
 
-For typed JSON or SSE, use the official OpenAI Go client with
-`option.WithHTTPClient(client.HTTPClient())` and
-`option.WithBaseURL(client.BaseURL())`. Call `Responses.New` or
-`Responses.NewStreaming`; finish iteration and check `stream.Err()` before
-verifying `event.Response.ID` from a response lifecycle event.
+Use `client.Responses.NewStreaming(ctx, params)` for SSE. Verify `event.Response.ID` when the stream emits `response.completed`, `response.incomplete`, or `response.failed`. Check `stream.Err()` after iteration.
 
 ## Configure verification and deployment policies
 

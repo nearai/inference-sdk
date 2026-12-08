@@ -1,5 +1,6 @@
 //! Real Gateway coverage for the integrated transport; never use mock verifiers.
-use super::{read_completion_id, required_env, select_models, LiveModel};
+use super::{chat_chunks_id, checked_completion_id, required_env, select_models, LiveModel};
+use futures_util::TryStreamExt;
 use nearai_inference_sdk::{
     CompletionSignatureKind, E2eeVersion, GatewayTlsBinding, GpuEvidenceStatus, InferenceClient,
     InferenceClientOptions, InferenceError, SigningAlgo, VerifiedCompletionResult,
@@ -116,22 +117,18 @@ async fn verify_chat(
             "model": model.id,
             "messages": [{"role": "user", "content": "Reply with the single word OK."}],
             "max_completion_tokens": 1024,
-            "stream": stream,
         });
-
-        let response = if stream {
-            let response = client.send(client.chat_request(body)?).await?;
-            assert!(
-                response.status.is_success(),
-                "Chat returned HTTP {}",
-                response.status
-            );
-            response.bytes().await?
+        let id = if stream {
+            chat_chunks_id(
+                client
+                    .create_chat_completion_stream(body)
+                    .await?
+                    .try_collect()
+                    .await?,
+            )?
         } else {
-            serde_json::to_vec(&client.chat_completions(body).await?)?
+            checked_completion_id(&client.create_chat_completion(body).await?)?
         };
-
-        let id = read_completion_id(&response, stream)?;
         let receipt = verify_receipt_with_retry(&client, &id).await?;
 
         assert_eq!(receipt.signature.signer.signing_algo, signing_algo);

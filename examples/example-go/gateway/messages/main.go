@@ -1,16 +1,14 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
-	"net/http"
 	"time"
 
 	"example.com/nearai-inference-example/internal/demo"
 	nearai "github.com/nearai/inference-sdk/go"
+	"github.com/nearai/inference-sdk/go/ant"
 )
 
 func run() error {
@@ -18,80 +16,61 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
+
+	inference, err := nearai.NewInferenceClient(nearai.InferenceOptions{
 		ClientOptions: nearai.ClientOptions{APIKey: c.Key, BaseURL: c.BaseURL},
-		SigningAlgo:   c.Algo,
 		OHTTP:         c.OHTTP,
+		SigningAlgo:   c.Algo,
 	})
 	if err != nil {
 		return err
 	}
-	defer client.Close()
+	defer inference.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-
-	request := map[string]any{
-		"model":      c.Model,
-		"messages":   []map[string]string{{"role": "user", "content": "Reply with the word ok."}},
-		"max_tokens": 128,
+	request := nearai.MessagesNewParams{
+		Model:     ant.Model(c.Model),
+		MaxTokens: 128,
+		Messages: []ant.MessageParam{
+			ant.NewUserMessage(ant.NewTextBlock("Reply with the word ok.")),
+		},
 	}
-	raw, err := client.CreateMessage(ctx, request)
+	message, err := inference.Messages.New(ctx, request)
 	if err != nil {
 		return err
 	}
-	var result struct {
-		ID      string
-		Content []struct{ Text string }
-	}
-	if err = json.Unmarshal(raw, &result); err != nil {
-		return err
-	}
-	receipt, err := client.VerifyResponse(ctx, result.ID)
+	receipt, err := inference.VerifyResponse(ctx, message.ID)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("Verified %s JSON response.\n", receipt.SignatureKind)
-	for _, block := range result.Content {
-		fmt.Println(block.Text)
-	}
-
-	request["stream"] = true
-	body, err := json.Marshal(request)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, client.BaseURL()+"messages", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	response, err := client.HTTPClient().Do(req)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("messages HTTP status: %d", response.StatusCode)
-	}
-	// ReadBody displays text as it arrives and retains events for the receipt ID.
-	raw, err = demo.ReadBody(response.Body, true)
-	if err != nil {
-		return err
-	}
-	events, err := demo.Events(raw)
-	if err != nil {
-		return err
-	}
-	id := ""
-	for _, event := range events {
-		if event["type"] == "message_start" {
-			value, _ := event["message"].(map[string]any)
-			id, _ = value["id"].(string)
+	for _, block := range message.Content {
+		if block.Type == "text" {
+			fmt.Println(block.Text)
 		}
 	}
-	if id == "" {
-		return fmt.Errorf("stream returned no response ID")
+
+	stream := inference.Messages.NewStreaming(ctx, request)
+	defer stream.Close()
+	accumulated := nearai.Message{}
+	// Display deltas as they arrive; verify the receipt after stream completion.
+	for stream.Next() {
+		event := stream.Current()
+		if event.Type == "content_block_delta" && event.Delta.Type == "text_delta" {
+			fmt.Print(event.Delta.Text)
+		}
+		if err := accumulated.Accumulate(event); err != nil {
+			return err
+		}
 	}
-	receipt, err = client.VerifyResponse(ctx, id)
+	fmt.Println()
+	if err := stream.Err(); err != nil {
+		return err
+	}
+	if err := stream.Close(); err != nil {
+		return err
+	}
+	receipt, err = inference.VerifyResponse(ctx, accumulated.ID)
 	if err != nil {
 		return err
 	}

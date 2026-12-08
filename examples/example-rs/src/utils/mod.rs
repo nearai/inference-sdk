@@ -49,8 +49,26 @@ pub fn ohttp() -> bool {
     std::env::var("NEARAI_OHTTP").is_ok_and(|v| v == "true")
 }
 
+pub fn chat_params() -> Value {
+    json!({"model": model(), "messages": [{"role":"user", "content":"Reply with the word ok."}], "max_completion_tokens":1024})
+}
 pub fn body(stream: bool) -> Value {
-    json!({"model": model(), "messages": [{"role":"user", "content":"Reply with the word ok."}], "max_completion_tokens":1024, "stream":stream})
+    let mut params = chat_params();
+    params["stream"] = json!(stream);
+    params
+}
+pub async fn display_chat_stream(mut stream: ChatCompletionsStream) -> Result<String> {
+    let mut id = None;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if let Some(value) = chunk["id"].as_str() {
+            id.get_or_insert_with(|| value.to_owned());
+        }
+        print!("{}", delta(&chunk));
+        io::stdout().flush()?;
+    }
+    println!();
+    id.ok_or_else(|| io::Error::other("Missing completion ID").into())
 }
 pub fn request(base: &str, key: &str, stream: bool) -> Result<reqwest::Request> {
     Ok(reqwest::Client::new()

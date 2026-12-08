@@ -6,7 +6,16 @@
 
 ## Client setup
 
-Import `nearai "github.com/nearai/inference-sdk/go"`.
+The root package provides the client and the request, response, and stream types.
+Use the `openai` and `ant` subpackages to construct common request fields.
+
+```go
+import (
+    nearai "github.com/nearai/inference-sdk/go"
+    "github.com/nearai/inference-sdk/go/openai"
+    "github.com/nearai/inference-sdk/go/ant"
+)
+```
 
 ```go
 client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
@@ -18,20 +27,25 @@ if err != nil {
 defer client.Close()
 ```
 
-Use `client.HTTPClient()` for streaming or as the transport for an official SDK.
+Use `client.HTTPClient()` as the transport for an external SDK.
 `client.BaseURL()` returns the configured API root. Close streamed response bodies when finished.
+
+`NewStreaming` returns `nearai.ChatCompletionsStream`, `nearai.ResponsesStream`,
+or `nearai.MessagesStream` according to the endpoint.
 
 ## Chat Completions
 
 `POST /v1/chat/completions`
 
 ```go
-func (c *InferenceClient) CreateChatCompletion(ctx context.Context, request any) (json.RawMessage, error)
+params := nearai.ChatCompletionsNewParams{
+    Model: model, Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Hello")},
+}
+result, err := client.Chat.Completions.New(ctx, params)
 ```
 
-Send an OpenAI Chat request and decode the completion's `id` from the returned
-JSON. Verify it with `client.VerifyResponse(ctx, id)`. Chat supports optional
-E2EE to a verified model key. For streaming, take the ID from a
+Send an OpenAI Chat request and read `result.ID` from the returned completion. Verify it with `client.VerifyResponse(ctx, id)`. Chat supports optional
+E2EE to a verified model key. For streaming, call `Chat.Completions.NewStreaming` and take the ID from a
 completion chunk. [Chat example](../../examples/example-go/gateway/chat-completions/main.go) · [OpenAI SDK example](../../examples/example-go/gateway/chat-completions-with-openai-sdk/main.go)
 
 ## Responses
@@ -39,11 +53,12 @@ completion chunk. [Chat example](../../examples/example-go/gateway/chat-completi
 `POST /v1/responses`
 
 ```go
-func (c *InferenceClient) CreateResponse(ctx context.Context, request any) (json.RawMessage, error)
+params := nearai.ResponsesNewParams{Model: model, Input: openai.TextInput("Hello")}
+result, err := client.Responses.New(ctx, params)
 ```
 
 Creates a stateless OpenAI Response with a Gateway receipt. Send `model` and
-`input`, then verify the returned response `id`. For streaming, take
+`input`, then verify the returned response `id`. For streaming, call `Responses.NewStreaming` and take
 `response.id` from a response lifecycle event. Keep `E2EE` off. OHTTP is available.
 [Responses example](../../examples/example-go/gateway/responses/main.go)
 
@@ -52,11 +67,15 @@ Creates a stateless OpenAI Response with a Gateway receipt. Send `model` and
 `POST /v1/messages`
 
 ```go
-func (c *InferenceClient) CreateMessage(ctx context.Context, request any) (json.RawMessage, error)
+params := nearai.MessagesNewParams{
+    Model: model, MaxTokens: 128,
+    Messages: []ant.MessageParam{ant.NewUserMessage(ant.NewTextBlock("Hello"))},
+}
+result, err := client.Messages.New(ctx, params)
 ```
 
 Creates an Anthropic Message with a Gateway receipt. Send `model`, `messages`,
-and `max_tokens`, then verify the returned message `id`. For streaming, take
+and `max_tokens`, then verify the returned message `id`. For streaming, call `Messages.NewStreaming` and take
 `message.id` from the `message_start` event. Keep `E2EE` off. OHTTP is available.
 [Messages example](../../examples/example-go/gateway/messages/main.go) · [Anthropic SDK example](../../examples/example-go/gateway/messages-with-anthropic-sdk/main.go)
 
@@ -65,15 +84,33 @@ and `max_tokens`, then verify the returned message `id`. For streaming, take
 `POST /v1/systemone`
 
 ```go
-func (c *InferenceClient) CreateSystemOne(ctx context.Context, request any) (SystemOneResult, error)
+request := nearai.SystemOneParams{
+    Model: model, State: "I was charged twice.",
+    Questions: nearai.SystemOneQuestions{"team": nearai.SystemOneChoiceQuestion{
+        Instructions: "Which team should handle this?",
+        Criteria: map[string]nearai.SystemOneContent{"billing": nil, "support": nil},
+    }},
+}
+result, err := client.SystemOne(ctx, request)
+if err != nil { return err }
+if _, err := client.VerifyResponse(ctx, result.DecisionID); err != nil { return err }
+if team, ok := result.Answers["team"].(nearai.SystemOneChoiceAnswer); ok {
+    fmt.Println(team.Choice)
+}
 ```
 
-Returns structured answers in `result.Data.Answers`. Pass `result.DecisionID`
+Returns structured answers in `result.Answers`. Pass `result.DecisionID`
 from the `X-Generation-Id` response header to `client.VerifyResponse`. Requests
-use nonstreaming JSON with `E2EE` and `OHTTP` off. `SystemOneRequest` accepts
+use nonstreaming JSON with `E2EE` and `OHTTP` off. `SystemOneParams` accepts
 `Model`, `State`, named `noul`, `choice`, `score`, or `box` questions, and optional
-image `Assets`. Use `CreateSystemOneWithHeaders` for per-call headers.
-[Request and answer types](../systemone.go) · [System One example](../../examples/example-go/gateway/systemone/main.go)
+image `Assets`. Use `SystemOneWithHeaders` for per-call headers.
+[Request and answer types](../systemone_types.go) · [System One example](../../examples/example-go/gateway/systemone/main.go)
+
+Each question requires `instructions` containing a string, JSON object, or array.
+
+Each requested question must have an answer of the corresponding type before
+the native client retains a receipt. The response types ignore unknown fields.
+Receipt verification uses the original response bytes.
 
 ## Client options
 
@@ -134,9 +171,10 @@ The default transport rejects redirects for metadata, attestation, and signature
 
 ## Experimental Direct client
 
-Set `ClientOptions.BaseURL` to the model endpoint and call `NewDirectInferenceClient` to send Chat Completions directly.
+Set `ClientOptions.BaseURL` to the model endpoint and call `NewDirectInferenceClient` to get a `*DirectInferenceClient` for direct Chat Completions.
 Call `VerifyResponse(ctx, id)` with the completion ID to verify a response.
-For standalone verification, use `NewDirectAttestationClient`, `VerifyDirectModelAttestations`, and `VerifyDirectModelResponse`.
+Pass model connection and verification settings in `DirectInferenceOptions`. `Verify` returns the serving report and all verified model reports. The receipt’s `Attestations` contains the reports matching its signer.
+For standalone verification, call `FetchModelAttestations(ctx, opts)` on the direct attestation client. `VerifyDirectModelResponse(request, response, signature, attestations)` returns the matching reports.
 [Direct usage and examples](./verification-guide.md#experimental-direct-endpoints)
 
 ## Encryption and transport

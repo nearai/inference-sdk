@@ -709,20 +709,18 @@ impl PreparedE2eeChatRequest {
         use futures_util::StreamExt;
         Box::pin(async_stream::try_stream! {
             let mut decoder = crate::sse::SseDecoder::default();
-            let mut events = crate::sse::SseStream::new(crate::sse::SseMode::DecryptOnly);
+            let mut events = crate::sse::OpenAiSseStream::new(crate::sse::OpenAiMode::DecryptOnly);
             while let Some(chunk) = source.next().await {
                 let chunk = chunk?;
                 for record in decoder.push(&chunk, false) {
-                    let out = events.transform(record, Some(&self.ctx))?;
-                    if !out.is_empty() {
-                        yield bytes::Bytes::from(out);
+                    if let Some(out) = events.transform(record, Some(&self.ctx))? {
+                        yield out;
                     }
                 }
             }
             for record in decoder.push(&[], true) {
-                let out = events.transform(record, Some(&self.ctx))?;
-                if !out.is_empty() {
-                    yield bytes::Bytes::from(out);
+                if let Some(out) = events.transform(record, Some(&self.ctx))? {
+                    yield out;
                 }
             }
             let is_v4 = self.ctx.v4.is_some();

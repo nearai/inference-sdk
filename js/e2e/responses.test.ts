@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import OpenAI from 'openai';
+import * as openai from 'openai';
 import { InferenceClient } from '../dist/node.js';
 import { requiredEnv, retryReceipt, selectedModels } from './helpers.ts';
 
@@ -27,7 +27,7 @@ for (const { id: model } of models) {
             : { signingAlgo }),
           e2ee: false,
         });
-        const external = new OpenAI({
+        const external = new openai.OpenAI({
           apiKey,
           baseURL: baseUrl,
           fetch: client.fetch,

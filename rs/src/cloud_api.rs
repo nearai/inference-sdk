@@ -150,22 +150,15 @@ impl AttestationClient {
             true,
         )
         .await?;
-        let mut value: serde_json::Value = decode_wire_response(
+        let mut wire: WireCompletionSignatureResponse = decode_wire_response(
             &response.body,
             ApiResource::CompletionSignature,
             "signature",
         )?;
-        if value.get("signature").is_some() && value.get("signature_kind").is_none() {
-            value
-                .as_object_mut()
-                .ok_or_else(|| invalid_api_input("signature", "expected object", None, None))?
-                .insert("signature_kind".into(), serde_json::json!("provider_tee"));
+        if !wire.signature.is_missing() && wire.signature_kind.is_missing() {
+            wire.signature_kind =
+                OptionalSignatureField::Value(CompletionSignatureKind::ProviderTee);
         }
-        let wire = decode_wire_response(
-            &value.to_string(),
-            ApiResource::CompletionSignature,
-            "signature",
-        )?;
         let signature = map_completion_signature(wire)?;
         require_provider_signature(&signature)?;
         Ok(signature)
@@ -374,6 +367,13 @@ pub fn find_model_attestations_for_signature<'a>(
     attestations: &'a [VerifiedModelAttestation],
     signature: &CompletionSignature,
 ) -> Result<Vec<&'a VerifiedModelAttestation>, ApiError> {
+    matching_model_attestations(attestations, signature)
+}
+
+fn matching_model_attestations<'a>(
+    attestations: &'a [VerifiedModelAttestation],
+    signature: &CompletionSignature,
+) -> Result<Vec<&'a VerifiedModelAttestation>, ApiError> {
     require_provider_signature(signature)?;
     let requested_signing_address = validate_input_signer(&signature.signer, "signature.signer")?;
     let mut matching = Vec::new();
@@ -398,11 +398,12 @@ pub fn find_model_attestations_for_signature<'a>(
 
 /// Return the first verified report matching the response signer.
 /// Use [`find_model_attestations_for_signature`] for all matching reports.
+#[deprecated(note = "use find_model_attestations_for_signature instead")]
 pub fn find_model_attestation_for_signature<'a>(
     attestations: &'a [VerifiedModelAttestation],
     signature: &CompletionSignature,
 ) -> Result<&'a VerifiedModelAttestation, ApiError> {
-    Ok(find_model_attestations_for_signature(attestations, signature)?[0])
+    Ok(matching_model_attestations(attestations, signature)?[0])
 }
 
 async fn get_cloud_api_response(
@@ -631,16 +632,20 @@ where
         if error.inner().is_syntax() || error.inner().is_eof() {
             return ApiError::InvalidJson { resource };
         }
-        ApiError::InvalidResponse {
-            path: response_error_path(root_path, &error.path().to_string()),
-            expected: "the documented Cloud API response shape".to_owned(),
-            actual: "invalid".to_owned(),
-        }
+        invalid_wire_shape(root_path, error.path())
     })?;
     deserializer
         .end()
         .map_err(|_| ApiError::InvalidJson { resource })?;
     Ok(response)
+}
+
+fn invalid_wire_shape(root_path: &str, path: &serde_path_to_error::Path) -> ApiError {
+    ApiError::InvalidResponse {
+        path: response_error_path(root_path, &path.to_string()),
+        expected: "the documented Cloud API response shape".to_owned(),
+        actual: "invalid".to_owned(),
+    }
 }
 
 fn response_error_path(root_path: &str, nested_path: &str) -> String {
@@ -953,11 +958,8 @@ fn require_signature_field<T>(
 }
 
 pub(crate) fn decode_model_value(value: &serde_json::Value) -> Result<ModelAttestation, ApiError> {
-    let wire = decode_wire_response(
-        &value.to_string(),
-        ApiResource::ModelAttestation,
-        "attestation",
-    )?;
+    let wire = serde_path_to_error::deserialize(value)
+        .map_err(|error| invalid_wire_shape("attestation", error.path()))?;
     map_model_attestation(wire, "attestation")
 }
 

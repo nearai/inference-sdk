@@ -17,35 +17,29 @@ verification. E2EE and model deployment policies require model attestation.
 
 ### Streaming
 
-Read streaming Chat events from `InferenceResponse.body`.
+Call `create_chat_completion_stream` to iterate over JSON chunks. Read through
+the end of the stream before verifying the completion ID.
 
-```rust,no_run
-# async fn example(client: nearai_inference_sdk::InferenceClient) -> Result<(), Box<dyn std::error::Error>> {
-use futures_util::StreamExt;
+```rust
+use futures_util::TryStreamExt;
 use serde_json::json;
-let request = client.chat_request(json!({
+
+let mut stream = client.create_chat_completion_stream(json!({
     "model": "z-ai/glm-5.3-flash",
-    "messages": [{"role": "user", "content": "Hello!"}],
-    "stream": true
-}))?;
-let mut response = client.send(request).await?;
-if !response.status.is_success() {
-    return Err(format!("Chat failed: {}", response.status).into());
+    "messages": [{"role": "user", "content": "Hello!"}]
+})).await?;
+let mut id = None;
+while let Some(chunk) = stream.try_next().await? {
+    if let Some(value) = chunk["id"].as_str() {
+        id.get_or_insert_with(|| value.to_owned());
+    }
 }
-let mut sse = Vec::new();
-while let Some(chunk) = response.body.next().await {
-    sse.extend_from_slice(&chunk?);
-}
-// Parse the completion ID from an SSE data event using your application's SSE parser.
-// Then call client.verify_response(&completion_id).await? before displaying buffered content.
-# Ok(())
-# }
+client.verify_response(&id.ok_or("missing completion ID")?).await?;
 ```
 
-Add `futures-util` to use `StreamExt`. Body chunks contain SSE bytes; use an
-SSE decoder to extract events, as in the [examples](../../examples/README.md#rust-setup).
-
-Call `verify_response()` after `[DONE]` or EOF. For JSON, read the body with `bytes()` or `json()`.
+`create_response_stream` and `create_message_stream` use the same iteration
+pattern. For raw SSE bytes or response headers, use the endpoint's request
+builder and `send`. [Rust examples](../../examples/README.md#rust-setup)
 
 ### Cache lifetime
 
@@ -86,8 +80,8 @@ For manual OHTTP, authenticate the key configuration with
 ## Verify System One decisions
 
 Create a Gateway client with E2EE and OHTTP disabled. Send structured questions
-with `client.systemone_create(&request).await`, then call
-`client.verify_response(&result.decision_id).await` before using `result.data.answers`.
+with `client.system_one(&request).await`, then call
+`client.verify_response(&result.decision_id).await` before using `result.answers`.
 
 The [API reference](./api-reference.md#system-one) describes request
 and result types. To try a complete application, run the
@@ -111,9 +105,9 @@ let id = message["id"].as_str().ok_or("missing message ID")?;
 client.verify_response(id).await?;
 ```
 
-For streaming, use `message_request(body)` with `"stream": true`, then `send()`
-and read `response.body` through `message_stop`. Set custom Anthropic headers on the
-request before sending. See the [example](../../examples/example-rs/src/gateway/messages.rs).
+Use `create_message_stream(body)` to read events through `message_stop`. To set
+per-request HTTP headers, use `message_request` and `send`.
+[Messages example](../../examples/example-rs/src/gateway/messages.rs)
 
 ## Responses API
 
@@ -131,8 +125,8 @@ let id = response["id"].as_str().ok_or("missing response ID")?;
 let receipt = client.verify_response(id).await?;
 ```
 
-For SSE, build `response_request(json!({ ... , "stream": true }))`, pass it to
-`send`, and decode the nested response ID from the SSE events in `InferenceResponse.body`.
+Use `create_response_stream(body)` and read the nested response ID from a
+response lifecycle event. [Responses example](../../examples/example-rs/src/gateway/responses.rs)
 
 ## Recommended flow
 

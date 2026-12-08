@@ -1,119 +1,85 @@
-"""Typed System One questions, answers, and explicit receipt verification."""
+"""Public types for System One decisions."""
 
-from __future__ import annotations
+from collections.abc import Mapping
+from typing import NotRequired, Self, TypedDict
+from warnings import warn
 
-from dataclasses import dataclass
-from typing import Any, Literal, NotRequired, TypedDict
+import httpx2
+import typesafe_sdk as typesafe
 
-SystemOneContent = str | dict[str, Any] | list[Any]
+SystemOneAnswer = typesafe.Answer
+SystemOneBoxCoordinates = typesafe.BoxCoordinates
+SystemOneQuestion = typesafe.Question
+SystemOneResponse = typesafe.SystemOneResponse
 
-
-class SystemOneImageAsset(TypedDict):
-    type: NotRequired[Literal['image']]
-    format: Literal['png', 'jpg', 'jpeg']
-    data_base64: str
-
-
-class SystemOneNoulCriteria(TypedDict, total=False):
-    true: SystemOneContent
-    false: SystemOneContent
-
-
-class SystemOneNoulQuestion(TypedDict):
-    type: Literal['noul']
-    instructions: SystemOneContent
-    criteria: NotRequired[SystemOneNoulCriteria]
+__all__ = [
+    'SystemOneAnswer',
+    'SystemOneBoxCoordinates',
+    'SystemOneDecision',
+    'SystemOneParams',
+    'SystemOneQuestion',
+    'SystemOneResponse',
+]
 
 
-class SystemOneChoiceQuestion(TypedDict):
-    type: Literal['choice']
-    instructions: SystemOneContent
-    criteria: dict[str, SystemOneContent | None]
+class SystemOneParams(TypedDict):
+    """Keyword arguments accepted by InferenceClient.system_one."""
 
-
-class SystemOneScoreQuestion(TypedDict):
-    type: Literal['score']
-    instructions: SystemOneContent
-    criteria: list[SystemOneContent]
-
-
-class SystemOneBoxQuestion(TypedDict):
-    type: Literal['box']
-    instructions: SystemOneContent
-
-
-SystemOneQuestion = (
-    SystemOneNoulQuestion
-    | SystemOneChoiceQuestion
-    | SystemOneScoreQuestion
-    | SystemOneBoxQuestion
-)
-
-
-class SystemOneRequest(TypedDict):
     model: str
-    state: SystemOneContent
-    questions: dict[str, SystemOneQuestion]
-    assets: NotRequired[dict[str, SystemOneImageAsset]]
+    state: typesafe.Content
+    questions: Mapping[str, SystemOneQuestion]
+    assets: NotRequired[Mapping[str, typesafe.Asset]]
 
 
-class SystemOneNoulAnswer(TypedDict):
-    type: Literal['noul']
-    noul: float
+class SystemOneDecision(SystemOneResponse):
+    """A TypeSafe response with the ID used by verify_response()."""
+
+    @classmethod
+    def _decode(cls, response: httpx2.Response) -> Self:
+        try:
+            return super()._decode(response)
+        except typesafe.TypeSafeAPIResponseValidationError as error:
+            if not error.field_path.endswith('.confidence'):
+                raise
+            # TypeSafe requires nullable confidence on box answers. Adapt only
+            # its decoding input, leaving raw_http_response and the receipt intact.
+            body = error.body
+            answers = body.get('answers') if isinstance(body, dict) else None
+            if not isinstance(answers, dict):
+                raise
+            missing = [
+                answer
+                for answer in answers.values()
+                if isinstance(answer, dict)
+                and answer.get('type') == 'box'
+                and 'confidence' not in answer
+            ]
+            if not missing:
+                raise
+            for answer in missing:
+                answer['confidence'] = None
+        return super()._decode(
+            httpx2.Response(
+                response.status_code,
+                json=body,
+                headers=response.headers,
+            )
+        )
+
+    @property
+    def decision_id(self) -> str:
+        return self.raw_http_response.headers['x-generation-id']
 
 
-class SystemOneChoiceAnswer(TypedDict):
-    type: Literal['choice']
-    choice: str
-    confidence: float
-    probabilities: dict[str, float]
+# Preserve imports of the previous JSON request and result types.
+def __getattr__(name: str):
+    from . import legacy_systemone
 
-
-class SystemOneScoreAnswer(TypedDict):
-    type: Literal['score']
-    score: float
-    confidence: float
-    probabilities: dict[str, float]
-    legend: dict[str, SystemOneContent]
-
-
-class SystemOneBoxCoordinates(TypedDict):
-    top: float
-    bottom: float
-    left: float
-    right: float
-
-
-class SystemOneBoxAnswer(TypedDict):
-    type: Literal['box']
-    box: SystemOneBoxCoordinates
-    confidence: NotRequired[float | None]
-
-
-SystemOneAnswer = (
-    SystemOneNoulAnswer
-    | SystemOneChoiceAnswer
-    | SystemOneScoreAnswer
-    | SystemOneBoxAnswer
-)
-
-
-class SystemOneUsage(TypedDict):
-    input_tokens: int
-    output_tokens: int
-
-
-class SystemOneResponse(TypedDict):
-    id: NotRequired[str | None]
-    model: str
-    answers: dict[str, SystemOneAnswer]
-    usage: SystemOneUsage
-
-
-@dataclass(frozen=True, kw_only=True)
-class SystemOneResult:
-    """Unverified output; pass decision_id to client.verify_response()."""
-
-    data: SystemOneResponse
-    # X-Generation-Id indexes the signature independently of optional data['id'].
-    decision_id: str
+    if name.startswith('SystemOne') and name in vars(legacy_systemone):
+        warn(
+            f'{name} from this module is deprecated; use the TypeSafe decision types.',
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return getattr(legacy_systemone, name)
+    raise AttributeError(name)

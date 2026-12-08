@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import Anthropic from '@anthropic-ai/sdk';
+import * as ant from '@anthropic-ai/sdk';
 import { getSdkError, DirectInferenceClient, InferenceClient } from '../src';
 import { createEcdsaGateway } from './ecdsa-gateway-fixtures';
 import { tlsFingerprint } from './fixtures';
@@ -202,6 +202,38 @@ describe('Messages API', () => {
   const messageStart =
     'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_fixture"}}\n\n';
   test.each([
+    ['missing', ''],
+    ['truncated', 'event: message_stop\ndata: {"type":"message_stop"}'],
+  ])('native Messages stream rejects a %s stop', async (_name, ending) => {
+    const fixture = messagesGateway({
+      streaming: true,
+      rawBody: Buffer.from(messageStart + ending),
+    });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+    const client = new InferenceClient({
+      ...inferenceClientOptions(fixture.gateway),
+      e2ee: false,
+    });
+    const stream = await client.messages.create({
+      model,
+      messages: [{ role: 'user', content: 'Hello' }],
+      max_tokens: 16,
+      stream: true,
+    });
+    const events = stream[Symbol.asyncIterator]();
+    await expect(events.next()).resolves.toMatchObject({
+      done: false,
+      value: { type: 'message_start' },
+    });
+    const invalid = { failure: { code: 'api.invalid_response' } };
+    await expect(events.next()).rejects.toMatchObject(invalid);
+    await expect(client.verifyResponse('msg_fixture')).rejects.toMatchObject(
+      invalid,
+    );
+    expect(fixture.signatureCalls()).toBe(0);
+  });
+
+  test.each([
     {
       name: 'message stop',
       ending: 'event: message_stop\ndata: {"type":"message_stop"}\n\n',
@@ -211,12 +243,6 @@ describe('Messages API', () => {
       name: 'data-only stop',
       ending: 'data: {"type":"message_stop"}\n\n',
       valid: true,
-    },
-    { name: 'missing message stop', ending: '', valid: false },
-    {
-      name: 'truncated stop',
-      ending: 'event: message_stop\ndata: {"type":"message_stop"}',
-      valid: false,
     },
     {
       name: 'second message ID',
@@ -290,14 +316,14 @@ describe('Messages API', () => {
       signingAlgo: 'ed25519',
     });
     const api = external
-      ? new Anthropic({
+      ? new ant.Anthropic({
           apiKey: 'external',
           maxRetries: 0,
           baseURL: new URL('..', baseUrl).toString(),
           fetch: client.fetch,
         }).messages
       : client.messages;
-    const messages: Anthropic.MessageParam[] = [
+    const messages: ant.Anthropic.MessageParam[] = [
       {
         role: 'assistant',
         content: [
@@ -522,7 +548,7 @@ describe('Messages API', () => {
           expect(event.type).toBe('message_start');
         }
       })(),
-    ).rejects.toBeInstanceOf(Anthropic.APIError);
+    ).rejects.toBeInstanceOf(ant.Anthropic.APIError);
     await expect(client.verifyResponse('msg_fixture')).rejects.toMatchObject({
       failure: { code: 'api.invalid_response' },
     });

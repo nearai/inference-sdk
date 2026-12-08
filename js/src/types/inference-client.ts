@@ -1,5 +1,5 @@
-import type Anthropic from '@anthropic-ai/sdk';
-import type OpenAI from 'openai';
+import type * as ant from '@anthropic-ai/sdk';
+import type * as openai from 'openai';
 import type * as v from 'valibot';
 import type { ChatCompletionRequestSchema } from '../schemas';
 import type { SigningAlgo } from './attestation-common';
@@ -16,6 +16,18 @@ import type {
   VerifiedGatewayAttestation,
   VerifiedModelAttestation,
 } from './verification';
+
+export type ChatCompletionsCreateParams =
+  openai.OpenAI.ChatCompletionCreateParams;
+export type ChatCompletion = openai.OpenAI.ChatCompletion;
+export type ChatCompletionChunk = openai.OpenAI.ChatCompletionChunk;
+export type ResponsesCreateParams =
+  openai.OpenAI.Responses.ResponseCreateParams;
+export type Response = openai.OpenAI.Responses.Response;
+export type ResponseStreamEvent = openai.OpenAI.Responses.ResponseStreamEvent;
+export type MessagesCreateParams = ant.Anthropic.MessageCreateParams;
+export type Message = ant.Anthropic.Message;
+export type RawMessageStreamEvent = ant.Anthropic.RawMessageStreamEvent;
 
 /** Parsed JSON used to identify a Chat Completions request. */
 export type ChatCompletionRequest = v.InferOutput<
@@ -189,11 +201,27 @@ export type InferenceChat = {
   readonly completions: InferenceChatCompletions;
 };
 
-/** Standard Chat Completions operations. */
-export type InferenceChatCompletions = Pick<OpenAI.Chat.Completions, 'create'>;
+// Each official create method overloads JSON, streaming and a runtime stream flag.
+// Keep its request and result types while removing the per-call retry override.
+type SingleAttempt<Options> = Omit<NonNullable<Options>, 'maxRetries'>;
+type InferenceResource<Create> = Create extends {
+  (body: infer Json, options?: infer Options): infer JsonResult;
+  (body: infer Stream, options?: infer Options): infer StreamResult;
+  (body: infer Body, options?: infer Options): infer Result;
+}
+  ? {
+      create(body: Json, options?: SingleAttempt<Options>): JsonResult;
+      create(body: Stream, options?: SingleAttempt<Options>): StreamResult;
+      create(body: Body, options?: SingleAttempt<Options>): Result;
+    }
+  : never;
 
-/** Gateway Responses creation with the official OpenAI request and event types. */
-export type InferenceResponses = Pick<OpenAI.Responses, 'create'>;
-
-/** Gateway Messages creation with the official Anthropic request and event types. */
-export type InferenceMessages = Pick<Anthropic.Messages, 'create'>;
+export type InferenceChatCompletions = InferenceResource<
+  openai.OpenAI.Chat.Completions['create']
+>;
+export type InferenceResponses = InferenceResource<
+  openai.OpenAI.Responses['create']
+>;
+export type InferenceMessages = InferenceResource<
+  ant.Anthropic.Messages['create']
+>;

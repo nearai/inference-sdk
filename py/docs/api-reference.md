@@ -17,6 +17,10 @@ receipt verification. Use `client.http_client` for
 external SDKs that accept HTTPX, or `client.httpx2_client` for HTTPX2. Install
 `httpx2` to use that adapter. `await client.send(request)` accepts an `httpx.Request`.
 
+Import request types such as `ChatCompletionsCreateParams`, stream types, and events from `nearai_inference_sdk`.
+Use `ChatCompletionsStream`, `ResponsesStream`, or `MessagesStream` to annotate
+the stream returned by the corresponding endpoint.
+
 ## Chat Completions
 
 `POST /v1/chat/completions`
@@ -61,14 +65,22 @@ Creates an Anthropic Message with a Gateway receipt. For streaming, use
 `POST /v1/systemone`
 
 ```python
-decision = await client.systemone.create(request)
+decision = await client.system_one(**request)
 await client.verify_response(decision.decision_id)
 ```
 
-Returns structured answers in `decision.data['answers']`. Use `decision_id` from
+Returns structured answers in `decision.answers`. Use `decision_id` from
 the `X-Generation-Id` response header for verification. Requests use nonstreaming
 JSON with `e2ee` and `ohttp` off. Supply `model`, `state`, and named `noul`,
-`choice`, `score`, or `box` questions. Use `assets` for images and `headers` for per-call headers. [Request and answer types](../src/nearai_inference_sdk/types/systemone.py) · [System One example](../../examples/example-py/gateway/systemone.py) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
+`choice`, `score`, or `box` questions. The default `SystemOneDecision` extends the official `SystemOneResponse`. A custom `response_model` is constructed before the client retains the receipt. Use `assets` for images and `extra_headers` for per-call headers. [Request and answer types](../src/nearai_inference_sdk/types/systemone.py) · [System One example](../../examples/example-py/gateway/systemone.py) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
+
+Each question requires `instructions` containing a string, JSON object, or array.
+The official TypeSafe types allow omission. The native client checks this field
+before sending the request.
+
+Each requested question must have an answer of the corresponding type before
+the native client retains a receipt. Receipt verification uses the original
+response bytes.
 
 ## Client options
 
@@ -128,6 +140,7 @@ The default transport rejects redirects for metadata, attestation, and signature
 
 Use `DirectInferenceClient` with the model endpoint in `base_url` to send Chat Completions directly.
 Call `verify_response(id)` with the completion ID to verify a response.
+The preflight result includes `serving_attestation` and `attestations`. The receipt’s `attestations` contains the reports matching its signer.
 For standalone verification, use `DirectAttestationClient`, `verify_direct_model_attestations`, and `verify_direct_model_response`.
 [Direct usage and examples](./verification-guide.md#direct-model-endpoints)
 

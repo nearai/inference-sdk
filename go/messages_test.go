@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	ant "github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 )
 
 type messagesFixture struct {
@@ -75,7 +79,11 @@ func messagesClient(t *testing.T, streaming bool, modify func(*InferenceOptions)
 func sendMessage(t *testing.T, c *InferenceClient, streaming bool) ([]byte, error) {
 	t.Helper()
 	if !streaming {
-		return c.CreateMessage(context.Background(), messageInput(false))
+		result, err := c.Messages.New(context.Background(), MessagesNewParams{}, option.WithRequestBody("application/json", fixtureJSON(t, messageInput(false))))
+		if err != nil {
+			return nil, err
+		}
+		return []byte(result.RawJSON()), nil
 	}
 	body, _ := json.Marshal(messageInput(true))
 	req, _ := http.NewRequest("POST", c.BaseURL()+"messages", bytes.NewReader(body))
@@ -104,7 +112,11 @@ func TestMessagesExactGatewayReceipts(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if !bytes.Equal(body, f.raw) {
+			expected := f.raw
+			if !tc.streaming {
+				expected = bytes.TrimSpace(expected)
+			}
+			if !bytes.Equal(body, expected) {
 				t.Fatal("message bytes changed")
 			}
 			receipt, e := c.VerifyResponse(context.Background(), "msg_fixture")
@@ -153,7 +165,10 @@ func TestMessagesMissingIDsAndHTTPErrors(t *testing.T) {
 	c, f := messagesClient(t, false, nil)
 	f.status = 400
 	_, e := sendMessage(t, c, false)
-	requireCode(t, e, "api.http_status")
+	var status *ant.Error
+	if !errors.As(e, &status) || status.StatusCode != f.status {
+		t.Fatalf("expected HTTP %d, got %v", f.status, e)
+	}
 	_, e = c.VerifyResponse(context.Background(), "msg_fixture")
 	requireCode(t, e, "api.completion_not_found")
 }
@@ -165,19 +180,21 @@ func TestMessagesRejectUnsupportedBeforeIO(t *testing.T) {
 		t.Fatal("E2EE triggered I/O")
 	}
 	c, f = messagesClient(t, false, nil)
-	_, e = c.CreateMessage(context.Background(), messageInput(true))
-	requireCode(t, e, "api.invalid_input")
 	for _, path := range []string{c.BaseURL() + "messages/msg_fixture", "https://other.test/v1/messages"} {
 		req, _ := http.NewRequest("POST", path, strings.NewReader(`{"model":"canonical/model","input":"Hi"}`))
 		_, e = c.RoundTrip(req)
 		requireCode(t, e, "api.invalid_input")
 	}
-	direct, e := NewDirectInferenceClient(DirectInferenceOptions{InferenceOptions: c.options})
+	direct, e := NewDirectInferenceClient(DirectInferenceOptions{ClientOptions: c.options.ClientOptions})
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer direct.Close()
-	_, e = direct.CreateMessage(context.Background(), messageInput(false))
+	req, err := http.NewRequest("POST", direct.BaseURL()+"messages", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, e = direct.RoundTrip(req)
 	requireCode(t, e, "api.invalid_input")
 	if f.cloud.attestations.Load() != 0 {
 		t.Fatal("unsupported endpoint triggered I/O")

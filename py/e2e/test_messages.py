@@ -2,8 +2,8 @@
 
 import asyncio
 
+import anthropic as ant
 import pytest
-from anthropic import AsyncAnthropic
 
 from e2e.helpers import required_env, retry_receipt, selected_models
 from nearai_inference_sdk import InferenceClient
@@ -29,7 +29,7 @@ async def test_messages_json_and_sse(
             e2ee=False,
             ohttp=ohttp,
         ) as client,
-        AsyncAnthropic(
+        ant.AsyncAnthropic(
             api_key=api_key,
             base_url=client.base_url.removesuffix('v1/'),
             default_headers={'anthropic-version': '2023-06-01'},

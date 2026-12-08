@@ -131,10 +131,6 @@ func TestFindModelAttestationsForSignature(t *testing.T) {
 			if err != nil || len(matchingAttestations) != 3 || matchingAttestations[0].InstanceID != "first" || matchingAttestations[1].InstanceID != "second" || matchingAttestations[2].InstanceID != "second" {
 				t.Fatalf("shared-signer reports and duplicates: %#v %v", matchingAttestations, err)
 			}
-			first, err := FindModelAttestationForSignature(items, sig)
-			if err != nil || first.InstanceID != "first" {
-				t.Fatalf("first matching report: %#v %v", first, err)
-			}
 			one, err := FindModelAttestationsForSignature(items[1:2], sig)
 			if err != nil || len(one) != 1 {
 				t.Fatalf("single match: %v", err)
@@ -151,9 +147,7 @@ func TestFindModelAttestationsForSignature(t *testing.T) {
 				{"wrong algorithm", CompletionSignature{Kind: "provider_tee", Signer: SigningIdentity{SigningAlgo: otherAlgo, SigningAddress: signer.SigningAddress}}, "api.model_attestation_not_found"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					_, err := FindModelAttestationForSignature(items, tc.sig)
-					requireCode(t, err, tc.code)
-					_, err = FindModelAttestationsForSignature(items, tc.sig)
+					_, err := FindModelAttestationsForSignature(items, tc.sig)
 					requireCode(t, err, tc.code)
 				})
 			}
@@ -264,25 +258,32 @@ func TestOptionalAPIKeyAndAttestationHeaders(t *testing.T) {
 					if customHeaders {
 						options.Headers = http.Header{"Authorization": {"Bearer custom"}, "Api-Key": {"api-key"}, "X-Api-Key": {"x-api-key"}, "X-Tenant": {"tenant"}}
 					}
-					constructor := NewAttestationClient
-					if direct {
-						constructor = NewDirectAttestationClient
-					}
-					client, err := constructor(options)
-					if err != nil {
-						t.Fatal(err)
-					}
 					ctx := context.Background()
-					if !direct {
+					if direct {
+						client, err := NewDirectAttestationClient(options)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if _, err = client.FetchModelAttestations(ctx, FetchOptions{}); err != nil {
+							t.Fatal(err)
+						}
+						if _, err = client.FetchCompletionSignature(ctx, "test", Ed25519); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						client, err := NewAttestationClient(options)
+						if err != nil {
+							t.Fatal(err)
+						}
 						if _, err = client.FetchGatewayAttestation(ctx, FetchOptions{DisableTLSBinding: true}); err != nil {
 							t.Fatal(err)
 						}
-					}
-					if _, err = client.FetchModelAttestations(ctx, "canonical/model", FetchOptions{}); err != nil {
-						t.Fatal(err)
-					}
-					if _, err = client.FetchCompletionSignature(ctx, "test", Ed25519); err != nil {
-						t.Fatal(err)
+						if _, err = client.FetchModelAttestations(ctx, "canonical/model", FetchOptions{}); err != nil {
+							t.Fatal(err)
+						}
+						if _, err = client.FetchCompletionSignature(ctx, "test", Ed25519); err != nil {
+							t.Fatal(err)
+						}
 					}
 				})
 			}
