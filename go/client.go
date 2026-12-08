@@ -404,7 +404,8 @@ func (c *inferenceClient) createSession(ctx context.Context, model string) (*ses
 				}
 				s.result.Models = append(s.result.Models, modelReport)
 			}
-		} else if o.E2EE || o.DeploymentPolicy != nil || opts.DeploymentVerifier != nil || opts.Policy.AcceptedTCBStatuses != nil || opts.Policy.RequireGPUEvidence {
+		} else if o.E2EE || o.DeploymentPolicy != nil || opts.DeploymentVerifier != nil ||
+			opts.Policy.AcceptedTCBStatuses != nil || opts.Policy.RequireGPUEvidence || opts.Policy.SNP != nil {
 			return nil, failure("policy.model_attestation_required", nil)
 		}
 	}
