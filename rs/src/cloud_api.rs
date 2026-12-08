@@ -244,6 +244,12 @@ impl AttestationClient {
                             });
                         }
                     }
+                } else if let Some(mode) = &attestation.key_mode {
+                    return Err(ApiError::InvalidResponse {
+                        path: format!("{path}.key_mode"),
+                        expected: "absent for default key mode".to_owned(),
+                        actual: mode.clone(),
+                    });
                 }
 
                 map_model_attestation(attestation, &path)

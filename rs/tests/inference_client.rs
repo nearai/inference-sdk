@@ -1039,3 +1039,34 @@ async fn ephemeral_verification_rejects_missing_or_mismatched_metadata() {
         }
     }
 }
+
+#[tokio::test]
+async fn default_verification_rejects_explicit_key_mode() {
+    for algo in [SigningAlgo::Ed25519, SigningAlgo::Ecdsa] {
+        for mode in [None, Some("ephemeral"), Some("kms")] {
+            let (_server, fixture, mut options) = setup(Fixture {
+                ecdsa: algo == SigningAlgo::Ecdsa,
+                model_metadata_override: Some(("key_mode", mode)),
+                ..Default::default()
+            })
+            .await;
+            options.e2ee = true;
+            options.e2ee_version = E2eeVersion::V4;
+            options.signing_algo = algo;
+            let client = InferenceClient::with_options(options).unwrap();
+
+            let result = client.verify("vendor/model").await;
+
+            if mode.is_some() {
+                assert!(matches!(
+                    result,
+                    Err(InferenceError::Api(ApiError::InvalidResponse { ref path, .. }))
+                        if path == "model_attestations[0].key_mode"
+                ));
+            } else {
+                result.unwrap();
+            }
+            assert_eq!(fixture.chat.load(Ordering::SeqCst), 0);
+        }
+    }
+}
