@@ -55,6 +55,7 @@ pub(super) struct Fixture {
     pub(super) empty: bool,
     pub(super) bad_key: bool,
     pub(super) bad_model: bool,
+    pub(super) malformed_model: bool,
     pub(super) retry_signature: bool,
     pub(super) wrong_signer: bool,
     pub(super) wrong_algo: bool,
@@ -226,6 +227,13 @@ impl Respond for Fixture {
                             json!(hex::encode(key(8).verifying_key().as_bytes()));
                     }
                     let mut reports = vec![value];
+                    if self.malformed_model {
+                        let mut malformed = self.report(nonce, 8);
+                        malformed.as_object_mut().unwrap().remove("intel_quote");
+                        reports.insert(0, malformed.clone());
+                        reports.push(malformed);
+                    }
+
                     if self.extra_model {
                         reports.insert(usize::from(self.shared_model), self.report(nonce, 8));
                     }

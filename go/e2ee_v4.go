@@ -305,7 +305,7 @@ func PrepareE2EEChatRequestWithVersion(req *http.Request, key E2EEModelKey, vers
 
 // PrepareE2EEV4Request wraps and encrypts any supported E2EE v4 JSON request.
 // When endpointPath is empty, it is inferred from req.URL.Path.
-// An optional keyMode may be "ephemeral".
+// An optional keyMode may be "ephemeral" for Gateway Chat Completions.
 func PrepareE2EEV4Request(req *http.Request, key E2EEModelKey, endpointPath string, keyMode ...string) (*PreparedE2EEChatRequest, error) {
 	if len(keyMode) > 1 || (len(keyMode) == 1 && keyMode[0] != "" && keyMode[0] != "ephemeral") {
 		return nil, failure("api.invalid_input", nil)
@@ -321,6 +321,19 @@ func PrepareE2EEV4Request(req *http.Request, key E2EEModelKey, endpointPath stri
 	}
 	if err != nil {
 		return nil, err
+	}
+	if len(keyMode) == 1 && keyMode[0] == "ephemeral" {
+		if endpointPath != "/v1/chat/completions" {
+			return nil, failure("api.invalid_input", nil)
+		}
+		_, public, err := canonicalReplyKey(key.SigningAlgo, key.PublicKey)
+		if err != nil {
+			return nil, err
+		}
+		if key.SigningAlgo == ECDSA {
+			public = public[1:]
+		}
+		key.PublicKey = hex.EncodeToString(public)
 	}
 	b, e := io.ReadAll(req.Body)
 	if e != nil {

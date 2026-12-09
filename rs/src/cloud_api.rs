@@ -247,21 +247,61 @@ impl AttestationClient {
             true,
         )
         .await?;
-        let response: WireModelAttestationResponse = decode_wire_response(
-            &cloud_response.body,
-            ApiResource::ModelAttestation,
-            "model_attestations",
-        )?;
-        let attestations = response
-            .model_attestations
-            .into_iter()
-            .enumerate()
-            .map(|(index, attestation)| {
-                let path = format!("model_attestations[{index}]");
+        let attestations = if ephemeral {
+            #[derive(Deserialize)]
+            struct Envelope {
+                #[serde(default)]
+                model_attestations: Vec<serde_json::Value>,
+            }
+            let response: Envelope = decode_wire_response(
+                &cloud_response.body,
+                ApiResource::ModelAttestation,
+                "model_attestations",
+            )?;
 
-                map_model_attestation(attestation, &path)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+            let mut reports = Vec::new();
+            let mut first_error = None;
+
+            for (index, entry) in response.model_attestations.into_iter().enumerate() {
+                let path = format!("model_attestations[{index}]");
+                let raw = serde_json::to_string(&entry).expect("JSON value serializes");
+                let decoded = decode_wire_response::<WireModelAttestation>(
+                    &raw,
+                    ApiResource::ModelAttestation,
+                    &path,
+                )
+                .and_then(|report| map_model_attestation(report, &path));
+                match decoded {
+                    Ok(report) => reports.push(report),
+                    Err(error) => {
+                        first_error.get_or_insert(error);
+                    }
+                }
+            }
+
+            if reports.is_empty() {
+                if let Some(error) = first_error {
+                    return Err(error);
+                }
+            }
+            reports
+        } else {
+            let response: WireModelAttestationResponse = decode_wire_response(
+                &cloud_response.body,
+                ApiResource::ModelAttestation,
+                "model_attestations",
+            )?;
+            response
+                .model_attestations
+                .into_iter()
+                .enumerate()
+                .map(|(index, attestation)| {
+                    let path = format!("model_attestations[{index}]");
+
+                    map_model_attestation(attestation, &path)
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
         for attestation in attestations.iter().filter(|_| !ephemeral) {
             require_matching_api_nonce(
                 &attestation.evidence.nonce,

@@ -1123,6 +1123,7 @@ async fn ephemeral_session_keeps_a_valid_candidate_when_another_fails() {
     let (_server, _, mut options) = setup(Fixture {
         extra_model: true,
         bad_model: true,
+        malformed_model: true,
         ..Default::default()
     })
     .await;
@@ -1191,5 +1192,76 @@ async fn public_ephemeral_fetch_and_verify_and_manual_headers() {
         } else {
             assert_eq!(result.unwrap().request.headers()["x-key-mode"], "ephemeral");
         }
+    }
+}
+
+#[test]
+fn manual_ephemeral_ecdsa_pin_and_endpoints() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../test-fixtures/ephemeral-model-key.json")).unwrap();
+    let public = fixture["vectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["algorithm"] == "ecdsa")
+        .unwrap()["public_key"]
+        .as_str()
+        .unwrap();
+    for encoded in [public.to_owned(), format!("04{public}")] {
+        let key = E2eeModelKey {
+            signing_algo: SigningAlgo::Ecdsa,
+            public_key: encoded,
+        };
+        for endpoint in [
+            "/v1/chat/completions",
+            "/v1/embeddings",
+            "/v1/messages",
+            "/v1/responses",
+            "/v1/rerank",
+            "/v1/score",
+        ] {
+            let request = reqwest::Client::new()
+                .post(format!("https://example.test{endpoint}"))
+                .json(&body())
+                .build()
+                .unwrap();
+            let result = prepare_e2ee_v4_request_with_key_mode(
+                request,
+                &key,
+                None,
+                Some(ModelKeyMode::Ephemeral),
+            );
+            if endpoint == "/v1/chat/completions" {
+                assert_eq!(result.unwrap().request.headers()["x-model-pub-key"], public);
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(InferenceError::Api(ApiError::InvalidInput { .. }))
+                ));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn ephemeral_fetch_rejects_unusable_responses() {
+    for payload in [
+        json!(null),
+        json!({"model_attestations": null}),
+        json!({"model_attestations": {}}),
+        json!({"model_attestations": [null, {}]}),
+    ] {
+        let server = wiremock::MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(200).set_body_json(payload))
+            .mount(&server)
+            .await;
+        let api = AttestationClient::with_base_url(None, &server.uri()).unwrap();
+
+        let result = api
+            .fetch_model_attestations_with_mode("model", None, None, Some(ModelKeyMode::Ephemeral))
+            .await;
+
+        assert!(matches!(result, Err(ApiError::InvalidResponse { .. })));
     }
 }

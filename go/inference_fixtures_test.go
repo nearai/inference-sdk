@@ -63,6 +63,7 @@ type fakeCloud struct {
 	stream           bool
 	tamper           bool
 	badModel         bool
+	malformedModel   bool
 	slow             <-chan struct{}
 }
 
@@ -230,6 +231,15 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				bad["signing_address"] = strings.Repeat("22", 32)
 				items = append(items, bad)
+			}
+			if f.malformedModel {
+				malformed := map[string]any{}
+				for k, v := range a {
+					if k != "intel_quote" {
+						malformed[k] = v
+					}
+				}
+				items = append([]any{malformed}, append(items, malformed)...)
 			}
 			if f.emptyModels {
 				items = []any{}

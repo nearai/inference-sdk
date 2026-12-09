@@ -90,6 +90,9 @@ async def test_session_selects_once_and_binds_receipts(
                     )
             if ephemeral:
                 reports.append({**reports[0], 'key_mode': 'future'})
+                malformed = {k: v for k, v in reports[0].items() if k != 'intel_quote'}
+                reports.insert(0, malformed)
+                reports.append(malformed)
             return httpx.Response(200, json={'model_attestations': reports})
         return await original_handle(request)
 
@@ -276,3 +279,59 @@ async def test_manual_ephemeral_mode_and_runtime_validation():
     with pytest.raises(ApiError) as error:
         await client.fetch_model_attestations(MODEL, key_mode='future')
     assert error.value.failure.code == 'api.invalid_input'
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        None,
+        {'model_attestations': None},
+        {'model_attestations': {}},
+        {'model_attestations': [None, {}]},
+    ],
+)
+def test_ephemeral_decoding_rejects_unusable_responses(value):
+    from nearai_inference_sdk.core.cloud_api import _decode_model_attestation_report
+    from nearai_inference_sdk.utils.errors import ApiError
+
+    with pytest.raises(ApiError):
+        _decode_model_attestation_report(value, allow_partial=True)
+
+
+async def test_manual_ephemeral_ecdsa_pin_and_endpoints():
+    import httpx
+
+    from nearai_inference_sdk.core.e2ee_request import prepare_e2ee_v4_request
+    from nearai_inference_sdk.types.e2ee import E2eeModelKey
+    from nearai_inference_sdk.utils.errors import ApiError
+
+    fixture = json.loads(
+        (
+            Path(__file__).resolve().parents[2]
+            / 'test-fixtures/ephemeral-model-key.json'
+        ).read_text()
+    )
+    public = next(
+        v['public_key'] for v in fixture['vectors'] if v['algorithm'] == 'ecdsa'
+    )
+    for encoded in (public, '04' + public):
+        key = E2eeModelKey(signing_algo='ecdsa', public_key=encoded)
+        request = httpx.Request(
+            'POST',
+            'https://example.test/v1/chat/completions',
+            json={'model': 'model', 'messages': []},
+        )
+        prepared = await prepare_e2ee_v4_request(request, key, key_mode='ephemeral')
+        assert prepared.request.headers['x-model-pub-key'] == public
+        for endpoint in (
+            '/v1/embeddings',
+            '/v1/messages',
+            '/v1/responses',
+            '/v1/rerank',
+            '/v1/score',
+        ):
+            request = httpx.Request(
+                'POST', 'https://example.test' + endpoint, json={'model': 'model'}
+            )
+            with pytest.raises(ApiError):
+                await prepare_e2ee_v4_request(request, key, key_mode='ephemeral')

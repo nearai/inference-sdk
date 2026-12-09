@@ -72,7 +72,34 @@ export function decodeModelMetadata(value: unknown): ModelMetadata {
 /** Decode the model reports returned by the Gateway. */
 export function decodeModelAttestationReport(
   value: unknown,
+  allowPartial = false,
 ): readonly ModelAttestation[] {
+  if (allowPartial) {
+    const envelope = v.safeParse(
+      v.object({ model_attestations: v.optional(v.array(v.unknown()), []) }),
+      value,
+    );
+    if (!envelope.success) {
+      throw invalidCloudApiResponse({
+        issue: envelope.issues[0],
+        fallbackPath: 'model attestation report',
+      });
+    }
+    const reports: ModelAttestation[] = [];
+    let firstError: ApiError | undefined;
+    for (const entry of envelope.output.model_attestations) {
+      try {
+        reports.push(
+          ...decodeModelAttestationReport({ model_attestations: [entry] }),
+        );
+      } catch (error) {
+        if (!(error instanceof ApiError)) throw error;
+        firstError ??= error;
+      }
+    }
+    if (reports.length === 0 && firstError) throw firstError;
+    return reports;
+  }
   const parsed = v.safeParse(CloudApiModelAttestationResponseSchema, value);
   if (!parsed.success) {
     throw invalidCloudApiResponse({

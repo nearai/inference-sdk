@@ -263,7 +263,9 @@ class AttestationClient(_ApiClient):
             'model_attestation',
             extra_headers={NO_ALIASING_HEADER: 'true'},
         )
-        attestations = _decode_model_attestation_report(response.json)
+        attestations = _decode_model_attestation_report(
+            response.json, allow_partial=key_mode == 'ephemeral'
+        )
         if key_mode != 'ephemeral':
             for attestation in attestations:
                 _require_matching_api_nonce(
@@ -396,7 +398,30 @@ def _authorization_header(api_key: str) -> str:
     return value
 
 
-def _decode_model_attestation_report(value: object) -> tuple[ModelAttestation, ...]:
+def _decode_model_attestation_report(
+    value: object, *, allow_partial: bool = False
+) -> tuple[ModelAttestation, ...]:
+    if allow_partial:
+        if not isinstance(value, dict) or not isinstance(
+            value.get('model_attestations', []), list
+        ):
+            raise api_failure(
+                'api.invalid_response',
+                {'path': 'model_attestations', 'expected': 'an array'},
+            )
+        reports = []
+        first_error = None
+        for entry in value.get('model_attestations', []):
+            try:
+                reports.extend(
+                    _decode_model_attestation_report({'model_attestations': [entry]})
+                )
+            except ApiError as error:
+                first_error = first_error or error
+        if not reports and first_error is not None:
+            raise first_error
+        return tuple(reports)
+
     try:
         report = CloudModelAttestationResponseSchema.model_validate(value)
     except ValidationError as error:

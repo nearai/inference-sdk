@@ -1,3 +1,4 @@
+import { decodeModelAttestationReport } from '../src/boundaries/cloud-api';
 import { createOhttpEndpoint } from './ohttp-fixtures';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
@@ -303,7 +304,11 @@ test.each([0, 1])(
         const firstReport = reports[0];
         if (!firstReport) throw new Error('Expected a model report');
         reports.push({ ...firstReport, key_mode: 'future' });
-        return Response.json({ model_attestations: reports });
+        const { intel_quote: _quote, ...malformed } = firstReport;
+        void _quote;
+        return Response.json({
+          model_attestations: [malformed, ...reports, malformed],
+        });
       });
     const random = jest
       .spyOn(Math, 'random')
@@ -451,3 +456,12 @@ test.each(fixture.vectors)(
     }
   },
 );
+
+test.each([
+  null,
+  { model_attestations: null },
+  { model_attestations: {} },
+  { model_attestations: [null, {}] },
+])('ephemeral decoding rejects unusable envelope or candidate set', (value) => {
+  expect(() => decodeModelAttestationReport(value, true)).toThrow();
+});

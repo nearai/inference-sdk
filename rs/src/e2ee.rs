@@ -70,25 +70,46 @@ pub fn prepare_e2ee_chat_request_with_key_mode(
         .into());
     }
 
-    let mut prepared = prepare_e2ee_chat_request_with_version(request, model, version)?;
     if key_mode.is_some() {
-        prepared.request.headers_mut().insert(
-            "x-key-mode",
-            reqwest::header::HeaderValue::from_static("ephemeral"),
+        return prepare_e2ee_v4_request_with_key_mode(
+            request,
+            model,
+            Some("/v1/chat/completions"),
+            key_mode,
         );
     }
-
-    Ok(prepared)
+    prepare_e2ee_chat_request_with_version(request, model, version)
 }
 
-/// Prepare any supported v4 JSON request with an explicit model-key mode.
+/// Prepare a v4 JSON request; ephemeral mode is limited to Gateway Chat Completions.
 pub fn prepare_e2ee_v4_request_with_key_mode(
     request: reqwest::Request,
     model: &E2eeModelKey,
     endpoint_path: Option<&str>,
     key_mode: Option<crate::ModelKeyMode>,
 ) -> Result<PreparedE2eeChatRequest, InferenceError> {
-    let mut prepared = prepare_e2ee_v4_request(request, model, endpoint_path)?;
+    let resolved = v4::resolve_endpoint_path(endpoint_path.unwrap_or(request.url().path()))?;
+    let mut canonical_model = model.clone();
+    if key_mode.is_some() {
+        if resolved != "/v1/chat/completions" {
+            return Err(ApiError::InvalidInput {
+                field: "endpoint_path".into(),
+                reason: "ephemeral mode requires Chat Completions through the Gateway".into(),
+                expected: Some("/v1/chat/completions".into()),
+                actual: Some(resolved.into()),
+            }
+            .into());
+        }
+
+        let (_, public) = canonical_reply_key(model.signing_algo, &model.public_key)?;
+        canonical_model.public_key = hex::encode(if model.signing_algo == SigningAlgo::Ecdsa {
+            &public[1..]
+        } else {
+            &public
+        });
+    }
+
+    let mut prepared = prepare_e2ee_v4_request(request, &canonical_model, Some(resolved))?;
     if key_mode.is_some() {
         prepared.request.headers_mut().insert(
             "x-key-mode",

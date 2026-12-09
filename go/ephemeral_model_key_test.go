@@ -287,6 +287,7 @@ func TestEphemeralSessionKeepsValidCandidates(t *testing.T) {
 	cloud := newFakeCloud(t)
 	cloud.tee = true
 	cloud.badModel = true
+	cloud.malformedModel = true
 	client, _ := fakeClient(t, cloud, func(o *InferenceOptions) {
 		o.E2EE = true
 		o.E2EEVersion = E2EEVersion4
@@ -320,5 +321,66 @@ func TestManualEphemeralKeyMode(t *testing.T) {
 		if prepared.Request.Header.Get("X-Key-Mode") != "ephemeral" {
 			t.Fatal("missing key mode")
 		}
+	}
+}
+
+func TestManualEphemeralECDSAPinAndEndpoints(t *testing.T) {
+	payload, err := os.ReadFile("../test-fixtures/ephemeral-model-key.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Vectors []struct {
+			Algorithm string
+			Key       string `json:"public_key"`
+		}
+	}
+	if err := json.Unmarshal(payload, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	var public string
+	for _, vector := range fixture.Vectors {
+		if vector.Algorithm == "ecdsa" {
+			public = vector.Key
+			break
+		}
+	}
+	if public == "" {
+		t.Fatal("missing ECDSA vector")
+	}
+	for _, encoded := range []string{public, "04" + public} {
+		key := E2EEModelKey{SigningAlgo: ECDSA, PublicKey: encoded}
+		for _, endpoint := range []string{"/v1/chat/completions", "/v1/embeddings", "/v1/messages", "/v1/responses", "/v1/rerank", "/v1/score"} {
+			request, _ := http.NewRequest(http.MethodPost, "https://example.test"+endpoint, bytes.NewBufferString(`{"model":"model","messages":[]}`))
+			prepared, err := PrepareE2EEV4Request(request, key, "", "ephemeral")
+			if endpoint != "/v1/chat/completions" {
+				requireCode(t, err, "api.invalid_input")
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if prepared.Request.Header.Get("X-Model-Pub-Key") != public {
+				t.Fatal("noncanonical pin")
+			}
+		}
+	}
+}
+
+func TestEphemeralFetchRejectsUnusableResponses(t *testing.T) {
+	for _, body := range []string{`null`, `{"model_attestations":null}`, `{"model_attestations":{}}`, `{"model_attestations":[null,{}]}`} {
+		t.Run(body, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+			}))
+			defer server.Close()
+			client, err := NewAttestationClient(ClientOptions{BaseURL: server.URL + "/v1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.FetchModelAttestations(context.Background(), "model", FetchOptions{KeyMode: "ephemeral"})
+			requireCode(t, err, "api.invalid_response")
+		})
 	}
 }

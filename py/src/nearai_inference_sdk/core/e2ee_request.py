@@ -17,7 +17,12 @@ from ..types.e2ee import (
     PreparedE2eeChatRequest,
 )
 from ..utils.errors import api_failure, verification_failure
-from .e2ee import E2eeClientKeyPair, build_e2ee_request_aad, create_e2ee_client_key_pair
+from .e2ee import (
+    E2eeClientKeyPair,
+    build_e2ee_request_aad,
+    canonical_e2ee_public_key,
+    create_e2ee_client_key_pair,
+)
 from .e2ee_chat import (
     decrypt_e2ee_chat_response,
     decrypt_e2ee_chat_sse,
@@ -139,7 +144,7 @@ async def prepare_e2ee_v4_request(
     endpoint_path: E2eeV4EndpointPath | None = None,
     key_mode: Literal['ephemeral'] | None = None,
 ) -> PreparedE2eeChatRequest:
-    """Prepare any supported E2EE v4 JSON request using the verified model key."""
+    """Prepare v4 JSON; ephemeral mode is limited to Gateway Chat Completions."""
 
     if request.method != 'POST':
         raise api_failure(
@@ -158,6 +163,11 @@ async def prepare_e2ee_v4_request(
     resolved_path = _resolve_v4_endpoint_path(
         endpoint_path if endpoint_path is not None else request.url.path
     )
+    if key_mode == 'ephemeral' and resolved_path != '/v1/chat/completions':
+        raise api_failure(
+            'api.invalid_input',
+            {'field': 'endpoint_path', 'reason': 'unsupported_value'},
+        )
     try:
         raw_body = json.loads((await request.aread()).decode('utf-8'))
     except (ValueError, UnicodeError) as cause:
@@ -203,6 +213,10 @@ def _prepare_v4_body(
     headers['x-model-pub-key'] = model_key.public_key
     headers['x-encryption-version'] = '4'
     if key_mode is not None:
+        _, public = canonical_e2ee_public_key(model_key)
+        headers['x-model-pub-key'] = (
+            public[1:] if model_key.signing_algo == 'ecdsa' else public
+        ).hex()
         headers['x-key-mode'] = key_mode
     headers['x-no-aliasing'] = 'true'
 

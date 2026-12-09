@@ -233,6 +233,7 @@ export class CloudApiClient {
         resource: 'model_attestation',
         extraHeaders: { [NO_ALIASING_HEADER]: 'true' },
       }),
+      keyMode === 'ephemeral',
     );
     for (const attestation of keyMode === 'ephemeral' ? [] : attestations) {
       requireMatchingApiNonce({

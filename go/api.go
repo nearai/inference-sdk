@@ -296,6 +296,7 @@ func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model st
 			return out, failure("api.invalid_response", e)
 		}
 	}
+	var firstDecodeError error
 	for _, entry := range entries {
 		if c.direct {
 			// Only the serving envelope supplies manager evidence. Discard nested
@@ -311,13 +312,22 @@ func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model st
 			}
 		}
 		a, e := decodeAttestation(entry)
-		if e != nil {
-			return out, e
+		if e == nil && ((o.KeyMode != "ephemeral" && !sameHex(a.Nonce, n)) || a.SPKIFingerprint != "" || (c.direct && a.ModelName == "")) {
+			e = failure("api.invalid_response", nil)
 		}
-		if (o.KeyMode != "ephemeral" && !sameHex(a.Nonce, n)) || a.SPKIFingerprint != "" || (c.direct && a.ModelName == "") {
-			return out, failure("api.invalid_response", nil)
+		if e != nil {
+			if o.KeyMode != "ephemeral" {
+				return out, e
+			}
+			if firstDecodeError == nil {
+				firstDecodeError = e
+			}
+			continue
 		}
 		out.Attestations = append(out.Attestations, a)
+	}
+	if len(out.Attestations) == 0 && firstDecodeError != nil {
+		return out, firstDecodeError
 	}
 	if c.direct {
 		a, e := decodeAttestation(b)
