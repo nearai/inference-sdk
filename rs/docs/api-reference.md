@@ -163,6 +163,8 @@ Set `ModelVerificationMaterials::cpu` to `CpuVerificationMaterials::Intel(collat
 
 For NVIDIA evidence, pass `Some(GpuVerificationMaterials::Nvidia { attestation_jwt, trusted_jwks })` in `gpu`. Use the overall token in the first NRAS response entry and the JSON from an independently trusted NVIDIA key source. Supply the manager's CPU materials in `compose_manager` to verify its report. Omitting them leaves `verified.evidence.deployment.compose_manager` unset.
 
+For a runnable example, see [local model attestation verification](../../examples/example-rs/src/gateway/verify_model_attestation_local.rs).
+
 ## Experimental Direct client
 
 Pass the model endpoint to `DirectInferenceClient::new` to send Chat Completions directly.

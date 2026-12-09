@@ -4,6 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
     "anthropic>=0.75,<1",
+    "dcap-qvl>=0.7.1",
     "httpx>=0.28.1,<0.30",
     "openai>=2.0.0,<3",
     "nearai-inference-sdk",

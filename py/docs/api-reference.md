@@ -144,6 +144,8 @@ Build `ModelVerificationMaterials(cpu=CpuVerificationMaterials(collateral=collat
 
 For a report with NVIDIA evidence, set `gpu=GpuVerificationMaterials(attestation_jwt=nras_response[0][1], trusted_jwks=jwks)`, using a JWKS from an independently trusted NVIDIA key source. Supply the manager's CPU materials in `compose_manager` to verify its report. Omitting them leaves `verified.deployment.compose_manager` unset.
 
+For a runnable example, see [local model attestation verification](../../examples/example-py/gateway/verify_model_attestation_local.py).
+
 ## Experimental Direct client
 
 Use `DirectInferenceClient` with the model endpoint in `base_url` to send Chat Completions directly.

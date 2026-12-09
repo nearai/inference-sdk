@@ -177,6 +177,8 @@ Set `ModelVerificationMaterials.CPU` to `&nearai.IntelVerificationMaterials{Coll
 
 For NVIDIA evidence, set `GPU` to `&nearai.NvidiaVerificationMaterials{AttestationJWT: token, TrustedJWKS: jwks}`. Use the overall token in the first NRAS response entry and the JSON body from an independently trusted NVIDIA key source. Supply the manager's CPU materials in `ComposeManager` to verify its report. Omitting them leaves `verified.Deployment.ComposeManager` nil.
 
+For a runnable example, see [local model attestation verification](../../examples/example-go/gateway/verify-model-attestation-local/main.go).
+
 ## Experimental Direct client
 
 Set `ClientOptions.BaseURL` to the model endpoint and call `NewDirectInferenceClient` to get a `*DirectInferenceClient` for direct Chat Completions.
