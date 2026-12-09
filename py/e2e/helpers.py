@@ -5,8 +5,6 @@ import json
 import os
 from collections.abc import Awaitable, Callable
 
-import pytest
-
 from nearai_inference_sdk import ApiError, SigningIdentity, SystemOneParams
 
 
@@ -32,8 +30,6 @@ def selected_models(endpoint: str, provider: str) -> list[str]:
         for model in selected
         if model['endpoint'] == endpoint and model['provider'] == provider
     ]
-    if provider == 'chutes' and not models:
-        pytest.skip(f'No {provider} {endpoint} model selected for live E2E')
     assert models, f'Expected {provider} {endpoint} models from the catalog'
     return models
 
