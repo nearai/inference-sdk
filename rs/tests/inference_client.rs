@@ -998,7 +998,12 @@ async fn integrated_ohttp_authenticates_config_and_verifies_inner_receipts() {
 
 #[tokio::test]
 async fn new_completions_keep_unexpired_receipts_verifiable() {
-    let (_server, _, options) = setup(Fixture::default()).await;
+    let (_server, _, mut options) = setup(Fixture::default()).await;
+    // Keep the mock server's connection recycling out of this retention test.
+    options
+        .headers
+        .insert("connection", "close".parse().unwrap());
+
     let client = InferenceClient::with_options(options).unwrap();
     for _ in 0..=1024 {
         client.create_chat_completion(body()).await.unwrap();
