@@ -312,7 +312,7 @@ pub(crate) fn encrypt_bytes_with_aad_and_shared_secret(
             if point.is_small_order() || !point.is_torsion_free() {
                 return Err(invalid());
             }
-            let secret = x25519_dalek::StaticSecret::random_from_rng(OsRng);
+            let secret = x25519_dalek::StaticSecret::random();
             let shared = secret.diffie_hellman(&x25519_dalek::PublicKey::from(
                 point.to_montgomery().to_bytes(),
             ));

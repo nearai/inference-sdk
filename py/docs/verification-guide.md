@@ -303,6 +303,7 @@ different defaults.
 from nearai_inference_sdk import (
     AttestationClient,
     create_pinned_tls_client,
+    supports_near_model_attestation,
     verify_gateway_attestation,
     verify_model_attestation,
 )
@@ -312,6 +313,12 @@ SIGNING_ALGO = 'ecdsa'
 
 
 async def verify_model_deployments(client: AttestationClient):
+    metadata = await client.fetch_model_metadata(MODEL)
+    if not supports_near_model_attestation(metadata):
+        # This example permits Gateway-only verification. If your application
+        # requires model attestation, raise an exception here before sending the request.
+        return ()
+
     fetched_model_attestations = await client.fetch_model_attestations(
         MODEL,
         signing_algo=SIGNING_ALGO,

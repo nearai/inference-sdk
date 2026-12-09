@@ -186,17 +186,17 @@ fn select_compose_images<'a>(
         return Err(images_error(Reason::EmptyPolicy, None, None));
     }
     let invalid_compose = || images_error(Reason::InvalidDockerCompose, None, None);
-    let mut value: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(docker_compose).map_err(|_| invalid_compose())?;
+    let mut value: yaml_serde::Value =
+        yaml_serde::from_str(docker_compose).map_err(|_| invalid_compose())?;
     value.apply_merge().map_err(|_| invalid_compose())?;
     let services = value
         .get("services")
-        .and_then(serde_yaml_ng::Value::as_mapping)
+        .and_then(yaml_serde::Value::as_mapping)
         .ok_or_else(invalid_compose)?;
     let filter = selected_services.filter(|names| !names.is_empty());
     if let Some(names) = filter {
         for name in names {
-            if !services.contains_key(serde_yaml_ng::Value::String(name.clone())) {
+            if !services.contains_key(yaml_serde::Value::String(name.clone())) {
                 return Err(images_error(Reason::ServiceMissing, None, Some(name)));
             }
         }

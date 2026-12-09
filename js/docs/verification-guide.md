@@ -435,6 +435,7 @@ The manual flow below uses a TEE model and has distinct stages:
 import {
   AttestationClient,
   createPinnedTlsFetch,
+  supportsNearModelAttestation,
   verifyGatewayAttestation,
   verifyModelAttestation,
 } from '@nearai/inference-sdk/node';
@@ -458,22 +459,29 @@ const pinnedTlsFetch = createPinnedTlsFetch(
 );
 const client = new AttestationClient({ apiKey, fetch: pinnedTlsFetch });
 
-const fetchedModelAttestations = await client.fetchModelAttestations({
-  model,
-  signingAlgo: 'ed25519',
-});
-if (fetchedModelAttestations.attestations.length === 0) {
-  throw new Error('Gateway returned no model attestation');
-}
+const metadata = await client.fetchModelMetadata(model);
+let modelAttestations: Awaited<ReturnType<typeof verifyModelAttestation>>[] =
+  [];
+// This example permits Gateway-only verification. If your application requires
+// model attestation, throw when this check is false, before sending the request.
+if (supportsNearModelAttestation(metadata)) {
+  const fetchedModelAttestations = await client.fetchModelAttestations({
+    model,
+    signingAlgo: 'ed25519',
+  });
+  if (fetchedModelAttestations.attestations.length === 0) {
+    throw new Error('Gateway returned no model attestation');
+  }
 
-const modelAttestations = await Promise.all(
-  fetchedModelAttestations.attestations.map((attestation) =>
-    verifyModelAttestation({
-      attestation,
-      clientBinding: fetchedModelAttestations.clientBinding,
-    }),
-  ),
-);
+  modelAttestations = await Promise.all(
+    fetchedModelAttestations.attestations.map((attestation) =>
+      verifyModelAttestation({
+        attestation,
+        clientBinding: fetchedModelAttestations.clientBinding,
+      }),
+    ),
+  );
+}
 ```
 
 Use `pinnedTlsFetch` instead of `fetch` for raw direct-Gateway requests that
@@ -603,13 +611,15 @@ Proofs are still fetched from the source repository, not the signer repository.
 #### Model images deployed by Compose Manager
 
 A model's measured `appCompose` can describe its launcher rather than the
-model-serving containers deployed later. Use
-`verifyComposeManagerDeploymentImageProvenance` for those images:
+model-serving containers deployed later. To verify those images, define this
+callback before the [model evidence check](#verify-gateway-and-model-evidence)
+and pass `verifiers: { deployment: verifyModelImages }` to its
+`verifyModelAttestation` call:
 
 ```ts
 import {
   verifyComposeManagerDeploymentImageProvenance,
-  verifyModelAttestation,
+  type DeploymentVerifier,
   type ImageProvenancePolicy,
 } from '@nearai/inference-sdk';
 
@@ -620,24 +630,16 @@ const modelImagePolicies: Record<string, ImageProvenancePolicy> = {
   },
 };
 
-for (const attestation of fetchedModelAttestations.attestations) {
-  await verifyModelAttestation({
-    attestation,
-    clientBinding: fetchedModelAttestations.clientBinding,
-    verifiers: {
-      deployment: deployment =>
-        verifyComposeManagerDeploymentImageProvenance({
-          deployment,
-          imagePolicies: modelImagePolicies,
-          composeManagerImagePolicy: {
-            imageRepository: 'nearaidev/compose-manager',
-            repository: 'nearai/compose-manager',
-            workflow: '.github/workflows/build.yml',
-          },
-        }),
+const verifyModelImages: DeploymentVerifier = (deployment) =>
+  verifyComposeManagerDeploymentImageProvenance({
+    deployment,
+    imagePolicies: modelImagePolicies,
+    composeManagerImagePolicy: {
+      imageRepository: 'nearaidev/compose-manager',
+      repository: 'nearai/compose-manager',
+      workflow: '.github/workflows/build.yml',
     },
   });
-}
 ```
 
 This callback requires the configured image builds in the authenticated

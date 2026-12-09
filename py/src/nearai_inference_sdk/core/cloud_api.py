@@ -67,7 +67,14 @@ __all__ = [
     'AttestationClient',
     'find_model_attestation_for_signature',
     'find_model_attestations_for_signature',
+    'supports_near_model_attestation',
 ]
+
+
+def supports_near_model_attestation(metadata: ModelMetadata) -> bool:
+    """Return whether NEAR model attestation reports are expected for a model."""
+
+    return metadata.provider_type == 'vllm' and metadata.attestation_supported
 
 
 @dataclass(frozen=True)

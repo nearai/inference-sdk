@@ -420,15 +420,15 @@ For applications that own HTTP requests, use the standalone APIs in this order:
 3. Build a pinned transport with `NewPinnedTransport` using the verified Gateway
    fingerprint. Use the pinned HTTP client for Chat and as `ClientOptions.HTTPClient`
    when fetching model evidence or signatures.
-4. Fetch model evidence and verify every returned report with
-   `VerifyModelAttestation`, applying your deployment policy.
+4. Check the model metadata. If it supports NEAR model attestation, require at
+   least one report and verify every report with `VerifyModelAttestation`.
 5. If encrypting manually, pass a verified model key to `PrepareE2EEChatRequest`.
    Retain the exact encrypted request and response bytes before decrypting.
 6. Fetch the completion signature and verify its kind with `VerifyModelResponse`
    or `VerifyGatewayResponse` against the corresponding authenticated evidence.
 
 For example, this Gateway preflight rebuilds the evidence client after pinning.
-Add `"net/http"` to your imports:
+Add `"errors"` and `"net/http"` to your imports:
 
 ```go
 func manualPreflight(ctx context.Context, opts nearai.ClientOptions, model string) error {
@@ -464,15 +464,26 @@ func manualPreflight(ctx context.Context, opts nearai.ClientOptions, model strin
 	if err != nil {
 		return err
 	}
-	models, err := api.FetchModelAttestations(ctx, model, fetch)
+	metadata, err := api.FetchModelMetadata(ctx, model)
 	if err != nil {
 		return err
 	}
-	for _, report := range models.Attestations {
-		if _, err := nearai.VerifyModelAttestation(
-			ctx, report, models.ClientBinding, nearai.VerificationOptions{},
-		); err != nil {
+	// This example permits Gateway-only verification. If your application requires
+	// model attestation, return an error when this check is false.
+	if nearai.SupportsNearModelAttestation(metadata) {
+		models, err := api.FetchModelAttestations(ctx, model, fetch)
+		if err != nil {
 			return err
+		}
+		if len(models.Attestations) == 0 {
+			return errors.New("gateway returned no model attestations")
+		}
+		for _, report := range models.Attestations {
+			if _, err := nearai.VerifyModelAttestation(
+				ctx, report, models.ClientBinding, nearai.VerificationOptions{},
+			); err != nil {
+				return err
+			}
 		}
 	}
 

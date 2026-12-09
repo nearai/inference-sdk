@@ -1,8 +1,8 @@
 mod support;
 use nearai_inference_sdk::{
-    find_model_attestations_for_signature, ApiError, ApiResource, AttestationClient,
-    CompletionSignature, CompletionSignatureKind, GatewayAttestationFetchOptions, SigningAlgo,
-    SigningIdentity,
+    find_model_attestations_for_signature, supports_near_model_attestation, ApiError, ApiResource,
+    AttestationClient, CompletionSignature, CompletionSignatureKind,
+    GatewayAttestationFetchOptions, ModelMetadata, SigningAlgo, SigningIdentity,
 };
 use serde_json::json;
 use std::sync::Once;
@@ -871,4 +871,51 @@ async fn client_applies_a_completion_signature_algorithm_filter() {
         .fetch_completion_signature("found", Some(SigningAlgo::Ed25519))
         .await
         .unwrap();
+}
+
+#[test]
+fn supports_near_model_attestation_matches_inference_client_gate() {
+    assert!(!supports_near_model_attestation(&ModelMetadata {
+        provider_type: "external".into(),
+        attestation_supported: false,
+    }));
+    assert!(!supports_near_model_attestation(&ModelMetadata {
+        provider_type: "tinfoil".into(),
+        attestation_supported: true,
+    }));
+    assert!(supports_near_model_attestation(&ModelMetadata {
+        provider_type: "vllm".into(),
+        attestation_supported: true,
+    }));
+}
+
+#[tokio::test]
+async fn client_keeps_provider_503_from_attestation_reports_retryable() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/attestation/report"))
+        .and(query_param("model", "openai/gpt-5"))
+        .respond_with(ResponseTemplate::new(503).set_body_json(json!({
+            "error": {
+                "message": "Provider error: No provider found that supports attestation reports for model: openai/gpt-5",
+                "type": "provider_error",
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let error = AttestationClient::with_base_url(None, &base_url(&server))
+        .unwrap()
+        .fetch_model_attestations("openai/gpt-5", None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "api.http_status");
+    assert!(matches!(
+        error,
+        ApiError::HttpStatus {
+            resource: ApiResource::ModelAttestation,
+            status: 503,
+        }
+    ));
+    assert!(error.retryable());
 }

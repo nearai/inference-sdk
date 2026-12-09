@@ -11,6 +11,7 @@ from .core.cloud_api import (
     AttestationClient,
     find_model_attestation_for_signature,
     find_model_attestations_for_signature,
+    supports_near_model_attestation,
 )
 from .core.compose_manager_provenance import (
     verify_compose_manager_deployment_image_provenance,
@@ -236,6 +237,7 @@ __all__ = [
     'get_sdk_error',
     'prepare_e2ee_chat_request',
     'prepare_e2ee_v4_request',
+    'supports_near_model_attestation',
     'verify_compose_manager_deployment_image_provenance',
     'verify_deployment_image_provenance',
     'verify_direct_model_attestation',
