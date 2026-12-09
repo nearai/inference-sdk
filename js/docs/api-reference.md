@@ -174,6 +174,8 @@ const verified = await verifyModelAttestationLocal({
 
 Supply `pckCertificate` as another PCS response when the quote omits its certificate chain. A report containing NVIDIA evidence requires the overall NRAS JWT and a JWKS from an independently trusted NVIDIA key source. For a CPU-only report, omit `gpu`. To verify the Compose Manager report, also pass its CPU materials as `composeManager`. Omitting them leaves `verified.deployment.composeManager` unset.
 
+For a runnable example that fetches the model report and verification materials, see [local model attestation verification](../../examples/example-js/gateway/verify-model-attestation-local.ts).
+
 ## Experimental Direct client
 
 Use `DirectInferenceClient` with the model endpoint in `baseUrl` to send Chat Completions directly.
