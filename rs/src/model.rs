@@ -60,7 +60,7 @@ pub(crate) async fn verify_model_with_binding(
         attestation.reported_quote_data.as_deref(),
     )
     .await?;
-    let verified_key = if let Some((_model, algo)) = ephemeral_model {
+    let verified_key = if let Some((model, algo)) = ephemeral_model {
         if verified_quote.signer.signing_algo != algo {
             return Err(VerificationError::ReportDataMismatch {
                 binding: "ephemeral_model",
@@ -71,10 +71,12 @@ pub(crate) async fn verify_model_with_binding(
                 binding: "ephemeral_model",
             },
         )?;
-        crate::bindings::verify_report_data_binding(
+        crate::bindings::verify_ephemeral_model_binding(
             &verified_quote.quote.report_data,
             &client_binding.nonce,
-            &verified_quote.signer.signing_address,
+            &key,
+            model,
+            algo,
         )?;
         Some(key)
     } else {

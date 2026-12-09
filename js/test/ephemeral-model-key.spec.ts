@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import nacl from 'tweetnacl';
 import fixture from '../../test-fixtures/ephemeral-model-key.json';
-import { verifyReportDataBinding } from '../src/core/attestation-common';
+import { verifyEphemeralModelReportData } from '../src/core/attestation-model';
 import { prepareE2eeV4Request } from '../src/core/e2ee-request';
 import { InferenceClient } from '../src/core/inference-client';
 import {
@@ -11,34 +11,30 @@ import {
   model,
 } from './inference-client-fixtures';
 
-test.each([
-  [fixture.signer, fixture.report_data],
-  [fixture.ecdsa_signer, fixture.ecdsa_report_data],
-])(
-  'ephemeral evidence uses the KMS identity layout for %s',
-  (signingAddress, hex) => {
-    const reportData = Buffer.from(hex, 'hex');
-    const verify = (
-      report: Buffer,
-      nonce = fixture.nonce,
-      signer = signingAddress,
-    ) =>
-      verifyReportDataBinding({
-        reportData: report,
-        nonce,
-        signingAddress: signer,
-      });
+test('ephemeral evidence authenticates the selected model, signer and nonce', async () => {
+  const evidence = Buffer.from(fixture.report_data, 'hex');
 
-    expect(() => verify(reportData)).not.toThrow();
-    expect(() => verify(reportData, '11'.repeat(32))).toThrow();
-    expect(() =>
-      verify(reportData, fixture.nonce, '11'.repeat(signingAddress.length / 2)),
-    ).toThrow();
-    const altered = Buffer.from(reportData);
-    altered[31] ^= 1;
-    expect(() => verify(altered)).toThrow();
-  },
-);
+  await expect(
+    verifyEphemeralModelReportData(
+      evidence,
+      fixture.nonce,
+      fixture.signer,
+      fixture.model,
+    ),
+  ).resolves.toBeUndefined();
+
+  const kmsEvidence = Buffer.from(fixture.signer + fixture.nonce, 'hex');
+  for (const [report, nonce, key, model] of [
+    [evidence, fixture.nonce, fixture.signer, 'different-model'],
+    [evidence, fixture.nonce, '11'.repeat(32), fixture.model],
+    [evidence, '11'.repeat(32), fixture.signer, fixture.model],
+    [kmsEvidence, fixture.nonce, fixture.signer, fixture.model],
+  ] as const) {
+    await expect(
+      verifyEphemeralModelReportData(report, nonce, key, model),
+    ).rejects.toThrow();
+  }
+});
 
 test('the verified client requires E2EE v4 for ephemeral keys', () => {
   expect(
@@ -116,9 +112,35 @@ test.each([
   },
 );
 
+test('ephemeral ECDSA evidence binds the full secp256k1 public key', async () => {
+  const evidence = Buffer.from(fixture.ecdsa_report_data, 'hex');
+  await expect(
+    verifyEphemeralModelReportData(
+      evidence,
+      fixture.nonce,
+      fixture.ecdsa_public_key,
+      fixture.model,
+      'ecdsa',
+    ),
+  ).resolves.toBeUndefined();
+
+  for (const [key, model, algo] of [
+    ['11'.repeat(64), fixture.model, 'ecdsa'],
+    [fixture.ecdsa_public_key, 'different-model', 'ecdsa'],
+    [fixture.signer, fixture.model, 'ed25519'],
+  ] as const) {
+    await expect(
+      verifyEphemeralModelReportData(evidence, fixture.nonce, key, model, algo),
+    ).rejects.toThrow();
+  }
+});
+
 test('a stale key evicts evidence without submitting inference again', async () => {
   const gateway = createTestGateway();
   const quotes = new Map<string, Buffer>();
+  const modelBytes = Buffer.from(model);
+  const modelLength = Buffer.alloc(4);
+  modelLength.writeUInt32BE(modelBytes.length);
 
   let sent = 0;
   const fetch = jest
@@ -160,7 +182,13 @@ test('a stale key evicts evidence without submitting inference again', async () 
       };
       return Response.json({
         model_attestations: reports.map((report) => {
-          const digest = Buffer.from(report.signing_address, 'hex');
+          const digest = createHash('sha256')
+            .update('nearai-ephemeral-ed25519-model-key-v1\0')
+            .update(Buffer.from(report.signing_address, 'hex'))
+            .update(modelLength)
+            .update(modelBytes)
+            .update(Buffer.from([0]))
+            .digest();
           const reportData = Buffer.concat([
             digest,
             Buffer.from(report.request_nonce, 'hex'),
@@ -224,6 +252,9 @@ test.each([0, 1])(
   async (chosen) => {
     const gateway = createTestGateway({ includeSecondModelAttestation: true });
     const quotes = new Map<string, Buffer>();
+    const modelBytes = Buffer.from(model);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(modelBytes.length);
     const fetch = jest
       .spyOn(globalThis, 'fetch')
       .mockImplementation(async (input, init) => {
@@ -239,7 +270,13 @@ test.each([0, 1])(
         };
         return Response.json({
           model_attestations: payload.model_attestations.map((report) => {
-            const digest = Buffer.from(report.signing_address, 'hex');
+            const digest = createHash('sha256')
+              .update('nearai-ephemeral-ed25519-model-key-v1\0')
+              .update(Buffer.from(report.signing_address, 'hex'))
+              .update(length)
+              .update(modelBytes)
+              .update(Buffer.from([0]))
+              .digest();
             const reportData = Buffer.concat([
               digest,
               Buffer.from(report.request_nonce, 'hex'),
@@ -356,3 +393,43 @@ test('default mode keeps the first eligible report without random selection', as
     fetch.mockRestore();
   }
 });
+
+test.each(fixture.vectors)(
+  'shared binding vector: $algorithm $model TLS=$tls_fingerprint',
+  async (vector) => {
+    const algo = vector.algorithm as 'ed25519' | 'ecdsa';
+    const report = Buffer.from(vector.report_data, 'hex');
+    const tls = vector.tls_fingerprint ?? undefined;
+    await expect(
+      verifyEphemeralModelReportData(
+        report,
+        fixture.nonce,
+        vector.public_key,
+        vector.model,
+        algo,
+        tls,
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      verifyEphemeralModelReportData(
+        report,
+        fixture.nonce,
+        vector.public_key,
+        'other-model',
+        algo,
+        tls,
+      ),
+    ).rejects.toThrow();
+    if (tls !== undefined) {
+      await expect(
+        verifyEphemeralModelReportData(
+          report,
+          fixture.nonce,
+          vector.public_key,
+          vector.model,
+          algo,
+        ),
+      ).rejects.toThrow();
+    }
+  },
+);

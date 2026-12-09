@@ -49,12 +49,8 @@ See each language guide for runtime requirements and configuration.
 A `provider_tee` receipt is signed by an attested model signer. A `gateway`
 receipt is signed by an attested Gateway signer.
 
-Ephemeral model keys are opt-in for Gateway E2EE v4. Both key modes use the
-same signing-identity and nonce report-data layout. The request selects the
-key mode; the quote does not independently prove the mode or bind the model ID.
-For ECDSA, the supplied public key must derive to the attested address.
-
-In ephemeral mode, each new verification session chooses uniformly among eligible verified model reports
+Ephemeral model keys are opt-in for Gateway E2EE v4. In this mode, each new
+verification session chooses uniformly among eligible verified model reports
 and retains that report for encryption and receipt verification. Response order
 expresses no preference. Requests sharing a cached session keep the same key;
 refreshing the session makes a new choice. Default key mode retains its existing
