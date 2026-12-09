@@ -12,7 +12,7 @@ dependencies = [
     "multidict>=6.9.1",
     "httpx[brotli]>=0.28.1,<0.30",
     "httpx2>=2.16.0,<3",
-    "typesafe-sdk==0.7.5",
+    "typesafe-sdk==0.7.6",
     "typing-extensions>=4.13",
     # TLS pinning uses this version's documented handshake trace event.
     "httpcore==1.0.9",

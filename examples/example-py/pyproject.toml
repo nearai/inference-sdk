@@ -7,7 +7,7 @@ dependencies = [
     "httpx>=0.28.1,<0.30",
     "openai>=2.0.0,<3",
     "nearai-inference-sdk",
-    "typesafe-sdk==0.7.5",
+    "typesafe-sdk==0.7.6",
 ]
 
 [tool.uv.sources]
