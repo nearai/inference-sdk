@@ -5,10 +5,11 @@ use crate::{
     errors::protocol,
 };
 use futures_util::{
-    future::{try_join_all, BoxFuture, Shared, WeakShared},
+    future::{BoxFuture, Shared, WeakShared},
     stream::BoxStream,
     FutureExt, Stream, StreamExt,
 };
+use rand::Rng;
 use reqwest::{
     header::{HeaderMap, HeaderValue},
     StatusCode,
@@ -95,6 +96,8 @@ pub struct InferenceClientOptions {
     pub headers: HeaderMap,
     pub e2ee: bool,
     pub e2ee_version: E2eeVersion,
+    /// Select process-scoped model keys for model E2EE v4 through the Gateway.
+    pub model_key_mode: Option<crate::ModelKeyMode>,
     pub ohttp: bool,
     pub signing_algo: SigningAlgo,
     pub attestation_cache_ttl: Duration,
@@ -102,6 +105,15 @@ pub struct InferenceClientOptions {
     pub gateway_verification: GatewayVerificationOptions,
     pub model_verification: ModelVerificationOptions,
     pub deployment_policy: Option<Arc<dyn DeploymentPolicy>>,
+}
+impl InferenceClientOptions {
+    fn uses_ephemeral_model_key(&self) -> bool {
+        self.model_key_mode == Some(crate::ModelKeyMode::Ephemeral)
+    }
+
+    fn effective_attestation_ttl(&self) -> Duration {
+        self.attestation_cache_ttl
+    }
 }
 impl Default for InferenceClientOptions {
     fn default() -> Self {
@@ -111,6 +123,7 @@ impl Default for InferenceClientOptions {
             headers: HeaderMap::new(),
             e2ee: false,
             e2ee_version: E2eeVersion::default(),
+            model_key_mode: None,
             ohttp: false,
             signing_algo: SigningAlgo::Ed25519,
             attestation_cache_ttl: Duration::from_secs(3600),
@@ -175,7 +188,9 @@ impl EvidenceApi {
         }
     }
 }
+#[derive(Clone)]
 pub(crate) struct Session {
+    pub retired_keys: Vec<String>,
     pub gateway: Option<VerifiedGatewayAttestation>,
     pub models: Vec<VerifiedModelAttestation>,
     pub selected_index: Option<usize>,
@@ -336,6 +351,15 @@ impl InferenceClient {
         direct: bool,
     ) -> Result<Self, InferenceError> {
         options.base_url = crate::cloud_api::parse_base_url(&options.base_url)?.to_string();
+        if options.uses_ephemeral_model_key()
+            && (direct || !options.e2ee || options.e2ee_version != E2eeVersion::V4)
+        {
+            return Err(input(
+                "model_key_mode",
+                "requires model E2EE v4 through the Gateway",
+            )
+            .into());
+        }
         if options.ohttp && options.signing_algo != SigningAlgo::Ed25519 {
             return Err(input("signing_algo", "OHTTP requires Ed25519").into());
         }
@@ -407,7 +431,7 @@ impl InferenceClient {
             let mut state = self.inner.state.lock().await;
             state
                 .sessions
-                .retain(|_, (time, _)| time.elapsed() < options.attestation_cache_ttl);
+                .retain(|_, (time, _)| time.elapsed() < options.effective_attestation_ttl());
             if !verify_options.force_refresh {
                 if let Some((_, session)) = state.sessions.get(&cache_key) {
                     return Ok(session.clone());
@@ -741,9 +765,17 @@ impl InferenceClient {
     ) -> Result<(InferenceResponse, ResponseCapture), InferenceError> {
         let (response, capture) = self.exchange(self.json_request(path, body)?).await?;
         if !response.status.is_success() {
+            let status = response.status;
+            if self.inner.options.uses_ephemeral_model_key()
+                && status == StatusCode::CONFLICT
+                && is_stale_model_key(&response.bytes().await?)
+            {
+                return Err(ApiError::StaleModelKey.into());
+            }
+
             return Err(ApiError::HttpStatus {
                 resource: ApiResource::Completion,
-                status: response.status.as_u16(),
+                status: status.as_u16(),
             }
             .into());
         }
@@ -820,13 +852,10 @@ impl InferenceClient {
             .into());
         }
         let parsed = decode_request(&request)?;
-        let session = self
-            .session(
-                parsed["model"]
-                    .as_str()
-                    .ok_or_else(|| input("model", "missing model"))?,
-            )
-            .await?;
+        let model = parsed["model"]
+            .as_str()
+            .ok_or_else(|| input("model", "missing model"))?;
+        let session = self.session(model).await?;
         let options = &self.inner.options;
         let mut headers = options.headers.clone();
         headers.extend(request.headers().clone());
@@ -862,6 +891,11 @@ impl InferenceClient {
             let prepared =
                 prepare_e2ee_chat_request_with_version(request, &model_key, options.e2ee_version)?;
             request = prepared.request;
+            if options.uses_ephemeral_model_key() {
+                request
+                    .headers_mut()
+                    .insert("x-key-mode", HeaderValue::from_static("ephemeral"));
+            }
             Some(prepared.ctx)
         } else {
             remove_e2ee_headers(request.headers_mut());
@@ -903,6 +937,65 @@ impl InferenceClient {
                 body,
             }
         };
+        if options.uses_ephemeral_model_key()
+            && matches!(
+                response.status,
+                StatusCode::CONFLICT
+                    | StatusCode::TOO_MANY_REQUESTS
+                    | StatusCode::SERVICE_UNAVAILABLE
+            )
+        {
+            let status = response.status;
+            let headers = response.headers.clone();
+            let body = bytes::Bytes::from(response.bytes().await?);
+
+            let replica_unavailable =
+                serde_json::from_slice::<Value>(&body)
+                    .ok()
+                    .is_some_and(|value| {
+                        value.pointer("/error/code").and_then(Value::as_str)
+                            == Some("ephemeral_replica_unavailable")
+                    });
+            if is_stale_model_key(&body) || replica_unavailable {
+                let mut state = self.inner.state.lock().await;
+                if let Some((expiry, cached)) = state.sessions.get(model) {
+                    if Arc::ptr_eq(cached, &session) {
+                        let expiry = *expiry;
+                        let mut next = (*session).clone();
+                        if let Some(key) = session.model_key() {
+                            next.retired_keys.push(key.public_key);
+                        }
+                        let eligible: Vec<_> = next
+                            .models
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(index, candidate)| {
+                                let key = candidate.signing_public_key.as_ref()?;
+                                (candidate.evidence.signer.signing_algo == options.signing_algo
+                                    && !next.retired_keys.contains(key))
+                                .then_some(index)
+                            })
+                            .collect();
+                        if eligible.is_empty() {
+                            state.sessions.remove(model);
+                        } else {
+                            next.selected_index =
+                                Some(eligible[rand::thread_rng().gen_range(0..eligible.len())]);
+                            state
+                                .sessions
+                                .insert(model.to_owned(), (expiry, Arc::new(next)));
+                        }
+                    }
+                }
+            }
+
+            response = InferenceResponse {
+                status,
+                headers,
+                body: Box::pin(futures_util::stream::once(async move { Ok(body) })),
+            };
+        }
+
         let mode = if responses {
             crate::sse::SseMode::Responses
         } else if messages {
@@ -1013,6 +1106,7 @@ impl InferenceClient {
                     Arc::clone(state.captured.as_ref().expect("unverified response bytes"));
                 let id = id.to_owned();
                 let algo = self.inner.options.signing_algo;
+                let ephemeral = self.inner.options.uses_ephemeral_model_key();
                 state.verification = Some(
                     async move {
                         let session = &captured.session;
@@ -1025,6 +1119,13 @@ impl InferenceClient {
                         {
                             return Err(VerificationError::SignatureKindMismatch {
                                 expected: CompletionSignatureKind::Gateway,
+                                actual: signature.kind,
+                            }
+                            .into());
+                        }
+                        if ephemeral && signature.kind != CompletionSignatureKind::ProviderTee {
+                            return Err(VerificationError::SignatureKindMismatch {
+                                expected: CompletionSignatureKind::ProviderTee,
                                 actual: signature.kind,
                             }
                             .into());
@@ -1142,6 +1243,14 @@ fn transport(reason: ApiTransportReason) -> ApiError {
     }
 }
 
+fn is_stale_model_key(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .is_some_and(|error| {
+            error.pointer("/error/code").and_then(Value::as_str) == Some("stale_model_key")
+        })
+}
+
 pub(crate) fn verified_at() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1249,7 +1358,12 @@ async fn create_session(
             return Ok(Vec::new());
         }
         let fetched = api
-            .fetch_model_attestations(model, Some(options.signing_algo), None)
+            .fetch_model_attestations_in_mode(
+                model,
+                Some(options.signing_algo),
+                None,
+                options.uses_ephemeral_model_key(),
+            )
             .await?;
         if fetched.attestations.is_empty() {
             return Err(protocol(
@@ -1268,8 +1382,8 @@ async fn create_session(
         } else {
             None
         };
-        let results = try_join_all(fetched.attestations.iter().map(|report| {
-            verify_model_attestation(
+        let results = futures_util::future::join_all(fetched.attestations.iter().map(|report| {
+            crate::model::verify_model_with_binding(
                 report,
                 &fetched.client_binding,
                 o.policy.as_ref(),
@@ -1278,18 +1392,43 @@ async fn create_session(
                     gpu_evidence: o.gpu_evidence.as_deref(),
                     deployment,
                 },
+                None,
+                options
+                    .uses_ephemeral_model_key()
+                    .then_some((model, options.signing_algo)),
             )
         }))
-        .await?;
-        Ok::<_, InferenceError>(results)
+        .await;
+
+        let mut verified = Vec::new();
+        let mut first_error = None;
+
+        for result in results {
+            match result {
+                Ok(report) => verified.push(report),
+                Err(error) if options.uses_ephemeral_model_key() => {
+                    first_error.get_or_insert(error);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+
+        if verified.is_empty() {
+            if let Some(error) = first_error {
+                return Err(error.into());
+            }
+        }
+        Ok::<_, InferenceError>(verified)
     };
     // Authenticate the Gateway before sending configured credentials to it.
     let (gateway, ohttp) = gateway.await?;
     let model_attestations = model_attestations.await?;
-    let selected_index = model_attestations.iter().position(|model_attestation| {
-        model_attestation.evidence.signer.signing_algo == options.signing_algo
-            && model_attestation.signing_public_key.is_some()
-    });
+    let selected_index = select_model_index(
+        &model_attestations,
+        options.signing_algo,
+        options.uses_ephemeral_model_key(),
+        |count| rand::thread_rng().gen_range(0..count),
+    );
     if !model_attestations.is_empty() && selected_index.is_none() {
         return Err(protocol(
             "e2ee.model_public_key_required",
@@ -1298,6 +1437,7 @@ async fn create_session(
         .into());
     }
     Ok(Arc::new(Session {
+        retired_keys: Vec::new(),
         gateway: Some(gateway),
         models: model_attestations,
         selected_index,
@@ -1309,14 +1449,185 @@ async fn create_session(
     }))
 }
 
+fn select_model_index(
+    models: &[VerifiedModelAttestation],
+    signing_algo: SigningAlgo,
+    ephemeral: bool,
+    choose: impl FnOnce(usize) -> usize,
+) -> Option<usize> {
+    let eligible: Vec<_> = models
+        .iter()
+        .enumerate()
+        .filter(|(_, report)| {
+            report.evidence.signer.signing_algo == signing_algo
+                && report.signing_public_key.is_some()
+        })
+        .map(|(index, _)| index)
+        .collect();
+
+    if ephemeral && eligible.len() > 1 {
+        Some(eligible[choose(eligible.len())])
+    } else {
+        eligible.first().copied()
+    }
+}
+
 #[cfg(test)]
 mod cache_tests {
     use super::*;
     use std::future::{poll_fn, Future};
 
+    #[test]
+    fn ephemeral_evidence_uses_the_configured_ttl() {
+        let mut options = InferenceClientOptions::default();
+        assert_eq!(
+            options.effective_attestation_ttl(),
+            options.attestation_cache_ttl
+        );
+
+        options.model_key_mode = Some(crate::ModelKeyMode::Ephemeral);
+        assert_eq!(
+            options.effective_attestation_ttl(),
+            options.attestation_cache_ttl
+        );
+
+        options.attestation_cache_ttl = Duration::from_secs(5);
+        assert_eq!(options.effective_attestation_ttl(), Duration::from_secs(5));
+
+        options.attestation_cache_ttl = Duration::ZERO;
+        assert_eq!(options.effective_attestation_ttl(), Duration::ZERO);
+    }
+
+    fn selection_report(seed: u8) -> VerifiedModelAttestation {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+        let public_key = hex::encode(key.verifying_key().as_bytes());
+        let signer = SigningIdentity {
+            signing_algo: SigningAlgo::Ed25519,
+            signing_address: public_key.clone(),
+        };
+
+        VerifiedModelAttestation {
+            report: Arc::new(ModelAttestation {
+                key_mode: None,
+                model_name: None,
+                signing_public_key: Some(public_key.clone()),
+                compose_manager_attestation: None,
+                evidence: AttestationEvidence {
+                    nonce: String::new(),
+                    signer: signer.clone(),
+                    intel_quote: String::new(),
+                    event_log: AttestationEventLog::Entries(Vec::new()),
+                    app_compose: String::new(),
+                },
+                reported_quote_data: None,
+                nvidia_payload: None,
+            }),
+            signing_public_key: Some(public_key),
+            evidence: VerifiedAttestationEvidence {
+                signer,
+                tcb_status: TcbStatus::UpToDate,
+                advisory_ids: Vec::new(),
+                deployment: MeasuredDeployment {
+                    compose_manager: None,
+                    app_compose: String::new(),
+                    runtime_measurements: RuntimeMeasurements::default(),
+                },
+                deployment_provenance: DeploymentProvenanceStatus::NotChecked,
+            },
+            gpu_evidence: GpuEvidenceStatus::NotProvided,
+        }
+    }
+
+    #[test]
+    fn ephemeral_selection_pins_encryption_and_receipt_signer() {
+        use ed25519_dalek::Signer;
+
+        let mut missing_key = selection_report(9);
+        missing_key.signing_public_key = None;
+        let mut other_algorithm = selection_report(10);
+        other_algorithm.evidence.signer.signing_algo = SigningAlgo::Ecdsa;
+        let models = vec![
+            missing_key,
+            selection_report(7),
+            other_algorithm,
+            selection_report(8),
+        ];
+        let request = br#"{"model":"test-model"}"#;
+        let response = b"{}";
+        let text = format!(
+            "test-model:{}:{}",
+            hex::encode(crate::util::sha256(request)),
+            hex::encode(crate::util::sha256(response)),
+        );
+
+        for choice in 0..2 {
+            let selected_index = select_model_index(&models, SigningAlgo::Ed25519, true, |count| {
+                assert_eq!(count, 2);
+                choice
+            });
+            let session = Session {
+                retired_keys: Vec::new(),
+                gateway: None,
+                models: models.clone(),
+                selected_index,
+                direct: None,
+                verified_at: 0,
+                client: reqwest::Client::new(),
+                api: EvidenceApi::Gateway(AttestationClient::new(None)),
+                ohttp: None,
+            };
+            let selected = session.selected_model().unwrap();
+
+            assert_eq!(selected_index, Some(if choice == 0 { 1 } else { 3 }));
+            assert_eq!(
+                session.model_key().unwrap().public_key,
+                selected.signing_public_key.clone().unwrap()
+            );
+            assert!(std::ptr::eq(selected, session.selected_model().unwrap()));
+
+            for (signer_index, seed) in [7, 8].into_iter().enumerate() {
+                let key = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+                let signature = CompletionSignature {
+                    kind: CompletionSignatureKind::ProviderTee,
+                    signer: SigningIdentity {
+                        signing_algo: SigningAlgo::Ed25519,
+                        signing_address: hex::encode(key.verifying_key().as_bytes()),
+                    },
+                    signed_text: text.clone(),
+                    signature: hex::encode(key.sign(text.as_bytes()).to_bytes()),
+                };
+                let result = verify_model_response(request, response, &signature, selected);
+
+                if signer_index == choice {
+                    assert!(result.is_ok());
+                } else {
+                    assert!(matches!(
+                        result,
+                        Err(VerificationError::SignatureSignerMismatch)
+                    ));
+                }
+            }
+        }
+
+        let no_random = |_| panic!("unexpected random selection");
+        assert_eq!(
+            select_model_index(&models, SigningAlgo::Ed25519, false, no_random),
+            Some(1)
+        );
+        assert_eq!(
+            select_model_index(&models[..2], SigningAlgo::Ed25519, true, no_random),
+            Some(1)
+        );
+        assert_eq!(
+            select_model_index(&models[..1], SigningAlgo::Ed25519, true, no_random),
+            None
+        );
+    }
+
     async fn captured_client() -> (InferenceClient, Arc<Record>) {
         let client = InferenceClient::new(None).unwrap();
         let session = Arc::new(Session {
+            retired_keys: Vec::new(),
             gateway: None,
             models: Vec::new(),
             selected_index: None,

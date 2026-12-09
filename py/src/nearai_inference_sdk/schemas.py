@@ -153,6 +153,8 @@ class ComposeManagerAttestationSchema(ApiSchema):
 
 
 class CloudModelAttestationSchema(CloudAttestationSchema):
+    model_name: str | None = None
+    key_mode: str | None = None
     info: CloudInfoSchema
     report_data: StrictStr | None = None
     nvidia_payload: StrictStr | None = None

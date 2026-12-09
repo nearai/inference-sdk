@@ -88,6 +88,9 @@ export type InferenceSession<
   readonly attestationResult: AttestationResult;
   /** Verified NEAR key for routing and encryption. Absent in Gateway-only sessions. */
   readonly modelKey?: E2eeModelKey;
+  readonly nextCandidate?: () =>
+    | InferenceSession<VerificationResult, AttestationResult>
+    | undefined;
   readonly transport: InferenceSessionTransport;
   readonly verifyResponse: (
     params: VerifySessionResponseParams,
@@ -225,6 +228,7 @@ export abstract class VerifiedInferenceClientBase<
   private readonly attestationCacheTimeToLiveMs: number;
   protected readonly e2eeEnabled: boolean;
   protected readonly e2eeVersion: 3 | 4;
+  protected readonly modelKeyMode?: 'ephemeral';
   private readonly responseCacheTimeToLiveMs: number;
   protected responseCacheGeneration = 0;
   private readonly responseRecords = new Map<
@@ -250,8 +254,9 @@ export abstract class VerifiedInferenceClientBase<
 
   protected constructor(options: InferenceTransportOptions) {
     this.baseUrl = resolveCloudApiBaseUrl(options.baseUrl);
-    this.attestationCacheTimeToLiveMs =
+    const configuredTtl =
       options.attestationCacheTimeToLiveMs ?? DEFAULT_CACHE_TIME_TO_LIVE_MS;
+    this.attestationCacheTimeToLiveMs = configuredTtl;
     this.e2eeEnabled = options.e2ee ?? false;
     const e2eeVersion =
       options.e2eeVersion === undefined ? 4 : options.e2eeVersion;
@@ -265,6 +270,19 @@ export abstract class VerifiedInferenceClientBase<
     }
     this.e2eeVersion = e2eeVersion;
     this.signingAlgo = options.signingAlgo ?? 'ed25519';
+    this.modelKeyMode = options.modelKeyMode;
+    if (
+      this.modelKeyMode !== undefined &&
+      (this.modelKeyMode !== 'ephemeral' ||
+        !this.e2eeEnabled ||
+        e2eeVersion !== 4)
+    ) {
+      throw invalidInput({
+        field: 'modelKeyMode',
+        reason: 'unsupported_value',
+        expected: 'ephemeral with E2EE v4',
+      });
+    }
     this.ohttpEnabled = options.ohttp ?? false;
     this.options = options;
     this.requestConfiguration = createCloudApiRequestConfiguration(options);
@@ -516,6 +534,9 @@ export abstract class VerifiedInferenceClientBase<
               }),
               modelKey: session.modelKey,
               version: this.e2eeVersion,
+              ...(this.modelKeyMode === undefined
+                ? {}
+                : { keyMode: this.modelKeyMode }),
             },
             parsed.decoded,
           )
@@ -535,6 +556,39 @@ export abstract class VerifiedInferenceClientBase<
       request: prepared.request,
       transport: session.transport,
     });
+    if (
+      this.modelKeyMode === 'ephemeral' &&
+      [409, 429, 503].includes(response.status)
+    ) {
+      const rejection: unknown = await response
+        .clone()
+        .json()
+        .catch(() => undefined);
+      const code = v.safeParse(
+        v.object({
+          error: v.object({
+            code: v.picklist([
+              'stale_model_key',
+              'ephemeral_replica_unavailable',
+            ]),
+          }),
+        }),
+        rejection,
+      );
+      const cached = this.cachedVerifications.get(parsed.decoded.body.model);
+      if (code.success && cached?.session === session) {
+        const next = session.nextCandidate?.();
+        if (next === undefined) {
+          this.cachedVerifications.delete(parsed.decoded.body.model);
+        } else {
+          this.cachedVerifications.set(parsed.decoded.body.model, {
+            ...cached,
+            session: next,
+          });
+        }
+      }
+    }
+
     let wire: Uint8Array[] | undefined;
     if (decryptResponse && response.ok && isServerSentEventResponse(response)) {
       const chunks: Uint8Array[] = [];
@@ -965,77 +1019,112 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       controller.abort(cause);
       throw cause;
     });
-    const selectedModelAttestation = modelAttestations.find(
+    const eligibleModelAttestations = modelAttestations.filter(
       (attestation) =>
         attestation.signer.signingAlgo === this.signingAlgo &&
         attestation.signingPublicKey !== undefined,
     );
-    if (
-      modelAttestations.length > 0 &&
-      selectedModelAttestation === undefined
-    ) {
-      throw new VerificationError({ code: 'e2ee.model_public_key_required' });
-    }
-    const modelKey =
-      selectedModelAttestation?.signingPublicKey !== undefined
-        ? {
-            signingAlgo: this.signingAlgo,
-            publicKey: selectedModelAttestation.signingPublicKey,
-          }
-        : undefined;
-    return {
-      attestationResult: {
-        gateway: gatewayAttestation,
-        models: modelAttestations,
-        verifiedAt: Date.now(),
-      },
-      modelKey,
-      transport: {
-        ...transport,
-        fetch: completionFetch,
-      },
-      verifyResponse: ({ id, requestBody, responseBody, signature }) => {
-        if (signature.kind === 'provider_tee') {
-          if (selectedModelAttestation === undefined) {
+    const verifiedAt = Date.now();
+    const buildSession = (
+      candidates: VerifiedModelAttestation[],
+    ): InferenceSession<
+      VerifiedCompletionResult,
+      AttestationVerificationResult
+    > => {
+      const selectedModelAttestation =
+        this.modelKeyMode === 'ephemeral' && candidates.length > 1
+          ? candidates[Math.floor(Math.random() * candidates.length)]
+          : candidates[0];
+      if (
+        modelAttestations.length > 0 &&
+        selectedModelAttestation === undefined
+      ) {
+        throw new VerificationError({ code: 'e2ee.model_public_key_required' });
+      }
+      const modelKey =
+        selectedModelAttestation?.signingPublicKey !== undefined
+          ? {
+              signingAlgo: this.signingAlgo,
+              publicKey: selectedModelAttestation.signingPublicKey,
+            }
+          : undefined;
+      return {
+        attestationResult: {
+          gateway: gatewayAttestation,
+          models: modelAttestations,
+          verifiedAt,
+        },
+        modelKey,
+        nextCandidate:
+          this.modelKeyMode === 'ephemeral'
+            ? () => {
+                const remaining = candidates.filter(
+                  (candidate) =>
+                    candidate.signingPublicKey !==
+                    selectedModelAttestation?.signingPublicKey,
+                );
+                return remaining.length === 0
+                  ? undefined
+                  : buildSession(remaining);
+              }
+            : undefined,
+        transport: {
+          ...transport,
+          fetch: completionFetch,
+        },
+        verifyResponse: ({ id, requestBody, responseBody, signature }) => {
+          if (
+            this.modelKeyMode === 'ephemeral' &&
+            signature.kind !== 'provider_tee'
+          ) {
             throw new VerificationError({
               code: 'signature.kind_mismatch',
-              details: { expected: 'gateway', actual: signature.kind },
+              details: { expected: 'provider_tee', actual: signature.kind },
             });
           }
-          verifyModelResponse({
+          if (signature.kind === 'provider_tee') {
+            if (selectedModelAttestation === undefined) {
+              throw new VerificationError({
+                code: 'signature.kind_mismatch',
+                details: { expected: 'gateway', actual: signature.kind },
+              });
+            }
+            verifyModelResponse({
+              requestBody,
+              responseBody,
+              signature,
+              attestation: selectedModelAttestation,
+            });
+            const matchingAttestations = findModelAttestationsForSignature({
+              attestations: modelAttestations,
+              signature,
+            });
+            return {
+              id,
+              completionId: id,
+              signatureKind: 'provider_tee',
+              signature,
+              attestations: matchingAttestations,
+              attestation: selectedModelAttestation,
+            };
+          }
+          verifyGatewayResponse({
             requestBody,
             responseBody,
             signature,
-            attestation: selectedModelAttestation,
-          });
-          const matchingAttestations = findModelAttestationsForSignature({
-            attestations: modelAttestations,
-            signature,
+            attestation: gatewayAttestation,
           });
           return {
             id,
             completionId: id,
-            signatureKind: 'provider_tee',
+            signatureKind: 'gateway',
             signature,
-            attestations: matchingAttestations,
-            attestation: selectedModelAttestation,
+            attestation: gatewayAttestation,
           };
-        }
-        verifyGatewayResponse({
-          requestBody,
-          responseBody,
-          signature,
-          attestation: gatewayAttestation,
-        });
-        return {
-          id,
-          completionId: id,
-          signatureKind: 'gateway',
-          signature,
-          attestation: gatewayAttestation,
-        };
-      },
+        },
+      };
     };
+    return buildSession(eligibleModelAttestations);
   }
 
   /** NEAR deployments use model evidence; Incognito sessions verify only the Gateway. */
@@ -1064,6 +1153,9 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     const fetchedModelAttestations = await transport.fetchModelAttestations({
       model,
       signingAlgo: this.signingAlgo,
+      ...(this.modelKeyMode === undefined
+        ? {}
+        : { keyMode: this.modelKeyMode }),
     });
     signal.throwIfAborted();
     if (fetchedModelAttestations.attestations.length === 0) {
@@ -1072,16 +1164,26 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       });
     }
     const modelVerifiers = this.getModelVerifiers(model);
-    const attestations = await Promise.all(
-      fetchedModelAttestations.attestations.map((attestation) =>
-        verifyModelAttestation({
-          attestation,
-          clientBinding: fetchedModelAttestations.clientBinding,
-          policy: this.gatewayOptions.modelVerification?.policy,
-          verifiers: modelVerifiers,
-        }),
-      ),
+    const pending = fetchedModelAttestations.attestations.map((attestation) =>
+      verifyModelAttestation({
+        attestation,
+        clientBinding: fetchedModelAttestations.clientBinding,
+        policy: this.gatewayOptions.modelVerification?.policy,
+        verifiers: modelVerifiers,
+      }),
     );
+    if (this.modelKeyMode !== 'ephemeral') return Promise.all(pending);
+    const results = await Promise.allSettled(pending);
+    const attestations = results.flatMap((result) =>
+      result.status === 'fulfilled' ? [result.value] : [],
+    );
+    if (attestations.length === 0) {
+      const failed = results.find((result) => result.status === 'rejected');
+      if (failed?.status === 'rejected') throw failed.reason;
+      throw new VerificationError({
+        code: 'policy.model_attestation_required',
+      });
+    }
     return attestations;
   }
 }

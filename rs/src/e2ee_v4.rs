@@ -302,7 +302,7 @@ pub(crate) fn decode_response_frame(frame: &[u8]) -> Result<&[u8], VerificationE
     Ok(&frame[RESPONSE_FRAME_HEADER_LEN..end])
 }
 
-fn resolve_endpoint_path(path: &str) -> Result<&'static str, ApiError> {
+pub(super) fn resolve_endpoint_path(path: &str) -> Result<&'static str, ApiError> {
     for &supported in E2EE_V4_SUPPORTED_ENDPOINTS {
         if path == supported || path.ends_with(supported) {
             return Ok(supported);

@@ -1,31 +1,32 @@
-import type {
-  GpuEvidenceStatus,
-  DeploymentVerifier,
-  AttestationPolicy,
-  TdxQuoteVerifier,
-  GpuEvidenceVerifier,
-  VerifiedModelAttestation,
-  VerifyModelAttestationParams,
-} from '../types/verification';
 import { Buffer } from 'buffer';
 import { computeAddress } from 'ethers';
 import { decodeNvidiaPayloadNonce } from '../boundaries/nvidia';
 import type { SigningAlgo } from '../types/attestation-common';
 import type { ModelAttestation } from '../types/attestation-model';
-import { hexToBuffer } from '../utils/common';
+import type {
+  AttestationPolicy,
+  DeploymentVerifier,
+  GpuEvidenceStatus,
+  GpuEvidenceVerifier,
+  TdxQuoteVerifier,
+  VerifiedModelAttestation,
+  VerifyModelAttestationParams,
+} from '../types/verification';
+import { hexToBuffer, sha256, utf8 } from '../utils/common';
 import { VerificationError, wrapVerificationError } from '../utils/errors';
 import { createGpuEvidenceVerifier } from '../utils/nvidia';
 import {
+  verifyQuoteReportDataNonce,
   verifyReportDataBinding,
   verifyReportedNonce,
 } from './attestation-common';
+import { verifyComposeManagerAttestation } from './compose-manager-attestation';
+import { runDeploymentVerifier } from './deployment-verifier';
+import type { VerifiedDstackQuote } from './dstack-attestation';
 import {
   verifyDstackDeployment,
   verifyDstackQuote,
 } from './dstack-attestation';
-import type { VerifiedDstackQuote } from './dstack-attestation';
-import { verifyComposeManagerAttestation } from './compose-manager-attestation';
-import { runDeploymentVerifier } from './deployment-verifier';
 
 /**
  * Verify model evidence returned through NEAR AI Cloud. This verifies freshness
@@ -62,11 +63,37 @@ async function verifyModelCpuAttestation({
     tdxQuoteVerifier: verifiers?.tdxQuote,
     advertisedReportData: attestation.reportedQuoteData,
   });
-  verifyReportDataBinding({
-    reportData: verifiedQuote.quote.reportData,
-    nonce,
-    signingAddress: verifiedQuote.signer.signingAddress,
-  });
+  if (clientBinding.ephemeralModel === undefined) {
+    if (attestation.keyMode !== undefined) throw modelKeyBindingMismatch();
+    verifyReportDataBinding({
+      reportData: verifiedQuote.quote.reportData,
+      nonce,
+      signingAddress: verifiedQuote.signer.signingAddress,
+    });
+  } else {
+    if (
+      attestation.keyMode !== 'ephemeral' ||
+      attestation.modelName !== clientBinding.ephemeralModel ||
+      verifiedQuote.signer.signingAlgo !==
+        (clientBinding.ephemeralSigningAlgo ?? 'ed25519') ||
+      attestation.signingPublicKey === undefined
+    )
+      throw modelKeyBindingMismatch();
+
+    const key = verifySigningPublicKey({
+      attestation,
+      signingAlgo: verifiedQuote.signer.signingAlgo,
+      signingAddress: verifiedQuote.signer.signingAddress,
+    });
+    if (key === undefined) throw modelKeyBindingMismatch();
+    await verifyEphemeralModelReportData(
+      verifiedQuote.quote.reportData,
+      nonce,
+      key,
+      clientBinding.ephemeralModel,
+      verifiedQuote.signer.signingAlgo,
+    );
+  }
   return verifyModelDeployment({
     attestation,
     verifiedQuote,
@@ -75,6 +102,53 @@ async function verifyModelCpuAttestation({
     policy,
     tdxQuoteVerifier: verifiers?.tdxQuote,
   });
+}
+
+function modelKeyBindingMismatch(): VerificationError {
+  return new VerificationError({ code: 'binding.model_public_key_mismatch' });
+}
+
+export async function verifyEphemeralModelReportData(
+  evidence: Uint8Array,
+  nonce: string,
+  publicKey: string,
+  model: string,
+  signingAlgo: 'ed25519' | 'ecdsa' = 'ed25519',
+  tlsFingerprint?: string,
+): Promise<void> {
+  const reportData = verifyQuoteReportDataNonce({
+    reportData: evidence,
+    nonce,
+  });
+  if (signingAlgo !== 'ed25519' && signingAlgo !== 'ecdsa')
+    throw modelKeyBindingMismatch();
+  const tls =
+    tlsFingerprint === undefined ? undefined : hexToBuffer(tlsFingerprint);
+  if (tls !== undefined && tls.length !== 32) throw modelKeyBindingMismatch();
+  const key = hexToBuffer(publicKey, 'attestation.signingPublicKey');
+  const modelBytes = utf8(model);
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(modelBytes.length);
+  if (key.length !== (signingAlgo === 'ecdsa' ? 64 : 32))
+    throw modelKeyBindingMismatch();
+
+  const digest = await sha256(
+    Buffer.concat([
+      utf8(
+        signingAlgo === 'ecdsa'
+          ? 'nearai-ephemeral-ecdsa-model-key-v1\0'
+          : 'nearai-ephemeral-ed25519-model-key-v1\0',
+      ),
+      key,
+      length,
+      modelBytes,
+      tls === undefined
+        ? Buffer.from([0])
+        : Buffer.concat([Buffer.from([1]), tls]),
+    ]),
+  );
+  if (!reportData.subarray(0, 32).equals(digest))
+    throw modelKeyBindingMismatch();
 }
 
 type VerifyModelDeploymentParams = {

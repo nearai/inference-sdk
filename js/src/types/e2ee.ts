@@ -20,6 +20,7 @@ export type E2eeModelKey = {
 };
 
 export type PrepareE2eeChatRequestParams = {
+  readonly keyMode?: 'ephemeral';
   readonly request: Request;
   readonly modelKey: E2eeModelKey;
   /** Protocol version to use (`3` for field-level E2EE, `4` for whole-body v4). Defaults to `4`. */
@@ -27,6 +28,7 @@ export type PrepareE2eeChatRequestParams = {
 };
 
 export type PrepareE2eeV4RequestParams = {
+  readonly keyMode?: 'ephemeral';
   readonly request: Request;
   readonly modelKey: E2eeModelKey;
   /** Canonical endpoint path bound into v4 request AAD. Inferred from `request.url` when omitted. */

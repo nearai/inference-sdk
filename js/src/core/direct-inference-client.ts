@@ -34,6 +34,11 @@ export abstract class DirectInferenceClientBase extends VerifiedInferenceClientB
   private readonly directOptions: NodeDirectInferenceClientOptions;
 
   protected constructor(options: NodeDirectInferenceClientOptions) {
+    if (options.modelKeyMode !== undefined) {
+      throw new TypeError(
+        'modelKeyMode is only supported by the Gateway inference client',
+      );
+    }
     super({
       ...options,
       baseUrl: requireDirectApiBaseUrl(options.baseUrl),

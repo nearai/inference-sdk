@@ -250,11 +250,17 @@ func (c *AttestationClient) FetchGatewayAttestation(ctx context.Context, o Fetch
 	if !o.DisableTLSBinding && fp == "" {
 		return out, failure("binding.spki_fingerprint_required", nil)
 	}
-	return FetchedGatewayAttestation{a, ClientBinding{n, fp}, raw.OHTTP}, nil
+	return FetchedGatewayAttestation{a, ClientBinding{Nonce: n, SPKIFingerprint: fp}, raw.OHTTP}, nil
 }
 
 func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model string, o FetchOptions) (FetchedModelAttestations, error) {
 	var out FetchedModelAttestations
+	if o.KeyMode != "" && (o.KeyMode != "ephemeral" || c.direct) {
+		return out, failure("api.invalid_input", nil)
+	}
+	if o.KeyMode == "ephemeral" && o.SigningAlgo == "" {
+		o.SigningAlgo = Ed25519
+	}
 	q, e := optionsQuery(o)
 	if e != nil {
 		return out, e
@@ -268,6 +274,9 @@ func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model st
 		}
 		q.Set("model", model)
 		q.Set("provider", "near")
+		if o.KeyMode != "" {
+			q.Set("key_mode", o.KeyMode)
+		}
 	}
 	b, _, e := c.get(ctx, "attestation/report", q)
 	if e != nil {
@@ -287,6 +296,7 @@ func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model st
 			return out, failure("api.invalid_response", e)
 		}
 	}
+	var firstDecodeError error
 	for _, entry := range entries {
 		if c.direct {
 			// Only the serving envelope supplies manager evidence. Discard nested
@@ -302,13 +312,22 @@ func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model st
 			}
 		}
 		a, e := decodeAttestation(entry)
-		if e != nil {
-			return out, e
+		if e == nil && ((o.KeyMode != "ephemeral" && !sameHex(a.Nonce, n)) || a.SPKIFingerprint != "" || (c.direct && a.ModelName == "")) {
+			e = failure("api.invalid_response", nil)
 		}
-		if !sameHex(a.Nonce, n) || a.SPKIFingerprint != "" || (c.direct && a.ModelName == "") {
-			return out, failure("api.invalid_response", nil)
+		if e != nil {
+			if o.KeyMode != "ephemeral" {
+				return out, e
+			}
+			if firstDecodeError == nil {
+				firstDecodeError = e
+			}
+			continue
 		}
 		out.Attestations = append(out.Attestations, a)
+	}
+	if len(out.Attestations) == 0 && firstDecodeError != nil {
+		return out, firstDecodeError
 	}
 	if c.direct {
 		a, e := decodeAttestation(b)
@@ -336,6 +355,11 @@ func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model st
 		}
 	}
 	out.ClientBinding = ClientBinding{Nonce: n}
+	if o.KeyMode == "ephemeral" {
+		out.ClientBinding.ModelName = model
+		out.ClientBinding.KeyMode = o.KeyMode
+		out.ClientBinding.SigningAlgo = o.SigningAlgo
+	}
 	return out, nil
 }
 
@@ -415,6 +439,7 @@ func decodeAttestation(data []byte) (Attestation, error) {
 		GPU       *string                    `json:"nvidia_payload"`
 		FP        string                     `json:"tls_cert_fingerprint"`
 		Model     string                     `json:"model_name"`
+		KeyMode   string                     `json:"key_mode"`
 	}
 	if e := json.Unmarshal(data, &raw); e != nil {
 		return a, failure("api.invalid_response", e)
@@ -444,6 +469,7 @@ func decodeAttestation(data []byte) (Attestation, error) {
 		NvidiaPayload:             raw.GPU,
 		SPKIFingerprint:           raw.FP,
 		ModelName:                 raw.Model,
+		KeyMode:                   raw.KeyMode,
 		InstanceID:                raw.Info.InstanceID,
 	}
 	if _, e := hexSize(a.Nonce, 32); e != nil {
