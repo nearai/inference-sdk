@@ -311,6 +311,11 @@ func getCollateralForFMSPCImpl(client *http.Client, pccsURL, fmspc, ca string, f
 		}
 	}
 
+	return DecodeCollateral(pckCRLIssuerChain, tcbInfoIssuerChain, qeIdentityIssuerChain, rootCACRL, pckCRL, rawTCBInfo, rawQEIdentity)
+}
+
+// DecodeCollateral preserves the original signed JSON in the TCB and QE documents.
+func DecodeCollateral(pckCRLIssuerChain, tcbInfoIssuerChain, qeIdentityIssuerChain string, rootCACRL, pckCRL, rawTCBInfo, rawQEIdentity []byte) (*QuoteCollateralV3, error) {
 	// Parse TCB Info JSON
 	var tcbInfoResp tcbInfoResponse
 	if err := json.Unmarshal(rawTCBInfo, &tcbInfoResp); err != nil {

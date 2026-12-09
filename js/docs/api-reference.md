@@ -140,6 +140,40 @@ Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#verify-gateway-requests-manually) · [Verification types](../src/types/verification.ts)
 
+### Verify with your own HTTP client
+
+Use `verifyModelAttestationLocal` when you already have the model report and the verification responses. Pass the nonce your client sent. For Intel PCS or PCCS, keep each response body and its issuer-chain headers.
+
+```ts
+import { verifyModelAttestationLocal } from '@nearai/inference-sdk';
+
+async function pcs(response: Response) {
+  return {
+    body: new Uint8Array(await response.arrayBuffer()),
+    headers: Object.fromEntries(response.headers),
+  };
+}
+
+const verified = await verifyModelAttestationLocal({
+  attestation,
+  clientBinding: { nonce },
+  materials: {
+    cpu: {
+      kind: 'intel',
+      collateral: {
+        pckCrl: await pcs(pckCrlResponse),
+        tcbInfo: await pcs(tcbInfoResponse),
+        qeIdentity: await pcs(qeIdentityResponse),
+        rootCaCrl: new Uint8Array(await rootCaCrlResponse.arrayBuffer()),
+      },
+    },
+    gpu: { kind: 'nvidia', attestationJwt: nrasResponse[0][1], trustedJwks },
+  },
+});
+```
+
+Supply `pckCertificate` as another PCS response when the quote omits its certificate chain. A report containing NVIDIA evidence requires the overall NRAS JWT and a JWKS from an independently trusted NVIDIA key source. For a CPU-only report, omit `gpu`. To verify the Compose Manager report, also pass its CPU materials as `composeManager`. Omitting them leaves `verified.deployment.composeManager` unset.
+
 ## Experimental Direct client
 
 Use `DirectInferenceClient` with the model endpoint in `baseUrl` to send Chat Completions directly.

@@ -136,6 +136,14 @@ Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#standalone-workflow) · [Verification types](../src/nearai_inference_sdk/types/verification.py)
 
+### Verify with your own HTTP client
+
+Call `await verify_model_attestation_local(attestation, client_binding, materials, policy=policy)` with the nonce your client sent. The function verifies the supplied evidence locally using the current time.
+
+Build `ModelVerificationMaterials(cpu=CpuVerificationMaterials(collateral=collateral))` with an `IntelTdxCollateral`. Pass the original body bytes and headers of the PCK CRL, TCB info, and QE identity responses as `IntelPcsResponse(body=..., headers=...)`. Pass the root CA CRL body as `root_ca_crl` and supply `pck_certificate` when the quote omits its certificate chain.
+
+For a report with NVIDIA evidence, set `gpu=GpuVerificationMaterials(attestation_jwt=nras_response[0][1], trusted_jwks=jwks)`, using a JWKS from an independently trusted NVIDIA key source. Supply the manager's CPU materials in `compose_manager` to verify its report. Omitting them leaves `verified.deployment.compose_manager` unset.
+
 ## Experimental Direct client
 
 Use `DirectInferenceClient` with the model endpoint in `base_url` to send Chat Completions directly.

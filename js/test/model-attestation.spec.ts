@@ -1,3 +1,4 @@
+import { localGpuVerifier } from '../src/utils/nvidia';
 import { Buffer } from 'node:buffer';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { SigningKey, computeAddress } from 'ethers';
@@ -845,6 +846,35 @@ describe('model attestation verification', () => {
       failure: { code: 'provenance.verification_failed' },
     });
   });
+});
+
+test('local GPU verification checks the signed verdict against the caller nonce without HTTP', async () => {
+  const http = jest
+    .spyOn(globalThis, 'fetch')
+    .mockRejectedValue(new Error('unexpected HTTP'));
+  try {
+    const jwks = { keys: NRAS_JWKS.keys.map((key) => ({ ...key, kty: 'EC' })) };
+    const verify = localGpuVerifier({
+      kind: 'nvidia',
+      attestationJwt: createNrasJwt(nrasClaims()),
+      trustedJwks: jwks,
+    });
+    await verify(JSON.stringify({ nonce }));
+    await expect(
+      verify(JSON.stringify({ nonce: '00'.repeat(32) })),
+    ).rejects.toMatchObject({
+      failure: {
+        code: 'gpu.jwt_verification_failed',
+        details: { reason: 'nonce_mismatch' },
+      },
+    });
+    await expect(
+      localGpuVerifier()(JSON.stringify({ nonce })),
+    ).rejects.toMatchObject({ failure: { code: 'input.invalid' } });
+    expect(http).not.toHaveBeenCalled();
+  } finally {
+    http.mockRestore();
+  }
 });
 
 function mockNrasOverallResult(result: boolean | string): void {

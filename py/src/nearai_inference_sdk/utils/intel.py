@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 from typing import cast
 
-from dcap_qvl import Quote, get_collateral, verify
+from dcap_qvl import Quote, QuoteCollateralV3, get_collateral, verify
 
 from ..types.attestation_common import SUPPORTED_TCB_STATUSES, TcbStatus
 from ..types.verification import TdxQuoteVerificationResult, TdxQuoteVerifier
+from ..types.verification_materials import CpuVerificationMaterials
 from .common import hex_to_bytes
 from .consts import INTEL_PCCS_API_URL
 from .errors import VerificationError, verification_failure
+from .intel_materials import decode_intel_collateral
 
 
 def create_tdx_quote_verifier(
@@ -55,6 +57,31 @@ async def verify_dcap_quote(
             'quote.collateral_unavailable', retryable=True, cause=error
         ) from error
 
+    return _verify_with_collateral(quote_bytes, collateral)
+
+
+def local_quote_verifier(materials: CpuVerificationMaterials) -> TdxQuoteVerifier:
+    def verify_quote(quote: str) -> TdxQuoteVerificationResult:
+        try:
+            if materials.kind != 'intel':
+                raise ValueError('Expected Intel materials')
+            collateral = decode_intel_collateral(materials.collateral)
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            raise verification_failure(
+                'input.invalid',
+                {'field': 'materials.collateral', 'reason': 'invalid_materials'},
+                cause=error,
+            ) from error
+        return _verify_with_collateral(
+            hex_to_bytes(quote, 'attestation.intel_quote'), collateral
+        )
+
+    return verify_quote
+
+
+def _verify_with_collateral(
+    quote_bytes: bytes, collateral: QuoteCollateralV3
+) -> TdxQuoteVerificationResult:
     try:
         verified = verify(quote_bytes, collateral, _unix_time())
     except Exception as error:

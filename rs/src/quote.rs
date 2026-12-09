@@ -63,13 +63,20 @@ pub async fn verify_tdx_quote(
         .fetch(&quote_bytes)
         .await
         .map_err(|_| VerificationError::QuoteCollateralUnavailable)?;
+    verify_with_collateral(&quote_bytes, &collateral)
+}
+
+pub(crate) fn verify_with_collateral(
+    quote_bytes: &[u8],
+    collateral: &dcap_qvl::QuoteCollateralV3,
+) -> Result<TdxQuoteVerificationResult, VerificationError> {
     let current_time = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| VerificationError::QuoteVerificationFailed {
             reason: "verifier_error",
         })?
         .as_secs();
-    let verified = verify(&quote_bytes, &collateral, current_time).map_err(|_| {
+    let verified = verify(quote_bytes, collateral, current_time).map_err(|_| {
         VerificationError::QuoteVerificationFailed {
             reason: "verifier_error",
         }

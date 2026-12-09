@@ -155,6 +155,14 @@ Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#recommended-flow) · [Evidence and result types](../src/types.rs)
 
+### Verify with your own HTTP client
+
+Call `verify_model_attestation_local(&attestation, &binding, &materials, policy).await` with the nonce your client sent. The function verifies the supplied evidence locally using the current time.
+
+Set `ModelVerificationMaterials::cpu` to `CpuVerificationMaterials::Intel(collateral)`. Build the `IntelTdxCollateral` from the PCK CRL, TCB info, and QE identity responses. Each `IntelPcsResponse` takes the original body as `Vec<u8>` and headers as `BTreeMap<String, String>`. Pass the root CA CRL body as `root_ca_crl` and supply `pck_certificate` when the quote omits its certificate chain.
+
+For NVIDIA evidence, pass `Some(GpuVerificationMaterials::Nvidia { attestation_jwt, trusted_jwks })` in `gpu`. Use the overall token in the first NRAS response entry and the JSON from an independently trusted NVIDIA key source. Supply the manager's CPU materials in `compose_manager` to verify its report. Omitting them leaves `verified.evidence.deployment.compose_manager` unset.
+
 ## Experimental Direct client
 
 Pass the model endpoint to `DirectInferenceClient::new` to send Chat Completions directly.

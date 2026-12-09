@@ -30,6 +30,27 @@ pub(crate) async fn verify_model_with_tls(
     verifiers: ModelAttestationVerifiers<'_>,
     fingerprint: Option<&str>,
 ) -> Result<VerifiedModelAttestation, VerificationError> {
+    let default = crate::DefaultTdxQuoteVerifier::default();
+    let manager = verifiers.tdx_quote.unwrap_or(&default);
+    verify_model(
+        attestation,
+        client_binding,
+        policy,
+        verifiers,
+        fingerprint,
+        Some(manager),
+    )
+    .await
+}
+
+pub(crate) async fn verify_model(
+    attestation: &ModelAttestation,
+    client_binding: &ModelClientBinding,
+    policy: Option<&ModelAttestationPolicy>,
+    verifiers: ModelAttestationVerifiers<'_>,
+    fingerprint: Option<&str>,
+    manager_verifier: Option<&dyn crate::TdxQuoteVerifier>,
+) -> Result<VerifiedModelAttestation, VerificationError> {
     let common_policy = policy.map(|policy| AttestationPolicy {
         accepted_tcb_statuses: policy.accepted_tcb_statuses.clone(),
     });
@@ -56,14 +77,16 @@ pub(crate) async fn verify_model_with_tls(
             &verified_quote.signer.signing_address,
         )?;
     }
-    let manager = if let Some(manager) = &attestation.compose_manager_attestation {
+    let manager = if let (Some(manager), Some(verifier)) =
+        (&attestation.compose_manager_attestation, manager_verifier)
+    {
         Some(
             crate::compose_manager::verify_compose_manager_attestation(
                 manager,
                 &attestation.evidence.app_compose,
                 &client_binding.nonce,
                 common_policy.as_ref(),
-                verifiers.tdx_quote,
+                Some(verifier),
             )
             .await?,
         )
@@ -122,9 +145,10 @@ async fn verify_gpu_evidence(
         })?;
     verify_reported_nonce(reported_nonce, nonce, "nvidia_payload")?;
 
-    let default_verifier = NrasGpuEvidenceVerifier::default();
-    let verifier = verifier.unwrap_or(&default_verifier);
-    verifier.verify(payload).await?;
+    match verifier {
+        Some(verifier) => verifier.verify(payload).await?,
+        None => NrasGpuEvidenceVerifier::default().verify(payload).await?,
+    }
     Ok(GpuEvidenceStatus::Verified)
 }
 

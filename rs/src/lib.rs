@@ -16,6 +16,8 @@ mod deployment_verifier;
 mod errors;
 mod event_log;
 mod gateway;
+mod intel_materials;
+mod local_model;
 mod model;
 mod nvidia;
 mod provenance;
@@ -44,6 +46,11 @@ pub use deployment_provenance::{
 };
 pub use errors::{ApiError, ApiResource, ApiTransportReason, InferenceError, VerificationError};
 pub use gateway::verify_gateway_attestation;
+pub use intel_materials::{IntelPcsResponse, IntelTdxCollateral};
+pub use local_model::{
+    verify_model_attestation_local, CpuVerificationMaterials, GpuVerificationMaterials,
+    ModelVerificationMaterials,
+};
 pub use model::verify_model_attestation;
 pub use nvidia::{NrasGpuEvidenceVerifier, DEFAULT_NVIDIA_JWKS_URL, DEFAULT_NVIDIA_NRAS_URL};
 pub use provenance::{
