@@ -146,7 +146,11 @@ from .utils.errors import (
     VerificationFailure,
     get_sdk_error,
 )
-from .utils.intel import create_tdx_quote_verifier
+from .utils.intel import (
+    IntelCollateralParams,
+    create_tdx_quote_verifier,
+    parse_intel_collateral_params,
+)
 from .utils.nvidia import create_gpu_evidence_verifier
 
 __all__ = [
@@ -194,6 +198,7 @@ __all__ = [
     'GpuVerificationMaterials',
     'ImageProvenancePolicy',
     'InferenceClient',
+    'IntelCollateralParams',
     'IntelPcsResponse',
     'IntelTdxCollateral',
     'MeasuredDeployment',
@@ -250,6 +255,7 @@ __all__ = [
     'find_model_attestation_for_signature',
     'find_model_attestations_for_signature',
     'get_sdk_error',
+    'parse_intel_collateral_params',
     'prepare_e2ee_chat_request',
     'prepare_e2ee_v4_request',
     'supports_near_model_attestation',

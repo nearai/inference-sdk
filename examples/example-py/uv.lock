@@ -868,7 +868,6 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "anthropic" },
-    { name = "dcap-qvl" },
     { name = "httpx" },
     { name = "nearai-inference-sdk" },
     { name = "openai" },
@@ -878,7 +877,6 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", specifier = ">=0.75,<1" },
-    { name = "dcap-qvl", specifier = ">=0.7.1" },
     { name = "httpx", specifier = ">=0.28.1,<0.30" },
     { name = "nearai-inference-sdk", editable = "../../py" },
     { name = "openai", specifier = ">=2.0.0,<3" },

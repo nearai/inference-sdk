@@ -46,7 +46,9 @@ pub use deployment_provenance::{
 };
 pub use errors::{ApiError, ApiResource, ApiTransportReason, InferenceError, VerificationError};
 pub use gateway::verify_gateway_attestation;
-pub use intel_materials::{IntelPcsResponse, IntelTdxCollateral};
+pub use intel_materials::{
+    parse_intel_collateral_params, IntelCollateralParams, IntelPcsResponse, IntelTdxCollateral,
+};
 pub use local_model::{
     verify_model_attestation_local, CpuVerificationMaterials, GpuVerificationMaterials,
     ModelVerificationMaterials,

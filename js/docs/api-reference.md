@@ -142,6 +142,8 @@ The default transport rejects redirects for metadata, attestation, and signature
 
 ### Verify with your own HTTP client
 
+For a quote with an embedded PCK certificate chain, `parseIntelCollateralParams` reads the FMSPC and CA type needed to select Intel PCS collateral. It runs locally. Verify the quote after fetching the materials.
+
 Use `verifyModelAttestationLocal` when you already have the model report and the verification responses. Pass the nonce your client sent. For Intel PCS or PCCS, keep each response body and its issuer-chain headers.
 
 ```ts

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import cast
+from typing import NamedTuple, cast
 
 from dcap_qvl import Quote, QuoteCollateralV3, get_collateral, verify
 
@@ -14,6 +14,17 @@ from .common import hex_to_bytes
 from .consts import INTEL_PCCS_API_URL
 from .errors import VerificationError, verification_failure
 from .intel_materials import decode_intel_collateral
+
+
+class IntelCollateralParams(NamedTuple):
+    fmspc: str
+    ca: str
+
+
+def parse_intel_collateral_params(encoded: str) -> IntelCollateralParams:
+    """Read PCS lookup parameters from the embedded PCK chain without verifying the quote."""
+    quote = Quote.parse(hex_to_bytes(encoded, 'attestation.intel_quote'))
+    return IntelCollateralParams(quote.fmspc().lower(), quote.ca())
 
 
 def create_tdx_quote_verifier(

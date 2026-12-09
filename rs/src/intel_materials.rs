@@ -1,10 +1,26 @@
 //! Raw Intel PCS/PCCS responses for a single TDX quote.
 use anyhow::{anyhow, ensure, Context, Result};
-use dcap_qvl::QuoteCollateralV3;
+use dcap_qvl::{intel, quote::Quote, QuoteCollateralV3};
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::collections::BTreeMap;
+
+#[derive(Clone, Debug)]
+pub struct IntelCollateralParams {
+    pub fmspc: String,
+    pub ca: String,
+}
+
+/// Read PCS lookup parameters from the embedded PCK chain without verifying the quote.
+pub fn parse_intel_collateral_params(encoded: &str) -> Result<IntelCollateralParams> {
+    let bytes = crate::util::decode_hex(encoded).map_err(|_| anyhow!("invalid quote encoding"))?;
+    let quote = Quote::parse(&bytes)?;
+    Ok(IntelCollateralParams {
+        fmspc: hex::encode(intel::quote_fmspc(&quote)?),
+        ca: intel::quote_ca(&quote)?.as_id_str().to_owned(),
+    })
+}
 
 #[derive(Clone, Debug)]
 pub struct IntelPcsResponse {

@@ -14,6 +14,28 @@ import (
 	"github.com/nearai/inference-sdk/go/internal/dcap"
 )
 
+// IntelCollateralParams identifies the Intel PCS collateral for an embedded PCK chain.
+type IntelCollateralParams struct {
+	FMSPC string
+	CA    string
+}
+
+// ParseIntelCollateralParams reads PCS lookup parameters without verifying the quote.
+func ParseIntelCollateralParams(encoded string) (IntelCollateralParams, error) {
+	raw, err := unhex(encoded)
+	if err != nil {
+		return IntelCollateralParams{}, err
+	}
+	quote, err := dcap.ParseQuote(raw)
+	if err != nil {
+		return IntelCollateralParams{}, err
+	}
+	if quote.FMSPC == "" || quote.CA == "" {
+		return IntelCollateralParams{}, errors.New("missing embedded PCK certificate chain")
+	}
+	return IntelCollateralParams{FMSPC: strings.ToLower(quote.FMSPC), CA: quote.CA}, nil
+}
+
 // IntelPCSResponse contains the original PCS/PCCS body and response headers.
 type IntelPCSResponse struct {
 	Body    []byte

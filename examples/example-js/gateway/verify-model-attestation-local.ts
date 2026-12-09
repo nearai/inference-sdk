@@ -1,11 +1,10 @@
-import { Buffer } from 'node:buffer';
 import {
   AttestationClient,
   type CpuVerificationMaterials,
   type GpuVerificationMaterials,
+  parseIntelCollateralParams,
   verifyModelAttestationLocal,
 } from '@nearai/inference-sdk/node';
-import dcap from '@phala/dcap-qvl';
 
 const BASE_URL = process.env.NEARAI_BASE_URL ?? 'https://cloud-api.near.ai/v1/';
 const MODEL = process.env.NEARAI_MODEL ?? 'z-ai/glm-5.3-flash';
@@ -70,11 +69,7 @@ async function pcs(url: string) {
 async function intelMaterials(
   hexQuote: string,
 ): Promise<CpuVerificationMaterials> {
-  const quote = dcap.Quote.parse(
-    Buffer.from(hexQuote.replace(/^0x/i, ''), 'hex'),
-  );
-  const fmspc = dcap.intel.getFmspc(quote).toString('hex');
-  const ca = dcap.intel.getCa(quote);
+  const { fmspc, ca } = parseIntelCollateralParams(hexQuote);
   const base = 'https://api.trustedservices.intel.com';
   const [pckCrl, tcbInfo, qeIdentity, root] = await Promise.all([
     pcs(`${base}/sgx/certification/v4/pckcrl?ca=${ca}&encoding=der`),

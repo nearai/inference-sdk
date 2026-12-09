@@ -102,7 +102,10 @@ export {
   verifyModelAttestationLocal,
 } from './core/attestation-model';
 export { verifyGatewayAttestation } from './core/attestation-gateway';
-export { createTdxQuoteVerifier } from './utils/intel';
+export {
+  createTdxQuoteVerifier,
+  parseIntelCollateralParams,
+} from './utils/intel';
 export { createGpuEvidenceVerifier } from './utils/nvidia';
 export { verifyGatewayResponse, verifyModelResponse } from './core/chat';
 export { fetchImageProvenance, verifyImageProvenance } from './core/provenance';

@@ -171,6 +171,8 @@ The default transport rejects redirects for metadata, attestation, and signature
 
 ### Verify with your own HTTP client
 
+For a quote with an embedded PCK certificate chain, `ParseIntelCollateralParams` reads the FMSPC and CA type needed to select Intel PCS collateral. It runs locally. Verify the quote after fetching the materials.
+
 Call `nearai.VerifyModelAttestationLocal(ctx, report, binding, materials, policy)` with the nonce your client sent. The function verifies the supplied evidence locally using the current time.
 
 Set `ModelVerificationMaterials.CPU` to `&nearai.IntelVerificationMaterials{Collateral: collateral}`. Build the `IntelTDXCollateral` from the PCK CRL, TCB info, and QE identity responses. Each `IntelPCSResponse` takes the original body bytes and `http.Header`. Set `RootCACRL` to its response body and supply `PCKCertificate` when the quote omits its certificate chain.

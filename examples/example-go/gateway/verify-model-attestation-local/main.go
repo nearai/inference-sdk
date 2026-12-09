@@ -2,10 +2,7 @@ package main
 
 import (
 	"context"
-	"crypto/x509"
-	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -15,9 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/go-tdx-guest/abi"
-	"github.com/google/go-tdx-guest/pcs"
-	"github.com/google/go-tdx-guest/proto/tdx"
 	nearai "github.com/nearai/inference-sdk/go"
 )
 
@@ -73,52 +67,23 @@ func run(ctx context.Context) error {
 
 // Select PCS collateral from the PCK certificate chain embedded in GLM's TDX v4 quote.
 func intelMaterials(ctx context.Context, client *http.Client, encoded string) (*nearai.IntelVerificationMaterials, error) {
-	raw, err := hex.DecodeString(strings.TrimPrefix(encoded, "0x"))
+	params, err := nearai.ParseIntelCollateralParams(encoded)
 	if err != nil {
 		return nil, err
 	}
-	parsed, err := abi.QuoteToProto(raw)
-	if err != nil {
-		return nil, err
-	}
-	quote, ok := parsed.(*tdx.QuoteV4)
-	if !ok {
-		return nil, errors.New("expected a TDX v4 quote")
-	}
-	chain := quote.GetSignedData().GetCertificationData().GetQeReportCertificationData().GetPckCertificateChainData().GetPckCertChain()
-	block, _ := pem.Decode(chain)
-	if block == nil {
-		return nil, errors.New("missing embedded PCK certificate")
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return nil, err
-	}
-	extension, err := pcs.PckCertificateExtensions(cert)
-	if err != nil {
-		return nil, err
-	}
-	var ca string
-	switch cert.Issuer.CommonName {
-	case "Intel SGX PCK Platform CA":
-		ca = "platform"
-	case "Intel SGX PCK Processor CA":
-		ca = "processor"
-	default:
-		return nil, fmt.Errorf("unrecognized PCK issuer %q", cert.Issuer.CommonName)
-	}
+	const base = "https://api.trustedservices.intel.com"
 	get := func(url string) (nearai.IntelPCSResponse, error) {
 		body, headers, err := request(ctx, client, http.MethodGet, url, nil)
 		return nearai.IntelPCSResponse{Body: body, Headers: headers}, err
 	}
 	var collateral nearai.IntelTDXCollateral
-	if collateral.PCKCRL, err = get(pcs.PckCrlURL(ca)); err != nil {
+	if collateral.PCKCRL, err = get(base + "/sgx/certification/v4/pckcrl?ca=" + params.CA + "&encoding=der"); err != nil {
 		return nil, err
 	}
-	if collateral.TCBInfo, err = get(pcs.TcbInfoURL(extension.FMSPC)); err != nil {
+	if collateral.TCBInfo, err = get(base + "/tdx/certification/v4/tcb?fmspc=" + params.FMSPC); err != nil {
 		return nil, err
 	}
-	if collateral.QEIdentity, err = get(pcs.QeIdentityURL() + "?update=standard"); err != nil {
+	if collateral.QEIdentity, err = get(base + "/tdx/certification/v4/qe/identity?update=standard"); err != nil {
 		return nil, err
 	}
 	root, err := get("https://certificates.trustedservices.intel.com/IntelSGXRootCA.der")

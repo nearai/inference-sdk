@@ -2,7 +2,6 @@ import asyncio
 import os
 
 import httpx
-from dcap_qvl import Quote
 from nearai_inference_sdk import (
     AttestationClient,
     CpuVerificationMaterials,
@@ -10,6 +9,7 @@ from nearai_inference_sdk import (
     IntelPcsResponse,
     IntelTdxCollateral,
     ModelVerificationMaterials,
+    parse_intel_collateral_params,
     verify_model_attestation_local,
 )
 
@@ -53,11 +53,11 @@ async def intel_materials(
     http: httpx.AsyncClient, encoded: str
 ) -> CpuVerificationMaterials:
     # Select PCS collateral using the quote's embedded PCK certificate chain.
-    quote = Quote.parse(bytes.fromhex(encoded.removeprefix('0x')))
+    params = parse_intel_collateral_params(encoded)
     base = 'https://api.trustedservices.intel.com'
     pck, tcb, qe, root = await asyncio.gather(
-        pcs(http, f'{base}/sgx/certification/v4/pckcrl?ca={quote.ca()}&encoding=der'),
-        pcs(http, f'{base}/tdx/certification/v4/tcb?fmspc={quote.fmspc()}'),
+        pcs(http, f'{base}/sgx/certification/v4/pckcrl?ca={params.ca}&encoding=der'),
+        pcs(http, f'{base}/tdx/certification/v4/tcb?fmspc={params.fmspc}'),
         pcs(http, f'{base}/tdx/certification/v4/qe/identity?update=standard'),
         pcs(http, 'https://certificates.trustedservices.intel.com/IntelSGXRootCA.der'),
     )

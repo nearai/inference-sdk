@@ -1,9 +1,8 @@
-use dcap_qvl::{intel, quote::Quote};
 use example_rs::utils::{gateway, model, Result};
 use nearai_inference_sdk::{
-    verify_model_attestation_local, AttestationClient, CpuVerificationMaterials,
-    GpuVerificationMaterials, IntelPcsResponse, IntelTdxCollateral, ModelVerificationMaterials,
-    SigningAlgo,
+    parse_intel_collateral_params, verify_model_attestation_local, AttestationClient,
+    CpuVerificationMaterials, GpuVerificationMaterials, IntelCollateralParams, IntelPcsResponse,
+    IntelTdxCollateral, ModelVerificationMaterials, SigningAlgo,
 };
 use reqwest::{redirect::Policy, Client};
 use serde_json::Value;
@@ -66,9 +65,7 @@ async fn pcs(http: &Client, url: &str) -> Result<IntelPcsResponse> {
 
 // The TDX quote carries the PCK certificate chain used to select PCS collateral.
 async fn intel_materials(http: &Client, encoded: &str) -> Result<CpuVerificationMaterials> {
-    let quote = Quote::parse(&hex::decode(encoded.trim_start_matches("0x"))?)?;
-    let fmspc = hex::encode(intel::quote_fmspc(&quote)?);
-    let ca = intel::quote_ca(&quote)?.as_id_str();
+    let IntelCollateralParams { fmspc, ca } = parse_intel_collateral_params(encoded)?;
     let base = "https://api.trustedservices.intel.com";
     let pck_url = format!("{base}/sgx/certification/v4/pckcrl?ca={ca}&encoding=der");
     let tcb_url = format!("{base}/tdx/certification/v4/tcb?fmspc={fmspc}");
