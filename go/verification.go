@@ -115,7 +115,7 @@ func verifyResponse(sig CompletionSignature, kind, text string, signer SigningId
 // VerifyGatewayAttestation verifies quote, nonce, deployment measurements and
 // (when advertised) the observed TLS peer's SHA-256 SPKI fingerprint.
 func VerifyGatewayAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions) (VerifiedAttestation, error) {
-	v, e := verifyAttestation(ctx, a, b, o, true)
+	v, e := verifyAttestation(ctx, a, b, o, true, nil)
 	if e != nil {
 		return v, e
 	}
@@ -126,19 +126,23 @@ func VerifyGatewayAttestation(ctx context.Context, a Attestation, b ClientBindin
 }
 
 func VerifyModelAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions) (VerifiedAttestation, error) {
+	return verifyModelAttestation(ctx, a, b, o, &o)
+}
+
+func verifyModelAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, managerOptions *VerificationOptions) (VerifiedAttestation, error) {
 	if a.SPKIFingerprint != "" {
 		return VerifiedAttestation{}, failure("input.invalid", nil)
 	}
-	return verifyAttestation(ctx, a, b, o, false)
+	return verifyAttestation(ctx, a, b, o, false, managerOptions)
 }
 
 // VerifyDirectModelAttestation authenticates an individual direct model report.
 // Its fingerprint is quote-bound but is not a claim about the observed TLS peer.
 func VerifyDirectModelAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions) (VerifiedAttestation, error) {
-	return verifyAttestation(ctx, a, b, o, false)
+	return verifyAttestation(ctx, a, b, o, false, &o)
 }
 
-func verifyAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, gateway bool) (VerifiedAttestation, error) {
+func verifyAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, gateway bool, managerOptions *VerificationOptions) (VerifiedAttestation, error) {
 	var v VerifiedAttestation
 	nonce, e := hexSize(b.Nonce, 32)
 	if e != nil {
@@ -192,29 +196,23 @@ func verifyAttestation(ctx context.Context, a Attestation, b ClientBinding, o Ve
 		ModelName:            a.ModelName,
 		InstanceID:           a.InstanceID,
 	}
-	if !gateway {
-		return verifyModelEvidence(ctx, a, b, o, v, signer)
+	if managerOptions != nil && a.ComposeManagerAttestation != nil {
+		v.Deployment.ComposeManager, e = verifyComposeManager(ctx, *a.ComposeManagerAttestation, a.AppCompose, b.Nonce, *managerOptions)
+		if e != nil {
+			return VerifiedAttestation{}, e
+		}
 	}
 	v.DeploymentProvenance, e = runDeploymentVerifier(ctx, v.Deployment, o.DeploymentVerifier)
 	if e != nil {
 		return VerifiedAttestation{}, e
 	}
-	return v, ctx.Err()
+	if gateway {
+		return v, ctx.Err()
+	}
+	return verifyModelEvidence(ctx, a, b, o, v, signer)
 }
 
 func verifyModelEvidence(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, v VerifiedAttestation, signer []byte) (VerifiedAttestation, error) {
-	if a.ComposeManagerAttestation != nil {
-		manager, err := verifyComposeManager(ctx, *a.ComposeManagerAttestation, a.AppCompose, b.Nonce, o)
-		if err != nil {
-			return VerifiedAttestation{}, err
-		}
-		v.Deployment.ComposeManager = manager
-	}
-	provenance, e := runDeploymentVerifier(ctx, v.Deployment, o.DeploymentVerifier)
-	if e != nil {
-		return VerifiedAttestation{}, e
-	}
-	v.DeploymentProvenance = provenance
 	v.GPUEvidence = "not_provided"
 	if a.NvidiaPayload == nil {
 		if o.Policy.RequireGPUEvidence {
@@ -231,7 +229,7 @@ func verifyModelEvidence(ctx context.Context, a Attestation, b ClientBinding, o 
 		if gpu == nil {
 			gpu = CreateGPUEvidenceVerifier(GPUVerifierOptions{})
 		}
-		if e = gpu(ctx, *a.NvidiaPayload); e != nil {
+		if e := gpu(ctx, *a.NvidiaPayload); e != nil {
 			return VerifiedAttestation{}, e
 		}
 		v.GPUEvidence = "verified"

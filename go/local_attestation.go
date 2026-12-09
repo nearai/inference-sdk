@@ -141,20 +141,9 @@ func VerifyModelAttestationLocal(ctx context.Context, a Attestation, b ClientBin
 		}
 		return materials.GPU.verifyNonce(b.Nonce)
 	}}
-	model := a
-	model.ComposeManagerAttestation = nil
-	verified, err := VerifyModelAttestation(ctx, model, b, options)
-	if err != nil {
-		return VerifiedAttestation{}, err
-	}
+	var managerOptions *VerificationOptions
 	if materials.ComposeManager != nil {
-		options.QuoteVerifier = materials.ComposeManager.localQuote
-		manager, err := verifyComposeManager(ctx, *a.ComposeManagerAttestation, a.AppCompose, b.Nonce, options)
-		if err != nil {
-			return VerifiedAttestation{}, err
-		}
-		verified.Deployment.ComposeManager = manager
+		managerOptions = &VerificationOptions{Policy: policy, QuoteVerifier: materials.ComposeManager.localQuote}
 	}
-	verified.Report = a
-	return verified, nil
+	return verifyModelAttestation(ctx, a, b, options, managerOptions)
 }
