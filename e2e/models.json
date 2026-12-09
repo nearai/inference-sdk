@@ -10,11 +10,6 @@
     "endpoints": ["chat"]
   },
   {
-    "id": "deepseek/deepseek-v3.2",
-    "provider": "chutes",
-    "endpoints": ["chat"]
-  },
-  {
     "id": "openai/gpt-6.1-sol",
     "provider": "external",
     "endpoints": ["chat", "responses"]
