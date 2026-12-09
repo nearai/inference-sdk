@@ -14,6 +14,7 @@ import {
 import {
   createCloudApiRequestConfiguration,
   mergeCloudApiRequestHeaders,
+  supportsNearModelAttestation,
 } from '../src/core/cloud-api';
 import {
   AttestationClient as NodeAttestationClient,
@@ -1173,6 +1174,17 @@ describe('AttestationClient', () => {
     });
   });
 
+  describe('supportsNearModelAttestation', () => {
+    test.each([
+      [{ providerType: 'external', attestationSupported: false }, false],
+      [{ providerType: 'tinfoil', attestationSupported: true }, false],
+      [{ providerType: 'vllm', attestationSupported: true }, true],
+      [{ providerType: 'vllm', attestationSupported: false }, false],
+    ] as const)('metadata %j', (metadata, expected) => {
+      expect(supportsNearModelAttestation(metadata)).toBe(expected);
+    });
+  });
+
   describe('API errors', () => {
     test('distinguishes missing gateway evidence from a transient gateway failure', async () => {
       const missing = cloudFor(() => new Response('', { status: 404 }));
@@ -1210,6 +1222,46 @@ describe('AttestationClient', () => {
         }),
       ).rejects.toMatchObject({
         failure: { code: 'api.invalid_response' },
+      });
+    });
+
+    test('keeps a provider 503 from attestation reports as a retryable HTTP status', async () => {
+      const api = cloudFor(
+        () =>
+          new Response(
+            JSON.stringify({
+              error: {
+                message:
+                  'Provider error: No provider found that supports attestation reports for model: openai/gpt-5',
+                type: 'provider_error',
+              },
+            }),
+            { status: 503 },
+          ),
+      );
+
+      await expect(
+        api.client.fetchModelAttestations({ model: 'openai/gpt-5' }),
+      ).rejects.toMatchObject({
+        failure: {
+          code: 'api.http_status',
+          details: { resource: 'model_attestation', status: 503 },
+          retryable: true,
+        },
+      });
+    });
+
+    test('keeps a generic model attestation 503 retryable', async () => {
+      const api = cloudFor(() => new Response('', { status: 503 }));
+
+      await expect(
+        api.client.fetchModelAttestations({ model: 'canonical-model' }),
+      ).rejects.toMatchObject({
+        failure: {
+          code: 'api.http_status',
+          details: { resource: 'model_attestation', status: 503 },
+          retryable: true,
+        },
       });
     });
   });

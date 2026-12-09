@@ -187,6 +187,12 @@ func optionsQuery(o FetchOptions) (url.Values, error) {
 	return q, nil
 }
 
+// SupportsNearModelAttestation reports whether NEAR model attestation reports
+// are expected for a catalog entry.
+func SupportsNearModelAttestation(metadata ModelMetadata) bool {
+	return metadata.ProviderType == "vllm" && metadata.AttestationSupported
+}
+
 func (c *AttestationClient) FetchModelMetadata(ctx context.Context, model string) (ModelMetadata, error) {
 	var m ModelMetadata
 	if model == "" {
