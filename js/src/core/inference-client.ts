@@ -251,8 +251,14 @@ export abstract class VerifiedInferenceClientBase<
 
   protected constructor(options: InferenceTransportOptions) {
     this.baseUrl = resolveCloudApiBaseUrl(options.baseUrl);
-    this.attestationCacheTimeToLiveMs =
+    const configuredTtl =
       options.attestationCacheTimeToLiveMs ?? DEFAULT_CACHE_TIME_TO_LIVE_MS;
+    this.attestationCacheTimeToLiveMs = Number.isFinite(configuredTtl)
+      ? Math.min(
+          configuredTtl,
+          options.modelKeyMode === 'ephemeral' ? 60_000 : Infinity,
+        )
+      : configuredTtl;
     this.e2eeEnabled = options.e2ee ?? false;
     const e2eeVersion =
       options.e2eeVersion === undefined ? 4 : options.e2eeVersion;
@@ -552,7 +558,10 @@ export abstract class VerifiedInferenceClientBase<
       request: prepared.request,
       transport: session.transport,
     });
-    if (this.modelKeyMode === 'ephemeral' && response.status === 409) {
+    if (
+      this.modelKeyMode === 'ephemeral' &&
+      [409, 429, 503].includes(response.status)
+    ) {
       const rejection: unknown = await response
         .clone()
         .json()
@@ -562,7 +571,7 @@ export abstract class VerifiedInferenceClientBase<
         rejection,
       );
       if (
-        code.success &&
+        (code.success || response.status === 429 || response.status === 503) &&
         this.cachedVerifications.get(parsed.decoded.body.model)?.session ===
           session
       ) {
@@ -1125,16 +1134,26 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       });
     }
     const modelVerifiers = this.getModelVerifiers(model);
-    const attestations = await Promise.all(
-      fetchedModelAttestations.attestations.map((attestation) =>
-        verifyModelAttestation({
-          attestation,
-          clientBinding: fetchedModelAttestations.clientBinding,
-          policy: this.gatewayOptions.modelVerification?.policy,
-          verifiers: modelVerifiers,
-        }),
-      ),
+    const pending = fetchedModelAttestations.attestations.map((attestation) =>
+      verifyModelAttestation({
+        attestation,
+        clientBinding: fetchedModelAttestations.clientBinding,
+        policy: this.gatewayOptions.modelVerification?.policy,
+        verifiers: modelVerifiers,
+      }),
     );
+    if (this.modelKeyMode !== 'ephemeral') return Promise.all(pending);
+    const results = await Promise.allSettled(pending);
+    const attestations = results.flatMap((result) =>
+      result.status === 'fulfilled' ? [result.value] : [],
+    );
+    if (attestations.length === 0) {
+      const failed = results.find((result) => result.status === 'rejected');
+      if (failed?.status === 'rejected') throw failed.reason;
+      throw new VerificationError({
+        code: 'policy.model_attestation_required',
+      });
+    }
     return attestations;
   }
 }

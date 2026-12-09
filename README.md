@@ -49,12 +49,25 @@ See each language guide for runtime requirements and configuration.
 A `provider_tee` receipt is signed by an attested model signer. A `gateway`
 receipt is signed by an attested Gateway signer.
 
-Ephemeral model keys are opt-in for Gateway E2EE v4. In this mode, each new
+Ephemeral model keys are opt-in for model E2EE v4 through the Gateway. In this mode, each new
 verification session chooses uniformly among eligible verified model reports
 and retains that report for encryption and receipt verification. Response order
 expresses no preference. Requests sharing a cached session keep the same key;
-refreshing the session makes a new choice. Default key mode retains its existing
-first-eligible-report selection.
+refreshing the session makes a new choice. Ephemeral sessions expire after at most
+one minute (or the configured shorter TTL). HTTP 429/503 and stale-key errors
+invalidate the affected session for the next caller-initiated request. Inference
+is never automatically replayed. Verification failures in individual decoded
+reports do not exclude other successfully verified candidates; at least one
+eligible verified key is required. Default key mode retains its existing cache
+lifetime, all-report verification, and first-eligible-report selection.
+
+Rust selects this mode with `model_key_mode: Some(ModelKeyMode::Ephemeral)`.
+Its public `fetch_model_attestations_with_mode` helper returns the expected mode,
+model, and algorithm in `ModelClientBinding` for `verify_model_attestation`.
+Manual request helpers accept an explicit mode too: JavaScript `keyMode`, Python
+`key_mode`, Go's optional `keyMode` argument, and Rust's
+`prepare_e2ee_chat_request_with_key_mode` / `prepare_e2ee_v4_request_with_key_mode`.
+Manual Chat helpers reject ephemeral mode with E2EE v3.
 
 Direct model clients are experimental. See the guides for
 [TypeScript](./js/docs/verification-guide.md#use-a-direct-model-endpoint),

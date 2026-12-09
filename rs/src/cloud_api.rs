@@ -188,6 +188,23 @@ impl AttestationClient {
             .await
     }
 
+    /// Fetch model evidence in the caller-selected key mode.
+    pub async fn fetch_model_attestations_with_mode(
+        &self,
+        model: &str,
+        signing_algo: Option<SigningAlgo>,
+        signing_address: Option<&str>,
+        key_mode: Option<crate::ModelKeyMode>,
+    ) -> Result<FetchedModelAttestations, ApiError> {
+        self.fetch_model_attestations_in_mode(
+            model,
+            signing_algo,
+            signing_address,
+            key_mode == Some(crate::ModelKeyMode::Ephemeral),
+        )
+        .await
+    }
+
     pub(crate) async fn fetch_model_attestations_in_mode(
         &self,
         model: &str,
@@ -195,6 +212,11 @@ impl AttestationClient {
         signing_address: Option<&str>,
         ephemeral: bool,
     ) -> Result<FetchedModelAttestations, ApiError> {
+        let signing_algo = if ephemeral {
+            Some(signing_algo.unwrap_or(SigningAlgo::Ed25519))
+        } else {
+            signing_algo
+        };
         if let Some(signing_address) = signing_address {
             validate_input_signing_address(signing_address, signing_algo, "signing_address")?;
         }
@@ -236,31 +258,11 @@ impl AttestationClient {
             .enumerate()
             .map(|(index, attestation)| {
                 let path = format!("model_attestations[{index}]");
-                if ephemeral {
-                    for (field, actual, expected) in [
-                        ("key_mode", attestation.key_mode.as_deref(), "ephemeral"),
-                        ("model_name", attestation.model_name.as_deref(), model),
-                    ] {
-                        if actual != Some(expected) {
-                            return Err(ApiError::InvalidResponse {
-                                path: format!("{path}.{field}"),
-                                expected: expected.to_owned(),
-                                actual: actual.unwrap_or("missing").to_owned(),
-                            });
-                        }
-                    }
-                } else if let Some(mode) = &attestation.key_mode {
-                    return Err(ApiError::InvalidResponse {
-                        path: format!("{path}.key_mode"),
-                        expected: "absent for default key mode".to_owned(),
-                        actual: mode.clone(),
-                    });
-                }
 
                 map_model_attestation(attestation, &path)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        for attestation in &attestations {
+        for attestation in attestations.iter().filter(|_| !ephemeral) {
             require_matching_api_nonce(
                 &attestation.evidence.nonce,
                 &nonce,
@@ -269,7 +271,12 @@ impl AttestationClient {
         }
         Ok(FetchedModelAttestations {
             attestations,
-            client_binding: ModelClientBinding { nonce },
+            client_binding: ModelClientBinding {
+                nonce,
+                key_mode: ephemeral.then_some(crate::ModelKeyMode::Ephemeral),
+                model_name: ephemeral.then(|| model.to_owned()),
+                signing_algo: ephemeral.then_some(signing_algo.unwrap_or(SigningAlgo::Ed25519)),
+            },
         })
     }
 
@@ -705,6 +712,8 @@ fn map_model_attestation(
         })?;
     }
     Ok(ModelAttestation {
+        key_mode: value.key_mode,
+        model_name: value.model_name,
         signing_public_key: value.signing_public_key,
         compose_manager_attestation: value.compose_manager_attestation,
         evidence,

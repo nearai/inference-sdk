@@ -289,19 +289,27 @@ func resolveV4EndpointPath(path string) (string, error) {
 
 // PrepareE2EEChatRequestWithVersion prepares a Chat Completions request using
 // the selected E2EE protocol version (E2EEVersion3 or E2EEVersion4).
-func PrepareE2EEChatRequestWithVersion(req *http.Request, key E2EEModelKey, version E2EEVersion) (*PreparedE2EEChatRequest, error) {
+// An optional keyMode may be "ephemeral", which requires v4.
+func PrepareE2EEChatRequestWithVersion(req *http.Request, key E2EEModelKey, version E2EEVersion, keyMode ...string) (*PreparedE2EEChatRequest, error) {
+	if len(keyMode) > 1 || (len(keyMode) == 1 && keyMode[0] != "" && (keyMode[0] != "ephemeral" || (version != 0 && version != E2EEVersion4))) {
+		return nil, failure("api.invalid_input", nil)
+	}
 	if version == E2EEVersion3 {
 		return prepareE2EEV3ChatRequest(req, key)
 	}
 	if version == 0 || version == E2EEVersion4 {
-		return PrepareE2EEV4Request(req, key, "/v1/chat/completions")
+		return PrepareE2EEV4Request(req, key, "/v1/chat/completions", keyMode...)
 	}
 	return nil, failure("api.invalid_input", nil)
 }
 
 // PrepareE2EEV4Request wraps and encrypts any supported E2EE v4 JSON request.
 // When endpointPath is empty, it is inferred from req.URL.Path.
-func PrepareE2EEV4Request(req *http.Request, key E2EEModelKey, endpointPath string) (*PreparedE2EEChatRequest, error) {
+// An optional keyMode may be "ephemeral".
+func PrepareE2EEV4Request(req *http.Request, key E2EEModelKey, endpointPath string, keyMode ...string) (*PreparedE2EEChatRequest, error) {
+	if len(keyMode) > 1 || (len(keyMode) == 1 && keyMode[0] != "" && keyMode[0] != "ephemeral") {
+		return nil, failure("api.invalid_input", nil)
+	}
 	if req.Method != "POST" || req.Body == nil {
 		return nil, failure("api.invalid_input", nil)
 	}
@@ -386,6 +394,9 @@ func PrepareE2EEV4Request(req *http.Request, key E2EEModelKey, endpointPath stri
 	r.Header.Set("X-Model-Pub-Key", key.PublicKey)
 	r.Header.Set(NoAliasingHeader, "true")
 	r.Header.Set("X-Encryption-Version", "4")
+	if len(keyMode) == 1 && keyMode[0] != "" {
+		r.Header.Set("X-Key-Mode", keyMode[0])
+	}
 	return &PreparedE2EEChatRequest{
 		Request:       r,
 		key:           clientKey,

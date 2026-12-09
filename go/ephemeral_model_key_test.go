@@ -12,6 +12,7 @@ import (
 	"os"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestEphemeralModelKeyBinding(t *testing.T) {
@@ -278,6 +279,46 @@ func TestSharedEphemeralVectors(t *testing.T) {
 		}
 		if tls != nil && digest == ephemeralModelBinding(key, vector.Model, vector.Algorithm) {
 			t.Fatal("TLS not bound")
+		}
+	}
+}
+
+func TestEphemeralSessionKeepsValidCandidates(t *testing.T) {
+	cloud := newFakeCloud(t)
+	cloud.tee = true
+	cloud.badModel = true
+	client, _ := fakeClient(t, cloud, func(o *InferenceOptions) {
+		o.E2EE = true
+		o.E2EEVersion = E2EEVersion4
+		o.ModelKeyMode = "ephemeral"
+	})
+	session, err := client.inferenceClient.getSession(context.Background(), "canonical/model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(session.result.Models) != 1 {
+		t.Fatalf("got %d verified candidates", len(session.result.Models))
+	}
+	if client.inferenceClient.attestationTTL != time.Minute {
+		t.Fatal("ephemeral cache must be bounded")
+	}
+}
+
+func TestManualEphemeralKeyMode(t *testing.T) {
+	cloud := newFakeCloud(t)
+	key := E2EEModelKey{SigningAlgo: Ed25519, PublicKey: cloud.a.SigningPublicKey}
+	for _, version := range []E2EEVersion{E2EEVersion3, E2EEVersion4} {
+		request, _ := http.NewRequest(http.MethodPost, "https://example.test/v1/chat/completions", bytes.NewBufferString(`{"model":"canonical/model","messages":[]}`))
+		prepared, err := PrepareE2EEChatRequestWithVersion(request, key, version, "ephemeral")
+		if version == E2EEVersion3 {
+			requireCode(t, err, "api.invalid_input")
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prepared.Request.Header.Get("X-Key-Mode") != "ephemeral" {
+			t.Fatal("missing key mode")
 		}
 	}
 }

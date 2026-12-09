@@ -193,6 +193,17 @@ export class CloudApiClient {
     signingAddress,
     keyMode,
   }: FetchModelAttestationsParams): Promise<FetchedModelAttestations> {
+    if (keyMode !== undefined && keyMode !== 'ephemeral') {
+      throw new ApiError({
+        code: 'api.invalid_input',
+        details: {
+          field: 'keyMode',
+          reason: 'unsupported_value',
+          expected: 'ephemeral',
+          actual: String(keyMode),
+        },
+      });
+    }
     if (keyMode === 'ephemeral') signingAlgo ??= 'ed25519';
 
     if (signingAddress !== undefined) {
@@ -223,7 +234,7 @@ export class CloudApiClient {
         extraHeaders: { [NO_ALIASING_HEADER]: 'true' },
       }),
     );
-    for (const attestation of attestations) {
+    for (const attestation of keyMode === 'ephemeral' ? [] : attestations) {
       requireMatchingApiNonce({
         reportedNonce: attestation.nonce,
         requestedNonce: clientNonce,

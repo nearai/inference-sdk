@@ -15,6 +15,9 @@ use support::{
 
 fn client_binding() -> ModelClientBinding {
     ModelClientBinding {
+        key_mode: None,
+        model_name: None,
+        signing_algo: None,
         nonce: NONCE.to_owned(),
     }
 }

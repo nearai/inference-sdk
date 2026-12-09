@@ -285,7 +285,7 @@ const CloudApiAttestationEntries = {
 const CloudApiModelAttestationEntries = {
   ...CloudApiAttestationEntries,
   model_name: OptionalCloudApiStringSchema,
-  key_mode: v.optional(v.literal('ephemeral')),
+  key_mode: v.optional(v.string()),
   nvidia_payload: OptionalCloudApiStringSchema,
   signing_public_key: OptionalCloudApiStringSchema,
 };

@@ -71,6 +71,7 @@ pub(super) struct Fixture {
     pub(super) response_provider_receipt: bool,
     pub(super) response_tamper: bool,
     pub(super) response_status: Option<u16>,
+    pub(super) chat_status: Option<u16>,
 }
 fn key(seed: u8) -> ed25519_dalek::SigningKey {
     ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
@@ -420,6 +421,10 @@ impl Respond for Fixture {
             }
             "/v1/chat/completions" => {
                 let n = self.chat.fetch_add(1, Ordering::SeqCst);
+                if let Some(status) = self.chat_status {
+                    return ResponseTemplate::new(status)
+                        .set_body_json(json!({"error":{"code":"stale_model_key"}}));
+                }
                 assert_eq!(r.headers.get("x-no-aliasing").unwrap(), "true");
                 assert_eq!(r.headers.get("accept-encoding").unwrap(), "identity");
                 if !self.header_auth {
@@ -546,8 +551,14 @@ impl Respond for Fixture {
                     format!("chat-{}", self.chat.load(Ordering::SeqCst))
                 };
                 self.respond(&inner);
-                let body = self.receipts.lock().unwrap()[&id].1.clone();
-                let mut response = bhttp::Message::response(bhttp::StatusCode::OK);
+                let body = if self.chat_status.is_some() {
+                    br#"{"error":{"code":"stale_model_key"}}"#.to_vec()
+                } else {
+                    self.receipts.lock().unwrap()[&id].1.clone()
+                };
+                let mut response = bhttp::Message::response(
+                    bhttp::StatusCode::try_from(self.chat_status.unwrap_or(200)).unwrap(),
+                );
                 response.put_header(
                     b"content-type".to_vec(),
                     if body.starts_with(b"event:") || body.starts_with(b":") {

@@ -314,7 +314,7 @@ func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model st
 		if e != nil {
 			return out, e
 		}
-		if !sameHex(a.Nonce, n) || a.SPKIFingerprint != "" || (c.direct && a.ModelName == "") {
+		if (o.KeyMode != "ephemeral" && !sameHex(a.Nonce, n)) || a.SPKIFingerprint != "" || (c.direct && a.ModelName == "") {
 			return out, failure("api.invalid_response", nil)
 		}
 		out.Attestations = append(out.Attestations, a)

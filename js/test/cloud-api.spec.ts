@@ -1299,3 +1299,19 @@ test('legacy signer selection returns the first matching report', () => {
     }),
   ).toBe(first);
 });
+
+test('unsupported model key modes fail before fetching', async () => {
+  const fetch = jest.spyOn(globalThis, 'fetch');
+  try {
+    const client = new AttestationClient();
+    await expect(
+      client.fetchModelAttestations({
+        model: 'test-model',
+        keyMode: 'future' as 'ephemeral',
+      }),
+    ).rejects.toMatchObject({ failure: { code: 'api.invalid_input' } });
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    fetch.mockRestore();
+  }
+});

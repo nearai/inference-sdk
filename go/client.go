@@ -100,6 +100,9 @@ func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, erro
 	if o.ResponseTTL != nil {
 		rt = *o.ResponseTTL
 	}
+	if o.ModelKeyMode == "ephemeral" && at > time.Minute {
+		at = time.Minute
+	}
 	if at < 0 || rt < 0 {
 		return nil, failure("api.invalid_input", nil)
 	}
@@ -403,12 +406,22 @@ func (c *inferenceClient) createSession(ctx context.Context, model string) (*ses
 			if len(fetchedModelAttestations.Attestations) == 0 {
 				return nil, failure("policy.model_attestation_required", nil)
 			}
+			var firstVerificationError error
 			for _, report := range fetchedModelAttestations.Attestations {
 				modelReport, e := VerifyModelAttestation(ctx, report, fetchedModelAttestations.ClientBinding, opts)
 				if e != nil {
-					return nil, e
+					if o.ModelKeyMode != "ephemeral" {
+						return nil, e
+					}
+					if firstVerificationError == nil {
+						firstVerificationError = e
+					}
+					continue
 				}
 				s.result.Models = append(s.result.Models, modelReport)
+			}
+			if len(s.result.Models) == 0 {
+				return nil, firstVerificationError
 			}
 		} else if o.E2EE || o.DeploymentPolicy != nil || opts.DeploymentVerifier != nil || opts.Policy.AcceptedTCBStatuses != nil || opts.Policy.RequireGPUEvidence {
 			return nil, failure("policy.model_attestation_required", nil)
@@ -567,13 +580,13 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	source := response.Body
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		if c.options.ModelKeyMode == "ephemeral" && response.StatusCode == http.StatusConflict {
+		if c.options.ModelKeyMode == "ephemeral" && (response.StatusCode == http.StatusConflict || response.StatusCode == http.StatusTooManyRequests || response.StatusCode == http.StatusServiceUnavailable) {
 			body, err := io.ReadAll(source)
 			source.Close()
 			if err != nil {
 				return nil, err
 			}
-			if isStaleModelKey(body) {
+			if isStaleModelKey(body) || response.StatusCode == http.StatusTooManyRequests || response.StatusCode == http.StatusServiceUnavailable {
 				c.mu.Lock()
 				if c.sessions[model] == s {
 					delete(c.sessions, model)

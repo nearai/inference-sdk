@@ -53,6 +53,52 @@ pub(crate) fn derive_hkdf_sha256(
     Ok(key)
 }
 
+/// Prepare a Chat request with an explicit model-key mode. Ephemeral keys require v4.
+pub fn prepare_e2ee_chat_request_with_key_mode(
+    request: reqwest::Request,
+    model: &E2eeModelKey,
+    version: E2eeVersion,
+    key_mode: Option<crate::ModelKeyMode>,
+) -> Result<PreparedE2eeChatRequest, InferenceError> {
+    if key_mode.is_some() && version != E2eeVersion::V4 {
+        return Err(crate::ApiError::InvalidInput {
+            field: "key_mode".into(),
+            reason: "ephemeral model keys require E2EE v4".into(),
+            expected: None,
+            actual: None,
+        }
+        .into());
+    }
+
+    let mut prepared = prepare_e2ee_chat_request_with_version(request, model, version)?;
+    if key_mode.is_some() {
+        prepared.request.headers_mut().insert(
+            "x-key-mode",
+            reqwest::header::HeaderValue::from_static("ephemeral"),
+        );
+    }
+
+    Ok(prepared)
+}
+
+/// Prepare any supported v4 JSON request with an explicit model-key mode.
+pub fn prepare_e2ee_v4_request_with_key_mode(
+    request: reqwest::Request,
+    model: &E2eeModelKey,
+    endpoint_path: Option<&str>,
+    key_mode: Option<crate::ModelKeyMode>,
+) -> Result<PreparedE2eeChatRequest, InferenceError> {
+    let mut prepared = prepare_e2ee_v4_request(request, model, endpoint_path)?;
+    if key_mode.is_some() {
+        prepared.request.headers_mut().insert(
+            "x-key-mode",
+            reqwest::header::HeaderValue::from_static("ephemeral"),
+        );
+    }
+
+    Ok(prepared)
+}
+
 #[cfg(test)]
 pub(crate) fn encrypt_symmetric(
     algo: SigningAlgo,

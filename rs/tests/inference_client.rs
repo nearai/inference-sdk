@@ -149,7 +149,7 @@ async fn assert_ephemeral_stale_key_recovery(algo: SigningAlgo) {
 
     options.e2ee = true;
     options.e2ee_version = E2eeVersion::default();
-    options.ephemeral_model_key = true;
+    options.model_key_mode = Some(ModelKeyMode::Ephemeral);
     options.signing_algo = algo;
     let client = InferenceClient::with_options(options).unwrap();
 
@@ -1029,7 +1029,7 @@ async fn ephemeral_verification_rejects_missing_or_mismatched_metadata() {
             .await;
             options.e2ee = true;
             options.e2ee_version = E2eeVersion::V4;
-            options.ephemeral_model_key = true;
+            options.model_key_mode = Some(ModelKeyMode::Ephemeral);
             options.signing_algo = algo;
             let client = InferenceClient::with_options(options).unwrap();
 
@@ -1037,8 +1037,7 @@ async fn ephemeral_verification_rejects_missing_or_mismatched_metadata() {
 
             assert!(matches!(
                 error,
-                InferenceError::Api(ApiError::InvalidResponse { ref path, .. })
-                    if path == &format!("model_attestations[0].{field}")
+                InferenceError::Verification(VerificationError::ReportDataMismatch { .. })
             ));
             assert_eq!(fixture.chat.load(Ordering::SeqCst), 0);
         }
@@ -1065,13 +1064,132 @@ async fn default_verification_rejects_explicit_key_mode() {
             if mode.is_some() {
                 assert!(matches!(
                     result,
-                    Err(InferenceError::Api(ApiError::InvalidResponse { ref path, .. }))
-                        if path == "model_attestations[0].key_mode"
+                    Err(InferenceError::Verification(
+                        VerificationError::ReportDataMismatch { .. }
+                    ))
                 ));
             } else {
                 result.unwrap();
             }
             assert_eq!(fixture.chat.load(Ordering::SeqCst), 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn ephemeral_recovery_covers_streaming_and_ohttp_without_replay() {
+    for status in [409, 429, 503] {
+        for streaming in [false, true] {
+            for oblivious in [false, true] {
+                let (_server, fixture, mut options) = setup(Fixture {
+                    chat_status: Some(status),
+                    ohttp: oblivious.then(ohttp_config),
+                    ..Default::default()
+                })
+                .await;
+                options.e2ee = true;
+                options.e2ee_version = E2eeVersion::V4;
+                options.model_key_mode = Some(ModelKeyMode::Ephemeral);
+                options.ohttp = oblivious;
+                let client = InferenceClient::with_options(options).unwrap();
+
+                for attempt in 1..=2 {
+                    let error = if streaming {
+                        client
+                            .create_chat_completion_stream(body())
+                            .await
+                            .err()
+                            .unwrap()
+                    } else {
+                        client.create_chat_completion(body()).await.unwrap_err()
+                    };
+                    if status == 409 {
+                        assert_eq!(error.code(), "api.stale_model_key");
+                    }
+                    assert_eq!(
+                        fixture.chat.load(Ordering::SeqCst),
+                        attempt,
+                        "status={status} streaming={streaming} ohttp={oblivious}: {error:?}"
+                    );
+                    assert_eq!(fixture.model.load(Ordering::SeqCst), attempt);
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn ephemeral_session_keeps_a_valid_candidate_when_another_fails() {
+    let (_server, _, mut options) = setup(Fixture {
+        extra_model: true,
+        bad_model: true,
+        ..Default::default()
+    })
+    .await;
+    options.e2ee = true;
+    options.e2ee_version = E2eeVersion::V4;
+    options.model_key_mode = Some(ModelKeyMode::Ephemeral);
+    let client = InferenceClient::with_options(options).unwrap();
+
+    let verified = client.verify("vendor/model").await.unwrap();
+
+    assert_eq!(verified.models.len(), 1);
+}
+
+#[tokio::test]
+async fn public_ephemeral_fetch_and_verify_and_manual_headers() {
+    let (_server, _, options) = setup(Fixture::default()).await;
+    let api = AttestationClient::with_base_url(options.api_key.clone(), &options.base_url)
+        .unwrap()
+        .with_headers(options.headers.clone());
+    let fetched = api
+        .fetch_model_attestations_with_mode(
+            "vendor/model",
+            None,
+            None,
+            Some(ModelKeyMode::Ephemeral),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fetched.client_binding.key_mode,
+        Some(ModelKeyMode::Ephemeral)
+    );
+    assert_eq!(
+        fetched.client_binding.signing_algo,
+        Some(SigningAlgo::Ed25519)
+    );
+    let verified = verify_model_attestation(
+        &fetched.attestations[0],
+        &fetched.client_binding,
+        None,
+        ModelAttestationVerifiers {
+            tdx_quote: Some(&Quote),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let key = E2eeModelKey {
+        signing_algo: SigningAlgo::Ed25519,
+        public_key: verified.signing_public_key.unwrap(),
+    };
+    for version in [E2eeVersion::V3, E2eeVersion::V4] {
+        let request = reqwest::Client::new()
+            .post(format!("{}/chat/completions", options.base_url))
+            .json(&body())
+            .build()
+            .unwrap();
+        let result = prepare_e2ee_chat_request_with_key_mode(
+            request,
+            &key,
+            version,
+            Some(ModelKeyMode::Ephemeral),
+        );
+        if version == E2eeVersion::V3 {
+            assert!(result.is_err());
+        } else {
+            assert_eq!(result.unwrap().request.headers()["x-key-mode"], "ephemeral");
         }
     }
 }

@@ -231,6 +231,11 @@ class AttestationClient(_ApiClient):
     ) -> FetchedModelAttestations:
         """Fetch the current NEAR model evidence with a fresh client nonce."""
 
+        if key_mode not in (None, 'ephemeral'):
+            raise api_failure(
+                'api.invalid_input',
+                {'field': 'key_mode', 'reason': 'unsupported_value'},
+            )
         if key_mode == 'ephemeral' and signing_algo is None:
             signing_algo = 'ed25519'
 
@@ -259,8 +264,11 @@ class AttestationClient(_ApiClient):
             extra_headers={NO_ALIASING_HEADER: 'true'},
         )
         attestations = _decode_model_attestation_report(response.json)
-        for attestation in attestations:
-            _require_matching_api_nonce(attestation.nonce, nonce, 'model_attestation')
+        if key_mode != 'ephemeral':
+            for attestation in attestations:
+                _require_matching_api_nonce(
+                    attestation.nonce, nonce, 'model_attestation'
+                )
         return FetchedModelAttestations(
             attestations=attestations,
             client_binding=ModelClientBinding(

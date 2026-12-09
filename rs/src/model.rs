@@ -49,6 +49,36 @@ pub(crate) async fn verify_model_with_binding(
     fingerprint: Option<&str>,
     ephemeral_model: Option<(&str, crate::SigningAlgo)>,
 ) -> Result<VerifiedModelAttestation, VerificationError> {
+    let expected = if client_binding.key_mode == Some(crate::ModelKeyMode::Ephemeral) {
+        Some((
+            client_binding
+                .model_name
+                .as_deref()
+                .ok_or(VerificationError::ReportDataMismatch {
+                    binding: "ephemeral_model",
+                })?,
+            client_binding
+                .signing_algo
+                .ok_or(VerificationError::ReportDataMismatch {
+                    binding: "ephemeral_model",
+                })?,
+        ))
+    } else {
+        ephemeral_model
+    };
+    if let Some((model, _)) = expected {
+        if attestation.key_mode.as_deref() != Some("ephemeral")
+            || attestation.model_name.as_deref() != Some(model)
+        {
+            return Err(VerificationError::ReportDataMismatch {
+                binding: "ephemeral_model",
+            });
+        }
+    } else if attestation.key_mode.is_some() {
+        return Err(VerificationError::ReportDataMismatch {
+            binding: "model_key_mode",
+        });
+    }
     let common_policy = policy.map(|policy| AttestationPolicy {
         accepted_tcb_statuses: policy.accepted_tcb_statuses.clone(),
     });
@@ -60,7 +90,7 @@ pub(crate) async fn verify_model_with_binding(
         attestation.reported_quote_data.as_deref(),
     )
     .await?;
-    let verified_key = if let Some((model, algo)) = ephemeral_model {
+    let verified_key = if let Some((model, algo)) = expected {
         if verified_quote.signer.signing_algo != algo {
             return Err(VerificationError::ReportDataMismatch {
                 binding: "ephemeral_model",

@@ -172,7 +172,7 @@ type InferenceOptions struct {
 	SigningAlgo         SigningAlgo
 	E2EE                bool
 	E2EEVersion         E2EEVersion
-	ModelKeyMode        string // "ephemeral" requires Gateway E2EE v4.
+	ModelKeyMode        string // "ephemeral" requires model E2EE v4 through the Gateway.
 	OHTTP               bool
 	DisableTLSBinding   bool
 	AttestationTTL      *time.Duration

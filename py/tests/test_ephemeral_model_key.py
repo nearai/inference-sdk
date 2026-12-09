@@ -88,6 +88,8 @@ async def test_session_selects_once_and_binds_receipts(
                     gateway.quotes[quote_id] = replace(
                         gateway.quotes[quote_id], report_data=data
                     )
+            if ephemeral:
+                reports.append({**reports[0], 'key_mode': 'future'})
             return httpx.Response(200, json={'model_attestations': reports})
         return await original_handle(request)
 
@@ -107,7 +109,9 @@ async def test_session_selects_once_and_binds_receipts(
         if ephemeral:
             assert len(choose.call_args.args[0]) == 2
             choose.side_effect = lambda reports: reports[1 - selected_index]
-            refreshed = await client._start_verification(MODEL, force_refresh=True)
+            now = inference_client.monotonic()
+            monkeypatch.setattr(inference_client, 'monotonic', lambda: now + 61)
+            refreshed = await client._start_verification(MODEL)
             assert (
                 refreshed.model_key.public_key
                 == gateways[1 - selected_index].public_key
@@ -173,3 +177,102 @@ def test_shared_vectors_cover_algorithms_utf8_and_tls():
         if vector['tls_fingerprint'] is not None:
             with pytest.raises(VerificationError):
                 verify_ephemeral_model_report_data(*args)
+
+
+@pytest.mark.parametrize('streaming', [False, True])
+@pytest.mark.parametrize('oblivious', [False, True])
+@pytest.mark.parametrize('status', [409, 429, 503])
+async def test_ephemeral_refresh_after_error_without_replay(
+    monkeypatch, streaming, oblivious, status
+):
+    import hashlib
+    from dataclasses import replace
+
+    import httpx
+    import openai
+
+    from .support.gateway import MODEL, Gateway
+    from .support.gateway_ohttp import ObliviousGateway
+
+    gateway = ObliviousGateway() if oblivious else Gateway()
+    original = gateway.handle
+    submitted = 0
+
+    async def reject(request):
+        nonlocal submitted
+        submitted += 1
+        assert request.headers['x-key-mode'] == 'ephemeral'
+        assert json.loads(request.content)['stream'] == streaming
+        return httpx.Response(status, json={'error': {'code': 'stale_model_key'}})
+
+    async def handle(request):
+        if request.url.path == '/v1/chat/completions':
+            return await reject(request)
+        response = await original(request)
+        if (
+            request.url.path == '/v1/attestation/report'
+            and 'model' in request.url.params
+        ):
+            payload = response.json()
+            for report in payload['model_attestations']:
+                name = MODEL.encode()
+                data = hashlib.sha256(
+                    b'nearai-ephemeral-ed25519-model-key-v1\0'
+                    + bytes.fromhex(report['signing_public_key'])
+                    + len(name).to_bytes(4, 'big')
+                    + name
+                    + b'\0'
+                ).digest() + bytes.fromhex(report['request_nonce'])
+                report.update(
+                    key_mode='ephemeral', model_name=MODEL, report_data=data.hex()
+                )
+                quote_id = report['intel_quote']
+                gateway.quotes[quote_id] = replace(
+                    gateway.quotes[quote_id], report_data=data
+                )
+            return httpx.Response(200, json=payload)
+        return response
+
+    monkeypatch.setattr(gateway, 'handle', handle)
+    if oblivious:
+        gateway.ohttp_gateway.handler = reject
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee_version=4, model_key_mode='ephemeral') as client:
+        assert client._attestation_ttl == 60
+        for attempt in (1, 2):
+            with pytest.raises(openai.APIStatusError) as error:
+                await client.chat.completions.create(
+                    model=MODEL,
+                    messages=[{'role': 'user', 'content': 'hello'}],
+                    stream=streaming,
+                )
+            assert error.value.status_code == status
+            assert submitted == attempt
+            assert len(gateway.model_requests) == attempt
+
+
+async def test_manual_ephemeral_mode_and_runtime_validation():
+    import httpx
+
+    from nearai_inference_sdk import AttestationClient
+    from nearai_inference_sdk.core.e2ee_request import prepare_e2ee_chat_request
+    from nearai_inference_sdk.types.e2ee import E2eeModelKey
+    from nearai_inference_sdk.utils.errors import ApiError
+
+    from .support.gateway import MODEL, Gateway
+
+    gateway = Gateway()
+    key = E2eeModelKey(signing_algo='ed25519', public_key=gateway.public_key)
+    request = httpx.Request(
+        'POST',
+        'https://example.test/v1/chat/completions',
+        json={'model': MODEL, 'messages': []},
+    )
+    prepared = await prepare_e2ee_chat_request(request, key, key_mode='ephemeral')
+    assert prepared.request.headers['x-key-mode'] == 'ephemeral'
+    with pytest.raises(ApiError):
+        await prepare_e2ee_chat_request(request, key, version=3, key_mode='ephemeral')
+    client = AttestationClient()
+    with pytest.raises(ApiError) as error:
+        await client.fetch_model_attestations(MODEL, key_mode='future')
+    assert error.value.failure.code == 'api.invalid_input'

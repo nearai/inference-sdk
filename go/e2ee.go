@@ -569,8 +569,8 @@ func decodeObject(b []byte) (map[string]any, error) {
 }
 
 // PrepareE2EEChatRequest encrypts a Chat request using the default E2EE version.
-func PrepareE2EEChatRequest(req *http.Request, key E2EEModelKey) (*PreparedE2EEChatRequest, error) {
-	return PrepareE2EEChatRequestWithVersion(req, key, 0)
+func PrepareE2EEChatRequest(req *http.Request, key E2EEModelKey, keyMode ...string) (*PreparedE2EEChatRequest, error) {
+	return PrepareE2EEChatRequestWithVersion(req, key, 0, keyMode...)
 }
 
 func prepareE2EEV3ChatRequest(req *http.Request, key E2EEModelKey) (*PreparedE2EEChatRequest, error) {

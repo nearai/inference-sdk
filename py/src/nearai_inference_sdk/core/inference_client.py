@@ -221,12 +221,15 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                 {
                     'field': 'model_key_mode',
                     'reason': 'unsupported_value',
-                    'expected': 'ephemeral with Gateway E2EE v4',
+                    'expected': 'ephemeral with model E2EE v4 through the Gateway',
                 },
             )
         self._model_key_mode = model_key_mode
         self._ohttp = ohttp
-        self._attestation_ttl = attestation_cache_time_to_live_ms / 1000
+        self._attestation_ttl = min(
+            attestation_cache_time_to_live_ms / 1000,
+            60 if model_key_mode == 'ephemeral' else float('inf'),
+        )
         self._response_ttl = response_cache_time_to_live_ms / 1000
         self._model_options = model_verification or ModelVerificationOptions()
         self._deployment_policy = deployment_policy
@@ -397,12 +400,20 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                 cause=error,
             ) from error
         if not response.is_success:
-            if self._model_key_mode == 'ephemeral' and response.status_code == 409:
+            if self._model_key_mode == 'ephemeral' and response.status_code in (
+                409,
+                429,
+                503,
+            ):
                 await response.aread()
                 try:
                     rejection = response.json()
                 except ValueError:
                     rejection = None
+                if response.status_code in (429, 503):
+                    cached = self._sessions.get(parsed['model'])
+                    if cached is not None and cached[1] is session:
+                        self._sessions.pop(parsed['model'], None)
                 if isinstance(rejection, dict):
                     error = rejection.get('error')
                     if (
@@ -981,19 +992,32 @@ class InferenceClient(
         if not fetched.attestations:
             raise verification_failure('policy.model_attestation_required')
         verifiers = self._get_model_verifiers(model)
-        return tuple(
-            await gather_cancel_on_error(
-                *(
-                    verify_model_attestation(
-                        report,
-                        fetched.client_binding,
-                        policy=self._model_options.policy,
-                        verifiers=verifiers,
-                    )
-                    for report in fetched.attestations
-                )
+        pending = [
+            verify_model_attestation(
+                report,
+                fetched.client_binding,
+                policy=self._model_options.policy,
+                verifiers=verifiers,
             )
-        )
+            for report in fetched.attestations
+        ]
+        if self._model_key_mode != 'ephemeral':
+            return tuple(await gather_cancel_on_error(*pending))
+        results = await asyncio.gather(*pending, return_exceptions=True)
+        verified = []
+        first_error = None
+        for result in results:
+            if isinstance(result, BaseException):
+                if not isinstance(result, VerificationError):
+                    raise result
+                first_error = first_error or result
+            else:
+                verified.append(result)
+        if not verified:
+            raise first_error or verification_failure(
+                'policy.model_attestation_required'
+            )
+        return tuple(verified)
 
     def _create_gateway_client(
         self, peer_spki_fingerprint: str | None
