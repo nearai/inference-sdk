@@ -154,9 +154,9 @@ This example uses ECDSA:
 
 ```rust,no_run
 use nearai_inference_sdk::{
-    create_pinned_tls_client, verify_gateway_attestation, verify_model_attestation,
-    AttestationClient, GatewayAttestationFetchOptions, GatewayTlsBinding, SigningAlgo,
-    VerifiedGatewayAttestation, VerifiedModelAttestation,
+    create_pinned_tls_client, supports_near_model_attestation, verify_gateway_attestation,
+    verify_model_attestation, AttestationClient, GatewayAttestationFetchOptions, GatewayTlsBinding,
+    SigningAlgo, VerifiedGatewayAttestation, VerifiedModelAttestation,
 };
 
 const MODEL: &str = "z-ai/glm-5.3-flash";
@@ -191,24 +191,30 @@ async fn verify_deployments(
     };
     let http = create_pinned_tls_client(std::slice::from_ref(spki_fingerprint))?;
     let client = client.with_http_client(http.clone());
-    let fetched_model_attestations = client
-        .fetch_model_attestations(MODEL, Some(SigningAlgo::Ecdsa), None)
-        .await?;
-    if fetched_model_attestations.attestations.is_empty() {
-        return Err(std::io::Error::other("Gateway returned no model attestations").into());
-    }
+    let metadata = client.fetch_model_metadata(MODEL).await?;
+    let mut model_attestations = Vec::new();
+    // This example permits Gateway-only verification. If your application requires
+    // model attestation, return an error when this check is false.
+    if supports_near_model_attestation(&metadata) {
+        let fetched_model_attestations = client
+            .fetch_model_attestations(MODEL, Some(SigningAlgo::Ecdsa), None)
+            .await?;
+        if fetched_model_attestations.attestations.is_empty() {
+            return Err(std::io::Error::other("Gateway returned no model attestations").into());
+        }
 
-    let mut model_attestations = Vec::with_capacity(fetched_model_attestations.attestations.len());
-    for attestation in &fetched_model_attestations.attestations {
-        model_attestations.push(
-            verify_model_attestation(
-                attestation,
-                &fetched_model_attestations.client_binding,
-                None,
-                Default::default(),
-            )
-            .await?,
-        );
+        model_attestations.reserve(fetched_model_attestations.attestations.len());
+        for attestation in &fetched_model_attestations.attestations {
+            model_attestations.push(
+                verify_model_attestation(
+                    attestation,
+                    &fetched_model_attestations.client_binding,
+                    None,
+                    Default::default(),
+                )
+                .await?,
+            );
+        }
     }
 
     Ok((client, http, verified_gateway, model_attestations))

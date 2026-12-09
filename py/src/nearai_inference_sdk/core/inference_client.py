@@ -66,6 +66,7 @@ from .cloud_api import (
     _ApiClient,
     _validate_base_url,
     find_model_attestations_for_signature,
+    supports_near_model_attestation,
 )
 from .e2ee_request import (
     decode_chat_request,
@@ -916,7 +917,7 @@ class InferenceClient(
         self, model: str, client: AttestationClient
     ) -> tuple[VerifiedModelAttestation, ...]:
         metadata = await client.fetch_model_metadata(model)
-        if metadata.provider_type != 'vllm' or not metadata.attestation_supported:
+        if not supports_near_model_attestation(metadata):
             if (
                 self._e2ee
                 or self._deployment_policy is not None

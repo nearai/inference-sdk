@@ -1234,7 +1234,7 @@ async fn create_session(
     let model_attestations = async {
         let metadata = api.fetch_model_metadata(model).await?;
         let o = &options.model_verification;
-        if metadata.provider_type != "vllm" || !metadata.attestation_supported {
+        if !supports_near_model_attestation(&metadata) {
             if options.e2ee
                 || o.policy.is_some()
                 || o.deployment.is_some()

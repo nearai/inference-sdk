@@ -7,11 +7,11 @@ toolchain go1.27.4
 require (
 	filippo.io/edwards25519 v1.2.0
 	github.com/andybalholm/brotli v1.3.0
-	github.com/anthropics/anthropic-sdk-go/v2 v2.15.0
+	github.com/anthropics/anthropic-sdk-go/v2 v2.17.0
 	github.com/cloudflare/circl v1.6.5
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1
-	github.com/golang-jwt/jwt/v5 v5.3.1
-	github.com/openai/openai-go/v3 v3.107.0
+	github.com/golang-jwt/jwt/v5 v5.4.0
+	github.com/openai/openai-go/v3 v3.110.0
 	github.com/sigstore/sigstore-go v1.4.1
 	github.com/tetratelabs/wazero v1.12.0
 	go.yaml.in/yaml/v3 v3.0.6

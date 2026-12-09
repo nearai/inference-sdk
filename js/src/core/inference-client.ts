@@ -61,6 +61,7 @@ import {
   mergeCloudApiRequestHeaders,
   NO_ALIASING_HEADER,
   resolveCloudApiBaseUrl,
+  supportsNearModelAttestation,
 } from './cloud-api';
 import {
   decodeChatRequest,
@@ -1045,7 +1046,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   }: VerifyModelAttestationsParams): Promise<VerifiedModelAttestation[]> {
     const metadata = await transport.fetchModelMetadata(model);
     signal.throwIfAborted();
-    if (metadata.providerType !== 'vllm' || !metadata.attestationSupported) {
+    if (!supportsNearModelAttestation(metadata)) {
       const { deploymentPolicy, modelVerification } = this.gatewayOptions;
       if (
         this.e2eeEnabled ||
