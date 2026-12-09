@@ -24,6 +24,15 @@ Each manifest must already match its resolved package version; the workflow
 validates versions without editing them. Go has no package version field.
 Go major versions >=2 require a new module path first.
 
+## Ephemeral model-key API compatibility
+
+Ship the ephemeral model-key API in the next breaking minor release (0.5.0),
+not a 0.4.x patch. Rust adds fields to public `ModelAttestation` and
+`ModelClientBinding` structs and a variant to `ApiError`; downstream struct
+literals and exhaustive matches require updates. `ModelKeyMode` is
+non-exhaustive so consumers must allow future modes. Prepare all package
+versions together using the release process below.
+
 ## Prepare a release
 
 1. Update the JavaScript, Python, and Rust manifests and lockfiles in a PR.

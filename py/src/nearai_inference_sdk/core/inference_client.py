@@ -111,6 +111,9 @@ class _VerifiedSession[Result, AttestationResult]:
     attestation_client: _ApiClient
     verify_response: Callable[[str, bytes, bytes, CompletionSignature], Result]
     attestation_result: AttestationResult
+    next_candidate: (
+        Callable[[], _VerifiedSession[Result, AttestationResult] | None] | None
+    ) = None
 
 
 @dataclass
@@ -226,10 +229,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             )
         self._model_key_mode = model_key_mode
         self._ohttp = ohttp
-        self._attestation_ttl = min(
-            attestation_cache_time_to_live_ms / 1000,
-            60 if model_key_mode == 'ephemeral' else float('inf'),
-        )
+        self._attestation_ttl = attestation_cache_time_to_live_ms / 1000
         self._response_ttl = response_cache_time_to_live_ms / 1000
         self._model_options = model_verification or ModelVerificationOptions()
         self._deployment_policy = deployment_policy
@@ -410,19 +410,20 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                     rejection = response.json()
                 except ValueError:
                     rejection = None
-                if response.status_code in (429, 503):
+                error = rejection.get('error') if isinstance(rejection, dict) else None
+                if isinstance(error, dict) and error.get('code') in (
+                    'stale_model_key',
+                    'ephemeral_replica_unavailable',
+                ):
                     cached = self._sessions.get(parsed['model'])
                     if cached is not None and cached[1] is session:
-                        self._sessions.pop(parsed['model'], None)
-                if isinstance(rejection, dict):
-                    error = rejection.get('error')
-                    if (
-                        isinstance(error, dict)
-                        and error.get('code') == 'stale_model_key'
-                    ):
-                        cached = self._sessions.get(parsed['model'])
-                        if cached is not None and cached[1] is session:
+                        next_session = (
+                            session.next_candidate() if session.next_candidate else None
+                        )
+                        if next_session is None:
                             self._sessions.pop(parsed['model'], None)
+                        else:
+                            self._sessions[parsed['model']] = (cached[0], next_session)
             return response
         response_body = asyncio.get_running_loop().create_future()
         response_body.add_done_callback(_observe_exception)
@@ -883,72 +884,98 @@ class InferenceClient(
             if attestation.signer.signing_algo == self._signing_algo
             and attestation.signing_public_key is not None
         ]
-        selected_model_attestation = (
-            random.choice(eligible_attestations)
-            if self._model_key_mode == 'ephemeral' and len(eligible_attestations) > 1
-            else next(iter(eligible_attestations), None)
-        )
-        model_key = None
-        if (
-            selected_model_attestation is not None
-            and selected_model_attestation.signing_public_key is not None
-        ):
-            model_key = E2eeModelKey(
-                signing_algo=self._signing_algo,
-                public_key=selected_model_attestation.signing_public_key,
-            )
-        elif model_attestations:
-            raise verification_failure('e2ee.model_public_key_required')
 
-        def verify_response(
-            id: str,
-            request_body: bytes,
-            response_body: bytes,
-            signature: CompletionSignature,
-        ) -> VerifiedCompletionResult:
-            if self._model_key_mode == 'ephemeral' and signature.kind != 'provider_tee':
-                raise verification_failure(
-                    'signature.kind_mismatch',
-                    {
-                        'expected': 'provider_tee',
-                        'actual': signature.kind,
-                    },
+        verified_at = int(time() * 1000)
+
+        def build_session(candidates):
+            if not candidates and self._model_key_mode == 'ephemeral':
+                return None
+            selected_model_attestation = (
+                random.choice(candidates)
+                if self._model_key_mode == 'ephemeral' and len(candidates) > 1
+                else next(iter(candidates), None)
+            )
+            model_key = None
+            if (
+                selected_model_attestation is not None
+                and selected_model_attestation.signing_public_key is not None
+            ):
+                model_key = E2eeModelKey(
+                    signing_algo=self._signing_algo,
+                    public_key=selected_model_attestation.signing_public_key,
                 )
-            if signature.kind == 'provider_tee':
-                if selected_model_attestation is None:
+            elif model_attestations:
+                raise verification_failure('e2ee.model_public_key_required')
+
+            def verify_response(
+                id: str,
+                request_body: bytes,
+                response_body: bytes,
+                signature: CompletionSignature,
+            ) -> VerifiedCompletionResult:
+                if (
+                    self._model_key_mode == 'ephemeral'
+                    and signature.kind != 'provider_tee'
+                ):
                     raise verification_failure(
                         'signature.kind_mismatch',
-                        {'expected': 'gateway', 'actual': signature.kind},
+                        {
+                            'expected': 'provider_tee',
+                            'actual': signature.kind,
+                        },
                     )
-                verify_model_response(
-                    request_body, response_body, signature, selected_model_attestation
+                if signature.kind == 'provider_tee':
+                    if selected_model_attestation is None:
+                        raise verification_failure(
+                            'signature.kind_mismatch',
+                            {'expected': 'gateway', 'actual': signature.kind},
+                        )
+                    verify_model_response(
+                        request_body,
+                        response_body,
+                        signature,
+                        selected_model_attestation,
+                    )
+                    return VerifiedModelCompletionResult(
+                        id=id,
+                        signature=signature,
+                        attestations=find_model_attestations_for_signature(
+                            model_attestations, signature
+                        ),
+                        attestation=selected_model_attestation,
+                    )
+                verify_gateway_response(
+                    request_body, response_body, signature, gateway_attestation
                 )
-                return VerifiedModelCompletionResult(
-                    id=id,
-                    signature=signature,
-                    attestations=find_model_attestations_for_signature(
-                        model_attestations, signature
-                    ),
-                    attestation=selected_model_attestation,
+                return VerifiedGatewayCompletionResult(
+                    id=id, signature=signature, attestation=gateway_attestation
                 )
-            verify_gateway_response(
-                request_body, response_body, signature, gateway_attestation
-            )
-            return VerifiedGatewayCompletionResult(
-                id=id, signature=signature, attestation=gateway_attestation
+
+            return _VerifiedSession(
+                next_candidate=(
+                    lambda: build_session(
+                        tuple(
+                            candidate
+                            for candidate in candidates
+                            if candidate.signing_public_key
+                            != selected_model_attestation.signing_public_key
+                        )
+                    )
+                )
+                if self._model_key_mode == 'ephemeral'
+                else None,
+                model_key=model_key,
+                http_client=completion_client,
+                attestation_client=attestation_client,
+                verify_response=verify_response,
+                attestation_result=AttestationVerificationResult(
+                    gateway=gateway_attestation,
+                    models=model_attestations,
+                    verified_at=verified_at,
+                ),
             )
 
-        return _VerifiedSession(
-            model_key=model_key,
-            http_client=completion_client,
-            attestation_client=attestation_client,
-            verify_response=verify_response,
-            attestation_result=AttestationVerificationResult(
-                gateway=gateway_attestation,
-                models=model_attestations,
-                verified_at=int(time() * 1000),
-            ),
-        )
+        return build_session(eligible_attestations)
 
     async def _verify_gateway(
         self, fetched: FetchedGatewayAttestation

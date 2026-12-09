@@ -111,6 +111,22 @@ func testFetchAndVerifyEphemeralModelAttestation(t *testing.T, algo SigningAlgo)
 	if _, err := VerifyModelAttestation(ctx, report, binding, options); err != nil {
 		t.Fatal(err)
 	}
+
+	kms := report
+	evidence, err := fakeQuote(ctx, report.IntelQuote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence.ReportData = bytes.Clone(evidence.ReportData)
+	clear(evidence.ReportData[:32])
+	address, _ := hex.DecodeString(report.Signer.SigningAddress)
+	copy(evidence.ReportData[:32], address)
+	raw, _ := json.Marshal(evidence)
+	kms.IntelQuote = string(raw)
+	kms.ReportedQuoteData = hex.EncodeToString(evidence.ReportData)
+	_, err = VerifyModelAttestation(ctx, kms, binding, options)
+	requireCode(t, err, "binding.report_data_mismatch")
+
 	wrongAlgo := binding
 	if algo == ECDSA {
 		wrongAlgo.SigningAlgo = Ed25519
@@ -300,8 +316,8 @@ func TestEphemeralSessionKeepsValidCandidates(t *testing.T) {
 	if len(session.result.Models) != 1 {
 		t.Fatalf("got %d verified candidates", len(session.result.Models))
 	}
-	if client.inferenceClient.attestationTTL != time.Minute {
-		t.Fatal("ephemeral cache must be bounded")
+	if client.inferenceClient.attestationTTL != time.Hour {
+		t.Fatal("ephemeral cache must honor the configured lifetime")
 	}
 }
 
@@ -381,6 +397,64 @@ func TestEphemeralFetchRejectsUnusableResponses(t *testing.T) {
 			}
 			_, err = client.FetchModelAttestations(context.Background(), "model", FetchOptions{KeyMode: "ephemeral"})
 			requireCode(t, err, "api.invalid_response")
+		})
+	}
+}
+
+func TestEphemeralRecoveryReusesCandidatesAndKeepsGatewayRateLimits(t *testing.T) {
+	for _, code := range []string{"stale_model_key", "ephemeral_replica_unavailable", "rate_limit_exceeded", ""} {
+		t.Run(code, func(t *testing.T) {
+			cloud := newFakeCloud(t)
+			cloud.tee = true
+			cloud.extraModel = true
+			var pins []string
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/chat/completions" {
+					cloud.ServeHTTP(w, r)
+					return
+				}
+				pins = append(pins, r.Header.Get("X-Model-Pub-Key"))
+				w.Header().Set("Content-Type", "application/json")
+				status := 429
+				if code == "stale_model_key" {
+					status = 409
+				}
+				w.WriteHeader(status)
+				json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": code}})
+			})
+			client, _ := fakeClient(t, handler, func(o *InferenceOptions) {
+				o.E2EE = true
+				o.E2EEVersion = E2EEVersion4
+				o.ModelKeyMode = "ephemeral"
+			})
+			first, err := client.inferenceClient.getSession(t.Context(), "canonical/model")
+			if err != nil {
+				t.Fatal(err)
+			}
+			expiry := first.expires
+			rotates := code == "stale_model_key" || code == "ephemeral_replica_unavailable"
+			for attempt := 0; attempt < 3; attempt++ {
+				_, err := client.CreateChatCompletion(t.Context(), chatRequest())
+				if err == nil {
+					t.Fatal("expected refusal")
+				}
+				expected := int32(1)
+				if rotates && attempt == 2 {
+					expected = 2
+				}
+				if cloud.modelReports.Load() != expected || len(pins) != attempt+1 {
+					t.Fatal("unexpected reattestation or replay")
+				}
+				if attempt == 0 && !client.inferenceClient.sessions["canonical/model"].expires.Equal(expiry) {
+					t.Fatal("rotation extended expiry")
+				}
+			}
+			if (pins[0] != pins[1]) != rotates {
+				t.Fatal("wrong candidate recovery")
+			}
+			if first.selected.SigningPublicKey != pins[0] {
+				t.Fatal("old session mutated")
+			}
 		})
 	}
 }

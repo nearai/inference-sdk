@@ -235,7 +235,27 @@ impl Respond for Fixture {
                     }
 
                     if self.extra_model {
-                        reports.insert(usize::from(self.shared_model), self.report(nonce, 8));
+                        let mut other = self.report(nonce, 8);
+                        if q.get("key_mode").is_some_and(|mode| mode == "ephemeral") {
+                            let model = q["model"].as_bytes();
+                            let domain = if self.ecdsa {
+                                b"nearai-ephemeral-ecdsa-model-key-v1\0".as_slice()
+                            } else {
+                                b"nearai-ephemeral-ed25519-model-key-v1\0".as_slice()
+                            };
+                            let mut binding = domain.to_vec();
+                            binding.extend(
+                                hex::decode(other["signing_public_key"].as_str().unwrap()).unwrap(),
+                            );
+                            binding.extend_from_slice(&(model.len() as u32).to_be_bytes());
+                            binding.extend_from_slice(model);
+                            binding.push(0);
+                            let data = format!("{}{nonce}", sha256_hex(&binding));
+                            other["key_mode"] = json!("ephemeral");
+                            other["intel_quote"] = json!(data);
+                            other["report_data"] = json!(data);
+                        }
+                        reports.insert(usize::from(self.shared_model), other);
                     }
                     if self.shared_model {
                         let mut other = self.report(nonce, 7);

@@ -534,6 +534,7 @@ pub(crate) async fn create_session(
         None
     };
     Ok(Arc::new(Session {
+        retired_keys: Vec::new(),
         gateway: None,
         models: Vec::new(),
         selected_index: Some(selected_index),

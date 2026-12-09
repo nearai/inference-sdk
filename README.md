@@ -53,9 +53,13 @@ Ephemeral model keys are opt-in for model E2EE v4 through the Gateway. In this m
 verification session chooses uniformly among eligible verified model reports
 and retains that report for encryption and receipt verification. Response order
 expresses no preference. Requests sharing a cached session keep the same key;
-refreshing the session makes a new choice. Ephemeral sessions expire after at most
-one minute (or the configured shorter TTL). HTTP 429/503 and stale-key errors
-invalidate the affected session for the next caller-initiated request. Inference
+refreshing the session makes a new choice. Ephemeral sessions use the configured
+attestation TTL (one hour by default). A stale-key response or an explicit
+`ephemeral_replica_unavailable` error retires the selected key: the next
+caller-initiated request chooses another untried verified candidate without
+fetching new evidence or extending the expiry. Fresh verification is needed
+only after all candidates are exhausted or the TTL expires. Ordinary Gateway
+rate limits and unclassified 429/503 responses leave the session intact. Inference
 is never automatically replayed. Decoding or verification failures in individual
 reports do not exclude other successfully verified candidates; at least one
 eligible verified key is required. Default key mode retains its existing cache

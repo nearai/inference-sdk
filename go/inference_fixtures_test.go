@@ -212,6 +212,11 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				clear(report[:32])
 				address, _ := hex.DecodeString(other["signing_address"].(string))
 				copy(report, address)
+				if keyMode == "ephemeral" {
+					key, _ := hex.DecodeString(other["signing_public_key"].(string))
+					digest := ephemeralModelBinding(key, model, f.a.Signer.SigningAlgo)
+					copy(report[:32], digest[:])
+				}
 				otherQuote := q
 				otherQuote.ReportData = report
 				encoded, _ := json.Marshal(otherQuote)

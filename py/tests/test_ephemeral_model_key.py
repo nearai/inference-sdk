@@ -111,9 +111,19 @@ async def test_session_selects_once_and_binds_receipts(
         assert choose.call_count == int(ephemeral)
         if ephemeral:
             assert len(choose.call_args.args[0]) == 2
+            rotated = session.next_candidate()
+            assert (
+                rotated.model_key.public_key == gateways[1 - selected_index].public_key
+            )
+            assert rotated.next_candidate() is None
+            assert (
+                rotated.attestation_result.verified_at
+                == session.attestation_result.verified_at
+            )
+
             choose.side_effect = lambda reports: reports[1 - selected_index]
             now = inference_client.monotonic()
-            monkeypatch.setattr(inference_client, 'monotonic', lambda: now + 61)
+            monkeypatch.setattr(inference_client, 'monotonic', lambda: now + 3601)
             refreshed = await client._start_verification(MODEL)
             assert (
                 refreshed.model_key.public_key
@@ -241,7 +251,7 @@ async def test_ephemeral_refresh_after_error_without_replay(
         gateway.ohttp_gateway.handler = reject
     gateway.install(monkeypatch)
     async with gateway.client(e2ee_version=4, model_key_mode='ephemeral') as client:
-        assert client._attestation_ttl == 60
+        assert client._attestation_ttl == 3600
         for attempt in (1, 2):
             with pytest.raises(openai.APIStatusError) as error:
                 await client.chat.completions.create(
@@ -335,3 +345,91 @@ async def test_manual_ephemeral_ecdsa_pin_and_endpoints():
             )
             with pytest.raises(ApiError):
                 await prepare_e2ee_v4_request(request, key, key_mode='ephemeral')
+
+
+@pytest.mark.parametrize('signing_algo', ['ed25519', 'ecdsa'])
+@pytest.mark.parametrize(
+    'status,code,rotate',
+    [
+        (409, 'stale_model_key', True),
+        (429, 'ephemeral_replica_unavailable', True),
+        (503, 'ephemeral_replica_unavailable', True),
+        (429, 'rate_limit_exceeded', False),
+        (503, None, False),
+    ],
+)
+async def test_recovery_reuses_candidates_without_extending_expiry(
+    monkeypatch, signing_algo, status, code, rotate
+):
+    import openai
+
+    ephemeral = True
+    import hashlib
+    from dataclasses import replace
+
+    import httpx
+
+    from .support.gateway import MODEL, Gateway
+
+    gateways = [Gateway(signing_algo, seed=bytes([seed]) * 32) for seed in (7, 8)]
+    gateway = gateways[0]
+    gateways[1].quotes = gateway.quotes
+    original_handle = gateway.handle
+    fetched = 0
+    pins = []
+
+    async def handle(request):
+        nonlocal fetched
+        if request.url.path == '/v1/chat/completions':
+            pins.append(request.headers['x-model-pub-key'])
+            return httpx.Response(status, json={'error': {'code': code}})
+
+        if (
+            request.url.path == '/v1/attestation/report'
+            and 'model' in request.url.params
+        ):
+            fetched += 1
+            nonce = request.url.params['nonce']
+            reports = [g.attestation(nonce) for g in gateways]
+            if ephemeral:
+                model_bytes = MODEL.encode()
+                for report in reports:
+                    digest = hashlib.sha256(
+                        f'nearai-ephemeral-{signing_algo}-model-key-v1\0'.encode()
+                        + bytes.fromhex(report['signing_public_key'])
+                        + len(model_bytes).to_bytes(4, 'big')
+                        + model_bytes
+                        + b'\0'
+                    ).digest()
+                    data = digest + bytes.fromhex(nonce)
+                    report.update(
+                        key_mode='ephemeral', model_name=MODEL, report_data=data.hex()
+                    )
+                    quote_id = report['intel_quote']
+                    gateway.quotes[quote_id] = replace(
+                        gateway.quotes[quote_id], report_data=data
+                    )
+            if ephemeral:
+                reports.append({**reports[0], 'key_mode': 'future'})
+                malformed = {k: v for k, v in reports[0].items() if k != 'intel_quote'}
+                reports.insert(0, malformed)
+                reports.append(malformed)
+            return httpx.Response(200, json={'model_attestations': reports})
+        return await original_handle(request)
+
+    monkeypatch.setattr(gateway, 'handle', handle)
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee_version=4, model_key_mode='ephemeral') as client:
+        first = await client._start_verification(MODEL)
+        original_expiry = client._sessions[MODEL][0]
+        for attempt in range(3):
+            with pytest.raises(openai.APIStatusError):
+                await client.chat.completions.create(
+                    model=MODEL, messages=[{'role': 'user', 'content': 'hello'}]
+                )
+            assert len(pins) == attempt + 1
+            assert fetched == (2 if rotate and attempt == 2 else 1)
+            if attempt == 0:
+                assert client._sessions[MODEL][0] == original_expiry
+        assert (pins[0] != pins[1]) is rotate
+        assert first.model_key.public_key == pins[0]

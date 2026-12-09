@@ -140,11 +140,14 @@ test('ephemeral ECDSA evidence binds the full secp256k1 public key', async () =>
 test.each(
   [409, 429, 503].flatMap((status) =>
     [false, true].flatMap((stream) =>
-      [false, true].map((ohttp) => ({ status, stream, ohttp })),
+      [false, true].flatMap((ohttp) =>
+        [false, true].map((rotate) => ({ status, stream, ohttp, rotate })),
+      ),
     ),
   ),
-)('recovery without replay: %o', async ({ status, stream, ohttp }) => {
-  const gateway = createTestGateway();
+)('recovery without replay: %o', async ({ status, stream, ohttp, rotate }) => {
+  const gateway = createTestGateway({ includeSecondModelAttestation: true });
+  const pins: Array<string | null> = [];
   const quotes = new Map<string, Buffer>();
   const modelBytes = Buffer.from(model);
   const modelLength = Buffer.alloc(4);
@@ -156,6 +159,7 @@ test.each(
     const url = new URL(request.url);
     if (url.pathname === '/v1/chat/completions') {
       sent += 1;
+      pins.push(request.headers.get('x-model-pub-key'));
       expect(request.headers.get('x-key-mode')).toBe('ephemeral');
       expect(request.headers.get('x-model-pub-key')).toMatch(/^[a-f0-9]{64}$/);
       const envelope: unknown = await request.json();
@@ -164,7 +168,18 @@ test.each(
         stream,
         encrypted_request: expect.any(String),
       });
-      return Response.json({ error: { code: 'stale_model_key' } }, { status });
+      return Response.json(
+        {
+          error: {
+            code: rotate
+              ? status === 409
+                ? 'stale_model_key'
+                : 'ephemeral_replica_unavailable'
+              : 'rate_limit_exceeded',
+          },
+        },
+        { status },
+      );
     }
 
     const response = await gateway.fetch(request);
@@ -248,7 +263,13 @@ test.each(
       { status },
     );
     expect(sent).toBe(2);
-    expect(gateway.state.modelAttestationRequests).toBe(2);
+    expect(gateway.state.modelAttestationRequests).toBe(1);
+    expect(pins[0] !== pins[1]).toBe(rotate);
+    await expect(client.chat.completions.create(request)).rejects.toMatchObject(
+      { status },
+    );
+    expect(sent).toBe(3);
+    expect(gateway.state.modelAttestationRequests).toBe(rotate ? 2 : 1);
   } finally {
     fetch.mockRestore();
   }
@@ -339,11 +360,19 @@ test.each([0, 1])(
       );
       expect(await client.session()).toBe(session);
       expect(random).toHaveBeenCalledTimes(1);
+      const rotated = session.nextCandidate?.();
+      expect(rotated?.modelKey?.publicKey).toBe(
+        reports[1 - chosen]?.signingPublicKey,
+      );
+      expect(rotated?.nextCandidate?.()).toBeUndefined();
+      expect(rotated?.attestationResult.verifiedAt).toBe(
+        session.attestationResult.verifiedAt,
+      );
 
       random.mockReturnValue(chosen === 0 ? 0.999999 : 0);
       const clock = jest
         .spyOn(Date, 'now')
-        .mockReturnValue(Date.now() + 60_001);
+        .mockReturnValue(Date.now() + 3_600_001);
       const refreshed = await client.session();
       clock.mockRestore();
       expect(refreshed.modelKey?.publicKey).toBe(

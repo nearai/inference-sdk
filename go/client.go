@@ -15,12 +15,13 @@ import (
 )
 
 type session struct {
-	result    AttestationVerificationResult
-	direct    *VerifiedDirectModelAttestations
-	selected  *VerifiedAttestation
-	api       *AttestationClient
-	transport http.RoundTripper
-	expires   time.Time
+	retiredKeys []string
+	result      AttestationVerificationResult
+	direct      *VerifiedDirectModelAttestations
+	selected    *VerifiedAttestation
+	api         *AttestationClient
+	transport   http.RoundTripper
+	expires     time.Time
 }
 type pendingSession struct {
 	done  chan struct{}
@@ -99,9 +100,6 @@ func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, erro
 	}
 	if o.ResponseTTL != nil {
 		rt = *o.ResponseTTL
-	}
-	if o.ModelKeyMode == "ephemeral" && at > time.Minute {
-		at = time.Minute
 	}
 	if at < 0 || rt < 0 {
 		return nil, failure("api.invalid_input", nil)
@@ -446,6 +444,16 @@ func selectModelAttestation(s *session, o InferenceOptions, choose func(int) int
 		if s.direct != nil && o.OHTTP && (candidate.Signer.SigningAlgo != s.direct.ServingAttestation.Signer.SigningAlgo || !sameHex(candidate.Signer.SigningAddress, s.direct.ServingAttestation.Signer.SigningAddress)) {
 			continue
 		}
+		retired := false
+		for _, key := range s.retiredKeys {
+			if sameHex(key, candidate.SigningPublicKey) {
+				retired = true
+				break
+			}
+		}
+		if retired {
+			continue
+		}
 		eligible = append(eligible, candidate)
 	}
 
@@ -586,10 +594,17 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 			if err != nil {
 				return nil, err
 			}
-			if isStaleModelKey(body) || response.StatusCode == http.StatusTooManyRequests || response.StatusCode == http.StatusServiceUnavailable {
+			if isStaleModelKey(body) || isEphemeralReplicaUnavailable(body) {
 				c.mu.Lock()
 				if c.sessions[model] == s {
-					delete(c.sessions, model)
+					next := *s
+					next.retiredKeys = append(append([]string(nil), s.retiredKeys...), s.selected.SigningPublicKey)
+					next.selected = selectModelAttestation(&next, c.options, rand.IntN)
+					if next.selected == nil {
+						delete(c.sessions, model)
+					} else {
+						c.sessions[model] = &next
+					}
 				}
 				c.mu.Unlock()
 			}
@@ -888,4 +903,13 @@ func isStaleModelKey(body []byte) bool {
 		Error struct{ Code string } `json:"error"`
 	}
 	return json.Unmarshal(body, &rejection) == nil && rejection.Error.Code == staleModelKeyCode
+}
+
+func isEphemeralReplicaUnavailable(body []byte) bool {
+	var parsed struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	return json.Unmarshal(body, &parsed) == nil && parsed.Error.Code == "ephemeral_replica_unavailable"
 }

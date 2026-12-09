@@ -112,11 +112,7 @@ impl InferenceClientOptions {
     }
 
     fn effective_attestation_ttl(&self) -> Duration {
-        if self.uses_ephemeral_model_key() {
-            self.attestation_cache_ttl.min(Duration::from_secs(60))
-        } else {
-            self.attestation_cache_ttl
-        }
+        self.attestation_cache_ttl
     }
 }
 impl Default for InferenceClientOptions {
@@ -192,7 +188,9 @@ impl EvidenceApi {
         }
     }
 }
+#[derive(Clone)]
 pub(crate) struct Session {
+    pub retired_keys: Vec<String>,
     pub gateway: Option<VerifiedGatewayAttestation>,
     pub models: Vec<VerifiedModelAttestation>,
     pub selected_index: Option<usize>,
@@ -951,19 +949,43 @@ impl InferenceClient {
             let headers = response.headers.clone();
             let body = bytes::Bytes::from(response.bytes().await?);
 
-            if is_stale_model_key(&body)
-                || matches!(
-                    status,
-                    StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
-                )
-            {
+            let replica_unavailable =
+                serde_json::from_slice::<Value>(&body)
+                    .ok()
+                    .is_some_and(|value| {
+                        value.pointer("/error/code").and_then(Value::as_str)
+                            == Some("ephemeral_replica_unavailable")
+                    });
+            if is_stale_model_key(&body) || replica_unavailable {
                 let mut state = self.inner.state.lock().await;
-                if state
-                    .sessions
-                    .get(model)
-                    .is_some_and(|(_, cached)| Arc::ptr_eq(cached, &session))
-                {
-                    state.sessions.remove(model);
+                if let Some((expiry, cached)) = state.sessions.get(model) {
+                    if Arc::ptr_eq(cached, &session) {
+                        let expiry = *expiry;
+                        let mut next = (*session).clone();
+                        if let Some(key) = session.model_key() {
+                            next.retired_keys.push(key.public_key);
+                        }
+                        let eligible: Vec<_> = next
+                            .models
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(index, candidate)| {
+                                let key = candidate.signing_public_key.as_ref()?;
+                                (candidate.evidence.signer.signing_algo == options.signing_algo
+                                    && !next.retired_keys.contains(key))
+                                .then_some(index)
+                            })
+                            .collect();
+                        if eligible.is_empty() {
+                            state.sessions.remove(model);
+                        } else {
+                            next.selected_index =
+                                Some(eligible[rand::thread_rng().gen_range(0..eligible.len())]);
+                            state
+                                .sessions
+                                .insert(model.to_owned(), (expiry, Arc::new(next)));
+                        }
+                    }
                 }
             }
 
@@ -1415,6 +1437,7 @@ async fn create_session(
         .into());
     }
     Ok(Arc::new(Session {
+        retired_keys: Vec::new(),
         gateway: Some(gateway),
         models: model_attestations,
         selected_index,
@@ -1455,7 +1478,7 @@ mod cache_tests {
     use std::future::{poll_fn, Future};
 
     #[test]
-    fn ephemeral_evidence_ttl_is_capped_without_extending_shorter_ttls() {
+    fn ephemeral_evidence_uses_the_configured_ttl() {
         let mut options = InferenceClientOptions::default();
         assert_eq!(
             options.effective_attestation_ttl(),
@@ -1463,7 +1486,10 @@ mod cache_tests {
         );
 
         options.model_key_mode = Some(crate::ModelKeyMode::Ephemeral);
-        assert_eq!(options.effective_attestation_ttl(), Duration::from_secs(60));
+        assert_eq!(
+            options.effective_attestation_ttl(),
+            options.attestation_cache_ttl
+        );
 
         options.attestation_cache_ttl = Duration::from_secs(5);
         assert_eq!(options.effective_attestation_ttl(), Duration::from_secs(5));
@@ -1540,6 +1566,7 @@ mod cache_tests {
                 choice
             });
             let session = Session {
+                retired_keys: Vec::new(),
                 gateway: None,
                 models: models.clone(),
                 selected_index,
@@ -1600,6 +1627,7 @@ mod cache_tests {
     async fn captured_client() -> (InferenceClient, Arc<Record>) {
         let client = InferenceClient::new(None).unwrap();
         let session = Arc::new(Session {
+            retired_keys: Vec::new(),
             gateway: None,
             models: Vec::new(),
             selected_index: None,

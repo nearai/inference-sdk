@@ -88,6 +88,9 @@ export type InferenceSession<
   readonly attestationResult: AttestationResult;
   /** Verified NEAR key for routing and encryption. Absent in Gateway-only sessions. */
   readonly modelKey?: E2eeModelKey;
+  readonly nextCandidate?: () =>
+    | InferenceSession<VerificationResult, AttestationResult>
+    | undefined;
   readonly transport: InferenceSessionTransport;
   readonly verifyResponse: (
     params: VerifySessionResponseParams,
@@ -253,12 +256,7 @@ export abstract class VerifiedInferenceClientBase<
     this.baseUrl = resolveCloudApiBaseUrl(options.baseUrl);
     const configuredTtl =
       options.attestationCacheTimeToLiveMs ?? DEFAULT_CACHE_TIME_TO_LIVE_MS;
-    this.attestationCacheTimeToLiveMs = Number.isFinite(configuredTtl)
-      ? Math.min(
-          configuredTtl,
-          options.modelKeyMode === 'ephemeral' ? 60_000 : Infinity,
-        )
-      : configuredTtl;
+    this.attestationCacheTimeToLiveMs = configuredTtl;
     this.e2eeEnabled = options.e2ee ?? false;
     const e2eeVersion =
       options.e2eeVersion === undefined ? 4 : options.e2eeVersion;
@@ -567,15 +565,27 @@ export abstract class VerifiedInferenceClientBase<
         .json()
         .catch(() => undefined);
       const code = v.safeParse(
-        v.object({ error: v.object({ code: v.literal('stale_model_key') }) }),
+        v.object({
+          error: v.object({
+            code: v.picklist([
+              'stale_model_key',
+              'ephemeral_replica_unavailable',
+            ]),
+          }),
+        }),
         rejection,
       );
-      if (
-        (code.success || response.status === 429 || response.status === 503) &&
-        this.cachedVerifications.get(parsed.decoded.body.model)?.session ===
-          session
-      ) {
-        this.cachedVerifications.delete(parsed.decoded.body.model);
+      const cached = this.cachedVerifications.get(parsed.decoded.body.model);
+      if (code.success && cached?.session === session) {
+        const next = session.nextCandidate?.();
+        if (next === undefined) {
+          this.cachedVerifications.delete(parsed.decoded.body.model);
+        } else {
+          this.cachedVerifications.set(parsed.decoded.body.model, {
+            ...cached,
+            session: next,
+          });
+        }
       }
     }
 
@@ -1014,87 +1024,107 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
         attestation.signer.signingAlgo === this.signingAlgo &&
         attestation.signingPublicKey !== undefined,
     );
-    const selectedModelAttestation =
-      this.modelKeyMode === 'ephemeral' && eligibleModelAttestations.length > 1
-        ? eligibleModelAttestations[
-            Math.floor(Math.random() * eligibleModelAttestations.length)
-          ]
-        : eligibleModelAttestations[0];
-    if (
-      modelAttestations.length > 0 &&
-      selectedModelAttestation === undefined
-    ) {
-      throw new VerificationError({ code: 'e2ee.model_public_key_required' });
-    }
-    const modelKey =
-      selectedModelAttestation?.signingPublicKey !== undefined
-        ? {
-            signingAlgo: this.signingAlgo,
-            publicKey: selectedModelAttestation.signingPublicKey,
-          }
-        : undefined;
-    return {
-      attestationResult: {
-        gateway: gatewayAttestation,
-        models: modelAttestations,
-        verifiedAt: Date.now(),
-      },
-      modelKey,
-      transport: {
-        ...transport,
-        fetch: completionFetch,
-      },
-      verifyResponse: ({ id, requestBody, responseBody, signature }) => {
-        if (
-          this.modelKeyMode === 'ephemeral' &&
-          signature.kind !== 'provider_tee'
-        ) {
-          throw new VerificationError({
-            code: 'signature.kind_mismatch',
-            details: { expected: 'provider_tee', actual: signature.kind },
-          });
-        }
-        if (signature.kind === 'provider_tee') {
-          if (selectedModelAttestation === undefined) {
+    const verifiedAt = Date.now();
+    const buildSession = (
+      candidates: VerifiedModelAttestation[],
+    ): InferenceSession<
+      VerifiedCompletionResult,
+      AttestationVerificationResult
+    > => {
+      const selectedModelAttestation =
+        this.modelKeyMode === 'ephemeral' && candidates.length > 1
+          ? candidates[Math.floor(Math.random() * candidates.length)]
+          : candidates[0];
+      if (
+        modelAttestations.length > 0 &&
+        selectedModelAttestation === undefined
+      ) {
+        throw new VerificationError({ code: 'e2ee.model_public_key_required' });
+      }
+      const modelKey =
+        selectedModelAttestation?.signingPublicKey !== undefined
+          ? {
+              signingAlgo: this.signingAlgo,
+              publicKey: selectedModelAttestation.signingPublicKey,
+            }
+          : undefined;
+      return {
+        attestationResult: {
+          gateway: gatewayAttestation,
+          models: modelAttestations,
+          verifiedAt,
+        },
+        modelKey,
+        nextCandidate:
+          this.modelKeyMode === 'ephemeral'
+            ? () => {
+                const remaining = candidates.filter(
+                  (candidate) =>
+                    candidate.signingPublicKey !==
+                    selectedModelAttestation?.signingPublicKey,
+                );
+                return remaining.length === 0
+                  ? undefined
+                  : buildSession(remaining);
+              }
+            : undefined,
+        transport: {
+          ...transport,
+          fetch: completionFetch,
+        },
+        verifyResponse: ({ id, requestBody, responseBody, signature }) => {
+          if (
+            this.modelKeyMode === 'ephemeral' &&
+            signature.kind !== 'provider_tee'
+          ) {
             throw new VerificationError({
               code: 'signature.kind_mismatch',
-              details: { expected: 'gateway', actual: signature.kind },
+              details: { expected: 'provider_tee', actual: signature.kind },
             });
           }
-          verifyModelResponse({
+          if (signature.kind === 'provider_tee') {
+            if (selectedModelAttestation === undefined) {
+              throw new VerificationError({
+                code: 'signature.kind_mismatch',
+                details: { expected: 'gateway', actual: signature.kind },
+              });
+            }
+            verifyModelResponse({
+              requestBody,
+              responseBody,
+              signature,
+              attestation: selectedModelAttestation,
+            });
+            const matchingAttestations = findModelAttestationsForSignature({
+              attestations: modelAttestations,
+              signature,
+            });
+            return {
+              id,
+              completionId: id,
+              signatureKind: 'provider_tee',
+              signature,
+              attestations: matchingAttestations,
+              attestation: selectedModelAttestation,
+            };
+          }
+          verifyGatewayResponse({
             requestBody,
             responseBody,
             signature,
-            attestation: selectedModelAttestation,
-          });
-          const matchingAttestations = findModelAttestationsForSignature({
-            attestations: modelAttestations,
-            signature,
+            attestation: gatewayAttestation,
           });
           return {
             id,
             completionId: id,
-            signatureKind: 'provider_tee',
+            signatureKind: 'gateway',
             signature,
-            attestations: matchingAttestations,
-            attestation: selectedModelAttestation,
+            attestation: gatewayAttestation,
           };
-        }
-        verifyGatewayResponse({
-          requestBody,
-          responseBody,
-          signature,
-          attestation: gatewayAttestation,
-        });
-        return {
-          id,
-          completionId: id,
-          signatureKind: 'gateway',
-          signature,
-          attestation: gatewayAttestation,
-        };
-      },
+        },
+      };
     };
+    return buildSession(eligibleModelAttestations);
   }
 
   /** NEAR deployments use model evidence; Incognito sessions verify only the Gateway. */

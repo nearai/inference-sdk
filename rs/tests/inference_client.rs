@@ -1134,7 +1134,7 @@ async fn ephemeral_session_keeps_a_valid_candidate_when_another_fails() {
 
     let verified = client.verify("vendor/model").await.unwrap();
 
-    assert_eq!(verified.models.len(), 1);
+    assert_eq!(verified.models.len(), 2);
 }
 
 #[tokio::test]
@@ -1263,5 +1263,51 @@ async fn ephemeral_fetch_rejects_unusable_responses() {
             .await;
 
         assert!(matches!(result, Err(ApiError::InvalidResponse { .. })));
+    }
+}
+
+#[tokio::test]
+async fn ephemeral_recovery_reuses_candidates_and_preserves_gateway_limits() {
+    for code in [
+        "stale_model_key",
+        "ephemeral_replica_unavailable",
+        "rate_limit_exceeded",
+        "",
+    ] {
+        let (server, fixture, mut options) = setup(Fixture {
+            extra_model: true,
+            ..Default::default()
+        })
+        .await;
+        let status = if code == "stale_model_key" { 409 } else { 429 };
+        Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(status).set_body_json(json!({"error":{"code":code}})),
+            )
+            .with_priority(1)
+            .expect(3)
+            .mount(&server)
+            .await;
+        options.e2ee = true;
+        options.e2ee_version = E2eeVersion::V4;
+        options.model_key_mode = Some(ModelKeyMode::Ephemeral);
+        let client = InferenceClient::with_options(options).unwrap();
+        let rotates = matches!(code, "stale_model_key" | "ephemeral_replica_unavailable");
+
+        for attempt in 0..3 {
+            assert!(client.create_chat_completion(body()).await.is_err());
+            assert_eq!(
+                fixture.model.load(Ordering::SeqCst),
+                if rotates && attempt == 2 { 2 } else { 1 }
+            );
+        }
+        let requests = server.received_requests().await.unwrap();
+        let pins: Vec<_> = requests
+            .iter()
+            .filter(|r| r.url.path() == "/v1/chat/completions")
+            .map(|r| r.headers["x-model-pub-key"].to_str().unwrap())
+            .collect();
+        assert_eq!(pins.len(), 3);
+        assert_eq!(pins[0] != pins[1], rotates);
     }
 }

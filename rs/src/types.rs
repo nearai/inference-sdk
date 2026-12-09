@@ -403,6 +403,7 @@ pub struct OhttpAttestation {
 
 /// Expected model-key mode selected by the caller before requesting evidence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum ModelKeyMode {
     Ephemeral,
 }
