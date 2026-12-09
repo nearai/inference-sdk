@@ -975,7 +975,10 @@ class InferenceClient(
                 ),
             )
 
-        return build_session(eligible_attestations)
+        session = build_session(eligible_attestations)
+        if session is None:
+            raise verification_failure('e2ee.model_public_key_required')
+        return session
 
     async def _verify_gateway(
         self, fetched: FetchedGatewayAttestation
