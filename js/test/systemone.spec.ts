@@ -284,14 +284,19 @@ describe('systemone decisions', () => {
     },
   );
 
-  test('rejects unsupported System One retry settings before sending', () => {
-    const fixture = decisionGateway({});
-    const client = new InferenceClient(inferenceClientOptions(fixture.gateway));
-    const retry = { maxRetries: 1, backoffInitialMs: 0 };
-    expect(() => client.systemOne(officialRequest, { retry })).toThrow(
-      'retry.maxRetries',
-    );
-    expect(fixture.requests).toHaveLength(0);
+  test('uses the transport retry rules with TypeSafe request options', async () => {
+    const fixture = decisionGateway({ status: 503 });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+    const client = new InferenceClient({
+      ...inferenceClientOptions(fixture.gateway),
+      e2ee: false,
+    });
+    await expect(
+      client.systemOne(officialRequest, {
+        retry: { maxRetries: 1, httpStatuses: new Set() },
+      }),
+    ).rejects.toMatchObject({ status: 503 });
+    expect(fixture.requests).toHaveLength(2);
   });
 
   test('drops stale body headers from native System One requests', async () => {

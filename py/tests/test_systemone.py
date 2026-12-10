@@ -239,6 +239,7 @@ async def test_failed_custom_decision_model_has_no_receipt(monkeypatch):
         ({'max_retries': 1}, {}, 2),
         ({'max_retries': 2}, {'retry': typesafe.RetryPolicy(max_retries=0)}, 1),
         ({'max_retries': 0}, {'retry': typesafe.RetryPolicy(max_retries=2)}, 3),
+        ({}, {'retry': typesafe.RetryPolicy(max_retries=1, http_statuses=set())}, 2),
     ],
 )
 async def test_system_one_retry_sends(
@@ -252,19 +253,6 @@ async def test_system_one_retry_sends(
             await client.system_one(**REQUEST, **request_options)
         assert failed.value.status == 503
     assert len(gateway.requests) == sends
-
-
-async def test_system_one_rejects_unsupported_retry_settings_before_sending(
-    monkeypatch,
-):
-    gateway = DecisionGateway()
-    gateway.install(monkeypatch)
-    async with gateway.client(e2ee=False) as client:
-        with pytest.raises(ValueError, match='RetryPolicy.max_retries'):
-            await client.system_one(
-                **REQUEST, retry=typesafe.RetryPolicy(backoff_initial=0)
-            )
-    assert gateway.requests == []
 
 
 async def test_clear_response_cache_allows_reusing_decision_id(monkeypatch):

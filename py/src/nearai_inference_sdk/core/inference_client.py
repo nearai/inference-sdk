@@ -874,11 +874,7 @@ class InferenceClient(
         For a custom response_model that exposes the receipt ID, subclass SystemOneDecision.
         """
         retry = options.pop('retry', None)
-        max_retries = None
-        if retry is not None:
-            max_retries = validate_retries(retry.max_retries)
-            if retry != typesafe.RetryPolicy(max_retries=max_retries):
-                raise ValueError('System One supports only RetryPolicy.max_retries')
+        max_retries = validate_retries(retry.max_retries) if retry is not None else None
         async with native_system_one_client(self, max_retries) as client:
             return await client.system_one(
                 state,
