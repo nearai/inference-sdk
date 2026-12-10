@@ -4,8 +4,10 @@
 
 [Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
-Use `from nearai_inference_sdk import openai, ant, typesafe` for request
-parameters. Chat and Responses types are available under `openai.chat` and
+Use `from nearai_inference_sdk import openai, ant, typesafe` to access the
+official packages’ public exports alongside the SDK’s inference types. For
+example, `ant.AsyncAnthropic` is the official async Anthropic client.
+Chat and Responses types are available under `openai.chat` and
 `openai.responses`, Messages types under `ant.types`, and System One inputs
 such as `typesafe.Image` and `typesafe.RetryPolicy` under `typesafe`.
 

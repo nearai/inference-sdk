@@ -1,6 +1,7 @@
-"""Anthropic Messages parameter types."""
+"""Public Anthropic exports and inference types."""
 
-from anthropic import Timeout, types
+from anthropic import *
+from anthropic import __all__ as _upstream_exports
 
 from .types.inference_client import (
     Message,
@@ -14,6 +15,5 @@ __all__ = [
     'MessagesCreateParams',
     'MessagesStream',
     'RawMessageStreamEvent',
-    'Timeout',
-    'types',
 ]
+__all__.extend(_upstream_exports)

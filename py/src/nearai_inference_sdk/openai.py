@@ -1,6 +1,7 @@
-"""OpenAI Chat Completions and Responses parameter types."""
+"""Public OpenAI exports and inference types."""
 
-from openai import Timeout, types
+from openai import *
+from openai import __all__ as _upstream_exports
 from openai.types import chat, responses, shared_params
 
 from .types.inference_client import (
@@ -23,9 +24,8 @@ __all__ = [
     'ResponseStreamEvent',
     'ResponsesCreateParams',
     'ResponsesStream',
-    'Timeout',
     'chat',
     'responses',
     'shared_params',
-    'types',
 ]
+__all__.extend(_upstream_exports)

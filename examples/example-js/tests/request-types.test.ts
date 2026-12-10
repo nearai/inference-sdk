@@ -1,14 +1,27 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  type ant,
+  ant,
   type InferenceClient,
-  type openai,
+  openai,
   typesafe,
 } from '@nearai/inference-sdk';
 
 // @ts-expect-error System One request types are exported through typesafe.
 export type FormerRootRequest = import('@nearai/inference-sdk').SystemOneParams;
+
+test('provider namespaces expose the official package exports', async () => {
+  const providers = [
+    [openai, await import('openai')],
+    [ant, await import('@anthropic-ai/sdk')],
+    [typesafe, await import('@typesafe-ai/sdk')],
+  ] as const;
+  for (const [namespace, upstream] of providers) {
+    for (const name of Object.keys(upstream)) {
+      assert.ok(Object.hasOwn(namespace, name), name);
+    }
+  }
+});
 
 test('provider parameters fit the public inference methods', () => {
   const fn: openai.shared.FunctionDefinition = { name: 'lookup' };

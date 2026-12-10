@@ -4,7 +4,9 @@
 
 [Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
-Import the provider namespaces to name request, response, and stream types.
+The `openai`, `ant`, and `typesafe` namespaces re-export the public APIs of
+the official packages alongside the SDK’s inference types. For example,
+`openai.OpenAI` is the official OpenAI client constructor.
 
 ```ts
 import { openai, ant, typesafe } from '@nearai/inference-sdk';
