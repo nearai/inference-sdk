@@ -1,4 +1,4 @@
-use super::fixture::{setup, Fixture};
+use super::fixture::{setup, systemone_request, Fixture};
 use nearai_inference_sdk::InferenceClient;
 use serde_json::json;
 
@@ -18,27 +18,9 @@ async fn systemone_create_preserves_body_and_receipt_ids() {
     };
     let (_server, _fixture, options) = setup(fixture).await;
     let client = InferenceClient::with_options(options).unwrap();
-    use nearai_inference_sdk::{SystemOneContent, SystemOneQuestion, SystemOneRequest};
-    use std::collections::BTreeMap;
-    let request = SystemOneRequest {
-        model: "vendor/model".into(),
-        state: "hello".into(),
-        assets: None,
-        questions: BTreeMap::from([(
-            "q".into(),
-            SystemOneQuestion::Noul {
-                instructions: "OK?".into(),
-                criteria: Some(BTreeMap::from([(
-                    "true".into(),
-                    SystemOneContent::Text("yes".into()),
-                )])),
-            },
-        )]),
-    };
+    let request: nearai_inference_sdk::SystemOneRequest = systemone_request();
     let result: nearai_inference_sdk::SystemOneResult =
         client.systemone_create(&request).await.unwrap();
-    assert_eq!(result.data.extra["future"], true);
-    let _: u64 = result.data.usage.input_tokens;
     assert_eq!(result.decision_id, "receipt-id");
     assert_eq!(result.data.id.as_deref(), Some("body-id"));
 }

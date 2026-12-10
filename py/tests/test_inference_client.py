@@ -30,16 +30,16 @@ from .support.gateway import BASE_URL, MESSAGES, MODEL, ChunkStream, Gateway
 from .support.gateway_ohttp import ObliviousGateway
 
 
-async def test_legacy_raw_response_helper_can_send_and_verify_chat(monkeypatch):
+async def test_native_resources_expose_only_supported_operations():
     gateway = Gateway()
-    gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
-        raw = await client.chat.completions.with_raw_response.create(
-            model=MODEL, messages=MESSAGES
-        )
-        completion = raw.parse()
-        receipt = await client.verify_response(completion.id)
-        assert receipt.id == completion.id
+        for resource, unsupported in [
+            (client.chat.completions, 'retrieve'),
+            (client.responses, 'retrieve'),
+            (client.messages, 'count_tokens'),
+        ]:
+            assert callable(resource.create)
+            assert not hasattr(resource, unsupported)
 
 
 @pytest.mark.parametrize('signing_algo', ['ed25519', 'ecdsa'])

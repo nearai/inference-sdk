@@ -115,7 +115,7 @@ Each requested question must have an answer of the corresponding type before
 the native client retains a receipt. The response types ignore unknown fields.
 Receipt verification uses the original response bytes.
 
-The deprecated `CreateSystemOne` method accepts the original `SystemOneRequest` and returns `SystemOneResult`. Both types can be imported directly from the SDK root.
+The deprecated `SystemOneRequest` and `SystemOneResult` names are also exported from the SDK root.
 
 ## Client options
 

@@ -206,9 +206,25 @@ export type InferenceChat = {
   readonly completions: InferenceChatCompletions;
 };
 
-export type InferenceChatCompletions = Pick<
-  openai.OpenAI.Chat.Completions,
-  'create'
+// Each official create method overloads JSON, streaming and a runtime stream flag.
+type InferenceResource<Create> = Create extends {
+  (body: infer Json, options?: infer Options): infer JsonResult;
+  (body: infer Stream, options?: infer Options): infer StreamResult;
+  (body: infer Body, options?: infer Options): infer Result;
+}
+  ? {
+      create(body: Json, options?: Options): JsonResult;
+      create(body: Stream, options?: Options): StreamResult;
+      create(body: Body, options?: Options): Result;
+    }
+  : never;
+
+export type InferenceChatCompletions = InferenceResource<
+  openai.OpenAI.Chat.Completions['create']
 >;
-export type InferenceResponses = Pick<openai.OpenAI.Responses, 'create'>;
-export type InferenceMessages = Pick<ant.Anthropic.Messages, 'create'>;
+export type InferenceResponses = InferenceResource<
+  openai.OpenAI.Responses['create']
+>;
+export type InferenceMessages = InferenceResource<
+  ant.Anthropic.Messages['create']
+>;

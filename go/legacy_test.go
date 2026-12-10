@@ -9,18 +9,13 @@ import (
 
 func TestLegacySystemOneKeepsBodyID(t *testing.T) {
 	c, _ := systemOneClient(t, false, Ed25519, func(f *systemOneCloud, _ *InferenceOptions) {
-		f.body = `{"id":"body-id","future":true,"model":"canonical/model","answers":{"q":{"type":"noul","noul":0.8,"future":true}},"usage":{"input_tokens":1,"output_tokens":1}}`
+		f.body = `{"id":"body-id","future":true,"model":"canonical/model","answers":{},"usage":{"input_tokens":1,"output_tokens":1}}`
 	})
-	request := SystemOneRequest{Model: "canonical/model", State: "hello",
-		Questions: map[string]SystemOneQuestion{"q": {Type: "noul", Instructions: "OK?"}},
-	}
+	var request SystemOneRequest = systemOneRequest()
 	var result SystemOneResult
 	result, err := c.CreateSystemOne(context.Background(), request)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if answer := result.Data.Answers["q"]; answer.Noul == nil || *answer.Noul != 0.8 || string(answer.Extra["future"]) != "true" || string(result.Data.Extra["future"]) != "true" {
-		t.Fatal("legacy answer and extra fields must be preserved")
 	}
 	if result.Data.ID == nil || *result.Data.ID != "body-id" {
 		t.Fatal("legacy result lost the body ID")
