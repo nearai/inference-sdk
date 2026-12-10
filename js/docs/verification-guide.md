@@ -224,8 +224,8 @@ console.log(data.answers.billing.noul);
 ```
 
 The adapter accepts uncompressed, nonstreaming JSON requests at the configured
-System One endpoint. Keep E2EE, OHTTP, request compression and automatic inference
-retries disabled. Retry a transient receipt lookup through `verifyResponse(id)`.
+System One endpoint. Disable E2EE, OHTTP, request compression and the external TypeSafe client's
+retries. Configure inference retries on the NEAR client. Retry a transient receipt lookup through `verifyResponse(id)`.
 
 Use `X-Generation-Id` as the receipt ID.
 

@@ -15,4 +15,6 @@ export type SystemOneDecision<
   Q extends typesafe.Questions = typesafe.Questions,
 > = SystemOneResponse<Q> & { readonly decisionId: string };
 
-export type SystemOneRequestOptions = Omit<typesafe.RequestOptions, 'retry'>;
+export type SystemOneRequestOptions = Omit<typesafe.RequestOptions, 'retry'> & {
+  readonly maxRetries?: number;
+};

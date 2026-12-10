@@ -94,6 +94,8 @@ pub struct InferenceClientOptions {
     pub api_key: Option<String>,
     pub base_url: String,
     pub headers: HeaderMap,
+    /// Maximum extra inference attempts after transient failures. Defaults to zero.
+    pub max_retries: u32,
     pub e2ee: bool,
     pub e2ee_version: E2eeVersion,
     /// Select process-scoped model keys for model E2EE v4 through the Gateway.
@@ -121,6 +123,7 @@ impl Default for InferenceClientOptions {
             api_key: None,
             base_url: DEFAULT_NEAR_AI_CLOUD_BASE_URL.into(),
             headers: HeaderMap::new(),
+            max_retries: 0,
             e2ee: false,
             e2ee_version: E2eeVersion::default(),
             model_key_mode: None,
@@ -249,6 +252,7 @@ struct Inner {
 }
 #[derive(Clone)]
 pub struct InferenceClient {
+    max_retries: u32,
     inner: Arc<Inner>,
 }
 struct ResponseCapture {
@@ -372,12 +376,20 @@ impl InferenceClient {
             options.headers.remove("api-key");
         }
         Ok(Self {
+            max_retries: options.max_retries,
             inner: Arc::new(Inner {
                 options,
                 direct,
                 state: Mutex::new(State::default()),
             }),
         })
+    }
+    /// Share sessions and receipts while overriding the retry count for a call.
+    pub fn with_max_retries(&self, count: u32) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            max_retries: count,
+        }
     }
     pub fn base_url(&self) -> &str {
         &self.inner.options.base_url
@@ -594,17 +606,29 @@ impl InferenceClient {
         let url = crate::cloud_api::parse_base_url(self.base_url())?
             .join("systemone")
             .map_err(|_| input("base_url", "invalid URL"))?;
-        let mut response = session
-            .client
-            .post(url)
-            .headers(owned)
-            .body(body.clone())
-            .send()
-            .await
-            .map_err(|_| ApiError::Transport {
-                resource: ApiResource::SystemOne,
-                reason: ApiTransportReason::Request,
-            })?;
+        let mut index = 0;
+        let mut response = loop {
+            let mut attempt = crate::retry::Attempt::default();
+            let result = session
+                .client
+                .post(url.clone())
+                .headers(owned.clone())
+                .body(body.clone())
+                .send()
+                .await
+                .map_err(|e| attempt.transport(e, ApiResource::SystemOne));
+            if let Ok(response) = &result {
+                attempt.status(response.status(), response.headers());
+            }
+            match attempt.delay {
+                Some(delay) if index < self.max_retries => {
+                    drop(result);
+                    delay.sleep(index).await;
+                    index += 1;
+                }
+                _ => break result?,
+            }
+        };
         if !response.status().is_success() {
             return Err(ApiError::HttpStatus {
                 resource: ApiResource::SystemOne,
@@ -820,9 +844,39 @@ impl InferenceClient {
 
     async fn exchange(
         &self,
-        mut request: reqwest::Request,
+        request: reqwest::Request,
     ) -> Result<(InferenceResponse, ResponseCapture), InferenceError> {
         let generation = self.inner.state.lock().await.response_generation;
+        let mut index = 0;
+        loop {
+            let mut attempt = crate::retry::Attempt::default();
+            let copy = if index < self.max_retries {
+                request.try_clone()
+            } else {
+                None
+            };
+            let Some(copy) = copy else {
+                return self.exchange_once(request, generation, &mut attempt).await;
+            };
+            let result = self.exchange_once(copy, generation, &mut attempt).await;
+            if let Ok((response, _)) = &result {
+                attempt.status(response.status, &response.headers);
+            }
+            let Some(delay) = attempt.delay else {
+                return result;
+            };
+            drop(result);
+            delay.sleep(index).await;
+            index += 1;
+        }
+    }
+
+    async fn exchange_once(
+        &self,
+        mut request: reqwest::Request,
+        generation: u64,
+        attempt: &mut crate::retry::Attempt,
+    ) -> Result<(InferenceResponse, ResponseCapture), InferenceError> {
         let mut actual = request.url().clone();
         actual.set_query(None);
         let expected = crate::cloud_api::parse_base_url(self.base_url())?
@@ -917,13 +971,13 @@ impl InferenceClient {
             .ok_or_else(|| input("body", "buffered body required"))?
             .to_vec();
         let mut response = if let Some(ohttp) = &session.ohttp {
-            ohttp.send(request).await?
+            ohttp.send_attempt(request, attempt).await?
         } else {
             let response = session
                 .client
                 .execute(request)
                 .await
-                .map_err(|_| transport(ApiTransportReason::Request))?;
+                .map_err(|e| attempt.transport(e, ApiResource::Completion))?;
             let status = response.status();
             let headers = response.headers().clone();
             let body = Box::pin(

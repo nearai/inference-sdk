@@ -255,21 +255,25 @@ describe('systemone decisions', () => {
     },
   );
 
-  test('forwarded retry options cannot replay a failed inference', async () => {
-    const fixture = decisionGateway({ status: 503 });
-    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
-    const client = new InferenceClient({
-      ...inferenceClientOptions(fixture.gateway),
-      e2ee: false,
-    });
-    await expect(
-      client.systemOne(officialRequest, {
-        // @ts-expect-error Retry overrides are not part of the native API.
-        retry: { maxRetries: 1 },
-      }),
-    ).rejects.toMatchObject({ status: 503 });
-    expect(fixture.requests).toHaveLength(1);
-  });
+  test.each([0, 1])(
+    'only the NEAR retry count (%i) controls System One sends',
+    async (maxRetries) => {
+      const fixture = decisionGateway({ status: 503 });
+      jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+      const client = new InferenceClient({
+        ...inferenceClientOptions(fixture.gateway),
+        e2ee: false,
+      });
+      await expect(
+        client.systemOne(officialRequest, {
+          maxRetries,
+          // @ts-expect-error The embedded TypeSafe retry policy stays disabled.
+          retry: { maxRetries: 1 },
+        }),
+      ).rejects.toMatchObject({ status: 503 });
+      expect(fixture.requests).toHaveLength(1 + maxRetries);
+    },
+  );
 
   test('drops stale body headers from native System One requests', async () => {
     const fixture = decisionGateway({});

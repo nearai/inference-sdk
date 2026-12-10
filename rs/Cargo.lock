@@ -2216,6 +2216,8 @@ dependencies = [
  "futures-util",
  "hex",
  "hkdf 0.12.4",
+ "httpdate",
+ "hyper",
  "jsonwebtoken",
  "k256",
  "ohttp",

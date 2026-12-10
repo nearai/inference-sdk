@@ -7,10 +7,12 @@ import math
 import random
 import re
 import traceback
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from time import monotonic, time
-from typing import Literal, Self, TypedDict, Unpack, overload
+from typing import Any, Literal, Self, TypedDict, Unpack, overload
 
 import anthropic as ant
 import httpx
@@ -80,6 +82,7 @@ from .legacy_systemone import InferenceSystemOne
 from .ohttp import create_ohttp_client
 from .ohttp_attestation import verify_ohttp_key_config
 from .pinned_tls import create_pinned_tls_client
+from .retry import dispatch, retry_inference, validate_retries
 from .systemone import native_system_one_client, send_system_one
 
 
@@ -161,6 +164,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         *,
         base_url: str = DEFAULT_NEAR_AI_CLOUD_BASE_URL,
         headers: Mapping[str, str] | None = None,
+        max_retries: int = 0,
         e2ee: bool = False,
         e2ee_version: E2eeVersion = 4,
         model_key_mode: Literal['ephemeral'] | None = None,
@@ -171,6 +175,8 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         model_verification: ModelVerificationOptions | None = None,
         deployment_policy: DeploymentPolicy | None = None,
     ) -> None:
+        count = validate_retries(max_retries)
+        self._max_retries = ContextVar[int]('max_retries', default=count)
         for field, value in (
             ('attestation_cache_time_to_live_ms', attestation_cache_time_to_live_ms),
             ('response_cache_time_to_live_ms', response_cache_time_to_live_ms),
@@ -256,6 +262,15 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             max_retries=0,
         )
         self.chat = _Chat(self._openai)
+
+    @contextmanager
+    def with_max_retries(self, count: int) -> Iterator[Self]:
+        """Override extra inference attempts for calls in this async context."""
+        token = self._max_retries.set(validate_retries(count))
+        try:
+            yield self
+        finally:
+            self._max_retries.reset(token)
 
     @property
     def http_client(self) -> httpx.AsyncClient:
@@ -353,6 +368,21 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                 },
             )
         parsed = await decode_chat_request(request)
+        return await retry_inference(
+            self._max_retries.get(),
+            lambda: self._send_completion(
+                request, parsed, messages, responses, generation
+            ),
+        )
+
+    async def _send_completion(
+        self,
+        request: httpx.Request,
+        parsed: dict[str, Any],
+        messages: bool,
+        responses: bool,
+        generation: int,
+    ) -> httpx.Response:
         body = request.content
         headers = self._request_headers(request.headers)
         if messages:
@@ -388,17 +418,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                 prepared_request.headers['x-model-pub-key'] = (
                     session.model_key.public_key
                 )
-        try:
-            response = await session.http_client.send(prepared_request, stream=True)
-        except (ApiError, VerificationError):
-            raise
-        except httpx.HTTPError as error:
-            raise api_failure(
-                'api.transport_failed',
-                {'resource': 'completion', 'reason': 'request'},
-                retryable=True,
-                cause=error,
-            ) from error
+        response = await dispatch(session.http_client, prepared_request, 'completion')
         if not response.is_success:
             if self._model_key_mode == 'ephemeral' and response.status_code in (
                 409,
@@ -736,6 +756,7 @@ class InferenceClient(
         *,
         base_url: str = DEFAULT_NEAR_AI_CLOUD_BASE_URL,
         headers: Mapping[str, str] | None = None,
+        max_retries: int = 0,
         e2ee: bool = False,
         e2ee_version: E2eeVersion = 4,
         model_key_mode: Literal['ephemeral'] | None = None,
@@ -751,6 +772,7 @@ class InferenceClient(
             api_key,
             base_url=base_url,
             headers=headers,
+            max_retries=max_retries,
             e2ee=e2ee,
             e2ee_version=e2ee_version,
             model_key_mode=model_key_mode,

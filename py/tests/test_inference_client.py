@@ -7,6 +7,7 @@ import gc
 import hashlib
 import json
 import weakref
+from contextlib import nullcontext
 from dataclasses import replace
 
 import httpx
@@ -1152,20 +1153,37 @@ async def test_chat_finishes_after_capturing_the_signed_tail(
 
 
 @pytest.mark.parametrize('endpoint', ['chat/completions', 'responses', 'messages'])
-async def test_native_inference_does_not_replay_server_errors(monkeypatch, endpoint):
+@pytest.mark.parametrize(
+    ('count', 'override', 'sends'),
+    [(None, None, 1), (1, None, 2), (2, 0, 1), (0, 2, 3)],
+)
+async def test_native_inference_retry_count(
+    monkeypatch, endpoint, count, override, sends
+):
     class FailingGateway(Gateway):
         async def handle(self, request):
             if request.url.path == '/v1/' + endpoint:
                 self.completion_requests.append(request)
                 return httpx.Response(
-                    500, json={'error': {'message': 'fixture failure'}}
+                    500,
+                    headers={'retry-after-ms': '1'},
+                    json={'error': {'message': 'fixture failure'}},
                 )
             return await super().handle(request)
 
     gateway = FailingGateway()
     gateway.install(monkeypatch)
-    async with gateway.client(e2ee=False) as client:
-        with pytest.raises(Exception) as caught:
+    async with gateway.client(
+        e2ee=False, **({} if count is None else {'max_retries': count})
+    ) as client:
+        with (
+            (
+                client.with_max_retries(override)
+                if override is not None
+                else nullcontext()
+            ),
+            pytest.raises(Exception) as caught,
+        ):
             if endpoint == 'messages':
                 await client.messages.create(
                     model=MODEL, messages=MESSAGES, max_tokens=128
@@ -1175,4 +1193,78 @@ async def test_native_inference_does_not_replay_server_errors(monkeypatch, endpo
             else:
                 await client.chat.completions.create(model=MODEL, messages=MESSAGES)
         assert caught.value.status_code == 500
-        assert len(gateway.completion_requests) == 1
+        assert len(gateway.completion_requests) == sends
+
+
+async def test_cancellation_during_retry_after_stops_sends(monkeypatch):
+    gateway = Gateway()
+    closed = asyncio.Event()
+    original = gateway.handle
+    sends = 0
+
+    class Busy(httpx.AsyncByteStream):
+        async def aclose(self):
+            closed.set()
+
+    async def handle(request):
+        nonlocal sends
+        if request.url.path == '/v1/chat/completions':
+            sends += 1
+            return httpx.Response(503, headers={'retry-after': '120'}, stream=Busy())
+        return await original(request)
+
+    monkeypatch.setattr(gateway, 'handle', handle)
+    gateway.install(monkeypatch)
+    async with gateway.client(max_retries=2) as client:
+        task = asyncio.create_task(
+            client.chat.completions.create(model=MODEL, messages=MESSAGES)
+        )
+        await asyncio.wait_for(closed.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert sends == 1
+
+
+@pytest.mark.parametrize(
+    ('failure', 'headers', 'sends'),
+    [
+        (408, {}, 2),
+        (409, {}, 2),
+        (429, {}, 2),
+        (500, {}, 2),
+        (403, {}, 1),
+        (400, {'x-should-retry': 'true'}, 2),
+        (503, {'x-should-retry': 'false'}, 1),
+        (429, {'retry-after': '121'}, 1),
+        (httpx.ConnectError('disconnected'), {}, 2),
+        (httpx.ReadTimeout('timed out'), {}, 2),
+    ],
+)
+async def test_retry_decision_before_response(monkeypatch, failure, headers, sends):
+    gateway = Gateway()
+    original = gateway.handle
+    attempts = 0
+
+    async def handle(request):
+        nonlocal attempts
+        if request.url.path == '/v1/chat/completions':
+            attempts += 1
+            if attempts == 1:
+                if isinstance(failure, Exception):
+                    raise failure
+                return httpx.Response(failure, headers={'retry-after': '0', **headers})
+        return await original(request)
+
+    monkeypatch.setattr(gateway, 'handle', handle)
+    gateway.install(monkeypatch)
+    async with gateway.client(max_retries=1) as client:
+        call = client.chat.completions.create(model=MODEL, messages=MESSAGES)
+        if sends == 1:
+            with pytest.raises(openai.APIStatusError) as rejected:
+                await call
+            assert rejected.value.status_code == failure
+        else:
+            result = await call
+            assert (await client.verify_response(result.id)).id == result.id
+        assert attempts == sends

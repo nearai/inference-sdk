@@ -62,6 +62,7 @@ async fn chat_stream_receipt() {
             })
             .await;
             options.e2ee = e2ee;
+            options.max_retries = 1;
             let client = InferenceClient::with_options(options).unwrap();
             let read = client
                 .create_chat_completion_stream(body())
@@ -86,6 +87,35 @@ async fn chat_stream_receipt() {
                 assert_eq!(fixture.signatures.load(Ordering::SeqCst), 0);
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn inference_retry_count_counts_http_sends() {
+    for (count, override_count, expected) in
+        [(0, None, 1), (1, None, 2), (2, Some(0), 1), (0, Some(2), 3)]
+    {
+        let (server, _, mut options) = setup(Fixture::default()).await;
+        options.max_retries = count;
+        Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(503).insert_header("retry-after-ms", "1"))
+            .expect(expected)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        let mut client = InferenceClient::with_options(options).unwrap();
+        if let Some(count) = override_count {
+            client = client.with_max_retries(count);
+        }
+        assert_eq!(
+            client
+                .create_chat_completion(body())
+                .await
+                .unwrap_err()
+                .code(),
+            "api.http_status"
+        );
+        server.verify().await;
     }
 }
 

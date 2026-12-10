@@ -37,6 +37,26 @@ the exact request and response bytes.
 
 See each language guide for runtime requirements and configuration.
 
+## Inference retries
+
+Gateway and Direct clients send an inference request once by default. A retry
+count of 2 allows up to three sends. A request can override the client setting,
+including setting it to zero. Enable retries when an additional inference is
+acceptable if the server processed a request before the connection failed.
+
+The SDK retries transient network failures, transport timeouts, and HTTP 408,
+409, 429 and 5xx. An error response can override the status rule with
+`x-should-retry: true` or `false`. The SDK honors a non-negative `retry-after-ms`
+or `Retry-After` delay of up to two minutes. A longer delay ends the request.
+Otherwise it uses jittered exponential backoff starting at 500 ms and capped
+at eight seconds. Cancellation interrupts the wait.
+
+Each attempt rebuilds the request from buffered content, including fresh
+encryption when enabled. Verification or decryption failures end the call.
+Once a successful stream starts, any later failure is returned to its reader.
+When passing a NEAR transport to an external SDK, disable retries on that SDK
+so the NEAR client's setting controls the number of sends.
+
 ## How verification works
 
 1. **Check the deployment.** The Gateway client verifies Gateway evidence and
@@ -56,12 +76,11 @@ expresses no preference. Requests sharing a cached session keep the same key;
 refreshing the session makes a new choice. Ephemeral sessions use the configured
 attestation TTL (one hour by default). A stale-key response or an explicit
 `ephemeral_replica_unavailable` error retires the selected key: the next
-caller-initiated request chooses another untried verified candidate without
+attempt chooses another untried verified candidate without
 fetching new evidence or extending the expiry. Fresh verification is needed
 only after all candidates are exhausted or the TTL expires. Ordinary Gateway
-rate limits and unclassified 429/503 responses leave the session intact. Inference
-is never automatically replayed. Decoding or verification failures in individual
-reports do not exclude other successfully verified candidates; at least one
+rate limits and unclassified 429/503 responses leave the session intact. Decoding
+or verification failures in individual reports do not exclude other successfully verified candidates; at least one
 eligible verified key is required. Default key mode retains its existing cache
 lifetime, all-report verification, and first-eligible-report selection.
 

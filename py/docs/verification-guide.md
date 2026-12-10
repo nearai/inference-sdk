@@ -219,7 +219,8 @@ async def decide(api_key: str, model: str) -> None:
 
 Use a canonical Jev model ID from your endpoint's catalog. System One supports
 nonstreaming requests with TypeSafe PNG and JPEG images. Keep E2EE, OHTTP,
-request compression and automatic inference retries disabled. Retry transient
+request compression and the external TypeSafe client's retries disabled. Configure
+inference retries on the NEAR client. Retry transient
 receipt lookups through `verify_response(receipt_id)`.
 
 Read the receipt ID from `raw_http_response.headers['x-generation-id']` and

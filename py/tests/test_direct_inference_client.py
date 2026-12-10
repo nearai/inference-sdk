@@ -81,6 +81,29 @@ class DirectEndpoint(Gateway):
         )
 
 
+async def test_retry_rebuilds_direct_ohttp_and_verifies_the_successful_attempt(
+    monkeypatch,
+):
+    endpoint = DirectEndpoint()
+    envelopes = []
+    original = endpoint.handle
+
+    async def handle(request):
+        if request.url.path == '/ohttp':
+            envelopes.append(await request.aread())
+            if len(envelopes) == 1:
+                return httpx.Response(429, headers={'retry-after-ms': '1'})
+        return await original(request)
+
+    monkeypatch.setattr(endpoint, 'handle', handle)
+    endpoint.install(monkeypatch)
+    async with endpoint.client(e2ee=True, ohttp=True, max_retries=1) as client:
+        result = await client.chat.completions.create(model=MODEL, messages=MESSAGES)
+        assert len(envelopes) == 2
+        assert envelopes[0] != envelopes[1]
+        assert (await client.verify_response(result.id)).id == result.id
+
+
 @pytest.mark.parametrize('adapter_name', ['http_client', 'httpx2_client'])
 @pytest.mark.parametrize(
     ('signing_algo', 'e2ee', 'ohttp'),

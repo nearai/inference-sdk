@@ -19,6 +19,7 @@ from ..utils.errors import (
     api_failure,
     verification_failure,
 )
+from .retry import RelayStatusError
 
 _REQUEST_LABEL = b'message/bhttp chunked request'
 _RESPONSE_LABEL = b'message/bhttp chunked response'
@@ -192,11 +193,7 @@ class _OhttpTransport(httpx.AsyncBaseTransport):
             ) from cause
         if not outer.is_success:
             await outer.aclose()
-            raise api_failure(
-                'api.http_status',
-                {'resource': 'ohttp', 'status': outer.status_code},
-                retryable=outer.status_code == 429 or outer.status_code >= 500,
-            )
+            raise RelayStatusError(outer)
 
         try:
             if (

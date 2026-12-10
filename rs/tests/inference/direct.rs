@@ -11,6 +11,44 @@ impl DeploymentVerifier for DeploymentCheck {
 }
 
 #[tokio::test]
+async fn direct_retry_rebuilds_encryption_and_verifies_the_successful_attempt() {
+    let (server, _, mut options) = setup(Fixture {
+        direct: true,
+        ..Default::default()
+    })
+    .await;
+    options.e2ee = true;
+    Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after-ms", "1"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let client = DirectInferenceClient::with_options(options.into()).unwrap();
+    let result = client
+        .with_max_retries(1)
+        .create_chat_completion(body())
+        .await
+        .unwrap();
+    client
+        .verify_response(result["id"].as_str().unwrap())
+        .await
+        .unwrap();
+    let requests: Vec<_> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.url.path() == "/v1/chat/completions")
+        .collect();
+    assert_eq!(requests.len(), 2);
+    assert_ne!(
+        requests[0].headers["x-client-pub-key"],
+        requests[1].headers["x-client-pub-key"]
+    );
+}
+
+#[tokio::test]
 async fn direct_deployment_verifier_checks_every_report() {
     let (_server, _fixture, mut options) = setup(Fixture {
         direct: true,

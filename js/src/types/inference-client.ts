@@ -89,6 +89,8 @@ export type ModelVerificationOptions = {
 
 /** Settings shared by generic and Node verified Chat clients. */
 export type InferenceClientCommonOptions = {
+  /** Extra inference attempts after a transient failure. Defaults to zero. */
+  readonly maxRetries?: number;
   /**
    * How long to reuse a successfully verified Gateway/model session for the
    * same model across verify(), Chat, Responses, Messages, and System One.
@@ -205,17 +207,15 @@ export type InferenceChat = {
 };
 
 // Each official create method overloads JSON, streaming and a runtime stream flag.
-// Keep its request and result types while removing the per-call retry override.
-type SingleAttempt<Options> = Omit<NonNullable<Options>, 'maxRetries'>;
 type InferenceResource<Create> = Create extends {
   (body: infer Json, options?: infer Options): infer JsonResult;
   (body: infer Stream, options?: infer Options): infer StreamResult;
   (body: infer Body, options?: infer Options): infer Result;
 }
   ? {
-      create(body: Json, options?: SingleAttempt<Options>): JsonResult;
-      create(body: Stream, options?: SingleAttempt<Options>): StreamResult;
-      create(body: Body, options?: SingleAttempt<Options>): Result;
+      create(body: Json, options?: Options): JsonResult;
+      create(body: Stream, options?: Options): StreamResult;
+      create(body: Body, options?: Options): Result;
     }
   : never;
 

@@ -21,6 +21,7 @@ mod nvidia;
 mod provenance;
 mod quote;
 mod response;
+mod retry;
 mod types;
 mod util;
 

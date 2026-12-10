@@ -67,6 +67,19 @@ Use deployment and image provenance policies to restrict accepted deployments.
 For models without model attestation, use Gateway-only verification with E2EE
 disabled and no model attestation policy or deployment checks configured.
 
+## Inference retries
+
+The default is zero extra attempts. Set `max_retries` on the client. A `with_max_retries` block scopes an override
+to the current async context and restores the previous setting on exit.
+
+```python
+async with InferenceClient(api_key, max_retries=2) as client:
+    with client.with_max_retries(0):
+        completion = await client.chat.completions.create(
+            model=model, messages=[{'role': 'user', 'content': 'Hello!'}]
+        )
+```
+
 ## Documentation
 
 - [Verification guide](https://github.com/nearai/inference-sdk/blob/main/py/docs/verification-guide.md):

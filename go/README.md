@@ -97,6 +97,22 @@ Use deployment and image provenance policies to restrict accepted deployments.
 For models without model attestation, use Gateway-only verification with E2EE
 disabled and no model attestation policy or deployment checks configured.
 
+## Inference retries
+
+The default is zero extra attempts. Set `MaxRetries` on the client and pass `WithMaxRetries` on the request context
+for a per-call override. The same context works for Chat, Responses, Messages
+and System One.
+
+```go
+client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
+    ClientOptions: nearai.ClientOptions{APIKey: apiKey},
+    MaxRetries: 2,
+})
+if err != nil { return err }
+defer client.Close()
+completion, err := client.Chat.Completions.New(nearai.WithMaxRetries(ctx, 0), params)
+```
+
 ## Documentation
 
 - [Verification guide](./docs/verification-guide.md): streaming, official SDK integration,

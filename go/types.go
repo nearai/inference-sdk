@@ -169,6 +169,8 @@ const (
 // default to one hour; a pointer to zero disables the corresponding cache.
 type InferenceOptions struct {
 	ClientOptions
+	// MaxRetries is the number of extra inference attempts. The default is zero.
+	MaxRetries          int
 	SigningAlgo         SigningAlgo
 	E2EE                bool
 	E2EEVersion         E2EEVersion

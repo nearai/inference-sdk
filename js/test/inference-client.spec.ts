@@ -3085,10 +3085,48 @@ describe('inference client', () => {
 });
 
 describe('native inference retry policy', () => {
+  test('aborting a server-directed delay stops further sends', async () => {
+    const gateway = createTestGateway();
+    const controller = new AbortController();
+    let sends = 0;
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).pathname !== '/v1/chat/completions')
+        return gateway.fetch(request);
+      sends++;
+      return new Response(
+        new ReadableStream({
+          cancel() {
+            setTimeout(() => controller.abort(), 0);
+          },
+        }),
+        { status: 429, headers: { 'retry-after': '120' } },
+      );
+    });
+    const client = new InferenceClient({
+      ...inferenceClientOptions(gateway),
+      maxRetries: 2,
+    });
+    await expect(
+      client.fetch(new URL('chat/completions', baseUrl), {
+        method: 'POST',
+        signal: controller.signal,
+        body: JSON.stringify({ model, messages: [] }),
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(sends).toBe(1);
+  });
   afterEach(() => jest.restoreAllMocks());
-  test.each(['chat/completions', 'responses', 'messages'])(
-    'does not replay a failed %s request',
-    async (endpoint) => {
+  test.each(
+    ['chat/completions', 'responses', 'messages'].flatMap((endpoint) => [
+      { endpoint, clientCount: undefined, override: undefined, sends: 1 },
+      { endpoint, clientCount: 1, override: undefined, sends: 2 },
+      { endpoint, clientCount: 2, override: 0, sends: 1 },
+      { endpoint, clientCount: 0, override: 2, sends: 3 },
+    ]),
+  )(
+    '$endpoint sends $sends requests (client=$clientCount, override=$override)',
+    async ({ endpoint, clientCount, override, sends }) => {
       const gateway = createTestGateway();
       let inferenceRequests = 0;
       jest
@@ -3099,7 +3137,10 @@ describe('native inference retry policy', () => {
             inferenceRequests++;
             return new Response('{"error":{"message":"fixture failure"}}', {
               status: 500,
-              headers: { 'content-type': 'application/json' },
+              headers: {
+                'content-type': 'application/json',
+                'retry-after-ms': '1',
+              },
             });
           }
           return gateway.fetch(request);
@@ -3107,9 +3148,9 @@ describe('native inference retry policy', () => {
       const client = new InferenceClient({
         ...inferenceClientOptions(gateway),
         e2ee: false,
+        maxRetries: clientCount,
       });
-      // Shared per-call options may also come from untyped JavaScript.
-      const options = { timeout: 10_000, maxRetries: 1 };
+      const options = { timeout: 10_000, maxRetries: override };
       expect(client.responses).not.toHaveProperty('retrieve');
       expect(client.messages).not.toHaveProperty('countTokens');
       const call =
@@ -3132,7 +3173,7 @@ describe('native inference retry policy', () => {
                 options,
               );
       await expect(call).rejects.toMatchObject({ status: 500 });
-      expect(inferenceRequests).toBe(1);
+      expect(inferenceRequests).toBe(sends);
     },
   );
 });

@@ -229,17 +229,20 @@ async def test_failed_custom_decision_model_has_no_receipt(monkeypatch):
     assert gateway.signature_requests == 0
 
 
-async def test_forwarded_retry_options_do_not_repeat_inference(monkeypatch):
+@pytest.mark.parametrize('max_retries', [0, 1])
+async def test_only_near_retry_count_controls_system_one_sends(
+    monkeypatch, max_retries
+):
     gateway = DecisionGateway()
     gateway.response_fault = 'status'
     gateway.install(monkeypatch)
-    async with gateway.client(e2ee=False) as client:
+    async with gateway.client(e2ee=False, max_retries=max_retries) as client:
         with pytest.raises(typesafe.TypeSafeInternalServerError) as failed:
             await client.system_one(
                 **REQUEST, retry=typesafe.RetryPolicy(max_retries=1)
             )
         assert failed.value.status == 503
-    assert len(gateway.requests) == 1
+    assert len(gateway.requests) == 1 + max_retries
 
 
 async def test_clear_response_cache_allows_reusing_decision_id(monkeypatch):

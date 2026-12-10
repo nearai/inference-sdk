@@ -23,6 +23,98 @@ import (
 	"github.com/cloudflare/circl/hpke"
 )
 
+func TestInferenceRetryCount(t *testing.T) {
+	for _, tc := range []struct{ count, override, want int }{
+		{0, -1, 1}, {1, -1, 2}, {2, 0, 1}, {0, 2, 3},
+	} {
+		f := newFakeCloud(t)
+		var calls atomic.Int32
+		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/chat/completions" {
+				calls.Add(1)
+				w.Header().Set("Retry-After-Ms", "1")
+				w.WriteHeader(503)
+				return
+			}
+			f.ServeHTTP(w, r)
+		})
+		client, _ := fakeClient(t, h, func(o *InferenceOptions) { o.MaxRetries = tc.count })
+		ctx := context.Background()
+		if tc.override >= 0 {
+			ctx = WithMaxRetries(ctx, tc.override)
+		}
+		_, err := client.Chat.Completions.New(ctx, typedChatRequest())
+		if err == nil || int(calls.Load()) != tc.want {
+			t.Errorf("%+v: sent %d, error %v", tc, calls.Load(), err)
+		}
+	}
+}
+
+func TestRetryAfterCancellation(t *testing.T) {
+	f := newFakeCloud(t)
+	called := make(chan struct{}, 2)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			f.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Retry-After", "120")
+		w.WriteHeader(429)
+		called <- struct{}{}
+	})
+	client, _ := fakeClient(t, h, func(o *InferenceOptions) { o.MaxRetries = 2 })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := client.Chat.Completions.New(ctx, typedChatRequest()); done <- err }()
+	select {
+	case <-called:
+		cancel()
+	case err := <-done:
+		t.Fatalf("failed before inference: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected cancellation")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancellation did not interrupt request")
+	}
+	if len(called) > 0 {
+		t.Fatal("cancelled request was sent again")
+	}
+}
+
+func TestRetryRebuildsEncryptedChat(t *testing.T) {
+	f := newFakeCloud(t)
+	f.tee, f.encrypt = true, true
+	var keys []string
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/chat/completions" {
+			keys = append(keys, r.Header.Get("X-Client-Pub-Key"))
+			if len(keys) == 1 {
+				w.Header().Set("Retry-After-Ms", "1")
+				w.WriteHeader(429)
+				return
+			}
+		}
+		f.ServeHTTP(w, r)
+	})
+	client, _ := fakeClient(t, h, func(o *InferenceOptions) { o.E2EE = true; o.MaxRetries = 1 })
+	ctx := context.Background()
+	result, err := client.Chat.Completions.New(ctx, typedChatRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = client.VerifyResponse(ctx, result.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 2 || keys[0] == "" || keys[0] == keys[1] {
+		t.Fatal("expected two distinct encryption keys")
+	}
+}
+
 func TestRejectedGatewayDoesNotFetchModelReports(t *testing.T) {
 	fixture := newFakeCloud(t)
 	fixture.tee = true
