@@ -18,7 +18,9 @@ async fn systemone_create_preserves_body_and_receipt_ids() {
     };
     let (_server, _fixture, options) = setup(fixture).await;
     let client = InferenceClient::with_options(options).unwrap();
-    let result = client.systemone_create(&systemone_request()).await.unwrap();
+    let request: nearai_inference_sdk::SystemOneRequest = systemone_request();
+    let result: nearai_inference_sdk::SystemOneResult =
+        client.systemone_create(&request).await.unwrap();
     assert_eq!(result.decision_id, "receipt-id");
     assert_eq!(result.data.id.as_deref(), Some("body-id"));
 }

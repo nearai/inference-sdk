@@ -85,6 +85,15 @@ from .types.inference_client import (
     VerifiedGatewayCompletionResult,
     VerifiedModelCompletionResult,
 )
+from .types.legacy_systemone import (
+    SystemOneAnswer,
+    SystemOneBoxCoordinates,
+    SystemOneImageAsset,
+    SystemOneQuestion,
+    SystemOneRequest,
+    SystemOneResponse,
+    SystemOneResult,
+)
 from .types.ohttp import OhttpAttestation
 from .types.provenance import ImageProvenancePolicy, VerifiedImageProvenance
 from .types.verification import (
@@ -166,6 +175,13 @@ __all__ = [
     'RuntimeMeasurements',
     'SigningAlgo',
     'SigningIdentity',
+    'SystemOneAnswer',
+    'SystemOneBoxCoordinates',
+    'SystemOneImageAsset',
+    'SystemOneQuestion',
+    'SystemOneRequest',
+    'SystemOneResponse',
+    'SystemOneResult',
     'TcbStatus',
     'TdxQuoteVerificationResult',
     'TdxQuoteVerifier',

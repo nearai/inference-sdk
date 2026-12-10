@@ -1,13 +1,11 @@
 // Compile-only API contract tests, included by typecheck:test.
-import type { typesafe } from '../src';
 import type {
   InferenceSystemOne,
-  SystemOneQuestion,
-} from '../src/types/legacy-systemone';
-import type {
-  SystemOneBoxCoordinates,
   SystemOneAnswer,
-} from '../src/types/legacy-systemone';
+  SystemOneBoxCoordinates,
+  SystemOneQuestion,
+  SystemOneRequest,
+} from '../src';
 
 interface Content {
   description: string;
@@ -45,7 +43,7 @@ interface GenericQuestionMap {
 }
 declare const genericQuestionMap: GenericQuestionMap;
 void api.create({ model: 'm', state: 'state', questions: genericQuestionMap });
-declare const genericRequest: typesafe.LegacySystemOneRequest<GenericQuestionMap>;
+declare const genericRequest: SystemOneRequest<GenericQuestionMap>;
 void api.create(genericRequest);
 declare const genericDictionary: Record<string, SystemOneQuestion<Choices>>;
 void api.create({ model: 'm', state: 'state', questions: genericDictionary });
@@ -61,11 +59,11 @@ declare const invalidUnion: {
 // @ts-expect-error A valid variant cannot conceal an invalid branch of a union.
 void api.create(invalidUnion);
 
-declare const dictionary: typesafe.LegacySystemOneRequest;
+declare const dictionary: SystemOneRequest;
 void api.create(dictionary);
-declare const typed: typesafe.LegacySystemOneRequest<Questions>;
+declare const typed: SystemOneRequest<Questions>;
 void api.create(typed);
-const typedDto: typesafe.LegacySystemOneRequest<Questions> = dto;
+const typedDto: SystemOneRequest<Questions> = dto;
 void typedDto;
 
 declare const invalidInstructions: {

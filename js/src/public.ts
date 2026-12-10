@@ -164,6 +164,18 @@ export type {
   VerificationFailure,
 } from './utils/errors';
 
+export type {
+  InferenceSystemOne,
+  SystemOneAnswer,
+  SystemOneBoxCoordinates,
+  SystemOneImageAsset,
+  SystemOneQuestion,
+  SystemOneRequest,
+  SystemOneRequestOptions,
+  SystemOneResponse,
+  SystemOneResult,
+} from './types/legacy-systemone';
+
 export * as openai from './openai.js';
 export * as ant from './ant.js';
 export * as typesafe from './typesafe.js';

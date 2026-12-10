@@ -10,6 +10,12 @@ import (
 	"github.com/nearai/inference-sdk/go/typesafe"
 )
 
+// Deprecated: Use [typesafe.SystemOneParams] instead.
+type SystemOneRequest = typesafe.SystemOneParams
+
+// Deprecated: Use [typesafe.SystemOneDecision] instead.
+type SystemOneResult = typesafe.SystemOneResult
+
 // CreateChatCompletion accepts ordinary or future OpenAI fields and returns JSON.
 //
 // Deprecated: Use Chat.Completions.New instead.

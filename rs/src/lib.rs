@@ -82,6 +82,8 @@ pub use inference::{
 pub use ohttp::{create_ohttp_client, verify_ohttp_key_config, OhttpClient};
 
 mod systemone;
+#[allow(deprecated)]
+pub use systemone::{SystemOneRequest, SystemOneResult};
 
 /// Chat Completions and Responses request types.
 pub mod openai {
