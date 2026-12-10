@@ -178,7 +178,11 @@ fn decode_nras_overall_attestation_jwt(raw: Value) -> Result<String, Verificatio
     }
 }
 
-fn verify_nras_jwt(jwt: &str, jwks: &JwkSet, nonce: &[u8]) -> Result<(), VerificationError> {
+pub(crate) fn verify_nras_jwt(
+    jwt: &str,
+    jwks: &JwkSet,
+    nonce: &[u8],
+) -> Result<(), VerificationError> {
     let header = decode_header(jwt).map_err(map_jwt_error)?;
     if header.alg != Algorithm::ES384 {
         return Err(jwt_failure("unsupported_algorithm"));

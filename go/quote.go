@@ -30,24 +30,29 @@ func CreateTDXQuoteVerifier(pccsURL string) QuoteVerifier {
 		if e != nil {
 			return result, &Error{Code: "quote.collateral_unavailable", Retryable: true, Cause: e}
 		}
-		if e = ctx.Err(); e != nil {
-			return result, e
-		}
-		verified, e := dcap.VerifyContext(ctx, raw, collateral, uint64(time.Now().Unix()))
-		if e != nil {
-			return result, failure("quote.verification_failed", e)
-		}
-		report := verified.Report
-		if (report.Type != "TD10" && report.Type != "TD15" && report.Type != "TD15Ex") || len(report.TdAttributes) != 8 {
-			return result, failure("quote.unsupported_report_type", nil)
-		}
-		return QuoteVerificationResult{
-			TCBStatus:    verified.Status,
-			AdvisoryIDs:  verified.AdvisoryIDs,
-			DebugEnabled: report.TdAttributes[0]&1 != 0,
-			ReportData:   report.ReportData,
-			MRConfigID:   report.MrConfigID,
-			RTMR3:        report.RTMR3,
-		}, ctx.Err()
+		return verifyWithCollateral(ctx, raw, collateral)
 	}
+}
+
+func verifyWithCollateral(ctx context.Context, raw []byte, collateral *dcap.QuoteCollateralV3) (QuoteVerificationResult, error) {
+	var result QuoteVerificationResult
+	if e := ctx.Err(); e != nil {
+		return result, e
+	}
+	verified, e := dcap.VerifyContext(ctx, raw, collateral, uint64(time.Now().Unix()))
+	if e != nil {
+		return result, failure("quote.verification_failed", e)
+	}
+	report := verified.Report
+	if (report.Type != "TD10" && report.Type != "TD15" && report.Type != "TD15Ex") || len(report.TdAttributes) != 8 {
+		return result, failure("quote.unsupported_report_type", nil)
+	}
+	return QuoteVerificationResult{
+		TCBStatus:    verified.Status,
+		AdvisoryIDs:  verified.AdvisoryIDs,
+		DebugEnabled: report.TdAttributes[0]&1 != 0,
+		ReportData:   report.ReportData,
+		MRConfigID:   report.MrConfigID,
+		RTMR3:        report.RTMR3,
+	}, ctx.Err()
 }

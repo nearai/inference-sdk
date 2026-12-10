@@ -19,12 +19,18 @@ from ..types.verification import (
     VerifiedAttestationEvidence,
     VerifiedModelAttestation,
 )
+from ..types.verification_materials import ModelVerificationMaterials
 from ..utils.common import gather_cancel_on_error, hex_to_bytes, maybe_await
 from ..utils.errors import (
     VerificationError,
     verification_failure,
 )
-from ..utils.nvidia import decode_nvidia_payload_nonce, verify_nvidia_nras
+from ..utils.intel import local_quote_verifier
+from ..utils.nvidia import (
+    decode_nvidia_payload_nonce,
+    local_gpu_verifier,
+    verify_nvidia_nras,
+)
 from .attestation_common import (
     _verify_quote_report_data_length_and_nonce,
     verify_report_data_binding,
@@ -48,8 +54,48 @@ async def verify_model_attestation(
 ) -> VerifiedModelAttestation:
     """Verify model evidence returned through NEAR AI Cloud."""
 
+    return await _verify_model(
+        attestation, client_binding, policy, verifiers, local=None
+    )
+
+
+async def verify_model_attestation_local(
+    attestation: ModelAttestation,
+    client_binding: ModelClientBinding,
+    materials: ModelVerificationMaterials,
+    *,
+    policy: ModelAttestationPolicy | None = None,
+) -> VerifiedModelAttestation:
+    """Verify a model report with caller-supplied materials, without HTTP requests."""
+    if (
+        materials.compose_manager is not None
+        and attestation.compose_manager_attestation is None
+    ):
+        raise verification_failure(
+            'input.invalid',
+            {
+                'field': 'attestation.compose_manager_attestation',
+                'reason': 'invalid_materials',
+            },
+        )
+    verifiers = ModelAttestationVerifiers(
+        tdx_quote=local_quote_verifier(materials.cpu),
+        gpu_evidence=local_gpu_verifier(materials.gpu),
+    )
+    return await _verify_model(
+        attestation, client_binding, policy, verifiers, local=materials
+    )
+
+
+async def _verify_model(
+    attestation: ModelAttestation,
+    client_binding: ModelClientBinding,
+    policy: ModelAttestationPolicy | None,
+    verifiers: ModelAttestationVerifiers | None,
+    local: ModelVerificationMaterials | None,
+) -> VerifiedModelAttestation:
     evidence, gpu_evidence = await gather_cancel_on_error(
-        _verify_model_cpu(attestation, client_binding, policy, verifiers),
+        _verify_model_cpu(attestation, client_binding, policy, verifiers, local),
         _verify_gpu_evidence(
             payload=attestation.nvidia_payload,
             nonce=client_binding.nonce,
@@ -74,6 +120,7 @@ async def _verify_model_cpu(
     client_binding: ModelClientBinding,
     policy: ModelAttestationPolicy | None,
     verifiers: ModelAttestationVerifiers | None,
+    local: ModelVerificationMaterials | None = None,
 ) -> VerifiedAttestationEvidence:
     nonce = client_binding.nonce
     verified_quote = await verify_dstack_quote(
@@ -110,7 +157,7 @@ async def _verify_model_cpu(
             verified_quote.signer.signing_algo,
         )
     return await verify_model_deployment(
-        attestation, verified_quote, nonce, policy, verifiers
+        attestation, verified_quote, nonce, policy, verifiers, local
     )
 
 
@@ -158,15 +205,20 @@ async def verify_model_deployment(
     nonce: str,
     policy: ModelAttestationPolicy | None,
     verifiers: ModelAttestationVerifiers | None,
+    local: ModelVerificationMaterials | None = None,
 ) -> VerifiedAttestationEvidence:
     manager = None
-    if attestation.compose_manager_attestation is not None:
+    if attestation.compose_manager_attestation is not None and (
+        local is None or local.compose_manager is not None
+    ):
         manager = await verify_compose_manager_attestation(
             attestation.compose_manager_attestation,
             attestation.app_compose,
             nonce,
             policy,
-            None if verifiers is None else verifiers.tdx_quote,
+            local_quote_verifier(local.compose_manager)
+            if local and local.compose_manager
+            else (None if verifiers is None else verifiers.tdx_quote),
         )
     deployment = await verify_dstack_deployment(verified_quote)
     if manager is not None:

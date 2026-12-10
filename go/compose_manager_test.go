@@ -344,3 +344,41 @@ func TestComposeFileSizeBoundPrecedesHashAndParsing(t *testing.T) {
 		})
 	}
 }
+
+type localFixtureQuote struct{ result QuoteVerificationResult }
+
+func (q localFixtureQuote) localQuote(context.Context, string) (QuoteVerificationResult, error) {
+	return q.result, nil
+}
+
+func TestLocalManagerUsesItsOwnQuoteMaterials(t *testing.T) {
+	f := loadManagerFixture(t)
+	a, model, _ := attestationFixture(t, Ed25519)
+	a.ComposeManagerAttestation = &ComposeManagerAttestation{Actions: f.Actions, ActionsHash: f.ActionsHash, Nonce: a.Nonce, IntelQuote: "bb", EventLog: a.EventLog}
+	binding := ClientBinding{Nonce: a.Nonce}
+	materials := ModelVerificationMaterials{CPU: localFixtureQuote{model}}
+	verify := func() (VerifiedAttestation, error) {
+		return VerifyModelAttestationLocal(context.Background(), a, binding, materials, AttestationPolicy{})
+	}
+	result, err := verify()
+	if err != nil || result.Deployment.ComposeManager != nil || result.Report.ComposeManagerAttestation != a.ComposeManagerAttestation {
+		t.Fatalf("skipped manager: %v", err)
+	}
+	manager := model
+	manager.ReportData = bytes.Clone(model.ReportData)
+	actionsHash, err := hex.DecodeString(f.ActionsHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(manager.ReportData, actionsHash)
+	materials.ComposeManager = localFixtureQuote{manager}
+	result, err = verify()
+	if err != nil || result.Deployment.ComposeManager == nil {
+		t.Fatalf("verified manager: %v", err)
+	}
+	materials.ComposeManager = materials.CPU
+	_, err = verify()
+	if err == nil {
+		t.Fatal("accepted model quote as manager evidence")
+	}
+}

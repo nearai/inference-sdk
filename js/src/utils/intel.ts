@@ -1,5 +1,8 @@
+import type { CpuVerificationMaterials } from '../types/verification-materials';
+import { decodeIntelCollateral } from './intel-materials';
+import { inputError } from './errors';
 import { Buffer } from 'buffer';
-import {
+import dcap, {
   Quote,
   getCollateral,
   type Collateral,
@@ -15,6 +18,18 @@ import { decodeTdxQuoteVerifierOutput } from '../boundaries/quote-verifier';
 import { hexToBuffer } from './common';
 import { INTEL_PCCS_API_URL } from './consts';
 import { isVerificationError, VerificationError } from './errors';
+
+/** Read PCS lookup parameters from the embedded PCK chain without verifying the quote. */
+export function parseIntelCollateralParams(encoded: string): {
+  fmspc: string;
+  ca: string;
+} {
+  const quote = Quote.parse(hexToBuffer(encoded, 'attestation.intelQuote'));
+  return {
+    fmspc: Buffer.from(dcap.intel.getFmspc(quote)).toString('hex'),
+    ca: dcap.intel.getCa(quote),
+  };
+}
 
 /** Use Intel DCAP verification with collateral fetched from the selected service. */
 export function createTdxQuoteVerifier({
@@ -69,6 +84,38 @@ export async function verifyDcapQuote(
     );
   }
 
+  return verifyWithCollateral(quoteBytes, collateral);
+}
+
+export function localQuoteVerifier(
+  materials: CpuVerificationMaterials,
+): TdxQuoteVerifier {
+  return async (quote) => {
+    if (materials?.kind !== 'intel')
+      throw inputError({ field: 'materials.cpu', reason: 'invalid_materials' });
+    let collateral: Collateral;
+    try {
+      collateral = decodeIntelCollateral(materials.collateral);
+    } catch (cause) {
+      throw new VerificationError(
+        {
+          code: 'input.invalid',
+          details: {
+            field: 'materials.collateral',
+            reason: 'invalid_materials',
+          },
+        },
+        { cause },
+      );
+    }
+    return verifyWithCollateral(hexToBuffer(quote), collateral);
+  };
+}
+
+function verifyWithCollateral(
+  quoteBytes: Uint8Array,
+  collateral: Collateral,
+): VerifiedTdxQuote {
   let verifiedReport: VerifiedReport;
   try {
     verifiedReport = verify(

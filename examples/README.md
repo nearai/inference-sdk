@@ -7,7 +7,7 @@ after the stream finishes; verification failures exit with an error.
 
 ## Configuration
 
-For Gateway examples, use your NEAR AI Cloud API key. For Direct examples,
+For Gateway inference examples, use your NEAR AI Cloud API key. For Direct examples,
 use an API key accepted by the model endpoint.
 
 ```sh
@@ -30,6 +30,7 @@ underscores in place of hyphens.
 
 | Capability | JavaScript | Python | Rust | Go |
 | --- | --- | --- | --- | --- |
+| Local model attestation verification | `node gateway/verify-model-attestation-local.ts` | `uv run python -m gateway.verify_model_attestation_local` | `cargo run --bin gateway-verify-model-attestation-local` | `go run ./gateway/verify-model-attestation-local` |
 | Gateway Chat, native client | `node gateway/chat-completions.ts` | `uv run python -m gateway.chat_completions` | `cargo run --bin gateway-chat-completions` | `go run ./gateway/chat-completions` |
 | Gateway Chat, standalone verification | `node gateway/chat-completions-bare.ts` | `uv run python -m gateway.chat_completions_bare` | `cargo run --bin gateway-chat-completions-bare` | `go run ./gateway/chat-completions-bare` |
 | Gateway Chat, official OpenAI SDK | `node gateway/chat-completions-with-openai-sdk.ts` | `uv run python -m gateway.chat_completions_with_openai_sdk` | — | `go run ./gateway/chat-completions-with-openai-sdk` |
@@ -42,6 +43,8 @@ underscores in place of hyphens.
 | Direct Chat, native client | `node direct/chat-completions.ts` | `uv run python -m direct.chat_completions` | `cargo run --bin direct-chat-completions` | `go run ./direct/chat-completions` |
 | Direct Chat, standalone verification | `node direct/chat-completions-bare.ts` | `uv run python -m direct.chat_completions_bare` | `cargo run --bin direct-chat-completions-bare` | `go run ./direct/chat-completions-bare` |
 | Direct Chat, official OpenAI SDK | `node direct/chat-completions-with-openai-sdk.ts` | `uv run python -m direct.chat_completions_with_openai_sdk` | — | `go run ./direct/chat-completions-with-openai-sdk` |
+
+The local verification examples fetch public attestation reports for `z-ai/glm-5.3-flash` and verify each report with caller-fetched materials. They run without an API key.
 
 For System One, set `NEARAI_MODEL` to your System One model ID.
 

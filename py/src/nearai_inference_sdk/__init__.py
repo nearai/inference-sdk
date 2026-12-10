@@ -5,7 +5,10 @@ from .core.attestation_direct import (
     verify_direct_model_attestations,
 )
 from .core.attestation_gateway import verify_gateway_attestation
-from .core.attestation_model import verify_model_attestation
+from .core.attestation_model import (
+    verify_model_attestation,
+    verify_model_attestation_local,
+)
 from .core.chat import verify_gateway_response, verify_model_response
 from .core.cloud_api import (
     AttestationClient,
@@ -129,6 +132,13 @@ from .types.verification import (
     VerifiedGatewayAttestation,
     VerifiedModelAttestation,
 )
+from .types.verification_materials import (
+    CpuVerificationMaterials,
+    GpuVerificationMaterials,
+    IntelPcsResponse,
+    IntelTdxCollateral,
+    ModelVerificationMaterials,
+)
 from .utils.errors import (
     ApiError,
     ApiFailure,
@@ -136,7 +146,11 @@ from .utils.errors import (
     VerificationFailure,
     get_sdk_error,
 )
-from .utils.intel import create_tdx_quote_verifier
+from .utils.intel import (
+    IntelCollateralParams,
+    create_tdx_quote_verifier,
+    parse_intel_collateral_params,
+)
 from .utils.nvidia import create_gpu_evidence_verifier
 
 __all__ = [
@@ -160,6 +174,7 @@ __all__ = [
     'ComposeManagerAction',
     'ComposeManagerAttestation',
     'ComposeManagerImagePolicy',
+    'CpuVerificationMaterials',
     'DeploymentPolicy',
     'DeploymentVerifier',
     'DirectAttestationClient',
@@ -180,8 +195,12 @@ __all__ = [
     'GatewayTlsBinding',
     'GatewayVerificationOptions',
     'GpuEvidenceVerifier',
+    'GpuVerificationMaterials',
     'ImageProvenancePolicy',
     'InferenceClient',
+    'IntelCollateralParams',
+    'IntelPcsResponse',
+    'IntelTdxCollateral',
     'MeasuredDeployment',
     'Message',
     'MessagesCreateParams',
@@ -191,6 +210,7 @@ __all__ = [
     'ModelAttestationVerifiers',
     'ModelClientBinding',
     'ModelMetadata',
+    'ModelVerificationMaterials',
     'ModelVerificationOptions',
     'OhttpAttestation',
     'PreparedE2eeChatRequest',
@@ -235,6 +255,7 @@ __all__ = [
     'find_model_attestation_for_signature',
     'find_model_attestations_for_signature',
     'get_sdk_error',
+    'parse_intel_collateral_params',
     'prepare_e2ee_chat_request',
     'prepare_e2ee_v4_request',
     'supports_near_model_attestation',
@@ -247,6 +268,7 @@ __all__ = [
     'verify_gateway_response',
     'verify_image_provenance',
     'verify_model_attestation',
+    'verify_model_attestation_local',
     'verify_model_response',
     'verify_ohttp_key_config',
 ]

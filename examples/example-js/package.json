@@ -8,6 +8,7 @@
   },
   "scripts": {
     "check": "biome check . && tsc --noEmit && node --test tests/*.test.ts",
+    "start:verify-model-attestation-local": "node gateway/verify-model-attestation-local.ts",
     "start:chat-completions-bare": "node gateway/chat-completions-bare.ts",
     "start:chat-completions": "node gateway/chat-completions.ts",
     "start:chat-completions-with-openai-sdk": "node gateway/chat-completions-with-openai-sdk.ts",

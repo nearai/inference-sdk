@@ -12,9 +12,15 @@ import type {
   VerifiedModelAttestation,
   VerifyModelAttestationParams,
 } from '../types/verification';
+import type { VerifyModelAttestationLocalParams } from '../types/verification-materials';
+import { localQuoteVerifier } from '../utils/intel';
 import { hexToBuffer, sha256, utf8 } from '../utils/common';
-import { VerificationError, wrapVerificationError } from '../utils/errors';
-import { createGpuEvidenceVerifier } from '../utils/nvidia';
+import {
+  inputError,
+  VerificationError,
+  wrapVerificationError,
+} from '../utils/errors';
+import { createGpuEvidenceVerifier, localGpuVerifier } from '../utils/nvidia';
 import {
   verifyQuoteReportDataNonce,
   verifyReportDataBinding,
@@ -36,9 +42,42 @@ import {
 export async function verifyModelAttestation(
   params: VerifyModelAttestationParams,
 ): Promise<VerifiedModelAttestation> {
+  return verifyModel(params, params.verifiers?.tdxQuote);
+}
+
+/** Verify one model report using caller-supplied materials without sending HTTP requests. */
+export async function verifyModelAttestationLocal({
+  materials,
+  ...params
+}: VerifyModelAttestationLocalParams): Promise<VerifiedModelAttestation> {
+  if (
+    materials?.composeManager &&
+    !params.attestation.composeManagerAttestation
+  ) {
+    throw inputError({
+      field: 'attestation.composeManagerAttestation',
+      reason: 'invalid_materials',
+    });
+  }
+  const verifiers = {
+    tdxQuote: localQuoteVerifier(materials?.cpu),
+    gpuEvidence: localGpuVerifier(materials?.gpu),
+  };
+  return verifyModel(
+    { ...params, verifiers },
+    materials?.composeManager
+      ? localQuoteVerifier(materials.composeManager)
+      : null,
+  );
+}
+
+async function verifyModel(
+  params: VerifyModelAttestationParams,
+  managerVerifier?: TdxQuoteVerifier | null,
+): Promise<VerifiedModelAttestation> {
   // CPU and GPU evidence bind independently to the same client nonce.
   const [deployment, gpuEvidence] = await Promise.all([
-    verifyModelCpuAttestation(params),
+    verifyModelCpuAttestation(params, managerVerifier),
     verifyModelGpuEvidence(params),
   ]);
   return { ...deployment, gpuEvidence, report: params.attestation };
@@ -49,12 +88,15 @@ type VerifiedModelDeployment = Omit<
   'gpuEvidence' | 'report'
 >;
 
-async function verifyModelCpuAttestation({
-  attestation,
-  clientBinding,
-  policy,
-  verifiers,
-}: VerifyModelAttestationParams): Promise<VerifiedModelDeployment> {
+async function verifyModelCpuAttestation(
+  {
+    attestation,
+    clientBinding,
+    policy,
+    verifiers,
+  }: VerifyModelAttestationParams,
+  managerVerifier?: TdxQuoteVerifier | null,
+): Promise<VerifiedModelDeployment> {
   const { nonce } = clientBinding;
   const verifiedQuote = await verifyDstackQuote({
     attestation,
@@ -100,7 +142,7 @@ async function verifyModelCpuAttestation({
     deploymentVerifier: verifiers?.deployment,
     nonce,
     policy,
-    tdxQuoteVerifier: verifiers?.tdxQuote,
+    tdxQuoteVerifier: managerVerifier,
   });
 }
 
@@ -157,7 +199,7 @@ type VerifyModelDeploymentParams = {
   deploymentVerifier?: DeploymentVerifier;
   nonce: string;
   policy?: AttestationPolicy;
-  tdxQuoteVerifier?: TdxQuoteVerifier;
+  tdxQuoteVerifier?: TdxQuoteVerifier | null;
 };
 
 /** Shared model checks after the endpoint-specific report-data binding passes. */
@@ -170,7 +212,8 @@ export async function verifyModelDeployment({
   tdxQuoteVerifier,
 }: VerifyModelDeploymentParams): Promise<VerifiedModelDeployment> {
   const composeManager =
-    attestation.composeManagerAttestation === undefined
+    attestation.composeManagerAttestation === undefined ||
+    tdxQuoteVerifier === null
       ? undefined
       : await verifyComposeManagerAttestation({
           attestation: attestation.composeManagerAttestation,

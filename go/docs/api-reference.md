@@ -169,6 +169,18 @@ Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#manual-verification) · [Evidence and result types](../types.go)
 
+### Verify with your own HTTP client
+
+For a quote with an embedded PCK certificate chain, `ParseIntelCollateralParams` reads the FMSPC and CA type needed to select Intel PCS collateral. It runs locally. Verify the quote after fetching the materials.
+
+Call `nearai.VerifyModelAttestationLocal(ctx, report, binding, materials, policy)` with the nonce your client sent. The function verifies the supplied evidence locally using the current time.
+
+Set `ModelVerificationMaterials.CPU` to `&nearai.IntelVerificationMaterials{Collateral: collateral}`. Build the `IntelTDXCollateral` from the PCK CRL, TCB info, and QE identity responses. Each `IntelPCSResponse` takes the original body bytes and `http.Header`. Set `RootCACRL` to its response body and supply `PCKCertificate` when the quote omits its certificate chain.
+
+For NVIDIA evidence, set `GPU` to `&nearai.NvidiaVerificationMaterials{AttestationJWT: token, TrustedJWKS: jwks}`. Use the overall token in the first NRAS response entry and the JSON body from an independently trusted NVIDIA key source. Supply the manager's CPU materials in `ComposeManager` to verify its report. Omitting them leaves `verified.Deployment.ComposeManager` nil.
+
+For a runnable example, see [local model attestation verification](../../examples/example-go/gateway/verify-model-attestation-local/main.go).
+
 ## Experimental Direct client
 
 Set `ClientOptions.BaseURL` to the model endpoint and call `NewDirectInferenceClient` to get a `*DirectInferenceClient` for direct Chat Completions.

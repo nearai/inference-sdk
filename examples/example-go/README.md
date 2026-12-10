@@ -1,10 +1,11 @@
 # Go examples
 
-Set `NEARAI_API_KEY` and run the commands below from this directory with Go
-1.27.0 or later. The [shared example guide](../README.md) covers all four languages.
+Run the commands below from this directory with Go 1.27.0 or later. Set
+`NEARAI_API_KEY` for the inference examples. The [shared example guide](../README.md) covers all four languages.
 
 | Command | Demonstrates |
 | --- | --- |
+| `go run ./gateway/verify-model-attestation-local` | Local verification of public GLM model attestations |
 | `go run ./gateway/chat-completions` | Native Chat JSON/SSE, E2EE, and receipts |
 | `go run ./gateway/chat-completions-bare` | Standalone Gateway/model verification, pinned TLS, E2EE, and exact ciphertext receipts |
 | `go run ./gateway/chat-completions-with-openai-sdk` | Official OpenAI Chat JSON/SSE through the verified transport, with E2EE |
