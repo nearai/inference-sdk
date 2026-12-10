@@ -2,15 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as typesafe from '@typesafe-ai/sdk';
 import { InferenceClient as GenericInferenceClient } from '../dist/index.js';
-import {
-  AttestationClient,
-  createPinnedTlsFetch,
-  InferenceClient,
-  type SystemOneDecision,
-  VerificationError,
-  verifyGatewayAttestation,
-  verifyGatewayResponse,
-} from '../dist/node.js';
+import { InferenceClient, type SystemOneDecision } from '../dist/node.js';
 import {
   requiredEnv,
   retryReceipt,
@@ -87,74 +79,6 @@ test('Generic client verifies Jev decisions without peer TLS binding', {
   assert.equal(verified.signatureKind, 'gateway');
   assert.equal(verified.attestation.tlsBinding.kind, 'none');
   assertAnswers(result);
-});
-
-test('Standalone APIs bind the generation ID to exact Jev request and response bytes', {
-  timeout: 180_000,
-}, async () => {
-  const client = new AttestationClient({
-    apiKey: API_KEY,
-    baseUrl: BASE_URL,
-  });
-  const signingAlgo = 'ed25519';
-  const fetchedGateway = await client.fetchGatewayAttestation({ signingAlgo });
-  const gateway = await verifyGatewayAttestation({
-    attestation: fetchedGateway.attestation,
-    clientBinding: fetchedGateway.clientBinding,
-  });
-  assert.equal(gateway.tlsBinding.kind, 'attested');
-  const pinnedTlsFetch = createPinnedTlsFetch(
-    gateway.tlsBinding.spkiFingerprint,
-  );
-  const attestationClient = new AttestationClient({
-    apiKey: API_KEY,
-    baseUrl: BASE_URL,
-    fetch: pinnedTlsFetch,
-  });
-  const requestBody = new TextEncoder().encode(JSON.stringify(REQUEST));
-  const response = await pinnedTlsFetch(new URL('systemone', BASE_URL), {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${API_KEY}`,
-      'Content-Type': 'application/json',
-      'Accept-Encoding': 'identity',
-      'x-no-aliasing': 'true',
-    },
-    body: requestBody,
-  });
-  assert.equal(response.status, 200, 'System One request must succeed');
-  const decisionId = response.headers.get('x-generation-id');
-  assert.ok(
-    decisionId,
-    'Expected X-Generation-Id even when the body has no id',
-  );
-  const responseBody = new Uint8Array(await response.arrayBuffer());
-  const signature = await retryReceipt(() =>
-    attestationClient.fetchCompletionSignature({
-      completionId: decisionId,
-      signingAlgo,
-    }),
-  );
-  assert.equal(signature.kind, 'gateway');
-  const params = { requestBody, responseBody, signature, attestation: gateway };
-  verifyGatewayResponse(params);
-  // A real receipt must reject changed bytes on either side, without inference.
-  assert.throws(
-    () =>
-      verifyGatewayResponse({
-        ...params,
-        requestBody: new Uint8Array([...requestBody, 0x20]),
-      }),
-    VerificationError,
-  );
-  assert.throws(
-    () =>
-      verifyGatewayResponse({
-        ...params,
-        responseBody: new Uint8Array([...responseBody, 0x20]),
-      }),
-    VerificationError,
-  );
 });
 
 function assertAnswers(

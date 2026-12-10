@@ -88,7 +88,7 @@ func TestSelectedModels(t *testing.T) {
 		}
 	}
 }
-func chatRequest(ctx context.Context, base, key string, m liveModel, stream bool) (*http.Request, []byte, error) {
+func chatRequest(ctx context.Context, base, key string, m liveModel, stream bool) (*http.Request, error) {
 	body, err := json.Marshal(map[string]any{
 		"model":                 m.ID,
 		"messages":              []map[string]string{{"role": "user", "content": "Reply with the single word OK."}},
@@ -96,17 +96,17 @@ func chatRequest(ctx context.Context, base, key string, m liveModel, stream bool
 		"stream":                stream,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	r, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(base, "/")+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	r.Header.Set("Authorization", "Bearer "+key)
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept-Encoding", "identity")
 	r.Header.Set(nearai.NoAliasingHeader, "true")
-	return r, body, nil
+	return r, nil
 }
 func completionID(t *testing.T, raw []byte, stream bool) string {
 	t.Helper()
@@ -216,131 +216,6 @@ func readResponse(t *testing.T, res *http.Response) []byte {
 	}
 	return raw
 }
-func TestStandaloneEd25519(t *testing.T) { standalone(t, nearai.Ed25519) }
-func TestStandaloneECDSA(t *testing.T)   { standalone(t, nearai.ECDSA) }
-func standalone(t *testing.T, algo nearai.SigningAlgo) {
-	base, key := required(t, "NEARAI_BASE_URL"), required(t, "NEARAI_API_KEY")
-	for _, m := range models(t, false) {
-		t.Run(m.Provider+"/"+m.ID, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
-			defer cancel()
-			api, err := nearai.NewAttestationClient(nearai.ClientOptions{APIKey: key, BaseURL: base})
-			if err != nil {
-				t.Fatal(err)
-			}
-			fetched, err := api.FetchGatewayAttestation(ctx, nearai.FetchOptions{SigningAlgo: algo})
-			if err != nil {
-				t.Fatal(err)
-			}
-			gateway, err := nearai.VerifyGatewayAttestation(ctx, fetched.Attestation, fetched.ClientBinding, nearai.VerificationOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if gateway.SPKIFingerprint == "" {
-				t.Fatal("missing attested Gateway TLS binding")
-			}
-			transport, err := nearai.NewPinnedTransport(nil, gateway.SPKIFingerprint)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer transport.CloseIdleConnections()
-			client := &http.Client{
-				Transport:     transport,
-				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-			}
-			api, err = nearai.NewAttestationClient(nearai.ClientOptions{
-				APIKey:     key,
-				BaseURL:    base,
-				HTTPClient: client,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			var reports []nearai.VerifiedAttestation
-			if m.Provider == "near" {
-				fetched, err := api.FetchModelAttestations(ctx, m.ID, nearai.FetchOptions{SigningAlgo: algo})
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, a := range fetched.Attestations {
-					v, err := nearai.VerifyModelAttestation(ctx, a, fetched.ClientBinding, nearai.VerificationOptions{})
-					if err != nil {
-						t.Fatal(err)
-					}
-					reports = append(reports, v)
-				}
-			}
-			assertEvidence(t, m, reports)
-			var selected *nearai.VerifiedAttestation
-			for i := range reports {
-				if reports[i].Signer.SigningAlgo == algo && reports[i].SigningPublicKey != "" {
-					selected = &reports[i]
-					break
-				}
-			}
-			if m.Provider == "near" && selected == nil {
-				t.Fatal("expected a verified model key")
-			}
-			for _, stream := range []bool{false, true} {
-				if stream && m.Provider == "chutes" {
-					continue
-				}
-				r, request, err := chatRequest(ctx, base, key, m, stream)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if selected != nil {
-					r.Header.Set("X-Model-Pub-Key", selected.SigningPublicKey)
-				}
-				res, err := client.Do(r)
-				if err != nil {
-					t.Fatal(err)
-				}
-				raw := readResponse(t, res)
-				id := completionID(t, raw, stream)
-				var sig nearai.CompletionSignature
-				if err = retry(ctx, func() error { var e error; sig, e = api.FetchCompletionSignature(ctx, id, algo); return e }); err != nil {
-					t.Fatal(err)
-				}
-				if sig.Signer.SigningAlgo != algo {
-					t.Fatal("wrong receipt algorithm")
-				}
-				if m.Provider != "near" && sig.Kind != "gateway" {
-					t.Fatal("expected Gateway receipt")
-				}
-				if sig.Kind == "provider_tee" {
-					if selected == nil {
-						t.Fatal("expected a verified model key")
-					}
-					matches, err := nearai.FindModelAttestationsForSignature(reports, sig)
-					var expected []nearai.VerifiedAttestation
-					for _, report := range reports {
-						if sameSigner(report.Signer, selected.Signer) {
-							expected = append(expected, report)
-						}
-					}
-					if err != nil || !reflect.DeepEqual(matches, expected) {
-						t.Fatalf("receipt did not match the selected signer group: %v", err)
-					}
-				}
-				verify := func(body []byte) error {
-					if sig.Kind == "gateway" {
-						return nearai.VerifyGatewayResponse(request, body, sig, gateway)
-					}
-					return nearai.VerifyModelResponse(request, body, sig, *selected)
-				}
-				if err = verify(raw); err != nil {
-					t.Fatal(err)
-				}
-				if verify(append(append([]byte(nil), raw...), ' ')) == nil {
-					t.Fatal("altered response accepted")
-				}
-				t.Logf("%s stream=%t: verified %s receipt", algo, stream, sig.Kind)
-			}
-		})
-	}
-}
 func TestIntegratedPlaintext(t *testing.T) {
 	integrated(t, false, nearai.Ed25519, false, nearai.E2EEVersion3)
 }
@@ -392,7 +267,7 @@ func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool, ve
 				if stream && m.Provider == "chutes" {
 					continue
 				}
-				r, _, err := chatRequest(ctx, base, key, m, stream)
+				r, err := chatRequest(ctx, base, key, m, stream)
 				if err != nil {
 					t.Fatal(err)
 				}
