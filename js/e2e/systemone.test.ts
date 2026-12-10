@@ -44,7 +44,6 @@ for (const signingAlgo of ['ed25519', 'ecdsa'] as const) {
       signingAlgo,
       e2ee: false,
     });
-    // create() verifies Gateway evidence and pins TLS before sending the decision.
     const result = await client.systemOne(REQUEST);
     assert.ok(result.decisionId, 'Expected the X-Generation-Id receipt index');
     const verified = await retryReceipt(() =>

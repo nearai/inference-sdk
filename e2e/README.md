@@ -102,7 +102,7 @@ The selector checks each configured model ID and its capabilities against `/mode
 | Chat | JSON and streaming receipts and matching verified model reports. |
 | Responses and Messages | JSON and streaming receipts through the NEAR clients. |
 | Encryption | Chat E2EE v3 and v4 with Ed25519 and ECDSA, and OHTTP with Ed25519 for both versions. |
-| System One | Decision receipts for the configured deployment. |
+| System One | Each NEAR client submits a decision through its public System One method and verifies the Gateway receipt using the returned decision ID. The suite covers Ed25519 and ECDSA. |
 
 The four live suites use the NEAR Gateway clients. The JavaScript suite also
 covers the browser-compatible entry point. E2EE v4 Chat checks require complete
