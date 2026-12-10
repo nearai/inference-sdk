@@ -50,7 +50,7 @@ func selectedModels(t *testing.T, endpoint string) []liveModel {
 		t.Fatalf("expected representative %s models", endpoint)
 	}
 	for _, m := range selected {
-		if m.ID == "" || (m.Provider != "near" && m.Provider != "chutes" && m.Provider != "external") {
+		if m.ID == "" || (m.Provider != "near" && m.Provider != "chutes" && m.Provider != "tinfoil" && m.Provider != "external") {
 			t.Fatalf("invalid selected model: %v", m)
 		}
 	}
