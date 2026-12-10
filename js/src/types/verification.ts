@@ -99,6 +99,9 @@ export type ModelAttestationVerifiers = AttestationVerifiers & {
 
 /** Values supplied by the client for a model-attestation request. */
 export type ModelClientBinding = {
+  /** The caller's expected canonical model when it requests ephemeral keys. */
+  readonly ephemeralModel?: string;
+  readonly ephemeralSigningAlgo?: 'ed25519' | 'ecdsa';
   /** Fresh nonce sent in the model-attestation request. */
   readonly nonce: string;
 };

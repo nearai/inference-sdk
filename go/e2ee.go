@@ -536,7 +536,7 @@ func decryptLogprobs(value any, f func(string) (string, error)) error {
 }
 
 func removeE2EEHeaders(h http.Header) {
-	for _, name := range []string{"X-Signing-Algo", "X-Client-Pub-Key", "X-Model-Pub-Key", "X-Encryption-Version", "X-Encrypt-All-Fields"} {
+	for _, name := range []string{"X-Signing-Algo", "X-Client-Pub-Key", "X-Model-Pub-Key", "X-Encryption-Version", "X-Encrypt-All-Fields", "X-Key-Mode"} {
 		h.Del(name)
 	}
 }
@@ -569,8 +569,8 @@ func decodeObject(b []byte) (map[string]any, error) {
 }
 
 // PrepareE2EEChatRequest encrypts a Chat request using the default E2EE version.
-func PrepareE2EEChatRequest(req *http.Request, key E2EEModelKey) (*PreparedE2EEChatRequest, error) {
-	return PrepareE2EEChatRequestWithVersion(req, key, 0)
+func PrepareE2EEChatRequest(req *http.Request, key E2EEModelKey, keyMode ...string) (*PreparedE2EEChatRequest, error) {
+	return PrepareE2EEChatRequestWithVersion(req, key, 0, keyMode...)
 }
 
 func prepareE2EEV3ChatRequest(req *http.Request, key E2EEModelKey) (*PreparedE2EEChatRequest, error) {

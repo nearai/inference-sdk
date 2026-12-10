@@ -23,12 +23,20 @@ def required_env(name: str) -> str:
     return value
 
 
-def selected_models(endpoint: str, provider: str) -> list[str]:
+def endpoint_models(endpoint: str) -> list[tuple[str, str]]:
     selected = json.loads(required_env('NEARAI_E2E_MODELS'))
     models = [
-        model['id']
+        (model['id'], model['provider'])
         for model in selected
-        if model['endpoint'] == endpoint and model['provider'] == provider
+        if model['endpoint'] == endpoint
+    ]
+    assert models, f'Expected {endpoint} models from the catalog'
+    return models
+
+
+def selected_models(endpoint: str, provider: str) -> list[str]:
+    models = [
+        model for model, source in endpoint_models(endpoint) if source == provider
     ]
     assert models, f'Expected {provider} {endpoint} models from the catalog'
     return models

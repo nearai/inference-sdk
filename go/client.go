@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"sync"
@@ -13,12 +15,13 @@ import (
 )
 
 type session struct {
-	result    AttestationVerificationResult
-	direct    *VerifiedDirectModelAttestations
-	selected  *VerifiedAttestation
-	api       *AttestationClient
-	transport http.RoundTripper
-	expires   time.Time
+	retiredKeys []string
+	result      AttestationVerificationResult
+	direct      *VerifiedDirectModelAttestations
+	selected    *VerifiedAttestation
+	api         *AttestationClient
+	transport   http.RoundTripper
+	expires     time.Time
 }
 type pendingSession struct {
 	done  chan struct{}
@@ -78,6 +81,10 @@ func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, erro
 		o.SigningAlgo = Ed25519
 	}
 	if (o.SigningAlgo != Ed25519 && o.SigningAlgo != ECDSA) || (o.OHTTP && o.SigningAlgo != Ed25519) {
+		return nil, failure("api.invalid_input", nil)
+	}
+	if o.ModelKeyMode != "" && (o.ModelKeyMode != "ephemeral" || direct || !o.E2EE ||
+		(o.E2EEVersion != 0 && o.E2EEVersion != E2EEVersion4)) {
 		return nil, failure("api.invalid_input", nil)
 	}
 	if o.E2EEVersion != 0 && o.E2EEVersion != E2EEVersion3 && o.E2EEVersion != E2EEVersion4 {
@@ -390,25 +397,46 @@ func (c *inferenceClient) createSession(ctx context.Context, model string) (*ses
 			return nil, e
 		}
 		if SupportsNearModelAttestation(metadata) {
-			fetchedModelAttestations, e := s.api.FetchModelAttestations(ctx, model, FetchOptions{SigningAlgo: o.SigningAlgo})
+			fetchedModelAttestations, e := s.api.FetchModelAttestations(ctx, model, FetchOptions{SigningAlgo: o.SigningAlgo, KeyMode: o.ModelKeyMode})
 			if e != nil {
 				return nil, e
 			}
 			if len(fetchedModelAttestations.Attestations) == 0 {
 				return nil, failure("policy.model_attestation_required", nil)
 			}
+			var firstVerificationError error
 			for _, report := range fetchedModelAttestations.Attestations {
 				modelReport, e := VerifyModelAttestation(ctx, report, fetchedModelAttestations.ClientBinding, opts)
 				if e != nil {
-					return nil, e
+					if o.ModelKeyMode != "ephemeral" {
+						return nil, e
+					}
+					if firstVerificationError == nil {
+						firstVerificationError = e
+					}
+					continue
 				}
 				s.result.Models = append(s.result.Models, modelReport)
+			}
+			if len(s.result.Models) == 0 {
+				return nil, firstVerificationError
 			}
 		} else if o.E2EE || o.DeploymentPolicy != nil || opts.DeploymentVerifier != nil ||
 			opts.Policy.AcceptedTCBStatuses != nil || opts.Policy.RequireGPUEvidence || opts.Policy.SNP != nil {
 			return nil, failure("policy.model_attestation_required", nil)
 		}
 	}
+	s.selected = selectModelAttestation(s, o, rand.IntN)
+
+	if len(s.result.Models) > 0 && s.selected == nil {
+		return nil, failure("e2ee.model_public_key_required", nil)
+	}
+	s.result.VerifiedAt = time.Now()
+	return s, nil
+}
+
+func selectModelAttestation(s *session, o InferenceOptions, choose func(int) int) *VerifiedAttestation {
+	var eligible []*VerifiedAttestation
 	for i := range s.result.Models {
 		candidate := &s.result.Models[i]
 		if candidate.Signer.SigningAlgo != o.SigningAlgo || candidate.SigningPublicKey == "" {
@@ -417,15 +445,26 @@ func (c *inferenceClient) createSession(ctx context.Context, model string) (*ses
 		if s.direct != nil && o.OHTTP && (candidate.Signer.SigningAlgo != s.direct.ServingAttestation.Signer.SigningAlgo || !sameHex(candidate.Signer.SigningAddress, s.direct.ServingAttestation.Signer.SigningAddress)) {
 			continue
 		}
-		s.selected = candidate
-		break
+		retired := false
+		for _, key := range s.retiredKeys {
+			if sameHex(key, candidate.SigningPublicKey) {
+				retired = true
+				break
+			}
+		}
+		if retired {
+			continue
+		}
+		eligible = append(eligible, candidate)
 	}
 
-	if len(s.result.Models) > 0 && s.selected == nil {
-		return nil, failure("e2ee.model_public_key_required", nil)
+	if len(eligible) == 0 {
+		return nil
 	}
-	s.result.VerifiedAt = time.Now()
-	return s, nil
+	if o.ModelKeyMode == "ephemeral" && len(eligible) > 1 {
+		return eligible[choose(len(eligible))]
+	}
+	return eligible[0]
 }
 
 func headerNames(h http.Header) []string {
@@ -522,6 +561,9 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, e
 		}
 		r = prepared.Request
+		if c.options.ModelKeyMode == "ephemeral" {
+			r.Header.Set("X-Key-Mode", "ephemeral")
+		}
 		body, e = io.ReadAll(r.Body)
 		if e != nil {
 			stop()
@@ -547,6 +589,28 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	source := response.Body
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if c.options.ModelKeyMode == "ephemeral" && (response.StatusCode == http.StatusConflict || response.StatusCode == http.StatusTooManyRequests || response.StatusCode == http.StatusServiceUnavailable) {
+			body, err := io.ReadAll(source)
+			source.Close()
+			if err != nil {
+				return nil, err
+			}
+			if isStaleModelKey(body) || isEphemeralReplicaUnavailable(body) {
+				c.mu.Lock()
+				if c.sessions[model] == s {
+					next := *s
+					next.retiredKeys = append(append([]string(nil), s.retiredKeys...), s.selected.SigningPublicKey)
+					next.selected = selectModelAttestation(&next, c.options, rand.IntN)
+					if next.selected == nil {
+						delete(c.sessions, model)
+					} else {
+						c.sessions[model] = &next
+					}
+				}
+				c.mu.Unlock()
+			}
+			response.Body = io.NopCloser(bytes.NewReader(body))
+		}
 		return response, nil
 	}
 	mediaType := mediaTypeEssence(response.Header.Get("Content-Type"))
@@ -793,6 +857,9 @@ func (c *inferenceClient) verifyRecord(ctx context.Context, id string, r *respon
 	if sig.Signer.SigningAlgo != c.options.SigningAlgo {
 		return VerifiedCompletionResult{}, failure("signature.signer_mismatch", nil)
 	}
+	if c.options.ModelKeyMode == "ephemeral" && sig.Kind != "provider_tee" {
+		return VerifiedCompletionResult{}, failure("signature.kind_mismatch", nil)
+	}
 	if r.gatewayOnly && sig.Kind != "gateway" {
 		return VerifiedCompletionResult{}, failure("signature.kind_mismatch", nil)
 	}
@@ -828,4 +895,22 @@ func (c *inferenceClient) verifyRecord(ctx context.Context, id string, r *respon
 		result.Attestation = a
 	}
 	return result, nil
+}
+
+const staleModelKeyCode = "stale_model_key"
+
+func isStaleModelKey(body []byte) bool {
+	var rejection struct {
+		Error struct{ Code string } `json:"error"`
+	}
+	return json.Unmarshal(body, &rejection) == nil && rejection.Error.Code == staleModelKeyCode
+}
+
+func isEphemeralReplicaUnavailable(body []byte) bool {
+	var parsed struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	return json.Unmarshal(body, &parsed) == nil && parsed.Error.Code == "ephemeral_replica_unavailable"
 }

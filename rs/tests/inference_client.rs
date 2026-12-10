@@ -122,6 +122,51 @@ async fn chat_http_errors_keep_completion_resource_and_retryability() {
 }
 
 #[tokio::test]
+async fn chat_surfaces_stale_model_key_and_reattests_on_caller_retry() {
+    for algo in [SigningAlgo::Ed25519, SigningAlgo::Ecdsa] {
+        assert_ephemeral_stale_key_recovery(algo).await;
+    }
+}
+
+async fn assert_ephemeral_stale_key_recovery(algo: SigningAlgo) {
+    let (server, fixture, mut options) = setup(Fixture {
+        ecdsa: algo == SigningAlgo::Ecdsa,
+        ..Default::default()
+    })
+    .await;
+
+    Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .and(wiremock::matchers::header("x-key-mode", "ephemeral"))
+        .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+            "error": {
+                "code": "stale_model_key"
+            }
+        })))
+        .with_priority(1)
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    options.e2ee = true;
+    options.e2ee_version = E2eeVersion::default();
+    options.model_key_mode = Some(ModelKeyMode::Ephemeral);
+    options.signing_algo = algo;
+    let client = InferenceClient::with_options(options).unwrap();
+
+    for attempt in 1..=2 {
+        let error = client.create_chat_completion(body()).await.unwrap_err();
+
+        assert!(matches!(
+            error,
+            InferenceError::Api(ApiError::StaleModelKey)
+        ));
+        assert_eq!(error.code(), "api.stale_model_key");
+        assert!(!error.retryable());
+        assert_eq!(fixture.model.load(Ordering::SeqCst), attempt);
+    }
+}
+
+#[tokio::test]
 async fn streaming_creation_rejects_a_json_response_without_retaining_a_receipt() {
     let (server, _, options) = setup(Fixture::default()).await;
     Mock::given(wiremock::matchers::path("/v1/chat/completions"))
@@ -953,11 +998,316 @@ async fn integrated_ohttp_authenticates_config_and_verifies_inner_receipts() {
 
 #[tokio::test]
 async fn new_completions_keep_unexpired_receipts_verifiable() {
-    let (_server, _, options) = setup(Fixture::default()).await;
+    let (_server, _, mut options) = setup(Fixture::default()).await;
+    // Keep the mock server's connection recycling out of this retention test.
+    options
+        .headers
+        .insert("connection", "close".parse().unwrap());
+
     let client = InferenceClient::with_options(options).unwrap();
     for _ in 0..=1024 {
         client.create_chat_completion(body()).await.unwrap();
     }
     client.verify_response("chat-0").await.unwrap();
     client.verify_response("chat-1024").await.unwrap();
+}
+
+#[tokio::test]
+async fn ephemeral_verification_rejects_missing_or_mismatched_metadata() {
+    for algo in [SigningAlgo::Ed25519, SigningAlgo::Ecdsa] {
+        for (field, value) in [
+            ("key_mode", None),
+            ("key_mode", Some("kms")),
+            ("model_name", None),
+            ("model_name", Some("other/model")),
+        ] {
+            let (_server, fixture, mut options) = setup(Fixture {
+                ecdsa: algo == SigningAlgo::Ecdsa,
+                model_metadata_override: Some((field, value)),
+                ..Default::default()
+            })
+            .await;
+            options.e2ee = true;
+            options.e2ee_version = E2eeVersion::V4;
+            options.model_key_mode = Some(ModelKeyMode::Ephemeral);
+            options.signing_algo = algo;
+            let client = InferenceClient::with_options(options).unwrap();
+
+            let error = client.verify("vendor/model").await.unwrap_err();
+
+            assert!(matches!(
+                error,
+                InferenceError::Verification(VerificationError::ReportDataMismatch { .. })
+            ));
+            assert_eq!(fixture.chat.load(Ordering::SeqCst), 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn default_verification_rejects_explicit_key_mode() {
+    for algo in [SigningAlgo::Ed25519, SigningAlgo::Ecdsa] {
+        for mode in [None, Some("ephemeral"), Some("kms")] {
+            let (_server, fixture, mut options) = setup(Fixture {
+                ecdsa: algo == SigningAlgo::Ecdsa,
+                model_metadata_override: Some(("key_mode", mode)),
+                ..Default::default()
+            })
+            .await;
+            options.e2ee = true;
+            options.e2ee_version = E2eeVersion::V4;
+            options.signing_algo = algo;
+            let client = InferenceClient::with_options(options).unwrap();
+
+            let result = client.verify("vendor/model").await;
+
+            if mode.is_some() {
+                assert!(matches!(
+                    result,
+                    Err(InferenceError::Verification(
+                        VerificationError::ReportDataMismatch { .. }
+                    ))
+                ));
+            } else {
+                result.unwrap();
+            }
+            assert_eq!(fixture.chat.load(Ordering::SeqCst), 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn ephemeral_recovery_covers_streaming_and_ohttp_without_replay() {
+    for status in [409, 429, 503] {
+        for streaming in [false, true] {
+            for oblivious in [false, true] {
+                let (_server, fixture, mut options) = setup(Fixture {
+                    chat_status: Some(status),
+                    ohttp: oblivious.then(ohttp_config),
+                    ..Default::default()
+                })
+                .await;
+                options.e2ee = true;
+                options.e2ee_version = E2eeVersion::V4;
+                options.model_key_mode = Some(ModelKeyMode::Ephemeral);
+                options.ohttp = oblivious;
+                let client = InferenceClient::with_options(options).unwrap();
+
+                for attempt in 1..=2 {
+                    let error = if streaming {
+                        client
+                            .create_chat_completion_stream(body())
+                            .await
+                            .err()
+                            .unwrap()
+                    } else {
+                        client.create_chat_completion(body()).await.unwrap_err()
+                    };
+                    if status == 409 {
+                        assert_eq!(error.code(), "api.stale_model_key");
+                    }
+                    assert_eq!(
+                        fixture.chat.load(Ordering::SeqCst),
+                        attempt,
+                        "status={status} streaming={streaming} ohttp={oblivious}: {error:?}"
+                    );
+                    assert_eq!(fixture.model.load(Ordering::SeqCst), attempt);
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn ephemeral_session_keeps_a_valid_candidate_when_another_fails() {
+    let (_server, _, mut options) = setup(Fixture {
+        extra_model: true,
+        bad_model: true,
+        malformed_model: true,
+        ..Default::default()
+    })
+    .await;
+    options.e2ee = true;
+    options.e2ee_version = E2eeVersion::V4;
+    options.model_key_mode = Some(ModelKeyMode::Ephemeral);
+    let client = InferenceClient::with_options(options).unwrap();
+
+    let verified = client.verify("vendor/model").await.unwrap();
+
+    assert_eq!(verified.models.len(), 2);
+}
+
+#[tokio::test]
+async fn public_ephemeral_fetch_and_verify_and_manual_headers() {
+    let (_server, _, options) = setup(Fixture::default()).await;
+    let api = AttestationClient::with_base_url(options.api_key.clone(), &options.base_url)
+        .unwrap()
+        .with_headers(options.headers.clone());
+    let fetched = api
+        .fetch_model_attestations_with_mode(
+            "vendor/model",
+            None,
+            None,
+            Some(ModelKeyMode::Ephemeral),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fetched.client_binding.key_mode,
+        Some(ModelKeyMode::Ephemeral)
+    );
+    assert_eq!(
+        fetched.client_binding.signing_algo,
+        Some(SigningAlgo::Ed25519)
+    );
+    let verified = verify_model_attestation(
+        &fetched.attestations[0],
+        &fetched.client_binding,
+        None,
+        ModelAttestationVerifiers {
+            tdx_quote: Some(&Quote),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let key = E2eeModelKey {
+        signing_algo: SigningAlgo::Ed25519,
+        public_key: verified.signing_public_key.unwrap(),
+    };
+    for version in [E2eeVersion::V3, E2eeVersion::V4] {
+        let request = reqwest::Client::new()
+            .post(format!("{}/chat/completions", options.base_url))
+            .json(&body())
+            .build()
+            .unwrap();
+        let result = prepare_e2ee_chat_request_with_key_mode(
+            request,
+            &key,
+            version,
+            Some(ModelKeyMode::Ephemeral),
+        );
+        if version == E2eeVersion::V3 {
+            assert!(result.is_err());
+        } else {
+            assert_eq!(result.unwrap().request.headers()["x-key-mode"], "ephemeral");
+        }
+    }
+}
+
+#[test]
+fn manual_ephemeral_ecdsa_pin_and_endpoints() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../test-fixtures/ephemeral-model-key.json")).unwrap();
+    let public = fixture["vectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["algorithm"] == "ecdsa")
+        .unwrap()["public_key"]
+        .as_str()
+        .unwrap();
+    for encoded in [public.to_owned(), format!("04{public}")] {
+        let key = E2eeModelKey {
+            signing_algo: SigningAlgo::Ecdsa,
+            public_key: encoded,
+        };
+        for endpoint in [
+            "/v1/chat/completions",
+            "/v1/embeddings",
+            "/v1/messages",
+            "/v1/responses",
+            "/v1/rerank",
+            "/v1/score",
+        ] {
+            let request = reqwest::Client::new()
+                .post(format!("https://example.test{endpoint}"))
+                .json(&body())
+                .build()
+                .unwrap();
+            let result = prepare_e2ee_v4_request_with_key_mode(
+                request,
+                &key,
+                None,
+                Some(ModelKeyMode::Ephemeral),
+            );
+            if endpoint == "/v1/chat/completions" {
+                assert_eq!(result.unwrap().request.headers()["x-model-pub-key"], public);
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(InferenceError::Api(ApiError::InvalidInput { .. }))
+                ));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn ephemeral_fetch_rejects_unusable_responses() {
+    for payload in [
+        json!(null),
+        json!({"model_attestations": null}),
+        json!({"model_attestations": {}}),
+        json!({"model_attestations": [null, {}]}),
+    ] {
+        let server = wiremock::MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(200).set_body_json(payload))
+            .mount(&server)
+            .await;
+        let api = AttestationClient::with_base_url(None, &server.uri()).unwrap();
+
+        let result = api
+            .fetch_model_attestations_with_mode("model", None, None, Some(ModelKeyMode::Ephemeral))
+            .await;
+
+        assert!(matches!(result, Err(ApiError::InvalidResponse { .. })));
+    }
+}
+
+#[tokio::test]
+async fn ephemeral_recovery_reuses_candidates_and_preserves_gateway_limits() {
+    for code in [
+        "stale_model_key",
+        "ephemeral_replica_unavailable",
+        "rate_limit_exceeded",
+        "",
+    ] {
+        let (server, fixture, mut options) = setup(Fixture {
+            extra_model: true,
+            ..Default::default()
+        })
+        .await;
+        let status = if code == "stale_model_key" { 409 } else { 429 };
+        Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(status).set_body_json(json!({"error":{"code":code}})),
+            )
+            .with_priority(1)
+            .expect(3)
+            .mount(&server)
+            .await;
+        options.e2ee = true;
+        options.e2ee_version = E2eeVersion::V4;
+        options.model_key_mode = Some(ModelKeyMode::Ephemeral);
+        let client = InferenceClient::with_options(options).unwrap();
+        let rotates = matches!(code, "stale_model_key" | "ephemeral_replica_unavailable");
+
+        for attempt in 0..3 {
+            assert!(client.create_chat_completion(body()).await.is_err());
+            assert_eq!(
+                fixture.model.load(Ordering::SeqCst),
+                if rotates && attempt == 2 { 2 } else { 1 }
+            );
+        }
+        let requests = server.received_requests().await.unwrap();
+        let pins: Vec<_> = requests
+            .iter()
+            .filter(|r| r.url.path() == "/v1/chat/completions")
+            .map(|r| r.headers["x-model-pub-key"].to_str().unwrap())
+            .collect();
+        assert_eq!(pins.len(), 3);
+        assert_eq!(pins[0] != pins[1], rotates);
+    }
 }

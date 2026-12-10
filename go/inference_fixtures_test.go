@@ -63,6 +63,7 @@ type fakeCloud struct {
 	stream           bool
 	tamper           bool
 	badModel         bool
+	malformedModel   bool
 	slow             <-chan struct{}
 }
 
@@ -136,6 +137,13 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		nb, _ := unhex(n)
 		report := append([]byte(nil), f.q.ReportData...)
 		copy(report[32:], nb)
+		model := r.URL.Query().Get("model")
+		keyMode := r.URL.Query().Get("key_mode")
+		if keyMode == "ephemeral" {
+			key, _ := hex.DecodeString(f.a.SigningPublicKey)
+			binding := ephemeralModelBinding(key, model, f.a.Signer.SigningAlgo)
+			copy(report[:32], binding[:])
+		}
 		q := f.q
 		q.ReportData = report
 		quote, _ := json.Marshal(q)
@@ -148,6 +156,10 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"event_log":          f.a.EventLog,
 			"report_data":        hex.EncodeToString(report),
 			"info":               map[string]any{"tcb_info": map[string]any{"app_compose": f.a.AppCompose}},
+		}
+		if keyMode == "ephemeral" {
+			a["key_mode"] = keyMode
+			a["model_name"] = model
 		}
 		if f.a.ComposeManagerAttestation != nil && (f.direct || r.URL.Query().Get("model") != "") {
 			manager := *f.a.ComposeManagerAttestation
@@ -200,6 +212,11 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				clear(report[:32])
 				address, _ := hex.DecodeString(other["signing_address"].(string))
 				copy(report, address)
+				if keyMode == "ephemeral" {
+					key, _ := hex.DecodeString(other["signing_public_key"].(string))
+					digest := ephemeralModelBinding(key, model, f.a.Signer.SigningAlgo)
+					copy(report[:32], digest[:])
+				}
 				otherQuote := q
 				otherQuote.ReportData = report
 				encoded, _ := json.Marshal(otherQuote)
@@ -219,6 +236,15 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				bad["signing_address"] = strings.Repeat("22", 32)
 				items = append(items, bad)
+			}
+			if f.malformedModel {
+				malformed := map[string]any{}
+				for k, v := range a {
+					if k != "intel_quote" {
+						malformed[k] = v
+					}
+				}
+				items = append([]any{malformed}, append(items, malformed)...)
 			}
 			if f.emptyModels {
 				items = []any{}

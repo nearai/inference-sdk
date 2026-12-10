@@ -13,6 +13,8 @@ class ModelAttestation(AttestationEvidence):
     """A model-serving TEE attestation."""
 
     dstack_attestation: str | None = None
+    reported_model_name: str | None = None
+    key_mode: str | None = None
     reported_quote_data: str | None = None
     nvidia_payload: str | None = None
     signing_public_key: str | None = None

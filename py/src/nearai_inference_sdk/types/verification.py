@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal, NotRequired, TypedDict
 
-from .attestation_common import SigningIdentity, TcbStatus
+from .attestation_common import SigningAlgo, SigningIdentity, TcbStatus
 from .attestation_gateway import GatewayAttestation
 from .attestation_model import ModelAttestation
 from .compose_manager import VerifiedComposeManagerAttestation
@@ -89,6 +89,8 @@ class ModelClientBinding:
     """Values supplied by the client for a model-attestation request."""
 
     nonce: str
+    ephemeral_model: str | None = None
+    ephemeral_signing_algo: SigningAlgo | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

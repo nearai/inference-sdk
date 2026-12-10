@@ -8,10 +8,11 @@ import { Buffer } from 'buffer';
 import { computeAddress } from 'ethers';
 import { decodeNvidiaPayloadNonce } from '../boundaries/nvidia';
 import type { SigningAlgo } from '../types/attestation-common';
-import { hexToBuffer } from '../utils/common';
+import { hexToBuffer, sha256, utf8 } from '../utils/common';
 import { VerificationError, wrapVerificationError } from '../utils/errors';
 import { createGpuEvidenceVerifier } from '../utils/nvidia';
 import {
+  verifyQuoteReportDataNonce,
   verifyReportDataBinding,
   verifyReportDataBindingWithTlsFingerprint,
   verifyAdvertisedReportData,
@@ -72,12 +73,37 @@ export async function verifyModelCpuAttestation(
     nonce,
     signingAddress: signer.signingAddress,
   };
-  if (fingerprint === undefined) verifyReportDataBinding(binding);
-  else
-    await verifyReportDataBindingWithTlsFingerprint({
-      ...binding,
-      reportedSpkiFingerprint: fingerprint,
-    });
+  const signingPublicKey = verifySigningPublicKey({
+    attestation,
+    signingAlgo: signer.signingAlgo,
+    signingAddress: signer.signingAddress,
+  });
+  if (clientBinding.ephemeralModel !== undefined) {
+    if (
+      attestation.keyMode !== 'ephemeral' ||
+      attestation.modelName !== clientBinding.ephemeralModel ||
+      signer.signingAlgo !==
+        (clientBinding.ephemeralSigningAlgo ?? 'ed25519') ||
+      signingPublicKey === undefined
+    )
+      throw modelKeyBindingMismatch();
+    await verifyEphemeralModelReportData(
+      hardware.reportData,
+      nonce,
+      signingPublicKey,
+      clientBinding.ephemeralModel,
+      signer.signingAlgo,
+      fingerprint,
+    );
+  } else {
+    if (attestation.keyMode !== undefined) throw modelKeyBindingMismatch();
+    if (fingerprint === undefined) verifyReportDataBinding(binding);
+    else
+      await verifyReportDataBindingWithTlsFingerprint({
+        ...binding,
+        reportedSpkiFingerprint: fingerprint,
+      });
+  }
   const composeManager =
     attestation.composeManagerAttestation === undefined
       ? undefined
@@ -101,12 +127,6 @@ export async function verifyModelCpuAttestation(
     verifiers?.deployment,
   );
 
-  const signingPublicKey = verifySigningPublicKey({
-    attestation,
-    signingAlgo: signer.signingAlgo,
-    signingAddress: signer.signingAddress,
-  });
-
   return {
     signer,
     tcbStatus: hardware.tcbStatus,
@@ -115,6 +135,53 @@ export async function verifyModelCpuAttestation(
     deploymentProvenance,
     ...(signingPublicKey === undefined ? {} : { signingPublicKey }),
   };
+}
+
+function modelKeyBindingMismatch(): VerificationError {
+  return new VerificationError({ code: 'binding.model_public_key_mismatch' });
+}
+
+export async function verifyEphemeralModelReportData(
+  evidence: Uint8Array,
+  nonce: string,
+  publicKey: string,
+  model: string,
+  signingAlgo: 'ed25519' | 'ecdsa' = 'ed25519',
+  tlsFingerprint?: string,
+): Promise<void> {
+  const reportData = verifyQuoteReportDataNonce({
+    reportData: evidence,
+    nonce,
+  });
+  if (signingAlgo !== 'ed25519' && signingAlgo !== 'ecdsa')
+    throw modelKeyBindingMismatch();
+  const tls =
+    tlsFingerprint === undefined ? undefined : hexToBuffer(tlsFingerprint);
+  if (tls !== undefined && tls.length !== 32) throw modelKeyBindingMismatch();
+  const key = hexToBuffer(publicKey, 'attestation.signingPublicKey');
+  const modelBytes = utf8(model);
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(modelBytes.length);
+  if (key.length !== (signingAlgo === 'ecdsa' ? 64 : 32))
+    throw modelKeyBindingMismatch();
+
+  const digest = await sha256(
+    Buffer.concat([
+      utf8(
+        signingAlgo === 'ecdsa'
+          ? 'nearai-ephemeral-ecdsa-model-key-v1\0'
+          : 'nearai-ephemeral-ed25519-model-key-v1\0',
+      ),
+      key,
+      length,
+      modelBytes,
+      tls === undefined
+        ? Buffer.from([0])
+        : Buffer.concat([Buffer.from([1]), tls]),
+    ]),
+  );
+  if (!reportData.subarray(0, 32).equals(digest))
+    throw modelKeyBindingMismatch();
 }
 
 /** GPU verification is independent of the model's CPU quote and deployment. */

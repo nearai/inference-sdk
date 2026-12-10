@@ -44,6 +44,8 @@ pub fn model_attestation(nvidia_payload: Option<&str>) -> ModelAttestation {
     let report_data = hex::encode(model_quote(TcbStatus::UpToDate).report_data);
     ModelAttestation {
         dstack_attestation: None,
+        key_mode: None,
+        model_name: None,
         signing_public_key: None,
         compose_manager_attestation: None,
         evidence: AttestationEvidence {

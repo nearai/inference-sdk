@@ -237,6 +237,7 @@ impl OhttpClient {
                     "x-client-pub-key",
                     "x-model-pub-key",
                     "x-encryption-version",
+                    "x-key-mode",
                     "x-encrypt-all-fields",
                 ]
                 .contains(&name.as_str())
@@ -528,6 +529,7 @@ mod tests {
             assert_eq!(request.headers["content-type"], "message/ohttp-chunked-req");
             assert_eq!(request.headers["authorization"], "Bearer fixture");
             assert!(request.headers.get("x-model-pub-key").is_none());
+            assert!(request.headers.get("x-key-mode").is_none());
             futures::executor::block_on(async {
                 let server = ::ohttp::Server::new(self.config.clone()).unwrap();
                 let mut incoming = server.decapsulate_stream(request.body.as_slice());
@@ -543,6 +545,10 @@ mod tests {
                 assert_eq!(
                     message.header().get(b"x-model-pub-key"),
                     Some(b"inner-key".as_slice())
+                );
+                assert_eq!(
+                    message.header().get(b"x-key-mode"),
+                    Some(b"ephemeral".as_slice())
                 );
                 let mut body = b"data: [DONE]\n\n".to_vec();
                 body.extend_from_slice(&vec![b' '; CHUNK + 10]);
@@ -630,7 +636,7 @@ mod tests {
                 &raw,
                 &format!("{}/v1", server.uri()),
                 crate::inference::ordinary_client().unwrap(),
-                vec![],
+                vec!["X-Key-Mode".into()],
             )
             .unwrap();
             let mut request = reqwest::Request::new(
@@ -646,6 +652,9 @@ mod tests {
             request
                 .headers_mut()
                 .insert("x-model-pub-key", "inner-key".parse().unwrap());
+            request
+                .headers_mut()
+                .insert("x-key-mode", "ephemeral".parse().unwrap());
             let result = match client.send(request).await {
                 Ok(r) => {
                     assert_eq!(r.status, reqwest::StatusCode::OK);

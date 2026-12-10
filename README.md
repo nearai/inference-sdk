@@ -49,6 +49,31 @@ See each language guide for runtime requirements and configuration.
 A `provider_tee` receipt is signed by an attested model signer. A `gateway`
 receipt is signed by an attested Gateway signer.
 
+Ephemeral model keys are opt-in for model E2EE v4 through the Gateway. In this mode, each new
+verification session chooses uniformly among eligible verified model reports
+and retains that report for encryption and receipt verification. Response order
+expresses no preference. Requests sharing a cached session keep the same key;
+refreshing the session makes a new choice. Ephemeral sessions use the configured
+attestation TTL (one hour by default). A stale-key response or an explicit
+`ephemeral_replica_unavailable` error retires the selected key: the next
+caller-initiated request chooses another untried verified candidate without
+fetching new evidence or extending the expiry. Fresh verification is needed
+only after all candidates are exhausted or the TTL expires. Ordinary Gateway
+rate limits and unclassified 429/503 responses leave the session intact. Inference
+is never automatically replayed. Decoding or verification failures in individual
+reports do not exclude other successfully verified candidates; at least one
+eligible verified key is required. Default key mode retains its existing cache
+lifetime, all-report verification, and first-eligible-report selection.
+
+Rust selects this mode with `model_key_mode: Some(ModelKeyMode::Ephemeral)`.
+Its public `fetch_model_attestations_with_mode` helper returns the expected mode,
+model, and algorithm in `ModelClientBinding` for `verify_model_attestation`.
+Manual request helpers accept an explicit mode too: JavaScript `keyMode`, Python
+`key_mode`, Go's optional `keyMode` argument, and Rust's
+`prepare_e2ee_chat_request_with_key_mode` / `prepare_e2ee_v4_request_with_key_mode`.
+Manual helpers restrict ephemeral mode to Gateway Chat Completions with E2EE v4
+and canonicalize ECDSA routing pins to the 64-byte public point.
+
 Direct model clients are experimental. See the guides for
 [TypeScript](./js/docs/verification-guide.md#use-a-direct-model-endpoint),
 [Python](./py/docs/verification-guide.md#direct-model-endpoints),

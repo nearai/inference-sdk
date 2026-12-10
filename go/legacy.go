@@ -57,6 +57,22 @@ func (c *inferenceClient) createJSON(ctx context.Context, path string, request a
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		if path == "chat/completions" && c.options.ModelKeyMode == "ephemeral" &&
+			res.StatusCode == http.StatusConflict {
+			body, err := io.ReadAll(res.Body)
+			if err != nil {
+				return nil, err
+			}
+			if isStaleModelKey(body) {
+				return nil, &Error{
+					Code: "api.stale_model_key",
+					Details: map[string]any{
+						"provider_error_code": staleModelKeyCode,
+						"status":              res.StatusCode,
+					},
+				}
+			}
+		}
 		return nil, detail("api.http_status", "status", res.StatusCode)
 	}
 	return io.ReadAll(res.Body)
