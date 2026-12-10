@@ -161,17 +161,6 @@ export function decisionGateway({
   return { gateway, fetch, requests, signaturePaths };
 }
 
-export function officialClient(client: { fetch: typeof globalThis.fetch }) {
-  return new typesafe.TypeSafeClient({
-    apiKey: 'external-key',
-    baseURL: 'https://gateway.test',
-    fetch: client.fetch,
-    compression: false,
-    retry: { maxRetries: 0 },
-    timeout: 60_000,
-  });
-}
-
 export const officialRequest = {
   model,
   state: { message: 'Charged twice — please help 🌎' },

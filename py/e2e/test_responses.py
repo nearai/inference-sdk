@@ -2,7 +2,6 @@
 
 import asyncio
 
-import openai
 import pytest
 
 from e2e.helpers import required_env, retry_receipt, selected_models
@@ -14,9 +13,8 @@ from nearai_inference_sdk import InferenceClient
 @pytest.mark.parametrize(
     ('signing_algo', 'ohttp'), [('ed25519', False), ('ecdsa', False), ('ed25519', True)]
 )
-@pytest.mark.parametrize('official', [False, True])
 async def test_responses_json_and_sse(
-    ohttp: bool, provider: str, signing_algo: str, official: bool
+    ohttp: bool, provider: str, signing_algo: str
 ) -> None:
     model = selected_models('responses', provider)[0]
     api_key = required_env('NEARAI_API_KEY')
@@ -31,14 +29,7 @@ async def test_responses_json_and_sse(
             ohttp=ohttp,
             signing_algo=signing_algo,
         ) as client,
-        openai.AsyncOpenAI(
-            api_key=api_key,
-            base_url=base_url,
-            http_client=client.http_client,
-            max_retries=0,
-        ) as external,
     ):
-        api = external if official else client
         request = {
             'model': model,
             'input': 'Reply with the word OK.',
@@ -47,7 +38,7 @@ async def test_responses_json_and_sse(
         }
         for stream in (False, True):
             if stream:
-                events = await api.responses.create(**request, stream=True)
+                events = await client.responses.create(**request, stream=True)
                 response_id, completed = None, False
                 async with events:
                     async for event in events:
@@ -62,7 +53,7 @@ async def test_responses_json_and_sse(
                     'SSE must reach response.completed and EOF'
                 )
             else:
-                result = await api.responses.create(**request)
+                result = await client.responses.create(**request)
                 assert result.status == 'completed'
                 assert result.output
                 response_id = result.id

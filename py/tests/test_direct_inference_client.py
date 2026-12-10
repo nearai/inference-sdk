@@ -1,7 +1,6 @@
 import json
 
 import httpx
-import openai
 import pytest
 
 from nearai_inference_sdk import (
@@ -104,7 +103,6 @@ async def test_retry_rebuilds_direct_ohttp_and_verifies_the_successful_attempt(
         assert (await client.verify_response(result.id)).id == result.id
 
 
-@pytest.mark.parametrize('adapter_name', ['http_client', 'httpx2_client'])
 @pytest.mark.parametrize(
     ('signing_algo', 'e2ee', 'ohttp'),
     [
@@ -115,7 +113,7 @@ async def test_retry_rebuilds_direct_ohttp_and_verifies_the_successful_attempt(
     ],
 )
 async def test_direct_chat_and_stream_verify_the_selected_signer_group(
-    monkeypatch, signing_algo, e2ee, ohttp, adapter_name
+    monkeypatch, signing_algo, e2ee, ohttp
 ):
     endpoint = DirectEndpoint(signing_algo)
     endpoint.install(monkeypatch)
@@ -142,12 +140,7 @@ async def test_direct_chat_and_stream_verify_the_selected_signer_group(
         assert result.signature_kind == 'provider_tee'
         assert result.attestations == attestations.attestations
 
-        openai_client = openai.AsyncOpenAI(
-            api_key='unused',
-            base_url=BASE_URL,
-            http_client=getattr(client, adapter_name),
-        )
-        stream = await openai_client.chat.completions.create(
+        stream = await client.chat.completions.create(
             model=MODEL, messages=MESSAGES, stream=True
         )
         chunks = [chunk async for chunk in stream]

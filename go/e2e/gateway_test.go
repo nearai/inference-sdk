@@ -4,12 +4,9 @@
 package e2e
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"net/http"
 	"os"
 	"reflect"
 	"strings"
@@ -17,6 +14,7 @@ import (
 	"time"
 
 	nearai "github.com/nearai/inference-sdk/go"
+	"github.com/nearai/inference-sdk/go/openai"
 )
 
 type liveModel struct{ ID, Provider, Endpoint string }
@@ -88,85 +86,49 @@ func TestSelectedModels(t *testing.T) {
 		}
 	}
 }
-func chatRequest(ctx context.Context, base, key string, m liveModel, stream bool) (*http.Request, error) {
-	body, err := json.Marshal(map[string]any{
-		"model":                 m.ID,
-		"messages":              []map[string]string{{"role": "user", "content": "Reply with the single word OK."}},
-		"max_completion_tokens": 1024,
-		"stream":                stream,
-	})
-	if err != nil {
-		return nil, err
-	}
-	r, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(base, "/")+"/chat/completions", bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	r.Header.Set("Authorization", "Bearer "+key)
-	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set("Accept-Encoding", "identity")
-	r.Header.Set(nearai.NoAliasingHeader, "true")
-	return r, nil
-}
-func completionID(t *testing.T, raw []byte, stream bool) string {
+
+func chatCompletionID(t *testing.T, ctx context.Context, client *nearai.InferenceClient, model string, streaming bool) string {
 	t.Helper()
-	type choice struct {
-		Message      struct{ Content string }
-		Delta        struct{ Content string }
-		FinishReason *string `json:"finish_reason"`
+	request := nearai.ChatCompletionsNewParams{
+		Model:               model,
+		MaxCompletionTokens: openai.Int(1024),
+		Messages:            []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Reply with the single word OK.")},
 	}
-	type completion struct {
-		ID      string
-		Choices []choice
-		Error   any
-	}
-	parse := func(data []byte) completion {
-		var c completion
-		if err := json.Unmarshal(data, &c); err != nil {
+	if !streaming {
+		completion, err := client.Chat.Completions.New(ctx, request)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if c.Error != nil {
-			t.Fatal("Chat returned an error")
-		}
-		if c.ID == "" {
-			t.Fatal("missing completion ID")
-		}
-		return c
-	}
-	if !stream {
-		c := parse(raw)
-		if len(c.Choices) == 0 || strings.TrimSpace(c.Choices[0].Message.Content) == "" || c.Choices[0].FinishReason == nil || *c.Choices[0].FinishReason != "stop" {
+		if completion.ID == "" || len(completion.Choices) == 0 || strings.TrimSpace(completion.Choices[0].Message.Content) == "" || completion.Choices[0].FinishReason != "stop" {
 			t.Fatal("expected nonempty complete JSON answer")
 		}
-		return c.ID
+		return completion.ID
 	}
-	id, text, finish := "", "", ""
-	done := false
-	for _, data := range sseData(raw) {
-		if data == "[DONE]" {
-			done = true
-			continue
+	stream := client.Chat.Completions.NewStreaming(ctx, request)
+	defer stream.Close()
+	var id, content, finish string
+	for stream.Next() {
+		chunk := stream.Current()
+		if chunk.ID == "" || (id != "" && id != chunk.ID) {
+			t.Fatal("missing or conflicting completion ID")
 		}
-		if done {
-			t.Fatal("data after [DONE]")
-		}
-		c := parse([]byte(data))
-		if id != "" && id != c.ID {
-			t.Fatal("conflicting completion IDs")
-		}
-		id = c.ID
-		for _, choice := range c.Choices {
-			text += choice.Delta.Content
-			if choice.FinishReason != nil {
-				finish = *choice.FinishReason
+		id = chunk.ID
+		for _, choice := range chunk.Choices {
+			content += choice.Delta.Content
+			if choice.FinishReason != "" {
+				finish = string(choice.FinishReason)
 			}
 		}
 	}
-	if !done || id == "" || strings.TrimSpace(text) == "" || finish != "stop" {
+	if err := stream.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if id == "" || strings.TrimSpace(content) == "" || finish != "stop" {
 		t.Fatal("expected nonempty complete SSE answer")
 	}
 	return id
 }
+
 func retry(ctx context.Context, check func() error) error {
 	for _, delay := range []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 0} {
 		err := check()
@@ -203,18 +165,6 @@ func assertEvidence(t *testing.T, m liveModel, reports []nearai.VerifiedAttestat
 			t.Fatal("expected verified GPU evidence")
 		}
 	}
-}
-func readResponse(t *testing.T, res *http.Response) []byte {
-	t.Helper()
-	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		t.Fatalf("Chat HTTP %d", res.StatusCode)
-	}
-	raw, err := io.ReadAll(res.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return raw
 }
 func TestIntegratedPlaintext(t *testing.T) {
 	integrated(t, false, nearai.Ed25519, false, nearai.E2EEVersion3)
@@ -267,15 +217,7 @@ func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool, ve
 				if stream && m.Provider == "chutes" {
 					continue
 				}
-				r, err := chatRequest(ctx, base, key, m, stream)
-				if err != nil {
-					t.Fatal(err)
-				}
-				res, err := client.HTTPClient().Do(r)
-				if err != nil {
-					t.Fatal(err)
-				}
-				id := completionID(t, readResponse(t, res), stream)
+				id := chatCompletionID(t, ctx, client, m.ID, stream)
 				var receipt nearai.VerifiedCompletionResult
 				if err = retry(ctx, func() error { var e error; receipt, e = client.VerifyResponse(ctx, id); return e }); err != nil {
 					t.Fatal(err)
@@ -335,25 +277,4 @@ func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool, ve
 			}
 		})
 	}
-}
-
-// Parse complete SSE records, including multiline data and all line endings.
-func sseData(raw []byte) []string {
-	text := strings.ReplaceAll(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\r", "\n")
-	records := strings.Split(text, "\n\n")
-	var result []string
-	for _, record := range records[:len(records)-1] {
-		var data []string
-		for _, line := range strings.Split(record, "\n") {
-			if line == "data" {
-				data = append(data, "")
-			} else if value, ok := strings.CutPrefix(line, "data:"); ok {
-				data = append(data, strings.TrimPrefix(value, " "))
-			}
-		}
-		if value := strings.Join(data, "\n"); value != "" {
-			result = append(result, value)
-		}
-	}
-	return result
 }

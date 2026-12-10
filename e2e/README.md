@@ -50,12 +50,10 @@ cargo test --locked --test e2e -- --ignored --nocapture --test-threads=1
 # Go 1.27.0+
 export CGO_ENABLED=0
 go -C go test -tags=e2e ./e2e -v -timeout 15m
-go -C examples/example-go test -tags=e2e -run '^TestLive' -v -timeout 15m .
 ```
 
 Live Gateway inference clients allow two extra attempts per request (up to three
-sends). External OpenAI, Anthropic and TypeSafe clients delegate retries to the
-NEAR transport. Receipt lookups have their own retry budget.
+sends). Receipt lookups have their own retry budget.
 
 Ordinary unit-test commands exclude the live suites. PR CI checks their source
 without making live requests.
@@ -102,21 +100,14 @@ The selector checks each configured model ID and its capabilities against `/mode
 | --- | --- |
 | Deployment | Gateway attestation and TLS identity, plus model and GPU evidence for NEAR TEE models. |
 | Chat | JSON and streaming receipts and matching verified model reports. |
-| Responses and Messages | JSON and streaming receipts through the native clients and supported official SDKs. |
+| Responses and Messages | JSON and streaming receipts through the NEAR clients. |
 | Encryption | Chat E2EE v3 and v4 with Ed25519 and ECDSA, and OHTTP with Ed25519 for both versions. |
 | System One | Decision receipts for the configured deployment. |
 
-The live suites exercise the Gateway inference client and official client adapters.
-Standalone verification helpers and experimental Direct clients have offline coverage.
+The four live suites use the NEAR Gateway clients. The JavaScript suite also
+covers the browser-compatible entry point. E2EE v4 Chat checks require complete
+JSON and streaming answers with model-signed receipts tied to the verified
+model evidence.
 
-E2EE v4 Chat cases require complete JSON and streaming answers and model-signed
-receipts tied to the verified model evidence. They cover all four native SDKs,
-the JavaScript, Python, and Go OpenAI integrations, and the JavaScript generic
-entry point. Non-Chat v4 endpoints are not part of these live cases.
-
-## Official TypeSafe SDK integration
-
-The JavaScript and Python suites send decisions to the configured hosted Jev model
-through the official TypeSafe SDK and verify the response bytes using
-`X-Generation-Id`. They run with the same commands and configuration as the
-native System One tests.
+The [examples](../examples/README.md) show how to use official clients with
+the NEAR transport.

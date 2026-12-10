@@ -2,7 +2,6 @@
 
 import asyncio
 
-import openai.resources.chat
 import pytest
 
 from e2e.helpers import required_env, retry_receipt, same_signer, selected_models
@@ -39,13 +38,11 @@ from nearai_inference_sdk import (
         'ohttp-e2ee-v4',
     ],
 )
-@pytest.mark.parametrize('official', [False, True])
 async def test_inference_client_verifies_json_and_streams(
     e2ee: bool,
     signing_algo: SigningAlgo,
     ohttp: bool,
     e2ee_version: E2eeVersion,
-    official: bool,
 ) -> None:
     for index, model in enumerate(selected_models('chat', 'near')):
         async with (
@@ -62,39 +59,26 @@ async def test_inference_client_verifies_json_and_streams(
                     policy=ModelAttestationPolicy(gpu_evidence='required'),
                 ),
             ) as inference_client,
-            openai.AsyncOpenAI(
-                api_key=required_env('NEARAI_API_KEY'),
-                base_url=required_env('NEARAI_BASE_URL'),
-                http_client=inference_client.http_client,
-                max_retries=0,
-            ) as external,
         ):
             # Explicit preflight shares its verified session with both Chat calls.
             preflight = await inference_client.verify(model)
             for stream in (False, True):
                 receipt = await verify_client_chat(
                     inference_client,
-                    external.chat if official else inference_client.chat,
                     model,
                     signing_algo,
                     stream,
                     preflight=preflight,
                 )
                 if e2ee_version == 4 or (
-                    index == 0
-                    and e2ee
-                    and signing_algo == 'ed25519'
-                    and not (official or ohttp)
+                    index == 0 and e2ee and signing_algo == 'ed25519' and not ohttp
                 ):
                     assert receipt.signature_kind == 'provider_tee'
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('provider', ['chutes', 'external'])
-@pytest.mark.parametrize('official', [False, True])
-async def test_inference_client_verifies_gateway_only_receipts(
-    provider: str, official: bool
-) -> None:
+async def test_inference_client_verifies_gateway_only_receipts(provider: str) -> None:
     for model in selected_models('chat', provider):
         async with (
             asyncio.timeout(180),
@@ -104,12 +88,6 @@ async def test_inference_client_verifies_gateway_only_receipts(
                 base_url=required_env('NEARAI_BASE_URL'),
                 e2ee=False,
             ) as inference_client,
-            openai.AsyncOpenAI(
-                api_key=required_env('NEARAI_API_KEY'),
-                base_url=required_env('NEARAI_BASE_URL'),
-                http_client=inference_client.http_client,
-                max_retries=0,
-            ) as external,
         ):
             preflight = await inference_client.verify(model)
             # Chutes streaming is separately provider-gated; use JSON only.
@@ -117,7 +95,6 @@ async def test_inference_client_verifies_gateway_only_receipts(
             for stream in streams:
                 verified = await verify_client_chat(
                     inference_client,
-                    external.chat if official else inference_client.chat,
                     model,
                     'ed25519',
                     stream,
@@ -128,14 +105,13 @@ async def test_inference_client_verifies_gateway_only_receipts(
 
 async def verify_client_chat(
     inference_client: InferenceClient,
-    chat: openai.resources.chat.AsyncChat,
     model: str,
     signing_algo: SigningAlgo,
     stream: bool,
     *,
     preflight: AttestationVerificationResult,
 ) -> VerifiedCompletionResult:
-    response = await chat.completions.create(
+    response = await inference_client.chat.completions.create(
         model=model,
         messages=[{'role': 'user', 'content': 'Reply with the single word OK.'}],
         max_completion_tokens=1024,

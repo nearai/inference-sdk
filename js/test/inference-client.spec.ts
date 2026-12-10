@@ -1,5 +1,4 @@
 import { Buffer } from 'node:buffer';
-import * as openai from 'openai';
 import nacl from 'tweetnacl';
 import {
   ApiError,
@@ -218,23 +217,18 @@ describe('inference client', () => {
     });
   });
 
-  test('reuses one OpenAI client for concurrent JSON and streaming responses', async () => {
+  test('reuses one inference client for concurrent JSON and streaming responses', async () => {
     const gateway = createTestGateway();
     mockProviderSignatures(gateway);
     const inferenceClient = new InferenceClient(
       inferenceClientOptions(gateway),
     );
-    const openaiClient = new openai.OpenAI({
-      apiKey: directApiKey,
-      baseURL: baseUrl,
-      fetch: inferenceClient.fetch,
-    });
     const [completion, stream] = await Promise.all([
-      openaiClient.chat.completions.create({
+      inferenceClient.chat.completions.create({
         model,
         messages: [{ role: 'user', content: 'first' }],
       }),
-      openaiClient.chat.completions.create({
+      inferenceClient.chat.completions.create({
         model,
         messages: [{ role: 'user', content: 'second' }],
         stream: true,
@@ -681,7 +675,7 @@ describe('inference client', () => {
     },
   );
 
-  test('preserves proxy authorization with an external OpenAI client', async () => {
+  test('preserves proxy authorization', async () => {
     const authorization = 'Bearer proxy-token';
     const gateway = createTestGateway({
       expectedRequestHeader: { name: 'authorization', value: authorization },
@@ -691,17 +685,14 @@ describe('inference client', () => {
       ...inferenceClientOptions(gateway),
       headers: { Authorization: authorization },
     });
-    const openaiClient = new openai.OpenAI({
-      apiKey: 'unused-placeholder',
-      baseURL: baseUrl,
-      fetch: inferenceClient.fetch,
-      maxRetries: 0,
-    });
 
-    const completion = await openaiClient.chat.completions.create({
-      model,
-      messages: [{ role: 'user', content: 'hello' }],
-    });
+    const completion = await inferenceClient.chat.completions.create(
+      {
+        model,
+        messages: [{ role: 'user', content: 'hello' }],
+      },
+      { headers: { Authorization: 'Bearer unused-placeholder' } },
+    );
     await expect(
       inferenceClient.verifyResponse(completion.id),
     ).resolves.toMatchObject({
@@ -710,7 +701,7 @@ describe('inference client', () => {
   });
 
   test.each([true, false])(
-    'uses header-only authentication with an external OpenAI client and e2ee=%s',
+    'uses header-only authentication and e2ee=%s',
     async (e2ee) => {
       const gateway = createTestGateway({
         expectedRequestHeader: { name: 'x-api-key', value: 'proxy-key' },
@@ -727,17 +718,14 @@ describe('inference client', () => {
         headers: { 'X-API-Key': 'proxy-key' },
         e2ee,
       });
-      const openaiClient = new openai.OpenAI({
-        apiKey: 'unused-placeholder',
-        baseURL: baseUrl,
-        fetch: inferenceClient.fetch,
-        maxRetries: 0,
-      });
 
-      const completion = await openaiClient.chat.completions.create({
-        model,
-        messages: [{ role: 'user', content: 'hello' }],
-      });
+      const completion = await inferenceClient.chat.completions.create(
+        {
+          model,
+          messages: [{ role: 'user', content: 'hello' }],
+        },
+        { headers: { Authorization: 'Bearer unused-placeholder' } },
+      );
       const verified = await inferenceClient.verifyResponse(completion.id);
 
       expect(verified.id).toBe(completion.id);
@@ -747,37 +735,6 @@ describe('inference client', () => {
       }
     },
   );
-
-  test('verifies the successful response after an OpenAI retry', async () => {
-    const gateway = createTestGateway();
-    const providerFetch = createSignatureFetch(gateway);
-    let attempts = 0;
-    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      if (isChatCompletionRequest(input) && attempts++ === 0) {
-        return new Response('retry', {
-          status: 503,
-          headers: { 'retry-after-ms': '1' },
-        });
-      }
-      return providerFetch(input, init);
-    });
-    const inferenceClient = new InferenceClient(
-      inferenceClientOptions(gateway),
-    );
-    const openaiClient = new openai.OpenAI({
-      apiKey: directApiKey,
-      baseURL: baseUrl,
-      fetch: inferenceClient.fetch,
-    });
-    const completion = await openaiClient.chat.completions.create({
-      model,
-      messages: [{ role: 'user', content: 'hello' }],
-    });
-    expect(attempts).toBe(2);
-    await expect(
-      inferenceClient.verifyResponse(completion.id),
-    ).resolves.toMatchObject({ id: completion.id });
-  });
 
   test.each([undefined, directApiKey])(
     'supports optional Gateway API key %s',

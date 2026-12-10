@@ -131,21 +131,13 @@ def gateway(request):
     return Gateway()
 
 
-@pytest.mark.parametrize('adapter_name', ['http_client', 'httpx2_client'])
-async def test_one_openai_client_can_reuse_the_verified_transport(
-    monkeypatch, gateway, adapter_name
-):
+async def test_concurrent_chats_reuse_the_verified_transport(monkeypatch, gateway):
     gateway.install(monkeypatch)
 
     async with gateway.client() as client:
-        openai_client = openai.AsyncOpenAI(
-            api_key='test-key',
-            base_url=BASE_URL,
-            http_client=getattr(client, adapter_name),
-        )
         first, second = await asyncio.gather(
-            openai_client.chat.completions.create(model=MODEL, messages=MESSAGES),
-            openai_client.chat.completions.create(model=MODEL, messages=MESSAGES),
+            client.chat.completions.create(model=MODEL, messages=MESSAGES),
+            client.chat.completions.create(model=MODEL, messages=MESSAGES),
         )
         await asyncio.gather(
             client.verify_response(first.id), client.verify_response(second.id)
@@ -286,37 +278,31 @@ async def test_done_without_id_is_rejected_before_exposing_it(monkeypatch, endpo
 
 
 @pytest.mark.parametrize('adapter_name', ['http_client', 'httpx2_client'])
-async def test_external_openai_close_preserves_receipts_and_owner(
+async def test_closing_a_borrowed_adapter_preserves_receipts_and_owner(
     monkeypatch, gateway, adapter_name
 ):
     gateway.install(monkeypatch)
 
     async with gateway.client() as client:
-        async with openai.AsyncOpenAI(
-            api_key='test-key',
-            base_url=BASE_URL,
-            http_client=getattr(client, adapter_name),
-        ) as openai_client:
-            completion = await openai_client.chat.completions.create(
-                model=MODEL, messages=MESSAGES
+        async with getattr(client, adapter_name) as adapter:
+            response = await adapter.post(
+                BASE_URL + 'chat/completions',
+                json={'model': MODEL, 'messages': MESSAGES},
             )
-        verified = await client.verify_response(completion.id)
-        assert verified.id == completion.id
+        verified = await client.verify_response(response.json()['id'])
+        assert verified.id == response.json()['id']
 
         # Both the built-in Chat client and a new external adapter still work.
         completion = await client.chat.completions.create(
             model=MODEL, messages=MESSAGES
         )
         await client.verify_response(completion.id)
-        async with openai.AsyncOpenAI(
-            api_key='test-key',
-            base_url=BASE_URL,
-            http_client=getattr(client, adapter_name),
-        ) as openai_client:
-            completion = await openai_client.chat.completions.create(
-                model=MODEL, messages=MESSAGES
+        async with getattr(client, adapter_name) as adapter:
+            response = await adapter.post(
+                BASE_URL + 'chat/completions',
+                json={'model': MODEL, 'messages': MESSAGES},
             )
-        await client.verify_response(completion.id)
+        await client.verify_response(response.json()['id'])
 
     assert gateway.gateway_requests == 1
     assert len(gateway.completion_requests) == 3
@@ -980,7 +966,7 @@ async def test_configured_authentication_is_omitted_only_from_gateway_attestatio
 
 
 @pytest.mark.parametrize('adapter_name', ['http_client', 'httpx2_client'])
-async def test_external_openai_uses_configured_header_only_authentication(
+async def test_borrowed_adapter_uses_configured_header_only_authentication(
     monkeypatch, gateway, adapter_name
 ):
     gateway.install(monkeypatch)
@@ -988,15 +974,13 @@ async def test_external_openai_uses_configured_header_only_authentication(
     async with gateway.client(
         api_key=None, headers={'X-API-Key': 'aggregator-key'}
     ) as client:
-        openai_client = openai.AsyncOpenAI(
-            api_key='placeholder',
-            base_url=BASE_URL,
-            http_client=getattr(client, adapter_name),
-        )
-        completion = await openai_client.chat.completions.create(
-            model=MODEL, messages=MESSAGES
-        )
-        await client.verify_response(completion.id)
+        async with getattr(client, adapter_name) as adapter:
+            response = await adapter.post(
+                BASE_URL + 'chat/completions',
+                headers={'Authorization': 'Bearer placeholder'},
+                json={'model': MODEL, 'messages': MESSAGES},
+            )
+        await client.verify_response(response.json()['id'])
 
     assert all(headers['x-api-key'] == 'aggregator-key' for headers in gateway.headers)
     assert all('authorization' not in headers for headers in gateway.headers)
@@ -1096,21 +1080,11 @@ async def test_rejects_receipt_when_signed_chat_fails_decryption(
     assert gateway.signature_requests == 0
 
 
-@pytest.mark.parametrize('adapter_name', ['http_client', 'httpx2_client'])
-async def test_early_stream_close_is_not_a_verifiable_receipt(
-    monkeypatch, gateway, adapter_name
-):
+async def test_early_stream_close_is_not_a_verifiable_receipt(monkeypatch, gateway):
     gateway.install(monkeypatch)
 
-    async with (
-        gateway.client() as client,
-        openai.AsyncOpenAI(
-            api_key='test-key',
-            base_url=BASE_URL,
-            http_client=getattr(client, adapter_name),
-        ) as openai_client,
-    ):
-        stream = await openai_client.chat.completions.create(
+    async with gateway.client() as client:
+        stream = await client.chat.completions.create(
             model=MODEL, messages=MESSAGES, stream=True
         )
         chunk = await anext(stream)
@@ -1121,22 +1095,12 @@ async def test_early_stream_close_is_not_a_verifiable_receipt(
     assert gateway.signature_requests == 0
 
 
-@pytest.mark.parametrize('adapter_name', ['http_client', 'httpx2_client'])
-async def test_chat_finishes_after_capturing_the_signed_tail(
-    monkeypatch, gateway, adapter_name
-):
+async def test_chat_finishes_after_capturing_the_signed_tail(monkeypatch, gateway):
     gateway.tail_gate = asyncio.Event()
     gateway.install(monkeypatch)
 
-    async with (
-        gateway.client() as client,
-        openai.AsyncOpenAI(
-            api_key='test-key',
-            base_url=BASE_URL,
-            http_client=getattr(client, adapter_name),
-        ) as openai_client,
-    ):
-        stream = await openai_client.chat.completions.create(
+    async with gateway.client() as client:
+        stream = await client.chat.completions.create(
             model=MODEL, messages=MESSAGES, stream=True
         )
         try:

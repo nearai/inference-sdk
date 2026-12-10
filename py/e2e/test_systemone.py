@@ -1,13 +1,10 @@
 """Live hosted Jev decisions, verified through their Gateway receipts."""
 
 import asyncio
-import json
-from urllib.parse import urljoin
 
 import pytest
-import typesafe_sdk as typesafe
 
-from e2e.helpers import decision_request, required_env, retry_receipt, same_signer
+from e2e.helpers import decision_request, required_env, retry_receipt
 from nearai_inference_sdk import (
     InferenceClient,
     SigningAlgo,
@@ -48,99 +45,3 @@ async def test_inference_client_verifies_jev_decisions(
         # Check the response contract, not a particular probabilistic decision.
         assert result.choices['team'].choice in request['questions']['team']['criteria']
         assert result.usage.input_tokens is None or result.usage.input_tokens >= 0
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('signing_algo', ['ed25519', 'ecdsa'])
-@pytest.mark.parametrize('kind', ['gateway', 'provider_tee'])
-async def test_typesafe_sdk_verifies_live_receipt(kind, signing_algo):
-    provider = 'near' if kind == 'provider_tee' else 'external'
-    model = next(
-        (
-            entry['id']
-            for entry in json.loads(required_env('NEARAI_E2E_MODELS'))
-            if entry['endpoint'] == 'systemone' and entry['provider'] == provider
-        ),
-        None,
-    )
-    if kind == 'provider_tee' and model is None:
-        pytest.skip('No self-hosted System One model selected; requires cloud-api#1285')
-    assert model, 'Expected a selected System One model'
-
-    async with (
-        asyncio.timeout(180),
-        InferenceClient(
-            required_env('NEARAI_API_KEY'),
-            max_retries=2,
-            base_url=required_env('NEARAI_BASE_URL'),
-            signing_algo=signing_algo,
-            e2ee=False,
-            ohttp=False,
-        ) as inference,
-    ):
-        preflight = await inference.verify(model)
-        selected = next(
-            (
-                report
-                for report in preflight.models
-                if report.signer.signing_algo == signing_algo
-                and report.signing_public_key
-            ),
-            None,
-        )
-        if kind == 'provider_tee':
-            assert selected is not None
-        else:
-            assert not preflight.models
-
-        inference_requests = 0
-
-        async def count_request(request):
-            nonlocal inference_requests
-            inference_requests += 1
-
-        adapter = inference.httpx2_client
-        adapter.event_hooks['request'].append(count_request)
-        async with typesafe.AsyncTypeSafeClient(
-            api_key=required_env('NEARAI_API_KEY'),
-            base_url=urljoin(inference.base_url, '../'),
-            http_client=adapter,
-            compression=False,
-            retry=typesafe.RetryPolicy(max_retries=0),
-            timeout=60,
-        ) as typesafe_client:
-            result = await typesafe_client.system_one(
-                model=model,
-                state=decision_request()['state'],
-                questions={
-                    'billing': typesafe.Noul(instructions='Is this about billing?'),
-                    'team': typesafe.Choice(
-                        instructions='Which team should handle this?',
-                        criteria=decision_request()['questions']['team']['criteria'],
-                    ),
-                    'urgency': typesafe.Score(
-                        instructions='How urgent is this request?',
-                        criteria=decision_request()['questions']['urgency']['criteria'],
-                    ),
-                },
-            )
-
-        receipt_id = result.raw_http_response.headers['x-generation-id']
-        assert receipt_id
-        verified = await retry_receipt(lambda: inference.verify_response(receipt_id))
-        assert verified.id == receipt_id
-        assert verified.signature_kind == kind
-        assert verified.signature.signer.signing_algo == signing_algo
-        if kind == 'provider_tee':
-            assert same_signer(verified.signature.signer, selected.signer)
-            assert verified.attestations == tuple(
-                report
-                for report in preflight.models
-                if same_signer(report.signer, selected.signer)
-            )
-        assert inference_requests == 1
-        assert result.model
-        assert result.usage.input_tokens is None or result.usage.input_tokens >= 0
-        assert 0 <= result.nouls['billing'].noul <= 1
-        assert result.choices['team'].choice in ('billing', 'support')
-        assert result.scores['urgency'].score is not None

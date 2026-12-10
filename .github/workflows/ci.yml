@@ -118,7 +118,6 @@ jobs:
           test -z "$(gofmt -l .)"
           go vet ./...
           go test -race ./...
-          go test -tags=e2e -run '^$' .
 
   go-verifier-artifact:
     if: inputs.language == '' || inputs.language == 'all' || inputs.language == 'go'

@@ -1,6 +1,5 @@
 import { Buffer } from 'node:buffer';
 import ed2curve from 'ed2curve';
-import * as openai from 'openai';
 import nacl from 'tweetnacl';
 import {
   type DirectAttestationVerificationResult,
@@ -553,18 +552,13 @@ describe('DirectInferenceClient', () => {
     ).toBe(true);
   });
 
-  test('supports OpenAI fetch injection, encrypted streaming and byte-exact verification', async () => {
+  test('verifies the signed bytes of an encrypted stream', async () => {
     const endpoint = createDirectEndpoint();
     const client = new DirectInferenceClient({
       ...endpoint.options,
       e2ee: true,
     });
-    const openaiClient = new openai.OpenAI({
-      baseURL: client.getBaseUrl(),
-      apiKey: 'test-only',
-      fetch: client.fetch,
-    });
-    const stream = await openaiClient.chat.completions.create({
+    const stream = await client.chat.completions.create({
       model,
       messages,
       stream: true,

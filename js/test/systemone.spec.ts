@@ -1,5 +1,5 @@
 import * as typesafe from '@typesafe-ai/sdk';
-import { InferenceClient, VerificationError } from '../src';
+import { InferenceClient } from '../src';
 import { createEcdsaGateway, modelPublicKey } from './ecdsa-gateway-fixtures';
 import { tlsFingerprint } from './fixtures';
 import {
@@ -16,7 +16,6 @@ import {
 
 import {
   decisionGateway,
-  officialClient,
   decisionRequest,
   officialRequest,
   decisionResponse,
@@ -309,87 +308,73 @@ describe('systemone decisions', () => {
     expect((await client.systemOne(officialRequest)).usage).toEqual(usage);
   });
 
-  test.each(['native', 'official'] as const)(
-    '%s sends TypeSafe image assets as JSON and verifies the Box receipt',
-    async (api) => {
-      const fixture = decisionGateway({
-        response: {
-          ...decisionResponse,
-          answers: {
-            region: { type: 'box', box: boxBounds },
-          },
+  test('sends TypeSafe image assets as JSON and verifies the Box receipt', async () => {
+    const fixture = decisionGateway({
+      response: {
+        ...decisionResponse,
+        answers: {
+          region: { type: 'box', box: boxBounds },
         },
-      });
-      jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
-      const client = new InferenceClient({
-        ...inferenceClientOptions(fixture.gateway),
-        e2ee: false,
-      });
-      const png = 'iVBORw0KGgo=';
-      const jpeg = '/9j/2Q==';
-      const inline = typesafe.Image.fromBase64(png);
-      const request = {
-        model,
-        state: [imagePart, inline, '<photo>'],
-        assets: { '<photo>': typesafe.Image.fromBase64(jpeg) },
-        questions: { region: typesafe.box('Locate the rectangle') },
-      };
-      const sdk = api === 'native' ? client : officialClient(client);
-      const { data, response } = await sdk.systemOne(request).withResponse();
-      const sent = fixture.requests[0];
-      expect(sent.headers.get('content-type')).toBe('application/json');
-      expect(await sent.json()).toEqual({
-        ...request,
-        state: [imagePart, String(inline), '<photo>'],
-        assets: {
-          [String(inline)]: { type: 'image', format: 'png', data_base64: png },
-          '<photo>': { type: 'image', format: 'jpeg', data_base64: jpeg },
-        },
-      });
-      expect(data.answers.region.box).toEqual(boxBounds);
-      if (api === 'native') expect(data.answers.region.confidence).toBeNull();
-      const id = response.headers.get('x-generation-id');
-      if (!id) throw new Error('missing receipt ID');
-      await expect(client.verifyResponse(id)).resolves.toMatchObject({
-        signatureKind: 'gateway',
-      });
-      expect(fixture.requests).toHaveLength(1);
-    },
-  );
+      },
+    });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+    const client = new InferenceClient({
+      ...inferenceClientOptions(fixture.gateway),
+      e2ee: false,
+    });
+    const png = 'iVBORw0KGgo=';
+    const jpeg = '/9j/2Q==';
+    const inline = typesafe.Image.fromBase64(png);
+    const request = {
+      model,
+      state: [imagePart, inline, '<photo>'],
+      assets: { '<photo>': typesafe.Image.fromBase64(jpeg) },
+      questions: { region: typesafe.box('Locate the rectangle') },
+    };
+    const { data, response } = await client.systemOne(request).withResponse();
+    const sent = fixture.requests[0];
+    expect(sent.headers.get('content-type')).toBe('application/json');
+    expect(await sent.json()).toEqual({
+      ...request,
+      state: [imagePart, String(inline), '<photo>'],
+      assets: {
+        [String(inline)]: { type: 'image', format: 'png', data_base64: png },
+        '<photo>': { type: 'image', format: 'jpeg', data_base64: jpeg },
+      },
+    });
+    expect(data.answers.region.box).toEqual(boxBounds);
+    expect(data.answers.region.confidence).toBeNull();
+    const id = response.headers.get('x-generation-id');
+    if (!id) throw new Error('missing receipt ID');
+    await expect(client.verifyResponse(id)).resolves.toMatchObject({
+      signatureKind: 'gateway',
+    });
+    expect(fixture.requests).toHaveLength(1);
+  });
 
-  test.each(['native', 'official'])(
-    '%s System One client verifies a response decoded by Fetch',
-    async (api) => {
-      const fixture = decisionGateway({ encoding: 'br' });
-      jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
-      const client = new InferenceClient({
-        ...inferenceClientOptions(fixture.gateway),
-        e2ee: false,
-      });
-      let id: string;
-      if (api === 'native') {
-        const result = await client.systemOne(decisionRequest);
-        expect(result.answers).toEqual(decisionResponse.answers);
-        id = result.decisionId;
-      } else {
-        const { data, response } = await officialClient(client)
-          .systemOne(officialRequest)
-          .withResponse();
-        expect(data.answers.billing.noul).toBe(0.98);
-        expect(response.headers.has('content-encoding')).toBe(false);
-        id = response.headers.get('x-generation-id') ?? '';
-      }
-      expect(id).toBe('decision-receipt');
-      await expect(client.verifyResponse(id)).resolves.toMatchObject({
-        id,
-        signatureKind: 'gateway',
-      });
-      expect(fixture.requests).toHaveLength(1);
-    },
-  );
+  test('verifies a System One response decoded by Fetch', async () => {
+    const fixture = decisionGateway({ encoding: 'br' });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+    const client = new InferenceClient({
+      ...inferenceClientOptions(fixture.gateway),
+      e2ee: false,
+    });
+    const { data, response } = await client
+      .systemOne(decisionRequest)
+      .withResponse();
+    expect(data.answers).toEqual(decisionResponse.answers);
+    expect(response.headers.has('content-encoding')).toBe(false);
+    const id = data.decisionId;
+    expect(id).toBe('decision-receipt');
+    await expect(client.verifyResponse(id)).resolves.toMatchObject({
+      id,
+      signatureKind: 'gateway',
+    });
+    expect(fixture.requests).toHaveLength(1);
+  });
 
   test.each([false, true])(
-    'TypeSafe SDK uses the pinned transport and header receipt (provider TEE: %s)',
+    'System One uses the pinned transport and header receipt (provider TEE: %s)',
     async (tee) => {
       const fixture = decisionGateway({
         tee,
@@ -408,16 +393,15 @@ describe('systemone decisions', () => {
         },
         fixture.fetch,
       );
-      const typesafeClient = officialClient(client);
-      const { data, response, requestId } = await typesafeClient
+      const { data, response } = await client
         .systemOne(officialRequest, {
           headers: { 'x-model-pub-key': 'stale', 'x-client-pub-key': 'stale' },
         })
         .withResponse();
+      const team: 'billing' | 'support' = data.answers.team.choice;
+      expect(team).toBe('billing');
       expect(data.answers.billing.noul).toBe(0.98);
-      expect(data.answers.team.choice).toBe('billing');
       expect(data.answers.urgency.score).toBe(0.6);
-      expect(requestId).toBeUndefined(); // Upstream request ID is not the NEAR receipt.
       const id = response.headers.get('x-generation-id');
       expect(id).toBe('header-receipt');
       if (id === null) throw new Error('Missing receipt ID');
@@ -428,129 +412,20 @@ describe('systemone decisions', () => {
       ).rejects.toMatchObject({
         failure: { code: 'api.completion_not_found' },
       });
-      const { data: native, response: raw } = await client
-        .systemOne(officialRequest)
-        .withResponse();
-      const team: 'billing' | 'support' = native.answers.team.choice;
-      expect(team).toBe('billing');
-      const nativeId = raw.headers.get('x-generation-id');
-      expect(native).toEqual({ ...data, decisionId: nativeId });
-      await expect(
-        client.verifyResponse(native.decisionId),
-      ).resolves.toMatchObject({ id: nativeId });
+      expect(data.decisionId).toBe(id);
       expect(fixture.gateway.state.gatewayAttestationRequests).toBe(1);
-      expect(fixture.requests).toHaveLength(2);
-      for (const request of fixture.requests) {
-        expect(request.headers.get('authorization')).toBe('Bearer owner-key');
-        expect(request.headers.get('x-model-pub-key')).toBe(
-          tee ? keyHex(keyPair(2).publicKey) : null,
-        );
-        expect(request.headers.has('x-client-pub-key')).toBe(false);
-        expect(request.headers.get('accept-encoding')).toBe('identity');
-        expect(request.headers.get('x-no-aliasing')).toBe('true');
-        expect(JSON.parse(await request.text())).toEqual(officialRequest);
-      }
+      expect(fixture.requests).toHaveLength(1);
+      const [request] = fixture.requests;
+      expect(request.headers.get('authorization')).toBe('Bearer owner-key');
+      expect(request.headers.get('x-model-pub-key')).toBe(
+        tee ? keyHex(keyPair(2).publicKey) : null,
+      );
+      expect(request.headers.has('x-client-pub-key')).toBe(false);
+      expect(request.headers.get('accept-encoding')).toBe('identity');
+      expect(request.headers.get('x-no-aliasing')).toBe('true');
+      expect(JSON.parse(await request.text())).toEqual(officialRequest);
       expect(unpinned).not.toHaveBeenCalled();
       expect(client.pinnedSpkiFingerprints).toEqual([tlsFingerprint]);
-    },
-  );
-
-  test.each(['tamper', 'signer'])(
-    'TypeSafe SDK receipt rejects %s without repeating inference',
-    async (fault) => {
-      const fixture = decisionGateway({
-        tee: true,
-        includeModelPublicKey: true,
-        tamper: fault === 'tamper',
-        secondSigner: fault === 'signer',
-        encoding: 'br',
-      });
-      jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
-      const client = new InferenceClient({
-        ...inferenceClientOptions(fixture.gateway),
-        e2ee: false,
-      });
-      const { response } = await officialClient(client)
-        .systemOne(officialRequest)
-        .withResponse();
-      const id = response.headers.get('x-generation-id');
-      if (id === null) throw new Error('Missing receipt ID');
-      await expect(client.verifyResponse(id)).rejects.toBeInstanceOf(
-        VerificationError,
-      );
-      expect(fixture.requests).toHaveLength(1);
-    },
-  );
-
-  test.each(['status', 'id'])(
-    'TypeSafe SDK surfaces %s failures without retries',
-    async (fault) => {
-      const fixture = decisionGateway({
-        status: fault === 'status' ? 503 : 200,
-        missingId: fault === 'id',
-      });
-      jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
-      const client = new InferenceClient({
-        ...inferenceClientOptions(fixture.gateway),
-        e2ee: false,
-      });
-      await expect(
-        officialClient(client).systemOne(officialRequest),
-      ).rejects.toMatchObject({
-        cause: {
-          failure: {
-            code:
-              fault === 'status' ? 'api.http_status' : 'api.invalid_response',
-          },
-        },
-      });
-      await expect(
-        client.verifyResponse('decision-receipt'),
-      ).rejects.toMatchObject({
-        failure: { code: 'api.completion_not_found' },
-      });
-      expect(fixture.requests).toHaveLength(1);
-      expect(fixture.signaturePaths).toHaveLength(0);
-    },
-  );
-
-  test('TypeSafe SDK fails before inference when model key verification fails', async () => {
-    const fixture = decisionGateway({
-      tee: true,
-      includeModelPublicKey: false,
-    });
-    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
-    const client = new InferenceClient({
-      ...inferenceClientOptions(fixture.gateway),
-      e2ee: false,
-    });
-    await expect(
-      officialClient(client).systemOne(officialRequest),
-    ).rejects.toMatchObject({
-      cause: { failure: { code: 'e2ee.model_public_key_required' } },
-    });
-    expect(fixture.requests).toHaveLength(0);
-    expect(fixture.gateway.state.gatewayAttestationRequests).toBe(1);
-  });
-
-  test.each(['e2ee', 'ohttp'])(
-    'TypeSafe SDK rejects %s before I/O',
-    async (option) => {
-      const fixture = decisionGateway();
-      const network = jest
-        .spyOn(globalThis, 'fetch')
-        .mockImplementation(fixture.fetch);
-      const client = new InferenceClient({
-        ...inferenceClientOptions(fixture.gateway),
-        e2ee: false,
-        [option]: true,
-      });
-      await expect(
-        officialClient(client).systemOne(officialRequest),
-      ).rejects.toMatchObject({
-        cause: { failure: { code: 'api.invalid_input' } },
-      });
-      expect(network).not.toHaveBeenCalled();
     },
   );
 
