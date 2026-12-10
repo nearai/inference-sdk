@@ -123,7 +123,10 @@ for (const { id: model } of MODELS.filter(
       test(`Node client verifies JSON and SSE with ${name}, model=${model}, official=${official}`, {
         timeout: 180_000,
       }, async () => {
-        const inferenceClient = new InferenceClient(options);
+        const inferenceClient = new InferenceClient({
+          ...options,
+          maxRetries: 2,
+        });
         const preflight = await inferenceClient.verify(model);
         assert.equal(preflight.gateway.tlsBinding.kind, 'attested');
         assert.ok(preflight.models.length > 0);
@@ -163,6 +166,7 @@ for (const model of MODELS.filter(({ provider }) => provider !== 'near')) {
       timeout: 180_000,
     }, async () => {
       const inferenceClient = new InferenceClient({
+        maxRetries: 2,
         apiKey: API_KEY,
         baseUrl: BASE_URL,
         e2ee: false,
@@ -208,6 +212,7 @@ for (const e2eeVersion of [3, 4] as const) {
   }, async () => {
     // Exercise the browser-compatible entry in Node, not browser networking/CORS.
     const inferenceClient = new GenericInferenceClient({
+      maxRetries: 2,
       apiKey: API_KEY,
       baseUrl: BASE_URL,
       e2ee: true,

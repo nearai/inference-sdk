@@ -25,6 +25,7 @@ async def test_responses_json_and_sse(
         asyncio.timeout(180),
         InferenceClient(
             api_key,
+            max_retries=2,
             base_url=base_url,
             e2ee=False,
             ohttp=ohttp,

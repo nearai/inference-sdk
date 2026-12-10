@@ -21,6 +21,7 @@ for (const { id: model } of models) {
       }, async (t) => {
         const apiKey = requiredEnv('NEARAI_API_KEY');
         const client = new InferenceClient({
+          maxRetries: 2,
           apiKey,
           baseUrl: requiredEnv('NEARAI_BASE_URL'),
           ...scenario,

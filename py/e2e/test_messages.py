@@ -24,6 +24,7 @@ async def test_messages_json_and_sse(
         asyncio.timeout(180),
         InferenceClient(
             api_key,
+            max_retries=2,
             base_url=required_env('NEARAI_BASE_URL'),
             signing_algo=signing_algo,
             e2ee=False,

@@ -28,6 +28,7 @@ func TestMessagesJSONAndSSE(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 			defer cancel()
 			client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
+				MaxRetries:    2,
 				ClientOptions: nearai.ClientOptions{APIKey: required(t, "NEARAI_API_KEY"), BaseURL: required(t, "NEARAI_BASE_URL")},
 				SigningAlgo:   scenario.algo, OHTTP: scenario.ohttp,
 			})

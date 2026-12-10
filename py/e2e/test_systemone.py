@@ -28,6 +28,7 @@ async def test_inference_client_verifies_jev_decisions(
         asyncio.timeout(180),
         InferenceClient(
             required_env('NEARAI_API_KEY'),
+            max_retries=2,
             base_url=required_env('NEARAI_BASE_URL'),
             signing_algo=signing_algo,
             e2ee=False,
@@ -130,6 +131,7 @@ async def test_typesafe_sdk_verifies_live_receipt(kind, signing_algo):
         asyncio.timeout(180),
         InferenceClient(
             required_env('NEARAI_API_KEY'),
+            max_retries=2,
             base_url=required_env('NEARAI_BASE_URL'),
             signing_algo=signing_algo,
             e2ee=False,

@@ -370,6 +370,7 @@ func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool, ve
 			ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 			defer cancel()
 			client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
+				MaxRetries:    2,
 				ClientOptions: nearai.ClientOptions{APIKey: key, BaseURL: base},
 				SigningAlgo:   algo,
 				E2EE:          e2ee,

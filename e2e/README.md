@@ -53,6 +53,10 @@ go -C go test -tags=e2e ./e2e -v -timeout 15m
 go -C examples/example-go test -tags=e2e -run '^TestLive' -v -timeout 15m .
 ```
 
+Live Gateway inference clients allow two extra attempts per request (up to three
+sends). External OpenAI, Anthropic and TypeSafe clients delegate retries to the
+NEAR transport. Receipt lookups have their own retry budget.
+
 Ordinary unit-test commands exclude the live suites. PR CI checks their source
 without making live requests.
 

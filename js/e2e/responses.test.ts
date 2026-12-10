@@ -20,6 +20,7 @@ for (const { id: model } of models) {
         const apiKey = requiredEnv('NEARAI_API_KEY');
         const baseUrl = requiredEnv('NEARAI_BASE_URL');
         const client = new InferenceClient({
+          maxRetries: 2,
           apiKey,
           baseUrl,
           ...(ohttp
@@ -67,7 +68,6 @@ for (const { id: model } of models) {
             id = createdId;
           } else {
             const result = await api.responses.create(request, {
-              maxRetries: 0,
               signal: t.signal,
             });
             assert.equal(result.status, 'completed');

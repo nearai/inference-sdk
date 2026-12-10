@@ -34,6 +34,7 @@ async fn verify_responses(
     ohttp: bool,
 ) -> Result<(), Box<dyn Error>> {
     let client = InferenceClient::with_options(InferenceClientOptions {
+        max_retries: 2,
         api_key: Some(super::required_env("NEARAI_API_KEY")?),
         base_url: super::required_env("NEARAI_BASE_URL")?,
         ohttp,

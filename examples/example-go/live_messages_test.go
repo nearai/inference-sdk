@@ -30,6 +30,7 @@ func TestLiveAnthropic(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 			defer cancel()
 			inference, err := nearai.NewInferenceClient(nearai.InferenceOptions{
+				MaxRetries:    2,
 				ClientOptions: nearai.ClientOptions{APIKey: os.Getenv("NEARAI_API_KEY"), BaseURL: os.Getenv("NEARAI_BASE_URL")},
 				SigningAlgo:   scenario.algo, OHTTP: scenario.ohttp,
 			})

@@ -56,6 +56,7 @@ type liveMode struct {
 func liveOpenAI(t *testing.T, mode liveMode) (*nearai.InferenceClient, openai.Client) {
 	t.Helper()
 	owner, err := nearai.NewInferenceClient(nearai.InferenceOptions{
+		MaxRetries:    2,
 		ClientOptions: nearai.ClientOptions{APIKey: os.Getenv("NEARAI_API_KEY"), BaseURL: os.Getenv("NEARAI_BASE_URL")},
 		SigningAlgo:   mode.algo,
 		E2EE:          mode.e2ee,

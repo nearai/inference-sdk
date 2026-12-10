@@ -13,6 +13,7 @@ async fn verified_systemone_decisions() -> Result<(), Box<dyn Error>> {
     for algo in [SigningAlgo::Ed25519, SigningAlgo::Ecdsa] {
         tokio::time::timeout(Duration::from_secs(180), async {
             let client = InferenceClient::with_options(InferenceClientOptions {
+                max_retries: 2,
                 api_key: Some(super::required_env("NEARAI_API_KEY")?),
                 base_url: super::required_env("NEARAI_BASE_URL")?,
                 signing_algo: algo,

@@ -51,6 +51,7 @@ for (const signingAlgo of ['ed25519', 'ecdsa'] as const) {
     timeout: 180_000,
   }, async () => {
     const client = new InferenceClient({
+      maxRetries: 2,
       apiKey: API_KEY,
       baseUrl: BASE_URL,
       signingAlgo,
@@ -74,6 +75,7 @@ test('Generic client verifies Jev decisions without peer TLS binding', {
   timeout: 180_000,
 }, async () => {
   const client = new GenericInferenceClient({
+    maxRetries: 2,
     apiKey: API_KEY,
     baseUrl: BASE_URL,
   });
@@ -191,6 +193,7 @@ for (const kind of ['gateway', 'provider_tee'] as const) {
 
       const apiKey = requiredEnv('NEARAI_API_KEY');
       const inference = new InferenceClient({
+        maxRetries: 2,
         apiKey,
         baseUrl: requiredEnv('NEARAI_BASE_URL'),
         signingAlgo,

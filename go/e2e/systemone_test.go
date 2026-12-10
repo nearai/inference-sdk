@@ -20,7 +20,11 @@ func TestSystemOne(t *testing.T) {
 		t.Run(string(algo), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()
-			client, err := nearai.NewInferenceClient(nearai.InferenceOptions{ClientOptions: nearai.ClientOptions{APIKey: required(t, "NEARAI_API_KEY"), BaseURL: required(t, "NEARAI_BASE_URL")}, SigningAlgo: algo})
+			client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
+				MaxRetries:    2,
+				ClientOptions: nearai.ClientOptions{APIKey: required(t, "NEARAI_API_KEY"), BaseURL: required(t, "NEARAI_BASE_URL")},
+				SigningAlgo:   algo,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}

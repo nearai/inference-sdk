@@ -61,6 +61,7 @@ async def test_inference_client_verifies_json_and_streams(
             asyncio.timeout(180),
             InferenceClient(
                 required_env('NEARAI_API_KEY'),
+                max_retries=2,
                 base_url=required_env('NEARAI_BASE_URL'),
                 signing_algo=signing_algo,
                 e2ee=e2ee,
@@ -108,6 +109,7 @@ async def test_inference_client_verifies_gateway_only_receipts(
             asyncio.timeout(180),
             InferenceClient(
                 required_env('NEARAI_API_KEY'),
+                max_retries=2,
                 base_url=required_env('NEARAI_BASE_URL'),
                 e2ee=False,
             ) as inference_client,
