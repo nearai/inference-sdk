@@ -6,7 +6,13 @@ import json
 import openai.resources.chat
 import pytest
 
-from e2e.helpers import required_env, retry_receipt, same_signer, selected_models
+from e2e.helpers import (
+    endpoint_models,
+    required_env,
+    retry_receipt,
+    same_signer,
+    selected_models,
+)
 from nearai_inference_sdk import (
     AttestationClient,
     AttestationVerificationResult,
@@ -24,6 +30,10 @@ from nearai_inference_sdk import (
     verify_model_attestation,
     verify_model_response,
 )
+
+
+def chat_stream_modes(provider: str) -> tuple[bool, ...]:
+    return (False,) if provider == 'chutes' else (False, True)
 
 
 @pytest.mark.asyncio
@@ -98,39 +108,43 @@ async def test_inference_client_verifies_json_and_streams(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('provider', ['chutes', 'external'])
+@pytest.mark.parametrize(
+    ('model', 'provider'),
+    [
+        (model, provider)
+        for model, provider in endpoint_models('chat')
+        if provider != 'near'
+    ],
+)
 @pytest.mark.parametrize('official', [False, True])
 async def test_inference_client_verifies_gateway_only_receipts(
-    provider: str, official: bool
+    model: str, provider: str, official: bool
 ) -> None:
-    for model in selected_models('chat', provider):
-        async with (
-            asyncio.timeout(180),
-            InferenceClient(
-                required_env('NEARAI_API_KEY'),
-                base_url=required_env('NEARAI_BASE_URL'),
-                e2ee=False,
-            ) as inference_client,
-            openai.AsyncOpenAI(
-                api_key=required_env('NEARAI_API_KEY'),
-                base_url=required_env('NEARAI_BASE_URL'),
-                http_client=inference_client.http_client,
-                max_retries=0,
-            ) as external,
-        ):
-            preflight = await inference_client.verify(model)
-            # Chutes streaming is separately provider-gated; use JSON only.
-            streams = (False,) if provider == 'chutes' else (False, True)
-            for stream in streams:
-                verified = await verify_client_chat(
-                    inference_client,
-                    external.chat if official else inference_client.chat,
-                    model,
-                    'ed25519',
-                    stream,
-                    preflight=preflight,
-                )
-                assert verified.signature_kind == 'gateway'
+    async with (
+        asyncio.timeout(180),
+        InferenceClient(
+            required_env('NEARAI_API_KEY'),
+            base_url=required_env('NEARAI_BASE_URL'),
+            e2ee=False,
+        ) as inference_client,
+        openai.AsyncOpenAI(
+            api_key=required_env('NEARAI_API_KEY'),
+            base_url=required_env('NEARAI_BASE_URL'),
+            http_client=inference_client.http_client,
+            max_retries=0,
+        ) as external,
+    ):
+        preflight = await inference_client.verify(model)
+        for stream in chat_stream_modes(provider):
+            verified = await verify_client_chat(
+                inference_client,
+                external.chat if official else inference_client.chat,
+                model,
+                'ed25519',
+                stream,
+                preflight=preflight,
+            )
+            assert verified.signature_kind == 'gateway'
 
 
 async def verify_client_chat(
@@ -201,23 +215,18 @@ async def verify_client_chat(
 @pytest.mark.asyncio
 @pytest.mark.parametrize('signing_algo', ['ed25519', 'ecdsa'])
 @pytest.mark.parametrize(
-    ('provider', 'stream'),
+    ('model', 'provider', 'stream'),
     [
-        ('near', False),
-        ('near', True),
-        ('chutes', False),
-        ('external', False),
-        ('external', True),
+        (model, provider, stream)
+        for model, provider in endpoint_models('chat')
+        for stream in chat_stream_modes(provider)
     ],
-    ids=['near-json', 'near-sse', 'chutes-json', 'external-json', 'external-sse'],
 )
 async def test_gateway_chat_receipt(
-    signing_algo: SigningAlgo, stream: bool, provider: str
+    model: str, provider: str, stream: bool, signing_algo: SigningAlgo
 ) -> None:
-    for model in selected_models('chat', provider):
-        print(f'{provider}: {model}, {signing_algo}, stream={stream}')
-        async with asyncio.timeout(180):
-            await verify_chat(model, provider, signing_algo, stream)
+    async with asyncio.timeout(180):
+        await verify_chat(model, provider, signing_algo, stream)
 
 
 async def verify_chat(
