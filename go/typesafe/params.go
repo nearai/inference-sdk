@@ -29,9 +29,5 @@ type SystemOneChoiceAnswer = systemone.SystemOneChoiceAnswer
 type SystemOneDecision = systemone.SystemOneDecision
 type SystemOneNoulAnswer = systemone.SystemOneNoulAnswer
 type SystemOneResponse = systemone.SystemOneResponse
-type SystemOneResult = systemone.SystemOneResult
 type SystemOneScoreAnswer = systemone.SystemOneScoreAnswer
 type SystemOneUsage = systemone.SystemOneUsage
-
-// Deprecated: Use SystemOneParams instead.
-type SystemOneRequest = SystemOneParams

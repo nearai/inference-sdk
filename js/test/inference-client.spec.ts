@@ -77,10 +77,13 @@ describe('inference client', () => {
       pinnedFetch,
     );
 
-    const completion = await client.chat.completions.create({
-      model,
-      messages: [{ role: 'user', content: 'hello JSON' }],
-    });
+    const { data: completion, response } = await client.chat.completions
+      .create({
+        model,
+        messages: [{ role: 'user', content: 'hello JSON' }],
+      })
+      .withResponse();
+    expect(response.ok).toBe(true);
     expect(completion.choices[0].message.content).toBe('hello client');
     await expect(client.verifyResponse(completion.id)).resolves.toMatchObject({
       id: completion.id,
@@ -3108,8 +3111,6 @@ describe('native inference retry policy', () => {
         maxRetries: clientCount,
       });
       const options = { timeout: 10_000, maxRetries: override };
-      expect(client.responses).not.toHaveProperty('retrieve');
-      expect(client.messages).not.toHaveProperty('countTokens');
       const call =
         endpoint === 'messages'
           ? client.messages.create(

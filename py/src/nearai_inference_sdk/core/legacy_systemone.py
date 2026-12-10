@@ -10,7 +10,7 @@ import httpx
 from typing_extensions import deprecated
 
 from ..types.cloud_api import NO_ALIASING_HEADER
-from ..types.legacy_systemone import (
+from ..types.systemone import (
     SystemOneRequest,
     SystemOneResponse,
     SystemOneResult,

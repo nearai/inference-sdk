@@ -6,15 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-
-	"github.com/nearai/inference-sdk/go/typesafe"
 )
-
-// Deprecated: Use [typesafe.SystemOneParams] instead.
-type SystemOneRequest = typesafe.SystemOneParams
-
-// Deprecated: Use [typesafe.SystemOneDecision] instead.
-type SystemOneResult = typesafe.SystemOneResult
 
 // CreateChatCompletion accepts ordinary or future OpenAI fields and returns JSON.
 //
@@ -87,18 +79,17 @@ func (c *inferenceClient) createJSON(ctx context.Context, path string, request a
 // verifies attestation before sending, then retains exact bytes for VerifyResponse.
 //
 // Deprecated: Use [InferenceClient.SystemOne] instead.
-func (c *InferenceClient) CreateSystemOne(ctx context.Context, request any) (typesafe.SystemOneResult, error) {
-	data, decisionID, err := c.sendSystemOne(ctx, request, nil, false)
-	return typesafe.SystemOneResult{Data: data, DecisionID: decisionID}, err
+func (c *InferenceClient) CreateSystemOne(ctx context.Context, request any) (SystemOneResult, error) {
+	return c.CreateSystemOneWithHeaders(ctx, request, nil)
 }
 
 // CreateSystemOneWithHeaders adds per-call headers while preserving client-owned
 // authentication and the generated body's identity encoding and integrity headers.
 //
 // Deprecated: Use [InferenceClient.SystemOneWithHeaders] instead.
-func (c *InferenceClient) CreateSystemOneWithHeaders(ctx context.Context, request any, headers http.Header) (typesafe.SystemOneResult, error) {
-	data, decisionID, err := c.sendSystemOne(ctx, request, headers, false)
-	return typesafe.SystemOneResult{Data: data, DecisionID: decisionID}, err
+func (c *InferenceClient) CreateSystemOneWithHeaders(ctx context.Context, request any, headers http.Header) (SystemOneResult, error) {
+	data, decisionID, err := sendSystemOne(c, ctx, request, headers, false, decodeLegacySystemOneResponse)
+	return SystemOneResult{Data: data, DecisionID: decisionID}, err
 }
 
 // FindModelAttestationForSignature returns the first report matching the response signer.

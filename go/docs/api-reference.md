@@ -115,10 +115,13 @@ Each requested question must have an answer of the corresponding type before
 the native client retains a receipt. The response types ignore unknown fields.
 Receipt verification uses the original response bytes.
 
+The deprecated `CreateSystemOne` method accepts the original `SystemOneRequest` and returns `SystemOneResult`. Both types can be imported directly from the SDK root.
+
 ## Client options
 
 | `InferenceOptions` field | Use |
 | --- | --- |
+| `MaxRetries` | Extra attempts for transient inference failures. Defaults to `0` (one send). |
 | `ClientOptions.APIKey`, `ClientOptions.Headers` | Bearer credential and additional request headers. |
 | `ClientOptions.BaseURL`, `ClientOptions.HTTPClient` | API root and optional HTTP client. The root defaults to `https://cloud-api.near.ai/v1`. |
 | `SigningAlgo` | `nearai.Ed25519` by default, or `nearai.ECDSA`. |

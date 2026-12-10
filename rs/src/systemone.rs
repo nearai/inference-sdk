@@ -37,7 +37,7 @@ impl<'de> Deserialize<'de> for SystemOneContent {
     }
 }
 
-fn deserialize_json_number_field<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+pub(super) fn deserialize_json_number_field<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned,
@@ -83,9 +83,6 @@ pub struct SystemOneParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets: Option<BTreeMap<String, SystemOneImageAsset>>,
 }
-#[deprecated(note = "use SystemOneParams instead")]
-pub type SystemOneRequest = SystemOneParams;
-
 /// JSON image data referenced by its key in the request's assets map.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SystemOneImageAsset {
@@ -173,14 +170,6 @@ pub struct SystemOneResponse {
     pub answers: BTreeMap<String, SystemOneAnswer>,
     pub usage: SystemOneUsage,
 }
-/// Unverified decision data. Call verify_response(decision_id) before using it.
-#[derive(Clone, Debug)]
-#[deprecated(note = "use SystemOneDecision instead")]
-pub struct SystemOneResult {
-    pub data: SystemOneResponse,
-    pub decision_id: String,
-}
-
 /// Named answers and the decision ID used by `verify_response`.
 #[derive(Clone, Debug, Serialize)]
 pub struct SystemOneDecision {

@@ -41,13 +41,13 @@ from ..types.inference_client import (
     VerifiedGatewayCompletionResult,
     VerifiedModelCompletionResult,
 )
-from ..types.systemone import SystemOneDecision, SystemOneQuestion, SystemOneResponse
 from ..types.verification import (
     MeasuredDeployment,
     ModelAttestationVerifiers,
     VerifiedGatewayAttestation,
     VerifiedModelAttestation,
 )
+from ..typesafe import SystemOneDecision, SystemOneQuestion, SystemOneResponse
 from ..utils.common import gather_cancel_on_error, maybe_await
 from ..utils.errors import (
     ApiError,
@@ -292,7 +292,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             http_client=self._chat_client,
             max_retries=0,
         )
-        self.chat = _Chat(_CreateResource(self._openai.chat.completions.create))
+        self.chat = self._openai.chat
 
     def with_options(self, *, max_retries: int) -> _ChatCalls:
         """Return inference methods with a retry limit specific to these calls."""
@@ -810,7 +810,7 @@ class InferenceClient(
             deployment_policy=deployment_policy,
         )
         self._gateway_options = gateway_verification or GatewayVerificationOptions()
-        self.responses = _CreateResource(self._openai.responses.create)
+        self.responses = self._openai.responses
         self._anthropic = ant.AsyncAnthropic(
             api_key='@nearai/inference-sdk-internal',
             base_url=self.base_url,
@@ -824,7 +824,7 @@ class InferenceClient(
                 transport=_InferenceTransport(self, anthropic=True), timeout=None
             ),
         )
-        self.messages = _CreateResource(self._anthropic.messages.create)
+        self.messages = self._anthropic.messages
         self._attestation_client = AttestationClient(
             api_key, base_url=self.base_url, headers=self._headers
         )

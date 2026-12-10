@@ -16,7 +16,6 @@ import type { E2eeModelKey, PreparedE2eeChatRequest } from '../types/e2ee';
 import type {
   AttestationVerificationResult,
   InferenceChat,
-  InferenceChatCompletions,
   InferenceClientCommonOptions,
   InferenceClientOptions,
   InferenceEncryptionOptions,
@@ -298,7 +297,7 @@ export abstract class VerifiedInferenceClientBase<
       fetch: this.fetch,
       requestConfiguration: this.requestConfiguration,
     });
-    this.chat = { completions: createOnly(this.openai.chat.completions) };
+    this.chat = this.openai.chat;
   }
 
   /** Verify every required report before creating a session. */
@@ -864,8 +863,8 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   protected constructor(options: NodeInferenceClientOptions) {
     super(options);
     this.gatewayOptions = options;
-    this.responses = createOnly(this.openai.responses);
-    const anthropic = new ant.Anthropic({
+    this.responses = this.openai.responses;
+    const anthropic = new InferenceAnthropic({
       apiKey: '@nearai/inference-sdk-internal',
       defaultHeaders: {
         'anthropic-version':
@@ -888,7 +887,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
         });
       },
     });
-    this.messages = createOnly(anthropic.messages);
+    this.messages = anthropic.messages;
   }
 
   private createTypeSafeClient(maxRetries: number) {
@@ -1194,30 +1193,34 @@ export class InferenceClient extends InferenceClientBase {
   }
 }
 
-function createOnly(
-  resource: openai.OpenAI.Chat.Completions,
-): InferenceChatCompletions;
-function createOnly(resource: openai.OpenAI.Responses): InferenceResponses;
-function createOnly(resource: ant.Anthropic.Messages): InferenceMessages;
-function createOnly(resource: {
-  create(body: never, options: { maxRetries: number }): unknown;
-}) {
+// The resource methods keep their upstream return types and helpers. The
+// verified transport owns retries for every inference request they send.
+function transportRetryOptions<
+  T extends { maxRetries?: number; fetchOptions?: object },
+>(options: T) {
   return {
-    create: (body: never, options?: object) => {
-      const request = options as
-        | { maxRetries?: number; fetchOptions?: object }
-        | undefined;
-      const singleAttempt = {
-        ...options,
-        maxRetries: 0,
-        fetchOptions: {
-          ...request?.fetchOptions,
-          maxRetries: request?.maxRetries,
-        },
-      };
-      return resource.create(body, singleAttempt);
-    },
+    ...options,
+    maxRetries: 0,
+    fetchOptions: { ...options.fetchOptions, maxRetries: options.maxRetries },
   };
+}
+
+class InferenceOpenAI extends openai.OpenAI {
+  override request<R>(options: Parameters<openai.OpenAI['request']>[0]) {
+    return super.request<R>(
+      Promise.resolve(options).then(transportRetryOptions),
+      0,
+    );
+  }
+}
+
+class InferenceAnthropic extends ant.Anthropic {
+  override request<R>(options: Parameters<ant.Anthropic['request']>[0]) {
+    return super.request<R>(
+      Promise.resolve(options).then(transportRetryOptions),
+      0,
+    );
+  }
 }
 
 function createOpenAiClient({
@@ -1225,7 +1228,7 @@ function createOpenAiClient({
   fetch,
   requestConfiguration,
 }: CreateOpenAiClientParams): openai.OpenAI {
-  return new openai.OpenAI({
+  return new InferenceOpenAI({
     apiKey: requestConfiguration.apiKey ?? OPENAI_WRAPPER_API_KEY,
     baseURL: baseUrl,
     maxRetries: 0,

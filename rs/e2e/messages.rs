@@ -30,13 +30,13 @@ async fn verify_messages(
     ohttp: bool,
 ) -> Result<(), Box<dyn Error>> {
     let client = InferenceClient::with_options(InferenceClientOptions {
-        max_retries: 2,
         api_key: Some(super::required_env("NEARAI_API_KEY")?),
         base_url: super::required_env("NEARAI_BASE_URL")?,
         signing_algo,
         ohttp,
         ..Default::default()
-    })?;
+    })?
+    .with_max_retries(2);
     for stream in [false, true] {
         let request = json!({
             "model": model, "max_tokens": 128,

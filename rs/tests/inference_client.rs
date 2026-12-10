@@ -62,8 +62,9 @@ async fn chat_stream_receipt() {
             })
             .await;
             options.e2ee = e2ee;
-            options.max_retries = 1;
-            let client = InferenceClient::with_options(options).unwrap();
+            let client = InferenceClient::with_options(options)
+                .unwrap()
+                .with_max_retries(1);
             let read = client
                 .create_chat_completion_stream(body())
                 .await
@@ -95,8 +96,7 @@ async fn inference_retry_count_counts_http_sends() {
     for (count, override_count, expected) in
         [(0, None, 1), (1, None, 2), (2, Some(0), 1), (0, Some(2), 3)]
     {
-        let (server, _, mut options) = setup(Fixture::default()).await;
-        options.max_retries = count;
+        let (server, _, options) = setup(Fixture::default()).await;
         Mock::given(wiremock::matchers::path("/v1/chat/completions"))
             .respond_with(ResponseTemplate::new(503).insert_header("retry-after-ms", "1"))
             .expect(expected)
@@ -104,6 +104,9 @@ async fn inference_retry_count_counts_http_sends() {
             .mount(&server)
             .await;
         let mut client = InferenceClient::with_options(options).unwrap();
+        if count != 0 {
+            client = client.with_max_retries(count);
+        }
         if let Some(count) = override_count {
             client = client.with_max_retries(count);
         }

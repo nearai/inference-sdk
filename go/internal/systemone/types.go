@@ -339,12 +339,3 @@ func IsContent(value any) bool {
 }
 
 func AnswerType(a SystemOneAnswer) string { return a.answerType() }
-
-// SystemOneResult contains unverified output. Pass DecisionID to VerifyResponse
-// before trusting Data. The receipt always uses the captured original bytes.
-//
-// Deprecated: Use SystemOneDecision instead.
-type SystemOneResult struct {
-	Data       SystemOneResponse
-	DecisionID string
-}

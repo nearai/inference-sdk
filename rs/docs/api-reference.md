@@ -103,7 +103,11 @@ Each requested question must have an answer of the corresponding type before
 the native client retains a receipt. The response types ignore unknown fields.
 Receipt verification uses the original response bytes.
 
+The deprecated `systemone_create` method accepts the original `SystemOneRequest` and returns `SystemOneResult`. Both types can be imported directly from the SDK root.
+
 ## Client options
+
+Use `client.with_max_retries(n)` to configure extra inference attempts. The default is `0` (one send).
 
 | `InferenceClientOptions` field | Use |
 | --- | --- |

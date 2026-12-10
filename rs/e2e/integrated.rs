@@ -92,7 +92,6 @@ async fn verify_chat(
     primary: bool,
 ) -> Result<(), Box<dyn Error>> {
     let client = InferenceClient::with_options(InferenceClientOptions {
-        max_retries: 2,
         api_key: Some(required_env("NEARAI_API_KEY")?),
         base_url: required_env("NEARAI_BASE_URL")?,
         e2ee,
@@ -100,7 +99,8 @@ async fn verify_chat(
         signing_algo,
         ohttp,
         ..Default::default()
-    })?;
+    })?
+    .with_max_retries(2);
 
     // Cover explicit preflight as well as automatic preflight on the first Chat.
     let preflight = if e2ee {

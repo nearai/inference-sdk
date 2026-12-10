@@ -85,7 +85,9 @@ from .types.inference_client import (
     VerifiedGatewayCompletionResult,
     VerifiedModelCompletionResult,
 )
-from .types.legacy_systemone import (
+from .types.ohttp import OhttpAttestation
+from .types.provenance import ImageProvenancePolicy, VerifiedImageProvenance
+from .types.systemone import (
     SystemOneAnswer,
     SystemOneBoxCoordinates,
     SystemOneImageAsset,
@@ -94,8 +96,6 @@ from .types.legacy_systemone import (
     SystemOneResponse,
     SystemOneResult,
 )
-from .types.ohttp import OhttpAttestation
-from .types.provenance import ImageProvenancePolicy, VerifiedImageProvenance
 from .types.verification import (
     AttestationPolicy,
     AttestationVerifiers,

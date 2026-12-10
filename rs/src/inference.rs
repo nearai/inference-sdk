@@ -1,5 +1,4 @@
 //! Verified Gateway Chat, shared admission checks, and exact-byte receipts.
-use crate::typesafe::SystemOneQuestion;
 use crate::*;
 use crate::{
     e2ee::{decode_request, decrypt_response_ctx, invalid_response, remove_e2ee_headers},
@@ -17,7 +16,7 @@ use reqwest::{
 };
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     sync::{Arc, Mutex as StdMutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -95,8 +94,6 @@ pub struct InferenceClientOptions {
     pub api_key: Option<String>,
     pub base_url: String,
     pub headers: HeaderMap,
-    /// Maximum extra inference attempts after transient failures. Defaults to zero.
-    pub max_retries: u32,
     pub e2ee: bool,
     pub e2ee_version: E2eeVersion,
     /// Select process-scoped model keys for model E2EE v4 through the Gateway.
@@ -124,7 +121,6 @@ impl Default for InferenceClientOptions {
             api_key: None,
             base_url: DEFAULT_NEAR_AI_CLOUD_BASE_URL.into(),
             headers: HeaderMap::new(),
-            max_retries: 0,
             e2ee: false,
             e2ee_version: E2eeVersion::default(),
             model_key_mode: None,
@@ -377,7 +373,7 @@ impl InferenceClient {
             options.headers.remove("api-key");
         }
         Ok(Self {
-            max_retries: options.max_retries,
+            max_retries: 0,
             inner: Arc::new(Inner {
                 options,
                 direct,
@@ -385,7 +381,7 @@ impl InferenceClient {
             }),
         })
     }
-    /// Share sessions and receipts while overriding the retry count for a call.
+    /// Return a client with this retry limit, sharing verified sessions and receipts.
     pub fn with_max_retries(&self, count: u32) -> Self {
         Self {
             inner: self.inner.clone(),
@@ -505,8 +501,27 @@ impl InferenceClient {
         headers: HeaderMap,
     ) -> Result<crate::typesafe::SystemOneDecision, InferenceError> {
         let body = self.system_one_body(request)?;
+        if request.questions.is_empty() {
+            return Err(input("systemone.questions", "expected named questions").into());
+        }
         let (data, decision_id) = self
-            .send_system_one(&request.model, body, headers, Some(&request.questions))
+            .send_system_one(&request.model, body, headers, |bytes| {
+                let data = crate::systemone::decode_response(bytes)?;
+                for (name, question) in &request.questions {
+                    if !data
+                        .answers
+                        .get(name)
+                        .is_some_and(|answer| answer.matches(question))
+                    {
+                        return Err(ApiError::InvalidResponse {
+                            path: "systemone.answers".into(),
+                            expected: "an answer of the requested type for each question".into(),
+                            actual: "missing or mismatched answer".into(),
+                        });
+                    }
+                }
+                Ok(data)
+            })
             .await?;
         Ok(crate::typesafe::SystemOneDecision {
             model: data.model,
@@ -522,7 +537,7 @@ impl InferenceClient {
     pub async fn systemone_create<T: serde::Serialize>(
         &self,
         request: &T,
-    ) -> Result<crate::typesafe::SystemOneResult, InferenceError> {
+    ) -> Result<crate::SystemOneResult, InferenceError> {
         self.systemone_create_with_headers(request, HeaderMap::new())
             .await
     }
@@ -532,7 +547,7 @@ impl InferenceClient {
         &self,
         request: &T,
         headers: HeaderMap,
-    ) -> Result<crate::typesafe::SystemOneResult, InferenceError> {
+    ) -> Result<crate::SystemOneResult, InferenceError> {
         let body = self.system_one_body(request)?;
         let value: Value = serde_json::from_slice(&body)
             .map_err(|_| input("systemone", "expected JSON object"))?;
@@ -543,8 +558,15 @@ impl InferenceClient {
             .get("model")
             .and_then(Value::as_str)
             .ok_or_else(|| input("model", "missing model"))?;
-        let (data, decision_id) = self.send_system_one(model, body, headers, None).await?;
-        Ok(crate::typesafe::SystemOneResult { data, decision_id })
+        let (data, decision_id) = self
+            .send_system_one(
+                model,
+                body,
+                headers,
+                crate::legacy_systemone::decode_response,
+            )
+            .await?;
+        Ok(crate::legacy_systemone::SystemOneResult { data, decision_id })
     }
 
     fn system_one_body(&self, request: &impl serde::Serialize) -> Result<Vec<u8>, ApiError> {
@@ -555,20 +577,17 @@ impl InferenceClient {
         serde_json::to_vec(request).map_err(|_| input("systemone", "expected JSON request"))
     }
 
-    async fn send_system_one(
+    async fn send_system_one<T>(
         &self,
         model: &str,
         body: Vec<u8>,
         headers: HeaderMap,
-        questions: Option<&BTreeMap<String, SystemOneQuestion>>,
-    ) -> Result<(crate::typesafe::SystemOneResponse, String), InferenceError> {
+        decode: impl FnOnce(&[u8]) -> Result<T, ApiError>,
+    ) -> Result<(T, String), InferenceError> {
         let generation = self.inner.state.lock().await.response_generation;
         let options = &self.inner.options;
         if model.is_empty() {
             return Err(input("model", "missing model").into());
-        }
-        if questions.is_some_and(BTreeMap::is_empty) {
-            return Err(input("systemone.questions", "expected named questions").into());
         }
         let mut owned = options.headers.clone();
         owned.extend(headers);
@@ -655,23 +674,7 @@ impl InferenceClient {
         })? {
             bytes.extend_from_slice(&chunk);
         }
-        let data = crate::systemone::decode_response(&bytes)?;
-        if let Some(questions) = questions {
-            for (name, question) in questions {
-                if !data
-                    .answers
-                    .get(name)
-                    .is_some_and(|answer| answer.matches(question))
-                {
-                    return Err(ApiError::InvalidResponse {
-                        path: "systemone.answers".into(),
-                        expected: "an answer of the requested type for each question".into(),
-                        actual: "missing or mismatched answer".into(),
-                    }
-                    .into());
-                }
-            }
-        }
+        let data = decode(&bytes)?;
         self.register(
             decision_id.clone(),
             body,
