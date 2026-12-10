@@ -5,12 +5,7 @@ import typesafe_sdk
 from nearai_inference_sdk import ant, openai, typesafe
 
 
-def test_namespaces_reexport_the_public_provider_apis():
-    for namespace, upstream in (
-        (openai, upstream_openai),
-        (ant, anthropic),
-        (typesafe, typesafe_sdk),
-    ):
-        for name in upstream.__all__:
-            assert name in namespace.__all__
-            assert getattr(namespace, name) is getattr(upstream, name)
+def test_provider_names_resolve_to_the_official_modules():
+    assert openai is upstream_openai
+    assert ant is anthropic
+    assert typesafe is typesafe_sdk

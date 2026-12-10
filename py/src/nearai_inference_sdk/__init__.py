@@ -1,6 +1,9 @@
 """Verification helpers for NEAR AI Cloud attestations and signatures."""
 
-from . import ant, openai, typesafe
+import anthropic as ant
+import openai
+import typesafe_sdk as typesafe
+
 from .core.attestation_direct import (
     verify_direct_model_attestation,
     verify_direct_model_attestations,

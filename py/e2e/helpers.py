@@ -5,7 +5,8 @@ import json
 import os
 from collections.abc import Awaitable, Callable
 
-from nearai_inference_sdk import ApiError, SigningIdentity, typesafe
+from nearai_inference_sdk import ApiError, SigningIdentity
+from nearai_inference_sdk.types.systemone import SystemOneParams
 
 
 def same_signer(left: SigningIdentity, right: SigningIdentity) -> bool:
@@ -57,7 +58,7 @@ async def retry_receipt[T](lookup: Callable[[], Awaitable[T]]) -> T:
     return await lookup()
 
 
-def decision_request() -> typesafe.SystemOneParams:
+def decision_request() -> SystemOneParams:
     return {
         'model': selected_models('systemone', 'external')[0],
         'state': {'message': 'I was charged twice for my subscription. Please help.'},

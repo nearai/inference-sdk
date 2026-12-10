@@ -17,6 +17,7 @@ from nearai_inference_sdk import (
     VerificationError,
     typesafe,
 )
+from nearai_inference_sdk.types.systemone import SystemOneDecision
 
 from .support.gateway import MESSAGES, MODEL
 from .support.systemone import (
@@ -695,7 +696,7 @@ async def test_system_one_preserves_null_and_zero_token_counts(monkeypatch):
 
 
 async def test_native_custom_response_model_keeps_the_decision_id(monkeypatch):
-    class Decision(typesafe.SystemOneDecision):
+    class Decision(SystemOneDecision):
         action: upstream.ChoiceAnswer
 
     gateway = DecisionGateway()
@@ -710,7 +711,7 @@ async def test_native_custom_response_model_keeps_the_decision_id(monkeypatch):
 
 @pytest.mark.parametrize('model', ['default', 'official', 'custom'])
 async def test_optional_box_confidence_preserves_original_receipt(monkeypatch, model):
-    class Decision(typesafe.SystemOneDecision):
+    class Decision(SystemOneDecision):
         region: upstream.BoxAnswer
 
     gateway = DecisionGateway()

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 from nearai_inference_sdk import InferenceClient, typesafe
+from nearai_inference_sdk.types.systemone import SystemOneParams
 
 
 async def main() -> None:
@@ -16,7 +17,7 @@ async def main() -> None:
 
     if signing_algo not in ('ed25519', 'ecdsa'):
         raise ValueError('NEARAI_SIGNING_ALGO must be ed25519 or ecdsa')
-    request: typesafe.SystemOneParams = {
+    request: SystemOneParams = {
         'model': model,
         'state': {'message': 'I was charged twice for my subscription. Please help.'},
         'questions': {

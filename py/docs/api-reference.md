@@ -4,12 +4,19 @@
 
 [Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
-Use `from nearai_inference_sdk import openai, ant, typesafe` to access the
-official packages’ public exports alongside the SDK’s inference types. For
-example, `ant.AsyncAnthropic` is the official async Anthropic client.
-Chat and Responses types are available under `openai.chat` and
-`openai.responses`, Messages types under `ant.types`, and System One inputs
-such as `typesafe.Image` and `typesafe.RetryPolicy` under `typesafe`.
+Import the official provider packages through the SDK to use their original
+types and constructors.
+
+```python
+from nearai_inference_sdk import ant, openai, typesafe
+
+timeout = openai.Timeout(30)
+tool: ant.types.ToolParam = {'name': 'lookup', 'input_schema': {'type': 'object'}}
+retry = typesafe.RetryPolicy(max_retries=1)
+```
+
+Import the SDK’s `SystemOneParams` and `SystemOneDecision` from
+`nearai_inference_sdk.types.systemone`.
 
 ## Client setup
 
@@ -79,7 +86,7 @@ await client.verify_response(decision.decision_id)
 Returns structured answers in `decision.answers`. Use `decision_id` from
 the `X-Generation-Id` response header for verification. Requests use nonstreaming
 JSON with `e2ee` and `ohttp` off. Supply `model`, `state`, and named `noul`,
-`choice`, `score`, or `box` questions. The default `SystemOneDecision` extends the official `SystemOneResponse`. A custom `response_model` is constructed before the client retains the receipt. Use `assets` for images and `extra_headers` for per-call headers. The transport reads only `max_retries` from the TypeSafe `RetryPolicy`. Omit `retry` to use the client limit (default `0`). [Request and answer types](../src/nearai_inference_sdk/typesafe.py) · [System One example](../../examples/example-py/gateway/systemone.py) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
+`choice`, `score`, or `box` questions. The default `SystemOneDecision` extends the official `SystemOneResponse`. A custom `response_model` is constructed before the client retains the receipt. Use `assets` for images and `extra_headers` for per-call headers. The transport reads only `max_retries` from the TypeSafe `RetryPolicy`. Omit `retry` to use the client limit (default `0`). [Request and answer types](../src/nearai_inference_sdk/types/systemone.py) · [System One example](../../examples/example-py/gateway/systemone.py) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
 
 Each question requires `instructions` containing a string, JSON object, or array.
 The official TypeSafe types allow omission. The native client checks this field
