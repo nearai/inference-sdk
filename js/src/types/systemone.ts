@@ -16,5 +16,5 @@ export type SystemOneDecision<
 > = SystemOneResponse<Q> & { readonly decisionId: string };
 
 export type SystemOneRequestOptions = Omit<typesafe.RequestOptions, 'retry'> & {
-  readonly maxRetries?: number;
+  readonly retry?: Partial<Pick<typesafe.RetryPolicy, 'maxRetries'>>;
 };

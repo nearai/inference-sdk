@@ -65,7 +65,10 @@ Creates an Anthropic Message with a Gateway receipt. For streaming, use
 `POST /v1/systemone`
 
 ```ts
-const decision = await client.systemOne({ model, state, questions });
+const decision = await client.systemOne(
+  { model, state, questions },
+  { retry: { maxRetries: 1 } },
+);
 await client.verifyResponse(decision.decisionId);
 ```
 
@@ -73,7 +76,7 @@ Returns structured answers in `decision.answers`. Use `decisionId` from the
 `X-Generation-Id` response header for verification. Requests use nonstreaming
 JSON with `e2ee` and `ohttp` off. The request accepts named `noul`, `choice`,
 `score`, or `box` questions and optional image `assets`. Per-call options accept
-`headers`, `timeout` and `signal`. [Request and answer types](../src/types/systemone.ts) · [System One example](../../examples/example-js/gateway/systemone.ts) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
+`headers`, `timeout`, `signal`, and `retry.maxRetries`. Only the retry count is configurable. Omit it to use the client limit (default `0`). [Request and answer types](../src/types/systemone.ts) · [System One example](../../examples/example-js/gateway/systemone.ts) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
 
 Each question requires `instructions` containing a string, JSON object, or array.
 The official TypeSafe types allow omission. The native client checks this field

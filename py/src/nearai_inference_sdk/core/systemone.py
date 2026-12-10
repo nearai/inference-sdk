@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 @asynccontextmanager
 async def native_system_one_client(
     owner: InferenceClient,
+    max_retries: int | None,
 ) -> AsyncIterator[typesafe.AsyncTypeSafeClient]:
     # Each call owns its pending receipt. The owner shares the verified connections.
     register: Callable[[], None] | None = None
@@ -44,6 +45,7 @@ async def native_system_one_client(
             owner,
             request,
             owner._request_headers(request.headers),
+            max_retries=max_retries,
             validate_decision=True,
         )
         return response
@@ -87,6 +89,7 @@ async def _capture(
     request: httpx.Request,
     request_headers: httpx.Headers,
     *,
+    max_retries: int | None = None,
     validate_decision: bool = False,
 ) -> tuple[httpx.Response, Callable[[], None]]:
     generation = client._response_generation
@@ -163,7 +166,9 @@ async def _capture(
         )
         return await dispatch(session.http_client, attempt, 'systemone')
 
-    response = await retry_inference(client._max_retries.get(), send)
+    response = await retry_inference(
+        client._max_retries.get() if max_retries is None else max_retries, send
+    )
     try:
         if not response.is_success:
             # Do not retain error bodies, which can contain private state.

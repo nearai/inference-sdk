@@ -241,7 +241,9 @@ describe('systemone decisions', () => {
         e2ee: false,
       });
 
-      await expect(client.systemOne(officialRequest)).rejects.toMatchObject({
+      await expect(
+        client.systemOne(officialRequest, { retry: { maxRetries: 2 } }),
+      ).rejects.toMatchObject({
         failure: { code: 'api.invalid_response' },
       });
       await expect(
@@ -254,25 +256,43 @@ describe('systemone decisions', () => {
     },
   );
 
-  test.each([0, 1])(
-    'only the NEAR retry count (%i) controls System One sends',
-    async (maxRetries) => {
+  test.each([
+    [undefined, undefined, 1],
+    [1, undefined, 2],
+    [2, 0, 1],
+    [0, 2, 3],
+  ] as const)(
+    'System One with client limit %s and request limit %s sends %i times',
+    async (clientLimit, requestLimit, sends) => {
       const fixture = decisionGateway({ status: 503 });
       jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
       const client = new InferenceClient({
         ...inferenceClientOptions(fixture.gateway),
         e2ee: false,
+        maxRetries: clientLimit,
       });
+      const options =
+        requestLimit === undefined
+          ? undefined
+          : { retry: { maxRetries: requestLimit } };
       await expect(
-        client.systemOne(officialRequest, {
-          maxRetries,
-          // @ts-expect-error The embedded TypeSafe retry policy stays disabled.
-          retry: { maxRetries: 1 },
-        }),
-      ).rejects.toMatchObject({ status: 503 });
-      expect(fixture.requests).toHaveLength(1 + maxRetries);
+        client.systemOne(officialRequest, options),
+      ).rejects.toMatchObject({
+        status: 503,
+      });
+      expect(fixture.requests).toHaveLength(sends);
     },
   );
+
+  test('rejects unsupported System One retry settings before sending', () => {
+    const fixture = decisionGateway({});
+    const client = new InferenceClient(inferenceClientOptions(fixture.gateway));
+    const retry = { maxRetries: 1, backoffInitialMs: 0 };
+    expect(() => client.systemOne(officialRequest, { retry })).toThrow(
+      'retry.maxRetries',
+    );
+    expect(fixture.requests).toHaveLength(0);
+  });
 
   test('drops stale body headers from native System One requests', async () => {
     const fixture = decisionGateway({});

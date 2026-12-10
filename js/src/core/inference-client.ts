@@ -812,12 +812,12 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     request: SystemOneParams<Q>,
     options?: SystemOneRequestOptions,
   ): typesafe.APIPromise<SystemOneDecision<Q>> {
+    const { retry, ...requestOptions } = options ?? {};
+    if (retry && Object.keys(retry).some((key) => key !== 'maxRetries'))
+      throw new TypeError('System One supports only retry.maxRetries');
     const decision = this.createTypeSafeClient(
-      retryCount(options?.maxRetries ?? this.maxRetries),
-    ).systemOne(request, {
-      ...options,
-      retry: { maxRetries: 0 },
-    });
+      retryCount(retry?.maxRetries ?? this.maxRetries),
+    ).systemOne(request, requestOptions);
     const response = decision.asResponse().catch((error: unknown) => {
       options?.signal?.throwIfAborted();
       if (

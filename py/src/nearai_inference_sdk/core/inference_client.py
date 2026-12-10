@@ -127,6 +127,7 @@ class _GatewayCalls(_ChatCalls):
 
 
 class _SystemOneOptions(TypedDict, total=False):
+    retry: typesafe.RetryPolicy | None
     assets: Mapping[str, typesafe.Asset] | None
     timeout: float | httpx2.Timeout | None
     extra_headers: Mapping[str, str] | None
@@ -872,9 +873,13 @@ class InferenceClient(
 
         For a custom response_model that exposes the receipt ID, subclass SystemOneDecision.
         """
-        # Ignore retry overrides forwarded by dynamically typed callers.
-        options.pop('retry', None)
-        async with native_system_one_client(self) as client:
+        retry = options.pop('retry', None)
+        max_retries = None
+        if retry is not None:
+            max_retries = validate_retries(retry.max_retries)
+            if retry != typesafe.RetryPolicy(max_retries=max_retries):
+                raise ValueError('System One supports only RetryPolicy.max_retries')
+        async with native_system_one_client(self, max_retries) as client:
             return await client.system_one(
                 state,
                 questions,

@@ -186,7 +186,9 @@ async def test_invalid_decision_has_no_receipt(monkeypatch, fault):
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
         with pytest.raises(ApiError) as failed:
-            await client.system_one(**REQUEST)
+            await client.system_one(
+                **REQUEST, retry=typesafe.RetryPolicy(max_retries=2)
+            )
         assert failed.value.failure.code == 'api.invalid_response'
         with pytest.raises(ApiError) as missing:
             await client.verify_response('systemone-1')
@@ -230,20 +232,39 @@ async def test_failed_custom_decision_model_has_no_receipt(monkeypatch):
     assert gateway.signature_requests == 0
 
 
-@pytest.mark.parametrize('max_retries', [0, 1])
-async def test_only_near_retry_count_controls_system_one_sends(
-    monkeypatch, max_retries
+@pytest.mark.parametrize(
+    ('client_options', 'request_options', 'sends'),
+    [
+        ({}, {}, 1),
+        ({'max_retries': 1}, {}, 2),
+        ({'max_retries': 2}, {'retry': typesafe.RetryPolicy(max_retries=0)}, 1),
+        ({'max_retries': 0}, {'retry': typesafe.RetryPolicy(max_retries=2)}, 3),
+    ],
+)
+async def test_system_one_retry_sends(
+    monkeypatch, client_options, request_options, sends
 ):
     gateway = DecisionGateway()
     gateway.response_fault = 'status'
     gateway.install(monkeypatch)
-    async with gateway.client(e2ee=False, max_retries=2) as client:
+    async with gateway.client(e2ee=False, **client_options) as client:
         with pytest.raises(typesafe.TypeSafeInternalServerError) as failed:
-            await client.with_options(max_retries=max_retries).system_one(
-                **REQUEST, retry=typesafe.RetryPolicy(max_retries=1)
-            )
+            await client.system_one(**REQUEST, **request_options)
         assert failed.value.status == 503
-    assert len(gateway.requests) == 1 + max_retries
+    assert len(gateway.requests) == sends
+
+
+async def test_system_one_rejects_unsupported_retry_settings_before_sending(
+    monkeypatch,
+):
+    gateway = DecisionGateway()
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        with pytest.raises(ValueError, match='RetryPolicy.max_retries'):
+            await client.system_one(
+                **REQUEST, retry=typesafe.RetryPolicy(backoff_initial=0)
+            )
+    assert gateway.requests == []
 
 
 async def test_clear_response_cache_allows_reusing_decision_id(monkeypatch):
