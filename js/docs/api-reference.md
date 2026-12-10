@@ -4,6 +4,11 @@
 
 [Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
+Import request types from the SDK subpaths. Use `@nearai/inference-sdk/openai`
+for Chat Completions and its `responses` namespace for Responses, and
+`@nearai/inference-sdk/ant` for Messages. System One request types and image
+constructors are available from `@nearai/inference-sdk/typesafe`.
+
 ## Client setup
 
 ```ts

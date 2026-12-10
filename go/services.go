@@ -1,5 +1,7 @@
 package nearai
 
+//go:generate go run ./scripts/gen-request-aliases.go
+
 import (
 	"context"
 	"net/http"

@@ -4,6 +4,11 @@
 
 [Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
+Use `from nearai_inference_sdk import openai, ant, typesafe` for request
+parameters. Chat and Responses types are available under `openai.chat` and
+`openai.responses`, Messages types under `ant.types`, and System One inputs
+such as `typesafe.Image` and `typesafe.RetryPolicy` under `typesafe`.
+
 ## Client setup
 
 ```python
@@ -65,9 +70,9 @@ Creates an Anthropic Message with a Gateway receipt. For streaming, use
 `POST /v1/systemone`
 
 ```python
-from typesafe_sdk import RetryPolicy
+from nearai_inference_sdk import typesafe
 
-decision = await client.system_one(**request, retry=RetryPolicy(max_retries=1))
+decision = await client.system_one(**request, retry=typesafe.RetryPolicy(max_retries=1))
 await client.verify_response(decision.decision_id)
 ```
 

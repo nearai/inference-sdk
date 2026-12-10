@@ -85,3 +85,25 @@ pub use ohttp::{create_ohttp_client, verify_ohttp_key_config, OhttpClient};
 
 mod systemone;
 pub use systemone::*;
+
+/// Chat Completions and Responses request types.
+pub mod openai {
+    pub use crate::{CreateChatCompletionParams, CreateResponseParams};
+    pub use serde_json::{json, Map, Number, Value};
+}
+
+/// Messages request types.
+pub mod ant {
+    pub use crate::CreateMessageParams;
+    pub use serde_json::{json, Map, Number, Value};
+}
+
+/// System One request types.
+pub mod typesafe {
+    pub use crate::systemone::{
+        SystemOneContent, SystemOneImageAsset, SystemOneImageAssetType, SystemOneImageFormat,
+        SystemOneNoulCriteria, SystemOneParams, SystemOneQuestion,
+    };
+    pub use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+    pub use serde_json::{json, Map, Number, Value};
+}

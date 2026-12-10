@@ -5,7 +5,7 @@ import json
 
 import httpx
 import pytest
-import typesafe_sdk as typesafe
+import typesafe_sdk as upstream
 from pydantic import BaseModel
 
 from nearai_inference_sdk import (
@@ -16,6 +16,7 @@ from nearai_inference_sdk import (
     ModelVerificationOptions,
     SystemOneDecision,
     VerificationError,
+    typesafe,
 )
 
 from .support.gateway import MESSAGES, MODEL
@@ -223,7 +224,7 @@ async def test_failed_custom_decision_model_has_no_receipt(monkeypatch):
     gateway = DecisionGateway()
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
-        with pytest.raises(typesafe.TypeSafeAPIResponseValidationError):
+        with pytest.raises(upstream.TypeSafeAPIResponseValidationError):
             await client.system_one(**REQUEST, response_model=CustomDecision)
         with pytest.raises(ApiError) as missing:
             await client.verify_response('systemone-1')
@@ -249,7 +250,7 @@ async def test_system_one_retry_sends(
     gateway.response_fault = 'status'
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False, **client_options) as client:
-        with pytest.raises(typesafe.TypeSafeInternalServerError) as failed:
+        with pytest.raises(upstream.TypeSafeInternalServerError) as failed:
             await client.system_one(**REQUEST, **request_options)
         assert failed.value.status == 503
     assert len(gateway.requests) == sends
@@ -435,7 +436,7 @@ async def test_response_cleanup_preserves_the_primary_error(monkeypatch, fault, 
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
         if fault == 'status':
-            with pytest.raises(typesafe.TypeSafeInternalServerError) as raised:
+            with pytest.raises(upstream.TypeSafeInternalServerError) as raised:
                 await client.system_one(**REQUEST)
             assert raised.value.status == 503
         else:
@@ -696,7 +697,7 @@ async def test_system_one_preserves_null_and_zero_token_counts(monkeypatch):
 
 async def test_native_custom_response_model_keeps_the_decision_id(monkeypatch):
     class Decision(SystemOneDecision):
-        action: typesafe.ChoiceAnswer
+        action: upstream.ChoiceAnswer
 
     gateway = DecisionGateway()
     gateway.install(monkeypatch)
@@ -711,7 +712,7 @@ async def test_native_custom_response_model_keeps_the_decision_id(monkeypatch):
 @pytest.mark.parametrize('model', ['default', 'official', 'custom'])
 async def test_optional_box_confidence_preserves_original_receipt(monkeypatch, model):
     class Decision(SystemOneDecision):
-        region: typesafe.BoxAnswer
+        region: upstream.BoxAnswer
 
     gateway = DecisionGateway()
     gateway.answers = {'region': {'type': 'box', 'box': BOX_BOUNDS}}
@@ -723,7 +724,7 @@ async def test_optional_box_confidence_preserves_original_receipt(monkeypatch, m
             questions={'region': typesafe.Box(instructions='Locate the object')},
             response_model={
                 'default': None,
-                'official': typesafe.SystemOneResponse,
+                'official': upstream.SystemOneResponse,
                 'custom': Decision,
             }[model],
         )

@@ -7,13 +7,16 @@
 ## Client setup
 
 The root package provides the client and the request, response, and stream types.
-Use the `openai` and `ant` subpackages to construct common request fields.
+Use the `openai` subpackage for Chat Completions and Responses fields, including
+tool definitions. Use `ant` for Messages fields and `typesafe` for System One
+questions and image assets.
 
 ```go
 import (
     nearai "github.com/nearai/inference-sdk/go"
     "github.com/nearai/inference-sdk/go/openai"
     "github.com/nearai/inference-sdk/go/ant"
+    "github.com/nearai/inference-sdk/go/typesafe"
 )
 ```
 
@@ -84,11 +87,11 @@ and `max_tokens`, then verify the returned message `id`. For streaming, call `Me
 `POST /v1/systemone`
 
 ```go
-request := nearai.SystemOneParams{
+request := typesafe.SystemOneParams{
     Model: model, State: "I was charged twice.",
-    Questions: nearai.SystemOneQuestions{"team": nearai.SystemOneChoiceQuestion{
+    Questions: typesafe.SystemOneQuestions{"team": typesafe.SystemOneChoiceQuestion{
         Instructions: "Which team should handle this?",
-        Criteria: map[string]nearai.SystemOneContent{"billing": nil, "support": nil},
+        Criteria: map[string]typesafe.SystemOneContent{"billing": nil, "support": nil},
     }},
 }
 result, err := client.SystemOne(ctx, request)

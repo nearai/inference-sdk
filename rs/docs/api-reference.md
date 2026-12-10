@@ -4,6 +4,10 @@
 
 [Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
+The `openai` and `ant` modules expose the JSON request types and the `json!`
+macro for Chat Completions, Responses, and Messages. Use the `typesafe` module
+for System One request, question, and image types.
+
 ## Client setup
 
 ```rust

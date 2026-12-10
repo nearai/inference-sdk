@@ -8,9 +8,6 @@ import (
 )
 
 type Model = upstream.Model
-type MessageParam = upstream.MessageParam
-type ContentBlockParamUnion = upstream.ContentBlockParamUnion
-type TextBlockParam = upstream.TextBlockParam
 type Opt[T comparable] = param.Opt[T]
 type RequestOption = option.RequestOption
 

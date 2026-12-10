@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import type { SystemOneParams } from '@nearai/inference-sdk';
 import { InferenceClient } from '@nearai/inference-sdk/node';
+import { image } from '@nearai/inference-sdk/typesafe';
 
 async function main(): Promise<void> {
   const apiKey = process.env.NEARAI_API_KEY;
@@ -50,15 +51,10 @@ async function main(): Promise<void> {
     },
   };
   if (imagePath) {
-    const imageBase64 = (await readFile(imagePath)).toString('base64');
     request = {
       model,
-      state: {
-        photo: {
-          type: 'image_url',
-          image_url: { url: `data:image/png;base64,${imageBase64}` },
-        },
-      },
+      state: { photo: '<photo>' },
+      assets: { '<photo>': image(await readFile(imagePath)) },
       questions: {
         region: { type: 'box', instructions: 'the main object in `photo`' },
       },

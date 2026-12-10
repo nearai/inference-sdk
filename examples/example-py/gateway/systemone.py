@@ -2,10 +2,9 @@
 
 import asyncio
 import os
-from base64 import b64encode
 from pathlib import Path
 
-from nearai_inference_sdk import InferenceClient, SystemOneParams
+from nearai_inference_sdk import InferenceClient, SystemOneParams, typesafe
 
 
 async def main() -> None:
@@ -38,15 +37,10 @@ async def main() -> None:
         },
     }
     if image_path:
-        image_base64 = b64encode(Path(image_path).read_bytes()).decode('ascii')
         request = {
             'model': model,
-            'state': {
-                'photo': {
-                    'type': 'image_url',
-                    'image_url': {'url': f'data:image/png;base64,{image_base64}'},
-                },
-            },
+            'state': {'photo': '<photo>'},
+            'assets': {'<photo>': typesafe.Image(Path(image_path))},
             'questions': {
                 'region': {'type': 'box', 'instructions': 'the main object in `photo`'},
             },

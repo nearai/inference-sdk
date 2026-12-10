@@ -5,14 +5,10 @@ import (
 	upstream "github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/packages/param"
-	"github.com/openai/openai-go/v3/responses"
 )
 
-type ChatCompletionMessageParamUnion = upstream.ChatCompletionMessageParamUnion
-type ChatCompletionContentPartUnionParam = upstream.ChatCompletionContentPartUnionParam
-type ChatCompletionContentPartTextParam = upstream.ChatCompletionContentPartTextParam
-type ChatCompletionAssistantMessageParamContentArrayOfContentPartUnion = upstream.ChatCompletionAssistantMessageParamContentArrayOfContentPartUnion
-type ResponseNewParamsInputUnion = responses.ResponseNewParamsInputUnion
+type ChatModel = upstream.ChatModel
+type ResponsesModel = upstream.ResponsesModel
 type Opt[T comparable] = param.Opt[T]
 type RequestOption = option.RequestOption
 
