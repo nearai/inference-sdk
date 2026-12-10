@@ -10,9 +10,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -88,6 +90,66 @@ func TestSelectedModels(t *testing.T) {
 		}
 	}
 }
+
+// Replay only a rejected Chat request, before reading any completion chunks.
+func sendChat(client *http.Client, request *http.Request) (*http.Response, error) {
+	response, err := client.Do(request)
+	if err != nil || (response.StatusCode != 500 && response.StatusCode != 503) {
+		return response, err
+	}
+	response.Body.Close()
+	ctx := request.Context()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(time.Second):
+	}
+	next := request.Clone(ctx)
+	next.Body, err = request.GetBody()
+	if err != nil {
+		return nil, err
+	}
+	return client.Do(next)
+}
+
+func TestChatServerErrorRetry(t *testing.T) {
+	for name, statuses := range map[string][]int{
+		"recovers":           {500, 200},
+		"stops after retry":  {503, 503},
+		"other server error": {502},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var attempts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil || string(body) != "chat" {
+					t.Error("request body was not preserved")
+				}
+				index := int(attempts.Add(1)) - 1
+				if index >= len(statuses) {
+					t.Error("unexpected retry")
+					w.WriteHeader(400)
+					return
+				}
+				w.WriteHeader(statuses[index])
+			}))
+			defer server.Close()
+			req, err := http.NewRequest(http.MethodPost, server.URL, strings.NewReader("chat"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := sendChat(server.Client(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response.Body.Close()
+			if int(attempts.Load()) != len(statuses) || response.StatusCode != statuses[len(statuses)-1] {
+				t.Fatalf("got %d attempts, status %d", attempts.Load(), response.StatusCode)
+			}
+		})
+	}
+}
+
 func chatRequest(ctx context.Context, base, key string, m liveModel, stream bool) (*http.Request, []byte, error) {
 	body, err := json.Marshal(map[string]any{
 		"model":                 m.ID,
@@ -293,7 +355,7 @@ func standalone(t *testing.T, algo nearai.SigningAlgo) {
 				if selected != nil {
 					r.Header.Set("X-Model-Pub-Key", selected.SigningPublicKey)
 				}
-				res, err := client.Do(r)
+				res, err := sendChat(client, r)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -395,7 +457,7 @@ func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool, ve
 				if err != nil {
 					t.Fatal(err)
 				}
-				res, err := client.HTTPClient().Do(r)
+				res, err := sendChat(client.HTTPClient(), r)
 				if err != nil {
 					t.Fatal(err)
 				}

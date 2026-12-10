@@ -178,7 +178,16 @@ async fn verify_chat(signing_algo: SigningAlgo, model: &LiveModel) -> Result<(),
                 attestation.signing_public_key.as_ref().unwrap(),
             );
         }
-        let response = request.send().await?;
+        let mut response = request
+            .try_clone()
+            .expect("buffered Chat body")
+            .send()
+            .await?;
+        if matches!(response.status().as_u16(), 500 | 503) {
+            drop(response);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            response = request.send().await?;
+        }
         assert!(
             response.status().is_success(),
             "Chat returned HTTP {}",

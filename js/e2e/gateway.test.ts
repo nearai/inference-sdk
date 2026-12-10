@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import * as openai from 'openai';
 import { InferenceClient as GenericInferenceClient } from '../dist/index.js';
 import type {
@@ -26,6 +27,20 @@ import {
   sameSigner,
   selectedModels,
 } from './helpers.ts';
+
+async function retryChat<T>(send: () => Promise<T>): Promise<T> {
+  try {
+    return await send();
+  } catch (error) {
+    if (
+      !(error instanceof openai.APIError) ||
+      (error.status !== 500 && error.status !== 503)
+    )
+      throw error;
+  }
+  await delay(1000);
+  return send();
+}
 
 type LiveModel = {
   id: string;
@@ -177,10 +192,12 @@ for (const model of MODELS.filter(({ provider }) => provider !== 'near')) {
           }).chat
         : inferenceClient.chat;
       if (model.provider === 'chutes') {
-        const completion = await chat.completions.create({
-          ...CHAT_REQUEST,
-          model: model.id,
-        });
+        const completion = await retryChat(() =>
+          chat.completions.create({
+            ...CHAT_REQUEST,
+            model: model.id,
+          }),
+        );
         assert.ok(completion.id);
         assert.equal(completion.choices[0]?.finish_reason, 'stop');
         assert.ok(completion.choices[0]?.message.content?.trim());
@@ -240,7 +257,7 @@ async function verifyClientCompletions({
   expectedSignatureKind,
 }: VerifyClientCompletionsParams): Promise<void> {
   const request = { ...CHAT_REQUEST, model };
-  const completion = await chat.completions.create(request);
+  const completion = await retryChat(() => chat.completions.create(request));
   assert.ok(completion.id);
   assert.equal(completion.choices[0]?.finish_reason, 'stop');
   assert.ok(completion.choices[0]?.message.content?.trim());
@@ -253,7 +270,9 @@ async function verifyClientCompletions({
     assert.equal(verified.signature.kind, expectedSignatureKind);
   }
 
-  const stream = await chat.completions.create({ ...request, stream: true });
+  const stream = await retryChat(() =>
+    chat.completions.create({ ...request, stream: true }),
+  );
   let completionId: string | undefined;
   let content = '';
   let finishReason: string | undefined;
@@ -363,9 +382,8 @@ for (const selectedModel of MODELS) {
         const requestBody = new TextEncoder().encode(
           JSON.stringify({ ...CHAT_REQUEST, model: selectedModel.id, stream }),
         );
-        const response = await pinnedTlsFetch(
-          new URL('chat/completions', BASE_URL),
-          {
+        const sendChat = () =>
+          pinnedTlsFetch(new URL('chat/completions', BASE_URL), {
             method: 'POST',
             headers: {
               Authorization: `Bearer ${API_KEY}`,
@@ -377,8 +395,13 @@ for (const selectedModel of MODELS) {
               }),
             },
             body: requestBody,
-          },
-        );
+          });
+        let response = await sendChat();
+        if (response.status === 500 || response.status === 503) {
+          await response.body?.cancel();
+          await delay(1000);
+          response = await sendChat();
+        }
         assert.equal(response.status, 200, 'Chat request must succeed');
         const responseBody = new Uint8Array(await response.arrayBuffer());
         const id = readCompletionId({ responseBody, stream });

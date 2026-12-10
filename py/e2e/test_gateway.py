@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+from collections.abc import Awaitable, Callable
 
+import httpx
 import openai.resources.chat
 import pytest
 
@@ -133,6 +135,16 @@ async def test_inference_client_verifies_gateway_only_receipts(
                 assert verified.signature_kind == 'gateway'
 
 
+async def retry_chat[T](send: Callable[[], Awaitable[T]]) -> T:
+    try:
+        return await send()
+    except (openai.APIStatusError, httpx.HTTPStatusError) as error:
+        if error.response.status_code not in (500, 503):
+            raise
+    await asyncio.sleep(1)
+    return await send()
+
+
 async def verify_client_chat(
     inference_client: InferenceClient,
     chat: openai.resources.chat.AsyncChat,
@@ -142,11 +154,13 @@ async def verify_client_chat(
     *,
     preflight: AttestationVerificationResult,
 ) -> VerifiedCompletionResult:
-    response = await chat.completions.create(
-        model=model,
-        messages=[{'role': 'user', 'content': 'Reply with the single word OK.'}],
-        max_completion_tokens=1024,
-        stream=stream,
+    response = await retry_chat(
+        lambda: chat.completions.create(
+            model=model,
+            messages=[{'role': 'user', 'content': 'Reply with the single word OK.'}],
+            max_completion_tokens=1024,
+            stream=stream,
+        )
     )
     if stream:
         completion_id = None
@@ -295,9 +309,14 @@ async def verify_chat(
         }
         if selected_attestation is not None:
             headers['X-Model-Pub-Key'] = selected_attestation.signing_public_key
-        response = await pinned_tls_client.post(
-            base_url + 'chat/completions', content=request_body, headers=headers
-        )
+
+        async def send_chat() -> httpx.Response:
+            response = await pinned_tls_client.post(
+                base_url + 'chat/completions', content=request_body, headers=headers
+            )
+            return response.raise_for_status()
+
+        response = await retry_chat(send_chat)
         assert response.status_code == 200, f'Chat returned HTTP {response.status_code}'
         response_body = response.content
 

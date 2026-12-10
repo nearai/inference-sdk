@@ -76,6 +76,10 @@ A failed configuration or SDK job sends the failed job names and a workflow run 
 
 ## Coverage
 
+Gateway Chat tests retry an HTTP 500 or 503 once after one second. A second
+failure fails the test. Once a successful response starts, the tests consume
+and validate it without replaying the request.
+
 All SDKs and both environments use the fixed mainstream models in
 [`models.json`](models.json). **To replace a model, edit its `id` in that file.**
 Each model is listed once, with its `provider` (`near`, `chutes`, or `external`)

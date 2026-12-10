@@ -83,6 +83,21 @@ async fn verify_models(
     Ok(())
 }
 
+async fn retry_chat<T, F: std::future::Future<Output = Result<T, InferenceError>>>(
+    mut send: impl FnMut() -> F,
+) -> Result<T, InferenceError> {
+    match send().await {
+        Err(InferenceError::Api(nearai_inference_sdk::ApiError::HttpStatus {
+            status: 500 | 503,
+            ..
+        })) => {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            send().await
+        }
+        result => result,
+    }
+}
+
 async fn verify_chat(
     model: &LiveModel,
     e2ee: bool,
@@ -120,14 +135,15 @@ async fn verify_chat(
         });
         let id = if stream {
             chat_chunks_id(
-                client
-                    .create_chat_completion_stream(body)
+                retry_chat(|| client.create_chat_completion_stream(body.clone()))
                     .await?
                     .try_collect()
                     .await?,
             )?
         } else {
-            checked_completion_id(&client.create_chat_completion(body).await?)?
+            checked_completion_id(
+                &retry_chat(|| client.create_chat_completion(body.clone())).await?,
+            )?
         };
         let receipt = verify_receipt_with_retry(&client, &id).await?;
 
