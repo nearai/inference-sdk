@@ -1,4 +1,7 @@
 use super::fixture::{body, setup, systemone_request, Fixture};
+use nearai_inference_sdk::typesafe::{
+    SystemOneAnswer, SystemOneParams, SystemOneQuestion, SystemOneResponse,
+};
 use nearai_inference_sdk::*;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;

@@ -27,3 +27,11 @@ export type {
   SystemOneRequest,
   TextWithAssets,
 } from '@typesafe-ai/sdk';
+
+export type * from './types/systemone.js';
+export type {
+  InferenceSystemOne,
+  SystemOneImageAsset,
+  SystemOneRequest as LegacySystemOneRequest,
+  SystemOneResult,
+} from './types/legacy-systemone.js';

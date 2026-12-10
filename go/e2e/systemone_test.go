@@ -8,6 +8,7 @@ import (
 	"time"
 
 	nearai "github.com/nearai/inference-sdk/go"
+	"github.com/nearai/inference-sdk/go/typesafe"
 )
 
 func TestSystemOne(t *testing.T) {
@@ -36,35 +37,35 @@ func TestSystemOne(t *testing.T) {
 			if receipt.ID != result.DecisionID || receipt.SignatureKind != "gateway" || receipt.Signature.Signer.SigningAlgo != algo || receipt.Attestation == nil || receipt.Attestation.SPKIFingerprint == "" {
 				t.Fatal("expected TLS-bound Gateway receipt")
 			}
-			team, ok := result.Answers["team"].(nearai.SystemOneChoiceAnswer)
+			team, ok := result.Answers["team"].(typesafe.SystemOneChoiceAnswer)
 			if result.Model == "" || !ok || (team.Choice != "billing" && team.Choice != "support") {
 				t.Fatal("incomplete choice answer")
 			}
-			if _, ok := result.Answers["billing"].(nearai.SystemOneNoulAnswer); !ok {
+			if _, ok := result.Answers["billing"].(typesafe.SystemOneNoulAnswer); !ok {
 				t.Fatal("missing billing answer")
 			}
-			if _, ok := result.Answers["urgency"].(nearai.SystemOneScoreAnswer); !ok {
+			if _, ok := result.Answers["urgency"].(typesafe.SystemOneScoreAnswer); !ok {
 				t.Fatal("missing urgency answer")
 			}
 		})
 	}
 }
 
-func systemOneRequest(model string) nearai.SystemOneParams {
-	return nearai.SystemOneParams{
+func systemOneRequest(model string) typesafe.SystemOneParams {
+	return typesafe.SystemOneParams{
 		Model: model,
 		State: map[string]string{"message": "I was charged twice for my subscription. Please help."},
-		Questions: nearai.SystemOneQuestions{
-			"billing": nearai.SystemOneNoulQuestion{Instructions: "Is this about billing?"},
-			"team": nearai.SystemOneChoiceQuestion{
+		Questions: typesafe.SystemOneQuestions{
+			"billing": typesafe.SystemOneNoulQuestion{Instructions: "Is this about billing?"},
+			"team": typesafe.SystemOneChoiceQuestion{
 				Instructions: "Which team should handle this?",
-				Criteria: map[string]nearai.SystemOneContent{
+				Criteria: map[string]typesafe.SystemOneContent{
 					"billing": "Payments and subscriptions", "support": "Technical issues",
 				},
 			},
-			"urgency": nearai.SystemOneScoreQuestion{
+			"urgency": typesafe.SystemOneScoreQuestion{
 				Instructions: "How urgent is this request?",
-				Criteria:     []nearai.SystemOneContent{"Routine", "Needs prompt attention", "Critical"},
+				Criteria:     []typesafe.SystemOneContent{"Routine", "Needs prompt attention", "Critical"},
 			},
 		},
 	}

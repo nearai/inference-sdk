@@ -22,6 +22,20 @@ from typesafe_sdk import (
     ScoreModel,
 )
 
+from .types.legacy_systemone import (
+    SystemOneImageAsset,
+    SystemOneRequest,
+    SystemOneResult,
+)
+from .types.systemone import (
+    SystemOneAnswer,
+    SystemOneBoxCoordinates,
+    SystemOneDecision,
+    SystemOneParams,
+    SystemOneQuestion,
+    SystemOneResponse,
+)
+
 __all__ = [
     'Asset',
     'Box',
@@ -41,5 +55,14 @@ __all__ = [
     'RetryPolicy',
     'Score',
     'ScoreModel',
+    'SystemOneAnswer',
+    'SystemOneBoxCoordinates',
+    'SystemOneDecision',
+    'SystemOneImageAsset',
+    'SystemOneParams',
+    'SystemOneQuestion',
+    'SystemOneRequest',
+    'SystemOneResponse',
+    'SystemOneResult',
     'Timeout',
 ]

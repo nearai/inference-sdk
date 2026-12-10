@@ -6,7 +6,7 @@
 
 ## Client setup
 
-The root package provides the client and the request, response, and stream types.
+Import the client from the root package and inference types from their provider packages.
 Use the `openai` subpackage for Chat Completions and Responses fields, including
 tool definitions. Use `ant` for Messages fields and `typesafe` for System One
 questions and image assets.
@@ -33,15 +33,15 @@ defer client.Close()
 Use `client.HTTPClient()` as the transport for an external SDK.
 `client.BaseURL()` returns the configured API root. Close streamed response bodies when finished.
 
-`NewStreaming` returns `nearai.ChatCompletionsStream`, `nearai.ResponsesStream`,
-or `nearai.MessagesStream` according to the endpoint.
+`NewStreaming` returns `openai.ChatCompletionsStream`, `openai.ResponsesStream`,
+or `ant.MessagesStream` according to the endpoint.
 
 ## Chat Completions
 
 `POST /v1/chat/completions`
 
 ```go
-params := nearai.ChatCompletionsNewParams{
+params := openai.ChatCompletionsNewParams{
     Model: model, Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Hello")},
 }
 result, err := client.Chat.Completions.New(ctx, params)
@@ -56,7 +56,7 @@ completion chunk. [Chat example](../../examples/example-go/gateway/chat-completi
 `POST /v1/responses`
 
 ```go
-params := nearai.ResponsesNewParams{Model: model, Input: openai.TextInput("Hello")}
+params := openai.ResponsesNewParams{Model: model, Input: openai.TextInput("Hello")}
 result, err := client.Responses.New(ctx, params)
 ```
 
@@ -70,7 +70,7 @@ Creates a stateless OpenAI Response with a Gateway receipt. Send `model` and
 `POST /v1/messages`
 
 ```go
-params := nearai.MessagesNewParams{
+params := ant.MessagesNewParams{
     Model: model, MaxTokens: 128,
     Messages: []ant.MessageParam{ant.NewUserMessage(ant.NewTextBlock("Hello"))},
 }
@@ -97,7 +97,7 @@ request := typesafe.SystemOneParams{
 result, err := client.SystemOne(ctx, request)
 if err != nil { return err }
 if _, err := client.VerifyResponse(ctx, result.DecisionID); err != nil { return err }
-if team, ok := result.Answers["team"].(nearai.SystemOneChoiceAnswer); ok {
+if team, ok := result.Answers["team"].(typesafe.SystemOneChoiceAnswer); ok {
     fmt.Println(team.Choice)
 }
 ```
@@ -107,7 +107,7 @@ from the `X-Generation-Id` response header to `client.VerifyResponse`. Requests
 use nonstreaming JSON with `E2EE` and `OHTTP` off. `SystemOneParams` accepts
 `Model`, `State`, named `noul`, `choice`, `score`, or `box` questions, and optional
 image `Assets`. Use `SystemOneWithHeaders` for per-call headers.
-[Request and answer types](../systemone_types.go) · [System One example](../../examples/example-go/gateway/systemone/main.go)
+[Request and answer types](../typesafe/params.go) · [System One example](../../examples/example-go/gateway/systemone/main.go)
 
 Each question requires `instructions` containing a string, JSON object, or array.
 

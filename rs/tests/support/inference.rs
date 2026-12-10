@@ -4,6 +4,7 @@ use super::support::{model_quote, sha256_hex, APP_COMPOSE};
 use async_trait::async_trait;
 use ed25519_dalek::Signer;
 use futures_util::io::{AsyncReadExt, AsyncWriteExt};
+use nearai_inference_sdk::typesafe::{SystemOneContent, SystemOneParams, SystemOneQuestion};
 use nearai_inference_sdk::*;
 use serde_json::{json, Value};
 use std::{

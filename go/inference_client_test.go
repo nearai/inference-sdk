@@ -22,6 +22,8 @@ import (
 
 	antoption "github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/cloudflare/circl/hpke"
+	"github.com/nearai/inference-sdk/go/ant"
+	"github.com/nearai/inference-sdk/go/openai"
 	"github.com/openai/openai-go/v3/option"
 )
 
@@ -69,13 +71,13 @@ func TestStreamingRetryOptions(t *testing.T) {
 		})
 		client, _ := fakeClient(t, handler, func(o *InferenceOptions) { o.MaxRetries = 1 })
 		ctx := t.Context()
-		resp := client.Responses.NewStreaming(ctx, ResponsesNewParams{},
+		resp := client.Responses.NewStreaming(ctx, openai.ResponsesNewParams{},
 			option.WithRequestBody("application/json", fixtureJSON(t, responseInput(true))), option.WithMaxRetries(n))
 		if resp.Next() || resp.Err() == nil || int(calls.Swap(0)) != 1+n {
 			t.Fatalf("Responses retry limit %d: %v", n, resp.Err())
 		}
 		resp.Close()
-		msg := client.Messages.NewStreaming(ctx, MessagesNewParams{},
+		msg := client.Messages.NewStreaming(ctx, ant.MessagesNewParams{},
 			antoption.WithRequestBody("application/json", fixtureJSON(t, messageInput(true))), antoption.WithMaxRetries(n))
 		if msg.Next() || msg.Err() == nil || int(calls.Load()) != 1+n {
 			t.Fatalf("Messages retry limit %d: %v, sends %d", n, msg.Err(), calls.Load())

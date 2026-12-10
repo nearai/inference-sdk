@@ -4,10 +4,15 @@
 
 [Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
-Import request types from the SDK subpaths. Use `@nearai/inference-sdk/openai`
-for Chat Completions and its `responses` namespace for Responses, and
-`@nearai/inference-sdk/ant` for Messages. System One request types and image
-constructors are available from `@nearai/inference-sdk/typesafe`.
+Import the provider namespaces to name request, response, and stream types.
+
+```ts
+import { openai, ant, typesafe } from '@nearai/inference-sdk';
+
+type ChatRequest = openai.ChatCompletionsCreateParams;
+type MessageStream = ant.MessagesStream;
+type Decision = typesafe.SystemOneDecision;
+```
 
 ## Client setup
 
@@ -22,9 +27,6 @@ Use `@nearai/inference-sdk` in browsers. The browser entry point verifies the Ga
 report without TLS peer binding. For external SDKs, pass `client.fetch` as their
 transport. `client.getBaseUrl()` returns the configured API base URL.
 
-Import request types such as `ChatCompletionsCreateParams`, stream types, and events from the same entry point as `InferenceClient`.
-Use `ChatCompletionsStream`, `ResponsesStream`, or `MessagesStream` to annotate
-the stream returned by the corresponding endpoint.
 
 ## Chat Completions
 

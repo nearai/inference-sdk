@@ -1,4 +1,5 @@
 //! Verified Gateway Chat, shared admission checks, and exact-byte receipts.
+use crate::typesafe::SystemOneQuestion;
 use crate::*;
 use crate::{
     e2ee::{decode_request, decrypt_response_ctx, invalid_response, remove_e2ee_headers},
@@ -493,21 +494,21 @@ impl InferenceClient {
     /// Send a decision request and return its answers and receipt ID.
     pub async fn system_one(
         &self,
-        request: &crate::SystemOneParams,
-    ) -> Result<crate::SystemOneDecision, InferenceError> {
+        request: &crate::typesafe::SystemOneParams,
+    ) -> Result<crate::typesafe::SystemOneDecision, InferenceError> {
         self.system_one_with_headers(request, HeaderMap::new())
             .await
     }
     pub async fn system_one_with_headers(
         &self,
-        request: &crate::SystemOneParams,
+        request: &crate::typesafe::SystemOneParams,
         headers: HeaderMap,
-    ) -> Result<crate::SystemOneDecision, InferenceError> {
+    ) -> Result<crate::typesafe::SystemOneDecision, InferenceError> {
         let body = self.system_one_body(request)?;
         let (data, decision_id) = self
             .send_system_one(&request.model, body, headers, Some(&request.questions))
             .await?;
-        Ok(crate::SystemOneDecision {
+        Ok(crate::typesafe::SystemOneDecision {
             model: data.model,
             answers: data.answers,
             usage: data.usage,
@@ -521,7 +522,7 @@ impl InferenceClient {
     pub async fn systemone_create<T: serde::Serialize>(
         &self,
         request: &T,
-    ) -> Result<crate::SystemOneResult, InferenceError> {
+    ) -> Result<crate::typesafe::SystemOneResult, InferenceError> {
         self.systemone_create_with_headers(request, HeaderMap::new())
             .await
     }
@@ -531,7 +532,7 @@ impl InferenceClient {
         &self,
         request: &T,
         headers: HeaderMap,
-    ) -> Result<crate::SystemOneResult, InferenceError> {
+    ) -> Result<crate::typesafe::SystemOneResult, InferenceError> {
         let body = self.system_one_body(request)?;
         let value: Value = serde_json::from_slice(&body)
             .map_err(|_| input("systemone", "expected JSON object"))?;
@@ -543,7 +544,7 @@ impl InferenceClient {
             .and_then(Value::as_str)
             .ok_or_else(|| input("model", "missing model"))?;
         let (data, decision_id) = self.send_system_one(model, body, headers, None).await?;
-        Ok(crate::SystemOneResult { data, decision_id })
+        Ok(crate::typesafe::SystemOneResult { data, decision_id })
     }
 
     fn system_one_body(&self, request: &impl serde::Serialize) -> Result<Vec<u8>, ApiError> {
@@ -560,7 +561,7 @@ impl InferenceClient {
         body: Vec<u8>,
         headers: HeaderMap,
         questions: Option<&BTreeMap<String, SystemOneQuestion>>,
-    ) -> Result<(crate::SystemOneResponse, String), InferenceError> {
+    ) -> Result<(crate::typesafe::SystemOneResponse, String), InferenceError> {
         let generation = self.inner.state.lock().await.response_generation;
         let options = &self.inner.options;
         if model.is_empty() {

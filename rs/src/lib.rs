@@ -75,35 +75,31 @@ pub use direct::{
     VerifiedDirectModelAttestation,
 };
 pub use inference::{
-    AttestationVerificationResult, ByteStream, ChatCompletionsStream, CreateChatCompletionParams,
-    CreateMessageParams, CreateResponseParams, DeploymentPolicy, GatewayVerificationOptions,
-    InferenceClient, InferenceClientOptions, InferenceResponse, MessagesStream,
-    ModelVerificationOptions, ResponsesStream, VerifiedCompletionAttestation,
-    VerifiedCompletionResult, VerifyOptions,
+    AttestationVerificationResult, ByteStream, DeploymentPolicy, GatewayVerificationOptions,
+    InferenceClient, InferenceClientOptions, InferenceResponse, ModelVerificationOptions,
+    VerifiedCompletionAttestation, VerifiedCompletionResult, VerifyOptions,
 };
 pub use ohttp::{create_ohttp_client, verify_ohttp_key_config, OhttpClient};
 
 mod systemone;
-pub use systemone::*;
 
 /// Chat Completions and Responses request types.
 pub mod openai {
-    pub use crate::{CreateChatCompletionParams, CreateResponseParams};
+    pub use crate::inference::{
+        ChatCompletionsStream, CreateChatCompletionParams, CreateResponseParams, ResponsesStream,
+    };
     pub use serde_json::{json, Map, Number, Value};
 }
 
 /// Messages request types.
 pub mod ant {
-    pub use crate::CreateMessageParams;
+    pub use crate::inference::{CreateMessageParams, MessagesStream};
     pub use serde_json::{json, Map, Number, Value};
 }
 
 /// System One request types.
 pub mod typesafe {
-    pub use crate::systemone::{
-        SystemOneContent, SystemOneImageAsset, SystemOneImageAssetType, SystemOneImageFormat,
-        SystemOneNoulCriteria, SystemOneParams, SystemOneQuestion,
-    };
+    pub use crate::systemone::*;
     pub use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
     pub use serde_json::{json, Map, Number, Value};
 }

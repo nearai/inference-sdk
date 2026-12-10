@@ -61,7 +61,7 @@ func run() error {
 	}
 	defer client.Close()
 
-	completion, err := client.Chat.Completions.New(ctx, nearai.ChatCompletionsNewParams{
+	completion, err := client.Chat.Completions.New(ctx, openai.ChatCompletionsNewParams{
 		Model:    "z-ai/glm-5.3-flash",
 		Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Hello!")},
 	})
@@ -235,7 +235,7 @@ Verify the message `id` for JSON responses. For streams, verify
 `message_start.message.id` after `message_stop`. Messages use Gateway receipts.
 
 ```go
-message, err := client.Messages.New(ctx, nearai.MessagesNewParams{
+message, err := client.Messages.New(ctx, ant.MessagesNewParams{
     Model: "anthropic/claude-haiku-4-5", MaxTokens: 128,
     Messages: []ant.MessageParam{ant.NewUserMessage(ant.NewTextBlock("Hello"))},
 })
@@ -263,7 +263,7 @@ Verify the response `id` for JSON responses. For streams, verify
 `event.response.id` after a terminal event or EOF. Responses use Gateway receipts.
 
 ```go
-response, err := client.Responses.New(ctx, nearai.ResponsesNewParams{
+response, err := client.Responses.New(ctx, openai.ResponsesNewParams{
     Model: "z-ai/glm-5.3-flash", Store: openai.Bool(false),
     Input: openai.TextInput("Reply with the word ok."),
 })

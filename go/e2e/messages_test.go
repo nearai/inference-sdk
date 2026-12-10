@@ -37,7 +37,7 @@ func TestMessagesJSONAndSSE(t *testing.T) {
 			}
 			defer client.Close()
 			for _, stream := range []bool{false, true} {
-				request := nearai.MessagesNewParams{Model: ant.Model(selected[0].ID), MaxTokens: 128,
+				request := ant.MessagesNewParams{Model: ant.Model(selected[0].ID), MaxTokens: 128,
 					Messages: []ant.MessageParam{ant.NewUserMessage(ant.NewTextBlock("Reply with the word OK."))},
 				}
 				id, text := "", ""

@@ -1,5 +1,5 @@
 import type * as v from 'valibot';
-import type { SystemOneResponseSchema } from '../schemas';
+import type { SystemOneResponseSchema } from '../schemas.js';
 
 /**
  * Text or structured JSON passed through to the decision model.
@@ -17,7 +17,7 @@ export type SystemOneImageAsset = {
   readonly data_base64: string;
 };
 
-/** @deprecated Use SystemOneQuestion from the SDK entry point. */
+/** @deprecated Use typesafe.SystemOneQuestion. */
 export type SystemOneQuestion<
   Choices extends Readonly<
     Record<keyof Choices, SystemOneContent | null>
@@ -77,17 +77,17 @@ export type SystemOneRequest<
   readonly assets?: Readonly<Record<string, SystemOneImageAsset>>;
 };
 
-/** @deprecated Use SystemOneResponse from the SDK entry point. */
+/** @deprecated Use typesafe.SystemOneResponse. */
 export type SystemOneResponse = v.InferOutput<typeof SystemOneResponseSchema>;
-/** @deprecated Use SystemOneAnswer from the SDK entry point. */
+/** @deprecated Use typesafe.SystemOneAnswer. */
 export type SystemOneAnswer = SystemOneResponse['answers'][string];
-/** @deprecated Use SystemOneBoxCoordinates from the SDK entry point. */
+/** @deprecated Use typesafe.SystemOneBoxCoordinates. */
 export type SystemOneBoxCoordinates = Extract<
   SystemOneAnswer,
   { type: 'box' }
 >['box'];
 
-/** @deprecated Use SystemOneRequestOptions from the SDK entry point. */
+/** @deprecated Use typesafe.SystemOneRequestOptions. */
 export type SystemOneRequestOptions = {
   readonly maxRetries?: number;
   readonly headers?: HeadersInit;

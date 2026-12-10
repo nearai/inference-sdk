@@ -1,4 +1,4 @@
-use nearai_inference_sdk::{
+use nearai_inference_sdk::typesafe::{
     SystemOneAnswer, SystemOneBoxCoordinates, SystemOneContent, SystemOneNoulCriteria,
     SystemOneParams, SystemOneQuestion, SystemOneResponse,
 };

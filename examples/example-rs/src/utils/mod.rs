@@ -1,5 +1,6 @@
 //! Shared configuration and response handling for the runnable examples.
 use futures_util::{Stream, StreamExt};
+use nearai_inference_sdk::openai::ChatCompletionsStream;
 use nearai_inference_sdk::*;
 use serde_json::{json, Value};
 use std::{

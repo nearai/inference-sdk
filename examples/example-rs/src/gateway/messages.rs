@@ -1,7 +1,8 @@
 use example_rs::utils::*;
 use futures_util::StreamExt;
 use nearai_inference_sdk::ant::json;
-use nearai_inference_sdk::{InferenceClient, InferenceClientOptions, MessagesStream};
+use nearai_inference_sdk::ant::MessagesStream;
+use nearai_inference_sdk::{InferenceClient, InferenceClientOptions};
 use std::io::{self, Write};
 
 async fn display_stream(mut stream: MessagesStream, output: &mut impl Write) -> Result<String> {

@@ -29,7 +29,7 @@ func run() error {
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	request := nearai.ResponsesNewParams{
+	request := openai.ResponsesNewParams{
 		Model:           c.Model,
 		Input:           openai.TextInput("Reply with the word ok."),
 		Store:           openai.Bool(false),

@@ -9,30 +9,17 @@ import (
 
 	ant "github.com/anthropics/anthropic-sdk-go/v2"
 	aoption "github.com/anthropics/anthropic-sdk-go/v2/option"
-	asse "github.com/anthropics/anthropic-sdk-go/v2/packages/ssestream"
+	nearant "github.com/nearai/inference-sdk/go/ant"
+	nearopenai "github.com/nearai/inference-sdk/go/openai"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/packages/ssestream"
 	"github.com/openai/openai-go/v3/responses"
 )
 
-type ChatCompletionsNewParams = openai.ChatCompletionNewParams
-type ChatCompletion = openai.ChatCompletion
-type ChatCompletionChunk = openai.ChatCompletionChunk
-type ChatCompletionsStream = *ssestream.Stream[ChatCompletionChunk]
-type ResponsesNewParams = responses.ResponseNewParams
-type Response = responses.Response
-type ResponseStreamEvent = responses.ResponseStreamEventUnion
-type ResponsesStream = *ssestream.Stream[ResponseStreamEvent]
-type MessagesNewParams = ant.MessageNewParams
-type Message = ant.Message
-type MessageStreamEvent = ant.MessageStreamEventUnion
-type MessagesStream = *asse.Stream[MessageStreamEvent]
-
 type ChatService struct{ Completions ChatCompletionsService }
-type ChatCompletionsService = resource[ChatCompletionsNewParams, ChatCompletion, ChatCompletionsStream, option.RequestOption]
-type ResponsesService = resource[ResponsesNewParams, Response, ResponsesStream, option.RequestOption]
-type MessagesService = resource[MessagesNewParams, Message, MessagesStream, aoption.RequestOption]
+type ChatCompletionsService = resource[nearopenai.ChatCompletionsNewParams, nearopenai.ChatCompletion, nearopenai.ChatCompletionsStream, option.RequestOption]
+type ResponsesService = resource[nearopenai.ResponsesNewParams, nearopenai.Response, nearopenai.ResponsesStream, option.RequestOption]
+type MessagesService = resource[nearant.MessagesNewParams, nearant.Message, nearant.MessagesStream, aoption.RequestOption]
 
 type resource[Params, Result, Stream, Option any] interface {
 	New(context.Context, Params, ...Option) (*Result, error)

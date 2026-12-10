@@ -18,11 +18,11 @@ let client = InferenceClient::new(api_key)?;
 
 Use `InferenceClient::with_options` to configure the client. `base_url()` returns
 the API root. Use the corresponding `create_*_stream` method for streaming.
-It sets the request's `stream` field to `true`. The returned `ChatCompletionsStream`,
-`ResponsesStream`, or `MessagesStream` yields one `Result<serde_json::Value, InferenceError>`
+It sets the request's `stream` field to `true`. The returned `openai::ChatCompletionsStream`,
+`openai::ResponsesStream`, or `ant::MessagesStream` yields one `Result<serde_json::Value, InferenceError>`
 per JSON event. SSE comments, Messages pings, and `[DONE]` are skipped.
 
-`CreateChatCompletionParams`, `CreateResponseParams`, and `CreateMessageParams`
+`openai::CreateChatCompletionParams`, `openai::CreateResponseParams`, and `ant::CreateMessageParams`
 are aliases for `serde_json::Value`. The nonstreaming methods return a JSON value.
 
 ## Chat Completions
@@ -74,6 +74,8 @@ Creates an Anthropic Message with a Gateway receipt. The body takes `model`,
 `POST /v1/systemone`
 
 ```rust
+use nearai_inference_sdk::typesafe::{SystemOneAnswer, SystemOneParams, SystemOneQuestion};
+
 let request = SystemOneParams {
     model, state: "I was charged twice.".into(), assets: None,
     questions: [("team".into(), SystemOneQuestion::Choice {

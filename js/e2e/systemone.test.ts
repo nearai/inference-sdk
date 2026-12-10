@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type * as typesafe from '@typesafe-ai/sdk';
 import { InferenceClient as GenericInferenceClient } from '../dist/index.js';
-import { InferenceClient, type SystemOneDecision } from '../dist/node.js';
+import { InferenceClient, type typesafe } from '../dist/node.js';
 import { requiredEnv, retryReceipt, selectedModels } from './helpers.ts';
 
 const BASE_URL = `${requiredEnv('NEARAI_BASE_URL').replace(/\/+$/, '')}/`;
@@ -76,7 +75,7 @@ test('Generic client verifies Jev decisions without peer TLS binding', {
 });
 
 function assertAnswers(
-  response: SystemOneDecision<typeof REQUEST.questions>,
+  response: typesafe.SystemOneDecision<typeof REQUEST.questions>,
 ): void {
   // The provider may return a dated revision instead of the catalog alias.
   assert.ok(response.model);

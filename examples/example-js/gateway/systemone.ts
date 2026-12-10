@@ -1,7 +1,6 @@
 import { readFile } from 'node:fs/promises';
-import type { SystemOneParams } from '@nearai/inference-sdk';
+import { typesafe } from '@nearai/inference-sdk';
 import { InferenceClient } from '@nearai/inference-sdk/node';
-import { image } from '@nearai/inference-sdk/typesafe';
 
 async function main(): Promise<void> {
   const apiKey = process.env.NEARAI_API_KEY;
@@ -28,7 +27,7 @@ async function main(): Promise<void> {
     e2ee: false,
     ohttp: false,
   });
-  let request: SystemOneParams = {
+  let request: typesafe.SystemOneParams = {
     model,
     state: {
       message: 'I was charged twice for my subscription. Please help.',
@@ -54,7 +53,7 @@ async function main(): Promise<void> {
     request = {
       model,
       state: { photo: '<photo>' },
-      assets: { '<photo>': image(await readFile(imagePath)) },
+      assets: { '<photo>': typesafe.image(await readFile(imagePath)) },
       questions: {
         region: { type: 'box', instructions: 'the main object in `photo`' },
       },

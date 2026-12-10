@@ -4,19 +4,18 @@ import (
 	"encoding/json"
 	"testing"
 
-	nearai "github.com/nearai/inference-sdk/go"
 	"github.com/nearai/inference-sdk/go/ant"
 	"github.com/nearai/inference-sdk/go/openai"
 )
 
 func TestProviderToolParams(t *testing.T) {
-	chat := nearai.ChatCompletionsNewParams{Tools: []openai.ChatCompletionToolUnionParam{{
+	chat := openai.ChatCompletionsNewParams{Tools: []openai.ChatCompletionToolUnionParam{{
 		OfFunction: &openai.ChatCompletionFunctionToolParam{Function: openai.FunctionDefinitionParam{Name: "lookup"}},
 	}}}
-	response := nearai.ResponsesNewParams{Tools: []openai.ToolUnionParam{{
+	response := openai.ResponsesNewParams{Tools: []openai.ToolUnionParam{{
 		OfFunction: &openai.FunctionToolParam{Name: "lookup"},
 	}}}
-	message := nearai.MessagesNewParams{Tools: []ant.ToolUnionParam{{
+	message := ant.MessagesNewParams{Tools: []ant.ToolUnionParam{{
 		OfTool: &ant.ToolParam{Name: "lookup", InputSchema: ant.ToolInputSchemaParam{}},
 	}}}
 	for name, params := range map[string]any{"chat": chat, "responses": response, "messages": message} {

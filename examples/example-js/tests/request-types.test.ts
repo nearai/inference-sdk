@@ -1,18 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type {
-  ChatCompletionsCreateParams,
-  MessagesCreateParams,
-  ResponsesCreateParams,
-  SystemOneParams,
-} from '@nearai/inference-sdk';
-import type * as ant from '@nearai/inference-sdk/ant';
-import type * as openai from '@nearai/inference-sdk/openai';
-import * as typesafe from '@nearai/inference-sdk/typesafe';
+import { type ant, type openai, typesafe } from '@nearai/inference-sdk';
+
+// @ts-expect-error System One request types are exported through typesafe.
+export type FormerRootRequest = import('@nearai/inference-sdk').SystemOneParams;
 
 test('provider parameters fit the public inference methods', () => {
   const fn: openai.shared.FunctionDefinition = { name: 'lookup' };
-  const chat: ChatCompletionsCreateParams = {
+  const chat: openai.ChatCompletionsCreateParams = {
     model: 'model',
     messages: [],
     tools: [{ type: 'function', function: fn }],
@@ -23,19 +18,22 @@ test('provider parameters fit the public inference methods', () => {
     parameters: {},
     strict: false,
   };
-  const response: ResponsesCreateParams = { model: 'model', tools: [tool] };
+  const response: openai.ResponsesCreateParams = {
+    model: 'model',
+    tools: [tool],
+  };
   const anthropicTool: ant.Tool = {
     name: 'lookup',
     input_schema: { type: 'object' },
   };
-  const message: MessagesCreateParams = {
+  const message: ant.MessagesCreateParams = {
     model: 'model',
     messages: [],
     max_tokens: 1,
     tools: [anthropicTool],
   };
   const asset = new typesafe.Image(new Uint8Array([1]));
-  const decision: SystemOneParams = {
+  const decision: typesafe.SystemOneParams = {
     model: 'model',
     state: '<photo>',
     assets: { '<photo>': asset },
