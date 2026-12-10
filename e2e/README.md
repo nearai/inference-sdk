@@ -80,7 +80,7 @@ A failed configuration or SDK job sends the failed job names and a workflow run 
 
 All SDKs and both environments use the fixed mainstream models in
 [`models.json`](models.json). **To replace a model, edit its `id` in that file.**
-Each model is listed once, with its `provider` (`near`, `chutes`, or `external`)
+Each model is listed once, with its `provider` (`near`, `chutes`, `tinfoil`, or `external`)
 and `endpoints` (`chat`, `responses`, `messages`, or `systemone`). A model used
 by multiple endpoints shares the same ID. The first NEAR Chat model is also the
 default for shared encryption/client cases.

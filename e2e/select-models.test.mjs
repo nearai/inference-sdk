@@ -114,7 +114,7 @@ test('the production model configuration preserves required endpoint and provide
   );
   const { result } = await runSelector(t, models, { config });
   assert.deepEqual(result.map(({ endpoint, provider }) => `${endpoint}:${provider}`), [
-    'chat:near', 'chat:near', 'chat:chutes', 'chat:external',
+    'chat:near', 'chat:near', 'chat:chutes', 'chat:tinfoil', 'chat:external',
     'responses:near', 'responses:external', 'messages:external', 'systemone:external',
   ]);
   assert.equal(new Set(config.map(m => m.id)).size, config.length);
