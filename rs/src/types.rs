@@ -127,6 +127,8 @@ pub struct AttestationEvidence {
 /// Raw model-serving TEE evidence returned through NEAR AI Cloud.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ModelAttestation {
+    pub key_mode: Option<String>,
+    pub model_name: Option<String>,
     /// Optional encryption key; authenticated against the signer during verification.
     pub signing_public_key: Option<String>,
     pub compose_manager_attestation: Option<crate::ComposeManagerAttestation>,
@@ -339,6 +341,9 @@ pub struct FetchedModelAttestations {
 /// Client values associated with a model-attestation request.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ModelClientBinding {
+    pub key_mode: Option<ModelKeyMode>,
+    pub model_name: Option<String>,
+    pub signing_algo: Option<SigningAlgo>,
     /// Fresh nonce sent in the model-attestation request.
     pub nonce: String,
 }
@@ -394,4 +399,11 @@ pub struct OhttpAttestation {
     pub signing_key: String,
     pub key_config: String,
     pub signature: String,
+}
+
+/// Expected model-key mode selected by the caller before requesting evidence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ModelKeyMode {
+    Ephemeral,
 }

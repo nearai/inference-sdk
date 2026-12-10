@@ -184,7 +184,8 @@ func TestOHTTPWireRoundtripAndFinalAuthentication(t *testing.T) {
 					}
 					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						wire, _ := io.ReadAll(r.Body)
-						if r.URL.Path != "/ohttp" || r.Header.Get("Authorization") != "Bearer relay" || r.Header.Get("X-Client-Pub-Key") != "" {
+						if r.URL.Path != "/ohttp" || r.Header.Get("Authorization") != "Bearer relay" ||
+							r.Header.Get("X-Client-Pub-Key") != "" || r.Header.Get("X-Key-Mode") != "" {
 							t.Error("outer headers or path")
 						}
 						if bytes.Contains(wire, []byte("sensitive")) {
@@ -237,17 +238,20 @@ func TestOHTTPWireRoundtripAndFinalAuthentication(t *testing.T) {
 							}
 						}
 						headers := bytes.NewReader(serverReadVector(t, bhttp))
-						found := false
+						foundClientKey, foundKeyMode := false, false
 						for headers.Len() > 0 {
 							name, value := string(serverReadVector(t, headers)), string(serverReadVector(t, headers))
 							if strings.EqualFold(name, "Host") {
 								t.Error("conflicting Host field encoded")
 							}
 							if name == "x-client-pub-key" && value == "private-header" {
-								found = true
+								foundClientKey = true
+							}
+							if name == "x-key-mode" && value == "ephemeral" {
+								foundKeyMode = true
 							}
 						}
-						if !found {
+						if !foundClientKey || !foundKeyMode {
 							t.Error("missing inner encryption header")
 						}
 						if !bytes.Equal(serverReadVector(t, bhttp), []byte("sensitive")) {
@@ -313,7 +317,7 @@ func TestOHTTPWireRoundtripAndFinalAuthentication(t *testing.T) {
 						writeEncodedResponse(t, w, response, scenario.encoding)
 					}))
 					defer server.Close()
-					transport, e := NewOHTTPTransport(config, server.URL, nil, []string{"X-Client-Pub-Key"})
+					transport, e := NewOHTTPTransport(config, server.URL, nil, []string{"X-Client-Pub-Key", "X-Key-Mode"})
 					if e != nil {
 						t.Fatal(e)
 					}
@@ -323,6 +327,7 @@ func TestOHTTPWireRoundtripAndFinalAuthentication(t *testing.T) {
 					req.Header["hOsT"] = []string{"another.example"}
 					req.Header.Set("Authorization", "Bearer relay")
 					req.Header.Set("X-Client-Pub-Key", "private-header")
+					req.Header.Set("X-Key-Mode", "ephemeral")
 					response, e := transport.RoundTrip(req)
 					if e != nil {
 						if variant == "ok" && scenario.informational <= 32 {

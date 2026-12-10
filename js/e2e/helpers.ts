@@ -57,7 +57,7 @@ export function selectedModels(
   endpoint: 'chat' | 'systemone' | 'responses' | 'messages',
 ): {
   id: string;
-  provider: 'near' | 'chutes' | 'external';
+  provider: 'near' | 'chutes' | 'tinfoil' | 'external';
   endpoint: 'chat' | 'systemone' | 'responses' | 'messages';
 }[] {
   const models = JSON.parse(requiredEnv('NEARAI_E2E_MODELS'));

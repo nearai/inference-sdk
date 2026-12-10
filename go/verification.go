@@ -133,6 +133,20 @@ func verifyModelAttestation(ctx context.Context, a Attestation, b ClientBinding,
 	if a.SPKIFingerprint != "" {
 		return VerifiedAttestation{}, failure("input.invalid", nil)
 	}
+	if b.KeyMode == "ephemeral" {
+		algo := b.SigningAlgo
+		if algo == "" {
+			algo = Ed25519
+		}
+		if a.KeyMode != b.KeyMode || a.ModelName != b.ModelName || b.ModelName == "" ||
+			a.Signer.SigningAlgo != algo || a.SigningPublicKey == "" {
+			return VerifiedAttestation{}, failure("binding.model_public_key_mismatch", nil)
+		}
+		return verifyAttestationWithModel(ctx, a, b, o, false, b.ModelName, managerOptions)
+	}
+	if b.KeyMode != "" || a.KeyMode != "" {
+		return VerifiedAttestation{}, failure("input.invalid", nil)
+	}
 	return verifyAttestation(ctx, a, b, o, false, managerOptions)
 }
 
@@ -143,6 +157,25 @@ func VerifyDirectModelAttestation(ctx context.Context, a Attestation, b ClientBi
 }
 
 func verifyAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, gateway bool, managerOptions *VerificationOptions) (VerifiedAttestation, error) {
+	return verifyAttestationWithModel(ctx, a, b, o, gateway, "", managerOptions)
+}
+
+func ephemeralModelBinding(key []byte, model string, algo SigningAlgo, tls ...[]byte) [32]byte {
+	domain := "nearai-ephemeral-ed25519-model-key-v1\x00"
+	if algo == ECDSA {
+		domain = "nearai-ephemeral-ecdsa-model-key-v1\x00"
+	}
+	data := append([]byte(domain), key...)
+	data = binary.BigEndian.AppendUint32(data, uint32(len(model)))
+	data = append(data, model...)
+	if len(tls) > 0 && tls[0] != nil {
+		data = append(data, 1)
+		return sha256.Sum256(append(data, tls[0]...))
+	}
+	return sha256.Sum256(append(data, 0))
+}
+
+func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, gateway bool, ephemeralModel string, managerOptions *VerificationOptions) (VerifiedAttestation, error) {
 	var v VerifiedAttestation
 	nonce, e := hexSize(b.Nonce, 32)
 	if e != nil {
@@ -170,7 +203,15 @@ func verifyAttestation(ctx context.Context, a Attestation, b ClientBinding, o Ve
 	}
 	binding := make([]byte, 32)
 	copy(binding, signer)
-	if a.SPKIFingerprint != "" {
+	var publicKey []byte
+	if ephemeralModel != "" {
+		publicKey, e = verifyAttestedPublicKey(a, signer)
+		if e != nil {
+			return v, e
+		}
+		h := ephemeralModelBinding(publicKey, ephemeralModel, a.Signer.SigningAlgo)
+		binding = h[:]
+	} else if a.SPKIFingerprint != "" {
 		fp, e := hexSize(a.SPKIFingerprint, 32)
 		if e != nil {
 			return v, e
@@ -195,6 +236,7 @@ func verifyAttestation(ctx context.Context, a Attestation, b ClientBinding, o Ve
 		SPKIFingerprint:      a.SPKIFingerprint,
 		ModelName:            a.ModelName,
 		InstanceID:           a.InstanceID,
+		SigningPublicKey:     hex.EncodeToString(publicKey),
 	}
 	if managerOptions != nil && a.ComposeManagerAttestation != nil {
 		v.Deployment.ComposeManager, e = verifyComposeManager(ctx, *a.ComposeManagerAttestation, a.AppCompose, b.Nonce, *managerOptions)
@@ -234,29 +276,38 @@ func verifyModelEvidence(ctx context.Context, a Attestation, b ClientBinding, o 
 		}
 		v.GPUEvidence = "verified"
 	}
-	if a.SigningPublicKey != "" {
-		pub, e := unhex(a.SigningPublicKey)
-		if e != nil {
-			return VerifiedAttestation{}, e
+	if a.SigningPublicKey != "" && v.SigningPublicKey == "" {
+		key, err := verifyAttestedPublicKey(a, signer)
+		if err != nil {
+			return VerifiedAttestation{}, err
 		}
-		switch a.Signer.SigningAlgo {
-		case Ed25519:
-			if !bytes.Equal(pub, signer) {
-				return VerifiedAttestation{}, failure("binding.model_public_key_mismatch", nil)
-			}
-		case ECDSA:
-			if len(pub) == 64 {
-				pub = append([]byte{4}, pub...)
-			}
-			parsed, e := secp.ParsePubKey(pub)
-			if e != nil || len(pub) != 65 || !bytes.Equal(keccak(parsed.SerializeUncompressed()[1:])[12:], signer) {
-				return VerifiedAttestation{}, failure("binding.model_public_key_mismatch", e)
-			}
-			pub = pub[1:]
-		}
-		v.SigningPublicKey = hex.EncodeToString(pub)
+		v.SigningPublicKey = hex.EncodeToString(key)
 	}
 	return v, ctx.Err()
+}
+
+func verifyAttestedPublicKey(a Attestation, signer []byte) ([]byte, error) {
+	key, err := unhex(a.SigningPublicKey)
+	if err != nil {
+		return nil, err
+	}
+	switch a.Signer.SigningAlgo {
+	case Ed25519:
+		if !bytes.Equal(key, signer) {
+			return nil, failure("binding.model_public_key_mismatch", nil)
+		}
+	case ECDSA:
+		if len(key) == 64 {
+			key = append([]byte{4}, key...)
+		}
+		parsed, err := secp.ParsePubKey(key)
+		if err != nil || len(key) != 65 ||
+			!bytes.Equal(keccak(parsed.SerializeUncompressed()[1:])[12:], signer) {
+			return nil, failure("binding.model_public_key_mismatch", err)
+		}
+		key = key[1:]
+	}
+	return key, nil
 }
 
 func verifyDstackDeployment(a Attestation, q QuoteVerificationResult) (MeasuredDeployment, error) {

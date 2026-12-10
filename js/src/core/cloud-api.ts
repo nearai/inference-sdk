@@ -191,7 +191,21 @@ export class CloudApiClient {
     model,
     signingAlgo,
     signingAddress,
+    keyMode,
   }: FetchModelAttestationsParams): Promise<FetchedModelAttestations> {
+    if (keyMode !== undefined && keyMode !== 'ephemeral') {
+      throw new ApiError({
+        code: 'api.invalid_input',
+        details: {
+          field: 'keyMode',
+          reason: 'unsupported_value',
+          expected: 'ephemeral',
+          actual: String(keyMode),
+        },
+      });
+    }
+    if (keyMode === 'ephemeral') signingAlgo ??= 'ed25519';
+
     if (signingAddress !== undefined) {
       validateApiSigningAddress({
         signingAddress,
@@ -205,6 +219,7 @@ export class CloudApiClient {
     url.searchParams.set('provider', 'near');
     url.searchParams.set('nonce', clientNonce);
     url.searchParams.set('include_tls_fingerprint', 'false');
+    if (keyMode === 'ephemeral') url.searchParams.set('key_mode', keyMode);
     if (signingAlgo !== undefined) {
       url.searchParams.set('signing_algo', signingAlgo);
     }
@@ -218,15 +233,27 @@ export class CloudApiClient {
         resource: 'model_attestation',
         extraHeaders: { [NO_ALIASING_HEADER]: 'true' },
       }),
+      keyMode === 'ephemeral',
     );
-    for (const attestation of attestations) {
+    for (const attestation of keyMode === 'ephemeral' ? [] : attestations) {
       requireMatchingApiNonce({
         reportedNonce: attestation.nonce,
         requestedNonce: clientNonce,
         resource: 'model_attestation',
       });
     }
-    return { attestations, clientBinding: { nonce: clientNonce } };
+    return {
+      attestations,
+      clientBinding: {
+        nonce: clientNonce,
+        ...(keyMode === 'ephemeral'
+          ? {
+              ephemeralModel: model,
+              ephemeralSigningAlgo: signingAlgo ?? 'ed25519',
+            }
+          : {}),
+      },
+    };
   }
 
   /**

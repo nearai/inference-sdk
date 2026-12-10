@@ -39,6 +39,7 @@ export type ModelMetadata = v.InferOutput<
 >['metadata'];
 
 export type FetchModelAttestationsParams = {
+  readonly keyMode?: 'ephemeral';
   readonly model: string;
   readonly signingAlgo?: SigningAlgo;
   readonly signingAddress?: string;

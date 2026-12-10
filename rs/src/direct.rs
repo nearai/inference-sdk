@@ -231,6 +231,9 @@ pub async fn verify_direct_model_attestations(
         .position(|v| v == &fetched.serving_attestation)
         .ok_or_else(|| protocol("input.invalid", "serving report missing from report set"))?;
     let binding = ModelClientBinding {
+        key_mode: None,
+        model_name: None,
+        signing_algo: None,
         nonce: fetched.client_binding.nonce.clone(),
     };
     let attestations =
@@ -354,6 +357,7 @@ impl From<DirectInferenceClientOptions> for InferenceClientOptions {
             headers: options.headers,
             e2ee: options.e2ee,
             e2ee_version: options.e2ee_version,
+            model_key_mode: None,
             ohttp: options.ohttp,
             signing_algo: options.signing_algo,
             attestation_cache_ttl: options.attestation_cache_ttl,
@@ -530,6 +534,7 @@ pub(crate) async fn create_session(
         None
     };
     Ok(Arc::new(Session {
+        retired_keys: Vec::new(),
         gateway: None,
         models: Vec::new(),
         selected_index: Some(selected_index),

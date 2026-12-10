@@ -62,6 +62,9 @@ async fn authenticates_the_shared_canonical_log_in_model_verification() {
     let verified = verify_model_attestation(
         &attestation,
         &ModelClientBinding {
+            key_mode: None,
+            model_name: None,
+            signing_algo: None,
             nonce: NONCE.to_owned(),
         },
         None,
@@ -97,6 +100,9 @@ async fn rejects_changed_actions_and_replayed_manager_evidence() {
         let error = verify_model_attestation(
             &attestation,
             &ModelClientBinding {
+                key_mode: None,
+                model_name: None,
+                signing_algo: None,
                 nonce: NONCE.to_owned(),
             },
             None,
@@ -117,6 +123,9 @@ async fn requires_manager_evidence_when_its_image_policy_is_selected() {
     let verified = verify_model_attestation(
         &attestation,
         &ModelClientBinding {
+            key_mode: None,
+            model_name: None,
+            signing_algo: None,
             nonce: NONCE.to_owned(),
         },
         None,

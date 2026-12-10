@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import NoReturn
+from typing import Literal, NoReturn
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
 import httpx
@@ -227,8 +227,17 @@ class AttestationClient(_ApiClient):
         *,
         signing_algo: SigningAlgo | None = None,
         signing_address: str | None = None,
+        key_mode: Literal['ephemeral'] | None = None,
     ) -> FetchedModelAttestations:
         """Fetch the current NEAR model evidence with a fresh client nonce."""
+
+        if key_mode not in (None, 'ephemeral'):
+            raise api_failure(
+                'api.invalid_input',
+                {'field': 'key_mode', 'reason': 'unsupported_value'},
+            )
+        if key_mode == 'ephemeral' and signing_algo is None:
+            signing_algo = 'ed25519'
 
         if signing_address is not None:
             _validate_input_signing_address(
@@ -243,6 +252,8 @@ class AttestationClient(_ApiClient):
             'nonce': nonce,
             'include_tls_fingerprint': 'false',
         }
+        if key_mode is not None:
+            query['key_mode'] = key_mode
         if signing_algo is not None:
             query['signing_algo'] = signing_algo
         if signing_address is not None:
@@ -252,12 +263,23 @@ class AttestationClient(_ApiClient):
             'model_attestation',
             extra_headers={NO_ALIASING_HEADER: 'true'},
         )
-        attestations = _decode_model_attestation_report(response.json)
-        for attestation in attestations:
-            _require_matching_api_nonce(attestation.nonce, nonce, 'model_attestation')
+        attestations = _decode_model_attestation_report(
+            response.json, allow_partial=key_mode == 'ephemeral'
+        )
+        if key_mode != 'ephemeral':
+            for attestation in attestations:
+                _require_matching_api_nonce(
+                    attestation.nonce, nonce, 'model_attestation'
+                )
         return FetchedModelAttestations(
             attestations=attestations,
-            client_binding=ModelClientBinding(nonce=nonce),
+            client_binding=ModelClientBinding(
+                nonce=nonce,
+                ephemeral_model=model if key_mode == 'ephemeral' else None,
+                ephemeral_signing_algo=signing_algo
+                if key_mode == 'ephemeral'
+                else None,
+            ),
         )
 
     async def fetch_gateway_attestation(
@@ -376,7 +398,30 @@ def _authorization_header(api_key: str) -> str:
     return value
 
 
-def _decode_model_attestation_report(value: object) -> tuple[ModelAttestation, ...]:
+def _decode_model_attestation_report(
+    value: object, *, allow_partial: bool = False
+) -> tuple[ModelAttestation, ...]:
+    if allow_partial:
+        if not isinstance(value, dict) or not isinstance(
+            value.get('model_attestations', []), list
+        ):
+            raise api_failure(
+                'api.invalid_response',
+                {'path': 'model_attestations', 'expected': 'an array'},
+            )
+        reports = []
+        first_error = None
+        for entry in value.get('model_attestations', []):
+            try:
+                reports.extend(
+                    _decode_model_attestation_report({'model_attestations': [entry]})
+                )
+            except ApiError as error:
+                first_error = first_error or error
+        if not reports and first_error is not None:
+            raise first_error
+        return tuple(reports)
+
     try:
         report = CloudModelAttestationResponseSchema.model_validate(value)
     except ValidationError as error:
@@ -427,6 +472,8 @@ def _map_model_attestation(
         reported_quote_data=raw.report_data,
         nvidia_payload=raw.nvidia_payload,
         signing_public_key=raw.signing_public_key,
+        reported_model_name=raw.model_name,
+        key_mode=raw.key_mode if isinstance(raw, CloudModelAttestationSchema) else None,
         compose_manager_attestation=(
             None
             if manager is None

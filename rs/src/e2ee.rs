@@ -53,6 +53,73 @@ pub(crate) fn derive_hkdf_sha256(
     Ok(key)
 }
 
+/// Prepare a Chat request with an explicit model-key mode. Ephemeral keys require v4.
+pub fn prepare_e2ee_chat_request_with_key_mode(
+    request: reqwest::Request,
+    model: &E2eeModelKey,
+    version: E2eeVersion,
+    key_mode: Option<crate::ModelKeyMode>,
+) -> Result<PreparedE2eeChatRequest, InferenceError> {
+    if key_mode.is_some() && version != E2eeVersion::V4 {
+        return Err(crate::ApiError::InvalidInput {
+            field: "key_mode".into(),
+            reason: "ephemeral model keys require E2EE v4".into(),
+            expected: None,
+            actual: None,
+        }
+        .into());
+    }
+
+    if key_mode.is_some() {
+        return prepare_e2ee_v4_request_with_key_mode(
+            request,
+            model,
+            Some("/v1/chat/completions"),
+            key_mode,
+        );
+    }
+    prepare_e2ee_chat_request_with_version(request, model, version)
+}
+
+/// Prepare a v4 JSON request; ephemeral mode is limited to Gateway Chat Completions.
+pub fn prepare_e2ee_v4_request_with_key_mode(
+    request: reqwest::Request,
+    model: &E2eeModelKey,
+    endpoint_path: Option<&str>,
+    key_mode: Option<crate::ModelKeyMode>,
+) -> Result<PreparedE2eeChatRequest, InferenceError> {
+    let resolved = v4::resolve_endpoint_path(endpoint_path.unwrap_or(request.url().path()))?;
+    let mut canonical_model = model.clone();
+    if key_mode.is_some() {
+        if resolved != "/v1/chat/completions" {
+            return Err(ApiError::InvalidInput {
+                field: "endpoint_path".into(),
+                reason: "ephemeral mode requires Chat Completions through the Gateway".into(),
+                expected: Some("/v1/chat/completions".into()),
+                actual: Some(resolved.into()),
+            }
+            .into());
+        }
+
+        let (_, public) = canonical_reply_key(model.signing_algo, &model.public_key)?;
+        canonical_model.public_key = hex::encode(if model.signing_algo == SigningAlgo::Ecdsa {
+            &public[1..]
+        } else {
+            &public
+        });
+    }
+
+    let mut prepared = prepare_e2ee_v4_request(request, &canonical_model, Some(resolved))?;
+    if key_mode.is_some() {
+        prepared.request.headers_mut().insert(
+            "x-key-mode",
+            reqwest::header::HeaderValue::from_static("ephemeral"),
+        );
+    }
+
+    Ok(prepared)
+}
+
 #[cfg(test)]
 pub(crate) fn encrypt_symmetric(
     algo: SigningAlgo,
@@ -638,6 +705,7 @@ pub(crate) fn remove_body_headers(headers: &mut reqwest::header::HeaderMap) {
     }
 }
 pub(crate) fn remove_e2ee_headers(headers: &mut reqwest::header::HeaderMap) {
+    headers.remove("x-key-mode");
     for name in [
         "x-signing-algo",
         "x-client-pub-key",

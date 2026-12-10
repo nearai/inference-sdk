@@ -27,14 +27,9 @@ import {
   selectedModels,
 } from './helpers.ts';
 
-type LiveModel = {
-  id: string;
-  provider: 'near' | 'chutes' | 'external';
-};
-
 const BASE_URL = `${requiredEnv('NEARAI_BASE_URL').replace(/\/+$/, '')}/`;
 const API_KEY = requiredEnv('NEARAI_API_KEY');
-const MODELS: LiveModel[] = selectedModels('chat');
+const MODELS = selectedModels('chat');
 const MODEL = MODELS.find(({ provider }) => provider === 'near')?.id;
 assert.ok(MODEL, 'Expected a NEAR model for the E2EE/OHTTP client cases');
 const CHAT_REQUEST = {

@@ -111,6 +111,7 @@ pub async fn verify_model_attestation_local(
             deployment: None,
         },
         None,
+        None,
         materials
             .compose_manager
             .as_ref()
