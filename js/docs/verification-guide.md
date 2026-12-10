@@ -190,8 +190,9 @@ before using the answers.
 
 ### Use the official TypeSafe SDK
 
-Install `@typesafe-ai/sdk` and pass the Gateway client's `fetch` to
-`TypeSafeClient`. Its API root excludes `/v1`; the NEAR client includes `/v1/`.
+Pass `inference.fetch` from `InferenceClient` to `TypeSafeClient` from
+`@typesafe-ai/sdk`. The `InferenceClient` base URL ends in `/v1/`.
+Remove that suffix for `TypeSafeClient`.
 Use a canonical Jev model ID from your endpoint's catalog.
 
 ```ts
@@ -224,8 +225,11 @@ console.log(data.answers.billing.noul);
 ```
 
 The adapter accepts uncompressed, nonstreaming JSON requests at the configured
-System One endpoint. Disable E2EE, OHTTP, request compression and the external TypeSafe client's
-retries. Configure inference retries on the NEAR client. Retry a transient receipt lookup through `verifyResponse(id)`.
+System One endpoint. Keep E2EE and OHTTP disabled on `InferenceClient`.
+To enable inference retries, set `maxRetries` when constructing `inference`.
+On `TypeSafeClient`, keep `compression: false` and `retry: { maxRetries: 0 }`
+so `inference.fetch` handles retries. Retry transient receipt lookups with
+`inference.verifyResponse(id)`.
 
 Use `X-Generation-Id` as the receipt ID.
 

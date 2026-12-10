@@ -37,26 +37,6 @@ the exact request and response bytes.
 
 See each language guide for runtime requirements and configuration.
 
-## Inference retries
-
-Gateway and Direct clients send an inference request once by default. A retry
-count of 2 allows up to three sends. A request can override the client setting,
-including setting it to zero. Enable retries when an additional inference is
-acceptable if the server processed a request before the connection failed.
-
-The SDK retries transient network failures, transport timeouts, and HTTP 408,
-409, 429 and 5xx. An error response can override the status rule with
-`x-should-retry: true` or `false`. The SDK honors a non-negative `retry-after-ms`
-or `Retry-After` delay of up to two minutes. A longer delay ends the request.
-Otherwise it uses jittered exponential backoff starting at 500 ms and capped
-at eight seconds. Cancellation interrupts the wait.
-
-Each attempt rebuilds the request from buffered content, including fresh
-encryption when enabled. Verification or decryption failures end the call.
-Once a successful stream starts, any later failure is returned to its reader.
-When passing a NEAR transport to an external SDK, disable retries on that SDK
-so the NEAR client's setting controls the number of sends.
-
 ## How verification works
 
 1. **Check the deployment.** The Gateway client verifies Gateway evidence and

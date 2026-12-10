@@ -185,7 +185,8 @@ Use a Gateway client with E2EE and OHTTP disabled.
 ### Use the official TypeSafe SDK
 
 Install `typesafe-sdk` and pass `inference.httpx2_client` to `AsyncTypeSafeClient`.
-The TypeSafe API root excludes `/v1`; the NEAR client base URL includes `/v1/`.
+The `InferenceClient` base URL ends in `/v1/`.
+Remove that suffix for `AsyncTypeSafeClient`.
 
 ```python
 from nearai_inference_sdk import InferenceClient
@@ -218,10 +219,11 @@ async def decide(api_key: str, model: str) -> None:
 ```
 
 Use a canonical Jev model ID from your endpoint's catalog. System One supports
-nonstreaming requests with TypeSafe PNG and JPEG images. Keep E2EE, OHTTP,
-request compression and the external TypeSafe client's retries disabled. Configure
-inference retries on the NEAR client. Retry transient
-receipt lookups through `verify_response(receipt_id)`.
+nonstreaming requests with TypeSafe PNG and JPEG images. Keep E2EE and OHTTP
+disabled on `InferenceClient`. To enable inference retries, set `max_retries`
+when constructing `inference`. On `AsyncTypeSafeClient`, keep `compression=False`
+and `retry=RetryPolicy(max_retries=0)` so `inference.httpx2_client` handles
+retries. Retry transient receipt lookups with `inference.verify_response(receipt_id)`.
 
 Read the receipt ID from `raw_http_response.headers['x-generation-id']` and
 verify it through the inference client.
