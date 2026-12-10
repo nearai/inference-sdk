@@ -69,15 +69,14 @@ disabled and no model attestation policy or deployment checks configured.
 
 ## Inference retries
 
-The default is zero extra attempts. Set `max_retries` on the client. A `with_max_retries` block scopes an override
-to the current async context and restores the previous setting on exit.
+The default is zero extra attempts. Set `max_retries` on the client or use
+`with_options(max_retries=...)` for a call.
 
 ```python
 async with InferenceClient(api_key, max_retries=2) as client:
-    with client.with_max_retries(0):
-        completion = await client.chat.completions.create(
-            model=model, messages=[{'role': 'user', 'content': 'Hello!'}]
-        )
+    completion = await client.with_options(max_retries=0).chat.completions.create(
+        model=model, messages=[{'role': 'user', 'content': 'Hello!'}]
+    )
 ```
 
 ## Documentation

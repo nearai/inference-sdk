@@ -7,12 +7,12 @@ import math
 import random
 import re
 import traceback
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from functools import wraps
 from time import monotonic, time
-from typing import Any, Literal, Self, TypedDict, Unpack, overload
+from typing import Any, Literal, Self, TypedDict, Unpack, cast, overload
 
 import anthropic as ant
 import httpx
@@ -91,9 +91,39 @@ class _CreateResource[Create]:
     create: Create
 
 
-class _Chat:
-    def __init__(self, client: openai.AsyncOpenAI) -> None:
-        self.completions = _CreateResource(client.chat.completions.create)
+@dataclass(frozen=True, slots=True)
+class _Chat[Create]:
+    completions: _CreateResource[Create]
+
+
+class _ChatCalls:
+    def __init__(self, owner: _VerifiedInferenceClient, max_retries: int):
+        self._count = validate_retries(max_retries)
+        self._setting = owner._max_retries
+        self.chat = _Chat(_CreateResource(self._bind(owner.chat.completions.create)))
+        self.send = self._bind(owner.send)
+        self.verify_response = owner.verify_response
+
+    def _bind[F: Callable[..., Awaitable[Any]]](self, call: F) -> F:
+        setting, count = self._setting, self._count
+
+        @wraps(call)
+        async def scoped(*args, **kwargs):
+            token = setting.set(count)
+            try:
+                return await call(*args, **kwargs)
+            finally:
+                setting.reset(token)
+
+        return cast(F, scoped)
+
+
+class _GatewayCalls(_ChatCalls):
+    def __init__(self, owner: InferenceClient, max_retries: int):
+        super().__init__(owner, max_retries)
+        self.responses = _CreateResource(self._bind(owner.responses.create))
+        self.messages = _CreateResource(self._bind(owner.messages.create))
+        self.system_one = self._bind(owner.system_one)
 
 
 class _SystemOneOptions(TypedDict, total=False):
@@ -261,16 +291,11 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             http_client=self._chat_client,
             max_retries=0,
         )
-        self.chat = _Chat(self._openai)
+        self.chat = _Chat(_CreateResource(self._openai.chat.completions.create))
 
-    @contextmanager
-    def with_max_retries(self, count: int) -> Iterator[Self]:
-        """Override extra inference attempts for calls in this async context."""
-        token = self._max_retries.set(validate_retries(count))
-        try:
-            yield self
-        finally:
-            self._max_retries.reset(token)
+    def with_options(self, *, max_retries: int) -> _ChatCalls:
+        """Return inference methods with a retry limit specific to these calls."""
+        return _ChatCalls(self, max_retries)
 
     @property
     def http_client(self) -> httpx.AsyncClient:
@@ -803,6 +828,9 @@ class InferenceClient(
             api_key, base_url=self.base_url, headers=self._headers
         )
         self._legacy_systemone = InferenceSystemOne(self)
+
+    def with_options(self, *, max_retries: int) -> _GatewayCalls:
+        return _GatewayCalls(self, max_retries)
 
     @property
     @deprecated('Use client.system_one() instead.', category=None)

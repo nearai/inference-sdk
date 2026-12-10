@@ -30,3 +30,6 @@ func Bool(value bool) Opt[bool]        { return upstream.Bool(value) }
 func Float(value float64) Opt[float64] { return upstream.Float(value) }
 
 func WithHeader(key, value string) RequestOption { return option.WithHeader(key, value) }
+
+// WithMaxRetries sets the number of extra attempts for this request.
+func WithMaxRetries(count int) RequestOption { return option.WithMaxRetries(count) }

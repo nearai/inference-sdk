@@ -96,8 +96,10 @@ async def test_retry_rebuilds_direct_ohttp_and_verifies_the_successful_attempt(
 
     monkeypatch.setattr(endpoint, 'handle', handle)
     endpoint.install(monkeypatch)
-    async with endpoint.client(e2ee=True, ohttp=True, max_retries=1) as client:
-        result = await client.chat.completions.create(model=MODEL, messages=MESSAGES)
+    async with endpoint.client(e2ee=True, ohttp=True) as client:
+        result = await client.with_options(max_retries=1).chat.completions.create(
+            model=MODEL, messages=MESSAGES
+        )
         assert len(envelopes) == 2
         assert envelopes[0] != envelopes[1]
         assert (await client.verify_response(result.id)).id == result.id

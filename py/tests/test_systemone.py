@@ -237,9 +237,9 @@ async def test_only_near_retry_count_controls_system_one_sends(
     gateway = DecisionGateway()
     gateway.response_fault = 'status'
     gateway.install(monkeypatch)
-    async with gateway.client(e2ee=False, max_retries=max_retries) as client:
+    async with gateway.client(e2ee=False, max_retries=2) as client:
         with pytest.raises(typesafe.TypeSafeInternalServerError) as failed:
-            await client.system_one(
+            await client.with_options(max_retries=max_retries).system_one(
                 **REQUEST, retry=typesafe.RetryPolicy(max_retries=1)
             )
         assert failed.value.status == 503

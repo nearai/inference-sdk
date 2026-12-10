@@ -92,11 +92,15 @@ func responseRetryDelay(r *http.Response) (time.Duration, bool) {
 	return retryBackoff, true
 }
 
-func (c *inferenceClient) retryInference(ctx context.Context, send func() (*http.Response, error)) (*http.Response, error) {
-	count, ok := ctx.Value(retryCountKey{}).(int)
-	if !ok {
-		count = c.options.MaxRetries
+func (c *inferenceClient) retryCount(ctx context.Context) int {
+	if count, ok := ctx.Value(retryCountKey{}).(int); ok {
+		return count
 	}
+	return c.options.MaxRetries
+}
+
+func (c *inferenceClient) retryInference(ctx context.Context, send func() (*http.Response, error)) (*http.Response, error) {
+	count := c.retryCount(ctx)
 	if count < 0 {
 		return nil, detail("api.invalid_input", "field", "MaxRetries")
 	}

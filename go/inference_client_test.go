@@ -20,7 +20,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	antoption "github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/cloudflare/circl/hpke"
+	"github.com/openai/openai-go/v3/option"
 )
 
 func TestInferenceRetryCount(t *testing.T) {
@@ -40,13 +42,45 @@ func TestInferenceRetryCount(t *testing.T) {
 		})
 		client, _ := fakeClient(t, h, func(o *InferenceOptions) { o.MaxRetries = tc.count })
 		ctx := context.Background()
+		var opts []option.RequestOption
 		if tc.override >= 0 {
-			ctx = WithMaxRetries(ctx, tc.override)
+			opts = append(opts, option.WithMaxRetries(tc.override))
 		}
-		_, err := client.Chat.Completions.New(ctx, typedChatRequest())
+		_, err := client.Chat.Completions.New(ctx, typedChatRequest(), opts...)
 		if err == nil || int(calls.Load()) != tc.want {
 			t.Errorf("%+v: sent %d, error %v", tc, calls.Load(), err)
 		}
+	}
+}
+
+func TestStreamingRetryOptions(t *testing.T) {
+	for _, n := range []int{0, 2} {
+		cloud := newFakeCloud(t)
+		var calls atomic.Int32
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/messages", "/v1/responses":
+				calls.Add(1)
+				w.Header().Set("retry-after-ms", "1")
+				w.WriteHeader(503)
+			default:
+				cloud.ServeHTTP(w, r)
+			}
+		})
+		client, _ := fakeClient(t, handler, func(o *InferenceOptions) { o.MaxRetries = 1 })
+		ctx := t.Context()
+		resp := client.Responses.NewStreaming(ctx, ResponsesNewParams{},
+			option.WithRequestBody("application/json", fixtureJSON(t, responseInput(true))), option.WithMaxRetries(n))
+		if resp.Next() || resp.Err() == nil || int(calls.Swap(0)) != 1+n {
+			t.Fatalf("Responses retry limit %d: %v", n, resp.Err())
+		}
+		resp.Close()
+		msg := client.Messages.NewStreaming(ctx, MessagesNewParams{},
+			antoption.WithRequestBody("application/json", fixtureJSON(t, messageInput(true))), antoption.WithMaxRetries(n))
+		if msg.Next() || msg.Err() == nil || int(calls.Load()) != 1+n {
+			t.Fatalf("Messages retry limit %d: %v, sends %d", n, msg.Err(), calls.Load())
+		}
+		msg.Close()
 	}
 }
 

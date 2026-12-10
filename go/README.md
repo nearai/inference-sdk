@@ -99,9 +99,11 @@ disabled and no model attestation policy or deployment checks configured.
 
 ## Inference retries
 
-The default is zero extra attempts. Set `MaxRetries` on the client and pass `WithMaxRetries` on the request context
-for a per-call override. The same context works for Chat, Responses, Messages
-and System One.
+The default is zero extra attempts. Set `MaxRetries` on the client. Chat and Responses
+accept the OpenAI Go SDK's `option.WithMaxRetries(n)` as a trailing request option.
+Messages accepts the corresponding Anthropic option. The SDK also exposes these
+as `openai.WithMaxRetries` and `ant.WithMaxRetries`. For System One and requests
+sent through `HTTPClient()`, use `nearai.WithMaxRetries(ctx, n)`.
 
 ```go
 client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
@@ -110,7 +112,7 @@ client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
 })
 if err != nil { return err }
 defer client.Close()
-completion, err := client.Chat.Completions.New(nearai.WithMaxRetries(ctx, 0), params)
+completion, err := client.Chat.Completions.New(ctx, params, openai.WithMaxRetries(0))
 ```
 
 ## Documentation
