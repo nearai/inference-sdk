@@ -8,6 +8,8 @@ import hashlib
 import json
 import weakref
 from dataclasses import replace
+from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import openai
@@ -23,7 +25,7 @@ from nearai_inference_sdk import (
     ModelVerificationOptions,
     VerificationError,
 )
-from nearai_inference_sdk.core import inference_client
+from nearai_inference_sdk.core import inference_client, retry
 
 from .support.attestation import APP_COMPOSE
 from .support.gateway import BASE_URL, MESSAGES, MODEL, ChunkStream, Gateway
@@ -1033,7 +1035,7 @@ async def test_chat_stream_receipt(monkeypatch, gateway, ending, valid):
     gateway.chat_body = b'data: {"id":"chat-1","choices":[]}\n\n' + ending
     gateway.install(monkeypatch)
     for e2ee in (False, True):
-        async with gateway.client(e2ee=e2ee) as client:
+        async with gateway.client(e2ee=e2ee, max_retries=1) as client:
             response = await client.send(
                 httpx.Request(
                     'POST',
@@ -1050,6 +1052,7 @@ async def test_chat_stream_receipt(monkeypatch, gateway, ending, valid):
                 with pytest.raises(ApiError):
                     await client.verify_response('chat-1')
     assert gateway.signature_requests == (2 if valid else 0)
+    assert len(gateway.completion_requests) == 2
 
 
 @pytest.mark.parametrize('stream', [False, True], ids=['json', 'stream'])
@@ -1064,7 +1067,7 @@ async def test_rejects_receipt_when_signed_chat_fails_decryption(
         else b'{"id":"chat-1","choices":[{"message":{"content":"invalid"}}]}'
     )
     gateway.install(monkeypatch)
-    async with gateway.client(e2ee=True) as client:
+    async with gateway.client(e2ee=True, max_retries=2) as client:
         with pytest.raises(VerificationError, match='e2ee.decryption_failed'):
             response = await client.send(
                 httpx.Request(
@@ -1076,6 +1079,7 @@ async def test_rejects_receipt_when_signed_chat_fails_decryption(
             await response.aread()
         with pytest.raises((ApiError, VerificationError)):
             await client.verify_response('chat-1')
+    assert len(gateway.completion_requests) == 1
     assert gateway.signature_requests == 0
 
 
@@ -1157,6 +1161,24 @@ async def test_native_inference_retry_count(
         assert len(gateway.completion_requests) == sends
 
 
+async def test_server_delay_and_exponential_backoff(monkeypatch):
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, 'sleep', sleep)
+    send = AsyncMock(
+        side_effect=[
+            httpx.Response(503, headers={'retry-after-ms': '25'}),
+            httpx.Response(503),
+            httpx.Response(503),
+            httpx.Response(200),
+        ]
+    )
+    assert (await retry.retry_inference(3, send)).status_code == 200
+    first, second, third = (call.args[0] for call in sleep.await_args_list)
+    assert first == 0.025
+    assert 0.75 <= second <= 1
+    assert 1.5 <= third <= 2
+
+
 async def test_retry_options_are_isolated_between_concurrent_calls(monkeypatch):
     gateway = Gateway()
     handle = gateway.handle
@@ -1223,14 +1245,15 @@ async def test_cancellation_during_retry_after_stops_sends(monkeypatch):
 @pytest.mark.parametrize(
     ('failure', 'headers', 'sends'),
     [
-        (408, {}, 2),
-        (409, {}, 2),
-        (429, {}, 2),
-        (500, {}, 2),
-        (403, {}, 1),
-        (400, {'x-should-retry': 'true'}, 2),
-        (503, {'x-should-retry': 'false'}, 1),
-        (429, {'retry-after': '121'}, 1),
+        *[
+            (case['status'], case['headers'], case['sends'])
+            for case in json.loads(
+                (
+                    Path(__file__).resolve().parents[2]
+                    / 'test-fixtures/inference-retry.json'
+                ).read_text()
+            )
+        ],
         (httpx.ConnectError('disconnected'), {}, 2),
         (httpx.ReadTimeout('timed out'), {}, 2),
     ],

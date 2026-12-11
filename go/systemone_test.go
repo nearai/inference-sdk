@@ -363,6 +363,9 @@ func TestSystemOneFailuresAndUnsupportedRequests(t *testing.T) {
 	for _, mode := range []string{"429", "503", "truncated", "invalid", "non-json", "probability", "missing-answer", "id", "tamper", "signer", "bad-model", "missing-key", "e2ee", "ohttp", "direct", "no-state", "no-questions", "missing-instructions"} {
 		t.Run(mode, func(t *testing.T) {
 			c, f := systemOneClient(t, true, Ed25519, func(f *systemOneCloud, o *InferenceOptions) {
+				if mode != "429" && mode != "503" {
+					o.MaxRetries = 2
+				}
 				switch mode {
 				case "429":
 					f.status = 429

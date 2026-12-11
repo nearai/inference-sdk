@@ -1,0 +1,12 @@
+[
+  {"status": 408, "headers": {"retry-after": "0"}, "sends": 2},
+  {"status": 409, "headers": {"retry-after": "0"}, "sends": 2},
+  {"status": 429, "headers": {"retry-after": "0"}, "sends": 2},
+  {"status": 500, "headers": {"retry-after": "0"}, "sends": 2},
+  {"status": 503, "headers": {"retry-after": "0"}, "sends": 2},
+  {"status": 403, "headers": {"retry-after": "0"}, "sends": 1},
+  {"status": 400, "headers": {"retry-after": "0", "x-should-retry": "true"}, "sends": 2},
+  {"status": 503, "headers": {"retry-after": "0", "x-should-retry": "false"}, "sends": 1},
+  {"status": 429, "headers": {"retry-after": "121"}, "sends": 1},
+  {"status": 429, "headers": {"retry-after": "121", "retry-after-ms": "0"}, "sends": 2}
+]

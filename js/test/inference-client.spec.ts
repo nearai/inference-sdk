@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import nacl from 'tweetnacl';
+import retryCases from '../../test-fixtures/inference-retry.json';
 import {
   ApiError,
   type AttestationVerificationResult,
@@ -7,6 +8,7 @@ import {
   type InferenceClientOptions,
   VerificationError,
 } from '../src';
+import { retryInference } from '../src/core/retry';
 import {
   AttestationClient as NodeAttestationClient,
   InferenceClient as NodeInferenceClient,
@@ -260,10 +262,12 @@ describe('inference client', () => {
     const gateway = createTestGateway();
     let signature: Record<string, string>;
     let signatureCalls = 0;
+    let sends = 0;
     jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const request = new Request(input, init);
       const path = new URL(request.url).pathname;
       if (path === '/v1/chat/completions') {
+        sends++;
         signature = gateway.createProviderSignature(
           new Uint8Array(await request.arrayBuffer()),
           wire,
@@ -278,7 +282,11 @@ describe('inference client', () => {
       }
       return gateway.fetch(request);
     });
-    return { gateway, signatureCalls: () => signatureCalls };
+    return {
+      gateway,
+      sends: () => sends,
+      signatureCalls: () => signatureCalls,
+    };
   }
 
   const firstChatChunk = 'data: {"id":"chat-1","choices":[]}\n\n';
@@ -310,6 +318,7 @@ describe('inference client', () => {
     for (const e2ee of [false, true]) {
       const client = new InferenceClient({
         ...inferenceClientOptions(fixture.gateway),
+        maxRetries: 1,
         e2ee,
       });
       const response = await client.fetch(
@@ -333,6 +342,7 @@ describe('inference client', () => {
       client.clearResponseCache();
     }
     expect(fixture.signatureCalls()).toBe(valid ? 2 : 0);
+    expect(fixture.sends()).toBe(2);
   });
 
   test('rejects the Chat receipt when the signed stream fails decryption', async () => {
@@ -343,6 +353,7 @@ describe('inference client', () => {
     const client = new InferenceClient({
       ...inferenceClientOptions(fixture.gateway),
       e2ee: true,
+      maxRetries: 2,
     });
     const response = await client.fetch(
       `${baseUrl}chat/completions`,
@@ -352,6 +363,7 @@ describe('inference client', () => {
       failure: { code: 'e2ee.decryption_failed' },
     });
     await expect(client.verifyResponse('chat-1')).rejects.toThrow();
+    expect(fixture.sends()).toBe(1);
     expect(fixture.signatureCalls()).toBe(0);
   });
 
@@ -3042,6 +3054,129 @@ describe('inference client', () => {
 });
 
 describe('native inference retry policy', () => {
+  const cases: {
+    failure: number | Error;
+    headers: HeadersInit;
+    sends: number;
+  }[] = retryCases.map(({ status, headers, sends }) => ({
+    failure: status,
+    headers: new Headers(Object.entries(headers)),
+    sends,
+  }));
+  test.each([
+    ...cases,
+    { failure: new TypeError('fetch failed'), headers: {}, sends: 2 },
+    {
+      failure: new TypeError('fetch failed', {
+        cause: Object.assign(new Error('headers timed out'), {
+          code: 'UND_ERR_HEADERS_TIMEOUT',
+        }),
+      }),
+      headers: {},
+      sends: 2,
+    },
+  ])(
+    'sends $sends times for $failure with $headers',
+    async ({ failure, headers, sends }) => {
+      const gateway = createTestGateway();
+      const fetch = createSignatureFetch(gateway);
+      let count = 0;
+      jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          const request = new Request(input, init);
+          if (isChatCompletionRequest(request) && ++count === 1) {
+            if (typeof failure !== 'number') throw failure;
+            return new Response(null, { status: failure, headers });
+          }
+          return fetch(request);
+        });
+      const client = new InferenceClient({
+        ...inferenceClientOptions(gateway),
+        e2ee: false,
+        maxRetries: 1,
+      });
+      const call = client.chat.completions.create({
+        model,
+        messages: [{ role: 'user', content: 'Hello' }],
+      });
+      if (sends === 1)
+        await expect(call).rejects.toMatchObject({ status: failure });
+      else {
+        const result = await call;
+        await expect(client.verifyResponse(result.id)).resolves.toMatchObject({
+          id: result.id,
+        });
+      }
+      expect(count).toBe(sends);
+    },
+  );
+
+  test('uses the server delay and exponential backoff with jitter', async () => {
+    jest.useFakeTimers();
+    try {
+      const times: number[] = [];
+      const call = retryInference(3, new AbortController().signal, async () => {
+        times.push(Date.now());
+        return {
+          response: new Response(null, {
+            status: times.length === 4 ? 200 : 503,
+            headers: times.length === 1 ? { 'retry-after-ms': '25' } : {},
+          }),
+        };
+      });
+      await jest.runAllTimersAsync();
+      expect((await call).response.status).toBe(200);
+      const delays = times.slice(1).map((time, i) => time - times[i]);
+      expect(delays[0]).toBe(25);
+      for (const [delay, base] of [
+        [delays[1], 1000],
+        [delays[2], 2000],
+      ]) {
+        expect(delay).toBeGreaterThanOrEqual(base * 0.75);
+        expect(delay).toBeLessThanOrEqual(base);
+      }
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('keeps retry limits separate for concurrent calls', async () => {
+    const gateway = createTestGateway();
+    const sends = new Map<string, number>();
+    let release = () => {};
+    const started = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      if (!isChatCompletionRequest(request)) return gateway.fetch(request);
+      const tag = request.headers.get('x-test-call') ?? '';
+      sends.set(tag, (sends.get(tag) ?? 0) + 1);
+      if (sends.size === 2) release();
+      await started;
+      return new Response(null, {
+        status: 503,
+        headers: { 'retry-after-ms': '1' },
+      });
+    });
+    const client = new InferenceClient({
+      ...inferenceClientOptions(gateway),
+      e2ee: false,
+    });
+    await Promise.all(
+      [0, 2].map((count) =>
+        expect(
+          client.chat.completions.create(
+            { model, messages: [] },
+            { maxRetries: count, headers: { 'x-test-call': String(count) } },
+          ),
+        ).rejects.toMatchObject({ status: 503 }),
+      ),
+    );
+    expect(Object.fromEntries(sends)).toEqual({ '0': 1, '2': 3 });
+  });
+
   test('aborting a server-directed delay stops further sends', async () => {
     const gateway = createTestGateway();
     const controller = new AbortController();
