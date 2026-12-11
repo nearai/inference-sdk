@@ -14,11 +14,12 @@ import type {
   VerifyCapturedResponseParams,
 } from './inference-client';
 
-import { dispatch, retryInference } from './retry';
+import { dispatch, type NativeAttempt, retryInference } from './retry';
 
 type SendSystemOneParams = {
   readonly request: Request;
   readonly maxRetries: number;
+  readonly attempt?: NativeAttempt;
   readonly encryptionEnabled: boolean;
   readonly validateDecision?: boolean;
   readonly headers: Headers;
@@ -41,6 +42,7 @@ export function parseSystemOneResponse(bytes: Uint8Array) {
 export async function captureSystemOne({
   request,
   maxRetries,
+  attempt,
   encryptionEnabled,
   validateDecision,
   headers,
@@ -129,12 +131,14 @@ export async function captureSystemOne({
           session.transport.fetch,
           httpRequest,
           'systemone',
+          attempt,
         ),
       };
     },
   );
   if (!response.ok) {
     // Error bodies may contain private state; do not retain them.
+    attempt?.observeResponse(response);
     await discardResponse(response);
     throw new ApiError({
       code: 'api.http_status',
