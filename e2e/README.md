@@ -54,8 +54,7 @@ go -C go test -tags=e2e ./e2e -v -timeout 15m
 
 Run precompiled Go E2E binaries from the repository root.
 
-Live Gateway inference clients allow two extra attempts per request (up to three
-sends). Receipt lookups have their own retry budget.
+Live tests allow two retries per inference request.
 
 Ordinary unit-test commands exclude the live suites. PR CI checks their source
 without making live requests.
@@ -101,12 +100,9 @@ The selector checks each configured model ID and its capabilities against `/mode
 | Area | Live checks |
 | --- | --- |
 | Deployment | Gateway attestation and TLS identity, plus model and GPU evidence for NEAR TEE models. |
-| Chat | JSON and streaming receipts and matching verified model reports. |
+| Chat | JSON and streaming receipts matched to verified model reports. |
 | Responses and Messages | Gateway receipts for JSON and streaming responses. |
 | Encryption | Chat E2EE v3 and v4 with Ed25519 and ECDSA, and OHTTP with Ed25519 for both versions. |
-| System One | Each SDK’s `InferenceClient` submits a decision through its public System One method and verifies the Gateway receipt using the returned decision ID. The suite covers Ed25519 and ECDSA. |
+| System One | Ed25519 and ECDSA receipts verified with the returned decision ID. |
 
 See [live-cases.json](live-cases.json) for each endpoint’s signing and encryption modes.
-
-The [examples](../examples/README.md) show how to use official clients with
-the NEAR transport.

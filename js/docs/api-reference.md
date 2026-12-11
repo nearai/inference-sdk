@@ -4,18 +4,6 @@
 
 [Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
-The `openai`, `ant`, and `typesafe` namespaces re-export the public APIs of
-the official packages alongside the SDK’s inference types. For example,
-`openai.OpenAI` is the official OpenAI client constructor.
-
-```ts
-import { openai, ant, typesafe } from '@nearai/inference-sdk';
-
-type ChatRequest = openai.ChatCompletionsCreateParams;
-type MessageStream = ant.MessagesStream;
-type Decision = typesafe.SystemOneDecision;
-```
-
 ## Client setup
 
 ```ts
@@ -29,6 +17,7 @@ Use `@nearai/inference-sdk` in browsers. The browser entry point verifies the Ga
 report without TLS peer binding. For external SDKs, pass `client.fetch` as their
 transport. `client.getBaseUrl()` returns the configured API base URL.
 
+Import provider types and clients with `import { openai, ant, typesafe } from '@nearai/inference-sdk'`.
 
 ## Chat Completions
 
@@ -81,20 +70,14 @@ const decision = await client.systemOne(
 await client.verifyResponse(decision.decisionId);
 ```
 
-Returns structured answers in `decision.answers`. Use `decisionId` from the
-`X-Generation-Id` response header for verification. Requests use nonstreaming
-JSON with `e2ee` and `ohttp` off. The request accepts named `noul`, `choice`,
-`score`, or `box` questions and optional image `assets`. Per-call options accept
-`headers`, `timeout`, `signal`, and `retry.maxRetries`. The transport reads only `maxRetries` from the TypeSafe retry policy and uses the client limit (default `0`) when the count is omitted. [Request and answer types](../src/typesafe.ts) · [System One example](../../examples/example-js/gateway/systemone.ts) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
+System One uses nonstreaming JSON with E2EE and OHTTP disabled. Read answers from
+`decision.answers`. Each named `noul`, `choice`, `score`, or `box` question requires
+`instructions` (a string, object or array). Score questions require at least two criteria.
+Use `assets` for PNG or JPEG images.
 
-Each question requires `instructions` containing a string, JSON object, or array.
-The official TypeSafe types allow omission. The native client checks this field
-before sending the request.
-For score questions, the TypeSafe JavaScript client requires at least two criteria.
-
-Each requested question must have an answer of the corresponding type before
-the native client retains a receipt. Receipt verification uses the original
-response bytes.
+Use `headers`, `timeout` and `signal` for per-call settings. The transport
+reads only `maxRetries` from the TypeSafe retry policy.
+[Request and answer types](../src/typesafe.ts) · [System One example](../../examples/example-js/gateway/systemone.ts) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
 
 For the deprecated `client.systemone.create(request)`, read `result.data.answers`
 and verify the receipt with `client.verifyResponse(result.decisionId)`. Import the legacy `SystemOneRequest` and `SystemOneResult` from `@nearai/inference-sdk`.
@@ -103,7 +86,7 @@ and verify the receipt with `client.verifyResponse(result.decisionId)`. Import t
 
 | Option | Use |
 | --- | --- |
-| `maxRetries` | Extra attempts for transient inference failures. Defaults to `0` (one send). Pass `{ maxRetries: n }` as the second argument to `create` for Chat, Responses, or Messages. |
+| `maxRetries` | Extra inference attempts (default `0`). Chat, Responses, and Messages accept `{ maxRetries: n }` as the second argument to `create`. |
 | `apiKey`, `headers` | Bearer credential and additional request headers. |
 | `baseUrl` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
 | `signingAlgo` | `ed25519` by default, or `ecdsa`. |
@@ -114,9 +97,8 @@ and verify the receipt with `client.verifyResponse(result.decisionId)`. Import t
 | `gatewayVerification`, `modelVerification` | Set attestation policies and quote, deployment, or GPU verifiers. |
 | `deploymentPolicy` | Check the requested model and its measured deployment. Throw to reject it. |
 
-Each attempt gets its own `timeout`. A timeout while waiting for response headers can trigger a retry.
-For Chat, Responses, and Messages, a timeout while reading the response body ends the call.
-An `AbortSignal` cancels the active attempt or pending retry.
+`timeout` applies per attempt. Chat, Responses, and Messages retry timeouts only before
+response headers arrive. An `AbortSignal` cancels an active attempt or pending retry.
 
 For a proxy that terminates TLS, or an HTTP endpoint, set
 `gatewayVerification.includeSpkiFingerprint` to `false` in Node.

@@ -6,11 +6,6 @@
 
 ## Client setup
 
-Import the client from the root package and inference types from their provider packages.
-Use the `openai` subpackage for Chat Completions and Responses fields, including
-tool definitions. Use `ant` for Messages fields and `typesafe` for System One
-questions and image assets.
-
 ```go
 import (
     nearai "github.com/nearai/inference-sdk/go"
@@ -102,18 +97,10 @@ if team, ok := result.Answers["team"].(typesafe.SystemOneChoiceAnswer); ok {
 }
 ```
 
-Returns structured answers in `result.Answers`. Pass `result.DecisionID`
-from the `X-Generation-Id` response header to `client.VerifyResponse`. Requests
-use nonstreaming JSON with `E2EE` and `OHTTP` off. `SystemOneParams` accepts
-`Model`, `State`, named `noul`, `choice`, `score`, or `box` questions, and optional
-image `Assets`. Use `SystemOneWithHeaders` for per-call headers.
+System One uses nonstreaming JSON with E2EE and OHTTP disabled. Each named
+`noul`, `choice`, `score`, or `box` question requires instructions (a string,
+object or array). Use `Assets` for images and `SystemOneWithHeaders` for per-call headers.
 [Request and answer types](../typesafe/params.go) · [System One example](../../examples/example-go/gateway/systemone/main.go)
-
-Each question requires `instructions` containing a string, JSON object, or array.
-
-Each requested question must have an answer of the corresponding type before
-the native client retains a receipt. The response types ignore unknown fields.
-Receipt verification uses the original response bytes.
 
 For the deprecated `CreateSystemOne` and `CreateSystemOneWithHeaders`, read
 `result.Data.Answers` and verify the receipt with `result.DecisionID`. Both use `nearai.SystemOneRequest` and return `nearai.SystemOneResult`.
@@ -122,7 +109,7 @@ For the deprecated `CreateSystemOne` and `CreateSystemOneWithHeaders`, read
 
 | `InferenceOptions` field | Use |
 | --- | --- |
-| `MaxRetries` | Extra attempts for transient inference failures. Defaults to `0` (one send). For one call, pass `openai.WithMaxRetries(n)` to Chat or Responses, `ant.WithMaxRetries(n)` to Messages, or `nearai.WithMaxRetries(ctx, n)` as the context for System One or `HTTPClient()` requests. |
+| `MaxRetries` | Extra inference attempts (default `0`). Use `openai.WithMaxRetries(n)` for Chat and Responses, `ant.WithMaxRetries(n)` for Messages, and `nearai.WithMaxRetries(ctx, n)` for System One or raw HTTP requests. |
 | `ClientOptions.APIKey`, `ClientOptions.Headers` | Bearer credential and additional request headers. |
 | `ClientOptions.BaseURL`, `ClientOptions.HTTPClient` | API root and optional HTTP client. The root defaults to `https://cloud-api.near.ai/v1`. |
 | `SigningAlgo` | `nearai.Ed25519` by default, or `nearai.ECDSA`. |
