@@ -1,20 +1,8 @@
 use super::*;
-use serde_json::json;
 
 const MILAN: &[u8] = include_bytes!("fixtures/milan.scale");
 const CRL: &[u8] = include_bytes!("fixtures/milan.crl");
 const NOVEMBER_30_2026: u64 = 1795996800;
-
-fn policy() -> SnpPolicy {
-    serde_json::from_value(json!({
-        "launches": [{
-            "measurement":"7f51e17f72a04d5422cb2c00998166536019a217376f3aa45a630e59c805a599847ff250dbffcd07e1ba639771d6f05d",
-            "compose_hash":"86e59625be93207bc2351c4d1bba20037cec8e168da6b18f559af5af657b7a23",
-            "os_image_hash":"f69c8e5031ec2b269bbc08839ce02cb98ee255d695626f941f4b37b95946d352"
-        }],
-        "minimum_tcbs":[{"cpuid":"00a00f11","bootloader":4,"tee":0,"snp":23,"microcode":213}]
-    })).unwrap()
-}
 
 #[test]
 fn checks_milan_v3_signature_and_policy_but_rejects_model_admission() {
@@ -43,67 +31,46 @@ fn checks_milan_v3_signature_and_policy_but_rejects_model_admission() {
             "unsupported dstack SNP report version 3: expected 5"
         );
 
-        // Exercise the version-independent signature and policy checks with this signed fixture.
+        // Bypass the envelope version check to exercise the signed Milan fixture.
+        // Even a valid signature does not authorize an unlisted CPU.
         let mut evidence = Evidence::decode_envelope(bytes).unwrap();
-        let policy = policy();
+        let Platform::Snp(snp) = &mut evidence.platform else {
+            unreachable!()
+        };
         let collateral = || Collateral {
             crl: CRL,
             vcek: None,
             chain: None,
         };
-        let Platform::Snp(snp) = &mut evidence.platform else {
-            panic!("expected SNP")
-        };
-        let verify = |snp: &Snp, policy: &SnpPolicy| {
-            snp.verify(collateral(), policy, NOVEMBER_30_2026, evidence.report_data)
-        };
-        let claims = verify(snp, &policy).unwrap();
-        assert_eq!(
-            claims.compose_hash.as_ref(),
-            Some(&policy.launches[0].compose_hash)
-        );
-        assert_eq!(
-            claims.os_image_hash.as_ref(),
-            Some(&policy.launches[0].os_image_hash)
-        );
-        let mut detached = Snp {
-            report: snp.report.clone(),
-            cert_chain: vec![],
-            mr_config: snp.mr_config.clone(),
-        };
-        let Prepared::SevSnp {
-            vcek_path,
-            chain_path,
-            ..
-        } = detached.prepare().unwrap()
-        else {
-            unreachable!()
-        };
-        assert!(vcek_path.is_some() && chain_path.is_some());
+        let verify = |snp: &Snp| snp.verify(collateral(), NOVEMBER_30_2026, evidence.report_data);
+        let unsupported = verify(snp).err().unwrap();
+        assert_eq!(unsupported.to_string(), "unsupported SNP CPU stepping");
+
+        let ask = snp.cert_chain[0].clone();
         let vcek = snp::cert_der(&snp.cert_chain[1]).unwrap();
+        snp.cert_chain.clear();
         let from_kds = || Collateral {
             crl: CRL,
             vcek: Some(&vcek),
-            chain: Some(&snp.cert_chain[0]),
+            chain: Some(&ask),
         };
-        assert!(detached
-            .verify(from_kds(), &policy, NOVEMBER_30_2026, evidence.report_data)
-            .is_ok());
-        detached.mr_config.push(' ');
-        assert!(detached
-            .verify(from_kds(), &policy, NOVEMBER_30_2026, evidence.report_data)
-            .is_err());
-        let mut wrong = policy.clone();
-        wrong.minimum_tcbs[0].components.microcode = 255;
-        assert!(verify(snp, &wrong).is_err());
-        assert!(evidence
-            .verify_snp(collateral(), &policy, "{}", NOVEMBER_30_2026)
-            .is_err());
-        let Platform::Snp(snp) = &mut evidence.platform else {
-            unreachable!()
-        };
+        let verify_detached =
+            |snp: &Snp| snp.verify(from_kds(), NOVEMBER_30_2026, evidence.report_data);
+        assert_eq!(
+            verify_detached(snp).err().unwrap().to_string(),
+            unsupported.to_string()
+        );
+        snp.mr_config.push(' ');
+        assert_ne!(
+            verify_detached(snp).err().unwrap().to_string(),
+            unsupported.to_string()
+        );
+        snp.mr_config.pop();
         snp.report[0x2a0] ^= 1;
-        assert!(verify(snp, &policy).is_err());
+        assert_ne!(
+            verify_detached(snp).err().unwrap().to_string(),
+            unsupported.to_string()
+        );
     }
 }
 
@@ -177,7 +144,7 @@ fn prepares_v5_turin_collateral_from_signed_field_layout() {
     snp.report[0x1a0..0x1e0].fill(0);
     snp.report[0x1a0..0x1a8].fill(0x11);
     for offset in [0x38, 0x180, 0x1e0, 0x1f0] {
-        snp.report[offset..offset + 8].copy_from_slice(&[1, 2, 3, 4, 0, 0, 0, 5]);
+        snp.report[offset..offset + 8].copy_from_slice(&[1, 3, 3, 8, 0, 0, 0, 118]);
     }
     snp.report[0x1f8..0x200].copy_from_slice(&1u64.to_le_bytes());
     let Prepared::SevSnp {
@@ -193,6 +160,22 @@ fn prepares_v5_turin_collateral_from_signed_field_layout() {
     assert!(vcek.contains("fmcSPL=1"));
     assert_eq!(chain_path.as_deref(), Some("/vcek/v1/Turin/cert_chain"));
     assert_eq!(crl_path, "/vcek/v1/Turin/crl");
+    // Each signed TCB must meet every component floor independently.
+    for offset in [0x180, 0x1e0, 0x1f0] {
+        for component in [0, 1, 2, 3, 7] {
+            snp.report[offset + component] -= 1;
+            assert_eq!(
+                snp.prepare().err().unwrap().to_string(),
+                "SNP firmware below minimum TCB"
+            );
+            snp.report[offset + component] += 1;
+        }
+    }
+    snp.report[0x18a] = 2;
+    assert_eq!(
+        snp.prepare().err().unwrap().to_string(),
+        "unsupported SNP CPU stepping"
+    );
 }
 
 #[test]
@@ -208,8 +191,5 @@ fn admits_only_version_five_at_the_snp_header() {
         );
     }
     envelope[4..8].copy_from_slice(&5u32.to_le_bytes());
-    assert!(Evidence::decode(&hex::encode(&envelope))
-        .unwrap()
-        .prepare()
-        .is_ok());
+    assert!(Evidence::decode(&hex::encode(&envelope)).is_ok());
 }

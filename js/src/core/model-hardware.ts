@@ -20,6 +20,7 @@ type Prepared = { report_data: string } & (
     }
 );
 type Measurements = {
+  snp_launch_measurement: string | null;
   os_image_hash: string | null;
   compose_hash: string | null;
 };
@@ -147,10 +148,8 @@ export async function verifyModelHardware(
     });
     ({ tcbStatus, advisoryIds } = quote);
   } else {
-    if (!policy?.snp)
-      throw new VerificationError({ code: 'policy.snp_policy_required' });
     if (
-      policy.acceptedTcbStatuses &&
+      policy?.acceptedTcbStatuses &&
       !policy.acceptedTcbStatuses.includes(tcbStatus)
     ) {
       throw new VerificationError({
@@ -170,7 +169,6 @@ export async function verifyModelHardware(
     measured = await evaluate<Measurements>({
       ...request,
       op: 'verify_snp',
-      policy: policy.snp,
       crl,
       vcek,
       chain,
@@ -182,6 +180,9 @@ export async function verifyModelHardware(
     tcbStatus,
     advisoryIds,
     measurements: {
+      ...(measured.snp_launch_measurement === null
+        ? {}
+        : { snpLaunchMeasurement: measured.snp_launch_measurement }),
       ...(measured.os_image_hash === null
         ? {}
         : { osImageHash: measured.os_image_hash }),

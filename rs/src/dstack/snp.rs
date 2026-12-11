@@ -1,30 +1,41 @@
 use super::{Measurements, Prepared, Snp};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use stogas_sev_snp::{
     self as amd, guest_policy, kds, platform_info, CertificateTable, Endorsements, Report,
     SigningKey, TcbVersion,
 };
 
-/// Trusted dstack launches and per-CPU minimum security versions.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SnpPolicy {
-    pub launches: Vec<SnpLaunch>,
-    pub minimum_tcbs: Vec<MinimumTcb>,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SnpLaunch {
-    pub measurement: String,
-    pub os_image_hash: String,
-    pub compose_hash: String,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct MinimumTcb {
-    pub cpuid: String,
-    #[serde(flatten)]
-    pub components: TcbVersion,
+// Turin family 1Ah, model 02h, stepping 01h: SEV firmware 1.58.10 and
+// microcode 0x0B002176. Other CPU steppings need their own reference values.
+const TURIN_MIN_TCB: TcbVersion = TcbVersion {
+    fmc: Some(1),
+    bootloader: 3,
+    tee: 3,
+    snp: 8,
+    microcode: 118,
+};
+
+fn check_firmware(report: &Report) -> Result<()> {
+    ensure!(
+        report.cpuid() == Some([0x1a, 0x02, 0x01]),
+        "unsupported SNP CPU stepping"
+    );
+    // The verified VCEK binds reported_tcb, which cannot exceed current_tcb
+    // under the AMD SEV-SNP Firmware ABI, sections 2.3 and 3.4.
+    ensure!(
+        [
+            report.reported_tcb(),
+            report.committed_tcb(),
+            report.launch_tcb()
+        ]
+        .iter()
+        .all(|tcb| tcb.at_least(TURIN_MIN_TCB)),
+        "SNP firmware below minimum TCB"
+    );
+    Ok(())
 }
 
 pub struct Collateral<'a> {
@@ -61,6 +72,7 @@ impl Snp {
     pub(super) fn prepare(&self) -> Result<Prepared> {
         let report = Report::parse(&self.report)?;
         Self::check_signing_key(&report)?;
+        check_firmware(&report)?;
         let product = report.product().context("missing signed CPU type")?;
         let vcek_path = if self.cert_chain.is_empty() {
             Some(kds::vcek_path(
@@ -86,7 +98,6 @@ impl Snp {
     pub(super) fn verify(
         &self,
         collateral: Collateral<'_>,
-        policy: &SnpPolicy,
         now: u64,
         report_data: [u8; 64],
     ) -> Result<Measurements> {
@@ -139,63 +150,63 @@ impl Snp {
                     || info & platform_info::CIPHERTEXT_HIDING_EN != 0),
             "SNP platform policy mismatch"
         );
-        let [family, model, step] = report
-            .cpuid()
-            .context("missing signed CPU type")?
-            .map(u32::from);
-        let cpuid =
-            ((family - 15) << 20) | ((model >> 4) << 16) | (15 << 8) | ((model & 15) << 4) | step;
-        let cpuid = format!("{cpuid:08x}");
-        let mut floors = policy
-            .minimum_tcbs
-            .iter()
-            .filter(|floor| floor.cpuid.eq_ignore_ascii_case(&cpuid))
-            .peekable();
-        // The verified VCEK binds reported_tcb, which cannot exceed current_tcb
-        // under the AMD SEV-SNP Firmware ABI, sections 2.3 and 3.4.
-        ensure!(
-            floors.peek().is_some()
-                && floors.all(|floor| (family != 0x1a || floor.components.fmc.is_some())
-                    && [
-                        report.reported_tcb(),
-                        report.committed_tcb(),
-                        report.launch_tcb()
-                    ]
-                    .iter()
-                    .all(|v| v.at_least(floor.components))),
-            "missing or unmet minimum SNP TCB"
-        );
-        #[derive(Deserialize)]
-        struct Config {
-            version: u8,
-            compose_hash: String,
-        }
-        let config: Config = serde_json::from_str(&self.mr_config)?;
-        ensure!(
-            config.version == 3,
-            "invalid SNP HOST_DATA document version"
-        );
-        let compose_hash = config.compose_hash.to_ascii_lowercase();
-        ensure!(
-            hex::decode(&compose_hash)?.len() == 32,
-            "invalid SNP compose hash"
-        );
-        let measurement = hex::encode(report.measurement());
-        let launch = policy
-            .launches
-            .iter()
-            .find(|l| {
-                l.measurement.eq_ignore_ascii_case(&measurement)
-                    && l.compose_hash.eq_ignore_ascii_case(&compose_hash)
+        check_firmware(report)?;
+        deployment_measurements(&self.mr_config, report.measurement())
+    }
+}
+
+fn deployment_measurements(mr_config: &str, measurement: &[u8; 48]) -> Result<Measurements> {
+    #[derive(Deserialize)]
+    struct Config {
+        version: u8,
+        key_provider: String,
+        compose_hash: String,
+    }
+    let config: Config = serde_json::from_str(mr_config)?;
+    ensure!(
+        config.version == 3,
+        "invalid SNP HOST_DATA document version"
+    );
+    ensure!(
+        config.key_provider == "kms",
+        "expected dstack KMS key provider"
+    );
+    let compose_hash = config.compose_hash.to_ascii_lowercase();
+    ensure!(
+        hex::decode(&compose_hash)?.len() == 32,
+        "invalid SNP compose hash"
+    );
+    ensure!(
+        measurement.iter().any(|&b| b != 0),
+        "empty SNP launch measurement"
+    );
+    Ok(Measurements {
+        snp_launch_measurement: Some(hex::encode(measurement)),
+        os_image_hash: None,
+        compose_hash: Some(compose_hash),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exposes_signed_launch_and_compose_only_for_kms_deployments() {
+        let compose = "11".repeat(32);
+        let config = |provider| {
+            serde_json::json!({
+                "version": 3, "key_provider": provider, "compose_hash": compose,
+                "app_epoch": 1,
             })
-            .context("unapproved SNP launch")?;
-        let _: [u8; 32] = hex::decode(&launch.os_image_hash)?
-            .try_into()
-            .ok()
-            .context("invalid OS image hash")?;
-        Ok(Measurements {
-            os_image_hash: Some(launch.os_image_hash.to_ascii_lowercase()),
-            compose_hash: Some(compose_hash),
-        })
+            .to_string()
+        };
+        let launch = [0x22; 48];
+        let measured = deployment_measurements(&config("kms"), &launch).unwrap();
+        assert_eq!(measured.compose_hash, Some(compose.clone()));
+        assert_eq!(measured.snp_launch_measurement, Some(hex::encode(launch)));
+        assert_eq!(measured.os_image_hash, None);
+        assert!(deployment_measurements(&config("none"), &launch).is_err());
+        assert!(deployment_measurements(&config("kms"), &[0; 48]).is_err());
     }
 }

@@ -101,11 +101,10 @@ async def verify_model_hardware(
         )
         status, advisories = quote.tcb_status, tuple(quote.advisory_ids)
     else:
-        if policy is None or policy.snp is None:
-            raise verification_failure('policy.snp_policy_required')
         status, advisories = 'UpToDate', ()
         if (
-            policy.accepted_tcb_statuses is not None
+            policy is not None
+            and policy.accepted_tcb_statuses is not None
             and status not in policy.accepted_tcb_statuses
         ):
             raise verification_failure(
@@ -130,7 +129,6 @@ async def verify_model_hardware(
             {
                 **request,
                 'op': 'verify_snp',
-                'policy': policy.snp,
                 'crl': crl,
                 'vcek': vcek,
                 'chain': chain,

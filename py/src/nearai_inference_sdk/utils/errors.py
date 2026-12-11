@@ -225,8 +225,6 @@ def _format_failure(failure: ApiFailure | VerificationFailure) -> str:
                 f'[{code}] CPU TCB status {_detail(details, "actual")} '
                 'is not allowed by policy'
             )
-        case 'policy.snp_policy_required':
-            return f'[{code}] AMD SEV-SNP verification requires a reference policy'
         case 'policy.gpu_evidence_required':
             return f'[{code}] GPU evidence is required by policy'
         case 'policy.model_attestation_required':

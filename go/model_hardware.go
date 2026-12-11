@@ -37,14 +37,11 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 		req["mr_config_id"] = hex.EncodeToString(quote.MRConfigID)
 		req["rtmr3"] = hex.EncodeToString(quote.RTMR3)
 	} else {
-		if options.Policy.SNP == nil {
-			return quote, measurements, failure("policy.snp_policy_required", nil)
-		}
 		quote.TCBStatus = "UpToDate"
 		if accepted := options.Policy.AcceptedTCBStatuses; accepted != nil && !slices.Contains(accepted, quote.TCBStatus) {
 			return quote, measurements, detail("policy.tcb_status_not_allowed", "actual", quote.TCBStatus)
 		}
-		req["op"], req["policy"], req["now"] = "verify_snp", options.Policy.SNP, time.Now().Unix()
+		req["op"], req["now"] = "verify_snp", time.Now().Unix()
 		for name, path := range map[string]string{"crl": proof.CRL, "vcek": proof.VCEK, "chain": proof.Chain} {
 			if path == "" {
 				continue
@@ -60,6 +57,7 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 		}
 	}
 	var measured struct {
+		Launch  string `json:"snp_launch_measurement"`
 		OS      string `json:"os_image_hash"`
 		Compose string `json:"compose_hash"`
 	}
@@ -70,7 +68,7 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 		}
 		return quote, measurements, failure("quote.verification_failed", err)
 	}
-	return quote, RuntimeMeasurements{OSImageHash: measured.OS, ComposeHash: measured.Compose}, nil
+	return quote, RuntimeMeasurements{OSImageHash: measured.OS, ComposeHash: measured.Compose, SNPLaunchMeasurement: measured.Launch}, nil
 }
 
 func snpCollateral(ctx context.Context, path string) (string, error) {

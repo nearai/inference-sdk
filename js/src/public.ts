@@ -147,7 +147,6 @@ export type {
   MeasuredDeployment,
   ModelClientBinding,
   ModelAttestationPolicy,
-  SnpPolicy,
   ModelAttestationVerifiers,
   TdxQuoteVerifier,
   TdxQuoteVerificationResult,

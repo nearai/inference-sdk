@@ -87,7 +87,6 @@ pub(crate) async fn verify_model_with_binding(
     let hardware = crate::model_hardware::verify_model_hardware(
         attestation,
         common_policy.as_ref(),
-        policy.and_then(|p| p.snp.as_ref()),
         verifiers.tdx_quote,
     )
     .await?;

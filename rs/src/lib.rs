@@ -44,7 +44,6 @@ pub use deployment_provenance::{
     verify_deployment_image_provenance, verify_deployment_image_provenance_with_options,
     verify_deployment_image_provenance_with_signer_identities, DeploymentImageProvenanceOptions,
 };
-pub use dstack::{MinimumTcb, SnpLaunch, SnpPolicy};
 pub use errors::{ApiError, ApiResource, ApiTransportReason, InferenceError, VerificationError};
 pub use gateway::verify_gateway_attestation;
 pub use model::verify_model_attestation;

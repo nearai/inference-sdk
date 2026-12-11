@@ -185,20 +185,17 @@ async fn rejects_an_empty_gpu_payload() {
 }
 
 #[tokio::test]
-async fn amd_report_version_is_checked_before_the_snp_policy() {
+async fn amd_rejects_unsupported_report_or_cpu() {
     let mut model = model_attestation(None);
     let mut evidence = include_bytes!("../src/dstack/fixtures/milan.scale").to_vec();
-    for (version, code) in [
-        (3u32, "quote.verification_failed"),
-        (5, "policy.snp_policy_required"),
-    ] {
-        // Only the header is needed to reach the policy check.
+    for version in [3u32, 5] {
+        // Changing the version does not make the Milan CPU an approved Turin stepping.
         evidence[4..8].copy_from_slice(&version.to_le_bytes());
         model.dstack_attestation = Some(hex::encode(&evidence));
         let error = verify_model_attestation(&model, &client_binding(), None, Default::default())
             .await
             .unwrap_err();
-        assert_eq!(error.code(), code);
+        assert_eq!(error.code(), "quote.verification_failed");
     }
 }
 

@@ -96,14 +96,11 @@ describe('model attestation verification', () => {
     expect(result.deployment).toEqual({ appCompose, runtimeMeasurements: {} });
   });
 
-  test.each([
-    [3, 'quote.verification_failed'],
-    [5, 'policy.snp_policy_required'],
-  ] as const)(
-    'checks SNP report version %i before the policy',
-    async (version, code) => {
+  test.each([3, 5])(
+    'rejects the Milan fixture with report version %i',
+    async (version) => {
       const evidence = readFileSync(resolve(__dirname, 'fixtures/milan.scale'));
-      // Only the header is needed to reach the policy check.
+      // Changing the version does not make the Milan CPU an approved Turin stepping.
       evidence.writeUInt32LE(version, 4);
       await expect(
         verifyModelAttestation({
@@ -112,7 +109,9 @@ describe('model attestation verification', () => {
           }),
           clientBinding: { nonce },
         }),
-      ).rejects.toMatchObject({ failure: { code } });
+      ).rejects.toMatchObject({
+        failure: { code: 'quote.verification_failed' },
+      });
     },
   );
 

@@ -234,7 +234,6 @@ pub enum GpuEvidenceRequirement {
 
 #[derive(Clone, Debug, Default)]
 pub struct ModelAttestationPolicy {
-    pub snp: Option<crate::SnpPolicy>,
     pub accepted_tcb_statuses: Option<Vec<TcbStatus>>,
     pub gpu_evidence: GpuEvidenceRequirement,
 }
@@ -257,6 +256,7 @@ pub struct ModelAttestationVerifiers<'a> {
 /// Runtime measurements reconstructed from dstack's RTMR3 event log.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RuntimeMeasurements {
+    pub snp_launch_measurement: Option<String>,
     pub os_image_hash: Option<String>,
     pub compose_hash: Option<String>,
 }

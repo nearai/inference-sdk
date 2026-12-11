@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Literal, NotRequired, TypedDict
+from typing import Literal
 
 from .attestation_common import SigningAlgo, SigningIdentity, TcbStatus
 from .attestation_gateway import GatewayAttestation
@@ -14,6 +14,7 @@ from .compose_manager import VerifiedComposeManagerAttestation
 
 @dataclass(frozen=True, kw_only=True)
 class RuntimeMeasurements:
+    snp_launch_measurement: str | None = None
     os_image_hash: str | None = None
     compose_hash: str | None = None
 
@@ -47,29 +48,8 @@ class AttestationPolicy:
     accepted_tcb_statuses: tuple[TcbStatus, ...] | None = None
 
 
-class SnpLaunch(TypedDict):
-    measurement: str
-    os_image_hash: str
-    compose_hash: str
-
-
-class MinimumTcb(TypedDict):
-    cpuid: str
-    bootloader: int
-    tee: int
-    snp: int
-    microcode: int
-    fmc: NotRequired[int]
-
-
-class SnpPolicy(TypedDict):
-    launches: list[SnpLaunch]
-    minimum_tcbs: list[MinimumTcb]
-
-
 @dataclass(frozen=True, kw_only=True)
 class ModelAttestationPolicy(AttestationPolicy):
-    snp: SnpPolicy | None = None
     gpu_evidence: Literal['if-present', 'required'] = 'if-present'
 
 

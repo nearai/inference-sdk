@@ -9,7 +9,7 @@ static LICENSES: [u8; include_bytes!("../THIRD_PARTY_NOTICES").len()] =
     *include_bytes!("../THIRD_PARTY_NOTICES");
 
 use anyhow::Result;
-use dstack::{Collateral, Evidence, SnpPolicy};
+use dstack::{Collateral, Evidence};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -24,7 +24,6 @@ enum Operation {
         app_compose: String,
     },
     VerifySnp {
-        policy: SnpPolicy,
         crl: String,
         vcek: Option<String>,
         chain: Option<String>,
@@ -61,7 +60,6 @@ fn evaluate(input: &[u8]) -> Result<Value> {
             &app_compose,
         )?,
         Operation::VerifySnp {
-            policy,
             crl,
             vcek,
             chain,
@@ -76,7 +74,6 @@ fn evaluate(input: &[u8]) -> Result<Value> {
                     chain: chain.as_deref(),
                     vcek: vcek.as_deref(),
                 },
-                &policy,
                 &app_compose,
                 now,
             )?

@@ -11,21 +11,18 @@ import (
 	"testing"
 )
 
-func TestAMDReportVersionIsCheckedBeforeSNPPolicy(t *testing.T) {
+func TestAMDRejectsUnsupportedReportOrCPU(t *testing.T) {
 	proof, err := os.ReadFile("testdata/milan.scale")
 	if err != nil {
 		t.Fatal(err)
 	}
 	model, _, _ := attestationFixture(t, Ed25519)
-	for _, tc := range []struct {
-		version uint32
-		code    string
-	}{{3, "quote.verification_failed"}, {5, "policy.snp_policy_required"}} {
-		// Only the header is needed to reach the policy check.
-		binary.LittleEndian.PutUint32(proof[4:8], tc.version)
+	for _, version := range []uint32{3, 5} {
+		// Changing the version does not make the Milan CPU an approved Turin stepping.
+		binary.LittleEndian.PutUint32(proof[4:8], version)
 		model.DstackAttestation = hex.EncodeToString(proof)
 		_, err = VerifyModelAttestation(context.Background(), model, ClientBinding{Nonce: model.Nonce}, VerificationOptions{})
-		requireCode(t, err, tc.code)
+		requireCode(t, err, "quote.verification_failed")
 	}
 }
 

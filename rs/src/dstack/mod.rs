@@ -7,8 +7,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha384};
 use std::io::Cursor;
 
-pub use snp::{MinimumTcb, SnpLaunch, SnpPolicy};
-
 #[derive(Debug, Serialize)]
 pub struct CheckFailure {
     pub code: &'static str,
@@ -329,14 +327,13 @@ impl Evidence {
     pub fn verify_snp(
         &self,
         input: snp::Collateral<'_>,
-        policy: &SnpPolicy,
         app_compose: &str,
         now: u64,
     ) -> Result<Measurements> {
         let Platform::Snp(snp) = &self.platform else {
             bail!("expected AMD evidence")
         };
-        let claims = snp.verify(input, policy, now, self.report_data)?;
+        let claims = snp.verify(input, now, self.report_data)?;
         let expected = hex::encode(Sha256::digest(app_compose.as_bytes()));
         ensure!(
             claims.compose_hash.as_ref() == Some(&expected),
@@ -365,6 +362,7 @@ pub enum Prepared {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Measurements {
+    pub snp_launch_measurement: Option<String>,
     pub os_image_hash: Option<String>,
     pub compose_hash: Option<String>,
 }

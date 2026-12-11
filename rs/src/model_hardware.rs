@@ -1,5 +1,5 @@
 use crate::attestation::verify_tdx_quote_policy;
-use crate::dstack::{CheckFailure, Collateral, Evidence, Prepared, SnpPolicy};
+use crate::dstack::{CheckFailure, Collateral, Evidence, Prepared};
 use crate::errors::{protocol, VerificationError};
 use crate::types::{AttestationPolicy, RuntimeMeasurements, TcbStatus, TdxQuoteVerifier};
 
@@ -13,7 +13,6 @@ pub(crate) struct ModelHardware {
 pub(crate) async fn verify_model_hardware(
     model: &crate::ModelAttestation,
     tdx_policy: Option<&AttestationPolicy>,
-    snp_policy: Option<&SnpPolicy>,
     verifier: Option<&dyn TdxQuoteVerifier>,
 ) -> Result<ModelHardware, VerificationError> {
     let app_compose = &model.evidence.app_compose;
@@ -57,12 +56,6 @@ pub(crate) async fn verify_model_hardware(
                 vcek_path,
                 chain_path,
             } => {
-                let snp = snp_policy.ok_or_else(|| {
-                    protocol(
-                        "policy.snp_policy_required",
-                        "AMD SEV-SNP verification requires a reference policy",
-                    )
-                })?;
                 if let Some(accepted) = tdx_policy.and_then(|p| p.accepted_tcb_statuses.as_ref()) {
                     if !accepted.contains(&TcbStatus::UpToDate) {
                         return Err(VerificationError::TcbStatusNotAllowed {
@@ -98,7 +91,6 @@ pub(crate) async fn verify_model_hardware(
                                 chain: chain.as_deref(),
                                 vcek: vcek.as_deref(),
                             },
-                            snp,
                             app_compose,
                             now,
                         )
@@ -111,6 +103,7 @@ pub(crate) async fn verify_model_hardware(
     Ok(ModelHardware {
         report_data: proof.report_data().to_vec(),
         measurements: RuntimeMeasurements {
+            snp_launch_measurement: measurements.snp_launch_measurement,
             os_image_hash: measurements.os_image_hash,
             compose_hash: measurements.compose_hash,
         },

@@ -19,6 +19,7 @@ export type TcbStatus =
   | 'Unknown';
 
 export type RuntimeMeasurements = {
+  readonly snpLaunchMeasurement?: string;
   readonly osImageHash?: string;
   readonly composeHash?: string;
 };
@@ -66,25 +67,7 @@ export type AttestationPolicy = {
   readonly acceptedTcbStatuses?: readonly TcbStatus[];
 };
 
-/** Reference measurements and minimum firmware versions for AMD SEV-SNP. */
-export type SnpPolicy = {
-  readonly launches: readonly {
-    measurement: string;
-    os_image_hash: string;
-    compose_hash: string;
-  }[];
-  readonly minimum_tcbs: readonly {
-    cpuid: string;
-    bootloader: number;
-    tee: number;
-    snp: number;
-    microcode: number;
-    fmc?: number;
-  }[];
-};
-
 export type ModelAttestationPolicy = AttestationPolicy & {
-  readonly snp?: SnpPolicy;
   readonly gpuEvidence?: 'if-present' | 'required';
 };
 

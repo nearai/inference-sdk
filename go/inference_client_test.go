@@ -565,7 +565,7 @@ func TestClientRejectsTamperingAndUnsupportedPrivacy(t *testing.T) {
 		_, e := c.VerifyResponse(context.Background(), "chat-1")
 		requireCode(t, e, "signature.payload_mismatch")
 	})
-	for _, name := range []string{"E2EE", "model policy", "SNP policy", "invalid second model", "empty model reports"} {
+	for _, name := range []string{"E2EE", "model policy", "invalid second model", "empty model reports"} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeCloud(t)
 			if name == "invalid second model" {
@@ -582,12 +582,9 @@ func TestClientRejectsTamperingAndUnsupportedPrivacy(t *testing.T) {
 				if name == "model policy" {
 					o.ModelVerification.Policy.RequireGPUEvidence = true
 				}
-				if name == "SNP policy" {
-					o.ModelVerification.Policy.SNP = &SNPPolicy{}
-				}
 			})
 			_, e := c.Chat.Completions.New(context.Background(), typedChatRequest())
-			if name == "empty model reports" || name == "SNP policy" {
+			if name == "empty model reports" {
 				requireCode(t, e, "policy.model_attestation_required")
 			}
 			if e == nil || f.chats.Load() != 0 {

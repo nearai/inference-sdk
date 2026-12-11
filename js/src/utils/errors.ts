@@ -159,9 +159,6 @@ export type VerificationFailure =
       };
     }
   | {
-      code: 'policy.snp_policy_required';
-    }
-  | {
       code: 'policy.gpu_evidence_required';
     }
   | {
@@ -571,8 +568,6 @@ function formatFailureMessage(failure: SdkFailure): string {
       return `[${failure.code}] TDX debug mode is enabled`;
     case 'policy.tcb_status_not_allowed':
       return `[${failure.code}] CPU TCB status ${failure.details.actual} is not allowed by policy`;
-    case 'policy.snp_policy_required':
-      return '[policy.snp_policy_required] AMD SEV-SNP verification requires a reference policy';
     case 'policy.gpu_evidence_required':
       return `[${failure.code}] GPU evidence is required by policy`;
     case 'policy.model_attestation_required':
