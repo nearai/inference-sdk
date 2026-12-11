@@ -1,6 +1,6 @@
 import { APIUserAbortError } from 'openai';
 import retryCases from '../../test-fixtures/inference-retry.json';
-import { InferenceClient } from '../src';
+import { ant, InferenceClient, openai, typesafe } from '../src';
 import { retryInference } from '../src/core/retry';
 import {
   createTestGateway,
@@ -8,7 +8,7 @@ import {
   inferenceClientOptions,
   model,
 } from './inference-client-fixtures';
-import { officialRequest } from './systemone-fixtures';
+import { decisionResponse, officialRequest } from './systemone-fixtures';
 
 describe('inference retry', () => {
   const cases: {
@@ -78,6 +78,137 @@ describe('inference retry', () => {
       }
       expect(count).toBe(sends);
     },
+  );
+
+  test.each(['chat/completions', 'responses', 'messages', 'systemone'])(
+    'public timeout resets for each %s send and stops at the retry limit',
+    async (endpoint) => {
+      let sends = 0;
+      let alwaysTimeout = false;
+      const gateway = createTestGateway();
+      jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          const request =
+            input instanceof Request && !init
+              ? input
+              : new Request(input, init);
+          if (new URL(request.url).pathname !== `/v1/${endpoint}`)
+            return gateway.fetch(request);
+          sends++;
+          if (alwaysTimeout || sends === 1) {
+            // No response headers arrive. Only the real provider timeout can end this send.
+            return new Promise<Response>((_resolve, reject) => {
+              request.signal.throwIfAborted();
+              const watchdog = setTimeout(
+                () => reject(new Error(`Missing abort for ${request.url}`)),
+                3000,
+              );
+              request.signal.addEventListener(
+                'abort',
+                () => {
+                  clearTimeout(watchdog);
+                  reject(request.signal.reason);
+                },
+                { once: true },
+              );
+            });
+          }
+          return Response.json(
+            endpoint === 'systemone'
+              ? decisionResponse
+              : { id: 'timeout-receipt' },
+            {
+              headers: { 'x-generation-id': 'timeout-receipt' },
+            },
+          );
+        });
+      const client = new InferenceClient({
+        ...inferenceClientOptions(gateway),
+        maxRetries: 1,
+        e2ee: false,
+      });
+      await client.verify(model);
+      const options = { timeout: 300 };
+      const call = () => {
+        switch (endpoint) {
+          case 'chat/completions':
+            return client.chat.completions.create(
+              { model, messages: [] },
+              options,
+            );
+          case 'responses':
+            return client.responses.create({ model, input: 'Hello' }, options);
+          case 'messages':
+            return client.messages.create(
+              {
+                model,
+                max_tokens: 8,
+                messages: [{ role: 'user', content: 'Hello' }],
+              },
+              options,
+            );
+          default:
+            return client.systemOne(officialRequest, options);
+        }
+      };
+      const { response } = await call().withResponse();
+      expect(response.headers.get('x-generation-id')).toBe('timeout-receipt');
+      expect(sends).toBe(2);
+      sends = 0;
+      alwaysTimeout = true;
+      const timeoutError =
+        endpoint === 'systemone'
+          ? typesafe.APITimeoutError
+          : endpoint === 'messages'
+            ? ant.APIConnectionTimeoutError
+            : openai.APIConnectionTimeoutError;
+      await expect(call()).rejects.toBeInstanceOf(timeoutError);
+      expect(sends).toBe(2);
+    },
+  );
+
+  test.each(['signal', 'fetchOptions.signal'])(
+    'caller %s cancels native backoff without waiting for the error body',
+    async (source) => {
+      const gateway = createTestGateway();
+      const controller = new AbortController();
+      let sends = 0;
+      jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          const request = new Request(input, init);
+          if (new URL(request.url).pathname !== '/v1/chat/completions')
+            return gateway.fetch(request);
+          sends++;
+          return new Response(
+            new ReadableStream({
+              cancel() {
+                setTimeout(() => controller.abort(), 5);
+              },
+            }),
+            { status: 429, headers: { 'retry-after': '120' } },
+          );
+        });
+      const client = new InferenceClient({
+        ...inferenceClientOptions(gateway),
+        e2ee: false,
+        maxRetries: 1,
+      });
+      // The locked OpenAI client composes signals provided through either option.
+      const options =
+        source === 'signal'
+          ? { signal: controller.signal }
+          : { fetchOptions: { signal: controller.signal } };
+      await expect(
+        client.chat.completions.create(
+          { model, messages: [] },
+          options as openai.OpenAI.RequestOptions,
+        ),
+      ).rejects.toBeInstanceOf(openai.APIUserAbortError);
+      expect(sends).toBe(1);
+    },
+    4000,
   );
 
   test('Gateway encrypted Chat', async () => {
