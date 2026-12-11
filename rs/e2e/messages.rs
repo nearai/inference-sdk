@@ -2,27 +2,10 @@ use futures_util::TryStreamExt;
 use nearai_inference_sdk::{
     CompletionSignatureKind, InferenceClient, InferenceClientOptions, SigningAlgo,
 };
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{error::Error, time::Duration};
 
-#[tokio::test]
-#[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
-async fn verified_messages_json_and_sse() -> Result<(), Box<dyn Error>> {
-    let models = super::select_models(&super::required_env("NEARAI_E2E_MODELS")?, "messages")?;
-    assert_eq!(models.len(), 1, "Expected one Anthropic Messages model");
-    for mode in super::cases().receipts {
-        println!("messages/{}", mode.id);
-        let (algo, ohttp) = (mode.signing_algo, mode.ohttp);
-        tokio::time::timeout(
-            Duration::from_secs(180),
-            verify_messages(&models[0].id, algo, ohttp),
-        )
-        .await??;
-    }
-    Ok(())
-}
-
-async fn verify_messages(
+pub(super) async fn verify_messages(
     model: &str,
     signing_algo: SigningAlgo,
     ohttp: bool,
@@ -41,33 +24,32 @@ async fn verify_messages(
             "messages": [{"role": "user", "content": "Reply with the word OK."}],
         });
         let (id, text) = if stream {
-            let events: Vec<Value> = client
-                .create_message_stream(request)
-                .await?
-                .try_collect()
-                .await?;
-            let start = events
-                .iter()
-                .find(|event| event["type"] == "message_start")
-                .ok_or("missing message_start")?;
-            let id = start["message"]["id"]
-                .as_str()
-                .ok_or("missing message ID")?
-                .to_owned();
-            assert!(
-                events.iter().any(|event| event["type"] == "message_stop"),
-                "SSE must reach message_stop and EOF"
-            );
-            assert!(events.iter().any(|event| event["type"] == "message_delta"
-                && event["delta"]["stop_reason"] == "end_turn"));
-            let text: String = events
-                .iter()
-                .filter(|event| {
-                    event["type"] == "content_block_delta" && event["delta"]["type"] == "text_delta"
-                })
-                .filter_map(|event| event["delta"]["text"].as_str())
-                .collect();
-            (id, text)
+            let mut events = client.create_message_stream(request).await?;
+            let mut id = None;
+            let mut stopped = false;
+            let mut stop_reason = None;
+            let mut text = String::new();
+            while let Some(event) = events.try_next().await? {
+                match event["type"].as_str() {
+                    Some("message_start") => {
+                        id = event["message"]["id"].as_str().map(str::to_owned)
+                    }
+                    Some("content_block_delta") if event["delta"]["type"] == "text_delta" => text
+                        .push_str(
+                            event["delta"]["text"]
+                                .as_str()
+                                .ok_or("missing text delta")?,
+                        ),
+                    Some("message_delta") => {
+                        stop_reason = event["delta"]["stop_reason"].as_str().map(str::to_owned)
+                    }
+                    Some("message_stop") => stopped = true,
+                    _ => {}
+                }
+            }
+            assert!(stopped, "missing message_stop");
+            assert_eq!(stop_reason.as_deref(), Some("end_turn"));
+            (id.ok_or("missing message_start ID")?, text)
         } else {
             let message = client.create_message(request).await?;
             assert_eq!(message["type"], "message");

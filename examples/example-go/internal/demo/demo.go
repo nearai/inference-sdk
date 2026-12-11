@@ -474,11 +474,6 @@ func runChatExample(ctx context.Context, c Config, direct, official bool) error 
 			return err
 		}
 		defer client.Close()
-		if !official {
-			if _, err := client.Verify(ctx, c.Model); err != nil {
-				return err
-			}
-		}
 		return runChat(ctx, c, direct, official, client, client.Chat.Completions)
 	}
 	client, err := nearai.NewInferenceClient(nearai.InferenceOptions{

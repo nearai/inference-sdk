@@ -1,5 +1,5 @@
 //! Real Gateway coverage for the integrated transport; never use mock verifiers.
-use super::{chat_chunks_id, checked_completion_id, required_env, select_models, LiveModel};
+use super::{chat_chunks_id, checked_completion_id, required_env, LiveModel};
 use futures_util::TryStreamExt;
 use nearai_inference_sdk::{
     CompletionSignatureKind, E2eeVersion, GatewayTlsBinding, GpuEvidenceStatus, InferenceClient,
@@ -8,61 +8,7 @@ use nearai_inference_sdk::{
 use serde_json::json;
 use std::{error::Error, future::Future, time::Duration};
 
-#[tokio::test]
-#[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
-async fn chat() -> Result<(), Box<dyn Error>> {
-    for case in super::cases().chat {
-        let version = match case.version {
-            3 => E2eeVersion::V3,
-            4 => E2eeVersion::V4,
-            v => panic!("unsupported E2EE version {v}"),
-        };
-        println!("chat/{}", case.receipt.id);
-        verify_models(
-            case.e2ee,
-            case.receipt.signing_algo,
-            case.receipt.ohttp,
-            version,
-        )
-        .await?;
-    }
-    Ok(())
-}
-
-async fn verify_models(
-    e2ee: bool,
-    signing_algo: SigningAlgo,
-    ohttp: bool,
-    e2ee_version: E2eeVersion,
-) -> Result<(), Box<dyn Error>> {
-    let models = select_models(&required_env("NEARAI_E2E_MODELS")?, "chat")?;
-    let selected: Vec<_> = if e2ee || ohttp {
-        let selected: Vec<_> = models.iter().filter(|m| m.provider == "near").collect();
-        assert!(
-            !selected.is_empty(),
-            "Expected a NEAR model for live encryption coverage"
-        );
-        selected
-    } else {
-        models.iter().collect()
-    };
-
-    for (index, model) in selected.into_iter().enumerate() {
-        println!(
-            "integrated {}: {}, {signing_algo}, e2ee={e2ee}, version={e2ee_version:?}, ohttp={ohttp}",
-            model.provider, model.id
-        );
-        tokio::time::timeout(
-            Duration::from_secs(180),
-            verify_chat(model, e2ee, signing_algo, ohttp, e2ee_version, index == 0),
-        )
-        .await??;
-    }
-
-    Ok(())
-}
-
-async fn verify_chat(
+pub(super) async fn verify_chat(
     model: &LiveModel,
     e2ee: bool,
     signing_algo: SigningAlgo,
@@ -196,8 +142,8 @@ async fn retry_receipt<T, F: Future<Output = Result<T, InferenceError>>>(
     lookup().await
 }
 
-#[tokio::test(start_paused = true)]
-async fn receipt_retry() {
+#[tokio::main(flavor = "current_thread", start_paused = true)]
+pub(super) async fn receipt_retry() {
     use nearai_inference_sdk::{ApiError, ApiResource, VerificationError};
     let unavailable = InferenceError::from(ApiError::CompletionSignatureUnavailable {
         provider_error_code: "not_ready".into(),

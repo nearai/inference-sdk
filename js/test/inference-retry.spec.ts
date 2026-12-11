@@ -1,8 +1,8 @@
+import { APIUserAbortError } from 'openai';
 import retryCases from '../../test-fixtures/inference-retry.json';
 import { InferenceClient } from '../src';
 import { retryInference } from '../src/core/retry';
 import {
-  baseUrl,
   createTestGateway,
   createSignatureFetch,
   inferenceClientOptions,
@@ -203,12 +203,11 @@ describe('inference retry', () => {
       maxRetries: 2,
     });
     await expect(
-      client.fetch(new URL('chat/completions', baseUrl), {
-        method: 'POST',
-        signal: controller.signal,
-        body: JSON.stringify({ model, messages: [] }),
-      }),
-    ).rejects.toMatchObject({ name: 'AbortError' });
+      client.chat.completions.create(
+        { model, messages: [] },
+        { signal: controller.signal },
+      ),
+    ).rejects.toBeInstanceOf(APIUserAbortError);
     expect(sends).toBe(1);
   });
   afterEach(() => jest.restoreAllMocks());

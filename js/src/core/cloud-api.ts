@@ -144,6 +144,21 @@ export function mergeCloudApiRequestHeaders({
   }
 }
 
+export function validateModelPathSegment(model: string): void {
+  // URL construction normalizes these IDs instead of keeping a model segment.
+  if (model === '.' || model === '..') {
+    throw new ApiError({
+      code: 'api.invalid_input',
+      details: {
+        field: 'model',
+        reason: 'unsupported_value',
+        expected: 'a model ID other than "." or ".."',
+        actual: model,
+      },
+    });
+  }
+}
+
 /**
  * Shared Cloud API client implementation. Runtime-specific clients expose
  * their own Gateway-attestation options while sharing model and signature
@@ -162,18 +177,7 @@ export class CloudApiClient {
 
   /** Read the Gateway catalog's provider and capability; this does not verify a model. */
   async fetchModelMetadata(model: string): Promise<ModelMetadata> {
-    // URL construction normalizes these IDs instead of keeping a model segment.
-    if (model === '.' || model === '..') {
-      throw new ApiError({
-        code: 'api.invalid_input',
-        details: {
-          field: 'model',
-          reason: 'unsupported_value',
-          expected: 'a model ID other than "." or ".."',
-          actual: model,
-        },
-      });
-    }
+    validateModelPathSegment(model);
     const url = new URL(`model/${encodeURIComponent(model)}`, this.baseUrl);
     const json = await this.getCloudApiJson({
       url,

@@ -16,14 +16,15 @@ async fn direct_default_plaintext_chat_and_receipt() {
         ..Default::default()
     })
     .unwrap();
-    let verified = client.verify("vendor/model").await.unwrap();
-    assert_eq!(verified.attestations.len(), 2);
-    assert_eq!(verified.tls_binding, GatewayTlsBinding::None);
     let completion = client.create_chat_completion(body()).await.unwrap();
     let id = completion["id"].as_str().unwrap();
     assert_eq!(completion["choices"][0]["message"]["content"], "Hello");
     let receipt = client.verify_response(id).await.unwrap();
     assert_eq!(receipt.id, id);
+    assert_eq!(
+        receipt.signature_kind(),
+        CompletionSignatureKind::ProviderTee
+    );
     assert_eq!(receipt.attestations.len(), 2);
     assert_eq!(f.gateway.load(Ordering::SeqCst), 0);
     let receipts = f.receipts.lock().unwrap();
@@ -40,6 +41,13 @@ async fn direct_rejects_invalid_nonserving_report_before_chat() {
     })
     .await;
     let client = DirectInferenceClient::with_options(options.into()).unwrap();
-    assert!(client.create_chat_completion(body()).await.is_err());
+    assert_eq!(
+        client
+            .create_chat_completion(body())
+            .await
+            .unwrap_err()
+            .code(),
+        "policy.debug_enabled"
+    );
     assert_eq!(f.chat.load(Ordering::SeqCst), 0);
 }

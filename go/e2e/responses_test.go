@@ -11,7 +11,7 @@ import (
 	"github.com/nearai/inference-sdk/go/openai"
 )
 
-func TestResponsesJSONAndSSE(t *testing.T) {
+func TestResponses(t *testing.T) {
 	selected := selectedModels(t, "responses")
 	if len(selected) != 2 {
 		t.Fatal("expected NEAR and OpenAI Responses models")

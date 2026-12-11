@@ -44,6 +44,7 @@ async fn responses_json_and_sse_retain_exact_gateway_receipts() {
 
         let receipt = client.verify_response("resp_fixture").await.unwrap();
         assert_eq!(receipt.signature_kind(), CompletionSignatureKind::Gateway);
+        assert_eq!(receipt.signature.signer.signing_algo, algo);
         assert!(matches!(
             receipt.attestation,
             VerifiedCompletionAttestation::Gateway(_)

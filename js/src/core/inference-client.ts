@@ -62,6 +62,7 @@ import {
   NO_ALIASING_HEADER,
   resolveCloudApiBaseUrl,
   supportsNearModelAttestation,
+  validateModelPathSegment,
 } from './cloud-api';
 import {
   decodeChatRequest,
@@ -656,6 +657,7 @@ export abstract class VerifiedInferenceClientBase<
         expected: 'a non-empty model ID',
       });
     }
+    validateModelPathSegment(model);
     const cacheKey = model;
     const now = Date.now();
     this.removeExpiredVerifications(now);
@@ -1328,6 +1330,7 @@ function captureCompletionResponse(
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let pending: Uint8Array = new Uint8Array();
   let terminal: Uint8Array | undefined;
+  let streamError: ApiError | undefined;
   let id: string | undefined;
   function frame(
     chunk: Uint8Array,
@@ -1353,7 +1356,8 @@ function captureCompletionResponse(
         observed = observeReceiptEvent(protocol, text, separator !== '', id);
       } catch (cause) {
         // Preserve upstream error events for native SDKs while rejecting their receipt.
-        rejectBody(isApiError(cause) ? cause : invalidCompletionId(cause));
+        streamError ??= isApiError(cause) ? cause : invalidCompletionId(cause);
+        rejectBody(streamError);
         controller.enqueue(record);
         continue;
       }
@@ -1381,6 +1385,7 @@ function captureCompletionResponse(
       chunks.length = 0;
       if (streaming) {
         frame(new Uint8Array(), true, controller);
+        if (protocol === 'messages' && streamError) throw streamError;
         if (id === undefined || (protocol === 'messages' && !terminal))
           throw invalidCompletionId();
       } else {

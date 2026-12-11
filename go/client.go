@@ -32,6 +32,7 @@ type responseRecord struct {
 	request, response []byte
 	session           *session
 	expires           time.Time
+	invalidStream     bool
 	verifying         *pendingResponse
 	gatewayOnly       bool
 }
@@ -247,7 +248,7 @@ func (c *inferenceClient) getSession(ctx context.Context, model string) (*sessio
 func (c *inferenceClient) getSessionWithOptions(ctx context.Context, model string, options VerifyOptions) (*session, error) {
 	key := model
 
-	if model == "" {
+	if model == "" || model == "." || model == ".." {
 		return nil, failure("api.invalid_input", nil)
 	}
 	if e := ctx.Err(); e != nil {
@@ -740,6 +741,14 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 		terminal: func() bool { return terminalEventSeen },
 		finish:   finish,
 	}
+	if messages {
+		events.onError = func(err error) {
+			var sdk *Error
+			if id != "" && errors.As(err, &sdk) && sdk.Code == "api.invalid_response" {
+				_ = c.storeResponse(id, generation, responseRecord{invalidStream: true})
+			}
+		}
+	}
 	if prepared != nil {
 		if prepared.version == E2EEVersion4 {
 			dec, decFinish, getStreamID := prepared.newV4SSEDecryptor()
@@ -783,6 +792,12 @@ type cancelBody struct {
 func (b *cancelBody) Close() error { e := b.ReadCloser.Close(); b.once.Do(b.cancel); return e }
 
 func (c *inferenceClient) register(id string, request, response []byte, s *session, gatewayOnly bool, generation uint64) error {
+	return c.storeResponse(id, generation, responseRecord{
+		request: request, response: response, session: s, gatewayOnly: gatewayOnly,
+	})
+}
+
+func (c *inferenceClient) storeResponse(id string, generation uint64, record responseRecord) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -798,13 +813,10 @@ func (c *inferenceClient) register(id string, request, response []byte, s *sessi
 		return failure("api.duplicate_completion_id", nil)
 	}
 	c.prune(time.Now())
-	c.responses[id] = &responseRecord{
-		request:     append([]byte(nil), request...),
-		response:    append([]byte(nil), response...),
-		session:     s,
-		gatewayOnly: gatewayOnly,
-		expires:     time.Now().Add(c.responseTTL),
-	}
+	record.request = bytes.Clone(record.request)
+	record.response = bytes.Clone(record.response)
+	record.expires = time.Now().Add(c.responseTTL)
+	c.responses[id] = &record
 	return nil
 }
 
@@ -814,6 +826,10 @@ func (c *inferenceClient) VerifyResponse(ctx context.Context, id string) (Verifi
 	if record == nil || !time.Now().Before(record.expires) {
 		c.mu.Unlock()
 		return VerifiedCompletionResult{}, failure("api.completion_not_found", nil)
+	}
+	if record.invalidStream {
+		c.mu.Unlock()
+		return VerifiedCompletionResult{}, failure("api.invalid_response", nil)
 	}
 	p := record.verifying
 	if p == nil {

@@ -96,7 +96,7 @@ func TestLegacySystemOneImageReceipt(t *testing.T) {
 				t.Fatal(err)
 			}
 			answer := result.Data.Answers["region"]
-			if answer.Box == nil || answer.Box.Top != 0.31 || string(answer.Box.Extra["future"]) != `"preserved"` {
+			if answer.Box == nil || answer.Type != "box" || answer.Box.Top != 0.31 || answer.Box.Bottom != 0.69 || answer.Box.Left != 0.25 || answer.Box.Right != 0.75 || string(answer.Extra["future"]) != `{"preserved":true}` || string(answer.Box.Extra["future"]) != `"preserved"` {
 				t.Fatal("missing Box data")
 			}
 			if (answer.Confidence != nil) != (confidence == "number") || (answer.Confidence != nil && *answer.Confidence != 0.82) {
@@ -112,7 +112,7 @@ func TestLegacySystemOneImageReceipt(t *testing.T) {
 }
 
 func TestLegacySystemOneFailedRequests(t *testing.T) {
-	for _, failure := range []string{"status", "missing_id", "invalid_json", "stream"} {
+	for _, failure := range []string{"status", "missing_id", "invalid_json"} {
 		t.Run(failure, func(t *testing.T) {
 			request := map[string]any{"model": "canonical/model", "state": "hello", "questions": map[string]any{"q": map[string]string{"type": "noul", "instructions": "OK?"}}}
 			c, f := systemOneClient(t, false, Ed25519, func(f *systemOneCloud, _ *InferenceOptions) {
@@ -123,20 +123,44 @@ func TestLegacySystemOneFailedRequests(t *testing.T) {
 					f.id = ""
 				case "invalid_json":
 					f.body = "{"
-				case "stream":
-					request["stream"] = true
 				}
 			})
 			_, err := c.CreateSystemOne(t.Context(), request)
-			wantCalls := int32(1)
-			if failure == "stream" {
-				wantCalls = 0
-				if f.f.metadata.Load() != 0 || f.f.attestations.Load() != 0 {
-					t.Fatal("unexpected preflight")
-				}
+			code := "api.invalid_response"
+			if failure == "status" {
+				code = "api.http_status"
 			}
-			if err == nil || f.calls.Load() != wantCalls || f.f.signatureCalls.Load() != 0 {
+			requireCode(t, err, code)
+			if f.calls.Load() != 1 || f.f.signatureCalls.Load() != 0 {
 				t.Fatalf("unexpected error or sends: %v, %d", err, f.calls.Load())
+			}
+		})
+	}
+}
+
+func TestLegacySystemOneInvalidRequestBeforePreflight(t *testing.T) {
+	raw, err := os.ReadFile("../test-fixtures/systemone-legacy-invalid-requests.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name        string
+		E2EE, OHTTP bool
+		Fields      map[string]any
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			client, f := systemOneClient(t, false, Ed25519, func(_ *systemOneCloud, opts *InferenceOptions) { opts.E2EE = tc.E2EE; opts.OHTTP = tc.OHTTP })
+			request := tc.Fields
+			request["state"] = "hello"
+			request["questions"] = map[string]any{"q": map[string]string{"type": "noul", "instructions": "OK?"}}
+			_, err := client.CreateSystemOne(t.Context(), request)
+			requireCode(t, err, "api.invalid_input")
+			if f.f.attestations.Load() != 0 || f.f.metadata.Load() != 0 || f.calls.Load() != 0 {
+				t.Fatal("unexpected preflight or inference")
 			}
 		})
 	}

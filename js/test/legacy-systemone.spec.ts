@@ -1,3 +1,4 @@
+import invalidRequests from '../../test-fixtures/systemone-legacy-invalid-requests.json';
 import legacyBody from '../../test-fixtures/systemone-legacy.json';
 import legacyBox from '../../test-fixtures/systemone-legacy-box.json';
 import { InferenceClient, type SystemOneRequest } from '../src';
@@ -86,22 +87,38 @@ describe('legacy-systemone decisions', () => {
       });
       await expect(
         client.systemone.create(decisionRequest),
-      ).rejects.toMatchObject({ name: 'ApiError' });
+      ).rejects.toMatchObject({
+        failure: {
+          code:
+            'status' in scenario ? 'api.http_status' : 'api.invalid_response',
+        },
+      });
       expect(fixture.requests).toHaveLength(1);
       expect(fixture.signaturePaths).toHaveLength(0);
     },
   );
 
-  test.each([true, false])(
-    'rejects runtime stream=%s before preflight',
-    async (stream) => {
-      const fetch = jest.spyOn(globalThis, 'fetch');
-      const client = new InferenceClient({ baseUrl, apiKey: 'test-key' });
-      const request = { ...decisionRequest, stream };
-
-      await expect(client.systemone.create(request)).rejects.toMatchObject({
-        failure: { code: 'api.invalid_input' },
+  test.each(invalidRequests)(
+    'rejects $name before preflight',
+    async (scenario) => {
+      const fetch = jest
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(new Error('unexpected preflight'));
+      const client = new InferenceClient({
+        baseUrl,
+        apiKey: 'test-key',
+        e2ee: scenario.e2ee ?? false,
+        ohttp: scenario.ohttp ?? false,
+        signingAlgo: 'ed25519',
       });
+      const request = {
+        state: decisionRequest.state,
+        questions: decisionRequest.questions,
+        ...scenario.fields,
+      };
+      await expect(
+        client.systemone.create(request as SystemOneRequest),
+      ).rejects.toMatchObject({ failure: { code: 'api.invalid_input' } });
       expect(fetch).not.toHaveBeenCalled();
     },
   );

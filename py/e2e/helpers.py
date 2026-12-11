@@ -63,9 +63,9 @@ async def retry_receipt[T](lookup: Callable[[], Awaitable[T]]) -> T:
     return await lookup()
 
 
-def decision_request() -> SystemOneParams:
+def decision_request(model: str) -> SystemOneParams:
     return {
-        'model': selected_models('systemone', 'external')[0],
+        'model': model,
         'state': {'message': 'I was charged twice for my subscription. Please help.'},
         'questions': {
             'billing': {'type': 'noul', 'instructions': 'Is this about billing?'},

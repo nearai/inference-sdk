@@ -90,7 +90,8 @@ async def verify_client_chat(
                 if completion_id is not None:
                     assert chunk.id == completion_id
                 completion_id = chunk.id
-                for choice in chunk.choices:
+                if chunk.choices:
+                    choice = chunk.choices[0]
                     content += choice.delta.content or ''
                     if choice.finish_reason is not None:
                         finish_reason = choice.finish_reason

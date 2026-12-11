@@ -14,7 +14,7 @@ import (
 func TestSystemOne(t *testing.T) {
 	model := selectedModels(t, "systemone")[0]
 	for _, algo := range readCases(t).SystemOne {
-		t.Run(string(algo), func(t *testing.T) {
+		t.Run(string(algo)+"/"+model.ID, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()
 			client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
@@ -29,6 +29,9 @@ func TestSystemOne(t *testing.T) {
 			result, err := client.SystemOne(ctx, systemOneRequest(model.ID))
 			if err != nil {
 				t.Fatal(err)
+			}
+			if result.DecisionID == "" {
+				t.Fatal("missing decision ID")
 			}
 			var receipt nearai.VerifiedCompletionResult
 			if err = retry(ctx, func() error { var e error; receipt, e = client.VerifyResponse(ctx, result.DecisionID); return e }); err != nil {

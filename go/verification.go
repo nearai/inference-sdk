@@ -87,15 +87,22 @@ func verifyResponse(sig CompletionSignature, kind, text string, signer SigningId
 	}
 	raw, e := unhex(sig.Signature)
 	if e != nil {
-		return failure("signature.invalid", e)
+		return &Error{Code: "signature.format_invalid", Details: map[string]any{"field": "signature", "reason": "invalid_hex"}, Cause: e}
+	}
+	expected := ed25519.SignatureSize
+	if signer.SigningAlgo == ECDSA {
+		expected = 65
+	}
+	if len(raw) != expected {
+		return &Error{Code: "signature.format_invalid", Details: map[string]any{"field": "signature", "reason": "wrong_length", "expectedBytes": expected, "actualBytes": len(raw)}}
 	}
 	switch signer.SigningAlgo {
 	case Ed25519:
-		if len(raw) != 64 || !ed25519.Verify(key, []byte(text), raw) {
+		if !ed25519.Verify(key, []byte(text), raw) {
 			return failure("signature.invalid", nil)
 		}
 	case ECDSA:
-		if len(raw) != 65 || (raw[64] != 27 && raw[64] != 28 && raw[64] != 0 && raw[64] != 1) {
+		if raw[64] != 27 && raw[64] != 28 && raw[64] != 0 && raw[64] != 1 {
 			return failure("signature.invalid", nil)
 		}
 		rec := raw[64]

@@ -36,8 +36,8 @@ async fn run() -> Result<()> {
     let mut stream = client.create_response_stream(request).await?;
     let mut id = None;
     while let Some(event) = stream.try_next().await? {
-        if let Some(value) = event["response"]["id"].as_str() {
-            id.get_or_insert_with(|| value.to_owned());
+        if event["type"] == "response.created" {
+            id = event["response"]["id"].as_str().map(str::to_owned);
         }
         if event["type"] == "response.output_text.delta" {
             print!("{}", event["delta"].as_str().unwrap_or_default());

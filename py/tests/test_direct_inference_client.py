@@ -2,12 +2,14 @@ import json
 
 import httpx
 import pytest
+from openai import APIConnectionError
 
 from nearai_inference_sdk import (
     DirectInferenceClient,
     ModelAttestationVerifiers,
     ModelVerificationOptions,
     VerificationError,
+    get_sdk_error,
 )
 
 from .support.gateway import BASE_URL, MESSAGES, MODEL, Gateway
@@ -85,13 +87,9 @@ async def test_direct_preflight_rejects_an_invalid_sibling_before_chat(monkeypat
     endpoint.bad_sibling = True
     endpoint.install(monkeypatch)
     async with endpoint.client() as client:
-        with pytest.raises(VerificationError) as raised:
-            await client.send(
-                httpx.Request(
-                    'POST',
-                    BASE_URL + 'chat/completions',
-                    json={'model': MODEL, 'messages': MESSAGES},
-                )
-            )
-        assert raised.value.failure.code == 'policy.debug_enabled'
+        with pytest.raises(APIConnectionError) as raised:
+            await client.chat.completions.create(model=MODEL, messages=MESSAGES)
+        error = get_sdk_error(raised.value)
+        assert isinstance(error, VerificationError)
+        assert error.failure.code == 'policy.debug_enabled'
     assert endpoint.completion_requests == []

@@ -32,6 +32,7 @@ const eventLog = [
 ];
 
 type EcdsaGatewayState = {
+  readonly requests: Request[];
   readonly attestationAlgorithms: string[];
   readonly signatureAlgorithms: string[];
   readonly completionHeaders: Headers[];
@@ -85,6 +86,7 @@ export function createEcdsaGateway({
   const quotes = new Map<string, TdxQuoteVerificationResult>();
   const signatures = new Map<string, StoredSignature>();
   const state: EcdsaGatewayState = {
+    requests: [],
     attestationAlgorithms: [],
     signatureAlgorithms: [],
     completionHeaders: [],
@@ -199,11 +201,11 @@ export function createEcdsaGateway({
     }
 
     if (url.pathname === '/v1/messages' || url.pathname === '/v1/responses') {
+      state.requests.push(request.clone());
+      const stream = (await request.clone().json()).stream === true;
       const requestBody = new Uint8Array(await request.arrayBuffer());
       const messages = url.pathname.endsWith('/messages');
-      const file = messages
-        ? 'messages/message.json'
-        : 'responses/response.json';
+      const file = `${messages ? 'messages/message' : 'responses/response'}.${stream ? 'sse' : 'json'}`;
       const responseBody = readFileSync(
         resolve(__dirname, '../../test-fixtures', file),
       );
@@ -215,7 +217,9 @@ export function createEcdsaGateway({
         signer: gatewayKey,
       });
       return new Response(responseBody, {
-        headers: { 'content-type': 'application/json' },
+        headers: {
+          'content-type': stream ? 'text/event-stream' : 'application/json',
+        },
       });
     }
 

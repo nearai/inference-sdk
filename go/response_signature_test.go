@@ -60,8 +60,8 @@ func TestSignaturesBindExactBytesAndKind(t *testing.T) {
 					}
 				}},
 				{"signed text", "signature.payload_mismatch", func(s *CompletionSignature) { s.SignedText += "x" }},
-				{"malformed hex", "signature.invalid", func(s *CompletionSignature) { s.Signature = "gg" }},
-				{"short signature", "signature.invalid", func(s *CompletionSignature) { s.Signature = "00" }},
+				{"malformed hex", "signature.format_invalid", func(s *CompletionSignature) { s.Signature = "gg" }},
+				{"short signature", "signature.format_invalid", func(s *CompletionSignature) { s.Signature = "00" }},
 				{"signer", "signature.signer_mismatch", func(s *CompletionSignature) {
 					s.Signer.SigningAddress = strings.Repeat("11", len(strings.TrimPrefix(s.Signer.SigningAddress, "0x"))/2)
 				}},

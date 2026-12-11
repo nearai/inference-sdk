@@ -152,6 +152,7 @@ async def test_responses_wire_receipts(monkeypatch, streaming, ohttp, signing_al
             assert result.output[2].arguments == '{"city":"UTF-8 City é € 🌍"}'
         receipt = await client.verify_response('resp_fixture')
         assert receipt.signature_kind == 'gateway'
+        assert receipt.signature.signer.signing_algo == signing_algo
         assert receipt.signature.signed_text.endswith(
             hashlib.sha256(gateway.raw).hexdigest()
         )

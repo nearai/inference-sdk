@@ -126,6 +126,11 @@ describe('Responses API', () => {
   ])('verifies exact bytes for $name', async (scenario) => {
     const { streaming, ohttp } = scenario;
     const fixture = responsesGateway({ streaming, tee: !ohttp });
+    const ecdsa =
+      streaming && !ohttp
+        ? createEcdsaGateway({ signatureKind: 'gateway' })
+        : undefined;
+    const requests = ecdsa?.state.requests ?? fixture.requests;
     const endpoint = ohttp
       ? await createOhttpEndpoint({
           fetch: fixture.fetch,
@@ -134,12 +139,22 @@ describe('Responses API', () => {
       : undefined;
     jest
       .spyOn(globalThis, 'fetch')
-      .mockImplementation(endpoint?.fetch ?? fixture.fetch);
+      .mockImplementation(endpoint?.fetch ?? ecdsa?.fetch ?? fixture.fetch);
     const client = new InferenceClient({
       ...inferenceClientOptions(fixture.gateway),
       e2ee: false,
-      ohttp,
-      signingAlgo: 'ed25519',
+      ...(ecdsa
+        ? {
+            ohttp: false,
+            signingAlgo: 'ecdsa',
+            gatewayVerification: {
+              verifiers: { tdxQuote: ecdsa.tdxQuoteVerifier },
+            },
+            modelVerification: {
+              verifiers: { tdxQuote: ecdsa.tdxQuoteVerifier },
+            },
+          }
+        : { ohttp, signingAlgo: 'ed25519' }),
     });
     const input = [
       {
@@ -182,46 +197,25 @@ describe('Responses API', () => {
         arguments: '{"city":"UTF-8 City é € 🌍"}',
       });
     }
-    expect(await fixture.requests[0].json()).toMatchObject({
+    expect(await requests[0].json()).toMatchObject({
       input,
       store: false,
     });
     await expect(client.verifyResponse('resp_fixture')).resolves.toMatchObject({
       id: 'resp_fixture',
       signatureKind: 'gateway',
+      signature: { signer: { signingAlgo: ecdsa ? 'ecdsa' : 'ed25519' } },
     });
     await expect(client.verifyResponse('msg_1')).rejects.toMatchObject({
       failure: { code: 'api.completion_not_found' },
     });
-    expect(fixture.requests).toHaveLength(1);
+    expect(requests).toHaveLength(1);
     if (endpoint)
       expect(
         endpoint.requests.some(
           (request) => new URL(request.url).pathname === '/ohttp',
         ),
       ).toBe(true);
-  });
-
-  test('verifies an ECDSA Gateway receipt', async () => {
-    const gateway = createEcdsaGateway({ signatureKind: 'gateway' });
-    jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
-    const verification = { verifiers: { tdxQuote: gateway.tdxQuoteVerifier } };
-    const client = new InferenceClient({
-      apiKey: 'key',
-      baseUrl,
-      signingAlgo: 'ecdsa',
-      gatewayVerification: verification,
-      modelVerification: verification,
-    });
-    const response = await client.responses.create({
-      model,
-      input: 'Hello',
-      store: false,
-    });
-    await expect(client.verifyResponse(response.id)).resolves.toMatchObject({
-      signatureKind: 'gateway',
-      signature: { signer: { signingAlgo: 'ecdsa' } },
-    });
   });
 
   test('preserves Node TLS pinning for Responses', async () => {

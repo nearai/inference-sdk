@@ -9,7 +9,7 @@ fn message_request_body(streaming: bool) -> Value {
         "model": "vendor/model", "max_tokens": 128, "stream": streaming,
         "messages": [
             {"role":"assistant", "content":[{"type":"tool_use", "id":"prior", "name":"weather", "input":{}}]},
-            {"role":"user", "content":[{"type":"tool_result", "tool_use_id":"prior", "content":"20"}]}
+            {"role":"user", "content":[{"type":"tool_result", "tool_use_id":"prior", "content":"{\"temperature\":20}"}]}
         ]
     })
 }
@@ -107,6 +107,9 @@ async fn messages_json_and_sse_retain_exact_gateway_receipts() {
             assert_eq!(events.first().unwrap()["message"]["id"], "msg_fixture");
             assert_eq!(events.last().unwrap()["type"], "message_stop");
             assert!(events.iter().all(|event| event["type"] != "ping"));
+            assert!(events
+                .iter()
+                .any(|event| event["delta"]["type"] == "input_json_delta"));
         } else {
             let response = client.create_message(body).await.unwrap();
             assert_eq!(response["id"], "msg_fixture");
@@ -115,6 +118,7 @@ async fn messages_json_and_sse_retain_exact_gateway_receipts() {
 
         let receipt = client.verify_response("msg_fixture").await.unwrap();
         assert_eq!(receipt.signature_kind(), CompletionSignatureKind::Gateway);
+        assert_eq!(receipt.signature.signer.signing_algo, algo);
         assert!(matches!(
             receipt.attestation,
             VerifiedCompletionAttestation::Gateway(_)
@@ -331,7 +335,7 @@ async fn messages_stream_contract() {
                     .await
                     .unwrap_err()
                     .code(),
-                "api.completion_not_found"
+                "api.invalid_response"
             );
             assert_eq!(fixture.signatures.load(Ordering::SeqCst), 0);
         }
@@ -386,5 +390,81 @@ async fn messages_zero_response_ttl_disables_retention() {
             assert_eq!(error.code(), "api.completion_not_found");
         }
         assert_eq!(fixture.signatures.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn messages_expired_id_can_be_reused() {
+    for streaming in [false, true] {
+        let (_server, fixture, mut options) = setup(Fixture::default()).await;
+        options.response_cache_ttl = Duration::from_secs(1);
+        let client = InferenceClient::with_options(options).unwrap();
+        for index in 0..2 {
+            let request = client
+                .message_request(message_request_body(streaming))
+                .unwrap();
+            client.send(request).await.unwrap().bytes().await.unwrap();
+            client.verify_response("msg_fixture").await.unwrap();
+            if index == 0 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert_eq!(
+                    client
+                        .verify_response("msg_fixture")
+                        .await
+                        .unwrap_err()
+                        .code(),
+                    "api.completion_not_found"
+                );
+            }
+        }
+        assert_eq!(fixture.signatures.load(Ordering::SeqCst), 2);
+    }
+}
+
+#[tokio::test]
+async fn malformed_message_stream_respects_response_cache() {
+    use wiremock::{matchers::path, Mock, ResponseTemplate};
+    for scenario in ["duplicate", "cleared", "unknown", "disabled"] {
+        let (server, f, mut options) = setup(Fixture::default()).await;
+        if scenario == "disabled" {
+            options.response_cache_ttl = Duration::ZERO;
+        }
+        let client = InferenceClient::with_options(options).unwrap();
+        if scenario == "duplicate" {
+            client
+                .create_message(message_request_body(false))
+                .await
+                .unwrap();
+            client.verify_response("msg_fixture").await.unwrap();
+        }
+        let damaged = if scenario == "unknown" {
+            "data: invalid\n\n"
+        } else {
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_fixture\"}}\n\n"
+        };
+        Mock::given(path("/v1/messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(damaged, "text/event-stream"))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        let stream = client
+            .create_message_stream(message_request_body(true))
+            .await
+            .unwrap();
+        if scenario == "cleared" {
+            client.clear_response_cache().await;
+        }
+        assert_eq!(
+            stream.try_collect::<Vec<_>>().await.unwrap_err().code(),
+            "api.invalid_response"
+        );
+        let result = client.verify_response("msg_fixture").await;
+        if scenario == "duplicate" {
+            assert_eq!(result.unwrap().id, "msg_fixture");
+            assert_eq!(f.signatures.load(Ordering::SeqCst), 1);
+        } else {
+            assert_eq!(result.unwrap_err().code(), "api.completion_not_found");
+            assert_eq!(f.signatures.load(Ordering::SeqCst), 0);
+        }
     }
 }

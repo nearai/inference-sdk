@@ -20,7 +20,8 @@ same row to compare how each SDK calls an endpoint and verifies its receipt.
 All four suites read the same [stream endings and expected receipt outcomes](test-fixtures/stream-receipts.json),
 [Responses](test-fixtures/responses) and [Messages](test-fixtures/messages) wire samples,
 and the legacy System One [response IDs](test-fixtures/systemone-legacy.json) and
-[image decision](test-fixtures/systemone-legacy-box.json).
+[image decision](test-fixtures/systemone-legacy-box.json) and
+[invalid requests](test-fixtures/systemone-legacy-invalid-requests.json).
 Direct covers a plaintext Chat with a verified receipt and rejection before
 sending when attestation fails. Runtime-specific unit tests live with their SDK.
 

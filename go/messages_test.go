@@ -58,7 +58,7 @@ func (f *messagesFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func messageInput(streaming bool) map[string]any {
 	return map[string]any{"model": "canonical/model", "max_tokens": 128, "stream": streaming, "messages": []any{
 		map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "id": "prior", "name": "weather", "input": map[string]any{}}}},
-		map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": "prior", "content": "20"}}},
+		map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": "prior", "content": `{"temperature":20}`}}},
 	}}
 }
 func messagesClient(t *testing.T, streaming bool, modify func(*InferenceOptions)) (*InferenceClient, *messagesFixture) {
@@ -77,10 +77,16 @@ func messagesClient(t *testing.T, streaming bool, modify func(*InferenceOptions)
 	c, _ := fakeClient(t, f, modify)
 	return c, f
 }
+func messageParams() nearant.MessagesNewParams {
+	return nearant.MessagesNewParams{Model: "canonical/model", MaxTokens: 128, Messages: []nearant.MessageParam{
+		nearant.NewAssistantMessage(ant.NewToolUseBlock("prior", map[string]any{}, "weather")),
+		nearant.NewUserMessage(ant.NewToolResultBlock("prior", `{"temperature":20}`, false)),
+	}}
+}
 func sendMessage(t *testing.T, c *InferenceClient, streaming bool) ([]byte, error) {
 	t.Helper()
 	if !streaming {
-		result, err := c.Messages.New(context.Background(), nearant.MessagesNewParams{}, option.WithRequestBody("application/json", fixtureJSON(t, messageInput(false))))
+		result, err := c.Messages.New(context.Background(), messageParams())
 		if err != nil {
 			return nil, err
 		}
@@ -149,16 +155,32 @@ func TestMessagesExactGatewayReceipts(t *testing.T) {
 			if tc.algo == ECDSA {
 				f.cloud.useECDSA()
 			}
-			body, e := sendMessage(t, c, tc.streaming)
-			if e != nil {
-				t.Fatal(e)
-			}
-			expected := f.raw
-			if !tc.streaming {
-				expected = bytes.TrimSpace(expected)
-			}
-			if !bytes.Equal(body, expected) {
-				t.Fatal("message bytes changed")
+			if tc.streaming {
+				events := c.Messages.NewStreaming(t.Context(), messageParams())
+				defer events.Close()
+				var last, id string
+				var sawDelta bool
+				for events.Next() {
+					event := events.Current()
+					last = event.Type
+					if last == "message_start" {
+						id = event.Message.ID
+					}
+					if last == "content_block_delta" && event.Delta.Type == "input_json_delta" {
+						sawDelta = true
+					}
+				}
+				if events.Err() != nil || !sawDelta || last != "message_stop" || id != "msg_fixture" {
+					t.Fatalf("invalid message stream: %s %s %v", id, last, events.Err())
+				}
+			} else {
+				result, err := c.Messages.New(t.Context(), messageParams())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if result.ID != "msg_fixture" || len(result.Content) != 2 || result.Content[1].Type != "tool_use" || result.Content[1].Name != "weather" {
+					t.Fatal("missing tool use")
+				}
 			}
 			receipt, e := c.VerifyResponse(context.Background(), "msg_fixture")
 			if e != nil {
@@ -311,7 +333,7 @@ func TestMessagesStreamContract(t *testing.T) {
 			} else {
 				requireCode(t, err, "api.invalid_response")
 				_, err = client.VerifyResponse(context.Background(), "msg_fixture")
-				requireCode(t, err, "api.completion_not_found")
+				requireCode(t, err, "api.invalid_response")
 				if fixture.cloud.signatureCalls.Load() != 0 {
 					t.Fatal("invalid stream fetched a receipt")
 				}
@@ -339,6 +361,83 @@ func TestMessagesZeroResponseTTL(t *testing.T) {
 			}
 			if fixture.cloud.signatureCalls.Load() != 0 {
 				t.Fatal("zero TTL fetched a receipt")
+			}
+		})
+	}
+}
+
+func TestMessagesExpiredIDCanBeReused(t *testing.T) {
+	for _, streaming := range []bool{false, true} {
+		t.Run(fmt.Sprint(streaming), func(t *testing.T) {
+			c, f := messagesClient(t, streaming, nil)
+			for i := 0; i < 2; i++ {
+				if _, err := sendMessage(t, c, streaming); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := c.VerifyResponse(t.Context(), "msg_fixture"); err != nil {
+					t.Fatal(err)
+				}
+				if i == 0 {
+					c.mu.Lock()
+					c.responses["msg_fixture"].expires = time.Now()
+					c.mu.Unlock()
+					_, err := c.VerifyResponse(t.Context(), "msg_fixture")
+					requireCode(t, err, "api.completion_not_found")
+				}
+			}
+			if f.cloud.signatureCalls.Load() != 2 {
+				t.Fatal("expected a new receipt lookup after expiry")
+			}
+		})
+	}
+}
+
+func TestMalformedMessageStreamRespectsResponseCache(t *testing.T) {
+	const start = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_fixture\"}}\n\n"
+	for _, scenario := range []string{"duplicate", "cleared", "unknown", "disabled"} {
+		t.Run(scenario, func(t *testing.T) {
+			c, f := messagesClient(t, true, func(o *InferenceOptions) {
+				if scenario == "disabled" {
+					zero := time.Duration(0)
+					o.ResponseTTL = &zero
+				}
+			})
+			if scenario == "duplicate" {
+				if _, err := sendMessage(t, c, true); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := c.VerifyResponse(t.Context(), "msg_fixture"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.raw = []byte(start)
+			if scenario == "unknown" {
+				f.raw = []byte("data: invalid\n\n")
+			}
+			req, err := http.NewRequest("POST", c.BaseURL()+"messages", bytes.NewReader(fixtureJSON(t, messageInput(true))))
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := c.HTTPClient().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			if scenario == "cleared" {
+				c.ClearResponseCache()
+			}
+			_, err = io.ReadAll(response.Body)
+			requireCode(t, err, "api.invalid_response")
+			_, err = c.VerifyResponse(t.Context(), "msg_fixture")
+			if scenario == "duplicate" {
+				if err != nil || f.cloud.signatureCalls.Load() != 1 {
+					t.Fatal("original receipt lost", err)
+				}
+			} else {
+				requireCode(t, err, "api.completion_not_found")
+				if f.cloud.signatureCalls.Load() != 0 {
+					t.Fatal("unexpected receipt lookup")
+				}
 			}
 		})
 	}

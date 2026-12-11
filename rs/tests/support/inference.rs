@@ -23,6 +23,7 @@ impl TdxQuoteVerifier for Quote {
         let mut result = model_quote(TcbStatus::UpToDate);
         let quote = if let Some((label, quote)) = quote.split_once(':') {
             result.advisory_ids.push(label.to_owned());
+            result.debug_enabled = label == "debug";
             quote
         } else {
             quote
@@ -177,7 +178,8 @@ impl Respond for Fixture {
                     let mut other = self.report(nonce, 7);
                     other["info"]["instance_id"] = json!("other");
                     if self.bad_model {
-                        other["report_data"] = json!("ff".repeat(64));
+                        other["intel_quote"] =
+                            json!(format!("debug:{}", other["intel_quote"].as_str().unwrap()));
                     }
                     value["all_attestations"] = json!([root, other]);
                     return ResponseTemplate::new(200).set_body_json(self.with_ohttp(value));

@@ -56,7 +56,7 @@ func run() error {
 			Model: c.Model,
 			State: map[string]string{"photo": "<photo>"},
 			Assets: map[string]typesafe.SystemOneImageAsset{
-				"<photo>": {Format: typesafe.SystemOnePNG, DataBase64: base64.StdEncoding.EncodeToString(image)},
+				"<photo>": {Type: "image", Format: typesafe.SystemOnePNG, DataBase64: base64.StdEncoding.EncodeToString(image)},
 			},
 			Questions: typesafe.SystemOneQuestions{
 				"region": typesafe.SystemOneBoxQuestion{Instructions: "the main object in `photo`"},

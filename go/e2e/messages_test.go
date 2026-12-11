@@ -12,7 +12,7 @@ import (
 	"github.com/nearai/inference-sdk/go/ant"
 )
 
-func TestMessagesJSONAndSSE(t *testing.T) {
+func TestMessages(t *testing.T) {
 	selected := selectedModels(t, "messages")
 	if len(selected) != 1 {
 		t.Fatal("expected one Anthropic Messages model")

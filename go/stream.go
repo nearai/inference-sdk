@@ -20,6 +20,7 @@ type sseReader struct {
 	terminal   func() bool
 	started    bool
 	strictTail bool
+	onError    func(error)
 	finish     func() error
 	pending    []byte
 	ended      bool
@@ -120,6 +121,15 @@ func (s *sseReader) readEvent() ([]byte, bool, error) {
 }
 
 func (s *sseReader) Read(p []byte) (int, error) {
+	n, err := s.read(p)
+	if err != nil && s.onError != nil {
+		s.onError(err)
+		s.onError = nil
+	}
+	return n, err
+}
+
+func (s *sseReader) read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}

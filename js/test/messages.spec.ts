@@ -260,12 +260,9 @@ describe('Messages API', () => {
           client.verifyResponse('msg_fixture'),
         ).resolves.toMatchObject({ signatureKind: 'gateway' });
       } else {
-        // Some malformed streams fail while reading. All must fail receipt verification.
-        await body.catch((error: unknown) =>
-          expect(error).toMatchObject({
-            failure: { code: 'api.invalid_response' },
-          }),
-        );
+        await expect(body).rejects.toMatchObject({
+          failure: { code: 'api.invalid_response' },
+        });
         await expect(
           client.verifyResponse('msg_fixture'),
         ).rejects.toMatchObject({
@@ -288,6 +285,11 @@ describe('Messages API', () => {
   ])('verifies exact bytes for $name', async (scenario) => {
     const { streaming, ohttp } = scenario;
     const fixture = messagesGateway({ streaming });
+    const ecdsa =
+      streaming && !ohttp
+        ? createEcdsaGateway({ signatureKind: 'gateway' })
+        : undefined;
+    const requests = ecdsa?.state.requests ?? fixture.requests;
     const endpoint = ohttp
       ? await createOhttpEndpoint({
           fetch: fixture.fetch,
@@ -296,12 +298,22 @@ describe('Messages API', () => {
       : undefined;
     jest
       .spyOn(globalThis, 'fetch')
-      .mockImplementation(endpoint?.fetch ?? fixture.fetch);
+      .mockImplementation(endpoint?.fetch ?? ecdsa?.fetch ?? fixture.fetch);
     const client = new InferenceClient({
       ...inferenceClientOptions(fixture.gateway),
       e2ee: false,
-      ohttp,
-      signingAlgo: 'ed25519',
+      ...(ecdsa
+        ? {
+            ohttp: false,
+            signingAlgo: 'ecdsa',
+            gatewayVerification: {
+              verifiers: { tdxQuote: ecdsa.tdxQuoteVerifier },
+            },
+            modelVerification: {
+              verifiers: { tdxQuote: ecdsa.tdxQuoteVerifier },
+            },
+          }
+        : { ohttp, signingAlgo: 'ed25519' }),
     });
     const messages: ant.Anthropic.MessageParam[] = [
       {
@@ -351,46 +363,25 @@ describe('Messages API', () => {
         input: { city: 'Beijing' },
       });
     }
-    expect(await fixture.requests[0].json()).toMatchObject({
+    expect(await requests[0].json()).toMatchObject({
       messages,
       max_tokens: 128,
     });
     await expect(client.verifyResponse('msg_fixture')).resolves.toMatchObject({
       id: 'msg_fixture',
       signatureKind: 'gateway',
+      signature: { signer: { signingAlgo: ecdsa ? 'ecdsa' : 'ed25519' } },
     });
     await expect(client.verifyResponse('toolu_fixture')).rejects.toMatchObject({
       failure: { code: 'api.completion_not_found' },
     });
-    expect(fixture.requests).toHaveLength(1);
+    expect(requests).toHaveLength(1);
     if (endpoint)
       expect(
         endpoint.requests.some(
           (request) => new URL(request.url).pathname === '/ohttp',
         ),
       ).toBe(true);
-  });
-
-  test('verifies an ECDSA Gateway receipt', async () => {
-    const gateway = createEcdsaGateway({ signatureKind: 'gateway' });
-    jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
-    const verification = { verifiers: { tdxQuote: gateway.tdxQuoteVerifier } };
-    const client = new InferenceClient({
-      apiKey: 'key',
-      baseUrl,
-      signingAlgo: 'ecdsa',
-      gatewayVerification: verification,
-      modelVerification: verification,
-    });
-    const response = await client.messages.create({
-      model,
-      messages: [{ role: 'user', content: 'Hello' }],
-      max_tokens: 128,
-    });
-    await expect(client.verifyResponse(response.id)).resolves.toMatchObject({
-      signatureKind: 'gateway',
-      signature: { signer: { signingAlgo: 'ecdsa' } },
-    });
   });
 
   test('preserves Node TLS pinning for Messages', async () => {

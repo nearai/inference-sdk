@@ -73,13 +73,16 @@ async fn legacy_systemone_image_receipt() {
         let SystemOneAnswer::Box {
             bounds,
             confidence: decoded,
-            ..
+            extra,
         } = result.data.answers.get_mut("region").unwrap()
         else {
             panic!("missing Box answer")
         };
-        assert_eq!(bounds.top, 0.31);
-        assert_eq!(bounds.extra["future"], "preserved");
+        assert_eq!(
+            serde_json::to_value(&*bounds).unwrap(),
+            response["answers"]["region"]["box"]
+        );
+        assert_eq!(extra["future"], response["answers"]["region"]["future"]);
         assert_eq!(*decoded, confidence.and_then(|value| value.as_f64()));
         bounds.top = 0.0;
         let receipt = client.verify_response(&result.decision_id).await.unwrap();
@@ -96,7 +99,7 @@ async fn legacy_systemone_image_receipt() {
 async fn legacy_systemone_failed_requests() {
     use serde_json::json;
     use std::sync::atomic::Ordering;
-    for failure in ["status", "missing_id", "invalid_json", "stream"] {
+    for failure in ["status", "missing_id", "invalid_json"] {
         let (_server, f, options) = setup(Fixture {
             systemone_status: (failure == "status").then_some(429),
             systemone_id: (failure == "missing_id").then(String::new),
@@ -105,21 +108,40 @@ async fn legacy_systemone_failed_requests() {
         })
         .await;
         let client = InferenceClient::with_options(options).unwrap();
-        let mut request = json!({"model":"vendor/model", "state":"hello", "questions":{"q":{"type":"noul","instructions":"OK?"}}});
-        if failure == "stream" {
-            request["stream"] = json!(true);
-        }
-        assert!(
-            client.systemone_create(&request).await.is_err(),
+        let request = json!({"model":"vendor/model", "state":"hello", "questions":{"q":{"type":"noul","instructions":"OK?"}}});
+        let err = client.systemone_create(&request).await.unwrap_err();
+        assert_eq!(
+            err.code(),
+            if failure == "status" {
+                "api.http_status"
+            } else {
+                "api.invalid_response"
+            },
             "{failure}"
         );
-        if failure == "stream" {
-            assert_eq!(f.gateway.load(Ordering::SeqCst), 0);
-        }
-        assert_eq!(
-            f.systemone.load(Ordering::SeqCst),
-            usize::from(failure != "stream")
-        );
+        assert_eq!(f.systemone.load(Ordering::SeqCst), 1);
         assert_eq!(f.signatures.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+#[allow(deprecated)]
+async fn legacy_systemone_invalid_request_before_preflight() {
+    use serde_json::{json, Value};
+    let cases: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../test-fixtures/systemone-legacy-invalid-requests.json"
+    ))
+    .unwrap();
+    for case in cases {
+        let (server, _, mut options) = setup(Fixture::default()).await;
+        options.e2ee = case["e2ee"] == true;
+        options.ohttp = case["ohttp"] == true;
+        let client = InferenceClient::with_options(options).unwrap();
+        let mut request = case["fields"].clone();
+        request["state"] = json!("hello");
+        request["questions"] = json!({"q":{"type":"noul","instructions":"OK?"}});
+        let error = client.systemone_create(&request).await.unwrap_err();
+        assert_eq!(error.code(), "api.invalid_input", "{}", case["name"]);
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 }

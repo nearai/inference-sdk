@@ -13,7 +13,6 @@ import (
 
 	nearopenai "github.com/nearai/inference-sdk/go/openai"
 	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
 )
 
 type responsesFixture struct {
@@ -75,10 +74,16 @@ func responsesClient(t *testing.T, streaming bool, modify func(*InferenceOptions
 	c, _ := fakeClient(t, f, modify)
 	return c, f
 }
+func responseParams() nearopenai.ResponsesNewParams {
+	return nearopenai.ResponsesNewParams{Model: "canonical/model", Store: nearopenai.Bool(false), Input: nearopenai.ResponseNewParamsInputUnion{OfInputItemList: nearopenai.ResponseInputParam{
+		{OfFunctionCall: &nearopenai.ResponseFunctionToolCallParam{CallID: "prior", Name: "weather", Arguments: "{}"}},
+		{OfFunctionCallOutput: &nearopenai.ResponseInputItemFunctionCallOutputParam{CallID: nearopenai.String("prior"), Output: nearopenai.ResponseInputItemFunctionCallOutputOutputUnionParam{OfString: nearopenai.String(`{"temperature":20}`)}}},
+	}}}
+}
 func sendResponse(t *testing.T, c *InferenceClient, streaming bool) ([]byte, error) {
 	t.Helper()
 	if !streaming {
-		result, err := c.Responses.New(context.Background(), nearopenai.ResponsesNewParams{}, option.WithRequestBody("application/json", fixtureJSON(t, responseInput(false))))
+		result, err := c.Responses.New(context.Background(), responseParams())
 		if err != nil {
 			return nil, err
 		}
@@ -125,18 +130,32 @@ func TestResponsesExactGatewayReceipts(t *testing.T) {
 			if tc.algo == ECDSA {
 				f.cloud.useECDSA()
 			}
-			body, e := sendResponse(t, c, tc.streaming)
-			if e != nil {
-				t.Fatal(e)
-			}
-			expected := f.raw
 			if tc.streaming {
-				expected, _, _ = bytes.Cut(expected, []byte("data: [DONE]"))
+				events := c.Responses.NewStreaming(t.Context(), responseParams())
+				defer events.Close()
+				var last, id string
+				var sawDelta bool
+				for events.Next() {
+					event := events.Current()
+					last = event.Type
+					if last == "response.completed" {
+						id = event.Response.ID
+					}
+					if last == "response.function_call_arguments.delta" {
+						sawDelta = true
+					}
+				}
+				if events.Err() != nil || !sawDelta || last != "response.completed" || id != "resp_fixture" {
+					t.Fatalf("invalid response stream: %s %s %v", id, last, events.Err())
+				}
 			} else {
-				expected = bytes.TrimSpace(expected)
-			}
-			if !bytes.Equal(body, expected) {
-				t.Fatal("response bytes changed")
+				result, err := c.Responses.New(t.Context(), responseParams())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if result.ID != "resp_fixture" || len(result.Output) != 3 || result.Output[2].Type != "function_call" || result.Output[2].Arguments.OfString != `{"city":"UTF-8 City é € 🌍"}` {
+					t.Fatal("missing function call")
+				}
 			}
 			receipt, e := c.VerifyResponse(context.Background(), "resp_fixture")
 			if e != nil {

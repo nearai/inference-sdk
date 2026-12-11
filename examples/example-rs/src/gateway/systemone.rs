@@ -1,8 +1,8 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use example_rs::utils::*;
 use nearai_inference_sdk::typesafe::{
-    json, SystemOneContent, SystemOneImageAsset, SystemOneImageFormat, SystemOneParams,
-    SystemOneQuestion,
+    json, SystemOneContent, SystemOneImageAsset, SystemOneImageAssetType, SystemOneImageFormat,
+    SystemOneParams, SystemOneQuestion,
 };
 use nearai_inference_sdk::*;
 
@@ -67,7 +67,7 @@ async fn run() -> Result<()> {
             [(
                 "<photo>".into(),
                 SystemOneImageAsset {
-                    asset_type: None,
+                    asset_type: Some(SystemOneImageAssetType::Image),
                     format: SystemOneImageFormat::Png,
                     data_base64: image_base64,
                 },
@@ -89,7 +89,10 @@ async fn run() -> Result<()> {
         receipt.signature_kind(),
         result.decision_id
     );
-    println!("{}", serde_json::to_string_pretty(&result)?);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({"answers": result.answers, "usage": result.usage}))?
+    );
     Ok(())
 }
 #[tokio::main]

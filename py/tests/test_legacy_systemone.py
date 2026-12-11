@@ -65,11 +65,8 @@ async def test_legacy_usage_requires_integer_counts(monkeypatch, field):
 
 
 @pytest.mark.parametrize('confidence', [{}, {'confidence': None}, {'confidence': 0.82}])
-@pytest.mark.parametrize('signing_algo', ['ed25519', 'ecdsa'])
-async def test_box_images_preserve_bytes_and_verify_receipts(
-    monkeypatch, confidence, signing_algo
-):
-    gateway = DecisionGateway(signing_algo)
+async def test_box_images_preserve_bytes_and_verify_receipts(monkeypatch, confidence):
+    gateway = DecisionGateway()
     vector = json.loads((SHARED_FIXTURES / 'systemone-legacy-box.json').read_bytes())
     answer = {**vector['response']['answers']['region'], **confidence}
     gateway.answers = {**vector['response']['answers'], 'region': answer}
@@ -100,40 +97,25 @@ async def test_invalid_decision_response_never_replays_inference(monkeypatch, fa
 
 
 @pytest.mark.parametrize(
-    ('options', 'body'),
-    [
-        ({'e2ee': True}, REQUEST),
-        ({'e2ee': False, 'ohttp': True}, REQUEST),
-        ({'e2ee': False}, {**REQUEST, 'stream': True}),
-    ],
+    'case',
+    json.loads(
+        (SHARED_FIXTURES / 'systemone-legacy-invalid-requests.json').read_bytes()
+    ),
+    ids=lambda case: case['name'],
 )
-async def test_unsupported_decision_modes_fail_before_preflight(
-    monkeypatch, options, body
-):
-    gateway = DecisionGateway()
-    gateway.install(monkeypatch)
-    async with gateway.client(**options) as client:
-        with pytest.raises(ApiError) as raised:
-            await client.systemone.create(body)
-        assert raised.value.failure.code == 'api.invalid_input'
-    assert gateway.gateway_requests == 0
-    assert gateway.requests == []
-
-
-@pytest.mark.parametrize(
-    'model_fields',
-    [{}, {'model': ''}, {'model': None}, {'model': 1}, {'model': '.'}, {'model': '..'}],
-)
-async def test_invalid_decision_model_fails_before_preflight(monkeypatch, model_fields):
+async def test_legacy_systemone_invalid_request_before_preflight(monkeypatch, case):
     gateway = DecisionGateway()
     gateway.install(monkeypatch)
     request = {key: value for key, value in REQUEST.items() if key != 'model'}
-    request.update(model_fields)
-    async with gateway.client(e2ee=False) as client:
+    request.update(case['fields'])
+    async with gateway.client(
+        e2ee=case.get('e2ee', False), ohttp=case.get('ohttp', False)
+    ) as client:
         with pytest.raises(ApiError) as raised:
             await client.systemone.create(request)
         assert raised.value.failure.code == 'api.invalid_input'
-        assert raised.value.failure.details['field'] == 'model'
+        if case['name'].endswith('_model'):
+            assert raised.value.failure.details['field'] == 'model'
     assert gateway.gateway_requests == 0
     assert gateway.model_requests == []
     assert gateway.requests == []

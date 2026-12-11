@@ -189,6 +189,13 @@ impl SseStream {
         }
     }
 
+    pub(crate) fn message_id(&self) -> Option<&str> {
+        match self {
+            Self::Anthropic(stream) => stream.id.as_deref(),
+            Self::OpenAi(_) => None,
+        }
+    }
+
     pub(crate) fn is_terminal(&self) -> bool {
         match self {
             Self::OpenAi(stream) => stream.is_terminal(),
@@ -196,7 +203,7 @@ impl SseStream {
         }
     }
 
-    pub(crate) fn finish(self, is_v4: bool) -> Result<String, InferenceError> {
+    pub(crate) fn finish(&mut self, is_v4: bool) -> Result<String, InferenceError> {
         match self {
             Self::OpenAi(stream) => stream.finish(is_v4),
             Self::Anthropic(stream) => stream.finish(),

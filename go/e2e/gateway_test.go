@@ -114,7 +114,8 @@ func chatCompletionID(t *testing.T, ctx context.Context, client *nearai.Inferenc
 			t.Fatal("missing or conflicting completion ID")
 		}
 		id = chunk.ID
-		for _, choice := range chunk.Choices {
+		if len(chunk.Choices) > 0 {
+			choice := chunk.Choices[0]
 			content += choice.Delta.Content
 			if choice.FinishReason != "" {
 				finish = string(choice.FinishReason)
@@ -246,7 +247,7 @@ func TestChat(t *testing.T) {
 func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool, version nearai.E2EEVersion) {
 	base, key := required(t, "NEARAI_BASE_URL"), required(t, "NEARAI_API_KEY")
 	for index, m := range models(t, e2ee || ohttp) {
-		t.Run(m.Provider+"/"+m.ID, func(t *testing.T) {
+		t.Run(m.ID, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 			defer cancel()
 			client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
