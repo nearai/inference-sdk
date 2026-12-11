@@ -1,7 +1,7 @@
 use example_rs::utils::*;
 use futures_util::TryStreamExt;
+use nearai_inference_sdk::openai::json;
 use nearai_inference_sdk::{InferenceClient, InferenceClientOptions};
-use serde_json::json;
 use std::io::{self, Write};
 
 async fn run() -> Result<()> {

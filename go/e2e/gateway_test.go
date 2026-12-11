@@ -4,12 +4,9 @@
 package e2e
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"net/http"
 	"os"
 	"reflect"
 	"strings"
@@ -17,6 +14,7 @@ import (
 	"time"
 
 	nearai "github.com/nearai/inference-sdk/go"
+	"github.com/nearai/inference-sdk/go/openai"
 )
 
 type liveModel struct{ ID, Provider, Endpoint string }
@@ -88,85 +86,49 @@ func TestSelectedModels(t *testing.T) {
 		}
 	}
 }
-func chatRequest(ctx context.Context, base, key string, m liveModel, stream bool) (*http.Request, []byte, error) {
-	body, err := json.Marshal(map[string]any{
-		"model":                 m.ID,
-		"messages":              []map[string]string{{"role": "user", "content": "Reply with the single word OK."}},
-		"max_completion_tokens": 1024,
-		"stream":                stream,
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	r, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(base, "/")+"/chat/completions", bytes.NewReader(body))
-	if err != nil {
-		return nil, nil, err
-	}
-	r.Header.Set("Authorization", "Bearer "+key)
-	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set("Accept-Encoding", "identity")
-	r.Header.Set(nearai.NoAliasingHeader, "true")
-	return r, body, nil
-}
-func completionID(t *testing.T, raw []byte, stream bool) string {
+
+func chatCompletionID(t *testing.T, ctx context.Context, client *nearai.InferenceClient, model string, streaming bool) string {
 	t.Helper()
-	type choice struct {
-		Message      struct{ Content string }
-		Delta        struct{ Content string }
-		FinishReason *string `json:"finish_reason"`
+	request := openai.ChatCompletionsNewParams{
+		Model:               model,
+		MaxCompletionTokens: openai.Int(1024),
+		Messages:            []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Reply with the single word OK.")},
 	}
-	type completion struct {
-		ID      string
-		Choices []choice
-		Error   any
-	}
-	parse := func(data []byte) completion {
-		var c completion
-		if err := json.Unmarshal(data, &c); err != nil {
+	if !streaming {
+		completion, err := client.Chat.Completions.New(ctx, request)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if c.Error != nil {
-			t.Fatal("Chat returned an error")
-		}
-		if c.ID == "" {
-			t.Fatal("missing completion ID")
-		}
-		return c
-	}
-	if !stream {
-		c := parse(raw)
-		if len(c.Choices) == 0 || strings.TrimSpace(c.Choices[0].Message.Content) == "" || c.Choices[0].FinishReason == nil || *c.Choices[0].FinishReason != "stop" {
+		if completion.ID == "" || len(completion.Choices) == 0 || strings.TrimSpace(completion.Choices[0].Message.Content) == "" || completion.Choices[0].FinishReason != "stop" {
 			t.Fatal("expected nonempty complete JSON answer")
 		}
-		return c.ID
+		return completion.ID
 	}
-	id, text, finish := "", "", ""
-	done := false
-	for _, data := range sseData(raw) {
-		if data == "[DONE]" {
-			done = true
-			continue
+	stream := client.Chat.Completions.NewStreaming(ctx, request)
+	defer stream.Close()
+	var id, content, finish string
+	for stream.Next() {
+		chunk := stream.Current()
+		if chunk.ID == "" || (id != "" && id != chunk.ID) {
+			t.Fatal("missing or conflicting completion ID")
 		}
-		if done {
-			t.Fatal("data after [DONE]")
-		}
-		c := parse([]byte(data))
-		if id != "" && id != c.ID {
-			t.Fatal("conflicting completion IDs")
-		}
-		id = c.ID
-		for _, choice := range c.Choices {
-			text += choice.Delta.Content
-			if choice.FinishReason != nil {
-				finish = *choice.FinishReason
+		id = chunk.ID
+		for _, choice := range chunk.Choices {
+			content += choice.Delta.Content
+			if choice.FinishReason != "" {
+				finish = string(choice.FinishReason)
 			}
 		}
 	}
-	if !done || id == "" || strings.TrimSpace(text) == "" || finish != "stop" {
+	if err := stream.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if id == "" || strings.TrimSpace(content) == "" || finish != "stop" {
 		t.Fatal("expected nonempty complete SSE answer")
 	}
 	return id
 }
+
 func retry(ctx context.Context, check func() error) error {
 	for _, delay := range []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 0} {
 		err := check()
@@ -204,143 +166,6 @@ func assertEvidence(t *testing.T, m liveModel, reports []nearai.VerifiedAttestat
 		}
 	}
 }
-func readResponse(t *testing.T, res *http.Response) []byte {
-	t.Helper()
-	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		t.Fatalf("Chat HTTP %d", res.StatusCode)
-	}
-	raw, err := io.ReadAll(res.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return raw
-}
-func TestStandaloneEd25519(t *testing.T) { standalone(t, nearai.Ed25519) }
-func TestStandaloneECDSA(t *testing.T)   { standalone(t, nearai.ECDSA) }
-func standalone(t *testing.T, algo nearai.SigningAlgo) {
-	base, key := required(t, "NEARAI_BASE_URL"), required(t, "NEARAI_API_KEY")
-	for _, m := range models(t, false) {
-		t.Run(m.Provider+"/"+m.ID, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
-			defer cancel()
-			api, err := nearai.NewAttestationClient(nearai.ClientOptions{APIKey: key, BaseURL: base})
-			if err != nil {
-				t.Fatal(err)
-			}
-			fetched, err := api.FetchGatewayAttestation(ctx, nearai.FetchOptions{SigningAlgo: algo})
-			if err != nil {
-				t.Fatal(err)
-			}
-			gateway, err := nearai.VerifyGatewayAttestation(ctx, fetched.Attestation, fetched.ClientBinding, nearai.VerificationOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if gateway.SPKIFingerprint == "" {
-				t.Fatal("missing attested Gateway TLS binding")
-			}
-			transport, err := nearai.NewPinnedTransport(nil, gateway.SPKIFingerprint)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer transport.CloseIdleConnections()
-			client := &http.Client{
-				Transport:     transport,
-				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-			}
-			api, err = nearai.NewAttestationClient(nearai.ClientOptions{
-				APIKey:     key,
-				BaseURL:    base,
-				HTTPClient: client,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			var reports []nearai.VerifiedAttestation
-			if m.Provider == "near" {
-				fetched, err := api.FetchModelAttestations(ctx, m.ID, nearai.FetchOptions{SigningAlgo: algo})
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, a := range fetched.Attestations {
-					v, err := nearai.VerifyModelAttestation(ctx, a, fetched.ClientBinding, nearai.VerificationOptions{})
-					if err != nil {
-						t.Fatal(err)
-					}
-					reports = append(reports, v)
-				}
-			}
-			assertEvidence(t, m, reports)
-			var selected *nearai.VerifiedAttestation
-			for i := range reports {
-				if reports[i].Signer.SigningAlgo == algo && reports[i].SigningPublicKey != "" {
-					selected = &reports[i]
-					break
-				}
-			}
-			if m.Provider == "near" && selected == nil {
-				t.Fatal("expected a verified model key")
-			}
-			for _, stream := range []bool{false, true} {
-				if stream && m.Provider == "chutes" {
-					continue
-				}
-				r, request, err := chatRequest(ctx, base, key, m, stream)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if selected != nil {
-					r.Header.Set("X-Model-Pub-Key", selected.SigningPublicKey)
-				}
-				res, err := client.Do(r)
-				if err != nil {
-					t.Fatal(err)
-				}
-				raw := readResponse(t, res)
-				id := completionID(t, raw, stream)
-				var sig nearai.CompletionSignature
-				if err = retry(ctx, func() error { var e error; sig, e = api.FetchCompletionSignature(ctx, id, algo); return e }); err != nil {
-					t.Fatal(err)
-				}
-				if sig.Signer.SigningAlgo != algo {
-					t.Fatal("wrong receipt algorithm")
-				}
-				if m.Provider != "near" && sig.Kind != "gateway" {
-					t.Fatal("expected Gateway receipt")
-				}
-				if sig.Kind == "provider_tee" {
-					if selected == nil {
-						t.Fatal("expected a verified model key")
-					}
-					matches, err := nearai.FindModelAttestationsForSignature(reports, sig)
-					var expected []nearai.VerifiedAttestation
-					for _, report := range reports {
-						if sameSigner(report.Signer, selected.Signer) {
-							expected = append(expected, report)
-						}
-					}
-					if err != nil || !reflect.DeepEqual(matches, expected) {
-						t.Fatalf("receipt did not match the selected signer group: %v", err)
-					}
-				}
-				verify := func(body []byte) error {
-					if sig.Kind == "gateway" {
-						return nearai.VerifyGatewayResponse(request, body, sig, gateway)
-					}
-					return nearai.VerifyModelResponse(request, body, sig, *selected)
-				}
-				if err = verify(raw); err != nil {
-					t.Fatal(err)
-				}
-				if verify(append(append([]byte(nil), raw...), ' ')) == nil {
-					t.Fatal("altered response accepted")
-				}
-				t.Logf("%s stream=%t: verified %s receipt", algo, stream, sig.Kind)
-			}
-		})
-	}
-}
 func TestIntegratedPlaintext(t *testing.T) {
 	integrated(t, false, nearai.Ed25519, false, nearai.E2EEVersion3)
 }
@@ -370,6 +195,7 @@ func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool, ve
 			ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 			defer cancel()
 			client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
+				MaxRetries:    2,
 				ClientOptions: nearai.ClientOptions{APIKey: key, BaseURL: base},
 				SigningAlgo:   algo,
 				E2EE:          e2ee,
@@ -391,15 +217,7 @@ func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool, ve
 				if stream && m.Provider == "chutes" {
 					continue
 				}
-				r, _, err := chatRequest(ctx, base, key, m, stream)
-				if err != nil {
-					t.Fatal(err)
-				}
-				res, err := client.HTTPClient().Do(r)
-				if err != nil {
-					t.Fatal(err)
-				}
-				id := completionID(t, readResponse(t, res), stream)
+				id := chatCompletionID(t, ctx, client, m.ID, stream)
 				var receipt nearai.VerifiedCompletionResult
 				if err = retry(ctx, func() error { var e error; receipt, e = client.VerifyResponse(ctx, id); return e }); err != nil {
 					t.Fatal(err)
@@ -459,25 +277,4 @@ func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool, ve
 			}
 		})
 	}
-}
-
-// Parse complete SSE records, including multiline data and all line endings.
-func sseData(raw []byte) []string {
-	text := strings.ReplaceAll(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\r", "\n")
-	records := strings.Split(text, "\n\n")
-	var result []string
-	for _, record := range records[:len(records)-1] {
-		var data []string
-		for _, line := range strings.Split(record, "\n") {
-			if line == "data" {
-				data = append(data, "")
-			} else if value, ok := strings.CutPrefix(line, "data:"); ok {
-				data = append(data, strings.TrimPrefix(value, " "))
-			}
-		}
-		if value := strings.Join(data, "\n"); value != "" {
-			result = append(result, value)
-		}
-	}
-	return result
 }

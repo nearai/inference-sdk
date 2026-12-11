@@ -1,4 +1,5 @@
 //! Verified Gateway Chat, shared admission checks, and exact-byte receipts.
+use crate::typesafe::SystemOneQuestion;
 use crate::*;
 use crate::{
     e2ee::{decode_request, decrypt_response_ctx, invalid_response, remove_e2ee_headers},
@@ -94,6 +95,8 @@ pub struct InferenceClientOptions {
     pub api_key: Option<String>,
     pub base_url: String,
     pub headers: HeaderMap,
+    /// Maximum extra attempts for an inference request. Defaults to zero.
+    pub max_retries: u32,
     pub e2ee: bool,
     pub e2ee_version: E2eeVersion,
     /// Select process-scoped model keys for model E2EE v4 through the Gateway.
@@ -121,6 +124,7 @@ impl Default for InferenceClientOptions {
             api_key: None,
             base_url: DEFAULT_NEAR_AI_CLOUD_BASE_URL.into(),
             headers: HeaderMap::new(),
+            max_retries: 0,
             e2ee: false,
             e2ee_version: E2eeVersion::default(),
             model_key_mode: None,
@@ -249,6 +253,7 @@ struct Inner {
 }
 #[derive(Clone)]
 pub struct InferenceClient {
+    max_retries: u32,
     inner: Arc<Inner>,
 }
 struct ResponseCapture {
@@ -372,12 +377,20 @@ impl InferenceClient {
             options.headers.remove("api-key");
         }
         Ok(Self {
+            max_retries: options.max_retries,
             inner: Arc::new(Inner {
                 options,
                 direct,
                 state: Mutex::new(State::default()),
             }),
         })
+    }
+    /// Return a client with this retry limit, sharing verified sessions and receipts.
+    pub fn with_max_retries(&self, count: u32) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            max_retries: count,
+        }
     }
     pub fn base_url(&self) -> &str {
         &self.inner.options.base_url
@@ -481,21 +494,21 @@ impl InferenceClient {
     /// Send a decision request and return its answers and receipt ID.
     pub async fn system_one(
         &self,
-        request: &crate::SystemOneParams,
-    ) -> Result<crate::SystemOneDecision, InferenceError> {
+        request: &crate::typesafe::SystemOneParams,
+    ) -> Result<crate::typesafe::SystemOneDecision, InferenceError> {
         self.system_one_with_headers(request, HeaderMap::new())
             .await
     }
     pub async fn system_one_with_headers(
         &self,
-        request: &crate::SystemOneParams,
+        request: &crate::typesafe::SystemOneParams,
         headers: HeaderMap,
-    ) -> Result<crate::SystemOneDecision, InferenceError> {
+    ) -> Result<crate::typesafe::SystemOneDecision, InferenceError> {
         let body = self.system_one_body(request)?;
         let (data, decision_id) = self
             .send_system_one(&request.model, body, headers, Some(&request.questions))
             .await?;
-        Ok(crate::SystemOneDecision {
+        Ok(crate::typesafe::SystemOneDecision {
             model: data.model,
             answers: data.answers,
             usage: data.usage,
@@ -509,7 +522,7 @@ impl InferenceClient {
     pub async fn systemone_create<T: serde::Serialize>(
         &self,
         request: &T,
-    ) -> Result<crate::SystemOneResult, InferenceError> {
+    ) -> Result<crate::typesafe::SystemOneResult, InferenceError> {
         self.systemone_create_with_headers(request, HeaderMap::new())
             .await
     }
@@ -519,7 +532,7 @@ impl InferenceClient {
         &self,
         request: &T,
         headers: HeaderMap,
-    ) -> Result<crate::SystemOneResult, InferenceError> {
+    ) -> Result<crate::typesafe::SystemOneResult, InferenceError> {
         let body = self.system_one_body(request)?;
         let value: Value = serde_json::from_slice(&body)
             .map_err(|_| input("systemone", "expected JSON object"))?;
@@ -531,7 +544,7 @@ impl InferenceClient {
             .and_then(Value::as_str)
             .ok_or_else(|| input("model", "missing model"))?;
         let (data, decision_id) = self.send_system_one(model, body, headers, None).await?;
-        Ok(crate::SystemOneResult { data, decision_id })
+        Ok(crate::typesafe::SystemOneResult { data, decision_id })
     }
 
     fn system_one_body(&self, request: &impl serde::Serialize) -> Result<Vec<u8>, ApiError> {
@@ -548,7 +561,7 @@ impl InferenceClient {
         body: Vec<u8>,
         headers: HeaderMap,
         questions: Option<&BTreeMap<String, SystemOneQuestion>>,
-    ) -> Result<(crate::SystemOneResponse, String), InferenceError> {
+    ) -> Result<(crate::typesafe::SystemOneResponse, String), InferenceError> {
         let generation = self.inner.state.lock().await.response_generation;
         let options = &self.inner.options;
         if model.is_empty() {
@@ -594,17 +607,29 @@ impl InferenceClient {
         let url = crate::cloud_api::parse_base_url(self.base_url())?
             .join("systemone")
             .map_err(|_| input("base_url", "invalid URL"))?;
-        let mut response = session
-            .client
-            .post(url)
-            .headers(owned)
-            .body(body.clone())
-            .send()
-            .await
-            .map_err(|_| ApiError::Transport {
-                resource: ApiResource::SystemOne,
-                reason: ApiTransportReason::Request,
-            })?;
+        let mut index = 0;
+        let mut response = loop {
+            let mut attempt = crate::retry::Attempt::default();
+            let result = session
+                .client
+                .post(url.clone())
+                .headers(owned.clone())
+                .body(body.clone())
+                .send()
+                .await
+                .map_err(|e| attempt.transport(e, ApiResource::SystemOne));
+            if let Ok(response) = &result {
+                attempt.status(response.status(), response.headers());
+            }
+            match attempt.delay {
+                Some(delay) if index < self.max_retries => {
+                    drop(result);
+                    delay.sleep(index).await;
+                    index += 1;
+                }
+                _ => break result?,
+            }
+        };
         if !response.status().is_success() {
             return Err(ApiError::HttpStatus {
                 resource: ApiResource::SystemOne,
@@ -820,9 +845,39 @@ impl InferenceClient {
 
     async fn exchange(
         &self,
-        mut request: reqwest::Request,
+        request: reqwest::Request,
     ) -> Result<(InferenceResponse, ResponseCapture), InferenceError> {
         let generation = self.inner.state.lock().await.response_generation;
+        let mut index = 0;
+        loop {
+            let mut attempt = crate::retry::Attempt::default();
+            let copy = if index < self.max_retries {
+                request.try_clone()
+            } else {
+                None
+            };
+            let Some(copy) = copy else {
+                return self.exchange_once(request, generation, &mut attempt).await;
+            };
+            let result = self.exchange_once(copy, generation, &mut attempt).await;
+            if let Ok((response, _)) = &result {
+                attempt.status(response.status, &response.headers);
+            }
+            let Some(delay) = attempt.delay else {
+                return result;
+            };
+            drop(result);
+            delay.sleep(index).await;
+            index += 1;
+        }
+    }
+
+    async fn exchange_once(
+        &self,
+        mut request: reqwest::Request,
+        generation: u64,
+        attempt: &mut crate::retry::Attempt,
+    ) -> Result<(InferenceResponse, ResponseCapture), InferenceError> {
         let mut actual = request.url().clone();
         actual.set_query(None);
         let expected = crate::cloud_api::parse_base_url(self.base_url())?
@@ -917,13 +972,13 @@ impl InferenceClient {
             .ok_or_else(|| input("body", "buffered body required"))?
             .to_vec();
         let mut response = if let Some(ohttp) = &session.ohttp {
-            ohttp.send(request).await?
+            ohttp.send_attempt(request, attempt).await?
         } else {
             let response = session
                 .client
                 .execute(request)
                 .await
-                .map_err(|_| transport(ApiTransportReason::Request))?;
+                .map_err(|e| attempt.transport(e, ApiResource::Completion))?;
             let status = response.status();
             let headers = response.headers().clone();
             let body = Box::pin(

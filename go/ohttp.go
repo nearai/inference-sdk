@@ -252,6 +252,7 @@ func (t *ohttpTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, &Error{
 			Code:      "api.http_status",
 			Details:   map[string]any{"status": res.StatusCode},
+			Cause:     retryStatusCause(res),
 			Retryable: res.StatusCode == 429 || res.StatusCode >= 500,
 		}
 	}

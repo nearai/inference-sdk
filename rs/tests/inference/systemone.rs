@@ -1,4 +1,7 @@
 use super::fixture::{body, setup, systemone_request, Fixture};
+use nearai_inference_sdk::typesafe::{
+    SystemOneAnswer, SystemOneParams, SystemOneQuestion, SystemOneResponse,
+};
 use nearai_inference_sdk::*;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
@@ -330,8 +333,11 @@ async fn systemone_errors_do_not_retry_or_cache_unusable_responses() {
         },
     ] {
         let malformed = fixture.systemone_body.is_some();
+        let retries = if fixture.systemone_status.is_some() { 0 } else { 2 };
         let (_server, f, options) = setup(fixture).await;
-        let client = InferenceClient::with_options(options).unwrap();
+        let client = InferenceClient::with_options(options)
+            .unwrap()
+            .with_max_retries(retries);
 
         let error = client.system_one(&systemone_request()).await.unwrap_err();
 

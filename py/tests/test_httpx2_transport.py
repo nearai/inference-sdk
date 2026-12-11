@@ -7,10 +7,10 @@ import json
 import brotli
 import httpx
 import httpx2
-import openai
 import pytest
 
 from nearai_inference_sdk import ApiError, VerificationError
+from nearai_inference_sdk.utils.sse import get_sse_data_records
 
 from .support.gateway import BASE_URL, MESSAGES, MODEL, ChunkStream, Gateway
 from .support.gateway_ohttp import ObliviousGateway
@@ -26,30 +26,28 @@ from .support.systemone import REQUEST, DecisionGateway
         ('ohttp', 'gateway', True),
     ],
 )
-async def test_openai_json_and_sse_share_verification(
+async def test_adapter_json_and_sse_share_verification(
     monkeypatch, adapter_name, e2ee, kind, mode
 ):
     gateway = ObliviousGateway(kind) if mode == 'ohttp' else Gateway(mode, kind)
     gateway.install(monkeypatch)
     async with (
         gateway.client(e2ee=e2ee) as owner,
-        openai.AsyncOpenAI(
-            api_key='external-key',
-            base_url=owner.base_url,
-            http_client=getattr(owner, adapter_name),
-        ) as openai_client,
+        getattr(owner, adapter_name) as adapter,
     ):
-        completion = await openai_client.chat.completions.create(
-            model=MODEL, messages=MESSAGES
-        )
-        assert completion.choices[0].message.content == 'Hello back'
-        assert (await owner.verify_response(completion.id)).signature_kind == kind
-        async with await openai_client.chat.completions.create(
-            model=MODEL, messages=MESSAGES, stream=True
+        url = owner.base_url + 'chat/completions'
+        request = {'model': MODEL, 'messages': MESSAGES}
+        response = await adapter.post(url, json=request)
+        completion = response.json()
+        assert completion['choices'][0]['message']['content'] == 'Hello back'
+        assert (await owner.verify_response(completion['id'])).signature_kind == kind
+        async with adapter.stream(
+            'POST', url, json={**request, 'stream': True}
         ) as stream:
-            chunks = [chunk async for chunk in stream]
-        assert chunks[0].choices[0].delta.content == 'Hello back'
-        assert (await owner.verify_response(chunks[0].id)).signature_kind == kind
+            records = get_sse_data_records((await stream.aread()).decode())
+            first_chunk = json.loads(records[0])
+        assert first_chunk['choices'][0]['delta']['content'] == 'Hello back'
+        assert (await owner.verify_response(first_chunk['id'])).signature_kind == kind
     assert gateway.gateway_requests == 1
     assert gateway.model_requests == [MODEL]
     assert gateway.signature_requests == 2

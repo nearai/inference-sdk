@@ -444,8 +444,8 @@ func writeChunkedResponse(w http.ResponseWriter, body []byte, streaming bool, st
 	}
 }
 
-func typedChatRequest() ChatCompletionsNewParams {
-	return ChatCompletionsNewParams{Model: "canonical/model", Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("review")}}
+func typedChatRequest() openai.ChatCompletionsNewParams {
+	return openai.ChatCompletionsNewParams{Model: "canonical/model", Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("review")}}
 }
 
 func fixtureJSON(t *testing.T, v any) []byte {

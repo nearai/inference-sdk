@@ -1,4 +1,4 @@
-"""Non-streaming decisions: one inference attempt, independently retryable receipt."""
+"""Non-streaming decisions with independent receipt verification."""
 
 from __future__ import annotations
 
@@ -22,10 +22,10 @@ from ..schemas import (
 from ..types.cloud_api import NO_ALIASING_HEADER
 from ..utils.errors import (
     ApiError,
-    VerificationError,
     api_failure,
 )
 from .e2ee_request import remove_e2ee_headers
+from .retry import dispatch, retry_inference
 
 if TYPE_CHECKING:
     from .inference_client import InferenceClient
@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 @asynccontextmanager
 async def native_system_one_client(
     owner: InferenceClient,
+    max_retries: int | None,
 ) -> AsyncIterator[typesafe.AsyncTypeSafeClient]:
     # Each call owns its pending receipt. The owner shares the verified connections.
     register: Callable[[], None] | None = None
@@ -44,6 +45,7 @@ async def native_system_one_client(
             owner,
             request,
             owner._request_headers(request.headers),
+            max_retries=max_retries,
             validate_decision=True,
         )
         return response
@@ -87,6 +89,7 @@ async def _capture(
     request: httpx.Request,
     request_headers: httpx.Headers,
     *,
+    max_retries: int | None = None,
     validate_decision: bool = False,
 ) -> tuple[httpx.Response, Callable[[], None]]:
     generation = client._response_generation
@@ -149,26 +152,23 @@ async def _capture(
     request_headers[NO_ALIASING_HEADER] = 'true'
     request_headers['accept'] = 'application/json'
     request_headers['accept-encoding'] = 'identity'
-    http_request = httpx.Request(
-        request.method,
-        request.url,
-        headers=request_headers,
-        content=request_body,
-        extensions=request.extensions,
-    )
     session = await client._start_verification(model)
     if session.model_key is not None:
-        http_request.headers['x-model-pub-key'] = session.model_key.public_key
-    try:
-        response = await session.http_client.send(http_request, stream=True)
-    except (ApiError, VerificationError):
-        raise
-    except httpx.HTTPError as error:
-        raise api_failure(
-            'api.transport_failed',
-            {'resource': 'systemone', 'reason': 'request'},
-            cause=error,
-        ) from error
+        request_headers['x-model-pub-key'] = session.model_key.public_key
+
+    async def send() -> httpx.Response:
+        attempt = httpx.Request(
+            request.method,
+            request.url,
+            headers=request_headers,
+            content=request_body,
+            extensions=request.extensions,
+        )
+        return await dispatch(session.http_client, attempt, 'systemone')
+
+    response = await retry_inference(
+        client._max_retries.get() if max_retries is None else max_retries, send
+    )
     try:
         if not response.is_success:
             # Do not retain error bodies, which can contain private state.
@@ -213,7 +213,7 @@ async def _capture(
         headers=response_headers,
         content=response_body,
         extensions=response.extensions,
-        request=http_request,
+        request=response.request,
     ), register
 
 

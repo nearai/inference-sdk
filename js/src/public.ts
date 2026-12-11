@@ -65,15 +65,6 @@ export type {
   ModelMetadata,
 } from './types/cloud-api';
 export type {
-  ChatCompletion,
-  ChatCompletionChunk,
-  ChatCompletionsCreateParams,
-  Message,
-  MessagesCreateParams,
-  RawMessageStreamEvent,
-  Response,
-  ResponsesCreateParams,
-  ResponseStreamEvent,
   DeploymentPolicy,
   DeploymentPolicyParams,
   ModelVerificationOptions,
@@ -88,11 +79,6 @@ export type {
   VerifiedModelCompletionResult,
   VerifyOptions,
 } from './types/inference-client';
-export type {
-  ChatCompletionsStream,
-  ResponsesStream,
-  MessagesStream,
-} from './types/streams';
 export type { Awaitable } from './types/shared';
 
 export { verifyModelAttestation } from './core/attestation-model';
@@ -179,18 +165,17 @@ export type {
 } from './utils/errors';
 
 export type {
-  ResultFor,
+  InferenceSystemOne,
   SystemOneAnswer,
   SystemOneBoxCoordinates,
-  SystemOneDecision,
+  SystemOneImageAsset,
   SystemOneQuestion,
-  SystemOneParams,
+  SystemOneRequest,
   SystemOneRequestOptions,
   SystemOneResponse,
-} from './types/systemone';
-export type {
-  InferenceSystemOne,
-  SystemOneRequest,
   SystemOneResult,
-  SystemOneImageAsset,
 } from './types/legacy-systemone';
+
+export * as openai from './openai.js';
+export * as ant from './ant.js';
+export * as typesafe from './typesafe.js';

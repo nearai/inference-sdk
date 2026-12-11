@@ -77,6 +77,9 @@ func NewInferenceClient(o InferenceOptions) (*InferenceClient, error) {
 }
 
 func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, error) {
+	if o.MaxRetries < 0 {
+		return nil, detail("api.invalid_input", "field", "MaxRetries")
+	}
 	if o.SigningAlgo == "" {
 		o.SigningAlgo = Ed25519
 	}
@@ -508,6 +511,13 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	if !ok || model == "" {
 		return nil, failure("api.invalid_input", nil)
 	}
+	return c.retryInference(req.Context(), func() (*http.Response, error) {
+		return c.sendCompletion(req, model, body, messages, responses, generation)
+	})
+}
+
+func (c *inferenceClient) sendCompletion(req *http.Request, model string, body []byte, messages, responses bool, generation uint64) (*http.Response, error) {
+	gatewayOnly := messages || responses
 	s, e := c.getSession(req.Context(), model)
 	if e != nil {
 		return nil, e
@@ -579,7 +589,7 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	if e != nil {
 		stop()
 		cancel()
-		return nil, e
+		return nil, classifySendError(e)
 	}
 	response.Body = &cancelBody{ReadCloser: response.Body, cancel: func() { stop(); cancel() }}
 	if e = decodeResponse(response); e != nil {

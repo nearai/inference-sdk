@@ -38,6 +38,7 @@ async fn verify_responses(
         base_url: super::required_env("NEARAI_BASE_URL")?,
         ohttp,
         signing_algo,
+        max_retries: 2,
         ..Default::default()
     })?;
 

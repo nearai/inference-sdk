@@ -14,11 +14,11 @@ let client = InferenceClient::new(api_key)?;
 
 Use `InferenceClient::with_options` to configure the client. `base_url()` returns
 the API root. Use the corresponding `create_*_stream` method for streaming.
-It sets the request's `stream` field to `true`. The returned `ChatCompletionsStream`,
-`ResponsesStream`, or `MessagesStream` yields one `Result<serde_json::Value, InferenceError>`
+It sets the request's `stream` field to `true`. The returned `openai::ChatCompletionsStream`,
+`openai::ResponsesStream`, or `ant::MessagesStream` yields one `Result<serde_json::Value, InferenceError>`
 per JSON event. SSE comments, Messages pings, and `[DONE]` are skipped.
 
-`CreateChatCompletionParams`, `CreateResponseParams`, and `CreateMessageParams`
+`openai::CreateChatCompletionParams`, `openai::CreateResponseParams`, and `ant::CreateMessageParams`
 are aliases for `serde_json::Value`. The nonstreaming methods return a JSON value.
 
 ## Chat Completions
@@ -70,6 +70,8 @@ Creates an Anthropic Message with a Gateway receipt. The body takes `model`,
 `POST /v1/systemone`
 
 ```rust
+use nearai_inference_sdk::typesafe::{SystemOneAnswer, SystemOneParams, SystemOneQuestion};
+
 let request = SystemOneParams {
     model, state: "I was charged twice.".into(), assets: None,
     questions: [("team".into(), SystemOneQuestion::Choice {
@@ -84,18 +86,12 @@ if let Some(SystemOneAnswer::Choice { choice, .. }) = decision.answers.get("team
 }
 ```
 
-Returns structured answers in `decision.answers`. Use `decision_id` from
-the `X-Generation-Id` response header for verification. Requests use nonstreaming
-JSON with `e2ee` and `ohttp` off. `SystemOneParams` accepts `model`, `state`,
-named `noul`, `choice`, `score`, or `box` questions, and optional image `assets`.
-Use `system_one_with_headers` for per-call headers.
+System One uses nonstreaming JSON with E2EE and OHTTP disabled. Each named
+`noul`, `choice`, `score`, or `box` question requires instructions (a string,
+object or array). Use `assets` for images and `system_one_with_headers` for per-call headers.
 [Request and answer types](../src/systemone.rs) · [System One example](../../examples/example-rs/src/gateway/systemone.rs)
 
-Each question requires `instructions` containing a string, JSON object, or array.
-
-Each requested question must have an answer of the corresponding type before
-the native client retains a receipt. The response types ignore unknown fields.
-Receipt verification uses the original response bytes.
+The crate root also exports the legacy System One type names.
 
 ## Client options
 
@@ -103,6 +99,7 @@ Receipt verification uses the original response bytes.
 | --- | --- |
 | `api_key`, `headers` | Bearer credential and additional request headers. |
 | `base_url` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
+| `max_retries` | Extra inference attempts (default `0`). Override with `client.with_max_retries(n)`. |
 | `signing_algo` | `SigningAlgo::Ed25519` by default, or `SigningAlgo::Ecdsa`. |
 | `e2ee`, `e2ee_version` | Chat E2EE is off by default. When enabled, v4 encrypts the full payload. Set `e2ee_version: E2eeVersion::V3` to use v3 field encryption. |
 | `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |

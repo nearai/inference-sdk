@@ -5,14 +5,10 @@ import (
 	upstream "github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/packages/param"
-	"github.com/openai/openai-go/v3/responses"
 )
 
-type ChatCompletionMessageParamUnion = upstream.ChatCompletionMessageParamUnion
-type ChatCompletionContentPartUnionParam = upstream.ChatCompletionContentPartUnionParam
-type ChatCompletionContentPartTextParam = upstream.ChatCompletionContentPartTextParam
-type ChatCompletionAssistantMessageParamContentArrayOfContentPartUnion = upstream.ChatCompletionAssistantMessageParamContentArrayOfContentPartUnion
-type ResponseNewParamsInputUnion = responses.ResponseNewParamsInputUnion
+type ChatModel = upstream.ChatModel
+type ResponsesModel = upstream.ResponsesModel
 type Opt[T comparable] = param.Opt[T]
 type RequestOption = option.RequestOption
 
@@ -51,3 +47,6 @@ func Bool(value bool) Opt[bool]        { return upstream.Bool(value) }
 func Float(value float64) Opt[float64] { return upstream.Float(value) }
 
 func WithHeader(key, value string) RequestOption { return option.WithHeader(key, value) }
+
+// WithMaxRetries sets the number of extra attempts for this request.
+func WithMaxRetries(count int) RequestOption { return option.WithMaxRetries(count) }

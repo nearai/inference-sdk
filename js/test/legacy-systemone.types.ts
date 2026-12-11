@@ -1,13 +1,11 @@
 // Compile-only API contract tests, included by typecheck:test.
-import type { SystemOneRequest } from '../src';
 import type {
   InferenceSystemOne,
-  SystemOneQuestion,
-} from '../src/types/legacy-systemone';
-import type {
-  SystemOneBoxCoordinates,
   SystemOneAnswer,
-} from '../src/types/legacy-systemone';
+  SystemOneBoxCoordinates,
+  SystemOneQuestion,
+  SystemOneRequest,
+} from '../src';
 
 interface Content {
   description: string;

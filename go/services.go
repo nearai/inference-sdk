@@ -1,5 +1,7 @@
 package nearai
 
+//go:generate go run ./scripts/gen-request-aliases.go
+
 import (
 	"context"
 	"net/http"
@@ -7,67 +9,95 @@ import (
 
 	ant "github.com/anthropics/anthropic-sdk-go/v2"
 	aoption "github.com/anthropics/anthropic-sdk-go/v2/option"
-	asse "github.com/anthropics/anthropic-sdk-go/v2/packages/ssestream"
+	nearant "github.com/nearai/inference-sdk/go/ant"
+	nearopenai "github.com/nearai/inference-sdk/go/openai"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/packages/ssestream"
 	"github.com/openai/openai-go/v3/responses"
 )
 
-type ChatCompletionsNewParams = openai.ChatCompletionNewParams
-type ChatCompletion = openai.ChatCompletion
-type ChatCompletionChunk = openai.ChatCompletionChunk
-type ChatCompletionsStream = *ssestream.Stream[ChatCompletionChunk]
-type ResponsesNewParams = responses.ResponseNewParams
-type Response = responses.Response
-type ResponseStreamEvent = responses.ResponseStreamEventUnion
-type ResponsesStream = *ssestream.Stream[ResponseStreamEvent]
-type MessagesNewParams = ant.MessageNewParams
-type Message = ant.Message
-type MessageStreamEvent = ant.MessageStreamEventUnion
-type MessagesStream = *asse.Stream[MessageStreamEvent]
-
 type ChatService struct{ Completions ChatCompletionsService }
-type ChatCompletionsService = resource[ChatCompletionsNewParams, ChatCompletion, ChatCompletionsStream, option.RequestOption]
-type ResponsesService = resource[ResponsesNewParams, Response, ResponsesStream, option.RequestOption]
-type MessagesService = resource[MessagesNewParams, Message, MessagesStream, aoption.RequestOption]
+type ChatCompletionsService = resource[nearopenai.ChatCompletionsNewParams, nearopenai.ChatCompletion, nearopenai.ChatCompletionsStream, option.RequestOption]
+type ResponsesService = resource[nearopenai.ResponsesNewParams, nearopenai.Response, nearopenai.ResponsesStream, option.RequestOption]
+type MessagesService = resource[nearant.MessagesNewParams, nearant.Message, nearant.MessagesStream, aoption.RequestOption]
 
 type resource[Params, Result, Stream, Option any] interface {
 	New(context.Context, Params, ...Option) (*Result, error)
 	NewStreaming(context.Context, Params, ...Option) Stream
 }
 
-// verifiedResource applies the transport and retry policy after per-call options.
+// Apply caller options once, then bind the verified transport for the request.
 type verifiedResource[Params, Result, Stream, Option any] struct {
 	api     resource[Params, Result, Stream, Option]
-	options []Option
+	options func(context.Context, []Option) []Option
 }
 
 func (r verifiedResource[P, R, S, O]) New(ctx context.Context, params P, opts ...O) (*R, error) {
-	return r.api.New(ctx, params, slices.Concat(opts, r.options)...)
+	return r.api.New(ctx, params, r.options(ctx, opts)...)
 }
 func (r verifiedResource[P, R, S, O]) NewStreaming(ctx context.Context, params P, opts ...O) S {
-	return r.api.NewStreaming(ctx, params, slices.Concat(opts, r.options)...)
+	return r.api.NewStreaming(ctx, params, r.options(ctx, opts)...)
 }
-func verified[P, R, S, O any](api resource[P, R, S, O], opts ...O) verifiedResource[P, R, S, O] {
-	return verifiedResource[P, R, S, O]{api: api, options: opts}
+func verified[P, R, S, O any](api resource[P, R, S, O], options func(context.Context, []O) []O) verifiedResource[P, R, S, O] {
+	return verifiedResource[P, R, S, O]{api: api, options: options}
 }
 
-func (c *inferenceClient) openAIOptions() []option.RequestOption {
-	return []option.RequestOption{option.WithBaseURL(c.BaseURL()), option.WithHTTPClient(c.HTTPClient()), option.WithMaxRetries(0)}
+// Each upstream SDK exposes RequestOption.Apply but keeps its argument type internal.
+// Infer that type from a public option. Allocate a separate hook for each call.
+type requestConfigHook[C any] struct {
+	config    *C
+	configure func() error
+}
+
+func newConfigHook[C any](_ func(*C) error) *requestConfigHook[C] { return &requestConfigHook[C]{} }
+func (h *requestConfigHook[C]) Apply(cfg *C) error {
+	h.config = cfg
+	defer func() { h.config = nil }()
+	return h.configure()
+}
+
+// Carry the selected budget into the verified transport and disable outer retries.
+func retryMiddleware(count int) option.Middleware {
+	return func(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+		return next(req.WithContext(WithMaxRetries(req.Context(), count)))
+	}
+}
+
+func (c *inferenceClient) openAIOptions(ctx context.Context, opts []option.RequestOption) []option.RequestOption {
+	initial := option.WithMaxRetries(max(0, c.retryCount(ctx)))
+	hook := newConfigHook(initial.Apply)
+	hook.configure = func() error {
+		if c.retryCount(ctx) < 0 {
+			return detail("api.invalid_input", "field", "MaxRetries")
+		}
+		count := hook.config.MaxRetries
+		return hook.config.Apply(option.WithMaxRetries(0), option.WithMiddleware(retryMiddleware(count)))
+	}
+	return slices.Concat([]option.RequestOption{initial}, opts, []option.RequestOption{option.WithBaseURL(c.BaseURL()), option.WithHTTPClient(c.HTTPClient()), hook})
+}
+
+func (c *InferenceClient) messageOptions(ctx context.Context, opts []aoption.RequestOption) []aoption.RequestOption {
+	initial := aoption.WithMaxRetries(max(0, c.retryCount(ctx)))
+	hook := newConfigHook(initial.Apply)
+	hook.configure = func() error {
+		if c.retryCount(ctx) < 0 {
+			return detail("api.invalid_input", "field", "MaxRetries")
+		}
+		count := hook.config.MaxRetries
+		return hook.config.Apply(aoption.WithMaxRetries(0), aoption.WithMiddleware(retryMiddleware(count), c.routeMessages))
+	}
+	return slices.Concat([]aoption.RequestOption{initial}, opts, []aoption.RequestOption{aoption.WithBaseURL(c.BaseURL()), aoption.WithHTTPClient(c.HTTPClient()), hook})
 }
 
 func (c *inferenceClient) chatService() ChatService {
 	chat := openai.NewChatCompletionService()
-	return ChatService{Completions: verified(&chat, c.openAIOptions()...)}
+	return ChatService{Completions: verified(&chat, c.openAIOptions)}
 }
-
 func (c *InferenceClient) initGatewayServices() {
 	response := responses.NewResponseService()
-	c.Responses = verified(&response, c.openAIOptions()...)
-
+	c.Responses = verified(&response, c.openAIOptions)
 	messages := ant.NewMessageService()
-	c.Messages = verified(&messages, aoption.WithBaseURL(c.BaseURL()), aoption.WithMaxRetries(0), aoption.WithHTTPClient(c.HTTPClient()), aoption.WithMiddleware(c.routeMessages))
+	c.Messages = verified(&messages, c.messageOptions)
 }
 
 // The Anthropic SDK appends v1/messages to the configured API prefix.

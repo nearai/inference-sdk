@@ -98,6 +98,7 @@ async fn verify_chat(
         e2ee_version,
         signing_algo,
         ohttp,
+        max_retries: 2,
         ..Default::default()
     })?;
 

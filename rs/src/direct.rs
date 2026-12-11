@@ -1,4 +1,5 @@
 //! Experimental direct endpoints. TLS report fetching remains disabled until fleet coverage exists.
+use crate::openai::{ChatCompletionsStream, CreateChatCompletionParams};
 use crate::*;
 use crate::{
     errors::protocol,
@@ -314,6 +315,8 @@ pub struct DirectInferenceClientOptions {
     pub api_key: Option<String>,
     pub base_url: String,
     pub headers: HeaderMap,
+    /// Maximum extra attempts for an inference request. Defaults to zero.
+    pub max_retries: u32,
     pub e2ee: bool,
     pub e2ee_version: E2eeVersion,
     pub ohttp: bool,
@@ -338,6 +341,7 @@ impl From<InferenceClientOptions> for DirectInferenceClientOptions {
             api_key: options.api_key,
             base_url: options.base_url,
             headers: options.headers,
+            max_retries: options.max_retries,
             e2ee: options.e2ee,
             e2ee_version: options.e2ee_version,
             ohttp: options.ohttp,
@@ -355,6 +359,7 @@ impl From<DirectInferenceClientOptions> for InferenceClientOptions {
             api_key: options.api_key,
             base_url: options.base_url,
             headers: options.headers,
+            max_retries: options.max_retries,
             e2ee: options.e2ee,
             e2ee_version: options.e2ee_version,
             model_key_mode: None,
@@ -404,6 +409,12 @@ impl DirectInferenceClient {
             .direct
             .clone()
             .ok_or_else(|| input("client", "expected direct client").into())
+    }
+    /// Return a client with this retry limit, sharing verified sessions and receipts.
+    pub fn with_max_retries(&self, count: u32) -> Self {
+        Self {
+            client: self.client.with_max_retries(count),
+        }
     }
     pub fn base_url(&self) -> &str {
         self.client.base_url()

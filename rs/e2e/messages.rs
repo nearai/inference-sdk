@@ -34,6 +34,7 @@ async fn verify_messages(
         base_url: super::required_env("NEARAI_BASE_URL")?,
         signing_algo,
         ohttp,
+        max_retries: 2,
         ..Default::default()
     })?;
     for stream in [false, true] {

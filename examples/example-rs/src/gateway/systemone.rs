@@ -1,7 +1,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use example_rs::utils::*;
+use nearai_inference_sdk::typesafe::{json, SystemOneContent, SystemOneParams, SystemOneQuestion};
 use nearai_inference_sdk::*;
-use serde_json::json;
 
 async fn run() -> Result<()> {
     let model = std::env::var("NEARAI_MODEL")?;

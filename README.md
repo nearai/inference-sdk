@@ -49,21 +49,17 @@ See each language guide for runtime requirements and configuration.
 A `provider_tee` receipt is signed by an attested model signer. A `gateway`
 receipt is signed by an attested Gateway signer.
 
-Ephemeral model keys are opt-in for model E2EE v4 through the Gateway. In this mode, each new
-verification session chooses uniformly among eligible verified model reports
-and retains that report for encryption and receipt verification. Response order
-expresses no preference. Requests sharing a cached session keep the same key;
-refreshing the session makes a new choice. Ephemeral sessions use the configured
-attestation TTL (one hour by default). A stale-key response or an explicit
-`ephemeral_replica_unavailable` error retires the selected key: the next
-caller-initiated request chooses another untried verified candidate without
-fetching new evidence or extending the expiry. Fresh verification is needed
-only after all candidates are exhausted or the TTL expires. Ordinary Gateway
-rate limits and unclassified 429/503 responses leave the session intact. Inference
-is never automatically replayed. Decoding or verification failures in individual
-reports do not exclude other successfully verified candidates; at least one
-eligible verified key is required. Default key mode retains its existing cache
-lifetime, all-report verification, and first-eligible-report selection.
+With ephemeral model keys enabled for Gateway E2EE v4, each new session selects
+a report uniformly from the eligible verified reports for encryption and receipt
+verification. The session keeps that key until refresh or expiry, using the
+configured attestation TTL (one hour by default).
+A stale-key response or `ephemeral_replica_unavailable` retires the key. The next
+attempt uses another untried candidate from the same session. Once the candidates
+are exhausted or the TTL expires, the SDK fetches fresh evidence. Ordinary rate
+limits and unclassified 429/503 responses keep the current key.
+
+Ephemeral mode requires at least one eligible verified report and skips invalid
+reports. The default key mode verifies all reports and selects the first eligible one.
 
 Rust selects this mode with `model_key_mode: Some(ModelKeyMode::Ephemeral)`.
 Its public `fetch_model_attestations_with_mode` helper returns the expected mode,

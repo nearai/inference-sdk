@@ -17,9 +17,9 @@ receipt verification. Use `client.http_client` for
 external SDKs that accept HTTPX, or `client.httpx2_client` for HTTPX2. Install
 `httpx2` to use that adapter. `await client.send(request)` accepts an `httpx.Request`.
 
-Import request types such as `ChatCompletionsCreateParams`, stream types, and events from `nearai_inference_sdk`.
-Use `ChatCompletionsStream`, `ResponsesStream`, or `MessagesStream` to annotate
-the stream returned by the corresponding endpoint.
+Import provider types and clients with `from nearai_inference_sdk import ant, openai, typesafe`.
+Stream aliases live in `nearai_inference_sdk.types.inference_client`.
+`SystemOneParams` and `SystemOneDecision` live in `nearai_inference_sdk.types.systemone`.
 
 ## Chat Completions
 
@@ -65,27 +65,28 @@ Creates an Anthropic Message with a Gateway receipt. For streaming, use
 `POST /v1/systemone`
 
 ```python
-decision = await client.system_one(**request)
+from nearai_inference_sdk import typesafe
+
+decision = await client.system_one(**request, retry=typesafe.RetryPolicy(max_retries=1))
 await client.verify_response(decision.decision_id)
 ```
 
-Returns structured answers in `decision.answers`. Use `decision_id` from
-the `X-Generation-Id` response header for verification. Requests use nonstreaming
-JSON with `e2ee` and `ohttp` off. Supply `model`, `state`, and named `noul`,
-`choice`, `score`, or `box` questions. The default `SystemOneDecision` extends the official `SystemOneResponse`. A custom `response_model` is constructed before the client retains the receipt. Use `assets` for images and `extra_headers` for per-call headers. [Request and answer types](../src/nearai_inference_sdk/types/systemone.py) · [System One example](../../examples/example-py/gateway/systemone.py) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
+System One uses nonstreaming JSON with E2EE and OHTTP disabled. Read answers from
+`decision.answers`. Each named `noul`, `choice`, `score`, or `box` question requires
+`instructions` (a string, object or array). Use `assets` for PNG or JPEG images.
 
-Each question requires `instructions` containing a string, JSON object, or array.
-The official TypeSafe types allow omission. The native client checks this field
-before sending the request.
+Use `extra_headers` for per-call headers. The transport reads only `max_retries`
+from `RetryPolicy`. To expose the receipt ID on a custom `response_model`,
+subclass `SystemOneDecision`.
+[Request and answer types](../src/nearai_inference_sdk/types/systemone.py) · [System One example](../../examples/example-py/gateway/systemone.py) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
 
-Each requested question must have an answer of the corresponding type before
-the native client retains a receipt. Receipt verification uses the original
-response bytes.
+The deprecated `SystemOneRequest` and `SystemOneResult` names are also exported from the SDK root.
 
 ## Client options
 
 | Option | Use |
 | --- | --- |
+| `max_retries` | Extra inference attempts (default `0`). Override with `client.with_options(max_retries=n)`. |
 | `api_key`, `headers` | Bearer credential and additional request headers. |
 | `base_url` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
 | `signing_algo` | `'ed25519'` by default, or `'ecdsa'`. |

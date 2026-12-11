@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from contextlib import nullcontext
 
 import httpx
-import openai
 import pytest
 from eth_account.messages import encode_defunct
 
@@ -110,15 +108,14 @@ async def test_clear_response_cache_allows_reusing_response_id(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    'streaming,transport,signing_algo',
+    'streaming,ohttp,signing_algo',
     [
-        (False, 'native', 'ed25519'),
-        (True, 'external', 'ecdsa'),
-        (True, 'ohttp', 'ed25519'),
+        (False, False, 'ed25519'),
+        (True, False, 'ecdsa'),
+        (True, True, 'ed25519'),
     ],
 )
-async def test_responses_wire_receipts(monkeypatch, streaming, transport, signing_algo):
-    ohttp = transport == 'ohttp'
+async def test_responses_wire_receipts(monkeypatch, streaming, ohttp, signing_algo):
     gateway = ResponsesGateway(
         streaming=streaming, ohttp=ohttp, signing_algo=signing_algo
     )
@@ -138,20 +135,8 @@ async def test_responses_wire_receipts(monkeypatch, streaming, transport, signin
             'output': '{"temperature":20}',
         },
     ]
-    async with (
-        gateway.client(e2ee=False, ohttp=ohttp) as client,
-        (
-            openai.AsyncOpenAI(
-                api_key='external',
-                base_url=BASE_URL,
-                http_client=client.httpx2_client,
-                max_retries=0,
-            )
-            if transport == 'external'
-            else nullcontext(client)
-        ) as api,
-    ):
-        result = await api.responses.create(
+    async with gateway.client(e2ee=False, ohttp=ohttp) as client:
+        result = await client.responses.create(
             model=MODEL, input=input_items, store=False, stream=streaming
         )
         if streaming:

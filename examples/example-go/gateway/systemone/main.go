@@ -11,6 +11,7 @@ import (
 
 	"example.com/nearai-inference-example/internal/demo"
 	nearai "github.com/nearai/inference-sdk/go"
+	"github.com/nearai/inference-sdk/go/typesafe"
 )
 
 func run() error {
@@ -29,20 +30,20 @@ func run() error {
 		return err
 	}
 	defer client.Close()
-	request := nearai.SystemOneParams{
+	request := typesafe.SystemOneParams{
 		Model: c.Model,
 		State: map[string]string{"message": "I was charged twice for my subscription. Please help."},
-		Questions: nearai.SystemOneQuestions{
-			"billing": nearai.SystemOneNoulQuestion{Instructions: "Is this about billing?"},
-			"team": nearai.SystemOneChoiceQuestion{
+		Questions: typesafe.SystemOneQuestions{
+			"billing": typesafe.SystemOneNoulQuestion{Instructions: "Is this about billing?"},
+			"team": typesafe.SystemOneChoiceQuestion{
 				Instructions: "Which team should handle this?",
-				Criteria: map[string]nearai.SystemOneContent{
+				Criteria: map[string]typesafe.SystemOneContent{
 					"billing": "Payments and subscriptions", "support": "Technical issues",
 				},
 			},
-			"urgency": nearai.SystemOneScoreQuestion{
+			"urgency": typesafe.SystemOneScoreQuestion{
 				Instructions: "How urgent is this request?",
-				Criteria:     []nearai.SystemOneContent{"Routine", "Needs prompt attention", "Critical"},
+				Criteria:     []typesafe.SystemOneContent{"Routine", "Needs prompt attention", "Critical"},
 			},
 		},
 	}
@@ -51,7 +52,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		request = nearai.SystemOneParams{
+		request = typesafe.SystemOneParams{
 			Model: c.Model,
 			State: map[string]any{
 				"photo": map[string]any{
@@ -59,8 +60,8 @@ func run() error {
 					"image_url": map[string]string{"url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(image)},
 				},
 			},
-			Questions: nearai.SystemOneQuestions{
-				"region": nearai.SystemOneBoxQuestion{Instructions: "the main object in `photo`"},
+			Questions: typesafe.SystemOneQuestions{
+				"region": typesafe.SystemOneBoxQuestion{Instructions: "the main object in `photo`"},
 			},
 		}
 	}

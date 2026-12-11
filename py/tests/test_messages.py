@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from contextlib import nullcontext
 
 import anthropic as ant
 import httpx
@@ -102,15 +101,14 @@ class MessagesGateway(Gateway):
 
 
 @pytest.mark.parametrize(
-    'streaming,transport,signing_algo',
+    'streaming,ohttp,signing_algo',
     [
-        (False, 'native', 'ed25519'),
-        (True, 'external', 'ecdsa'),
-        (True, 'ohttp', 'ed25519'),
+        (False, False, 'ed25519'),
+        (True, False, 'ecdsa'),
+        (True, True, 'ed25519'),
     ],
 )
-async def test_messages_wire_receipts(monkeypatch, streaming, transport, signing_algo):
-    ohttp = transport == 'ohttp'
+async def test_messages_wire_receipts(monkeypatch, streaming, ohttp, signing_algo):
     gateway = MessagesGateway(
         streaming=streaming, ohttp=ohttp, signing_algo=signing_algo
     )
@@ -137,20 +135,8 @@ async def test_messages_wire_receipts(monkeypatch, streaming, transport, signing
             ],
         },
     ]
-    async with (
-        gateway.client(e2ee=False, ohttp=ohttp) as client,
-        (
-            ant.AsyncAnthropic(
-                api_key='external',
-                max_retries=0,
-                base_url=BASE_URL.removesuffix('v1/'),
-                http_client=client.http_client,
-            )
-            if transport == 'external'
-            else nullcontext(client)
-        ) as api,
-    ):
-        result = await api.messages.create(
+    async with gateway.client(e2ee=False, ohttp=ohttp) as client:
+        result = await client.messages.create(
             model=MODEL, messages=input_items, max_tokens=128, stream=streaming
         )
         if streaming:
