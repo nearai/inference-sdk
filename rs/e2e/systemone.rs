@@ -18,9 +18,9 @@ async fn verified_systemone_decisions() -> Result<(), Box<dyn Error>> {
                 api_key: Some(super::required_env("NEARAI_API_KEY")?),
                 base_url: super::required_env("NEARAI_BASE_URL")?,
                 signing_algo: algo,
+                max_retries: 2,
                 ..Default::default()
-            })?
-            .with_max_retries(2);
+            })?;
 
             let request = systemone_request(&models[0].id);
 

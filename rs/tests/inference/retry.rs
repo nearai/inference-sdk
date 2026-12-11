@@ -31,11 +31,11 @@ async fn inference_retry_send_count() {
     let cases = cases();
     for case in cases.send_counts {
         for route in &cases.routes {
-            let (server, _, options) = setup(Fixture::default()).await;
-            let mut client = InferenceClient::with_options(options).unwrap();
+            let (server, _, mut options) = setup(Fixture::default()).await;
             if let Some(n) = case.client {
-                client = client.with_max_retries(n);
+                options.max_retries = n;
             }
+            let mut client = InferenceClient::with_options(options).unwrap();
             if let Some(n) = case.request {
                 client = client.with_max_retries(n);
             }
@@ -162,7 +162,8 @@ async fn inference_retry_transport_failure() {
 
 #[tokio::test]
 async fn inference_retry_concurrent_limits() {
-    let (server, _, options) = setup(Fixture::default()).await;
+    let (server, _, mut options) = setup(Fixture::default()).await;
+    options.max_retries = 2;
     for (tag, expected) in [("single", 1), ("retry", 3)] {
         Mock::given(wiremock::matchers::path("/v1/chat/completions"))
             .and(wiremock::matchers::header("x-test-call", tag))
@@ -173,18 +174,18 @@ async fn inference_retry_concurrent_limits() {
             .await;
     }
     let client = InferenceClient::with_options(options).unwrap();
-    let send = |count, tag: &'static str| {
-        let client = client.with_max_retries(count);
-        async move {
-            let mut req = client.chat_request(body()).unwrap();
-            req.headers_mut().insert(
-                "x-test-call",
-                reqwest::header::HeaderValue::from_static(tag),
-            );
-            assert_eq!(client.send(req).await.unwrap().status, 503);
-        }
+    let send = |client: InferenceClient, tag: &'static str| async move {
+        let mut req = client.chat_request(body()).unwrap();
+        req.headers_mut().insert(
+            "x-test-call",
+            reqwest::header::HeaderValue::from_static(tag),
+        );
+        assert_eq!(client.send(req).await.unwrap().status, 503);
     };
-    tokio::join!(send(0, "single"), send(2, "retry"));
+    tokio::join!(
+        send(client.with_max_retries(0), "single"),
+        send(client, "retry")
+    );
     server.verify().await;
 }
 

@@ -34,9 +34,9 @@ async fn verify_messages(
         base_url: super::required_env("NEARAI_BASE_URL")?,
         signing_algo,
         ohttp,
+        max_retries: 2,
         ..Default::default()
-    })?
-    .with_max_retries(2);
+    })?;
     for stream in [false, true] {
         let request = json!({
             "model": model, "max_tokens": 128,

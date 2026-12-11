@@ -98,9 +98,9 @@ async fn verify_chat(
         e2ee_version,
         signing_algo,
         ohttp,
+        max_retries: 2,
         ..Default::default()
-    })?
-    .with_max_retries(2);
+    })?;
 
     // Cover explicit preflight as well as automatic preflight on the first Chat.
     let preflight = if e2ee {
