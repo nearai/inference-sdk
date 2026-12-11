@@ -151,11 +151,12 @@ impl Snp {
             .iter()
             .filter(|floor| floor.cpuid.eq_ignore_ascii_case(&cpuid))
             .peekable();
+        // The verified VCEK binds reported_tcb, which cannot exceed current_tcb
+        // under the AMD SEV-SNP Firmware ABI, sections 2.3 and 3.4.
         ensure!(
             floors.peek().is_some()
                 && floors.all(|floor| (family != 0x1a || floor.components.fmc.is_some())
                     && [
-                        report.current_tcb(),
                         report.reported_tcb(),
                         report.committed_tcb(),
                         report.launch_tcb()
