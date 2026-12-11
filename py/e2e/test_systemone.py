@@ -7,9 +7,9 @@ import pytest
 from e2e.helpers import (
     CASES,
     decision_request,
+    endpoint_models,
     required_env,
     retry_receipt,
-    selected_models,
 )
 from nearai_inference_sdk import (
     InferenceClient,
@@ -23,7 +23,7 @@ from nearai_inference_sdk import (
     [
         pytest.param(algo, model, id=f'{algo}/{model}')
         for algo in CASES['systemone']
-        for model in selected_models('systemone', 'external')
+        for model, _ in endpoint_models('systemone')
     ],
 )
 async def test_systemone(

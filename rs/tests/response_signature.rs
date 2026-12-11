@@ -15,6 +15,7 @@ struct Vectors {
     signatures: Vec<Vector>,
     invalid_model_requests: Vec<InvalidModelRequest>,
     ecdsa_recovery_bytes: Vec<RecoveryByte>,
+    signer_cases: Vec<SignerCase>,
 }
 #[derive(Deserialize)]
 struct InvalidModelRequest {
@@ -42,6 +43,24 @@ struct VectorSigner {
     signing_address: String,
 }
 
+#[derive(Deserialize)]
+struct SignerCase {
+    name: String,
+    target: String,
+    ed25519: VectorSigner,
+    ecdsa: VectorSigner,
+    code: String,
+}
+
+impl From<&VectorSigner> for SigningIdentity {
+    fn from(value: &VectorSigner) -> Self {
+        Self {
+            signing_algo: value.signing_algo,
+            signing_address: value.signing_address.clone(),
+        }
+    }
+}
+
 #[test]
 fn binds_both_signature_kinds_to_exact_bytes_and_the_attested_signer() {
     let vectors: Vectors =
@@ -53,10 +72,7 @@ fn binds_both_signature_kinds_to_exact_bytes_and_the_attested_signer() {
             kind,
             signed_text: vector.signed_text,
             signature: vector.signature,
-            signer: SigningIdentity {
-                signing_algo: algo,
-                signing_address: vector.signer.signing_address,
-            },
+            signer: (&vector.signer).into(),
         };
         let signer = signature.signer.clone();
         let verify = |request: &[u8],
@@ -130,22 +146,21 @@ fn binds_both_signature_kinds_to_exact_bytes_and_the_attested_signer() {
             ));
         }
 
-        let mut different_signer = signer.clone();
-        different_signer.signing_address =
-            "11".repeat(signer.signing_address.trim_start_matches("0x").len() / 2);
-        assert!(matches!(
-            verify(request, response, &signature, &different_signer),
-            Err(VerificationError::SignatureSignerMismatch)
-        ));
-        different_signer = signer.clone();
-        different_signer.signing_algo = match algo {
-            SigningAlgo::Ed25519 => SigningAlgo::Ecdsa,
-            SigningAlgo::Ecdsa => SigningAlgo::Ed25519,
-        };
-        assert!(matches!(
-            verify(request, response, &signature, &different_signer),
-            Err(VerificationError::SignatureSignerMismatch)
-        ));
+        for case in &vectors.signer_cases {
+            let replacement = match algo {
+                SigningAlgo::Ed25519 => &case.ed25519,
+                SigningAlgo::Ecdsa => &case.ecdsa,
+            };
+            let mut receipt = signature.clone();
+            let mut attested = signer.clone();
+            match case.target.as_str() {
+                "receipt" => receipt.signer = replacement.into(),
+                "attestation" => attested = replacement.into(),
+                other => panic!("unexpected signer target: {other}"),
+            }
+            let error = verify(request, response, &receipt, &attested).unwrap_err();
+            assert_eq!(error.code(), case.code, "{}", case.name);
+        }
 
         let mut wrong_kind = signature.clone();
         wrong_kind.kind = match kind {

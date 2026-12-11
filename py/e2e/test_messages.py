@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from e2e.helpers import CASES, required_env, retry_receipt, selected_models
+from e2e.helpers import CASES, endpoint_models, required_env, retry_receipt
 from nearai_inference_sdk import InferenceClient
 
 
@@ -14,7 +14,7 @@ from nearai_inference_sdk import InferenceClient
     [
         pytest.param(c['signing_algo'], c['ohttp'], model, id=f'{c["id"]}/{model}')
         for c in CASES['receipts']
-        for model in selected_models('messages', 'external')
+        for model, _ in endpoint_models('messages')
     ],
 )
 async def test_messages(signing_algo: str, ohttp: bool, model: str) -> None:

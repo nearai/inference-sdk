@@ -767,6 +767,49 @@ func TestDoneWithoutIDIsRejectedBeforeExposingIt(t *testing.T) {
 	}
 }
 
+func TestChatCancelsOpenResponseAfterProviderError(t *testing.T) {
+	const wire = "data: {\"id\":\"chat-1\",\"choices\":[]}\n\nevent: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"from-provider\"}}\n\n"
+	cloud := newFakeCloud(t)
+	var sends atomic.Int32
+	cancelled := make(chan struct{})
+	c, _ := fakeClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			cloud.ServeHTTP(w, r)
+			return
+		}
+		sends.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, wire)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		close(cancelled)
+	}), func(options *InferenceOptions) { options.MaxRetries = 1 })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	body, _ := json.Marshal(chatRequest())
+	req, _ := http.NewRequestWithContext(ctx, "POST", c.BaseURL()+"chat/completions", bytes.NewReader(body))
+	response, err := c.HTTPClient().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	got, err := io.ReadAll(response.Body)
+	requireCode(t, err, "api.invalid_response")
+	if string(got) != wire {
+		t.Fatalf("received %q, want the complete provider error", got)
+	}
+	select {
+	case <-cancelled:
+	case <-ctx.Done():
+		t.Fatal("upstream remained open after provider error")
+	}
+	_, err = c.VerifyResponse(ctx, "chat-1")
+	requireCode(t, err, "api.invalid_response")
+	if sends.Load() != 1 || cloud.signatureCalls.Load() != 0 {
+		t.Fatal("provider error replayed inference or fetched a signature")
+	}
+}
+
 func TestChatStreamErrorsAfterFirstID(t *testing.T) {
 	for _, tc := range streamReceiptCases(t, "chat") {
 		if tc.Error == "" {

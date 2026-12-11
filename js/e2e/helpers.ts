@@ -74,7 +74,9 @@ export function selectedModels(
   endpoint: 'chat' | 'systemone' | 'responses' | 'messages';
 }[] {
   const models = JSON.parse(requiredEnv('NEARAI_E2E_MODELS'));
-  return models.filter(
+  const selected = models.filter(
     (model: { endpoint: string }) => model.endpoint === endpoint,
   );
+  assert.ok(selected.length, `Expected at least one ${endpoint} model`);
+  return selected;
 }

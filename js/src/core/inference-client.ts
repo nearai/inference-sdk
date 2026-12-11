@@ -1337,7 +1337,7 @@ function captureCompletionResponse(
     eof: boolean,
     controller: TransformStreamDefaultController<Uint8Array>,
   ) {
-    if (terminal || streamError) return;
+    if (terminal) return;
     const bytes = pending.length ? concatChunks([pending, chunk]) : chunk;
     const { records, pending: rest } = takeCompleteSseRecords(
       framing.decode(bytes),
@@ -1361,7 +1361,9 @@ function captureCompletionResponse(
         // Native SDKs consume the upstream error event, but it cannot produce a receipt.
         streamError = invalidCompletionId();
         rejectBody(streamError);
+        chunks.length = 0;
         controller.enqueue(record);
+        controller.terminate();
         return;
       }
       if (observed.id !== undefined && id === undefined) {
@@ -1388,7 +1390,7 @@ function captureCompletionResponse(
       chunks.length = 0;
       if (streaming) {
         frame(new Uint8Array(), true, controller);
-        if (streamError) throw streamError;
+        if (streamError) return;
         if (id === undefined || (protocol === 'messages' && !terminal))
           throw invalidCompletionId();
       } else {
@@ -1412,8 +1414,26 @@ function captureCompletionResponse(
       ),
     );
   const headers = new Headers(response.headers);
-  if (streaming) removeTransformedBodyHeaders(headers);
-  return new Response(transform.readable, {
+  let body = transform.readable;
+  if (streaming) {
+    removeTransformedBodyHeaders(headers);
+    // A stream error discards queued records. Report it on the read after the
+    // provider event, so native clients can consume the event and its message.
+    const reader = body.getReader();
+    body = new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          const { value, done } = await reader.read();
+          if (!done) controller.enqueue(value);
+          else if (streamError) controller.error(streamError);
+          else controller.close();
+        },
+        cancel: (reason) => reader.cancel(reason),
+      },
+      { highWaterMark: 0 },
+    );
+  }
+  return new Response(body, {
     status: response.status,
     statusText: response.statusText,
     headers,

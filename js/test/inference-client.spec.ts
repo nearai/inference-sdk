@@ -5,6 +5,7 @@ import {
   type AttestationVerificationResult,
   InferenceClient,
   type InferenceClientOptions,
+  openai,
   VerificationError,
 } from '../src';
 import {
@@ -296,6 +297,71 @@ describe('inference client', () => {
   }
 
   const firstChatChunk = 'data: {"id":"chat-1","choices":[]}\n\n';
+  const providerErrorFrame =
+    'event: error\ndata: {"type":"error","error":{"message":"from-provider"}}\n\n';
+
+  test('Chat preserves a provider error delivered in the same chunk as the first ID', async () => {
+    const fixture = signedChatResponse(
+      Buffer.from(firstChatChunk + providerErrorFrame),
+    );
+    const client = new InferenceClient({
+      ...inferenceClientOptions(fixture.gateway),
+      e2ee: false,
+      maxRetries: 1,
+    });
+    const stream = await client.chat.completions.create({
+      model,
+      messages: [],
+      stream: true,
+    });
+    const iterator = stream[Symbol.asyncIterator]();
+    expect((await iterator.next()).value.id).toBe('chat-1');
+    const next = iterator.next();
+    await expect(next).rejects.toBeInstanceOf(openai.APIError);
+    await expect(next).rejects.toThrow('from-provider');
+    await expect(client.verifyResponse('chat-1')).rejects.toMatchObject({
+      failure: { code: 'api.invalid_response' },
+    });
+    expect(fixture.sends()).toBe(1);
+    expect(fixture.signatureCalls()).toBe(0);
+  });
+
+  test('Chat cancels an open response after delivering its provider error', async () => {
+    const wire = Buffer.from(firstChatChunk + providerErrorFrame);
+    const cancelled = jest.fn();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(wire);
+      },
+      cancel: cancelled,
+    });
+    const fixture = signedChatResponse(wire, 'text/event-stream', body);
+    const client = new InferenceClient({
+      ...inferenceClientOptions(fixture.gateway),
+      e2ee: false,
+      maxRetries: 1,
+    });
+    const response = await client.fetch(
+      `${baseUrl}chat/completions`,
+      chatRequest({ messages: [], stream: true }),
+    );
+    if (!response.body) throw new Error('Expected a Chat stream');
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    expect(decoder.decode((await reader.read()).value)).toBe(firstChatChunk);
+    expect(decoder.decode((await reader.read()).value)).toBe(
+      providerErrorFrame,
+    );
+    await expect(reader.read()).rejects.toMatchObject({
+      failure: { code: 'api.invalid_response' },
+    });
+    await expect(client.verifyResponse('chat-1')).rejects.toMatchObject({
+      failure: { code: 'api.invalid_response' },
+    });
+    expect(cancelled).toHaveBeenCalledTimes(1);
+    expect(fixture.sends()).toBe(1);
+    expect(fixture.signatureCalls()).toBe(0);
+  });
   test.each(
     streamCases.chat.filter(
       ({ name }) => name === 'invalid_json' || name === 'malformed_error',

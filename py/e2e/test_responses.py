@@ -14,7 +14,7 @@ from nearai_inference_sdk import InferenceClient
     [
         pytest.param(c['signing_algo'], c['ohttp'], model, id=f'{c["id"]}/{model}')
         for c in CASES['receipts']
-        for model in [model for model, _ in endpoint_models('responses')]
+        for model, _ in endpoint_models('responses')
     ],
 )
 async def test_responses(ohttp: bool, model: str, signing_algo: str) -> None:

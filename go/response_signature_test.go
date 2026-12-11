@@ -19,7 +19,11 @@ func TestSignaturesBindExactBytesAndKind(t *testing.T) {
 		Request, Response    string
 		Signatures           []CompletionSignature
 		InvalidModelRequests []struct{ Request, Reason string }
-		ECDSARecoveryBytes   []struct {
+		SignerCases          []struct {
+			Name, Target, Code string
+			Ed25519, ECDSA     SigningIdentity
+		}
+		ECDSARecoveryBytes []struct {
 			Value        byte
 			EquivalentTo *byte
 		}
@@ -33,30 +37,46 @@ func TestSignaturesBindExactBytesAndKind(t *testing.T) {
 			request, response := []byte(vectors.Request), []byte(vectors.Response)
 
 			evidence := VerifiedAttestation{Signer: sig.Signer}
-			verify := func(request, response []byte, sig CompletionSignature) error {
-				if kind == "provider_tee" {
-					return VerifyModelResponse(request, response, sig, evidence)
-				}
-				return VerifyGatewayResponse(request, response, sig, evidence)
+			verify := VerifyGatewayResponse
+			if kind == "provider_tee" {
+				verify = VerifyModelResponse
 			}
-			if e := verify(request, response, sig); e != nil {
+			if e := verify(request, response, sig, evidence); e != nil {
 				t.Fatal(e)
 			}
 			normalized := sig
 			normalized.Signer.SigningAddress = "0X" + strings.ToUpper(strings.TrimPrefix(sig.Signer.SigningAddress, "0x"))
 			normalized.Signature = "0X" + strings.ToUpper(sig.Signature)
-			if err := verify(request, response, normalized); err != nil {
+			if err := verify(request, response, normalized, evidence); err != nil {
 				t.Fatal(err)
 			}
 			if kind == "provider_tee" {
 				for _, invalid := range vectors.InvalidModelRequests {
-					err := verify([]byte(invalid.Request), response, sig)
+					err := verify([]byte(invalid.Request), response, sig, evidence)
 					requireCode(t, err, "signature.payload_mismatch")
 					var failure *Error
 					if !errors.As(err, &failure) || failure.Details["source"] != "request_model" || failure.Details["reason"] != invalid.Reason {
 						t.Fatalf("request %q: got %#v, want reason %s", invalid.Request, failure, invalid.Reason)
 					}
 				}
+			}
+			for _, scenario := range vectors.SignerCases {
+				t.Run(scenario.Name, func(t *testing.T) {
+					replacement := scenario.Ed25519
+					if algo == ECDSA {
+						replacement = scenario.ECDSA
+					}
+					receipt, attested := sig, evidence
+					switch scenario.Target {
+					case "receipt":
+						receipt.Signer = replacement
+					case "attestation":
+						attested.Signer = replacement
+					default:
+						t.Fatalf("unknown signer target %q", scenario.Target)
+					}
+					requireCode(t, verify(request, response, receipt, attested), scenario.Code)
+				})
 			}
 			if algo == ECDSA {
 				raw, err := hex.DecodeString(sig.Signature)
@@ -69,7 +89,7 @@ func TestSignaturesBindExactBytesAndKind(t *testing.T) {
 						raw[64] = variant.Value
 						changed := sig
 						changed.Signature = hex.EncodeToString(raw)
-						err := verify(request, response, changed)
+						err := verify(request, response, changed, evidence)
 						if variant.EquivalentTo == nil || *variant.EquivalentTo != original {
 							requireCode(t, err, "signature.invalid")
 						} else if err != nil {
@@ -78,8 +98,8 @@ func TestSignaturesBindExactBytesAndKind(t *testing.T) {
 					})
 				}
 			}
-			requireCode(t, verify(request, append(response, ' '), sig), "signature.payload_mismatch")
-			requireCode(t, verify(append(request, ' '), response, sig), "signature.payload_mismatch")
+			requireCode(t, verify(request, append(response, ' '), sig, evidence), "signature.payload_mismatch")
+			requireCode(t, verify(append(request, ' '), response, sig, evidence), "signature.payload_mismatch")
 			for _, scenario := range []struct {
 				name, code string
 				mutate     func(*CompletionSignature)
@@ -94,16 +114,6 @@ func TestSignaturesBindExactBytesAndKind(t *testing.T) {
 				{"signed text", "signature.payload_mismatch", func(s *CompletionSignature) { s.SignedText += "x" }},
 				{"malformed hex", "signature.format_invalid", func(s *CompletionSignature) { s.Signature = "gg" }},
 				{"short signature", "signature.format_invalid", func(s *CompletionSignature) { s.Signature = "00" }},
-				{"signer", "signature.signer_mismatch", func(s *CompletionSignature) {
-					s.Signer.SigningAddress = strings.Repeat("11", len(strings.TrimPrefix(s.Signer.SigningAddress, "0x"))/2)
-				}},
-				{"algorithm", "signature.signer_mismatch", func(s *CompletionSignature) {
-					if s.Signer.SigningAlgo == Ed25519 {
-						s.Signer.SigningAlgo = ECDSA
-					} else {
-						s.Signer.SigningAlgo = Ed25519
-					}
-				}},
 				{"signature", "signature.invalid", func(s *CompletionSignature) {
 					raw, err := hex.DecodeString(s.Signature)
 					if err != nil {
@@ -116,7 +126,7 @@ func TestSignaturesBindExactBytesAndKind(t *testing.T) {
 				t.Run(scenario.name, func(t *testing.T) {
 					mutated := sig
 					scenario.mutate(&mutated)
-					requireCode(t, verify(request, response, mutated), scenario.code)
+					requireCode(t, verify(request, response, mutated, evidence), scenario.code)
 				})
 			}
 		})

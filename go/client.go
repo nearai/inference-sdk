@@ -666,18 +666,18 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 	}
 	capture := &captureReader{ReadCloser: source}
 	id := ""
-	failed := false
 	messageStarted, terminalEventSeen := false, false
+	events := &sseReader{
+		source: capture, reader: bufio.NewReader(capture),
+		terminal: func() bool { return terminalEventSeen },
+	}
 	rememberInvalidStream := func() {
 		if id != "" {
 			_ = c.storeResponse(id, generation, responseRecord{invalidStream: true})
 		}
 	}
-	observe := func(record []byte, data, event string, hasEvent bool) error {
-		if failed {
-			return failure("api.invalid_response", nil)
-		}
-		if messages && (!completeSSERecord(record) || event == "error" || data == "[DONE]") {
+	events.observe = func(record []byte, data, event string, hasEvent bool) error {
+		if messages && (!completeSSERecord(record) || data == "[DONE]") {
 			return failure("api.invalid_response", nil)
 		}
 		if data == "[DONE]" && id == "" {
@@ -689,9 +689,12 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 				return e
 			}
 			if _, hasError := obj["error"]; event == "error" || obj["type"] == "error" || hasError {
-				// Native stream consumers may stop as soon as they see the error event.
-				failed = true
+				// Deliver the provider event before reporting the stream error on the next read.
+				events.pendingErr = failure("api.invalid_response", nil)
 				rememberInvalidStream()
+				events.onError = nil
+				_ = events.Close()
+				capture.body = bytes.Buffer{}
 				return nil
 			}
 			if messages {
@@ -735,20 +738,15 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 		}
 		return nil
 	}
-	finish := func() error {
-		if failed || id == "" || (messages && !terminalEventSeen) {
+	events.finish = func() error {
+		if id == "" || (messages && !terminalEventSeen) {
 			return failure("api.invalid_response", nil)
 		}
 		return c.register(id, body, capture.body.Bytes(), s, gatewayOnly, generation)
 	}
-	events := &sseReader{
-		source: capture, reader: bufio.NewReader(capture), observe: observe,
-		terminal: func() bool { return terminalEventSeen },
-		finish:   finish,
-	}
 	events.onError = func(err error) {
 		var sdk *Error
-		if !failed && errors.As(err, &sdk) && sdk.Code == "api.invalid_response" {
+		if errors.As(err, &sdk) && sdk.Code == "api.invalid_response" {
 			rememberInvalidStream()
 		}
 	}

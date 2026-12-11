@@ -99,6 +99,25 @@ async def test_response_verifies_exact_bytes_and_equivalent_signer_hex(signed_re
                 assert raised.value.failure.code == 'signature.invalid'
 
 
+@pytest.mark.parametrize('variant', VECTORS['signerCases'], ids=lambda v: v['name'])
+async def test_response_checks_receipt_and_attestation_signers(
+    signed_response, variant
+):
+    verify, signature, attestation = signed_response
+    changed = variant[signature.signer.signing_algo]
+    signer = SigningIdentity(
+        signing_algo=changed['signingAlgo'], signing_address=changed['signingAddress']
+    )
+    if variant['target'] == 'receipt':
+        signature = replace(signature, signer=signer)
+    else:
+        assert variant['target'] == 'attestation'
+        attestation = replace(attestation, signer=signer)
+    with pytest.raises(VerificationError) as raised:
+        verify(REQUEST_BODY, RESPONSE_BODY, signature, attestation)
+    assert raised.value.failure.code == variant['code']
+
+
 @pytest.mark.parametrize(
     ('tamper', 'code'),
     [
@@ -109,8 +128,6 @@ async def test_response_verifies_exact_bytes_and_equivalent_signer_hex(signed_re
         ('signature-bytes', 'signature.invalid'),
         ('malformed-hex', 'signature.format_invalid'),
         ('short-signature', 'signature.format_invalid'),
-        ('algorithm', 'signature.signer_mismatch'),
-        ('different-signer', 'signature.signer_mismatch'),
         ('other-kind', 'signature.kind_mismatch'),
     ],
 )
@@ -132,22 +149,6 @@ async def test_response_rejects_independent_tampering(signed_response, tamper, c
     elif tamper in ('malformed-hex', 'short-signature'):
         signature = replace(
             signature, signature='gg' if tamper == 'malformed-hex' else '00'
-        )
-    elif tamper == 'algorithm':
-        attestation = replace(
-            attestation,
-            signer=replace(
-                attestation.signer,
-                signing_algo='ed25519'
-                if signature.signer.signing_algo == 'ecdsa'
-                else 'ecdsa',
-            ),
-        )
-    elif tamper == 'different-signer':
-        size = 32 if signature.signer.signing_algo == 'ed25519' else 20
-        attestation = replace(
-            attestation,
-            signer=replace(attestation.signer, signing_address='11' * size),
         )
     else:
         signature = replace(

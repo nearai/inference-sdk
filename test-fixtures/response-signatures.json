@@ -9,6 +9,38 @@
     {"request": "{\"Model\":\"canonical-model\"}", "reason": "missing_model"},
     {"request": "[]", "reason": "missing_model"}
   ],
+  "signerCases": [
+    {
+      "name": "receipt malformed address", "target": "receipt", "code": "signature.format_invalid",
+      "ed25519": {"signingAlgo": "ed25519", "signingAddress": "gg"},
+      "ecdsa": {"signingAlgo": "ecdsa", "signingAddress": "gg"}
+    },
+    {
+      "name": "receipt short address", "target": "receipt", "code": "signature.format_invalid",
+      "ed25519": {"signingAlgo": "ed25519", "signingAddress": "00"},
+      "ecdsa": {"signingAlgo": "ecdsa", "signingAddress": "00"}
+    },
+    {
+      "name": "receipt different address", "target": "receipt", "code": "signature.invalid",
+      "ed25519": {"signingAlgo": "ed25519", "signingAddress": "1111111111111111111111111111111111111111111111111111111111111111"},
+      "ecdsa": {"signingAlgo": "ecdsa", "signingAddress": "1111111111111111111111111111111111111111"}
+    },
+    {
+      "name": "receipt different algorithm", "target": "receipt", "code": "signature.format_invalid",
+      "ed25519": {"signingAlgo": "ecdsa", "signingAddress": "1111111111111111111111111111111111111111"},
+      "ecdsa": {"signingAlgo": "ed25519", "signingAddress": "1111111111111111111111111111111111111111111111111111111111111111"}
+    },
+    {
+      "name": "attestation different address", "target": "attestation", "code": "signature.signer_mismatch",
+      "ed25519": {"signingAlgo": "ed25519", "signingAddress": "1111111111111111111111111111111111111111111111111111111111111111"},
+      "ecdsa": {"signingAlgo": "ecdsa", "signingAddress": "1111111111111111111111111111111111111111"}
+    },
+    {
+      "name": "attestation different algorithm", "target": "attestation", "code": "signature.signer_mismatch",
+      "ed25519": {"signingAlgo": "ecdsa", "signingAddress": "1111111111111111111111111111111111111111"},
+      "ecdsa": {"signingAlgo": "ed25519", "signingAddress": "1111111111111111111111111111111111111111111111111111111111111111"}
+    }
+  ],
   "ecdsaRecoveryBytes": [
     {"value": 0, "equivalentTo": 27},
     {"value": 1, "equivalentTo": 28},

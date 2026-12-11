@@ -13,9 +13,6 @@ import (
 
 func TestResponses(t *testing.T) {
 	selected := selectedModels(t, "responses")
-	if len(selected) != 2 {
-		t.Fatal("expected NEAR and OpenAI Responses models")
-	}
 	for _, selectedModel := range selected {
 		model := selectedModel.ID
 		for _, mode := range readCases(t).Receipts {

@@ -108,8 +108,9 @@ The selector checks each configured model ID and its capabilities against `/mode
 | System One | Each SDK’s `InferenceClient` submits a decision through its public System One method and verifies the Gateway receipt using the returned decision ID. The suite covers Ed25519 and ECDSA. |
 
 All four live suites use `InferenceClient` in Gateway mode and read their signing
-and encryption cases from [the same table](live-cases.json). Plaintext Chat runs on
-all selected Chat models. Encrypted Chat runs on NEAR models. The Chutes Chat
+and encryption cases from [the same table](live-cases.json). Each selected
+Responses, Messages and System One model runs every signing mode for its endpoint.
+Plaintext Chat runs on all selected Chat models. Encrypted Chat runs on NEAR models. The Chutes Chat
 case checks JSON only. E2EE v4 Chat checks require complete
 JSON and streaming answers with model-signed receipts tied to the verified
 model evidence.

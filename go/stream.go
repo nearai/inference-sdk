@@ -23,6 +23,7 @@ type sseReader struct {
 	onError    func(error)
 	finish     func() error
 	pending    []byte
+	pendingErr error
 	ended      bool
 	closeOnce  sync.Once
 }
@@ -134,6 +135,9 @@ func (s *sseReader) read(p []byte) (int, error) {
 		return 0, nil
 	}
 	for len(s.pending) == 0 {
+		if s.pendingErr != nil {
+			return 0, s.pendingErr
+		}
 		if s.ended {
 			return 0, io.EOF
 		}

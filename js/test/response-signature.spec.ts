@@ -170,7 +170,7 @@ describe('response signature verification', () => {
     (vector) => {
       const {
         kind,
-        signer: { signingAlgo, signingAddress },
+        signer: { signingAlgo },
       } = vector;
       const originalRecoveryByte = Buffer.from(vector.signature, 'hex')[64];
       const recoveryCases =
@@ -193,8 +193,12 @@ describe('response signature verification', () => {
         { change: 'malformed hex', code: 'signature.format_invalid' },
         { change: 'short signature', code: 'signature.format_invalid' },
         { change: 'signed text', code: 'signature.payload_mismatch' },
-        { change: 'algorithm', code: 'signature.signer_mismatch' },
-        { change: 'signer', code: 'signature.signer_mismatch' },
+        ...vectors.signerCases.map((variant) => ({
+          change: variant.name,
+          target: variant.target,
+          replacement: variant[signingAlgo] as CompletionSignature['signer'],
+          code: variant.code,
+        })),
         { change: 'kind', code: 'signature.kind_mismatch' },
         ...recoveryCases,
       ])(
@@ -207,30 +211,22 @@ describe('response signature verification', () => {
                   ...vector,
                   signer: {
                     signingAlgo,
-                    signingAddress: `0X${signingAddress.replace(/^0x/i, '').toUpperCase()}`,
+                    signingAddress: `0X${vector.signer.signingAddress.replace(/^0x/i, '').toUpperCase()}`,
                   },
                   signature: `0X${vector.signature.toUpperCase()}`,
                 }
               : vector;
-          const attestedSigningAddress =
-            change === 'algorithm'
-              ? '11'.repeat(signingAlgo === 'ecdsa' ? 32 : 20)
-              : change === 'signer'
-                ? '11'.repeat(signingAlgo === 'ecdsa' ? 20 : 32)
-                : signingAddress;
-          const attestedAlgo =
-            change === 'algorithm'
-              ? signingAlgo === 'ed25519'
-                ? 'ecdsa'
-                : 'ed25519'
-              : signingAlgo;
+          const attested =
+            'target' in scenario && scenario.target === 'attestation'
+              ? scenario.replacement
+              : vector.signer;
           const modelAttestation = await verifiedModelAttestation(
-            attestedSigningAddress,
-            attestedAlgo,
+            attested.signingAddress,
+            attested.signingAlgo,
           );
           const gatewayAttestation = await verifiedGatewayAttestation(
-            attestedSigningAddress,
-            attestedAlgo,
+            attested.signingAddress,
+            attested.signingAlgo,
           );
           let request = requestBody;
           let response = responseBody;
@@ -239,6 +235,8 @@ describe('response signature verification', () => {
           if (change === 'response bytes')
             response = Buffer.concat([response, Buffer.from(' ')]);
           const alteredSignature = { ...signature };
+          if ('target' in scenario && scenario.target === 'receipt')
+            alteredSignature.signer = scenario.replacement;
           if ('recoveryByte' in scenario) {
             const bytes = Buffer.from(signature.signature, 'hex');
             bytes[64] = scenario.recoveryByte;

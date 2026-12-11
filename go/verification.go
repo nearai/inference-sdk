@@ -80,6 +80,17 @@ func VerifyGatewayResponse(request, response []byte, signature CompletionSignatu
 	return verifyResponse(signature, "gateway", hashText(request)+":"+hashText(response), attestation.Signer)
 }
 
+func receiptHex(value, field string, size int) ([]byte, error) {
+	raw, err := unhex(value)
+	if err != nil {
+		return nil, &Error{Code: "signature.format_invalid", Details: map[string]any{"field": field, "reason": "invalid_hex"}, Cause: err}
+	}
+	if len(raw) != size {
+		return nil, &Error{Code: "signature.format_invalid", Details: map[string]any{"field": field, "reason": "wrong_length", "expectedBytes": size, "actualBytes": len(raw)}}
+	}
+	return raw, nil
+}
+
 func verifyResponse(sig CompletionSignature, kind, text string, signer SigningIdentity) error {
 	if sig.Kind != kind {
 		return failure("signature.kind_mismatch", nil)
@@ -87,25 +98,23 @@ func verifyResponse(sig CompletionSignature, kind, text string, signer SigningId
 	if sig.SignedText != text {
 		return failure("signature.payload_mismatch", nil)
 	}
-	if sig.Signer.SigningAlgo != signer.SigningAlgo || !sameHex(sig.Signer.SigningAddress, signer.SigningAddress) {
-		return failure("signature.signer_mismatch", nil)
+	keySize, signatureSize := ed25519.PublicKeySize, ed25519.SignatureSize
+	switch sig.Signer.SigningAlgo {
+	case Ed25519:
+	case ECDSA:
+		keySize, signatureSize = 20, 65
+	default:
+		return failure("input.invalid", nil)
 	}
-	key, e := signingBytes(signer)
-	if e != nil {
-		return e
+	key, err := receiptHex(sig.Signer.SigningAddress, "signer.signingAddress", keySize)
+	if err != nil {
+		return err
 	}
-	raw, e := unhex(sig.Signature)
-	if e != nil {
-		return &Error{Code: "signature.format_invalid", Details: map[string]any{"field": "signature", "reason": "invalid_hex"}, Cause: e}
+	raw, err := receiptHex(sig.Signature, "signature", signatureSize)
+	if err != nil {
+		return err
 	}
-	expected := ed25519.SignatureSize
-	if signer.SigningAlgo == ECDSA {
-		expected = 65
-	}
-	if len(raw) != expected {
-		return &Error{Code: "signature.format_invalid", Details: map[string]any{"field": "signature", "reason": "wrong_length", "expectedBytes": expected, "actualBytes": len(raw)}}
-	}
-	switch signer.SigningAlgo {
+	switch sig.Signer.SigningAlgo {
 	case Ed25519:
 		if !ed25519.Verify(key, []byte(text), raw) {
 			return failure("signature.invalid", nil)
@@ -128,6 +137,9 @@ func verifyResponse(sig CompletionSignature, kind, text string, signer SigningId
 		if err != nil || !bytes.Equal(keccak(pub.SerializeUncompressed()[1:])[12:], key) {
 			return failure("signature.invalid", err)
 		}
+	}
+	if sig.Signer.SigningAlgo != signer.SigningAlgo || !sameHex(sig.Signer.SigningAddress, signer.SigningAddress) {
+		return failure("signature.signer_mismatch", nil)
 	}
 	return nil
 }
