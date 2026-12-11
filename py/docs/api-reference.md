@@ -103,7 +103,7 @@ The deprecated `SystemOneRequest` and `SystemOneResult` names are also exported 
 
 | Option | Use |
 | --- | --- |
-| `max_retries` | Extra attempts for transient inference failures. Defaults to `0` (one send). |
+| `max_retries` | Extra attempts for transient inference failures. Defaults to `0` (one send). Use `client.with_options(max_retries=n)` for a call. |
 | `api_key`, `headers` | Bearer credential and additional request headers. |
 | `base_url` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
 | `signing_algo` | `'ed25519'` by default, or `'ecdsa'`. |

@@ -102,7 +102,7 @@ The deprecated `SystemOneRequest` and `SystemOneResult` names are also exported 
 
 | Option | Use |
 | --- | --- |
-| `maxRetries` | Extra attempts for transient inference failures. Defaults to `0` (one send). |
+| `maxRetries` | Extra attempts for transient inference failures. Defaults to `0` (one send). Pass `{ maxRetries: n }` as the second argument to `create` for Chat, Responses, or Messages. |
 | `apiKey`, `headers` | Bearer credential and additional request headers. |
 | `baseUrl` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
 | `signingAlgo` | `ed25519` by default, or `ecdsa`. |
@@ -112,6 +112,10 @@ The deprecated `SystemOneRequest` and `SystemOneResult` names are also exported 
 | `responseCacheTimeToLiveMs` | How long a completed response can be verified. Defaults to one hour. Set to `0` to disable retention. |
 | `gatewayVerification`, `modelVerification` | Set attestation policies and quote, deployment, or GPU verifiers. |
 | `deploymentPolicy` | Check the requested model and its measured deployment. Throw to reject it. |
+
+Each attempt gets its own `timeout`. A timeout while waiting for response headers can trigger a retry.
+For Chat, Responses, and Messages, a timeout while reading the response body ends the call.
+An `AbortSignal` cancels the active attempt or pending retry.
 
 For a proxy that terminates TLS, or an HTTP endpoint, set
 `gatewayVerification.includeSpkiFingerprint` to `false` in Node.

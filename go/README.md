@@ -97,24 +97,6 @@ Use deployment and image provenance policies to restrict accepted deployments.
 For models without model attestation, use Gateway-only verification with E2EE
 disabled and no model attestation policy or deployment checks configured.
 
-## Inference retries
-
-The default is zero extra attempts. Set `MaxRetries` on the client. Chat and Responses
-accept the OpenAI Go SDK's `option.WithMaxRetries(n)` as a trailing request option.
-Messages accepts the corresponding Anthropic option. The SDK also exposes these
-as `openai.WithMaxRetries` and `ant.WithMaxRetries`. For System One and requests
-sent through `HTTPClient()`, use `nearai.WithMaxRetries(ctx, n)`.
-
-```go
-client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
-    ClientOptions: nearai.ClientOptions{APIKey: apiKey},
-    MaxRetries: 2,
-})
-if err != nil { return err }
-defer client.Close()
-completion, err := client.Chat.Completions.New(ctx, params, openai.WithMaxRetries(0))
-```
-
 ## Documentation
 
 - [Verification guide](./docs/verification-guide.md): streaming, official SDK integration,

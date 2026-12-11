@@ -121,7 +121,7 @@ The deprecated `SystemOneRequest` and `SystemOneResult` names are also exported 
 
 | `InferenceOptions` field | Use |
 | --- | --- |
-| `MaxRetries` | Extra attempts for transient inference failures. Defaults to `0` (one send). |
+| `MaxRetries` | Extra attempts for transient inference failures. Defaults to `0` (one send). For one call, pass `openai.WithMaxRetries(n)` to Chat or Responses, `ant.WithMaxRetries(n)` to Messages, or `nearai.WithMaxRetries(ctx, n)` as the context for System One or `HTTPClient()` requests. |
 | `ClientOptions.APIKey`, `ClientOptions.Headers` | Bearer credential and additional request headers. |
 | `ClientOptions.BaseURL`, `ClientOptions.HTTPClient` | API root and optional HTTP client. The root defaults to `https://cloud-api.near.ai/v1`. |
 | `SigningAlgo` | `nearai.Ed25519` by default, or `nearai.ECDSA`. |
