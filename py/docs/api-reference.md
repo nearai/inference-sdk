@@ -80,7 +80,8 @@ from `RetryPolicy`. To expose the receipt ID on a custom `response_model`,
 subclass `SystemOneDecision`.
 [Request and answer types](../src/nearai_inference_sdk/types/systemone.py) · [System One example](../../examples/example-py/gateway/systemone.py) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
 
-The deprecated `SystemOneRequest` and `SystemOneResult` names are also exported from the SDK root.
+For the deprecated `client.systemone.create(request)`, read `result.data['answers']`
+and verify the receipt with `client.verify_response(result.decision_id)`. Import the legacy `SystemOneRequest` and `SystemOneResult` from `nearai_inference_sdk`.
 
 ## Client options
 

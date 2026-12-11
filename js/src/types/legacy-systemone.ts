@@ -1,5 +1,5 @@
 import type * as v from 'valibot';
-import type { SystemOneResponseSchema } from '../schemas.js';
+import type { LegacySystemOneResponseSchema } from '../schemas.js';
 
 /**
  * Text or structured JSON passed through to the decision model.
@@ -78,7 +78,9 @@ export type SystemOneRequest<
 };
 
 /** @deprecated Use typesafe.SystemOneResponse. */
-export type SystemOneResponse = v.InferOutput<typeof SystemOneResponseSchema>;
+export type SystemOneResponse = v.InferOutput<
+  typeof LegacySystemOneResponseSchema
+>;
 /** @deprecated Use typesafe.SystemOneAnswer. */
 export type SystemOneAnswer = SystemOneResponse['answers'][string];
 /** @deprecated Use typesafe.SystemOneBoxCoordinates. */

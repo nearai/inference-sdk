@@ -1144,7 +1144,7 @@ mod tests {
     #[test]
     fn v3_vectors_and_strict_responses() {
         let fixture: Value =
-            serde_json::from_str(include_str!("../test-fixtures/e2ee-v3.json")).unwrap();
+            serde_json::from_str(include_str!("../../test-fixtures/e2ee-v3.json")).unwrap();
         for vector in fixture["vectors"].as_array().unwrap() {
             let algo = if vector["signing_algo"] == "ecdsa" {
                 SigningAlgo::Ecdsa

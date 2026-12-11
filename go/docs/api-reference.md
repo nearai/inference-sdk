@@ -102,7 +102,8 @@ System One uses nonstreaming JSON with E2EE and OHTTP disabled. Each named
 object or array). Use `Assets` for images and `SystemOneWithHeaders` for per-call headers.
 [Request and answer types](../typesafe/params.go) · [System One example](../../examples/example-go/gateway/systemone/main.go)
 
-The package root also exports the legacy System One type names.
+For the deprecated `CreateSystemOne` and `CreateSystemOneWithHeaders`, read
+`result.Data.Answers` and verify the receipt with `result.DecisionID`. Both use `nearai.SystemOneRequest` and return `nearai.SystemOneResult`.
 
 ## Client options
 

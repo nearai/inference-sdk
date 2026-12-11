@@ -22,5 +22,8 @@ def test_suites_use_their_entries_from_the_shared_catalog(monkeypatch):
 
     assert selected_models('chat', 'near') == ['near/chat']
     assert selected_models('chat', 'external') == ['external/chat']
-    assert decision_request()['model'] == 'typesafe/jev'
+    assert (
+        decision_request(selected_models('systemone', 'external')[0])['model']
+        == 'typesafe/jev'
+    )
     assert selected_models('messages', 'external') == ['anthropic/text']

@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -12,24 +11,18 @@ import (
 	"github.com/nearai/inference-sdk/go/openai"
 )
 
-func TestResponsesJSONAndSSE(t *testing.T) {
+func TestResponses(t *testing.T) {
 	selected := selectedModels(t, "responses")
-	if len(selected) != 2 {
-		t.Fatal("expected NEAR and OpenAI Responses models")
-	}
 	for _, selectedModel := range selected {
 		model := selectedModel.ID
-		for _, mode := range []struct {
-			algo  nearai.SigningAlgo
-			ohttp bool
-		}{{nearai.Ed25519, false}, {nearai.ECDSA, false}, {nearai.Ed25519, true}} {
-			t.Run(fmt.Sprintf("model=%s/algo=%s/ohttp=%t", model, mode.algo, mode.ohttp), func(t *testing.T) {
+		for _, mode := range readCases(t).Receipts {
+			t.Run(mode.ID+"/"+model, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 				defer cancel()
 				client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
 					MaxRetries:    2,
 					ClientOptions: nearai.ClientOptions{APIKey: required(t, "NEARAI_API_KEY"), BaseURL: required(t, "NEARAI_BASE_URL")},
-					OHTTP:         mode.ohttp, SigningAlgo: mode.algo,
+					OHTTP:         mode.OHTTP, SigningAlgo: mode.Algo,
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -75,7 +68,7 @@ func TestResponsesJSONAndSSE(t *testing.T) {
 					receiptCtx, receiptCancel := context.WithTimeout(ctx, 15*time.Second)
 					err = retry(receiptCtx, func() error {
 						receipt, err := client.VerifyResponse(receiptCtx, result.ID)
-						if err == nil && (receipt.ID != result.ID || receipt.SignatureKind != "gateway" || receipt.Signature.Signer.SigningAlgo != mode.algo) {
+						if err == nil && (receipt.ID != result.ID || receipt.SignatureKind != "gateway" || receipt.Signature.Signer.SigningAlgo != mode.Algo) {
 							t.Fatal("expected matching Gateway receipt")
 						}
 						return err

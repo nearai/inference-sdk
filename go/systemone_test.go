@@ -3,12 +3,12 @@ package nearai
 import (
 	"bytes"
 	"context"
-	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptrace"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -19,10 +19,6 @@ import (
 	"github.com/nearai/inference-sdk/go/typesafe"
 )
 
-//
-//go:embed testdata/systemone-responses.json
-var systemOneResponseVectors []byte
-
 type systemOneResponseFixture struct {
 	Valid   []json.RawMessage
 	Invalid map[string]json.RawMessage
@@ -30,8 +26,12 @@ type systemOneResponseFixture struct {
 
 func systemOneVectors(t *testing.T) systemOneResponseFixture {
 	t.Helper()
+	data, err := os.ReadFile("../test-fixtures/systemone-responses.json")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var fixture systemOneResponseFixture
-	if err := json.Unmarshal(systemOneResponseVectors, &fixture); err != nil {
+	if err := json.Unmarshal(data, &fixture); err != nil {
 		t.Fatal(err)
 	}
 	return fixture

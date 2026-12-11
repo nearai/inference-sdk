@@ -178,19 +178,4 @@ export const imagePart = {
   type: 'image_url',
   image_url: { url: 'data:image/png;base64,ZmFrZS1pbWFnZQ==' },
 };
-export const imageRequest = {
-  model,
-  state: { canvas: imagePart },
-  questions: {
-    region: {
-      type: 'box' as const,
-      instructions: ['Locate the rectangle', imagePart],
-    },
-    present: {
-      type: 'noul' as const,
-      instructions: 'Does the canvas match?',
-      criteria: { true: imagePart },
-    },
-  },
-};
 export const boxBounds = { top: 0.31, bottom: 0.69, left: 0.25, right: 0.75 };

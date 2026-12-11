@@ -21,10 +21,9 @@ from nearai_inference_sdk.utils.common import sha256
 from nearai_inference_sdk.utils.fetch import FetchResponse
 
 from .support.attestation import cloud_attestation
-from .support.paths import TEST_FIXTURES
+from .support.paths import SHARED_FIXTURES
 
-FIXTURES = TEST_FIXTURES
-FIXTURE = json.loads((FIXTURES / 'compose-manager/deployment.json').read_text())
+FIXTURE = json.loads((SHARED_FIXTURES / 'compose-manager/deployment.json').read_text())
 COMPOSE = FIXTURE['compose'].replace(
     'nearaidev/compose-manager-launcher', 'nearaidev/compose-manager'
 )
@@ -125,14 +124,16 @@ async def test_nested_only_manager_is_not_serving_evidence(monkeypatch):
 
 
 async def test_stale_compose_cannot_vouch_for_current_manager_digest(monkeypatch):
-    root = TrustedRoot.from_file(str(FIXTURES / 'provenance/trusted-root.json'))
+    root = TrustedRoot.from_file(str(SHARED_FIXTURES / 'provenance/trusted-root.json'))
     monkeypatch.setattr(Verifier, 'production', lambda: Verifier(trusted_root=root))
     compose_fetch = AsyncMock(
         return_value=FetchResponse(status=200, body=COMPOSE.encode())
     )
     monkeypatch.setattr(compose_manager_provenance, 'fetch', compose_fetch)
     bundle = json.loads(
-        (FIXTURES / 'provenance/compose-manager-launcher.bundle.json').read_text()
+        (
+            SHARED_FIXTURES / 'provenance/compose-manager-launcher.bundle.json'
+        ).read_text()
     )
     fetch = AsyncMock(
         return_value=FetchResponse(

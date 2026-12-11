@@ -13,9 +13,10 @@ from nearai_inference_sdk import ApiError, DirectInferenceClient, VerificationEr
 
 from .support.gateway import BASE_URL, MODEL, ChunkStream, Gateway
 from .support.ohttp import OhttpGateway
-from .support.paths import TEST_FIXTURES
+from .support.paths import SHARED_FIXTURES
+from .support.stream_receipts import stream_receipt_cases
 
-FIXTURES = TEST_FIXTURES / 'responses'
+FIXTURES = SHARED_FIXTURES / 'responses'
 
 
 class ResponsesGateway(Gateway):
@@ -151,6 +152,7 @@ async def test_responses_wire_receipts(monkeypatch, streaming, ohttp, signing_al
             assert result.output[2].arguments == '{"city":"UTF-8 City é € 🌍"}'
         receipt = await client.verify_response('resp_fixture')
         assert receipt.signature_kind == 'gateway'
+        assert receipt.signature.signer.signing_algo == signing_algo
         assert receipt.signature.signed_text.endswith(
             hashlib.sha256(gateway.raw).hexdigest()
         )
@@ -203,50 +205,17 @@ async def test_responses_json_requires_an_id(monkeypatch):
             await response.aread()
 
 
-@pytest.mark.parametrize(
-    'ending, valid',
-    [
-        pytest.param(b'', True, id='normal-EOF'),
-        pytest.param(
-            b'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_fixture","status":"completed"}}\n\n',
-            True,
-            id='completed-without-DONE',
-        ),
-        pytest.param(
-            b'event: response.incomplete\ndata: {"type":"response.incomplete","response":{"id":"resp_fixture","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}\n\n',
-            True,
-            id='output-limit',
-        ),
-        pytest.param(
-            b'event: response.failed\ndata: {"type":"response.failed","response":{"id":"resp_fixture","status":"failed","error":{"code":"server_error","message":"failed"}}}\n\n',
-            True,
-            id='failed-response',
-        ),
-        pytest.param(
-            b'data: [DONE]\n\ndata: not-json\n\n', True, id='DONE-with-trailing-bytes'
-        ),
-        pytest.param(
-            b'event: response.completed\ndata: {"type":"response.completed","response":{"id":"other","status":"completed"}}\n\n',
-            False,
-            id='conflicting-response-ID',
-        ),
-        pytest.param(
-            b'event: error\ndata: {"type":"error","error":{"message":"failed"}}\n\n',
-            False,
-            id='stream-error',
-        ),
-    ],
-)
-async def test_responses_stream_identity_contract(monkeypatch, ending, valid):
+@pytest.mark.parametrize('ending, error', stream_receipt_cases('responses'))
+async def test_responses_stream_identity_contract(monkeypatch, ending, error):
     gateway = ResponsesGateway(streaming=True)
     gateway.raw = (
         b'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_fixture","status":"in_progress"}}\n\n'
         + ending
-        + (b'data: tail\n\n\xff' if valid and ending else b'')
+        + (b'data: tail\n\n\xff' if error is None and ending else b'')
     )
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
-        if valid:
+        if error is None:
             async with await client.responses.create(
                 model=MODEL, input='Hi', stream=True
             ) as stream:
@@ -266,10 +235,12 @@ async def test_responses_stream_identity_contract(monkeypatch, ending, valid):
                     'POST', BASE_URL + 'responses', json={'model': MODEL, 'input': 'Hi'}
                 )
             )
-            with pytest.raises(ApiError, match='api.invalid_response'):
+            with pytest.raises(ApiError) as read_error:
                 await response.aread()
-            with pytest.raises(ApiError):
+            assert read_error.value.failure.code == error
+            with pytest.raises(ApiError) as verification_error:
                 await client.verify_response('resp_fixture')
+            assert verification_error.value.failure.code == error
             assert gateway.signature_requests == 0
         for unrelated_id in ('msg_1', 'event_only', 'other'):
             with pytest.raises(ApiError, match='api.completion_not_found'):

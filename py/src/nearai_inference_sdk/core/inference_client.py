@@ -41,7 +41,7 @@ from ..types.inference_client import (
     VerifiedGatewayCompletionResult,
     VerifiedModelCompletionResult,
 )
-from ..types.systemone import SystemOneDecision, SystemOneQuestion, SystemOneResponse
+from ..types.systemone import SystemOneDecision
 from ..types.verification import (
     MeasuredDeployment,
     ModelAttestationVerifiers,
@@ -840,7 +840,7 @@ class InferenceClient(
     async def system_one(
         self,
         state: typesafe.Content,
-        questions: Mapping[str, SystemOneQuestion],
+        questions: Mapping[str, typesafe.Question],
         *,
         model: str,
         response_model: None = None,
@@ -851,7 +851,7 @@ class InferenceClient(
     async def system_one[Result: BaseModel](
         self,
         state: typesafe.Content,
-        questions: Mapping[str, SystemOneQuestion],
+        questions: Mapping[str, typesafe.Question],
         *,
         model: str,
         response_model: type[Result],
@@ -861,7 +861,7 @@ class InferenceClient(
     async def system_one(
         self,
         state: typesafe.Content,
-        questions: Mapping[str, SystemOneQuestion],
+        questions: Mapping[str, typesafe.Question],
         *,
         model: str,
         response_model: type[BaseModel] | None = None,
@@ -879,7 +879,7 @@ class InferenceClient(
                 questions,
                 model=model,
                 response_model=SystemOneDecision
-                if response_model in (None, SystemOneResponse)
+                if response_model in (None, typesafe.SystemOneResponse)
                 else response_model,
                 **options,
             )
@@ -1170,6 +1170,8 @@ class _CapturedResponseStream(httpx.AsyncByteStream):
                         break
                     first = False
                     yield raw
+                    if self._response_body.done():
+                        self._response_body.result()
                 pending = b'' if terminal is not None else data[start:]
             if streaming and pending:
                 # Resolve a final CR as a line ending at EOF.
@@ -1200,19 +1202,27 @@ class _CapturedResponseStream(httpx.AsyncByteStream):
         try:
             text = raw.decode('utf-8-sig' if first else 'utf-8')
             event_name = get_sse_event(text)
-            if event_name == 'error' or (self._messages and not complete):
+            if self._messages and not complete:
                 raise ValueError
             data = get_sse_record_data(text)
-            if not data:
+            if not data and event_name != 'error':
                 return False
-            if data == '[DONE]' and not self._messages:
+            if data == '[DONE]' and event_name != 'error' and not self._messages:
                 if self._id is None:
                     raise _invalid_completion_id()
                 return True
             event = parse_sse_json(data)
-            if not isinstance(event, dict) or event.get('type') == 'error':
-                raise ValueError
+            if not isinstance(event, dict):
+                raise _invalid_completion_id()
             kind = event.get('type')
+            if (
+                event_name == 'error'
+                or kind == 'error'
+                or (not self._messages and 'error' in event)
+            ):
+                # Preserve the native SDK error while rejecting the receipt.
+                self._fail(_invalid_completion_id())
+                return False
             if self._messages:
                 if (
                     not isinstance(kind, str)
@@ -1230,8 +1240,6 @@ class _CapturedResponseStream(httpx.AsyncByteStream):
                     raise ValueError
                 value = event.get('message')
             else:
-                if 'error' in event:
-                    raise ValueError
                 if ('response' if self._responses else 'id') not in event:
                     return False
                 value = event['response'] if self._responses else event
@@ -1239,9 +1247,7 @@ class _CapturedResponseStream(httpx.AsyncByteStream):
             if self._id is not None and current_id != self._id:
                 raise ValueError
         except ValueError as error:
-            # Let native SDKs consume error events, while keeping the receipt invalid.
-            self._fail(_invalid_completion_id(error))
-            return False
+            raise _invalid_completion_id(error) from error
         if self._id is None:
             self._register(current_id)
             self._id = current_id

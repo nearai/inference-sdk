@@ -23,6 +23,7 @@ impl TdxQuoteVerifier for Quote {
         let mut result = model_quote(TcbStatus::UpToDate);
         let quote = if let Some((label, quote)) = quote.split_once(':') {
             result.advisory_ids.push(label.to_owned());
+            result.debug_enabled = label == "debug";
             quote
         } else {
             quote
@@ -61,7 +62,6 @@ pub(super) struct Fixture {
     pub(super) wrong_signer: bool,
     pub(super) wrong_algo: bool,
     pub(super) direct: bool,
-    pub(super) alternate_direct_signer: bool,
     pub(super) header_auth: bool,
     pub(super) ecdsa: bool,
     pub(super) ohttp: Option<ohttp::KeyConfig>,
@@ -174,20 +174,12 @@ impl Respond for Fixture {
                     self.model.fetch_add(1, Ordering::SeqCst);
                     let mut root = self.report(nonce, 7);
                     root["info"]["instance_id"] = json!("serving");
-                    if self.alternate_direct_signer {
-                        root.as_object_mut().unwrap().remove("signing_public_key");
-                    }
                     let mut value = root.clone();
                     let mut other = self.report(nonce, 7);
                     other["info"]["instance_id"] = json!("other");
-                    if self.alternate_direct_signer {
-                        other["signing_address"] = json!(format!(
-                            "0X{}",
-                            other["signing_address"].as_str().unwrap().to_uppercase()
-                        ));
-                    }
                     if self.bad_model {
-                        other["report_data"] = json!("ff".repeat(64));
+                        other["intel_quote"] =
+                            json!(format!("debug:{}", other["intel_quote"].as_str().unwrap()));
                     }
                     value["all_attestations"] = json!([root, other]);
                     return ResponseTemplate::new(200).set_body_json(self.with_ohttp(value));
@@ -325,7 +317,7 @@ impl Respond for Fixture {
                     .clone()
                     .unwrap_or_else(|| {
                         let v: Value = serde_json::from_str(include_str!(
-                            "../../test-fixtures/systemone-responses.json"
+                            "../../../test-fixtures/systemone-responses.json"
                         ))
                         .unwrap();
                         format!(" \n{} \n", v["valid"][0])
@@ -361,9 +353,9 @@ impl Respond for Fixture {
                 let streaming = request["stream"] == true;
                 let raw = self.response_body.clone().unwrap_or_else(|| {
                     if streaming {
-                        include_bytes!("../fixtures/responses/response.sse").to_vec()
+                        include_bytes!("../../../test-fixtures/responses/response.sse").to_vec()
                     } else {
-                        include_bytes!("../fixtures/responses/response.json").to_vec()
+                        include_bytes!("../../../test-fixtures/responses/response.json").to_vec()
                     }
                 });
                 self.receipts.lock().unwrap().insert(
@@ -411,9 +403,9 @@ impl Respond for Fixture {
                 let streaming = request["stream"] == true;
                 let raw = self.response_body.clone().unwrap_or_else(|| {
                     if streaming {
-                        include_bytes!("../fixtures/messages/message.sse").to_vec()
+                        include_bytes!("../../../test-fixtures/messages/message.sse").to_vec()
                     } else {
-                        include_bytes!("../fixtures/messages/message.json").to_vec()
+                        include_bytes!("../../../test-fixtures/messages/message.json").to_vec()
                     }
                 });
                 self.receipts.lock().unwrap().insert(

@@ -4,7 +4,13 @@ import asyncio
 
 import pytest
 
-from e2e.helpers import decision_request, required_env, retry_receipt
+from e2e.helpers import (
+    CASES,
+    decision_request,
+    endpoint_models,
+    required_env,
+    retry_receipt,
+)
 from nearai_inference_sdk import (
     InferenceClient,
     SigningAlgo,
@@ -12,9 +18,17 @@ from nearai_inference_sdk import (
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('signing_algo', ['ed25519', 'ecdsa'])
-async def test_inference_client_verifies_jev_decisions(
+@pytest.mark.parametrize(
+    'signing_algo,model',
+    [
+        pytest.param(algo, model, id=f'{algo}/{model}')
+        for algo in CASES['systemone']
+        for model, _ in endpoint_models('systemone')
+    ],
+)
+async def test_systemone(
     signing_algo: SigningAlgo,
+    model: str,
 ) -> None:
     async with (
         asyncio.timeout(180),
@@ -26,7 +40,7 @@ async def test_inference_client_verifies_jev_decisions(
             e2ee=False,
         ) as client,
     ):
-        request = decision_request()
+        request = decision_request(model)
         result = await client.system_one(**request)
         assert result.decision_id, 'Expected the X-Generation-Id receipt index'
         verified = await retry_receipt(
@@ -44,4 +58,3 @@ async def test_inference_client_verifies_jev_decisions(
         assert answers['urgency'].type == 'score'
         # Check the response contract, not a particular probabilistic decision.
         assert result.choices['team'].choice in request['questions']['team']['criteria']
-        assert result.usage.input_tokens is None or result.usage.input_tokens >= 0

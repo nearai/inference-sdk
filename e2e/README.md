@@ -52,6 +52,8 @@ export CGO_ENABLED=0
 go -C go test -tags=e2e ./e2e -v -timeout 15m
 ```
 
+Run precompiled Go E2E binaries from the repository root.
+
 Live tests allow two retries per inference request.
 
 Ordinary unit-test commands exclude the live suites. PR CI checks their source
@@ -103,4 +105,4 @@ The selector checks each configured model ID and its capabilities against `/mode
 | Encryption | Chat E2EE v3 and v4 with Ed25519 and ECDSA, and OHTTP with Ed25519 for both versions. |
 | System One | Ed25519 and ECDSA receipts verified with the returned decision ID. |
 
-All four SDKs use the Gateway client. JavaScript also tests its browser entry point.
+See [live-cases.json](live-cases.json) for each endpoint’s signing and encryption modes.

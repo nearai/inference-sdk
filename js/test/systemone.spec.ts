@@ -1,5 +1,9 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import * as typesafe from '@typesafe-ai/sdk';
+import * as v from 'valibot';
 import { InferenceClient } from '../src';
+import { SystemOneResponseSchema } from '../src/schemas';
 import { createEcdsaGateway, modelPublicKey } from './ecdsa-gateway-fixtures';
 import { tlsFingerprint } from './fixtures';
 import {
@@ -15,13 +19,39 @@ import {
 } from './inference-client-fixtures';
 
 import {
+  boxBounds,
   decisionGateway,
   decisionRequest,
-  officialRequest,
   decisionResponse,
   imagePart,
-  boxBounds,
+  officialRequest,
 } from './systemone-fixtures';
+
+describe('System One response vectors', () => {
+  const vectors: {
+    valid: {
+      usage: { input_tokens: number | null; output_tokens: number | null };
+    }[];
+    invalid: Record<string, unknown>;
+  } = JSON.parse(
+    readFileSync(
+      resolve(__dirname, '../../test-fixtures/systemone-responses.json'),
+      'utf8',
+    ),
+  );
+
+  test.each(vectors.valid)('accepts valid response %#', (value) => {
+    const response = v.parse(SystemOneResponseSchema, value);
+    expect(Object.hasOwn(response.answers, '__proto__')).toBe(true);
+    expect(response.usage.input_tokens).toBe(value.usage.input_tokens);
+    expect(response.usage.output_tokens).toBe(value.usage.output_tokens);
+  });
+
+  test.each(Object.entries(vectors.invalid))('rejects %s', (_, value) => {
+    expect(v.safeParse(SystemOneResponseSchema, value).success).toBe(false);
+  });
+});
+
 describe('systemone decisions', () => {
   afterEach(() => {
     jest.restoreAllMocks();

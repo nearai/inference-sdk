@@ -52,15 +52,15 @@ func run() error {
 
 	stream := inference.Messages.NewStreaming(ctx, request)
 	defer stream.Close()
-	accumulated := ant.Message{}
+	var messageID string
 	// Display deltas as they arrive; verify the receipt after stream completion.
 	for stream.Next() {
 		event := stream.Current()
 		if event.Type == "content_block_delta" && event.Delta.Type == "text_delta" {
 			fmt.Print(event.Delta.Text)
 		}
-		if err := accumulated.Accumulate(event); err != nil {
-			return err
+		if event.Type == "message_start" {
+			messageID = event.Message.ID
 		}
 	}
 	fmt.Println()
@@ -70,7 +70,7 @@ func run() error {
 	if err := stream.Close(); err != nil {
 		return err
 	}
-	receipt, err = inference.VerifyResponse(ctx, accumulated.ID)
+	receipt, err = inference.VerifyResponse(ctx, messageID)
 	if err != nil {
 		return err
 	}

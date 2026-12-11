@@ -1,10 +1,11 @@
+import streamCases from '../../test-fixtures/stream-receipts.json';
 import { Buffer } from 'node:buffer';
 import nacl from 'tweetnacl';
 import {
-  ApiError,
   type AttestationVerificationResult,
   InferenceClient,
   type InferenceClientOptions,
+  openai,
   VerificationError,
 } from '../src';
 import {
@@ -296,31 +297,116 @@ describe('inference client', () => {
   }
 
   const firstChatChunk = 'data: {"id":"chat-1","choices":[]}\n\n';
-  test.each([
-    {
-      name: 'normal EOF',
-      ending: 'data: {"id":"chat-1","choices":[]}\n\n',
-      valid: true,
+  const providerErrorFrame =
+    'event: error\ndata: {"type":"error","error":{"message":"from-provider"}}\n\n';
+
+  test('Chat preserves a provider error delivered in the same chunk as the first ID', async () => {
+    const fixture = signedChatResponse(
+      Buffer.from(firstChatChunk + providerErrorFrame),
+    );
+    const client = new InferenceClient({
+      ...inferenceClientOptions(fixture.gateway),
+      e2ee: false,
+      maxRetries: 1,
+    });
+    const stream = await client.chat.completions.create({
+      model,
+      messages: [],
+      stream: true,
+    });
+    const iterator = stream[Symbol.asyncIterator]();
+    expect((await iterator.next()).value.id).toBe('chat-1');
+    const next = iterator.next();
+    await expect(next).rejects.toBeInstanceOf(openai.APIError);
+    await expect(next).rejects.toThrow('from-provider');
+    await expect(client.verifyResponse('chat-1')).rejects.toMatchObject({
+      failure: { code: 'api.invalid_response' },
+    });
+    expect(fixture.sends()).toBe(1);
+    expect(fixture.signatureCalls()).toBe(0);
+  });
+
+  test('Chat cancels an open response after delivering its provider error', async () => {
+    const wire = Buffer.from(firstChatChunk + providerErrorFrame);
+    const cancelled = jest.fn();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(wire);
+      },
+      cancel: cancelled,
+    });
+    const fixture = signedChatResponse(wire, 'text/event-stream', body);
+    const client = new InferenceClient({
+      ...inferenceClientOptions(fixture.gateway),
+      e2ee: false,
+      maxRetries: 1,
+    });
+    const response = await client.fetch(
+      `${baseUrl}chat/completions`,
+      chatRequest({ messages: [], stream: true }),
+    );
+    if (!response.body) throw new Error('Expected a Chat stream');
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    expect(decoder.decode((await reader.read()).value)).toBe(firstChatChunk);
+    expect(decoder.decode((await reader.read()).value)).toBe(
+      providerErrorFrame,
+    );
+    await expect(reader.read()).rejects.toMatchObject({
+      failure: { code: 'api.invalid_response' },
+    });
+    await expect(client.verifyResponse('chat-1')).rejects.toMatchObject({
+      failure: { code: 'api.invalid_response' },
+    });
+    expect(cancelled).toHaveBeenCalledTimes(1);
+    expect(fixture.sends()).toBe(1);
+    expect(fixture.signatureCalls()).toBe(0);
+  });
+  test.each(
+    streamCases.chat.filter(
+      ({ name }) => name === 'invalid_json' || name === 'malformed_error',
+    ),
+  )(
+    'Chat stream reports $name after its first ID',
+    async ({ ending, error }) => {
+      let source!: ReadableStreamDefaultController<Uint8Array>;
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          source = controller;
+        },
+      });
+      const fixture = signedChatResponse(
+        Buffer.from(firstChatChunk + ending),
+        'text/event-stream',
+        body,
+      );
+      const client = new InferenceClient({
+        ...inferenceClientOptions(fixture.gateway),
+        e2ee: false,
+      });
+      const stream = await client.chat.completions.create({
+        model,
+        messages: [],
+        stream: true,
+      });
+      const iterator = stream[Symbol.asyncIterator]();
+      source.enqueue(Buffer.from(firstChatChunk));
+      expect((await iterator.next()).value.id).toBe('chat-1');
+      source.enqueue(Buffer.from(ending));
+      await expect(iterator.next()).rejects.toMatchObject({
+        failure: { code: error },
+      });
+      await expect(client.verifyResponse('chat-1')).rejects.toMatchObject({
+        failure: { code: error },
+      });
+      expect(fixture.sends()).toBe(1);
+      expect(fixture.signatureCalls()).toBe(0);
     },
-    {
-      name: 'DONE with trailing bytes',
-      ending: 'data: [DONE]\n\ndata: not-json\n\n',
-      valid: true,
-    },
-    {
-      name: 'conflicting response ID',
-      ending: 'data: {"id":"other","choices":[]}\n\n',
-      valid: false,
-    },
-    {
-      name: 'stream error',
-      ending:
-        'event: error\ndata: {"type":"error","error":{"message":"failed"}}\n\n',
-      valid: false,
-    },
-  ])(
+  );
+
+  test.each(streamCases.chat)(
     'inference retry: Chat stream receipt: $name',
-    async ({ ending, valid }) => {
+    async ({ ending, error }) => {
       const wire = Buffer.from(firstChatChunk + ending);
       const fixture = signedChatResponse(wire);
       for (const e2ee of [false, true]) {
@@ -333,23 +419,25 @@ describe('inference client', () => {
           `${baseUrl}chat/completions`,
           chatRequest({ messages: [], stream: true }),
         );
-        if (valid) {
+        if (error === null) {
           expect(await response.text()).not.toContain('data: not-json');
           await expect(client.verifyResponse('chat-1')).resolves.toMatchObject({
             id: 'chat-1',
           });
         } else {
-          // E2EE can reject malformed events while the body is being read.
-          await response
-            .arrayBuffer()
-            .catch((error: unknown) => expect(error).toBeInstanceOf(ApiError));
-          await expect(client.verifyResponse('chat-1')).rejects.toBeInstanceOf(
-            ApiError,
-          );
+          await expect(response.arrayBuffer()).rejects.toMatchObject({
+            failure: { code: error },
+          });
+          await expect(client.verifyResponse('chat-1')).rejects.toMatchObject({
+            failure: { code: error },
+          });
         }
+        await expect(client.verifyResponse('other')).rejects.toMatchObject({
+          failure: { code: 'api.completion_not_found' },
+        });
         client.clearResponseCache();
       }
-      expect(fixture.signatureCalls()).toBe(valid ? 2 : 0);
+      expect(fixture.signatureCalls()).toBe(error === null ? 2 : 0);
       expect(fixture.sends()).toBe(2);
     },
   );

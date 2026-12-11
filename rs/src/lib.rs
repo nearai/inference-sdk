@@ -81,16 +81,18 @@ pub use inference::{
 };
 pub use ohttp::{create_ohttp_client, verify_ohttp_key_config, OhttpClient};
 
+#[deprecated(note = "use the typesafe module for new System One calls")]
+mod legacy_systemone;
 mod systemone;
-/// Deprecated root imports. Use [`typesafe`] for new System One calls.
+#[allow(deprecated)]
+pub use legacy_systemone::{
+    SystemOneAnswer, SystemOneBoxCoordinates, SystemOneQuestion, SystemOneRequest,
+    SystemOneResponse, SystemOneResult, SystemOneUsage,
+};
 #[deprecated(note = "use the typesafe module for new System One calls")]
 pub use systemone::{
-    SystemOneAnswer, SystemOneBoxCoordinates, SystemOneContent, SystemOneImageAsset,
-    SystemOneImageAssetType, SystemOneImageFormat, SystemOneQuestion, SystemOneResponse,
-    SystemOneUsage,
+    SystemOneContent, SystemOneImageAsset, SystemOneImageAssetType, SystemOneImageFormat,
 };
-#[allow(deprecated)]
-pub use systemone::{SystemOneRequest, SystemOneResult};
 
 /// Chat Completions and Responses request types.
 pub mod openai {

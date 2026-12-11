@@ -1,3 +1,4 @@
+import streamCases from '../../test-fixtures/stream-receipts.json';
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -44,7 +45,7 @@ describe('Messages API', () => {
         readFileSync(
           resolve(
             __dirname,
-            './fixtures/messages',
+            '../../test-fixtures/messages',
             streaming ? 'message.sse' : 'message.json',
           ),
         ),
@@ -233,60 +234,48 @@ describe('Messages API', () => {
     expect(fixture.signatureCalls()).toBe(0);
   });
 
-  test.each([
-    {
-      name: 'message stop',
-      ending: 'event: message_stop\ndata: {"type":"message_stop"}\n\n',
-      valid: true,
-    },
-    {
-      name: 'data-only stop',
-      ending: 'data: {"type":"message_stop"}\n\n',
-      valid: true,
-    },
-    {
-      name: 'second message ID',
-      ending:
-        'event: message_start\ndata: {"type":"message_start","message":{"id":"other"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n',
-      valid: false,
-    },
-    {
-      name: 'stream error',
-      ending:
-        'event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"overloaded"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n',
-      valid: false,
-    },
-  ])('Messages stream receipt: $name', async ({ ending, valid }) => {
-    const fixture = messagesGateway({
-      streaming: true,
-      rawBody: Buffer.concat([
-        Buffer.from(messageStart + ending),
-        valid ? signedStreamTail : Buffer.alloc(0),
-      ]),
-    });
-    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
-    const client = new InferenceClient({
-      ...inferenceClientOptions(fixture.gateway),
-      e2ee: false,
-    });
-    const response = await client.fetch(
-      `${baseUrl}messages`,
-      chatRequest({ stream: true }),
-    );
-    const body = await response.text();
-    if (valid) {
-      expect(body).toBe(messageStart + ending);
-      await expect(client.verifyResponse('msg_fixture')).resolves.toMatchObject(
-        { signatureKind: 'gateway' },
-      );
-    } else {
-      await expect(client.verifyResponse('msg_fixture')).rejects.toMatchObject({
-        failure: { code: 'api.invalid_response' },
+  test.each(streamCases.messages)(
+    'Messages stream receipt: $name',
+    async ({ ending, error }) => {
+      const fixture = messagesGateway({
+        streaming: true,
+        rawBody: Buffer.concat([
+          Buffer.from(messageStart + ending),
+          error === null ? signedStreamTail : Buffer.alloc(0),
+        ]),
       });
-      expect(fixture.signatureCalls()).toBe(0);
-    }
-    expect(fixture.requests).toHaveLength(1);
-  });
+      jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+      const client = new InferenceClient({
+        ...inferenceClientOptions(fixture.gateway),
+        e2ee: false,
+      });
+      const response = await client.fetch(
+        `${baseUrl}messages`,
+        chatRequest({ stream: true }),
+      );
+      const body = response.text();
+      if (error === null) {
+        await expect(body).resolves.toBe(messageStart + ending);
+        await expect(
+          client.verifyResponse('msg_fixture'),
+        ).resolves.toMatchObject({ signatureKind: 'gateway' });
+      } else {
+        await expect(body).rejects.toMatchObject({
+          failure: { code: error },
+        });
+        await expect(
+          client.verifyResponse('msg_fixture'),
+        ).rejects.toMatchObject({
+          failure: { code: error },
+        });
+        expect(fixture.signatureCalls()).toBe(0);
+      }
+      await expect(client.verifyResponse('other')).rejects.toMatchObject({
+        failure: { code: 'api.completion_not_found' },
+      });
+      expect(fixture.requests).toHaveLength(1);
+    },
+  );
 
   test.each([
     { name: 'native JSON', streaming: false, ohttp: false },
@@ -299,6 +288,11 @@ describe('Messages API', () => {
   ])('verifies exact bytes for $name', async (scenario) => {
     const { streaming, ohttp } = scenario;
     const fixture = messagesGateway({ streaming });
+    const ecdsa =
+      streaming && !ohttp
+        ? createEcdsaGateway({ signatureKind: 'gateway' })
+        : undefined;
+    const requests = ecdsa?.state.requests ?? fixture.requests;
     const endpoint = ohttp
       ? await createOhttpEndpoint({
           fetch: fixture.fetch,
@@ -307,12 +301,22 @@ describe('Messages API', () => {
       : undefined;
     jest
       .spyOn(globalThis, 'fetch')
-      .mockImplementation(endpoint?.fetch ?? fixture.fetch);
+      .mockImplementation(endpoint?.fetch ?? ecdsa?.fetch ?? fixture.fetch);
     const client = new InferenceClient({
       ...inferenceClientOptions(fixture.gateway),
       e2ee: false,
-      ohttp,
-      signingAlgo: 'ed25519',
+      ...(ecdsa
+        ? {
+            ohttp: false,
+            signingAlgo: 'ecdsa',
+            gatewayVerification: {
+              verifiers: { tdxQuote: ecdsa.tdxQuoteVerifier },
+            },
+            modelVerification: {
+              verifiers: { tdxQuote: ecdsa.tdxQuoteVerifier },
+            },
+          }
+        : { ohttp, signingAlgo: 'ed25519' }),
     });
     const messages: ant.Anthropic.MessageParam[] = [
       {
@@ -362,46 +366,25 @@ describe('Messages API', () => {
         input: { city: 'Beijing' },
       });
     }
-    expect(await fixture.requests[0].json()).toMatchObject({
+    expect(await requests[0].json()).toMatchObject({
       messages,
       max_tokens: 128,
     });
     await expect(client.verifyResponse('msg_fixture')).resolves.toMatchObject({
       id: 'msg_fixture',
       signatureKind: 'gateway',
+      signature: { signer: { signingAlgo: ecdsa ? 'ecdsa' : 'ed25519' } },
     });
     await expect(client.verifyResponse('toolu_fixture')).rejects.toMatchObject({
       failure: { code: 'api.completion_not_found' },
     });
-    expect(fixture.requests).toHaveLength(1);
+    expect(requests).toHaveLength(1);
     if (endpoint)
       expect(
         endpoint.requests.some(
           (request) => new URL(request.url).pathname === '/ohttp',
         ),
       ).toBe(true);
-  });
-
-  test('verifies an ECDSA Gateway receipt', async () => {
-    const gateway = createEcdsaGateway({ signatureKind: 'gateway' });
-    jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
-    const verification = { verifiers: { tdxQuote: gateway.tdxQuoteVerifier } };
-    const client = new InferenceClient({
-      apiKey: 'key',
-      baseUrl,
-      signingAlgo: 'ecdsa',
-      gatewayVerification: verification,
-      modelVerification: verification,
-    });
-    const response = await client.messages.create({
-      model,
-      messages: [{ role: 'user', content: 'Hello' }],
-      max_tokens: 128,
-    });
-    await expect(client.verifyResponse(response.id)).resolves.toMatchObject({
-      signatureKind: 'gateway',
-      signature: { signer: { signingAlgo: 'ecdsa' } },
-    });
   });
 
   test('preserves Node TLS pinning for Messages', async () => {

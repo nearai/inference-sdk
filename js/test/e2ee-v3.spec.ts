@@ -27,7 +27,7 @@ type Vector = {
   ciphertext: string;
 };
 const { vectors } = JSON.parse(
-  readFileSync(resolve(__dirname, './fixtures/e2ee-v3.json'), 'utf8'),
+  readFileSync(resolve(__dirname, '../../test-fixtures/e2ee-v3.json'), 'utf8'),
 ) as { vectors: Vector[] };
 
 describe.each(vectors)('v3 $signing_algo vectors', (vector) => {

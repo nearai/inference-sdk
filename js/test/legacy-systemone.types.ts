@@ -29,7 +29,11 @@ declare const api: InferenceSystemOne;
 declare const dto: RequestDto;
 declare const choices: Choices;
 
-void api.create(dto);
+void api.create(dto).then(({ data }) => {
+  const input: number = data.usage.input_tokens;
+  const output: number = data.usage.output_tokens;
+  return input + output;
+});
 void api.create({
   model: 'm',
   state: 'state',

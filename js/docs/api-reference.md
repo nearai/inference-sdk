@@ -79,7 +79,8 @@ Use `headers`, `timeout` and `signal` for per-call settings. The transport
 reads only `maxRetries` from the TypeSafe retry policy.
 [Request and answer types](../src/typesafe.ts) · [System One example](../../examples/example-js/gateway/systemone.ts) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
 
-The deprecated `SystemOneRequest` and `SystemOneResult` names are also exported from the SDK root.
+For the deprecated `client.systemone.create(request)`, read `result.data.answers`
+and verify the receipt with `client.verifyResponse(result.decisionId)`. Import the legacy `SystemOneRequest` and `SystemOneResult` from `@nearai/inference-sdk`.
 
 ## Client options
 

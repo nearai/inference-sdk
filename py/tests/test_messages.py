@@ -19,9 +19,10 @@ from nearai_inference_sdk import (
 
 from .support.gateway import BASE_URL, MODEL, ChunkStream, Gateway
 from .support.ohttp import OhttpGateway
-from .support.paths import TEST_FIXTURES
+from .support.paths import SHARED_FIXTURES
+from .support.stream_receipts import stream_receipt_cases
 
-FIXTURES = TEST_FIXTURES / 'messages'
+FIXTURES = SHARED_FIXTURES / 'messages'
 ERROR_HEADER_ENDING = b'event: error\ndata: {"type":"message_stop"}\n\n'
 
 
@@ -154,6 +155,7 @@ async def test_messages_wire_receipts(monkeypatch, streaming, ohttp, signing_alg
             assert result.content[1].input == {'city': 'Beijing'}
         receipt = await client.verify_response('msg_fixture')
         assert receipt.signature_kind == 'gateway'
+        assert receipt.signature.signer.signing_algo == signing_algo
         assert receipt.signature.signed_text.endswith(
             hashlib.sha256(gateway.raw).hexdigest()
         )
@@ -328,54 +330,32 @@ async def test_messages_custom_prefix_and_protocol_headers(monkeypatch):
     assert requests[1].headers['anthropic-version'] == '2026-10-21'
 
 
-@pytest.mark.parametrize(
-    'ending, valid',
-    [
-        pytest.param(
-            b'event: message_stop\ndata: {"type":"message_stop"}\n\n',
-            True,
-            id='message-stop',
-        ),
-        pytest.param(b'data: {"type":"message_stop"}\n\n', True, id='data-only-stop'),
-        pytest.param(b'', False, id='missing-message-stop'),
-        pytest.param(
-            b'event: message_stop\ndata: {"type":"message_stop"}',
-            False,
-            id='truncated-stop',
-        ),
-        pytest.param(
-            b'event: message_start\ndata: {"type":"message_start","message":{"id":"other"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n',
-            False,
-            id='second-message-ID',
-        ),
-        pytest.param(
-            b'event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"overloaded"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n',
-            False,
-            id='stream-error',
-        ),
-    ],
-)
-async def test_messages_stream_contract(monkeypatch, ending, valid):
+@pytest.mark.parametrize('ending, error', stream_receipt_cases('messages'))
+async def test_messages_stream_contract(monkeypatch, ending, error):
     gateway = MessagesGateway(streaming=True)
     visible = (
         b'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_fixture"}}\n\n'
         + ending
     )
-    gateway.raw = visible + (b'data: tail\n\n\xff' if valid else b'')
+    gateway.raw = visible + (b'data: tail\n\n\xff' if error is None else b'')
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
         response = await client.send(
             httpx.Request('POST', BASE_URL + 'messages', json={'model': MODEL})
         )
-        if valid:
+        if error is None:
             assert await response.aread() == visible
             await client.verify_response('msg_fixture')
         else:
-            with pytest.raises(ApiError, match='api.invalid_response'):
+            with pytest.raises(ApiError) as read_error:
                 await response.aread()
-            with pytest.raises(ApiError, match='api.invalid_response'):
+            assert read_error.value.failure.code == error
+            with pytest.raises(ApiError) as verification_error:
                 await client.verify_response('msg_fixture')
+            assert verification_error.value.failure.code == error
             assert not gateway.signature_requests
+        with pytest.raises(ApiError, match='api.completion_not_found'):
+            await client.verify_response('other')
     assert len(gateway.completion_requests) == 1
 
 

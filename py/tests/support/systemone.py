@@ -17,18 +17,6 @@ IMAGE_PART = {
     'image_url': {'url': 'data:image/png;base64,ZmFrZS1pbWFnZQ=='},
 }
 BOX_BOUNDS = {'top': 0.31, 'bottom': 0.69, 'left': 0.25, 'right': 0.75}
-IMAGE_REQUEST = {
-    'model': MODEL,
-    'state': {'canvas': IMAGE_PART},
-    'questions': {
-        'region': {'type': 'box', 'instructions': ['Locate the rectangle', IMAGE_PART]},
-        'present': {
-            'type': 'noul',
-            'instructions': 'Does the canvas match?',
-            'criteria': {'true': IMAGE_PART},
-        },
-    },
-}
 REQUEST = {
     'model': MODEL,
     'state': {'question': 'Is this a useful answer?'},
@@ -62,6 +50,7 @@ class DecisionGateway(Gateway):
         self.body_id = None
         self.answers = None
         self.usage = None
+        self.response_body = None
         self.signature_urls = []
         self.omit_public_key = False
         self.use_alternate_signer = False
@@ -136,7 +125,11 @@ class DecisionGateway(Gateway):
             body['usage'] = self.usage
         if self.response_fault == 'probability':
             body['answers']['useful']['noul'] = 2
-        response_body = json.dumps(body).encode()
+        response_body = (
+            self.response_body
+            if self.response_body is not None
+            else json.dumps(body).encode()
+        )
         if self.response_fault == 'json':
             response_body = b'not JSON'
         signed_text = (

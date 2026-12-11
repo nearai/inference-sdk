@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-import hashlib
+import json
 from dataclasses import replace
 
-import nacl.signing
 import pytest
-from eth_account import Account
-from eth_account.messages import encode_defunct
 
 from nearai_inference_sdk import (
     AttestationVerifiers,
@@ -30,36 +27,24 @@ from .support.attestation import (
     create_model_attestation,
     create_model_quote,
 )
+from .support.paths import SHARED_FIXTURES
 
-REQUEST_BODY = b'{"model":"canonical-model"}'
-RESPONSE_BODY = b'data: hello\n\n'
-
-
-@pytest.fixture(params=['ed25519', 'ecdsa'])
-def signing_key(request):
-    if request.param == 'ed25519':
-        key = nacl.signing.SigningKey(bytes([7]) * 32)
-        address = key.verify_key.encode().hex()
-
-        def sign(text):
-            return key.sign(text.encode()).signature.hex()
-
-    else:
-        key = Account.from_key(bytes([7]) * 32)
-        address = key.address
-
-        def sign(text):
-            return key.sign_message(encode_defunct(text=text)).signature.hex()
-
-    return SigningIdentity(signing_algo=request.param, signing_address=address), sign
+VECTORS = json.loads((SHARED_FIXTURES / 'response-signatures.json').read_text())
+REQUEST_BODY = VECTORS['request'].encode()
+RESPONSE_BODY = VECTORS['response'].encode()
 
 
-@pytest.fixture(params=['provider_tee', 'gateway'])
-async def signed_response(request, signing_key):
-    signer, sign = signing_key
-    text = f'{hashlib.sha256(REQUEST_BODY).hexdigest()}:{hashlib.sha256(RESPONSE_BODY).hexdigest()}'
-    if request.param == 'provider_tee':
-        text = f'canonical-model:{text}'
+@pytest.fixture(
+    params=VECTORS['signatures'],
+    ids=lambda v: f'{v["kind"]}/{v["signer"]["signingAlgo"]}',
+)
+async def signed_response(request):
+    vector = request.param
+    signer = SigningIdentity(
+        signing_algo=vector['signer']['signingAlgo'],
+        signing_address=vector['signer']['signingAddress'],
+    )
+    if vector['kind'] == 'provider_tee':
         quote = create_model_quote(signing_address=signer.signing_address)
         attestation = await verify_model_attestation(
             create_model_attestation(signer=signer),
@@ -78,7 +63,10 @@ async def signed_response(request, signing_key):
         )
         verify = verify_gateway_response
     signature = CompletionSignature(
-        kind=request.param, signed_text=text, signature=sign(text), signer=signer
+        kind=vector['kind'],
+        signed_text=vector['signedText'],
+        signature=vector['signature'],
+        signer=signer,
     )
     return verify, signature, attestation
 
@@ -88,6 +76,7 @@ async def test_response_verifies_exact_bytes_and_equivalent_signer_hex(signed_re
     verify(REQUEST_BODY, RESPONSE_BODY, signature, attestation)
     normalized = replace(
         signature,
+        signature='0X' + signature.signature.upper(),
         signer=replace(
             signature.signer,
             signing_address='0X'
@@ -95,6 +84,38 @@ async def test_response_verifies_exact_bytes_and_equivalent_signer_hex(signed_re
         ),
     )
     verify(REQUEST_BODY, RESPONSE_BODY, normalized, attestation)
+
+    if signature.signer.signing_algo == 'ecdsa':
+        raw = bytearray.fromhex(signature.signature)
+        original = raw[64]
+        for variant in VECTORS['ecdsaRecoveryBytes']:
+            raw[64] = variant['value']
+            altered = replace(signature, signature=raw.hex())
+            if variant['equivalentTo'] == original:
+                verify(REQUEST_BODY, RESPONSE_BODY, altered, attestation)
+            else:
+                with pytest.raises(VerificationError) as raised:
+                    verify(REQUEST_BODY, RESPONSE_BODY, altered, attestation)
+                assert raised.value.failure.code == 'signature.invalid'
+
+
+@pytest.mark.parametrize('variant', VECTORS['signerCases'], ids=lambda v: v['name'])
+async def test_response_checks_receipt_and_attestation_signers(
+    signed_response, variant
+):
+    verify, signature, attestation = signed_response
+    changed = variant[signature.signer.signing_algo]
+    signer = SigningIdentity(
+        signing_algo=changed['signingAlgo'], signing_address=changed['signingAddress']
+    )
+    if variant['target'] == 'receipt':
+        signature = replace(signature, signer=signer)
+    else:
+        assert variant['target'] == 'attestation'
+        attestation = replace(attestation, signer=signer)
+    with pytest.raises(VerificationError) as raised:
+        verify(REQUEST_BODY, RESPONSE_BODY, signature, attestation)
+    assert raised.value.failure.code == variant['code']
 
 
 @pytest.mark.parametrize(
@@ -105,7 +126,8 @@ async def test_response_verifies_exact_bytes_and_equivalent_signer_hex(signed_re
         ('response-bytes', 'signature.payload_mismatch'),
         ('signed-text', 'signature.payload_mismatch'),
         ('signature-bytes', 'signature.invalid'),
-        ('different-signer', 'signature.signer_mismatch'),
+        ('malformed-hex', 'signature.format_invalid'),
+        ('short-signature', 'signature.format_invalid'),
         ('other-kind', 'signature.kind_mismatch'),
     ],
 )
@@ -124,11 +146,9 @@ async def test_response_rejects_independent_tampering(signed_response, tamper, c
         mutated = bytearray.fromhex(signature.signature)
         mutated[0] ^= 1
         signature = replace(signature, signature=mutated.hex())
-    elif tamper == 'different-signer':
-        size = 32 if signature.signer.signing_algo == 'ed25519' else 20
-        attestation = replace(
-            attestation,
-            signer=replace(attestation.signer, signing_address='11' * size),
+    elif tamper in ('malformed-hex', 'short-signature'):
+        signature = replace(
+            signature, signature='gg' if tamper == 'malformed-hex' else '00'
         )
     else:
         signature = replace(
@@ -142,11 +162,7 @@ async def test_response_rejects_independent_tampering(signed_response, tamper, c
 
 @pytest.mark.parametrize(
     ('request_body', 'reason'),
-    [
-        (b'{"model":""}', 'missing_model'),
-        (b'{}', 'missing_model'),
-        (b'{', 'invalid_json'),
-    ],
+    [(v['request'].encode(), v['reason']) for v in VECTORS['invalidModelRequests']],
 )
 async def test_model_response_requires_a_canonical_request_model(request_body, reason):
     signer = SigningIdentity(signing_algo='ecdsa', signing_address='11' * 20)

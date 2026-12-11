@@ -13,7 +13,6 @@ import (
 
 	nearopenai "github.com/nearai/inference-sdk/go/openai"
 	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
 )
 
 type responsesFixture struct {
@@ -61,9 +60,9 @@ func responseInput(streaming bool) map[string]any {
 }
 func responsesClient(t *testing.T, streaming bool, modify func(*InferenceOptions)) (*InferenceClient, *responsesFixture) {
 	t.Helper()
-	path := "testdata/responses/response.json"
+	path := "../test-fixtures/responses/response.json"
 	if streaming {
-		path = "testdata/responses/response.sse"
+		path = "../test-fixtures/responses/response.sse"
 	}
 	raw, e := os.ReadFile(path)
 	if e != nil {
@@ -75,10 +74,16 @@ func responsesClient(t *testing.T, streaming bool, modify func(*InferenceOptions
 	c, _ := fakeClient(t, f, modify)
 	return c, f
 }
+func responseParams() nearopenai.ResponsesNewParams {
+	return nearopenai.ResponsesNewParams{Model: "canonical/model", Store: nearopenai.Bool(false), Input: nearopenai.ResponseNewParamsInputUnion{OfInputItemList: nearopenai.ResponseInputParam{
+		{OfFunctionCall: &nearopenai.ResponseFunctionToolCallParam{CallID: "prior", Name: "weather", Arguments: "{}"}},
+		{OfFunctionCallOutput: &nearopenai.ResponseInputItemFunctionCallOutputParam{CallID: nearopenai.String("prior"), Output: nearopenai.ResponseInputItemFunctionCallOutputOutputUnionParam{OfString: nearopenai.String(`{"temperature":20}`)}}},
+	}}}
+}
 func sendResponse(t *testing.T, c *InferenceClient, streaming bool) ([]byte, error) {
 	t.Helper()
 	if !streaming {
-		result, err := c.Responses.New(context.Background(), nearopenai.ResponsesNewParams{}, option.WithRequestBody("application/json", fixtureJSON(t, responseInput(false))))
+		result, err := c.Responses.New(context.Background(), responseParams())
 		if err != nil {
 			return nil, err
 		}
@@ -125,18 +130,32 @@ func TestResponsesExactGatewayReceipts(t *testing.T) {
 			if tc.algo == ECDSA {
 				f.cloud.useECDSA()
 			}
-			body, e := sendResponse(t, c, tc.streaming)
-			if e != nil {
-				t.Fatal(e)
-			}
-			expected := f.raw
 			if tc.streaming {
-				expected, _, _ = bytes.Cut(expected, []byte("data: [DONE]"))
+				events := c.Responses.NewStreaming(t.Context(), responseParams())
+				defer events.Close()
+				var last, id string
+				var sawDelta bool
+				for events.Next() {
+					event := events.Current()
+					last = event.Type
+					if last == "response.completed" {
+						id = event.Response.ID
+					}
+					if last == "response.function_call_arguments.delta" {
+						sawDelta = true
+					}
+				}
+				if events.Err() != nil || !sawDelta || last != "response.completed" || id != "resp_fixture" {
+					t.Fatalf("invalid response stream: %s %s %v", id, last, events.Err())
+				}
 			} else {
-				expected = bytes.TrimSpace(expected)
-			}
-			if !bytes.Equal(body, expected) {
-				t.Fatal("response bytes changed")
+				result, err := c.Responses.New(t.Context(), responseParams())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if result.ID != "resp_fixture" || len(result.Output) != 3 || result.Output[2].Type != "function_call" || result.Output[2].Arguments.OfString != `{"city":"UTF-8 City é € 🌍"}` {
+					t.Fatal("missing function call")
+				}
 			}
 			receipt, e := c.VerifyResponse(context.Background(), "resp_fixture")
 			if e != nil {
@@ -194,23 +213,12 @@ func TestResponsesMissingIDsAndHTTPErrors(t *testing.T) {
 
 func TestResponsesStreamContract(t *testing.T) {
 	const start = "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"in_progress\"}}\n\n"
-	for _, tc := range []struct {
-		name, ending string
-		valid        bool
-	}{
-		{"normal EOF", "", true},
-		{"completed without DONE", "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"completed\"}}\n\n", true},
-		{"output limit", "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n", true},
-		{"failed response", "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"failed\"}}}\n\n", true},
-		{"DONE with trailing bytes", "data: [DONE]\n\n", true},
-		{"conflicting response ID", "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"other\",\"status\":\"completed\"}}\n\n", false},
-		{"stream error", "event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"failed\"}}\n\n", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, tc := range streamReceiptCases(t, "responses") {
+		t.Run(tc.Name, func(t *testing.T) {
 			client, fixture := responsesClient(t, true, nil)
-			events := []byte(start + tc.ending)
+			events := []byte(start + tc.Ending)
 			fixture.raw = events
-			if tc.valid && tc.ending != "" {
+			if tc.Error == "" && tc.Ending != "" {
 				fixture.raw = append(fixture.raw, []byte("data: tail\n\n\xff")...)
 			}
 			res, err := openResponseStream(client)
@@ -218,12 +226,12 @@ func TestResponsesStreamContract(t *testing.T) {
 				t.Fatal(err)
 			}
 			var reader io.Reader = res.Body
-			if tc.valid && tc.ending != "" {
+			if tc.Error == "" && tc.Ending != "" {
 				reader = io.LimitReader(reader, int64(len(events)))
 			}
 			body, err := io.ReadAll(reader)
 			res.Body.Close()
-			if tc.valid {
+			if tc.Error == "" {
 				if err != nil || !bytes.Equal(body, events) {
 					t.Fatalf("wire response changed: %s, %v", body, err)
 				}
@@ -232,9 +240,9 @@ func TestResponsesStreamContract(t *testing.T) {
 					t.Fatalf("receipt: %+v, %v", receipt, err)
 				}
 			} else {
-				requireCode(t, err, "api.invalid_response")
+				requireCode(t, err, tc.Error)
 				_, err = client.VerifyResponse(context.Background(), "resp_fixture")
-				requireCode(t, err, "api.completion_not_found")
+				requireCode(t, err, tc.Error)
 				if fixture.cloud.signatureCalls.Load() != 0 {
 					t.Fatal("invalid stream fetched a receipt")
 				}
@@ -242,7 +250,7 @@ func TestResponsesStreamContract(t *testing.T) {
 			if fixture.cloud.chats.Load() != 1 {
 				t.Fatal("stream replayed inference")
 			}
-			_, err = client.VerifyResponse(context.Background(), "msg_1")
+			_, err = client.VerifyResponse(context.Background(), "other")
 			requireCode(t, err, "api.completion_not_found")
 		})
 	}

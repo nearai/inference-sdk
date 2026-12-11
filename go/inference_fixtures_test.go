@@ -14,6 +14,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -172,15 +173,13 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			manager.IntelQuote = string(managerQuoteBytes)
 			a["compose_manager_attestation"] = manager
 		}
-		if f.direct {
-			a["model_name"] = "canonical/model"
-			root := maps.Clone(a)
-			root["all_attestations"] = []any{a}
-			json.NewEncoder(w).Encode(root)
-		} else if r.URL.Query().Get("model") != "" {
+		if f.direct || r.URL.Query().Get("model") != "" {
 			generation := f.modelReports.Add(1)
 			if f.missingModelKey {
 				delete(a, "signing_public_key")
+			}
+			if f.direct {
+				a["model_name"] = "canonical/model"
 			}
 			items := []any{a}
 			if f.sharedModel {
@@ -197,6 +196,12 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				encoded, _ := json.Marshal(otherQuote)
 				other["intel_quote"] = string(encoded)
 				items = append(items, other)
+			}
+			if f.direct {
+				root := maps.Clone(a)
+				root["all_attestations"] = items
+				json.NewEncoder(w).Encode(root)
+				return
 			}
 			if f.extraModel {
 				other := maps.Clone(a)
@@ -455,4 +460,25 @@ func fixtureJSON(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+type streamReceiptCase struct {
+	Name, Ending string
+	Error        string
+}
+
+func streamReceiptCases(t *testing.T, endpoint string) []streamReceiptCase {
+	t.Helper()
+	data, err := os.ReadFile("../test-fixtures/stream-receipts.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases map[string][]streamReceiptCase
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases[endpoint]) == 0 {
+		t.Fatalf("missing %s stream cases", endpoint)
+	}
+	return cases[endpoint]
 }

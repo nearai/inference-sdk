@@ -767,22 +767,91 @@ func TestDoneWithoutIDIsRejectedBeforeExposingIt(t *testing.T) {
 	}
 }
 
+func TestChatCancelsOpenResponseAfterProviderError(t *testing.T) {
+	const wire = "data: {\"id\":\"chat-1\",\"choices\":[]}\n\nevent: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"from-provider\"}}\n\n"
+	cloud := newFakeCloud(t)
+	var sends atomic.Int32
+	cancelled := make(chan struct{})
+	c, _ := fakeClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			cloud.ServeHTTP(w, r)
+			return
+		}
+		sends.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, wire)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		close(cancelled)
+	}), func(options *InferenceOptions) { options.MaxRetries = 1 })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	body, _ := json.Marshal(chatRequest())
+	req, _ := http.NewRequestWithContext(ctx, "POST", c.BaseURL()+"chat/completions", bytes.NewReader(body))
+	response, err := c.HTTPClient().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	got, err := io.ReadAll(response.Body)
+	requireCode(t, err, "api.invalid_response")
+	if string(got) != wire {
+		t.Fatalf("received %q, want the complete provider error", got)
+	}
+	select {
+	case <-cancelled:
+	case <-ctx.Done():
+		t.Fatal("upstream remained open after provider error")
+	}
+	_, err = c.VerifyResponse(ctx, "chat-1")
+	requireCode(t, err, "api.invalid_response")
+	if sends.Load() != 1 || cloud.signatureCalls.Load() != 0 {
+		t.Fatal("provider error replayed inference or fetched a signature")
+	}
+}
+
+func TestChatStreamErrorsAfterFirstID(t *testing.T) {
+	for _, tc := range streamReceiptCases(t, "chat") {
+		if tc.Error == "" {
+			continue
+		}
+		t.Run(tc.Name, func(t *testing.T) {
+			f := newFakeCloud(t)
+			f.tee, f.stream = true, true
+			f.streamBody = "data: {\"id\":\"chat-1\",\"choices\":[]}\n\n" + tc.Ending
+			c, _ := fakeClient(t, f, nil)
+			stream := c.Chat.Completions.NewStreaming(t.Context(), typedChatRequest())
+			defer stream.Close()
+			if !stream.Next() || stream.Current().ID != "chat-1" {
+				t.Fatalf("missing first ID: %v", stream.Err())
+			}
+			if stream.Next() {
+				t.Fatal("unexpected event after the first ID")
+			}
+			if tc.Name == "stream_error" {
+				if err := stream.Err(); err == nil || !strings.Contains(err.Error(), "failed") {
+					t.Fatalf("missing provider error: %v", err)
+				}
+			} else {
+				requireCode(t, stream.Err(), tc.Error)
+			}
+			_, err := c.VerifyResponse(t.Context(), "chat-1")
+			requireCode(t, err, tc.Error)
+			if f.signatureCalls.Load() != 0 || f.chats.Load() != 1 {
+				t.Fatal("invalid stream fetched a signature or replayed inference")
+			}
+		})
+	}
+}
+
 func TestInferenceRetryChatStreamReceipt(t *testing.T) {
 	const start = "data: {\"id\":\"chat-1\",\"choices\":[]}\n\n"
-	for _, tc := range []struct {
-		name, ending string
-		valid        bool
-	}{
-		{"normal EOF", "data: {\"id\":\"chat-1\",\"choices\":[]}\n\n", true},
-		{"DONE with trailing bytes", "data: [DONE]\n\ndata: not-json\n\n", true},
-		{"conflicting response ID", "data: {\"id\":\"other\",\"choices\":[]}\n\n", false},
-		{"stream error", "event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"failed\"}}\n\n", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, tc := range streamReceiptCases(t, "chat") {
+		t.Run(tc.Name, func(t *testing.T) {
 			for _, e2ee := range []bool{false, true} {
 				f := newFakeCloud(t)
 				f.tee, f.stream, f.encrypt = true, true, e2ee
-				f.streamBody = start + tc.ending
+				f.streamBody = start + tc.Ending
 				c, _ := fakeClient(t, f, func(o *InferenceOptions) { o.E2EE = e2ee; o.MaxRetries = 1 })
 				body := chatRequest()
 				body["stream"] = true
@@ -801,17 +870,19 @@ func TestInferenceRetryChatStreamReceipt(t *testing.T) {
 				if f.chats.Load() != 1 {
 					t.Fatalf("sent %d, want 1", f.chats.Load())
 				}
-				if tc.valid {
+				if tc.Error == "" {
 					if readErr != nil || err != nil || receipt.ID != "chat-1" || f.signatureCalls.Load() != 1 {
 						t.Fatalf("E2EE=%v: read=%v, receipt=%+v, err=%v", e2ee, readErr, receipt, err)
 					}
 				} else {
-					requireCode(t, readErr, "api.invalid_response")
-					requireCode(t, err, "api.completion_not_found")
+					requireCode(t, readErr, tc.Error)
+					requireCode(t, err, tc.Error)
 					if f.signatureCalls.Load() != 0 {
 						t.Fatal("invalid stream fetched a signature")
 					}
 				}
+				_, err = c.VerifyResponse(context.Background(), "other")
+				requireCode(t, err, "api.completion_not_found")
 			}
 		})
 	}
