@@ -115,7 +115,8 @@ Each requested question must have an answer of the corresponding type before
 the native client retains a receipt. The response types ignore unknown fields.
 Receipt verification uses the original response bytes.
 
-The deprecated `CreateSystemOne` and `CreateSystemOneWithHeaders` methods accept the original `nearai.SystemOneRequest` and return `nearai.SystemOneResult`. Read answers from `result.Data.Answers` and verify the receipt with `result.DecisionID`.
+For the deprecated `CreateSystemOne` and `CreateSystemOneWithHeaders`, read
+`result.Data.Answers` and verify the receipt with `result.DecisionID`. Both use `nearai.SystemOneRequest` and return `nearai.SystemOneResult`.
 
 ## Client options
 

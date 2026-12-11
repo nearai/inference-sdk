@@ -48,8 +48,7 @@ For System One, set `NEARAI_MODEL` to your System One model ID.
 ### System One images
 
 To locate the main object in a PNG, choose a model that supports Box questions
-and set the image path before running the native System One example. Each SDK
-sends the PNG in `assets["<photo>"]` and references it from `state.photo`.
+and set the image path before running the native System One example.
 
 ```sh
 export NEARAI_MODEL=typesafe/jev-1.14

@@ -52,8 +52,7 @@ export CGO_ENABLED=0
 go -C go test -tags=e2e ./e2e -v -timeout 15m
 ```
 
-When running a precompiled Go E2E test binary, start it from the repository
-root so it can read [the live cases](live-cases.json).
+Run precompiled Go E2E binaries from the repository root.
 
 Live Gateway inference clients allow two extra attempts per request (up to three
 sends). Receipt lookups have their own retry budget.
@@ -107,13 +106,7 @@ The selector checks each configured model ID and its capabilities against `/mode
 | Encryption | Chat E2EE v3 and v4 with Ed25519 and ECDSA, and OHTTP with Ed25519 for both versions. |
 | System One | Each SDK’s `InferenceClient` submits a decision through its public System One method and verifies the Gateway receipt using the returned decision ID. The suite covers Ed25519 and ECDSA. |
 
-All four live suites use `InferenceClient` in Gateway mode and read their signing
-and encryption cases from [the same table](live-cases.json). Each selected
-Responses, Messages and System One model runs every signing mode for its endpoint.
-Plaintext Chat runs on all selected Chat models. Encrypted Chat runs on NEAR models. The Chutes Chat
-case checks JSON only. E2EE v4 Chat checks require complete
-JSON and streaming answers with model-signed receipts tied to the verified
-model evidence.
+See [live-cases.json](live-cases.json) for each endpoint’s signing and encryption modes.
 
 The [examples](../examples/README.md) show how to use official clients with
 the NEAR transport.
