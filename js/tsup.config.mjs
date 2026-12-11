@@ -6,6 +6,7 @@ export default defineConfig({
   platform: 'neutral',
   target: 'es2022',
   external: ['node:crypto', 'node:https', 'node:stream'],
+  loader: { '.wasm': 'binary' },
   splitting: false,
   dts: true,
   sourcemap: true,

@@ -6,16 +6,11 @@ import type {
 } from '../types/direct-verification';
 import { findDirectModelAttestationIndex } from '../utils/direct-attestation';
 import { VerificationError } from '../utils/errors';
+import { verifyPeerSpkiFingerprint } from './attestation-common';
 import {
-  verifyPeerSpkiFingerprint,
-  verifyReportDataBinding,
-  verifyReportDataBindingWithTlsFingerprint,
-} from './attestation-common';
-import {
-  verifyModelDeployment,
+  verifyModelCpuAttestation,
   verifyModelGpuEvidence,
 } from './attestation-model';
-import { verifyDstackQuote } from './dstack-attestation';
 
 /**
  * Verify one direct model attestation. Its optional fingerprint is authenticated by
@@ -42,37 +37,13 @@ async function verifyDirectModelCpuAttestation({
   policy,
   verifiers,
 }: VerifyDirectModelAttestationParams): Promise<VerifiedDirectModelDeployment> {
-  const { nonce } = clientBinding;
-  const verifiedQuote = await verifyDstackQuote({
-    attestation,
-    nonce,
-    policy,
-    tdxQuoteVerifier: verifiers?.tdxQuote,
-    advertisedReportData: attestation.reportedQuoteData,
-  });
-  let spkiFingerprint: string | undefined;
-  if (attestation.spkiFingerprint !== undefined) {
-    spkiFingerprint = await verifyReportDataBindingWithTlsFingerprint({
-      reportData: verifiedQuote.quote.reportData,
-      nonce,
-      signingAddress: verifiedQuote.signer.signingAddress,
-      reportedSpkiFingerprint: attestation.spkiFingerprint,
-    });
-  } else {
-    verifyReportDataBinding({
-      reportData: verifiedQuote.quote.reportData,
-      nonce,
-      signingAddress: verifiedQuote.signer.signingAddress,
-    });
-  }
-  const verified = await verifyModelDeployment({
-    attestation,
-    verifiedQuote,
-    deploymentVerifier: verifiers?.deployment,
-    nonce,
-    policy,
-    tdxQuoteVerifier: verifiers?.tdxQuote,
-  });
+  const verified = await verifyModelCpuAttestation(
+    { attestation, clientBinding, policy, verifiers },
+    attestation.spkiFingerprint,
+  );
+  const spkiFingerprint = attestation.spkiFingerprint
+    ?.replace(/^0x/i, '')
+    .toLowerCase();
   return {
     ...verified,
     modelName: attestation.modelName,

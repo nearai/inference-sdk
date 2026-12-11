@@ -4,6 +4,7 @@ import asyncio
 import json
 import time
 from dataclasses import replace
+from pathlib import Path
 
 import jwt
 import pytest
@@ -200,6 +201,32 @@ async def test_nras_factory_compares_payload_and_signed_nonce_as_bytes(
     use_fake_nras_response(monkeypatch, [['JWT', nras_jwt({'eat_nonce': 'AB' * 32})]])
     verifier = create_gpu_evidence_verifier(nras_url='https://nras.example/gpu')
     await verifier(json.dumps({'nonce': '0X' + 'ab' * 32}))
+
+
+@pytest.mark.parametrize('version', [3, 5])
+async def test_amd_rejects_unsupported_report_or_cpu(version: int) -> None:
+    evidence = bytearray(
+        Path(__file__).with_name('fixtures').joinpath('milan.scale').read_bytes()
+    )
+    # Changing the version does not make the Milan CPU an approved Turin stepping.
+    evidence[4:8] = version.to_bytes(4, 'little')
+    model = create_model_attestation(dstack_attestation=evidence.hex())
+    with pytest.raises(VerificationError) as error:
+        await verify_model_attestation(model, MODEL_CLIENT_BINDING)
+    assert error.value.failure.code == 'quote.verification_failed'
+
+
+async def test_invalid_dstack_evidence_cannot_use_a_valid_intel_quote() -> None:
+    model = create_model_attestation(dstack_attestation='ff')
+    with pytest.raises(VerificationError) as error:
+        await verify_model_attestation(
+            model,
+            MODEL_CLIENT_BINDING,
+            verifiers=ModelAttestationVerifiers(
+                tdx_quote=lambda _: create_model_quote()
+            ),
+        )
+    assert error.value.failure.code == 'quote.verification_failed'
 
 
 async def test_model_attestation_returns_verified_evidence() -> None:

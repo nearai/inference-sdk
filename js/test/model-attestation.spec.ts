@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { Buffer } from 'node:buffer';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { SigningKey, computeAddress } from 'ethers';
@@ -93,6 +95,25 @@ describe('model attestation verification', () => {
     });
     expect(result.deployment).toEqual({ appCompose, runtimeMeasurements: {} });
   });
+
+  test.each([3, 5])(
+    'rejects the Milan fixture with report version %i',
+    async (version) => {
+      const evidence = readFileSync(resolve(__dirname, 'fixtures/milan.scale'));
+      // Changing the version does not make the Milan CPU an approved Turin stepping.
+      evidence.writeUInt32LE(version, 4);
+      await expect(
+        verifyModelAttestation({
+          attestation: createModelAttestation({
+            dstackAttestation: evidence.toString('hex'),
+          }),
+          clientBinding: { nonce },
+        }),
+      ).rejects.toMatchObject({
+        failure: { code: 'quote.verification_failed' },
+      });
+    },
+  );
 
   test('rejects a report whose echoed nonce is not the caller nonce', async () => {
     await expect(

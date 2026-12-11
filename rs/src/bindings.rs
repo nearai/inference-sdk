@@ -81,7 +81,8 @@ pub fn verify_report_data_binding(
     Ok(())
 }
 
-pub(crate) fn verify_ephemeral_model_binding(
+#[cfg(test)]
+fn verify_ephemeral_model_binding(
     report_data: &[u8],
     nonce: &str,
     public_key: &str,
@@ -98,7 +99,7 @@ pub(crate) fn verify_ephemeral_model_binding(
     )
 }
 
-fn verify_ephemeral_model_binding_with_tls(
+pub(crate) fn verify_ephemeral_model_binding_with_tls(
     report_data: &[u8],
     nonce: &str,
     public_key: &str,

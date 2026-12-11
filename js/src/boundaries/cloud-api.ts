@@ -208,9 +208,22 @@ export function mapModelAttestation(
   attestation: CloudApiModelAttestation,
   label: string,
 ): ModelAttestation {
+  if (
+    attestation.dstack_attestation === undefined &&
+    (!attestation.intel_quote || attestation.event_log === undefined)
+  ) {
+    throw invalidCloudApiResponse({
+      path: label,
+      expected: 'dstack_attestation or an Intel quote and event log',
+      value: attestation,
+    });
+  }
   const evidence = mapAttestationEvidence({ attestation, label });
   return {
     ...evidence,
+    ...(attestation.dstack_attestation === undefined
+      ? {}
+      : { dstackAttestation: attestation.dstack_attestation }),
     ...(attestation.model_name === undefined
       ? {}
       : { modelName: attestation.model_name }),
@@ -277,8 +290,8 @@ function mapAttestationEvidence({
       `${label}.request_nonce`,
     ),
     signer: { signingAlgo, signingAddress },
-    intelQuote: attestation.intel_quote,
-    eventLog: attestation.event_log,
+    intelQuote: attestation.intel_quote ?? '',
+    eventLog: attestation.event_log ?? [],
     appCompose: attestation.info.tcb_info.app_compose,
   };
 }

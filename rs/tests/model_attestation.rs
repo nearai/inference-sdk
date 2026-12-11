@@ -185,13 +185,86 @@ async fn rejects_an_empty_gpu_payload() {
 }
 
 #[tokio::test]
+async fn amd_rejects_unsupported_report_or_cpu() {
+    let mut model = model_attestation(None);
+    let mut evidence = include_bytes!("../src/dstack/fixtures/milan.scale").to_vec();
+    for version in [3u32, 5] {
+        // Changing the version does not make the Milan CPU an approved Turin stepping.
+        evidence[4..8].copy_from_slice(&version.to_le_bytes());
+        model.dstack_attestation = Some(hex::encode(&evidence));
+        let error = verify_model_attestation(&model, &client_binding(), None, Default::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "quote.verification_failed");
+    }
+}
+
+#[tokio::test]
+async fn verifies_ephemeral_key_from_dstack_tdx_envelope() {
+    let vector: serde_json::Value =
+        serde_json::from_str(include_str!("../../test-fixtures/ephemeral-model-key.json")).unwrap();
+    let key = vector["signer"].as_str().unwrap();
+    let nonce = vector["nonce"].as_str().unwrap();
+    let model_name = vector["model"].as_str().unwrap();
+    let mut model = model_attestation(None);
+    model.evidence.nonce = nonce.into();
+    model.evidence.signer.signing_algo = SigningAlgo::Ed25519;
+    model.evidence.signer.signing_address = key.into();
+    model.evidence.intel_quote.clear();
+    model.signing_public_key = Some(key.into());
+    model.model_name = Some(model_name.into());
+    model.key_mode = Some("ephemeral".into());
+    model.reported_quote_data = Some(vector["report_data"].as_str().unwrap().into());
+    let mut quote = model_quote(TcbStatus::UpToDate);
+    quote.report_data = hex::decode(model.reported_quote_data.as_ref().unwrap()).unwrap();
+    let event =
+        sha2::Sha384::digest([&0x0800_0001u32.to_le_bytes()[..], b":system-ready:"].concat());
+    quote.rt_mr3 = sha2::Sha384::new()
+        .chain_update([0; 48])
+        .chain_update(event)
+        .finalize()
+        .to_vec();
+    // SCALE envelope v0: TDX quote and platform events, then dstack runtime evidence.
+    let report_data: [u8; 64] = quote.report_data.as_slice().try_into().unwrap();
+    let envelope = parity_scale_codec::Encode::encode(&(
+        0u8,
+        0u8,
+        vec![0xaau8],
+        Vec::<()>::new(),
+        vec![("system-ready", Vec::<u8>::new())],
+        report_data,
+        "",
+    ));
+    model.dstack_attestation = Some(hex::encode(envelope));
+    let binding = ModelClientBinding {
+        nonce: nonce.into(),
+        key_mode: Some(nearai_inference_sdk::ModelKeyMode::Ephemeral),
+        model_name: model.model_name.clone(),
+        signing_algo: Some(SigningAlgo::Ed25519),
+    };
+    let verifier = FixtureTdxQuoteVerifier(quote);
+    let verified = verify_model_attestation(
+        &model,
+        &binding,
+        None,
+        ModelAttestationVerifiers {
+            tdx_quote: Some(&verifier),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(verified.signing_public_key.as_deref(), Some(key));
+}
+
+#[tokio::test]
 async fn enforces_required_gpu_policy() {
     let tdx_quote = FixtureTdxQuoteVerifier(model_quote(TcbStatus::UpToDate));
     let attestation = model_attestation(None);
     let client_binding = client_binding();
     let policy = ModelAttestationPolicy {
-        accepted_tcb_statuses: None,
         gpu_evidence: GpuEvidenceRequirement::Required,
+        ..Default::default()
     };
 
     let error = verify_model_attestation(

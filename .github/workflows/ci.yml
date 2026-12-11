@@ -131,9 +131,14 @@ jobs:
         with:
           toolchain: 1.99.0
           components: rustfmt
-          targets: wasm32-wasip1
+          targets: wasm32-wasip1,wasm32-unknown-unknown
       - name: Check wrapper formatting and reproduce embedded verifier
         run: |
           cargo fmt --manifest-path go/internal/dcap/wasm-src/Cargo.toml --check
           go/scripts/build-dcap-wasm.sh
           git diff --exit-code -- go/internal/dcap/dcap.wasm
+      - name: Reproduce the dstack model verifier
+        run: |
+          cargo +1.99.0 fmt --manifest-path tools/dstack-wasm/Cargo.toml --check
+          tools/dstack-wasm/build.sh
+          git diff --exit-code -- js/src/wasm/evidence.wasm py/src/nearai_inference_sdk/wasm/evidence.wasm go/internal/dstack/evidence.wasm

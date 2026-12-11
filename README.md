@@ -80,6 +80,23 @@ Direct model clients are experimental. See the guides for
 [Rust](./rs/docs/verification-guide.md#experimental-direct-endpoints), and
 [Go](./go/docs/verification-guide.md#experimental-direct-endpoints).
 
+### AMD model attestation
+
+The SDK automatically verifies dstack AMD SEV-SNP v5 model reports. It requires
+a VCEK signature, a current AMD revocation list, a KMS-backed dstack
+configuration bound to the hardware report, and a compose hash matching the
+supplied app compose. GPU and TLS evidence retain their existing requirements.
+
+The built-in firmware policy admits AMD EPYC Turin family `0x1a`, model `0x02`,
+stepping `0x01`. Reported, committed and launch TCBs must each meet the
+component minimums (FMC 1, bootloader 3, TEE 3, SNP 8, microcode 118).
+Unknown steppings or lower components fail verification. On AMD, the returned
+`UpToDate` status means the report meets this SDK baseline.
+
+The deployment callback receives the authenticated compose hash and 48-byte SNP
+launch measurement (hex). Applications can compare these with independently
+approved values. The SDK leaves the OS image hash unset for SNP reports.
+
 ## Documentation
 
 | SDK | Verification guide | API reference |

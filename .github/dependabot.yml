@@ -42,6 +42,7 @@ updates:
       - "/rs"
       - "/examples/example-rs"
       - "/go/internal/dcap/wasm-src"
+      - "/tools/dstack-wasm"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5

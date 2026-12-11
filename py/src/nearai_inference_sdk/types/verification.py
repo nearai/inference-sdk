@@ -14,6 +14,7 @@ from .compose_manager import VerifiedComposeManagerAttestation
 
 @dataclass(frozen=True, kw_only=True)
 class RuntimeMeasurements:
+    snp_launch_measurement: str | None = None
     os_image_hash: str | None = None
     compose_hash: str | None = None
 

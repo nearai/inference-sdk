@@ -421,7 +421,8 @@ func (c *inferenceClient) createSession(ctx context.Context, model string) (*ses
 			if len(s.result.Models) == 0 {
 				return nil, firstVerificationError
 			}
-		} else if o.E2EE || o.DeploymentPolicy != nil || opts.DeploymentVerifier != nil || opts.Policy.AcceptedTCBStatuses != nil || opts.Policy.RequireGPUEvidence {
+		} else if o.E2EE || o.DeploymentPolicy != nil || opts.DeploymentVerifier != nil ||
+			opts.Policy.AcceptedTCBStatuses != nil || opts.Policy.RequireGPUEvidence {
 			return nil, failure("policy.model_attestation_required", nil)
 		}
 	}

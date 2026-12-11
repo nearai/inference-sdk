@@ -127,6 +127,7 @@ pub struct AttestationEvidence {
 /// Raw model-serving TEE evidence returned through NEAR AI Cloud.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ModelAttestation {
+    pub dstack_attestation: Option<String>,
     pub key_mode: Option<String>,
     pub model_name: Option<String>,
     /// Optional encryption key; authenticated against the signer during verification.
@@ -255,6 +256,7 @@ pub struct ModelAttestationVerifiers<'a> {
 /// Runtime measurements reconstructed from dstack's RTMR3 event log.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RuntimeMeasurements {
+    pub snp_launch_measurement: Option<String>,
     pub os_image_hash: Option<String>,
     pub compose_hash: Option<String>,
 }
