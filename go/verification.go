@@ -58,13 +58,22 @@ func keccak(b []byte) []byte { h := sha3.NewLegacyKeccak256(); h.Write(b); retur
 func hashText(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
 func VerifyModelResponse(request, response []byte, signature CompletionSignature, attestation VerifiedAttestation) error {
-	var body struct {
-		Model string `json:"model"`
+	var body map[string]json.RawMessage
+	err := json.Unmarshal(request, &body)
+	var model string
+	if err != nil || json.Unmarshal(body["model"], &model) != nil || model == "" {
+		reason := "missing_model"
+		var syntax *json.SyntaxError
+		if errors.As(err, &syntax) {
+			reason = "invalid_json"
+		}
+		return &Error{
+			Code:    "signature.payload_mismatch",
+			Details: map[string]any{"source": "request_model", "reason": reason},
+			Cause:   err,
+		}
 	}
-	if json.Unmarshal(request, &body) != nil || body.Model == "" {
-		return failure("input.invalid", nil)
-	}
-	return verifyResponse(signature, "provider_tee", body.Model+":"+hashText(request)+":"+hashText(response), attestation.Signer)
+	return verifyResponse(signature, "provider_tee", model+":"+hashText(request)+":"+hashText(response), attestation.Signer)
 }
 
 func VerifyGatewayResponse(request, response []byte, signature CompletionSignature, attestation VerifiedAttestation) error {
@@ -102,12 +111,16 @@ func verifyResponse(sig CompletionSignature, kind, text string, signer SigningId
 			return failure("signature.invalid", nil)
 		}
 	case ECDSA:
-		if raw[64] != 27 && raw[64] != 28 && raw[64] != 0 && raw[64] != 1 {
+		var rec byte
+		switch v := raw[64]; {
+		case v <= 1:
+			rec = 27 + v
+		case v == 27 || v == 28:
+			rec = v
+		case v >= 35:
+			rec = 27 + (v-35)%2
+		default:
 			return failure("signature.invalid", nil)
-		}
-		rec := raw[64]
-		if rec < 27 {
-			rec += 27
 		}
 		compact := append([]byte{rec}, raw[:64]...)
 		digest := keccak([]byte(fmt.Sprintf("\x19Ethereum Signed Message:\n%d%s", len([]byte(text)), text)))

@@ -668,26 +668,31 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 	id := ""
 	failed := false
 	messageStarted, terminalEventSeen := false, false
+	rememberInvalidStream := func() {
+		if id != "" {
+			_ = c.storeResponse(id, generation, responseRecord{invalidStream: true})
+		}
+	}
 	observe := func(record []byte, data, event string, hasEvent bool) error {
+		if failed {
+			return failure("api.invalid_response", nil)
+		}
 		if messages && (!completeSSERecord(record) || event == "error" || data == "[DONE]") {
 			return failure("api.invalid_response", nil)
 		}
 		if data == "[DONE]" && id == "" {
 			return failure("api.invalid_response", nil)
 		}
-		if event == "error" {
-			failed = true
-		}
-		if data != "" && data != "[DONE]" && event != "error" {
+		if event == "error" || (data != "" && data != "[DONE]") {
 			obj, e := decodeObject([]byte(data))
 			if e != nil {
 				return e
 			}
-			if _, ok := obj["error"]; ok {
+			if _, hasError := obj["error"]; event == "error" || obj["type"] == "error" || hasError {
+				// Native stream consumers may stop as soon as they see the error event.
 				failed = true
-			}
-			if obj["type"] == "error" {
-				failed = true
+				rememberInvalidStream()
+				return nil
 			}
 			if messages {
 				kind, _ := obj["type"].(string)
@@ -741,12 +746,10 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 		terminal: func() bool { return terminalEventSeen },
 		finish:   finish,
 	}
-	if messages {
-		events.onError = func(err error) {
-			var sdk *Error
-			if id != "" && errors.As(err, &sdk) && sdk.Code == "api.invalid_response" {
-				_ = c.storeResponse(id, generation, responseRecord{invalidStream: true})
-			}
+	events.onError = func(err error) {
+		var sdk *Error
+		if !failed && errors.As(err, &sdk) && sdk.Code == "api.invalid_response" {
+			rememberInvalidStream()
 		}
 	}
 	if prepared != nil {

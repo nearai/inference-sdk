@@ -464,7 +464,7 @@ func fixtureJSON(t *testing.T, v any) []byte {
 
 type streamReceiptCase struct {
 	Name, Ending string
-	Valid        bool
+	Error        string
 }
 
 func streamReceiptCases(t *testing.T, endpoint string) []streamReceiptCase {

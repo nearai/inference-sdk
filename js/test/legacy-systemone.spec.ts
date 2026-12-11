@@ -75,6 +75,18 @@ describe('legacy-systemone decisions', () => {
     { missingId: true },
     { decisionId: '' },
     { malformed: true },
+    {
+      response: {
+        ...legacyBody,
+        usage: { input_tokens: null, output_tokens: 0 },
+      },
+    },
+    {
+      response: {
+        ...legacyBody,
+        usage: { input_tokens: 0, output_tokens: null },
+      },
+    },
     { status: 429 },
   ])(
     'rejects invalid/failed responses without replay: %j',
@@ -92,6 +104,11 @@ describe('legacy-systemone decisions', () => {
           code:
             'status' in scenario ? 'api.http_status' : 'api.invalid_response',
         },
+      });
+      await expect(
+        client.verifyResponse('decision-receipt'),
+      ).rejects.toMatchObject({
+        failure: { code: 'api.completion_not_found' },
       });
       expect(fixture.requests).toHaveLength(1);
       expect(fixture.signaturePaths).toHaveLength(0);

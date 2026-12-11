@@ -330,28 +330,32 @@ async def test_messages_custom_prefix_and_protocol_headers(monkeypatch):
     assert requests[1].headers['anthropic-version'] == '2026-10-21'
 
 
-@pytest.mark.parametrize('ending, valid', stream_receipt_cases('messages'))
-async def test_messages_stream_contract(monkeypatch, ending, valid):
+@pytest.mark.parametrize('ending, error', stream_receipt_cases('messages'))
+async def test_messages_stream_contract(monkeypatch, ending, error):
     gateway = MessagesGateway(streaming=True)
     visible = (
         b'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_fixture"}}\n\n'
         + ending
     )
-    gateway.raw = visible + (b'data: tail\n\n\xff' if valid else b'')
+    gateway.raw = visible + (b'data: tail\n\n\xff' if error is None else b'')
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
         response = await client.send(
             httpx.Request('POST', BASE_URL + 'messages', json={'model': MODEL})
         )
-        if valid:
+        if error is None:
             assert await response.aread() == visible
             await client.verify_response('msg_fixture')
         else:
-            with pytest.raises(ApiError, match='api.invalid_response'):
+            with pytest.raises(ApiError) as read_error:
                 await response.aread()
-            with pytest.raises(ApiError, match='api.invalid_response'):
+            assert read_error.value.failure.code == error
+            with pytest.raises(ApiError) as verification_error:
                 await client.verify_response('msg_fixture')
+            assert verification_error.value.failure.code == error
             assert not gateway.signature_requests
+        with pytest.raises(ApiError, match='api.completion_not_found'):
+            await client.verify_response('other')
     assert len(gateway.completion_requests) == 1
 
 

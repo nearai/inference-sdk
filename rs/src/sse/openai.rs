@@ -16,7 +16,7 @@ pub(crate) struct OpenAiSseStream {
     mode: OpenAiMode,
     first: bool,
     done: bool,
-    id: Option<String>,
+    pub(super) id: Option<String>,
     v4: V4SseState,
 }
 

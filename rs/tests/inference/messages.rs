@@ -305,12 +305,12 @@ async fn messages_stream_contract() {
     for crate::StreamReceiptCase {
         name,
         ending,
-        valid,
+        error,
     } in crate::stream_receipt_cases("messages")
     {
         let visible = format!("{start}{ending}");
         let mut raw = visible.as_bytes().to_vec();
-        if valid {
+        if error.is_none() {
             raw.extend_from_slice(b"data: tail\n\n\xff");
         }
         let (_server, fixture, options) = setup(Fixture {
@@ -324,21 +324,26 @@ async fn messages_stream_contract() {
             .await
             .unwrap();
         let body = response.bytes().await;
-        if valid {
-            assert_eq!(body.unwrap(), visible.as_bytes(), "{name}");
-            client.verify_response("msg_fixture").await.unwrap();
-        } else {
-            assert_eq!(body.unwrap_err().code(), "api.invalid_response", "{name}");
+        if let Some(expected) = error.as_deref() {
+            assert_eq!(body.unwrap_err().code(), expected, "{name}");
             assert_eq!(
                 client
                     .verify_response("msg_fixture")
                     .await
                     .unwrap_err()
                     .code(),
-                "api.invalid_response"
+                expected
             );
             assert_eq!(fixture.signatures.load(Ordering::SeqCst), 0);
+        } else {
+            assert_eq!(body.unwrap(), visible.as_bytes(), "{name}");
+            client.verify_response("msg_fixture").await.unwrap();
         }
+        assert_eq!(
+            client.verify_response("other").await.unwrap_err().code(),
+            "api.completion_not_found",
+            "{name}"
+        );
         assert_eq!(fixture.chat.load(Ordering::SeqCst), 1);
     }
 }

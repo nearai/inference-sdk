@@ -3,6 +3,8 @@ package nearai
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -14,8 +16,13 @@ func TestSignaturesBindExactBytesAndKind(t *testing.T) {
 		t.Fatal(err)
 	}
 	var vectors struct {
-		Request, Response string
-		Signatures        []CompletionSignature
+		Request, Response    string
+		Signatures           []CompletionSignature
+		InvalidModelRequests []struct{ Request, Reason string }
+		ECDSARecoveryBytes   []struct {
+			Value        byte
+			EquivalentTo *byte
+		}
 	}
 	if err := json.Unmarshal(raw, &vectors); err != nil {
 		t.Fatal(err)
@@ -42,8 +49,33 @@ func TestSignaturesBindExactBytesAndKind(t *testing.T) {
 				t.Fatal(err)
 			}
 			if kind == "provider_tee" {
-				for _, invalid := range []string{"{", "{}", `{"model":""}`} {
-					requireCode(t, verify([]byte(invalid), response, sig), "input.invalid")
+				for _, invalid := range vectors.InvalidModelRequests {
+					err := verify([]byte(invalid.Request), response, sig)
+					requireCode(t, err, "signature.payload_mismatch")
+					var failure *Error
+					if !errors.As(err, &failure) || failure.Details["source"] != "request_model" || failure.Details["reason"] != invalid.Reason {
+						t.Fatalf("request %q: got %#v, want reason %s", invalid.Request, failure, invalid.Reason)
+					}
+				}
+			}
+			if algo == ECDSA {
+				raw, err := hex.DecodeString(sig.Signature)
+				if err != nil {
+					t.Fatal(err)
+				}
+				original := raw[64]
+				for _, variant := range vectors.ECDSARecoveryBytes {
+					t.Run(fmt.Sprintf("recovery byte %d", variant.Value), func(t *testing.T) {
+						raw[64] = variant.Value
+						changed := sig
+						changed.Signature = hex.EncodeToString(raw)
+						err := verify(request, response, changed)
+						if variant.EquivalentTo == nil || *variant.EquivalentTo != original {
+							requireCode(t, err, "signature.invalid")
+						} else if err != nil {
+							t.Fatal(err)
+						}
+					})
 				}
 			}
 			requireCode(t, verify(request, append(response, ' '), sig), "signature.payload_mismatch")

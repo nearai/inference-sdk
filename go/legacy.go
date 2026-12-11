@@ -75,8 +75,8 @@ func (c *inferenceClient) createJSON(ctx context.Context, path string, request a
 	return io.ReadAll(res.Body)
 }
 
-// CreateSystemOne sends a plaintext, nonstreaming Gateway decision once. It
-// verifies attestation before sending, then retains exact bytes for VerifyResponse.
+// CreateSystemOne verifies attestation, sends a plaintext, nonstreaming Gateway
+// decision using the client's retry limit, and retains the bytes for VerifyResponse.
 //
 // Deprecated: Use [InferenceClient.SystemOne] instead.
 func (c *InferenceClient) CreateSystemOne(ctx context.Context, request any) (SystemOneResult, error) {

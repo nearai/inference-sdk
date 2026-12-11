@@ -236,12 +236,12 @@ describe('Messages API', () => {
 
   test.each(streamCases.messages)(
     'Messages stream receipt: $name',
-    async ({ ending, valid }) => {
+    async ({ ending, error }) => {
       const fixture = messagesGateway({
         streaming: true,
         rawBody: Buffer.concat([
           Buffer.from(messageStart + ending),
-          valid ? signedStreamTail : Buffer.alloc(0),
+          error === null ? signedStreamTail : Buffer.alloc(0),
         ]),
       });
       jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
@@ -254,22 +254,25 @@ describe('Messages API', () => {
         chatRequest({ stream: true }),
       );
       const body = response.text();
-      if (valid) {
+      if (error === null) {
         await expect(body).resolves.toBe(messageStart + ending);
         await expect(
           client.verifyResponse('msg_fixture'),
         ).resolves.toMatchObject({ signatureKind: 'gateway' });
       } else {
         await expect(body).rejects.toMatchObject({
-          failure: { code: 'api.invalid_response' },
+          failure: { code: error },
         });
         await expect(
           client.verifyResponse('msg_fixture'),
         ).rejects.toMatchObject({
-          failure: { code: 'api.invalid_response' },
+          failure: { code: error },
         });
         expect(fixture.signatureCalls()).toBe(0);
       }
+      await expect(client.verifyResponse('other')).rejects.toMatchObject({
+        failure: { code: 'api.completion_not_found' },
+      });
       expect(fixture.requests).toHaveLength(1);
     },
   );

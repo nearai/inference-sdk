@@ -1010,8 +1010,31 @@ async def test_async_request_body_is_sent_with_buffered_framing(
     assert gateway.plaintexts == ['Hello']
 
 
-@pytest.mark.parametrize('ending, valid', stream_receipt_cases('chat'))
-async def test_inference_retry_chat_stream_receipt(monkeypatch, gateway, ending, valid):
+@pytest.mark.parametrize(
+    'ending, error',
+    stream_receipt_cases('chat', names={'invalid_json', 'malformed_error'}),
+)
+async def test_chat_stream_reports_malformed_json_after_its_first_id(
+    monkeypatch, gateway, ending, error
+):
+    gateway.chat_body = b'data: {"id":"chat-1","choices":[]}\n\n' + ending
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        stream = await client.chat.completions.create(
+            model=MODEL, messages=MESSAGES, stream=True
+        )
+        async with stream:
+            assert (await anext(stream)).id == 'chat-1'
+            with pytest.raises(ApiError, match=error):
+                await anext(stream)
+        with pytest.raises(ApiError, match=error):
+            await client.verify_response('chat-1')
+        assert len(gateway.completion_requests) == 1
+        assert gateway.signature_requests == 0
+
+
+@pytest.mark.parametrize('ending, error', stream_receipt_cases('chat'))
+async def test_inference_retry_chat_stream_receipt(monkeypatch, gateway, ending, error):
     gateway.chat_body = b'data: {"id":"chat-1","choices":[]}\n\n' + ending
     gateway.install(monkeypatch)
     for e2ee in (False, True):
@@ -1023,15 +1046,19 @@ async def test_inference_retry_chat_stream_receipt(monkeypatch, gateway, ending,
                     json={'model': MODEL, 'messages': MESSAGES, 'stream': True},
                 )
             )
-            if valid:
+            if error is None:
                 assert b'data: not-json' not in await response.aread()
                 assert (await client.verify_response('chat-1')).id == 'chat-1'
             else:
-                with pytest.raises(ApiError):
+                with pytest.raises(ApiError) as read_error:
                     await response.aread()
-                with pytest.raises(ApiError):
+                assert read_error.value.failure.code == error
+                with pytest.raises(ApiError) as verification_error:
                     await client.verify_response('chat-1')
-    assert gateway.signature_requests == (2 if valid else 0)
+                assert verification_error.value.failure.code == error
+            with pytest.raises(ApiError, match='api.completion_not_found'):
+                await client.verify_response('other')
+    assert gateway.signature_requests == (2 if error is None else 0)
     assert len(gateway.completion_requests) == 2
 
 

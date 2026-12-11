@@ -133,24 +133,8 @@ describe('response signature verification', () => {
     );
   });
 
-  test.each([
-    {
-      label: 'invalid JSON',
-      request: Buffer.from('{'),
-      reason: 'invalid_json',
-    },
-    {
-      label: 'a missing model',
-      request: Buffer.from('{}'),
-      reason: 'missing_model',
-    },
-    {
-      label: 'an empty model',
-      request: Buffer.from('{"model":""}'),
-      reason: 'missing_model',
-    },
-  ])(
-    'rejects a model response request with $label',
+  test.each(vectors.invalidModelRequests)(
+    'rejects model request $request with $reason',
     async ({ request, reason }) => {
       const wallet = new ethers.Wallet(
         '0x0123456789012345678901234567890123456789012345678901234567890123',
@@ -165,7 +149,7 @@ describe('response signature verification', () => {
 
       expect(() =>
         verifyModelResponse({
-          requestBody: request,
+          requestBody: Buffer.from(request),
           responseBody,
           signature,
           attestation,
@@ -188,6 +172,18 @@ describe('response signature verification', () => {
         kind,
         signer: { signingAlgo, signingAddress },
       } = vector;
+      const originalRecoveryByte = Buffer.from(vector.signature, 'hex')[64];
+      const recoveryCases =
+        signingAlgo === 'ecdsa'
+          ? vectors.ecdsaRecoveryBytes.map(({ value, equivalentTo }) => ({
+              change: `recovery byte ${value}`,
+              recoveryByte: value,
+              code:
+                equivalentTo === originalRecoveryByte
+                  ? undefined
+                  : 'signature.invalid',
+            }))
+          : [];
       test.each([
         { change: 'none', code: undefined },
         { change: 'equivalent hex', code: undefined },
@@ -200,9 +196,11 @@ describe('response signature verification', () => {
         { change: 'algorithm', code: 'signature.signer_mismatch' },
         { change: 'signer', code: 'signature.signer_mismatch' },
         { change: 'kind', code: 'signature.kind_mismatch' },
+        ...recoveryCases,
       ])(
         'binds exact bytes, signer and kind: change=$change',
-        async ({ change, code }) => {
+        async (scenario) => {
+          const { change, code } = scenario;
           const signature =
             change === 'equivalent hex'
               ? {
@@ -241,6 +239,11 @@ describe('response signature verification', () => {
           if (change === 'response bytes')
             response = Buffer.concat([response, Buffer.from(' ')]);
           const alteredSignature = { ...signature };
+          if ('recoveryByte' in scenario) {
+            const bytes = Buffer.from(signature.signature, 'hex');
+            bytes[64] = scenario.recoveryByte;
+            alteredSignature.signature = bytes.toString('hex');
+          }
           if (change === 'signed text') alteredSignature.signedText += 'x';
           if (change === 'malformed hex') alteredSignature.signature = 'gg';
           if (change === 'short signature') alteredSignature.signature = '00';

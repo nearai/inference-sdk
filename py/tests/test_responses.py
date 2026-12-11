@@ -205,17 +205,17 @@ async def test_responses_json_requires_an_id(monkeypatch):
             await response.aread()
 
 
-@pytest.mark.parametrize('ending, valid', stream_receipt_cases('responses'))
-async def test_responses_stream_identity_contract(monkeypatch, ending, valid):
+@pytest.mark.parametrize('ending, error', stream_receipt_cases('responses'))
+async def test_responses_stream_identity_contract(monkeypatch, ending, error):
     gateway = ResponsesGateway(streaming=True)
     gateway.raw = (
         b'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_fixture","status":"in_progress"}}\n\n'
         + ending
-        + (b'data: tail\n\n\xff' if valid and ending else b'')
+        + (b'data: tail\n\n\xff' if error is None and ending else b'')
     )
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
-        if valid:
+        if error is None:
             async with await client.responses.create(
                 model=MODEL, input='Hi', stream=True
             ) as stream:
@@ -235,10 +235,12 @@ async def test_responses_stream_identity_contract(monkeypatch, ending, valid):
                     'POST', BASE_URL + 'responses', json={'model': MODEL, 'input': 'Hi'}
                 )
             )
-            with pytest.raises(ApiError, match='api.invalid_response'):
+            with pytest.raises(ApiError) as read_error:
                 await response.aread()
-            with pytest.raises(ApiError):
+            assert read_error.value.failure.code == error
+            with pytest.raises(ApiError) as verification_error:
                 await client.verify_response('resp_fixture')
+            assert verification_error.value.failure.code == error
             assert gateway.signature_requests == 0
         for unrelated_id in ('msg_1', 'event_only', 'other'):
             with pytest.raises(ApiError, match='api.completion_not_found'):

@@ -2,7 +2,7 @@ import streamCases from '../../test-fixtures/stream-receipts.json';
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { ApiError, DirectInferenceClient, InferenceClient } from '../src';
+import { DirectInferenceClient, InferenceClient } from '../src';
 import { createEcdsaGateway } from './ecdsa-gateway-fixtures';
 import { tlsFingerprint } from './fixtures';
 import {
@@ -269,12 +269,12 @@ describe('Responses API', () => {
     'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_fixture","status":"in_progress"}}\n\n';
   test.each(streamCases.responses)(
     'Responses stream contract: $name',
-    async ({ ending, valid }) => {
+    async ({ ending, error }) => {
       const fixture = responsesGateway({
         streaming: true,
         rawBody: Buffer.concat([
           Buffer.from(responseCreated + ending),
-          valid && ending ? signedStreamTail : Buffer.alloc(0),
+          error === null && ending ? signedStreamTail : Buffer.alloc(0),
         ]),
       });
       jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
@@ -282,7 +282,7 @@ describe('Responses API', () => {
         ...inferenceClientOptions(fixture.gateway),
         e2ee: false,
       });
-      if (valid) {
+      if (error === null) {
         const stream = await client.responses.create({
           model,
           input: 'Hello',
@@ -300,12 +300,17 @@ describe('Responses API', () => {
           `${baseUrl}responses`,
           chatRequest({ input: 'Hello', stream: true }),
         );
-        await response.arrayBuffer();
+        await expect(response.arrayBuffer()).rejects.toMatchObject({
+          failure: { code: error },
+        });
         await expect(
           client.verifyResponse('resp_fixture'),
-        ).rejects.toBeInstanceOf(ApiError);
+        ).rejects.toMatchObject({ failure: { code: error } });
         expect(fixture.signatureCalls()).toBe(0);
       }
+      await expect(client.verifyResponse('other')).rejects.toMatchObject({
+        failure: { code: 'api.completion_not_found' },
+      });
       expect(fixture.requests).toHaveLength(1);
     },
   );

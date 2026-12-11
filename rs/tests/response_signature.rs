@@ -8,10 +8,24 @@ use serde::Deserialize;
 use support::{verified_gateway_attestation, verified_model_attestation};
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Vectors {
     request: String,
     response: String,
     signatures: Vec<Vector>,
+    invalid_model_requests: Vec<InvalidModelRequest>,
+    ecdsa_recovery_bytes: Vec<RecoveryByte>,
+}
+#[derive(Deserialize)]
+struct InvalidModelRequest {
+    request: String,
+    reason: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecoveryByte {
+    value: u8,
+    equivalent_to: Option<u8>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -145,15 +159,30 @@ fn binds_both_signature_kinds_to_exact_bytes_and_the_attested_signer() {
         ));
 
         if kind == CompletionSignatureKind::ProviderTee {
-            for (request, reason) in [
-                (&b"invalid"[..], "invalid_json"),
-                (&b"{}"[..], "missing_model"),
-                (&br#"{"model":""}"#[..], "missing_model"),
-            ] {
+            for invalid in &vectors.invalid_model_requests {
                 assert!(matches!(
-                    verify(request, response, &signature, &signer),
-                    Err(VerificationError::SignaturePayloadMismatch { reason: actual }) if actual == reason
+                    verify(invalid.request.as_bytes(), response, &signature, &signer),
+                    Err(VerificationError::SignaturePayloadMismatch { reason }) if reason == invalid.reason
                 ));
+            }
+        }
+
+        if algo == SigningAlgo::Ecdsa {
+            let mut raw = hex::decode(&signature.signature).unwrap();
+            let original = raw[64];
+            for variant in &vectors.ecdsa_recovery_bytes {
+                raw[64] = variant.value;
+                changed_signature.signature = hex::encode(&raw);
+                let result = verify(request, response, &changed_signature, &signer);
+                if variant.equivalent_to == Some(original) {
+                    result.unwrap();
+                } else {
+                    assert!(
+                        matches!(result, Err(VerificationError::SignatureInvalid { .. })),
+                        "recovery byte {}: {result:?}",
+                        variant.value
+                    );
+                }
             }
         }
     }

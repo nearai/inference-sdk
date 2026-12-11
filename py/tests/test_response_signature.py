@@ -85,6 +85,19 @@ async def test_response_verifies_exact_bytes_and_equivalent_signer_hex(signed_re
     )
     verify(REQUEST_BODY, RESPONSE_BODY, normalized, attestation)
 
+    if signature.signer.signing_algo == 'ecdsa':
+        raw = bytearray.fromhex(signature.signature)
+        original = raw[64]
+        for variant in VECTORS['ecdsaRecoveryBytes']:
+            raw[64] = variant['value']
+            altered = replace(signature, signature=raw.hex())
+            if variant['equivalentTo'] == original:
+                verify(REQUEST_BODY, RESPONSE_BODY, altered, attestation)
+            else:
+                with pytest.raises(VerificationError) as raised:
+                    verify(REQUEST_BODY, RESPONSE_BODY, altered, attestation)
+                assert raised.value.failure.code == 'signature.invalid'
+
 
 @pytest.mark.parametrize(
     ('tamper', 'code'),
@@ -148,11 +161,7 @@ async def test_response_rejects_independent_tampering(signed_response, tamper, c
 
 @pytest.mark.parametrize(
     ('request_body', 'reason'),
-    [
-        (b'{"model":""}', 'missing_model'),
-        (b'{}', 'missing_model'),
-        (b'{', 'invalid_json'),
-    ],
+    [(v['request'].encode(), v['reason']) for v in VECTORS['invalidModelRequests']],
 )
 async def test_model_response_requires_a_canonical_request_model(request_body, reason):
     signer = SigningIdentity(signing_algo='ecdsa', signing_address='11' * 20)

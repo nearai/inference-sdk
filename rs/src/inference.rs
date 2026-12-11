@@ -275,13 +275,13 @@ impl ResponseCapture {
             .await
     }
 
-    async fn remember_invalid_message(
+    async fn remember_invalid_stream(
         &self,
         events: &crate::sse::SseStream,
         error: &InferenceError,
     ) {
         if error.code() == "api.invalid_response" {
-            if let Some(id) = events.message_id() {
+            if let Some(id) = events.receipt_id() {
                 let state = RecordState {
                     captured: None,
                     verification: Some(
@@ -316,7 +316,7 @@ impl ResponseCapture {
                 if is_v4 || !events.is_terminal() {
                     for record in decoder.push(bytes, eof) {
                         let output = events.transform::<T>(record, self.enc_ctx.as_ref());
-                        if let Err(error) = &output { self.remember_invalid_message(&events, error).await; }
+                        if let Err(error) = &output { self.remember_invalid_stream(&events, error).await; }
                         let output = output?;
                         if !is_v4 && events.is_terminal() {
                             terminal = output;
@@ -333,7 +333,7 @@ impl ResponseCapture {
                 terminal = T::control(b"data: [DONE]\n\n".to_vec());
             }
             let id = events.finish(is_v4);
-            if let Err(error) = &id { self.remember_invalid_message(&events, error).await; }
+            if let Err(error) = &id { self.remember_invalid_stream(&events, error).await; }
             let id = id?;
             self.register(id, wire.into()).await?;
             if let Some(item) = terminal { yield item; }

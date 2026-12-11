@@ -50,16 +50,17 @@ fn same_signer(left: &SigningIdentity, right: &SigningIdentity) -> bool {
                 .trim_start_matches("0x")
 }
 
-fn select_models(json: &str, endpoint: &str) -> Result<Vec<LiveModel>, serde_json::Error> {
+fn select_models(json: &str, endpoint: &str) -> io::Result<Vec<LiveModel>> {
     let models: Vec<LiveModel> = serde_json::from_str(json)?;
     let models: Vec<_> = models
         .into_iter()
         .filter(|model| model.endpoint == endpoint)
         .collect();
-    assert!(
-        !models.is_empty(),
-        "Expected representative {endpoint} models"
-    );
+    if models.is_empty() {
+        return Err(io::Error::other(format!(
+            "No models selected for {endpoint}"
+        )));
+    }
     Ok(models)
 }
 
@@ -158,7 +159,7 @@ where
     .with_ignored_flag(true)
 }
 
-fn main() {
+fn main() -> io::Result<()> {
     use libtest_mimic::{Arguments, Trial};
     use nearai_inference_sdk::E2eeVersion;
     let args = Arguments::from_args();
@@ -172,19 +173,25 @@ fn main() {
             Ok(())
         }),
     ];
-    // The checked-in catalog also supports offline test discovery.
-    let catalog = env::var("NEARAI_E2E_MODELS").unwrap_or_else(|_| {
-        let manifest: Vec<Value> = serde_json::from_str(include_str!("../../e2e/models.json")).unwrap();
-        let mut models = Vec::new();
-        for model in manifest {
-            for endpoint in model["endpoints"].as_array().unwrap() {
-                models.push(serde_json::json!({"id":model["id"],"provider":model["provider"],"endpoint":endpoint}));
+    let catalog = match required_env("NEARAI_E2E_MODELS") {
+        Ok(catalog) => catalog,
+        Err(error) if !args.list && (args.ignored || args.include_ignored) => return Err(error),
+        Err(_) => {
+            let manifest: Vec<Value> =
+                serde_json::from_str(include_str!("../../e2e/models.json")).unwrap();
+            let mut models = Vec::new();
+            for model in manifest {
+                for endpoint in model["endpoints"].as_array().unwrap() {
+                    models.push(serde_json::json!({
+                        "id": model["id"], "provider": model["provider"], "endpoint": endpoint
+                    }));
+                }
             }
+            serde_json::to_string(&models).unwrap()
         }
-        serde_json::to_string(&models).unwrap()
-    });
+    };
     let cases = cases();
-    let chat = select_models(&catalog, "chat").unwrap();
+    let chat = select_models(&catalog, "chat")?;
     for mode in cases.chat {
         let version = match mode.version {
             3 => E2eeVersion::V3,
@@ -195,7 +202,12 @@ fn main() {
             .iter()
             .filter(|m| !(mode.e2ee || mode.receipt.ohttp) || m.provider == "near")
             .collect();
-        assert!(!selected.is_empty(), "no models for {}", mode.receipt.id);
+        if selected.is_empty() {
+            return Err(io::Error::other(format!(
+                "No models selected for {}",
+                mode.receipt.id
+            )));
+        }
         for (index, model) in selected.into_iter().enumerate() {
             let model = model.clone();
             trials.push(live_test(
@@ -215,7 +227,7 @@ fn main() {
         }
     }
     for endpoint in ["responses", "messages"] {
-        for model in select_models(&catalog, endpoint).unwrap() {
+        for model in select_models(&catalog, endpoint)? {
             for mode in &cases.receipts {
                 let (algo, ohttp) = (mode.signing_algo, mode.ohttp);
                 let id = model.id.clone();
@@ -232,7 +244,7 @@ fn main() {
             }
         }
     }
-    for model in select_models(&catalog, "systemone").unwrap() {
+    for model in select_models(&catalog, "systemone")? {
         for &algo in &cases.systemone {
             let id = model.id.clone();
             trials.push(live_test(

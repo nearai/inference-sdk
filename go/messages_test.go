@@ -316,11 +316,11 @@ func TestMessagesStreamContract(t *testing.T) {
 			client, fixture := messagesClient(t, true, nil)
 			visible := []byte(start + tc.Ending)
 			fixture.raw = visible
-			if tc.Valid {
+			if tc.Error == "" {
 				fixture.raw = append(fixture.raw, []byte("data: tail\n\n\xff")...)
 			}
 			body, err := sendMessage(t, client, true)
-			if tc.Valid {
+			if tc.Error == "" {
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -331,13 +331,15 @@ func TestMessagesStreamContract(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				requireCode(t, err, "api.invalid_response")
+				requireCode(t, err, tc.Error)
 				_, err = client.VerifyResponse(context.Background(), "msg_fixture")
-				requireCode(t, err, "api.invalid_response")
+				requireCode(t, err, tc.Error)
 				if fixture.cloud.signatureCalls.Load() != 0 {
 					t.Fatal("invalid stream fetched a receipt")
 				}
 			}
+			_, err = client.VerifyResponse(context.Background(), "other")
+			requireCode(t, err, "api.completion_not_found")
 			if fixture.cloud.chats.Load() != 1 {
 				t.Fatal("inference replayed")
 			}

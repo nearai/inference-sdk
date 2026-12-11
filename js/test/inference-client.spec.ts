@@ -2,7 +2,6 @@ import streamCases from '../../test-fixtures/stream-receipts.json';
 import { Buffer } from 'node:buffer';
 import nacl from 'tweetnacl';
 import {
-  ApiError,
   type AttestationVerificationResult,
   InferenceClient,
   type InferenceClientOptions,
@@ -297,9 +296,51 @@ describe('inference client', () => {
   }
 
   const firstChatChunk = 'data: {"id":"chat-1","choices":[]}\n\n';
+  test.each(
+    streamCases.chat.filter(
+      ({ name }) => name === 'invalid_json' || name === 'malformed_error',
+    ),
+  )(
+    'Chat stream reports $name after its first ID',
+    async ({ ending, error }) => {
+      let source!: ReadableStreamDefaultController<Uint8Array>;
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          source = controller;
+        },
+      });
+      const fixture = signedChatResponse(
+        Buffer.from(firstChatChunk + ending),
+        'text/event-stream',
+        body,
+      );
+      const client = new InferenceClient({
+        ...inferenceClientOptions(fixture.gateway),
+        e2ee: false,
+      });
+      const stream = await client.chat.completions.create({
+        model,
+        messages: [],
+        stream: true,
+      });
+      const iterator = stream[Symbol.asyncIterator]();
+      source.enqueue(Buffer.from(firstChatChunk));
+      expect((await iterator.next()).value.id).toBe('chat-1');
+      source.enqueue(Buffer.from(ending));
+      await expect(iterator.next()).rejects.toMatchObject({
+        failure: { code: error },
+      });
+      await expect(client.verifyResponse('chat-1')).rejects.toMatchObject({
+        failure: { code: error },
+      });
+      expect(fixture.sends()).toBe(1);
+      expect(fixture.signatureCalls()).toBe(0);
+    },
+  );
+
   test.each(streamCases.chat)(
     'inference retry: Chat stream receipt: $name',
-    async ({ ending, valid }) => {
+    async ({ ending, error }) => {
       const wire = Buffer.from(firstChatChunk + ending);
       const fixture = signedChatResponse(wire);
       for (const e2ee of [false, true]) {
@@ -312,23 +353,25 @@ describe('inference client', () => {
           `${baseUrl}chat/completions`,
           chatRequest({ messages: [], stream: true }),
         );
-        if (valid) {
+        if (error === null) {
           expect(await response.text()).not.toContain('data: not-json');
           await expect(client.verifyResponse('chat-1')).resolves.toMatchObject({
             id: 'chat-1',
           });
         } else {
-          // E2EE can reject malformed events while the body is being read.
-          await response
-            .arrayBuffer()
-            .catch((error: unknown) => expect(error).toBeInstanceOf(ApiError));
-          await expect(client.verifyResponse('chat-1')).rejects.toBeInstanceOf(
-            ApiError,
-          );
+          await expect(response.arrayBuffer()).rejects.toMatchObject({
+            failure: { code: error },
+          });
+          await expect(client.verifyResponse('chat-1')).rejects.toMatchObject({
+            failure: { code: error },
+          });
         }
+        await expect(client.verifyResponse('other')).rejects.toMatchObject({
+          failure: { code: 'api.completion_not_found' },
+        });
         client.clearResponseCache();
       }
-      expect(fixture.signatureCalls()).toBe(valid ? 2 : 0);
+      expect(fixture.signatureCalls()).toBe(error === null ? 2 : 0);
       expect(fixture.sends()).toBe(2);
     },
   );

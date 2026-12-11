@@ -34,7 +34,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 struct StreamReceiptCase {
     name: String,
     ending: String,
-    valid: bool,
+    error: Option<String>,
 }
 
 fn stream_receipt_cases(endpoint: &str) -> Vec<StreamReceiptCase> {
@@ -49,7 +49,7 @@ async fn inference_retry_chat_stream_receipt() {
     for crate::StreamReceiptCase {
         name,
         ending,
-        valid,
+        error,
     } in crate::stream_receipt_cases("chat")
     {
         let wire = format!("{start}{ending}").into_bytes();
@@ -72,21 +72,22 @@ async fn inference_retry_chat_stream_receipt() {
                 .await;
             let receipt = client.verify_response("chat-1").await;
             assert_eq!(retry::chat_sends(&server).await, 1);
-            if valid {
+            if let Some(expected) = error.as_deref() {
+                assert_eq!(read.unwrap_err().code(), expected, "{name}");
+                assert_eq!(receipt.unwrap_err().code(), expected, "{name}");
+                assert_eq!(fixture.signatures.load(Ordering::SeqCst), 0);
+            } else {
                 let chunks = read.unwrap();
                 assert_eq!(chunks.len(), if !ending.contains("[DONE]") { 2 } else { 1 });
                 assert!(chunks.iter().all(|chunk| chunk["id"] == "chat-1"));
                 assert_eq!(receipt.unwrap().id, "chat-1");
                 assert_eq!(fixture.signatures.load(Ordering::SeqCst), 1);
-            } else {
-                assert_eq!(read.unwrap_err().code(), "api.invalid_response", "{name}");
-                assert_eq!(
-                    receipt.unwrap_err().code(),
-                    "api.completion_not_found",
-                    "{name}"
-                );
-                assert_eq!(fixture.signatures.load(Ordering::SeqCst), 0);
             }
+            assert_eq!(
+                client.verify_response("other").await.unwrap_err().code(),
+                "api.completion_not_found",
+                "{name}"
+            );
         }
     }
 }

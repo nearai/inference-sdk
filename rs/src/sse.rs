@@ -189,10 +189,10 @@ impl SseStream {
         }
     }
 
-    pub(crate) fn message_id(&self) -> Option<&str> {
+    pub(crate) fn receipt_id(&self) -> Option<&str> {
         match self {
             Self::Anthropic(stream) => stream.id.as_deref(),
-            Self::OpenAi(_) => None,
+            Self::OpenAi(stream) => stream.id.as_deref(),
         }
     }
 

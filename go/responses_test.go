@@ -218,7 +218,7 @@ func TestResponsesStreamContract(t *testing.T) {
 			client, fixture := responsesClient(t, true, nil)
 			events := []byte(start + tc.Ending)
 			fixture.raw = events
-			if tc.Valid && tc.Ending != "" {
+			if tc.Error == "" && tc.Ending != "" {
 				fixture.raw = append(fixture.raw, []byte("data: tail\n\n\xff")...)
 			}
 			res, err := openResponseStream(client)
@@ -226,12 +226,12 @@ func TestResponsesStreamContract(t *testing.T) {
 				t.Fatal(err)
 			}
 			var reader io.Reader = res.Body
-			if tc.Valid && tc.Ending != "" {
+			if tc.Error == "" && tc.Ending != "" {
 				reader = io.LimitReader(reader, int64(len(events)))
 			}
 			body, err := io.ReadAll(reader)
 			res.Body.Close()
-			if tc.Valid {
+			if tc.Error == "" {
 				if err != nil || !bytes.Equal(body, events) {
 					t.Fatalf("wire response changed: %s, %v", body, err)
 				}
@@ -240,9 +240,9 @@ func TestResponsesStreamContract(t *testing.T) {
 					t.Fatalf("receipt: %+v, %v", receipt, err)
 				}
 			} else {
-				requireCode(t, err, "api.invalid_response")
+				requireCode(t, err, tc.Error)
 				_, err = client.VerifyResponse(context.Background(), "resp_fixture")
-				requireCode(t, err, "api.completion_not_found")
+				requireCode(t, err, tc.Error)
 				if fixture.cloud.signatureCalls.Load() != 0 {
 					t.Fatal("invalid stream fetched a receipt")
 				}
@@ -250,7 +250,7 @@ func TestResponsesStreamContract(t *testing.T) {
 			if fixture.cloud.chats.Load() != 1 {
 				t.Fatal("stream replayed inference")
 			}
-			_, err = client.VerifyResponse(context.Background(), "msg_1")
+			_, err = client.VerifyResponse(context.Background(), "other")
 			requireCode(t, err, "api.completion_not_found")
 		})
 	}
