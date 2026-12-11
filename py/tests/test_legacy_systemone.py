@@ -1,14 +1,19 @@
 """Decision requests preserve the public protocol and verify exact signed bytes."""
 
 import json
+from typing import get_type_hints, is_typeddict
 
 import pytest
 
 from nearai_inference_sdk import (
     ApiError,
+    SystemOneAnswer,
+    SystemOneQuestion,
     SystemOneRequest,
+    SystemOneResponse,
     SystemOneResult,
 )
+from nearai_inference_sdk.types import systemone
 
 from .support.systemone import (
     BOX_BOUNDS,
@@ -16,6 +21,27 @@ from .support.systemone import (
     REQUEST,
     DecisionGateway,
 )
+
+
+def test_published_type_paths_match_the_legacy_result():
+    assert systemone.SystemOneRequest is SystemOneRequest
+    assert systemone.SystemOneResult is SystemOneResult
+    assert systemone.SystemOneQuestion is SystemOneQuestion
+    assert systemone.SystemOneAnswer is SystemOneAnswer
+    assert systemone.SystemOneResponse is SystemOneResponse
+    assert is_typeddict(systemone.SystemOneResponse)
+    assert get_type_hints(SystemOneResult)['data'] is systemone.SystemOneResponse
+
+
+@pytest.mark.parametrize('field', ['input_tokens', 'output_tokens'])
+async def test_legacy_usage_requires_integer_counts(monkeypatch, field):
+    gateway = DecisionGateway()
+    gateway.usage = {'input_tokens': 1, 'output_tokens': 2, field: None}
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        with pytest.raises(ApiError) as raised:
+            await client.systemone.create(REQUEST)
+        assert raised.value.failure.code == 'api.invalid_response'
 
 
 @pytest.mark.parametrize('confidence', [{}, {'confidence': None}, {'confidence': 0.82}])

@@ -96,7 +96,7 @@ Each requested question must have an answer of the corresponding type before
 the native client retains a receipt. Receipt verification uses the original
 response bytes.
 
-The deprecated `SystemOneRequest` and `SystemOneResult` names are also exported from the SDK root.
+The deprecated `client.systemone.create(request)` method uses the original dictionary request and response types from `nearai_inference_sdk.types.systemone`. `SystemOneRequest` and `SystemOneResult` are also available from the SDK root.
 
 ## Client options
 

@@ -2,23 +2,52 @@
 
 from collections.abc import Mapping
 from typing import NotRequired, Self, TypedDict
-from warnings import warn
 
 import httpx2
 import typesafe_sdk as typesafe
 
-SystemOneAnswer = typesafe.Answer
-SystemOneBoxCoordinates = typesafe.BoxCoordinates
-SystemOneQuestion = typesafe.Question
-SystemOneResponse = typesafe.SystemOneResponse
+from .legacy_systemone import (
+    SystemOneAnswer,
+    SystemOneBoxAnswer,
+    SystemOneBoxCoordinates,
+    SystemOneBoxQuestion,
+    SystemOneChoiceAnswer,
+    SystemOneChoiceQuestion,
+    SystemOneContent,
+    SystemOneImageAsset,
+    SystemOneNoulAnswer,
+    SystemOneNoulCriteria,
+    SystemOneNoulQuestion,
+    SystemOneQuestion,
+    SystemOneRequest,
+    SystemOneResponse,
+    SystemOneResult,
+    SystemOneScoreAnswer,
+    SystemOneScoreQuestion,
+    SystemOneUsage,
+)
 
 __all__ = [
     'SystemOneAnswer',
+    'SystemOneBoxAnswer',
     'SystemOneBoxCoordinates',
+    'SystemOneBoxQuestion',
+    'SystemOneChoiceAnswer',
+    'SystemOneChoiceQuestion',
+    'SystemOneContent',
     'SystemOneDecision',
+    'SystemOneImageAsset',
+    'SystemOneNoulAnswer',
+    'SystemOneNoulCriteria',
+    'SystemOneNoulQuestion',
     'SystemOneParams',
     'SystemOneQuestion',
+    'SystemOneRequest',
     'SystemOneResponse',
+    'SystemOneResult',
+    'SystemOneScoreAnswer',
+    'SystemOneScoreQuestion',
+    'SystemOneUsage',
 ]
 
 
@@ -27,11 +56,11 @@ class SystemOneParams(TypedDict):
 
     model: str
     state: typesafe.Content
-    questions: Mapping[str, SystemOneQuestion]
+    questions: Mapping[str, typesafe.Question]
     assets: NotRequired[Mapping[str, typesafe.Asset]]
 
 
-class SystemOneDecision(SystemOneResponse):
+class SystemOneDecision(typesafe.SystemOneResponse):
     """A TypeSafe response with the ID used by verify_response()."""
 
     @classmethod
@@ -69,17 +98,3 @@ class SystemOneDecision(SystemOneResponse):
     @property
     def decision_id(self) -> str:
         return self.raw_http_response.headers['x-generation-id']
-
-
-# Preserve imports of the previous JSON request and result types.
-def __getattr__(name: str):
-    from . import legacy_systemone
-
-    if name.startswith('SystemOne') and name in vars(legacy_systemone):
-        warn(
-            f'{name} from this module is deprecated; use the TypeSafe decision types.',
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return getattr(legacy_systemone, name)
-    raise AttributeError(name)
