@@ -31,7 +31,8 @@ receipt verification. Use `client.http_client` for
 external SDKs that accept HTTPX, or `client.httpx2_client` for HTTPX2. Install
 `httpx2` to use that adapter. `await client.send(request)` accepts an `httpx.Request`.
 
-Use `openai.ChatCompletionsStream`, `openai.ResponsesStream`, or `ant.MessagesStream` to annotate a returned stream.
+To annotate a returned stream, import `ChatCompletionsStream`, `ResponsesStream`, or
+`MessagesStream` from `nearai_inference_sdk.types.inference_client`.
 
 ## Chat Completions
 
