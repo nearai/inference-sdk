@@ -2,6 +2,9 @@
 
 ## Compare the SDKs
 
+Shared offline inputs live in [`test-fixtures/`](test-fixtures). Live suites read the
+[model list](e2e/models.json) and [scenarios](e2e/live-cases.json) from `e2e/`.
+
 The ordinary inference tests use a local server or transport. Start with the
 same row to compare how each SDK calls an endpoint and verifies its receipt.
 
@@ -29,7 +32,7 @@ Use the fixtures below when adding a case that applies to all languages.
 | --- | --- |
 | SSE record boundaries, UTF-8 and event fields | [SSE records](test-fixtures/sse-records.json) |
 | Verification of exact request and response bytes for both receipt kinds and signing algorithms | [Response signatures](test-fixtures/response-signatures.json) |
-| Encryption, decryption and field binding | [E2EE v3](rs/test-fixtures/e2ee-v3.json) and [E2EE v4](test-fixtures/e2ee-v4.json) |
+| Encryption, decryption and field binding | [E2EE v3](test-fixtures/e2ee-v3.json) and [E2EE v4](test-fixtures/e2ee-v4.json) |
 | Model key binding with and without TLS | [Ephemeral model keys](test-fixtures/ephemeral-model-key.json) |
 | Deployment and image provenance | [Deployment](test-fixtures/compose-manager/deployment.json) and [signed bundles](test-fixtures/provenance) |
 

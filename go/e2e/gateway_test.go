@@ -5,7 +5,6 @@ package e2e
 
 import (
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"os"
@@ -183,13 +182,18 @@ type liveCases struct {
 	SystemOne []nearai.SigningAlgo
 }
 
-//go:embed testdata/live-cases.json
-var caseData []byte
-
 func readCases(t *testing.T) liveCases {
 	t.Helper()
+	// The standalone binary runs from the repository root. Go test runs from go/e2e.
+	data, err := os.ReadFile("e2e/live-cases.json")
+	if errors.Is(err, os.ErrNotExist) {
+		data, err = os.ReadFile("../../e2e/live-cases.json")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 	var cases liveCases
-	if err := json.Unmarshal(caseData, &cases); err != nil {
+	if err := json.Unmarshal(data, &cases); err != nil {
 		t.Fatal(err)
 	}
 	return cases

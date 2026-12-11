@@ -10,9 +10,7 @@ from nearai_inference_sdk import ApiError, SigningIdentity
 from nearai_inference_sdk.types.systemone import SystemOneParams
 
 CASES = json.loads(
-    (
-        Path(__file__).resolve().parents[2] / 'go/e2e/testdata/live-cases.json'
-    ).read_text()
+    (Path(__file__).resolve().parents[2] / 'e2e/live-cases.json').read_text()
 )
 
 

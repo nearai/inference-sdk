@@ -102,7 +102,7 @@ func TestE2EEV3RichContentParts(t *testing.T) {
 }
 
 func TestE2EEV3Vectors(t *testing.T) {
-	raw, err := os.ReadFile("../rs/test-fixtures/e2ee-v3.json")
+	raw, err := os.ReadFile("../test-fixtures/e2ee-v3.json")
 	if err != nil {
 		t.Fatal(err)
 	}

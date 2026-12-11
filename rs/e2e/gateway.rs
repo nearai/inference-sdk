@@ -28,7 +28,7 @@ struct LiveCases {
     systemone: Vec<nearai_inference_sdk::SigningAlgo>,
 }
 fn cases() -> LiveCases {
-    serde_json::from_str(include_str!("../../go/e2e/testdata/live-cases.json")).unwrap()
+    serde_json::from_str(include_str!("../../e2e/live-cases.json")).unwrap()
 }
 
 #[derive(Deserialize)]

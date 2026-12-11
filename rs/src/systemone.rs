@@ -278,7 +278,7 @@ mod tests {
     #[test]
     fn response_vectors() {
         let fixture: Value =
-            serde_json::from_str(include_str!("../test-fixtures/systemone-responses.json"))
+            serde_json::from_str(include_str!("../../test-fixtures/systemone-responses.json"))
                 .unwrap();
         for value in fixture["valid"].as_array().unwrap() {
             let response = decode_response(&serde_json::to_vec(value).unwrap()).unwrap();

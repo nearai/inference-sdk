@@ -1,7 +1,6 @@
 """Vectors generated independently with cryptography and libsodium."""
 
 import json
-from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -24,9 +23,9 @@ from nearai_inference_sdk.core.e2ee_chat import (
 from nearai_inference_sdk.types.e2ee import E2eeModelKey
 from nearai_inference_sdk.utils.errors import VerificationError
 
-VECTORS = json.loads(
-    (Path(__file__).resolve().parents[2] / 'rs/test-fixtures/e2ee-v3.json').read_text()
-)['vectors']
+from .support.paths import SHARED_FIXTURES
+
+VECTORS = json.loads((SHARED_FIXTURES / 'e2ee-v3.json').read_text())['vectors']
 
 
 @pytest.mark.parametrize('vector', VECTORS, ids=lambda v: v['signing_algo'])

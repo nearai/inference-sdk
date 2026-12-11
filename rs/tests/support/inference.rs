@@ -315,7 +315,7 @@ impl Respond for Fixture {
                     .clone()
                     .unwrap_or_else(|| {
                         let v: Value = serde_json::from_str(include_str!(
-                            "../../test-fixtures/systemone-responses.json"
+                            "../../../test-fixtures/systemone-responses.json"
                         ))
                         .unwrap();
                         format!(" \n{} \n", v["valid"][0])

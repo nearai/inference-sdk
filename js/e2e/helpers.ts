@@ -14,10 +14,7 @@ export const cases: {
   receipts: ReceiptMode[];
   systemone: ('ed25519' | 'ecdsa')[];
 } = JSON.parse(
-  readFileSync(
-    new URL('../../go/e2e/testdata/live-cases.json', import.meta.url),
-    'utf8',
-  ),
+  readFileSync(new URL('../../e2e/live-cases.json', import.meta.url), 'utf8'),
 );
 
 export function sameSigner(

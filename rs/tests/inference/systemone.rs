@@ -127,7 +127,7 @@ async fn systemone_compressed_responses() {
                 systemone_tamper: mode == "tamper",
                 systemone_body: (mode == "padded").then(|| {
                     let fixture: Value = serde_json::from_str(include_str!(
-                        "../../test-fixtures/systemone-responses.json"
+                        "../../../test-fixtures/systemone-responses.json"
                     ))
                     .unwrap();
                     format!("{}{}", fixture["valid"][0], " ".repeat(4096))
@@ -294,8 +294,10 @@ fn systemone_transport_failure_does_not_suggest_replay() {
 
 #[tokio::test]
 async fn systemone_errors_do_not_retry_or_cache_unusable_responses() {
-    let mut vectors: Value =
-        serde_json::from_str(include_str!("../../test-fixtures/systemone-responses.json")).unwrap();
+    let mut vectors: Value = serde_json::from_str(include_str!(
+        "../../../test-fixtures/systemone-responses.json"
+    ))
+    .unwrap();
     let mut wrong_type = vectors["valid"][0].take();
     wrong_type["answers"] = json!({"__proto__": wrong_type["answers"]["choice"].take()});
     for fixture in [
