@@ -23,9 +23,9 @@ pub(super) async fn verify_chat(
         e2ee_version,
         signing_algo,
         ohttp,
+        max_retries: 2,
         ..Default::default()
-    })?
-    .with_max_retries(2);
+    })?;
 
     let verified = client.verify(&model.id).await?;
     assert!(matches!(

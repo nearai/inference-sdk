@@ -12,9 +12,9 @@ pub(super) async fn verify_systemone(model: &str, algo: SigningAlgo) -> Result<(
         api_key: Some(super::required_env("NEARAI_API_KEY")?),
         base_url: super::required_env("NEARAI_BASE_URL")?,
         signing_algo: algo,
+        max_retries: 2,
         ..Default::default()
-    })?
-    .with_max_retries(2);
+    })?;
 
     let request = systemone_request(model);
 

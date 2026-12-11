@@ -94,6 +94,8 @@ pub struct InferenceClientOptions {
     pub api_key: Option<String>,
     pub base_url: String,
     pub headers: HeaderMap,
+    /// Maximum extra attempts for an inference request. Defaults to zero.
+    pub max_retries: u32,
     pub e2ee: bool,
     pub e2ee_version: E2eeVersion,
     /// Select process-scoped model keys for model E2EE v4 through the Gateway.
@@ -121,6 +123,7 @@ impl Default for InferenceClientOptions {
             api_key: None,
             base_url: DEFAULT_NEAR_AI_CLOUD_BASE_URL.into(),
             headers: HeaderMap::new(),
+            max_retries: 0,
             e2ee: false,
             e2ee_version: E2eeVersion::default(),
             model_key_mode: None,
@@ -400,7 +403,7 @@ impl InferenceClient {
             options.headers.remove("api-key");
         }
         Ok(Self {
-            max_retries: 0,
+            max_retries: options.max_retries,
             inner: Arc::new(Inner {
                 options,
                 direct,

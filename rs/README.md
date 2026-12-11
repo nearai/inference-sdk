@@ -64,18 +64,6 @@ Use deployment and image provenance policies to restrict accepted deployments.
 For models without model attestation, use Gateway-only verification with E2EE
 disabled and no model attestation policy or deployment checks configured.
 
-## Inference retries
-
-The default is zero extra attempts. Use `with_max_retries` to set the limit on a client or an individual call. The returned client shares verified sessions and receipts.
-
-```rust
-let client = InferenceClient::with_options(InferenceClientOptions {
-    api_key: Some(api_key),
-    ..Default::default()
-})?.with_max_retries(2);
-let completion = client.with_max_retries(0).create_chat_completion(request).await?;
-```
-
 ## Documentation
 
 - [Verification guide](./docs/verification-guide.md): streaming, official SDK integration,

@@ -63,23 +63,6 @@ Use deployment and image provenance policies to restrict accepted deployments.
 For models without model attestation, use Gateway-only verification with E2EE
 disabled and no model attestation policy or deployment checks configured.
 
-## Inference retries
-
-The default is zero extra attempts. Set `maxRetries` on the client, then override it on an individual call if needed.
-
-The native client methods apply `timeout` to each attempt. A timeout while waiting for response headers
-can trigger a retry. Once Chat, Responses or Messages returns headers, a timeout
-while reading the body ends the call. The caller’s `AbortSignal` cancels both an
-active attempt and a pending retry.
-
-```ts
-const client = new InferenceClient({ apiKey, maxRetries: 2 });
-const completion = await client.chat.completions.create(
-  { model, messages: [{ role: 'user', content: 'Hello!' }] },
-  { maxRetries: 0 },
-);
-```
-
 ## Documentation
 
 - [Verification guide](./docs/verification-guide.md): streaming, official SDK integration,
