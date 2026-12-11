@@ -10,6 +10,27 @@ import (
 	"github.com/nearai/inference-sdk/go/typesafe"
 )
 
+// Deprecated: Use [typesafe.SystemOneContent] instead.
+type SystemOneContent = typesafe.SystemOneContent
+
+// Deprecated: Use [typesafe.SystemOneQuestion] instead.
+type SystemOneQuestion = typesafe.SystemOneQuestion
+
+// Deprecated: Use [typesafe.SystemOneImageAsset] instead.
+type SystemOneImageAsset = typesafe.SystemOneImageAsset
+
+// Deprecated: Use [typesafe.SystemOneBoxCoordinates] instead.
+type SystemOneBoxCoordinates = typesafe.SystemOneBoxCoordinates
+
+// Deprecated: Use [typesafe.SystemOneAnswer] instead.
+type SystemOneAnswer = typesafe.SystemOneAnswer
+
+// Deprecated: Use [typesafe.SystemOneUsage] instead.
+type SystemOneUsage = typesafe.SystemOneUsage
+
+// Deprecated: Use [typesafe.SystemOneResponse] instead.
+type SystemOneResponse = typesafe.SystemOneResponse
+
 // Deprecated: Use [typesafe.SystemOneParams] instead.
 type SystemOneRequest = typesafe.SystemOneParams
 

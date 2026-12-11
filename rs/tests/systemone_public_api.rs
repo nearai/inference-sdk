@@ -125,3 +125,47 @@ fn external_callers_can_read_every_answer_payload() {
     );
     assert_eq!(*confidence, Some(0.82));
 }
+
+#[test]
+#[allow(deprecated)]
+fn legacy_root_types_construct_requests_and_read_answers() {
+    use nearai_inference_sdk::{
+        SystemOneAnswer, SystemOneBoxCoordinates, SystemOneContent, SystemOneImageAsset,
+        SystemOneImageAssetType, SystemOneImageFormat, SystemOneQuestion::Box as BoxQuestion,
+        SystemOneRequest, SystemOneResponse, SystemOneResult, SystemOneUsage,
+    };
+
+    let request = SystemOneRequest {
+        model: "vision".into(),
+        state: SystemOneContent::Text("<photo>".into()),
+        questions: BTreeMap::from([(
+            "region".into(),
+            BoxQuestion {
+                instructions: "Locate the object".into(),
+            },
+        )]),
+        assets: Some(BTreeMap::from([(
+            "<photo>".into(),
+            SystemOneImageAsset {
+                asset_type: Some(SystemOneImageAssetType::Image),
+                format: SystemOneImageFormat::Png,
+                data_base64: "AA==".into(),
+            },
+        )])),
+    };
+    let response: SystemOneResponse = serde_json::from_value(json!({
+        "model": request.model,
+        "answers": {"region": {"type": "box", "box": {"top": 0.1, "left": 0.2, "bottom": 0.8, "right": 0.9}}},
+        "usage": {"input_tokens": 1, "output_tokens": 1}
+    })).unwrap();
+    let result = SystemOneResult {
+        data: response,
+        decision_id: "decision".into(),
+    };
+    let _: &SystemOneUsage = &result.data.usage;
+    let SystemOneAnswer::Box { bounds, .. } = &result.data.answers["region"] else {
+        panic!("expected box");
+    };
+    let bounds: &SystemOneBoxCoordinates = bounds;
+    assert_eq!(bounds.left, 0.2);
+}

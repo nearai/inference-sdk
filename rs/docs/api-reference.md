@@ -91,7 +91,7 @@ System One uses nonstreaming JSON with E2EE and OHTTP disabled. Each named
 object or array). Use `assets` for images and `system_one_with_headers` for per-call headers.
 [Request and answer types](../src/systemone.rs) · [System One example](../../examples/example-rs/src/gateway/systemone.rs)
 
-The deprecated `SystemOneRequest` and `SystemOneResult` names are also exported from the SDK root.
+The crate root also exports the legacy System One type names.
 
 ## Client options
 

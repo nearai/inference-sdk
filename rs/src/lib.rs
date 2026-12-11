@@ -82,6 +82,13 @@ pub use inference::{
 pub use ohttp::{create_ohttp_client, verify_ohttp_key_config, OhttpClient};
 
 mod systemone;
+/// Deprecated root imports. Use [`typesafe`] for new System One calls.
+#[deprecated(note = "use the typesafe module for new System One calls")]
+pub use systemone::{
+    SystemOneAnswer, SystemOneBoxCoordinates, SystemOneContent, SystemOneImageAsset,
+    SystemOneImageAssetType, SystemOneImageFormat, SystemOneQuestion, SystemOneResponse,
+    SystemOneUsage,
+};
 #[allow(deprecated)]
 pub use systemone::{SystemOneRequest, SystemOneResult};
 
