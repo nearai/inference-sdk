@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { ethers } from 'ethers';
-import nacl from 'tweetnacl';
+import vectors from '../../test-fixtures/response-signatures.json';
 import type { CompletionSignature } from '../src';
 import {
   verifyGatewayAttestation,
@@ -17,8 +17,8 @@ import {
   tlsFingerprint,
 } from './fixtures';
 
-const requestBody = Buffer.from('{"model":"canonical-model"}');
-const responseBody = Buffer.from('data: hello\n\n');
+const requestBody = Buffer.from(vectors.request);
+const responseBody = Buffer.from(vectors.response);
 type ModelSignedTextParams = {
   model: string;
   request: Uint8Array;
@@ -35,10 +35,6 @@ function modelSignedText({
   response,
 }: ModelSignedTextParams): string {
   return `${model}:${hashBytes(request)}:${hashBytes(response)}`;
-}
-
-function gatewaySignedText(request: Uint8Array, response: Uint8Array): string {
-  return `${hashBytes(request)}:${hashBytes(response)}`;
 }
 
 function gatewayQuoteForSigner(signingAddress: string) {
@@ -185,67 +181,58 @@ describe('response signature verification', () => {
     },
   );
 
-  describe.each(['ed25519', 'ecdsa'] as const)('%s', (signingAlgo) => {
-    describe.each(['provider_tee', 'gateway'] as const)('%s', (kind) => {
+  describe.each(vectors.signatures as CompletionSignature[])(
+    '$kind/$signer.signingAlgo',
+    (vector) => {
+      const {
+        kind,
+        signer: { signingAlgo, signingAddress },
+      } = vector;
       test.each([
         { change: 'none', code: undefined },
+        { change: 'equivalent hex', code: undefined },
         { change: 'request bytes', code: 'signature.payload_mismatch' },
         { change: 'response bytes', code: 'signature.payload_mismatch' },
         { change: 'signature bytes', code: 'signature.invalid' },
+        { change: 'malformed hex', code: 'signature.format_invalid' },
+        { change: 'short signature', code: 'signature.format_invalid' },
+        { change: 'signed text', code: 'signature.payload_mismatch' },
+        { change: 'algorithm', code: 'signature.signer_mismatch' },
         { change: 'signer', code: 'signature.signer_mismatch' },
         { change: 'kind', code: 'signature.kind_mismatch' },
       ])(
         'binds exact bytes, signer and kind: change=$change',
         async ({ change, code }) => {
-          const wallet = new ethers.Wallet(
-            '0x0123456789012345678901234567890123456789012345678901234567890123',
-          );
-          const keyPair = nacl.sign.keyPair.fromSeed(Buffer.alloc(32, 7));
-          const signingAddress =
-            signingAlgo === 'ecdsa'
-              ? wallet.address
-              : Buffer.from(keyPair.publicKey).toString('hex');
-          const signedText =
-            kind === 'provider_tee'
-              ? modelSignedText({
-                  model: 'canonical-model',
-                  request: requestBody,
-                  response: responseBody,
-                })
-              : gatewaySignedText(requestBody, responseBody);
-          const signatureHex =
-            signingAlgo === 'ecdsa'
-              ? await wallet.signMessage(signedText)
-              : Buffer.from(
-                  nacl.sign.detached(
-                    Buffer.from(signedText),
-                    keyPair.secretKey,
-                  ),
-                ).toString('hex');
-          const signature: CompletionSignature = {
-            kind,
-            signedText,
-            signature:
-              kind === 'provider_tee'
-                ? signatureHex.replace(/^0x/, '')
-                : signatureHex,
-            signer: {
-              signingAlgo,
-              signingAddress: `0X${signingAddress.replace(/^0x/i, '').toUpperCase()}`,
-            },
-          };
-          // Signature and evidence use equivalent, differently spelled signer bytes.
+          const signature =
+            change === 'equivalent hex'
+              ? {
+                  ...vector,
+                  signer: {
+                    signingAlgo,
+                    signingAddress: `0X${signingAddress.replace(/^0x/i, '').toUpperCase()}`,
+                  },
+                  signature: `0X${vector.signature.toUpperCase()}`,
+                }
+              : vector;
           const attestedSigningAddress =
-            change === 'signer'
-              ? '11'.repeat(signingAlgo === 'ecdsa' ? 20 : 32)
-              : signingAddress;
+            change === 'algorithm'
+              ? '11'.repeat(signingAlgo === 'ecdsa' ? 32 : 20)
+              : change === 'signer'
+                ? '11'.repeat(signingAlgo === 'ecdsa' ? 20 : 32)
+                : signingAddress;
+          const attestedAlgo =
+            change === 'algorithm'
+              ? signingAlgo === 'ed25519'
+                ? 'ecdsa'
+                : 'ed25519'
+              : signingAlgo;
           const modelAttestation = await verifiedModelAttestation(
             attestedSigningAddress,
-            signingAlgo,
+            attestedAlgo,
           );
           const gatewayAttestation = await verifiedGatewayAttestation(
             attestedSigningAddress,
-            signingAlgo,
+            attestedAlgo,
           );
           let request = requestBody;
           let response = responseBody;
@@ -254,9 +241,12 @@ describe('response signature verification', () => {
           if (change === 'response bytes')
             response = Buffer.concat([response, Buffer.from(' ')]);
           const alteredSignature = { ...signature };
+          if (change === 'signed text') alteredSignature.signedText += 'x';
+          if (change === 'malformed hex') alteredSignature.signature = 'gg';
+          if (change === 'short signature') alteredSignature.signature = '00';
           if (change === 'signature bytes') {
             const bytes = Buffer.from(
-              signature.signature.replace(/^0x/, ''),
+              signature.signature.replace(/^0x/i, ''),
               'hex',
             );
             bytes[0] ^= 1;
@@ -298,6 +288,6 @@ describe('response signature verification', () => {
             );
         },
       );
-    });
-  });
+    },
+  );
 });

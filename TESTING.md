@@ -20,6 +20,23 @@ and [legacy System One response](test-fixtures/systemone-legacy.json).
 Direct covers a plaintext Chat with a verified receipt and rejection before
 sending when attestation fails. Runtime-specific unit tests live with their SDK.
 
+## Unit tests
+
+The four SDKs run the same protocol inputs through their own implementations.
+Use the fixtures below when adding a case that applies to all languages.
+
+| Behavior | Common input |
+| --- | --- |
+| SSE record boundaries, UTF-8 and event fields | [SSE records](test-fixtures/sse-records.json) |
+| Verification of exact request and response bytes for both receipt kinds and signing algorithms | [Response signatures](test-fixtures/response-signatures.json) |
+| Encryption, decryption and field binding | [E2EE v3](rs/test-fixtures/e2ee-v3.json) and [E2EE v4](test-fixtures/e2ee-v4.json) |
+| Model key binding with and without TLS | [Ephemeral model keys](test-fixtures/ephemeral-model-key.json) |
+| Deployment and image provenance | [Deployment](test-fixtures/compose-manager/deployment.json) and [signed bundles](test-fixtures/provenance) |
+
+JavaScript unit tests live in `js/test/`, Python tests in `py/tests/`, and Go
+tests next to the package under test. Rust tests private helpers in their own
+modules and public APIs in `rs/tests/`.
+
 ## Inference retries
 
 The [shared cases](test-fixtures/inference-retry.json) define the endpoints, retry

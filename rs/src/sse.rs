@@ -207,26 +207,35 @@ impl SseStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[derive(serde::Deserialize)]
+    struct Case {
+        name: String,
+        wire: String,
+        data: String,
+        event: Option<String>,
+    }
+    fn cases() -> Vec<Case> {
+        serde_json::from_str(include_str!("../../test-fixtures/sse-records.json")).unwrap()
+    }
     #[test]
-    fn every_split_preserves_records_and_utf8() {
-        let records = [
-            "data: 🌍\r\n\r\n",
-            ": heartbeat\r\r",
-            "data: [DONE]\n\n",
-            ": tail",
-        ];
-        let input = records.concat().into_bytes();
+    fn every_byte_split_preserves_sse_records_and_utf8() {
+        let cases = cases();
+        let records: Vec<_> = cases.iter().map(|c| c.wire.as_bytes()).collect();
+        let input = records.concat();
         for split in 0..=input.len() {
             let mut decoder = SseDecoder::default();
             let mut got = decoder.push(&input[..split], false);
             got.extend(decoder.push(&input[split..], true));
-            assert_eq!(
-                got,
-                records
-                    .iter()
-                    .map(|r| r.as_bytes().to_vec())
-                    .collect::<Vec<_>>()
-            );
+            assert_eq!(got, records, "split {split}");
+        }
+    }
+    #[test]
+    fn sse_fields() {
+        for case in cases() {
+            let mut first = true;
+            let record = SseRecord::parse(case.wire.as_bytes(), &mut first).unwrap();
+            assert_eq!(record.data, case.data, "{}", case.name);
+            assert_eq!(record.event, case.event.as_deref(), "{}", case.name);
         }
     }
     #[test]

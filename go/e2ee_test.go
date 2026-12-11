@@ -102,7 +102,7 @@ func TestE2EEV3RichContentParts(t *testing.T) {
 }
 
 func TestE2EEV3Vectors(t *testing.T) {
-	raw, err := os.ReadFile("testdata/e2ee-v3.json")
+	raw, err := os.ReadFile("../rs/test-fixtures/e2ee-v3.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,8 +133,8 @@ func TestE2EEV3Vectors(t *testing.T) {
 				secret[31] |= 64
 			}
 			key := e2eeKey{v.Algo, v.ModelPublic, secret}
-			aad, err := requestAAD(v.Algo, v.ReplyPublic)
-			aad = fieldAAD(aad, v.Field)
+			replyAAD, err := requestAAD(v.Algo, v.ReplyPublic)
+			aad := fieldAAD(replyAAD, v.Field)
 			if err != nil || hex.EncodeToString(aad) != v.AAD {
 				t.Fatalf("AAD: %v", err)
 			}
@@ -160,7 +160,7 @@ func TestE2EEV3Vectors(t *testing.T) {
 			wrongKey, _ := requestAAD(v.Algo, v.ModelPublic)
 			wrongSuite := append([]byte(nil), aad...)
 			wrongSuite[22] = 255
-			for _, wrong := range [][]byte{nil, wrongKey, wrongSuite} {
+			for _, wrong := range [][]byte{nil, fieldAAD(wrongKey, v.Field), fieldAAD(replyAAD, "tool_choice.function.name"), wrongSuite} {
 				if _, err = decryptTextWithAAD(v.Ciphertext, key, wrong); err == nil {
 					t.Fatal("accepted wrong AAD")
 				}
