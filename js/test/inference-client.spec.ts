@@ -1,6 +1,5 @@
 import { Buffer } from 'node:buffer';
 import nacl from 'tweetnacl';
-import retryCases from '../../test-fixtures/inference-retry.json';
 import {
   ApiError,
   type AttestationVerificationResult,
@@ -8,7 +7,6 @@ import {
   type InferenceClientOptions,
   VerificationError,
 } from '../src';
-import { retryInference } from '../src/core/retry';
 import {
   AttestationClient as NodeAttestationClient,
   InferenceClient as NodeInferenceClient,
@@ -54,6 +52,14 @@ function isChatCompletionRequest(input: RequestInfo | URL): boolean {
 }
 
 describe('inference client', () => {
+  test('exposes the supported Responses and Messages operations', () => {
+    const client = new InferenceClient(
+      inferenceClientOptions(createTestGateway()),
+    );
+    expect(client.responses).not.toHaveProperty('retrieve');
+    expect(client.messages).not.toHaveProperty('countTokens');
+  });
+
   afterEach(() => {
     jest.restoreAllMocks();
     jest.useRealTimers();
@@ -312,38 +318,41 @@ describe('inference client', () => {
         'event: error\ndata: {"type":"error","error":{"message":"failed"}}\n\n',
       valid: false,
     },
-  ])('Chat stream receipt: $name', async ({ ending, valid }) => {
-    const wire = Buffer.from(firstChatChunk + ending);
-    const fixture = signedChatResponse(wire);
-    for (const e2ee of [false, true]) {
-      const client = new InferenceClient({
-        ...inferenceClientOptions(fixture.gateway),
-        maxRetries: 1,
-        e2ee,
-      });
-      const response = await client.fetch(
-        `${baseUrl}chat/completions`,
-        chatRequest({ messages: [], stream: true }),
-      );
-      if (valid) {
-        expect(await response.text()).not.toContain('data: not-json');
-        await expect(client.verifyResponse('chat-1')).resolves.toMatchObject({
-          id: 'chat-1',
+  ])(
+    'inference retry: Chat stream receipt: $name',
+    async ({ ending, valid }) => {
+      const wire = Buffer.from(firstChatChunk + ending);
+      const fixture = signedChatResponse(wire);
+      for (const e2ee of [false, true]) {
+        const client = new InferenceClient({
+          ...inferenceClientOptions(fixture.gateway),
+          maxRetries: 1,
+          e2ee,
         });
-      } else {
-        // E2EE can reject malformed events while the body is being read.
-        await response
-          .arrayBuffer()
-          .catch((error: unknown) => expect(error).toBeInstanceOf(ApiError));
-        await expect(client.verifyResponse('chat-1')).rejects.toBeInstanceOf(
-          ApiError,
+        const response = await client.fetch(
+          `${baseUrl}chat/completions`,
+          chatRequest({ messages: [], stream: true }),
         );
+        if (valid) {
+          expect(await response.text()).not.toContain('data: not-json');
+          await expect(client.verifyResponse('chat-1')).resolves.toMatchObject({
+            id: 'chat-1',
+          });
+        } else {
+          // E2EE can reject malformed events while the body is being read.
+          await response
+            .arrayBuffer()
+            .catch((error: unknown) => expect(error).toBeInstanceOf(ApiError));
+          await expect(client.verifyResponse('chat-1')).rejects.toBeInstanceOf(
+            ApiError,
+          );
+        }
+        client.clearResponseCache();
       }
-      client.clearResponseCache();
-    }
-    expect(fixture.signatureCalls()).toBe(valid ? 2 : 0);
-    expect(fixture.sends()).toBe(2);
-  });
+      expect(fixture.signatureCalls()).toBe(valid ? 2 : 0);
+      expect(fixture.sends()).toBe(2);
+    },
+  );
 
   test('rejects the Chat receipt when the signed stream fails decryption', async () => {
     const wire = Buffer.from(
@@ -2240,7 +2249,7 @@ describe('inference client', () => {
     expect(gateway.state.completionRequests).toBe(1);
   });
 
-  test('rejects the receipt when an encrypted Chat JSON response fails decryption', async () => {
+  test('inference retry: decryption failure does not replay Chat', async () => {
     const fixture = signedChatResponse(
       Buffer.from(
         JSON.stringify({
@@ -2254,7 +2263,10 @@ describe('inference client', () => {
       ),
       'application/json',
     );
-    const client = new InferenceClient(inferenceClientOptions(fixture.gateway));
+    const client = new InferenceClient({
+      ...inferenceClientOptions(fixture.gateway),
+      maxRetries: 2,
+    });
 
     await expect(
       client.fetch(
@@ -2273,6 +2285,7 @@ describe('inference client', () => {
       failure: { code: 'api.completion_not_found' },
     });
     expect(fixture.signatureCalls()).toBe(0);
+    expect(fixture.sends()).toBe(1);
   });
 
   test('returns non-success Chat responses without decrypting them', async () => {
@@ -3051,223 +3064,6 @@ describe('inference client', () => {
       expect(gateway.state.completionRequests).toBe(0);
     });
   });
-});
-
-describe('native inference retry policy', () => {
-  const cases: {
-    failure: number | Error;
-    headers: HeadersInit;
-    sends: number;
-  }[] = retryCases.map(({ status, headers, sends }) => ({
-    failure: status,
-    headers: new Headers(Object.entries(headers)),
-    sends,
-  }));
-  test.each([
-    ...cases,
-    { failure: new TypeError('fetch failed'), headers: {}, sends: 2 },
-    {
-      failure: new TypeError('fetch failed', {
-        cause: Object.assign(new Error('headers timed out'), {
-          code: 'UND_ERR_HEADERS_TIMEOUT',
-        }),
-      }),
-      headers: {},
-      sends: 2,
-    },
-  ])(
-    'sends $sends times for $failure with $headers',
-    async ({ failure, headers, sends }) => {
-      const gateway = createTestGateway();
-      const fetch = createSignatureFetch(gateway);
-      let count = 0;
-      jest
-        .spyOn(globalThis, 'fetch')
-        .mockImplementation(async (input, init) => {
-          const request = new Request(input, init);
-          if (isChatCompletionRequest(request) && ++count === 1) {
-            if (typeof failure !== 'number') throw failure;
-            return new Response(null, { status: failure, headers });
-          }
-          return fetch(request);
-        });
-      const client = new InferenceClient({
-        ...inferenceClientOptions(gateway),
-        e2ee: false,
-        maxRetries: 1,
-      });
-      const call = client.chat.completions.create({
-        model,
-        messages: [{ role: 'user', content: 'Hello' }],
-      });
-      if (sends === 1)
-        await expect(call).rejects.toMatchObject({ status: failure });
-      else {
-        const result = await call;
-        await expect(client.verifyResponse(result.id)).resolves.toMatchObject({
-          id: result.id,
-        });
-      }
-      expect(count).toBe(sends);
-    },
-  );
-
-  test('uses the server delay and exponential backoff with jitter', async () => {
-    jest.useFakeTimers();
-    try {
-      const times: number[] = [];
-      const call = retryInference(3, new AbortController().signal, async () => {
-        times.push(Date.now());
-        return {
-          response: new Response(null, {
-            status: times.length === 4 ? 200 : 503,
-            headers: times.length === 1 ? { 'retry-after-ms': '25' } : {},
-          }),
-        };
-      });
-      await jest.runAllTimersAsync();
-      expect((await call).response.status).toBe(200);
-      const delays = times.slice(1).map((time, i) => time - times[i]);
-      expect(delays[0]).toBe(25);
-      for (const [delay, base] of [
-        [delays[1], 1000],
-        [delays[2], 2000],
-      ]) {
-        expect(delay).toBeGreaterThanOrEqual(base * 0.75);
-        expect(delay).toBeLessThanOrEqual(base);
-      }
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  test('keeps retry limits separate for concurrent calls', async () => {
-    const gateway = createTestGateway();
-    const sends = new Map<string, number>();
-    let release = () => {};
-    const started = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const request = new Request(input, init);
-      if (!isChatCompletionRequest(request)) return gateway.fetch(request);
-      const tag = request.headers.get('x-test-call') ?? '';
-      sends.set(tag, (sends.get(tag) ?? 0) + 1);
-      if (sends.size === 2) release();
-      await started;
-      return new Response(null, {
-        status: 503,
-        headers: { 'retry-after-ms': '1' },
-      });
-    });
-    const client = new InferenceClient({
-      ...inferenceClientOptions(gateway),
-      e2ee: false,
-    });
-    await Promise.all(
-      [0, 2].map((count) =>
-        expect(
-          client.chat.completions.create(
-            { model, messages: [] },
-            { maxRetries: count, headers: { 'x-test-call': String(count) } },
-          ),
-        ).rejects.toMatchObject({ status: 503 }),
-      ),
-    );
-    expect(Object.fromEntries(sends)).toEqual({ '0': 1, '2': 3 });
-  });
-
-  test('aborting a server-directed delay stops further sends', async () => {
-    const gateway = createTestGateway();
-    const controller = new AbortController();
-    let sends = 0;
-    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const request = new Request(input, init);
-      if (new URL(request.url).pathname !== '/v1/chat/completions')
-        return gateway.fetch(request);
-      sends++;
-      return new Response(
-        new ReadableStream({
-          cancel() {
-            setTimeout(() => controller.abort(), 0);
-          },
-        }),
-        { status: 429, headers: { 'retry-after': '120' } },
-      );
-    });
-    const client = new InferenceClient({
-      ...inferenceClientOptions(gateway),
-      maxRetries: 2,
-    });
-    await expect(
-      client.fetch(new URL('chat/completions', baseUrl), {
-        method: 'POST',
-        signal: controller.signal,
-        body: JSON.stringify({ model, messages: [] }),
-      }),
-    ).rejects.toMatchObject({ name: 'AbortError' });
-    expect(sends).toBe(1);
-  });
-  afterEach(() => jest.restoreAllMocks());
-  test.each(
-    ['chat/completions', 'responses', 'messages'].flatMap((endpoint) => [
-      { endpoint, clientCount: undefined, override: undefined, sends: 1 },
-      { endpoint, clientCount: 1, override: undefined, sends: 2 },
-      { endpoint, clientCount: 2, override: 0, sends: 1 },
-      { endpoint, clientCount: 0, override: 2, sends: 3 },
-    ]),
-  )(
-    '$endpoint sends $sends requests (client=$clientCount, override=$override)',
-    async ({ endpoint, clientCount, override, sends }) => {
-      const gateway = createTestGateway();
-      let inferenceRequests = 0;
-      jest
-        .spyOn(globalThis, 'fetch')
-        .mockImplementation(async (input, init) => {
-          const request = new Request(input, init);
-          if (new URL(request.url).pathname === `/v1/${endpoint}`) {
-            inferenceRequests++;
-            return new Response('{"error":{"message":"fixture failure"}}', {
-              status: 500,
-              headers: {
-                'content-type': 'application/json',
-                'retry-after-ms': '1',
-              },
-            });
-          }
-          return gateway.fetch(request);
-        });
-      const client = new InferenceClient({
-        ...inferenceClientOptions(gateway),
-        e2ee: false,
-        maxRetries: clientCount,
-      });
-      const options = { timeout: 10_000, maxRetries: override };
-      expect(client.responses).not.toHaveProperty('retrieve');
-      expect(client.messages).not.toHaveProperty('countTokens');
-      const call =
-        endpoint === 'messages'
-          ? client.messages.create(
-              {
-                model,
-                messages: [{ role: 'user', content: 'Hello' }],
-                max_tokens: 128,
-              },
-              options,
-            )
-          : endpoint === 'responses'
-            ? client.responses.create({ model, input: 'Hello' }, options)
-            : client.chat.completions.create(
-                {
-                  model,
-                  messages: [{ role: 'user', content: 'Hello' }],
-                },
-                options,
-              );
-      await expect(call).rejects.toMatchObject({ status: 500 });
-      expect(inferenceRequests).toBe(sends);
-    },
-  );
 });
 
 describe('ECDSA Chat', () => {

@@ -393,22 +393,20 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                     'expected': 'field-level E2EE disabled for Responses and Messages',
                 },
             )
-        parsed = await decode_chat_request(request)
         return await retry_inference(
             self._max_retries.get(),
-            lambda: self._send_completion(
-                request, parsed, messages, responses, generation
-            ),
+            lambda: self._send_completion(request, messages, responses, generation),
         )
 
     async def _send_completion(
         self,
         request: httpx.Request,
-        parsed: dict[str, Any],
         messages: bool,
         responses: bool,
         generation: int,
     ) -> httpx.Response:
+        # E2EE v3 transforms the parsed fields in place. Start each attempt from the buffered plaintext.
+        parsed = await decode_chat_request(request)
         body = request.content
         headers = self._request_headers(request.headers)
         if messages:

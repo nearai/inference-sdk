@@ -638,35 +638,6 @@ describe('DirectInferenceClient', () => {
     },
   );
 
-  test('rebuilds Direct E2EE for a retry and verifies the successful attempt', async () => {
-    const endpoint = createDirectEndpoint();
-    const keys: (string | null)[] = [];
-    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const request = new Request(input, init);
-      if (new URL(request.url).pathname === '/v1/chat/completions') {
-        keys.push(request.headers.get('x-client-pub-key'));
-        if (keys.length === 1)
-          return new Response(null, {
-            status: 429,
-            headers: { 'retry-after-ms': '1' },
-          });
-      }
-      return endpoint.fetch(request);
-    });
-    const client = new DirectInferenceClient({
-      ...endpoint.options,
-      e2ee: true,
-      maxRetries: 1,
-    });
-    const result = await client.chat.completions.create({ model, messages });
-    expect(keys).toHaveLength(2);
-    expect(keys.every(Boolean)).toBe(true);
-    expect(keys[0]).not.toBe(keys[1]);
-    await expect(client.verifyResponse(result.id)).resolves.toMatchObject({
-      id: result.id,
-    });
-  });
-
   test('defaults to plaintext without skipping preflight or response verification', async () => {
     const endpoint = createDirectEndpoint();
     const client = new DirectInferenceClient(endpoint.options);

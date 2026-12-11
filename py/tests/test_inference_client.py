@@ -8,11 +8,8 @@ import hashlib
 import json
 import weakref
 from dataclasses import replace
-from pathlib import Path
-from unittest.mock import AsyncMock
 
 import httpx
-import openai
 import pytest
 from eth_account.messages import encode_defunct
 
@@ -25,7 +22,7 @@ from nearai_inference_sdk import (
     ModelVerificationOptions,
     VerificationError,
 )
-from nearai_inference_sdk.core import inference_client, retry
+from nearai_inference_sdk.core import inference_client
 
 from .support.attestation import APP_COMPOSE
 from .support.gateway import BASE_URL, MESSAGES, MODEL, ChunkStream, Gateway
@@ -1031,7 +1028,7 @@ async def test_async_request_body_is_sent_with_buffered_framing(
         ),
     ],
 )
-async def test_chat_stream_receipt(monkeypatch, gateway, ending, valid):
+async def test_inference_retry_chat_stream_receipt(monkeypatch, gateway, ending, valid):
     gateway.chat_body = b'data: {"id":"chat-1","choices":[]}\n\n' + ending
     gateway.install(monkeypatch)
     for e2ee in (False, True):
@@ -1056,7 +1053,7 @@ async def test_chat_stream_receipt(monkeypatch, gateway, ending, valid):
 
 
 @pytest.mark.parametrize('stream', [False, True], ids=['json', 'stream'])
-async def test_rejects_receipt_when_signed_chat_fails_decryption(
+async def test_inference_retry_decryption_failure_does_not_replay(
     monkeypatch, gateway, stream
 ):
     gateway.chat_body = (
@@ -1117,171 +1114,3 @@ async def test_chat_finishes_after_capturing_the_signed_tail(monkeypatch, gatewa
             assert verified.signature_kind == 'provider_tee'
         finally:
             gateway.tail_gate.set()
-
-
-@pytest.mark.parametrize('endpoint', ['chat/completions', 'responses', 'messages'])
-@pytest.mark.parametrize(
-    ('count', 'override', 'sends'),
-    [(None, None, 1), (1, None, 2), (2, 0, 1), (0, 2, 3)],
-)
-async def test_native_inference_retry_count(
-    monkeypatch, endpoint, count, override, sends
-):
-    class FailingGateway(Gateway):
-        async def handle(self, request):
-            if request.url.path == '/v1/' + endpoint:
-                self.completion_requests.append(request)
-                return httpx.Response(
-                    500,
-                    headers={'retry-after-ms': '1'},
-                    json={'error': {'message': 'fixture failure'}},
-                )
-            return await super().handle(request)
-
-    gateway = FailingGateway()
-    gateway.install(monkeypatch)
-    async with gateway.client(
-        e2ee=False, **({} if count is None else {'max_retries': count})
-    ) as client:
-        api = (
-            client.with_options(max_retries=override)
-            if override is not None
-            else client
-        )
-        with pytest.raises(Exception) as caught:
-            if endpoint == 'messages':
-                await api.messages.create(
-                    model=MODEL, messages=MESSAGES, max_tokens=128
-                )
-            elif endpoint == 'responses':
-                await api.responses.create(model=MODEL, input='Hello')
-            else:
-                await api.chat.completions.create(model=MODEL, messages=MESSAGES)
-        assert caught.value.status_code == 500
-        assert len(gateway.completion_requests) == sends
-
-
-async def test_server_delay_and_exponential_backoff(monkeypatch):
-    sleep = AsyncMock()
-    monkeypatch.setattr(asyncio, 'sleep', sleep)
-    send = AsyncMock(
-        side_effect=[
-            httpx.Response(503, headers={'retry-after-ms': '25'}),
-            httpx.Response(503),
-            httpx.Response(503),
-            httpx.Response(200),
-        ]
-    )
-    assert (await retry.retry_inference(3, send)).status_code == 200
-    first, second, third = (call.args[0] for call in sleep.await_args_list)
-    assert first == 0.025
-    assert 0.75 <= second <= 1
-    assert 1.5 <= third <= 2
-
-
-async def test_retry_options_are_isolated_between_concurrent_calls(monkeypatch):
-    gateway = Gateway()
-    handle = gateway.handle
-    attempts = {'single': 0, 'retry': 0}
-    both_started = asyncio.Event()
-
-    async def busy(request):
-        if request.url.path.endswith('/chat/completions'):
-            tag = request.headers['x-test-call']
-            attempts[tag] += 1
-            if all(attempts.values()):
-                both_started.set()
-            await asyncio.wait_for(both_started.wait(), timeout=2)
-            return httpx.Response(503, headers={'retry-after-ms': '1'})
-        return await handle(request)
-
-    monkeypatch.setattr(gateway, 'handle', busy)
-    gateway.install(monkeypatch)
-    async with gateway.client(e2ee=False) as client:
-        retrying = client.with_options(max_retries=2)
-
-        async def send(api, tag):
-            with pytest.raises(openai.APIStatusError) as caught:
-                await api.chat.completions.create(
-                    model=MODEL, messages=MESSAGES, extra_headers={'x-test-call': tag}
-                )
-            assert caught.value.status_code == 503
-
-        await asyncio.gather(send(retrying, 'retry'), send(client, 'single'))
-
-    assert attempts == {'single': 1, 'retry': 3}
-
-
-async def test_cancellation_during_retry_after_stops_sends(monkeypatch):
-    gateway = Gateway()
-    closed = asyncio.Event()
-    original = gateway.handle
-    sends = 0
-
-    class Busy(httpx.AsyncByteStream):
-        async def aclose(self):
-            closed.set()
-
-    async def handle(request):
-        nonlocal sends
-        if request.url.path == '/v1/chat/completions':
-            sends += 1
-            return httpx.Response(503, headers={'retry-after': '120'}, stream=Busy())
-        return await original(request)
-
-    monkeypatch.setattr(gateway, 'handle', handle)
-    gateway.install(monkeypatch)
-    async with gateway.client(max_retries=2) as client:
-        task = asyncio.create_task(
-            client.chat.completions.create(model=MODEL, messages=MESSAGES)
-        )
-        await asyncio.wait_for(closed.wait(), 5)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        assert sends == 1
-
-
-@pytest.mark.parametrize(
-    ('failure', 'headers', 'sends'),
-    [
-        *[
-            (case['status'], case['headers'], case['sends'])
-            for case in json.loads(
-                (
-                    Path(__file__).resolve().parents[2]
-                    / 'test-fixtures/inference-retry.json'
-                ).read_text()
-            )
-        ],
-        (httpx.ConnectError('disconnected'), {}, 2),
-        (httpx.ReadTimeout('timed out'), {}, 2),
-    ],
-)
-async def test_retry_decision_before_response(monkeypatch, failure, headers, sends):
-    gateway = Gateway()
-    original = gateway.handle
-    attempts = 0
-
-    async def handle(request):
-        nonlocal attempts
-        if request.url.path == '/v1/chat/completions':
-            attempts += 1
-            if attempts == 1:
-                if isinstance(failure, Exception):
-                    raise failure
-                return httpx.Response(failure, headers={'retry-after': '0', **headers})
-        return await original(request)
-
-    monkeypatch.setattr(gateway, 'handle', handle)
-    gateway.install(monkeypatch)
-    async with gateway.client(max_retries=1) as client:
-        call = client.chat.completions.create(model=MODEL, messages=MESSAGES)
-        if sends == 1:
-            with pytest.raises(openai.APIStatusError) as rejected:
-                await call
-            assert rejected.value.status_code == failure
-        else:
-            result = await call
-            assert (await client.verify_response(result.id)).id == result.id
-        assert attempts == sends

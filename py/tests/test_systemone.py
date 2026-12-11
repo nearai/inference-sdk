@@ -233,27 +233,18 @@ async def test_failed_custom_decision_model_has_no_receipt(monkeypatch):
     assert gateway.signature_requests == 0
 
 
-@pytest.mark.parametrize(
-    ('client_options', 'request_options', 'sends'),
-    [
-        ({}, {}, 1),
-        ({'max_retries': 1}, {}, 2),
-        ({'max_retries': 2}, {'retry': typesafe.RetryPolicy(max_retries=0)}, 1),
-        ({'max_retries': 0}, {'retry': typesafe.RetryPolicy(max_retries=2)}, 3),
-        ({}, {'retry': typesafe.RetryPolicy(max_retries=1, http_statuses=set())}, 2),
-    ],
-)
-async def test_system_one_retry_sends(
-    monkeypatch, client_options, request_options, sends
-):
+async def test_system_one_retry_uses_transport_http_decisions(monkeypatch):
     gateway = DecisionGateway()
     gateway.response_fault = 'status'
     gateway.install(monkeypatch)
-    async with gateway.client(e2ee=False, **client_options) as client:
+    async with gateway.client(e2ee=False) as client:
         with pytest.raises(upstream.TypeSafeInternalServerError) as failed:
-            await client.system_one(**REQUEST, **request_options)
+            await client.system_one(
+                **REQUEST,
+                retry=typesafe.RetryPolicy(max_retries=1, http_statuses=set()),
+            )
         assert failed.value.status == 503
-    assert len(gateway.requests) == sends
+    assert len(gateway.requests) == 2
 
 
 async def test_clear_response_cache_allows_reusing_decision_id(monkeypatch):

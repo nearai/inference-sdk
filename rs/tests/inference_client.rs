@@ -8,6 +8,8 @@ mod legacy;
 mod messages;
 #[path = "inference/responses.rs"]
 mod responses;
+#[path = "inference/retry.rs"]
+mod retry;
 mod support;
 #[path = "inference/systemone.rs"]
 mod systemone;
@@ -29,7 +31,7 @@ use std::{
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]
-async fn chat_stream_receipt() {
+async fn inference_retry_chat_stream_receipt() {
     let start = "data: {\"id\":\"chat-1\",\"choices\":[]}\n\n";
     for (name, ending, valid) in [
         (
@@ -72,7 +74,7 @@ async fn chat_stream_receipt() {
                 .try_collect::<Vec<_>>()
                 .await;
             let receipt = client.verify_response("chat-1").await;
-            assert_eq!(chat_sends(&server).await, 1);
+            assert_eq!(retry::chat_sends(&server).await, 1);
             if valid {
                 let chunks = read.unwrap();
                 assert_eq!(chunks.len(), if name == "normal EOF" { 2 } else { 1 });
@@ -90,188 +92,6 @@ async fn chat_stream_receipt() {
             }
         }
     }
-}
-
-#[tokio::test]
-async fn inference_retry_count_counts_http_sends() {
-    for (count, override_count, expected) in
-        [(0, None, 1), (1, None, 2), (2, Some(0), 1), (0, Some(2), 3)]
-    {
-        let (server, _, options) = setup(Fixture::default()).await;
-        for endpoint in ["chat/completions", "responses", "messages", "systemone"] {
-            Mock::given(wiremock::matchers::path(format!("/v1/{endpoint}")))
-                .respond_with(ResponseTemplate::new(503).insert_header("retry-after-ms", "1"))
-                .expect(expected)
-                .with_priority(1)
-                .mount(&server)
-                .await;
-        }
-        let mut client = InferenceClient::with_options(options).unwrap();
-        if count != 0 {
-            client = client.with_max_retries(count);
-        }
-        if let Some(count) = override_count {
-            client = client.with_max_retries(count);
-        }
-        let message = json!({"model":"vendor/model", "messages":[{"role":"user","content":"Hello"}], "max_tokens":10});
-        for err in [
-            client.create_chat_completion(body()).await.unwrap_err(),
-            client
-                .create_response(response_request_body(false))
-                .await
-                .unwrap_err(),
-            client.create_message(message).await.unwrap_err(),
-            client.system_one(&systemone_request()).await.unwrap_err(),
-        ] {
-            assert_eq!(err.code(), "api.http_status");
-        }
-        server.verify().await;
-    }
-}
-
-#[tokio::test]
-async fn inference_retry_decision() {
-    #[derive(serde::Deserialize)]
-    struct Case {
-        status: u16,
-        headers: std::collections::BTreeMap<String, String>,
-        sends: u64,
-    }
-    let cases: Vec<Case> =
-        serde_json::from_str(include_str!("../../test-fixtures/inference-retry.json")).unwrap();
-    for case in cases {
-        let (server, _, options) = setup(Fixture::default()).await;
-        let mut response = ResponseTemplate::new(case.status);
-        for (k, v) in &case.headers {
-            response = response.insert_header(k.as_str(), v.as_str());
-        }
-        Mock::given(wiremock::matchers::path("/v1/chat/completions"))
-            .respond_with(response)
-            .with_priority(1)
-            .up_to_n_times(1)
-            .expect(1)
-            .mount(&server)
-            .await;
-        let client = InferenceClient::with_options(options)
-            .unwrap()
-            .with_max_retries(1);
-        let result = client.create_chat_completion(body()).await;
-        if case.sends == 1 {
-            assert_eq!(result.unwrap_err().code(), "api.http_status");
-        } else {
-            let value = result.unwrap();
-            client
-                .verify_response(value["id"].as_str().unwrap())
-                .await
-                .unwrap();
-        }
-        assert_eq!(
-            chat_sends(&server).await,
-            case.sends as usize,
-            "{} {:?}",
-            case.status,
-            case.headers
-        );
-    }
-}
-
-async fn chat_sends(server: &MockServer) -> usize {
-    server
-        .received_requests()
-        .await
-        .unwrap()
-        .iter()
-        .filter(|r| r.url.path() == "/v1/chat/completions")
-        .count()
-}
-
-#[tokio::test]
-async fn inference_retry_transport_failure() {
-    for timeout in [false, true] {
-        let (server, _, options) = setup(Fixture::default()).await;
-        let first = Mock::given(wiremock::matchers::path("/v1/chat/completions"));
-        let first = if timeout {
-            first.respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
-        } else {
-            first.respond_with_err(|_: &wiremock::Request| {
-                std::io::Error::from(std::io::ErrorKind::ConnectionReset)
-            })
-        };
-        first
-            .with_priority(1)
-            .up_to_n_times(1)
-            .expect(1)
-            .mount(&server)
-            .await;
-        let client = InferenceClient::with_options(options)
-            .unwrap()
-            .with_max_retries(1);
-        let mut req = client.chat_request(body()).unwrap();
-        *req.timeout_mut() = Some(Duration::from_secs(1));
-        let data = client.send(req).await.unwrap().json().await.unwrap();
-        client
-            .verify_response(data["id"].as_str().unwrap())
-            .await
-            .unwrap();
-        assert_eq!(chat_sends(&server).await, 2);
-    }
-}
-
-#[tokio::test]
-async fn concurrent_retry_limits_are_independent() {
-    let (server, _, options) = setup(Fixture::default()).await;
-    for (tag, expected) in [("single", 1), ("retry", 3)] {
-        Mock::given(wiremock::matchers::path("/v1/chat/completions"))
-            .and(wiremock::matchers::header("x-test-call", tag))
-            .respond_with(ResponseTemplate::new(503).insert_header("retry-after-ms", "1"))
-            .expect(expected)
-            .with_priority(1)
-            .mount(&server)
-            .await;
-    }
-    let client = InferenceClient::with_options(options).unwrap();
-    let send = |count, tag: &'static str| {
-        let client = client.with_max_retries(count);
-        async move {
-            let mut req = client.chat_request(body()).unwrap();
-            req.headers_mut().insert(
-                "x-test-call",
-                reqwest::header::HeaderValue::from_static(tag),
-            );
-            assert_eq!(client.send(req).await.unwrap().status, 503);
-        }
-    };
-    tokio::join!(send(0, "single"), send(2, "retry"));
-    server.verify().await;
-}
-
-#[tokio::test]
-async fn cancelling_server_directed_delay_stops_sends() {
-    let (server, _, options) = setup(Fixture::default()).await;
-    let sent = Arc::new(tokio::sync::Notify::new());
-    let received = sent.clone();
-    Mock::given(wiremock::matchers::path("/v1/chat/completions"))
-        .respond_with(move |_: &wiremock::Request| {
-            received.notify_one();
-            ResponseTemplate::new(429).insert_header("retry-after", "120")
-        })
-        .expect(1)
-        .with_priority(1)
-        .mount(&server)
-        .await;
-    let client = InferenceClient::with_options(options)
-        .unwrap()
-        .with_max_retries(2);
-    let mut task = tokio::spawn(async move { client.create_chat_completion(body()).await });
-    tokio::time::timeout(Duration::from_secs(5), sent.notified())
-        .await
-        .unwrap();
-    assert!(tokio::time::timeout(Duration::from_millis(50), &mut task)
-        .await
-        .is_err());
-    task.abort();
-    assert!(task.await.unwrap_err().is_cancelled());
-    assert_eq!(chat_sends(&server).await, 1);
 }
 
 #[tokio::test]

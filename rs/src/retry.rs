@@ -99,7 +99,7 @@ mod tests {
     use super::*;
 
     #[tokio::test(start_paused = true)]
-    async fn server_delay_and_exponential_backoff() {
+    async fn inference_retry_server_delay_and_exponential_backoff() {
         for (index, min_ms, max_ms) in [(0, 25, 25), (1, 750, 1000), (2, 1500, 2000)] {
             let mut headers = HeaderMap::new();
             if index == 0 {
