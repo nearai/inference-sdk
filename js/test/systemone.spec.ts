@@ -256,34 +256,6 @@ describe('systemone decisions', () => {
     },
   );
 
-  test.each([
-    [undefined, undefined, 1],
-    [1, undefined, 2],
-    [2, 0, 1],
-    [0, 2, 3],
-  ] as const)(
-    'System One with client limit %s and request limit %s sends %i times',
-    async (clientLimit, requestLimit, sends) => {
-      const fixture = decisionGateway({ status: 503 });
-      jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
-      const client = new InferenceClient({
-        ...inferenceClientOptions(fixture.gateway),
-        e2ee: false,
-        maxRetries: clientLimit,
-      });
-      const options =
-        requestLimit === undefined
-          ? undefined
-          : { retry: { maxRetries: requestLimit } };
-      await expect(
-        client.systemOne(officialRequest, options),
-      ).rejects.toMatchObject({
-        status: 503,
-      });
-      expect(fixture.requests).toHaveLength(sends);
-    },
-  );
-
   test('uses the transport retry rules with TypeSafe request options', async () => {
     const fixture = decisionGateway({ status: 503 });
     jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);

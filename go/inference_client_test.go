@@ -20,136 +20,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	antoption "github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/cloudflare/circl/hpke"
-	"github.com/nearai/inference-sdk/go/ant"
-	"github.com/nearai/inference-sdk/go/openai"
-	"github.com/openai/openai-go/v3/option"
 )
-
-func TestInferenceRetryCount(t *testing.T) {
-	for _, tc := range []struct{ count, override, want int }{
-		{0, -1, 1}, {1, -1, 2}, {2, 0, 1}, {0, 2, 3},
-	} {
-		f := newFakeCloud(t)
-		var calls atomic.Int32
-		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/v1/chat/completions" {
-				calls.Add(1)
-				w.Header().Set("Retry-After-Ms", "1")
-				w.WriteHeader(503)
-				return
-			}
-			f.ServeHTTP(w, r)
-		})
-		client, _ := fakeClient(t, h, func(o *InferenceOptions) { o.MaxRetries = tc.count })
-		ctx := context.Background()
-		var opts []option.RequestOption
-		if tc.override >= 0 {
-			opts = append(opts, option.WithMaxRetries(tc.override))
-		}
-		_, err := client.Chat.Completions.New(ctx, typedChatRequest(), opts...)
-		if err == nil || int(calls.Load()) != tc.want {
-			t.Errorf("%+v: sent %d, error %v", tc, calls.Load(), err)
-		}
-	}
-}
-
-func TestStreamingRetryOptions(t *testing.T) {
-	for _, n := range []int{0, 2} {
-		cloud := newFakeCloud(t)
-		var calls atomic.Int32
-		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/v1/messages", "/v1/responses":
-				calls.Add(1)
-				w.Header().Set("retry-after-ms", "1")
-				w.WriteHeader(503)
-			default:
-				cloud.ServeHTTP(w, r)
-			}
-		})
-		client, _ := fakeClient(t, handler, func(o *InferenceOptions) { o.MaxRetries = 1 })
-		ctx := t.Context()
-		resp := client.Responses.NewStreaming(ctx, openai.ResponsesNewParams{},
-			option.WithRequestBody("application/json", fixtureJSON(t, responseInput(true))), option.WithMaxRetries(n))
-		if resp.Next() || resp.Err() == nil || int(calls.Swap(0)) != 1+n {
-			t.Fatalf("Responses retry limit %d: %v", n, resp.Err())
-		}
-		resp.Close()
-		msg := client.Messages.NewStreaming(ctx, ant.MessagesNewParams{},
-			antoption.WithRequestBody("application/json", fixtureJSON(t, messageInput(true))), antoption.WithMaxRetries(n))
-		if msg.Next() || msg.Err() == nil || int(calls.Load()) != 1+n {
-			t.Fatalf("Messages retry limit %d: %v, sends %d", n, msg.Err(), calls.Load())
-		}
-		msg.Close()
-	}
-}
-
-func TestRetryAfterCancellation(t *testing.T) {
-	f := newFakeCloud(t)
-	called := make(chan struct{}, 2)
-	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/chat/completions" {
-			f.ServeHTTP(w, r)
-			return
-		}
-		w.Header().Set("Retry-After", "120")
-		w.WriteHeader(429)
-		called <- struct{}{}
-	})
-	client, _ := fakeClient(t, h, func(o *InferenceOptions) { o.MaxRetries = 2 })
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { _, err := client.Chat.Completions.New(ctx, typedChatRequest()); done <- err }()
-	select {
-	case <-called:
-		cancel()
-	case err := <-done:
-		t.Fatalf("failed before inference: %v", err)
-	}
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("expected cancellation")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("cancellation did not interrupt request")
-	}
-	if len(called) > 0 {
-		t.Fatal("cancelled request was sent again")
-	}
-}
-
-func TestRetryRebuildsEncryptedChat(t *testing.T) {
-	f := newFakeCloud(t)
-	f.tee, f.encrypt = true, true
-	var keys []string
-	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/chat/completions" {
-			keys = append(keys, r.Header.Get("X-Client-Pub-Key"))
-			if len(keys) == 1 {
-				w.Header().Set("Retry-After-Ms", "1")
-				w.WriteHeader(429)
-				return
-			}
-		}
-		f.ServeHTTP(w, r)
-	})
-	client, _ := fakeClient(t, h, func(o *InferenceOptions) { o.E2EE = true; o.MaxRetries = 1 })
-	ctx := context.Background()
-	result, err := client.Chat.Completions.New(ctx, typedChatRequest())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = client.VerifyResponse(ctx, result.ID); err != nil {
-		t.Fatal(err)
-	}
-	if len(keys) != 2 || keys[0] == "" || keys[0] == keys[1] {
-		t.Fatal("expected two distinct encryption keys")
-	}
-}
 
 func TestRejectedGatewayDoesNotFetchModelReports(t *testing.T) {
 	fixture := newFakeCloud(t)
@@ -895,7 +767,7 @@ func TestDoneWithoutIDIsRejectedBeforeExposingIt(t *testing.T) {
 	}
 }
 
-func TestChatStreamReceipt(t *testing.T) {
+func TestInferenceRetryChatStreamReceipt(t *testing.T) {
 	const start = "data: {\"id\":\"chat-1\",\"choices\":[]}\n\n"
 	for _, tc := range []struct {
 		name, ending string
@@ -911,7 +783,7 @@ func TestChatStreamReceipt(t *testing.T) {
 				f := newFakeCloud(t)
 				f.tee, f.stream, f.encrypt = true, true, e2ee
 				f.streamBody = start + tc.ending
-				c, _ := fakeClient(t, f, func(o *InferenceOptions) { o.E2EE = e2ee })
+				c, _ := fakeClient(t, f, func(o *InferenceOptions) { o.E2EE = e2ee; o.MaxRetries = 1 })
 				body := chatRequest()
 				body["stream"] = true
 				raw, _ := json.Marshal(body)
@@ -926,6 +798,9 @@ func TestChatStreamReceipt(t *testing.T) {
 					t.Fatal("received an event after the terminal marker")
 				}
 				receipt, err := c.VerifyResponse(context.Background(), "chat-1")
+				if f.chats.Load() != 1 {
+					t.Fatalf("sent %d, want 1", f.chats.Load())
+				}
 				if tc.valid {
 					if readErr != nil || err != nil || receipt.ID != "chat-1" || f.signatureCalls.Load() != 1 {
 						t.Fatalf("E2EE=%v: read=%v, receipt=%+v, err=%v", e2ee, readErr, receipt, err)

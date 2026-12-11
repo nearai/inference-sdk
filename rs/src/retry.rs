@@ -93,3 +93,28 @@ impl RetryDelay {
         tokio::time::sleep(delay).await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn inference_retry_server_delay_and_exponential_backoff() {
+        for (index, min_ms, max_ms) in [(0, 25, 25), (1, 750, 1000), (2, 1500, 2000)] {
+            let mut headers = HeaderMap::new();
+            if index == 0 {
+                headers.insert("retry-after-ms", "25".parse().unwrap());
+            }
+            let mut attempt = Attempt::default();
+            attempt.status(StatusCode::SERVICE_UNAVAILABLE, &headers);
+            let start = tokio::time::Instant::now();
+            attempt.delay.unwrap().sleep(index).await;
+            // Tokio rounds sleeps up to the next millisecond.
+            let elapsed = start.elapsed().as_millis();
+            assert!(
+                (min_ms..=max_ms + 1).contains(&elapsed),
+                "delay {elapsed} ms"
+            );
+        }
+    }
+}

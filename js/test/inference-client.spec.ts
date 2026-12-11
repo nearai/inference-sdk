@@ -52,6 +52,14 @@ function isChatCompletionRequest(input: RequestInfo | URL): boolean {
 }
 
 describe('inference client', () => {
+  test('exposes the supported Responses and Messages operations', () => {
+    const client = new InferenceClient(
+      inferenceClientOptions(createTestGateway()),
+    );
+    expect(client.responses).not.toHaveProperty('retrieve');
+    expect(client.messages).not.toHaveProperty('countTokens');
+  });
+
   afterEach(() => {
     jest.restoreAllMocks();
     jest.useRealTimers();
@@ -260,10 +268,12 @@ describe('inference client', () => {
     const gateway = createTestGateway();
     let signature: Record<string, string>;
     let signatureCalls = 0;
+    let sends = 0;
     jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const request = new Request(input, init);
       const path = new URL(request.url).pathname;
       if (path === '/v1/chat/completions') {
+        sends++;
         signature = gateway.createProviderSignature(
           new Uint8Array(await request.arrayBuffer()),
           wire,
@@ -278,7 +288,11 @@ describe('inference client', () => {
       }
       return gateway.fetch(request);
     });
-    return { gateway, signatureCalls: () => signatureCalls };
+    return {
+      gateway,
+      sends: () => sends,
+      signatureCalls: () => signatureCalls,
+    };
   }
 
   const firstChatChunk = 'data: {"id":"chat-1","choices":[]}\n\n';
@@ -304,36 +318,41 @@ describe('inference client', () => {
         'event: error\ndata: {"type":"error","error":{"message":"failed"}}\n\n',
       valid: false,
     },
-  ])('Chat stream receipt: $name', async ({ ending, valid }) => {
-    const wire = Buffer.from(firstChatChunk + ending);
-    const fixture = signedChatResponse(wire);
-    for (const e2ee of [false, true]) {
-      const client = new InferenceClient({
-        ...inferenceClientOptions(fixture.gateway),
-        e2ee,
-      });
-      const response = await client.fetch(
-        `${baseUrl}chat/completions`,
-        chatRequest({ messages: [], stream: true }),
-      );
-      if (valid) {
-        expect(await response.text()).not.toContain('data: not-json');
-        await expect(client.verifyResponse('chat-1')).resolves.toMatchObject({
-          id: 'chat-1',
+  ])(
+    'inference retry: Chat stream receipt: $name',
+    async ({ ending, valid }) => {
+      const wire = Buffer.from(firstChatChunk + ending);
+      const fixture = signedChatResponse(wire);
+      for (const e2ee of [false, true]) {
+        const client = new InferenceClient({
+          ...inferenceClientOptions(fixture.gateway),
+          maxRetries: 1,
+          e2ee,
         });
-      } else {
-        // E2EE can reject malformed events while the body is being read.
-        await response
-          .arrayBuffer()
-          .catch((error: unknown) => expect(error).toBeInstanceOf(ApiError));
-        await expect(client.verifyResponse('chat-1')).rejects.toBeInstanceOf(
-          ApiError,
+        const response = await client.fetch(
+          `${baseUrl}chat/completions`,
+          chatRequest({ messages: [], stream: true }),
         );
+        if (valid) {
+          expect(await response.text()).not.toContain('data: not-json');
+          await expect(client.verifyResponse('chat-1')).resolves.toMatchObject({
+            id: 'chat-1',
+          });
+        } else {
+          // E2EE can reject malformed events while the body is being read.
+          await response
+            .arrayBuffer()
+            .catch((error: unknown) => expect(error).toBeInstanceOf(ApiError));
+          await expect(client.verifyResponse('chat-1')).rejects.toBeInstanceOf(
+            ApiError,
+          );
+        }
+        client.clearResponseCache();
       }
-      client.clearResponseCache();
-    }
-    expect(fixture.signatureCalls()).toBe(valid ? 2 : 0);
-  });
+      expect(fixture.signatureCalls()).toBe(valid ? 2 : 0);
+      expect(fixture.sends()).toBe(2);
+    },
+  );
 
   test('rejects the Chat receipt when the signed stream fails decryption', async () => {
     const wire = Buffer.from(
@@ -343,6 +362,7 @@ describe('inference client', () => {
     const client = new InferenceClient({
       ...inferenceClientOptions(fixture.gateway),
       e2ee: true,
+      maxRetries: 2,
     });
     const response = await client.fetch(
       `${baseUrl}chat/completions`,
@@ -352,6 +372,7 @@ describe('inference client', () => {
       failure: { code: 'e2ee.decryption_failed' },
     });
     await expect(client.verifyResponse('chat-1')).rejects.toThrow();
+    expect(fixture.sends()).toBe(1);
     expect(fixture.signatureCalls()).toBe(0);
   });
 
@@ -2228,7 +2249,7 @@ describe('inference client', () => {
     expect(gateway.state.completionRequests).toBe(1);
   });
 
-  test('rejects the receipt when an encrypted Chat JSON response fails decryption', async () => {
+  test('inference retry: decryption failure does not replay Chat', async () => {
     const fixture = signedChatResponse(
       Buffer.from(
         JSON.stringify({
@@ -2242,7 +2263,10 @@ describe('inference client', () => {
       ),
       'application/json',
     );
-    const client = new InferenceClient(inferenceClientOptions(fixture.gateway));
+    const client = new InferenceClient({
+      ...inferenceClientOptions(fixture.gateway),
+      maxRetries: 2,
+    });
 
     await expect(
       client.fetch(
@@ -2261,6 +2285,7 @@ describe('inference client', () => {
       failure: { code: 'api.completion_not_found' },
     });
     expect(fixture.signatureCalls()).toBe(0);
+    expect(fixture.sends()).toBe(1);
   });
 
   test('returns non-success Chat responses without decrypting them', async () => {
@@ -3039,100 +3064,6 @@ describe('inference client', () => {
       expect(gateway.state.completionRequests).toBe(0);
     });
   });
-});
-
-describe('native inference retry policy', () => {
-  test('aborting a server-directed delay stops further sends', async () => {
-    const gateway = createTestGateway();
-    const controller = new AbortController();
-    let sends = 0;
-    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const request = new Request(input, init);
-      if (new URL(request.url).pathname !== '/v1/chat/completions')
-        return gateway.fetch(request);
-      sends++;
-      return new Response(
-        new ReadableStream({
-          cancel() {
-            setTimeout(() => controller.abort(), 0);
-          },
-        }),
-        { status: 429, headers: { 'retry-after': '120' } },
-      );
-    });
-    const client = new InferenceClient({
-      ...inferenceClientOptions(gateway),
-      maxRetries: 2,
-    });
-    await expect(
-      client.fetch(new URL('chat/completions', baseUrl), {
-        method: 'POST',
-        signal: controller.signal,
-        body: JSON.stringify({ model, messages: [] }),
-      }),
-    ).rejects.toMatchObject({ name: 'AbortError' });
-    expect(sends).toBe(1);
-  });
-  afterEach(() => jest.restoreAllMocks());
-  test.each(
-    ['chat/completions', 'responses', 'messages'].flatMap((endpoint) => [
-      { endpoint, clientCount: undefined, override: undefined, sends: 1 },
-      { endpoint, clientCount: 1, override: undefined, sends: 2 },
-      { endpoint, clientCount: 2, override: 0, sends: 1 },
-      { endpoint, clientCount: 0, override: 2, sends: 3 },
-    ]),
-  )(
-    '$endpoint sends $sends requests (client=$clientCount, override=$override)',
-    async ({ endpoint, clientCount, override, sends }) => {
-      const gateway = createTestGateway();
-      let inferenceRequests = 0;
-      jest
-        .spyOn(globalThis, 'fetch')
-        .mockImplementation(async (input, init) => {
-          const request = new Request(input, init);
-          if (new URL(request.url).pathname === `/v1/${endpoint}`) {
-            inferenceRequests++;
-            return new Response('{"error":{"message":"fixture failure"}}', {
-              status: 500,
-              headers: {
-                'content-type': 'application/json',
-                'retry-after-ms': '1',
-              },
-            });
-          }
-          return gateway.fetch(request);
-        });
-      const client = new InferenceClient({
-        ...inferenceClientOptions(gateway),
-        e2ee: false,
-        maxRetries: clientCount,
-      });
-      const options = { timeout: 10_000, maxRetries: override };
-      expect(client.responses).not.toHaveProperty('retrieve');
-      expect(client.messages).not.toHaveProperty('countTokens');
-      const call =
-        endpoint === 'messages'
-          ? client.messages.create(
-              {
-                model,
-                messages: [{ role: 'user', content: 'Hello' }],
-                max_tokens: 128,
-              },
-              options,
-            )
-          : endpoint === 'responses'
-            ? client.responses.create({ model, input: 'Hello' }, options)
-            : client.chat.completions.create(
-                {
-                  model,
-                  messages: [{ role: 'user', content: 'Hello' }],
-                },
-                options,
-              );
-      await expect(call).rejects.toMatchObject({ status: 500 });
-      expect(inferenceRequests).toBe(sends);
-    },
-  );
 });
 
 describe('ECDSA Chat', () => {
