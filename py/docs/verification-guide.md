@@ -184,51 +184,13 @@ Use a Gateway client with E2EE and OHTTP disabled.
 
 ### Use the official TypeSafe SDK
 
-Install `typesafe-sdk` and pass `inference.httpx2_client` to `AsyncTypeSafeClient`.
-The `InferenceClient` base URL ends in `/v1/`.
-Remove that suffix for `AsyncTypeSafeClient`.
+Pass `http_client=inference_client.httpx2_client` to `AsyncTypeSafeClient` from
+`typesafe_sdk`. Use the Gateway URL without its trailing `/v1/` and set
+`compression=False`. Set `retry=RetryPolicy(max_retries=0)` on `AsyncTypeSafeClient`
+so `InferenceClient` handles retries.
 
-```python
-from nearai_inference_sdk import InferenceClient
-from typesafe_sdk import AsyncTypeSafeClient, Noul, RetryPolicy
-
-
-async def decide(api_key: str, model: str) -> None:
-    async with InferenceClient(
-        api_key,
-        base_url='https://cloud-api.near.ai/v1/',
-        e2ee=False,
-        ohttp=False,
-    ) as inference:
-        async with AsyncTypeSafeClient(
-            api_key=api_key,
-            base_url='https://cloud-api.near.ai',
-            http_client=inference.httpx2_client,
-            compression=False,
-            retry=RetryPolicy(max_retries=0),
-            timeout=60,
-        ) as typesafe:
-            result = await typesafe.system_one(
-                model=model,
-                state='I was charged twice.',
-                questions={'billing': Noul(instructions='Is this about billing?')},
-            )
-        receipt_id = result.raw_http_response.headers['x-generation-id']
-        await inference.verify_response(receipt_id)
-        print(result.nouls['billing'].noul)
-```
-
-Use a canonical Jev model ID from your endpoint's catalog. System One supports
-nonstreaming requests with TypeSafe PNG and JPEG images. Keep E2EE and OHTTP
-disabled on `InferenceClient`. To enable inference retries, set `max_retries`
-when constructing `inference`. On `AsyncTypeSafeClient`, keep `compression=False`
-and `retry=RetryPolicy(max_retries=0)` so `inference.httpx2_client` handles
-retries. Retry transient receipt lookups with `inference.verify_response(receipt_id)`.
-
-Read the receipt ID from `raw_http_response.headers['x-generation-id']` and
-verify it through the inference client.
-
-See the [runnable official SDK example](../../examples/example-py/gateway/systemone_with_typesafe_sdk.py).
+Pass `result.raw_http_response.headers['x-generation-id']` to
+`inference_client.verify_response()`. [Runnable example](../../examples/example-py/gateway/systemone_with_typesafe_sdk.py)
 
 ## Messages API
 

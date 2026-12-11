@@ -190,50 +190,12 @@ before using the answers.
 
 ### Use the official TypeSafe SDK
 
-Pass `inference.fetch` from `InferenceClient` to `TypeSafeClient` from
-`@typesafe-ai/sdk`. The `InferenceClient` base URL ends in `/v1/`.
-Remove that suffix for `TypeSafeClient`.
-Use a canonical Jev model ID from your endpoint's catalog.
+Pass `fetch: client.fetch` to `TypeSafeClient` from `@typesafe-ai/sdk`. Use the
+Gateway URL without its trailing `/v1/` and set `compression: false`. Set
+`retry: { maxRetries: 0 }` on `TypeSafeClient` so `InferenceClient` handles retries.
 
-```ts
-import { InferenceClient } from '@nearai/inference-sdk/node';
-import { TypeSafeClient, noul } from '@typesafe-ai/sdk';
-
-const inference = new InferenceClient({
-  apiKey,
-  baseUrl: 'https://cloud-api.near.ai/v1/',
-  e2ee: false,
-  ohttp: false,
-});
-const typesafe = new TypeSafeClient({
-  apiKey,
-  baseURL: 'https://cloud-api.near.ai',
-  fetch: inference.fetch,
-  compression: false,
-  retry: { maxRetries: 0 },
-  timeout: 60_000,
-});
-const { data, response } = await typesafe.systemOne({
-  model,
-  state: 'I was charged twice.',
-  questions: { billing: noul('Is this about billing?') },
-}).withResponse();
-const id = response.headers.get('x-generation-id');
-if (!id) throw new Error('Missing System One receipt ID');
-await inference.verifyResponse(id);
-console.log(data.answers.billing.noul);
-```
-
-The adapter accepts uncompressed, nonstreaming JSON requests at the configured
-System One endpoint. Keep E2EE and OHTTP disabled on `InferenceClient`.
-To enable inference retries, set `maxRetries` when constructing `inference`.
-On `TypeSafeClient`, keep `compression: false` and `retry: { maxRetries: 0 }`
-so `inference.fetch` handles retries. Retry transient receipt lookups with
-`inference.verifyResponse(id)`.
-
-Use `X-Generation-Id` as the receipt ID.
-
-See the [runnable official SDK example](../../examples/example-js/gateway/systemone-with-typesafe-sdk.ts).
+Read `X-Generation-Id` from the response returned by `.withResponse()` and pass
+it to `client.verifyResponse()`. [Runnable example](../../examples/example-js/gateway/systemone-with-typesafe-sdk.ts)
 
 ## Connect through an application proxy
 

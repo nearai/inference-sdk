@@ -11,13 +11,9 @@
 
 ## Inference retries
 
-The [shared cases](test-fixtures/inference-retry.json) define the endpoints, retry
-limits, HTTP responses and expected send counts. Each SDK runs them through its
-Gateway client in [JavaScript](js/test/inference-retry.spec.ts),
+The Gateway suites in [JavaScript](js/test/inference-retry.spec.ts),
 [Python](py/tests/test_inference_retry.py), [Go](go/inference_retry_test.go) and
-[Rust](rs/tests/inference/retry.rs). The encrypted Chat case in each suite
-checks that a retry uses a fresh key, delivers the original prompt and produces
-a verifiable receipt.
+[Rust](rs/tests/inference/retry.rs) check send counts against the [shared cases](test-fixtures/inference-retry.json).
 
 ## Validation
 
