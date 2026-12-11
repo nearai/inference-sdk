@@ -3,6 +3,7 @@ package nearai
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -163,5 +164,16 @@ func TestLegacySystemOneInvalidRequestBeforePreflight(t *testing.T) {
 				t.Fatal("unexpected preflight or inference")
 			}
 		})
+	}
+}
+
+func TestLegacySystemOneInvalidHeadersBeforePreflight(t *testing.T) {
+	for _, headers := range []http.Header{{"Invalid Name": {"value"}}, {"X-Test": {"invalid\nvalue"}}} {
+		client, f := systemOneClient(t, false, Ed25519, nil)
+		_, err := client.CreateSystemOneWithHeaders(t.Context(), systemOneRequest(), headers)
+		requireCode(t, err, "api.invalid_input")
+		if f.f.attestations.Load() != 0 || f.f.metadata.Load() != 0 || f.calls.Load() != 0 {
+			t.Fatal("invalid request headers triggered a network send")
+		}
 	}
 }

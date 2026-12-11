@@ -123,22 +123,27 @@ describe('legacy-systemone decisions', () => {
     },
   );
 
-  test('rejects invalid request headers through the returned promise', async () => {
-    const fetch = jest.spyOn(globalThis, 'fetch');
-    const client = new InferenceClient({ baseUrl, apiKey: 'test-key' });
-
-    const operation = client.systemone.create(decisionRequest, {
-      headers: { 'x-client': 'invalid\nvalue' },
-    });
-
-    await expect(operation).rejects.toMatchObject({
-      failure: {
-        code: 'api.invalid_input',
-        details: { field: 'headers', reason: 'invalid_header_value' },
-      },
-    });
-    expect(fetch).not.toHaveBeenCalled();
-  });
+  test.each([
+    { 'x-client': 'invalid\nvalue' },
+    { 'invalid name': 'value' },
+  ] as HeadersInit[])(
+    'rejects invalid request headers before preflight: %j',
+    async (headers) => {
+      const fetch = jest
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(new Error('unexpected preflight'));
+      const client = new InferenceClient({ baseUrl, apiKey: 'test-key' });
+      await expect(
+        client.systemone.create(decisionRequest, { headers }),
+      ).rejects.toMatchObject({
+        failure: {
+          code: 'api.invalid_input',
+          details: { field: 'headers', reason: 'invalid_header_value' },
+        },
+      });
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
 
   test.each(['constructor', 'prototype', '__proto__'])(
     'preserves %s as a question name, choice label, and structured context key',

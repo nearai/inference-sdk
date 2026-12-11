@@ -10,6 +10,7 @@ import (
 
 	"github.com/nearai/inference-sdk/go/internal/systemone"
 	"github.com/nearai/inference-sdk/go/typesafe"
+	"golang.org/x/net/http/httpguts"
 )
 
 // SystemOne sends a decision request and returns its answers and receipt ID.
@@ -70,6 +71,16 @@ func sendSystemOne[T any](c *InferenceClient, ctx context.Context, request any, 
 			fields, _ := question.(map[string]any)
 			if _, ok := fields["type"].(string); !ok || !systemone.IsContent(fields["instructions"]) {
 				return zero, "", detail("api.invalid_input", "expected", "named questions with a type and instructions")
+			}
+		}
+	}
+	for name, values := range headers {
+		if !httpguts.ValidHeaderFieldName(name) {
+			return zero, "", detail("api.invalid_input", "field", "headers")
+		}
+		for _, value := range values {
+			if !httpguts.ValidHeaderFieldValue(value) {
+				return zero, "", detail("api.invalid_input", "field", "headers")
 			}
 		}
 	}
