@@ -30,31 +30,28 @@ use std::{
 };
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+#[derive(serde::Deserialize)]
+struct StreamReceiptCase {
+    name: String,
+    ending: String,
+    valid: bool,
+}
+
+fn stream_receipt_cases(endpoint: &str) -> Vec<StreamReceiptCase> {
+    let mut cases: std::collections::HashMap<String, Vec<StreamReceiptCase>> =
+        serde_json::from_str(include_str!("../../test-fixtures/stream-receipts.json")).unwrap();
+    cases.remove(endpoint).unwrap()
+}
+
 #[tokio::test]
 async fn inference_retry_chat_stream_receipt() {
     let start = "data: {\"id\":\"chat-1\",\"choices\":[]}\n\n";
-    for (name, ending, valid) in [
-        (
-            "normal EOF",
-            "data: {\"id\":\"chat-1\",\"choices\":[]}\n\n",
-            true,
-        ),
-        (
-            "DONE with trailing bytes",
-            "data: [DONE]\n\ndata: not-json\n\n",
-            true,
-        ),
-        (
-            "conflicting response ID",
-            "data: {\"id\":\"other\",\"choices\":[]}\n\n",
-            false,
-        ),
-        (
-            "stream error",
-            "event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"failed\"}}\n\n",
-            false,
-        ),
-    ] {
+    for crate::StreamReceiptCase {
+        name,
+        ending,
+        valid,
+    } in crate::stream_receipt_cases("chat")
+    {
         let wire = format!("{start}{ending}").into_bytes();
         for e2ee in [false, true] {
             let (server, fixture, mut options) = setup(Fixture {
@@ -77,7 +74,7 @@ async fn inference_retry_chat_stream_receipt() {
             assert_eq!(retry::chat_sends(&server).await, 1);
             if valid {
                 let chunks = read.unwrap();
-                assert_eq!(chunks.len(), if name == "normal EOF" { 2 } else { 1 });
+                assert_eq!(chunks.len(), if !ending.contains("[DONE]") { 2 } else { 1 });
                 assert!(chunks.iter().all(|chunk| chunk["id"] == "chat-1"));
                 assert_eq!(receipt.unwrap().id, "chat-1");
                 assert_eq!(fixture.signatures.load(Ordering::SeqCst), 1);

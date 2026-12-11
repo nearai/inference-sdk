@@ -3,21 +3,31 @@ package nearai
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
 
 func TestLegacySystemOneKeepsBodyID(t *testing.T) {
-	c, _ := systemOneClient(t, false, Ed25519, func(f *systemOneCloud, _ *InferenceOptions) {
-		f.body = `{"id":"body-id","future":true,"model":"canonical/model","answers":{"q":{"type":"noul","noul":0.8,"future":true}},"usage":{"input_tokens":1,"output_tokens":1}}`
+	wire, err := os.ReadFile("../test-fixtures/systemone-legacy.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, f := systemOneClient(t, false, Ed25519, func(f *systemOneCloud, _ *InferenceOptions) {
+		f.id = "receipt-id"
+		f.body = string(wire)
 	})
+
 	request := SystemOneRequest{Model: "canonical/model", State: "hello",
 		Questions: map[string]SystemOneQuestion{"q": {Type: "noul", Instructions: "OK?"}},
 	}
 	var result SystemOneResult
-	result, err := c.CreateSystemOne(context.Background(), request)
+	result, err = c.CreateSystemOne(context.Background(), request)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if result.DecisionID != f.id || result.Data.Usage.InputTokens != 1 {
+		t.Fatal("unexpected receipt ID or usage")
 	}
 	answer := result.Data.Answers["q"]
 	if answer.Noul == nil || *answer.Noul != 0.8 {

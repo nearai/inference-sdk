@@ -61,9 +61,9 @@ func responseInput(streaming bool) map[string]any {
 }
 func responsesClient(t *testing.T, streaming bool, modify func(*InferenceOptions)) (*InferenceClient, *responsesFixture) {
 	t.Helper()
-	path := "testdata/responses/response.json"
+	path := "../test-fixtures/responses/response.json"
 	if streaming {
-		path = "testdata/responses/response.sse"
+		path = "../test-fixtures/responses/response.sse"
 	}
 	raw, e := os.ReadFile(path)
 	if e != nil {
@@ -194,23 +194,12 @@ func TestResponsesMissingIDsAndHTTPErrors(t *testing.T) {
 
 func TestResponsesStreamContract(t *testing.T) {
 	const start = "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"in_progress\"}}\n\n"
-	for _, tc := range []struct {
-		name, ending string
-		valid        bool
-	}{
-		{"normal EOF", "", true},
-		{"completed without DONE", "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"completed\"}}\n\n", true},
-		{"output limit", "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n", true},
-		{"failed response", "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"failed\"}}}\n\n", true},
-		{"DONE with trailing bytes", "data: [DONE]\n\n", true},
-		{"conflicting response ID", "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"other\",\"status\":\"completed\"}}\n\n", false},
-		{"stream error", "event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"failed\"}}\n\n", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, tc := range streamReceiptCases(t, "responses") {
+		t.Run(tc.Name, func(t *testing.T) {
 			client, fixture := responsesClient(t, true, nil)
-			events := []byte(start + tc.ending)
+			events := []byte(start + tc.Ending)
 			fixture.raw = events
-			if tc.valid && tc.ending != "" {
+			if tc.Valid && tc.Ending != "" {
 				fixture.raw = append(fixture.raw, []byte("data: tail\n\n\xff")...)
 			}
 			res, err := openResponseStream(client)
@@ -218,12 +207,12 @@ func TestResponsesStreamContract(t *testing.T) {
 				t.Fatal(err)
 			}
 			var reader io.Reader = res.Body
-			if tc.valid && tc.ending != "" {
+			if tc.Valid && tc.Ending != "" {
 				reader = io.LimitReader(reader, int64(len(events)))
 			}
 			body, err := io.ReadAll(reader)
 			res.Body.Close()
-			if tc.valid {
+			if tc.Valid {
 				if err != nil || !bytes.Equal(body, events) {
 					t.Fatalf("wire response changed: %s, %v", body, err)
 				}

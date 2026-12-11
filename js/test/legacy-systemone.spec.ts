@@ -1,3 +1,4 @@
+import legacyBody from '../../test-fixtures/systemone-legacy.json';
 import { InferenceClient, type SystemOneRequest } from '../src';
 import {
   baseUrl,
@@ -15,6 +16,29 @@ describe('legacy-systemone decisions', () => {
   afterEach(() => {
     jest.restoreAllMocks();
     jest.useRealTimers();
+  });
+
+  test('preserves body and receipt IDs', async () => {
+    const fixture = decisionGateway({
+      response: legacyBody,
+      decisionId: 'receipt-id',
+    });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+    const client = new InferenceClient({
+      ...inferenceClientOptions(fixture.gateway),
+      e2ee: false,
+    });
+    const result = await client.systemone.create({
+      model,
+      state: 'hello',
+      questions: { q: { type: 'noul', instructions: 'OK?' } },
+    });
+    expect(result.data).toMatchObject(legacyBody);
+    expect(result.decisionId).toBe('receipt-id');
+    expect((await client.verifyResponse(result.decisionId)).id).toBe(
+      result.decisionId,
+    );
+    expect(fixture.requests).toHaveLength(1);
   });
 
   test.each([undefined, null, 0.82])(

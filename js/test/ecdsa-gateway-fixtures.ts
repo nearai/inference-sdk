@@ -204,7 +204,9 @@ export function createEcdsaGateway({
       const file = messages
         ? 'messages/message.json'
         : 'responses/response.json';
-      const responseBody = readFileSync(resolve(__dirname, 'fixtures', file));
+      const responseBody = readFileSync(
+        resolve(__dirname, '../../test-fixtures', file),
+      );
       const text = `${sha256(requestBody)}:${sha256(responseBody)}`;
       signatures.set(messages ? 'msg_fixture' : 'resp_fixture', {
         text,

@@ -104,8 +104,10 @@ The selector checks each configured model ID and its capabilities against `/mode
 | Encryption | Chat E2EE v3 and v4 with Ed25519 and ECDSA, and OHTTP with Ed25519 for both versions. |
 | System One | Each SDK’s `InferenceClient` submits a decision through its public System One method and verifies the Gateway receipt using the returned decision ID. The suite covers Ed25519 and ECDSA. |
 
-All four live suites use `InferenceClient` in Gateway mode. The JavaScript suite also
-covers the browser-compatible entry point. E2EE v4 Chat checks require complete
+All four live suites use `InferenceClient` in Gateway mode and read their signing
+and encryption cases from [the same table](../go/e2e/testdata/live-cases.json). Plaintext Chat runs on
+all selected Chat models. Encrypted Chat runs on NEAR models. The Chutes Chat
+case checks JSON only. E2EE v4 Chat checks require complete
 JSON and streaming answers with model-signed receipts tied to the verified
 model evidence.
 

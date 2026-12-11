@@ -1,9 +1,7 @@
 use nearai_inference_sdk::typesafe::{
     SystemOneAnswer, SystemOneContent, SystemOneParams, SystemOneQuestion,
 };
-use nearai_inference_sdk::{
-    CompletionSignatureKind, InferenceClient, InferenceClientOptions, SigningAlgo,
-};
+use nearai_inference_sdk::{CompletionSignatureKind, InferenceClient, InferenceClientOptions};
 use serde_json::json;
 use std::{error::Error, time::Duration};
 
@@ -12,7 +10,7 @@ use std::{error::Error, time::Duration};
 async fn verified_systemone_decisions() -> Result<(), Box<dyn Error>> {
     let models = super::select_models(&super::required_env("NEARAI_E2E_MODELS")?, "systemone")?;
 
-    for algo in [SigningAlgo::Ed25519, SigningAlgo::Ecdsa] {
+    for algo in super::cases().systemone {
         tokio::time::timeout(Duration::from_secs(180), async {
             let client = InferenceClient::with_options(InferenceClientOptions {
                 api_key: Some(super::required_env("NEARAI_API_KEY")?),

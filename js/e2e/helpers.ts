@@ -1,8 +1,24 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isApiError as isGenericApiError } from '../dist/index.js';
 import type { SigningIdentity } from '../dist/node.js';
 import { isApiError } from '../dist/node.js';
+
+type ReceiptMode = { id: string } & (
+  | { signing_algo: 'ed25519'; ohttp: boolean }
+  | { signing_algo: 'ecdsa'; ohttp: false }
+);
+export const cases: {
+  chat: (ReceiptMode & { e2ee: boolean; version: 3 | 4 })[];
+  receipts: ReceiptMode[];
+  systemone: ('ed25519' | 'ecdsa')[];
+} = JSON.parse(
+  readFileSync(
+    new URL('../../go/e2e/testdata/live-cases.json', import.meta.url),
+    'utf8',
+  ),
+);
 
 export function sameSigner(
   left: SigningIdentity,

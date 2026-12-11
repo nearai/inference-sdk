@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from e2e.helpers import decision_request, required_env, retry_receipt
+from e2e.helpers import CASES, decision_request, required_env, retry_receipt
 from nearai_inference_sdk import (
     InferenceClient,
     SigningAlgo,
@@ -12,8 +12,8 @@ from nearai_inference_sdk import (
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('signing_algo', ['ed25519', 'ecdsa'])
-async def test_inference_client_verifies_jev_decisions(
+@pytest.mark.parametrize('signing_algo', CASES['systemone'])
+async def test_systemone(
     signing_algo: SigningAlgo,
 ) -> None:
     async with (

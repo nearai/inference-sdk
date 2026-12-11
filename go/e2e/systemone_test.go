@@ -13,7 +13,7 @@ import (
 
 func TestSystemOne(t *testing.T) {
 	model := selectedModels(t, "systemone")[0]
-	for _, algo := range []nearai.SigningAlgo{nearai.Ed25519, nearai.ECDSA} {
+	for _, algo := range readCases(t).SystemOne {
 		t.Run(string(algo), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()

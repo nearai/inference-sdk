@@ -10,11 +10,9 @@ use std::{error::Error, time::Duration};
 async fn verified_messages_json_and_sse() -> Result<(), Box<dyn Error>> {
     let models = super::select_models(&super::required_env("NEARAI_E2E_MODELS")?, "messages")?;
     assert_eq!(models.len(), 1, "Expected one Anthropic Messages model");
-    for (algo, ohttp) in [
-        (SigningAlgo::Ed25519, false),
-        (SigningAlgo::Ecdsa, false),
-        (SigningAlgo::Ed25519, true),
-    ] {
+    for mode in super::cases().receipts {
+        println!("messages/{}", mode.id);
+        let (algo, ohttp) = (mode.signing_algo, mode.ohttp);
         tokio::time::timeout(
             Duration::from_secs(180),
             verify_messages(&models[0].id, algo, ohttp),

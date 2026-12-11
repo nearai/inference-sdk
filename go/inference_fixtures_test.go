@@ -14,6 +14,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -455,4 +456,25 @@ func fixtureJSON(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+type streamReceiptCase struct {
+	Name, Ending string
+	Valid        bool
+}
+
+func streamReceiptCases(t *testing.T, endpoint string) []streamReceiptCase {
+	t.Helper()
+	data, err := os.ReadFile("../test-fixtures/stream-receipts.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases map[string][]streamReceiptCase
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases[endpoint]) == 0 {
+		t.Fatalf("missing %s stream cases", endpoint)
+	}
+	return cases[endpoint]
 }

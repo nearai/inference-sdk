@@ -15,6 +15,7 @@ from nearai_inference_sdk import (
 )
 from nearai_inference_sdk.types import systemone
 
+from .support.paths import SHARED_FIXTURES
 from .support.systemone import (
     BOX_BOUNDS,
     IMAGE_REQUEST,
@@ -31,6 +32,27 @@ def test_published_type_paths_match_the_legacy_result():
     assert systemone.SystemOneResponse is SystemOneResponse
     assert is_typeddict(systemone.SystemOneResponse)
     assert get_type_hints(SystemOneResult)['data'] is systemone.SystemOneResponse
+
+
+async def test_preserves_body_and_receipt_ids(monkeypatch):
+    gateway = DecisionGateway()
+    gateway.response_body = (SHARED_FIXTURES / 'systemone-legacy.json').read_bytes()
+    gateway.decision_id = 'receipt-id'
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        result = await client.systemone.create(
+            {
+                'model': 'vendor/model',
+                'state': 'hello',
+                'questions': {'q': {'type': 'noul', 'instructions': 'OK?'}},
+            }
+        )
+        assert result.data == json.loads(gateway.response_body)
+        assert result.decision_id == 'receipt-id'
+        assert (
+            await client.verify_response(result.decision_id)
+        ).id == result.decision_id
+    assert len(gateway.requests) == 1
 
 
 @pytest.mark.parametrize('field', ['input_tokens', 'output_tokens'])

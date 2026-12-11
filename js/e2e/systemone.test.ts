@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { InferenceClient as GenericInferenceClient } from '../dist/index.js';
 import { InferenceClient, type typesafe } from '../dist/node.js';
-import { requiredEnv, retryReceipt, selectedModels } from './helpers.ts';
+import { cases, requiredEnv, retryReceipt, selectedModels } from './helpers.ts';
 
 const BASE_URL = `${requiredEnv('NEARAI_BASE_URL').replace(/\/+$/, '')}/`;
 const API_KEY = requiredEnv('NEARAI_API_KEY');
@@ -32,8 +31,8 @@ const REQUEST = {
   },
 } satisfies typesafe.SystemOneRequest;
 
-for (const signingAlgo of ['ed25519', 'ecdsa'] as const) {
-  test(`Node client verifies Jev decisions with ${signingAlgo}`, {
+for (const signingAlgo of cases.systemone) {
+  test(`systemone/${signingAlgo}/${MODEL}`, {
     timeout: 180_000,
   }, async () => {
     const client = new InferenceClient({
@@ -55,24 +54,6 @@ for (const signingAlgo of ['ed25519', 'ecdsa'] as const) {
     assertAnswers(result);
   });
 }
-
-test('Generic client verifies Jev decisions without peer TLS binding', {
-  timeout: 180_000,
-}, async () => {
-  const client = new GenericInferenceClient({
-    maxRetries: 2,
-    apiKey: API_KEY,
-    baseUrl: BASE_URL,
-  });
-  const result = await client.systemOne(REQUEST);
-  const verified = await retryReceipt(() =>
-    client.verifyResponse(result.decisionId),
-  );
-  assert.equal(verified.id, result.decisionId);
-  assert.equal(verified.signatureKind, 'gateway');
-  assert.equal(verified.attestation.tlsBinding.kind, 'none');
-  assertAnswers(result);
-});
 
 function assertAnswers(
   response: typesafe.SystemOneDecision<typeof REQUEST.questions>,

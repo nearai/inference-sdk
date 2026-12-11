@@ -234,14 +234,12 @@ async fn messages_dropped_stream_has_no_receipt() {
 #[tokio::test]
 async fn messages_stream_contract() {
     let start = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_fixture\"}}\n\n";
-    for (name, ending, valid) in [
-        ("message stop", "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", true),
-        ("data-only stop", "data: {\"type\":\"message_stop\"}\n\n", true),
-        ("missing message stop", "", false),
-        ("truncated stop", "event: message_stop\ndata: {\"type\":\"message_stop\"}", false),
-        ("second message ID", "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"other\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", false),
-        ("stream error", "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"overloaded\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", false),
-    ] {
+    for crate::StreamReceiptCase {
+        name,
+        ending,
+        valid,
+    } in crate::stream_receipt_cases("messages")
+    {
         let visible = format!("{start}{ending}");
         let mut raw = visible.as_bytes().to_vec();
         if valid {
@@ -262,11 +260,7 @@ async fn messages_stream_contract() {
             assert_eq!(body.unwrap(), visible.as_bytes(), "{name}");
             client.verify_response("msg_fixture").await.unwrap();
         } else {
-            assert_eq!(
-                body.unwrap_err().code(),
-                "api.invalid_response",
-                "{name}"
-            );
+            assert_eq!(body.unwrap_err().code(), "api.invalid_response", "{name}");
             assert_eq!(
                 client
                     .verify_response("msg_fixture")

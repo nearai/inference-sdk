@@ -12,11 +12,9 @@ async fn verified_responses_json_and_sse() -> Result<(), Box<dyn Error>> {
     assert_eq!(models.len(), 2, "Expected NEAR and OpenAI Responses models");
 
     for model in models {
-        for (algo, ohttp) in [
-            (SigningAlgo::Ed25519, false),
-            (SigningAlgo::Ecdsa, false),
-            (SigningAlgo::Ed25519, true),
-        ] {
+        for mode in super::cases().receipts {
+            println!("responses/{}", mode.id);
+            let (algo, ohttp) = (mode.signing_algo, mode.ohttp);
             tokio::time::timeout(
                 Duration::from_secs(180),
                 verify_responses(&model.id, algo, ohttp),

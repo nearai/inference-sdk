@@ -19,9 +19,10 @@ from nearai_inference_sdk import (
 
 from .support.gateway import BASE_URL, MODEL, ChunkStream, Gateway
 from .support.ohttp import OhttpGateway
-from .support.paths import TEST_FIXTURES
+from .support.paths import SHARED_FIXTURES
+from .support.stream_receipts import stream_receipt_cases
 
-FIXTURES = TEST_FIXTURES / 'messages'
+FIXTURES = SHARED_FIXTURES / 'messages'
 ERROR_HEADER_ENDING = b'event: error\ndata: {"type":"message_stop"}\n\n'
 
 
@@ -328,33 +329,7 @@ async def test_messages_custom_prefix_and_protocol_headers(monkeypatch):
     assert requests[1].headers['anthropic-version'] == '2026-10-21'
 
 
-@pytest.mark.parametrize(
-    'ending, valid',
-    [
-        pytest.param(
-            b'event: message_stop\ndata: {"type":"message_stop"}\n\n',
-            True,
-            id='message-stop',
-        ),
-        pytest.param(b'data: {"type":"message_stop"}\n\n', True, id='data-only-stop'),
-        pytest.param(b'', False, id='missing-message-stop'),
-        pytest.param(
-            b'event: message_stop\ndata: {"type":"message_stop"}',
-            False,
-            id='truncated-stop',
-        ),
-        pytest.param(
-            b'event: message_start\ndata: {"type":"message_start","message":{"id":"other"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n',
-            False,
-            id='second-message-ID',
-        ),
-        pytest.param(
-            b'event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"overloaded"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n',
-            False,
-            id='stream-error',
-        ),
-    ],
-)
+@pytest.mark.parametrize('ending, valid', stream_receipt_cases('messages'))
 async def test_messages_stream_contract(monkeypatch, ending, valid):
     gateway = MessagesGateway(streaming=True)
     visible = (

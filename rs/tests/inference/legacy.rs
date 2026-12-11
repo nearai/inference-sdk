@@ -1,19 +1,11 @@
 use super::fixture::{setup, Fixture};
 use nearai_inference_sdk::InferenceClient;
-use serde_json::json;
 
 #[tokio::test]
 #[allow(deprecated)]
 async fn systemone_create_preserves_body_and_receipt_ids() {
     let fixture = Fixture {
-        systemone_body: Some(
-            json!({
-                "id": "body-id", "future": true, "model": "vendor/model",
-                "answers": {"q": {"type": "noul", "noul": 0.8, "future": "kept"}},
-                "usage": {"input_tokens": 1, "output_tokens": 1}
-            })
-            .to_string(),
-        ),
+        systemone_body: Some(include_str!("../../../test-fixtures/systemone-legacy.json").into()),
         systemone_id: Some("receipt-id".into()),
         ..Default::default()
     };
@@ -44,7 +36,7 @@ async fn systemone_create_preserves_body_and_receipt_ids() {
         panic!("expected a noul answer");
     };
     assert_eq!(*noul, 0.8);
-    assert_eq!(extra["future"], "kept");
+    assert_eq!(extra["future"], true);
     assert_eq!(result.data.usage.input_tokens, 1u64);
     assert_eq!(result.decision_id, "receipt-id");
     client.verify_response(&result.decision_id).await.unwrap();

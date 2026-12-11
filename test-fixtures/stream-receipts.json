@@ -1,0 +1,93 @@
+{
+  "chat": [
+    {
+      "name": "normal_eof",
+      "ending": "data: {\"id\":\"chat-1\",\"choices\":[]}\n\n",
+      "valid": true
+    },
+    {
+      "name": "done_with_trailing_bytes",
+      "ending": "data: [DONE]\n\ndata: not-json\n\n",
+      "valid": true
+    },
+    {
+      "name": "conflicting_response_id",
+      "ending": "data: {\"id\":\"other\",\"choices\":[]}\n\n",
+      "valid": false
+    },
+    {
+      "name": "stream_error",
+      "ending": "event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"failed\"}}\n\n",
+      "valid": false
+    }
+  ],
+  "responses": [
+    {
+      "name": "normal_eof",
+      "ending": "",
+      "valid": true
+    },
+    {
+      "name": "completed_without_done",
+      "ending": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"completed\"}}\n\n",
+      "valid": true
+    },
+    {
+      "name": "output_limit",
+      "ending": "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n",
+      "valid": true
+    },
+    {
+      "name": "failed_response",
+      "ending": "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"failed\"}}}\n\n",
+      "valid": true
+    },
+    {
+      "name": "done_with_trailing_bytes",
+      "ending": "data: [DONE]\n\n",
+      "valid": true
+    },
+    {
+      "name": "conflicting_response_id",
+      "ending": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"other\",\"status\":\"completed\"}}\n\n",
+      "valid": false
+    },
+    {
+      "name": "stream_error",
+      "ending": "event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"failed\"}}\n\n",
+      "valid": false
+    }
+  ],
+  "messages": [
+    {
+      "name": "message_stop",
+      "ending": "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+      "valid": true
+    },
+    {
+      "name": "data_only_stop",
+      "ending": "data: {\"type\":\"message_stop\"}\n\n",
+      "valid": true
+    },
+    {
+      "name": "missing_message_stop",
+      "ending": "",
+      "valid": false
+    },
+    {
+      "name": "truncated_stop",
+      "ending": "event: message_stop\ndata: {\"type\":\"message_stop\"}",
+      "valid": false
+    },
+    {
+      "name": "second_message_id",
+      "ending": "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"other\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+      "valid": false
+    },
+    {
+      "name": "stream_error",
+      "ending": "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"overloaded\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+      "valid": false
+    }
+  ]
+}

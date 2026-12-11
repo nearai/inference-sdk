@@ -1,13 +1,24 @@
 # SDK tests
 
-## Layout
+## Compare the SDKs
 
-| SDK | Test files | Shared setup |
-| --- | --- | --- |
-| JavaScript | `js/test/*.spec.ts` | Fixture modules in `js/test/` |
-| Python | `py/tests/test_*.py` | `py/tests/support/` |
-| Rust | `rs/tests/` and `rs/tests/inference/` | `rs/tests/support/` |
-| Go | `go/*_test.go` | `go/attestation_fixtures_test.go` and `go/inference_fixtures_test.go` |
+The ordinary inference tests use a local server or transport. Start with the
+same row to compare how each SDK calls an endpoint and verifies its receipt.
+
+| Endpoint | JavaScript | Python | Go | Rust |
+| --- | --- | --- | --- | --- |
+| Gateway Chat | [tests](js/test/inference-client.spec.ts) | [tests](py/tests/test_inference_client.py) | [tests](go/inference_client_test.go) | [tests](rs/tests/inference_client.rs) |
+| Responses | [tests](js/test/responses.spec.ts) | [tests](py/tests/test_responses.py) | [tests](go/responses_test.go) | [tests](rs/tests/inference/responses.rs) |
+| Messages | [tests](js/test/messages.spec.ts) | [tests](py/tests/test_messages.py) | [tests](go/messages_test.go) | [tests](rs/tests/inference/messages.rs) |
+| System One | [tests](js/test/systemone.spec.ts) | [tests](py/tests/test_systemone.py) | [tests](go/systemone_test.go) | [tests](rs/tests/inference/systemone.rs) |
+| System One compatibility | [tests](js/test/legacy-systemone.spec.ts) | [tests](py/tests/test_legacy_systemone.py) | [tests](go/legacy_test.go) | [tests](rs/tests/inference/legacy.rs) |
+| Direct Chat | [tests](js/test/direct-inference-client.spec.ts) | [tests](py/tests/test_direct_inference_client.py) | [tests](go/direct_test.go) | [tests](rs/tests/inference/direct.rs) |
+
+All four suites read the same [stream endings and expected receipt outcomes](test-fixtures/stream-receipts.json),
+[Responses](test-fixtures/responses) and [Messages](test-fixtures/messages) wire samples,
+and [legacy System One response](test-fixtures/systemone-legacy.json).
+Direct covers a plaintext Chat with a verified receipt and rejection before
+sending when attestation fails. Runtime-specific unit tests live with their SDK.
 
 ## Inference retries
 

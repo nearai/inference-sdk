@@ -4,9 +4,16 @@ import asyncio
 import json
 import os
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 from nearai_inference_sdk import ApiError, SigningIdentity
 from nearai_inference_sdk.types.systemone import SystemOneParams
+
+CASES = json.loads(
+    (
+        Path(__file__).resolve().parents[2] / 'go/e2e/testdata/live-cases.json'
+    ).read_text()
+)
 
 
 def same_signer(left: SigningIdentity, right: SigningIdentity) -> bool:

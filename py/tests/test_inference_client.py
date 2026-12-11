@@ -27,6 +27,7 @@ from nearai_inference_sdk.core import inference_client
 from .support.attestation import APP_COMPOSE
 from .support.gateway import BASE_URL, MESSAGES, MODEL, ChunkStream, Gateway
 from .support.gateway_ohttp import ObliviousGateway
+from .support.stream_receipts import stream_receipt_cases
 
 
 async def test_native_resources_expose_only_supported_operations():
@@ -1009,25 +1010,7 @@ async def test_async_request_body_is_sent_with_buffered_framing(
     assert gateway.plaintexts == ['Hello']
 
 
-@pytest.mark.parametrize(
-    'ending, valid',
-    [
-        pytest.param(b'data: {"id":"chat-1","choices":[]}\n\n', True, id='normal-EOF'),
-        pytest.param(
-            b'data: [DONE]\n\ndata: not-json\n\n', True, id='DONE-with-trailing-bytes'
-        ),
-        pytest.param(
-            b'data: {"id":"other","choices":[]}\n\n',
-            False,
-            id='conflicting-response-ID',
-        ),
-        pytest.param(
-            b'event: error\ndata: {"type":"error","error":{"message":"failed"}}\n\n',
-            False,
-            id='stream-error',
-        ),
-    ],
-)
+@pytest.mark.parametrize('ending, valid', stream_receipt_cases('chat'))
 async def test_inference_retry_chat_stream_receipt(monkeypatch, gateway, ending, valid):
     gateway.chat_body = b'data: {"id":"chat-1","choices":[]}\n\n' + ending
     gateway.install(monkeypatch)

@@ -1,3 +1,4 @@
+import streamCases from '../../test-fixtures/stream-receipts.json';
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -44,7 +45,7 @@ describe('Messages API', () => {
         readFileSync(
           resolve(
             __dirname,
-            './fixtures/messages',
+            '../../test-fixtures/messages',
             streaming ? 'message.sse' : 'message.json',
           ),
         ),
@@ -233,60 +234,48 @@ describe('Messages API', () => {
     expect(fixture.signatureCalls()).toBe(0);
   });
 
-  test.each([
-    {
-      name: 'message stop',
-      ending: 'event: message_stop\ndata: {"type":"message_stop"}\n\n',
-      valid: true,
-    },
-    {
-      name: 'data-only stop',
-      ending: 'data: {"type":"message_stop"}\n\n',
-      valid: true,
-    },
-    {
-      name: 'second message ID',
-      ending:
-        'event: message_start\ndata: {"type":"message_start","message":{"id":"other"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n',
-      valid: false,
-    },
-    {
-      name: 'stream error',
-      ending:
-        'event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"overloaded"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n',
-      valid: false,
-    },
-  ])('Messages stream receipt: $name', async ({ ending, valid }) => {
-    const fixture = messagesGateway({
-      streaming: true,
-      rawBody: Buffer.concat([
-        Buffer.from(messageStart + ending),
-        valid ? signedStreamTail : Buffer.alloc(0),
-      ]),
-    });
-    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
-    const client = new InferenceClient({
-      ...inferenceClientOptions(fixture.gateway),
-      e2ee: false,
-    });
-    const response = await client.fetch(
-      `${baseUrl}messages`,
-      chatRequest({ stream: true }),
-    );
-    const body = await response.text();
-    if (valid) {
-      expect(body).toBe(messageStart + ending);
-      await expect(client.verifyResponse('msg_fixture')).resolves.toMatchObject(
-        { signatureKind: 'gateway' },
-      );
-    } else {
-      await expect(client.verifyResponse('msg_fixture')).rejects.toMatchObject({
-        failure: { code: 'api.invalid_response' },
+  test.each(streamCases.messages)(
+    'Messages stream receipt: $name',
+    async ({ ending, valid }) => {
+      const fixture = messagesGateway({
+        streaming: true,
+        rawBody: Buffer.concat([
+          Buffer.from(messageStart + ending),
+          valid ? signedStreamTail : Buffer.alloc(0),
+        ]),
       });
-      expect(fixture.signatureCalls()).toBe(0);
-    }
-    expect(fixture.requests).toHaveLength(1);
-  });
+      jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+      const client = new InferenceClient({
+        ...inferenceClientOptions(fixture.gateway),
+        e2ee: false,
+      });
+      const response = await client.fetch(
+        `${baseUrl}messages`,
+        chatRequest({ stream: true }),
+      );
+      const body = response.text();
+      if (valid) {
+        await expect(body).resolves.toBe(messageStart + ending);
+        await expect(
+          client.verifyResponse('msg_fixture'),
+        ).resolves.toMatchObject({ signatureKind: 'gateway' });
+      } else {
+        // Some malformed streams fail while reading. All must fail receipt verification.
+        await body.catch((error: unknown) =>
+          expect(error).toMatchObject({
+            failure: { code: 'api.invalid_response' },
+          }),
+        );
+        await expect(
+          client.verifyResponse('msg_fixture'),
+        ).rejects.toMatchObject({
+          failure: { code: 'api.invalid_response' },
+        });
+        expect(fixture.signatureCalls()).toBe(0);
+      }
+      expect(fixture.requests).toHaveLength(1);
+    },
+  );
 
   test.each([
     { name: 'native JSON', streaming: false, ohttp: false },

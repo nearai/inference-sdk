@@ -10,44 +10,23 @@ use std::{error::Error, time::Duration};
 
 #[tokio::test]
 #[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
-async fn unencrypted_chat_receipts() -> Result<(), Box<dyn Error>> {
-    verify_models(false, SigningAlgo::Ed25519, false, E2eeVersion::V3).await
-}
-
-#[tokio::test]
-#[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
-async fn ed25519_e2ee_chat_receipts() -> Result<(), Box<dyn Error>> {
-    verify_models(true, SigningAlgo::Ed25519, false, E2eeVersion::V3).await
-}
-
-#[tokio::test]
-#[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
-async fn ecdsa_e2ee_chat_receipts() -> Result<(), Box<dyn Error>> {
-    verify_models(true, SigningAlgo::Ecdsa, false, E2eeVersion::V3).await
-}
-
-#[tokio::test]
-#[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
-async fn ohttp_e2ee_chat_receipts() -> Result<(), Box<dyn Error>> {
-    verify_models(true, SigningAlgo::Ed25519, true, E2eeVersion::V3).await
-}
-
-#[tokio::test]
-#[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
-async fn ed25519_e2ee_v4_chat_receipts() -> Result<(), Box<dyn Error>> {
-    verify_models(true, SigningAlgo::Ed25519, false, E2eeVersion::V4).await
-}
-
-#[tokio::test]
-#[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
-async fn ecdsa_e2ee_v4_chat_receipts() -> Result<(), Box<dyn Error>> {
-    verify_models(true, SigningAlgo::Ecdsa, false, E2eeVersion::V4).await
-}
-
-#[tokio::test]
-#[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
-async fn ohttp_e2ee_v4_chat_receipts() -> Result<(), Box<dyn Error>> {
-    verify_models(true, SigningAlgo::Ed25519, true, E2eeVersion::V4).await
+async fn chat() -> Result<(), Box<dyn Error>> {
+    for case in super::cases().chat {
+        let version = match case.version {
+            3 => E2eeVersion::V3,
+            4 => E2eeVersion::V4,
+            v => panic!("unsupported E2EE version {v}"),
+        };
+        println!("chat/{}", case.receipt.id);
+        verify_models(
+            case.e2ee,
+            case.receipt.signing_algo,
+            case.receipt.ohttp,
+            version,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 async fn verify_models(
@@ -132,6 +111,7 @@ async fn verify_chat(
         };
         let receipt = verify_receipt_with_retry(&client, &id).await?;
 
+        assert_eq!(receipt.id, id);
         assert_eq!(receipt.signature.signer.signing_algo, signing_algo);
         if e2ee_version == E2eeVersion::V4
             || (primary && e2ee && signing_algo == SigningAlgo::Ed25519 && !ohttp)

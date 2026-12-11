@@ -769,20 +769,12 @@ func TestDoneWithoutIDIsRejectedBeforeExposingIt(t *testing.T) {
 
 func TestInferenceRetryChatStreamReceipt(t *testing.T) {
 	const start = "data: {\"id\":\"chat-1\",\"choices\":[]}\n\n"
-	for _, tc := range []struct {
-		name, ending string
-		valid        bool
-	}{
-		{"normal EOF", "data: {\"id\":\"chat-1\",\"choices\":[]}\n\n", true},
-		{"DONE with trailing bytes", "data: [DONE]\n\ndata: not-json\n\n", true},
-		{"conflicting response ID", "data: {\"id\":\"other\",\"choices\":[]}\n\n", false},
-		{"stream error", "event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"failed\"}}\n\n", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, tc := range streamReceiptCases(t, "chat") {
+		t.Run(tc.Name, func(t *testing.T) {
 			for _, e2ee := range []bool{false, true} {
 				f := newFakeCloud(t)
 				f.tee, f.stream, f.encrypt = true, true, e2ee
-				f.streamBody = start + tc.ending
+				f.streamBody = start + tc.Ending
 				c, _ := fakeClient(t, f, func(o *InferenceOptions) { o.E2EE = e2ee; o.MaxRetries = 1 })
 				body := chatRequest()
 				body["stream"] = true
@@ -801,7 +793,7 @@ func TestInferenceRetryChatStreamReceipt(t *testing.T) {
 				if f.chats.Load() != 1 {
 					t.Fatalf("sent %d, want 1", f.chats.Load())
 				}
-				if tc.valid {
+				if tc.Valid {
 					if readErr != nil || err != nil || receipt.ID != "chat-1" || f.signatureCalls.Load() != 1 {
 						t.Fatalf("E2EE=%v: read=%v, receipt=%+v, err=%v", e2ee, readErr, receipt, err)
 					}

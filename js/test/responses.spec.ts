@@ -1,3 +1,4 @@
+import streamCases from '../../test-fixtures/stream-receipts.json';
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -43,7 +44,7 @@ describe('Responses API', () => {
         readFileSync(
           resolve(
             __dirname,
-            './fixtures/responses',
+            '../../test-fixtures/responses',
             streaming ? 'response.sse' : 'response.json',
           ),
         ),
@@ -272,82 +273,48 @@ describe('Responses API', () => {
 
   const responseCreated =
     'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_fixture","status":"in_progress"}}\n\n';
-  test.each([
-    { name: 'normal EOF', ending: '', valid: true },
-    {
-      name: 'completed without DONE',
-      ending:
-        'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_fixture","status":"completed"}}\n\n',
-      valid: true,
-    },
-    {
-      name: 'output limit',
-      ending:
-        'event: response.incomplete\ndata: {"type":"response.incomplete","response":{"id":"resp_fixture","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}\n\n',
-      valid: true,
-    },
-    {
-      name: 'failed response',
-      ending:
-        'event: response.failed\ndata: {"type":"response.failed","response":{"id":"resp_fixture","status":"failed","error":{"code":"server_error","message":"failed"}}}\n\n',
-      valid: true,
-    },
-    {
-      name: 'DONE with trailing bytes',
-      ending: 'data: [DONE]\n\n',
-      valid: true,
-    },
-    {
-      name: 'conflicting response ID',
-      ending:
-        'event: response.completed\ndata: {"type":"response.completed","response":{"id":"other","status":"completed"}}\n\n',
-      valid: false,
-    },
-    {
-      name: 'stream error',
-      ending:
-        'event: error\ndata: {"type":"error","error":{"message":"failed"}}\n\n',
-      valid: false,
-    },
-  ])('Responses stream contract: $name', async ({ ending, valid }) => {
-    const fixture = responsesGateway({
-      streaming: true,
-      rawBody: Buffer.concat([
-        Buffer.from(responseCreated + ending),
-        valid && ending ? signedStreamTail : Buffer.alloc(0),
-      ]),
-    });
-    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
-    const client = new InferenceClient({
-      ...inferenceClientOptions(fixture.gateway),
-      e2ee: false,
-    });
-    if (valid) {
-      const stream = await client.responses.create({
-        model,
-        input: 'Hello',
-        stream: true,
+  test.each(streamCases.responses)(
+    'Responses stream contract: $name',
+    async ({ ending, valid }) => {
+      const fixture = responsesGateway({
+        streaming: true,
+        rawBody: Buffer.concat([
+          Buffer.from(responseCreated + ending),
+          valid && ending ? signedStreamTail : Buffer.alloc(0),
+        ]),
       });
-      for await (const event of stream) {
-        if (event.type !== 'response.created') break;
+      jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+      const client = new InferenceClient({
+        ...inferenceClientOptions(fixture.gateway),
+        e2ee: false,
+      });
+      if (valid) {
+        const stream = await client.responses.create({
+          model,
+          input: 'Hello',
+          stream: true,
+        });
+        for await (const event of stream) {
+          if (event.type !== 'response.created') break;
+        }
+        await expect(
+          client.verifyResponse('resp_fixture'),
+        ).resolves.toMatchObject({ signatureKind: 'gateway' });
+        expect(fixture.signatureCalls()).toBe(1);
+      } else {
+        const response = await client.fetch(
+          `${baseUrl}responses`,
+          chatRequest({ input: 'Hello', stream: true }),
+        );
+        await response.arrayBuffer();
+        await expect(
+          client.verifyResponse('resp_fixture'),
+        ).rejects.toBeInstanceOf(ApiError);
+        expect(fixture.signatureCalls()).toBe(0);
       }
-      await expect(
-        client.verifyResponse('resp_fixture'),
-      ).resolves.toMatchObject({ signatureKind: 'gateway' });
-      expect(fixture.signatureCalls()).toBe(1);
-    } else {
-      const response = await client.fetch(
-        `${baseUrl}responses`,
-        chatRequest({ input: 'Hello', stream: true }),
-      );
-      await response.arrayBuffer();
-      await expect(
-        client.verifyResponse('resp_fixture'),
-      ).rejects.toBeInstanceOf(ApiError);
-      expect(fixture.signatureCalls()).toBe(0);
-    }
-    expect(fixture.requests).toHaveLength(1);
-  });
+      expect(fixture.requests).toHaveLength(1);
+    },
+  );
 
   test('rejects a JSON response without a response ID', async () => {
     const fixture = responsesGateway({ missingId: true });

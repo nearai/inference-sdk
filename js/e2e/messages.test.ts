@@ -2,20 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type * as ant from '@anthropic-ai/sdk';
 import { InferenceClient } from '../dist/node.js';
-import { requiredEnv, retryReceipt, selectedModels } from './helpers.ts';
+import { cases, requiredEnv, retryReceipt, selectedModels } from './helpers.ts';
 
 const models = selectedModels('messages');
 assert.equal(models.length, 1, 'Expected one Anthropic Messages model');
-const scenarios = [
-  { signingAlgo: 'ed25519', ohttp: false },
-  { signingAlgo: 'ecdsa', ohttp: false },
-  { signingAlgo: 'ed25519', ohttp: true },
-] as const;
-
 for (const { id: model } of models) {
-  for (const scenario of scenarios) {
-    const { signingAlgo, ohttp } = scenario;
-    test(`Messages ${model}, ${signingAlgo}, OHTTP=${ohttp}`, {
+  for (const { id, signing_algo: signingAlgo, ohttp } of cases.receipts) {
+    test(`messages/${id}/${model}`, {
       timeout: 180_000,
     }, async (t) => {
       const apiKey = requiredEnv('NEARAI_API_KEY');
@@ -23,7 +16,9 @@ for (const { id: model } of models) {
         maxRetries: 2,
         apiKey,
         baseUrl: requiredEnv('NEARAI_BASE_URL'),
-        ...scenario,
+        ...(ohttp
+          ? { ohttp: true as const, signingAlgo: 'ed25519' as const }
+          : { signingAlgo }),
         e2ee: false,
       });
       const request: ant.Anthropic.MessageCreateParamsNonStreaming = {

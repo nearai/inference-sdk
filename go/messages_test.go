@@ -63,9 +63,9 @@ func messageInput(streaming bool) map[string]any {
 }
 func messagesClient(t *testing.T, streaming bool, modify func(*InferenceOptions)) (*InferenceClient, *messagesFixture) {
 	t.Helper()
-	path := "testdata/messages/message.json"
+	path := "../test-fixtures/messages/message.json"
 	if streaming {
-		path = "testdata/messages/message.sse"
+		path = "../test-fixtures/messages/message.sse"
 	}
 	raw, e := os.ReadFile(path)
 	if e != nil {
@@ -249,26 +249,16 @@ func TestMessagesDuplicateIDPreservesOriginalReceipt(t *testing.T) {
 // Exercise signed fixtures through the public transport and receipt API.
 func TestMessagesStreamContract(t *testing.T) {
 	const start = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_fixture\"}}\n\n"
-	for _, tc := range []struct {
-		name, ending string
-		valid        bool
-	}{
-		{"message stop", "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", true},
-		{"data-only stop", "data: {\"type\":\"message_stop\"}\n\n", true},
-		{"missing message stop", "", false},
-		{"truncated stop", "event: message_stop\ndata: {\"type\":\"message_stop\"}", false},
-		{"second message ID", "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"other\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", false},
-		{"stream error", "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"overloaded\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, tc := range streamReceiptCases(t, "messages") {
+		t.Run(tc.Name, func(t *testing.T) {
 			client, fixture := messagesClient(t, true, nil)
-			visible := []byte(start + tc.ending)
+			visible := []byte(start + tc.Ending)
 			fixture.raw = visible
-			if tc.valid {
+			if tc.Valid {
 				fixture.raw = append(fixture.raw, []byte("data: tail\n\n\xff")...)
 			}
 			body, err := sendMessage(t, client, true)
-			if tc.valid {
+			if tc.Valid {
 				if err != nil {
 					t.Fatal(err)
 				}

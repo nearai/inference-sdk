@@ -5,6 +5,7 @@ package e2e
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"os"
@@ -166,26 +167,37 @@ func assertEvidence(t *testing.T, m liveModel, reports []nearai.VerifiedAttestat
 		}
 	}
 }
-func TestIntegratedPlaintext(t *testing.T) {
-	integrated(t, false, nearai.Ed25519, false, nearai.E2EEVersion3)
+
+type receiptMode struct {
+	ID    string
+	Algo  nearai.SigningAlgo `json:"signing_algo"`
+	OHTTP bool
 }
-func TestIntegratedEd25519E2EE(t *testing.T) {
-	integrated(t, true, nearai.Ed25519, false, nearai.E2EEVersion3)
+type liveCases struct {
+	Chat []struct {
+		receiptMode
+		E2EE    bool
+		Version nearai.E2EEVersion
+	}
+	Receipts  []receiptMode
+	SystemOne []nearai.SigningAlgo
 }
-func TestIntegratedECDSAE2EE(t *testing.T) {
-	integrated(t, true, nearai.ECDSA, false, nearai.E2EEVersion3)
+
+//go:embed testdata/live-cases.json
+var caseData []byte
+
+func readCases(t *testing.T) liveCases {
+	t.Helper()
+	var cases liveCases
+	if err := json.Unmarshal(caseData, &cases); err != nil {
+		t.Fatal(err)
+	}
+	return cases
 }
-func TestIntegratedOHTTPE2EE(t *testing.T) {
-	integrated(t, true, nearai.Ed25519, true, nearai.E2EEVersion3)
-}
-func TestIntegratedEd25519E2EEV4(t *testing.T) {
-	integrated(t, true, nearai.Ed25519, false, nearai.E2EEVersion4)
-}
-func TestIntegratedECDSAE2EEV4(t *testing.T) {
-	integrated(t, true, nearai.ECDSA, false, nearai.E2EEVersion4)
-}
-func TestIntegratedOHTTPE2EEV4(t *testing.T) {
-	integrated(t, true, nearai.Ed25519, true, nearai.E2EEVersion4)
+func TestChat(t *testing.T) {
+	for _, c := range readCases(t).Chat {
+		t.Run(c.ID, func(t *testing.T) { integrated(t, c.E2EE, c.Algo, c.OHTTP, c.Version) })
+	}
 }
 
 func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool, version nearai.E2EEVersion) {
@@ -222,8 +234,8 @@ func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool, ve
 				if err = retry(ctx, func() error { var e error; receipt, e = client.VerifyResponse(ctx, id); return e }); err != nil {
 					t.Fatal(err)
 				}
-				if receipt.Signature.Signer.SigningAlgo != algo {
-					t.Fatal("wrong receipt algorithm")
+				if receipt.ID != id || receipt.Signature.Signer.SigningAlgo != algo {
+					t.Fatal("wrong receipt ID or algorithm")
 				}
 				if (version == nearai.E2EEVersion4 || (index == 0 && e2ee && algo == nearai.Ed25519 && !ohttp)) && receipt.SignatureKind != "provider_tee" {
 					t.Fatal("expected model-signed receipt")

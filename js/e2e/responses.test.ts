@@ -1,18 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { InferenceClient } from '../dist/node.js';
-import { requiredEnv, retryReceipt, selectedModels } from './helpers.ts';
+import { cases, requiredEnv, retryReceipt, selectedModels } from './helpers.ts';
 
 const models = selectedModels('responses');
 assert.equal(models.length, 2, 'Expected NEAR and OpenAI Responses models');
 
 for (const { id: model } of models) {
-  for (const [signingAlgo, ohttp] of [
-    ['ed25519', false],
-    ['ecdsa', false],
-    ['ed25519', true],
-  ] as const) {
-    test(`Responses ${model} JSON and SSE receipts, algo=${signingAlgo}, OHTTP=${ohttp}`, {
+  for (const { id, signing_algo: signingAlgo, ohttp } of cases.receipts) {
+    test(`responses/${id}/${model}`, {
       timeout: 180_000,
     }, async (t) => {
       const apiKey = requiredEnv('NEARAI_API_KEY');

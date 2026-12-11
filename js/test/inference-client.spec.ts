@@ -1,3 +1,4 @@
+import streamCases from '../../test-fixtures/stream-receipts.json';
 import { Buffer } from 'node:buffer';
 import nacl from 'tweetnacl';
 import {
@@ -296,29 +297,7 @@ describe('inference client', () => {
   }
 
   const firstChatChunk = 'data: {"id":"chat-1","choices":[]}\n\n';
-  test.each([
-    {
-      name: 'normal EOF',
-      ending: 'data: {"id":"chat-1","choices":[]}\n\n',
-      valid: true,
-    },
-    {
-      name: 'DONE with trailing bytes',
-      ending: 'data: [DONE]\n\ndata: not-json\n\n',
-      valid: true,
-    },
-    {
-      name: 'conflicting response ID',
-      ending: 'data: {"id":"other","choices":[]}\n\n',
-      valid: false,
-    },
-    {
-      name: 'stream error',
-      ending:
-        'event: error\ndata: {"type":"error","error":{"message":"failed"}}\n\n',
-      valid: false,
-    },
-  ])(
+  test.each(streamCases.chat)(
     'inference retry: Chat stream receipt: $name',
     async ({ ending, valid }) => {
       const wire = Buffer.from(firstChatChunk + ending);

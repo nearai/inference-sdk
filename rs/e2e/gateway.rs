@@ -9,6 +9,29 @@ use serde_json::Value;
 use std::{env, error::Error, io};
 
 #[derive(Deserialize)]
+struct ReceiptMode {
+    id: String,
+    signing_algo: nearai_inference_sdk::SigningAlgo,
+    ohttp: bool,
+}
+#[derive(Deserialize)]
+struct ChatMode {
+    #[serde(flatten)]
+    receipt: ReceiptMode,
+    e2ee: bool,
+    version: u8,
+}
+#[derive(Deserialize)]
+struct LiveCases {
+    chat: Vec<ChatMode>,
+    receipts: Vec<ReceiptMode>,
+    systemone: Vec<nearai_inference_sdk::SigningAlgo>,
+}
+fn cases() -> LiveCases {
+    serde_json::from_str(include_str!("../../go/e2e/testdata/live-cases.json")).unwrap()
+}
+
+#[derive(Deserialize)]
 struct LiveModel {
     id: String,
     provider: String,
