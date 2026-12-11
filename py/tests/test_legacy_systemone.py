@@ -17,8 +17,6 @@ from nearai_inference_sdk.types import systemone
 
 from .support.paths import SHARED_FIXTURES
 from .support.systemone import (
-    BOX_BOUNDS,
-    IMAGE_REQUEST,
     REQUEST,
     DecisionGateway,
 )
@@ -72,19 +70,15 @@ async def test_box_images_preserve_bytes_and_verify_receipts(
     monkeypatch, confidence, signing_algo
 ):
     gateway = DecisionGateway(signing_algo)
-    answer = {
-        'type': 'box',
-        'box': {**BOX_BOUNDS, 'future': 'preserved'},
-        'future': {'preserved': True},
-        **confidence,
-    }
-    gateway.answers = {'region': answer, 'present': {'type': 'noul', 'noul': 0.98}}
+    vector = json.loads((SHARED_FIXTURES / 'systemone-legacy-box.json').read_bytes())
+    answer = {**vector['response']['answers']['region'], **confidence}
+    gateway.answers = {**vector['response']['answers'], 'region': answer}
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
-        request: SystemOneRequest = IMAGE_REQUEST
+        request: SystemOneRequest = {'model': REQUEST['model'], **vector['request']}
         result = await client.systemone.create(request)
         assert isinstance(result, SystemOneResult)
-        assert json.loads(gateway.requests[0].content) == IMAGE_REQUEST
+        assert json.loads(gateway.requests[0].content) == request
         assert result.data['answers']['region'] == answer
         result.data['answers']['region']['box']['top'] = 0
         verified = await client.verify_response(result.decision_id)

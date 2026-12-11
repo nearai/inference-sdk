@@ -63,9 +63,6 @@ function assertAnswers(
   assert.equal(response.answers.billing?.type, 'noul');
   assert.equal(response.answers.team?.type, 'choice');
   assert.equal(response.answers.urgency?.type, 'score');
-  assert.ok(
-    response.usage.input_tokens === null || response.usage.input_tokens >= 0,
-  );
   // Validate the response contract, not the model's probabilistic decision.
   if (response.answers.team.type === 'choice') {
     assert.ok(['billing', 'support'].includes(response.answers.team.choice));

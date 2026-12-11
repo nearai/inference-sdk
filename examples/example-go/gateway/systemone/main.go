@@ -54,11 +54,9 @@ func run() error {
 		}
 		request = typesafe.SystemOneParams{
 			Model: c.Model,
-			State: map[string]any{
-				"photo": map[string]any{
-					"type":      "image_url",
-					"image_url": map[string]string{"url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(image)},
-				},
+			State: map[string]string{"photo": "<photo>"},
+			Assets: map[string]typesafe.SystemOneImageAsset{
+				"<photo>": {Format: typesafe.SystemOnePNG, DataBase64: base64.StdEncoding.EncodeToString(image)},
 			},
 			Questions: typesafe.SystemOneQuestions{
 				"region": typesafe.SystemOneBoxQuestion{Instructions: "the main object in `photo`"},

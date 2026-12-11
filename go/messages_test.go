@@ -95,6 +95,46 @@ func sendMessage(t *testing.T, c *InferenceClient, streaming bool) ([]byte, erro
 	defer res.Body.Close()
 	return io.ReadAll(res.Body)
 }
+func TestMessagesCustomPrefixAndProtocolHeaders(t *testing.T) {
+	for _, override := range []bool{false, true} {
+		t.Run(fmt.Sprintf("override=%t", override), func(t *testing.T) {
+			f := newFakeCloud(t)
+			handler := http.StripPrefix("/custom/api", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/messages" {
+					version, beta := "2026-10-21", ""
+					if override {
+						version, beta = "2023-06-01", "test-beta"
+					}
+					if r.Header.Get("Anthropic-Version") != version || r.Header.Get("Anthropic-Beta") != beta {
+						t.Errorf("unexpected Anthropic headers: version=%q beta=%q", r.Header.Get("Anthropic-Version"), r.Header.Get("Anthropic-Beta"))
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"type":"message","id":"msg_custom","content":[]}`)
+					return
+				}
+				r.URL.RawPath = "/v1" + r.URL.EscapedPath()
+				r.URL.Path = "/v1" + r.URL.Path
+				f.ServeHTTP(w, r)
+			}))
+			c, _ := fakeClient(t, handler, func(o *InferenceOptions) {
+				o.BaseURL = strings.TrimSuffix(o.BaseURL, "/v1") + "/custom/api/"
+				o.Headers = http.Header{"Anthropic-Version": {"2026-10-21"}}
+			})
+			var opts []option.RequestOption
+			if override {
+				opts = append(opts, option.WithHeader("anthropic-version", "2023-06-01"), option.WithHeader("anthropic-beta", "test-beta"))
+			}
+			msg, err := c.Messages.New(t.Context(), nearant.MessagesNewParams{Model: "canonical/model", MaxTokens: 8, Messages: []nearant.MessageParam{nearant.NewUserMessage(nearant.NewTextBlock("Hello"))}}, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if msg.ID != "msg_custom" {
+				t.Fatal("missing message ID")
+			}
+		})
+	}
+}
+
 func TestMessagesExactGatewayReceipts(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

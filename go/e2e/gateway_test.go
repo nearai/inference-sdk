@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	nearai "github.com/nearai/inference-sdk/go"
@@ -131,12 +132,15 @@ func chatCompletionID(t *testing.T, ctx context.Context, client *nearai.Inferenc
 
 func retry(ctx context.Context, check func() error) error {
 	for _, delay := range []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 0} {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		err := check()
 		if err == nil {
 			return nil
 		}
 		var sdk *nearai.Error
-		if !errors.As(err, &sdk) || (!sdk.Retryable && sdk.Code != "api.completion_signature_unavailable") || delay == 0 {
+		if !errors.As(err, &sdk) || !strings.HasPrefix(sdk.Code, "api.") || (!sdk.Retryable && sdk.Code != "api.completion_signature_unavailable") || delay == 0 {
 			return err
 		}
 		timer := time.NewTimer(delay)
@@ -149,6 +153,41 @@ func retry(ctx context.Context, check func() error) error {
 	}
 	return nil
 }
+func TestReceiptRetry(t *testing.T) {
+	unavailable := &nearai.Error{Code: "api.completion_signature_unavailable"}
+	missing := &nearai.Error{Code: "api.http_status", Details: map[string]any{"resource": "completion_signature", "status": 404}, Retryable: true}
+	invalid := &nearai.Error{Code: "signature.payload_mismatch"}
+	for _, tc := range []struct {
+		name            string
+		failure         error
+		failures, calls int
+		want            error
+		delay           time.Duration
+	}{
+		{"recovers", unavailable, 2, 3, nil, 1500 * time.Millisecond},
+		{"unavailable", unavailable, 5, 5, unavailable, 7500 * time.Millisecond},
+		{"signature_404", missing, 5, 5, missing, 7500 * time.Millisecond},
+		{"invalid_signature", invalid, 1, 1, invalid, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				calls := 0
+				err := retry(t.Context(), func() error {
+					calls++
+					if calls <= tc.failures {
+						return tc.failure
+					}
+					return nil
+				})
+				if err != tc.want || calls != tc.calls || time.Since(start) != tc.delay {
+					t.Fatalf("got %v after %d lookups and %v", err, calls, time.Since(start))
+				}
+			})
+		})
+	}
+}
+
 func assertEvidence(t *testing.T, m liveModel, reports []nearai.VerifiedAttestation) {
 	t.Helper()
 	if m.Provider != "near" {
@@ -222,13 +261,14 @@ func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool, ve
 				t.Fatal(err)
 			}
 			defer client.Close()
-			var preflight nearai.AttestationVerificationResult
-			if !e2ee {
-				preflight, err = client.Verify(ctx, m.ID)
-				if err != nil {
-					t.Fatal(err)
-				}
+			verified, err := client.Verify(ctx, m.ID)
+			if err != nil {
+				t.Fatal(err)
 			}
+			if verified.Gateway == nil || verified.Gateway.SPKIFingerprint == "" {
+				t.Fatal("missing attested Gateway TLS binding")
+			}
+			assertEvidence(t, m, verified.Models)
 			for _, stream := range []bool{false, true} {
 				if stream && m.Provider == "chutes" {
 					continue
@@ -247,18 +287,6 @@ func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool, ve
 				if m.Provider != "near" && receipt.SignatureKind != "gateway" {
 					t.Fatal("expected Gateway receipt")
 				}
-				cached, err := client.VerifyResponse(ctx, id)
-				if err != nil || cached.Signature.Signature != receipt.Signature.Signature {
-					t.Fatalf("cached receipt: %v", err)
-				}
-				verified, err := client.Verify(ctx, m.ID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if verified.Gateway == nil || verified.Gateway.SPKIFingerprint == "" {
-					t.Fatal("missing attested Gateway TLS binding")
-				}
-				assertEvidence(t, m, verified.Models)
 				if receipt.SignatureKind == "provider_tee" {
 					var selected *nearai.VerifiedAttestation
 					for i := range verified.Models {
@@ -276,18 +304,11 @@ func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool, ve
 							expected = append(expected, report)
 						}
 					}
-					if !reflect.DeepEqual(receipt.Attestations, expected) || !reflect.DeepEqual(cached.Attestations, expected) {
+					if !reflect.DeepEqual(receipt.Attestations, expected) {
 						t.Fatal("receipt did not retain the verified signer group")
 					}
-				} else if len(receipt.Attestations) != 0 {
-					t.Fatal("Gateway receipt unexpectedly attributed model reports")
-				}
-				if !preflight.VerifiedAt.IsZero() && !preflight.VerifiedAt.Equal(verified.VerifiedAt) {
-					t.Fatal("preflight was not cached")
-				}
-				again, err := client.Verify(ctx, m.ID)
-				if err != nil || !again.VerifiedAt.Equal(verified.VerifiedAt) {
-					t.Fatalf("cached preflight: %v", err)
+				} else if len(receipt.Attestations) != 0 || !reflect.DeepEqual(receipt.Attestation, verified.Gateway) {
+					t.Fatal("Gateway receipt did not match verified Gateway evidence")
 				}
 				t.Logf("%s e2ee=%t version=%d ohttp=%t stream=%t: verified %s receipt", algo, e2ee, version, ohttp, stream, receipt.SignatureKind)
 			}

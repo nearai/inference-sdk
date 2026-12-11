@@ -15,6 +15,70 @@ fn message_request_body(streaming: bool) -> Value {
 }
 
 #[tokio::test]
+async fn messages_custom_prefix_and_protocol_headers() {
+    use wiremock::{matchers::path_regex, Mock, Request, Respond};
+    for request_override in [false, true] {
+        let (server, fixture, mut options) = setup(Fixture::default()).await;
+        options.base_url = format!("{}/custom/api/", server.uri());
+        options
+            .headers
+            .insert("anthropic-version", "2026-10-21".parse().unwrap());
+        Mock::given(path_regex("^/custom/api/"))
+            .respond_with(move |r: &Request| {
+                let mut request = r.clone();
+                let path = request.url.path().replacen("/custom/api/", "/v1/", 1);
+                request.url.set_path(&path);
+                fixture.respond(&request)
+            })
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        let client = InferenceClient::with_options(options).unwrap();
+        if request_override {
+            let mut request = client.message_request(message_request_body(false)).unwrap();
+            request
+                .headers_mut()
+                .insert("anthropic-version", "2023-06-01".parse().unwrap());
+            request
+                .headers_mut()
+                .insert("anthropic-beta", "test-beta".parse().unwrap());
+            client
+                .send(request)
+                .await
+                .unwrap()
+                .body
+                .try_collect::<Vec<_>>()
+                .await
+                .unwrap();
+        } else {
+            client
+                .create_message(message_request_body(false))
+                .await
+                .unwrap();
+        }
+        let requests = server.received_requests().await.unwrap();
+        let sent = requests
+            .iter()
+            .find(|r| r.url.path() == "/custom/api/messages")
+            .unwrap();
+        assert_eq!(
+            sent.headers["anthropic-version"],
+            if request_override {
+                "2023-06-01"
+            } else {
+                "2026-10-21"
+            }
+        );
+        assert_eq!(
+            sent.headers
+                .get("anthropic-beta")
+                .map(|v| v.to_str().unwrap()),
+            request_override.then_some("test-beta")
+        );
+    }
+}
+
+#[tokio::test]
 async fn messages_json_and_sse_retain_exact_gateway_receipts() {
     for (streaming, algo, oblivious) in [
         (false, SigningAlgo::Ed25519, false),

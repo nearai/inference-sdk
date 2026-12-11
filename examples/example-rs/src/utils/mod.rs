@@ -285,7 +285,15 @@ mod tests {
     #[test]
     fn rejects_error_events_and_invalid_or_conflicting_ids() {
         assert!(completion_id(b"data: {\"id\":\"chat-1\",\"extra\":\"\xff\"}", true).is_err());
-        assert!(events(b"data: {\"type\":\"error\"}\n\n").is_err());
+        for event in [
+            r#"{"error":"failed"}"#,
+            r#"{"type":"error","message":"failed"}"#,
+        ] {
+            assert!(
+                events(format!("data: {event}\n\n").as_bytes()).is_err(),
+                "{event}"
+            );
+        }
         for event in [r#"{"id":"two"}"#, r#"{"id":""}"#, r#"{"id":17}"#] {
             let wire = format!("data: {{\"id\":\"one\"}}\n\ndata: {event}\n\n");
             assert!(completion_id(wire.as_bytes(), true).is_err(), "{event}");

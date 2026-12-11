@@ -27,7 +27,7 @@ func directChatClient(t *testing.T, invalid bool) (*DirectInferenceClient, *fake
 	t.Helper()
 	f := newFakeCloud(t)
 	f.tee, f.direct = true, true
-	f.q.DebugEnabled = invalid
+	f.sharedModel, f.badSharedModel = true, invalid
 	server := httptest.NewServer(f)
 	t.Cleanup(server.Close)
 	client, err := NewDirectInferenceClient(DirectInferenceOptions{
@@ -54,7 +54,7 @@ func TestDirectDefaultPlaintextChatAndReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if receipt.ID != completion.ID || receipt.SignatureKind != "provider_tee" || f.attestations.Load() != 1 || f.chats.Load() != 1 {
+	if receipt.ID != completion.ID || receipt.SignatureKind != "provider_tee" || len(receipt.Attestations) != 2 || f.attestations.Load() != 1 || f.chats.Load() != 1 {
 		t.Fatal("expected verified Direct Chat receipt after one send")
 	}
 }

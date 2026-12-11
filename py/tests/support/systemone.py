@@ -17,18 +17,6 @@ IMAGE_PART = {
     'image_url': {'url': 'data:image/png;base64,ZmFrZS1pbWFnZQ=='},
 }
 BOX_BOUNDS = {'top': 0.31, 'bottom': 0.69, 'left': 0.25, 'right': 0.75}
-IMAGE_REQUEST = {
-    'model': MODEL,
-    'state': {'canvas': IMAGE_PART},
-    'questions': {
-        'region': {'type': 'box', 'instructions': ['Locate the rectangle', IMAGE_PART]},
-        'present': {
-            'type': 'noul',
-            'instructions': 'Does the canvas match?',
-            'criteria': {'true': IMAGE_PART},
-        },
-    },
-}
 REQUEST = {
     'model': MODEL,
     'state': {'question': 'Is this a useful answer?'},

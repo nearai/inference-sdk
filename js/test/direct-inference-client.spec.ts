@@ -3,6 +3,7 @@ import nacl from 'tweetnacl';
 import {
   DirectInferenceClient,
   type DirectInferenceClientOptions,
+  getSdkError,
   type TdxQuoteVerificationResult,
 } from '../src';
 import { createModelAttestation, createModelQuote, sha256 } from './fixtures';
@@ -142,15 +143,10 @@ describe('DirectInferenceClient', () => {
   test('rejects invalid attestation before Chat', async () => {
     const { options, requests } = createDirectEndpoint(true);
     const client = new DirectInferenceClient(options);
-    await expect(
-      client.fetch(
-        new Request(`${baseUrl}/chat/completions`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ model, messages }),
-        }),
-      ),
-    ).rejects.toMatchObject({ failure: { code: 'policy.debug_enabled' } });
+    const error = await client.chat.completions
+      .create({ model, messages })
+      .catch(getSdkError);
+    expect(error).toMatchObject({ failure: { code: 'policy.debug_enabled' } });
     expect(requests).toHaveLength(0);
   });
 });

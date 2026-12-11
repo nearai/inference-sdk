@@ -1,17 +1,13 @@
 import legacyBody from '../../test-fixtures/systemone-legacy.json';
+import legacyBox from '../../test-fixtures/systemone-legacy-box.json';
 import { InferenceClient, type SystemOneRequest } from '../src';
 import {
   baseUrl,
   inferenceClientOptions,
   model,
 } from './inference-client-fixtures';
-import {
-  decisionGateway,
-  decisionRequest,
-  decisionResponse,
-  imageRequest,
-  boxBounds,
-} from './systemone-fixtures';
+import { decisionGateway, decisionRequest } from './systemone-fixtures';
+
 describe('legacy-systemone decisions', () => {
   afterEach(() => {
     jest.restoreAllMocks();
@@ -44,15 +40,14 @@ describe('legacy-systemone decisions', () => {
   test.each([undefined, null, 0.82])(
     'preserves JSON images and verifies Box receipts with confidence %s',
     async (confidence) => {
+      const imageRequest = { model, ...legacyBox.request } as SystemOneRequest;
       const answer = {
-        type: 'box',
-        box: { ...boxBounds, future: 'preserved' },
+        ...legacyBox.response.answers.region,
         ...(confidence === undefined ? {} : { confidence }),
-        future: { preserved: true },
       };
       const response = {
-        ...decisionResponse,
-        answers: { region: answer, present: { type: 'noul', noul: 0.98 } },
+        ...legacyBox.response,
+        answers: { ...legacyBox.response.answers, region: answer },
       };
       const fixture = decisionGateway({ response });
       jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);

@@ -42,8 +42,10 @@ func TestInvalidStream(t *testing.T) {
 	if _, err := CompletionID([]byte("data: {\"id\":\"chat-1\",\"extra\":\"\xff\"}"), true); err == nil {
 		t.Fatal("accepted invalid UTF-8 at EOF")
 	}
-	if _, err := Events([]byte("data: {\"type\":\"error\"}\n\n")); err == nil {
-		t.Fatal("error event accepted")
+	for _, event := range []string{`{"error":"failed"}`, `{"type":"error","message":"failed"}`} {
+		if _, err := Events([]byte("data: " + event + "\n\n")); err == nil {
+			t.Errorf("accepted error event %s", event)
+		}
 	}
 	for _, event := range []string{`{"id":"two"}`, `{"id":""}`, `{"id":17}`} {
 		wire := "data: {\"id\":\"one\"}\n\ndata: " + event + "\n\n"

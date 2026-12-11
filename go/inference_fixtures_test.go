@@ -173,15 +173,13 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			manager.IntelQuote = string(managerQuoteBytes)
 			a["compose_manager_attestation"] = manager
 		}
-		if f.direct {
-			a["model_name"] = "canonical/model"
-			root := maps.Clone(a)
-			root["all_attestations"] = []any{a}
-			json.NewEncoder(w).Encode(root)
-		} else if r.URL.Query().Get("model") != "" {
+		if f.direct || r.URL.Query().Get("model") != "" {
 			generation := f.modelReports.Add(1)
 			if f.missingModelKey {
 				delete(a, "signing_public_key")
+			}
+			if f.direct {
+				a["model_name"] = "canonical/model"
 			}
 			items := []any{a}
 			if f.sharedModel {
@@ -198,6 +196,12 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				encoded, _ := json.Marshal(otherQuote)
 				other["intel_quote"] = string(encoded)
 				items = append(items, other)
+			}
+			if f.direct {
+				root := maps.Clone(a)
+				root["all_attestations"] = items
+				json.NewEncoder(w).Encode(root)
+				return
 			}
 			if f.extraModel {
 				other := maps.Clone(a)

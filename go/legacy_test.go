@@ -60,3 +60,84 @@ func TestLegacySelectorReturnsFirstReport(t *testing.T) {
 		t.Fatalf("first matching report: %v, %v", first.InstanceID, err)
 	}
 }
+
+func TestLegacySystemOneImageReceipt(t *testing.T) {
+	raw, err := os.ReadFile("../test-fixtures/systemone-legacy-box.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, confidence := range []string{"absent", "null", "number"} {
+		t.Run(confidence, func(t *testing.T) {
+			var vector struct {
+				Request  SystemOneRequest
+				Response struct {
+					Model   string                    `json:"model"`
+					Answers map[string]map[string]any `json:"answers"`
+					Usage   SystemOneUsage            `json:"usage"`
+				}
+			}
+			if err := json.Unmarshal(raw, &vector); err != nil {
+				t.Fatal(err)
+			}
+			vector.Request.Model = "canonical/model"
+			region := vector.Response.Answers["region"]
+			switch confidence {
+			case "null":
+				region["confidence"] = nil
+			case "number":
+				region["confidence"] = 0.82
+			}
+			c, f := systemOneClient(t, false, Ed25519, func(f *systemOneCloud, _ *InferenceOptions) {
+				f.body = string(fixtureJSON(t, vector.Response))
+				f.expectedRequest = fixtureJSON(t, vector.Request)
+			})
+			result, err := c.CreateSystemOne(t.Context(), vector.Request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer := result.Data.Answers["region"]
+			if answer.Box == nil || answer.Box.Top != 0.31 || string(answer.Box.Extra["future"]) != `"preserved"` {
+				t.Fatal("missing Box data")
+			}
+			if (answer.Confidence != nil) != (confidence == "number") || (answer.Confidence != nil && *answer.Confidence != 0.82) {
+				t.Fatal("wrong Box confidence")
+			}
+			answer.Box.Top = 0
+			receipt, err := c.VerifyResponse(t.Context(), result.DecisionID)
+			if err != nil || receipt.SignatureKind != "gateway" || f.calls.Load() != 1 {
+				t.Fatalf("image receipt: %v", err)
+			}
+		})
+	}
+}
+
+func TestLegacySystemOneFailedRequests(t *testing.T) {
+	for _, failure := range []string{"status", "missing_id", "invalid_json", "stream"} {
+		t.Run(failure, func(t *testing.T) {
+			request := map[string]any{"model": "canonical/model", "state": "hello", "questions": map[string]any{"q": map[string]string{"type": "noul", "instructions": "OK?"}}}
+			c, f := systemOneClient(t, false, Ed25519, func(f *systemOneCloud, _ *InferenceOptions) {
+				switch failure {
+				case "status":
+					f.status = 429
+				case "missing_id":
+					f.id = ""
+				case "invalid_json":
+					f.body = "{"
+				case "stream":
+					request["stream"] = true
+				}
+			})
+			_, err := c.CreateSystemOne(t.Context(), request)
+			wantCalls := int32(1)
+			if failure == "stream" {
+				wantCalls = 0
+				if f.f.metadata.Load() != 0 || f.f.attestations.Load() != 0 {
+					t.Fatal("unexpected preflight")
+				}
+			}
+			if err == nil || f.calls.Load() != wantCalls || f.f.signatureCalls.Load() != 0 {
+				t.Fatalf("unexpected error or sends: %v, %d", err, f.calls.Load())
+			}
+		})
+	}
+}

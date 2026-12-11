@@ -19,7 +19,8 @@ same row to compare how each SDK calls an endpoint and verifies its receipt.
 
 All four suites read the same [stream endings and expected receipt outcomes](test-fixtures/stream-receipts.json),
 [Responses](test-fixtures/responses) and [Messages](test-fixtures/messages) wire samples,
-and [legacy System One response](test-fixtures/systemone-legacy.json).
+and the legacy System One [response IDs](test-fixtures/systemone-legacy.json) and
+[image decision](test-fixtures/systemone-legacy-box.json).
 Direct covers a plaintext Chat with a verified receipt and rejection before
 sending when attestation fails. Runtime-specific unit tests live with their SDK.
 
@@ -30,6 +31,7 @@ Use the fixtures below when adding a case that applies to all languages.
 
 | Behavior | Common input |
 | --- | --- |
+| Valid and invalid System One responses, including nullable token counts and Box coordinates | [System One responses](test-fixtures/systemone-responses.json) |
 | SSE record boundaries, UTF-8 and event fields | [SSE records](test-fixtures/sse-records.json) |
 | Verification of exact request and response bytes for both receipt kinds and signing algorithms | [Response signatures](test-fixtures/response-signatures.json) |
 | Encryption, decryption and field binding | [E2EE v3](test-fixtures/e2ee-v3.json) and [E2EE v4](test-fixtures/e2ee-v4.json) |

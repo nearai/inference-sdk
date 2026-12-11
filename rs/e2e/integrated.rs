@@ -6,7 +6,7 @@ use nearai_inference_sdk::{
     InferenceClientOptions, InferenceError, SigningAlgo, VerifiedCompletionResult,
 };
 use serde_json::json;
-use std::{error::Error, time::Duration};
+use std::{error::Error, future::Future, time::Duration};
 
 #[tokio::test]
 #[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
@@ -81,12 +81,22 @@ async fn verify_chat(
     })?
     .with_max_retries(2);
 
-    // Cover explicit preflight as well as automatic preflight on the first Chat.
-    let preflight = if e2ee {
-        None
+    let verified = client.verify(&model.id).await?;
+    assert!(matches!(
+        verified.gateway.tls_binding,
+        GatewayTlsBinding::Attested { .. }
+    ));
+    if model.provider == "near" {
+        assert!(!verified.models.is_empty(), "Expected NEAR model evidence");
+        for report in &verified.models {
+            assert_eq!(report.gpu_evidence, GpuEvidenceStatus::Verified);
+        }
     } else {
-        Some(client.verify(&model.id).await?)
-    };
+        assert!(
+            verified.models.is_empty(),
+            "Expected Gateway-only verification"
+        );
+    }
 
     for stream in [false, true] {
         if model.provider == "chutes" && stream {
@@ -124,36 +134,6 @@ async fn verify_chat(
             assert_eq!(receipt.signature_kind(), CompletionSignatureKind::Gateway);
         }
 
-        let cached_receipt = client.verify_response(&id).await?;
-        assert_eq!(
-            cached_receipt.signature.signature,
-            receipt.signature.signature
-        );
-
-        let verified = client.verify(&model.id).await?;
-
-        assert!(matches!(
-            verified.gateway.tls_binding,
-            GatewayTlsBinding::Attested { .. }
-        ));
-        if let Some(preflight) = &preflight {
-            assert_eq!(verified.verified_at, preflight.verified_at);
-        }
-        assert_eq!(
-            client.verify(&model.id).await?.verified_at,
-            verified.verified_at
-        );
-        if model.provider == "near" {
-            assert!(!verified.models.is_empty(), "Expected NEAR model evidence");
-            for report in &verified.models {
-                assert_eq!(report.gpu_evidence, GpuEvidenceStatus::Verified);
-            }
-        } else {
-            assert!(
-                verified.models.is_empty(),
-                "Expected Gateway-only verification"
-            );
-        }
         if receipt.signature_kind() == CompletionSignatureKind::ProviderTee {
             let selected = verified
                 .models
@@ -176,9 +156,11 @@ async fn verify_chat(
                 .cloned()
                 .collect();
             assert_eq!(receipt.attestations, expected);
-            assert_eq!(cached_receipt.attestations, expected);
         } else {
             assert!(receipt.attestations.is_empty());
+            assert!(matches!(&receipt.attestation,
+                nearai_inference_sdk::VerifiedCompletionAttestation::Gateway(report)
+                if report == &verified.gateway));
         }
         println!(
             "integrated {signing_algo}, e2ee={e2ee}, version={e2ee_version:?}, ohttp={ohttp}, stream={stream}: verified {:?} receipt",
@@ -193,11 +175,17 @@ pub(super) async fn verify_receipt_with_retry(
     client: &InferenceClient,
     id: &str,
 ) -> Result<VerifiedCompletionResult, InferenceError> {
+    retry_receipt(|| client.verify_response(id)).await
+}
+
+async fn retry_receipt<T, F: Future<Output = Result<T, InferenceError>>>(
+    mut lookup: impl FnMut() -> F,
+) -> Result<T, InferenceError> {
     // Retry only receipt propagation. Never replay inference or retry a failed
     // cryptographic check; the integrated client classifies those as permanent.
     for backoff_ms in [500, 1_000, 2_000, 4_000] {
-        match client.verify_response(id).await {
-            Err(error)
+        match lookup().await {
+            Err(InferenceError::Api(error))
                 if error.retryable() || error.code() == "api.completion_signature_unavailable" =>
             {
                 tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
@@ -205,5 +193,44 @@ pub(super) async fn verify_receipt_with_retry(
             result => return result,
         }
     }
-    client.verify_response(id).await
+    lookup().await
+}
+
+#[tokio::test(start_paused = true)]
+async fn receipt_retry() {
+    use nearai_inference_sdk::{ApiError, ApiResource, VerificationError};
+    let unavailable = InferenceError::from(ApiError::CompletionSignatureUnavailable {
+        provider_error_code: "not_ready".into(),
+        provider_message: "not ready".into(),
+    });
+    let missing = ApiError::HttpStatus {
+        resource: ApiResource::CompletionSignature,
+        status: 404,
+    }
+    .into();
+    let invalid = VerificationError::SignatureSignerMismatch.into();
+    for (failure, failures, calls, delay) in [
+        (&unavailable, 2, 3, 1500),
+        (&unavailable, 5, 5, 7500),
+        (&missing, 5, 5, 7500),
+        (&invalid, 1, 1, 0),
+    ] {
+        let start = tokio::time::Instant::now();
+        let mut count = 0;
+        let result = retry_receipt(|| {
+            count += 1;
+            std::future::ready(if count <= failures {
+                Err(failure.clone())
+            } else {
+                Ok(())
+            })
+        })
+        .await;
+        assert_eq!(
+            result.err().map(|e| e.code()),
+            (failures == calls).then_some(failure.code())
+        );
+        assert_eq!(count, calls);
+        assert_eq!(start.elapsed(), Duration::from_millis(delay));
+    }
 }

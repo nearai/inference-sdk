@@ -44,4 +44,3 @@ async def test_systemone(
         assert answers['urgency'].type == 'score'
         # Check the response contract, not a particular probabilistic decision.
         assert result.choices['team'].choice in request['questions']['team']['criteria']
-        assert result.usage.input_tokens is None or result.usage.input_tokens >= 0

@@ -6,7 +6,7 @@ import json
 import httpx
 import pytest
 import typesafe_sdk as upstream
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from nearai_inference_sdk import (
     ApiError,
@@ -17,15 +17,39 @@ from nearai_inference_sdk import (
     VerificationError,
     typesafe,
 )
+from nearai_inference_sdk.schemas import SystemOneResponseSchema
 from nearai_inference_sdk.types.systemone import SystemOneDecision
 
 from .support.gateway import MESSAGES, MODEL
+from .support.paths import SHARED_FIXTURES
 from .support.systemone import (
     BOX_BOUNDS,
     IMAGE_PART,
     REQUEST,
     DecisionGateway,
 )
+
+RESPONSE_VECTORS = json.loads(
+    (SHARED_FIXTURES / 'systemone-responses.json').read_bytes()
+)
+
+
+@pytest.mark.parametrize('value', RESPONSE_VECTORS['valid'])
+def test_accepts_valid_system_one_response(value):
+    response = SystemOneResponseSchema.model_validate(value)
+    assert '__proto__' in response.answers
+    assert response.usage.input_tokens == value['usage']['input_tokens']
+    assert response.usage.output_tokens == value['usage']['output_tokens']
+
+
+@pytest.mark.parametrize(
+    'value',
+    RESPONSE_VECTORS['invalid'].values(),
+    ids=list(RESPONSE_VECTORS['invalid']),
+)
+def test_rejects_invalid_system_one_response(value):
+    with pytest.raises(ValidationError):
+        SystemOneResponseSchema.model_validate(value)
 
 
 @pytest.mark.parametrize('entrypoint', ['httpx', 'httpx2'])
