@@ -82,5 +82,12 @@ pub use inference::{
 };
 pub use ohttp::{create_ohttp_client, verify_ohttp_key_config, OhttpClient};
 
+#[deprecated(note = "use SystemOneParams and SystemOneDecision for new calls")]
+mod legacy_systemone;
+#[allow(deprecated)]
+pub use legacy_systemone::{
+    SystemOneAnswer, SystemOneBoxCoordinates, SystemOneQuestion, SystemOneRequest,
+    SystemOneResponse, SystemOneResult, SystemOneUsage,
+};
 mod systemone;
 pub use systemone::*;

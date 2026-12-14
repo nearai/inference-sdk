@@ -324,7 +324,7 @@ impl Respond for Fixture {
                     .clone()
                     .unwrap_or_else(|| {
                         let v: Value = serde_json::from_str(include_str!(
-                            "../../test-fixtures/systemone-responses.json"
+                            "../../../test-fixtures/systemone-responses.json"
                         ))
                         .unwrap();
                         format!(" \n{} \n", v["valid"][0])
@@ -673,7 +673,7 @@ pub(super) fn systemone_request() -> SystemOneParams {
         state: SystemOneContent::Object([("text".into(), json!("hello"))].into_iter().collect()),
         questions: [(
             "__proto__".into(),
-            SystemOneQuestion::Noul {
+            SystemOneDecisionQuestion::Noul {
                 instructions: "Is this a greeting?".into(),
                 criteria: None,
             },

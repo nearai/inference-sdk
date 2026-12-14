@@ -62,6 +62,7 @@ import {
   NO_ALIASING_HEADER,
   resolveCloudApiBaseUrl,
   supportsNearModelAttestation,
+  validateModelPathSegment,
 } from './cloud-api';
 import {
   decodeChatRequest,
@@ -656,6 +657,7 @@ export abstract class VerifiedInferenceClientBase<
         expected: 'a non-empty model ID',
       });
     }
+    validateModelPathSegment(model);
     const cacheKey = model;
     const now = Date.now();
     this.removeExpiredVerifications(now);

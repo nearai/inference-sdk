@@ -39,7 +39,7 @@ from ..types.inference_client import (
     VerifiedGatewayCompletionResult,
     VerifiedModelCompletionResult,
 )
-from ..types.systemone import SystemOneDecision, SystemOneQuestion, SystemOneResponse
+from ..types.systemone import SystemOneDecision
 from ..types.verification import (
     MeasuredDeployment,
     ModelAttestationVerifiers,
@@ -791,7 +791,7 @@ class InferenceClient(
     async def system_one(
         self,
         state: typesafe.Content,
-        questions: Mapping[str, SystemOneQuestion],
+        questions: Mapping[str, typesafe.Question],
         *,
         model: str,
         response_model: None = None,
@@ -802,7 +802,7 @@ class InferenceClient(
     async def system_one[Result: BaseModel](
         self,
         state: typesafe.Content,
-        questions: Mapping[str, SystemOneQuestion],
+        questions: Mapping[str, typesafe.Question],
         *,
         model: str,
         response_model: type[Result],
@@ -812,7 +812,7 @@ class InferenceClient(
     async def system_one(
         self,
         state: typesafe.Content,
-        questions: Mapping[str, SystemOneQuestion],
+        questions: Mapping[str, typesafe.Question],
         *,
         model: str,
         response_model: type[BaseModel] | None = None,
@@ -830,7 +830,7 @@ class InferenceClient(
                 questions,
                 model=model,
                 response_model=SystemOneDecision
-                if response_model in (None, SystemOneResponse)
+                if response_model in (None, typesafe.SystemOneResponse)
                 else response_model,
                 **options,
             )

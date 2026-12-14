@@ -114,8 +114,8 @@ SystemOneAnswer = (
 
 @deprecated('Use SystemOneParams and SystemOneDecision instead.', category=None)
 class SystemOneUsage(TypedDict):
-    input_tokens: int | None
-    output_tokens: int | None
+    input_tokens: int
+    output_tokens: int
 
 
 @deprecated('Use SystemOneParams and SystemOneDecision instead.', category=None)

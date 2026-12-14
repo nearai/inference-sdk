@@ -142,11 +142,9 @@ export function hasSystemOneDecisionFields(
 
 const ProbabilitySchema = v.pipe(v.number(), v.minValue(0), v.maxValue(1));
 const ProbabilitiesSchema = dictionarySchema(ProbabilitySchema);
-const TokenCountSchema = v.nullable(
-  v.pipe(v.number(), v.integer(), v.minValue(0)),
-);
+const TokenCountSchema = v.pipe(v.number(), v.integer(), v.minValue(0));
 
-export const SystemOneResponseSchema = looseObjectSchema({
+const SystemOneResponseFields = {
   id: v.pipe(
     v.optional(v.nullable(v.string())),
     v.transform((value) => value ?? undefined),
@@ -180,11 +178,20 @@ export const SystemOneResponseSchema = looseObjectSchema({
       }),
     ]),
   ),
-  usage: looseObjectSchema({
-    input_tokens: TokenCountSchema,
-    output_tokens: TokenCountSchema,
-  }),
-});
+};
+
+function systemOneResponseSchema<T extends v.GenericSchema>(tokens: T) {
+  return looseObjectSchema({
+    ...SystemOneResponseFields,
+    usage: looseObjectSchema({ input_tokens: tokens, output_tokens: tokens }),
+  });
+}
+
+export const SystemOneResponseSchema = systemOneResponseSchema(
+  v.nullable(TokenCountSchema),
+);
+export const LegacySystemOneResponseSchema =
+  systemOneResponseSchema(TokenCountSchema);
 
 export const TdxQuoteVerificationResultSchema = objectSchema({
   tcbStatus: TcbStatusSchema,

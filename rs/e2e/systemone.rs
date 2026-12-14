@@ -1,6 +1,7 @@
 use nearai_inference_sdk::{
-    CompletionSignatureKind, InferenceClient, InferenceClientOptions, SigningAlgo, SystemOneAnswer,
-    SystemOneContent, SystemOneParams, SystemOneQuestion,
+    CompletionSignatureKind, InferenceClient, InferenceClientOptions, SigningAlgo,
+    SystemOneContent, SystemOneDecisionAnswer as SystemOneAnswer, SystemOneDecisionQuestion,
+    SystemOneParams,
 };
 use serde_json::json;
 use std::{error::Error, time::Duration};
@@ -78,14 +79,14 @@ fn systemone_request(model: &str) -> SystemOneParams {
         questions: [
             (
                 "billing".into(),
-                SystemOneQuestion::Noul {
+                SystemOneDecisionQuestion::Noul {
                     instructions: "Is this about billing?".into(),
                     criteria: None,
                 },
             ),
             (
                 "team".into(),
-                SystemOneQuestion::Choice {
+                SystemOneDecisionQuestion::Choice {
                     instructions: "Which team should handle this?".into(),
                     criteria: [
                         ("billing".into(), Some("Payments and subscriptions".into())),
@@ -96,7 +97,7 @@ fn systemone_request(model: &str) -> SystemOneParams {
             ),
             (
                 "urgency".into(),
-                SystemOneQuestion::Score {
+                SystemOneDecisionQuestion::Score {
                     instructions: "How urgent is this request?".into(),
                     criteria: vec![
                         "Routine".into(),

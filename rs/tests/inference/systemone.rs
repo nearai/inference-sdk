@@ -96,7 +96,7 @@ async fn systemone_preserves_json_images_and_box_receipts() {
         }
         let client = InferenceClient::with_options(options).unwrap();
         let mut result = client.system_one(&request).await.unwrap();
-        let SystemOneAnswer::Box {
+        let SystemOneDecisionAnswer::Box {
             bounds, confidence, ..
         } = result.answers.get_mut("region").unwrap()
         else {
@@ -124,7 +124,7 @@ async fn systemone_compressed_responses() {
                 systemone_tamper: mode == "tamper",
                 systemone_body: (mode == "padded").then(|| {
                     let fixture: Value = serde_json::from_str(include_str!(
-                        "../../test-fixtures/systemone-responses.json"
+                        "../../../test-fixtures/systemone-responses.json"
                     ))
                     .unwrap();
                     format!("{}{}", fixture["valid"][0], " ".repeat(4096))
@@ -211,7 +211,7 @@ async fn systemone_preserves_structured_legend_numbers_and_receipt_bytes() {
             let mut request = systemone_request();
             request.questions = [(
                 "q".into(),
-                SystemOneQuestion::Score {
+                SystemOneDecisionQuestion::Score {
                     instructions: "Rate this".into(),
                     criteria: vec!["low".into(), "high".into()],
                 },
@@ -232,7 +232,7 @@ async fn systemone_preserves_structured_legend_numbers_and_receipt_bytes() {
             }
 
             let encoded = serde_json::to_vec(&result).unwrap();
-            let decoded: SystemOneResponse = serde_json::from_slice(&encoded).unwrap();
+            let decoded: SystemOneDecisionResponse = serde_json::from_slice(&encoded).unwrap();
             assert_eq!(
                 serde_json::to_value(decoded.answers).unwrap(),
                 value["answers"]
@@ -291,8 +291,10 @@ fn systemone_transport_failure_does_not_suggest_replay() {
 
 #[tokio::test]
 async fn systemone_errors_do_not_retry_or_cache_unusable_responses() {
-    let mut vectors: Value =
-        serde_json::from_str(include_str!("../../test-fixtures/systemone-responses.json")).unwrap();
+    let mut vectors: Value = serde_json::from_str(include_str!(
+        "../../../test-fixtures/systemone-responses.json"
+    ))
+    .unwrap();
     let mut wrong_type = vectors["valid"][0].take();
     wrong_type["answers"] = json!({"__proto__": wrong_type["answers"]["choice"].take()});
     for fixture in [

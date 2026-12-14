@@ -1,6 +1,6 @@
 use nearai_inference_sdk::{
-    SystemOneAnswer, SystemOneBoxCoordinates, SystemOneContent, SystemOneNoulCriteria,
-    SystemOneParams, SystemOneQuestion, SystemOneResponse,
+    SystemOneContent, SystemOneDecisionAnswer, SystemOneDecisionBoxCoordinates,
+    SystemOneDecisionQuestion, SystemOneDecisionResponse, SystemOneNoulCriteria, SystemOneParams,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -14,7 +14,7 @@ fn external_callers_can_construct_every_question_variant() {
         questions: BTreeMap::from([
             (
                 "yes_no".into(),
-                SystemOneQuestion::Noul {
+                SystemOneDecisionQuestion::Noul {
                     instructions: SystemOneContent::Text("Is this urgent?".into()),
                     criteria: Some(SystemOneNoulCriteria {
                         yes: Some("Urgent".into()),
@@ -24,21 +24,21 @@ fn external_callers_can_construct_every_question_variant() {
             ),
             (
                 "category".into(),
-                SystemOneQuestion::Choice {
+                SystemOneDecisionQuestion::Choice {
                     instructions: SystemOneContent::Text("Choose a category".into()),
                     criteria: BTreeMap::from([("billing".into(), None)]),
                 },
             ),
             (
                 "priority".into(),
-                SystemOneQuestion::Score {
+                SystemOneDecisionQuestion::Score {
                     instructions: SystemOneContent::Text("Rate the priority".into()),
                     criteria: vec![SystemOneContent::Text("Urgent".into())],
                 },
             ),
             (
                 "region".into(),
-                SystemOneQuestion::Box {
+                SystemOneDecisionQuestion::Box {
                     instructions: SystemOneContent::Text("Locate the rectangle".into()),
                 },
             ),
@@ -64,7 +64,7 @@ fn external_callers_can_construct_every_question_variant() {
 
 #[test]
 fn external_callers_can_read_every_answer_payload() {
-    let response: SystemOneResponse = serde_json::from_value(json!({
+    let response: SystemOneDecisionResponse = serde_json::from_value(json!({
         "model": "decision-model",
         "answers": {
             "yes_no": {"type": "noul", "noul": 0.9, "future": true},
@@ -84,12 +84,12 @@ fn external_callers_can_read_every_answer_payload() {
         "usage": {"input_tokens": 1, "output_tokens": 1}
     }))
     .unwrap();
-    let SystemOneAnswer::Noul { noul } = &response.answers["yes_no"] else {
+    let SystemOneDecisionAnswer::Noul { noul } = &response.answers["yes_no"] else {
         panic!("expected noul");
     };
     assert_eq!(*noul, 0.9);
 
-    let SystemOneAnswer::Choice {
+    let SystemOneDecisionAnswer::Choice {
         choice,
         confidence,
         probabilities,
@@ -101,7 +101,7 @@ fn external_callers_can_read_every_answer_payload() {
     assert_eq!(*confidence, 0.8);
     assert_eq!(probabilities["billing"], 0.8);
 
-    let SystemOneAnswer::Score {
+    let SystemOneDecisionAnswer::Score {
         score,
         confidence,
         probabilities,
@@ -115,10 +115,10 @@ fn external_callers_can_read_every_answer_payload() {
     assert_eq!(probabilities["1"], 0.7);
     assert!(matches!(&legend["1"], SystemOneContent::Text(value) if value == "Urgent"));
 
-    let SystemOneAnswer::Box { bounds, confidence } = &response.answers["region"] else {
+    let SystemOneDecisionAnswer::Box { bounds, confidence } = &response.answers["region"] else {
         panic!("expected box");
     };
-    let bounds: &SystemOneBoxCoordinates = bounds;
+    let bounds: &SystemOneDecisionBoxCoordinates = bounds;
     assert_eq!(
         [bounds.top, bounds.bottom, bounds.left, bounds.right],
         [0.31, 0.69, 0.25, 0.75]
