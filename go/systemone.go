@@ -68,9 +68,6 @@ func (c *InferenceClient) sendSystemOne(ctx context.Context, request any, header
 	if err != nil {
 		return SystemOneResponse{}, "", err
 	}
-	// System One is dispatched once, even when callers supply an idempotency
-	// header. Prevent the standard transport from replaying this nonempty body
-	// after a failure on a reused connection.
 	req.GetBody = nil
 	req.Header = c.api.headers.Clone()
 	for k, v := range headers {
@@ -91,7 +88,12 @@ func (c *InferenceClient) sendSystemOne(ctx context.Context, request any, header
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set(NoAliasingHeader, "true")
-	res, err := s.transport.RoundTrip(req)
+	res, err := c.retryInference(ctx, func() (*http.Response, error) {
+		attempt := req.Clone(ctx)
+		attempt.Body = io.NopCloser(bytes.NewReader(body))
+		response, err := s.transport.RoundTrip(attempt)
+		return response, classifySendError(err)
+	})
 	if err != nil {
 		return SystemOneResponse{}, "", &Error{Code: "api.transport_failed", Details: map[string]any{"resource": "systemone", "reason": "request"}, Cause: err}
 	}

@@ -7,10 +7,12 @@ import math
 import random
 import re
 import traceback
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from functools import wraps
 from time import monotonic, time
-from typing import Literal, Self, TypedDict, Unpack, overload
+from typing import Any, Literal, Self, TypedDict, Unpack, cast, overload
 
 import anthropic as ant
 import httpx
@@ -80,6 +82,7 @@ from .legacy_systemone import InferenceSystemOne
 from .ohttp import create_ohttp_client
 from .ohttp_attestation import verify_ohttp_key_config
 from .pinned_tls import create_pinned_tls_client
+from .retry import dispatch, retry_inference, validate_retries
 from .systemone import native_system_one_client, send_system_one
 
 
@@ -88,12 +91,43 @@ class _CreateResource[Create]:
     create: Create
 
 
-class _Chat:
-    def __init__(self, client: openai.AsyncOpenAI) -> None:
-        self.completions = _CreateResource(client.chat.completions.create)
+@dataclass(frozen=True, slots=True)
+class _Chat[Create]:
+    completions: _CreateResource[Create]
+
+
+class _ChatCalls:
+    def __init__(self, owner: _VerifiedInferenceClient, max_retries: int):
+        self._count = validate_retries(max_retries)
+        self._setting = owner._max_retries
+        self.chat = _Chat(_CreateResource(self._bind(owner.chat.completions.create)))
+        self.send = self._bind(owner.send)
+        self.verify_response = owner.verify_response
+
+    def _bind[F: Callable[..., Awaitable[Any]]](self, call: F) -> F:
+        setting, count = self._setting, self._count
+
+        @wraps(call)
+        async def scoped(*args, **kwargs):
+            token = setting.set(count)
+            try:
+                return await call(*args, **kwargs)
+            finally:
+                setting.reset(token)
+
+        return cast(F, scoped)
+
+
+class _GatewayCalls(_ChatCalls):
+    def __init__(self, owner: InferenceClient, max_retries: int):
+        super().__init__(owner, max_retries)
+        self.responses = _CreateResource(self._bind(owner.responses.create))
+        self.messages = _CreateResource(self._bind(owner.messages.create))
+        self.system_one = self._bind(owner.system_one)
 
 
 class _SystemOneOptions(TypedDict, total=False):
+    retry: typesafe.RetryPolicy | None
     assets: Mapping[str, typesafe.Asset] | None
     timeout: float | httpx2.Timeout | None
     extra_headers: Mapping[str, str] | None
@@ -161,6 +195,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         *,
         base_url: str = DEFAULT_NEAR_AI_CLOUD_BASE_URL,
         headers: Mapping[str, str] | None = None,
+        max_retries: int = 0,
         e2ee: bool = False,
         e2ee_version: E2eeVersion = 4,
         model_key_mode: Literal['ephemeral'] | None = None,
@@ -171,6 +206,8 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         model_verification: ModelVerificationOptions | None = None,
         deployment_policy: DeploymentPolicy | None = None,
     ) -> None:
+        count = validate_retries(max_retries)
+        self._max_retries = ContextVar[int]('max_retries', default=count)
         for field, value in (
             ('attestation_cache_time_to_live_ms', attestation_cache_time_to_live_ms),
             ('response_cache_time_to_live_ms', response_cache_time_to_live_ms),
@@ -255,7 +292,11 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             http_client=self._chat_client,
             max_retries=0,
         )
-        self.chat = _Chat(self._openai)
+        self.chat = _Chat(_CreateResource(self._openai.chat.completions.create))
+
+    def with_options(self, *, max_retries: int) -> _ChatCalls:
+        """Return inference methods with a retry limit specific to these calls."""
+        return _ChatCalls(self, max_retries)
 
     @property
     def http_client(self) -> httpx.AsyncClient:
@@ -352,6 +393,19 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                     'expected': 'field-level E2EE disabled for Responses and Messages',
                 },
             )
+        return await retry_inference(
+            self._max_retries.get(),
+            lambda: self._send_completion(request, messages, responses, generation),
+        )
+
+    async def _send_completion(
+        self,
+        request: httpx.Request,
+        messages: bool,
+        responses: bool,
+        generation: int,
+    ) -> httpx.Response:
+        # E2EE v3 transforms the parsed fields in place. Start each attempt from the buffered plaintext.
         parsed = await decode_chat_request(request)
         body = request.content
         headers = self._request_headers(request.headers)
@@ -388,17 +442,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                 prepared_request.headers['x-model-pub-key'] = (
                     session.model_key.public_key
                 )
-        try:
-            response = await session.http_client.send(prepared_request, stream=True)
-        except (ApiError, VerificationError):
-            raise
-        except httpx.HTTPError as error:
-            raise api_failure(
-                'api.transport_failed',
-                {'resource': 'completion', 'reason': 'request'},
-                retryable=True,
-                cause=error,
-            ) from error
+        response = await dispatch(session.http_client, prepared_request, 'completion')
         if not response.is_success:
             if self._model_key_mode == 'ephemeral' and response.status_code in (
                 409,
@@ -736,6 +780,7 @@ class InferenceClient(
         *,
         base_url: str = DEFAULT_NEAR_AI_CLOUD_BASE_URL,
         headers: Mapping[str, str] | None = None,
+        max_retries: int = 0,
         e2ee: bool = False,
         e2ee_version: E2eeVersion = 4,
         model_key_mode: Literal['ephemeral'] | None = None,
@@ -751,6 +796,7 @@ class InferenceClient(
             api_key,
             base_url=base_url,
             headers=headers,
+            max_retries=max_retries,
             e2ee=e2ee,
             e2ee_version=e2ee_version,
             model_key_mode=model_key_mode,
@@ -781,6 +827,9 @@ class InferenceClient(
             api_key, base_url=self.base_url, headers=self._headers
         )
         self._legacy_systemone = InferenceSystemOne(self)
+
+    def with_options(self, *, max_retries: int) -> _GatewayCalls:
+        return _GatewayCalls(self, max_retries)
 
     @property
     @deprecated('Use client.system_one() instead.', category=None)
@@ -822,9 +871,9 @@ class InferenceClient(
 
         For a custom response_model that exposes the receipt ID, subclass SystemOneDecision.
         """
-        # Ignore retry overrides forwarded by dynamically typed callers.
-        options.pop('retry', None)
-        async with native_system_one_client(self) as client:
+        retry = options.pop('retry', None)
+        max_retries = validate_retries(retry.max_retries) if retry is not None else None
+        async with native_system_one_client(self, max_retries) as client:
             return await client.system_one(
                 state,
                 questions,

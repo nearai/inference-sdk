@@ -289,16 +289,15 @@ describe('Messages API', () => {
   });
 
   test.each([
-    { name: 'native JSON', streaming: false, external: false, ohttp: false },
+    { name: 'native JSON', streaming: false, ohttp: false },
     {
-      name: 'external SDK stream',
+      name: 'native stream',
       streaming: true,
-      external: true,
       ohttp: false,
     },
-    { name: 'OHTTP stream', streaming: true, external: false, ohttp: true },
+    { name: 'OHTTP stream', streaming: true, ohttp: true },
   ])('verifies exact bytes for $name', async (scenario) => {
-    const { streaming, external, ohttp } = scenario;
+    const { streaming, ohttp } = scenario;
     const fixture = messagesGateway({ streaming });
     const endpoint = ohttp
       ? await createOhttpEndpoint({
@@ -315,14 +314,6 @@ describe('Messages API', () => {
       ohttp,
       signingAlgo: 'ed25519',
     });
-    const api = external
-      ? new ant.Anthropic({
-          apiKey: 'external',
-          maxRetries: 0,
-          baseURL: new URL('..', baseUrl).toString(),
-          fetch: client.fetch,
-        }).messages
-      : client.messages;
     const messages: ant.Anthropic.MessageParam[] = [
       {
         role: 'assistant',
@@ -343,7 +334,7 @@ describe('Messages API', () => {
     ];
     if (streaming) {
       const events = [];
-      const stream = await api.create({
+      const stream = await client.messages.create({
         model,
         messages,
         max_tokens: 128,
@@ -360,7 +351,11 @@ describe('Messages API', () => {
         type: 'message_stop',
       });
     } else {
-      const response = await api.create({ model, messages, max_tokens: 128 });
+      const response = await client.messages.create({
+        model,
+        messages,
+        max_tokens: 128,
+      });
       expect(response.id).toBe('msg_fixture');
       expect(response.content[1]).toMatchObject({
         type: 'tool_use',

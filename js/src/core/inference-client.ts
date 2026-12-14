@@ -72,6 +72,13 @@ import {
 } from './e2ee-request';
 import { verifyOhttpKeyConfig } from './ohttp-attestation';
 import { createOhttpFetch } from './ohttp-fetch';
+import {
+  dispatch,
+  type NativeAttempt,
+  nativeResponse,
+  retryCount,
+  retryInference,
+} from './retry';
 import { captureSystemOne } from './systemone';
 import { createSystemOne } from './legacy-systemone';
 
@@ -144,11 +151,6 @@ type PreparePlaintextRequestParams = {
   readonly messages?: boolean;
 };
 
-type SendSecureCompletionParams = {
-  readonly input: RequestInfo | URL;
-  readonly init?: RequestInit;
-};
-
 type CapturedSecureCompletion<VerificationResult> = {
   readonly response: Response;
   readonly protocol: CompletionProtocol;
@@ -166,11 +168,6 @@ export type VerifyCapturedResponseParams<VerificationResult> = {
   readonly responseBody: Promise<Uint8Array>;
   readonly session: InferenceSession<VerificationResult>;
   readonly gatewayOnly?: boolean;
-};
-
-type SendCompletionRequestParams = {
-  readonly request: Request;
-  readonly transport: InferenceSessionTransport;
 };
 
 type ClearPendingVerificationParams<VerificationResult> = {
@@ -224,6 +221,7 @@ export abstract class VerifiedInferenceClientBase<
   VerificationResult,
   AttestationResult,
 > {
+  protected readonly maxRetries: number;
   private readonly baseUrl: string;
   private readonly attestationCacheTimeToLiveMs: number;
   protected readonly e2eeEnabled: boolean;
@@ -253,6 +251,7 @@ export abstract class VerifiedInferenceClientBase<
   >();
 
   protected constructor(options: InferenceTransportOptions) {
+    this.maxRetries = retryCount(options.maxRetries ?? 0);
     this.baseUrl = resolveCloudApiBaseUrl(options.baseUrl);
     const configuredTtl =
       options.attestationCacheTimeToLiveMs ?? DEFAULT_CACHE_TIME_TO_LIVE_MS;
@@ -302,10 +301,18 @@ export abstract class VerifiedInferenceClientBase<
     }
     this.openai = createOpenAiClient({
       baseUrl: this.baseUrl,
-      fetch: this.fetch,
+      fetch: (input, init) =>
+        this.nativeFetch(createRequest(input, init), init),
       requestConfiguration: this.requestConfiguration,
     });
-    this.chat = { completions: createOnly(this.openai.chat.completions) };
+    this.chat = {
+      completions: createOnly(
+        this.openai.chat.completions,
+        this.openai,
+        this.maxRetries,
+        'chat/completions',
+      ),
+    };
   }
 
   /** Verify every required report before creating a session. */
@@ -356,16 +363,36 @@ export abstract class VerifiedInferenceClientBase<
         });
   }
 
+  protected nativeFetch(
+    request: Request,
+    init?: RequestInit,
+  ): Promise<Response> {
+    const attempt = (init as NativeRequestInit | undefined)?.[nativeAttempt];
+    const single = {
+      maxRetries: 0,
+      [nativeAttempt]: attempt,
+      signal: init?.signal,
+    };
+    const send = (wire: Request) => this.fetch(wire, single);
+    return attempt
+      ? attempt.fetch(request, init?.signal ?? request.signal, send)
+      : send(request);
+  }
+
   /**
    * Send one verified Chat Completions, Responses, Messages, or System One request.
    * Only POST requests to the configured creation endpoints are accepted.
    */
   readonly fetch = async (
     input: RequestInfo | URL,
-    init?: RequestInit,
+    init?: RequestInit & { maxRetries?: number },
   ): Promise<Response> => {
-    const generation = this.responseCacheGeneration;
+    const count = retryCount(init?.maxRetries ?? this.maxRetries);
     const request = createRequest(input, init);
+    const attempt = (init as NativeRequestInit | undefined)?.[nativeAttempt];
+    const generation =
+      attempt?.generation(this.responseCacheGeneration) ??
+      this.responseCacheGeneration;
     const url = new URL(request.url);
     const systemOneUrl = new URL('systemone', this.baseUrl);
     if (
@@ -373,11 +400,18 @@ export abstract class VerifiedInferenceClientBase<
       url.origin === systemOneUrl.origin &&
       url.pathname === systemOneUrl.pathname
     ) {
-      return this.sendSystemOneRequest(request);
+      return this.sendSystemOneRequest(request, count);
     }
-    const completion = await this.sendSecureCompletion({
-      input: request,
-    });
+    const parsed = await this.parseSecureRequest(request);
+    const body = count > 0 ? await parsed.request.arrayBuffer() : undefined;
+    const completion = await retryInference(count, request.signal, () =>
+      this.sendSecureCompletion(
+        body === undefined
+          ? parsed
+          : { ...parsed, request: new Request(parsed.request, { body }) },
+        attempt,
+      ),
+    );
     const requestBody = await completion.requestBody;
     if (!completion.response.ok) return completion.response;
     const register = (id: string, responseBody: Promise<Uint8Array>) =>
@@ -414,7 +448,10 @@ export abstract class VerifiedInferenceClientBase<
     return decrypted;
   };
 
-  protected async sendSystemOneRequest(_request: Request): Promise<Response> {
+  protected async sendSystemOneRequest(
+    _request: Request,
+    _maxRetries: number,
+  ): Promise<Response> {
     throw invalidInput({
       field: 'request',
       reason: 'unsupported_value',
@@ -505,13 +542,10 @@ export abstract class VerifiedInferenceClientBase<
     return record;
   }
 
-  private async sendSecureCompletion({
-    input,
-    init,
-  }: SendSecureCompletionParams): Promise<
-    CapturedSecureCompletion<VerificationResult>
-  > {
-    const parsed = await this.parseSecureRequest(input, init);
+  private async sendSecureCompletion(
+    parsed: ParsedSecureRequest,
+    attempt?: NativeAttempt,
+  ): Promise<CapturedSecureCompletion<VerificationResult>> {
     if (parsed.request.signal.aborted) {
       throw parsed.request.signal.reason;
     }
@@ -552,10 +586,12 @@ export abstract class VerifiedInferenceClientBase<
       'decryptResponse' in prepared ? prepared.decryptResponse : undefined;
 
     const requestBody = captureRequestEntityBody(prepared.request);
-    let response = await this.sendCompletionRequest({
-      request: prepared.request,
-      transport: session.transport,
-    });
+    let response = await dispatch(
+      session.transport.fetch,
+      prepared.request,
+      'completion',
+      attempt,
+    );
     if (
       this.modelKeyMode === 'ephemeral' &&
       [409, 429, 503].includes(response.status)
@@ -721,10 +757,8 @@ export abstract class VerifiedInferenceClientBase<
   }
 
   private async parseSecureRequest(
-    input: RequestInfo | URL,
-    init: RequestInit | undefined,
+    request: Request,
   ): Promise<ParsedSecureRequest> {
-    const request = createRequest(input, init);
     const protocol = this.requireSupportedEndpoint(request);
     const decoded = await decodeChatRequest(
       { request },
@@ -791,27 +825,6 @@ export abstract class VerifiedInferenceClientBase<
     return new Request(request, { headers });
   }
 
-  private async sendCompletionRequest({
-    request,
-    transport,
-  }: SendCompletionRequestParams): Promise<Response> {
-    try {
-      return await transport.fetch(request);
-    } catch (cause) {
-      if (isVerificationError(cause) || isApiError(cause)) {
-        throw cause;
-      }
-      throw new ApiError(
-        {
-          code: 'api.transport_failed',
-          details: { resource: 'completion', reason: 'request' },
-          retryable: true,
-        },
-        { cause },
-      );
-    }
-  }
-
   protected createCompletionHeaders(requestHeaders: HeadersInit): Headers {
     return mergeCloudApiRequestHeaders({
       configuration: this.requestConfiguration,
@@ -829,35 +842,37 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   protected override readonly supportsGatewayEndpoints = true;
   readonly responses: InferenceResponses;
   readonly messages: InferenceMessages;
-  private readonly typesafe: typesafe.TypeSafeClient;
 
   /** Send a TypeSafe decision request and verify its decisionId with verifyResponse(). */
   systemOne<const Q extends typesafe.Questions>(
     request: SystemOneParams<Q>,
     options?: SystemOneRequestOptions,
   ): typesafe.APIPromise<SystemOneDecision<Q>> {
-    const decision = this.typesafe.systemOne(request, {
-      ...options,
-      retry: { maxRetries: 0 },
-    });
-    const response = decision.asResponse().catch((error: unknown) => {
-      options?.signal?.throwIfAborted();
-      if (
-        error instanceof Error &&
-        (isApiError(error.cause) || isVerificationError(error.cause))
-      ) {
-        throw error.cause;
-      }
-      throw error;
-    });
+    const { retry, ...requestOptions } = options ?? {};
+    const count = retryCount(retry?.maxRetries ?? this.maxRetries);
+    const result = nativeResponse(count, options?.signal, (attempt) =>
+      this.createTypeSafeClient(attempt).systemOne(request, requestOptions),
+    );
+    const response = result
+      .then(({ response }) => response)
+      .catch((error: unknown) => {
+        options?.signal?.throwIfAborted();
+        if (
+          error instanceof Error &&
+          (isApiError(error.cause) || isVerificationError(error.cause))
+        ) {
+          throw error.cause;
+        }
+        throw error;
+      });
     return new typesafe.APIPromise(response, async (response) => {
-      const result = await decision;
-      for (const answer of Object.values(result.answers)) {
+      const decision = await (await result).call;
+      for (const answer of Object.values(decision.answers)) {
         if (answer.type === 'box' && !('confidence' in answer))
           Object.assign(answer, { confidence: null });
       }
       return {
-        ...result,
+        ...decision,
         decisionId: response.headers.get('x-generation-id') as string,
       };
     });
@@ -870,6 +885,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       return createSystemOne({
         request,
         options,
+        maxRetries: retryCount(options?.maxRetries ?? this.maxRetries),
         baseUrl: this.getBaseUrl(),
         encryptionEnabled: this.e2eeEnabled || this.ohttpEnabled,
         headers: this.createCompletionHeaders(options?.headers ?? {}),
@@ -887,31 +903,12 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   protected constructor(options: NodeInferenceClientOptions) {
     super(options);
     this.gatewayOptions = options;
-    const systemOneUrl = new URL('systemone', this.getBaseUrl());
-    this.typesafe = new typesafe.TypeSafeClient({
-      apiKey: '@nearai/inference-sdk-internal',
-      baseURL: this.getBaseUrl(),
-      defaultModel: '', // Require the caller's model for deployment verification.
-      dangerouslyAllowBrowser: true,
-      compression: false,
-      retry: { maxRetries: 0 },
-      timeout: 120_000,
-      logLevel: 'off',
-      fetch: async (_url, init) => {
-        try {
-          return await this.sendSystemOneRequest(
-            createRequest(systemOneUrl, init),
-            'decision',
-          );
-        } catch (error) {
-          if (isApiError(error) && error.failure.code === 'api.http_status') {
-            return new Response(null, { status: error.failure.details.status });
-          }
-          throw error;
-        }
-      },
-    });
-    this.responses = createOnly(this.openai.responses);
+    this.responses = createOnly(
+      this.openai.responses,
+      this.openai,
+      this.maxRetries,
+      'responses',
+    );
     const anthropic = new ant.Anthropic({
       apiKey: '@nearai/inference-sdk-internal',
       defaultHeaders: {
@@ -930,20 +927,60 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
         if (url.origin === sdkUrl.origin && url.pathname === sdkUrl.pathname) {
           url.pathname = new URL('messages', this.getBaseUrl()).pathname;
         }
-        return this.fetch(new Request(url, request));
+        return this.nativeFetch(new Request(url, request), init);
       },
     });
-    this.messages = createOnly(anthropic.messages);
+    this.messages = createOnly(
+      anthropic.messages,
+      anthropic,
+      this.maxRetries,
+      'messages',
+    );
+  }
+
+  private createTypeSafeClient(attempt?: NativeAttempt) {
+    const systemOneUrl = new URL('systemone', this.getBaseUrl());
+    return new typesafe.TypeSafeClient({
+      apiKey: '@nearai/inference-sdk-internal',
+      baseURL: this.getBaseUrl(),
+      defaultModel: '', // Require the caller's model for deployment verification.
+      dangerouslyAllowBrowser: true,
+      compression: false,
+      retry: { maxRetries: 0 },
+      timeout: 120_000,
+      logLevel: 'off',
+      fetch: async (_url, init) => {
+        const request = createRequest(systemOneUrl, init);
+        const send = (wire: Request) =>
+          this.sendSystemOneRequest(wire, 0, 'decision', attempt);
+        try {
+          return await (attempt
+            ? attempt.fetch(request, init?.signal ?? request.signal, send)
+            : send(request));
+        } catch (error) {
+          if (isApiError(error) && error.failure.code === 'api.http_status') {
+            return new Response(null, { status: error.failure.details.status });
+          }
+          throw error;
+        }
+      },
+    });
   }
 
   protected override async sendSystemOneRequest(
     request: Request,
+    maxRetries: number,
     mode: 'raw' | 'decision' = 'raw',
+    attempt?: NativeAttempt,
   ): Promise<Response> {
-    const generation = this.responseCacheGeneration;
+    const generation =
+      attempt?.generation(this.responseCacheGeneration) ??
+      this.responseCacheGeneration;
     const captured = await captureSystemOne({
       request,
+      maxRetries,
       validateDecision: mode === 'decision',
+      attempt,
       encryptionEnabled: this.e2eeEnabled || this.ohttpEnabled,
       headers: this.createCompletionHeaders(request.headers),
       // Official clients use Chat's selected-key routing contract for self-hosted models.
@@ -1209,17 +1246,92 @@ export class InferenceClient extends InferenceClientBase {
   }
 }
 
+const nativeAttempt = Symbol('native inference attempt');
+type NativeRequestInit = RequestInit & { [nativeAttempt]?: NativeAttempt };
+type ProviderCall = Promise<unknown> & { asResponse(): Promise<Response> };
+type ProviderClient = openai.OpenAI | ant.Anthropic;
+
 function createOnly(
   resource: openai.OpenAI.Chat.Completions,
+  client: openai.OpenAI,
+  maxRetries: number,
+  path: string,
 ): InferenceChatCompletions;
-function createOnly(resource: openai.OpenAI.Responses): InferenceResponses;
-function createOnly(resource: ant.Anthropic.Messages): InferenceMessages;
-function createOnly(resource: {
-  create(body: never, options: { maxRetries: number }): unknown;
-}) {
+function createOnly(
+  resource: openai.OpenAI.Responses,
+  client: openai.OpenAI,
+  maxRetries: number,
+  path: string,
+): InferenceResponses;
+function createOnly(
+  resource: ant.Anthropic.Messages,
+  client: ant.Anthropic,
+  maxRetries: number,
+  path: string,
+): InferenceMessages;
+function createOnly(
+  resource: {
+    create(
+      body: never,
+      options: {
+        maxRetries: number;
+        signal?: AbortSignal | null;
+        fetchOptions?: object;
+      },
+    ): ProviderCall;
+  },
+  client: ProviderClient,
+  maxRetries: number,
+  path: string,
+): { create(body: never, options?: object): unknown } {
   return {
-    create: (body: never, options?: object) =>
-      resource.create(body, { ...options, maxRetries: 0 }),
+    create: (
+      body: never,
+      options?: {
+        maxRetries?: number;
+        fetchOptions?: object;
+        signal?: AbortSignal | null;
+      },
+    ) => {
+      const count = retryCount(options?.maxRetries ?? maxRetries);
+      const single = { ...options, maxRetries: 0 };
+      if (!count) return resource.create(body, single);
+      const started = Date.now();
+      const controller = new AbortController();
+      const signals = [controller.signal];
+      if (options?.signal) signals.push(options.signal);
+      const fetchSignal = (options?.fetchOptions as RequestInit | undefined)
+        ?.signal;
+      if (fetchSignal) signals.push(fetchSignal);
+      const signal = AbortSignal.any(signals);
+      const result = nativeResponse(count, signal, (attempt) =>
+        resource.create(body, {
+          ...single,
+          signal,
+          fetchOptions: { ...options?.fetchOptions, [nativeAttempt]: attempt },
+        }),
+      ).catch((error: unknown) => {
+        if (signal.aborted)
+          throw client instanceof ant.Anthropic
+            ? new ant.APIUserAbortError()
+            : new openai.APIUserAbortError();
+        throw error;
+      });
+      // Keep raw response access lazy. The successful native promise owns parsing,
+      // body deadlines, streaming, and response IDs.
+      const props = result.then(({ response }) => ({
+        response,
+        options: { ...single, method: 'post' as const, path, body, signal },
+        controller,
+        startTime: started,
+        requestLogID: path,
+        retryOfRequestLogID: undefined,
+      }));
+      const parse = () => result.then(({ call }) => call);
+      return client instanceof ant.Anthropic
+        ? new ant.APIPromise(client, props, parse)
+        : new openai.APIPromise(client, props, parse);
+    },
   };
 }
 

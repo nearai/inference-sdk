@@ -89,6 +89,7 @@ export type SystemOneBoxCoordinates = Extract<
 
 /** @deprecated Use SystemOneRequestOptions from the SDK entry point. */
 export type SystemOneRequestOptions = {
+  readonly maxRetries?: number;
   readonly headers?: HeadersInit;
   readonly signal?: AbortSignal;
 };

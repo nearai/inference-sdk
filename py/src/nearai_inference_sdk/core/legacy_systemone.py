@@ -1,4 +1,4 @@
-"""Non-streaming decisions: one inference attempt, independently retryable receipt."""
+"""Non-streaming decisions with independent receipt verification."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ class InferenceSystemOne:
     async def create(
         self, request: SystemOneRequest, *, headers: Mapping[str, str] | None = None
     ) -> SystemOneResult:
-        """Send once; pass result.decision_id to client.verify_response()."""
+        """Pass result.decision_id to client.verify_response()."""
 
         client = self._client
         if client._e2ee or client._ohttp:

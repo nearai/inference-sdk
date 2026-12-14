@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"example.com/nearai-inference-example/internal/demo"
+	ant "github.com/anthropics/anthropic-sdk-go/v2"
 	nearai "github.com/nearai/inference-sdk/go"
-	"github.com/nearai/inference-sdk/go/ant"
 )
 
 func run() error {

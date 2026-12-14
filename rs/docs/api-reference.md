@@ -84,18 +84,10 @@ if let Some(SystemOneAnswer::Choice { choice, .. }) = decision.answers.get("team
 }
 ```
 
-Returns structured answers in `decision.answers`. Use `decision_id` from
-the `X-Generation-Id` response header for verification. Requests use nonstreaming
-JSON with `e2ee` and `ohttp` off. `SystemOneParams` accepts `model`, `state`,
-named `noul`, `choice`, `score`, or `box` questions, and optional image `assets`.
-Use `system_one_with_headers` for per-call headers.
+Disable E2EE and OHTTP. Streaming is unsupported. Each named
+`noul`, `choice`, `score`, or `box` question requires instructions (a string,
+object or array). Use `assets` for images and `system_one_with_headers` for per-call headers.
 [Request and answer types](../src/systemone.rs) · [System One example](../../examples/example-rs/src/gateway/systemone.rs)
-
-Each question requires `instructions` containing a string, JSON object, or array.
-
-Each requested question must have an answer of the corresponding type before
-the native client retains a receipt. The response types ignore unknown fields.
-Receipt verification uses the original response bytes.
 
 ## Client options
 
@@ -103,6 +95,7 @@ Receipt verification uses the original response bytes.
 | --- | --- |
 | `api_key`, `headers` | Bearer credential and additional request headers. |
 | `base_url` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
+| `max_retries` | Extra inference attempts (default `0`). Override with `client.with_max_retries(n)`. |
 | `signing_algo` | `SigningAlgo::Ed25519` by default, or `SigningAlgo::Ecdsa`. |
 | `e2ee`, `e2ee_version` | Chat E2EE is off by default. When enabled, v4 encrypts the full payload. Set `e2ee_version: E2eeVersion::V3` to use v3 field encryption. |
 | `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |

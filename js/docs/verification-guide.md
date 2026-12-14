@@ -190,46 +190,12 @@ before using the answers.
 
 ### Use the official TypeSafe SDK
 
-Install `@typesafe-ai/sdk` and pass the Gateway client's `fetch` to
-`TypeSafeClient`. Its API root excludes `/v1`; the NEAR client includes `/v1/`.
-Use a canonical Jev model ID from your endpoint's catalog.
+Pass `fetch: client.fetch` to `TypeSafeClient` from `@typesafe-ai/sdk`. Use the
+Gateway URL without its trailing `/v1/` and set `compression: false`. Set
+`retry: { maxRetries: 0 }` on `TypeSafeClient` so `InferenceClient` handles retries.
 
-```ts
-import { InferenceClient } from '@nearai/inference-sdk/node';
-import { TypeSafeClient, noul } from '@typesafe-ai/sdk';
-
-const inference = new InferenceClient({
-  apiKey,
-  baseUrl: 'https://cloud-api.near.ai/v1/',
-  e2ee: false,
-  ohttp: false,
-});
-const typesafe = new TypeSafeClient({
-  apiKey,
-  baseURL: 'https://cloud-api.near.ai',
-  fetch: inference.fetch,
-  compression: false,
-  retry: { maxRetries: 0 },
-  timeout: 60_000,
-});
-const { data, response } = await typesafe.systemOne({
-  model,
-  state: 'I was charged twice.',
-  questions: { billing: noul('Is this about billing?') },
-}).withResponse();
-const id = response.headers.get('x-generation-id');
-if (!id) throw new Error('Missing System One receipt ID');
-await inference.verifyResponse(id);
-console.log(data.answers.billing.noul);
-```
-
-The adapter accepts uncompressed, nonstreaming JSON requests at the configured
-System One endpoint. Keep E2EE, OHTTP, request compression and automatic inference
-retries disabled. Retry a transient receipt lookup through `verifyResponse(id)`.
-
-Use `X-Generation-Id` as the receipt ID.
-
-See the [runnable official SDK example](../../examples/example-js/gateway/systemone-with-typesafe-sdk.ts).
+Read `X-Generation-Id` from the response returned by `.withResponse()` and pass
+it to `client.verifyResponse()`. [Runnable example](../../examples/example-js/gateway/systemone-with-typesafe-sdk.ts)
 
 ## Connect through an application proxy
 

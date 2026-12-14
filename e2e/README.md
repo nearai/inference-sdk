@@ -50,8 +50,9 @@ cargo test --locked --test e2e -- --ignored --nocapture --test-threads=1
 # Go 1.27.0+
 export CGO_ENABLED=0
 go -C go test -tags=e2e ./e2e -v -timeout 15m
-go -C examples/example-go test -tags=e2e -run '^TestLive' -v -timeout 15m .
 ```
+
+Live tests allow two retries per inference request.
 
 Ordinary unit-test commands exclude the live suites. PR CI checks their source
 without making live requests.
@@ -97,21 +98,9 @@ The selector checks each configured model ID and its capabilities against `/mode
 | Area | Live checks |
 | --- | --- |
 | Deployment | Gateway attestation and TLS identity, plus model and GPU evidence for NEAR TEE models. |
-| Chat | JSON and streaming receipts, matching model reports, and rejection of altered responses. |
-| Responses and Messages | JSON and streaming receipts through the native clients and supported official SDKs. |
+| Chat | JSON and streaming receipts matched to verified model reports. |
+| Responses and Messages | Gateway receipts for JSON and streaming responses. |
 | Encryption | Chat E2EE v3 and v4 with Ed25519 and ECDSA, and OHTTP with Ed25519 for both versions. |
-| System One | Decision receipts for the configured deployment. |
+| System One | Ed25519 and ECDSA receipts verified with the returned decision ID. |
 
-The live suites exercise the Gateway. Experimental Direct clients have separate offline coverage.
-
-E2EE v4 Chat cases require complete JSON and streaming answers and model-signed
-receipts tied to the verified model evidence. They cover all four native SDKs,
-the JavaScript, Python, and Go OpenAI integrations, and the JavaScript generic
-entry point. Non-Chat v4 endpoints are not part of these live cases.
-
-## Official TypeSafe SDK integration
-
-The JavaScript and Python suites send decisions to the configured hosted Jev model
-through the official TypeSafe SDK and verify the response bytes using
-`X-Generation-Id`. They run with the same commands and configuration as the
-native System One tests.
+All four SDKs use the Gateway client. JavaScript also tests its browser entry point.

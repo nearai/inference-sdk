@@ -1,3 +1,4 @@
+export * as typesafe from '@typesafe-ai/sdk';
 export {
   DEFAULT_NEAR_AI_CLOUD_BASE_URL,
   findModelAttestationForSignature,
@@ -194,3 +195,6 @@ export type {
   SystemOneResult,
   SystemOneImageAsset,
 } from './types/legacy-systemone';
+
+export * as openai from './openai.js';
+export * as ant from './ant.js';

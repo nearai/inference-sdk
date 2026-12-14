@@ -9,7 +9,7 @@ import (
 
 	"example.com/nearai-inference-example/internal/demo"
 	nearai "github.com/nearai/inference-sdk/go"
-	"github.com/nearai/inference-sdk/go/openai"
+	openai "github.com/openai/openai-go/v3"
 )
 
 func run() error {
@@ -31,7 +31,7 @@ func run() error {
 	defer cancel()
 	request := nearai.ResponsesNewParams{
 		Model:           c.Model,
-		Input:           openai.TextInput("Reply with the word ok."),
+		Input:           nearai.TextInput("Reply with the word ok."),
 		Store:           openai.Bool(false),
 		MaxOutputTokens: openai.Int(1024),
 	}

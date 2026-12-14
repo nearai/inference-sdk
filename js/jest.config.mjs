@@ -1,4 +1,7 @@
 export default {
+  moduleNameMapper: {
+    '^(\\./(?:openai|ant|typesafe))\\.js$': '$1',
+  },
   testMatch: ['<rootDir>/test/**/*.spec.ts'],
   testTimeout: 60 * 1000,
   transform: {

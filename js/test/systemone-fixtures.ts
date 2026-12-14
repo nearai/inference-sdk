@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import * as typesafe from '@typesafe-ai/sdk';
 import nacl from 'tweetnacl';
-import type { SystemOneParams } from '../src';
+import type { SystemOneParams } from '../src/types/systemone';
 import {
   createSignatureFetch,
   createTestGateway,
@@ -159,17 +159,6 @@ export function decisionGateway({
     return chatFetch(request);
   };
   return { gateway, fetch, requests, signaturePaths };
-}
-
-export function officialClient(client: { fetch: typeof globalThis.fetch }) {
-  return new typesafe.TypeSafeClient({
-    apiKey: 'external-key',
-    baseURL: 'https://gateway.test',
-    fetch: client.fetch,
-    compression: false,
-    retry: { maxRetries: 0 },
-    timeout: 60_000,
-  });
 }
 
 export const officialRequest = {
