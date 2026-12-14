@@ -28,10 +28,13 @@ type SendSystemOneParams = {
   ) => Promise<InferenceSession<VerifiedCompletionResult>>;
 };
 
-export function parseSystemOneResponse(bytes: Uint8Array) {
+export function parseSystemOneResponse<T>(
+  bytes: Uint8Array,
+  schema: v.GenericSchema<unknown, T>,
+): T {
   try {
     return v.parse(
-      SystemOneResponseSchema,
+      schema,
       JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)),
     );
   } catch {
@@ -166,7 +169,10 @@ export async function captureSystemOne({
     );
   }
   if (questions) {
-    const { answers } = parseSystemOneResponse(responseBody);
+    const { answers } = parseSystemOneResponse(
+      responseBody,
+      SystemOneResponseSchema,
+    );
     for (const [name, question] of Object.entries(questions)) {
       if (!Object.hasOwn(answers, name) || answers[name].type !== question.type)
         throw invalidResponse('System One answers');

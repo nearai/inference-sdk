@@ -1,3 +1,4 @@
+import { LegacySystemOneResponseSchema } from '../schemas';
 import type { VerifiedCompletionResult } from '../types/inference-client';
 import type {
   SystemOneQuestions,
@@ -67,7 +68,10 @@ export async function createSystemOne<
     headers,
     getSession,
   });
-  const data = parseSystemOneResponse(await captured.record.responseBody);
+  const data = parseSystemOneResponse(
+    await captured.record.responseBody,
+    LegacySystemOneResponseSchema,
+  );
   registerResponse(captured.record);
   return { data, decisionId: captured.record.id };
 }

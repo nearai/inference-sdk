@@ -180,20 +180,19 @@ export type {
 } from './utils/errors';
 
 export type {
-  ResultFor,
-  SystemOneAnswer,
-  SystemOneBoxCoordinates,
   SystemOneDecision,
-  SystemOneQuestion,
   SystemOneParams,
-  SystemOneRequestOptions,
-  SystemOneResponse,
 } from './types/systemone';
 export type {
   InferenceSystemOne,
-  SystemOneRequest,
-  SystemOneResult,
+  SystemOneAnswer,
+  SystemOneBoxCoordinates,
   SystemOneImageAsset,
+  SystemOneQuestion,
+  SystemOneRequest,
+  SystemOneRequestOptions,
+  SystemOneResponse,
+  SystemOneResult,
 } from './types/legacy-systemone';
 
 export * as openai from './openai.js';

@@ -101,20 +101,17 @@ from .types.inference_client import (
     VerifiedModelCompletionResult,
 )
 from .types.legacy_systemone import (
+    SystemOneAnswer,
+    SystemOneBoxCoordinates,
     SystemOneImageAsset,
+    SystemOneQuestion,
     SystemOneRequest,
+    SystemOneResponse,
     SystemOneResult,
 )
 from .types.ohttp import OhttpAttestation
 from .types.provenance import ImageProvenancePolicy, VerifiedImageProvenance
-from .types.systemone import (
-    SystemOneAnswer,
-    SystemOneBoxCoordinates,
-    SystemOneDecision,
-    SystemOneParams,
-    SystemOneQuestion,
-    SystemOneResponse,
-)
+from .types.systemone import SystemOneDecision, SystemOneParams
 from .types.verification import (
     AttestationPolicy,
     AttestationVerifiers,

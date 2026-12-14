@@ -250,7 +250,7 @@ func (c *inferenceClient) getSession(ctx context.Context, model string) (*sessio
 func (c *inferenceClient) getSessionWithOptions(ctx context.Context, model string, options VerifyOptions) (*session, error) {
 	key := model
 
-	if model == "" {
+	if model == "" || model == "." || model == ".." {
 		return nil, failure("api.invalid_input", nil)
 	}
 	if e := ctx.Err(); e != nil {

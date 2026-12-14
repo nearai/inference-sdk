@@ -2,8 +2,7 @@ import type * as typesafe from '@typesafe-ai/sdk';
 
 export type SystemOneQuestion = typesafe.Question;
 export type SystemOneBoxCoordinates = typesafe.BoxCoordinates;
-export type ResultFor<Q extends SystemOneQuestion> = typesafe.ResultFor<Q>;
-export type SystemOneAnswer = ResultFor<SystemOneQuestion>;
+export type SystemOneAnswer = typesafe.ResultFor<SystemOneQuestion>;
 export type SystemOneResponse<
   Q extends typesafe.Questions = typesafe.Questions,
 > = typesafe.SystemOneResult<Q>;

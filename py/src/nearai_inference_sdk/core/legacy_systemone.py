@@ -19,6 +19,7 @@ from .e2ee_request import remove_e2ee_headers
 from .systemone import (
     _capture,
     _invalid_input,
+    _invalid_response,
     _parse_system_one_response,
     _set_json_body_headers,
 )
@@ -66,6 +67,8 @@ class InferenceSystemOne:
         )
         response, register = await _capture(client, http_request, request_headers)
         data = _parse_system_one_response(response.content)
+        if data.usage.input_tokens is None or data.usage.output_tokens is None:
+            raise _invalid_response('systemone.usage')
         register()
         return SystemOneResult(
             data=cast(SystemOneResponse, data.model_dump(exclude_unset=True)),
