@@ -8,17 +8,28 @@ import type {
 import type { VerificationFailure } from '../utils/errors';
 import { VerificationError, wrapVerificationError } from '../utils/errors';
 import bytes from '../wasm/snp-tdx-verifier.wasm';
-import { verifyTdxQuote, verifyDstackDeployment } from './dstack-attestation';
+import { verifyDstackDeployment, verifyTdxQuote } from './dstack-attestation';
 
-type Prepared = { report_data: string } & (
+type Prepared =
   | { kind: 'tdx'; quote: string }
   | {
       kind: 'sev-snp';
       crl_path: string;
       vcek_path: string | null;
       chain_path: string | null;
-    }
-);
+    };
+type SnpClaims = {
+  kind: 'sev-snp';
+  report_data: string;
+  host_data: string;
+  measurement: string;
+};
+type TdxClaims = {
+  kind: 'tdx';
+  report_data: string;
+  mr_config_id: string;
+  rtmr3: string;
+};
 type Measurements = {
   snp_launch_measurement: string | null;
   os_image_hash: string | null;
@@ -113,13 +124,9 @@ export async function verifyModelHardware(
       measurements: deployment.runtimeMeasurements,
     };
   }
-  const request = {
-    attestation: model.dstackAttestation,
-    app_compose: model.appCompose,
-  };
-  const proof = await evaluate<Prepared>({ ...request, op: 'prepare' });
-  const reportData = Buffer.from(proof.report_data, 'hex');
-  let measured: Measurements;
+  const attestation = model.dstackAttestation;
+  const proof = await evaluate<Prepared>({ op: 'prepare', attestation });
+  let claims: TdxClaims | SnpClaims;
   let tcbStatus: TcbStatus = 'UpToDate';
   let advisoryIds: readonly string[] = [];
   if (proof.kind === 'tdx') {
@@ -139,13 +146,12 @@ export async function verifyModelHardware(
         },
       });
     }
-    measured = await evaluate<Measurements>({
-      ...request,
-      op: 'verify_tdx',
+    claims = {
+      kind: 'tdx',
       report_data: quote.reportData.toString('hex'),
       mr_config_id: quote.mrConfigId.toString('hex'),
       rtmr3: quote.rtMr3.toString('hex'),
-    });
+    };
     ({ tcbStatus, advisoryIds } = quote);
   } else {
     if (
@@ -166,17 +172,23 @@ export async function verifyModelHardware(
       proof.vcek_path ? collateral(proof.vcek_path) : undefined,
       proof.chain_path ? collateral(proof.chain_path) : undefined,
     ]);
-    measured = await evaluate<Measurements>({
-      ...request,
-      op: 'verify_snp',
+    claims = await evaluate<SnpClaims>({
+      op: 'verify_snp_report',
+      attestation,
       crl,
       vcek,
       chain,
       now: Math.floor(Date.now() / 1000),
     });
   }
+  const measured = await evaluate<Measurements>({
+    op: 'verify_deployment',
+    attestation,
+    claims,
+    app_compose: model.appCompose,
+  });
   return {
-    reportData,
+    reportData: Buffer.from(claims.report_data, 'hex'),
     tcbStatus,
     advisoryIds,
     measurements: {

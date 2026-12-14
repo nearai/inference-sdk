@@ -214,16 +214,24 @@ impl Evidence {
         }
     }
 
-    pub fn verify_tdx(
+    pub fn verify_snp_report(
         &self,
-        report_data: &[u8],
-        rtmr3: &[u8],
-        mr_config_id: &[u8],
+        collateral: Collateral<'_>,
+        now: u64,
+    ) -> Result<HardwareClaims> {
+        let Platform::Snp(snp) = &self.platform else {
+            bail!("expected AMD evidence")
+        };
+        snp.verify_report(collateral, now)
+    }
+
+    /// Claims must come from the DCAP verifier or verify_snp_report.
+    pub fn verify_deployment(
+        &self,
+        claims: &HardwareClaims,
         app_compose: &str,
     ) -> Result<Measurements> {
-        let Platform::Tdx(tdx) = &self.platform else {
-            bail!("expected Intel evidence")
-        };
+        let report_data = claims.report_data();
         check(
             report_data.len() == 64,
             "binding.report_data_invalid",
@@ -234,6 +242,34 @@ impl Evidence {
             "binding.report_data_mismatch",
             "stack_report_data",
         )?;
+        match (&self.platform, claims) {
+            (
+                Platform::Tdx(tdx),
+                HardwareClaims::Tdx {
+                    rtmr3,
+                    mr_config_id,
+                    ..
+                },
+            ) => self.verify_tdx_deployment(tdx, rtmr3, mr_config_id, app_compose),
+            (
+                Platform::Snp(snp),
+                HardwareClaims::SevSnp {
+                    host_data,
+                    measurement,
+                    ..
+                },
+            ) => snp.verify_snp_deployment(host_data, measurement, app_compose),
+            _ => bail!("hardware claims do not match the attestation platform"),
+        }
+    }
+
+    fn verify_tdx_deployment(
+        &self,
+        tdx: &Tdx,
+        rtmr3: &[u8],
+        mr_config_id: &[u8],
+        app_compose: &str,
+    ) -> Result<Measurements> {
         for event in &tdx.event_log {
             if event.event_type == RUNTIME_EVENT && event.version == Some(2) {
                 let preimage = Event {
@@ -323,27 +359,35 @@ impl Evidence {
         }
         Ok(measurements)
     }
+}
 
-    pub fn verify_snp(
-        &self,
-        input: snp::Collateral<'_>,
-        app_compose: &str,
-        now: u64,
-    ) -> Result<Measurements> {
-        let Platform::Snp(snp) = &self.platform else {
-            bail!("expected AMD evidence")
-        };
-        let claims = snp.verify(input, now, self.report_data)?;
-        let expected = hex::encode(Sha256::digest(app_compose.as_bytes()));
-        ensure!(
-            claims.compose_hash.as_ref() == Some(&expected),
-            "compose does not match SNP HOST_DATA"
-        );
-        Ok(claims)
-    }
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum HardwareClaims {
+    Tdx {
+        #[serde(with = "hex::serde")]
+        report_data: Vec<u8>,
+        #[serde(with = "hex::serde")]
+        rtmr3: Vec<u8>,
+        #[serde(with = "hex::serde")]
+        mr_config_id: Vec<u8>,
+    },
+    SevSnp {
+        #[serde(with = "hex::serde")]
+        report_data: [u8; 64],
+        #[serde(with = "hex::serde")]
+        host_data: [u8; 32],
+        #[serde(with = "hex::serde")]
+        measurement: [u8; 48],
+    },
+}
 
-    pub fn report_data(&self) -> &[u8; 64] {
-        &self.report_data
+impl HardwareClaims {
+    pub fn report_data(&self) -> &[u8] {
+        match self {
+            Self::Tdx { report_data, .. } => report_data,
+            Self::SevSnp { report_data, .. } => report_data,
+        }
     }
 }
 

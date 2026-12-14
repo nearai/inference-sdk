@@ -82,23 +82,16 @@ async def verify_model_hardware(
             deployment.runtime_measurements,
         )
 
-    request = {
-        'attestation': model.dstack_attestation,
-        'app_compose': model.app_compose,
-    }
-    proof = _evaluate({**request, 'op': 'prepare'})
-    data = bytes.fromhex(proof['report_data'])
+    attestation = model.dstack_attestation
+    proof = _evaluate({'op': 'prepare', 'attestation': attestation})
     if proof['kind'] == 'tdx':
         quote = await verify_tdx_quote(proof['quote'], policy, verifier)
-        measured = _evaluate(
-            {
-                **request,
-                'op': 'verify_tdx',
-                'report_data': quote.report_data.hex(),
-                'rtmr3': quote.rt_mr3.hex(),
-                'mr_config_id': quote.mr_config_id.hex(),
-            }
-        )
+        claims = {
+            'kind': 'tdx',
+            'report_data': quote.report_data.hex(),
+            'rtmr3': quote.rt_mr3.hex(),
+            'mr_config_id': quote.mr_config_id.hex(),
+        }
         status, advisories = quote.tcb_status, tuple(quote.advisory_ids)
     else:
         status, advisories = 'UpToDate', ()
@@ -125,14 +118,27 @@ async def verify_model_hardware(
                 if proof['vcek_path']
                 else None
             )
-        measured = _evaluate(
+        claims = _evaluate(
             {
-                **request,
-                'op': 'verify_snp',
+                'op': 'verify_snp_report',
+                'attestation': attestation,
                 'crl': crl,
                 'vcek': vcek,
                 'chain': chain,
                 'now': int(time.time()),
             }
         )
-    return data, status, advisories, RuntimeMeasurements(**measured)
+    measured = _evaluate(
+        {
+            'op': 'verify_deployment',
+            'attestation': attestation,
+            'app_compose': model.app_compose,
+            'claims': claims,
+        }
+    )
+    return (
+        bytes.fromhex(claims['report_data']),
+        status,
+        advisories,
+        RuntimeMeasurements(**measured),
+    )

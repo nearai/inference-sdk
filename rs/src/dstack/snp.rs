@@ -1,4 +1,4 @@
-use super::{Measurements, Prepared, Snp};
+use super::{HardwareClaims, Measurements, Prepared, Snp};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
@@ -95,12 +95,11 @@ impl Snp {
         })
     }
 
-    pub(super) fn verify(
+    pub(super) fn verify_report(
         &self,
         collateral: Collateral<'_>,
         now: u64,
-        report_data: [u8; 64],
-    ) -> Result<Measurements> {
+    ) -> Result<HardwareClaims> {
         let (ask, vcek);
         let mut certs = match &self.cert_chain[..] {
             [] => {
@@ -124,14 +123,7 @@ impl Snp {
             _ => bail!("invalid SNP certificate chain"),
         };
         certs.crl = Some(collateral.crl);
-        let expected_host_data = Sha256::new()
-            .chain_update(b"dstack-mr-config-v3:\0")
-            .chain_update(self.mr_config.as_bytes())
-            .finalize()
-            .into();
         let rules = amd::Policy {
-            report_data: Some(report_data),
-            host_data: Some(expected_host_data),
             vmpl: Some(0),
             require_crl: true,
             signers: vec![SigningKey::Vcek],
@@ -151,7 +143,32 @@ impl Snp {
             "SNP platform policy mismatch"
         );
         check_firmware(report)?;
-        deployment_measurements(&self.mr_config, report.measurement())
+        Ok(HardwareClaims::SevSnp {
+            report_data: *report.report_data(),
+            host_data: *report.host_data(),
+            measurement: *report.measurement(),
+        })
+    }
+
+    pub(super) fn verify_snp_deployment(
+        &self,
+        host_data: &[u8; 32],
+        measurement: &[u8; 48],
+        app_compose: &str,
+    ) -> Result<Measurements> {
+        let expected_host_data: [u8; 32] = Sha256::new()
+            .chain_update(b"dstack-mr-config-v3:\0")
+            .chain_update(self.mr_config.as_bytes())
+            .finalize()
+            .into();
+        ensure!(*host_data == expected_host_data, "SNP HOST_DATA mismatch");
+        let measured = deployment_measurements(&self.mr_config, measurement)?;
+        let expected = hex::encode(Sha256::digest(app_compose.as_bytes()));
+        ensure!(
+            measured.compose_hash.as_ref() == Some(&expected),
+            "compose does not match SNP HOST_DATA"
+        );
+        Ok(measured)
     }
 }
 

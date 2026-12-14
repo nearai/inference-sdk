@@ -15,33 +15,35 @@ import (
 func verifyModelHardware(ctx context.Context, model Attestation, options VerificationOptions) (QuoteVerificationResult, RuntimeMeasurements, error) {
 	var quote QuoteVerificationResult
 	var measurements RuntimeMeasurements
-	req := map[string]any{"op": "prepare", "attestation": model.DstackAttestation, "app_compose": model.AppCompose}
+	req := map[string]any{"op": "prepare", "attestation": model.DstackAttestation}
 	var proof struct {
 		Kind, Quote string
 		Chain       string `json:"chain_path"`
-		Data        string `json:"report_data"`
 		CRL         string `json:"crl_path"`
 		VCEK        string `json:"vcek_path"`
 	}
 	if err := dstack.Evaluate(ctx, req, &proof); err != nil {
 		return quote, measurements, failure("quote.verification_failed", err)
 	}
+	var claims map[string]string
 	var err error
 	if proof.Kind == "tdx" {
 		quote, err = verifyQuote(ctx, proof.Quote, options)
 		if err != nil {
 			return quote, measurements, err
 		}
-		req["op"] = "verify_tdx"
-		req["report_data"] = hex.EncodeToString(quote.ReportData)
-		req["mr_config_id"] = hex.EncodeToString(quote.MRConfigID)
-		req["rtmr3"] = hex.EncodeToString(quote.RTMR3)
+		claims = map[string]string{
+			"kind":         "tdx",
+			"report_data":  hex.EncodeToString(quote.ReportData),
+			"mr_config_id": hex.EncodeToString(quote.MRConfigID),
+			"rtmr3":        hex.EncodeToString(quote.RTMR3),
+		}
 	} else {
 		quote.TCBStatus = "UpToDate"
 		if accepted := options.Policy.AcceptedTCBStatuses; accepted != nil && !slices.Contains(accepted, quote.TCBStatus) {
 			return quote, measurements, detail("policy.tcb_status_not_allowed", "actual", quote.TCBStatus)
 		}
-		req["op"], req["now"] = "verify_snp", time.Now().Unix()
+		req["op"], req["now"] = "verify_snp_report", time.Now().Unix()
 		for name, path := range map[string]string{"crl": proof.CRL, "vcek": proof.VCEK, "chain": proof.Chain} {
 			if path == "" {
 				continue
@@ -51,7 +53,10 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 				return quote, measurements, &Error{Code: "quote.collateral_unavailable", Retryable: true, Cause: err}
 			}
 		}
-		quote.ReportData, err = hex.DecodeString(proof.Data)
+		if err := dstack.Evaluate(ctx, req, &claims); err != nil {
+			return quote, measurements, failure("quote.verification_failed", err)
+		}
+		quote.ReportData, err = hex.DecodeString(claims["report_data"])
 		if err != nil {
 			return quote, measurements, err
 		}
@@ -61,7 +66,13 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 		OS      string `json:"os_image_hash"`
 		Compose string `json:"compose_hash"`
 	}
-	if err := dstack.Evaluate(ctx, req, &measured); err != nil {
+	deployment := map[string]any{
+		"op":          "verify_deployment",
+		"attestation": model.DstackAttestation,
+		"app_compose": model.AppCompose,
+		"claims":      claims,
+	}
+	if err := dstack.Evaluate(ctx, deployment, &measured); err != nil {
 		var check *dstack.CheckFailure
 		if errors.As(err, &check) {
 			return quote, measurements, failure(check.Code, check)

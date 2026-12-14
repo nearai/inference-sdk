@@ -1,5 +1,5 @@
 use crate::attestation::verify_tdx_quote_policy;
-use crate::dstack::{CheckFailure, Collateral, Evidence, Prepared};
+use crate::dstack::{CheckFailure, Collateral, Evidence, HardwareClaims, Prepared};
 use crate::errors::{protocol, VerificationError};
 use crate::types::{AttestationPolicy, RuntimeMeasurements, TcbStatus, TdxQuoteVerifier};
 
@@ -34,74 +34,72 @@ pub(crate) async fn verify_model_hardware(
         });
     };
     let proof = Evidence::decode(encoded).map_err(invalid_evidence)?;
-    let (measurements, tcb_status, advisory_ids) =
-        match proof.prepare().map_err(invalid_evidence)? {
-            Prepared::Tdx { quote } => {
-                let verified = verify_tdx_quote_policy(&quote, tdx_policy, verifier).await?;
-                (
-                    proof
-                        .verify_tdx(
-                            &verified.report_data,
-                            &verified.rt_mr3,
-                            &verified.mr_config_id,
-                            app_compose,
-                        )
-                        .map_err(invalid_evidence)?,
-                    verified.tcb_status,
-                    verified.advisory_ids,
-                )
-            }
-            Prepared::SevSnp {
-                crl_path,
-                vcek_path,
-                chain_path,
-            } => {
-                if let Some(accepted) = tdx_policy.and_then(|p| p.accepted_tcb_statuses.as_ref()) {
-                    if !accepted.contains(&TcbStatus::UpToDate) {
-                        return Err(VerificationError::TcbStatusNotAllowed {
-                            actual: TcbStatus::UpToDate,
-                            accepted: accepted.clone(),
-                            advisory_ids: vec![],
-                        });
-                    }
+    let (claims, tcb_status, advisory_ids) = match proof.prepare().map_err(invalid_evidence)? {
+        Prepared::Tdx { quote } => {
+            let verified = verify_tdx_quote_policy(&quote, tdx_policy, verifier).await?;
+            (
+                HardwareClaims::Tdx {
+                    report_data: verified.report_data,
+                    rtmr3: verified.rt_mr3,
+                    mr_config_id: verified.mr_config_id,
+                },
+                verified.tcb_status,
+                verified.advisory_ids,
+            )
+        }
+        Prepared::SevSnp {
+            crl_path,
+            vcek_path,
+            chain_path,
+        } => {
+            if let Some(accepted) = tdx_policy.and_then(|p| p.accepted_tcb_statuses.as_ref()) {
+                if !accepted.contains(&TcbStatus::UpToDate) {
+                    return Err(VerificationError::TcbStatusNotAllowed {
+                        actual: TcbStatus::UpToDate,
+                        accepted: accepted.clone(),
+                        advisory_ids: vec![],
+                    });
                 }
-                let client = reqwest::Client::builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .timeout(std::time::Duration::from_secs(15))
-                    .build()
-                    .map_err(|_| VerificationError::QuoteCollateralUnavailable)?;
-                let crl = collateral(&client, &crl_path).await?;
-                let vcek = match vcek_path {
-                    Some(path) => Some(collateral(&client, &path).await?),
-                    None => None,
-                };
-                let chain = match chain_path {
-                    Some(path) => Some(collateral(&client, &path).await?),
-                    None => None,
-                };
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_err(|e| invalid_evidence(e.into()))?
-                    .as_secs();
-                (
-                    proof
-                        .verify_snp(
-                            Collateral {
-                                crl: &crl,
-                                chain: chain.as_deref(),
-                                vcek: vcek.as_deref(),
-                            },
-                            app_compose,
-                            now,
-                        )
-                        .map_err(invalid_evidence)?,
-                    TcbStatus::UpToDate,
-                    vec![],
-                )
             }
-        };
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(15))
+                .build()
+                .map_err(|_| VerificationError::QuoteCollateralUnavailable)?;
+            let crl = collateral(&client, &crl_path).await?;
+            let vcek = match vcek_path {
+                Some(path) => Some(collateral(&client, &path).await?),
+                None => None,
+            };
+            let chain = match chain_path {
+                Some(path) => Some(collateral(&client, &path).await?),
+                None => None,
+            };
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|e| invalid_evidence(e.into()))?
+                .as_secs();
+            (
+                proof
+                    .verify_snp_report(
+                        Collateral {
+                            crl: &crl,
+                            chain: chain.as_deref(),
+                            vcek: vcek.as_deref(),
+                        },
+                        now,
+                    )
+                    .map_err(invalid_evidence)?,
+                TcbStatus::UpToDate,
+                vec![],
+            )
+        }
+    };
+    let measurements = proof
+        .verify_deployment(&claims, app_compose)
+        .map_err(invalid_evidence)?;
     Ok(ModelHardware {
-        report_data: proof.report_data().to_vec(),
+        report_data: claims.report_data().to_vec(),
         measurements: RuntimeMeasurements {
             snp_launch_measurement: measurements.snp_launch_measurement,
             os_image_hash: measurements.os_image_hash,

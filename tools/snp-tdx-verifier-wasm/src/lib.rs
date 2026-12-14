@@ -9,7 +9,7 @@ static LICENSES: [u8; include_bytes!("../THIRD_PARTY_NOTICES").len()] =
     *include_bytes!("../THIRD_PARTY_NOTICES");
 
 use anyhow::Result;
-use dstack::{Collateral, Evidence};
+use dstack::{Collateral, Evidence, HardwareClaims};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -17,17 +17,14 @@ use serde_json::{json, Value};
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Operation {
     Prepare,
-    VerifyTdx {
-        report_data: String,
-        rtmr3: String,
-        mr_config_id: String,
+    VerifyDeployment {
+        claims: HardwareClaims,
         app_compose: String,
     },
-    VerifySnp {
+    VerifySnpReport {
         crl: String,
         vcek: Option<String>,
         chain: Option<String>,
-        app_compose: String,
         now: u64,
     },
 }
@@ -42,44 +39,30 @@ struct Request {
 fn evaluate(input: &[u8]) -> Result<Value> {
     let req: Request = serde_json::from_slice(input)?;
     let evidence = Evidence::decode(&req.attestation)?;
-    let measurements = match req.operation {
-        Operation::Prepare => {
-            let mut result = serde_json::to_value(evidence.prepare()?)?;
-            result["report_data"] = hex::encode(evidence.report_data()).into();
-            return Ok(result);
-        }
-        Operation::VerifyTdx {
-            report_data,
-            rtmr3,
-            mr_config_id,
+    Ok(match req.operation {
+        Operation::Prepare => serde_json::to_value(evidence.prepare()?)?,
+        Operation::VerifyDeployment {
+            claims,
             app_compose,
-        } => evidence.verify_tdx(
-            &hex::decode(report_data)?,
-            &hex::decode(rtmr3)?,
-            &hex::decode(mr_config_id)?,
-            &app_compose,
-        )?,
-        Operation::VerifySnp {
+        } => serde_json::to_value(evidence.verify_deployment(&claims, &app_compose)?)?,
+        Operation::VerifySnpReport {
             crl,
             vcek,
             chain,
-            app_compose,
             now,
         } => {
             let chain = chain.map(hex::decode).transpose()?;
             let vcek = vcek.map(hex::decode).transpose()?;
-            evidence.verify_snp(
+            serde_json::to_value(evidence.verify_snp_report(
                 Collateral {
                     crl: &hex::decode(crl)?,
                     chain: chain.as_deref(),
                     vcek: vcek.as_deref(),
                 },
-                &app_compose,
                 now,
-            )?
+            )?)?
         }
-    };
-    Ok(serde_json::to_value(measurements)?)
+    })
 }
 
 // Each invocation owns a fresh Wasm instance and its linear memory.

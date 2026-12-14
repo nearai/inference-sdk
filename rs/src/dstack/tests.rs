@@ -42,7 +42,7 @@ fn checks_milan_v3_signature_and_policy_but_rejects_model_admission() {
             vcek: None,
             chain: None,
         };
-        let verify = |snp: &Snp| snp.verify(collateral(), NOVEMBER_30_2026, evidence.report_data);
+        let verify = |snp: &Snp| snp.verify_report(collateral(), NOVEMBER_30_2026);
         let unsupported = verify(snp).err().unwrap();
         assert_eq!(unsupported.to_string(), "unsupported SNP CPU stepping");
 
@@ -54,18 +54,11 @@ fn checks_milan_v3_signature_and_policy_but_rejects_model_admission() {
             vcek: Some(&vcek),
             chain: Some(&ask),
         };
-        let verify_detached =
-            |snp: &Snp| snp.verify(from_kds(), NOVEMBER_30_2026, evidence.report_data);
+        let verify_detached = |snp: &Snp| snp.verify_report(from_kds(), NOVEMBER_30_2026);
         assert_eq!(
             verify_detached(snp).err().unwrap().to_string(),
             unsupported.to_string()
         );
-        snp.mr_config.push(' ');
-        assert_ne!(
-            verify_detached(snp).err().unwrap().to_string(),
-            unsupported.to_string()
-        );
-        snp.mr_config.pop();
         snp.report[0x2a0] ^= 1;
         assert_ne!(
             verify_detached(snp).err().unwrap().to_string(),
@@ -121,14 +114,17 @@ fn verifies_messagepack_v2_runtime_events_against_the_signed_rtmr() {
     };
     let mut evidence =
         Evidence::decode(&hex::encode(rmp_serde::to_vec_named(&wire).unwrap())).unwrap();
-    assert!(evidence.verify_tdx(&[0x11; 64], &replay, &mr, "{}").is_ok());
+    let claims = HardwareClaims::Tdx {
+        report_data: vec![0x11; 64],
+        rtmr3: replay.to_vec(),
+        mr_config_id: mr.to_vec(),
+    };
+    assert!(evidence.verify_deployment(&claims, "{}").is_ok());
     let Platform::Tdx(tdx) = &mut evidence.platform else {
         unreachable!()
     };
     tdx.event_log[0].preimage = Some("00".into());
-    assert!(evidence
-        .verify_tdx(&[0x11; 64], &replay, &mr, "{}")
-        .is_err());
+    assert!(evidence.verify_deployment(&claims, "{}").is_err());
 }
 
 #[test]
@@ -192,4 +188,46 @@ fn admits_only_version_five_at_the_snp_header() {
     }
     envelope[4..8].copy_from_slice(&5u32.to_le_bytes());
     assert!(Evidence::decode(&hex::encode(&envelope)).is_ok());
+}
+
+#[test]
+fn binds_snp_deployment_to_authenticated_fields() {
+    let mut evidence = Evidence::decode_envelope(MILAN).unwrap();
+    let Platform::Snp(snp) = &mut evidence.platform else {
+        unreachable!()
+    };
+    snp.mr_config = serde_json::json!({
+        "version": 3,
+        "key_provider": "kms",
+        "compose_hash": hex::encode(Sha256::digest(b"{}")),
+    })
+    .to_string();
+    let host_data = Sha256::new()
+        .chain_update(b"dstack-mr-config-v3:\0")
+        .chain_update(snp.mr_config.as_bytes())
+        .finalize()
+        .into();
+    let claims = HardwareClaims::SevSnp {
+        report_data: evidence.report_data,
+        host_data,
+        measurement: [0x42; 48],
+    };
+    let claims = serde_json::from_value(serde_json::to_value(claims).unwrap()).unwrap();
+    let measured = evidence.verify_deployment(&claims, "{}").unwrap();
+    assert_eq!(measured.snp_launch_measurement, Some("42".repeat(48)));
+    assert!(evidence.verify_deployment(&claims, "{ }").is_err());
+    let wrong_platform = HardwareClaims::Tdx {
+        report_data: evidence.report_data.to_vec(),
+        rtmr3: vec![0; 48],
+        mr_config_id: vec![0; 48],
+    };
+    assert!(evidence.verify_deployment(&wrong_platform, "{}").is_err());
+    evidence.report_data[0] ^= 1;
+    assert!(evidence.verify_deployment(&claims, "{}").is_err());
+    evidence.report_data[0] ^= 1;
+    let Platform::Snp(snp) = &mut evidence.platform else {
+        unreachable!()
+    };
+    snp.mr_config.push(' ');
+    assert!(evidence.verify_deployment(&claims, "{}").is_err());
 }
