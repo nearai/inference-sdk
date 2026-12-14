@@ -3,12 +3,12 @@ package nearai
 import (
 	"bytes"
 	"context"
-	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptrace"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -17,10 +17,6 @@ import (
 	"time"
 )
 
-//
-//go:embed testdata/systemone-responses.json
-var systemOneResponseVectors []byte
-
 type systemOneResponseFixture struct {
 	Valid   []json.RawMessage
 	Invalid map[string]json.RawMessage
@@ -28,8 +24,12 @@ type systemOneResponseFixture struct {
 
 func systemOneVectors(t *testing.T) systemOneResponseFixture {
 	t.Helper()
+	data, err := os.ReadFile("../test-fixtures/systemone-responses.json")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var fixture systemOneResponseFixture
-	if err := json.Unmarshal(systemOneResponseVectors, &fixture); err != nil {
+	if err := json.Unmarshal(data, &fixture); err != nil {
 		t.Fatal(err)
 	}
 	return fixture
@@ -361,6 +361,9 @@ func TestSystemOneFailuresAndUnsupportedRequests(t *testing.T) {
 	for _, mode := range []string{"429", "503", "truncated", "invalid", "non-json", "probability", "missing-answer", "id", "tamper", "signer", "bad-model", "missing-key", "e2ee", "ohttp", "direct", "no-state", "no-questions", "missing-instructions"} {
 		t.Run(mode, func(t *testing.T) {
 			c, f := systemOneClient(t, true, Ed25519, func(f *systemOneCloud, o *InferenceOptions) {
+				if mode != "429" && mode != "503" {
+					o.MaxRetries = 2
+				}
 				switch mode {
 				case "429":
 					f.status = 429

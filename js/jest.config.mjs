@@ -1,7 +1,10 @@
 export default {
+  moduleNameMapper: {
+    '^(\\./(?:openai|ant|typesafe))\\.js$': '$1',
+    '\\.wasm$': '<rootDir>/test/wasm.cjs',
+  },
   testMatch: ['<rootDir>/test/**/*.spec.ts'],
   testTimeout: 60 * 1000,
-  moduleNameMapper: { '\\.wasm$': '<rootDir>/test/wasm.cjs' },
   transform: {
     '^.+\\.tsx?$': ['ts-jest', { tsconfig: 'tsconfig.test.json' }],
     '^.+\\.m?js$': [

@@ -1,8 +1,8 @@
 //! Chunked OHTTP via the maintained `ohttp` implementation; RFC 9292 framing.
 use crate::inference::{ByteStream, InferenceResponse};
 use crate::{
-    errors::protocol, util::decode_hex, ApiError, ApiResource, ApiTransportReason, InferenceError,
-    OhttpAttestation, SigningAlgo, SigningIdentity, VerificationError,
+    errors::protocol, util::decode_hex, ApiError, ApiResource, InferenceError, OhttpAttestation,
+    SigningAlgo, SigningIdentity, VerificationError,
 };
 use futures_util::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -211,6 +211,15 @@ impl OhttpClient {
         &self,
         request: reqwest::Request,
     ) -> Result<InferenceResponse, InferenceError> {
+        self.send_attempt(request, &mut crate::retry::Attempt::default())
+            .await
+    }
+
+    pub(crate) async fn send_attempt(
+        &self,
+        request: reqwest::Request,
+        attempt: &mut crate::retry::Attempt,
+    ) -> Result<InferenceResponse, InferenceError> {
         if request.url().origin() != self.relay.origin() {
             return Err(error("request origin differs from configured origin").into());
         }
@@ -257,11 +266,9 @@ impl OhttpClient {
             .body(body)
             .send()
             .await
-            .map_err(|_| ApiError::Transport {
-                resource: ApiResource::Ohttp,
-                reason: ApiTransportReason::Request,
-            })?;
+            .map_err(|e| attempt.transport(e, ApiResource::Ohttp))?;
         if !response.status().is_success() {
+            attempt.status(response.status(), response.headers());
             return Err(ApiError::HttpStatus {
                 resource: ApiResource::Ohttp,
                 status: response.status().as_u16(),

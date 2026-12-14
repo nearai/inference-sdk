@@ -16,7 +16,7 @@ use reqwest::{
 };
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     sync::{Arc, Mutex as StdMutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -94,6 +94,8 @@ pub struct InferenceClientOptions {
     pub api_key: Option<String>,
     pub base_url: String,
     pub headers: HeaderMap,
+    /// Maximum extra attempts for an inference request. Defaults to zero.
+    pub max_retries: u32,
     pub e2ee: bool,
     pub e2ee_version: E2eeVersion,
     /// Select process-scoped model keys for model E2EE v4 through the Gateway.
@@ -121,6 +123,7 @@ impl Default for InferenceClientOptions {
             api_key: None,
             base_url: DEFAULT_NEAR_AI_CLOUD_BASE_URL.into(),
             headers: HeaderMap::new(),
+            max_retries: 0,
             e2ee: false,
             e2ee_version: E2eeVersion::default(),
             model_key_mode: None,
@@ -249,6 +252,7 @@ struct Inner {
 }
 #[derive(Clone)]
 pub struct InferenceClient {
+    max_retries: u32,
     inner: Arc<Inner>,
 }
 struct ResponseCapture {
@@ -372,12 +376,20 @@ impl InferenceClient {
             options.headers.remove("api-key");
         }
         Ok(Self {
+            max_retries: options.max_retries,
             inner: Arc::new(Inner {
                 options,
                 direct,
                 state: Mutex::new(State::default()),
             }),
         })
+    }
+    /// Return a client with this retry limit, sharing verified sessions and receipts.
+    pub fn with_max_retries(&self, count: u32) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            max_retries: count,
+        }
     }
     pub fn base_url(&self) -> &str {
         &self.inner.options.base_url
@@ -492,8 +504,30 @@ impl InferenceClient {
         headers: HeaderMap,
     ) -> Result<crate::SystemOneDecision, InferenceError> {
         let body = self.system_one_body(request)?;
+        if request.model.is_empty() {
+            return Err(input("model", "missing model").into());
+        }
+        if request.questions.is_empty() {
+            return Err(input("systemone.questions", "expected named questions").into());
+        }
         let (data, decision_id) = self
-            .send_system_one(&request.model, body, headers, Some(&request.questions))
+            .send_system_one(&request.model, body, headers, |bytes| {
+                let data = crate::systemone::decode_response(bytes)?;
+                for (name, question) in &request.questions {
+                    if !data
+                        .answers
+                        .get(name)
+                        .is_some_and(|answer| answer.matches(question))
+                    {
+                        return Err(ApiError::InvalidResponse {
+                            path: "systemone.answers".into(),
+                            expected: "an answer of the requested type for each question".into(),
+                            actual: "missing or mismatched answer".into(),
+                        });
+                    }
+                }
+                Ok(data)
+            })
             .await?;
         Ok(crate::SystemOneDecision {
             model: data.model,
@@ -529,9 +563,17 @@ impl InferenceClient {
         let model = value
             .get("model")
             .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
             .ok_or_else(|| input("model", "missing model"))?;
-        let (data, decision_id) = self.send_system_one(model, body, headers, None).await?;
-        Ok(crate::SystemOneResult { data, decision_id })
+        let (data, decision_id) = self
+            .send_system_one(
+                model,
+                body,
+                headers,
+                crate::legacy_systemone::decode_response,
+            )
+            .await?;
+        Ok(crate::legacy_systemone::SystemOneResult { data, decision_id })
     }
 
     fn system_one_body(&self, request: &impl serde::Serialize) -> Result<Vec<u8>, ApiError> {
@@ -542,21 +584,15 @@ impl InferenceClient {
         serde_json::to_vec(request).map_err(|_| input("systemone", "expected JSON request"))
     }
 
-    async fn send_system_one(
+    async fn send_system_one<T>(
         &self,
         model: &str,
         body: Vec<u8>,
         headers: HeaderMap,
-        questions: Option<&BTreeMap<String, SystemOneQuestion>>,
-    ) -> Result<(crate::SystemOneResponse, String), InferenceError> {
+        decode: impl FnOnce(&[u8]) -> Result<T, ApiError>,
+    ) -> Result<(T, String), InferenceError> {
         let generation = self.inner.state.lock().await.response_generation;
         let options = &self.inner.options;
-        if model.is_empty() {
-            return Err(input("model", "missing model").into());
-        }
-        if questions.is_some_and(BTreeMap::is_empty) {
-            return Err(input("systemone.questions", "expected named questions").into());
-        }
         let mut owned = options.headers.clone();
         owned.extend(headers);
         for name in ["authorization", "api-key"] {
@@ -594,17 +630,29 @@ impl InferenceClient {
         let url = crate::cloud_api::parse_base_url(self.base_url())?
             .join("systemone")
             .map_err(|_| input("base_url", "invalid URL"))?;
-        let mut response = session
-            .client
-            .post(url)
-            .headers(owned)
-            .body(body.clone())
-            .send()
-            .await
-            .map_err(|_| ApiError::Transport {
-                resource: ApiResource::SystemOne,
-                reason: ApiTransportReason::Request,
-            })?;
+        let mut index = 0;
+        let mut response = loop {
+            let mut attempt = crate::retry::Attempt::default();
+            let result = session
+                .client
+                .post(url.clone())
+                .headers(owned.clone())
+                .body(body.clone())
+                .send()
+                .await
+                .map_err(|e| attempt.transport(e, ApiResource::SystemOne));
+            if let Ok(response) = &result {
+                attempt.status(response.status(), response.headers());
+            }
+            match attempt.delay {
+                Some(delay) if index < self.max_retries => {
+                    drop(result);
+                    delay.sleep(index).await;
+                    index += 1;
+                }
+                _ => break result?,
+            }
+        };
         if !response.status().is_success() {
             return Err(ApiError::HttpStatus {
                 resource: ApiResource::SystemOne,
@@ -630,23 +678,7 @@ impl InferenceClient {
         })? {
             bytes.extend_from_slice(&chunk);
         }
-        let data = crate::systemone::decode_response(&bytes)?;
-        if let Some(questions) = questions {
-            for (name, question) in questions {
-                if !data
-                    .answers
-                    .get(name)
-                    .is_some_and(|answer| answer.matches(question))
-                {
-                    return Err(ApiError::InvalidResponse {
-                        path: "systemone.answers".into(),
-                        expected: "an answer of the requested type for each question".into(),
-                        actual: "missing or mismatched answer".into(),
-                    }
-                    .into());
-                }
-            }
-        }
+        let data = decode(&bytes)?;
         self.register(
             decision_id.clone(),
             body,
@@ -820,9 +852,39 @@ impl InferenceClient {
 
     async fn exchange(
         &self,
-        mut request: reqwest::Request,
+        request: reqwest::Request,
     ) -> Result<(InferenceResponse, ResponseCapture), InferenceError> {
         let generation = self.inner.state.lock().await.response_generation;
+        let mut index = 0;
+        loop {
+            let mut attempt = crate::retry::Attempt::default();
+            let copy = if index < self.max_retries {
+                request.try_clone()
+            } else {
+                None
+            };
+            let Some(copy) = copy else {
+                return self.exchange_once(request, generation, &mut attempt).await;
+            };
+            let result = self.exchange_once(copy, generation, &mut attempt).await;
+            if let Ok((response, _)) = &result {
+                attempt.status(response.status, &response.headers);
+            }
+            let Some(delay) = attempt.delay else {
+                return result;
+            };
+            drop(result);
+            delay.sleep(index).await;
+            index += 1;
+        }
+    }
+
+    async fn exchange_once(
+        &self,
+        mut request: reqwest::Request,
+        generation: u64,
+        attempt: &mut crate::retry::Attempt,
+    ) -> Result<(InferenceResponse, ResponseCapture), InferenceError> {
         let mut actual = request.url().clone();
         actual.set_query(None);
         let expected = crate::cloud_api::parse_base_url(self.base_url())?
@@ -917,13 +979,13 @@ impl InferenceClient {
             .ok_or_else(|| input("body", "buffered body required"))?
             .to_vec();
         let mut response = if let Some(ohttp) = &session.ohttp {
-            ohttp.send(request).await?
+            ohttp.send_attempt(request, attempt).await?
         } else {
             let response = session
                 .client
                 .execute(request)
                 .await
-                .map_err(|_| transport(ApiTransportReason::Request))?;
+                .map_err(|e| attempt.transport(e, ApiResource::Completion))?;
             let status = response.status();
             let headers = response.headers().clone();
             let body = Box::pin(

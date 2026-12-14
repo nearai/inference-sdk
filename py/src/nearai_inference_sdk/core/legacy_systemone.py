@@ -1,4 +1,4 @@
-"""Non-streaming decisions: one inference attempt, independently retryable receipt."""
+"""Non-streaming decisions with independent receipt verification."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from .e2ee_request import remove_e2ee_headers
 from .systemone import (
     _capture,
     _invalid_input,
+    _invalid_response,
     _parse_system_one_response,
     _set_json_body_headers,
 )
@@ -36,7 +37,7 @@ class InferenceSystemOne:
     async def create(
         self, request: SystemOneRequest, *, headers: Mapping[str, str] | None = None
     ) -> SystemOneResult:
-        """Send once; pass result.decision_id to client.verify_response()."""
+        """Pass result.decision_id to client.verify_response()."""
 
         client = self._client
         if client._e2ee or client._ohttp:
@@ -66,6 +67,8 @@ class InferenceSystemOne:
         )
         response, register = await _capture(client, http_request, request_headers)
         data = _parse_system_one_response(response.content)
+        if data.usage.input_tokens is None or data.usage.output_tokens is None:
+            raise _invalid_response('systemone.usage')
         register()
         return SystemOneResult(
             data=cast(SystemOneResponse, data.model_dump(exclude_unset=True)),

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	nearai "github.com/nearai/inference-sdk/go"
-	"github.com/nearai/inference-sdk/go/openai"
+	openai "github.com/openai/openai-go/v3"
 )
 
 func TestResponsesJSONAndSSE(t *testing.T) {
@@ -27,6 +27,7 @@ func TestResponsesJSONAndSSE(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 				defer cancel()
 				client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
+					MaxRetries:    2,
 					ClientOptions: nearai.ClientOptions{APIKey: required(t, "NEARAI_API_KEY"), BaseURL: required(t, "NEARAI_BASE_URL")},
 					OHTTP:         mode.ohttp, SigningAlgo: mode.algo,
 				})
@@ -37,7 +38,7 @@ func TestResponsesJSONAndSSE(t *testing.T) {
 				for _, stream := range []bool{false, true} {
 					request := nearai.ResponsesNewParams{
 						Model: model, Store: openai.Bool(false), MaxOutputTokens: openai.Int(1024),
-						Input: openai.TextInput("Reply with the word OK."),
+						Input: nearai.TextInput("Reply with the word OK."),
 					}
 					var result *nearai.Response
 					if stream {

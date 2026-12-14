@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import * as typesafe from '@typesafe-ai/sdk';
 import nacl from 'tweetnacl';
-import type { SystemOneParams } from '../src';
+import type { SystemOneParams } from '../src/types/systemone';
 import {
   createSignatureFetch,
   createTestGateway,
@@ -161,17 +161,6 @@ export function decisionGateway({
   return { gateway, fetch, requests, signaturePaths };
 }
 
-export function officialClient(client: { fetch: typeof globalThis.fetch }) {
-  return new typesafe.TypeSafeClient({
-    apiKey: 'external-key',
-    baseURL: 'https://gateway.test',
-    fetch: client.fetch,
-    compression: false,
-    retry: { maxRetries: 0 },
-    timeout: 60_000,
-  });
-}
-
 export const officialRequest = {
   model,
   state: { message: 'Charged twice — please help 🌎' },
@@ -188,20 +177,5 @@ export const officialRequest = {
 export const imagePart = {
   type: 'image_url',
   image_url: { url: 'data:image/png;base64,ZmFrZS1pbWFnZQ==' },
-};
-export const imageRequest = {
-  model,
-  state: { canvas: imagePart },
-  questions: {
-    region: {
-      type: 'box' as const,
-      instructions: ['Locate the rectangle', imagePart],
-    },
-    present: {
-      type: 'noul' as const,
-      instructions: 'Does the canvas match?',
-      criteria: { true: imagePart },
-    },
-  },
 };
 export const boxBounds = { top: 0.31, bottom: 0.69, left: 0.25, right: 0.75 };

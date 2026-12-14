@@ -37,7 +37,7 @@ impl<'de> Deserialize<'de> for SystemOneContent {
     }
 }
 
-fn deserialize_json_number_field<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+pub(super) fn deserialize_json_number_field<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned,
@@ -48,7 +48,7 @@ where
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
-pub enum SystemOneQuestion {
+pub enum SystemOneDecisionQuestion {
     Noul {
         instructions: SystemOneContent,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -79,13 +79,10 @@ pub struct SystemOneNoulCriteria {
 pub struct SystemOneParams {
     pub model: String,
     pub state: SystemOneContent,
-    pub questions: BTreeMap<String, SystemOneQuestion>,
+    pub questions: BTreeMap<String, SystemOneDecisionQuestion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets: Option<BTreeMap<String, SystemOneImageAsset>>,
 }
-#[deprecated(note = "use SystemOneParams instead")]
-pub type SystemOneRequest = SystemOneParams;
-
 /// JSON image data referenced by its key in the request's assets map.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SystemOneImageAsset {
@@ -108,7 +105,7 @@ pub enum SystemOneImageFormat {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
-pub enum SystemOneAnswer {
+pub enum SystemOneDecisionAnswer {
     Noul {
         #[serde(deserialize_with = "deserialize_json_number_field")]
         noul: f64,
@@ -131,7 +128,7 @@ pub enum SystemOneAnswer {
     },
     Box {
         #[serde(rename = "box", deserialize_with = "deserialize_json_number_field")]
-        bounds: SystemOneBoxCoordinates,
+        bounds: SystemOneDecisionBoxCoordinates,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -141,24 +138,24 @@ pub enum SystemOneAnswer {
     },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SystemOneBoxCoordinates {
+pub struct SystemOneDecisionBoxCoordinates {
     pub top: f64,
     pub bottom: f64,
     pub left: f64,
     pub right: f64,
 }
-impl SystemOneAnswer {
-    pub(crate) fn matches(&self, question: &SystemOneQuestion) -> bool {
+impl SystemOneDecisionAnswer {
+    pub(crate) fn matches(&self, question: &SystemOneDecisionQuestion) -> bool {
         match question {
-            SystemOneQuestion::Box { .. } => matches!(self, Self::Box { .. }),
-            SystemOneQuestion::Noul { .. } => matches!(self, Self::Noul { .. }),
-            SystemOneQuestion::Choice { .. } => matches!(self, Self::Choice { .. }),
-            SystemOneQuestion::Score { .. } => matches!(self, Self::Score { .. }),
+            SystemOneDecisionQuestion::Box { .. } => matches!(self, Self::Box { .. }),
+            SystemOneDecisionQuestion::Noul { .. } => matches!(self, Self::Noul { .. }),
+            SystemOneDecisionQuestion::Choice { .. } => matches!(self, Self::Choice { .. }),
+            SystemOneDecisionQuestion::Score { .. } => matches!(self, Self::Score { .. }),
         }
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SystemOneUsage {
+pub struct SystemOneDecisionUsage {
     // Both keys are required even when a count is null.
     #[serde(deserialize_with = "Option::deserialize")]
     pub input_tokens: Option<u64>,
@@ -166,50 +163,43 @@ pub struct SystemOneUsage {
     pub output_tokens: Option<u64>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SystemOneResponse {
+pub struct SystemOneDecisionResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     pub model: String,
-    pub answers: BTreeMap<String, SystemOneAnswer>,
-    pub usage: SystemOneUsage,
+    pub answers: BTreeMap<String, SystemOneDecisionAnswer>,
+    pub usage: SystemOneDecisionUsage,
 }
-/// Unverified decision data. Call verify_response(decision_id) before using it.
-#[derive(Clone, Debug)]
-#[deprecated(note = "use SystemOneDecision instead")]
-pub struct SystemOneResult {
-    pub data: SystemOneResponse,
-    pub decision_id: String,
-}
-
 /// Named answers and the decision ID used by `verify_response`.
 #[derive(Clone, Debug, Serialize)]
 pub struct SystemOneDecision {
     pub model: String,
-    pub answers: BTreeMap<String, SystemOneAnswer>,
-    pub usage: SystemOneUsage,
+    pub answers: BTreeMap<String, SystemOneDecisionAnswer>,
+    pub usage: SystemOneDecisionUsage,
     pub decision_id: String,
 }
 
-pub(crate) fn decode_response(bytes: &[u8]) -> Result<SystemOneResponse, ApiError> {
+pub(crate) fn decode_response(bytes: &[u8]) -> Result<SystemOneDecisionResponse, ApiError> {
     let invalid = || ApiError::InvalidResponse {
         path: "systemone".into(),
         expected: "a valid System One response".into(),
         actual: "missing or invalid".into(),
     };
-    let response: SystemOneResponse = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    let response: SystemOneDecisionResponse =
+        serde_json::from_slice(bytes).map_err(|_| invalid())?;
     if response.model.is_empty() {
         return Err(invalid());
     }
     let probability = |p: f64| p.is_finite() && (0.0..=1.0).contains(&p);
     for answer in response.answers.values() {
         let valid = match answer {
-            SystemOneAnswer::Noul { noul, .. } => probability(*noul),
-            SystemOneAnswer::Choice {
+            SystemOneDecisionAnswer::Noul { noul, .. } => probability(*noul),
+            SystemOneDecisionAnswer::Choice {
                 confidence,
                 probabilities,
                 ..
             } => probability(*confidence) && probabilities.values().all(|p| probability(*p)),
-            SystemOneAnswer::Score {
+            SystemOneDecisionAnswer::Score {
                 score,
                 confidence,
                 probabilities,
@@ -219,7 +209,7 @@ pub(crate) fn decode_response(bytes: &[u8]) -> Result<SystemOneResponse, ApiErro
                     && probability(*confidence)
                     && probabilities.values().all(|p| probability(*p))
             }
-            SystemOneAnswer::Box {
+            SystemOneDecisionAnswer::Box {
                 bounds, confidence, ..
             } => {
                 [bounds.top, bounds.bottom, bounds.left, bounds.right]
@@ -257,16 +247,17 @@ mod tests {
             serde_json::json!({"type":"score","criteria":["low","high"]}),
             serde_json::json!({"type":"box"}),
         ] {
-            assert!(serde_json::from_value::<SystemOneQuestion>(question.clone()).is_err());
+            assert!(serde_json::from_value::<SystemOneDecisionQuestion>(question.clone()).is_err());
             question["instructions"] = Value::Null;
-            assert!(serde_json::from_value::<SystemOneQuestion>(question.clone()).is_err());
+            assert!(serde_json::from_value::<SystemOneDecisionQuestion>(question.clone()).is_err());
             for instructions in [
                 serde_json::json!("Evaluate this request."),
                 serde_json::json!({"task":"Evaluate this request."}),
                 serde_json::json!(["Evaluate this request."]),
             ] {
                 question["instructions"] = instructions.clone();
-                let parsed: SystemOneQuestion = serde_json::from_value(question.clone()).unwrap();
+                let parsed: SystemOneDecisionQuestion =
+                    serde_json::from_value(question.clone()).unwrap();
                 assert_eq!(
                     serde_json::to_value(parsed).unwrap()["instructions"],
                     instructions
@@ -278,7 +269,7 @@ mod tests {
     #[test]
     fn response_vectors() {
         let fixture: Value =
-            serde_json::from_str(include_str!("../test-fixtures/systemone-responses.json"))
+            serde_json::from_str(include_str!("../../test-fixtures/systemone-responses.json"))
                 .unwrap();
         for value in fixture["valid"].as_array().unwrap() {
             let response = decode_response(&serde_json::to_vec(value).unwrap()).unwrap();
@@ -288,7 +279,8 @@ mod tests {
             assert!(encoded["answers"]["__proto__"].get("future").is_none());
             assert!(encoded["answers"]["region"]["box"].get("future").is_none());
             assert!(response.answers.contains_key("__proto__"));
-            let SystemOneAnswer::Box { bounds, confidence } = &response.answers["region"] else {
+            let SystemOneDecisionAnswer::Box { bounds, confidence } = &response.answers["region"]
+            else {
                 panic!("expected box");
             };
             assert_eq!(

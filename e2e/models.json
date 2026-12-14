@@ -10,7 +10,7 @@
     "endpoints": ["chat"]
   },
   {
-    "id": "deepseek/deepseek-v3.2",
+    "id": "moonshotai/kimi-k3",
     "provider": "chutes",
     "endpoints": ["chat"]
   },

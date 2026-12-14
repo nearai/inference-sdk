@@ -19,11 +19,19 @@ from .support.gateway_ohttp import ObliviousGateway
 async def test_ohttp_json_and_sse_verify_the_exact_inner_bytes(monkeypatch, e2ee, kind):
     gateway = ObliviousGateway(kind)
     gateway.model_report_count = 2
+    relay = gateway.ohttp_gateway.handle
+
+    async def handle(request):
+        if len(gateway.outer_requests) == 1:
+            return httpx.Response(429, headers={'retry-after-ms': '1'})
+        return await relay(request)
+
+    monkeypatch.setattr(gateway.ohttp_gateway, 'handle', handle)
     gateway.install(monkeypatch)
 
     async with gateway.client(e2ee=e2ee) as client:
         preflight = await client.verify(MODEL)
-        completion = await client.chat.completions.create(
+        completion = await client.with_options(max_retries=1).chat.completions.create(
             model=MODEL, messages=MESSAGES
         )
         assert completion.choices[0].message.content == 'Hello back'
@@ -74,10 +82,12 @@ async def test_ohttp_json_and_sse_verify_the_exact_inner_bytes(monkeypatch, e2ee
         f'/v1/model/{MODEL}',
         '/v1/attestation/report',
         '/ohttp',
+        '/ohttp',
         '/v1/signature/chatcmpl-1',
         '/ohttp',
         '/v1/signature/chatcmpl-2',
     ]
+    assert gateway.outer_requests[0].content != gateway.outer_requests[1].content
     assert all(b'Hello' not in request.content for request in gateway.outer_requests)
     assert all(
         ('x-client-pub-key' in request.headers) == e2ee

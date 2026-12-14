@@ -12,8 +12,8 @@ import (
 // structured content are json.Number values so their precision is preserved.
 type SystemOneContent = any
 
-// SystemOneQuestion is a Noul, Choice, Score, or Box question.
-type SystemOneQuestion interface {
+// SystemOneDecisionQuestion is a Noul, Choice, Score, or Box question.
+type SystemOneDecisionQuestion interface {
 	json.Marshaler
 	questionType() string
 }
@@ -75,7 +75,7 @@ func (q SystemOneBoxQuestion) MarshalJSON() ([]byte, error) {
 }
 
 // SystemOneQuestions maps the caller's names to their question variants.
-type SystemOneQuestions map[string]SystemOneQuestion
+type SystemOneQuestions map[string]SystemOneDecisionQuestion
 
 func (q *SystemOneQuestions) UnmarshalJSON(body []byte) error {
 	var entries map[string]json.RawMessage
@@ -91,7 +91,7 @@ func (q *SystemOneQuestions) UnmarshalJSON(body []byte) error {
 		if err := json.Unmarshal(raw, &header); err != nil {
 			return err
 		}
-		var question SystemOneQuestion
+		var question SystemOneDecisionQuestion
 		switch header.Type {
 		case "noul":
 			question = &SystemOneNoulQuestion{}
@@ -136,7 +136,7 @@ func (r *SystemOneParams) UnmarshalJSON(body []byte) error {
 	return nil
 }
 
-type SystemOneImageFormat string
+type SystemOneImageFormat = string
 
 const (
 	SystemOnePNG  SystemOneImageFormat = "png"
@@ -150,19 +150,19 @@ type SystemOneImageAsset struct {
 	Format     SystemOneImageFormat `json:"format"`         // png, jpg, or jpeg.
 	DataBase64 string               `json:"data_base64"`
 }
-type SystemOneBoxCoordinates struct {
+type SystemOneDecisionBoxCoordinates struct {
 	Top    float64 `json:"top"`
 	Bottom float64 `json:"bottom"`
 	Left   float64 `json:"left"`
 	Right  float64 `json:"right"`
 }
 
-func (b *SystemOneBoxCoordinates) UnmarshalJSON(body []byte) error {
+func (b *SystemOneDecisionBoxCoordinates) UnmarshalJSON(body []byte) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &fields); err != nil {
 		return err
 	}
-	var bounds SystemOneBoxCoordinates
+	var bounds SystemOneDecisionBoxCoordinates
 	for key, target := range map[string]*float64{
 		"top": &bounds.Top, "bottom": &bounds.Bottom, "left": &bounds.Left, "right": &bounds.Right,
 	} {
@@ -175,8 +175,8 @@ func (b *SystemOneBoxCoordinates) UnmarshalJSON(body []byte) error {
 	return nil
 }
 
-// SystemOneAnswer is one of the four concrete answer types returned in Answers.
-type SystemOneAnswer interface{ answerType() string }
+// SystemOneDecisionAnswer is one of the four concrete answer types returned in Answers.
+type SystemOneDecisionAnswer interface{ answerType() string }
 
 type systemOneAnswerFields struct {
 	Type string `json:"type"`
@@ -203,12 +203,12 @@ type SystemOneScoreAnswer struct {
 }
 type SystemOneBoxAnswer struct {
 	systemOneAnswerFields
-	Box        SystemOneBoxCoordinates `json:"box"`
-	Confidence *float64                `json:"confidence,omitempty"`
+	Box        SystemOneDecisionBoxCoordinates `json:"box"`
+	Confidence *float64                        `json:"confidence,omitempty"`
 }
 
 // SystemOneAnswers maps question names to their decoded answer variants.
-type SystemOneAnswers map[string]SystemOneAnswer
+type SystemOneAnswers map[string]SystemOneDecisionAnswer
 
 func (a *SystemOneAnswers) UnmarshalJSON(body []byte) error {
 	var entries map[string]json.RawMessage
@@ -228,7 +228,7 @@ func (a *SystemOneAnswers) UnmarshalJSON(body []byte) error {
 	return nil
 }
 
-func decodeSystemOneAnswer(raw json.RawMessage) (SystemOneAnswer, error) {
+func decodeSystemOneAnswer(raw json.RawMessage) (SystemOneDecisionAnswer, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, err
@@ -312,29 +312,29 @@ func decodeSystemOneAnswer(raw json.RawMessage) (SystemOneAnswer, error) {
 	}
 }
 
-type SystemOneUsage struct {
+type SystemOneDecisionUsage struct {
 	InputTokens  *uint64 `json:"input_tokens"`
 	OutputTokens *uint64 `json:"output_tokens"`
 }
-type SystemOneResponse struct {
-	ID      *string          `json:"id,omitempty"`
-	Model   string           `json:"model"`
-	Answers SystemOneAnswers `json:"answers"`
-	Usage   SystemOneUsage   `json:"usage"`
+type SystemOneDecisionResponse struct {
+	ID      *string                `json:"id,omitempty"`
+	Model   string                 `json:"model"`
+	Answers SystemOneAnswers       `json:"answers"`
+	Usage   SystemOneDecisionUsage `json:"usage"`
 }
 
 // SystemOneDecision contains the named answers and the receipt ID for VerifyResponse.
 type SystemOneDecision struct {
-	Model      string           `json:"model"`
-	Answers    SystemOneAnswers `json:"answers"`
-	Usage      SystemOneUsage   `json:"usage"`
-	DecisionID string           `json:"decision_id"`
+	Model      string                 `json:"model"`
+	Answers    SystemOneAnswers       `json:"answers"`
+	Usage      SystemOneDecisionUsage `json:"usage"`
+	DecisionID string                 `json:"decision_id"`
 }
 
-func decodeSystemOneResponse(body []byte) (SystemOneResponse, error) {
-	var response SystemOneResponse
-	invalid := func() (SystemOneResponse, error) {
-		return SystemOneResponse{}, detail("api.invalid_response", "resource", "systemone")
+func decodeSystemOneResponse(body []byte) (SystemOneDecisionResponse, error) {
+	var response SystemOneDecisionResponse
+	invalid := func() (SystemOneDecisionResponse, error) {
+		return SystemOneDecisionResponse{}, detail("api.invalid_response", "resource", "systemone")
 	}
 	var fields map[string]json.RawMessage
 	if !utf8.Valid(body) || json.Unmarshal(body, &fields) != nil {

@@ -25,14 +25,14 @@ async fn run() -> Result<()> {
         questions: [
             (
                 "billing".into(),
-                SystemOneQuestion::Noul {
+                SystemOneDecisionQuestion::Noul {
                     instructions: "Is this about billing?".into(),
                     criteria: None,
                 },
             ),
             (
                 "team".into(),
-                SystemOneQuestion::Choice {
+                SystemOneDecisionQuestion::Choice {
                     instructions: "Which team should handle this?".into(),
                     criteria: [
                         ("billing".into(), Some("Payments and subscriptions".into())),
@@ -43,7 +43,7 @@ async fn run() -> Result<()> {
             ),
             (
                 "urgency".into(),
-                SystemOneQuestion::Score {
+                SystemOneDecisionQuestion::Score {
                     instructions: "How urgent is this request?".into(),
                     criteria: vec![
                         "Routine".into(),
@@ -71,7 +71,7 @@ async fn run() -> Result<()> {
         );
         request.questions = [(
             "region".into(),
-            SystemOneQuestion::Box {
+            SystemOneDecisionQuestion::Box {
                 instructions: "the main object in `photo`".into(),
             },
         )]

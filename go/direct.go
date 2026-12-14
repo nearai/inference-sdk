@@ -27,6 +27,8 @@ func (c *DirectAttestationClient) FetchCompletionSignature(ctx context.Context, 
 // DirectInferenceOptions uses the same E2EE opt-in as InferenceOptions.
 type DirectInferenceOptions struct {
 	ClientOptions
+	// MaxRetries is the number of extra inference attempts. The default is zero.
+	MaxRetries        int
 	SigningAlgo       SigningAlgo
 	E2EE              bool
 	E2EEVersion       E2EEVersion
@@ -51,7 +53,7 @@ type DirectInferenceClient struct {
 func NewDirectInferenceClient(o DirectInferenceOptions) (*DirectInferenceClient, error) {
 	core, err := newInferenceClient(InferenceOptions{
 		ClientOptions: o.ClientOptions, SigningAlgo: o.SigningAlgo, E2EE: o.E2EE && !o.DisableE2EE,
-		E2EEVersion: o.E2EEVersion, OHTTP: o.OHTTP, AttestationTTL: o.AttestationTTL, ResponseTTL: o.ResponseTTL,
+		MaxRetries: o.MaxRetries, E2EEVersion: o.E2EEVersion, OHTTP: o.OHTTP, AttestationTTL: o.AttestationTTL, ResponseTTL: o.ResponseTTL,
 		ModelVerification: o.ModelVerification, DeploymentPolicy: o.DeploymentPolicy,
 	}, true)
 	if err != nil {

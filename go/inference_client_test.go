@@ -767,7 +767,7 @@ func TestDoneWithoutIDIsRejectedBeforeExposingIt(t *testing.T) {
 	}
 }
 
-func TestChatStreamReceipt(t *testing.T) {
+func TestInferenceRetryChatStreamReceipt(t *testing.T) {
 	const start = "data: {\"id\":\"chat-1\",\"choices\":[]}\n\n"
 	for _, tc := range []struct {
 		name, ending string
@@ -783,7 +783,7 @@ func TestChatStreamReceipt(t *testing.T) {
 				f := newFakeCloud(t)
 				f.tee, f.stream, f.encrypt = true, true, e2ee
 				f.streamBody = start + tc.ending
-				c, _ := fakeClient(t, f, func(o *InferenceOptions) { o.E2EE = e2ee })
+				c, _ := fakeClient(t, f, func(o *InferenceOptions) { o.E2EE = e2ee; o.MaxRetries = 1 })
 				body := chatRequest()
 				body["stream"] = true
 				raw, _ := json.Marshal(body)
@@ -798,6 +798,9 @@ func TestChatStreamReceipt(t *testing.T) {
 					t.Fatal("received an event after the terminal marker")
 				}
 				receipt, err := c.VerifyResponse(context.Background(), "chat-1")
+				if f.chats.Load() != 1 {
+					t.Fatalf("sent %d, want 1", f.chats.Load())
+				}
 				if tc.valid {
 					if readErr != nil || err != nil || receipt.ID != "chat-1" || f.signatureCalls.Load() != 1 {
 						t.Fatalf("E2EE=%v: read=%v, receipt=%+v, err=%v", e2ee, readErr, receipt, err)

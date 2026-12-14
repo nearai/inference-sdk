@@ -1,3 +1,4 @@
+import { relayStatusError } from './retry';
 import {
   AEAD_AES_128_GCM,
   CipherSuite,
@@ -112,11 +113,7 @@ export function createOhttpFetch({
     }
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
-      throw new ApiError({
-        code: 'api.http_status',
-        details: { resource: 'ohttp', status: response.status },
-        retryable: response.status === 429 || response.status >= 500,
-      });
+      throw relayStatusError(response);
     }
 
     try {
