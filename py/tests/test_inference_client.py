@@ -10,7 +10,6 @@ import weakref
 from dataclasses import replace
 
 import httpx
-import openai
 import pytest
 from eth_account.messages import encode_defunct
 
@@ -130,21 +129,13 @@ def gateway(request):
     return Gateway()
 
 
-@pytest.mark.parametrize('adapter_name', ['http_client', 'httpx2_client'])
-async def test_one_openai_client_can_reuse_the_verified_transport(
-    monkeypatch, gateway, adapter_name
-):
+async def test_concurrent_chats_reuse_the_verified_transport(monkeypatch, gateway):
     gateway.install(monkeypatch)
 
     async with gateway.client() as client:
-        openai_client = openai.AsyncOpenAI(
-            api_key='test-key',
-            base_url=BASE_URL,
-            http_client=getattr(client, adapter_name),
-        )
         first, second = await asyncio.gather(
-            openai_client.chat.completions.create(model=MODEL, messages=MESSAGES),
-            openai_client.chat.completions.create(model=MODEL, messages=MESSAGES),
+            client.chat.completions.create(model=MODEL, messages=MESSAGES),
+            client.chat.completions.create(model=MODEL, messages=MESSAGES),
         )
         await asyncio.gather(
             client.verify_response(first.id), client.verify_response(second.id)
@@ -285,37 +276,31 @@ async def test_done_without_id_is_rejected_before_exposing_it(monkeypatch, endpo
 
 
 @pytest.mark.parametrize('adapter_name', ['http_client', 'httpx2_client'])
-async def test_external_openai_close_preserves_receipts_and_owner(
+async def test_closing_a_borrowed_adapter_preserves_receipts_and_owner(
     monkeypatch, gateway, adapter_name
 ):
     gateway.install(monkeypatch)
 
     async with gateway.client() as client:
-        async with openai.AsyncOpenAI(
-            api_key='test-key',
-            base_url=BASE_URL,
-            http_client=getattr(client, adapter_name),
-        ) as openai_client:
-            completion = await openai_client.chat.completions.create(
-                model=MODEL, messages=MESSAGES
+        async with getattr(client, adapter_name) as adapter:
+            response = await adapter.post(
+                BASE_URL + 'chat/completions',
+                json={'model': MODEL, 'messages': MESSAGES},
             )
-        verified = await client.verify_response(completion.id)
-        assert verified.id == completion.id
+        verified = await client.verify_response(response.json()['id'])
+        assert verified.id == response.json()['id']
 
         # Both the built-in Chat client and a new external adapter still work.
         completion = await client.chat.completions.create(
             model=MODEL, messages=MESSAGES
         )
         await client.verify_response(completion.id)
-        async with openai.AsyncOpenAI(
-            api_key='test-key',
-            base_url=BASE_URL,
-            http_client=getattr(client, adapter_name),
-        ) as openai_client:
-            completion = await openai_client.chat.completions.create(
-                model=MODEL, messages=MESSAGES
+        async with getattr(client, adapter_name) as adapter:
+            response = await adapter.post(
+                BASE_URL + 'chat/completions',
+                json={'model': MODEL, 'messages': MESSAGES},
             )
-        await client.verify_response(completion.id)
+        await client.verify_response(response.json()['id'])
 
     assert gateway.gateway_requests == 1
     assert len(gateway.completion_requests) == 3
@@ -979,7 +964,7 @@ async def test_configured_authentication_is_omitted_only_from_gateway_attestatio
 
 
 @pytest.mark.parametrize('adapter_name', ['http_client', 'httpx2_client'])
-async def test_external_openai_uses_configured_header_only_authentication(
+async def test_borrowed_adapter_uses_configured_header_only_authentication(
     monkeypatch, gateway, adapter_name
 ):
     gateway.install(monkeypatch)
@@ -987,15 +972,13 @@ async def test_external_openai_uses_configured_header_only_authentication(
     async with gateway.client(
         api_key=None, headers={'X-API-Key': 'aggregator-key'}
     ) as client:
-        openai_client = openai.AsyncOpenAI(
-            api_key='placeholder',
-            base_url=BASE_URL,
-            http_client=getattr(client, adapter_name),
-        )
-        completion = await openai_client.chat.completions.create(
-            model=MODEL, messages=MESSAGES
-        )
-        await client.verify_response(completion.id)
+        async with getattr(client, adapter_name) as adapter:
+            response = await adapter.post(
+                BASE_URL + 'chat/completions',
+                headers={'Authorization': 'Bearer placeholder'},
+                json={'model': MODEL, 'messages': MESSAGES},
+            )
+        await client.verify_response(response.json()['id'])
 
     assert all(headers['x-api-key'] == 'aggregator-key' for headers in gateway.headers)
     assert all('authorization' not in headers for headers in gateway.headers)
@@ -1045,11 +1028,11 @@ async def test_async_request_body_is_sent_with_buffered_framing(
         ),
     ],
 )
-async def test_chat_stream_receipt(monkeypatch, gateway, ending, valid):
+async def test_inference_retry_chat_stream_receipt(monkeypatch, gateway, ending, valid):
     gateway.chat_body = b'data: {"id":"chat-1","choices":[]}\n\n' + ending
     gateway.install(monkeypatch)
     for e2ee in (False, True):
-        async with gateway.client(e2ee=e2ee) as client:
+        async with gateway.client(e2ee=e2ee, max_retries=1) as client:
             response = await client.send(
                 httpx.Request(
                     'POST',
@@ -1066,10 +1049,11 @@ async def test_chat_stream_receipt(monkeypatch, gateway, ending, valid):
                 with pytest.raises(ApiError):
                     await client.verify_response('chat-1')
     assert gateway.signature_requests == (2 if valid else 0)
+    assert len(gateway.completion_requests) == 2
 
 
 @pytest.mark.parametrize('stream', [False, True], ids=['json', 'stream'])
-async def test_rejects_receipt_when_signed_chat_fails_decryption(
+async def test_inference_retry_decryption_failure_does_not_replay(
     monkeypatch, gateway, stream
 ):
     gateway.chat_body = (
@@ -1080,7 +1064,7 @@ async def test_rejects_receipt_when_signed_chat_fails_decryption(
         else b'{"id":"chat-1","choices":[{"message":{"content":"invalid"}}]}'
     )
     gateway.install(monkeypatch)
-    async with gateway.client(e2ee=True) as client:
+    async with gateway.client(e2ee=True, max_retries=2) as client:
         with pytest.raises(VerificationError, match='e2ee.decryption_failed'):
             response = await client.send(
                 httpx.Request(
@@ -1092,24 +1076,15 @@ async def test_rejects_receipt_when_signed_chat_fails_decryption(
             await response.aread()
         with pytest.raises((ApiError, VerificationError)):
             await client.verify_response('chat-1')
+    assert len(gateway.completion_requests) == 1
     assert gateway.signature_requests == 0
 
 
-@pytest.mark.parametrize('adapter_name', ['http_client', 'httpx2_client'])
-async def test_early_stream_close_is_not_a_verifiable_receipt(
-    monkeypatch, gateway, adapter_name
-):
+async def test_early_stream_close_is_not_a_verifiable_receipt(monkeypatch, gateway):
     gateway.install(monkeypatch)
 
-    async with (
-        gateway.client() as client,
-        openai.AsyncOpenAI(
-            api_key='test-key',
-            base_url=BASE_URL,
-            http_client=getattr(client, adapter_name),
-        ) as openai_client,
-    ):
-        stream = await openai_client.chat.completions.create(
+    async with gateway.client() as client:
+        stream = await client.chat.completions.create(
             model=MODEL, messages=MESSAGES, stream=True
         )
         chunk = await anext(stream)
@@ -1120,22 +1095,12 @@ async def test_early_stream_close_is_not_a_verifiable_receipt(
     assert gateway.signature_requests == 0
 
 
-@pytest.mark.parametrize('adapter_name', ['http_client', 'httpx2_client'])
-async def test_chat_finishes_after_capturing_the_signed_tail(
-    monkeypatch, gateway, adapter_name
-):
+async def test_chat_finishes_after_capturing_the_signed_tail(monkeypatch, gateway):
     gateway.tail_gate = asyncio.Event()
     gateway.install(monkeypatch)
 
-    async with (
-        gateway.client() as client,
-        openai.AsyncOpenAI(
-            api_key='test-key',
-            base_url=BASE_URL,
-            http_client=getattr(client, adapter_name),
-        ) as openai_client,
-    ):
-        stream = await openai_client.chat.completions.create(
+    async with gateway.client() as client:
+        stream = await client.chat.completions.create(
             model=MODEL, messages=MESSAGES, stream=True
         )
         try:
@@ -1149,30 +1114,3 @@ async def test_chat_finishes_after_capturing_the_signed_tail(
             assert verified.signature_kind == 'provider_tee'
         finally:
             gateway.tail_gate.set()
-
-
-@pytest.mark.parametrize('endpoint', ['chat/completions', 'responses', 'messages'])
-async def test_native_inference_does_not_replay_server_errors(monkeypatch, endpoint):
-    class FailingGateway(Gateway):
-        async def handle(self, request):
-            if request.url.path == '/v1/' + endpoint:
-                self.completion_requests.append(request)
-                return httpx.Response(
-                    500, json={'error': {'message': 'fixture failure'}}
-                )
-            return await super().handle(request)
-
-    gateway = FailingGateway()
-    gateway.install(monkeypatch)
-    async with gateway.client(e2ee=False) as client:
-        with pytest.raises(Exception) as caught:
-            if endpoint == 'messages':
-                await client.messages.create(
-                    model=MODEL, messages=MESSAGES, max_tokens=128
-                )
-            elif endpoint == 'responses':
-                await client.responses.create(model=MODEL, input='Hello')
-            else:
-                await client.chat.completions.create(model=MODEL, messages=MESSAGES)
-        assert caught.value.status_code == 500
-        assert len(gateway.completion_requests) == 1

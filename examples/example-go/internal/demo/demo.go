@@ -13,9 +13,8 @@ import (
 	"unicode/utf8"
 
 	nearai "github.com/nearai/inference-sdk/go"
-	"github.com/nearai/inference-sdk/go/openai"
-	openaisdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	openai "github.com/openai/openai-go/v3"
+	openaioption "github.com/openai/openai-go/v3/option"
 )
 
 type Config struct {
@@ -504,24 +503,18 @@ type chatConnection interface {
 
 func runChat(ctx context.Context, c Config, direct, official bool, client chatConnection, completions nearai.ChatCompletionsService) error {
 	const prompt = "Reply with the word ok."
-	var params nearai.ChatCompletionsNewParams
 	if official {
-		ai := openaisdk.NewClient(
-			option.WithAPIKey(c.Key),
-			option.WithBaseURL(client.BaseURL()),
-			option.WithHTTPClient(client.HTTPClient()),
-			option.WithMaxRetries(0),
+		ai := openai.NewClient(
+			openaioption.WithAPIKey(c.Key),
+			openaioption.WithBaseURL(client.BaseURL()),
+			openaioption.WithHTTPClient(client.HTTPClient()),
+			openaioption.WithMaxRetries(0),
 		)
 		completions = &ai.Chat.Completions
-		params = openaisdk.ChatCompletionNewParams{
-			Model: c.Model, MaxCompletionTokens: openaisdk.Int(1024),
-			Messages: []openaisdk.ChatCompletionMessageParamUnion{openaisdk.UserMessage(prompt)},
-		}
-	} else {
-		params = nearai.ChatCompletionsNewParams{
-			Model: c.Model, MaxCompletionTokens: openai.Int(1024),
-			Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage(prompt)},
-		}
+	}
+	params := nearai.ChatCompletionsNewParams{
+		Model: c.Model, MaxCompletionTokens: openai.Int(1024),
+		Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage(prompt)},
 	}
 	completion, err := completions.New(ctx, params)
 	if err != nil {

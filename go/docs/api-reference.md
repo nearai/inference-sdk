@@ -6,14 +6,14 @@
 
 ## Client setup
 
-The root package provides the client and the request, response, and stream types.
-Use the `openai` and `ant` subpackages to construct common request fields.
+Use `nearai` for request, response, stream and System One types.
+Import nested OpenAI and Anthropic types directly from their SDKs.
 
 ```go
 import (
+    ant "github.com/anthropics/anthropic-sdk-go/v2"
     nearai "github.com/nearai/inference-sdk/go"
-    "github.com/nearai/inference-sdk/go/openai"
-    "github.com/nearai/inference-sdk/go/ant"
+    openai "github.com/openai/openai-go/v3"
 )
 ```
 
@@ -53,7 +53,7 @@ completion chunk. [Chat example](../../examples/example-go/gateway/chat-completi
 `POST /v1/responses`
 
 ```go
-params := nearai.ResponsesNewParams{Model: model, Input: openai.TextInput("Hello")}
+params := nearai.ResponsesNewParams{Model: model, Input: nearai.TextInput("Hello")}
 result, err := client.Responses.New(ctx, params)
 ```
 
@@ -99,23 +99,19 @@ if team, ok := result.Answers["team"].(nearai.SystemOneChoiceAnswer); ok {
 }
 ```
 
-Returns structured answers in `result.Answers`. Pass `result.DecisionID`
-from the `X-Generation-Id` response header to `client.VerifyResponse`. Requests
-use nonstreaming JSON with `E2EE` and `OHTTP` off. `SystemOneParams` accepts
-`Model`, `State`, named `noul`, `choice`, `score`, or `box` questions, and optional
-image `Assets`. Use `SystemOneWithHeaders` for per-call headers.
+Disable E2EE and OHTTP. Streaming is unsupported. Each named
+`noul`, `choice`, `score`, or `box` question requires instructions (a string,
+object or array). Use `Assets` for images and `SystemOneWithHeaders` for per-call headers.
 [Request and answer types](../systemone_types.go) · [System One example](../../examples/example-go/gateway/systemone/main.go)
-
-Each question requires `instructions` containing a string, JSON object, or array.
-
-Each requested question must have an answer of the corresponding type before
-the native client retains a receipt. The response types ignore unknown fields.
-Receipt verification uses the original response bytes.
 
 ## Client options
 
+For per-request retry limits, import `github.com/openai/openai-go/v3/option` as
+`openaioption` or `github.com/anthropics/anthropic-sdk-go/v2/option` as `antoption`.
+
 | `InferenceOptions` field | Use |
 | --- | --- |
+| `MaxRetries` | Extra inference attempts (default `0`). Use `openaioption.WithMaxRetries(n)` for Chat and Responses or `antoption.WithMaxRetries(n)` for Messages. Use `nearai.WithMaxRetries(ctx, n)` for System One or raw HTTP requests. |
 | `ClientOptions.APIKey`, `ClientOptions.Headers` | Bearer credential and additional request headers. |
 | `ClientOptions.BaseURL`, `ClientOptions.HTTPClient` | API root and optional HTTP client. The root defaults to `https://cloud-api.near.ai/v1`. |
 | `SigningAlgo` | `nearai.Ed25519` by default, or `nearai.ECDSA`. |

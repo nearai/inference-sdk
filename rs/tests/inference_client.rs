@@ -8,6 +8,8 @@ mod legacy;
 mod messages;
 #[path = "inference/responses.rs"]
 mod responses;
+#[path = "inference/retry.rs"]
+mod retry;
 mod support;
 #[path = "inference/systemone.rs"]
 mod systemone;
@@ -29,7 +31,7 @@ use std::{
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]
-async fn chat_stream_receipt() {
+async fn inference_retry_chat_stream_receipt() {
     let start = "data: {\"id\":\"chat-1\",\"choices\":[]}\n\n";
     for (name, ending, valid) in [
         (
@@ -55,14 +57,16 @@ async fn chat_stream_receipt() {
     ] {
         let wire = format!("{start}{ending}").into_bytes();
         for e2ee in [false, true] {
-            let (_server, fixture, mut options) = setup(Fixture {
+            let (server, fixture, mut options) = setup(Fixture {
                 chat: AtomicUsize::new(1),
                 response_body: Some(wire.clone()),
                 ..Default::default()
             })
             .await;
             options.e2ee = e2ee;
-            let client = InferenceClient::with_options(options).unwrap();
+            let client = InferenceClient::with_options(options)
+                .unwrap()
+                .with_max_retries(1);
             let read = client
                 .create_chat_completion_stream(body())
                 .await
@@ -70,6 +74,7 @@ async fn chat_stream_receipt() {
                 .try_collect::<Vec<_>>()
                 .await;
             let receipt = client.verify_response("chat-1").await;
+            assert_eq!(retry::chat_sends(&server).await, 1);
             if valid {
                 let chunks = read.unwrap();
                 assert_eq!(chunks.len(), if name == "normal EOF" { 2 } else { 1 });
@@ -931,7 +936,9 @@ async fn integrated_ohttp_authenticates_config_and_verifies_inner_receipts() {
             let mut request = body();
             request["stream"] = json!(streaming);
             let (result, receipt) = {
-                let client = InferenceClient::with_options(options.clone()).unwrap();
+                let client = InferenceClient::with_options(options.clone())
+                    .unwrap()
+                    .with_max_retries(2);
                 let result = match client.send(client.chat_request(request).unwrap()).await {
                     Ok(r) => r.bytes().await,
                     Err(e) => Err(e),

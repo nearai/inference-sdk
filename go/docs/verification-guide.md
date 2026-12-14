@@ -35,7 +35,7 @@ import (
 	"time"
 
 	nearai "github.com/nearai/inference-sdk/go"
-	"github.com/nearai/inference-sdk/go/openai"
+	openai "github.com/openai/openai-go/v3"
 )
 
 func main() {
@@ -108,12 +108,6 @@ Other requests can use the current session until it expires or a successful refr
 
 ## Use the official OpenAI Go client
 
-Install the official client alongside the NEAR AI SDK:
-
-```sh
-go get github.com/openai/openai-go/v3
-```
-
 The following function accepts an existing NEAR AI client and uses its verified
 transport. Add these imports to your application:
 
@@ -123,18 +117,18 @@ import (
 	"fmt"
 
 	nearai "github.com/nearai/inference-sdk/go"
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	openai "github.com/openai/openai-go/v3"
+	openaioption "github.com/openai/openai-go/v3/option"
 )
 ```
 
 ```go
 func complete(ctx context.Context, client *nearai.InferenceClient, apiKey, model string) error {
 	ai := openai.NewClient(
-		option.WithAPIKey(apiKey),
-		option.WithBaseURL(client.BaseURL()),
-		option.WithHTTPClient(client.HTTPClient()),
-		option.WithMaxRetries(0),
+		openaioption.WithAPIKey(apiKey),
+		openaioption.WithBaseURL(client.BaseURL()),
+		openaioption.WithHTTPClient(client.HTTPClient()),
+		openaioption.WithMaxRetries(0),
 	)
 
 	response, err := ai.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
@@ -170,10 +164,10 @@ Add `"strings"` to the imports above. Iterate the Chat stream, check
 ```go
 func streamCompletion(ctx context.Context, client *nearai.InferenceClient, apiKey, model string) error {
 	ai := openai.NewClient(
-		option.WithAPIKey(apiKey),
-		option.WithBaseURL(client.BaseURL()),
-		option.WithHTTPClient(client.HTTPClient()),
-		option.WithMaxRetries(0),
+		openaioption.WithAPIKey(apiKey),
+		openaioption.WithBaseURL(client.BaseURL()),
+		openaioption.WithHTTPClient(client.HTTPClient()),
+		openaioption.WithMaxRetries(0),
 	)
 
 	stream := ai.Chat.Completions.NewStreaming(ctx, openai.ChatCompletionNewParams{
@@ -227,7 +221,7 @@ and result types. To try a complete application, run the
 
 ## Messages API
 
-Import `github.com/nearai/inference-sdk/go/ant` to build message content.
+Import `github.com/anthropics/anthropic-sdk-go/v2` as `ant` to build message content.
 Gateway clients support Messages creation as JSON or SSE. Leave model E2EE
 disabled. OHTTP is available with Ed25519.
 
@@ -247,8 +241,9 @@ For streaming, use `client.Messages.NewStreaming(ctx, params)`. You can verify w
 custom Anthropic headers on the request or in `ClientOptions.Headers`.
 See the [native example](../../examples/example-go/gateway/messages/main.go).
 
-The official Anthropic Go SDK can use
-`option.WithHTTPClient(client.HTTPClient())` and `option.WithMaxRetries(0)`.
+For the official Anthropic Go client, import `github.com/anthropics/anthropic-sdk-go/v2/option`
+as `antoption` and pass `antoption.WithHTTPClient(client.HTTPClient())` and
+`antoption.WithMaxRetries(0)`.
 Set its base URL to the API root, such as `https://cloud-api.near.ai`, because it
 appends `/v1/messages`. The inference client's base URL includes `/v1/`.
 The [official SDK example](../../examples/example-go/gateway/messages-with-anthropic-sdk/main.go)
@@ -265,7 +260,7 @@ Verify the response `id` for JSON responses. For streams, verify
 ```go
 response, err := client.Responses.New(ctx, nearai.ResponsesNewParams{
     Model: "z-ai/glm-5.3-flash", Store: openai.Bool(false),
-    Input: openai.TextInput("Reply with the word ok."),
+    Input: nearai.TextInput("Reply with the word ok."),
 })
 if err != nil { return err }
 receipt, err := client.VerifyResponse(ctx, response.ID)

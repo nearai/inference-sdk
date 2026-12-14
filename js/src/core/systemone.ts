@@ -6,7 +6,7 @@ import {
   SystemOneResponseSchema,
 } from '../schemas';
 import type { VerifiedCompletionResult } from '../types/inference-client';
-import { ApiError, isApiError, isVerificationError } from '../utils/errors';
+import { ApiError } from '../utils/errors';
 import { NO_ALIASING_HEADER } from './cloud-api';
 import { removeE2eeHeaders } from './e2ee-request';
 import type {
@@ -14,8 +14,12 @@ import type {
   VerifyCapturedResponseParams,
 } from './inference-client';
 
+import { dispatch, type NativeAttempt, retryInference } from './retry';
+
 type SendSystemOneParams = {
   readonly request: Request;
+  readonly maxRetries: number;
+  readonly attempt?: NativeAttempt;
   readonly encryptionEnabled: boolean;
   readonly validateDecision?: boolean;
   readonly headers: Headers;
@@ -24,10 +28,13 @@ type SendSystemOneParams = {
   ) => Promise<InferenceSession<VerifiedCompletionResult>>;
 };
 
-export function parseSystemOneResponse(bytes: Uint8Array) {
+export function parseSystemOneResponse<T>(
+  bytes: Uint8Array,
+  schema: v.GenericSchema<unknown, T>,
+): T {
   try {
     return v.parse(
-      SystemOneResponseSchema,
+      schema,
       JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)),
     );
   } catch {
@@ -37,6 +44,8 @@ export function parseSystemOneResponse(bytes: Uint8Array) {
 
 export async function captureSystemOne({
   request,
+  maxRetries,
+  attempt,
   encryptionEnabled,
   validateDecision,
   headers,
@@ -110,29 +119,29 @@ export async function captureSystemOne({
   headers.set(NO_ALIASING_HEADER, 'true');
   headers.set('accept', 'application/json');
   headers.set('accept-encoding', 'identity');
-  const httpRequest = new Request(request.url, {
-    method: 'POST',
-    headers,
-    body: requestBody,
-    signal: request.signal,
-  });
-  let response: Response;
-  try {
-    response = await session.transport.fetch(httpRequest);
-  } catch (cause) {
-    request.signal.throwIfAborted();
-    if (isApiError(cause) || isVerificationError(cause)) throw cause;
-    throw new ApiError(
-      {
-        code: 'api.transport_failed',
-        details: { resource: 'systemone', reason: 'request' },
-        retryable: false,
-      },
-      { cause },
-    );
-  }
+  const { response } = await retryInference(
+    maxRetries,
+    request.signal,
+    async () => {
+      const httpRequest = new Request(request.url, {
+        method: 'POST',
+        headers,
+        body: requestBody,
+        signal: request.signal,
+      });
+      return {
+        response: await dispatch(
+          session.transport.fetch,
+          httpRequest,
+          'systemone',
+          attempt,
+        ),
+      };
+    },
+  );
   if (!response.ok) {
     // Error bodies may contain private state; do not retain them.
+    attempt?.observeResponse(response);
     await discardResponse(response);
     throw new ApiError({
       code: 'api.http_status',
@@ -160,7 +169,10 @@ export async function captureSystemOne({
     );
   }
   if (questions) {
-    const { answers } = parseSystemOneResponse(responseBody);
+    const { answers } = parseSystemOneResponse(
+      responseBody,
+      SystemOneResponseSchema,
+    );
     for (const [name, question] of Object.entries(questions)) {
       if (!Object.hasOwn(answers, name) || answers[name].type !== question.type)
         throw invalidResponse('System One answers');

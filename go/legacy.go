@@ -8,9 +8,6 @@ import (
 	"net/http"
 )
 
-// Deprecated: Use SystemOneParams instead.
-type SystemOneRequest = SystemOneParams
-
 // CreateChatCompletion accepts ordinary or future OpenAI fields and returns JSON.
 //
 // Deprecated: Use Chat.Completions.New instead.
@@ -78,22 +75,12 @@ func (c *inferenceClient) createJSON(ctx context.Context, path string, request a
 	return io.ReadAll(res.Body)
 }
 
-// SystemOneResult contains unverified output. Pass DecisionID to VerifyResponse
-// before trusting Data. The receipt always uses the captured original bytes.
-//
-// Deprecated: Use SystemOneDecision instead.
-type SystemOneResult struct {
-	Data       SystemOneResponse
-	DecisionID string
-}
-
-// CreateSystemOne sends a plaintext, nonstreaming Gateway decision once. It
-// verifies attestation before sending, then retains exact bytes for VerifyResponse.
+// CreateSystemOne verifies attestation, sends a plaintext, nonstreaming Gateway
+// decision and retains the bytes for VerifyResponse.
 //
 // Deprecated: Use [InferenceClient.SystemOne] instead.
 func (c *InferenceClient) CreateSystemOne(ctx context.Context, request any) (SystemOneResult, error) {
-	data, decisionID, err := c.sendSystemOne(ctx, request, nil, false)
-	return SystemOneResult{Data: data, DecisionID: decisionID}, err
+	return c.CreateSystemOneWithHeaders(ctx, request, nil)
 }
 
 // CreateSystemOneWithHeaders adds per-call headers while preserving client-owned
@@ -101,7 +88,7 @@ func (c *InferenceClient) CreateSystemOne(ctx context.Context, request any) (Sys
 //
 // Deprecated: Use [InferenceClient.SystemOneWithHeaders] instead.
 func (c *InferenceClient) CreateSystemOneWithHeaders(ctx context.Context, request any, headers http.Header) (SystemOneResult, error) {
-	data, decisionID, err := c.sendSystemOne(ctx, request, headers, false)
+	data, decisionID, err := sendSystemOne(c, ctx, request, headers, false, decodeLegacySystemOneResponse)
 	return SystemOneResult{Data: data, DecisionID: decisionID}, err
 }
 

@@ -1,5 +1,9 @@
 """Verification helpers for NEAR AI Cloud attestations and signatures."""
 
+import anthropic as ant
+import openai
+import typesafe_sdk as typesafe
+
 from .core.attestation_direct import (
     verify_direct_model_attestation,
     verify_direct_model_attestations,
@@ -100,20 +104,17 @@ from .types.inference_client import (
     VerifiedModelCompletionResult,
 )
 from .types.legacy_systemone import (
+    SystemOneAnswer,
+    SystemOneBoxCoordinates,
     SystemOneImageAsset,
+    SystemOneQuestion,
     SystemOneRequest,
+    SystemOneResponse,
     SystemOneResult,
 )
 from .types.ohttp import OhttpAttestation
 from .types.provenance import ImageProvenancePolicy, VerifiedImageProvenance
-from .types.systemone import (
-    SystemOneAnswer,
-    SystemOneBoxCoordinates,
-    SystemOneDecision,
-    SystemOneParams,
-    SystemOneQuestion,
-    SystemOneResponse,
-)
+from .types.systemone import SystemOneDecision, SystemOneParams
 from .types.verification import (
     AttestationPolicy,
     AttestationVerifiers,
@@ -247,6 +248,7 @@ __all__ = [
     'VerifiedImageProvenance',
     'VerifiedModelAttestation',
     'VerifiedModelCompletionResult',
+    'ant',
     'create_gpu_evidence_verifier',
     'create_ohttp_client',
     'create_pinned_tls_client',
@@ -255,10 +257,12 @@ __all__ = [
     'find_model_attestation_for_signature',
     'find_model_attestations_for_signature',
     'get_sdk_error',
+    'openai',
     'parse_intel_collateral_params',
     'prepare_e2ee_chat_request',
     'prepare_e2ee_v4_request',
     'supports_near_model_attestation',
+    'typesafe',
     'verify_compose_manager_deployment_image_provenance',
     'verify_deployment_image_provenance',
     'verify_direct_model_attestation',

@@ -1,7 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as openai from 'openai';
 import { ApiError, DirectInferenceClient, InferenceClient } from '../src';
 import { createEcdsaGateway } from './ecdsa-gateway-fixtures';
 import { tlsFingerprint } from './fixtures';
@@ -116,16 +115,15 @@ describe('Responses API', () => {
   });
 
   test.each([
-    { name: 'native JSON', streaming: false, external: false, ohttp: false },
+    { name: 'native JSON', streaming: false, ohttp: false },
     {
-      name: 'external SDK stream',
+      name: 'native stream',
       streaming: true,
-      external: true,
       ohttp: false,
     },
-    { name: 'OHTTP stream', streaming: true, external: false, ohttp: true },
+    { name: 'OHTTP stream', streaming: true, ohttp: true },
   ])('verifies exact bytes for $name', async (scenario) => {
-    const { streaming, external, ohttp } = scenario;
+    const { streaming, ohttp } = scenario;
     const fixture = responsesGateway({ streaming, tee: !ohttp });
     const endpoint = ohttp
       ? await createOhttpEndpoint({
@@ -142,13 +140,6 @@ describe('Responses API', () => {
       ohttp,
       signingAlgo: 'ed25519',
     });
-    const responses = external
-      ? new openai.OpenAI({
-          apiKey: 'external',
-          baseURL: baseUrl,
-          fetch: client.fetch,
-        }).responses
-      : client.responses;
     const input = [
       {
         type: 'function_call' as const,
@@ -164,7 +155,7 @@ describe('Responses API', () => {
     ];
     if (streaming) {
       const events = [];
-      const stream = await responses.create({
+      const stream = await client.responses.create({
         model,
         input,
         store: false,
@@ -179,7 +170,11 @@ describe('Responses API', () => {
         response: { id: 'resp_fixture' },
       });
     } else {
-      const response = await responses.create({ model, input, store: false });
+      const response = await client.responses.create({
+        model,
+        input,
+        store: false,
+      });
       expect(response.id).toBe('resp_fixture');
       expect(response.output[2]).toMatchObject({
         type: 'function_call',

@@ -1,3 +1,4 @@
+import { LegacySystemOneResponseSchema } from '../schemas';
 import type { VerifiedCompletionResult } from '../types/inference-client';
 import type {
   SystemOneQuestions,
@@ -23,6 +24,7 @@ type CreateSystemOneParams<
   readonly request: SystemOneRequest<Questions>;
   readonly options?: SystemOneRequestOptions;
   readonly baseUrl: string;
+  readonly maxRetries: number;
   readonly encryptionEnabled: boolean;
   readonly headers: Headers;
   readonly getSession: (
@@ -33,7 +35,7 @@ type CreateSystemOneParams<
   ) => void;
 };
 
-/** Send once and retain exact bytes for the client's ordinary verifyResponse API. */
+/** Retain exact bytes for the client's ordinary verifyResponse API. */
 export async function createSystemOne<
   Questions extends object & SystemOneQuestions<Questions>,
 >({
@@ -41,6 +43,7 @@ export async function createSystemOne<
   options,
   baseUrl,
   encryptionEnabled,
+  maxRetries,
   headers,
   getSession,
   registerResponse,
@@ -60,11 +63,15 @@ export async function createSystemOne<
   });
   const captured = await captureSystemOne({
     request: httpRequest,
+    maxRetries,
     encryptionEnabled,
     headers,
     getSession,
   });
-  const data = parseSystemOneResponse(await captured.record.responseBody);
+  const data = parseSystemOneResponse(
+    await captured.record.responseBody,
+    LegacySystemOneResponseSchema,
+  );
   registerResponse(captured.record);
   return { data, decisionId: captured.record.id };
 }
