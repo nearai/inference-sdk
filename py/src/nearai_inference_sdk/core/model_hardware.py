@@ -14,6 +14,7 @@ from ..types.verification import (
     RuntimeMeasurements,
     TdxQuoteVerifier,
 )
+from ..utils.consts import AMD_KDS_API_URL
 from ..utils.errors import verification_failure
 from .dstack_attestation import (
     VerifiedDstackQuote,
@@ -104,9 +105,7 @@ async def verify_model_hardware(
                 'policy.tcb_status_not_allowed',
                 {'actual': status, 'accepted': list(policy.accepted_tcb_statuses)},
             )
-        async with httpx.AsyncClient(
-            base_url='https://kdsintf.amd.com', timeout=15
-        ) as client:
+        async with httpx.AsyncClient(base_url=AMD_KDS_API_URL, timeout=15) as client:
             crl = await _collateral(client, proof['crl_path'])
             chain = (
                 await _collateral(client, proof['chain_path'])

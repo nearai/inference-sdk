@@ -5,6 +5,7 @@ import type {
   TcbStatus,
   TdxQuoteVerifier,
 } from '../types/verification';
+import { AMD_KDS_API_URL } from '../utils/consts';
 import type { VerificationFailure } from '../utils/errors';
 import { VerificationError, wrapVerificationError } from '../utils/errors';
 import bytes from '../wasm/snp-tdx-verifier.wasm';
@@ -86,7 +87,7 @@ async function evaluate<T>(request: object): Promise<T> {
 
 async function collateral(path: string) {
   try {
-    const response = await fetch(new URL(path, 'https://kdsintf.amd.com'), {
+    const response = await fetch(new URL(path, AMD_KDS_API_URL), {
       signal: AbortSignal.timeout(15000),
       credentials: 'omit',
       redirect: 'error',

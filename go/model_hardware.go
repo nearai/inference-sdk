@@ -85,7 +85,7 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 func snpCollateral(ctx context.Context, path string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://kdsintf.amd.com"+path, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, amdKDSBaseURL+path, nil)
 	if err != nil {
 		return "", err
 	}
