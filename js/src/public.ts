@@ -102,7 +102,10 @@ export {
   verifyModelAttestation,
   verifyModelAttestationLocal,
 } from './core/attestation-model';
-export { verifyGatewayAttestation } from './core/attestation-gateway';
+export {
+  verifyGatewayAttestation,
+  verifyGatewayAttestationLocal,
+} from './core/attestation-gateway';
 export {
   createTdxQuoteVerifier,
   parseIntelCollateralParams,

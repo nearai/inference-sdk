@@ -130,7 +130,7 @@ export type GatewayTlsBinding =
       readonly spkiFingerprint: string;
     };
 
-export type GpuEvidenceStatus = 'not_provided' | 'verified';
+export type GpuEvidenceStatus = 'not_provided' | 'verified' | 'nonce_only';
 export type DeploymentProvenanceStatus = 'not_checked' | 'verified';
 
 /** Measurements and identity established by a successful attestation check. */

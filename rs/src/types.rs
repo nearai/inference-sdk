@@ -298,6 +298,8 @@ pub enum GatewayTlsBinding {
 pub enum GpuEvidenceStatus {
     NotProvided,
     Verified,
+    /// The signed verdict covers the nonce. The caller pairs the request and response.
+    NonceOnly,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

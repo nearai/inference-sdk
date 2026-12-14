@@ -2,6 +2,8 @@ import type {
   VerifiedGatewayAttestation,
   VerifyGatewayAttestationParams,
 } from '../types/verification';
+import type { VerifyGatewayAttestationLocalParams } from '../types/verification-materials';
+import { localQuoteVerifier } from '../utils/intel';
 import { VerificationError } from '../utils/errors';
 import {
   verifyPeerSpkiFingerprint,
@@ -67,4 +69,15 @@ export async function verifyGatewayAttestation({
     tlsBinding,
     report: attestation,
   };
+}
+
+/** Verify Gateway evidence with caller-supplied CPU materials without HTTP requests. */
+export async function verifyGatewayAttestationLocal({
+  materials,
+  ...params
+}: VerifyGatewayAttestationLocalParams): Promise<VerifiedGatewayAttestation> {
+  return verifyGatewayAttestation({
+    ...params,
+    verifiers: { tdxQuote: localQuoteVerifier(materials?.cpu) },
+  });
 }

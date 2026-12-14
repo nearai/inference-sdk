@@ -113,6 +113,7 @@ async function nvidiaMaterials(
   }
   return {
     kind: 'nvidia',
+    requestPayload: payload,
     attestationJwt: entry[1],
     trustedJwks: await keys.json(),
   };

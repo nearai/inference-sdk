@@ -16,15 +16,9 @@ func CreateTDXQuoteVerifier(pccsURL string) QuoteVerifier {
 	}
 	return func(ctx context.Context, encoded string) (QuoteVerificationResult, error) {
 		var result QuoteVerificationResult
-		if e := ctx.Err(); e != nil {
-			return result, e
-		}
-		raw, e := unhex(encoded)
+		raw, _, e := parseQuote(ctx, encoded)
 		if e != nil {
-			return result, failure("quote.verification_failed", e)
-		}
-		if _, e = dcap.ParseQuoteContext(ctx, raw); e != nil {
-			return result, failure("quote.verification_failed", e)
+			return result, e
 		}
 		collateral, e := dcap.GetCollateral(ctx, pccsURL, raw)
 		if e != nil {
@@ -32,6 +26,21 @@ func CreateTDXQuoteVerifier(pccsURL string) QuoteVerifier {
 		}
 		return verifyWithCollateral(ctx, raw, collateral)
 	}
+}
+
+func parseQuote(ctx context.Context, encoded string) ([]byte, *dcap.Quote, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	raw, err := unhex(encoded)
+	if err != nil {
+		return nil, nil, failure("quote.verification_failed", err)
+	}
+	parsed, err := dcap.ParseQuoteContext(ctx, raw)
+	if err != nil {
+		return nil, nil, failure("quote.verification_failed", err)
+	}
+	return raw, parsed, nil
 }
 
 func verifyWithCollateral(ctx context.Context, raw []byte, collateral *dcap.QuoteCollateralV3) (QuoteVerificationResult, error) {

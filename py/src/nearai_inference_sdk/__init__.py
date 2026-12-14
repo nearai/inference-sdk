@@ -8,7 +8,10 @@ from .core.attestation_direct import (
     verify_direct_model_attestation,
     verify_direct_model_attestations,
 )
-from .core.attestation_gateway import verify_gateway_attestation
+from .core.attestation_gateway import (
+    verify_gateway_attestation,
+    verify_gateway_attestation_local,
+)
 from .core.attestation_model import (
     verify_model_attestation,
     verify_model_attestation_local,
@@ -135,6 +138,7 @@ from .types.verification import (
 )
 from .types.verification_materials import (
     CpuVerificationMaterials,
+    GatewayVerificationMaterials,
     GpuVerificationMaterials,
     IntelPcsResponse,
     IntelTdxCollateral,
@@ -194,6 +198,7 @@ __all__ = [
     'GatewayAttestation',
     'GatewayClientBinding',
     'GatewayTlsBinding',
+    'GatewayVerificationMaterials',
     'GatewayVerificationOptions',
     'GpuEvidenceVerifier',
     'GpuVerificationMaterials',
@@ -269,6 +274,7 @@ __all__ = [
     'verify_direct_model_attestations',
     'verify_direct_model_response',
     'verify_gateway_attestation',
+    'verify_gateway_attestation_local',
     'verify_gateway_response',
     'verify_image_provenance',
     'verify_model_attestation',

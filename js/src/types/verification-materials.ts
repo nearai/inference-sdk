@@ -1,5 +1,8 @@
 import type { NvidiaJwks } from './nvidia';
-import type { VerifyModelAttestationParams } from './verification';
+import type {
+  VerifyGatewayAttestationParams,
+  VerifyModelAttestationParams,
+} from './verification';
 
 /** Original PCS/PCCS response body and HTTP headers. */
 export type IntelPcsResponse = {
@@ -23,10 +26,21 @@ export type CpuVerificationMaterials = {
 
 export type GpuVerificationMaterials = {
   kind: 'nvidia';
+  /** Exact request body sent to NRAS for this JWT. */
+  requestPayload: string;
   attestationJwt: string;
   /** Public keys obtained independently from a trusted NVIDIA key source. */
   trustedJwks: NvidiaJwks;
 };
+
+export type GatewayVerificationMaterials = {
+  cpu: CpuVerificationMaterials;
+};
+
+export type VerifyGatewayAttestationLocalParams = Omit<
+  VerifyGatewayAttestationParams,
+  'verifiers'
+> & { materials: GatewayVerificationMaterials };
 
 export type ModelVerificationMaterials = {
   cpu: CpuVerificationMaterials;

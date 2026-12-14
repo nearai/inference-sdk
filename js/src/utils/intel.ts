@@ -46,31 +46,7 @@ export async function verifyDcapQuote(
   quote: string,
   pccsUrl = INTEL_PCCS_API_URL,
 ): Promise<VerifiedTdxQuote> {
-  let quoteBytes: Uint8Array;
-  try {
-    quoteBytes = hexToBuffer(quote);
-  } catch (cause) {
-    throw new VerificationError(
-      {
-        code: 'quote.verification_failed',
-        details: { reason: 'invalid_encoding' },
-      },
-      { cause },
-    );
-  }
-
-  try {
-    Quote.parse(quoteBytes);
-  } catch (cause) {
-    throw new VerificationError(
-      {
-        code: 'quote.verification_failed',
-        details: { reason: 'invalid_quote' },
-      },
-      { cause },
-    );
-  }
-
+  const { bytes: quoteBytes } = parseQuote(quote);
   let collateral: Collateral;
   try {
     collateral = await getCollateral(pccsUrl, quoteBytes);
@@ -87,15 +63,43 @@ export async function verifyDcapQuote(
   return verifyWithCollateral(quoteBytes, collateral);
 }
 
+function parseQuote(quote: string) {
+  let quoteBytes: Uint8Array;
+  try {
+    quoteBytes = hexToBuffer(quote);
+  } catch (cause) {
+    throw new VerificationError(
+      {
+        code: 'quote.verification_failed',
+        details: { reason: 'invalid_encoding' },
+      },
+      { cause },
+    );
+  }
+
+  try {
+    return { bytes: quoteBytes, parsed: Quote.parse(quoteBytes) };
+  } catch (cause) {
+    throw new VerificationError(
+      {
+        code: 'quote.verification_failed',
+        details: { reason: 'invalid_quote' },
+      },
+      { cause },
+    );
+  }
+}
+
 export function localQuoteVerifier(
   materials: CpuVerificationMaterials,
 ): TdxQuoteVerifier {
   return async (quote) => {
     if (materials?.kind !== 'intel')
       throw inputError({ field: 'materials.cpu', reason: 'invalid_materials' });
+    const { bytes, parsed } = parseQuote(quote);
     let collateral: Collateral;
     try {
-      collateral = decodeIntelCollateral(materials.collateral);
+      collateral = decodeIntelCollateral(materials.collateral, parsed);
     } catch (cause) {
       throw new VerificationError(
         {
@@ -108,7 +112,7 @@ export function localQuoteVerifier(
         { cause },
       );
     }
-    return verifyWithCollateral(hexToBuffer(quote), collateral);
+    return verifyWithCollateral(bytes, collateral);
   };
 }
 

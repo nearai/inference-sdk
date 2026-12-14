@@ -115,6 +115,7 @@ async fn nvidia_materials(http: &Client, payload: &str) -> Result<GpuVerificatio
         .json()
         .await?;
     Ok(GpuVerificationMaterials::Nvidia {
+        request_payload: payload.to_owned(),
         attestation_jwt,
         trusted_jwks,
     })

@@ -10,7 +10,9 @@ from ..types.verification import (
     GatewayTlsBinding,
     VerifiedGatewayAttestation,
 )
+from ..types.verification_materials import GatewayVerificationMaterials
 from ..utils.errors import verification_failure
+from ..utils.intel import local_quote_verifier
 from .attestation_common import (
     verify_peer_spki_fingerprint,
     verify_report_data_binding,
@@ -69,4 +71,20 @@ async def verify_gateway_attestation(
         deployment=deployment,
         deployment_provenance=provenance,
         tls_binding=tls_binding,
+    )
+
+
+async def verify_gateway_attestation_local(
+    attestation: GatewayAttestation,
+    client_binding: GatewayClientBinding,
+    materials: GatewayVerificationMaterials,
+    *,
+    policy: AttestationPolicy | None = None,
+) -> VerifiedGatewayAttestation:
+    """Verify Gateway evidence with caller-supplied CPU materials without HTTP requests."""
+    return await verify_gateway_attestation(
+        attestation,
+        client_binding,
+        policy=policy,
+        verifiers=AttestationVerifiers(tdx_quote=local_quote_verifier(materials.cpu)),
     )

@@ -63,12 +63,15 @@ export async function verifyModelAttestationLocal({
     tdxQuote: localQuoteVerifier(materials?.cpu),
     gpuEvidence: localGpuVerifier(materials?.gpu),
   };
-  return verifyModel(
+  const result = await verifyModel(
     { ...params, verifiers },
     materials?.composeManager
       ? localQuoteVerifier(materials.composeManager)
       : null,
   );
+  return result.gpuEvidence === 'verified'
+    ? { ...result, gpuEvidence: 'nonce_only' }
+    : result;
 }
 
 async function verifyModel(

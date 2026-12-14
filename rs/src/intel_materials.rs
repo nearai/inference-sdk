@@ -81,7 +81,7 @@ fn crl(raw: &[u8]) -> Result<Vec<u8>> {
 }
 
 impl IntelTdxCollateral {
-    pub(crate) fn dcap(&self) -> Result<QuoteCollateralV3> {
+    pub(crate) fn dcap(&self, quote: &Quote) -> Result<QuoteCollateralV3> {
         let tcb: TcbDocument =
             serde_json::from_slice(&self.tcb_info.body).context("invalid TCB info")?;
         let qe: QeDocument =
@@ -90,6 +90,18 @@ impl IntelTdxCollateral {
             .pck_certificate
             .as_ref()
             .map(|pck| -> Result<String> {
+                for (name, value) in &pck.headers {
+                    if name.eq_ignore_ascii_case("SGX-TCBm") {
+                        let params = quote.encrypted_ppid_params()?;
+                        let level = hex::decode(value)?;
+                        ensure!(
+                            level.len() == 18
+                                && level[..16] == params.cpusvn
+                                && level[16..] == params.pcesvn.to_le_bytes(),
+                            "SGX-TCBm does not match the quote"
+                        );
+                    }
+                }
                 Ok(format!(
                     "{}\n{}",
                     std::str::from_utf8(&pck.body)?.trim_end(),
@@ -165,8 +177,8 @@ mod tests {
             ),
             pck_certificate: None,
         };
-        let collateral = raw.dcap().unwrap();
         let quote = include_bytes!("../../go/internal/dcap/testdata/tdx_quote");
+        let collateral = raw.dcap(&Quote::parse(quote).unwrap()).unwrap();
         let report = dcap_qvl::verify::verify(quote, &collateral, 1_751_328_000).unwrap();
         assert_eq!(report.status, "UpToDate");
     }

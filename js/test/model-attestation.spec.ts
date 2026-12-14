@@ -854,14 +854,25 @@ test('local GPU verification checks the signed verdict against the caller nonce 
     .mockRejectedValue(new Error('unexpected HTTP'));
   try {
     const jwks = { keys: NRAS_JWKS.keys.map((key) => ({ ...key, kty: 'EC' })) };
-    const verify = localGpuVerifier({
-      kind: 'nvidia',
+    const requestPayload = JSON.stringify({ nonce, evidence: 'a' });
+    const materials = {
+      kind: 'nvidia' as const,
+      requestPayload,
       attestationJwt: createNrasJwt(nrasClaims()),
       trustedJwks: jwks,
-    });
-    await verify(JSON.stringify({ nonce }));
+    };
+    const verify = localGpuVerifier(materials);
+    await verify(requestPayload);
     await expect(
-      verify(JSON.stringify({ nonce: '00'.repeat(32) })),
+      verify(JSON.stringify({ nonce, evidence: 'b' })),
+    ).rejects.toMatchObject({
+      failure: { code: 'input.invalid' },
+    });
+    const wrongNonce = JSON.stringify({ nonce: '00'.repeat(32) });
+    await expect(
+      localGpuVerifier({ ...materials, requestPayload: wrongNonce })(
+        wrongNonce,
+      ),
     ).rejects.toMatchObject({
       failure: {
         code: 'gpu.jwt_verification_failed',

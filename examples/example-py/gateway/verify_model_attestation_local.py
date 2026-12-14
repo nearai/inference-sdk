@@ -86,7 +86,9 @@ async def nvidia_materials(
     match verdict.raise_for_status().json():
         case [['JWT', str(token), *_], *_]:
             return GpuVerificationMaterials(
-                attestation_jwt=token, trusted_jwks=keys.raise_for_status().json()
+                request_payload=payload,
+                attestation_jwt=token,
+                trusted_jwks=keys.raise_for_status().json(),
             )
         case _:
             raise ValueError('Missing NRAS overall JWT')

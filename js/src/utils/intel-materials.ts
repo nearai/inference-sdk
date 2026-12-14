@@ -1,6 +1,6 @@
 import { Buffer } from 'buffer';
 import { findNodeAtLocation, parseTree, type ParseError } from 'jsonc-parser';
-import type { Collateral } from '@phala/dcap-qvl';
+import type { Quote, Collateral } from '@phala/dcap-qvl';
 import type {
   IntelPcsResponse,
   IntelTdxCollateral,
@@ -38,10 +38,33 @@ function signedDocument(body: Uint8Array, field: string) {
   return { raw: text.slice(node.offset, node.offset + node.length), signature };
 }
 
-export function decodeIntelCollateral(raw: IntelTdxCollateral): Collateral {
+function checkPckTcb(pck: IntelPcsResponse, quote: Quote): void {
+  for (const [name, level] of Object.entries(pck.headers)) {
+    if (name.toLowerCase() !== 'sgx-tcbm') continue;
+    const { certType, body } = quote.authData.intoV3().certificationData;
+    const offset = certType === 2 ? 256 : certType === 3 ? 384 : 0;
+    // The encrypted PPID is followed by CPU SVN, little-endian PCE SVN and PCE ID.
+    if (
+      !offset ||
+      body.length !== offset + 20 ||
+      !/^[0-9a-f]{36}$/i.test(level) ||
+      !Buffer.from(body.subarray(offset, offset + 18)).equals(
+        Buffer.from(level, 'hex'),
+      )
+    ) {
+      throw new Error('SGX-TCBm does not match the quote');
+    }
+  }
+}
+
+export function decodeIntelCollateral(
+  raw: IntelTdxCollateral,
+  quote: Quote,
+): Collateral {
   const tcb = signedDocument(raw.tcbInfo.body, 'tcbInfo');
   const qe = signedDocument(raw.qeIdentity.body, 'enclaveIdentity');
   const pck = raw.pckCertificate;
+  if (pck) checkPckTcb(pck, quote);
   return {
     pck_crl_issuer_chain: chain(raw.pckCrl, 'sgx-pck-crl-issuer-chain'),
     pck_crl: crl(raw.pckCrl.body),

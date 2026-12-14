@@ -167,13 +167,17 @@ The default transport rejects redirects for metadata, attestation, and signature
 
 ### Verify with your own HTTP client
 
+For a Gateway report, call `nearai.VerifyGatewayAttestationLocal(ctx, report, binding, materials, policy)` with `nearai.GatewayVerificationMaterials{CPU: cpu}`. Supply the nonce and, for TLS-bound reports, the peer SPKI fingerprint your client observed.
+
 For a quote with an embedded PCK certificate chain, `ParseIntelCollateralParams` reads the FMSPC and CA type needed to select Intel PCS collateral. It runs locally. Verify the quote after fetching the materials.
 
 Call `nearai.VerifyModelAttestationLocal(ctx, report, binding, materials, policy)` with the nonce your client sent. The function verifies the supplied evidence locally using the current time.
 
 Set `ModelVerificationMaterials.CPU` to `&nearai.IntelVerificationMaterials{Collateral: collateral}`. Build the `IntelTDXCollateral` from the PCK CRL, TCB info, and QE identity responses. Each `IntelPCSResponse` takes the original body bytes and `http.Header`. Set `RootCACRL` to its response body and supply `PCKCertificate` when the quote omits its certificate chain.
 
-For NVIDIA evidence, set `GPU` to `&nearai.NvidiaVerificationMaterials{AttestationJWT: token, TrustedJWKS: jwks}`. Use the overall token in the first NRAS response entry and the JSON body from an independently trusted NVIDIA key source. Supply the manager's CPU materials in `ComposeManager` to verify its report. Omitting them leaves `verified.Deployment.ComposeManager` nil.
+For NVIDIA evidence, set `GPU` to `&nearai.NvidiaVerificationMaterials{RequestPayload: payload, AttestationJWT: token, TrustedJWKS: jwks}`. Use the overall token in the first NRAS response entry and the JSON body from an independently trusted NVIDIA key source. Supply the manager's CPU materials in `ComposeManager` to verify its report. Omitting them leaves `verified.Deployment.ComposeManager` nil.
+
+Pair each NRAS response with the exact request body in `RequestPayload`. The SDK checks that body against the report. A successful local GPU check returns `nonce_only` because the signed verdict authenticates the nonce but does not identify the request body.
 
 For a runnable example, see [local model attestation verification](../../examples/example-go/gateway/verify-model-attestation-local/main.go).
 

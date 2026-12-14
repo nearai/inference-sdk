@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { Buffer } from 'node:buffer';
 import { localQuoteVerifier } from '../src/utils/intel';
 import {
+  verifyGatewayAttestationLocal,
   verifyModelAttestationLocal,
   type CpuVerificationMaterials,
 } from '../src';
@@ -75,4 +76,46 @@ test('requires a manager report when manager collateral is supplied', async () =
       materials: { cpu, composeManager: cpu },
     }),
   ).rejects.toMatchObject({ failure: { code: 'input.invalid' } });
+});
+
+test('local Gateway checks the PCK TCB before verifying the quote', async () => {
+  const intelQuote = readFileSync(
+    join(__dirname, '../../test-fixtures/tdx-quote-encrypted-ppid'),
+  ).toString('hex');
+  const attestation = {
+    ...createModelAttestation({ intelQuote }),
+    reportedQuoteData: '00'.repeat(64),
+  };
+  const matched = '000102030405060708090a0b0c0d0e0f1234';
+  for (const level of [
+    matched,
+    `ff${matched.slice(2)}`,
+    `${matched.slice(0, -2)}ff`,
+    'xx',
+    '00',
+  ]) {
+    const pckCertificate = {
+      body: Buffer.from('leaf'),
+      headers: {
+        'SGX-PCK-Certificate-Issuer-Chain': 'issuer',
+        'sgx-tcbm': level,
+      },
+    };
+    await expect(
+      verifyGatewayAttestationLocal({
+        attestation,
+        clientBinding: { nonce },
+        materials: {
+          cpu: {
+            kind: 'intel',
+            collateral: { ...cpu.collateral, pckCertificate },
+          },
+        },
+      }),
+    ).rejects.toMatchObject({
+      failure: {
+        code: level === matched ? 'quote.verification_failed' : 'input.invalid',
+      },
+    });
+  }
 });

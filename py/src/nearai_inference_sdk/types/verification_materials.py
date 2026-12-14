@@ -1,4 +1,4 @@
-"""Caller-supplied materials for local model verification."""
+"""Caller-supplied materials for local verification."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -28,10 +28,17 @@ class CpuVerificationMaterials:
 
 @dataclass(frozen=True, kw_only=True)
 class GpuVerificationMaterials:
+    # Exact request body sent to NRAS for this JWT.
+    request_payload: str
     attestation_jwt: str
     # Obtain public keys independently from a trusted NVIDIA key source.
     trusted_jwks: Mapping[str, object]
     kind: Literal['nvidia'] = 'nvidia'
+
+
+@dataclass(frozen=True, kw_only=True)
+class GatewayVerificationMaterials:
+    cpu: CpuVerificationMaterials
 
 
 @dataclass(frozen=True, kw_only=True)

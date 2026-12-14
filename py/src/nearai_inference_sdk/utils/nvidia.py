@@ -105,7 +105,11 @@ def local_gpu_verifier(
     materials: GpuVerificationMaterials | None,
 ) -> GpuEvidenceVerifier:
     def verify_payload(payload: str) -> None:
-        if materials is None or materials.kind != 'nvidia':
+        if (
+            materials is None
+            or materials.kind != 'nvidia'
+            or materials.request_payload != payload
+        ):
             raise verification_failure(
                 'input.invalid',
                 {'field': 'materials.gpu', 'reason': 'invalid_materials'},

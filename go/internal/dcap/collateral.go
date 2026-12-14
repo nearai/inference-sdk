@@ -1,7 +1,9 @@
 package dcap
 
 import (
+	"bytes"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -58,17 +60,16 @@ func (e *pcsEndpoints) urlQEIdentity() string {
 	return e.mkURL(e.tee, "qe/identity?update=standard")
 }
 
-// getHeader extracts and URL-decodes a response header.
-func getHeader(resp *http.Response, name string) (string, error) {
-	val := resp.Header.Get(name)
-	if val == "" {
-		return "", fmt.Errorf("missing header %q", name)
+// IssuerChain decodes the original PCS issuer header from either source.
+func IssuerChain(headers http.Header, names ...string) (string, error) {
+	for _, name := range names {
+		for key, values := range headers {
+			if strings.EqualFold(key, name) && len(values) > 0 && values[0] != "" {
+				return url.PathUnescape(values[0])
+			}
+		}
 	}
-	decoded, err := url.QueryUnescape(val)
-	if err != nil {
-		return "", fmt.Errorf("failed to decode header %q: %w", name, err)
-	}
-	return decoded, nil
+	return "", fmt.Errorf("missing header %q", names[0])
 }
 
 // httpGet performs a GET request and returns the response body.
@@ -151,6 +152,33 @@ type qeIdentityResponse struct {
 	Signature       string          `json:"signature"`
 }
 
+// DecodePCKCertificate checks the selected TCB before joining a PCS leaf and issuer chain.
+func DecodePCKCertificate(q *Quote, headers http.Header, body []byte) (string, error) {
+	if q.CertPCESVN == nil || len(q.CertCPUSVN) != 16 {
+		return "", fmt.Errorf("expected an encrypted PPID quote")
+	}
+	for name, values := range headers {
+		if !strings.EqualFold(name, "SGX-TCBm") {
+			continue
+		}
+		if len(values) != 1 {
+			return "", fmt.Errorf("invalid SGX-TCBm header")
+		}
+		level, err := hex.DecodeString(values[0])
+		if err != nil || len(level) != 18 {
+			return "", fmt.Errorf("invalid SGX-TCBm header")
+		}
+		if !bytes.Equal(q.CertCPUSVN, level[:16]) || *q.CertPCESVN != binary.LittleEndian.Uint16(level[16:]) {
+			return "", fmt.Errorf("SGX-TCBm does not match quote CPU and PCE versions")
+		}
+	}
+	chain, err := IssuerChain(headers, "SGX-PCK-Certificate-Issuer-Chain")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(body)) + "\n" + chain, nil
+}
+
 // fetchPCKCertificate fetches a PCK certificate from PCCS using encrypted PPID params.
 func fetchPCKCertificate(client *http.Client, pccsURL string, q *Quote) (string, error) {
 	qeid := strings.ToUpper(hex.EncodeToString(q.QEID))
@@ -175,51 +203,11 @@ func fetchPCKCertificate(client *http.Client, pccsURL string, q *Quote) (string,
 		return "", fmt.Errorf("failed to fetch PCK certificate from %s: HTTP %d", reqURL, resp.StatusCode)
 	}
 
-	// Check SGX-TCBm for TCB level mismatch
-	if tcbm := resp.Header.Get("SGX-TCBm"); tcbm != "" {
-		tcbmBytes, err := hex.DecodeString(tcbm)
-		if err != nil {
-			return "", fmt.Errorf("SGX-TCBm header is not valid hex: %w", err)
-		}
-		if len(tcbmBytes) < 18 {
-			return "", fmt.Errorf("SGX-TCBm header too short: expected 18 bytes, got %d", len(tcbmBytes))
-		}
-		matchedCPUSVN := tcbmBytes[:16]
-		matchedPCESVN := uint16(tcbmBytes[16]) | uint16(tcbmBytes[17])<<8
-
-		cpusvnMatch := true
-		for i := range matchedCPUSVN {
-			if i < len(q.CertCPUSVN) && matchedCPUSVN[i] != q.CertCPUSVN[i] {
-				cpusvnMatch = false
-				break
-			}
-		}
-		if !cpusvnMatch || matchedPCESVN != *q.CertPCESVN {
-			return "", fmt.Errorf(
-				"TCB level mismatch: Platform's current TCB (cpusvn=%s, pcesvn=%d) "+
-					"is not registered with Intel PCS. Intel matched to a lower TCB level "+
-					"(cpusvn=%s, pcesvn=%d). This typically means the platform had a "+
-					"microcode/firmware update but MPA registration was not re-run afterward. "+
-					"Solution: Run 'mpa_manage -c mpa_registration.conf' on the platform "+
-					"to register the new TCB level with Intel.",
-				hex.EncodeToString(q.CertCPUSVN), *q.CertPCESVN,
-				hex.EncodeToString(matchedCPUSVN), matchedPCESVN,
-			)
-		}
-	}
-
-	pckCertChain, err := getHeader(resp, "SGX-PCK-Certificate-Issuer-Chain")
-	if err != nil {
-		return "", err
-	}
-
 	bodyBytes, err := readCollateralBody(resp.Body)
 	if err != nil {
 		return "", err
 	}
-	pckCert := string(bodyBytes)
-
-	return pckCert + "\n" + pckCertChain, nil
+	return DecodePCKCertificate(q, resp.Header, bodyBytes)
 }
 
 // getCollateralForFMSPCImpl fetches collateral from PCCS for a given FMSPC.
@@ -232,7 +220,7 @@ func getCollateralForFMSPCImpl(client *http.Client, pccsURL, fmspc, ca string, f
 		return nil, fmt.Errorf("failed to fetch PCK CRL: %w", err)
 	}
 	defer pckCRLResp.Body.Close()
-	pckCRLIssuerChain, err := getHeader(pckCRLResp, "SGX-PCK-CRL-Issuer-Chain")
+	pckCRLIssuerChain, err := IssuerChain(pckCRLResp.Header, "SGX-PCK-CRL-Issuer-Chain")
 	if err != nil {
 		return nil, err
 	}
@@ -247,13 +235,9 @@ func getCollateralForFMSPCImpl(client *http.Client, pccsURL, fmspc, ca string, f
 		return nil, fmt.Errorf("failed to fetch TCB info: %w", err)
 	}
 	defer tcbResp.Body.Close()
-	tcbInfoIssuerChain, err := getHeader(tcbResp, "SGX-TCB-Info-Issuer-Chain")
+	tcbInfoIssuerChain, err := IssuerChain(tcbResp.Header, "SGX-TCB-Info-Issuer-Chain", "TCB-Info-Issuer-Chain")
 	if err != nil {
-		// Fallback header name
-		tcbInfoIssuerChain, err = getHeader(tcbResp, "TCB-Info-Issuer-Chain")
-		if err != nil {
-			return nil, fmt.Errorf("missing TCB info issuer chain header: %w", err)
-		}
+		return nil, err
 	}
 	rawTCBInfo, err := readCollateralBody(tcbResp.Body)
 	if err != nil {
@@ -266,7 +250,7 @@ func getCollateralForFMSPCImpl(client *http.Client, pccsURL, fmspc, ca string, f
 		return nil, fmt.Errorf("failed to fetch QE identity: %w", err)
 	}
 	defer qeResp.Body.Close()
-	qeIdentityIssuerChain, err := getHeader(qeResp, "SGX-Enclave-Identity-Issuer-Chain")
+	qeIdentityIssuerChain, err := IssuerChain(qeResp.Header, "SGX-Enclave-Identity-Issuer-Chain")
 	if err != nil {
 		return nil, err
 	}

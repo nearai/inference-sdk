@@ -6,9 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/nearai/inference-sdk/go/internal/dcap"
@@ -57,17 +55,6 @@ type IntelVerificationMaterials struct {
 	Collateral IntelTDXCollateral
 }
 
-func (r IntelPCSResponse) issuer(names ...string) (string, error) {
-	for key, values := range r.Headers {
-		for _, name := range names {
-			if strings.EqualFold(key, name) && len(values) > 0 {
-				return url.PathUnescape(values[0])
-			}
-		}
-	}
-	return "", fmt.Errorf("missing %s", names[0])
-}
-
 func crlBytes(body []byte) ([]byte, error) {
 	if b, err := hex.DecodeString(string(bytes.TrimSpace(body))); err == nil && len(b) > 0 {
 		return b, nil
@@ -78,16 +65,16 @@ func crlBytes(body []byte) ([]byte, error) {
 	return nil, errors.New("invalid CRL encoding")
 }
 
-func (m IntelTDXCollateral) decode() (*dcap.QuoteCollateralV3, error) {
-	pck, err := m.PCKCRL.issuer("SGX-PCK-CRL-Issuer-Chain")
+func (m IntelTDXCollateral) decode(quote *dcap.Quote) (*dcap.QuoteCollateralV3, error) {
+	pck, err := dcap.IssuerChain(m.PCKCRL.Headers, "SGX-PCK-CRL-Issuer-Chain")
 	if err != nil {
 		return nil, err
 	}
-	tcb, err := m.TCBInfo.issuer("TCB-Info-Issuer-Chain", "SGX-TCB-Info-Issuer-Chain")
+	tcb, err := dcap.IssuerChain(m.TCBInfo.Headers, "SGX-TCB-Info-Issuer-Chain", "TCB-Info-Issuer-Chain")
 	if err != nil {
 		return nil, err
 	}
-	qe, err := m.QEIdentity.issuer("SGX-Enclave-Identity-Issuer-Chain")
+	qe, err := dcap.IssuerChain(m.QEIdentity.Headers, "SGX-Enclave-Identity-Issuer-Chain")
 	if err != nil {
 		return nil, err
 	}
@@ -104,11 +91,10 @@ func (m IntelTDXCollateral) decode() (*dcap.QuoteCollateralV3, error) {
 		return nil, err
 	}
 	if cert := m.PCKCertificate; cert != nil {
-		chain, err := cert.issuer("SGX-PCK-Certificate-Issuer-Chain")
+		c.PCKCertificateChain, err = dcap.DecodePCKCertificate(quote, cert.Headers, cert.Body)
 		if err != nil {
 			return nil, err
 		}
-		c.PCKCertificateChain = strings.TrimSpace(string(cert.Body)) + "\n" + chain
 	}
 	return c, nil
 }
@@ -117,30 +103,46 @@ func (m *IntelVerificationMaterials) localQuote(ctx context.Context, encoded str
 	if m == nil {
 		return QuoteVerificationResult{}, failure("input.invalid", errors.New("missing CPU materials"))
 	}
-	collateral, err := m.Collateral.decode()
+	quote, parsed, err := parseQuote(ctx, encoded)
+	if err != nil {
+		return QuoteVerificationResult{}, err
+	}
+	collateral, err := m.Collateral.decode(parsed)
 	if err != nil {
 		return QuoteVerificationResult{}, failure("input.invalid", err)
-	}
-	quote, err := unhex(encoded)
-	if err != nil {
-		return QuoteVerificationResult{}, failure("quote.verification_failed", err)
 	}
 	return verifyWithCollateral(ctx, quote, collateral)
 }
 
-type GPUVerificationMaterials interface{ verifyNonce(string) error }
+type GPUVerificationMaterials interface {
+	verifyPayload(payload, nonce string) error
+}
 
 type NvidiaVerificationMaterials struct {
+	// RequestPayload is the exact request body sent to NRAS for this JWT.
+	RequestPayload string
 	AttestationJWT string
 	// TrustedJWKS is the JSON body obtained independently from a trusted NVIDIA key source.
 	TrustedJWKS json.RawMessage
 }
 
-func (m *NvidiaVerificationMaterials) verifyNonce(nonce string) error {
-	if m == nil {
-		return failure("input.invalid", errors.New("missing GPU materials"))
+func (m *NvidiaVerificationMaterials) verifyPayload(payload, nonce string) error {
+	if m == nil || m.RequestPayload != payload {
+		return failure("input.invalid", errors.New("missing or mismatched GPU materials"))
 	}
 	return verifyNrasJWT(m.AttestationJWT, m.TrustedJWKS, nonce)
+}
+
+type GatewayVerificationMaterials struct {
+	CPU CPUVerificationMaterials
+}
+
+// VerifyGatewayAttestationLocal verifies Gateway evidence with caller-supplied CPU materials without HTTP requests.
+func VerifyGatewayAttestationLocal(ctx context.Context, a Attestation, b ClientBinding, materials GatewayVerificationMaterials, policy AttestationPolicy) (VerifiedAttestation, error) {
+	if materials.CPU == nil {
+		return VerifiedAttestation{}, failure("input.invalid", errors.New("missing CPU materials"))
+	}
+	return VerifyGatewayAttestation(ctx, a, b, VerificationOptions{Policy: policy, QuoteVerifier: materials.CPU.localQuote})
 }
 
 type ModelVerificationMaterials struct {
@@ -157,15 +159,19 @@ func VerifyModelAttestationLocal(ctx context.Context, a Attestation, b ClientBin
 	if materials.ComposeManager != nil && a.ComposeManagerAttestation == nil {
 		return VerifiedAttestation{}, failure("input.invalid", errors.New("missing Compose Manager report"))
 	}
-	options := VerificationOptions{Policy: policy, QuoteVerifier: materials.CPU.localQuote, GPUVerifier: func(context.Context, string) error {
+	options := VerificationOptions{Policy: policy, QuoteVerifier: materials.CPU.localQuote, GPUVerifier: func(_ context.Context, payload string) error {
 		if materials.GPU == nil {
 			return failure("input.invalid", errors.New("missing GPU materials"))
 		}
-		return materials.GPU.verifyNonce(b.Nonce)
+		return materials.GPU.verifyPayload(payload, b.Nonce)
 	}}
 	var managerOptions *VerificationOptions
 	if materials.ComposeManager != nil {
 		managerOptions = &VerificationOptions{Policy: policy, QuoteVerifier: materials.ComposeManager.localQuote}
 	}
-	return verifyModelAttestation(ctx, a, b, options, managerOptions)
+	result, err := verifyModelAttestation(ctx, a, b, options, managerOptions)
+	if err == nil && result.GPUEvidence == "verified" {
+		result.GPUEvidence = "nonce_only"
+	}
+	return result, err
 }

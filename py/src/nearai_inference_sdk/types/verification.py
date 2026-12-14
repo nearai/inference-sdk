@@ -98,7 +98,7 @@ class VerifiedAttestationEvidence:
 @dataclass(frozen=True, kw_only=True)
 class VerifiedModelAttestation(VerifiedAttestationEvidence):
     report: ModelAttestation
-    gpu_evidence: Literal['not_provided', 'verified']
+    gpu_evidence: Literal['not_provided', 'verified', 'nonce_only']
     signing_public_key: str | None = None
 
 

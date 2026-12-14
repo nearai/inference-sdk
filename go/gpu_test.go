@@ -24,7 +24,8 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	n := strings.Repeat("11", 32)
+	a, q, _ := attestationFixture(t, Ed25519)
+	n := a.Nonce
 	for _, variant := range []string{"ok", "wrong nonce", "rejected", "expired", "wrong issuer", "missing nbf", "wrong signature", "unknown kid", "verdict timeout", "jwks timeout"} {
 		t.Run(variant, func(t *testing.T) {
 			claims := jwt.MapClaims{
@@ -63,6 +64,30 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
+			jwks := fixtureJSON(t, map[string]any{
+				"keys": []any{
+					map[string]any{
+						"kty": "EC",
+						"crv": "P-384",
+						"kid": "test",
+						"alg": "ES384",
+						"x":   base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, 48))),
+						"y":   base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, 48))),
+					},
+				},
+			})
+			if variant == "ok" {
+				payload := `{"nonce":"` + n + `","evidence":"a"}`
+				a.NvidiaPayload = &payload
+				materials := ModelVerificationMaterials{CPU: localFixtureQuote{q}, GPU: &NvidiaVerificationMaterials{RequestPayload: payload, AttestationJWT: signed, TrustedJWKS: jwks}}
+				result, err := VerifyModelAttestationLocal(t.Context(), a, ClientBinding{Nonce: n}, materials, AttestationPolicy{})
+				if err != nil || result.GPUEvidence != "nonce_only" {
+					t.Fatalf("local GPU status %s: %v", result.GPUEvidence, err)
+				}
+				payload = `{"nonce":"` + n + `","evidence":"b"}`
+				_, err = VerifyModelAttestationLocal(t.Context(), a, ClientBinding{Nonce: n}, materials, AttestationPolicy{})
+				requireCode(t, err, "input.invalid")
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				expectedPath := "/keys"
 				if r.Method == "POST" {
@@ -78,18 +103,7 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 				if r.Method == "POST" {
 					json.NewEncoder(w).Encode([]any{[]any{"JWT", signed}, map[string]any{}})
 				} else {
-					json.NewEncoder(w).Encode(map[string]any{
-						"keys": []any{
-							map[string]any{
-								"kty": "EC",
-								"crv": "P-384",
-								"kid": "test",
-								"alg": "ES384",
-								"x":   base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, 48))),
-								"y":   base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, 48))),
-							},
-						},
-					})
+					_, _ = w.Write(jwks)
 				}
 			}))
 			defer server.Close()

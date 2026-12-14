@@ -111,7 +111,7 @@ func nvidiaMaterials(ctx context.Context, client *http.Client, payload string) (
 	if err != nil {
 		return nil, err
 	}
-	return &nearai.NvidiaVerificationMaterials{AttestationJWT: token, TrustedJWKS: keys}, nil
+	return &nearai.NvidiaVerificationMaterials{RequestPayload: payload, AttestationJWT: token, TrustedJWKS: keys}, nil
 }
 
 func request(ctx context.Context, client *http.Client, method, url string, body io.Reader) ([]byte, http.Header, error) {

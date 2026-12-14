@@ -110,7 +110,9 @@ async def _verify_model(
         advisory_ids=evidence.advisory_ids,
         deployment=evidence.deployment,
         deployment_provenance=evidence.deployment_provenance,
-        gpu_evidence=gpu_evidence,
+        gpu_evidence='nonce_only'
+        if local is not None and gpu_evidence == 'verified'
+        else gpu_evidence,
         signing_public_key=_verify_signing_public_key(attestation),
     )
 

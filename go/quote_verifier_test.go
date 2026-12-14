@@ -31,7 +31,8 @@ func TestQuoteVerifierPreservesSDKError(t *testing.T) {
 	}
 }
 
-func TestLocalIntelMaterialsVerifySignedQuote(t *testing.T) {
+func localIntelCollateral(t *testing.T) IntelTDXCollateral {
+	t.Helper()
 	sample, err := os.ReadFile("internal/dcap/testdata/tdx_quote_collateral.json")
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +53,12 @@ func TestLocalIntelMaterialsVerifySignedQuote(t *testing.T) {
 		TCBInfo:    response(signed("tcbInfo", c.TCBInfo, c.TCBInfoSignature), "TCB-Info-Issuer-Chain", c.TCBInfoIssuerChain),
 		QEIdentity: response(signed("enclaveIdentity", c.QEIdentity, c.QEIdentitySignature), "SGX-Enclave-Identity-Issuer-Chain", c.QEIdentityIssuerChain),
 	}
-	decoded, err := collateral.decode()
+	return collateral
+}
+
+func TestLocalIntelMaterialsVerifySignedQuote(t *testing.T) {
+	collateral := localIntelCollateral(t)
+	decoded, err := collateral.decode(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,4 +74,27 @@ func TestLocalIntelMaterialsVerifySignedQuote(t *testing.T) {
 	cpu := &IntelVerificationMaterials{Collateral: collateral}
 	_, err = VerifyModelAttestationLocal(context.Background(), a, ClientBinding{Nonce: a.Nonce}, ModelVerificationMaterials{CPU: cpu, ComposeManager: cpu}, AttestationPolicy{})
 	requireCode(t, err, "input.invalid")
+}
+
+func TestLocalGatewayPCKTCB(t *testing.T) {
+	quote, err := os.ReadFile("../test-fixtures/tdx-quote-encrypted-ppid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _, _ := attestationFixture(t, Ed25519)
+	a.IntelQuote = hex.EncodeToString(quote)
+	collateral := localIntelCollateral(t)
+	const matched = "000102030405060708090a0b0c0d0e0f1234"
+	for _, level := range []string{matched, "ff" + matched[2:], matched[:32] + "ffff", "xx", "00"} {
+		collateral.PCKCertificate = &IntelPCSResponse{Body: []byte("leaf"), Headers: http.Header{
+			"SGX-PCK-Certificate-Issuer-Chain": {"issuer"}, "sgx-tcbm": {level},
+		}}
+		materials := GatewayVerificationMaterials{CPU: &IntelVerificationMaterials{Collateral: collateral}}
+		_, err := VerifyGatewayAttestationLocal(t.Context(), a, ClientBinding{Nonce: a.Nonce}, materials, AttestationPolicy{})
+		if level == matched {
+			requireCode(t, err, "quote.verification_failed")
+		} else {
+			requireCode(t, err, "input.invalid")
+		}
+	}
 }

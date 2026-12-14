@@ -43,24 +43,7 @@ async def verify_dcap_quote(
 ) -> TdxQuoteVerificationResult:
     """Verify a TDX quote and expose the facts used by the SDK core."""
 
-    try:
-        quote_bytes = hex_to_bytes(quote, 'attestation.intel_quote')
-    except VerificationError as error:
-        raise verification_failure(
-            'quote.verification_failed',
-            {'reason': 'invalid_encoding'},
-            cause=error,
-        ) from error
-
-    try:
-        Quote.parse(quote_bytes)
-    except Exception as error:
-        raise verification_failure(
-            'quote.verification_failed',
-            {'reason': 'invalid_quote'},
-            cause=error,
-        ) from error
-
+    quote_bytes, _ = _parse_quote(quote)
     try:
         collateral = await get_collateral(pccs_url, quote_bytes)
     except Exception as error:
@@ -71,21 +54,42 @@ async def verify_dcap_quote(
     return _verify_with_collateral(quote_bytes, collateral)
 
 
+def _parse_quote(quote: str) -> tuple[bytes, Quote]:
+    try:
+        quote_bytes = hex_to_bytes(quote, 'attestation.intel_quote')
+    except VerificationError as error:
+        raise verification_failure(
+            'quote.verification_failed',
+            {'reason': 'invalid_encoding'},
+            cause=error,
+        ) from error
+
+    try:
+        return quote_bytes, Quote.parse(quote_bytes)
+    except Exception as error:
+        raise verification_failure(
+            'quote.verification_failed',
+            {'reason': 'invalid_quote'},
+            cause=error,
+        ) from error
+
+
 def local_quote_verifier(materials: CpuVerificationMaterials) -> TdxQuoteVerifier:
     def verify_quote(quote: str) -> TdxQuoteVerificationResult:
+        quote_bytes, parsed = _parse_quote(quote)
         try:
             if materials.kind != 'intel':
                 raise ValueError('Expected Intel materials')
-            collateral = decode_intel_collateral(materials.collateral)
+            collateral = decode_intel_collateral(
+                materials.collateral, quote_bytes, parsed
+            )
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise verification_failure(
                 'input.invalid',
                 {'field': 'materials.collateral', 'reason': 'invalid_materials'},
                 cause=error,
             ) from error
-        return _verify_with_collateral(
-            hex_to_bytes(quote, 'attestation.intel_quote'), collateral
-        )
+        return _verify_with_collateral(quote_bytes, collateral)
 
     return verify_quote
 

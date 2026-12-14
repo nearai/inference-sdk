@@ -75,7 +75,7 @@ export function localGpuVerifier(
   materials?: GpuVerificationMaterials,
 ): GpuEvidenceVerifier {
   return async (payload) => {
-    if (materials?.kind !== 'nvidia')
+    if (materials?.kind !== 'nvidia' || materials.requestPayload !== payload)
       throw inputError({ field: 'materials.gpu', reason: 'invalid_materials' });
     await verifyNrasJwt(
       materials.attestationJwt,

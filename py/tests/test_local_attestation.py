@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote
 
@@ -7,11 +8,14 @@ import pytest
 from nearai_inference_sdk import (
     ComposeManagerAttestation,
     CpuVerificationMaterials,
+    GatewayClientBinding,
+    GatewayVerificationMaterials,
     GpuVerificationMaterials,
     IntelPcsResponse,
     IntelTdxCollateral,
     ModelVerificationMaterials,
     VerificationError,
+    verify_gateway_attestation_local,
     verify_model_attestation_local,
 )
 from nearai_inference_sdk.utils import intel
@@ -19,6 +23,7 @@ from nearai_inference_sdk.utils import intel
 from .support.attestation import (
     MODEL_CLIENT_BINDING,
     NONCE,
+    create_gateway_attestation,
     create_model_attestation,
     create_model_quote,
 )
@@ -94,12 +99,15 @@ async def test_manager_materials_require_a_manager_report():
 async def test_local_model_binds_signed_gpu_verdict_and_skips_unsupplied_manager(
     monkeypatch,
 ):
+    quote = (FIXTURES / 'tdx_quote').read_bytes()
+
     def cpu_quote(quote_bytes, _collateral):
-        assert quote_bytes == bytes.fromhex('aa')
+        assert quote_bytes == quote
         return create_model_quote()
 
     monkeypatch.setattr(intel, '_verify_with_collateral', cpu_quote)
     attestation = create_model_attestation(
+        intel_quote=quote.hex(),
         nvidia_payload=json.dumps({'nonce': NONCE}),
         compose_manager_attestation=ComposeManagerAttestation(
             actions=(), actions_hash='', nonce=NONCE, intel_quote='bb', event_log=[]
@@ -111,16 +119,25 @@ async def test_local_model_binds_signed_gpu_verdict_and_skips_unsupplied_manager
         return ModelVerificationMaterials(
             cpu=cpu,
             gpu=GpuVerificationMaterials(
-                attestation_jwt=nras_jwt(claims), trusted_jwks={'keys': [NRAS_TEST_JWK]}
+                request_payload=attestation.nvidia_payload,
+                attestation_jwt=nras_jwt(claims),
+                trusted_jwks={'keys': [NRAS_TEST_JWK]},
             ),
         )
 
+    paired = materials({})
     verified = await verify_model_attestation_local(
-        attestation, MODEL_CLIENT_BINDING, materials({})
+        attestation, MODEL_CLIENT_BINDING, paired
     )
     assert verified.report is attestation
     assert verified.deployment.compose_manager is None
-    assert verified.gpu_evidence == 'verified'
+    assert verified.gpu_evidence == 'nonce_only'
+    other = replace(
+        attestation, nvidia_payload=json.dumps({'nonce': NONCE, 'evidence': 'other'})
+    )
+    with pytest.raises(VerificationError) as exc:
+        await verify_model_attestation_local(other, MODEL_CLIENT_BINDING, paired)
+    assert exc.value.failure.code == 'input.invalid'
     with pytest.raises(VerificationError) as exc:
         await verify_model_attestation_local(
             attestation, MODEL_CLIENT_BINDING, materials({'eat_nonce': '00' * 32})
@@ -131,3 +148,31 @@ async def test_local_model_binds_signed_gpu_verdict_and_skips_unsupplied_manager
             attestation, MODEL_CLIENT_BINDING, ModelVerificationMaterials(cpu=cpu)
         )
     assert exc.value.failure.code == 'input.invalid'
+
+
+async def test_gateway_checks_pck_tcb_before_quote_verification():
+    quote = (
+        FIXTURES.parents[3] / 'test-fixtures/tdx-quote-encrypted-ppid'
+    ).read_bytes()
+    report = replace(create_gateway_attestation(), intel_quote=quote.hex())
+    cpu = cpu_materials()
+    matched = '000102030405060708090a0b0c0d0e0f1234'
+    for level in (matched, 'ff' + matched[2:], matched[:-2] + 'ff', 'xx', '00'):
+        pck = IntelPcsResponse(
+            body=b'leaf',
+            headers={
+                'SGX-PCK-Certificate-Issuer-Chain': 'issuer',
+                'sgx-tcbm': level,
+            },
+        )
+        materials = GatewayVerificationMaterials(
+            cpu=replace(cpu, collateral=replace(cpu.collateral, pck_certificate=pck))
+        )
+        with pytest.raises(VerificationError) as exc:
+            await verify_gateway_attestation_local(
+                report, GatewayClientBinding(nonce=NONCE), materials
+            )
+        # Only matching metadata reaches signature verification of the unsigned fixture.
+        assert exc.value.failure.code == (
+            'quote.verification_failed' if level == matched else 'input.invalid'
+        )

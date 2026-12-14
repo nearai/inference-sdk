@@ -142,6 +142,8 @@ The default transport rejects redirects for metadata, attestation, and signature
 
 ### Verify with your own HTTP client
 
+For a Gateway report, call `verifyGatewayAttestationLocal({ attestation, clientBinding, materials: { cpu }, policy })` with `GatewayVerificationMaterials`. Supply the nonce and, for TLS-bound reports, the peer SPKI fingerprint your client observed.
+
 For a quote with an embedded PCK certificate chain, `parseIntelCollateralParams` reads the FMSPC and CA type needed to select Intel PCS collateral. It runs locally. Verify the quote after fetching the materials.
 
 Use `verifyModelAttestationLocal` when you already have the model report and the verification responses. Pass the nonce your client sent. For Intel PCS or PCCS, keep each response body and its issuer-chain headers.
@@ -169,12 +171,14 @@ const verified = await verifyModelAttestationLocal({
         rootCaCrl: new Uint8Array(await rootCaCrlResponse.arrayBuffer()),
       },
     },
-    gpu: { kind: 'nvidia', attestationJwt: nrasResponse[0][1], trustedJwks },
+    gpu: { kind: 'nvidia', requestPayload, attestationJwt: nrasResponse[0][1], trustedJwks },
   },
 });
 ```
 
 Supply `pckCertificate` as another PCS response when the quote omits its certificate chain. A report containing NVIDIA evidence requires the overall NRAS JWT and a JWKS from an independently trusted NVIDIA key source. For a CPU-only report, omit `gpu`. To verify the Compose Manager report, also pass its CPU materials as `composeManager`. Omitting them leaves `verified.deployment.composeManager` unset.
+
+Pair each NRAS response with the exact request body in `requestPayload`. The SDK checks that body against the report. A successful local GPU check returns `nonce_only` because the signed verdict authenticates the nonce but does not identify the request body.
 
 For a runnable example that fetches the model report and verification materials, see [local model attestation verification](../../examples/example-js/gateway/verify-model-attestation-local.ts).
 
