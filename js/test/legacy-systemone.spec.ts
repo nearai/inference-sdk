@@ -1,4 +1,4 @@
-import { InferenceClient, type SystemOneRequest } from '../src';
+import { InferenceClient } from '../src';
 import {
   baseUrl,
   inferenceClientOptions,
@@ -11,6 +11,7 @@ import {
   imageRequest,
   boxBounds,
 } from './systemone-fixtures';
+import type { SystemOneRequest } from '../src/types/legacy-systemone';
 describe('legacy-systemone decisions', () => {
   afterEach(() => {
     jest.restoreAllMocks();

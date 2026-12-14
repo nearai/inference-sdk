@@ -11,9 +11,7 @@ func TestLegacySystemOneKeepsBodyID(t *testing.T) {
 	c, _ := systemOneClient(t, false, Ed25519, func(f *systemOneCloud, _ *InferenceOptions) {
 		f.body = `{"id":"body-id","future":true,"model":"canonical/model","answers":{},"usage":{"input_tokens":1,"output_tokens":1}}`
 	})
-	var request SystemOneRequest = systemOneRequest()
-	var result SystemOneResult
-	result, err := c.CreateSystemOne(context.Background(), request)
+	result, err := c.CreateSystemOne(context.Background(), systemOneRequest())
 	if err != nil {
 		t.Fatal(err)
 	}

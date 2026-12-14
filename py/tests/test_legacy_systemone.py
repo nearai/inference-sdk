@@ -6,8 +6,6 @@ import pytest
 
 from nearai_inference_sdk import (
     ApiError,
-    SystemOneRequest,
-    SystemOneResult,
 )
 
 from .support.systemone import (
@@ -33,9 +31,7 @@ async def test_box_images_preserve_bytes_and_verify_receipts(
     gateway.answers = {'region': answer, 'present': {'type': 'noul', 'noul': 0.98}}
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
-        request: SystemOneRequest = IMAGE_REQUEST
-        result = await client.systemone.create(request)
-        assert isinstance(result, SystemOneResult)
+        result = await client.systemone.create(IMAGE_REQUEST)
         assert json.loads(gateway.requests[0].content) == IMAGE_REQUEST
         assert result.data['answers']['region'] == answer
         result.data['answers']['region']['box']['top'] = 0

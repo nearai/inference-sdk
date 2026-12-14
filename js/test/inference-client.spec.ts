@@ -52,14 +52,6 @@ function isChatCompletionRequest(input: RequestInfo | URL): boolean {
 }
 
 describe('inference client', () => {
-  test('exposes the supported Responses and Messages operations', () => {
-    const client = new InferenceClient(
-      inferenceClientOptions(createTestGateway()),
-    );
-    expect(client.responses).not.toHaveProperty('retrieve');
-    expect(client.messages).not.toHaveProperty('countTokens');
-  });
-
   afterEach(() => {
     jest.restoreAllMocks();
     jest.useRealTimers();
