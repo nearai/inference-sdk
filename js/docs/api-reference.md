@@ -17,15 +17,8 @@ Use `@nearai/inference-sdk` in browsers. The browser entry point verifies the Ga
 report without TLS peer binding. For external SDKs, pass `client.fetch` as their
 transport. `client.getBaseUrl()` returns the configured API base URL.
 
-Import request, response and stream aliases from the package root.
-Use `openai`, `ant` and `typesafe` for official SDK exports, including nested types.
-
-```ts
-import type { ChatCompletionsCreateParams, openai } from '@nearai/inference-sdk';
-
-const messages: openai.ChatCompletionMessageParam[] = [{ role: 'user', content: 'Hello' }];
-const params: ChatCompletionsCreateParams = { model, messages };
-```
+Import request, response and stream types from the SDK root. Use `openai`,
+`ant` and `typesafe` for nested types.
 
 ## Chat Completions
 
@@ -78,7 +71,7 @@ const decision = await client.systemOne(
 await client.verifyResponse(decision.decisionId);
 ```
 
-System One uses nonstreaming JSON with E2EE and OHTTP disabled. Read answers from
+Disable E2EE and OHTTP. Streaming is unsupported. Read answers from
 `decision.answers`. Each named `noul`, `choice`, `score`, or `box` question requires
 `instructions` (a string, object or array). Score questions require at least two criteria.
 Use `assets` for PNG or JPEG images.
@@ -86,8 +79,6 @@ Use `assets` for PNG or JPEG images.
 Use `headers`, `timeout` and `signal` for per-call settings. The transport
 reads only `maxRetries` from the TypeSafe retry policy.
 [Request and answer types](../src/types/systemone.ts) · [System One example](../../examples/example-js/gateway/systemone.ts) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
-
-The deprecated `SystemOneRequest` and `SystemOneResult` names are also exported from the SDK root.
 
 ## Client options
 

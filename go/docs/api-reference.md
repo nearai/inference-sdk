@@ -6,9 +6,8 @@
 
 ## Client setup
 
-Use `nearai` for request, response and stream types and all System One types.
-Import nested Chat, Responses and Messages types directly from the official SDKs.
-Both SDKs are already dependencies of the NEAR AI Go module.
+Use `nearai` for request, response, stream and System One types.
+Import nested OpenAI and Anthropic types directly from their SDKs.
 
 ```go
 import (
@@ -100,12 +99,10 @@ if team, ok := result.Answers["team"].(nearai.SystemOneChoiceAnswer); ok {
 }
 ```
 
-System One uses nonstreaming JSON with E2EE and OHTTP disabled. Each named
+Disable E2EE and OHTTP. Streaming is unsupported. Each named
 `noul`, `choice`, `score`, or `box` question requires instructions (a string,
 object or array). Use `Assets` for images and `SystemOneWithHeaders` for per-call headers.
 [Request and answer types](../systemone_types.go) · [System One example](../../examples/example-go/gateway/systemone/main.go)
-
-The deprecated `SystemOneRequest` and `SystemOneResult` remain available for existing callers.
 
 ## Client options
 

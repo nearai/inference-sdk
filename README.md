@@ -49,28 +49,14 @@ See each language guide for runtime requirements and configuration.
 A `provider_tee` receipt is signed by an attested model signer. A `gateway`
 receipt is signed by an attested Gateway signer.
 
-For Chat Completions routed through the Gateway, you can enable ephemeral
-model keys with E2EE v4. Each session selects a verified model report uniformly
-from the eligible reports and uses its public key to encrypt requests to the
-model and verify receipts. The session keeps that key until refresh or expiry,
-using the configured attestation TTL (one hour by default).
-A stale-key response or `ephemeral_replica_unavailable` retires the key. The next
-attempt uses another untried candidate from the same session. Once the candidates
-are exhausted or the TTL expires, the SDK fetches fresh evidence. Ordinary rate
-limits and unclassified 429/503 responses keep the current key.
+Chat Completions routed through the Gateway support ephemeral model keys with
+E2EE v4. Each session randomly selects a verified model key for encryption and
+receipt verification. It skips invalid reports and requires at least one eligible
+key. Default mode verifies all reports and uses the first eligible key.
 
-Ephemeral mode requires at least one eligible verified report and skips invalid
-reports. The default key mode verifies all reports and selects the first eligible one.
-
-Rust selects this mode with `model_key_mode: Some(ModelKeyMode::Ephemeral)`.
-Its public `fetch_model_attestations_with_mode` helper returns the expected mode,
-model, and algorithm in `ModelClientBinding` for `verify_model_attestation`.
-Manual request helpers accept an explicit mode too: JavaScript `keyMode`, Python
-`key_mode`, Go's optional `keyMode` argument, and Rust's
-`prepare_e2ee_chat_request_with_key_mode` / `prepare_e2ee_v4_request_with_key_mode`.
-Manual helpers support ephemeral keys only for Chat Completions encrypted
-to the model with E2EE v4 and routed through the Gateway. They canonicalize
-ECDSA routing pins to the 64-byte public point.
+A stale key or `ephemeral_replica_unavailable` switches the next attempt to
+another verified key. Ordinary rate limits keep the current key. The SDK refreshes
+evidence when it runs out of keys or the session expires (one hour by default).
 
 Direct model clients are experimental. See the guides for
 [TypeScript](./js/docs/verification-guide.md#use-a-direct-model-endpoint),

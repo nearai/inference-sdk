@@ -17,17 +17,8 @@ receipt verification. Use `client.http_client` for
 external SDKs that accept HTTPX, or `client.httpx2_client` for HTTPX2. Install
 `httpx2` to use that adapter. `await client.send(request)` accepts an `httpx.Request`.
 
-Import request, response and stream aliases from the package root.
-Use `openai`, `ant` and `typesafe` for official SDK exports, including nested types.
-
-```python
-from nearai_inference_sdk import ChatCompletionsCreateParams, openai
-
-messages: list[openai.types.chat.ChatCompletionMessageParam] = [
-    {'role': 'user', 'content': 'Hello'}
-]
-params: ChatCompletionsCreateParams = {'model': model, 'messages': messages}
-```
+Import request, response and stream types from the SDK root. Use `openai`,
+`ant` and `typesafe` for nested types.
 
 ## Chat Completions
 
@@ -79,7 +70,7 @@ decision = await client.system_one(**request, retry=typesafe.RetryPolicy(max_ret
 await client.verify_response(decision.decision_id)
 ```
 
-System One uses nonstreaming JSON with E2EE and OHTTP disabled. Read answers from
+Disable E2EE and OHTTP. Streaming is unsupported. Read answers from
 `decision.answers`. Each named `noul`, `choice`, `score`, or `box` question requires
 `instructions` (a string, object or array). Use `assets` for PNG or JPEG images.
 
@@ -87,8 +78,6 @@ Use `extra_headers` for per-call headers. The transport reads only `max_retries`
 from `RetryPolicy`. To expose the receipt ID on a custom `response_model`,
 subclass `SystemOneDecision`.
 [Request and answer types](../src/nearai_inference_sdk/types/systemone.py) · [System One example](../../examples/example-py/gateway/systemone.py) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
-
-The deprecated `SystemOneRequest` and `SystemOneResult` names are also exported from the SDK root.
 
 ## Client options
 

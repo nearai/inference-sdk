@@ -86,12 +86,10 @@ if let Some(SystemOneAnswer::Choice { choice, .. }) = decision.answers.get("team
 }
 ```
 
-System One uses nonstreaming JSON with E2EE and OHTTP disabled. Each named
+Disable E2EE and OHTTP. Streaming is unsupported. Each named
 `noul`, `choice`, `score`, or `box` question requires instructions (a string,
 object or array). Use `assets` for images and `system_one_with_headers` for per-call headers.
 [Request and answer types](../src/systemone.rs) · [System One example](../../examples/example-rs/src/gateway/systemone.rs)
-
-The crate root also exports the legacy System One type names.
 
 ## Client options
 
