@@ -9,7 +9,7 @@ import (
 	"time"
 
 	nearai "github.com/nearai/inference-sdk/go"
-	"github.com/openai/openai-go/v3"
+	openai "github.com/openai/openai-go/v3"
 )
 
 func TestResponsesJSONAndSSE(t *testing.T) {

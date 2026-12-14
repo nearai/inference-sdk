@@ -12,9 +12,9 @@ Both SDKs are already dependencies of the NEAR AI Go module.
 
 ```go
 import (
-    "github.com/anthropics/anthropic-sdk-go/v2"
+    ant "github.com/anthropics/anthropic-sdk-go/v2"
     nearai "github.com/nearai/inference-sdk/go"
-    "github.com/openai/openai-go/v3"
+    openai "github.com/openai/openai-go/v3"
 )
 ```
 
@@ -70,7 +70,7 @@ Creates a stateless OpenAI Response with a Gateway receipt. Send `model` and
 ```go
 params := nearai.MessagesNewParams{
     Model: model, MaxTokens: 128,
-    Messages: []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock("Hello"))},
+    Messages: []ant.MessageParam{ant.NewUserMessage(ant.NewTextBlock("Hello"))},
 }
 result, err := client.Messages.New(ctx, params)
 ```
@@ -109,9 +109,12 @@ The deprecated `SystemOneRequest` and `SystemOneResult` remain available for exi
 
 ## Client options
 
+For per-request retry limits, import `github.com/openai/openai-go/v3/option` as
+`openaioption` or `github.com/anthropics/anthropic-sdk-go/v2/option` as `antoption`.
+
 | `InferenceOptions` field | Use |
 | --- | --- |
-| `MaxRetries` | Extra inference attempts (default `0`). Use `WithMaxRetries(n)` from `github.com/openai/openai-go/v3/option` for Chat and Responses or `github.com/anthropics/anthropic-sdk-go/v2/option` for Messages. Use `nearai.WithMaxRetries(ctx, n)` for System One or raw HTTP requests. |
+| `MaxRetries` | Extra inference attempts (default `0`). Use `openaioption.WithMaxRetries(n)` for Chat and Responses or `antoption.WithMaxRetries(n)` for Messages. Use `nearai.WithMaxRetries(ctx, n)` for System One or raw HTTP requests. |
 | `ClientOptions.APIKey`, `ClientOptions.Headers` | Bearer credential and additional request headers. |
 | `ClientOptions.BaseURL`, `ClientOptions.HTTPClient` | API root and optional HTTP client. The root defaults to `https://cloud-api.near.ai/v1`. |
 | `SigningAlgo` | `nearai.Ed25519` by default, or `nearai.ECDSA`. |

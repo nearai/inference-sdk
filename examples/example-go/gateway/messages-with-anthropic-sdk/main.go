@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"example.com/nearai-inference-example/internal/demo"
-	"github.com/anthropics/anthropic-sdk-go/v2"
-	"github.com/anthropics/anthropic-sdk-go/v2/option"
+	ant "github.com/anthropics/anthropic-sdk-go/v2"
+	antoption "github.com/anthropics/anthropic-sdk-go/v2/option"
 	nearai "github.com/nearai/inference-sdk/go"
 )
 
@@ -29,20 +29,20 @@ func run() error {
 		return err
 	}
 	defer inference.Close()
-	client := anthropic.NewClient(
-		option.WithAPIKey(c.Key),
+	client := ant.NewClient(
+		antoption.WithAPIKey(c.Key),
 		// The official SDK appends /v1/messages to this API root.
-		option.WithBaseURL(strings.TrimSuffix(inference.BaseURL(), "v1/")),
-		option.WithHTTPClient(inference.HTTPClient()),
-		option.WithMaxRetries(0),
+		antoption.WithBaseURL(strings.TrimSuffix(inference.BaseURL(), "v1/")),
+		antoption.WithHTTPClient(inference.HTTPClient()),
+		antoption.WithMaxRetries(0),
 	)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	request := anthropic.MessageNewParams{
-		Model:     anthropic.Model(c.Model),
+	request := ant.MessageNewParams{
+		Model:     ant.Model(c.Model),
 		MaxTokens: 128,
-		Messages: []anthropic.MessageParam{
-			anthropic.NewUserMessage(anthropic.NewTextBlock("Reply with the word ok.")),
+		Messages: []ant.MessageParam{
+			ant.NewUserMessage(ant.NewTextBlock("Reply with the word ok.")),
 		},
 	}
 	message, err := client.Messages.New(ctx, request)
@@ -62,7 +62,7 @@ func run() error {
 
 	stream := client.Messages.NewStreaming(ctx, request)
 	defer stream.Close()
-	accumulated := anthropic.Message{}
+	accumulated := ant.Message{}
 	// Display deltas as they arrive; verify the receipt after stream completion.
 	for stream.Next() {
 		event := stream.Current()

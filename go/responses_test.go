@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	openai "github.com/openai/openai-go/v3"
+	openaioption "github.com/openai/openai-go/v3/option"
 )
 
 type responsesFixture struct {
@@ -77,7 +77,7 @@ func responsesClient(t *testing.T, streaming bool, modify func(*InferenceOptions
 func sendResponse(t *testing.T, c *InferenceClient, streaming bool) ([]byte, error) {
 	t.Helper()
 	if !streaming {
-		result, err := c.Responses.New(context.Background(), ResponsesNewParams{}, option.WithRequestBody("application/json", fixtureJSON(t, responseInput(false))))
+		result, err := c.Responses.New(context.Background(), ResponsesNewParams{}, openaioption.WithRequestBody("application/json", fixtureJSON(t, responseInput(false))))
 		if err != nil {
 			return nil, err
 		}

@@ -13,8 +13,8 @@ import (
 	"unicode/utf8"
 
 	nearai "github.com/nearai/inference-sdk/go"
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	openai "github.com/openai/openai-go/v3"
+	openaioption "github.com/openai/openai-go/v3/option"
 )
 
 type Config struct {
@@ -505,10 +505,10 @@ func runChat(ctx context.Context, c Config, direct, official bool, client chatCo
 	const prompt = "Reply with the word ok."
 	if official {
 		ai := openai.NewClient(
-			option.WithAPIKey(c.Key),
-			option.WithBaseURL(client.BaseURL()),
-			option.WithHTTPClient(client.HTTPClient()),
-			option.WithMaxRetries(0),
+			openaioption.WithAPIKey(c.Key),
+			openaioption.WithBaseURL(client.BaseURL()),
+			openaioption.WithHTTPClient(client.HTTPClient()),
+			openaioption.WithMaxRetries(0),
 		)
 		completions = &ai.Chat.Completions
 	}

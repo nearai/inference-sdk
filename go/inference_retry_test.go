@@ -13,10 +13,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	anthropic "github.com/anthropics/anthropic-sdk-go/v2"
+	ant "github.com/anthropics/anthropic-sdk-go/v2"
 	antoption "github.com/anthropics/anthropic-sdk-go/v2/option"
-	upstream "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	openai "github.com/openai/openai-go/v3"
+	openaioption "github.com/openai/openai-go/v3/option"
 )
 
 type inferenceRetryCases struct {
@@ -71,10 +71,10 @@ func TestInferenceRetrySendCount(t *testing.T) {
 					}
 				})
 				ctx := t.Context()
-				var opts []option.RequestOption
+				var opts []openaioption.RequestOption
 				var antOpts []antoption.RequestOption
 				if tc.Request != nil {
-					opts = append(opts, option.WithMaxRetries(*tc.Request))
+					opts = append(opts, openaioption.WithMaxRetries(*tc.Request))
 					antOpts = append(antOpts, antoption.WithMaxRetries(*tc.Request))
 				}
 				var err error
@@ -86,7 +86,7 @@ func TestInferenceRetrySendCount(t *testing.T) {
 						_, err = client.Chat.Completions.New(ctx, typedChatRequest(), opts...)
 					}
 				case "responses":
-					opts = append(opts, option.WithRequestBody("application/json", fixtureJSON(t, responseInput(route.Stream))))
+					opts = append(opts, openaioption.WithRequestBody("application/json", fixtureJSON(t, responseInput(route.Stream))))
 					if route.Stream {
 						err = streamStartError(t, client.Responses.NewStreaming(ctx, ResponsesNewParams{}, opts...))
 					} else {
@@ -116,8 +116,8 @@ func TestInferenceRetrySendCount(t *testing.T) {
 
 func requireInferenceHTTPStatus(t *testing.T, err error, status int) {
 	t.Helper()
-	var chat *upstream.Error
-	var message *anthropic.Error
+	var chat *openai.Error
+	var message *ant.Error
 	var decision *Error
 	switch {
 	case errors.As(err, &chat) && chat.StatusCode == status:
@@ -280,7 +280,7 @@ func TestInferenceRetryConcurrentLimits(t *testing.T) {
 	var wg sync.WaitGroup
 	for i, tag := range []string{"single", "retry"} {
 		wg.Go(func() {
-			_, err := client.Chat.Completions.New(ctx, typedChatRequest(), option.WithMaxRetries(2*i), option.WithHeader("X-Test-Call", tag))
+			_, err := client.Chat.Completions.New(ctx, typedChatRequest(), openaioption.WithMaxRetries(2*i), openaioption.WithHeader("X-Test-Call", tag))
 			if err == nil {
 				t.Error("expected failed Chat")
 			}

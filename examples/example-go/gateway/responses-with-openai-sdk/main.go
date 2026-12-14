@@ -9,8 +9,8 @@ import (
 
 	"example.com/nearai-inference-example/internal/demo"
 	nearai "github.com/nearai/inference-sdk/go"
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	openai "github.com/openai/openai-go/v3"
+	openaioption "github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/responses"
 )
 
@@ -31,7 +31,7 @@ func run() error {
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	api := openai.NewClient(option.WithAPIKey(c.Key), option.WithBaseURL(client.BaseURL()), option.WithHTTPClient(client.HTTPClient()), option.WithMaxRetries(0))
+	api := openai.NewClient(openaioption.WithAPIKey(c.Key), openaioption.WithBaseURL(client.BaseURL()), openaioption.WithHTTPClient(client.HTTPClient()), openaioption.WithMaxRetries(0))
 	request := responses.ResponseNewParams{
 		Model:           c.Model,
 		Input:           responses.ResponseNewParamsInputUnion{OfString: openai.String("Reply with the word ok.")},

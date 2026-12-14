@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go/v2"
+	ant "github.com/anthropics/anthropic-sdk-go/v2"
 	nearai "github.com/nearai/inference-sdk/go"
-	"github.com/openai/openai-go/v3"
+	openai "github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/responses"
 	"github.com/openai/openai-go/v3/shared"
 )
@@ -18,8 +18,8 @@ func TestProviderToolParams(t *testing.T) {
 	response := nearai.ResponsesNewParams{Tools: []responses.ToolUnionParam{{
 		OfFunction: &responses.FunctionToolParam{Name: "lookup"},
 	}}}
-	message := nearai.MessagesNewParams{Tools: []anthropic.ToolUnionParam{{
-		OfTool: &anthropic.ToolParam{Name: "lookup", InputSchema: anthropic.ToolInputSchemaParam{}},
+	message := nearai.MessagesNewParams{Tools: []ant.ToolUnionParam{{
+		OfTool: &ant.ToolParam{Name: "lookup", InputSchema: ant.ToolInputSchemaParam{}},
 	}}}
 	for name, params := range map[string]any{"chat": chat, "responses": response, "messages": message} {
 		body, err := json.Marshal(params)
@@ -39,6 +39,6 @@ var (
 	_ openai.ChatCompletionChunk         = nearai.ChatCompletionChunk{}
 	_ responses.Response                 = nearai.Response{}
 	_ responses.ResponseStreamEventUnion = nearai.ResponseStreamEvent{}
-	_ anthropic.Message                  = nearai.Message{}
-	_ anthropic.MessageStreamEventUnion  = nearai.MessageStreamEvent{}
+	_ ant.Message                        = nearai.Message{}
+	_ ant.MessageStreamEventUnion        = nearai.MessageStreamEvent{}
 )

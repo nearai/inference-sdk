@@ -14,7 +14,7 @@ import (
 	"time"
 
 	ant "github.com/anthropics/anthropic-sdk-go/v2"
-	"github.com/anthropics/anthropic-sdk-go/v2/option"
+	antoption "github.com/anthropics/anthropic-sdk-go/v2/option"
 )
 
 type messagesFixture struct {
@@ -79,7 +79,7 @@ func messagesClient(t *testing.T, streaming bool, modify func(*InferenceOptions)
 func sendMessage(t *testing.T, c *InferenceClient, streaming bool) ([]byte, error) {
 	t.Helper()
 	if !streaming {
-		result, err := c.Messages.New(context.Background(), MessagesNewParams{}, option.WithRequestBody("application/json", fixtureJSON(t, messageInput(false))))
+		result, err := c.Messages.New(context.Background(), MessagesNewParams{}, antoption.WithRequestBody("application/json", fixtureJSON(t, messageInput(false))))
 		if err != nil {
 			return nil, err
 		}
