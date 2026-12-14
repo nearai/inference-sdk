@@ -10,7 +10,7 @@ import (
 	"github.com/tetratelabs/wazero"
 )
 
-//go:embed evidence.wasm
+//go:embed snp-tdx-verifier.wasm
 var binary []byte
 var runtime = wazero.NewRuntimeWithConfig(context.Background(), wazero.NewRuntimeConfig().WithCloseOnContextDone(true))
 var compiled = sync.OnceValues(func() (wazero.CompiledModule, error) {

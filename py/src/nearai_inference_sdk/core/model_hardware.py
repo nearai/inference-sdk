@@ -24,7 +24,7 @@ from .dstack_attestation import (
 
 @cache
 def _module() -> tuple[wasmtime.Engine, wasmtime.Module]:
-    asset = files('nearai_inference_sdk').joinpath('wasm', 'evidence.wasm')
+    asset = files('nearai_inference_sdk').joinpath('wasm', 'snp-tdx-verifier.wasm')
     engine = wasmtime.Engine()
     return engine, wasmtime.Module(engine, asset.read_bytes())
 

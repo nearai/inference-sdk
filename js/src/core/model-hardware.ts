@@ -7,7 +7,7 @@ import type {
 } from '../types/verification';
 import type { VerificationFailure } from '../utils/errors';
 import { VerificationError, wrapVerificationError } from '../utils/errors';
-import bytes from '../wasm/evidence.wasm';
+import bytes from '../wasm/snp-tdx-verifier.wasm';
 import { verifyTdxQuote, verifyDstackDeployment } from './dstack-attestation';
 
 type Prepared = { report_data: string } & (

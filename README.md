@@ -87,6 +87,11 @@ a VCEK signature, a current AMD revocation list, a KMS-backed dstack
 configuration bound to the hardware report, and a compose hash matching the
 supplied app compose. GPU and TLS evidence retain their existing requirements.
 
+Python, TypeScript and Go use the bundled [`snp-tdx-verifier.wasm`](./tools/snp-tdx-verifier-wasm)
+to verify AMD SEV-SNP reports and replay Intel TDX runtime events from
+`dstack_attestation`. Each SDK uses its existing DCAP verifier to authenticate
+TDX quotes. Rust runs the shared verification code directly.
+
 The built-in firmware policy admits AMD EPYC Turin family `0x1a`, model `0x02`,
 stepping `0x01`. Reported, committed and launch TCBs must each meet the
 component minimums (FMC 1, bootloader 3, TEE 3, SNP 8, microcode 118).
