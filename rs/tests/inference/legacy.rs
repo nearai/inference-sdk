@@ -99,11 +99,23 @@ async fn legacy_systemone_image_receipt() {
 async fn legacy_systemone_failed_requests() {
     use serde_json::json;
     use std::sync::atomic::Ordering;
-    for failure in ["status", "missing_id", "invalid_json"] {
+    let invalid: serde_json::Map<String, serde_json::Value> = serde_json::from_str(include_str!(
+        "../../../test-fixtures/systemone-legacy-invalid-responses.json"
+    ))
+    .unwrap();
+    let mut cases = vec![
+        ("status", None),
+        ("missing_id", None),
+        ("invalid_json", Some("{".into())),
+    ];
+    for (name, body) in &invalid {
+        cases.push((name.as_str(), Some(body.to_string())));
+    }
+    for (failure, systemone_body) in cases {
         let (_server, f, options) = setup(Fixture {
             systemone_status: (failure == "status").then_some(429),
             systemone_id: (failure == "missing_id").then(String::new),
-            systemone_body: (failure == "invalid_json").then(|| "{".into()),
+            systemone_body,
             ..Default::default()
         })
         .await;

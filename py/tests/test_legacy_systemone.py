@@ -21,6 +21,10 @@ from .support.systemone import (
     systemone_fixture,
 )
 
+INVALID_RESPONSES = json.loads(
+    systemone_fixture('systemone-legacy-invalid-responses.json')
+)
+
 
 def test_published_type_paths_match_the_legacy_result():
     assert systemone.SystemOneRequest is SystemOneRequest
@@ -53,17 +57,6 @@ async def test_preserves_body_and_receipt_ids(monkeypatch):
     assert len(gateway.requests) == 1
 
 
-@pytest.mark.parametrize('field', ['input_tokens', 'output_tokens'])
-async def test_legacy_usage_requires_integer_counts(monkeypatch, field):
-    gateway = DecisionGateway()
-    gateway.usage = {'input_tokens': 1, 'output_tokens': 2, field: None}
-    gateway.install(monkeypatch)
-    async with gateway.client(e2ee=False) as client:
-        with pytest.raises(ApiError) as raised:
-            await client.systemone.create(REQUEST)
-        assert raised.value.failure.code == 'api.invalid_response'
-
-
 @pytest.mark.parametrize('confidence', [{}, {'confidence': None}, {'confidence': 0.82}])
 async def test_box_images_preserve_bytes_and_verify_receipts(monkeypatch, confidence):
     gateway = DecisionGateway()
@@ -83,17 +76,23 @@ async def test_box_images_preserve_bytes_and_verify_receipts(monkeypatch, confid
     assert len(gateway.requests) == 1
 
 
-@pytest.mark.parametrize('fault', ['status', 'id', 'probability', 'json'])
+@pytest.mark.parametrize('fault', ['status', 'id', 'json', *INVALID_RESPONSES])
 async def test_invalid_decision_response_never_replays_inference(monkeypatch, fault):
     gateway = DecisionGateway()
-    gateway.response_fault = fault
+    if fault in INVALID_RESPONSES:
+        gateway.response_body = json.dumps(INVALID_RESPONSES[fault]).encode()
+    else:
+        gateway.response_fault = fault
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
         with pytest.raises(ApiError) as raised:
             await client.systemone.create(REQUEST)
+        expected = 'api.http_status' if fault == 'status' else 'api.invalid_response'
+        assert raised.value.failure.code == expected
         assert not raised.value.retryable
         assert 'private state' not in str(raised.value)
     assert len(gateway.requests) == 1
+    assert not gateway.signature_urls
 
 
 @pytest.mark.parametrize(
