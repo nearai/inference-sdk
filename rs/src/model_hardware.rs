@@ -3,6 +3,8 @@ use crate::dstack::{CheckFailure, Collateral, Evidence, HardwareClaims, Prepared
 use crate::errors::{protocol, VerificationError};
 use crate::types::{AttestationPolicy, RuntimeMeasurements, TcbStatus, TdxQuoteVerifier};
 
+const DEFAULT_AMD_KDS_URL: &str = "https://kdsintf.amd.com";
+
 pub(crate) struct ModelHardware {
     pub report_data: Vec<u8>,
     pub measurements: RuntimeMeasurements,
@@ -137,7 +139,7 @@ async fn collateral(
     path: &str,
 ) -> Result<bytes::Bytes, VerificationError> {
     client
-        .get(format!("{}{path}", stogas_sev_snp::kds::ORIGIN))
+        .get(format!("{DEFAULT_AMD_KDS_URL}{path}"))
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
