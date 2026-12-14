@@ -1,7 +1,5 @@
 package nearai
 
-//go:generate go run ./scripts/gen-inference-aliases.go
-
 import (
 	"context"
 	"net/http"

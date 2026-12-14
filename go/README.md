@@ -30,7 +30,7 @@ import (
     "time"
 
     nearai "github.com/nearai/inference-sdk/go"
-    "github.com/nearai/inference-sdk/go/openai"
+    "github.com/openai/openai-go/v3"
 )
 
 func main() {

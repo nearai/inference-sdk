@@ -4,23 +4,22 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/anthropics/anthropic-sdk-go/v2"
 	nearai "github.com/nearai/inference-sdk/go"
-	"github.com/nearai/inference-sdk/go/ant"
-	antconstant "github.com/nearai/inference-sdk/go/ant/shared/constant"
-	"github.com/nearai/inference-sdk/go/openai"
-	openaiconstant "github.com/nearai/inference-sdk/go/openai/shared/constant"
-	"github.com/nearai/inference-sdk/go/typesafe"
+	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v3/shared"
 )
 
 func TestProviderToolParams(t *testing.T) {
 	chat := nearai.ChatCompletionsNewParams{Tools: []openai.ChatCompletionToolUnionParam{{
-		OfFunction: &openai.ChatCompletionFunctionToolParam{Function: openai.FunctionDefinitionParam{Name: "lookup"}},
+		OfFunction: &openai.ChatCompletionFunctionToolParam{Function: shared.FunctionDefinitionParam{Name: "lookup"}},
 	}}}
-	response := nearai.ResponsesNewParams{Tools: []openai.ToolUnionParam{{
-		OfFunction: &openai.FunctionToolParam{Name: "lookup"},
+	response := nearai.ResponsesNewParams{Tools: []responses.ToolUnionParam{{
+		OfFunction: &responses.FunctionToolParam{Name: "lookup"},
 	}}}
-	message := nearai.MessagesNewParams{Tools: []ant.ToolUnionParam{{
-		OfTool: &ant.ToolParam{Name: "lookup", InputSchema: ant.ToolInputSchemaParam{}},
+	message := nearai.MessagesNewParams{Tools: []anthropic.ToolUnionParam{{
+		OfTool: &anthropic.ToolParam{Name: "lookup", InputSchema: anthropic.ToolInputSchemaParam{}},
 	}}}
 	for name, params := range map[string]any{"chat": chat, "responses": response, "messages": message} {
 		body, err := json.Marshal(params)
@@ -34,18 +33,12 @@ func TestProviderToolParams(t *testing.T) {
 	}
 }
 
-// Compile field assignments from the public response and stream types.
+// Check that SDK results and stream events can be passed to the official clients' helpers.
 var (
-	_ []openai.ChatCompletionChoice      = nearai.ChatCompletion{}.Choices
-	_ openai.CompletionUsage             = nearai.ChatCompletion{}.Usage
-	_ openaiconstant.ChatCompletion      = nearai.ChatCompletion{}.Object
-	_ []openai.ChatCompletionChunkChoice = nearai.ChatCompletionChunk{}.Choices
-	_ openai.ResponseUsage               = nearai.Response{}.Usage
-	_ openai.ResponseOutputItemUnion     = nearai.ResponseStreamEvent{}.Item
-	_ []ant.ContentBlockUnion            = nearai.Message{}.Content
-	_ ant.Usage                          = nearai.Message{}.Usage
-	_ antconstant.Message                = nearai.Message{}.Type
-	_ ant.MessageDeltaUsage              = nearai.MessageStreamEvent{}.Usage
-	_ typesafe.SystemOneQuestions        = nearai.SystemOneParams{}.Questions
-	_ typesafe.SystemOneAnswers          = nearai.SystemOneDecision{}.Answers
+	_ openai.ChatCompletion              = nearai.ChatCompletion{}
+	_ openai.ChatCompletionChunk         = nearai.ChatCompletionChunk{}
+	_ responses.Response                 = nearai.Response{}
+	_ responses.ResponseStreamEventUnion = nearai.ResponseStreamEvent{}
+	_ anthropic.Message                  = nearai.Message{}
+	_ anthropic.MessageStreamEventUnion  = nearai.MessageStreamEvent{}
 )

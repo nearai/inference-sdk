@@ -6,16 +6,15 @@
 
 ## Client setup
 
-Use the root package for request, response and stream types. Use `openai` and
-`ant` for official request, response and stream event fields. Their `shared/constant`
-subpackages expose discriminator types. Use `typesafe` for nested System One types.
+Use `nearai` for request, response and stream types and all System One types.
+Import nested Chat, Responses and Messages types directly from the official SDKs.
+Both SDKs are already dependencies of the NEAR AI Go module.
 
 ```go
 import (
+    "github.com/anthropics/anthropic-sdk-go/v2"
     nearai "github.com/nearai/inference-sdk/go"
-    "github.com/nearai/inference-sdk/go/ant"
-    "github.com/nearai/inference-sdk/go/openai"
-    "github.com/nearai/inference-sdk/go/typesafe"
+    "github.com/openai/openai-go/v3"
 )
 ```
 
@@ -71,7 +70,7 @@ Creates a stateless OpenAI Response with a Gateway receipt. Send `model` and
 ```go
 params := nearai.MessagesNewParams{
     Model: model, MaxTokens: 128,
-    Messages: []ant.MessageParam{ant.NewUserMessage(ant.NewTextBlock("Hello"))},
+    Messages: []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock("Hello"))},
 }
 result, err := client.Messages.New(ctx, params)
 ```
@@ -88,15 +87,15 @@ and `max_tokens`, then verify the returned message `id`. For streaming, call `Me
 ```go
 request := nearai.SystemOneParams{
     Model: model, State: "I was charged twice.",
-    Questions: typesafe.SystemOneQuestions{"team": typesafe.SystemOneChoiceQuestion{
+    Questions: nearai.SystemOneQuestions{"team": nearai.SystemOneChoiceQuestion{
         Instructions: "Which team should handle this?",
-        Criteria: map[string]typesafe.SystemOneContent{"billing": nil, "support": nil},
+        Criteria: map[string]nearai.SystemOneContent{"billing": nil, "support": nil},
     }},
 }
 result, err := client.SystemOne(ctx, request)
 if err != nil { return err }
 if _, err := client.VerifyResponse(ctx, result.DecisionID); err != nil { return err }
-if team, ok := result.Answers["team"].(typesafe.SystemOneChoiceAnswer); ok {
+if team, ok := result.Answers["team"].(nearai.SystemOneChoiceAnswer); ok {
     fmt.Println(team.Choice)
 }
 ```
@@ -104,15 +103,15 @@ if team, ok := result.Answers["team"].(typesafe.SystemOneChoiceAnswer); ok {
 System One uses nonstreaming JSON with E2EE and OHTTP disabled. Each named
 `noul`, `choice`, `score`, or `box` question requires instructions (a string,
 object or array). Use `Assets` for images and `SystemOneWithHeaders` for per-call headers.
-[Request and decision types](../systemone_types.go) · [Question and answer types](../typesafe/types.go) · [System One example](../../examples/example-go/gateway/systemone/main.go)
+[Request and answer types](../systemone_types.go) · [System One example](../../examples/example-go/gateway/systemone/main.go)
 
-The package root also exports the legacy System One type names.
+The deprecated `SystemOneRequest` and `SystemOneResult` remain available for existing callers.
 
 ## Client options
 
 | `InferenceOptions` field | Use |
 | --- | --- |
-| `MaxRetries` | Extra inference attempts (default `0`). Use `openai.WithMaxRetries(n)` for Chat and Responses, `ant.WithMaxRetries(n)` for Messages, and `nearai.WithMaxRetries(ctx, n)` for System One or raw HTTP requests. |
+| `MaxRetries` | Extra inference attempts (default `0`). Use `WithMaxRetries(n)` from `github.com/openai/openai-go/v3/option` for Chat and Responses or `github.com/anthropics/anthropic-sdk-go/v2/option` for Messages. Use `nearai.WithMaxRetries(ctx, n)` for System One or raw HTTP requests. |
 | `ClientOptions.APIKey`, `ClientOptions.Headers` | Bearer credential and additional request headers. |
 | `ClientOptions.BaseURL`, `ClientOptions.HTTPClient` | API root and optional HTTP client. The root defaults to `https://cloud-api.near.ai/v1`. |
 | `SigningAlgo` | `nearai.Ed25519` by default, or `nearai.ECDSA`. |

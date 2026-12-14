@@ -35,7 +35,7 @@ import (
 	"time"
 
 	nearai "github.com/nearai/inference-sdk/go"
-	"github.com/nearai/inference-sdk/go/openai"
+	"github.com/openai/openai-go/v3"
 )
 
 func main() {
@@ -107,12 +107,6 @@ Use `client.VerifyWithOptions(ctx, model, nearai.VerifyOptions{ForceRefresh: tru
 Other requests can use the current session until it expires or a successful refresh replaces it.
 
 ## Use the official OpenAI Go client
-
-Install the official client alongside the NEAR AI SDK:
-
-```sh
-go get github.com/openai/openai-go/v3
-```
 
 The following function accepts an existing NEAR AI client and uses its verified
 transport. Add these imports to your application:
@@ -227,7 +221,7 @@ and result types. To try a complete application, run the
 
 ## Messages API
 
-Import `github.com/nearai/inference-sdk/go/ant` to build message content.
+Import `github.com/anthropics/anthropic-sdk-go/v2` to build message content.
 Gateway clients support Messages creation as JSON or SSE. Leave model E2EE
 disabled. OHTTP is available with Ed25519.
 
@@ -237,7 +231,7 @@ Verify the message `id` for JSON responses. For streams, verify
 ```go
 message, err := client.Messages.New(ctx, nearai.MessagesNewParams{
     Model: "anthropic/claude-haiku-4-5", MaxTokens: 128,
-    Messages: []ant.MessageParam{ant.NewUserMessage(ant.NewTextBlock("Hello"))},
+    Messages: []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock("Hello"))},
 })
 if err != nil { return err }
 _, err = client.VerifyResponse(ctx, message.ID)

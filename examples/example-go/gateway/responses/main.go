@@ -9,7 +9,7 @@ import (
 
 	"example.com/nearai-inference-example/internal/demo"
 	nearai "github.com/nearai/inference-sdk/go"
-	"github.com/nearai/inference-sdk/go/openai"
+	"github.com/openai/openai-go/v3"
 )
 
 func run() error {

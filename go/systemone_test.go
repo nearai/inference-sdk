@@ -15,8 +15,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/nearai/inference-sdk/go/typesafe"
 )
 
 //
@@ -63,10 +61,10 @@ func TestSystemOneResponseVectors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := data.Answers["__proto__"].(typesafe.SystemOneNoulAnswer); !ok {
+		if _, ok := data.Answers["__proto__"].(SystemOneNoulAnswer); !ok {
 			t.Fatal("missing named noul answer")
 		}
-		if _, ok := data.Answers["region"].(typesafe.SystemOneBoxAnswer); !ok {
+		if _, ok := data.Answers["region"].(SystemOneBoxAnswer); !ok {
 			t.Fatal("missing named box answer")
 		}
 	}
@@ -188,7 +186,7 @@ func systemOneClient(t *testing.T, tee bool, algo SigningAlgo, modify func(*syst
 	return c, f
 }
 func systemOneRequest() SystemOneParams {
-	return SystemOneParams{Model: "canonical/model", State: map[string]string{"text": "hello"}, Questions: typesafe.SystemOneQuestions{"__proto__": typesafe.SystemOneNoulQuestion{Instructions: "Is this a greeting?"}}}
+	return SystemOneParams{Model: "canonical/model", State: map[string]string{"text": "hello"}, Questions: SystemOneQuestions{"__proto__": SystemOneNoulQuestion{Instructions: "Is this a greeting?"}}}
 }
 
 func TestSystemOneClearResponseCache(t *testing.T) {
@@ -247,17 +245,17 @@ func TestSystemOnePreservesJSONImagesAndBoxReceipts(t *testing.T) {
 	image := map[string]any{"type": "image_url", "image_url": map[string]string{"url": "data:image/png;base64,ZmFrZS1pbWFnZQ=="}}
 	request := SystemOneParams{
 		Model: "canonical/model", State: map[string]any{"canvas": image},
-		Questions: typesafe.SystemOneQuestions{
-			"region":    typesafe.SystemOneBoxQuestion{Instructions: []any{"Locate the rectangle", image}},
-			"__proto__": typesafe.SystemOneNoulQuestion{Instructions: "Does the canvas match?", Criteria: &typesafe.SystemOneNoulCriteria{Yes: image}},
+		Questions: SystemOneQuestions{
+			"region":    SystemOneBoxQuestion{Instructions: []any{"Locate the rectangle", image}},
+			"__proto__": SystemOneNoulQuestion{Instructions: "Does the canvas match?", Criteria: &SystemOneNoulCriteria{Yes: image}},
 		},
 	}
 	for _, assets := range []bool{false, true} {
 		if assets {
-			request.Assets = map[string]typesafe.SystemOneImageAsset{"<photo>": {Format: typesafe.SystemOnePNG, DataBase64: "ZmFrZS1pbWFnZQ=="}}
+			request.Assets = map[string]SystemOneImageAsset{"<photo>": {Format: SystemOnePNG, DataBase64: "ZmFrZS1pbWFnZQ=="}}
 			request.State = map[string]any{"canvas": []any{"<photo>", image}}
-			request.Questions["region"] = typesafe.SystemOneBoxQuestion{Instructions: "Locate <photo> now"}
-			request.Questions["__proto__"] = typesafe.SystemOneNoulQuestion{Instructions: "Does it match?", Criteria: &typesafe.SystemOneNoulCriteria{Yes: "<photo>"}}
+			request.Questions["region"] = SystemOneBoxQuestion{Instructions: "Locate <photo> now"}
+			request.Questions["__proto__"] = SystemOneNoulQuestion{Instructions: "Does it match?", Criteria: &SystemOneNoulCriteria{Yes: "<photo>"}}
 		}
 		expected, err := json.Marshal(request)
 		if err != nil {
@@ -272,7 +270,7 @@ func TestSystemOnePreservesJSONImagesAndBoxReceipts(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				answer := result.Answers["region"].(typesafe.SystemOneBoxAnswer)
+				answer := result.Answers["region"].(SystemOneBoxAnswer)
 				if answer.Box.Top != 0.31 || answer.Confidence == nil || *answer.Confidence != 0.82 {
 					t.Fatalf("wrong box answer: %+v", answer)
 				}
@@ -399,7 +397,7 @@ func TestSystemOneFailuresAndUnsupportedRequests(t *testing.T) {
 			})
 			request := systemOneRequest()
 			if mode == "missing-instructions" {
-				request.Questions = typesafe.SystemOneQuestions{"q": typesafe.SystemOneChoiceQuestion{Criteria: map[string]typesafe.SystemOneContent{"keep": nil}}}
+				request.Questions = SystemOneQuestions{"q": SystemOneChoiceQuestion{Criteria: map[string]SystemOneContent{"keep": nil}}}
 			}
 			if mode == "no-state" {
 				request.State = nil
@@ -526,12 +524,12 @@ func TestSystemOnePreservesStructuredLegendNumbers(t *testing.T) {
 			wire := fmt.Sprintf(`{"id":"body-id","future":true,"model":"canonical/model","answers":{"q":{"type":"score","score":1.5,"confidence":0.9,"probabilities":{"1":1},"legend":{"1":{"value":%s},"2":[%s,{"value":%s}],"3":"text"}}},"usage":{"input_tokens":1,"output_tokens":1}}`, number, number, number)
 			c, _ := systemOneClient(t, false, Ed25519, func(f *systemOneCloud, _ *InferenceOptions) { f.body = wire })
 			request := systemOneRequest()
-			request.Questions = typesafe.SystemOneQuestions{"q": typesafe.SystemOneScoreQuestion{Instructions: "Rate this", Criteria: []typesafe.SystemOneContent{"low", "high"}}}
+			request.Questions = SystemOneQuestions{"q": SystemOneScoreQuestion{Instructions: "Rate this", Criteria: []SystemOneContent{"low", "high"}}}
 			result, err := c.SystemOne(context.Background(), request)
 			if err != nil {
 				t.Fatal(err)
 			}
-			answer := result.Answers["q"].(typesafe.SystemOneScoreAnswer)
+			answer := result.Answers["q"].(SystemOneScoreAnswer)
 			nested := answer.Legend["1"].(map[string]any)["value"]
 			array := answer.Legend["2"].([]any)
 			for _, value := range []any{nested, array[0], array[1].(map[string]any)["value"]} {
