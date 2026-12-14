@@ -2,7 +2,7 @@
 
 `InferenceClient` verifies Gateway and model deployments before sending inference requests.
 
-[Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
+[Chat Completions](#chat-completions) · [Embeddings](#embeddings) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
 ## Client setup
 
@@ -18,7 +18,7 @@ It sets the request's `stream` field to `true`. The returned `ChatCompletionsStr
 `ResponsesStream`, or `MessagesStream` yields one `Result<serde_json::Value, InferenceError>`
 per JSON event. SSE comments, Messages pings, and `[DONE]` are skipped.
 
-`CreateChatCompletionParams`, `CreateResponseParams`, and `CreateMessageParams`
+`CreateChatCompletionParams`, `CreateEmbeddingParams`, `CreateResponseParams`, and `CreateMessageParams`
 are aliases for `serde_json::Value`. The nonstreaming methods return a JSON value.
 
 ## Chat Completions
@@ -34,6 +34,20 @@ client.verify_response(id).await?;
 Chat supports optional E2EE to a verified model key. For streaming, call
 `create_chat_completion_stream` and take the ID from a completion chunk.
 [Chat example](../../examples/example-rs/src/gateway/chat_completions.rs)
+
+## Embeddings
+
+`POST /v1/embeddings`
+
+```rust
+let result = client.create_embedding(serde_json::json!({
+    "model": model, "input": ["hello", "world"]
+})).await?;
+let vector = &result["data"][0]["embedding"];
+```
+
+Embeddings are non-streaming and require a Gateway client. For encryption,
+use E2EE v4 with the default model key. Receipts are optional.
 
 ## Responses
 
@@ -99,7 +113,7 @@ object or array). Use `assets` for images and `system_one_with_headers` for per-
 | `base_url` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
 | `max_retries` | Extra inference attempts (default `0`). Override with `client.with_max_retries(n)`. |
 | `signing_algo` | `SigningAlgo::Ed25519` by default, or `SigningAlgo::Ecdsa`. |
-| `e2ee`, `e2ee_version` | Chat E2EE is off by default. When enabled, v4 encrypts the full payload. Set `e2ee_version: E2eeVersion::V3` to use v3 field encryption. |
+| `e2ee`, `e2ee_version` | Chat and Embeddings E2EE is off by default. When enabled, v4 encrypts the full payload. Set `e2ee_version: E2eeVersion::V3` to use v3 field encryption for Chat only. |
 | `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |
 | `attestation_cache_ttl` | How long verified deployments can be reused. Defaults to one hour. Use `Duration::ZERO` to verify each request. |
 | `response_cache_ttl` | How long a completed response can be verified. Defaults to one hour. Use `Duration::ZERO` to disable retention. |

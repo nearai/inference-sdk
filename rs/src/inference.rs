@@ -23,6 +23,7 @@ use std::{
 use tokio::sync::Mutex;
 
 pub type CreateChatCompletionParams = Value;
+pub type CreateEmbeddingParams = Value;
 pub type CreateResponseParams = Value;
 pub type CreateMessageParams = Value;
 
@@ -258,6 +259,7 @@ pub struct InferenceClient {
 struct ResponseCapture {
     owner: InferenceClient,
     mode: crate::sse::SseMode,
+    embeddings: bool,
     session: Arc<Session>,
     enc_ctx: Option<crate::e2ee::ResponseContext>,
     request_body: Vec<u8>,
@@ -328,13 +330,21 @@ impl ResponseCapture {
         if let Some(ctx) = self.enc_ctx.as_ref() {
             decrypt_response_ctx(&mut value, ctx, false)?;
         }
+        let wire = bytes::Bytes::from(wire);
+        if self.embeddings {
+            if !value["data"].is_array() {
+                return Err(invalid_response().into());
+            }
+            if value.get("id").is_none() {
+                return Ok((wire, value));
+            }
+        }
         let id = value
             .get("id")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .ok_or_else(invalid_response)?
             .to_owned();
-        let wire = bytes::Bytes::from(wire);
         self.register(id, wire.clone()).await?;
         Ok((wire, value))
     }
@@ -718,6 +728,21 @@ impl InferenceClient {
         self.json_request("chat/completions", body)
     }
 
+    /// Create a non-streaming embedding list. Use its ID, when present, to verify the receipt.
+    pub async fn create_embedding(
+        &self,
+        body: CreateEmbeddingParams,
+    ) -> Result<Value, InferenceError> {
+        self.create_json("embeddings", body).await
+    }
+
+    pub fn embedding_request(
+        &self,
+        body: CreateEmbeddingParams,
+    ) -> Result<reqwest::Request, InferenceError> {
+        self.json_request("embeddings", body)
+    }
+
     pub async fn create_response(
         &self,
         body: CreateResponseParams,
@@ -825,7 +850,7 @@ impl InferenceClient {
             .insert("content-type", HeaderValue::from_static("application/json"));
         Ok(request)
     }
-    /// Transport adapter for Chat, Responses, and Messages requests. Authentication
+    /// Transport adapter for Chat, Embeddings, Responses, and Messages requests. Authentication
     /// is always supplied by this client, including evidence and signature calls.
     pub async fn send(
         &self,
@@ -890,6 +915,10 @@ impl InferenceClient {
         let expected = crate::cloud_api::parse_base_url(self.base_url())?
             .join("chat/completions")
             .map_err(|_| input("base_url", "invalid URL"))?;
+        let embeddings = actual
+            == crate::cloud_api::parse_base_url(self.base_url())?
+                .join("embeddings")
+                .map_err(|_| input("base_url", "invalid URL"))?;
         let responses = actual
             == crate::cloud_api::parse_base_url(self.base_url())?
                 .join("responses")
@@ -899,7 +928,7 @@ impl InferenceClient {
                 .join("messages")
                 .map_err(|_| input("base_url", "invalid URL"))?;
         let gateway_only = responses || messages;
-        if actual != expected && !gateway_only {
+        if actual != expected && !gateway_only && !embeddings {
             return Err(input(
                 "request.url",
                 "expected configured inference creation endpoint",
@@ -914,11 +943,20 @@ impl InferenceClient {
             .into());
         }
         let parsed = decode_request(&request)?;
+        let options = &self.inner.options;
+        if embeddings
+            && (self.inner.direct
+                || parsed["stream"] == true
+                || (options.e2ee
+                    && (options.e2ee_version != E2eeVersion::V4
+                        || options.uses_ephemeral_model_key())))
+        {
+            return Err(input("request", "expected non-streaming Gateway embeddings with E2EE disabled or v4 with the default model key").into());
+        }
         let model = parsed["model"]
             .as_str()
             .ok_or_else(|| input("model", "missing model"))?;
         let session = self.session(model).await?;
-        let options = &self.inner.options;
         let mut headers = options.headers.clone();
         headers.extend(request.headers().clone());
         headers.remove("authorization");
@@ -950,8 +988,11 @@ impl InferenceClient {
                     "E2EE requires model evidence",
                 )
             })?;
-            let prepared =
-                prepare_e2ee_chat_request_with_version(request, &model_key, options.e2ee_version)?;
+            let prepared = if embeddings {
+                prepare_e2ee_v4_request(request, &model_key, Some("/v1/embeddings"))?
+            } else {
+                prepare_e2ee_chat_request_with_version(request, &model_key, options.e2ee_version)?
+            };
             request = prepared.request;
             if options.uses_ephemeral_model_key() {
                 request
@@ -1068,12 +1109,16 @@ impl InferenceClient {
         let capture = ResponseCapture {
             owner: self.clone(),
             mode,
+            embeddings,
             session,
             enc_ctx,
             request_body,
             generation,
         };
         if response.status.is_success() {
+            if embeddings && response.has_media_type("text/event-stream") {
+                return Err(invalid_response().into());
+            }
             if let Some(v4_ctx) = capture.enc_ctx.as_ref().and_then(|c| c.v4.as_ref()) {
                 let expected = if v4_ctx.outer_stream {
                     "text/event-stream"

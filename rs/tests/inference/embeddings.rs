@@ -1,0 +1,55 @@
+use super::fixture::{setup, Fixture};
+use nearai_inference_sdk::*;
+use serde_json::json;
+use std::sync::atomic::Ordering;
+
+#[tokio::test]
+async fn embeddings_support_plain_lists_and_v4_model_receipts() {
+    for encrypted in [true, false] {
+        let (_server, _, mut options) = setup(Fixture::default()).await;
+        options.e2ee = encrypted;
+        options.e2ee_version = E2eeVersion::V4;
+        let client = InferenceClient::with_options(options).unwrap();
+        let params: CreateEmbeddingParams = json!({
+            "model":"vendor/model","input":[[1,2]],"dimensions":2
+        });
+        let result = client.create_embedding(params).await.unwrap();
+        assert_eq!(result["data"][0]["embedding"], json!([1.0, -2.0]));
+        assert_eq!(result["usage"]["total_tokens"], 2);
+        if encrypted {
+            let receipt = client
+                .verify_response(result["id"].as_str().unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                receipt.signature_kind(),
+                CompletionSignatureKind::ProviderTee
+            );
+        } else {
+            assert!(result.get("id").is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn embeddings_reject_unsupported_modes_before_preflight() {
+    for (version, mode, stream) in [
+        (E2eeVersion::V3, None, false),
+        (E2eeVersion::V4, Some(ModelKeyMode::Ephemeral), false),
+        (E2eeVersion::V4, None, true),
+    ] {
+        let (_server, fixture, mut options) = setup(Fixture::default()).await;
+        options.e2ee = true;
+        options.e2ee_version = version;
+        options.model_key_mode = mode;
+        let client = InferenceClient::with_options(options).unwrap();
+        let request = client
+            .embedding_request(json!({"model":"vendor/model","input":"hello","stream":stream}))
+            .unwrap();
+        assert_eq!(
+            client.send(request).await.err().unwrap().code(),
+            "api.invalid_input"
+        );
+        assert_eq!(fixture.gateway.load(Ordering::SeqCst), 0);
+    }
+}

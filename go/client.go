@@ -45,9 +45,10 @@ type pendingResponse struct {
 // Call VerifyResponse after consuming the result or stream to verify its receipt.
 type InferenceClient struct {
 	*inferenceClient
-	Chat      ChatService
-	Responses ResponsesService
-	Messages  MessagesService
+	Chat       ChatService
+	Embeddings EmbeddingsService
+	Responses  ResponsesService
+	Messages   MessagesService
 }
 
 type inferenceClient struct {
@@ -480,11 +481,13 @@ func headerNames(h http.Header) []string {
 	return out
 }
 
-// RoundTrip accepts POSTs to Chat Completions, Responses, and Messages creation.
+// RoundTrip accepts POSTs to Chat Completions, Embeddings, Responses, and Messages creation.
 func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	generation := c.responseCacheGeneration()
 	expected := *c.api.base
 	expected.Path += "chat/completions"
+	embeddingsURL := *c.api.base
+	embeddingsURL.Path += "embeddings"
 	responsesURL := *c.api.base
 	responsesURL.Path += "responses"
 	messagesURL := *c.api.base
@@ -492,10 +495,11 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	u := *req.URL
 	u.RawQuery = ""
 	u.ForceQuery = false
+	embeddings := u.String() == embeddingsURL.String()
 	responses := u.String() == responsesURL.String()
 	messages := u.String() == messagesURL.String()
 	gatewayOnly := responses || messages
-	if req.Method != "POST" || (u.String() != expected.String() && !gatewayOnly) || req.Body == nil {
+	if req.Method != "POST" || (u.String() != expected.String() && !gatewayOnly && !embeddings) || req.Body == nil {
 		return nil, failure("api.invalid_input", nil)
 	}
 	defer req.Body.Close()
@@ -514,12 +518,15 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	if !ok || model == "" {
 		return nil, failure("api.invalid_input", nil)
 	}
+	if embeddings && (c.api.direct || parsed["stream"] == true || (c.options.E2EE && (c.options.E2EEVersion == E2EEVersion3 || c.options.ModelKeyMode != ""))) {
+		return nil, detail("api.invalid_input", "expected", "non-streaming Gateway embeddings with E2EE disabled or v4 with the default model key")
+	}
 	return c.retryInference(req.Context(), func() (*http.Response, error) {
-		return c.sendCompletion(req, model, body, messages, responses, generation)
+		return c.sendCompletion(req, model, body, messages, responses, embeddings, generation)
 	})
 }
 
-func (c *inferenceClient) sendCompletion(req *http.Request, model string, body []byte, messages, responses bool, generation uint64) (*http.Response, error) {
+func (c *inferenceClient) sendCompletion(req *http.Request, model string, body []byte, messages, responses, embeddings bool, generation uint64) (*http.Response, error) {
 	gatewayOnly := messages || responses
 	s, e := c.getSession(req.Context(), model)
 	if e != nil {
@@ -566,7 +573,12 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 			cancel()
 			return nil, failure("policy.model_attestation_required", nil)
 		}
-		prepared, e = PrepareE2EEChatRequestWithVersion(r, E2EEModelKey{c.options.SigningAlgo, s.selected.SigningPublicKey}, c.options.E2EEVersion)
+		key := E2EEModelKey{c.options.SigningAlgo, s.selected.SigningPublicKey}
+		if embeddings {
+			prepared, e = PrepareE2EEV4Request(r, key, "/v1/embeddings")
+		} else {
+			prepared, e = PrepareE2EEChatRequestWithVersion(r, key, c.options.E2EEVersion)
+		}
 		if e != nil {
 			stop()
 			cancel()
@@ -637,6 +649,10 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 			return nil, failure("e2ee.decryption_failed", nil)
 		}
 	}
+	if embeddings && streaming {
+		source.Close()
+		return nil, failure("api.invalid_response", nil)
+	}
 	if !streaming {
 		defer source.Close()
 		wire, e := io.ReadAll(source)
@@ -654,12 +670,19 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 		if e != nil {
 			return nil, e
 		}
-		id, ok := obj["id"].(string)
-		if !ok || id == "" {
-			return nil, failure("api.invalid_response", nil)
+		if embeddings {
+			if _, ok := obj["data"].([]any); !ok {
+				return nil, failure("api.invalid_response", nil)
+			}
 		}
-		if e = c.register(id, body, wire, s, gatewayOnly, generation); e != nil {
-			return nil, e
+		if _, present := obj["id"]; present || !embeddings {
+			id, ok := obj["id"].(string)
+			if !ok || id == "" {
+				return nil, failure("api.invalid_response", nil)
+			}
+			if e = c.register(id, body, wire, s, gatewayOnly, generation); e != nil {
+				return nil, e
+			}
 		}
 		response.Body = io.NopCloser(bytes.NewReader(visible))
 		removeBodyHeaders(response.Header)

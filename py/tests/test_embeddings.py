@@ -1,0 +1,158 @@
+import hashlib
+import json
+import secrets
+
+import httpx
+import pytest
+
+from nearai_inference_sdk import (
+    ApiError,
+    CreateEmbeddingResponse,
+    E2eeModelKey,
+    EmbeddingCreateParams,
+    VerificationError,
+)
+from nearai_inference_sdk.core.e2ee import decrypt_e2ee_bytes_with_shared_secret
+from nearai_inference_sdk.core.e2ee_v4 import (
+    E2EE_V4_FRAME_KIND_RESPONSE,
+    build_e2ee_v4_request_aad,
+    decode_e2ee_v4_request_frame,
+    encrypt_e2ee_v4_blob,
+)
+
+from .support.gateway import BASE_URL, MODEL, Gateway
+
+PATH = '/v1/embeddings'
+
+
+class EmbeddingGateway(Gateway):
+    plaintext_reply = False
+
+    async def handle(self, request):
+        if request.url.path != PATH:
+            return await super().handle(request)
+        assert self.model_requests == [MODEL]
+        self.completion_requests.append(request)
+        body = json.loads(request.content)
+        usage = {'prompt_tokens': 2, 'total_tokens': 2}
+        result = {
+            'model': MODEL,
+            'object': 'list',
+            'data': [{'index': 0, 'object': 'embedding', 'embedding': 'AACAPwAAAMA='}],
+            'usage': usage,
+        }
+        if 'x-encryption-version' not in request.headers:
+            assert body == {
+                'model': MODEL,
+                'input': [[1, 2]],
+                'encoding_format': 'base64',
+            }
+            return httpx.Response(200, json=result)
+        assert request.headers['x-encryption-version'] == '4'
+        assert request.headers['x-model-pub-key'] == self.public_key
+        assert sorted(body) == ['encrypted_request', 'model']
+        reply = E2eeModelKey(
+            signing_algo='ed25519', public_key=request.headers['x-client-pub-key']
+        )
+        plain, secret = decrypt_e2ee_bytes_with_shared_secret(
+            body['encrypted_request'],
+            self.encryption_key,
+            'encrypted_request',
+            build_e2ee_v4_request_aad(reply, PATH, MODEL, False),
+        )
+        frame = decode_e2ee_v4_request_frame(plain)
+        assert json.loads(frame.inner_json_bytes) == {
+            'model': MODEL,
+            'input': 'hello',
+            'dimensions': 2,
+            'encoding_format': 'base64',
+        }
+        if self.plaintext_reply:
+            return httpx.Response(200, json=result)
+        result['id'] = 'emb-test'
+        ciphertext = encrypt_e2ee_v4_blob(
+            result,
+            reply,
+            secret,
+            frame.request_nonce,
+            secrets.token_bytes(16),
+            PATH,
+            False,
+            E2EE_V4_FRAME_KIND_RESPONSE,
+            0,
+            True,
+        )
+        response = httpx.Response(
+            200,
+            json={'id': result['id'], 'usage': usage, 'encrypted_response': ciphertext},
+        )
+        text = f'{MODEL}:{hashlib.sha256(request.content).hexdigest()}:{hashlib.sha256(response.content).hexdigest()}'
+        self.signatures[result['id']] = {
+            'text': text,
+            'signature': self.key.sign(text.encode()).signature.hex(),
+            'signing_algo': self.signing_algo,
+            'signing_address': self.address,
+            'signature_kind': self.kind,
+        }
+        return response
+
+
+async def test_embeddings_v4_and_wire_receipt(monkeypatch):
+    gateway = EmbeddingGateway()
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee_version=4) as client:
+        params: EmbeddingCreateParams = {
+            'model': MODEL,
+            'input': 'hello',
+            'dimensions': 2,
+        }
+        result: CreateEmbeddingResponse = await client.embeddings.create(**params)
+        assert result.data[0].embedding == [1.0, -2.0]
+        assert result.usage.total_tokens == 2
+        await client.verify_response(result.id)
+        gateway.plaintext_reply = True
+        with pytest.raises(VerificationError):
+            await client.send(
+                httpx.Request(
+                    'POST',
+                    BASE_URL + 'embeddings',
+                    json={
+                        'model': MODEL,
+                        'input': 'hello',
+                        'dimensions': 2,
+                        'encoding_format': 'base64',
+                    },
+                )
+            )
+        assert len(gateway.completion_requests) == 2
+
+
+async def test_embeddings_without_receipt_id(monkeypatch):
+    gateway = EmbeddingGateway()
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        result = await client.with_options(max_retries=1).embeddings.create(
+            model=MODEL, input=[[1, 2]], encoding_format='base64'
+        )
+        assert result.data[0].embedding == 'AACAPwAAAMA='
+
+
+@pytest.mark.parametrize(
+    ('version', 'mode', 'stream'),
+    [(3, None, False), (4, 'ephemeral', False), (4, None, True)],
+)
+async def test_unsupported_modes_fail_before_preflight(
+    monkeypatch, version, mode, stream
+):
+    gateway = EmbeddingGateway()
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee_version=version, model_key_mode=mode) as client:
+        with pytest.raises(ApiError):
+            await client.send(
+                httpx.Request(
+                    'POST',
+                    BASE_URL + 'embeddings',
+                    json={'model': MODEL, 'input': 'hello', 'stream': stream},
+                )
+            )
+    assert not gateway.gateway_requests

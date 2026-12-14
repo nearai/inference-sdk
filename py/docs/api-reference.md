@@ -2,7 +2,7 @@
 
 `InferenceClient` verifies Gateway and model deployments before sending inference requests.
 
-[Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
+[Chat Completions](#chat-completions) · [Embeddings](#embeddings) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
 ## Client setup
 
@@ -32,6 +32,18 @@ await client.verify_response(completion.id)
 Chat supports OpenAI messages, streaming, and optional E2EE to a
 verified model key. With `stream=True`, take the ID from a completion chunk.
 [Chat example](../../examples/example-py/gateway/chat_completions.py)
+
+## Embeddings
+
+`POST /v1/embeddings`
+
+```python
+result = await client.embeddings.create(model=model, input=['hello', 'world'])
+vector = result.data[0].embedding
+```
+
+Embeddings are non-streaming and require a Gateway client. For encryption,
+use E2EE v4 with the default model key. Receipts are optional.
 
 ## Responses
 
@@ -87,7 +99,7 @@ subclass `SystemOneDecision`.
 | `api_key`, `headers` | Bearer credential and additional request headers. |
 | `base_url` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
 | `signing_algo` | `'ed25519'` by default, or `'ecdsa'`. |
-| `e2ee`, `e2ee_version` | Chat E2EE is off by default. When enabled, v4 encrypts the full payload. Set `e2ee_version=3` to use v3 field encryption. |
+| `e2ee`, `e2ee_version` | Chat and Embeddings E2EE is off by default. When enabled, v4 encrypts the full payload. Set `e2ee_version=3` to use v3 field encryption for Chat only. |
 | `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `False` and requires Ed25519. |
 | `attestation_cache_time_to_live_ms` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |
 | `response_cache_time_to_live_ms` | How long a completed response can be verified. Defaults to one hour. Set to `0` to disable retention. |

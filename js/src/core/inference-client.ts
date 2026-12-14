@@ -20,6 +20,7 @@ import type {
   InferenceClientCommonOptions,
   InferenceClientOptions,
   InferenceEncryptionOptions,
+  InferenceEmbeddings,
   InferenceMessages,
   InferenceResponses,
   NodeInferenceClientOptions,
@@ -67,7 +68,7 @@ import {
 import {
   decodeChatRequest,
   isServerSentEventResponse,
-  prepareDecodedChatRequest,
+  prepareDecodedRequest,
   removeE2eeHeaders,
   removeTransformedBodyHeaders,
 } from './e2ee-request';
@@ -131,7 +132,7 @@ type CachedVerification<VerificationResult, AttestationResult> = {
   readonly session: InferenceSession<VerificationResult, AttestationResult>;
 };
 
-type CompletionProtocol = 'chat' | 'responses' | 'messages';
+type CompletionProtocol = 'chat' | 'embeddings' | 'responses' | 'messages';
 
 type ResponseRecord<VerificationResult> = {
   captured?: VerifyCapturedResponseParams<VerificationResult>;
@@ -381,7 +382,7 @@ export abstract class VerifiedInferenceClientBase<
   }
 
   /**
-   * Send one verified Chat Completions, Responses, Messages, or System One request.
+   * Send one verified Chat Completions, Embeddings, Responses, Messages, or System One request.
    * Only POST requests to the configured creation endpoints are accepted.
    */
   readonly fetch = async (
@@ -422,10 +423,19 @@ export abstract class VerifiedInferenceClientBase<
           requestBody,
           responseBody,
           session: completion.session,
-          gatewayOnly: completion.protocol !== 'chat',
+          gatewayOnly:
+            completion.protocol === 'responses' ||
+            completion.protocol === 'messages',
         },
         generation,
       );
+    if (
+      completion.protocol === 'embeddings' &&
+      isServerSentEventResponse(completion.response)
+    ) {
+      await completion.response.body?.cancel();
+      throw invalidEmbeddingResponse();
+    }
     const decryptJson = completion.decryptJsonResponse;
     if (!decryptJson) {
       return captureCompletionResponse(
@@ -439,13 +449,13 @@ export abstract class VerifiedInferenceClientBase<
     const decrypted = await decryptJson(
       new Response(wire, completion.response),
     );
-    let id: string;
+    let id: string | undefined;
     try {
-      id = parseCompletionId(await decrypted.clone().json());
+      id = receiptId(await decrypted.clone().json(), completion.protocol);
     } catch (cause) {
-      throw invalidCompletionId(cause);
+      throw isApiError(cause) ? cause : invalidCompletionId(cause);
     }
-    register(id, Promise.resolve(wire));
+    if (id !== undefined) register(id, Promise.resolve(wire));
     return decrypted;
   };
 
@@ -562,7 +572,7 @@ export abstract class VerifiedInferenceClientBase<
     }
     const prepared =
       this.e2eeEnabled && session.modelKey !== undefined
-        ? prepareDecodedChatRequest(
+        ? prepareDecodedRequest(
             {
               request: new Request(parsed.request, {
                 headers: this.createCompletionHeaders(parsed.request.headers),
@@ -574,6 +584,9 @@ export abstract class VerifiedInferenceClientBase<
                 : { keyMode: this.modelKeyMode }),
             },
             parsed.decoded,
+            parsed.protocol === 'embeddings'
+              ? '/v1/embeddings'
+              : '/v1/chat/completions',
           )
         : {
             request: this.preparePlaintextRequest({
@@ -766,6 +779,13 @@ export abstract class VerifiedInferenceClientBase<
       { request },
       this.e2eeEnabled && this.e2eeVersion === 4,
     );
+    if (protocol === 'embeddings' && decoded.body.stream === true) {
+      throw invalidInput({
+        field: 'stream',
+        reason: 'unsupported_value',
+        expected: 'non-streaming embeddings',
+      });
+    }
     return { decoded, request, protocol };
   }
 
@@ -773,6 +793,8 @@ export abstract class VerifiedInferenceClientBase<
     const url = new URL(request.url);
     const baseUrl = new URL(this.baseUrl);
     const chatPath = new URL('chat/completions', this.baseUrl).pathname;
+    const embeddings =
+      url.pathname === new URL('embeddings', this.baseUrl).pathname;
     const responses =
       url.pathname === new URL('responses', this.baseUrl).pathname;
     const messages =
@@ -781,7 +803,10 @@ export abstract class VerifiedInferenceClientBase<
       request.method !== 'POST' ||
       url.origin !== baseUrl.origin ||
       (url.pathname !== chatPath &&
-        !((responses || messages) && this.supportsGatewayEndpoints))
+        !(
+          (embeddings || responses || messages) &&
+          this.supportsGatewayEndpoints
+        ))
     ) {
       throw invalidInput({
         field: 'request',
@@ -789,6 +814,19 @@ export abstract class VerifiedInferenceClientBase<
         expected: 'a POST to a supported inference creation endpoint',
         actual: `${request.method} ${url.pathname}`,
       });
+    }
+    if (embeddings) {
+      if (
+        this.e2eeEnabled &&
+        (this.e2eeVersion !== 4 || this.modelKeyMode !== undefined)
+      ) {
+        throw invalidInput({
+          field: 'e2ee',
+          reason: 'unsupported_value',
+          expected: 'E2EE v4 with the default model key for embeddings',
+        });
+      }
+      return 'embeddings';
     }
     if ((responses || messages) && this.e2eeEnabled) {
       throw invalidInput({
@@ -842,6 +880,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
 > {
   private readonly gatewayOptions: NodeInferenceClientOptions;
   protected override readonly supportsGatewayEndpoints = true;
+  readonly embeddings: InferenceEmbeddings;
   readonly responses: InferenceResponses;
   readonly messages: InferenceMessages;
 
@@ -905,6 +944,12 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   protected constructor(options: NodeInferenceClientOptions) {
     super(options);
     this.gatewayOptions = options;
+    this.embeddings = createOnly(
+      this.openai.embeddings,
+      this.openai,
+      this.maxRetries,
+      'embeddings',
+    );
     this.responses = createOnly(
       this.openai.responses,
       this.openai,
@@ -1260,6 +1305,12 @@ function createOnly(
   path: string,
 ): InferenceChatCompletions;
 function createOnly(
+  resource: openai.OpenAI.Embeddings,
+  client: openai.OpenAI,
+  maxRetries: number,
+  path: string,
+): InferenceEmbeddings;
+function createOnly(
   resource: openai.OpenAI.Responses,
   client: openai.OpenAI,
   maxRetries: number,
@@ -1501,13 +1552,13 @@ function captureCompletionResponse(
         if (id === undefined || (protocol === 'messages' && !terminal))
           throw invalidCompletionId();
       } else {
-        let jsonId: string;
+        let jsonId: string | undefined;
         try {
-          jsonId = parseCompletionId(JSON.parse(decoder.decode(bytes)));
+          jsonId = receiptId(JSON.parse(decoder.decode(bytes)), protocol);
         } catch (cause) {
-          throw invalidCompletionId(cause);
+          throw isApiError(cause) ? cause : invalidCompletionId(cause);
         }
-        register(jsonId, responseBody);
+        if (jsonId !== undefined) register(jsonId, responseBody);
       }
       resolveBody(bytes);
       if (terminal) controller.enqueue(terminal);
@@ -1587,6 +1638,34 @@ function observeReceiptEvent(
       event.type === 'response.incomplete' ||
       event.type === 'response.failed');
   return { id, terminal };
+}
+
+function invalidEmbeddingResponse(): ApiError {
+  return new ApiError({
+    code: 'api.invalid_response',
+    details: {
+      path: 'embeddings',
+      expected: 'a JSON embedding list with an optional non-empty ID',
+      actual: 'invalid response',
+    },
+  });
+}
+
+function receiptId(
+  value: unknown,
+  protocol: CompletionProtocol,
+): string | undefined {
+  if (protocol !== 'embeddings') return parseCompletionId(value);
+  // OpenAI embedding lists can omit the receipt ID.
+  const parsed = v.safeParse(
+    v.object({
+      data: v.custom<unknown[]>(Array.isArray),
+      id: v.optional(v.pipe(v.string(), v.minLength(1))),
+    }),
+    value,
+  );
+  if (!parsed.success) throw invalidEmbeddingResponse();
+  return parsed.output.id;
 }
 
 function parseCompletionId(value: unknown): string {
