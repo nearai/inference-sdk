@@ -70,8 +70,6 @@ Creates an Anthropic Message with a Gateway receipt. The body takes `model`,
 `POST /v1/systemone`
 
 ```rust
-use nearai_inference_sdk::{SystemOneAnswer, SystemOneParams, SystemOneQuestion};
-
 let request = SystemOneParams {
     model, state: "I was charged twice.".into(), assets: None,
     questions: [("team".into(), SystemOneQuestion::Choice {
