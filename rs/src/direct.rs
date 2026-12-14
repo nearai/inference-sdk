@@ -1,5 +1,4 @@
 //! Experimental direct endpoints. TLS report fetching remains disabled until fleet coverage exists.
-use crate::openai::{ChatCompletionsStream, CreateChatCompletionParams};
 use crate::*;
 use crate::{
     errors::protocol,

@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { typesafe } from '@nearai/inference-sdk';
+import { type SystemOneParams, typesafe } from '@nearai/inference-sdk';
 import { InferenceClient } from '@nearai/inference-sdk/node';
 
 async function main(): Promise<void> {
@@ -27,7 +27,7 @@ async function main(): Promise<void> {
     e2ee: false,
     ohttp: false,
   });
-  let request: typesafe.SystemOneParams = {
+  let request: SystemOneParams = {
     model,
     state: {
       message: 'I was charged twice for my subscription. Please help.',

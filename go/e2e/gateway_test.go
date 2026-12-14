@@ -89,7 +89,7 @@ func TestSelectedModels(t *testing.T) {
 
 func chatCompletionID(t *testing.T, ctx context.Context, client *nearai.InferenceClient, model string, streaming bool) string {
 	t.Helper()
-	request := openai.ChatCompletionsNewParams{
+	request := nearai.ChatCompletionsNewParams{
 		Model:               model,
 		MaxCompletionTokens: openai.Int(1024),
 		Messages:            []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Reply with the single word OK.")},

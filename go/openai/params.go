@@ -36,11 +36,6 @@ func TextContentPart(text string) ChatCompletionContentPartUnionParam {
 	return upstream.TextContentPart(text)
 }
 
-// TextInput constructs a string input for Responses.
-func TextInput(text string) ResponseNewParamsInputUnion {
-	return ResponseNewParamsInputUnion{OfString: upstream.String(text)}
-}
-
 func String(value string) Opt[string]  { return upstream.String(value) }
 func Int(value int64) Opt[int64]       { return upstream.Int(value) }
 func Bool(value bool) Opt[bool]        { return upstream.Bool(value) }

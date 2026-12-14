@@ -28,7 +28,7 @@ func run() error {
 	defer inference.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	request := ant.MessagesNewParams{
+	request := nearai.MessagesNewParams{
 		Model:     ant.Model(c.Model),
 		MaxTokens: 128,
 		Messages: []ant.MessageParam{
@@ -52,7 +52,7 @@ func run() error {
 
 	stream := inference.Messages.NewStreaming(ctx, request)
 	defer stream.Close()
-	accumulated := ant.Message{}
+	accumulated := nearai.Message{}
 	// Display deltas as they arrive; verify the receipt after stream completion.
 	for stream.Next() {
 		event := stream.Current()

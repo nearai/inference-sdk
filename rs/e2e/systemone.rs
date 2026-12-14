@@ -1,8 +1,6 @@
-use nearai_inference_sdk::typesafe::{
-    SystemOneAnswer, SystemOneContent, SystemOneParams, SystemOneQuestion,
-};
 use nearai_inference_sdk::{
-    CompletionSignatureKind, InferenceClient, InferenceClientOptions, SigningAlgo,
+    CompletionSignatureKind, InferenceClient, InferenceClientOptions, SigningAlgo, SystemOneAnswer,
+    SystemOneContent, SystemOneParams, SystemOneQuestion,
 };
 use serde_json::json;
 use std::{error::Error, time::Duration};

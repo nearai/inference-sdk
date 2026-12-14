@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { InferenceClient as GenericInferenceClient } from '../dist/index.js';
-import { InferenceClient, type typesafe } from '../dist/node.js';
+import {
+  InferenceClient,
+  type SystemOneDecision,
+  type SystemOneParams,
+} from '../dist/node.js';
 import { requiredEnv, retryReceipt, selectedModels } from './helpers.ts';
 
 const BASE_URL = `${requiredEnv('NEARAI_BASE_URL').replace(/\/+$/, '')}/`;
@@ -30,7 +34,7 @@ const REQUEST = {
       criteria: ['Routine', 'Needs prompt attention', 'Critical'],
     },
   },
-} satisfies typesafe.SystemOneRequest;
+} satisfies SystemOneParams;
 
 for (const signingAlgo of ['ed25519', 'ecdsa'] as const) {
   test(`Node client verifies Jev decisions with ${signingAlgo}`, {
@@ -75,7 +79,7 @@ test('Generic client verifies Jev decisions without peer TLS binding', {
 });
 
 function assertAnswers(
-  response: typesafe.SystemOneDecision<typeof REQUEST.questions>,
+  response: SystemOneDecision<typeof REQUEST.questions>,
 ): void {
   // The provider may return a dated revision instead of the catalog alias.
   assert.ok(response.model);

@@ -15,8 +15,6 @@ import (
 
 	anthropic "github.com/anthropics/anthropic-sdk-go/v2"
 	antoption "github.com/anthropics/anthropic-sdk-go/v2/option"
-	"github.com/nearai/inference-sdk/go/ant"
-	"github.com/nearai/inference-sdk/go/openai"
 	upstream "github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 )
@@ -90,16 +88,16 @@ func TestInferenceRetrySendCount(t *testing.T) {
 				case "responses":
 					opts = append(opts, option.WithRequestBody("application/json", fixtureJSON(t, responseInput(route.Stream))))
 					if route.Stream {
-						err = streamStartError(t, client.Responses.NewStreaming(ctx, openai.ResponsesNewParams{}, opts...))
+						err = streamStartError(t, client.Responses.NewStreaming(ctx, ResponsesNewParams{}, opts...))
 					} else {
-						_, err = client.Responses.New(ctx, openai.ResponsesNewParams{}, opts...)
+						_, err = client.Responses.New(ctx, ResponsesNewParams{}, opts...)
 					}
 				case "messages":
 					antOpts = append(antOpts, antoption.WithRequestBody("application/json", fixtureJSON(t, messageInput(route.Stream))))
 					if route.Stream {
-						err = streamStartError(t, client.Messages.NewStreaming(ctx, ant.MessagesNewParams{}, antOpts...))
+						err = streamStartError(t, client.Messages.NewStreaming(ctx, MessagesNewParams{}, antOpts...))
 					} else {
-						_, err = client.Messages.New(ctx, ant.MessagesNewParams{}, antOpts...)
+						_, err = client.Messages.New(ctx, MessagesNewParams{}, antOpts...)
 					}
 				case "systemone":
 					if tc.Request != nil {

@@ -14,10 +14,10 @@ from nearai_inference_sdk import (
     GatewayVerificationOptions,
     ModelAttestationVerifiers,
     ModelVerificationOptions,
+    SystemOneDecision,
     VerificationError,
     typesafe,
 )
-from nearai_inference_sdk.types.systemone import SystemOneDecision
 
 from .support.gateway import MESSAGES, MODEL
 from .support.systemone import (

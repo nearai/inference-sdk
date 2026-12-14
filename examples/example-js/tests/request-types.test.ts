@@ -2,13 +2,21 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   ant,
+  type ChatCompletionsCreateParams,
   type InferenceClient,
+  type MessagesCreateParams,
   openai,
+  type ResponsesCreateParams,
+  type SystemOneParams,
   typesafe,
 } from '@nearai/inference-sdk';
 
-// @ts-expect-error System One request types are exported through typesafe.
-export type FormerRootRequest = import('@nearai/inference-sdk').SystemOneParams;
+// @ts-expect-error SDK aliases are only exported at the package root.
+export type MisplacedChatParams = openai.ChatCompletionsCreateParams;
+// @ts-expect-error SDK aliases are only exported at the package root.
+export type MisplacedMessageParams = ant.MessagesCreateParams;
+// @ts-expect-error SDK aliases are only exported at the package root.
+export type MisplacedSystemOneParams = typesafe.SystemOneParams;
 
 test('provider namespaces expose the official package exports', async () => {
   const providers = [
@@ -30,7 +38,7 @@ test('provider parameters fit the public inference methods', () => {
       model: 'model',
       messages: [],
       tools: [{ type: 'function', function: fn }],
-    } satisfies openai.ChatCompletionsCreateParams;
+    } satisfies ChatCompletionsCreateParams;
   const tool: openai.responses.FunctionTool = {
     type: 'function',
     name: 'lookup',
@@ -40,7 +48,7 @@ test('provider parameters fit the public inference methods', () => {
   const response: Parameters<InferenceClient['responses']['create']>[0] = {
     model: 'model',
     tools: [tool],
-  } satisfies openai.ResponsesCreateParams;
+  } satisfies ResponsesCreateParams;
   const anthropicTool: ant.Tool = {
     name: 'lookup',
     input_schema: { type: 'object' },
@@ -50,14 +58,14 @@ test('provider parameters fit the public inference methods', () => {
     messages: [],
     max_tokens: 1,
     tools: [anthropicTool],
-  } satisfies ant.MessagesCreateParams;
+  } satisfies MessagesCreateParams;
   const asset = new typesafe.Image(new Uint8Array([1]));
   const decision: Parameters<InferenceClient['systemOne']>[0] = {
     model: 'model',
     state: '<photo>',
     assets: { '<photo>': asset },
     questions: { visible: typesafe.noul('Is it visible?') },
-  } satisfies typesafe.SystemOneParams;
+  } satisfies SystemOneParams;
   assert.equal(chat.tools?.length, 1);
   assert.equal(response.tools?.[0], tool);
   assert.equal(message.tools?.[0], anthropicTool);

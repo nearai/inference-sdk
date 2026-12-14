@@ -4,8 +4,7 @@ import asyncio
 import os
 from pathlib import Path
 
-from nearai_inference_sdk import InferenceClient, typesafe
-from nearai_inference_sdk.types.systemone import SystemOneParams
+from nearai_inference_sdk import InferenceClient, SystemOneParams, typesafe
 
 
 async def main() -> None:

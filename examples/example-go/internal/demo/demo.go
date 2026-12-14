@@ -504,7 +504,7 @@ type chatConnection interface {
 
 func runChat(ctx context.Context, c Config, direct, official bool, client chatConnection, completions nearai.ChatCompletionsService) error {
 	const prompt = "Reply with the word ok."
-	var params openai.ChatCompletionsNewParams
+	var params nearai.ChatCompletionsNewParams
 	if official {
 		ai := openaisdk.NewClient(
 			option.WithAPIKey(c.Key),
@@ -518,7 +518,7 @@ func runChat(ctx context.Context, c Config, direct, official bool, client chatCo
 			Messages: []openaisdk.ChatCompletionMessageParamUnion{openaisdk.UserMessage(prompt)},
 		}
 	} else {
-		params = openai.ChatCompletionsNewParams{
+		params = nearai.ChatCompletionsNewParams{
 			Model: c.Model, MaxCompletionTokens: openai.Int(1024),
 			Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage(prompt)},
 		}

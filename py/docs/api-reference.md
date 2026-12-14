@@ -17,9 +17,17 @@ receipt verification. Use `client.http_client` for
 external SDKs that accept HTTPX, or `client.httpx2_client` for HTTPX2. Install
 `httpx2` to use that adapter. `await client.send(request)` accepts an `httpx.Request`.
 
-Import provider types and clients with `from nearai_inference_sdk import ant, openai, typesafe`.
-Stream aliases live in `nearai_inference_sdk.types.inference_client`.
-`SystemOneParams` and `SystemOneDecision` live in `nearai_inference_sdk.types.systemone`.
+Import request, response and stream aliases from the package root.
+Use `openai`, `ant` and `typesafe` for official SDK exports, including nested types.
+
+```python
+from nearai_inference_sdk import ChatCompletionsCreateParams, openai
+
+messages: list[openai.types.chat.ChatCompletionMessageParam] = [
+    {'role': 'user', 'content': 'Hello'}
+]
+params: ChatCompletionsCreateParams = {'model': model, 'messages': messages}
+```
 
 ## Chat Completions
 

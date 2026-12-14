@@ -17,7 +17,7 @@ export type SystemOneImageAsset = {
   readonly data_base64: string;
 };
 
-/** @deprecated Use typesafe.SystemOneQuestion. */
+/** @deprecated Use typesafe.Question. */
 export type SystemOneQuestion<
   Choices extends Readonly<
     Record<keyof Choices, SystemOneContent | null>
@@ -77,17 +77,17 @@ export type SystemOneRequest<
   readonly assets?: Readonly<Record<string, SystemOneImageAsset>>;
 };
 
-/** @deprecated Use typesafe.SystemOneResponse. */
+/** @deprecated Use typesafe.SystemOneResult. */
 export type SystemOneResponse = v.InferOutput<typeof SystemOneResponseSchema>;
-/** @deprecated Use typesafe.SystemOneAnswer. */
+/** @deprecated Use typesafe.ResultFor. */
 export type SystemOneAnswer = SystemOneResponse['answers'][string];
-/** @deprecated Use typesafe.SystemOneBoxCoordinates. */
+/** @deprecated Use typesafe.BoxCoordinates. */
 export type SystemOneBoxCoordinates = Extract<
   SystemOneAnswer,
   { type: 'box' }
 >['box'];
 
-/** @deprecated Use typesafe.SystemOneRequestOptions. */
+/** @deprecated Use typesafe.RequestOptions. */
 export type SystemOneRequestOptions = {
   readonly maxRetries?: number;
   readonly headers?: HeadersInit;

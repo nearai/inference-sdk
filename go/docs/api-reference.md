@@ -6,12 +6,14 @@
 
 ## Client setup
 
+Use the root package for request, response and stream types. The `openai` and
+`ant` subpackages expose the official field types used by those requests.
+
 ```go
 import (
     nearai "github.com/nearai/inference-sdk/go"
     "github.com/nearai/inference-sdk/go/openai"
     "github.com/nearai/inference-sdk/go/ant"
-    "github.com/nearai/inference-sdk/go/typesafe"
 )
 ```
 
@@ -28,15 +30,15 @@ defer client.Close()
 Use `client.HTTPClient()` as the transport for an external SDK.
 `client.BaseURL()` returns the configured API root. Close streamed response bodies when finished.
 
-`NewStreaming` returns `openai.ChatCompletionsStream`, `openai.ResponsesStream`,
-or `ant.MessagesStream` according to the endpoint.
+`NewStreaming` returns `nearai.ChatCompletionsStream`, `nearai.ResponsesStream`,
+or `nearai.MessagesStream` according to the endpoint.
 
 ## Chat Completions
 
 `POST /v1/chat/completions`
 
 ```go
-params := openai.ChatCompletionsNewParams{
+params := nearai.ChatCompletionsNewParams{
     Model: model, Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Hello")},
 }
 result, err := client.Chat.Completions.New(ctx, params)
@@ -51,7 +53,7 @@ completion chunk. [Chat example](../../examples/example-go/gateway/chat-completi
 `POST /v1/responses`
 
 ```go
-params := openai.ResponsesNewParams{Model: model, Input: openai.TextInput("Hello")}
+params := nearai.ResponsesNewParams{Model: model, Input: nearai.TextInput("Hello")}
 result, err := client.Responses.New(ctx, params)
 ```
 
@@ -65,7 +67,7 @@ Creates a stateless OpenAI Response with a Gateway receipt. Send `model` and
 `POST /v1/messages`
 
 ```go
-params := ant.MessagesNewParams{
+params := nearai.MessagesNewParams{
     Model: model, MaxTokens: 128,
     Messages: []ant.MessageParam{ant.NewUserMessage(ant.NewTextBlock("Hello"))},
 }
@@ -82,17 +84,17 @@ and `max_tokens`, then verify the returned message `id`. For streaming, call `Me
 `POST /v1/systemone`
 
 ```go
-request := typesafe.SystemOneParams{
+request := nearai.SystemOneParams{
     Model: model, State: "I was charged twice.",
-    Questions: typesafe.SystemOneQuestions{"team": typesafe.SystemOneChoiceQuestion{
+    Questions: nearai.SystemOneQuestions{"team": nearai.SystemOneChoiceQuestion{
         Instructions: "Which team should handle this?",
-        Criteria: map[string]typesafe.SystemOneContent{"billing": nil, "support": nil},
+        Criteria: map[string]nearai.SystemOneContent{"billing": nil, "support": nil},
     }},
 }
 result, err := client.SystemOne(ctx, request)
 if err != nil { return err }
 if _, err := client.VerifyResponse(ctx, result.DecisionID); err != nil { return err }
-if team, ok := result.Answers["team"].(typesafe.SystemOneChoiceAnswer); ok {
+if team, ok := result.Answers["team"].(nearai.SystemOneChoiceAnswer); ok {
     fmt.Println(team.Choice)
 }
 ```
@@ -100,7 +102,7 @@ if team, ok := result.Answers["team"].(typesafe.SystemOneChoiceAnswer); ok {
 System One uses nonstreaming JSON with E2EE and OHTTP disabled. Each named
 `noul`, `choice`, `score`, or `box` question requires instructions (a string,
 object or array). Use `Assets` for images and `SystemOneWithHeaders` for per-call headers.
-[Request and answer types](../typesafe/params.go) · [System One example](../../examples/example-go/gateway/systemone/main.go)
+[Request and answer types](../systemone_types.go) · [System One example](../../examples/example-go/gateway/systemone/main.go)
 
 The package root also exports the legacy System One type names.
 
