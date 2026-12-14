@@ -241,6 +241,9 @@ func (c *InferenceClient) VerifyWithOptions(ctx context.Context, model string, o
 }
 
 func (c *inferenceClient) getSession(ctx context.Context, model string) (*session, error) {
+	if c.retryCount(ctx) < 0 {
+		return nil, detail("api.invalid_input", "field", "MaxRetries")
+	}
 	return c.getSessionWithOptions(ctx, model, VerifyOptions{})
 }
 

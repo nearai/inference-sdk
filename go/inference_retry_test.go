@@ -48,6 +48,18 @@ func loadRetryCases(t *testing.T) inferenceRetryCases {
 	return cases
 }
 
+func TestSystemOneRejectsNegativeRetriesBeforePreflight(t *testing.T) {
+	client, _ := fakeClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request to %s", r.URL.Path)
+		w.WriteHeader(http.StatusBadRequest)
+	}), nil)
+	ctx := WithMaxRetries(t.Context(), -1)
+	_, current := client.SystemOne(ctx, systemOneRequest())
+	_, legacy := client.CreateSystemOne(ctx, systemOneRequest())
+	requireCode(t, current, "api.invalid_input")
+	requireCode(t, legacy, "api.invalid_input")
+}
+
 func TestInferenceRetrySendCount(t *testing.T) {
 	cases := loadRetryCases(t)
 	for _, route := range cases.Routes {
