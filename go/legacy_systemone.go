@@ -33,24 +33,21 @@ type SystemOneBoxCoordinates struct {
 }
 
 func (b *SystemOneBoxCoordinates) UnmarshalJSON(body []byte) error {
-	// Missing/null coordinates are not zero-valued edges.
-	var coordinates struct {
-		Top, Bottom, Left, Right *float64
-	}
-	if err := json.Unmarshal(body, &coordinates); err != nil {
-		return err
-	}
-	if coordinates.Top == nil || coordinates.Bottom == nil || coordinates.Left == nil || coordinates.Right == nil {
-		return errors.New("System One box requires top, bottom, left, and right numbers")
-	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &fields); err != nil {
 		return err
 	}
-	*b = SystemOneBoxCoordinates{
-		Top: *coordinates.Top, Bottom: *coordinates.Bottom, Left: *coordinates.Left, Right: *coordinates.Right,
-		Extra: systemOneExtras(fields, "top", "bottom", "left", "right"),
+	var box SystemOneBoxCoordinates
+	for name, target := range map[string]*float64{
+		"top": &box.Top, "bottom": &box.Bottom, "left": &box.Left, "right": &box.Right,
+	} {
+		value := fields[name]
+		if string(value) == "null" || json.Unmarshal(value, target) != nil {
+			return errors.New("System One box requires top, bottom, left, and right numbers")
+		}
 	}
+	box.Extra = systemOneExtras(fields, "top", "bottom", "left", "right")
+	*b = box
 	return nil
 }
 
@@ -143,25 +140,37 @@ func decodeLegacySystemOneResponse(body []byte, _ map[string]any) (SystemOneResp
 	invalid := func() (SystemOneResponse, error) {
 		return SystemOneResponse{}, detail("api.invalid_response", "resource", "systemone")
 	}
-	if !utf8.Valid(body) || json.Unmarshal(body, &response) != nil || response.Model == "" || response.Answers == nil {
+	var raw map[string]json.RawMessage
+	if !utf8.Valid(body) || json.Unmarshal(body, &raw) != nil {
 		return invalid()
 	}
-	var raw map[string]json.RawMessage
-	if json.Unmarshal(body, &raw) != nil {
+	if id, ok := raw["id"]; ok && json.Unmarshal(id, &response.ID) != nil {
+		return invalid()
+	}
+	if json.Unmarshal(raw["model"], &response.Model) != nil || response.Model == "" {
 		return invalid()
 	}
 	var usage map[string]json.RawMessage
-	if json.Unmarshal(raw["usage"], &usage) != nil || usage["input_tokens"] == nil || usage["output_tokens"] == nil || bytes.Equal(bytes.TrimSpace(usage["input_tokens"]), []byte("null")) || bytes.Equal(bytes.TrimSpace(usage["output_tokens"]), []byte("null")) {
+	var input, output *uint64
+	if json.Unmarshal(raw["usage"], &usage) != nil ||
+		json.Unmarshal(usage["input_tokens"], &input) != nil || input == nil ||
+		json.Unmarshal(usage["output_tokens"], &output) != nil || output == nil {
 		return invalid()
 	}
+	response.Usage.InputTokens, response.Usage.OutputTokens = *input, *output
 	var answers map[string]json.RawMessage
-	if json.Unmarshal(raw["answers"], &answers) != nil {
+	if json.Unmarshal(raw["answers"], &answers) != nil || answers == nil {
 		return invalid()
 	}
+	response.Answers = make(map[string]SystemOneAnswer, len(answers))
 	response.Extra = systemOneExtras(raw, "id", "model", "answers", "usage")
 	response.Usage.Extra = systemOneExtras(usage, "input_tokens", "output_tokens")
 	probability := func(p *float64) bool { return p != nil && !math.IsNaN(*p) && !math.IsInf(*p, 0) && *p >= 0 && *p <= 1 }
-	for key, answer := range response.Answers {
+	for key, value := range answers {
+		var answer SystemOneAnswer
+		if json.Unmarshal(value, &answer) != nil {
+			return invalid()
+		}
 		switch answer.Type {
 		case "noul":
 			if !probability(answer.Noul) {
@@ -177,7 +186,7 @@ func decodeLegacySystemOneResponse(body []byte, _ map[string]any) (SystemOneResp
 			}
 			// Decode values as pointers as well: JSON null must not become zero.
 			var fields map[string]json.RawMessage
-			_ = json.Unmarshal(answers[key], &fields)
+			_ = json.Unmarshal(value, &fields)
 			var values map[string]*float64
 			_ = json.Unmarshal(fields["probabilities"], &values)
 			for _, value := range values {
@@ -203,6 +212,7 @@ func decodeLegacySystemOneResponse(body []byte, _ map[string]any) (SystemOneResp
 		default:
 			return invalid()
 		}
+		response.Answers[key] = answer
 	}
 	return response, nil
 }

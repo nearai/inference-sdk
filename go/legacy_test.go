@@ -45,6 +45,31 @@ func TestLegacySystemOneKeepsBodyID(t *testing.T) {
 	}
 }
 
+func TestLegacySystemOneExactFieldNames(t *testing.T) {
+	for _, extraFirst := range []bool{false, true} {
+		pair := func(known, extra string) string {
+			if extraFirst {
+				return extra + "," + known
+			}
+			return known + "," + extra
+		}
+		body := `{` + pair(`"id":"body"`, `"ID":"extra"`) + `,"model":"model",
+			"usage":{` + pair(`"input_tokens":1`, `"INPUT_TOKENS":2`) + `,"output_tokens":3},
+			"answers":{"q":{"type":"box","box":{` + pair(`"top":0.1`, `"TOP":0.2`) + `,
+				"bottom":0.9,"left":0,"right":1}}}}`
+		data, err := decodeLegacySystemOneResponse([]byte(body), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		box := data.Answers["q"].Box
+		if data.ID == nil || *data.ID != "body" || string(data.Extra["ID"]) != `"extra"` ||
+			data.Usage.InputTokens != 1 || string(data.Usage.Extra["INPUT_TOKENS"]) != "2" ||
+			box == nil || box.Top != 0.1 || string(box.Extra["TOP"]) != "0.2" {
+			t.Errorf("case collision with extraFirst=%t: %+v", extraFirst, data)
+		}
+	}
+}
+
 func TestLegacyJSONMethodsRejectStreaming(t *testing.T) {
 	c, _ := fakeClient(t, newFakeCloud(t), nil)
 	for _, send := range []func(context.Context, any) (json.RawMessage, error){c.CreateResponse, c.CreateMessage} {
