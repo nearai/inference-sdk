@@ -179,7 +179,6 @@ export type {
 } from './utils/errors';
 
 export type {
-  ResultFor,
   SystemOneDecision,
   SystemOneParams,
 } from './types/systemone';

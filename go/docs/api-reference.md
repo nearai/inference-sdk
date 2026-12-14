@@ -6,14 +6,16 @@
 
 ## Client setup
 
-Use the root package for request, response and stream types. The `openai` and
-`ant` subpackages expose the official field types used by those requests.
+Use the root package for request, response and stream types. Use `openai` and
+`ant` for official request, response and stream event fields. Their `shared/constant`
+subpackages expose discriminator types. Use `typesafe` for nested System One types.
 
 ```go
 import (
     nearai "github.com/nearai/inference-sdk/go"
-    "github.com/nearai/inference-sdk/go/openai"
     "github.com/nearai/inference-sdk/go/ant"
+    "github.com/nearai/inference-sdk/go/openai"
+    "github.com/nearai/inference-sdk/go/typesafe"
 )
 ```
 
@@ -86,15 +88,15 @@ and `max_tokens`, then verify the returned message `id`. For streaming, call `Me
 ```go
 request := nearai.SystemOneParams{
     Model: model, State: "I was charged twice.",
-    Questions: nearai.SystemOneQuestions{"team": nearai.SystemOneChoiceQuestion{
+    Questions: typesafe.SystemOneQuestions{"team": typesafe.SystemOneChoiceQuestion{
         Instructions: "Which team should handle this?",
-        Criteria: map[string]nearai.SystemOneContent{"billing": nil, "support": nil},
+        Criteria: map[string]typesafe.SystemOneContent{"billing": nil, "support": nil},
     }},
 }
 result, err := client.SystemOne(ctx, request)
 if err != nil { return err }
 if _, err := client.VerifyResponse(ctx, result.DecisionID); err != nil { return err }
-if team, ok := result.Answers["team"].(nearai.SystemOneChoiceAnswer); ok {
+if team, ok := result.Answers["team"].(typesafe.SystemOneChoiceAnswer); ok {
     fmt.Println(team.Choice)
 }
 ```
@@ -102,7 +104,7 @@ if team, ok := result.Answers["team"].(nearai.SystemOneChoiceAnswer); ok {
 System One uses nonstreaming JSON with E2EE and OHTTP disabled. Each named
 `noul`, `choice`, `score`, or `box` question requires instructions (a string,
 object or array). Use `Assets` for images and `SystemOneWithHeaders` for per-call headers.
-[Request and answer types](../systemone_types.go) · [System One example](../../examples/example-go/gateway/systemone/main.go)
+[Request and decision types](../systemone_types.go) · [Question and answer types](../typesafe/types.go) · [System One example](../../examples/example-go/gateway/systemone/main.go)
 
 The package root also exports the legacy System One type names.
 

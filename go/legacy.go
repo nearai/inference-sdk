@@ -6,7 +6,30 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+
+	"github.com/nearai/inference-sdk/go/typesafe"
 )
+
+// Deprecated: Use [typesafe.SystemOneContent] instead.
+type SystemOneContent = typesafe.SystemOneContent
+
+// Deprecated: Use [typesafe.SystemOneQuestion] instead.
+type SystemOneQuestion = typesafe.SystemOneQuestion
+
+// Deprecated: Use [typesafe.SystemOneImageAsset] instead.
+type SystemOneImageAsset = typesafe.SystemOneImageAsset
+
+// Deprecated: Use [typesafe.SystemOneBoxCoordinates] instead.
+type SystemOneBoxCoordinates = typesafe.SystemOneBoxCoordinates
+
+// Deprecated: Use [typesafe.SystemOneAnswer] instead.
+type SystemOneAnswer = typesafe.SystemOneAnswer
+
+// Deprecated: Use [typesafe.SystemOneUsage] instead.
+type SystemOneUsage = typesafe.SystemOneUsage
+
+// Deprecated: Use [typesafe.SystemOneResponse] instead.
+type SystemOneResponse = typesafe.SystemOneResponse
 
 // Deprecated: Use SystemOneParams instead.
 type SystemOneRequest = SystemOneParams
@@ -83,7 +106,7 @@ func (c *inferenceClient) createJSON(ctx context.Context, path string, request a
 //
 // Deprecated: Use SystemOneDecision instead.
 type SystemOneResult struct {
-	Data       SystemOneResponse
+	Data       typesafe.SystemOneResponse
 	DecisionID string
 }
 

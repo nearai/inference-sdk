@@ -1,6 +1,6 @@
 package nearai
 
-//go:generate go run ./scripts/gen-request-aliases.go
+//go:generate go run ./scripts/gen-inference-aliases.go
 
 import (
 	"context"

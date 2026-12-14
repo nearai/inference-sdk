@@ -18,6 +18,10 @@ export type MisplacedMessageParams = ant.MessagesCreateParams;
 // @ts-expect-error SDK aliases are only exported at the package root.
 export type MisplacedSystemOneParams = typesafe.SystemOneParams;
 
+// @ts-expect-error Nested TypeSafe helpers are available through typesafe.
+export type RootResult = import('@nearai/inference-sdk').ResultFor<never>;
+export type Answer = typesafe.ResultFor<typesafe.Question>;
+
 test('provider namespaces expose the official package exports', async () => {
   const providers = [
     [openai, await import('openai')],

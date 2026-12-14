@@ -1,4 +1,4 @@
-// Package openai provides request fields for Chat Completions and Responses.
+// Package openai provides request and response types for Chat Completions and Responses.
 package openai
 
 import (

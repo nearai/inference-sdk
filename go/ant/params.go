@@ -1,4 +1,4 @@
-// Package ant provides request fields for Anthropic Messages.
+// Package ant provides request and response types for Anthropic Messages.
 package ant
 
 import (
