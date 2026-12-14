@@ -1,0 +1,74 @@
+{
+  "chat": [
+    {
+      "id": "plaintext",
+      "signing_algo": "ed25519",
+      "ohttp": false,
+      "e2ee": false,
+      "version": 3
+    },
+    {
+      "id": "e2ee_v3_ed25519",
+      "signing_algo": "ed25519",
+      "ohttp": false,
+      "e2ee": true,
+      "version": 3
+    },
+    {
+      "id": "e2ee_v3_ecdsa",
+      "signing_algo": "ecdsa",
+      "ohttp": false,
+      "e2ee": true,
+      "version": 3
+    },
+    {
+      "id": "e2ee_v3_ed25519_ohttp",
+      "signing_algo": "ed25519",
+      "ohttp": true,
+      "e2ee": true,
+      "version": 3
+    },
+    {
+      "id": "e2ee_v4_ed25519",
+      "signing_algo": "ed25519",
+      "ohttp": false,
+      "e2ee": true,
+      "version": 4
+    },
+    {
+      "id": "e2ee_v4_ecdsa",
+      "signing_algo": "ecdsa",
+      "ohttp": false,
+      "e2ee": true,
+      "version": 4
+    },
+    {
+      "id": "e2ee_v4_ed25519_ohttp",
+      "signing_algo": "ed25519",
+      "ohttp": true,
+      "e2ee": true,
+      "version": 4
+    }
+  ],
+  "receipts": [
+    {
+      "id": "ed25519",
+      "signing_algo": "ed25519",
+      "ohttp": false
+    },
+    {
+      "id": "ecdsa",
+      "signing_algo": "ecdsa",
+      "ohttp": false
+    },
+    {
+      "id": "ed25519_ohttp",
+      "signing_algo": "ed25519",
+      "ohttp": true
+    }
+  ],
+  "systemone": [
+    "ed25519",
+    "ecdsa"
+  ]
+}

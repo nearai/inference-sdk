@@ -1,7 +1,8 @@
+import streamCases from '../../test-fixtures/stream-receipts.json';
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { ApiError, DirectInferenceClient, InferenceClient } from '../src';
+import { DirectInferenceClient, InferenceClient } from '../src';
 import { createEcdsaGateway } from './ecdsa-gateway-fixtures';
 import { tlsFingerprint } from './fixtures';
 import {
@@ -43,7 +44,7 @@ describe('Responses API', () => {
         readFileSync(
           resolve(
             __dirname,
-            './fixtures/responses',
+            '../../test-fixtures/responses',
             streaming ? 'response.sse' : 'response.json',
           ),
         ),
@@ -125,6 +126,11 @@ describe('Responses API', () => {
   ])('verifies exact bytes for $name', async (scenario) => {
     const { streaming, ohttp } = scenario;
     const fixture = responsesGateway({ streaming, tee: !ohttp });
+    const ecdsa =
+      streaming && !ohttp
+        ? createEcdsaGateway({ signatureKind: 'gateway' })
+        : undefined;
+    const requests = ecdsa?.state.requests ?? fixture.requests;
     const endpoint = ohttp
       ? await createOhttpEndpoint({
           fetch: fixture.fetch,
@@ -133,12 +139,22 @@ describe('Responses API', () => {
       : undefined;
     jest
       .spyOn(globalThis, 'fetch')
-      .mockImplementation(endpoint?.fetch ?? fixture.fetch);
+      .mockImplementation(endpoint?.fetch ?? ecdsa?.fetch ?? fixture.fetch);
     const client = new InferenceClient({
       ...inferenceClientOptions(fixture.gateway),
       e2ee: false,
-      ohttp,
-      signingAlgo: 'ed25519',
+      ...(ecdsa
+        ? {
+            ohttp: false,
+            signingAlgo: 'ecdsa',
+            gatewayVerification: {
+              verifiers: { tdxQuote: ecdsa.tdxQuoteVerifier },
+            },
+            modelVerification: {
+              verifiers: { tdxQuote: ecdsa.tdxQuoteVerifier },
+            },
+          }
+        : { ohttp, signingAlgo: 'ed25519' }),
     });
     const input = [
       {
@@ -181,46 +197,25 @@ describe('Responses API', () => {
         arguments: '{"city":"UTF-8 City é € 🌍"}',
       });
     }
-    expect(await fixture.requests[0].json()).toMatchObject({
+    expect(await requests[0].json()).toMatchObject({
       input,
       store: false,
     });
     await expect(client.verifyResponse('resp_fixture')).resolves.toMatchObject({
       id: 'resp_fixture',
       signatureKind: 'gateway',
+      signature: { signer: { signingAlgo: ecdsa ? 'ecdsa' : 'ed25519' } },
     });
     await expect(client.verifyResponse('msg_1')).rejects.toMatchObject({
       failure: { code: 'api.completion_not_found' },
     });
-    expect(fixture.requests).toHaveLength(1);
+    expect(requests).toHaveLength(1);
     if (endpoint)
       expect(
         endpoint.requests.some(
           (request) => new URL(request.url).pathname === '/ohttp',
         ),
       ).toBe(true);
-  });
-
-  test('verifies an ECDSA Gateway receipt', async () => {
-    const gateway = createEcdsaGateway({ signatureKind: 'gateway' });
-    jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
-    const verification = { verifiers: { tdxQuote: gateway.tdxQuoteVerifier } };
-    const client = new InferenceClient({
-      apiKey: 'key',
-      baseUrl,
-      signingAlgo: 'ecdsa',
-      gatewayVerification: verification,
-      modelVerification: verification,
-    });
-    const response = await client.responses.create({
-      model,
-      input: 'Hello',
-      store: false,
-    });
-    await expect(client.verifyResponse(response.id)).resolves.toMatchObject({
-      signatureKind: 'gateway',
-      signature: { signer: { signingAlgo: 'ecdsa' } },
-    });
   });
 
   test('preserves Node TLS pinning for Responses', async () => {
@@ -272,82 +267,53 @@ describe('Responses API', () => {
 
   const responseCreated =
     'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_fixture","status":"in_progress"}}\n\n';
-  test.each([
-    { name: 'normal EOF', ending: '', valid: true },
-    {
-      name: 'completed without DONE',
-      ending:
-        'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_fixture","status":"completed"}}\n\n',
-      valid: true,
-    },
-    {
-      name: 'output limit',
-      ending:
-        'event: response.incomplete\ndata: {"type":"response.incomplete","response":{"id":"resp_fixture","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}\n\n',
-      valid: true,
-    },
-    {
-      name: 'failed response',
-      ending:
-        'event: response.failed\ndata: {"type":"response.failed","response":{"id":"resp_fixture","status":"failed","error":{"code":"server_error","message":"failed"}}}\n\n',
-      valid: true,
-    },
-    {
-      name: 'DONE with trailing bytes',
-      ending: 'data: [DONE]\n\n',
-      valid: true,
-    },
-    {
-      name: 'conflicting response ID',
-      ending:
-        'event: response.completed\ndata: {"type":"response.completed","response":{"id":"other","status":"completed"}}\n\n',
-      valid: false,
-    },
-    {
-      name: 'stream error',
-      ending:
-        'event: error\ndata: {"type":"error","error":{"message":"failed"}}\n\n',
-      valid: false,
-    },
-  ])('Responses stream contract: $name', async ({ ending, valid }) => {
-    const fixture = responsesGateway({
-      streaming: true,
-      rawBody: Buffer.concat([
-        Buffer.from(responseCreated + ending),
-        valid && ending ? signedStreamTail : Buffer.alloc(0),
-      ]),
-    });
-    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
-    const client = new InferenceClient({
-      ...inferenceClientOptions(fixture.gateway),
-      e2ee: false,
-    });
-    if (valid) {
-      const stream = await client.responses.create({
-        model,
-        input: 'Hello',
-        stream: true,
+  test.each(streamCases.responses)(
+    'Responses stream contract: $name',
+    async ({ ending, error }) => {
+      const fixture = responsesGateway({
+        streaming: true,
+        rawBody: Buffer.concat([
+          Buffer.from(responseCreated + ending),
+          error === null && ending ? signedStreamTail : Buffer.alloc(0),
+        ]),
       });
-      for await (const event of stream) {
-        if (event.type !== 'response.created') break;
+      jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+      const client = new InferenceClient({
+        ...inferenceClientOptions(fixture.gateway),
+        e2ee: false,
+      });
+      if (error === null) {
+        const stream = await client.responses.create({
+          model,
+          input: 'Hello',
+          stream: true,
+        });
+        for await (const event of stream) {
+          if (event.type !== 'response.created') break;
+        }
+        await expect(
+          client.verifyResponse('resp_fixture'),
+        ).resolves.toMatchObject({ signatureKind: 'gateway' });
+        expect(fixture.signatureCalls()).toBe(1);
+      } else {
+        const response = await client.fetch(
+          `${baseUrl}responses`,
+          chatRequest({ input: 'Hello', stream: true }),
+        );
+        await expect(response.arrayBuffer()).rejects.toMatchObject({
+          failure: { code: error },
+        });
+        await expect(
+          client.verifyResponse('resp_fixture'),
+        ).rejects.toMatchObject({ failure: { code: error } });
+        expect(fixture.signatureCalls()).toBe(0);
       }
-      await expect(
-        client.verifyResponse('resp_fixture'),
-      ).resolves.toMatchObject({ signatureKind: 'gateway' });
-      expect(fixture.signatureCalls()).toBe(1);
-    } else {
-      const response = await client.fetch(
-        `${baseUrl}responses`,
-        chatRequest({ input: 'Hello', stream: true }),
-      );
-      await response.arrayBuffer();
-      await expect(
-        client.verifyResponse('resp_fixture'),
-      ).rejects.toBeInstanceOf(ApiError);
-      expect(fixture.signatureCalls()).toBe(0);
-    }
-    expect(fixture.requests).toHaveLength(1);
-  });
+      await expect(client.verifyResponse('other')).rejects.toMatchObject({
+        failure: { code: 'api.completion_not_found' },
+      });
+      expect(fixture.requests).toHaveLength(1);
+    },
+  );
 
   test('rejects a JSON response without a response ID', async () => {
     const fixture = responsesGateway({ missingId: true });

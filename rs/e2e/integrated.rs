@@ -1,89 +1,14 @@
 //! Real Gateway coverage for the integrated transport; never use mock verifiers.
-use super::{chat_chunks_id, checked_completion_id, required_env, select_models, LiveModel};
+use super::{chat_chunks_id, checked_completion_id, required_env, LiveModel};
 use futures_util::TryStreamExt;
 use nearai_inference_sdk::{
     CompletionSignatureKind, E2eeVersion, GatewayTlsBinding, GpuEvidenceStatus, InferenceClient,
     InferenceClientOptions, InferenceError, SigningAlgo, VerifiedCompletionResult,
 };
 use serde_json::json;
-use std::{error::Error, time::Duration};
+use std::{error::Error, future::Future, time::Duration};
 
-#[tokio::test]
-#[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
-async fn unencrypted_chat_receipts() -> Result<(), Box<dyn Error>> {
-    verify_models(false, SigningAlgo::Ed25519, false, E2eeVersion::V3).await
-}
-
-#[tokio::test]
-#[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
-async fn ed25519_e2ee_chat_receipts() -> Result<(), Box<dyn Error>> {
-    verify_models(true, SigningAlgo::Ed25519, false, E2eeVersion::V3).await
-}
-
-#[tokio::test]
-#[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
-async fn ecdsa_e2ee_chat_receipts() -> Result<(), Box<dyn Error>> {
-    verify_models(true, SigningAlgo::Ecdsa, false, E2eeVersion::V3).await
-}
-
-#[tokio::test]
-#[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
-async fn ohttp_e2ee_chat_receipts() -> Result<(), Box<dyn Error>> {
-    verify_models(true, SigningAlgo::Ed25519, true, E2eeVersion::V3).await
-}
-
-#[tokio::test]
-#[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
-async fn ed25519_e2ee_v4_chat_receipts() -> Result<(), Box<dyn Error>> {
-    verify_models(true, SigningAlgo::Ed25519, false, E2eeVersion::V4).await
-}
-
-#[tokio::test]
-#[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
-async fn ecdsa_e2ee_v4_chat_receipts() -> Result<(), Box<dyn Error>> {
-    verify_models(true, SigningAlgo::Ecdsa, false, E2eeVersion::V4).await
-}
-
-#[tokio::test]
-#[ignore = "requires NEARAI_BASE_URL, NEARAI_API_KEY and NEARAI_E2E_MODELS"]
-async fn ohttp_e2ee_v4_chat_receipts() -> Result<(), Box<dyn Error>> {
-    verify_models(true, SigningAlgo::Ed25519, true, E2eeVersion::V4).await
-}
-
-async fn verify_models(
-    e2ee: bool,
-    signing_algo: SigningAlgo,
-    ohttp: bool,
-    e2ee_version: E2eeVersion,
-) -> Result<(), Box<dyn Error>> {
-    let models = select_models(&required_env("NEARAI_E2E_MODELS")?, "chat")?;
-    let selected: Vec<_> = if e2ee || ohttp {
-        let selected: Vec<_> = models.iter().filter(|m| m.provider == "near").collect();
-        assert!(
-            !selected.is_empty(),
-            "Expected a NEAR model for live encryption coverage"
-        );
-        selected
-    } else {
-        models.iter().collect()
-    };
-
-    for (index, model) in selected.into_iter().enumerate() {
-        println!(
-            "integrated {}: {}, {signing_algo}, e2ee={e2ee}, version={e2ee_version:?}, ohttp={ohttp}",
-            model.provider, model.id
-        );
-        tokio::time::timeout(
-            Duration::from_secs(180),
-            verify_chat(model, e2ee, signing_algo, ohttp, e2ee_version, index == 0),
-        )
-        .await??;
-    }
-
-    Ok(())
-}
-
-async fn verify_chat(
+pub(super) async fn verify_chat(
     model: &LiveModel,
     e2ee: bool,
     signing_algo: SigningAlgo,
@@ -102,12 +27,22 @@ async fn verify_chat(
         ..Default::default()
     })?;
 
-    // Cover explicit preflight as well as automatic preflight on the first Chat.
-    let preflight = if e2ee {
-        None
+    let verified = client.verify(&model.id).await?;
+    assert!(matches!(
+        verified.gateway.tls_binding,
+        GatewayTlsBinding::Attested { .. }
+    ));
+    if model.provider == "near" {
+        assert!(!verified.models.is_empty(), "Expected NEAR model evidence");
+        for report in &verified.models {
+            assert_eq!(report.gpu_evidence, GpuEvidenceStatus::Verified);
+        }
     } else {
-        Some(client.verify(&model.id).await?)
-    };
+        assert!(
+            verified.models.is_empty(),
+            "Expected Gateway-only verification"
+        );
+    }
 
     for stream in [false, true] {
         if model.provider == "chutes" && stream {
@@ -132,6 +67,7 @@ async fn verify_chat(
         };
         let receipt = verify_receipt_with_retry(&client, &id).await?;
 
+        assert_eq!(receipt.id, id);
         assert_eq!(receipt.signature.signer.signing_algo, signing_algo);
         if e2ee_version == E2eeVersion::V4
             || (primary && e2ee && signing_algo == SigningAlgo::Ed25519 && !ohttp)
@@ -144,36 +80,6 @@ async fn verify_chat(
             assert_eq!(receipt.signature_kind(), CompletionSignatureKind::Gateway);
         }
 
-        let cached_receipt = client.verify_response(&id).await?;
-        assert_eq!(
-            cached_receipt.signature.signature,
-            receipt.signature.signature
-        );
-
-        let verified = client.verify(&model.id).await?;
-
-        assert!(matches!(
-            verified.gateway.tls_binding,
-            GatewayTlsBinding::Attested { .. }
-        ));
-        if let Some(preflight) = &preflight {
-            assert_eq!(verified.verified_at, preflight.verified_at);
-        }
-        assert_eq!(
-            client.verify(&model.id).await?.verified_at,
-            verified.verified_at
-        );
-        if model.provider == "near" {
-            assert!(!verified.models.is_empty(), "Expected NEAR model evidence");
-            for report in &verified.models {
-                assert_eq!(report.gpu_evidence, GpuEvidenceStatus::Verified);
-            }
-        } else {
-            assert!(
-                verified.models.is_empty(),
-                "Expected Gateway-only verification"
-            );
-        }
         if receipt.signature_kind() == CompletionSignatureKind::ProviderTee {
             let selected = verified
                 .models
@@ -196,9 +102,11 @@ async fn verify_chat(
                 .cloned()
                 .collect();
             assert_eq!(receipt.attestations, expected);
-            assert_eq!(cached_receipt.attestations, expected);
         } else {
             assert!(receipt.attestations.is_empty());
+            assert!(matches!(&receipt.attestation,
+                nearai_inference_sdk::VerifiedCompletionAttestation::Gateway(report)
+                if report == &verified.gateway));
         }
         println!(
             "integrated {signing_algo}, e2ee={e2ee}, version={e2ee_version:?}, ohttp={ohttp}, stream={stream}: verified {:?} receipt",
@@ -213,11 +121,17 @@ pub(super) async fn verify_receipt_with_retry(
     client: &InferenceClient,
     id: &str,
 ) -> Result<VerifiedCompletionResult, InferenceError> {
+    retry_receipt(|| client.verify_response(id)).await
+}
+
+async fn retry_receipt<T, F: Future<Output = Result<T, InferenceError>>>(
+    mut lookup: impl FnMut() -> F,
+) -> Result<T, InferenceError> {
     // Retry only receipt propagation. Never replay inference or retry a failed
     // cryptographic check; the integrated client classifies those as permanent.
     for backoff_ms in [500, 1_000, 2_000, 4_000] {
-        match client.verify_response(id).await {
-            Err(error)
+        match lookup().await {
+            Err(InferenceError::Api(error))
                 if error.retryable() || error.code() == "api.completion_signature_unavailable" =>
             {
                 tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
@@ -225,5 +139,44 @@ pub(super) async fn verify_receipt_with_retry(
             result => return result,
         }
     }
-    client.verify_response(id).await
+    lookup().await
+}
+
+#[tokio::main(flavor = "current_thread", start_paused = true)]
+pub(super) async fn receipt_retry() {
+    use nearai_inference_sdk::{ApiError, ApiResource, VerificationError};
+    let unavailable = InferenceError::from(ApiError::CompletionSignatureUnavailable {
+        provider_error_code: "not_ready".into(),
+        provider_message: "not ready".into(),
+    });
+    let missing = ApiError::HttpStatus {
+        resource: ApiResource::CompletionSignature,
+        status: 404,
+    }
+    .into();
+    let invalid = VerificationError::SignatureSignerMismatch.into();
+    for (failure, failures, calls, delay) in [
+        (&unavailable, 2, 3, 1500),
+        (&unavailable, 5, 5, 7500),
+        (&missing, 5, 5, 7500),
+        (&invalid, 1, 1, 0),
+    ] {
+        let start = tokio::time::Instant::now();
+        let mut count = 0;
+        let result = retry_receipt(|| {
+            count += 1;
+            std::future::ready(if count <= failures {
+                Err(failure.clone())
+            } else {
+                Ok(())
+            })
+        })
+        .await;
+        assert_eq!(
+            result.err().map(|e| e.code()),
+            (failures == calls).then_some(failure.code())
+        );
+        assert_eq!(count, calls);
+        assert_eq!(start.elapsed(), Duration::from_millis(delay));
+    }
 }

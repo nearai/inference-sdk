@@ -52,6 +52,8 @@ export CGO_ENABLED=0
 go -C go test -tags=e2e ./e2e -v -timeout 15m
 ```
 
+Run precompiled Go E2E binaries from the repository root.
+
 Live tests allow two retries per inference request.
 
 Ordinary unit-test commands exclude the live suites. PR CI checks their source
@@ -77,15 +79,9 @@ A failed configuration or SDK job sends the failed job names and a workflow run 
 
 ## Coverage
 
-All SDKs and both environments use the fixed mainstream models in
-[`models.json`](models.json). **To replace a model, edit its `id` in that file.**
-Each model is listed once, with its `provider` (`near`, `chutes`, `tinfoil`, or `external`)
-and `endpoints` (`chat`, `responses`, `messages`, or `systemone`). A model used
-by multiple endpoints shares the same ID. The first NEAR Chat model is also the
-default for shared encryption/client cases.
-
-Keep the provider and endpoint coverage below when replacing models. Validate
-the replacement against staging and production:
+To replace a model, change its `id` in [models.json](models.json) and keep its
+provider and endpoints. The first NEAR Chat model is the default for shared
+encryption and client tests. Validate the new ID in both environments.
 
 ```sh
 node --test e2e/select-models.test.mjs
@@ -95,12 +91,4 @@ NEARAI_BASE_URL=https://cloud-api.near.ai/v1 node e2e/select-models.mjs
 
 The selector checks each configured model ID and its capabilities against `/model/list`.
 
-| Area | Live checks |
-| --- | --- |
-| Deployment | Gateway attestation and TLS identity, plus model and GPU evidence for NEAR TEE models. |
-| Chat | JSON and streaming receipts matched to verified model reports. |
-| Responses and Messages | Gateway receipts for JSON and streaming responses. |
-| Encryption | Chat E2EE v3 and v4 with Ed25519 and ECDSA, and OHTTP with Ed25519 for both versions. |
-| System One | Ed25519 and ECDSA receipts verified with the returned decision ID. |
-
-All four SDKs use the Gateway client. JavaScript also tests its browser entry point.
+See [live-cases.json](live-cases.json) for each endpoint’s signing and encryption modes.

@@ -9,6 +9,29 @@ use serde_json::Value;
 use std::{env, error::Error, io};
 
 #[derive(Deserialize)]
+struct ReceiptMode {
+    id: String,
+    signing_algo: nearai_inference_sdk::SigningAlgo,
+    ohttp: bool,
+}
+#[derive(Deserialize)]
+struct ChatMode {
+    #[serde(flatten)]
+    receipt: ReceiptMode,
+    e2ee: bool,
+    version: u8,
+}
+#[derive(Deserialize)]
+struct LiveCases {
+    chat: Vec<ChatMode>,
+    receipts: Vec<ReceiptMode>,
+    systemone: Vec<nearai_inference_sdk::SigningAlgo>,
+}
+fn cases() -> LiveCases {
+    serde_json::from_str(include_str!("../../e2e/live-cases.json")).unwrap()
+}
+
+#[derive(Clone, Deserialize)]
 struct LiveModel {
     id: String,
     provider: String,
@@ -27,20 +50,20 @@ fn same_signer(left: &SigningIdentity, right: &SigningIdentity) -> bool {
                 .trim_start_matches("0x")
 }
 
-fn select_models(json: &str, endpoint: &str) -> Result<Vec<LiveModel>, serde_json::Error> {
+fn select_models(json: &str, endpoint: &str) -> io::Result<Vec<LiveModel>> {
     let models: Vec<LiveModel> = serde_json::from_str(json)?;
     let models: Vec<_> = models
         .into_iter()
         .filter(|model| model.endpoint == endpoint)
         .collect();
-    assert!(
-        !models.is_empty(),
-        "Expected representative {endpoint} models"
-    );
+    if models.is_empty() {
+        return Err(io::Error::other(format!(
+            "No models selected for {endpoint}"
+        )));
+    }
     Ok(models)
 }
 
-#[test]
 fn selects_models_by_endpoint() {
     let json = r#"[
         {"id":"near/chat","provider":"near","endpoint":"chat"},
@@ -118,4 +141,117 @@ fn required_env(name: &str) -> Result<String, io::Error> {
         .ok()
         .filter(|value| !value.is_empty())
         .ok_or_else(|| io::Error::other(format!("{name} is required for live E2E tests")))
+}
+
+fn live_test<F>(name: String, run: impl FnOnce() -> F + Send + 'static) -> libtest_mimic::Trial
+where
+    F: std::future::Future<Output = Result<(), Box<dyn Error>>>,
+{
+    libtest_mimic::Trial::test(name, move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(180), run()).await?
+            })
+            .map_err(|error| error.to_string().into())
+    })
+    .with_ignored_flag(true)
+}
+
+fn main() -> io::Result<()> {
+    use libtest_mimic::{Arguments, Trial};
+    use nearai_inference_sdk::E2eeVersion;
+    let args = Arguments::from_args();
+    let mut trials = vec![
+        Trial::test("selects_models_by_endpoint", || {
+            selects_models_by_endpoint();
+            Ok(())
+        }),
+        Trial::test("receipt_retry", || {
+            integrated::receipt_retry();
+            Ok(())
+        }),
+    ];
+    let catalog = match required_env("NEARAI_E2E_MODELS") {
+        Ok(catalog) => catalog,
+        Err(error) if !args.list && (args.ignored || args.include_ignored) => return Err(error),
+        Err(_) => {
+            let manifest: Vec<Value> =
+                serde_json::from_str(include_str!("../../e2e/models.json")).unwrap();
+            let mut models = Vec::new();
+            for model in manifest {
+                for endpoint in model["endpoints"].as_array().unwrap() {
+                    models.push(serde_json::json!({
+                        "id": model["id"], "provider": model["provider"], "endpoint": endpoint
+                    }));
+                }
+            }
+            serde_json::to_string(&models).unwrap()
+        }
+    };
+    let cases = cases();
+    let chat = select_models(&catalog, "chat")?;
+    for mode in cases.chat {
+        let version = match mode.version {
+            3 => E2eeVersion::V3,
+            4 => E2eeVersion::V4,
+            v => panic!("unknown E2EE version {v}"),
+        };
+        let selected: Vec<_> = chat
+            .iter()
+            .filter(|m| !(mode.e2ee || mode.receipt.ohttp) || m.provider == "near")
+            .collect();
+        if selected.is_empty() {
+            return Err(io::Error::other(format!(
+                "No models selected for {}",
+                mode.receipt.id
+            )));
+        }
+        for (index, model) in selected.into_iter().enumerate() {
+            let model = model.clone();
+            trials.push(live_test(
+                format!("chat/{}/{}", mode.receipt.id, model.id),
+                move || async move {
+                    integrated::verify_chat(
+                        &model,
+                        mode.e2ee,
+                        mode.receipt.signing_algo,
+                        mode.receipt.ohttp,
+                        version,
+                        index == 0,
+                    )
+                    .await
+                },
+            ));
+        }
+    }
+    for endpoint in ["responses", "messages"] {
+        for model in select_models(&catalog, endpoint)? {
+            for mode in &cases.receipts {
+                let (algo, ohttp) = (mode.signing_algo, mode.ohttp);
+                let id = model.id.clone();
+                trials.push(live_test(
+                    format!("{endpoint}/{}/{id}", mode.id),
+                    move || async move {
+                        if endpoint == "messages" {
+                            messages::verify_messages(&id, algo, ohttp).await
+                        } else {
+                            responses::verify_responses(&id, algo, ohttp).await
+                        }
+                    },
+                ));
+            }
+        }
+    }
+    for model in select_models(&catalog, "systemone")? {
+        for &algo in &cases.systemone {
+            let id = model.id.clone();
+            trials.push(live_test(
+                format!("systemone/{algo}/{id}"),
+                move || async move { systemone::verify_systemone(&id, algo).await },
+            ));
+        }
+    }
+    libtest_mimic::run(&args, trials).exit();
 }

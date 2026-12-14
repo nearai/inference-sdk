@@ -107,18 +107,37 @@ test('validates the fixed Chat, Responses, Messages and System One matrix', asyn
   assert.equal(requests[0].pathname, '/v1/model/list');
 });
 
+test('selects every configured model when an endpoint has multiple models', async t => {
+  const extra = [
+    { id: 'openai/alternative', provider: 'external', endpoints: ['responses'] },
+    { id: 'anthropic/alternative', provider: 'external', endpoints: ['messages'] },
+    { id: 'typesafe/alternative', provider: 'external', endpoints: ['systemone'] },
+  ];
+  const { result } = await runSelector(t, [...catalog, ...alternatives], { config: [...fixtureConfig, ...extra] });
+  for (const { id, endpoints: [endpoint] } of extra) {
+    const ids = expected.filter(m => m.endpoint === endpoint).map(m => m.id);
+    assert.deepEqual(result.filter(m => m.endpoint === endpoint).map(m => m.id), [...ids, id]);
+  }
+});
+
 test('the production model configuration preserves required endpoint and provider coverage', async t => {
   const config = JSON.parse(await readFile(new URL('./models.json', import.meta.url), 'utf8'));
   const models = config.map(({ id, provider, endpoints }) =>
     model(id, provider === 'near' ? 'vllm' : provider, endpoints.includes('systemone')),
   );
   const { result } = await runSelector(t, models, { config });
-  assert.deepEqual(result.map(({ endpoint, provider }) => `${endpoint}:${provider}`), [
-    'chat:near', 'chat:near', 'chat:chutes', 'chat:tinfoil', 'chat:external',
-    'responses:near', 'responses:external', 'messages:external', 'systemone:external',
-  ]);
+  const selected = result.map(({ endpoint, provider }) => `${endpoint}:${provider}`);
+  for (const required of [
+    'chat:chutes', 'chat:tinfoil', 'chat:external', 'responses:near',
+    'responses:external', 'messages:external', 'systemone:external',
+  ]) {
+    assert.ok(selected.includes(required), `Missing ${required} coverage`);
+  }
+  assert.ok(selected.filter(pair => pair === 'chat:near').length >= 2);
   assert.equal(new Set(config.map(m => m.id)).size, config.length);
-  assert.deepEqual(new Set(result.map(m => m.id)), new Set(config.map(m => m.id)));
+  for (const { id, endpoints } of config) {
+    assert.deepEqual(result.filter(m => m.id === id).map(m => m.endpoint).sort(), [...endpoints].sort());
+  }
 });
 
 test('catalog order, prices, reasoning flags and additional models do not change selection', async t => {

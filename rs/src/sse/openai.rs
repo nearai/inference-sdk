@@ -16,7 +16,7 @@ pub(crate) struct OpenAiSseStream {
     mode: OpenAiMode,
     first: bool,
     done: bool,
-    id: Option<String>,
+    pub(super) id: Option<String>,
     v4: V4SseState,
 }
 
@@ -190,9 +190,9 @@ impl OpenAiSseStream {
         Ok(())
     }
 
-    pub(crate) fn finish(self, is_v4: bool) -> Result<String, InferenceError> {
+    pub(crate) fn finish(&mut self, is_v4: bool) -> Result<String, InferenceError> {
         self.finish_decrypt(is_v4)?;
-        Ok(self.id.ok_or_else(invalid_response)?)
+        Ok(self.id.take().ok_or_else(invalid_response)?)
     }
 }
 
