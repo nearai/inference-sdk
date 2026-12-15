@@ -1,7 +1,9 @@
 //! Post-quantum v4 requests. The caller authenticates the TDX quote
 //! and verifies its policy before supplying its report data to this module.
 mod client;
+mod gateway;
 pub use client::Client;
+pub use gateway::GatewayKey;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

@@ -5,7 +5,11 @@ from pathlib import Path
 import httpx
 import pytest
 
-from nearai_inference_sdk import pq_request, verify_pq_model_binding
+from nearai_inference_sdk import (
+    pq_request,
+    verify_pq_gateway_binding,
+    verify_pq_model_binding,
+)
 
 CASES = Path(__file__).resolve().parents[2] / 'test-fixtures' / 'pq-v4.json'
 
@@ -72,3 +76,27 @@ async def test_pq_rejects_an_unbound_quote_before_inference():
             )
 
     assert requests == ['GET']
+
+
+@pytest.mark.parametrize(
+    'case', json.loads(CASES.with_name('pq-gateway.json').read_text())
+)
+def test_gateway_receipt(case):
+    inputs = {
+        'algorithm': case['algorithm'],
+        'report': case['report'],
+        'nonce': bytes.fromhex(case['nonce']),
+        'report_data': bytes.fromhex(case['report_data']),
+        'tls': bytes.fromhex(case['tls']) if case['tls'] else None,
+    }
+    key = verify_pq_gateway_binding(**inputs)
+    with pytest.raises(ValueError):
+        verify_pq_gateway_binding(**(inputs | {'report_data': bytes(64)}))
+    receipt = case['receipt']
+    key.verify_receipt('id', b'\1', b'\2', receipt)
+    with pytest.raises(ValueError):
+        key.verify_receipt('id', b'\1', b'\3', receipt)
+    with pytest.raises(ValueError):
+        key.verify_receipt(
+            'id', b'\1', b'\2', receipt | {'signature_kind': 'provider_tee'}
+        )

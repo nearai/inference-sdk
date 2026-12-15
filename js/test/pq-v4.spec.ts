@@ -2,7 +2,12 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { sha512 } from '@noble/hashes/sha512';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
-import { pqRequest, type PQModelBinding, verifyPQModelBinding } from '../src';
+import {
+  type PQModelBinding,
+  pqRequest,
+  verifyPQGatewayBinding,
+  verifyPQModelBinding,
+} from '../src';
 
 const cases = JSON.parse(
   readFileSync(resolve(__dirname, '../../test-fixtures/pq-v4.json'), 'utf8'),
@@ -70,3 +75,42 @@ test('a rejected quote stops the request before inference', async () => {
   expect(verifyQuote).toHaveBeenCalledTimes(1);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+for (const c of JSON.parse(
+  readFileSync(
+    resolve(__dirname, '../../test-fixtures/pq-gateway.json'),
+    'utf8',
+  ),
+)) {
+  test('gateway receipt ' + c.algorithm, () => {
+    const input = {
+      algorithm: c.algorithm,
+      nonce: hexToBytes(c.nonce),
+      report: c.report,
+      tls: c.tls ? hexToBytes(c.tls) : undefined,
+      reportData: hexToBytes(c.report_data),
+    };
+    const key = verifyPQGatewayBinding(input);
+    expect(() =>
+      verifyPQGatewayBinding({ ...input, reportData: new Uint8Array(64) }),
+    ).toThrow();
+    const request = Uint8Array.of(1);
+    const response = Uint8Array.of(2);
+    key.verifyReceipt('id', request, response, c.receipt);
+    expect(() =>
+      key.verifyReceipt('id', response, request, c.receipt),
+    ).toThrow();
+    expect(() =>
+      key.verifyReceipt('id', request, response, {
+        ...c.receipt,
+        signature_kind: 'provider_tee',
+      }),
+    ).toThrow();
+    expect(() =>
+      key.verifyReceipt('id', request, response, {
+        ...c.receipt,
+        signature: '00'.repeat(c.receipt.signature.length / 2),
+      }),
+    ).toThrow();
+  });
+}

@@ -30,6 +30,7 @@ from .core.inference_client import InferenceClient
 from .core.ohttp import create_ohttp_client
 from .core.ohttp_attestation import verify_ohttp_key_config
 from .core.pinned_tls import create_pinned_tls_client
+from .core.pq_gateway import PQGatewayKey, verify_pq_gateway_binding
 from .core.pq_request import pq_request
 from .core.pq_v4 import verify_pq_model_binding
 from .core.provenance import (
@@ -196,6 +197,7 @@ __all__ = [
     'ModelMetadata',
     'ModelVerificationOptions',
     'OhttpAttestation',
+    'PQGatewayKey',
     'PreparedE2eeChatRequest',
     'RawMessageStreamEvent',
     'Response',
@@ -256,5 +258,6 @@ __all__ = [
     'verify_model_attestation',
     'verify_model_response',
     'verify_ohttp_key_config',
+    'verify_pq_gateway_binding',
     'verify_pq_model_binding',
 ]

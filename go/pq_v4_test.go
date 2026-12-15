@@ -98,3 +98,46 @@ func TestPQClientStopsAtUnboundQuote(t *testing.T) {
 		t.Fatal("expected report data rejection before inference")
 	}
 }
+
+func TestPQGatewayReceipt(t *testing.T) {
+	data, err := os.ReadFile("../test-fixtures/pq-gateway.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Algorithm       string
+		Report, Receipt json.RawMessage
+		TLS             string
+		Data            string `json:"report_data"`
+	}
+	if err = json.Unmarshal(data, &cases); err != nil || len(cases) != 2 {
+		t.Fatal("invalid fixtures")
+	}
+	for _, c := range cases {
+		var tls []byte
+		if c.TLS != "" {
+			tls = bytes.Repeat([]byte{3}, 32)
+		}
+		nonce := bytes.Repeat([]byte{7}, 32)
+		digest, err := hex.DecodeString(c.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := VerifyPQGatewayBinding(c.Algorithm, c.Report, nonce, tls, digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := VerifyPQGatewayBinding(c.Algorithm, c.Report, nonce, tls, make([]byte, 64)); err == nil {
+			t.Fatal("accepted wrong binding")
+		}
+
+		req, res := []byte{1}, []byte{2}
+		if err = key.VerifyReceipt("id", req, res, c.Receipt); err != nil {
+			t.Fatal(err)
+		}
+		wrongKind := bytes.Replace(c.Receipt, []byte("\"gateway\""), []byte("\"provider_tee\""), 1)
+		if key.VerifyReceipt("id", res, req, c.Receipt) == nil || key.VerifyReceipt("id", req, res, wrongKind) == nil {
+			t.Fatal("accepted a mismatched gateway receipt")
+		}
+	}
+}
