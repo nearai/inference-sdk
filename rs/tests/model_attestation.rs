@@ -4,8 +4,8 @@ use async_trait::async_trait;
 use nearai_inference_sdk::{
     verify_model_attestation, AttestationEventLog, DeploymentProvenanceStatus, DeploymentVerifier,
     GpuEvidenceRequirement, GpuEvidenceStatus, GpuEvidenceVerifier, MeasuredDeployment,
-    ModelAttestationPolicy, ModelAttestationVerifiers, ModelClientBinding, SigningAlgo, TcbStatus,
-    VerificationError,
+    ModelAttestation, ModelAttestationPolicy, ModelAttestationVerifiers, ModelClientBinding,
+    SigningAlgo, TcbStatus, VerificationError,
 };
 use sha2::Digest as _;
 use support::{
@@ -186,12 +186,16 @@ async fn rejects_an_empty_gpu_payload() {
 
 #[tokio::test]
 async fn amd_rejects_unsupported_report_or_cpu() {
-    let mut model = model_attestation(None);
     let mut evidence = include_bytes!("../src/dstack/fixtures/milan.scale").to_vec();
     for version in [3u32, 5] {
         // Changing the version does not make the Milan CPU an approved Turin stepping.
         evidence[4..8].copy_from_slice(&version.to_le_bytes());
-        model.dstack_attestation = Some(hex::encode(&evidence));
+        let model = ModelAttestation::from_dstack(
+            NONCE.to_owned(),
+            model_attestation(None).evidence.signer,
+            APP_COMPOSE.to_owned(),
+            hex::encode(&evidence),
+        );
         let error = verify_model_attestation(&model, &client_binding(), None, Default::default())
             .await
             .unwrap_err();

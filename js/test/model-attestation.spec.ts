@@ -6,6 +6,7 @@ import { SigningKey, computeAddress } from 'ethers';
 import {
   ApiError,
   createGpuEvidenceVerifier,
+  modelAttestationFromDstack,
   verifyModelAttestation,
 } from '../src';
 import type { MeasuredDeployment, TdxQuoteVerifier } from '../src';
@@ -104,7 +105,10 @@ describe('model attestation verification', () => {
       evidence.writeUInt32LE(version, 4);
       await expect(
         verifyModelAttestation({
-          attestation: createModelAttestation({
+          attestation: modelAttestationFromDstack({
+            nonce,
+            appCompose,
+            signer: createModelAttestation().signer,
             dstackAttestation: evidence.toString('hex'),
           }),
           clientBinding: { nonce },

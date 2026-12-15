@@ -12,3 +12,12 @@ export type ModelAttestation = AttestationEvidence & {
   reportedQuoteData?: string;
   composeManagerAttestation?: ComposeManagerAttestation;
 };
+
+/** Construct an unverified model report from a dstack envelope. */
+export function modelAttestationFromDstack(
+  report: Omit<ModelAttestation, 'intelQuote' | 'eventLog'> & {
+    dstackAttestation: string;
+  },
+): ModelAttestation {
+  return { ...report, intelQuote: '', eventLog: [] };
+}

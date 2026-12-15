@@ -142,6 +142,33 @@ pub struct ModelAttestation {
     pub nvidia_payload: Option<String>,
 }
 
+impl ModelAttestation {
+    /// Construct an unverified model report from a dstack envelope.
+    pub fn from_dstack(
+        nonce: String,
+        signer: SigningIdentity,
+        app_compose: String,
+        dstack_attestation: String,
+    ) -> Self {
+        Self {
+            evidence: AttestationEvidence {
+                nonce,
+                signer,
+                app_compose,
+                intel_quote: String::new(),
+                event_log: AttestationEventLog::Entries(vec![]),
+            },
+            dstack_attestation: Some(dstack_attestation),
+            key_mode: None,
+            model_name: None,
+            signing_public_key: None,
+            compose_manager_attestation: None,
+            reported_quote_data: None,
+            nvidia_payload: None,
+        }
+    }
+}
+
 /// Raw NEAR AI Cloud Gateway evidence.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GatewayAttestation {

@@ -16,6 +16,7 @@ from nacl.signing import SigningKey
 from nearai_inference_sdk import (
     DirectModelAttestation,
     GpuEvidenceVerifier,
+    ModelAttestation,
     ModelAttestationPolicy,
     ModelAttestationVerifiers,
     SigningIdentity,
@@ -210,7 +211,12 @@ async def test_amd_rejects_unsupported_report_or_cpu(version: int) -> None:
     )
     # Changing the version does not make the Milan CPU an approved Turin stepping.
     evidence[4:8] = version.to_bytes(4, 'little')
-    model = create_model_attestation(dstack_attestation=evidence.hex())
+    model = ModelAttestation.from_dstack(
+        nonce=NONCE,
+        signer=create_model_attestation().signer,
+        app_compose=APP_COMPOSE,
+        dstack_attestation=evidence.hex(),
+    )
     with pytest.raises(VerificationError) as error:
         await verify_model_attestation(model, MODEL_CLIENT_BINDING)
     assert error.value.failure.code == 'quote.verification_failed'
