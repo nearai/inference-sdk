@@ -318,42 +318,65 @@ describe('inference client', () => {
     expect(fixture.signatureCalls()).toBe(0);
   });
 
-  test('Chat cancels an open response after delivering its provider error', async () => {
-    const wire = Buffer.from(firstChatChunk + providerErrorFrame);
-    const cancelled = jest.fn();
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(wire);
-      },
-      cancel: cancelled,
-    });
-    const fixture = signedChatResponse(wire, 'text/event-stream', body);
-    const client = new InferenceClient({
-      ...inferenceClientOptions(fixture.gateway),
-      e2ee: false,
-      maxRetries: 1,
-    });
-    const response = await client.fetch(
-      `${baseUrl}chat/completions`,
-      chatRequest({ messages: [], stream: true }),
-    );
-    if (!response.body) throw new Error('Expected a Chat stream');
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    expect(decoder.decode((await reader.read()).value)).toBe(firstChatChunk);
-    expect(decoder.decode((await reader.read()).value)).toBe(
-      providerErrorFrame,
-    );
-    await expect(reader.read()).rejects.toMatchObject({
-      failure: { code: 'api.invalid_response' },
-    });
-    await expect(client.verifyResponse('chat-1')).rejects.toMatchObject({
-      failure: { code: 'api.invalid_response' },
-    });
-    expect(cancelled).toHaveBeenCalledTimes(1);
-    expect(fixture.sends()).toBe(1);
-    expect(fixture.signatureCalls()).toBe(0);
-  });
+  const heartbeat = ': keep-alive\n\n';
+  const malformed = 'data: not-json\n\n';
+  test.each([
+    {
+      name: 'provider error',
+      parts: [heartbeat + firstChatChunk + providerErrorFrame],
+      provider: true,
+    },
+    {
+      name: 'malformed JSON in one chunk',
+      parts: [heartbeat + firstChatChunk + malformed],
+      provider: false,
+    },
+    {
+      name: 'malformed JSON in separate chunks',
+      parts: [heartbeat, firstChatChunk, malformed],
+      provider: false,
+    },
+  ])(
+    'Chat drains valid records and cancels the source on $name',
+    async ({ parts, provider }) => {
+      const wire = Buffer.from(parts.join(''));
+      const cancelled = jest.fn();
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const part of parts) controller.enqueue(Buffer.from(part));
+        },
+        cancel: cancelled,
+      });
+      const fixture = signedChatResponse(wire, 'text/event-stream', body);
+      const client = new InferenceClient({
+        ...inferenceClientOptions(fixture.gateway),
+        e2ee: false,
+        maxRetries: 1,
+      });
+      const response = await client.fetch(
+        `${baseUrl}chat/completions`,
+        chatRequest({ messages: [], stream: true }),
+      );
+      if (!response.body) throw new Error('Expected a Chat stream');
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      expect(decoder.decode((await reader.read()).value)).toBe(heartbeat);
+      expect(decoder.decode((await reader.read()).value)).toBe(firstChatChunk);
+      if (provider)
+        expect(decoder.decode((await reader.read()).value)).toBe(
+          providerErrorFrame,
+        );
+      await expect(reader.read()).rejects.toMatchObject({
+        failure: { code: 'api.invalid_response' },
+      });
+      await expect(client.verifyResponse('chat-1')).rejects.toMatchObject({
+        failure: { code: 'api.invalid_response' },
+      });
+      expect(cancelled).toHaveBeenCalledTimes(1);
+      expect(fixture.sends()).toBe(1);
+      expect(fixture.signatureCalls()).toBe(0);
+    },
+  );
   test.each(
     streamCases.chat.filter(
       ({ name }) => name === 'invalid_json' || name === 'malformed_error',

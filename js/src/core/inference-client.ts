@@ -1447,6 +1447,15 @@ function captureCompletionResponse(
   let terminal: Uint8Array | undefined;
   let streamError: ApiError | undefined;
   let id: string | undefined;
+  function failStream(
+    controller: TransformStreamDefaultController<Uint8Array>,
+    error: ApiError,
+  ) {
+    streamError = error;
+    rejectBody(error);
+    chunks.length = 0;
+    controller.terminate();
+  }
   function frame(
     chunk: Uint8Array,
     eof: boolean,
@@ -1470,23 +1479,23 @@ function captureCompletionResponse(
         const text = decoder.decode(record, { stream: separator !== '' });
         observed = observeReceiptEvent(protocol, text, separator !== '', id);
       } catch (cause) {
-        throw isApiError(cause) ? cause : invalidCompletionId(cause);
+        return failStream(
+          controller,
+          isApiError(cause) ? cause : invalidCompletionId(cause),
+        );
       }
       if (observed.providerError) {
         // Native SDKs consume the upstream error event, but it cannot produce a receipt.
-        streamError = invalidCompletionId();
-        rejectBody(streamError);
-        chunks.length = 0;
         controller.enqueue(record);
-        controller.terminate();
-        return;
+        return failStream(controller, invalidCompletionId());
       }
       if (observed.id !== undefined && id === undefined) {
         register(observed.id, responseBody);
         id = observed.id;
       }
       if (observed.terminal) {
-        if (id === undefined) throw invalidCompletionId();
+        if (id === undefined)
+          return failStream(controller, invalidCompletionId());
         terminal = record;
         break;
       }
@@ -1507,7 +1516,7 @@ function captureCompletionResponse(
         frame(new Uint8Array(), true, controller);
         if (streamError) return;
         if (id === undefined || (protocol === 'messages' && !terminal))
-          throw invalidCompletionId();
+          return failStream(controller, invalidCompletionId());
       } else {
         let jsonId: string;
         try {
@@ -1532,8 +1541,8 @@ function captureCompletionResponse(
   let body = transform.readable;
   if (streaming) {
     removeTransformedBodyHeaders(headers);
-    // A stream error discards queued records. Report it on the read after the
-    // provider event, so native clients can consume the event and its message.
+    // Throwing inside the transform discards queued records. Surface the error
+    // on the first read after the last valid record instead.
     const reader = body.getReader();
     body = new ReadableStream<Uint8Array>(
       {
