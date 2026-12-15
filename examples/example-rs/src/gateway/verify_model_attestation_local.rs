@@ -1,8 +1,8 @@
 use example_rs::utils::{gateway, model, Result};
 use nearai_inference_sdk::{
-    parse_intel_collateral_params, verify_model_attestation_local, AttestationClient,
-    CpuVerificationMaterials, GpuVerificationMaterials, IntelCollateralParams, IntelPcsResponse,
-    IntelTdxCollateral, ModelVerificationMaterials, SigningAlgo,
+    parse_intel_collateral_params, verify_model_attestation, AttestationClient, AttestationOptions,
+    CpuCollateral, GpuCollateral, IntelCollateralParams, IntelPcsResponse, IntelTdxCollateral,
+    ModelCollateral, SigningAlgo,
 };
 use reqwest::{redirect::Policy, Client};
 use serde_json::Value;
@@ -32,14 +32,21 @@ async fn main() -> Result<()> {
             Some(manager) => Some(intel_materials(&http, &manager.intel_quote).await?),
             None => None,
         };
-        let materials = ModelVerificationMaterials {
+        let materials = ModelCollateral {
             cpu,
             gpu,
             compose_manager,
         };
-        let verified =
-            verify_model_attestation_local(report, &fetched.client_binding, &materials, None)
-                .await?;
+        let verified = verify_model_attestation(
+            report,
+            &fetched.client_binding,
+            AttestationOptions {
+                policy: None,
+                collateral: Some(&materials),
+            },
+            Default::default(),
+        )
+        .await?;
         println!(
             "{model}: TCB {:?}, GPU {:?}, Compose Manager verified: {}",
             verified.evidence.tcb_status,
@@ -64,7 +71,7 @@ async fn pcs(http: &Client, url: &str) -> Result<IntelPcsResponse> {
 }
 
 // The TDX quote carries the PCK certificate chain used to select PCS collateral.
-async fn intel_materials(http: &Client, encoded: &str) -> Result<CpuVerificationMaterials> {
+async fn intel_materials(http: &Client, encoded: &str) -> Result<CpuCollateral> {
     let IntelCollateralParams { fmspc, ca } = parse_intel_collateral_params(encoded)?;
     let base = "https://api.trustedservices.intel.com";
     let pck_url = format!("{base}/sgx/certification/v4/pckcrl?ca={ca}&encoding=der");
@@ -79,7 +86,7 @@ async fn intel_materials(http: &Client, encoded: &str) -> Result<CpuVerification
             "https://certificates.trustedservices.intel.com/IntelSGXRootCA.der"
         )
     )?;
-    Ok(CpuVerificationMaterials::Intel(IntelTdxCollateral {
+    Ok(CpuCollateral::Intel(IntelTdxCollateral {
         pck_crl,
         tcb_info,
         qe_identity,
@@ -88,7 +95,7 @@ async fn intel_materials(http: &Client, encoded: &str) -> Result<CpuVerification
     }))
 }
 
-async fn nvidia_materials(http: &Client, payload: &str) -> Result<GpuVerificationMaterials> {
+async fn nvidia_materials(http: &Client, payload: &str) -> Result<GpuCollateral> {
     let base = "https://nras.attestation.nvidia.com";
     let verdict: Value = http
         .post(format!("{base}/v3/attest/gpu"))
@@ -114,7 +121,7 @@ async fn nvidia_materials(http: &Client, payload: &str) -> Result<GpuVerificatio
         .error_for_status()?
         .json()
         .await?;
-    Ok(GpuVerificationMaterials::Nvidia {
+    Ok(GpuCollateral::Nvidia {
         request_payload: payload.to_owned(),
         attestation_jwt,
         trusted_jwks,

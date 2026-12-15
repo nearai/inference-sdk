@@ -51,8 +51,7 @@ pub use intel_materials::{
     parse_intel_collateral_params, IntelCollateralParams, IntelPcsResponse, IntelTdxCollateral,
 };
 pub use local_model::{
-    verify_gateway_attestation_local, verify_model_attestation_local, CpuVerificationMaterials,
-    GatewayVerificationMaterials, GpuVerificationMaterials, ModelVerificationMaterials,
+    AttestationOptions, CpuCollateral, GatewayCollateral, GpuCollateral, ModelCollateral,
 };
 pub use model::verify_model_attestation;
 pub use nvidia::{NrasGpuEvidenceVerifier, DEFAULT_NVIDIA_JWKS_URL, DEFAULT_NVIDIA_NRAS_URL};

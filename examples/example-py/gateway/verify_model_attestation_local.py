@@ -4,13 +4,13 @@ import os
 import httpx
 from nearai_inference_sdk import (
     AttestationClient,
-    CpuVerificationMaterials,
-    GpuVerificationMaterials,
+    CpuCollateral,
+    GpuCollateral,
     IntelPcsResponse,
     IntelTdxCollateral,
-    ModelVerificationMaterials,
+    ModelCollateral,
     parse_intel_collateral_params,
-    verify_model_attestation_local,
+    verify_model_attestation,
 )
 
 BASE_URL = os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/')
@@ -26,7 +26,7 @@ async def main() -> None:
 
         for report in fetched.attestations:
             manager = report.compose_manager_attestation
-            materials = ModelVerificationMaterials(
+            materials = ModelCollateral(
                 cpu=await intel_materials(http, report.intel_quote),
                 gpu=await nvidia_materials(http, report.nvidia_payload)
                 if report.nvidia_payload is not None
@@ -35,8 +35,8 @@ async def main() -> None:
                 if manager is not None
                 else None,
             )
-            verified = await verify_model_attestation_local(
-                report, fetched.client_binding, materials
+            verified = await verify_model_attestation(
+                report, fetched.client_binding, collateral=materials
             )
             print(
                 f'{MODEL}: TCB {verified.tcb_status}, GPU {verified.gpu_evidence}, '
@@ -49,9 +49,7 @@ async def pcs(http: httpx.AsyncClient, url: str) -> IntelPcsResponse:
     return IntelPcsResponse(body=response.content, headers=response.headers)
 
 
-async def intel_materials(
-    http: httpx.AsyncClient, encoded: str
-) -> CpuVerificationMaterials:
+async def intel_materials(http: httpx.AsyncClient, encoded: str) -> CpuCollateral:
     # Select PCS collateral using the quote's embedded PCK certificate chain.
     params = parse_intel_collateral_params(encoded)
     base = 'https://api.trustedservices.intel.com'
@@ -61,7 +59,7 @@ async def intel_materials(
         pcs(http, f'{base}/tdx/certification/v4/qe/identity?update=standard'),
         pcs(http, 'https://certificates.trustedservices.intel.com/IntelSGXRootCA.der'),
     )
-    return CpuVerificationMaterials(
+    return CpuCollateral(
         collateral=IntelTdxCollateral(
             pck_crl=pck,
             tcb_info=tcb,
@@ -71,9 +69,7 @@ async def intel_materials(
     )
 
 
-async def nvidia_materials(
-    http: httpx.AsyncClient, payload: str
-) -> GpuVerificationMaterials:
+async def nvidia_materials(http: httpx.AsyncClient, payload: str) -> GpuCollateral:
     base = 'https://nras.attestation.nvidia.com'
     verdict, keys = await asyncio.gather(
         http.post(
@@ -85,7 +81,7 @@ async def nvidia_materials(
     )
     match verdict.raise_for_status().json():
         case [['JWT', str(token), *_], *_]:
-            return GpuVerificationMaterials(
+            return GpuCollateral(
                 request_payload=payload,
                 attestation_jwt=token,
                 trusted_jwks=keys.raise_for_status().json(),

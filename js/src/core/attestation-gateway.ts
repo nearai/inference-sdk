@@ -2,9 +2,8 @@ import type {
   VerifiedGatewayAttestation,
   VerifyGatewayAttestationParams,
 } from '../types/verification';
-import type { VerifyGatewayAttestationLocalParams } from '../types/verification-materials';
 import { localQuoteVerifier } from '../utils/intel';
-import { VerificationError } from '../utils/errors';
+import { inputError, VerificationError } from '../utils/errors';
 import {
   verifyPeerSpkiFingerprint,
   verifyReportDataBinding,
@@ -22,12 +21,18 @@ export async function verifyGatewayAttestation({
   clientBinding,
   policy,
   verifiers,
+  collateral,
 }: VerifyGatewayAttestationParams): Promise<VerifiedGatewayAttestation> {
+  if (collateral !== undefined && (!collateral?.cpu || verifiers?.tdxQuote)) {
+    throw inputError({ field: 'collateral', reason: 'invalid_materials' });
+  }
   const verifiedQuote = await verifyDstackQuote({
     attestation,
     nonce: clientBinding.nonce,
     policy,
-    tdxQuoteVerifier: verifiers?.tdxQuote,
+    tdxQuoteVerifier: collateral
+      ? localQuoteVerifier(collateral.cpu)
+      : verifiers?.tdxQuote,
     advertisedReportData: attestation.reportedQuoteData,
   });
   let tlsBinding: VerifiedGatewayAttestation['tlsBinding'];
@@ -69,15 +74,4 @@ export async function verifyGatewayAttestation({
     tlsBinding,
     report: attestation,
   };
-}
-
-/** Verify Gateway evidence with caller-supplied CPU materials without HTTP requests. */
-export async function verifyGatewayAttestationLocal({
-  materials,
-  ...params
-}: VerifyGatewayAttestationLocalParams): Promise<VerifiedGatewayAttestation> {
-  return verifyGatewayAttestation({
-    ...params,
-    verifiers: { tdxQuote: localQuoteVerifier(materials?.cpu) },
-  });
 }

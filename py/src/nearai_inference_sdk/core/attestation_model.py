@@ -19,7 +19,7 @@ from ..types.verification import (
     VerifiedAttestationEvidence,
     VerifiedModelAttestation,
 )
-from ..types.verification_materials import ModelVerificationMaterials
+from ..types.verification_materials import ModelCollateral
 from ..utils.common import gather_cancel_on_error, hex_to_bytes, maybe_await
 from ..utils.errors import (
     VerificationError,
@@ -51,51 +51,35 @@ async def verify_model_attestation(
     *,
     policy: ModelAttestationPolicy | None = None,
     verifiers: ModelAttestationVerifiers | None = None,
+    collateral: ModelCollateral | None = None,
 ) -> VerifiedModelAttestation:
-    """Verify model evidence returned through NEAR AI Cloud."""
-
-    return await _verify_model(
-        attestation, client_binding, policy, verifiers, local=None
-    )
-
-
-async def verify_model_attestation_local(
-    attestation: ModelAttestation,
-    client_binding: ModelClientBinding,
-    materials: ModelVerificationMaterials,
-    *,
-    policy: ModelAttestationPolicy | None = None,
-) -> VerifiedModelAttestation:
-    """Verify a model report with caller-supplied materials, without HTTP requests."""
-    if (
-        materials.compose_manager is not None
-        and attestation.compose_manager_attestation is None
-    ):
-        raise verification_failure(
-            'input.invalid',
-            {
-                'field': 'attestation.compose_manager_attestation',
-                'reason': 'invalid_materials',
-            },
+    """Verify model evidence using supplied collateral or the default providers."""
+    if collateral is not None:
+        if collateral.cpu is None or (
+            verifiers
+            and (verifiers.tdx_quote is not None or verifiers.gpu_evidence is not None)
+        ):
+            raise verification_failure(
+                'input.invalid', {'field': 'collateral', 'reason': 'invalid_materials'}
+            )
+        if (
+            collateral.compose_manager is not None
+            and attestation.compose_manager_attestation is None
+        ):
+            raise verification_failure(
+                'input.invalid',
+                {
+                    'field': 'attestation.compose_manager_attestation',
+                    'reason': 'invalid_materials',
+                },
+            )
+        verifiers = ModelAttestationVerifiers(
+            tdx_quote=local_quote_verifier(collateral.cpu),
+            gpu_evidence=local_gpu_verifier(collateral.gpu),
+            deployment=verifiers.deployment if verifiers else None,
         )
-    verifiers = ModelAttestationVerifiers(
-        tdx_quote=local_quote_verifier(materials.cpu),
-        gpu_evidence=local_gpu_verifier(materials.gpu),
-    )
-    return await _verify_model(
-        attestation, client_binding, policy, verifiers, local=materials
-    )
-
-
-async def _verify_model(
-    attestation: ModelAttestation,
-    client_binding: ModelClientBinding,
-    policy: ModelAttestationPolicy | None,
-    verifiers: ModelAttestationVerifiers | None,
-    local: ModelVerificationMaterials | None,
-) -> VerifiedModelAttestation:
     evidence, gpu_evidence = await gather_cancel_on_error(
-        _verify_model_cpu(attestation, client_binding, policy, verifiers, local),
+        _verify_model_cpu(attestation, client_binding, policy, verifiers, collateral),
         _verify_gpu_evidence(
             payload=attestation.nvidia_payload,
             nonce=client_binding.nonce,
@@ -111,7 +95,7 @@ async def _verify_model(
         deployment=evidence.deployment,
         deployment_provenance=evidence.deployment_provenance,
         gpu_evidence='nonce_only'
-        if local is not None and gpu_evidence == 'verified'
+        if collateral is not None and gpu_evidence == 'verified'
         else gpu_evidence,
         signing_public_key=_verify_signing_public_key(attestation),
     )
@@ -122,7 +106,7 @@ async def _verify_model_cpu(
     client_binding: ModelClientBinding,
     policy: ModelAttestationPolicy | None,
     verifiers: ModelAttestationVerifiers | None,
-    local: ModelVerificationMaterials | None = None,
+    local: ModelCollateral | None = None,
 ) -> VerifiedAttestationEvidence:
     nonce = client_binding.nonce
     verified_quote = await verify_dstack_quote(
@@ -207,7 +191,7 @@ async def verify_model_deployment(
     nonce: str,
     policy: ModelAttestationPolicy | None,
     verifiers: ModelAttestationVerifiers | None,
-    local: ModelVerificationMaterials | None = None,
+    local: ModelCollateral | None = None,
 ) -> VerifiedAttestationEvidence:
     manager = None
     if attestation.compose_manager_attestation is not None and (

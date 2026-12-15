@@ -79,13 +79,13 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 			if variant == "ok" {
 				payload := `{"nonce":"` + n + `","evidence":"a"}`
 				a.NvidiaPayload = &payload
-				materials := ModelVerificationMaterials{CPU: localFixtureQuote{q}, GPU: &NvidiaVerificationMaterials{RequestPayload: payload, AttestationJWT: signed, TrustedJWKS: jwks}}
-				result, err := VerifyModelAttestationLocal(t.Context(), a, ClientBinding{Nonce: n}, materials, AttestationPolicy{})
+				materials := ModelCollateral{CPU: localFixtureQuote{q}, GPU: &NvidiaCollateral{RequestPayload: payload, AttestationJWT: signed, TrustedJWKS: jwks}}
+				result, err := VerifyModelAttestation(t.Context(), a, ClientBinding{Nonce: n}, VerificationOptions{Collateral: &materials})
 				if err != nil || result.GPUEvidence != "nonce_only" {
 					t.Fatalf("local GPU status %s: %v", result.GPUEvidence, err)
 				}
 				payload = `{"nonce":"` + n + `","evidence":"b"}`
-				_, err = VerifyModelAttestationLocal(t.Context(), a, ClientBinding{Nonce: n}, materials, AttestationPolicy{})
+				_, err = VerifyModelAttestation(t.Context(), a, ClientBinding{Nonce: n}, VerificationOptions{Collateral: &materials})
 				requireCode(t, err, "input.invalid")
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

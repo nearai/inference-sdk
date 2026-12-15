@@ -43,7 +43,7 @@ func run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		materials := nearai.ModelVerificationMaterials{CPU: cpu}
+		materials := nearai.ModelCollateral{CPU: cpu}
 		if report.NvidiaPayload != nil {
 			materials.GPU, err = nvidiaMaterials(ctx, client, *report.NvidiaPayload)
 			if err != nil {
@@ -56,7 +56,7 @@ func run(ctx context.Context) error {
 				return err
 			}
 		}
-		verified, err := nearai.VerifyModelAttestationLocal(ctx, report, fetched.ClientBinding, materials, nearai.AttestationPolicy{})
+		verified, err := nearai.VerifyModelAttestation(ctx, report, fetched.ClientBinding, nearai.VerificationOptions{Collateral: &materials})
 		if err != nil {
 			return err
 		}
@@ -66,7 +66,7 @@ func run(ctx context.Context) error {
 }
 
 // Select PCS collateral from the PCK certificate chain embedded in GLM's TDX v4 quote.
-func intelMaterials(ctx context.Context, client *http.Client, encoded string) (*nearai.IntelVerificationMaterials, error) {
+func intelMaterials(ctx context.Context, client *http.Client, encoded string) (*nearai.IntelTDXCollateral, error) {
 	params, err := nearai.ParseIntelCollateralParams(encoded)
 	if err != nil {
 		return nil, err
@@ -91,10 +91,10 @@ func intelMaterials(ctx context.Context, client *http.Client, encoded string) (*
 		return nil, err
 	}
 	collateral.RootCACRL = root.Body
-	return &nearai.IntelVerificationMaterials{Collateral: collateral}, nil
+	return &collateral, nil
 }
 
-func nvidiaMaterials(ctx context.Context, client *http.Client, payload string) (*nearai.NvidiaVerificationMaterials, error) {
+func nvidiaMaterials(ctx context.Context, client *http.Client, payload string) (*nearai.NvidiaCollateral, error) {
 	const base = "https://nras.attestation.nvidia.com"
 	verdict, _, err := request(ctx, client, http.MethodPost, base+"/v3/attest/gpu", strings.NewReader(payload))
 	if err != nil {
@@ -111,7 +111,7 @@ func nvidiaMaterials(ctx context.Context, client *http.Client, payload string) (
 	if err != nil {
 		return nil, err
 	}
-	return &nearai.NvidiaVerificationMaterials{RequestPayload: payload, AttestationJWT: token, TrustedJWKS: keys}, nil
+	return &nearai.NvidiaCollateral{RequestPayload: payload, AttestationJWT: token, TrustedJWKS: keys}, nil
 }
 
 func request(ctx context.Context, client *http.Client, method, url string, body io.Reader) ([]byte, http.Header, error) {

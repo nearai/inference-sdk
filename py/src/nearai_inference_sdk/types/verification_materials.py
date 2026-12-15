@@ -21,13 +21,13 @@ class IntelTdxCollateral:
 
 
 @dataclass(frozen=True, kw_only=True)
-class CpuVerificationMaterials:
+class CpuCollateral:
     collateral: IntelTdxCollateral
     kind: Literal['intel'] = 'intel'
 
 
 @dataclass(frozen=True, kw_only=True)
-class GpuVerificationMaterials:
+class GpuCollateral:
     # Exact request body sent to NRAS for this JWT.
     request_payload: str
     attestation_jwt: str
@@ -37,12 +37,12 @@ class GpuVerificationMaterials:
 
 
 @dataclass(frozen=True, kw_only=True)
-class GatewayVerificationMaterials:
-    cpu: CpuVerificationMaterials
+class GatewayCollateral:
+    cpu: CpuCollateral
 
 
 @dataclass(frozen=True, kw_only=True)
-class ModelVerificationMaterials:
-    cpu: CpuVerificationMaterials
-    gpu: GpuVerificationMaterials | None = None
-    compose_manager: CpuVerificationMaterials | None = None
+class ModelCollateral:
+    cpu: CpuCollateral
+    gpu: GpuCollateral | None = None
+    compose_manager: CpuCollateral | None = None

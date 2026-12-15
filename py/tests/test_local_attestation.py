@@ -1,4 +1,5 @@
 import json
+import socket
 from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote
@@ -7,16 +8,17 @@ import pytest
 
 from nearai_inference_sdk import (
     ComposeManagerAttestation,
-    CpuVerificationMaterials,
+    CpuCollateral,
     GatewayClientBinding,
-    GatewayVerificationMaterials,
-    GpuVerificationMaterials,
+    GatewayCollateral,
+    GpuCollateral,
     IntelPcsResponse,
     IntelTdxCollateral,
-    ModelVerificationMaterials,
+    ModelAttestationVerifiers,
+    ModelCollateral,
     VerificationError,
-    verify_gateway_attestation_local,
-    verify_model_attestation_local,
+    verify_gateway_attestation,
+    verify_model_attestation,
 )
 from nearai_inference_sdk.utils import intel
 
@@ -32,7 +34,7 @@ from .test_model_attestation import NRAS_TEST_JWK, nras_jwt
 FIXTURES = Path(__file__).resolve().parents[2] / 'go/internal/dcap/testdata'
 
 
-def cpu_materials(space: str = '%20') -> CpuVerificationMaterials:
+def cpu_materials(space: str = '%20') -> CpuCollateral:
     sample = json.loads((FIXTURES / 'tdx_quote_collateral.json').read_bytes())
 
     def response(body: bytes, name: str, chain: str) -> IntelPcsResponse:
@@ -52,7 +54,7 @@ def cpu_materials(space: str = '%20') -> CpuVerificationMaterials:
             + '}'
         ).encode()
 
-    return CpuVerificationMaterials(
+    return CpuCollateral(
         collateral=IntelTdxCollateral(
             root_ca_crl=sample['root_ca_crl'].encode(),
             pck_crl=response(
@@ -89,10 +91,10 @@ def test_local_quote_verifies_signature_and_expiry(monkeypatch, space):
 async def test_manager_materials_require_a_manager_report():
     cpu = cpu_materials()
     with pytest.raises(VerificationError) as exc:
-        await verify_model_attestation_local(
+        await verify_model_attestation(
             create_model_attestation(),
             MODEL_CLIENT_BINDING,
-            ModelVerificationMaterials(cpu=cpu, compose_manager=cpu),
+            collateral=ModelCollateral(cpu=cpu, compose_manager=cpu),
         )
     assert exc.value.failure.code == 'input.invalid'
 
@@ -118,18 +120,33 @@ async def test_local_model_binds_signed_gpu_verdict_and_skips_unsupplied_manager
     cpu = cpu_materials()
 
     def materials(claims):
-        return ModelVerificationMaterials(
+        return ModelCollateral(
             cpu=cpu,
-            gpu=GpuVerificationMaterials(
+            gpu=GpuCollateral(
                 request_payload=attestation.nvidia_payload,
                 attestation_jwt=nras_jwt(claims),
                 trusted_jwks={'keys': [NRAS_TEST_JWK]},
             ),
         )
 
+    def unexpected_connection(*args):
+        pytest.fail('unexpected network connection')
+
+    monkeypatch.setattr(socket.socket, 'connect', unexpected_connection)
     paired = materials({})
-    verified = await verify_model_attestation_local(
-        attestation, MODEL_CLIENT_BINDING, paired
+    with pytest.raises(VerificationError) as conflict:
+        await verify_model_attestation(
+            attestation,
+            MODEL_CLIENT_BINDING,
+            collateral=paired,
+            verifiers=ModelAttestationVerifiers(
+                tdx_quote=intel.local_quote_verifier(cpu)
+            ),
+        )
+    assert conflict.value.failure.code == 'input.invalid'
+
+    verified = await verify_model_attestation(
+        attestation, MODEL_CLIENT_BINDING, collateral=paired
     )
     assert verified.report is attestation
     assert verified.deployment.compose_manager is None
@@ -138,16 +155,18 @@ async def test_local_model_binds_signed_gpu_verdict_and_skips_unsupplied_manager
         attestation, nvidia_payload=json.dumps({'nonce': NONCE, 'evidence': 'other'})
     )
     with pytest.raises(VerificationError) as exc:
-        await verify_model_attestation_local(other, MODEL_CLIENT_BINDING, paired)
+        await verify_model_attestation(other, MODEL_CLIENT_BINDING, collateral=paired)
     assert exc.value.failure.code == 'input.invalid'
     with pytest.raises(VerificationError) as exc:
-        await verify_model_attestation_local(
-            attestation, MODEL_CLIENT_BINDING, materials({'eat_nonce': '00' * 32})
+        await verify_model_attestation(
+            attestation,
+            MODEL_CLIENT_BINDING,
+            collateral=materials({'eat_nonce': '00' * 32}),
         )
     assert exc.value.failure.code == 'gpu.jwt_verification_failed'
     with pytest.raises(VerificationError) as exc:
-        await verify_model_attestation_local(
-            attestation, MODEL_CLIENT_BINDING, ModelVerificationMaterials(cpu=cpu)
+        await verify_model_attestation(
+            attestation, MODEL_CLIENT_BINDING, collateral=ModelCollateral(cpu=cpu)
         )
     assert exc.value.failure.code == 'input.invalid'
 
@@ -167,12 +186,12 @@ async def test_gateway_checks_pck_tcb_before_quote_verification():
                 'sgx-tcbm': level,
             },
         )
-        materials = GatewayVerificationMaterials(
+        materials = GatewayCollateral(
             cpu=replace(cpu, collateral=replace(cpu.collateral, pck_certificate=pck))
         )
         with pytest.raises(VerificationError) as exc:
-            await verify_gateway_attestation_local(
-                report, GatewayClientBinding(nonce=NONCE), materials
+            await verify_gateway_attestation(
+                report, GatewayClientBinding(nonce=NONCE), collateral=materials
             )
         # Only matching metadata reaches signature verification of the unsigned fixture.
         assert exc.value.failure.code == (

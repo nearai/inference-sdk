@@ -46,13 +46,9 @@ type IntelTDXCollateral struct {
 	PCKCertificate              *IntelPCSResponse
 }
 
-// CPUVerificationMaterials selects the CPU verification implementation.
-type CPUVerificationMaterials interface {
+// CPUCollateral selects the CPU verification implementation.
+type CPUCollateral interface {
 	localQuote(context.Context, string) (QuoteVerificationResult, error)
-}
-
-type IntelVerificationMaterials struct {
-	Collateral IntelTDXCollateral
 }
 
 func crlBytes(body []byte) ([]byte, error) {
@@ -99,7 +95,7 @@ func (m IntelTDXCollateral) decode(quote *dcap.Quote) (*dcap.QuoteCollateralV3, 
 	return c, nil
 }
 
-func (m *IntelVerificationMaterials) localQuote(ctx context.Context, encoded string) (QuoteVerificationResult, error) {
+func (m *IntelTDXCollateral) localQuote(ctx context.Context, encoded string) (QuoteVerificationResult, error) {
 	if m == nil {
 		return QuoteVerificationResult{}, failure("input.invalid", errors.New("missing CPU materials"))
 	}
@@ -107,18 +103,18 @@ func (m *IntelVerificationMaterials) localQuote(ctx context.Context, encoded str
 	if err != nil {
 		return QuoteVerificationResult{}, err
 	}
-	collateral, err := m.Collateral.decode(parsed)
+	collateral, err := m.decode(parsed)
 	if err != nil {
 		return QuoteVerificationResult{}, failure("input.invalid", err)
 	}
 	return verifyWithCollateral(ctx, quote, collateral)
 }
 
-type GPUVerificationMaterials interface {
+type GPUCollateral interface {
 	verifyPayload(payload, nonce string) error
 }
 
-type NvidiaVerificationMaterials struct {
+type NvidiaCollateral struct {
 	// RequestPayload is the exact request body sent to NRAS for this JWT.
 	RequestPayload string
 	AttestationJWT string
@@ -126,52 +122,59 @@ type NvidiaVerificationMaterials struct {
 	TrustedJWKS json.RawMessage
 }
 
-func (m *NvidiaVerificationMaterials) verifyPayload(payload, nonce string) error {
+func (m *NvidiaCollateral) verifyPayload(payload, nonce string) error {
 	if m == nil || m.RequestPayload != payload {
 		return failure("input.invalid", errors.New("missing or mismatched GPU materials"))
 	}
 	return verifyNrasJWT(m.AttestationJWT, m.TrustedJWKS, nonce)
 }
 
-type GatewayVerificationMaterials struct {
-	CPU CPUVerificationMaterials
+type GatewayCollateral struct {
+	CPU CPUCollateral
 }
 
-// VerifyGatewayAttestationLocal verifies Gateway evidence with caller-supplied CPU materials without HTTP requests.
-func VerifyGatewayAttestationLocal(ctx context.Context, a Attestation, b ClientBinding, materials GatewayVerificationMaterials, policy AttestationPolicy) (VerifiedAttestation, error) {
-	if materials.CPU == nil {
-		return VerifiedAttestation{}, failure("input.invalid", errors.New("missing CPU materials"))
-	}
-	return VerifyGatewayAttestation(ctx, a, b, VerificationOptions{Policy: policy, QuoteVerifier: materials.CPU.localQuote})
+type ModelCollateral struct {
+	CPU            CPUCollateral
+	GPU            GPUCollateral
+	ComposeManager CPUCollateral
 }
 
-type ModelVerificationMaterials struct {
-	CPU            CPUVerificationMaterials
-	GPU            GPUVerificationMaterials
-	ComposeManager CPUVerificationMaterials
+// VerificationCollateral selects caller-supplied evidence for one report.
+type VerificationCollateral interface {
+	verificationCollateral()
 }
 
-// VerifyModelAttestationLocal verifies a model report using caller-supplied materials without HTTP requests.
-func VerifyModelAttestationLocal(ctx context.Context, a Attestation, b ClientBinding, materials ModelVerificationMaterials, policy AttestationPolicy) (VerifiedAttestation, error) {
-	if materials.CPU == nil {
-		return VerifiedAttestation{}, failure("input.invalid", errors.New("missing CPU materials"))
+func (*GatewayCollateral) verificationCollateral() {}
+func (*ModelCollateral) verificationCollateral()   {}
+
+func (o *VerificationOptions) useCollateral(a Attestation, nonce string, gateway bool) (*VerificationOptions, error) {
+	if o.QuoteVerifier != nil || o.GPUVerifier != nil {
+		return nil, failure("input.invalid", errors.New("collateral conflicts with custom quote or GPU verification"))
 	}
-	if materials.ComposeManager != nil && a.ComposeManagerAttestation == nil {
-		return VerifiedAttestation{}, failure("input.invalid", errors.New("missing Compose Manager report"))
-	}
-	options := VerificationOptions{Policy: policy, QuoteVerifier: materials.CPU.localQuote, GPUVerifier: func(_ context.Context, payload string) error {
-		if materials.GPU == nil {
-			return failure("input.invalid", errors.New("missing GPU materials"))
+	if gateway {
+		c, ok := o.Collateral.(*GatewayCollateral)
+		if !ok || c == nil || c.CPU == nil {
+			return nil, failure("input.invalid", errors.New("missing Gateway CPU collateral"))
 		}
-		return materials.GPU.verifyPayload(payload, b.Nonce)
-	}}
-	var managerOptions *VerificationOptions
-	if materials.ComposeManager != nil {
-		managerOptions = &VerificationOptions{Policy: policy, QuoteVerifier: materials.ComposeManager.localQuote}
+		o.QuoteVerifier = c.CPU.localQuote
+		return nil, nil
 	}
-	result, err := verifyModelAttestation(ctx, a, b, options, managerOptions)
-	if err == nil && result.GPUEvidence == "verified" {
-		result.GPUEvidence = "nonce_only"
+	c, ok := o.Collateral.(*ModelCollateral)
+	if !ok || c == nil || c.CPU == nil {
+		return nil, failure("input.invalid", errors.New("missing model CPU collateral"))
 	}
-	return result, err
+	o.QuoteVerifier = c.CPU.localQuote
+	o.GPUVerifier = func(_ context.Context, payload string) error {
+		if c.GPU == nil {
+			return failure("input.invalid", errors.New("missing GPU collateral"))
+		}
+		return c.GPU.verifyPayload(payload, nonce)
+	}
+	if c.ComposeManager == nil {
+		return nil, nil
+	}
+	if a.ComposeManagerAttestation == nil {
+		return nil, failure("input.invalid", errors.New("missing Compose Manager report"))
+	}
+	return &VerificationOptions{Policy: o.Policy, QuoteVerifier: c.ComposeManager.localQuote}, nil
 }

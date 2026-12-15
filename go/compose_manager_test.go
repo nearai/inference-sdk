@@ -352,13 +352,21 @@ func (q localFixtureQuote) localQuote(context.Context, string) (QuoteVerificatio
 }
 
 func TestLocalManagerUsesItsOwnQuoteMaterials(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = gpuTestTransport(func(*http.Request) (*http.Response, error) {
+		t.Error("unexpected request with caller-supplied collateral")
+		return nil, context.Canceled
+	})
 	f := loadManagerFixture(t)
 	a, model, _ := attestationFixture(t, Ed25519)
 	a.ComposeManagerAttestation = &ComposeManagerAttestation{Actions: f.Actions, ActionsHash: f.ActionsHash, Nonce: a.Nonce, IntelQuote: "bb", EventLog: a.EventLog}
 	binding := ClientBinding{Nonce: a.Nonce}
-	materials := ModelVerificationMaterials{CPU: localFixtureQuote{model}}
+	materials := ModelCollateral{CPU: localFixtureQuote{model}}
+	_, conflict := VerifyModelAttestation(t.Context(), a, binding, VerificationOptions{Collateral: &materials, QuoteVerifier: materials.CPU.localQuote})
+	requireCode(t, conflict, "input.invalid")
 	verify := func() (VerifiedAttestation, error) {
-		return VerifyModelAttestationLocal(context.Background(), a, binding, materials, AttestationPolicy{})
+		return VerifyModelAttestation(context.Background(), a, binding, VerificationOptions{Collateral: &materials})
 	}
 	result, err := verify()
 	if err != nil || result.Deployment.ComposeManager != nil || result.Report.ComposeManagerAttestation != a.ComposeManagerAttestation {

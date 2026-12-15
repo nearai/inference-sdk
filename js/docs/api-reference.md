@@ -142,14 +142,16 @@ The default transport rejects redirects for metadata, attestation, and signature
 
 ### Verify with your own HTTP client
 
-For a Gateway report, call `verifyGatewayAttestationLocal({ attestation, clientBinding, materials: { cpu }, policy })` with `GatewayVerificationMaterials`. Supply the nonce and, for TLS-bound reports, the peer SPKI fingerprint your client observed.
+Pass `collateral` to verify without SDK network requests. Missing or incompatible inputs fail locally. Omit it to keep the default lookups. Custom CPU and GPU verifiers cannot be combined with `collateral`.
+
+For a Gateway report, call `verifyGatewayAttestation({ attestation, clientBinding, collateral: { cpu }, policy })` with `GatewayCollateral`. Supply the nonce and, for TLS-bound reports, the peer SPKI fingerprint your client observed.
 
 For a quote with an embedded PCK certificate chain, `parseIntelCollateralParams` reads the FMSPC and CA type needed to select Intel PCS collateral. It runs locally. Verify the quote after fetching the materials.
 
-Use `verifyModelAttestationLocal` when you already have the model report and the verification responses. Pass the nonce your client sent. For Intel PCS or PCCS, keep each response body and its issuer-chain headers.
+Use `verifyModelAttestation` when you already have the model report and the verification responses. Pass the nonce your client sent. For Intel PCS or PCCS, keep each response body and its issuer-chain headers.
 
 ```ts
-import { verifyModelAttestationLocal } from '@nearai/inference-sdk';
+import { verifyModelAttestation } from '@nearai/inference-sdk';
 
 async function pcs(response: Response) {
   return {
@@ -158,10 +160,10 @@ async function pcs(response: Response) {
   };
 }
 
-const verified = await verifyModelAttestationLocal({
+const verified = await verifyModelAttestation({
   attestation,
   clientBinding: { nonce },
-  materials: {
+  collateral: {
     cpu: {
       kind: 'intel',
       collateral: {

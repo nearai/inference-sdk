@@ -14,13 +14,56 @@ use serde_json::Value;
 /// verification establishes the model signing identity and deployment
 /// measurements, but not a client-to-model TLS connection: the client talks to
 /// the Cloud Gateway rather than the upstream model CVM.
-pub async fn verify_model_attestation(
+pub async fn verify_model_attestation<'a>(
     attestation: &ModelAttestation,
     client_binding: &ModelClientBinding,
-    policy: Option<&ModelAttestationPolicy>,
+    options: impl Into<crate::AttestationOptions<'a, ModelAttestationPolicy, crate::ModelCollateral>>,
     verifiers: ModelAttestationVerifiers<'_>,
 ) -> Result<VerifiedModelAttestation, VerificationError> {
-    verify_model_with_binding(attestation, client_binding, policy, verifiers, None, None).await
+    use crate::local_model::{invalid, LocalGpuVerifier, LocalQuoteVerifier};
+    let crate::AttestationOptions { policy, collateral } = options.into();
+    let Some(c) = collateral else {
+        return verify_model_with_binding(
+            attestation,
+            client_binding,
+            policy,
+            verifiers,
+            None,
+            None,
+        )
+        .await;
+    };
+    if verifiers.tdx_quote.is_some() || verifiers.gpu_evidence.is_some() {
+        return Err(invalid("collateral", "conflicting quote or GPU verifier"));
+    }
+    if c.compose_manager.is_some() && attestation.compose_manager_attestation.is_none() {
+        return Err(invalid(
+            "collateral.compose_manager",
+            "missing Compose Manager report",
+        ));
+    }
+    let manager = c.compose_manager.as_ref().map(LocalQuoteVerifier);
+    let mut result = verify_model(
+        attestation,
+        client_binding,
+        policy,
+        ModelAttestationVerifiers {
+            tdx_quote: Some(&LocalQuoteVerifier(&c.cpu)),
+            gpu_evidence: Some(&LocalGpuVerifier {
+                materials: c.gpu.as_ref(),
+                nonce: &client_binding.nonce,
+            }),
+            deployment: verifiers.deployment,
+        },
+        None,
+        None,
+        manager.as_ref().map(|v| v as &dyn crate::TdxQuoteVerifier),
+    )
+    .await?;
+    if result.gpu_evidence == GpuEvidenceStatus::Verified {
+        result.gpu_evidence = GpuEvidenceStatus::NonceOnly;
+    }
+    Ok(result)
 }
 
 pub(crate) async fn verify_model_with_tls(
@@ -63,7 +106,7 @@ pub(crate) async fn verify_model_with_binding(
     .await
 }
 
-pub(crate) async fn verify_model(
+async fn verify_model(
     attestation: &ModelAttestation,
     client_binding: &ModelClientBinding,
     policy: Option<&ModelAttestationPolicy>,

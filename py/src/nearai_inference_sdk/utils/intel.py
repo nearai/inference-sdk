@@ -9,7 +9,7 @@ from dcap_qvl import Quote, QuoteCollateralV3, get_collateral, verify
 
 from ..types.attestation_common import SUPPORTED_TCB_STATUSES, TcbStatus
 from ..types.verification import TdxQuoteVerificationResult, TdxQuoteVerifier
-from ..types.verification_materials import CpuVerificationMaterials
+from ..types.verification_materials import CpuCollateral
 from .common import hex_to_bytes
 from .consts import INTEL_PCCS_API_URL
 from .errors import VerificationError, verification_failure
@@ -74,7 +74,7 @@ def _parse_quote(quote: str) -> tuple[bytes, Quote]:
         ) from error
 
 
-def local_quote_verifier(materials: CpuVerificationMaterials) -> TdxQuoteVerifier:
+def local_quote_verifier(materials: CpuCollateral) -> TdxQuoteVerifier:
     def verify_quote(quote: str) -> TdxQuoteVerificationResult:
         quote_bytes, parsed = _parse_quote(quote)
         try:
@@ -86,7 +86,7 @@ def local_quote_verifier(materials: CpuVerificationMaterials) -> TdxQuoteVerifie
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise verification_failure(
                 'input.invalid',
-                {'field': 'materials.collateral', 'reason': 'invalid_materials'},
+                {'field': 'collateral.cpu.collateral', 'reason': 'invalid_materials'},
                 cause=error,
             ) from error
         return _verify_with_collateral(quote_bytes, collateral)

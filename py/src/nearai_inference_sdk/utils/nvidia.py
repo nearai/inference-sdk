@@ -15,7 +15,7 @@ from ..schemas import (
     _NvidiaJwksSchema,
 )
 from ..types.verification import GpuEvidenceVerifier
-from ..types.verification_materials import GpuVerificationMaterials
+from ..types.verification_materials import GpuCollateral
 from .common import require_byte_length
 from .consts import NVIDIA_GPU_VERIFIER_API_URL
 from .errors import verification_failure
@@ -102,7 +102,7 @@ async def verify_nvidia_nras(
 
 
 def local_gpu_verifier(
-    materials: GpuVerificationMaterials | None,
+    materials: GpuCollateral | None,
 ) -> GpuEvidenceVerifier:
     def verify_payload(payload: str) -> None:
         if (
@@ -112,7 +112,7 @@ def local_gpu_verifier(
         ):
             raise verification_failure(
                 'input.invalid',
-                {'field': 'materials.gpu', 'reason': 'invalid_materials'},
+                {'field': 'collateral.gpu', 'reason': 'invalid_materials'},
             )
         try:
             keys = _NvidiaJwksSchema.model_validate(materials.trusted_jwks)

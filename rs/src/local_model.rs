@@ -1,21 +1,34 @@
 //! Caller-owned materials for network-free attestation verification.
 use crate::{
-    AttestationPolicy, AttestationVerifiers, GatewayAttestation, GatewayClientBinding,
-    GpuEvidenceVerifier, IntelTdxCollateral, ModelAttestation, ModelAttestationPolicy,
-    ModelAttestationVerifiers, ModelClientBinding, TdxQuoteVerificationResult, TdxQuoteVerifier,
-    VerificationError, VerifiedGatewayAttestation, VerifiedModelAttestation,
+    GpuEvidenceVerifier, IntelTdxCollateral, TdxQuoteVerificationResult, TdxQuoteVerifier,
+    VerificationError,
 };
 use async_trait::async_trait;
 
+/// Supply collateral for offline checks or pass the existing optional policy directly.
+pub struct AttestationOptions<'a, P, C> {
+    pub policy: Option<&'a P>,
+    pub collateral: Option<&'a C>,
+}
+
+impl<'a, P, C> From<Option<&'a P>> for AttestationOptions<'a, P, C> {
+    fn from(policy: Option<&'a P>) -> Self {
+        Self {
+            policy,
+            collateral: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 #[non_exhaustive]
-pub enum CpuVerificationMaterials {
+pub enum CpuCollateral {
     Intel(IntelTdxCollateral),
 }
 
 #[derive(Clone, Debug)]
 #[non_exhaustive]
-pub enum GpuVerificationMaterials {
+pub enum GpuCollateral {
     Nvidia {
         /// Exact request body sent to NRAS for this JWT.
         request_payload: String,
@@ -26,61 +39,61 @@ pub enum GpuVerificationMaterials {
 }
 
 #[derive(Clone, Debug)]
-pub struct GatewayVerificationMaterials {
-    pub cpu: CpuVerificationMaterials,
+pub struct GatewayCollateral {
+    pub cpu: CpuCollateral,
 }
 
 #[derive(Clone, Debug)]
-pub struct ModelVerificationMaterials {
-    pub cpu: CpuVerificationMaterials,
-    pub gpu: Option<GpuVerificationMaterials>,
+pub struct ModelCollateral {
+    pub cpu: CpuCollateral,
+    pub gpu: Option<GpuCollateral>,
     /// Verify the independent manager quote only when its materials are supplied.
-    pub compose_manager: Option<CpuVerificationMaterials>,
+    pub compose_manager: Option<CpuCollateral>,
 }
 
-fn invalid(field: &str, reason: &str) -> VerificationError {
+pub(crate) fn invalid(field: &str, reason: &str) -> VerificationError {
     VerificationError::InvalidInput {
         field: field.into(),
         reason: reason.into(),
     }
 }
 
-struct LocalQuoteVerifier<'a>(&'a CpuVerificationMaterials);
+pub(crate) struct LocalQuoteVerifier<'a>(pub(crate) &'a CpuCollateral);
 
 #[async_trait]
 impl TdxQuoteVerifier for LocalQuoteVerifier<'_> {
     async fn verify(&self, quote: &str) -> Result<TdxQuoteVerificationResult, VerificationError> {
-        let CpuVerificationMaterials::Intel(raw) = self.0;
+        let CpuCollateral::Intel(raw) = self.0;
         let (bytes, parsed) = crate::quote::parse_quote(quote)?;
         let collateral = raw
             .dcap(&parsed)
-            .map_err(|e| invalid("materials.collateral", &e.to_string()))?;
+            .map_err(|e| invalid("collateral.cpu.collateral", &e.to_string()))?;
         crate::quote::verify_with_collateral(&bytes, &collateral)
     }
 }
 
-struct LocalGpuVerifier<'a> {
-    materials: Option<&'a GpuVerificationMaterials>,
-    nonce: &'a str,
+pub(crate) struct LocalGpuVerifier<'a> {
+    pub(crate) materials: Option<&'a GpuCollateral>,
+    pub(crate) nonce: &'a str,
 }
 
 #[async_trait]
 impl GpuEvidenceVerifier for LocalGpuVerifier<'_> {
     async fn verify(&self, payload: &str) -> Result<(), VerificationError> {
-        let Some(GpuVerificationMaterials::Nvidia {
+        let Some(GpuCollateral::Nvidia {
             request_payload,
             attestation_jwt,
             trusted_jwks,
         }) = self.materials
         else {
             return Err(invalid(
-                "materials.gpu",
+                "collateral.gpu",
                 "missing NVIDIA verification materials",
             ));
         };
         if request_payload != payload {
             return Err(invalid(
-                "materials.gpu",
+                "collateral.gpu",
                 "mismatched NVIDIA request payload",
             ));
         }
@@ -98,64 +111,6 @@ impl GpuEvidenceVerifier for LocalGpuVerifier<'_> {
     }
 }
 
-/// Verify one model report with caller-supplied materials and no network access.
-pub async fn verify_model_attestation_local(
-    attestation: &ModelAttestation,
-    client_binding: &ModelClientBinding,
-    materials: &ModelVerificationMaterials,
-    policy: Option<&ModelAttestationPolicy>,
-) -> Result<VerifiedModelAttestation, VerificationError> {
-    if materials.compose_manager.is_some() && attestation.compose_manager_attestation.is_none() {
-        return Err(invalid(
-            "materials.compose_manager",
-            "missing Compose Manager report",
-        ));
-    }
-    let manager = materials.compose_manager.as_ref().map(LocalQuoteVerifier);
-    let mut result = crate::model::verify_model(
-        attestation,
-        client_binding,
-        policy,
-        ModelAttestationVerifiers {
-            tdx_quote: Some(&LocalQuoteVerifier(&materials.cpu)),
-            gpu_evidence: Some(&LocalGpuVerifier {
-                materials: materials.gpu.as_ref(),
-                nonce: &client_binding.nonce,
-            }),
-            deployment: None,
-        },
-        None,
-        None,
-        manager
-            .as_ref()
-            .map(|verifier| verifier as &dyn TdxQuoteVerifier),
-    )
-    .await?;
-    if result.gpu_evidence == crate::GpuEvidenceStatus::Verified {
-        result.gpu_evidence = crate::GpuEvidenceStatus::NonceOnly;
-    }
-    Ok(result)
-}
-
-/// Verify Gateway evidence with caller-supplied CPU materials without HTTP requests.
-pub async fn verify_gateway_attestation_local(
-    attestation: &GatewayAttestation,
-    client_binding: &GatewayClientBinding,
-    materials: &GatewayVerificationMaterials,
-    policy: Option<&AttestationPolicy>,
-) -> Result<VerifiedGatewayAttestation, VerificationError> {
-    crate::verify_gateway_attestation(
-        attestation,
-        client_binding,
-        policy,
-        AttestationVerifiers {
-            tdx_quote: Some(&LocalQuoteVerifier(&materials.cpu)),
-            deployment: None,
-        },
-    )
-    .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,7 +120,7 @@ mod tests {
         let nonce = "11".repeat(32);
         let payload = |id| serde_json::json!({"nonce": nonce, "evidence": id}).to_string();
         let (attestation_jwt, trusted_jwks) = crate::nvidia::tests::signed_verdict();
-        let materials = GpuVerificationMaterials::Nvidia {
+        let materials = GpuCollateral::Nvidia {
             request_payload: payload("a"),
             attestation_jwt,
             trusted_jwks,

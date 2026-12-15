@@ -10,11 +10,9 @@ from .core.attestation_direct import (
 )
 from .core.attestation_gateway import (
     verify_gateway_attestation,
-    verify_gateway_attestation_local,
 )
 from .core.attestation_model import (
     verify_model_attestation,
-    verify_model_attestation_local,
 )
 from .core.chat import verify_gateway_response, verify_model_response
 from .core.cloud_api import (
@@ -137,12 +135,12 @@ from .types.verification import (
     VerifiedModelAttestation,
 )
 from .types.verification_materials import (
-    CpuVerificationMaterials,
-    GatewayVerificationMaterials,
-    GpuVerificationMaterials,
+    CpuCollateral,
+    GatewayCollateral,
+    GpuCollateral,
     IntelPcsResponse,
     IntelTdxCollateral,
-    ModelVerificationMaterials,
+    ModelCollateral,
 )
 from .utils.errors import (
     ApiError,
@@ -179,7 +177,7 @@ __all__ = [
     'ComposeManagerAction',
     'ComposeManagerAttestation',
     'ComposeManagerImagePolicy',
-    'CpuVerificationMaterials',
+    'CpuCollateral',
     'DeploymentPolicy',
     'DeploymentVerifier',
     'DirectAttestationClient',
@@ -197,11 +195,11 @@ __all__ = [
     'FetchedModelAttestations',
     'GatewayAttestation',
     'GatewayClientBinding',
+    'GatewayCollateral',
     'GatewayTlsBinding',
-    'GatewayVerificationMaterials',
     'GatewayVerificationOptions',
+    'GpuCollateral',
     'GpuEvidenceVerifier',
-    'GpuVerificationMaterials',
     'ImageProvenancePolicy',
     'InferenceClient',
     'IntelCollateralParams',
@@ -215,8 +213,8 @@ __all__ = [
     'ModelAttestationPolicy',
     'ModelAttestationVerifiers',
     'ModelClientBinding',
+    'ModelCollateral',
     'ModelMetadata',
-    'ModelVerificationMaterials',
     'ModelVerificationOptions',
     'OhttpAttestation',
     'PreparedE2eeChatRequest',
@@ -274,11 +272,9 @@ __all__ = [
     'verify_direct_model_attestations',
     'verify_direct_model_response',
     'verify_gateway_attestation',
-    'verify_gateway_attestation_local',
     'verify_gateway_response',
     'verify_image_provenance',
     'verify_model_attestation',
-    'verify_model_attestation_local',
     'verify_model_response',
     'verify_ohttp_key_config',
 ]

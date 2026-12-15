@@ -1,9 +1,9 @@
 import {
   AttestationClient,
-  type CpuVerificationMaterials,
-  type GpuVerificationMaterials,
+  type CpuCollateral,
+  type GpuCollateral,
   parseIntelCollateralParams,
-  verifyModelAttestationLocal,
+  verifyModelAttestation,
 } from '@nearai/inference-sdk/node';
 
 const BASE_URL = process.env.NEARAI_BASE_URL ?? 'https://cloud-api.near.ai/v1/';
@@ -36,10 +36,10 @@ async function main(): Promise<void> {
         ? undefined
         : intelMaterials(attestation.composeManagerAttestation.intelQuote),
     ]);
-    const verified = await verifyModelAttestationLocal({
+    const verified = await verifyModelAttestation({
       attestation,
       clientBinding,
-      materials: { cpu, gpu, composeManager },
+      collateral: { cpu, gpu, composeManager },
     });
     console.log({
       model: MODEL,
@@ -66,9 +66,7 @@ async function pcs(url: string) {
 }
 
 // This example uses TDX quotes with an embedded PCK certificate chain.
-async function intelMaterials(
-  hexQuote: string,
-): Promise<CpuVerificationMaterials> {
+async function intelMaterials(hexQuote: string): Promise<CpuCollateral> {
   const { fmspc, ca } = parseIntelCollateralParams(hexQuote);
   const base = 'https://api.trustedservices.intel.com';
   const [pckCrl, tcbInfo, qeIdentity, root] = await Promise.all([
@@ -90,9 +88,7 @@ async function intelMaterials(
   };
 }
 
-async function nvidiaMaterials(
-  payload: string,
-): Promise<GpuVerificationMaterials> {
+async function nvidiaMaterials(payload: string): Promise<GpuCollateral> {
   const base = 'https://nras.attestation.nvidia.com';
   const [verdict, keys] = await Promise.all([
     request(`${base}/v3/attest/gpu`, {

@@ -115,7 +115,7 @@ func verifyResponse(sig CompletionSignature, kind, text string, signer SigningId
 // VerifyGatewayAttestation verifies quote, nonce, deployment measurements and
 // (when advertised) the observed TLS peer's SHA-256 SPKI fingerprint.
 func VerifyGatewayAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions) (VerifiedAttestation, error) {
-	v, e := verifyAttestation(ctx, a, b, o, true, nil)
+	v, e := verifyAttestation(ctx, a, b, o, true)
 	if e != nil {
 		return v, e
 	}
@@ -126,10 +126,6 @@ func VerifyGatewayAttestation(ctx context.Context, a Attestation, b ClientBindin
 }
 
 func VerifyModelAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions) (VerifiedAttestation, error) {
-	return verifyModelAttestation(ctx, a, b, o, &o)
-}
-
-func verifyModelAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, managerOptions *VerificationOptions) (VerifiedAttestation, error) {
 	if a.SPKIFingerprint != "" {
 		return VerifiedAttestation{}, failure("input.invalid", nil)
 	}
@@ -142,22 +138,22 @@ func verifyModelAttestation(ctx context.Context, a Attestation, b ClientBinding,
 			a.Signer.SigningAlgo != algo || a.SigningPublicKey == "" {
 			return VerifiedAttestation{}, failure("binding.model_public_key_mismatch", nil)
 		}
-		return verifyAttestationWithModel(ctx, a, b, o, false, b.ModelName, managerOptions)
+		return verifyAttestationWithModel(ctx, a, b, o, false, b.ModelName)
 	}
 	if b.KeyMode != "" || a.KeyMode != "" {
 		return VerifiedAttestation{}, failure("input.invalid", nil)
 	}
-	return verifyAttestation(ctx, a, b, o, false, managerOptions)
+	return verifyAttestation(ctx, a, b, o, false)
 }
 
 // VerifyDirectModelAttestation authenticates an individual direct model report.
 // Its fingerprint is quote-bound but is not a claim about the observed TLS peer.
 func VerifyDirectModelAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions) (VerifiedAttestation, error) {
-	return verifyAttestation(ctx, a, b, o, false, &o)
+	return verifyAttestation(ctx, a, b, o, false)
 }
 
-func verifyAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, gateway bool, managerOptions *VerificationOptions) (VerifiedAttestation, error) {
-	return verifyAttestationWithModel(ctx, a, b, o, gateway, "", managerOptions)
+func verifyAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, gateway bool) (VerifiedAttestation, error) {
+	return verifyAttestationWithModel(ctx, a, b, o, gateway, "")
 }
 
 func ephemeralModelBinding(key []byte, model string, algo SigningAlgo, tls ...[]byte) [32]byte {
@@ -175,7 +171,7 @@ func ephemeralModelBinding(key []byte, model string, algo SigningAlgo, tls ...[]
 	return sha256.Sum256(append(data, 0))
 }
 
-func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, gateway bool, ephemeralModel string, managerOptions *VerificationOptions) (VerifiedAttestation, error) {
+func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, gateway bool, ephemeralModel string) (VerifiedAttestation, error) {
 	var v VerifiedAttestation
 	nonce, e := hexSize(b.Nonce, 32)
 	if e != nil {
@@ -187,6 +183,15 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 	signer, e := signingBytes(a.Signer)
 	if e != nil {
 		return v, e
+	}
+	var managerOptions *VerificationOptions
+	if o.Collateral != nil {
+		managerOptions, e = o.useCollateral(a, b.Nonce, gateway)
+		if e != nil {
+			return v, e
+		}
+	} else if !gateway {
+		managerOptions = &o
 	}
 	q, e := verifyQuote(ctx, a.IntelQuote, o)
 	if e != nil {
@@ -275,6 +280,9 @@ func verifyModelEvidence(ctx context.Context, a Attestation, b ClientBinding, o 
 			return VerifiedAttestation{}, e
 		}
 		v.GPUEvidence = "verified"
+		if o.Collateral != nil {
+			v.GPUEvidence = "nonce_only"
+		}
 	}
 	if a.SigningPublicKey != "" && v.SigningPublicKey == "" {
 		key, err := verifyAttestedPublicKey(a, signer)

@@ -3,9 +3,9 @@ import { join } from 'node:path';
 import { Buffer } from 'node:buffer';
 import { localQuoteVerifier } from '../src/utils/intel';
 import {
-  verifyGatewayAttestationLocal,
-  verifyModelAttestationLocal,
-  type CpuVerificationMaterials,
+  verifyGatewayAttestation,
+  verifyModelAttestation,
+  type CpuCollateral,
 } from '../src';
 import { createModelAttestation, nonce } from './fixtures';
 
@@ -20,7 +20,7 @@ function response(body: string | Buffer, name: string, chain: string) {
     headers: { [name]: encodeURIComponent(sample[chain]) },
   };
 }
-const cpu: CpuVerificationMaterials = {
+const cpu: CpuCollateral = {
   kind: 'intel',
   collateral: {
     pckCrl: response(
@@ -80,14 +80,26 @@ test('verifies the signed TDX fixture at issuance and rejects expired collateral
   expect(http).not.toHaveBeenCalled();
 });
 
-test('requires a manager report when manager collateral is supplied', async () => {
+test('rejects conflicting or mismatched collateral without fetching', async () => {
+  const http = jest
+    .spyOn(globalThis, 'fetch')
+    .mockRejectedValue(new Error('unexpected HTTP'));
   await expect(
-    verifyModelAttestationLocal({
+    verifyModelAttestation({
       attestation: createModelAttestation(),
       clientBinding: { nonce },
-      materials: { cpu, composeManager: cpu },
+      collateral: { cpu },
+      verifiers: { tdxQuote: localQuoteVerifier(cpu) },
     }),
   ).rejects.toMatchObject({ failure: { code: 'input.invalid' } });
+  await expect(
+    verifyModelAttestation({
+      attestation: createModelAttestation(),
+      clientBinding: { nonce },
+      collateral: { cpu, composeManager: cpu },
+    }),
+  ).rejects.toMatchObject({ failure: { code: 'input.invalid' } });
+  expect(http).not.toHaveBeenCalled();
 });
 
 test('local Gateway checks the PCK TCB before verifying the quote', async () => {
@@ -114,10 +126,10 @@ test('local Gateway checks the PCK TCB before verifying the quote', async () => 
       },
     };
     await expect(
-      verifyGatewayAttestationLocal({
+      verifyGatewayAttestation({
         attestation,
         clientBinding: { nonce },
-        materials: {
+        collateral: {
           cpu: {
             kind: 'intel',
             collateral: { ...cpu.collateral, pckCertificate },

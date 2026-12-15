@@ -167,15 +167,17 @@ The default transport rejects redirects for metadata, attestation, and signature
 
 ### Verify with your own HTTP client
 
-For a Gateway report, call `nearai.VerifyGatewayAttestationLocal(ctx, report, binding, materials, policy)` with `nearai.GatewayVerificationMaterials{CPU: cpu}`. Supply the nonce and, for TLS-bound reports, the peer SPKI fingerprint your client observed.
+Pass `Collateral` to verify without SDK network requests. Missing or incompatible inputs fail locally. Omit it to keep the default lookups. Custom CPU and GPU verifiers cannot be combined with `Collateral`.
+
+For a Gateway report, call `nearai.VerifyGatewayAttestation(ctx, report, binding, nearai.VerificationOptions{Policy: policy, Collateral: &collateral})` with `nearai.GatewayCollateral{CPU: cpu}`. Supply the nonce and, for TLS-bound reports, the peer SPKI fingerprint your client observed.
 
 For a quote with an embedded PCK certificate chain, `ParseIntelCollateralParams` reads the FMSPC and CA type needed to select Intel PCS collateral. It runs locally. Verify the quote after fetching the materials.
 
-Call `nearai.VerifyModelAttestationLocal(ctx, report, binding, materials, policy)` with the nonce your client sent. The function verifies the supplied evidence locally using the current time.
+Call `nearai.VerifyModelAttestation(ctx, report, binding, nearai.VerificationOptions{Policy: policy, Collateral: &collateral})` with the nonce your client sent. The function verifies the supplied evidence locally using the current time.
 
-Set `ModelVerificationMaterials.CPU` to `&nearai.IntelVerificationMaterials{Collateral: collateral}`. Build the `IntelTDXCollateral` from the PCK CRL, TCB info, and QE identity responses. Each `IntelPCSResponse` takes the original body bytes and `http.Header`. Set `RootCACRL` to its response body and supply `PCKCertificate` when the quote omits its certificate chain.
+Set `ModelCollateral.CPU` to `&nearai.IntelTDXCollateral{...}`. Build the `IntelTDXCollateral` from the PCK CRL, TCB info, and QE identity responses. Each `IntelPCSResponse` takes the original body bytes and `http.Header`. Set `RootCACRL` to its response body and supply `PCKCertificate` when the quote omits its certificate chain.
 
-For NVIDIA evidence, set `GPU` to `&nearai.NvidiaVerificationMaterials{RequestPayload: payload, AttestationJWT: token, TrustedJWKS: jwks}`. Use the overall token in the first NRAS response entry and the JSON body from an independently trusted NVIDIA key source. Supply the manager's CPU materials in `ComposeManager` to verify its report. Omitting them leaves `verified.Deployment.ComposeManager` nil.
+For NVIDIA evidence, set `GPU` to `&nearai.NvidiaCollateral{RequestPayload: payload, AttestationJWT: token, TrustedJWKS: jwks}`. Use the overall token in the first NRAS response entry and the JSON body from an independently trusted NVIDIA key source. Supply the manager's CPU materials in `ComposeManager` to verify its report. Omitting them leaves `verified.Deployment.ComposeManager` nil.
 
 Pair each NRAS response with the exact request body in `RequestPayload`. The SDK checks that body against the report. A successful local GPU check returns `nonce_only` because the signed verdict authenticates the nonce but does not identify the request body.
 

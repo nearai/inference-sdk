@@ -10,7 +10,7 @@ from ..types.verification import (
     GatewayTlsBinding,
     VerifiedGatewayAttestation,
 )
-from ..types.verification_materials import GatewayVerificationMaterials
+from ..types.verification_materials import GatewayCollateral
 from ..utils.errors import verification_failure
 from ..utils.intel import local_quote_verifier
 from .attestation_common import (
@@ -28,9 +28,19 @@ async def verify_gateway_attestation(
     *,
     policy: AttestationPolicy | None = None,
     verifiers: AttestationVerifiers | None = None,
+    collateral: GatewayCollateral | None = None,
 ) -> VerifiedGatewayAttestation:
     """Verify Gateway evidence and its quote-bound TLS identity when present."""
 
+    if collateral is not None:
+        if collateral.cpu is None or (verifiers and verifiers.tdx_quote is not None):
+            raise verification_failure(
+                'input.invalid', {'field': 'collateral', 'reason': 'invalid_materials'}
+            )
+        verifiers = AttestationVerifiers(
+            tdx_quote=local_quote_verifier(collateral.cpu),
+            deployment=verifiers.deployment if verifiers else None,
+        )
     verified_quote = await verify_dstack_quote(
         attestation=attestation,
         advertised_report_data=attestation.reported_quote_data,
@@ -71,20 +81,4 @@ async def verify_gateway_attestation(
         deployment=deployment,
         deployment_provenance=provenance,
         tls_binding=tls_binding,
-    )
-
-
-async def verify_gateway_attestation_local(
-    attestation: GatewayAttestation,
-    client_binding: GatewayClientBinding,
-    materials: GatewayVerificationMaterials,
-    *,
-    policy: AttestationPolicy | None = None,
-) -> VerifiedGatewayAttestation:
-    """Verify Gateway evidence with caller-supplied CPU materials without HTTP requests."""
-    return await verify_gateway_attestation(
-        attestation,
-        client_binding,
-        policy=policy,
-        verifiers=AttestationVerifiers(tdx_quote=local_quote_verifier(materials.cpu)),
     )

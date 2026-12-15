@@ -1,8 +1,4 @@
 import type { NvidiaJwks } from './nvidia';
-import type {
-  VerifyGatewayAttestationParams,
-  VerifyModelAttestationParams,
-} from './verification';
 
 /** Original PCS/PCCS response body and HTTP headers. */
 export type IntelPcsResponse = {
@@ -19,12 +15,12 @@ export type IntelTdxCollateral = {
   pckCertificate?: IntelPcsResponse;
 };
 
-export type CpuVerificationMaterials = {
+export type CpuCollateral = {
   kind: 'intel';
   collateral: IntelTdxCollateral;
 };
 
-export type GpuVerificationMaterials = {
+export type GpuCollateral = {
   kind: 'nvidia';
   /** Exact request body sent to NRAS for this JWT. */
   requestPayload: string;
@@ -33,22 +29,12 @@ export type GpuVerificationMaterials = {
   trustedJwks: NvidiaJwks;
 };
 
-export type GatewayVerificationMaterials = {
-  cpu: CpuVerificationMaterials;
+export type GatewayCollateral = {
+  cpu: CpuCollateral;
 };
 
-export type VerifyGatewayAttestationLocalParams = Omit<
-  VerifyGatewayAttestationParams,
-  'verifiers'
-> & { materials: GatewayVerificationMaterials };
-
-export type ModelVerificationMaterials = {
-  cpu: CpuVerificationMaterials;
-  gpu?: GpuVerificationMaterials;
-  composeManager?: CpuVerificationMaterials;
+export type ModelCollateral = {
+  cpu: CpuCollateral;
+  gpu?: GpuCollateral;
+  composeManager?: CpuCollateral;
 };
-
-export type VerifyModelAttestationLocalParams = Omit<
-  VerifyModelAttestationParams,
-  'verifiers'
-> & { materials: ModelVerificationMaterials };

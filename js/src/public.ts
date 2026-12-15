@@ -98,14 +98,8 @@ export type { Awaitable } from './types/shared';
 
 export type * from './types/verification-materials';
 export type { NvidiaJwks } from './types/nvidia';
-export {
-  verifyModelAttestation,
-  verifyModelAttestationLocal,
-} from './core/attestation-model';
-export {
-  verifyGatewayAttestation,
-  verifyGatewayAttestationLocal,
-} from './core/attestation-gateway';
+export { verifyModelAttestation } from './core/attestation-model';
+export { verifyGatewayAttestation } from './core/attestation-gateway';
 export {
   createTdxQuoteVerifier,
   parseIntelCollateralParams,

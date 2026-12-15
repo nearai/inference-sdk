@@ -74,8 +74,8 @@ func TestLocalIntelMaterialsVerifySignedQuote(t *testing.T) {
 		})
 	}
 	a, _, _ := attestationFixture(t, Ed25519)
-	cpu := &IntelVerificationMaterials{Collateral: localIntelCollateral(t, url.PathEscape)}
-	_, err = VerifyModelAttestationLocal(context.Background(), a, ClientBinding{Nonce: a.Nonce}, ModelVerificationMaterials{CPU: cpu, ComposeManager: cpu}, AttestationPolicy{})
+	cpu := localIntelCollateral(t, url.PathEscape)
+	_, err = VerifyModelAttestation(context.Background(), a, ClientBinding{Nonce: a.Nonce}, VerificationOptions{Collateral: &ModelCollateral{CPU: &cpu, ComposeManager: &cpu}})
 	requireCode(t, err, "input.invalid")
 }
 
@@ -92,8 +92,8 @@ func TestLocalGatewayPCKTCB(t *testing.T) {
 		collateral.PCKCertificate = &IntelPCSResponse{Body: []byte("leaf"), Headers: http.Header{
 			"SGX-PCK-Certificate-Issuer-Chain": {"issuer"}, "sgx-tcbm": {level},
 		}}
-		materials := GatewayVerificationMaterials{CPU: &IntelVerificationMaterials{Collateral: collateral}}
-		_, err := VerifyGatewayAttestationLocal(t.Context(), a, ClientBinding{Nonce: a.Nonce}, materials, AttestationPolicy{})
+		materials := GatewayCollateral{CPU: &collateral}
+		_, err := VerifyGatewayAttestation(t.Context(), a, ClientBinding{Nonce: a.Nonce}, VerificationOptions{Collateral: &materials})
 		if level == matched {
 			requireCode(t, err, "quote.verification_failed")
 		} else {

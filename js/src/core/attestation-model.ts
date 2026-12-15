@@ -12,7 +12,6 @@ import type {
   VerifiedModelAttestation,
   VerifyModelAttestationParams,
 } from '../types/verification';
-import type { VerifyModelAttestationLocalParams } from '../types/verification-materials';
 import { localQuoteVerifier } from '../utils/intel';
 import { hexToBuffer, sha256, utf8 } from '../utils/common';
 import {
@@ -42,48 +41,44 @@ import {
 export async function verifyModelAttestation(
   params: VerifyModelAttestationParams,
 ): Promise<VerifiedModelAttestation> {
-  return verifyModel(params, params.verifiers?.tdxQuote);
-}
-
-/** Verify one model report using caller-supplied materials without sending HTTP requests. */
-export async function verifyModelAttestationLocal({
-  materials,
-  ...params
-}: VerifyModelAttestationLocalParams): Promise<VerifiedModelAttestation> {
-  if (
-    materials?.composeManager &&
-    !params.attestation.composeManagerAttestation
-  ) {
-    throw inputError({
-      field: 'attestation.composeManagerAttestation',
-      reason: 'invalid_materials',
-    });
+  const { collateral, verifiers } = params;
+  let managerVerifier: TdxQuoteVerifier | null | undefined =
+    verifiers?.tdxQuote;
+  if (collateral !== undefined) {
+    if (!collateral?.cpu || verifiers?.tdxQuote || verifiers?.gpuEvidence) {
+      throw inputError({ field: 'collateral', reason: 'invalid_materials' });
+    }
+    if (
+      collateral.composeManager &&
+      !params.attestation.composeManagerAttestation
+    ) {
+      throw inputError({
+        field: 'attestation.composeManagerAttestation',
+        reason: 'invalid_materials',
+      });
+    }
+    managerVerifier = collateral.composeManager
+      ? localQuoteVerifier(collateral.composeManager)
+      : null;
+    params = {
+      ...params,
+      verifiers: {
+        ...verifiers,
+        tdxQuote: localQuoteVerifier(collateral.cpu),
+        gpuEvidence: localGpuVerifier(collateral.gpu),
+      },
+    };
   }
-  const verifiers = {
-    tdxQuote: localQuoteVerifier(materials?.cpu),
-    gpuEvidence: localGpuVerifier(materials?.gpu),
-  };
-  const result = await verifyModel(
-    { ...params, verifiers },
-    materials?.composeManager
-      ? localQuoteVerifier(materials.composeManager)
-      : null,
-  );
-  return result.gpuEvidence === 'verified'
-    ? { ...result, gpuEvidence: 'nonce_only' }
-    : result;
-}
-
-async function verifyModel(
-  params: VerifyModelAttestationParams,
-  managerVerifier?: TdxQuoteVerifier | null,
-): Promise<VerifiedModelAttestation> {
-  // CPU and GPU evidence bind independently to the same client nonce.
   const [deployment, gpuEvidence] = await Promise.all([
     verifyModelCpuAttestation(params, managerVerifier),
     verifyModelGpuEvidence(params),
   ]);
-  return { ...deployment, gpuEvidence, report: params.attestation };
+  return {
+    ...deployment,
+    gpuEvidence:
+      collateral && gpuEvidence === 'verified' ? 'nonce_only' : gpuEvidence,
+    report: params.attestation,
+  };
 }
 
 type VerifiedModelDeployment = Omit<

@@ -230,8 +230,7 @@ async fn propagates_a_rejected_gateway_deployment_verifier() {
 #[tokio::test]
 async fn local_gateway_checks_pck_tcb_before_verifying_the_quote() {
     use nearai_inference_sdk::{
-        verify_gateway_attestation_local, CpuVerificationMaterials, GatewayVerificationMaterials,
-        IntelPcsResponse, IntelTdxCollateral,
+        AttestationOptions, CpuCollateral, GatewayCollateral, IntelPcsResponse, IntelTdxCollateral,
     };
     let mut report = gateway_attestation();
     report.evidence.intel_quote = hex::encode(include_bytes!(
@@ -251,8 +250,8 @@ async fn local_gateway_checks_pck_tcb_before_verifying_the_quote() {
     ] {
         let mut pck = response("SGX-PCK-Certificate-Issuer-Chain", b"leaf");
         pck.headers.insert("sgx-tcbm".into(), level.into());
-        let materials = GatewayVerificationMaterials {
-            cpu: CpuVerificationMaterials::Intel(IntelTdxCollateral {
+        let materials = GatewayCollateral {
+            cpu: CpuCollateral::Intel(IntelTdxCollateral {
                 pck_certificate: Some(pck),
                 pck_crl: response("SGX-PCK-CRL-Issuer-Chain", b"00"),
                 tcb_info: response(
@@ -266,10 +265,17 @@ async fn local_gateway_checks_pck_tcb_before_verifying_the_quote() {
                 root_ca_crl: vec![0x30],
             }),
         };
-        let error =
-            verify_gateway_attestation_local(&report, &client_binding(None), &materials, None)
-                .await
-                .unwrap_err();
+        let error = verify_gateway_attestation(
+            &report,
+            &client_binding(None),
+            AttestationOptions {
+                policy: None,
+                collateral: Some(&materials),
+            },
+            Default::default(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(
             error.code(),
             if level == matched {
