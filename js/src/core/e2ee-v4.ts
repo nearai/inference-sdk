@@ -64,7 +64,7 @@ const ALLOWED_OUTER_METADATA_KEYS = new Set<string>([
   'usage',
 ]);
 
-function validateV4OuterEnvelope(
+export function validateV4OuterEnvelope(
   obj: SecureChatJsonObject,
   allowedCiphertextKeys: readonly string[],
   isSse: boolean,

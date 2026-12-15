@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { hexToBytes } from '@noble/hashes/utils';
-import { type PQModelBinding, verifyPQModelBinding } from '../src';
+import { sha512 } from '@noble/hashes/sha512';
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
+import { pqRequest, type PQModelBinding, verifyPQModelBinding } from '../src';
 
 const cases = JSON.parse(
   readFileSync(resolve(__dirname, '../../test-fixtures/pq-v4.json'), 'utf8'),
@@ -32,3 +33,37 @@ for (const c of cases) {
     }
   });
 }
+
+test('a rejected quote stops the request before inference', async () => {
+  const signing = new Uint8Array(1952);
+  const verifyQuote = jest.fn(async () => {
+    throw new Error('quote policy rejected');
+  });
+  const fetch = jest.fn(async () =>
+    Response.json({
+      signing_algo: 'ml-dsa-65',
+      model_name: cases[0].model,
+      key_mode: 'ephemeral',
+      signing_address: bytesToHex(sha512(signing)),
+      signing_public_key: bytesToHex(signing),
+      encryption_public_key: bytesToHex(new Uint8Array(1216)),
+    }),
+  );
+
+  await expect(
+    pqRequest(
+      {
+        baseUrl: 'https://example.test',
+        apiKey: '',
+        algorithm: 'ml-dsa-65',
+        fetch,
+        verifyQuote,
+      },
+      '/v1/embeddings',
+      { model: cases[0].model },
+    ),
+  ).rejects.toThrow('quote policy rejected');
+
+  expect(verifyQuote).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});

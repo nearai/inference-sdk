@@ -1,5 +1,8 @@
-//! Low-level post-quantum v4 requests. The caller authenticates the TDX quote
+//! Post-quantum v4 requests. The caller authenticates the TDX quote
 //! and verifies its policy before supplying its report data to this module.
+mod client;
+pub use client::Client;
+
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aes_gcm::{

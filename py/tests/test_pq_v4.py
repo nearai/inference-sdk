@@ -1,9 +1,11 @@
 import json
+from hashlib import sha512
 from pathlib import Path
 
+import httpx
 import pytest
 
-from nearai_inference_sdk import verify_pq_model_binding
+from nearai_inference_sdk import pq_request, verify_pq_model_binding
 
 CASES = Path(__file__).resolve().parents[2] / 'test-fixtures' / 'pq-v4.json'
 
@@ -30,3 +32,41 @@ def test_pq_model_binding(case):
     ):
         with pytest.raises(ValueError):
             verify_pq_model_binding(**(inputs | changed))
+
+
+@pytest.mark.asyncio
+async def test_pq_rejects_an_unbound_quote_before_inference():
+    case = json.loads(CASES.read_text())[0]
+    signing = bytes(case['signing_size'])
+    requests = []
+
+    async def respond(request):
+        requests.append(request.method)
+        return httpx.Response(
+            200,
+            json={
+                'signing_algo': case['algorithm'],
+                'model_name': case['model'],
+                'key_mode': 'ephemeral',
+                'signing_address': sha512(signing).hexdigest(),
+                'signing_public_key': signing.hex(),
+                'encryption_public_key': bytes(1216).hex(),
+            },
+        )
+
+    async def verify(_report):
+        return bytes(64)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(respond), base_url='https://example.test'
+    ) as client:
+        with pytest.raises(ValueError, match='PQ model binding mismatch'):
+            await pq_request(
+                client,
+                '/v1/embeddings',
+                {'model': case['model']},
+                algorithm=case['algorithm'],
+                verify_quote=verify,
+            )
+
+    assert requests == ['GET']

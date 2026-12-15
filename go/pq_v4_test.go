@@ -2,8 +2,11 @@ package nearai
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 )
@@ -52,5 +55,42 @@ func TestPQModelBinding(t *testing.T) {
 		if _, err := verify(); err == nil {
 			t.Fatal("accepted truncated signing key")
 		}
+	}
+}
+
+func TestPQClientStopsAtUnboundQuote(t *testing.T) {
+	signing := make([]byte, 2592)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/attestation/report" {
+			t.Error("unexpected inference request")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"model_name":            r.URL.Query().Get("model"),
+			"signing_algo":          "ml-dsa-87",
+			"key_mode":              "ephemeral",
+			"signing_address":       pqDigest(signing),
+			"signing_public_key":    hex.EncodeToString(signing),
+			"encryption_public_key": hex.EncodeToString(make([]byte, 1216)),
+		})
+	}))
+	defer server.Close()
+	verified := false
+	client := PQClient{
+		HTTP:      server.Client(),
+		BaseURL:   server.URL,
+		Algorithm: "ml-dsa-87",
+		VerifyQuote: func(context.Context, json.RawMessage) ([]byte, error) {
+			verified = true
+			return make([]byte, 64), nil
+		},
+	}
+
+	raw, _ := json.Marshal(map[string]string{"model": t.Name()})
+	result, err := client.Request(t.Context(), "/v1/embeddings", raw)
+
+	if !verified || err == nil || result != nil {
+		t.Fatal("expected report data rejection before inference")
 	}
 }

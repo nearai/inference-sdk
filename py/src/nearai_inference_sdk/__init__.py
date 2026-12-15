@@ -30,6 +30,7 @@ from .core.inference_client import InferenceClient
 from .core.ohttp import create_ohttp_client
 from .core.ohttp_attestation import verify_ohttp_key_config
 from .core.pinned_tls import create_pinned_tls_client
+from .core.pq_request import pq_request
 from .core.pq_v4 import verify_pq_model_binding
 from .core.provenance import (
     fetch_image_provenance,
@@ -239,6 +240,7 @@ __all__ = [
     'find_model_attestations_for_signature',
     'get_sdk_error',
     'openai',
+    'pq_request',
     'prepare_e2ee_chat_request',
     'prepare_e2ee_v4_request',
     'supports_near_model_attestation',
