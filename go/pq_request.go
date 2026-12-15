@@ -111,6 +111,10 @@ func (c *PQClient) attest(ctx context.Context, x *pqExchange) ([]byte, []byte, e
 			"key_mode":     {"ephemeral"},
 			"nonce":        {hex.EncodeToString(nonce)},
 		}
+		if c.TLSFingerprint != nil {
+			query.Set("include_tls_fingerprint", "true")
+		}
+
 		body, err := c.send(ctx, "/v1/attestation/report?"+query.Encode(), nil, "")
 		if err != nil {
 			return nil, nil, err

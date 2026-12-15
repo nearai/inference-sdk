@@ -66,6 +66,9 @@ func TestPQClientStopsAtUnboundQuote(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		if r.URL.Query().Get("include_tls_fingerprint") != "true" {
+			t.Error("expected TLS binding to be requested")
+		}
 		_ = json.NewEncoder(w).Encode(map[string]string{
 			"model_name":            r.URL.Query().Get("model"),
 			"signing_algo":          "ml-dsa-87",
@@ -78,9 +81,10 @@ func TestPQClientStopsAtUnboundQuote(t *testing.T) {
 	defer server.Close()
 	verified := false
 	client := PQClient{
-		HTTP:      server.Client(),
-		BaseURL:   server.URL,
-		Algorithm: "ml-dsa-87",
+		TLSFingerprint: make([]byte, 32),
+		HTTP:           server.Client(),
+		BaseURL:        server.URL,
+		Algorithm:      "ml-dsa-87",
 		VerifyQuote: func(context.Context, json.RawMessage) ([]byte, error) {
 			verified = true
 			return make([]byte, 64), nil

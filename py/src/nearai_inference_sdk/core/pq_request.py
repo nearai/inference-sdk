@@ -116,14 +116,17 @@ async def pq_request(
         or not started - entry.started < attestation_cache_ttl
     ):
         nonce = os.urandom(32)
+        params = {
+            'model': model,
+            'nonce': nonce.hex(),
+            'key_mode': 'ephemeral',
+            'signing_algo': algorithm,
+        }
+        if tls is not None:
+            params['include_tls_fingerprint'] = 'true'
         response = await client.get(
             '/v1/attestation/report',
-            params={
-                'model': model,
-                'nonce': nonce.hex(),
-                'key_mode': 'ephemeral',
-                'signing_algo': algorithm,
-            },
+            params=params,
             follow_redirects=False,
         )
         entry = _Evidence(scope, started, nonce, response.raise_for_status().content)

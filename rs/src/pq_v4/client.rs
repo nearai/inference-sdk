@@ -134,15 +134,21 @@ impl Client {
             let started = Instant::now();
             let mut nonce = [0; 32];
             OsRng.fill_bytes(&mut nonce);
+            let challenge = hex::encode(nonce);
+            let mut query = vec![
+                ("key_mode", "ephemeral"),
+                ("signing_algo", algorithm),
+                ("model", model),
+                ("nonce", challenge.as_str()),
+            ];
+            if tls.is_some() {
+                query.push(("include_tls_fingerprint", "true"));
+            }
+
             let evidence = self
                 .get(
                     "/v1/attestation/report",
-                    &[
-                        ("key_mode", "ephemeral"),
-                        ("signing_algo", algorithm),
-                        ("model", model),
-                        ("nonce", &hex::encode(nonce)),
-                    ],
+                    &query,
                     ApiResource::ModelAttestation,
                 )
                 .await?;
@@ -270,6 +276,7 @@ mod tests {
         });
         Mock::given(matchers::method("GET"))
             .and(matchers::path("/v1/attestation/report"))
+            .and(matchers::query_param("include_tls_fingerprint", "true"))
             .respond_with(ResponseTemplate::new(200).set_body_json(report))
             .expect(1)
             .mount(&server)
@@ -285,7 +292,7 @@ mod tests {
             .request(
                 "/v1/embeddings",
                 &json!({"model": "model"}),
-                None,
+                Some(&[0; 32]),
                 |_| async { Ok([0; 64]) },
             )
             .await;

@@ -41,6 +41,7 @@ async def test_pq_rejects_an_unbound_quote_before_inference():
     requests = []
 
     async def respond(request):
+        assert request.url.params.get('include_tls_fingerprint') == 'true'
         requests.append(request.method)
         return httpx.Response(
             200,
@@ -66,6 +67,7 @@ async def test_pq_rejects_an_unbound_quote_before_inference():
                 '/v1/embeddings',
                 {'model': case['model']},
                 algorithm=case['algorithm'],
+                tls=bytes(32),
                 verify_quote=verify,
             )
 

@@ -126,6 +126,7 @@ export async function pqRequest(
       key_mode: 'ephemeral',
       nonce: bytesToHex(challenge),
     });
+    if (tls) query.set('include_tls_fingerprint', 'true');
     const evidence = await (
       await send(`/v1/attestation/report?${query}`)
     ).text();

@@ -39,16 +39,18 @@ test('a rejected quote stops the request before inference', async () => {
   const verifyQuote = jest.fn(async () => {
     throw new Error('quote policy rejected');
   });
-  const fetch = jest.fn(async () =>
-    Response.json({
+  const fetch = jest.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    expect(url.searchParams.get('include_tls_fingerprint')).toBe('true');
+    return Response.json({
       signing_algo: 'ml-dsa-65',
       model_name: cases[0].model,
       key_mode: 'ephemeral',
       signing_address: bytesToHex(sha512(signing)),
       signing_public_key: bytesToHex(signing),
       encryption_public_key: bytesToHex(new Uint8Array(1216)),
-    }),
-  );
+    });
+  });
 
   await expect(
     pqRequest(
@@ -56,6 +58,7 @@ test('a rejected quote stops the request before inference', async () => {
         baseUrl: 'https://example.test',
         apiKey: '',
         algorithm: 'ml-dsa-65',
+        tls: new Uint8Array(32),
         fetch,
         verifyQuote,
       },
