@@ -1,9 +1,23 @@
 import type * as v from 'valibot';
 import type {
+  CloudApiCompletionSignatureResultSchema,
   CloudApiGatewayAttestationSchema,
   CloudApiModelAttestationSchema,
-  CloudApiCompletionSignatureResultSchema,
   CloudApiModelMetadataResponseSchema,
+  DecimalPriceSchema,
+  ModelArchitectureSchema,
+  ModelCatalogEntrySchema,
+  ModelCatalogMetadataSchema,
+  ModelCatalogPricingSchema,
+  ModelCatalogSchema,
+  ModelDatacenterSchema,
+  ModelListSchema,
+  ModelOpenRouterSchema,
+  ModelPricingSchema,
+  ModelSchema,
+  ModelTopProviderSchema,
+  UpcomingCatalogPricingSchema,
+  UpcomingModelPricingSchema,
 } from '../schemas';
 import type { SigningAlgo } from './attestation-common';
 import type { GatewayAttestation } from './attestation-gateway';
@@ -31,6 +45,35 @@ export type AttestationClientOptions = {
    * Gateway reports use the default transport to capture their TLS peer.
    */
   readonly fetch?: typeof globalThis.fetch;
+};
+
+export type ModelPricing = v.InferOutput<typeof ModelPricingSchema>;
+export type UpcomingModelPricing = v.InferOutput<
+  typeof UpcomingModelPricingSchema
+>;
+export type ModelArchitecture = v.InferOutput<typeof ModelArchitectureSchema>;
+export type ModelTopProvider = v.InferOutput<typeof ModelTopProviderSchema>;
+export type ModelDatacenter = v.InferOutput<typeof ModelDatacenterSchema>;
+export type ModelOpenRouter = v.InferOutput<typeof ModelOpenRouterSchema>;
+export type Model = v.InferOutput<typeof ModelSchema>;
+export type ModelList = v.InferOutput<typeof ModelListSchema>;
+
+export type DecimalPrice = v.InferOutput<typeof DecimalPriceSchema>;
+export type ModelCatalogPricing = v.InferOutput<
+  typeof ModelCatalogPricingSchema
+>;
+export type UpcomingCatalogPricing = v.InferOutput<
+  typeof UpcomingCatalogPricingSchema
+>;
+export type ModelCatalogMetadata = v.InferOutput<
+  typeof ModelCatalogMetadataSchema
+>;
+export type ModelCatalogEntry = v.InferOutput<typeof ModelCatalogEntrySchema>;
+export type ModelCatalog = v.InferOutput<typeof ModelCatalogSchema>;
+
+export type ModelCatalogParams = {
+  readonly limit?: number;
+  readonly offset?: number;
 };
 
 /** Catalog metadata used to select model or Gateway-only verification. */

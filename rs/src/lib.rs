@@ -17,6 +17,7 @@ mod errors;
 mod event_log;
 mod gateway;
 mod model;
+mod models;
 mod nvidia;
 mod provenance;
 mod quote;
@@ -46,6 +47,7 @@ pub use deployment_provenance::{
 pub use errors::{ApiError, ApiResource, ApiTransportReason, InferenceError, VerificationError};
 pub use gateway::verify_gateway_attestation;
 pub use model::verify_model_attestation;
+pub use models::*;
 pub use nvidia::{NrasGpuEvidenceVerifier, DEFAULT_NVIDIA_JWKS_URL, DEFAULT_NVIDIA_NRAS_URL};
 pub use provenance::{
     fetch_image_provenance, fetch_image_provenance_with_options, verify_image_provenance,

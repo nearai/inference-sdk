@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -50,6 +51,33 @@ CloudApiResponder = Callable[[str, Mapping[str, str]], Awaitable[FetchResponse]]
 
 def cloud_client() -> AttestationClient:
     return AttestationClient(API_KEY, base_url=BASE_URL)
+
+
+async def test_list_models_and_catalog_page_without_preflight():
+    fixtures = Path(__file__).resolve().parents[2] / 'test-fixtures'
+    models = json.loads((fixtures / 'model-list.json').read_bytes())
+    catalog = json.loads((fixtures / 'model-catalog.json').read_bytes())
+
+    async def handle(request):
+        assert request.headers['Authorization'] == 'Bearer test'
+        if request.path == '/v1/models':
+            return web.json_response(models)
+        assert dict(request.query) == {'limit': '1', 'offset': '0'}
+        return web.json_response(catalog)
+
+    app = web.Application()
+    app.router.add_get('/v1/models', handle)
+    app.router.add_get('/v1/model/list', handle)
+    async with (
+        TestServer(app) as server,
+        InferenceClient(
+            'test', base_url=str(server.make_url('/v1')), e2ee=True
+        ) as client,
+    ):
+        result = await client.models.list()
+        assert result.model_dump(by_alias=True, exclude_none=True) == models
+        page = await client.models.list_catalog(limit=1, offset=0)
+        assert page.model_dump(by_alias=True, exclude_none=True) == catalog
 
 
 async def test_default_client_rejects_evidence_redirects():

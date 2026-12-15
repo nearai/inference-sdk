@@ -40,6 +40,7 @@ from ..types.cloud_api import (
     ModelMetadata,
 )
 from ..types.compose_manager import ComposeManagerAttestation
+from ..types.models import ModelCatalog, ModelList
 from ..types.ohttp import OhttpAttestation
 from ..types.verification import (
     GatewayClientBinding,
@@ -193,6 +194,36 @@ class _ApiClient:
     @staticmethod
     def _decode_signature(value: object) -> CompletionSignature:
         return _decode_completion_signature(value)
+
+
+@dataclass(frozen=True, slots=True)
+class _Models:
+    _api: _ApiClient
+
+    async def list_catalog(
+        self, *, limit: int | None = None, offset: int | None = None
+    ) -> ModelCatalog:
+        query = {}
+        if limit is not None:
+            query['limit'] = str(limit)
+        if offset is not None:
+            query['offset'] = str(offset)
+        response = await self._api._get_json(
+            _endpoint(self._api._base_url, 'model/list', query), 'model_metadata'
+        )
+        try:
+            return ModelCatalog.model_validate(response.json)
+        except ValidationError as error:
+            _raise_invalid_wire_response(error, root='model catalog')
+
+    async def list(self) -> ModelList:
+        response = await self._api._get_json(
+            _endpoint(self._api._base_url, 'models', {}), 'model_metadata'
+        )
+        try:
+            return ModelList.model_validate(response.json)
+        except ValidationError as error:
+            _raise_invalid_wire_response(error, root='model list')
 
 
 class AttestationClient(_ApiClient):

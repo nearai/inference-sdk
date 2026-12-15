@@ -47,6 +47,133 @@ function looseObjectSchema<TEntries extends v.ObjectEntries>(
 // External quote-verifier, Cloud API, and NRAS response shapes
 // ---------------------------------------------------------------------------
 
+export const ModelPricingSchema = objectSchema({
+  input: v.number(),
+  output: v.number(),
+  prompt: v.string(),
+  completion: v.string(),
+  image: v.string(),
+  request: v.string(),
+  input_cache_read: v.optional(v.string()),
+});
+
+export const UpcomingModelPricingSchema = objectSchema({
+  effective_at: v.string(),
+  pricing: ModelPricingSchema,
+  textPricing: v.optional(NonArrayObjectSchema),
+});
+
+export const ModelArchitectureSchema = objectSchema({
+  inputModalities: v.array(v.string()),
+  outputModalities: v.array(v.string()),
+});
+
+export const ModelTopProviderSchema = objectSchema({
+  context_length: v.optional(v.pipe(v.number(), v.integer())),
+  max_completion_tokens: v.optional(v.pipe(v.number(), v.integer())),
+  is_moderated: v.boolean(),
+});
+
+export const ModelDatacenterSchema = objectSchema({
+  country_code: v.string(),
+});
+
+export const ModelOpenRouterSchema = objectSchema({
+  slug: v.string(),
+});
+
+export const ModelSchema = objectSchema({
+  id: v.string(),
+  object: v.literal('model'),
+  created: v.pipe(v.number(), v.integer()),
+  owned_by: v.string(),
+  name: v.optional(v.string()),
+  hugging_face_id: v.optional(v.string()),
+  quantization: v.optional(v.string()),
+  pricing: v.optional(ModelPricingSchema),
+  upcoming_pricing: v.optional(UpcomingModelPricingSchema),
+  textPricing: v.optional(NonArrayObjectSchema),
+  context_length: v.optional(v.pipe(v.number(), v.integer())),
+  max_output_length: v.optional(v.pipe(v.number(), v.integer())),
+  architecture: v.optional(ModelArchitectureSchema),
+  input_modalities: v.optional(v.array(v.string())),
+  output_modalities: v.optional(v.array(v.string())),
+  supported_sampling_parameters: v.array(v.string()),
+  supported_features: v.array(v.string()),
+  is_ready: v.optional(v.boolean()),
+  deprecation_date: v.optional(v.string()),
+  successor_model_id: v.optional(v.string()),
+  description: v.optional(v.string()),
+  top_provider: v.optional(ModelTopProviderSchema),
+  datacenters: v.optional(v.array(ModelDatacenterSchema)),
+  openrouter: v.optional(ModelOpenRouterSchema),
+});
+
+export const ModelListSchema = objectSchema({
+  object: v.literal('list'),
+  data: v.array(ModelSchema),
+});
+
+export const DecimalPriceSchema = objectSchema({
+  amount: v.pipe(v.number(), v.integer()),
+  scale: v.pipe(v.number(), v.integer()),
+  currency: v.string(),
+});
+
+const catalogPricing = {
+  inputCostPerToken: DecimalPriceSchema,
+  outputCostPerToken: DecimalPriceSchema,
+  costPerImage: DecimalPriceSchema,
+  cacheReadCostPerToken: v.optional(DecimalPriceSchema),
+  textPricing: v.optional(NonArrayObjectSchema),
+};
+export const ModelCatalogPricingSchema = objectSchema(catalogPricing);
+
+export const UpcomingCatalogPricingSchema = objectSchema({
+  effectiveAt: v.string(),
+  pricing: ModelCatalogPricingSchema,
+});
+
+export const ModelCatalogMetadataSchema = objectSchema({
+  verifiable: v.boolean(),
+  contextLength: v.pipe(v.number(), v.integer()),
+  modelDisplayName: v.string(),
+  modelDescription: v.string(),
+  modelIcon: v.optional(v.string()),
+  ownedBy: v.string(),
+  aliases: v.optional(v.array(v.string())),
+  providerType: v.string(),
+  providerConfig: v.optional(NonArrayObjectSchema),
+  attestationSupported: v.boolean(),
+  architecture: v.optional(ModelArchitectureSchema),
+  inferenceUrl: v.optional(v.string()),
+  huggingFaceId: v.optional(v.string()),
+  quantization: v.optional(v.string()),
+  maxOutputLength: v.optional(v.pipe(v.number(), v.integer())),
+  supportedSamplingParameters: v.optional(v.array(v.string())),
+  supportedFeatures: v.optional(v.array(v.string())),
+  datacenters: v.optional(v.array(ModelDatacenterSchema)),
+  isReady: v.optional(v.boolean()),
+  deprecationDate: v.optional(v.string()),
+  successorModelId: v.optional(v.string()),
+  openrouterSlug: v.optional(v.string()),
+  isListed: v.optional(v.boolean()),
+});
+
+export const ModelCatalogEntrySchema = objectSchema({
+  modelId: v.string(),
+  ...catalogPricing,
+  upcomingPricing: v.optional(UpcomingCatalogPricingSchema),
+  metadata: ModelCatalogMetadataSchema,
+});
+
+export const ModelCatalogSchema = objectSchema({
+  models: v.array(ModelCatalogEntrySchema),
+  limit: v.pipe(v.number(), v.integer()),
+  offset: v.pipe(v.number(), v.integer()),
+  total: v.pipe(v.number(), v.integer()),
+});
+
 export const CloudApiModelMetadataResponseSchema = objectSchema({
   metadata: objectSchema({
     providerType: v.string(),

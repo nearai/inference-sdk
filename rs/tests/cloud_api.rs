@@ -2,7 +2,8 @@ mod support;
 use nearai_inference_sdk::{
     find_model_attestations_for_signature, supports_near_model_attestation, ApiError, ApiResource,
     AttestationClient, CompletionSignature, CompletionSignatureKind,
-    GatewayAttestationFetchOptions, ModelMetadata, SigningAlgo, SigningIdentity,
+    GatewayAttestationFetchOptions, InferenceClient, InferenceClientOptions, ModelCatalogParams,
+    ModelMetadata, SigningAlgo, SigningIdentity,
 };
 use serde_json::json;
 use std::sync::Once;
@@ -10,6 +11,60 @@ use wiremock::{
     matchers::{header, method, path, query_param, query_param_is_missing},
     Mock, MockServer, Request, Respond, ResponseTemplate,
 };
+
+#[tokio::test]
+async fn list_models_and_catalog_page_without_preflight() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("authorization", "Bearer test"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(include_str!("../../test-fixtures/model-list.json")),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/model/list"))
+        .and(query_param("limit", "1"))
+        .and(query_param("offset", "0"))
+        .and(header("authorization", "Bearer test"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(include_str!("../../test-fixtures/model-catalog.json")),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = InferenceClient::with_options(InferenceClientOptions {
+        base_url: format!("{}/v1", server.uri()),
+        api_key: Some("test".into()),
+        e2ee: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let models = client.list_models().await.unwrap();
+    let model = &models.data[0];
+    assert_eq!(model.id, "example/model");
+    assert_eq!(model.pricing.as_ref().unwrap().prompt, "0.000001");
+    assert_eq!(
+        model.architecture.as_ref().unwrap().input_modalities,
+        ["text"]
+    );
+    let page = client
+        .list_model_catalog(ModelCatalogParams {
+            limit: Some(1),
+            offset: Some(0),
+        })
+        .await
+        .unwrap();
+    let entry = &page.models[0];
+    assert_eq!(page.total, 2);
+    assert_eq!(entry.model_id, model.id);
+    assert!(entry.metadata.attestation_supported);
+    assert_eq!(entry.pricing.input_cost_per_token.amount, 1000);
+}
 
 #[derive(Clone)]
 struct ModelAttestationResponder;

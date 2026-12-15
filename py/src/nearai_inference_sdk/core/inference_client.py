@@ -67,6 +67,7 @@ from .chat import verify_gateway_response, verify_model_response
 from .cloud_api import (
     AttestationClient,
     _ApiClient,
+    _Models,
     _validate_base_url,
     find_model_attestations_for_signature,
     supports_near_model_attestation,
@@ -122,6 +123,7 @@ class _GatewayCalls(_ChatCalls):
     def __init__(self, owner: InferenceClient, max_retries: int):
         super().__init__(owner, max_retries)
         self.responses = _CreateResource(self._bind(owner.responses.create))
+        self.models = owner.models
         self.messages = _CreateResource(self._bind(owner.messages.create))
         self.system_one = self._bind(owner.system_one)
 
@@ -826,6 +828,7 @@ class InferenceClient(
         self._attestation_client = AttestationClient(
             api_key, base_url=self.base_url, headers=self._headers
         )
+        self.models = _Models(self._attestation_client)
         self._legacy_systemone = InferenceSystemOne(self)
 
     def with_options(self, *, max_retries: int) -> _GatewayCalls:

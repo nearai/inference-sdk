@@ -2,6 +2,8 @@ import {
   decodeCompletionSignature,
   decodeGatewayAttestationReport,
   decodeModelAttestationReport,
+  decodeModelCatalog,
+  decodeModelList,
   decodeModelMetadata,
 } from '../boundaries/cloud-api';
 import type { SigningAlgo, SigningIdentity } from '../types/attestation-common';
@@ -18,6 +20,9 @@ import type {
   FetchModelAttestationsParams,
   FindModelAttestationForSignatureParams,
   FindModelAttestationsForSignatureParams,
+  ModelCatalog,
+  ModelCatalogParams,
+  ModelList,
   ModelMetadata,
 } from '../types/cloud-api';
 import type { VerifiedModelAttestation } from '../types/verification';
@@ -173,6 +178,26 @@ export class CloudApiClient {
     this.requestConfiguration = createCloudApiRequestConfiguration(options);
     this.baseUrl = resolveCloudApiBaseUrl(options.baseUrl);
     this.apiFetch = options.fetch;
+  }
+
+  async fetchModelCatalog({
+    limit,
+    offset,
+  }: ModelCatalogParams = {}): Promise<ModelCatalog> {
+    const url = new URL('model/list', this.baseUrl);
+    if (limit !== undefined) url.searchParams.set('limit', String(limit));
+    if (offset !== undefined) url.searchParams.set('offset', String(offset));
+    return decodeModelCatalog(
+      await this.getCloudApiJson({ url, resource: 'model_metadata' }),
+    );
+  }
+
+  async fetchModelList(): Promise<ModelList> {
+    const json = await this.getCloudApiJson({
+      url: new URL('models', this.baseUrl),
+      resource: 'model_metadata',
+    });
+    return decodeModelList(json);
   }
 
   /** Read the Gateway catalog's provider and capability; this does not verify a model. */

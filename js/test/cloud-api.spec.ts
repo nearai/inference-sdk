@@ -20,6 +20,8 @@ import {
   AttestationClient as NodeAttestationClient,
   InferenceClient as NodeInferenceClient,
 } from '../src/node';
+import catalog from '../../test-fixtures/model-catalog.json';
+import list from '../../test-fixtures/model-list.json';
 import { createModelAttestation } from './fixtures';
 
 const baseUrl = 'https://cloud-api.near.ai/v1';
@@ -162,6 +164,29 @@ function requestNonce(request: Request): string {
   }
   return value;
 }
+
+test('lists models and a catalog page without inference preflight', async () => {
+  const requests: string[] = [];
+  await using server = createServer((req, res) => {
+    requests.push(`${req.method} ${req.url} ${req.headers.authorization}`);
+    res.end(JSON.stringify(req.url === '/v1/models' ? list : catalog));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const client = new InferenceClient({
+    baseUrl: `http://127.0.0.1:${port}/v1`,
+    apiKey: 'test',
+    e2ee: true,
+  });
+  expect(await client.models.list()).toEqual(list);
+  expect(await client.models.listCatalog({ limit: 1, offset: 0 })).toEqual(
+    catalog,
+  );
+  expect(requests).toEqual([
+    'GET /v1/models Bearer test',
+    'GET /v1/model/list?limit=1&offset=0 Bearer test',
+  ]);
+});
 
 describe('request authentication', () => {
   test.each<RequestAuthenticationCase>([

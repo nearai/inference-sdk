@@ -96,6 +96,40 @@ impl AttestationClient {
         self
     }
 
+    pub(crate) async fn fetch_model_catalog(
+        &self,
+        params: crate::ModelCatalogParams,
+    ) -> Result<crate::ModelCatalog, ApiError> {
+        let mut url = self.endpoint("model/list")?;
+        if let Some(limit) = params.limit {
+            url.query_pairs_mut()
+                .append_pair("limit", &limit.to_string());
+        }
+        if let Some(offset) = params.offset {
+            url.query_pairs_mut()
+                .append_pair("offset", &offset.to_string());
+        }
+        let resource = ApiResource::ModelMetadata;
+        let response = get_cloud_api_response(self, url, resource, None, false, true).await?;
+        decode_wire_response(&response.body, resource, "model catalog")
+    }
+
+    pub(crate) async fn fetch_model_list(&self) -> Result<crate::ModelList, ApiError> {
+        let resource = ApiResource::ModelMetadata;
+        let response =
+            get_cloud_api_response(self, self.endpoint("models")?, resource, None, false, true)
+                .await?;
+        let list: crate::ModelList = decode_wire_response(&response.body, resource, "model list")?;
+        if list.object != "list" || list.data.iter().any(|model| model.object != "model") {
+            return Err(ApiError::InvalidResponse {
+                path: "model list".into(),
+                expected: "a list of models".into(),
+                actual: "invalid".into(),
+            });
+        }
+        Ok(list)
+    }
+
     pub async fn fetch_model_metadata(
         &self,
         model: &str,

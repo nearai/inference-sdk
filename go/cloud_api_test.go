@@ -14,6 +14,46 @@ import (
 	"testing"
 )
 
+func TestListModelsAndCatalogPage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer test" {
+			t.Error("expected an authenticated GET")
+		}
+		switch r.URL.RequestURI() {
+		case "/v1/models":
+			http.ServeFile(w, r, "../test-fixtures/model-list.json")
+		case "/v1/model/list?limit=1&offset=0":
+			http.ServeFile(w, r, "../test-fixtures/model-catalog.json")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client, err := NewInferenceClient(InferenceOptions{
+		ClientOptions: ClientOptions{BaseURL: server.URL + "/v1", APIKey: "test"}, E2EE: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	models, err := client.Models.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := models.Data[0]
+	if model.ID != "example/model" || model.Pricing.Prompt != "0.000001" || model.Architecture.InputModalities[0] != "text" {
+		t.Fatal("unexpected model metadata")
+	}
+	page, err := client.Models.ListCatalog(t.Context(), ModelCatalogParams{Limit: new(1), Offset: new(0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := page.Models[0]
+	if page.Total != 2 || entry.ModelID != model.ID || !entry.Metadata.AttestationSupported || entry.InputCostPerToken.Amount != 1000 {
+		t.Fatal("unexpected catalog page")
+	}
+}
+
 func TestSignatureAPIErrorBoundaries(t *testing.T) {
 	for _, tt := range []struct{ body, code string }{
 		{`{"error_code":"pending","message":"Try later"}`, "api.completion_signature_unavailable"},
