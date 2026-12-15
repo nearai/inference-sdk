@@ -32,12 +32,13 @@ from .test_model_attestation import NRAS_TEST_JWK, nras_jwt
 FIXTURES = Path(__file__).resolve().parents[2] / 'go/internal/dcap/testdata'
 
 
-def cpu_materials() -> CpuVerificationMaterials:
+def cpu_materials(space: str = '%20') -> CpuVerificationMaterials:
     sample = json.loads((FIXTURES / 'tdx_quote_collateral.json').read_bytes())
 
     def response(body: bytes, name: str, chain: str) -> IntelPcsResponse:
         return IntelPcsResponse(
-            body=body, headers={name: quote(sample[chain], safe='')}
+            body=body,
+            headers={name: quote(sample[chain], safe='+').replace('%20', space)},
         )
 
     def signed(field: str, key: str) -> bytes:
@@ -73,8 +74,9 @@ def cpu_materials() -> CpuVerificationMaterials:
     )
 
 
-def test_local_quote_verifies_signature_and_expiry(monkeypatch):
-    verify = intel.local_quote_verifier(cpu_materials())
+@pytest.mark.parametrize('space', ['%20', '+'])
+def test_local_quote_verifies_signature_and_expiry(monkeypatch, space):
+    verify = intel.local_quote_verifier(cpu_materials(space))
     quote_hex = (FIXTURES / 'tdx_quote').read_bytes().hex()
     monkeypatch.setattr(intel, '_unix_time', lambda: 1751328000)  # 2025-07-01
     assert verify(quote_hex).tcb_status == 'UpToDate'

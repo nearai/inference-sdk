@@ -56,6 +56,18 @@ test('verifies the signed TDX fixture at issuance and rejects expired collateral
     .spyOn(globalThis, 'fetch')
     .mockRejectedValue(new Error('unexpected HTTP'));
   const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.UTC(2025, 6, 1));
+  const form = structuredClone(cpu);
+  const { pckCrl, tcbInfo, qeIdentity } = form.collateral;
+  for (const { headers } of [pckCrl, tcbInfo, qeIdentity]) {
+    for (const name of Object.keys(headers)) {
+      headers[name] = headers[name]
+        .replaceAll('%20', '+')
+        .replaceAll('%2B', '+');
+    }
+  }
+  await expect(localQuoteVerifier(form)(quote)).resolves.toMatchObject({
+    tcbStatus: 'UpToDate',
+  });
   const verify = localQuoteVerifier(cpu);
   await expect(verify(quote)).resolves.toMatchObject({
     tcbStatus: 'UpToDate',

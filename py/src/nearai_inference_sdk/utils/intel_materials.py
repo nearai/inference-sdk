@@ -13,7 +13,11 @@ from ..types.verification_materials import IntelPcsResponse, IntelTdxCollateral
 def _chain(response: IntelPcsResponse, *names: str) -> str:
     for key, value in response.headers.items():
         if key.lower() in names:
-            return unquote(value, errors='strict')
+            return (
+                unquote(value, errors='strict')
+                .replace('-----BEGIN+CERTIFICATE-----', '-----BEGIN CERTIFICATE-----')
+                .replace('-----END+CERTIFICATE-----', '-----END CERTIFICATE-----')
+            )
     raise ValueError(f'Missing {names[0]}')
 
 

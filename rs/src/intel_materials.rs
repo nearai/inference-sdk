@@ -45,7 +45,10 @@ impl IntelPcsResponse {
                 .iter()
                 .find(|(key, _)| key.eq_ignore_ascii_case(name))
             {
-                return Ok(percent_decode_str(value).decode_utf8()?.into_owned());
+                return Ok(percent_decode_str(value)
+                    .decode_utf8()?
+                    .replace("-----BEGIN+CERTIFICATE-----", "-----BEGIN CERTIFICATE-----")
+                    .replace("-----END+CERTIFICATE-----", "-----END CERTIFICATE-----"));
             }
         }
         Err(anyhow!("missing {} header", names[0]))
@@ -134,6 +137,12 @@ mod tests {
 
     #[test]
     fn original_pcs_responses_verify_the_signed_tdx_fixture() {
+        for space in ["%20", "+"] {
+            verify_signed_fixture(space);
+        }
+    }
+
+    fn verify_signed_fixture(space: &str) {
         let sample: QuoteCollateralV3 = serde_json::from_str(include_str!(
             "../../go/internal/dcap/testdata/tdx_quote_collateral.json"
         ))
@@ -143,7 +152,9 @@ mod tests {
             headers: [(
                 name.into(),
                 percent_encoding::utf8_percent_encode(chain, percent_encoding::NON_ALPHANUMERIC)
-                    .to_string(),
+                    .to_string()
+                    .replace("%20", space)
+                    .replace("%2B", "+"),
             )]
             .into(),
         };

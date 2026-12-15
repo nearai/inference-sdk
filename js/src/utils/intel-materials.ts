@@ -8,7 +8,14 @@ import type {
 
 function chain(response: IntelPcsResponse, ...names: string[]): string {
   for (const [name, value] of Object.entries(response.headers)) {
-    if (names.includes(name.toLowerCase())) return decodeURIComponent(value);
+    if (names.includes(name.toLowerCase())) {
+      return decodeURIComponent(value)
+        .replaceAll(
+          '-----BEGIN+CERTIFICATE-----',
+          '-----BEGIN CERTIFICATE-----',
+        )
+        .replaceAll('-----END+CERTIFICATE-----', '-----END CERTIFICATE-----');
+    }
   }
   throw new Error(`Missing ${names[0]}`);
 }
