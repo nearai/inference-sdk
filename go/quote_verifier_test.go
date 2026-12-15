@@ -31,7 +31,7 @@ func TestQuoteVerifierPreservesSDKError(t *testing.T) {
 	}
 }
 
-func localIntelCollateral(t *testing.T) IntelTDXCollateral {
+func localIntelCollateral(t *testing.T, escape func(string) string) IntelTDXCollateral {
 	t.Helper()
 	sample, err := os.ReadFile("internal/dcap/testdata/tdx_quote_collateral.json")
 	if err != nil {
@@ -42,7 +42,7 @@ func localIntelCollateral(t *testing.T) IntelTDXCollateral {
 		t.Fatal(err)
 	}
 	response := func(body []byte, header, chain string) IntelPCSResponse {
-		return IntelPCSResponse{body, http.Header{header: {url.PathEscape(chain)}}}
+		return IntelPCSResponse{body, http.Header{header: {escape(chain)}}}
 	}
 	signed := func(field, doc string, sig []byte) []byte {
 		return []byte(fmt.Sprintf(`{"signature":"%x","%s":%s}`, sig, field, doc))
@@ -57,21 +57,24 @@ func localIntelCollateral(t *testing.T) IntelTDXCollateral {
 }
 
 func TestLocalIntelMaterialsVerifySignedQuote(t *testing.T) {
-	collateral := localIntelCollateral(t)
-	decoded, err := collateral.decode(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	quote, err := os.ReadFile("internal/dcap/testdata/tdx_quote")
 	if err != nil {
 		t.Fatal(err)
 	}
-	report, err := dcap.VerifyContext(context.Background(), quote, decoded, 1751328000)
-	if err != nil || report.Status != "UpToDate" {
-		t.Fatalf("signed quote: %v", err)
+	for name, escape := range map[string]func(string) string{"path": url.PathEscape, "query": url.QueryEscape} {
+		t.Run(name, func(t *testing.T) {
+			decoded, err := localIntelCollateral(t, escape).decode(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			report, err := dcap.VerifyContext(t.Context(), quote, decoded, 1751328000)
+			if err != nil || report.Status != "UpToDate" {
+				t.Fatalf("signed quote: %v", err)
+			}
+		})
 	}
 	a, _, _ := attestationFixture(t, Ed25519)
-	cpu := &IntelVerificationMaterials{Collateral: collateral}
+	cpu := &IntelVerificationMaterials{Collateral: localIntelCollateral(t, url.PathEscape)}
 	_, err = VerifyModelAttestationLocal(context.Background(), a, ClientBinding{Nonce: a.Nonce}, ModelVerificationMaterials{CPU: cpu, ComposeManager: cpu}, AttestationPolicy{})
 	requireCode(t, err, "input.invalid")
 }
@@ -83,7 +86,7 @@ func TestLocalGatewayPCKTCB(t *testing.T) {
 	}
 	a, _, _ := attestationFixture(t, Ed25519)
 	a.IntelQuote = hex.EncodeToString(quote)
-	collateral := localIntelCollateral(t)
+	collateral := localIntelCollateral(t, url.PathEscape)
 	const matched = "000102030405060708090a0b0c0d0e0f1234"
 	for _, level := range []string{matched, "ff" + matched[2:], matched[:32] + "ffff", "xx", "00"} {
 		collateral.PCKCertificate = &IntelPCSResponse{Body: []byte("leaf"), Headers: http.Header{

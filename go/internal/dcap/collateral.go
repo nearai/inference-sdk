@@ -65,7 +65,14 @@ func IssuerChain(headers http.Header, names ...string) (string, error) {
 	for _, name := range names {
 		for key, values := range headers {
 			if strings.EqualFold(key, name) && len(values) > 0 && values[0] != "" {
-				return url.PathUnescape(values[0])
+				chain, err := url.PathUnescape(values[0])
+				if err != nil {
+					return "", err
+				}
+				// Form encoders use + for delimiter spaces. A + in the base64 payload is data.
+				chain = strings.ReplaceAll(chain, "-----BEGIN+CERTIFICATE-----", "-----BEGIN CERTIFICATE-----")
+				chain = strings.ReplaceAll(chain, "-----END+CERTIFICATE-----", "-----END CERTIFICATE-----")
+				return chain, nil
 			}
 		}
 	}
