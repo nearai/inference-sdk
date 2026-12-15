@@ -6,11 +6,25 @@ import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from nearai_inference_sdk import ApiError, SigningIdentity, SystemOneParams
+from nearai_inference_sdk import (
+    ApiError,
+    ModelAttestationPolicy,
+    ModelVerificationOptions,
+    SigningIdentity,
+    SystemOneParams,
+)
 
 CASES = json.loads(
     (Path(__file__).resolve().parents[2] / 'e2e/live-cases.json').read_text()
 )
+
+
+def chat_model_verification(provider: str) -> ModelVerificationOptions | None:
+    if provider != 'near':
+        return None
+    return ModelVerificationOptions(
+        policy=ModelAttestationPolicy(gpu_evidence='required')
+    )
 
 
 def same_signer(left: SigningIdentity, right: SigningIdentity) -> bool:

@@ -6,6 +6,7 @@ import pytest
 
 from e2e.helpers import (
     CASES,
+    chat_model_verification,
     endpoint_models,
     required_env,
     retry_receipt,
@@ -15,8 +16,6 @@ from e2e.helpers import (
 from nearai_inference_sdk import (
     AttestationVerificationResult,
     InferenceClient,
-    ModelAttestationPolicy,
-    ModelVerificationOptions,
     SigningAlgo,
     VerifiedCompletionResult,
 )
@@ -43,9 +42,7 @@ async def test_chat(mode, model, provider):
             e2ee=mode['e2ee'],
             e2ee_version=mode['version'],
             ohttp=mode['ohttp'],
-            model_verification=ModelVerificationOptions(
-                policy=ModelAttestationPolicy(gpu_evidence='required')
-            ),
+            model_verification=chat_model_verification(provider),
         ) as client,
     ):
         preflight = await client.verify(model)
