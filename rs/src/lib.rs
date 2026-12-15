@@ -57,6 +57,7 @@ pub use types::*;
 
 mod e2ee;
 mod pinned_tls;
+pub mod pq_v4;
 pub use e2ee::{
     prepare_e2ee_chat_request, prepare_e2ee_chat_request_with_key_mode,
     prepare_e2ee_chat_request_with_version, prepare_e2ee_v4_request,

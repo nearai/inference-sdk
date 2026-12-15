@@ -6,6 +6,7 @@ export {
   NO_ALIASING_HEADER,
   supportsNearModelAttestation,
 } from './core/cloud-api';
+export { type PQModelBinding, verifyPQModelBinding } from './core/pq-v4';
 export { InferenceClient } from './core/inference-client';
 export {
   DirectInferenceClient,

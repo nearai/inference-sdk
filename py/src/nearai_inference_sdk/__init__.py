@@ -30,6 +30,7 @@ from .core.inference_client import InferenceClient
 from .core.ohttp import create_ohttp_client
 from .core.ohttp_attestation import verify_ohttp_key_config
 from .core.pinned_tls import create_pinned_tls_client
+from .core.pq_v4 import verify_pq_model_binding
 from .core.provenance import (
     fetch_image_provenance,
     verify_deployment_image_provenance,
@@ -253,4 +254,5 @@ __all__ = [
     'verify_model_attestation',
     'verify_model_response',
     'verify_ohttp_key_config',
+    'verify_pq_model_binding',
 ]

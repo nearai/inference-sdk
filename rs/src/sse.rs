@@ -107,16 +107,16 @@ fn event_name<'a>(lines: &[(&'a str, &str)]) -> Option<&'a str> {
         })
         .next_back()
 }
-struct SseRecord<'a> {
+pub(crate) struct SseRecord<'a> {
     payload: &'a [u8],
     lines: Vec<(&'a str, &'a str)>,
     event: Option<&'a str>,
-    data: String,
-    data_lines: usize,
+    pub(crate) data: String,
+    pub(crate) data_lines: usize,
 }
 
 impl<'a> SseRecord<'a> {
-    fn parse(record: &'a [u8], first: &mut bool) -> Result<Self, InferenceError> {
+    pub(crate) fn parse(record: &'a [u8], first: &mut bool) -> Result<Self, InferenceError> {
         let payload = if std::mem::take(first) {
             record.strip_prefix(b"\xef\xbb\xbf").unwrap_or(record)
         } else {

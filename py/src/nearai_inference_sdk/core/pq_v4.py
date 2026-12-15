@@ -1,0 +1,48 @@
+"""Key binding for the v4 post-quantum profiles."""
+
+from hashlib import sha512
+
+
+def verify_pq_model_binding(
+    *,
+    algorithm: str,
+    model: str,
+    encryption: bytes,
+    signing: bytes,
+    nonce: bytes,
+    report_data: bytes,
+    tls: bytes | None = None,
+) -> str:
+    """Return the routing pin after checking an authenticated quote's report data."""
+    match algorithm:
+        case 'ml-dsa-65':
+            suite, size = 3, 1952
+        case 'ml-dsa-87':
+            suite, size = 4, 2592
+        case _:
+            raise ValueError('Unsupported PQ signing algorithm')
+
+    name = model.encode()
+    if (
+        not name
+        or len(name) > 0xFFFFFFFF
+        or len(encryption) != 1216
+        or len(signing) != size
+        or len(nonce) != 32
+        or (tls is not None and len(tls) != 32)
+    ):
+        raise ValueError('Invalid PQ model binding inputs')
+
+    data = (
+        f'nearai-ephemeral-xwing-{algorithm}-model-key-v1\0'.encode()
+        + encryption
+        + signing
+        + len(name).to_bytes(4, 'big')
+        + name
+    )
+    fingerprint = b'\x00' if tls is None else b'\x01' + tls
+    if sha512(data + fingerprint + nonce).digest() != report_data:
+        raise ValueError('PQ model binding mismatch')
+
+    digest = sha512(b'nearai-e2ee-bundle-v1\0' + data).digest()
+    return (bytes([suite]) + digest).hex()
