@@ -61,6 +61,7 @@ pub(super) struct Fixture {
     pub(super) wrong_signer: bool,
     pub(super) wrong_algo: bool,
     pub(super) direct: bool,
+    pub(super) alternate_direct_signer: bool,
     pub(super) header_auth: bool,
     pub(super) ecdsa: bool,
     pub(super) ohttp: Option<ohttp::KeyConfig>,
@@ -173,9 +174,18 @@ impl Respond for Fixture {
                     self.model.fetch_add(1, Ordering::SeqCst);
                     let mut root = self.report(nonce, 7);
                     root["info"]["instance_id"] = json!("serving");
+                    if self.alternate_direct_signer {
+                        root.as_object_mut().unwrap().remove("signing_public_key");
+                    }
                     let mut value = root.clone();
                     let mut other = self.report(nonce, 7);
                     other["info"]["instance_id"] = json!("other");
+                    if self.alternate_direct_signer {
+                        other["signing_address"] = json!(format!(
+                            "0X{}",
+                            other["signing_address"].as_str().unwrap().to_uppercase()
+                        ));
+                    }
                     if self.bad_model {
                         other["intel_quote"] =
                             json!(format!("debug:{}", other["intel_quote"].as_str().unwrap()));

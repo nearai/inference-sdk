@@ -674,9 +674,10 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 		source: capture, reader: bufio.NewReader(capture),
 		terminal: func() bool { return terminalEventSeen },
 	}
+	getStreamID := func() string { return id }
 	rememberInvalidStream := func() {
-		if id != "" {
-			_ = c.storeResponse(id, generation, responseRecord{invalidStream: true})
+		if streamID := getStreamID(); streamID != "" {
+			_ = c.storeResponse(streamID, generation, responseRecord{invalidStream: true})
 		}
 	}
 	events.observe = func(record []byte, data, event string, hasEvent bool) error {
@@ -755,7 +756,8 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 	}
 	if prepared != nil {
 		if prepared.version == E2EEVersion4 {
-			dec, decFinish, getStreamID := prepared.newV4SSEDecryptor()
+			dec, decFinish, authenticatedID := prepared.newV4SSEDecryptor()
+			getStreamID = authenticatedID
 			events.observe = nil
 			events.decrypt = dec
 			events.strictTail = true

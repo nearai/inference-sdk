@@ -1047,3 +1047,64 @@ func TestRequestAuthorityUsesConfiguredEndpoint(t *testing.T) {
 		t.Fatal("request not served")
 	}
 }
+
+func TestV4InvalidUTF8AfterAuthenticatedID(t *testing.T) {
+	f := newFakeCloud(t)
+	f.tee = true
+	key := keyFromHexSecret(t, Ed25519, hex.EncodeToString(f.priv.Seed()), f.a.SigningPublicKey)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			f.ServeHTTP(w, r)
+			return
+		}
+		var req struct {
+			Encrypted string `json:"encrypted_request"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		pub := r.Header.Get("X-Client-Pub-Key")
+		aad, err := buildV4RequestAAD(Ed25519, pub, r.URL.Path, "canonical/model", true)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		frame, secret, err := decryptBytesWithAADAndSharedSecret(req.Encrypted, key, aad)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, nonce, _, err := decodeV4RequestFrame(frame)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		chunk, err := encryptV4Blob(map[string]any{"id": "chat-1", "choices": []any{}}, Ed25519, pub, secret, nonce, [16]byte{}, r.URL.Path, true, e2eeV4FrameKindStreamEvent, 0, false)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: {\"encrypted_event\":%q}\n\ndata: \xff\n\n", chunk)
+	})
+	c, _ := fakeClient(t, handler, func(o *InferenceOptions) { o.E2EE = true; o.E2EEVersion = E2EEVersion4 })
+	body := chatRequest()
+	body["stream"] = true
+	raw, _ := json.Marshal(body)
+	res, err := c.HTTPClient().Post(c.BaseURL()+"chat/completions", "application/json", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	visible, err := io.ReadAll(res.Body)
+	if !bytes.Contains(visible, []byte(`"id":"chat-1"`)) {
+		t.Fatalf("missing authenticated chunk: %q, %v", visible, err)
+	}
+	requireCode(t, err, "api.invalid_response")
+	_, err = c.VerifyResponse(t.Context(), "chat-1")
+	requireCode(t, err, "api.invalid_response")
+	if f.signatureCalls.Load() != 0 {
+		t.Fatal("invalid stream fetched a signature")
+	}
+}
