@@ -67,9 +67,10 @@ Direct model clients are experimental. See the guides for
 ### AMD model attestation
 
 The SDK automatically verifies dstack AMD SEV-SNP v5 model reports. It requires
-a VCEK signature, a current AMD revocation list, a KMS-backed dstack
-configuration bound to the hardware report, and a compose hash matching the
-supplied app compose. GPU and TLS evidence retain their existing requirements.
+a VCEK signature and a current AMD revocation list. The verifier checks that
+the configuration bound to `HOST_DATA` declares `key_provider: "kms"` and that
+its compose hash matches the supplied app compose. This check does not prove
+that the KMS released a key. GPU and TLS checks are unchanged.
 
 For `dstack_attestation`, each SDK first authenticates the Intel TDX quote
 with its DCAP verifier or the AMD SEV-SNP report with `verify_snp_report`.
@@ -84,9 +85,10 @@ component minimums (FMC 1, bootloader 3, TEE 3, SNP 8, microcode 118).
 Unknown steppings or lower components fail verification. On AMD, the returned
 `UpToDate` status means the report meets this SDK baseline.
 
-The deployment callback receives the authenticated compose hash and 48-byte SNP
-launch measurement (hex). Applications can compare these with independently
-approved values. The SDK leaves the OS image hash unset for SNP reports.
+The default policy requires a nonzero launch measurement. To restrict key
+selection to known guests, use the deployment callback to reject any signed
+launch measurement outside an independently approved set. The callback receives
+the 48-byte measurement in hex and the compose hash. The OS image hash is unset.
 
 ## Documentation
 
