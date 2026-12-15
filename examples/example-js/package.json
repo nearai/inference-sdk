@@ -28,14 +28,14 @@
     "start:direct-client-openai-sdk": "node direct/chat-completions-with-openai-sdk.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.16.0",
+    "@anthropic-ai/sdk": "1.18.0",
     "@nearai/inference-sdk": "link:../../js",
     "@typesafe-ai/sdk": "0.7.0",
-    "openai": "7.66.0"
+    "openai": "7.71.0"
   },
   "devDependencies": {
     "@types/node": "24.19.4",
     "typescript": "6.0.3",
-    "@biomejs/biome": "2.6.9"
+    "@biomejs/biome": "2.6.10"
   }
 }
