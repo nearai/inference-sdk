@@ -3,7 +3,20 @@ use crate::{ApiError, ApiResource, ApiTransportReason, InferenceError, Verificat
 use rand::{rngs::OsRng, RngCore};
 use serde_json::Value;
 use sha2::{Digest, Sha512};
-use std::future::Future;
+use std::{
+    future::Future,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone)]
+struct Evidence {
+    model: String,
+    tls: Option<[u8; 32]>,
+    started: Instant,
+    nonce: [u8; 32],
+    report: Value,
+}
 
 /// Authenticated HTTP client for the receipt-verified v4 profiles.
 pub struct Client {
@@ -11,6 +24,9 @@ pub struct Client {
     base: reqwest::Url,
     api_key: String,
     profile: Profile,
+    evidence: Mutex<Option<Evidence>>,
+    /// Evidence lifetime, one hour by default. Zero disables caching.
+    pub attestation_cache_ttl: Duration,
 }
 
 impl Client {
@@ -30,6 +46,8 @@ impl Client {
             base,
             api_key,
             profile,
+            evidence: Mutex::new(None),
+            attestation_cache_ttl: Duration::from_secs(3600),
         })
     }
 
@@ -96,26 +114,54 @@ impl Client {
             return Err(invalid().into());
         }
         let model = payload["model"].as_str().ok_or_else(invalid)?;
-        let mut nonce = [0; 32];
-        OsRng.fill_bytes(&mut nonce);
         let algorithm = self.profile.name();
-        let evidence = self
-            .get(
-                "/v1/attestation/report",
-                &[
-                    ("key_mode", "ephemeral"),
-                    ("signing_algo", algorithm),
-                    ("model", model),
-                    ("nonce", &hex::encode(nonce)),
-                ],
-                ApiResource::ModelAttestation,
-            )
-            .await?;
+        let cached = self
+            .evidence
+            .lock()
+            .map_err(|_| invalid())?
+            .as_ref()
+            .filter(|entry| {
+                entry.model == model
+                    && entry.tls.as_ref() == tls
+                    && entry.started.elapsed() < self.attestation_cache_ttl
+            })
+            .cloned();
 
-        let report = match evidence.get("model_attestations") {
-            Some(reports) => reports.get(0).ok_or_else(invalid)?,
-            None => &evidence,
+        let fresh = cached.is_none();
+        let entry = if let Some(entry) = cached {
+            entry
+        } else {
+            let started = Instant::now();
+            let mut nonce = [0; 32];
+            OsRng.fill_bytes(&mut nonce);
+            let evidence = self
+                .get(
+                    "/v1/attestation/report",
+                    &[
+                        ("key_mode", "ephemeral"),
+                        ("signing_algo", algorithm),
+                        ("model", model),
+                        ("nonce", &hex::encode(nonce)),
+                    ],
+                    ApiResource::ModelAttestation,
+                )
+                .await?;
+
+            let report = match evidence.get("model_attestations") {
+                Some(reports) => reports.get(0).ok_or_else(invalid)?,
+                None => &evidence,
+            };
+
+            Evidence {
+                model: model.to_owned(),
+                tls: tls.copied(),
+                started,
+                nonce,
+                report: report.clone(),
+            }
         };
+
+        let report = &entry.report;
         if report["signing_algo"] != algorithm
             || report["key_mode"] != "ephemeral"
             || report["model_name"] != model
@@ -129,9 +175,13 @@ impl Client {
             return Err(invalid().into());
         }
         let data = verify_quote(report.clone()).await?;
-        let keys = self
-            .profile
-            .verify_binding(model, &encryption, &signing, &nonce, tls, &data)?;
+        let keys =
+            self.profile
+                .verify_binding(model, &encryption, &signing, &entry.nonce, tls, &data)?;
+
+        if fresh && !self.attestation_cache_ttl.is_zero() {
+            *self.evidence.lock().map_err(|_| invalid())? = Some(entry);
+        }
 
         let request = self
             .http
@@ -141,7 +191,14 @@ impl Client {
             .build()
             .map_err(|_| invalid())?;
         let (request, pending) = keys.prepare(request)?;
-        let mut response = self.send(request, ApiResource::Completion).await?;
+        let mut response = match self.send(request, ApiResource::Completion).await {
+            Ok(response) => response,
+            Err(error) => {
+                self.evidence.lock().map_err(|_| invalid())?.take();
+                return Err(error);
+            }
+        };
+
         let read_error = |_| ApiError::Transport {
             resource: ApiResource::Completion,
             reason: ApiTransportReason::ResponseBody,

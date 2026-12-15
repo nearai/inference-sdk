@@ -5,9 +5,11 @@ import os
 import re
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from enum import IntEnum
 from hashlib import sha3_256, sha512
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import httpx
 from cryptography.hazmat.primitives.asymmetric import mldsa, mlkem, x25519
@@ -26,6 +28,18 @@ from .e2ee_v4 import (
     encode_e2ee_v4_request_frame,
 )
 from .pq_v4 import verify_pq_model_binding
+
+
+@dataclass(frozen=True)
+class _Evidence:
+    scope: tuple[str, str, str, bytes | None]
+    started: float
+    nonce: bytes
+    body: bytes
+
+
+# Keep the original evidence and challenge, never the verifier's decision.
+_cache: WeakKeyDictionary[httpx.AsyncClient, _Evidence] = WeakKeyDictionary()
 
 
 class _KemId(IntEnum):
@@ -72,6 +86,7 @@ async def pq_request(
     algorithm: str,
     verify_quote: Callable[[dict[str, Any]], Awaitable[bytes]],
     tls: bytes | None = None,
+    attestation_cache_ttl: float = 3600,
 ) -> list[dict[str, Any]]:
     """Use an authenticated client rooted at the service origin, without retries.
 
@@ -91,18 +106,29 @@ async def pq_request(
     ):
         raise ValueError('Invalid stream selection')
     raw = _compact(payload)
-    nonce = os.urandom(32)
-    response = await client.get(
-        '/v1/attestation/report',
-        params={
-            'model': model,
-            'nonce': nonce.hex(),
-            'key_mode': 'ephemeral',
-            'signing_algo': algorithm,
-        },
-        follow_redirects=False,
-    )
-    evidence = response.raise_for_status().json()
+    scope = (str(client.base_url), model, algorithm, tls)
+    started = time.monotonic()
+    cached = _cache.get(client)
+    entry = cached
+    if (
+        entry is None
+        or entry.scope != scope
+        or not started - entry.started < attestation_cache_ttl
+    ):
+        nonce = os.urandom(32)
+        response = await client.get(
+            '/v1/attestation/report',
+            params={
+                'model': model,
+                'nonce': nonce.hex(),
+                'key_mode': 'ephemeral',
+                'signing_algo': algorithm,
+            },
+            follow_redirects=False,
+        )
+        entry = _Evidence(scope, started, nonce, response.raise_for_status().content)
+
+    evidence = json.loads(entry.body)
     report = evidence.get('model_attestations', [evidence])[0]
     if (report['signing_algo'], report['key_mode'], report['model_name']) != (
         algorithm,
@@ -120,10 +146,13 @@ async def pq_request(
         model=model,
         encryption=encryption,
         signing=signing,
-        nonce=nonce,
+        nonce=entry.nonce,
         tls=tls,
         report_data=await verify_quote(report),
     )
+
+    if attestation_cache_ttl > 0 and entry is not cached:
+        _cache[client] = entry
 
     bundle = bytes.fromhex(pin)
     request_id = os.urandom(16)
@@ -158,6 +187,8 @@ async def pq_request(
         },
         follow_redirects=False,
     )
+    if not result.is_success:
+        _cache.pop(client, None)
     wire = result.raise_for_status().content
     salt = None
 

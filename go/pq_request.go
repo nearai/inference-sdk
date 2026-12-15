@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -27,12 +28,15 @@ import (
 // VerifyQuote must authenticate the selected report, check the TEE policy,
 // and return its authenticated report data. Use a transport without retries.
 type PQClient struct {
-	HTTP           *http.Client
-	BaseURL        string
-	APIKey         string
-	Algorithm      string
-	TLSFingerprint []byte
-	VerifyQuote    func(context.Context, json.RawMessage) ([]byte, error)
+	// A nil TTL uses one hour. Zero disables caching.
+	AttestationCacheTTL *time.Duration
+	evidence            atomic.Pointer[pqEvidence]
+	HTTP                *http.Client
+	BaseURL             string
+	APIKey              string
+	Algorithm           string
+	TLSFingerprint      []byte
+	VerifyQuote         func(context.Context, json.RawMessage) ([]byte, error)
 }
 
 var errPQ = errors.New("invalid PQ v4 binding, response or receipt")
@@ -43,7 +47,7 @@ func pqDigest(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (c PQClient) send(ctx context.Context, path string, body []byte, pin string) ([]byte, error) {
+func (c *PQClient) send(ctx context.Context, path string, body []byte, pin string) ([]byte, error) {
 	method := http.MethodGet
 	if body != nil {
 		method = http.MethodPost
@@ -83,14 +87,41 @@ type pqExchange struct {
 	salt        []byte
 }
 
-func (c PQClient) attest(ctx context.Context, x *pqExchange) ([]byte, []byte, error) {
-	nonce := make([]byte, 32)
-	rand.Read(nonce)
-	query := url.Values{"model": {x.model}, "signing_algo": {c.Algorithm}, "key_mode": {"ephemeral"}, "nonce": {hex.EncodeToString(nonce)}}
-	report, err := c.send(ctx, "/v1/attestation/report?"+query.Encode(), nil, "")
-	if err != nil {
-		return nil, nil, err
+type pqEvidence struct {
+	base, model, algorithm, tls string
+	started                     time.Time
+	nonce, body                 []byte
+}
+
+func (c *PQClient) attest(ctx context.Context, x *pqExchange) ([]byte, []byte, error) {
+	ttl := time.Hour
+	if c.AttestationCacheTTL != nil {
+		ttl = *c.AttestationCacheTTL
 	}
+	cached := c.evidence.Load()
+	entry := cached
+	if entry == nil || entry.base != c.BaseURL || entry.model != x.model || entry.algorithm != c.Algorithm ||
+		entry.tls != string(c.TLSFingerprint) || time.Since(entry.started) >= ttl {
+		started := time.Now()
+		nonce := make([]byte, 32)
+		rand.Read(nonce)
+		query := url.Values{
+			"model":        {x.model},
+			"signing_algo": {c.Algorithm},
+			"key_mode":     {"ephemeral"},
+			"nonce":        {hex.EncodeToString(nonce)},
+		}
+		body, err := c.send(ctx, "/v1/attestation/report?"+query.Encode(), nil, "")
+		if err != nil {
+			return nil, nil, err
+		}
+		entry = &pqEvidence{
+			base: c.BaseURL, model: x.model, algorithm: c.Algorithm, tls: string(c.TLSFingerprint),
+			started: started, nonce: nonce, body: body,
+		}
+	}
+	// The policy callback receives a fresh copy of the evidence on each use.
+	report := bytes.Clone(entry.body)
 
 	var wrapper struct {
 		Reports []json.RawMessage `json:"model_attestations"`
@@ -128,9 +159,12 @@ func (c PQClient) attest(ctx context.Context, x *pqExchange) ([]byte, []byte, er
 	if err != nil {
 		return nil, nil, err
 	}
-	pin, err := VerifyPQModelBinding(c.Algorithm, x.model, encryption, signing, nonce, c.TLSFingerprint, data)
+	pin, err := VerifyPQModelBinding(c.Algorithm, x.model, encryption, signing, entry.nonce, c.TLSFingerprint, data)
 	if err != nil {
 		return nil, nil, err
+	}
+	if ttl > 0 && entry != cached {
+		c.evidence.CompareAndSwap(cached, entry)
 	}
 	x.pin, err = hex.DecodeString(pin)
 	return encryption, signing, err
@@ -283,7 +317,7 @@ func (x *pqExchange) decode(wire []byte) ([]json.RawMessage, error) {
 }
 
 // Request returns one JSON object or the ordered SSE events after verification.
-func (c PQClient) Request(ctx context.Context, path string, raw json.RawMessage) ([]json.RawMessage, error) {
+func (c *PQClient) Request(ctx context.Context, path string, raw json.RawMessage) ([]json.RawMessage, error) {
 	endpoint, err := resolveV4EndpointPath(path)
 	if err != nil || endpoint != path || c.HTTP == nil || c.VerifyQuote == nil || !utf8.Valid(raw) {
 		return nil, errPQ
@@ -319,6 +353,7 @@ func (c PQClient) Request(ctx context.Context, path string, raw json.RawMessage)
 
 	wire, err := c.send(ctx, path, body, hex.EncodeToString(x.pin))
 	if err != nil {
+		c.evidence.Store(nil)
 		return nil, err
 	}
 	values, err := x.decode(wire)

@@ -28,11 +28,24 @@ export type PQRequestOptions = {
   apiKey: string;
   algorithm: PQModelBinding['algorithm'];
   tls?: Uint8Array;
+  /** Reuse this options object for cached evidence. Zero disables caching. */
+  attestationCacheTtlMs?: number;
   /** Authenticate the quote, enforce TEE policy, and return its report data. */
   verifyQuote: (report: SecureChatJsonObject) => Promise<Uint8Array>;
   fetch?: typeof globalThis.fetch;
   signal?: AbortSignal;
 };
+
+// Cache only evidence. Reapply the caller's current policy on every use.
+const evidenceCache = new WeakMap<
+  PQRequestOptions,
+  {
+    scope: string;
+    started: number;
+    challenge: Uint8Array;
+    evidence: string;
+  }
+>();
 
 function invalid(): never {
   throw new VerificationError({
@@ -88,20 +101,39 @@ export async function pqRequest(
       signal,
       redirect: 'error',
     });
-    if (!response.ok)
+    if (!response.ok) {
+      if (init.method === 'POST') evidenceCache.delete(options);
       throw new Error(`PQ request failed with status ${response.status}`);
+    }
     return response;
   };
-  const challenge = globalThis.crypto.getRandomValues(new Uint8Array(32));
-  const query = new URLSearchParams({
+  const tls = options.tls?.slice();
+  const scope = JSON.stringify([
+    baseUrl,
     model,
-    signing_algo: algorithm,
-    key_mode: 'ephemeral',
-    nonce: bytesToHex(challenge),
-  });
-  const evidence = object(
-    await (await send(`/v1/attestation/report?${query}`)).json(),
-  );
+    algorithm,
+    tls && bytesToHex(tls),
+  ]);
+  const ttl = options.attestationCacheTtlMs ?? 3_600_000;
+  const started = performance.now();
+  const cached = evidenceCache.get(options);
+  let entry = cached;
+  if (!entry || entry.scope !== scope || !(started - entry.started < ttl)) {
+    const challenge = globalThis.crypto.getRandomValues(new Uint8Array(32));
+    const query = new URLSearchParams({
+      model,
+      signing_algo: algorithm,
+      key_mode: 'ephemeral',
+      nonce: bytesToHex(challenge),
+    });
+    const evidence = await (
+      await send(`/v1/attestation/report?${query}`)
+    ).text();
+    entry = { scope, started, challenge, evidence };
+  }
+
+  const { challenge } = entry;
+  const evidence = object(JSON.parse(entry.evidence));
   const report =
     evidence.model_attestations === undefined
       ? evidence
@@ -124,9 +156,11 @@ export async function pqRequest(
     signing,
     encryption,
     nonce: challenge,
-    tls: options.tls,
+    tls,
     reportData: await verifyQuote(report),
   });
+
+  if (ttl > 0 && entry !== cached) evidenceCache.set(options, entry);
 
   const bundle = hexToBytes(pin);
   const id = globalThis.crypto.getRandomValues(new Uint8Array(16));
