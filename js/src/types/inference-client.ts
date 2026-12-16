@@ -145,6 +145,7 @@ export type InferenceEncryptionOptions =
 export type GoldenMeasurementsOptions = {
   goldenMeasurements?:
     | boolean
+    | string
     | import('../core/golden').GoldenCatalog
     | {
         document: Uint8Array;

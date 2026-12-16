@@ -287,9 +287,10 @@ export abstract class VerifiedInferenceClientBase<
       });
     }
     this.ohttpEnabled = options.ohttp ?? false;
-    if (options.goldenMeasurements)
+    const { goldenMeasurements = false } = options;
+    if (goldenMeasurements !== false)
       this.golden = new GoldenCache(
-        options.goldenMeasurements,
+        goldenMeasurements,
         options.goldenCacheTimeToLiveMs ?? DEFAULT_CACHE_TIME_TO_LIVE_MS,
       );
     this.options = options;

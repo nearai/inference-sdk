@@ -215,6 +215,75 @@ async def test_revocation_invalidates_cached_session_before_chat(monkeypatch):
         assert not gateway.completion_requests
 
 
+@pytest.mark.parametrize(
+    'url',
+    [
+        '',
+        'golden.json',
+        'file:///golden.json',
+        'https:///golden.json',
+        'https://bad host/golden.json',
+        'https://example.org/%zz',
+        'https://example.org:invalid/golden.json',
+        'https://user:pass@example.org/golden.json',
+    ],
+)
+def test_rejects_invalid_golden_url(url):
+    from nearai_inference_sdk.core.golden import GoldenCache
+
+    with pytest.raises(ValueError, match='Golden Measurements URL'):
+        GoldenCache(url, 60)
+
+
+async def test_custom_catalog_url_uses_same_query_and_verification_on_refresh(
+    monkeypatch,
+):
+    from unittest.mock import Mock
+
+    import httpx
+
+    from nearai_inference_sdk.core import golden
+
+    from .support.gateway import MODEL, Gateway
+
+    base = 'http://127.0.0.1:8080/a%2Fb/catalog.json'
+    query = '?channel=one%2Btwo&revision=42'
+    document = (
+        Path(__file__).resolve().parents[2] / 'test-fixtures/golden-boot.json'
+    ).read_bytes()
+    requests = []
+
+    async def send(_transport, request):
+        requests.append(str(request.url))
+        assert 'authorization' not in request.headers
+        assert 'x-client-header' not in request.headers
+        body = document if str(request.url) == base + query else b'{}'
+        return httpx.Response(200, request=request, content=body)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, 'handle_async_request', send)
+    verifier = Mock()
+    monkeypatch.setattr(golden.Verifier, 'production', Mock(return_value=verifier))
+    monkeypatch.setattr(golden.Bundle, 'from_json', Mock())
+    monkeypatch.setattr(GoldenCatalog, 'check', Mock())
+    gw = Gateway()
+    gw.install(monkeypatch)
+    options = GoldenMeasurementsOptions(golden_measurements=base + query + '#local')
+    async with gw.client(headers={'x-client-header': 'test'}, **options) as client:
+        for _ in range(2):
+            result = await client.verify(MODEL)
+            assert (
+                result.golden_measurements['digest']
+                == hashlib.sha256(document).hexdigest()
+            )
+        expected = [base + query, base + '.sigstore.json' + query]
+        assert sorted(requests) == sorted(expected)
+        verifier.verify_artifact.side_effect = ValueError
+        with pytest.raises(VerificationError) as exc:
+            await client.verify(MODEL, force_refresh=True)
+        assert exc.value.failure.details['reason'] == 'signature'
+        assert sorted(requests) == sorted(expected * 2)
+
+
 async def test_refresh_both_and_retry_cached_mismatch_once(monkeypatch):
     from unittest.mock import AsyncMock, Mock
 
@@ -241,6 +310,9 @@ async def test_refresh_both_and_retry_cached_mismatch_once(monkeypatch):
             report: GoldenMeasurementsReport = summary['gateway']
             assert summary['digest'] == catalog.digest
             assert report['boot'] == 'verified'
+            latest.assert_awaited_with(
+                golden._RELEASE, golden._RELEASE + '.sigstore.json'
+            )
             assert latest.await_count == step['catalogs']
             assert gw.gateway_requests == step['attestations']
         check.side_effect = golden._error('image')

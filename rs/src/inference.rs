@@ -390,7 +390,8 @@ impl InferenceClient {
                 golden: options
                     .golden_measurements
                     .take()
-                    .map(crate::golden::GoldenCache::new),
+                    .map(crate::golden::GoldenCache::new)
+                    .transpose()?,
                 options,
                 direct,
                 state: Mutex::new(State::default()),

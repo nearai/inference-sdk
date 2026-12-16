@@ -10,6 +10,7 @@ import (
 	"golang.org/x/sync/singleflight"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -189,6 +190,7 @@ func (g *GoldenCatalog) images(input string, now time.Time, allowEmpty bool) err
 
 // GoldenMeasurementsOptions configures verification against an online or fixed catalog.
 type GoldenMeasurementsOptions struct {
+	URL          string
 	Catalog      *GoldenCatalog
 	ComposeFiles [][]byte
 	TTL          *time.Duration
@@ -221,22 +223,55 @@ type goldenCache struct {
 	load     func(context.Context) (*GoldenCatalog, error)
 }
 
-func newGoldenCache(config GoldenMeasurementsOptions) *goldenCache {
+func newGoldenCache(config GoldenMeasurementsOptions) (*goldenCache, error) {
+	if config.URL != "" && (config.Catalog != nil || len(config.ComposeFiles) > 0) {
+		return nil, detail("api.invalid_input", "field", "GoldenMeasurements.URL")
+	}
 	ttl := time.Hour
 	if config.TTL != nil {
 		ttl = *config.TTL
 	}
-	g := &goldenCache{fixed: config.Catalog, ttl: ttl, load: latestGolden}
+	g := &goldenCache{fixed: config.Catalog, ttl: ttl}
 	if g.fixed != nil {
 		for _, raw := range config.ComposeFiles {
 			hash := sha256.Sum256(raw)
 			g.storeCompose(hex.EncodeToString(hash[:]), raw)
 		}
+		return g, nil
 	}
-	return g
+	documentURL, bundleURL, err := goldenURLs(config.URL)
+	if err != nil {
+		return nil, err
+	}
+	g.load = func(ctx context.Context) (*GoldenCatalog, error) {
+		doc, err := goldenDownload(ctx, documentURL)
+		if err != nil {
+			return nil, err
+		}
+		bundle, err := goldenDownload(ctx, bundleURL)
+		if err != nil {
+			return nil, err
+		}
+		return NewGoldenCatalog(doc, bundle)
+	}
+	return g, nil
 }
 
-const goldenURL = "https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json"
+const defaultGoldenURL = "https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json"
+
+func goldenURLs(document string) (string, string, error) {
+	if document == "" {
+		document = defaultGoldenURL
+	}
+	u, err := url.Parse(document)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
+		return "", "", detail("api.invalid_input", "field", "GoldenMeasurements.URL")
+	}
+	const suffix = ".sigstore.json"
+	u.RawPath = u.EscapedPath() + suffix
+	u.Path += suffix
+	return document, u.String(), nil
+}
 
 func goldenDownload(ctx context.Context, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -254,17 +289,7 @@ func goldenDownload(ctx context.Context, url string) ([]byte, error) {
 	}
 	return raw, nil
 }
-func latestGolden(ctx context.Context) (*GoldenCatalog, error) {
-	doc, err := goldenDownload(ctx, goldenURL)
-	if err != nil {
-		return nil, err
-	}
-	bundle, err := goldenDownload(ctx, goldenURL+".sigstore.json")
-	if err != nil {
-		return nil, err
-	}
-	return NewGoldenCatalog(doc, bundle)
-}
+
 func (g *goldenCache) get(ctx, client context.Context, force bool) (*GoldenCatalog, bool, error) {
 	if g.fixed != nil {
 		return g.fixed, false, nil

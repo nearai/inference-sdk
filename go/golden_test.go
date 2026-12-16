@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
@@ -31,6 +33,63 @@ func TestGoldenInvalidSignature(t *testing.T) {
 	requireGoldenReason(t, err, "signature")
 }
 
+func TestGoldenURLModes(t *testing.T) {
+	disabled, _ := fakeClient(t, newFakeCloud(t), nil)
+	if disabled.golden != nil {
+		t.Fatal("unexpected Golden verification without options")
+	}
+	doc, bundle, err := goldenURLs("")
+	if err != nil || doc != defaultGoldenURL || bundle != defaultGoldenURL+".sigstore.json" {
+		t.Fatalf("default Golden endpoints: %s %s %v", doc, bundle, err)
+	}
+	const endpoint = "https://example.org/catalog.json"
+	for _, config := range []GoldenMeasurementsOptions{
+		{URL: "catalog.json"}, {URL: "https:///catalog.json"}, {URL: "https://:443/catalog.json"},
+		{URL: "file:///catalog.json"}, {URL: "ftp://example.org/catalog.json"},
+		{URL: "https://user@example.org/catalog.json"},
+		{URL: endpoint, Catalog: &GoldenCatalog{}},
+		{URL: endpoint, ComposeFiles: [][]byte{[]byte("file")}},
+	} {
+		c, err := NewInferenceClient(InferenceOptions{GoldenMeasurements: &config})
+		if err == nil {
+			c.Close()
+			t.Fatalf("accepted invalid Golden options: %+v", config)
+		}
+		requireCode(t, err, "api.invalid_input")
+	}
+}
+
+func TestGoldenCustomURL(t *testing.T) {
+	const path = "/mirror%2Fprod/catalog.json"
+	const query = "?v=2&tag=a%2Bb&tag=c+d"
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Api-Key") != "" {
+			t.Error("unexpected credentials on Golden download")
+		}
+		requests = append(requests, r.RequestURI)
+		w.Write([]byte("{}"))
+	}))
+	defer func() {
+		server.Close()
+		want := []string{path + query, path + ".sigstore.json" + query}
+		if !reflect.DeepEqual(requests, want) {
+			t.Errorf("Golden downloads: got %v, want %v", requests, want)
+		}
+	}()
+	client, _ := fakeClient(t, goldenGateway(t, "ab"), func(o *InferenceOptions) {
+		o.GoldenMeasurements = &GoldenMeasurementsOptions{URL: server.URL + path + query + "#ignored"}
+	})
+	client.golden.current = &GoldenCatalog{}
+	client.golden.expires = time.Now().Add(time.Hour)
+	_, cached, err := client.golden.get(t.Context(), client.ctx, false)
+	if err != nil || !cached {
+		t.Fatalf("expected a cached catalog, got %v", err)
+	}
+	_, err = client.VerifyWithOptions(t.Context(), "canonical/model", VerifyOptions{ForceRefresh: true})
+	requireGoldenReason(t, err, "signature")
+}
+
 func TestGoldenComposeComments(t *testing.T) {
 	data, err := os.ReadFile("../test-fixtures/golden-compose.json")
 	if err != nil {
@@ -48,7 +107,10 @@ func TestGoldenComposeComments(t *testing.T) {
 		raw := []byte(tc.Prefix + "# " + ref)
 		digest := sha256.Sum256(raw)
 		key := hex.EncodeToString(digest[:])
-		cache := newGoldenCache(GoldenMeasurementsOptions{Catalog: &GoldenCatalog{}, ComposeFiles: [][]byte{raw}})
+		cache, err := newGoldenCache(GoldenMeasurementsOptions{Catalog: &GoldenCatalog{}, ComposeFiles: [][]byte{raw}})
+		if err != nil {
+			t.Fatal(err)
+		}
 		text, err := cache.compose(t.Context(), key, goldenFile{})
 		if err != nil || strings.Contains(text, ref) == tc.Comment {
 			t.Fatalf("%s: %q, %v", tc.Name, text, err)
@@ -61,10 +123,13 @@ func TestGoldenFixedComposeFiles(t *testing.T) {
 	second := []byte("image: second")
 	firstHash, secondHash := sha256.Sum256(first), sha256.Sum256(second)
 	firstKey, secondKey := hex.EncodeToString(firstHash[:]), hex.EncodeToString(secondHash[:])
-	cache := newGoldenCache(GoldenMeasurementsOptions{
+	cache, err := newGoldenCache(GoldenMeasurementsOptions{
 		Catalog:      &GoldenCatalog{},
 		ComposeFiles: [][]byte{second, []byte("unused"), first, second},
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	clear(first)
 	clear(second)
 	for _, tc := range []struct{ digest, text string }{
@@ -75,7 +140,7 @@ func TestGoldenFixedComposeFiles(t *testing.T) {
 			t.Fatalf("expected %q, got %q, %v", tc.text, got, err)
 		}
 	}
-	_, err := cache.compose(t.Context(), strings.Repeat("00", 32), goldenFile{})
+	_, err = cache.compose(t.Context(), strings.Repeat("00", 32), goldenFile{})
 	requireGoldenReason(t, err, "missing_compose_file")
 }
 

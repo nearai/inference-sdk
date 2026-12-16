@@ -9,6 +9,7 @@ import re
 from datetime import UTC, datetime
 from time import monotonic
 from typing import TYPE_CHECKING, TypedDict
+from urllib.parse import urlsplit
 
 import httpx
 from sigstore.models import Bundle
@@ -103,7 +104,7 @@ class GoldenCatalog:
 class GoldenMeasurementsOptions(TypedDict, total=False):
     """Keyword arguments for InferenceClient's Golden Measurements checks."""
 
-    golden_measurements: bool | GoldenCatalog
+    golden_measurements: bool | str | GoldenCatalog
     golden_cache_time_to_live_ms: float
 
 
@@ -220,10 +221,28 @@ async def _download(url):
         raise _error('unavailable') from exc
 
 
-async def _latest():
-    raw, bundle = await asyncio.gather(
-        _download(_RELEASE), _download(_RELEASE + '.sigstore.json')
-    )
+def _catalog_urls(url: str) -> tuple[str, str]:
+    try:
+        parsed = urlsplit(url)
+        _ = parsed.port
+        if (
+            parsed.scheme not in {'http', 'https'}
+            or not parsed.hostname
+            or parsed.username is not None
+            or re.search(r'[\x00-\x20\x7f\\]|%(?![0-9a-fA-F]{2})', url)
+        ):
+            raise ValueError
+    except ValueError:
+        raise ValueError(
+            'Expected an absolute HTTP(S) Golden Measurements URL without credentials'
+        ) from None
+    document = parsed._replace(fragment='')
+    bundle = document._replace(path=(document.path or '/') + '.sigstore.json')
+    return document.geturl(), bundle.geturl()
+
+
+async def _latest(document_url: str, bundle_url: str):
+    raw, bundle = await asyncio.gather(_download(document_url), _download(bundle_url))
     return await asyncio.to_thread(GoldenCatalog, raw, bundle)
 
 
@@ -277,13 +296,17 @@ class GoldenCache:
     def __init__(self, source, ttl):
         import math
 
+        if source is True:
+            source = _RELEASE
         if (
             not math.isfinite(ttl)
             or ttl < 0
-            or (source is not True and not isinstance(source, GoldenCatalog))
+            or not isinstance(source, (str, GoldenCatalog))
         ):
             raise ValueError('Invalid Golden Measurements configuration')
-        self.fixed = source if source is not True else None
+        self.fixed = source if isinstance(source, GoldenCatalog) else None
+        if isinstance(source, str):
+            self.urls = _catalog_urls(source)
         self.ttl = ttl
         self.expires = 0
         self.catalog = None
@@ -292,7 +315,7 @@ class GoldenCache:
 
     async def _refresh(self):
         try:
-            catalog = await _latest()
+            catalog = await _latest(*self.urls)
             if self.ttl:
                 self.catalog = catalog
                 self.expires = monotonic() + self.ttl

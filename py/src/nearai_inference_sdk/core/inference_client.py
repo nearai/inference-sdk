@@ -807,7 +807,7 @@ class InferenceClient(
         signing_algo: SigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         response_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
-        golden_measurements: bool | GoldenCatalog = False,
+        golden_measurements: bool | str | GoldenCatalog = False,
         golden_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         gateway_verification: GatewayVerificationOptions | None = None,
         model_verification: ModelVerificationOptions | None = None,

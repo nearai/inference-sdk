@@ -7,8 +7,9 @@ client stops the request.
 
 ## Check a deployment
 
-Set `model` to the model ID you plan to use. These examples run the same checks
-as inference without sending a prompt.
+Golden checks are off by default. These examples use the latest production
+catalog and run the same checks as inference without sending a prompt.
+Set `model` to the model ID you plan to use.
 
 ### JavaScript
 
@@ -94,11 +95,22 @@ and checks once more. Download and signature failures stop the request.
 Even a forced refresh can return an older signed catalog that omits recent
 revocations.
 
-## Use a fixed catalog
+## Choose a catalog source
 
-Supply the original bytes of `golden-measurements.json` and its `.sigstore.json`
-bundle from the same release. For Compose Manager, pass a list of the
-original file contents, one byte array per file. The SDK matches them by SHA-256.
+To use a mirror, set `url` to the full HTTP(S) URL of the catalog JSON.
+The SDK appends `.sigstore.json` to the path for the signature bundle and keeps
+the same query string. Both files must come from the signed production release.
+
+| SDK | Custom URL |
+| --- | --- |
+| JavaScript | `goldenMeasurements: url` |
+| Python | `golden_measurements=url` |
+| Go | `GoldenMeasurements: &nearai.GoldenMeasurementsOptions{URL: url}` |
+| Rust | `golden_measurements: Some(GoldenMeasurementsOptions { url: Some(url), ..Default::default() })` |
+
+To pin a local catalog, supply the original JSON and signature bundle from the
+same release. For Compose Manager, pass the original file contents, one byte
+array per file. The SDK matches them by SHA-256.
 
 | SDK | Client option |
 | --- | --- |

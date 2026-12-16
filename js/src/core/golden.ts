@@ -294,7 +294,7 @@ export type GoldenMeasurementsResult = Awaited<
 >;
 export type GoldenMeasurementsReport = GoldenMeasurementsResult['gateway'];
 
-const release =
+const productionCatalogUrl =
   'https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json';
 async function download(url: string) {
   try {
@@ -333,43 +333,67 @@ async function downloadComposeFile(
   if (actual !== digest) fail('compose_digest');
   return text;
 }
+
+type GoldenSource = Exclude<
+  GoldenMeasurementsOptions['goldenMeasurements'],
+  false | undefined
+>;
+
 export class GoldenCache {
+  private source: URL | Exclude<GoldenSource, true | string>;
   private cached?: GoldenCatalog;
   private expires = 0;
   private pending?: Promise<GoldenCatalog>;
   private files = new Map<string, Promise<string>>();
   constructor(
-    private source: Exclude<
-      GoldenMeasurementsOptions['goldenMeasurements'],
-      false | undefined
-    >,
+    source: GoldenSource,
     private ttl: number,
   ) {
     if (!Number.isFinite(ttl) || ttl < 0)
       throw new TypeError('Invalid Golden cache lifetime');
+    if (source === true || typeof source === 'string') {
+      const address = source === true ? productionCatalogUrl : source;
+      const url = URL.parse(address);
+      if (
+        !url ||
+        !/^https?:\/\/[^/\\\s]/i.test(address) ||
+        url.username ||
+        url.password
+      )
+        throw new TypeError('Invalid Golden catalog URL');
+      url.hash = '';
+      this.source = url;
+    } else {
+      this.source = source;
+    }
   }
   private async load() {
     if (this.source instanceof GoldenCatalog) return this.source;
-    if (this.source !== true)
+    if (!(this.source instanceof URL))
       return GoldenCatalog.fromSigned(
         this.source.document,
         this.source.bundle,
         this.source.composeFiles,
       );
+    const bundleUrl = new URL(this.source);
+    bundleUrl.pathname += '.sigstore.json';
     const [doc, bundle] = await Promise.all([
-      download(release),
-      download(`${release}.sigstore.json`),
+      download(this.source.href),
+      download(bundleUrl.href),
     ]);
     return GoldenCatalog.fromSigned(doc, new TextDecoder().decode(bundle));
   }
+  private get online() {
+    return this.source instanceof URL;
+  }
   async get(force: boolean) {
-    if (this.cached && this.source !== true)
+    if (this.cached && !this.online)
       return { catalog: this.cached, cached: false };
     if (!force && this.cached && Date.now() < this.expires)
       return { catalog: this.cached, cached: true };
     this.pending ??= this.load()
       .then((g) => {
-        if (this.ttl || this.source !== true) this.cached = g;
+        if (this.ttl || !this.online) this.cached = g;
         this.expires = Date.now() + this.ttl;
         return g;
       })
@@ -388,7 +412,7 @@ export class GoldenCache {
       summary: await catalog.match(
         session.attestationResult as AttestationVerificationResult,
         this.files,
-        this.source === true,
+        this.online,
       ),
     });
     try {

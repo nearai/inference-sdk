@@ -113,7 +113,10 @@ func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, erro
 		if direct || (config.TTL != nil && *config.TTL < 0) {
 			return nil, failure("api.invalid_input", nil)
 		}
-		golden = newGoldenCache(*config)
+		golden, e = newGoldenCache(*config)
+		if e != nil {
+			return nil, e
+		}
 		o.GoldenMeasurements = nil // The cache has indexed the original Compose bytes.
 	}
 	ctx, cancel := context.WithCancel(context.Background())

@@ -1,4 +1,7 @@
-use crate::{inference::Session, VerifiedAttestationEvidence};
+use crate::{
+    inference::{input, Session},
+    ApiError, VerifiedAttestationEvidence,
+};
 use futures_util::{
     future::{BoxFuture, Shared},
     FutureExt,
@@ -9,6 +12,7 @@ use tokio::sync::Mutex;
 use crate::{MeasuredDeployment, TdxBootMeasurements, VerificationError};
 use chrono::{DateTime, Utc};
 use regex::Regex;
+use reqwest::Url;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -249,9 +253,10 @@ struct ComposeFile {
     commit: String,
 }
 
-/// Use the latest signed production release, or supply a fixed verified snapshot.
+/// Use the latest production release, a custom catalog URL, or a fixed snapshot.
 #[derive(Clone, Debug)]
 pub struct GoldenMeasurementsOptions {
+    pub url: Option<String>,
     pub catalog: Option<GoldenCatalog>,
     pub compose_files: Vec<Vec<u8>>,
     pub ttl: Duration,
@@ -259,6 +264,7 @@ pub struct GoldenMeasurementsOptions {
 impl Default for GoldenMeasurementsOptions {
     fn default() -> Self {
         Self {
+            url: None,
             catalog: None,
             compose_files: Vec::new(),
             ttl: Duration::from_secs(3600),
@@ -285,7 +291,7 @@ pub struct GoldenMeasurementsResult {
 }
 
 const RELEASE: &str = "https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json";
-async fn download(url: &str) -> Result<bytes::Bytes, VerificationError> {
+async fn download(url: impl reqwest::IntoUrl) -> Result<bytes::Bytes, VerificationError> {
     let response = reqwest::Client::new()
         .get(url)
         .timeout(Duration::from_secs(20))
@@ -295,10 +301,11 @@ async fn download(url: &str) -> Result<bytes::Bytes, VerificationError> {
         .map_err(|_| error("unavailable"))?;
     response.bytes().await.map_err(|_| error("unavailable"))
 }
-async fn latest() -> Result<GoldenCatalog, VerificationError> {
-    let bundle_url = format!("{RELEASE}.sigstore.json");
+async fn fetch_catalog(url: Url) -> Result<GoldenCatalog, VerificationError> {
+    let mut bundle_url = url.clone();
+    bundle_url.set_path(&format!("{}.sigstore.json", url.path()));
     let (raw, signature) =
-        futures_util::future::try_join(download(RELEASE), download(&bundle_url)).await?;
+        futures_util::future::try_join(download(url), download(bundle_url)).await?;
     GoldenCatalog::from_signed(
         &raw,
         std::str::from_utf8(&signature).map_err(|_| error("signature"))?,
@@ -311,6 +318,7 @@ struct CacheState {
     pending: Option<Flight>,
 }
 pub(crate) struct GoldenCache {
+    url: Url,
     catalog: Option<GoldenCatalog>,
     local_files: HashMap<String, Vec<u8>>,
     ttl: Duration,
@@ -318,7 +326,33 @@ pub(crate) struct GoldenCache {
     files: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<String>>>>,
 }
 impl GoldenCache {
-    pub(crate) fn new(options: GoldenMeasurementsOptions) -> Self {
+    pub(crate) fn new(options: GoldenMeasurementsOptions) -> Result<Self, ApiError> {
+        if options.url.is_some() && (options.catalog.is_some() || !options.compose_files.is_empty())
+        {
+            return Err(input(
+                "golden_measurements.url",
+                "cannot be combined with catalog or compose_files",
+            ));
+        }
+        let endpoint = options.url.as_deref().unwrap_or(RELEASE);
+        let invalid_url = || {
+            input(
+                "golden_measurements.url",
+                "expected an absolute HTTP(S) URL without credentials",
+            )
+        };
+        let mut url = Url::parse(endpoint).map_err(|_| invalid_url())?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !endpoint.split_once("://").is_some_and(|(scheme, rest)| {
+                scheme.eq_ignore_ascii_case(url.scheme()) && !rest.starts_with(['/', '\\'])
+            })
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(invalid_url());
+        }
+        url.set_fragment(None);
         let local_files = if options.catalog.is_some() {
             options
                 .compose_files
@@ -328,13 +362,14 @@ impl GoldenCache {
         } else {
             HashMap::new()
         };
-        Self {
+        Ok(Self {
+            url,
             catalog: options.catalog,
             local_files,
             ttl: options.ttl,
             state: Mutex::default(),
             files: Mutex::default(),
-        }
+        })
     }
     pub(crate) async fn get(
         &self,
@@ -356,7 +391,7 @@ impl GoldenCache {
             }
             state
                 .pending
-                .get_or_insert_with(|| latest().boxed().shared())
+                .get_or_insert_with(|| fetch_catalog(self.url.clone()).boxed().shared())
                 .clone()
         };
         let result = pending.clone().await;
@@ -389,7 +424,7 @@ impl GoldenCache {
             {
                 return Err(error("compose_file"));
             }
-            downloaded = download(&format!(
+            downloaded = download(format!(
                 "https://raw.githubusercontent.com/nearai/cvm-compose-files/{}/{}",
                 file.commit, file.path
             ))
@@ -521,6 +556,74 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_invalid_or_conflicting_catalog_urls_at_construction() {
+        use crate::{InferenceClient, InferenceClientOptions, InferenceError};
+        let with_url = |url: &str| GoldenMeasurementsOptions {
+            url: Some(url.into()),
+            ..Default::default()
+        };
+        for options in [
+            with_url(""),
+            with_url("relative.json"),
+            with_url("file:///catalog"),
+            with_url("https:///catalog"),
+            with_url("https://user:password@localhost/catalog"),
+            GoldenMeasurementsOptions {
+                catalog: Some(GoldenCatalog::fixture()),
+                ..with_url(RELEASE)
+            },
+            GoldenMeasurementsOptions {
+                compose_files: vec![vec![]],
+                ..with_url(RELEASE)
+            },
+        ] {
+            assert!(matches!(
+                InferenceClient::with_options(InferenceClientOptions {
+                    golden_measurements: Some(options),
+                    ..Default::default()
+                }),
+                Err(InferenceError::Api(ApiError::InvalidInput { field, .. }))
+                    if field == "golden_measurements.url"
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn custom_url_refresh_preserves_query_and_checks_signature() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let query = "v=42&part=a%2Fb&part=c+d";
+        let cache = GoldenCache::new(GoldenMeasurementsOptions {
+            url: Some(format!("{}/a%20b/catalog?{query}#ignored", server.uri())),
+            ..Default::default()
+        })
+        .unwrap();
+        let _queued = cache.queue_catalog(GoldenCatalog::fixture()).await;
+        assert!(!cache.get(false).await.unwrap().1);
+        assert!(cache.get(false).await.unwrap().1);
+        assert!(matches!(
+            cache.get(true).await,
+            Err(VerificationError::GoldenMeasurements {
+                reason: "signature"
+            })
+        ));
+        let requests = server.received_requests().await.unwrap();
+        let mut paths = Vec::new();
+        for req in &requests {
+            assert_eq!(req.url.query(), Some(query));
+            assert!(!req.headers.contains_key("authorization"));
+            paths.push(req.url.path());
+        }
+        paths.sort();
+        assert_eq!(paths, ["/a%20b/catalog", "/a%20b/catalog.sigstore.json"]);
+    }
+
+    #[test]
     fn rejects_invalid_signature_before_matching() {
         assert!(matches!(
             GoldenCatalog::from_signed(b"{}", "{}"),
@@ -558,7 +661,8 @@ mod tests {
                 catalog: Some(catalog.clone()),
                 compose_files: vec![raw],
                 ..Default::default()
-            });
+            })
+            .unwrap();
             let text = cache.compose(&hash, &file).await.unwrap();
             assert_eq!(!text.contains(&reference), case["comment"], "{case}");
         }
@@ -572,7 +676,8 @@ mod tests {
             catalog: Some(GoldenCatalog::fixture()),
             compose_files: vec![second.to_vec(), vec![0xff], first.to_vec(), second.to_vec()],
             ..Default::default()
-        });
+        })
+        .unwrap();
         let file = local_compose_entry();
         for bytes in [first.as_slice(), second.as_slice()] {
             let hash = hex::encode(Sha256::digest(bytes));

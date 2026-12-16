@@ -247,49 +247,94 @@ test('a cached allow decision cannot survive a revocation boundary', async () =>
   expect(gateway.state.completionRequests).toBe(0);
 });
 
-test('verify refreshes evidence and the online catalog together and retries cached mismatches once', async () => {
-  jest
-    .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
-    .mockResolvedValue(true);
-  const golden = await GoldenCatalog.fromSigned(snapshot, '{}');
-  const check = jest.spyOn(golden, 'check').mockImplementation(() => {});
-  const gateway = createTestGateway({ attestationSupported: true });
-  let catalogs = 0;
-  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-    if (
-      String(input).startsWith('https://github.com/nearai/golden-measurements/')
-    ) {
-      if (String(input).endsWith('sigstore.json')) return new Response('{}');
-      catalogs++;
-      return new Response(new Uint8Array(snapshot));
-    }
-    return gateway.fetch(input, init);
-  });
-  jest.spyOn(GoldenCatalog, 'fromSigned').mockResolvedValue(golden);
-  const options: GoldenMeasurementsOptions = { goldenMeasurements: true };
-  const client = new InferenceClient({
-    ...inferenceClientOptions(gateway),
-    ...options,
-  });
-  const steps = JSON.parse(
-    readFileSync(
-      resolve(__dirname, '../../test-fixtures/golden-refresh.json'),
-      'utf8',
-    ),
+const customCatalog = 'http://localhost:8080/releases/a%20b/catalog.json';
+const query = '?version=one%2Btwo&channel=test';
+
+test.each([
+  '',
+  'catalog.json',
+  'https:///catalog.json',
+  'file:///catalog.json',
+  'https://user@example.com/catalog.json',
+])('rejects invalid Golden source %s instead of disabling checks', (url) => {
+  expect(() => new InferenceClient({ goldenMeasurements: url })).toThrow(
+    TypeError,
   );
-  for (const step of steps) {
-    const r = await client.verify(model, { forceRefresh: step.force });
-    const result: GoldenMeasurementsResult | undefined = r.goldenMeasurements;
-    const report: GoldenMeasurementsReport | undefined = result?.gateway;
-    expect(result?.digest).toBe(golden.digest);
-    expect(report?.boot).toBe('verified');
-    expect(catalogs).toBe(step.catalogs);
-    expect(gateway.state.gatewayAttestationRequests).toBe(step.attestations);
-  }
-  check.mockRestore();
-  await expect(client.verify(model)).rejects.toMatchObject({
-    failure: { code: 'policy.golden_measurements' },
-  });
-  expect(catalogs).toBe(4);
-  expect(gateway.state.gatewayAttestationRequests).toBe(4);
 });
+
+test('a custom URL still requires a valid signature and never falls back to production', async () => {
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async () => new Response('{}'));
+  const cache = new GoldenCache(customCatalog + query, 0);
+  await expect(cache.get(false)).rejects.toMatchObject({
+    failure: { details: { reason: 'signature' } },
+  });
+  expect(fetch.mock.calls.map(([input]) => input)).toEqual([
+    customCatalog + query,
+    `${customCatalog}.sigstore.json${query}`,
+  ]);
+});
+
+test.each([
+  {
+    source: true,
+    url: 'https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json',
+    query: '',
+  },
+  { source: customCatalog + query, url: customCatalog, query },
+])(
+  'verify refreshes evidence and $url together and retries cached mismatches once',
+  async ({ source, url, query }) => {
+    jest
+      .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
+      .mockResolvedValue(true);
+    const golden = await GoldenCatalog.fromSigned(snapshot, '{}');
+    const check = jest.spyOn(golden, 'check').mockImplementation(() => {});
+    const gateway = createTestGateway({ attestationSupported: true });
+    let catalogs = 0;
+    let bundles = 0;
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (input === url + query || input === `${url}.sigstore.json${query}`) {
+        expect(init?.credentials).toBe('omit');
+        expect(init?.headers).toBeUndefined();
+        if (input === url + query) {
+          catalogs++;
+          return new Response(new Uint8Array(snapshot));
+        }
+        bundles++;
+        return new Response('{}');
+      }
+      return gateway.fetch(input, init);
+    });
+    jest.spyOn(GoldenCatalog, 'fromSigned').mockResolvedValue(golden);
+    const options: GoldenMeasurementsOptions = { goldenMeasurements: source };
+    const client = new InferenceClient({
+      ...inferenceClientOptions(gateway),
+      ...options,
+    });
+    const steps = JSON.parse(
+      readFileSync(
+        resolve(__dirname, '../../test-fixtures/golden-refresh.json'),
+        'utf8',
+      ),
+    );
+    for (const step of steps) {
+      const r = await client.verify(model, { forceRefresh: step.force });
+      const result: GoldenMeasurementsResult | undefined = r.goldenMeasurements;
+      const report: GoldenMeasurementsReport | undefined = result?.gateway;
+      expect(result?.digest).toBe(golden.digest);
+      expect(report?.boot).toBe('verified');
+      expect(catalogs).toBe(step.catalogs);
+      expect(bundles).toBe(step.catalogs);
+      expect(gateway.state.gatewayAttestationRequests).toBe(step.attestations);
+    }
+    check.mockRestore();
+    await expect(client.verify(model)).rejects.toMatchObject({
+      failure: { code: 'policy.golden_measurements' },
+    });
+    expect(catalogs).toBe(4);
+    expect(bundles).toBe(4);
+    expect(gateway.state.gatewayAttestationRequests).toBe(4);
+  },
+);
