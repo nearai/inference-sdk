@@ -9,7 +9,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nearai/inference-sdk/go/internal/dstack"
+	"github.com/nearai/inference-sdk/go/internal/wasm"
 )
 
 func verifyModelHardware(ctx context.Context, model Attestation, options VerificationOptions) (QuoteVerificationResult, RuntimeMeasurements, error) {
@@ -18,11 +18,11 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 	req := map[string]any{"op": "prepare", "attestation": model.DstackAttestation}
 	var proof struct {
 		Kind, Quote string
-		Chain       string `json:"chain_path"`
-		CRL         string `json:"crl_path"`
-		VCEK        string `json:"vcek_path"`
+		ChainPath   string `json:"chain_path"`
+		CRLPath     string `json:"crl_path"`
+		VCEKPath    string `json:"vcek_path"`
 	}
-	if err := dstack.Evaluate(ctx, req, &proof); err != nil {
+	if err := wasm.Evaluate(ctx, req, &proof); err != nil {
 		return quote, measurements, failure("quote.verification_failed", err)
 	}
 	var claims map[string]string
@@ -44,16 +44,16 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 			return quote, measurements, detail("policy.tcb_status_not_allowed", "actual", quote.TCBStatus)
 		}
 		req["op"], req["now"] = "verify_snp_report", time.Now().Unix()
-		for name, path := range map[string]string{"crl": proof.CRL, "vcek": proof.VCEK, "chain": proof.Chain} {
+		for name, path := range map[string]string{"crl": proof.CRLPath, "vcek": proof.VCEKPath, "chain": proof.ChainPath} {
 			if path == "" {
 				continue
 			}
-			req[name], err = snpCollateral(ctx, path)
+			req[name], err = fetchSNPCollateral(ctx, path)
 			if err != nil {
 				return quote, measurements, &Error{Code: "quote.collateral_unavailable", Retryable: true, Cause: err}
 			}
 		}
-		if err := dstack.Evaluate(ctx, req, &claims); err != nil {
+		if err := wasm.Evaluate(ctx, req, &claims); err != nil {
 			return quote, measurements, failure("quote.verification_failed", err)
 		}
 		quote.ReportData, err = hex.DecodeString(claims["report_data"])
@@ -62,9 +62,9 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 		}
 	}
 	var measured struct {
-		Launch  string `json:"snp_launch_measurement"`
-		OS      string `json:"os_image_hash"`
-		Compose string `json:"compose_hash"`
+		SNPLaunchMeasurement string `json:"snp_launch_measurement"`
+		OSImageHash          string `json:"os_image_hash"`
+		ComposeHash          string `json:"compose_hash"`
 	}
 	deployment := map[string]any{
 		"op":          "verify_deployment",
@@ -72,20 +72,24 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 		"app_compose": model.AppCompose,
 		"claims":      claims,
 	}
-	if err := dstack.Evaluate(ctx, deployment, &measured); err != nil {
-		var check *dstack.CheckFailure
+	if err := wasm.Evaluate(ctx, deployment, &measured); err != nil {
+		var check *wasm.CheckFailure
 		if errors.As(err, &check) {
 			return quote, measurements, failure(check.Code, check)
 		}
 		return quote, measurements, failure("quote.verification_failed", err)
 	}
-	return quote, RuntimeMeasurements{OSImageHash: measured.OS, ComposeHash: measured.Compose, SNPLaunchMeasurement: measured.Launch}, nil
+	return quote, RuntimeMeasurements{
+		SNPLaunchMeasurement: measured.SNPLaunchMeasurement,
+		OSImageHash:          measured.OSImageHash,
+		ComposeHash:          measured.ComposeHash,
+	}, nil
 }
 
-func snpCollateral(ctx context.Context, path string) (string, error) {
+func fetchSNPCollateral(ctx context.Context, path string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, amdKDSBaseURL+path, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, amdKDSAPIURL+path, nil)
 	if err != nil {
 		return "", err
 	}

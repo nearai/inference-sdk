@@ -52,7 +52,7 @@ async def verify_model_attestation(
     """Verify model evidence returned through NEAR AI Cloud."""
 
     evidence, gpu_evidence = await gather_cancel_on_error(
-        verify_model_cpu(attestation, client_binding, policy, verifiers),
+        verify_model_cpu_attestation(attestation, client_binding, policy, verifiers),
         _verify_gpu_evidence(
             payload=attestation.nvidia_payload,
             nonce=client_binding.nonce,
@@ -72,7 +72,7 @@ async def verify_model_attestation(
     )
 
 
-async def verify_model_cpu(
+async def verify_model_cpu_attestation(
     attestation: ModelAttestation,
     client_binding: ModelClientBinding,
     policy: ModelAttestationPolicy | None,

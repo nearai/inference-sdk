@@ -85,7 +85,7 @@ async function evaluate<T>(request: object): Promise<T> {
   }
 }
 
-async function collateral(path: string) {
+async function fetchSnpCollateral(path: string) {
   try {
     const response = await fetch(new URL(path, AMD_KDS_API_URL), {
       signal: AbortSignal.timeout(15000),
@@ -169,9 +169,9 @@ export async function verifyModelHardware(
       });
     }
     const [crl, vcek, chain] = await Promise.all([
-      collateral(proof.crl_path),
-      proof.vcek_path ? collateral(proof.vcek_path) : undefined,
-      proof.chain_path ? collateral(proof.chain_path) : undefined,
+      fetchSnpCollateral(proof.crl_path),
+      proof.vcek_path ? fetchSnpCollateral(proof.vcek_path) : undefined,
+      proof.chain_path ? fetchSnpCollateral(proof.chain_path) : undefined,
     ]);
     claims = await evaluate<SnpClaims>({
       op: 'verify_snp_report',

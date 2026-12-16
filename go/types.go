@@ -10,7 +10,7 @@ import (
 )
 
 const DefaultBaseURL = "https://cloud-api.near.ai/v1"
-const amdKDSBaseURL = "https://kdsintf.amd.com"
+const amdKDSAPIURL = "https://kdsintf.amd.com"
 const NoAliasingHeader = "X-No-Aliasing"
 
 type SigningAlgo string

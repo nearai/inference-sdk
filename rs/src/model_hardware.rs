@@ -3,7 +3,7 @@ use crate::dstack::{CheckFailure, Collateral, Evidence, HardwareClaims, Prepared
 use crate::errors::{protocol, VerificationError};
 use crate::types::{AttestationPolicy, RuntimeMeasurements, TcbStatus, TdxQuoteVerifier};
 
-const DEFAULT_AMD_KDS_URL: &str = "https://kdsintf.amd.com";
+const AMD_KDS_API_URL: &str = "https://kdsintf.amd.com";
 
 pub(crate) struct ModelHardware {
     pub report_data: Vec<u8>,
@@ -14,13 +14,12 @@ pub(crate) struct ModelHardware {
 
 pub(crate) async fn verify_model_hardware(
     model: &crate::ModelAttestation,
-    tdx_policy: Option<&AttestationPolicy>,
+    policy: Option<&AttestationPolicy>,
     verifier: Option<&dyn TdxQuoteVerifier>,
 ) -> Result<ModelHardware, VerificationError> {
     let app_compose = &model.evidence.app_compose;
     let Some(encoded) = &model.dstack_attestation else {
-        let quote =
-            verify_tdx_quote_policy(&model.evidence.intel_quote, tdx_policy, verifier).await?;
+        let quote = verify_tdx_quote_policy(&model.evidence.intel_quote, policy, verifier).await?;
         let verified = crate::attestation::VerifiedDstackQuote {
             attestation: &model.evidence,
             signer: model.evidence.signer.clone(),
@@ -38,7 +37,7 @@ pub(crate) async fn verify_model_hardware(
     let proof = Evidence::decode(encoded).map_err(invalid_evidence)?;
     let (claims, tcb_status, advisory_ids) = match proof.prepare().map_err(invalid_evidence)? {
         Prepared::Tdx { quote } => {
-            let verified = verify_tdx_quote_policy(&quote, tdx_policy, verifier).await?;
+            let verified = verify_tdx_quote_policy(&quote, policy, verifier).await?;
             (
                 HardwareClaims::Tdx {
                     report_data: verified.report_data,
@@ -54,7 +53,7 @@ pub(crate) async fn verify_model_hardware(
             vcek_path,
             chain_path,
         } => {
-            if let Some(accepted) = tdx_policy.and_then(|p| p.accepted_tcb_statuses.as_ref()) {
+            if let Some(accepted) = policy.and_then(|p| p.accepted_tcb_statuses.as_ref()) {
                 if !accepted.contains(&TcbStatus::UpToDate) {
                     return Err(VerificationError::TcbStatusNotAllowed {
                         actual: TcbStatus::UpToDate,
@@ -68,13 +67,13 @@ pub(crate) async fn verify_model_hardware(
                 .timeout(std::time::Duration::from_secs(15))
                 .build()
                 .map_err(|_| VerificationError::QuoteCollateralUnavailable)?;
-            let crl = collateral(&client, &crl_path).await?;
+            let crl = fetch_snp_collateral(&client, &crl_path).await?;
             let vcek = match vcek_path {
-                Some(path) => Some(collateral(&client, &path).await?),
+                Some(path) => Some(fetch_snp_collateral(&client, &path).await?),
                 None => None,
             };
             let chain = match chain_path {
-                Some(path) => Some(collateral(&client, &path).await?),
+                Some(path) => Some(fetch_snp_collateral(&client, &path).await?),
                 None => None,
             };
             let now = std::time::SystemTime::now()
@@ -134,12 +133,12 @@ fn invalid_evidence(error: anyhow::Error) -> VerificationError {
     }
 }
 
-async fn collateral(
+async fn fetch_snp_collateral(
     client: &reqwest::Client,
     path: &str,
 ) -> Result<bytes::Bytes, VerificationError> {
     client
-        .get(format!("{DEFAULT_AMD_KDS_URL}{path}"))
+        .get(format!("{AMD_KDS_API_URL}{path}"))
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)

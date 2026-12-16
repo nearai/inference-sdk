@@ -20,7 +20,7 @@ from .attestation_common import (
 from .attestation_model import (
     _verify_gpu_evidence,
     _verify_signing_public_key,
-    verify_model_cpu,
+    verify_model_cpu_attestation,
 )
 
 
@@ -34,7 +34,7 @@ async def verify_direct_model_attestation(
     """Verify one report, authenticating its optional SPKI without observing a peer."""
 
     evidence, gpu = await gather_cancel_on_error(
-        verify_model_cpu(
+        verify_model_cpu_attestation(
             attestation, client_binding, policy, verifiers, attestation.spki_fingerprint
         ),
         _verify_gpu_evidence(

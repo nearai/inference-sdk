@@ -55,7 +55,7 @@ def _evaluate(request: dict) -> dict:
     return result['result']
 
 
-async def _collateral(client: httpx.AsyncClient, path: str) -> str:
+async def _fetch_snp_collateral(client: httpx.AsyncClient, path: str) -> str:
     try:
         response = await client.get(path)
         response.raise_for_status()
@@ -106,14 +106,14 @@ async def verify_model_hardware(
                 {'actual': status, 'accepted': list(policy.accepted_tcb_statuses)},
             )
         async with httpx.AsyncClient(base_url=AMD_KDS_API_URL, timeout=15) as client:
-            crl = await _collateral(client, proof['crl_path'])
+            crl = await _fetch_snp_collateral(client, proof['crl_path'])
             chain = (
-                await _collateral(client, proof['chain_path'])
+                await _fetch_snp_collateral(client, proof['chain_path'])
                 if proof['chain_path']
                 else None
             )
             vcek = (
-                await _collateral(client, proof['vcek_path'])
+                await _fetch_snp_collateral(client, proof['vcek_path'])
                 if proof['vcek_path']
                 else None
             )

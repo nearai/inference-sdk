@@ -1,4 +1,4 @@
-package dstack
+package wasm
 
 import (
 	"context"

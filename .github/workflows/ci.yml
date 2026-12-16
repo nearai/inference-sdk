@@ -140,4 +140,4 @@ jobs:
         run: |
           cargo +1.99.0 fmt --manifest-path tools/snp-tdx-verifier-wasm/Cargo.toml --check
           tools/snp-tdx-verifier-wasm/build.sh
-          git diff --exit-code -- js/src/wasm/snp-tdx-verifier.wasm py/src/nearai_inference_sdk/wasm/snp-tdx-verifier.wasm go/internal/dstack/snp-tdx-verifier.wasm
+          git diff --exit-code -- js/src/wasm/snp-tdx-verifier.wasm py/src/nearai_inference_sdk/wasm/snp-tdx-verifier.wasm go/internal/wasm/snp-tdx-verifier.wasm
