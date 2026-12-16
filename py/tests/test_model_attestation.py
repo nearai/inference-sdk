@@ -207,7 +207,7 @@ async def test_nras_factory_compares_payload_and_signed_nonce_as_bytes(
 @pytest.mark.parametrize('version', [3, 5])
 async def test_amd_rejects_unsupported_report_or_cpu(version: int) -> None:
     evidence = bytearray(
-        Path(__file__).with_name('fixtures').joinpath('milan.scale').read_bytes()
+        (Path(__file__).resolve().parents[2] / 'test-fixtures/milan.scale').read_bytes()
     )
     # Changing the version does not make the Milan CPU an approved Turin stepping.
     evidence[4:8] = version.to_bytes(4, 'little')

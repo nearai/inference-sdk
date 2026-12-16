@@ -186,7 +186,7 @@ async fn rejects_an_empty_gpu_payload() {
 
 #[tokio::test]
 async fn amd_rejects_unsupported_report_or_cpu() {
-    let mut evidence = include_bytes!("../src/dstack/fixtures/milan.scale").to_vec();
+    let mut evidence = include_bytes!("../../test-fixtures/milan.scale").to_vec();
     for version in [3u32, 5] {
         // Changing the version does not make the Milan CPU an approved Turin stepping.
         evidence[4..8].copy_from_slice(&version.to_le_bytes());
@@ -201,6 +201,25 @@ async fn amd_rejects_unsupported_report_or_cpu() {
             .unwrap_err();
         assert_eq!(error.code(), "quote.verification_failed");
     }
+}
+
+#[tokio::test]
+async fn invalid_dstack_evidence_cannot_use_a_valid_intel_quote() {
+    let mut model = model_attestation(None);
+    model.dstack_attestation = Some("ff".into());
+    let verifier = FixtureTdxQuoteVerifier(model_quote(TcbStatus::UpToDate));
+    let error = verify_model_attestation(
+        &model,
+        &client_binding(),
+        None,
+        ModelAttestationVerifiers {
+            tdx_quote: Some(&verifier),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code(), "quote.verification_failed");
 }
 
 #[tokio::test]

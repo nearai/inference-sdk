@@ -100,7 +100,9 @@ describe('model attestation verification', () => {
   test.each([3, 5])(
     'rejects the Milan fixture with report version %i',
     async (version) => {
-      const evidence = readFileSync(resolve(__dirname, 'fixtures/milan.scale'));
+      const evidence = readFileSync(
+        resolve(__dirname, '../../test-fixtures/milan.scale'),
+      );
       // Changing the version does not make the Milan CPU an approved Turin stepping.
       evidence.writeUInt32LE(version, 4);
       await expect(
@@ -118,6 +120,16 @@ describe('model attestation verification', () => {
       });
     },
   );
+
+  test('invalid dstack evidence cannot fall back to a valid Intel quote', async () => {
+    await expect(
+      verifyModelAttestation({
+        attestation: createModelAttestation({ dstackAttestation: 'ff' }),
+        clientBinding: { nonce },
+        verifiers: { tdxQuote: tdxQuoteVerifier },
+      }),
+    ).rejects.toMatchObject({ failure: { code: 'quote.verification_failed' } });
+  });
 
   test('rejects a report whose echoed nonce is not the caller nonce', async () => {
     await expect(

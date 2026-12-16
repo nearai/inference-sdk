@@ -1,7 +1,7 @@
 use super::*;
 
 const TURIN: &[u8] = include_bytes!("fixtures/turin.scale");
-const MILAN: &[u8] = include_bytes!("fixtures/milan.scale");
+const MILAN: &[u8] = include_bytes!("../../../test-fixtures/milan.scale");
 
 #[test]
 fn rejects_milan_v3_in_both_envelopes() {

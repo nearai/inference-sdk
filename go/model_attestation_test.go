@@ -12,7 +12,7 @@ import (
 )
 
 func TestAMDRejectsUnsupportedReportOrCPU(t *testing.T) {
-	proof, err := os.ReadFile("testdata/milan.scale")
+	proof, err := os.ReadFile("../test-fixtures/milan.scale")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,6 +24,13 @@ func TestAMDRejectsUnsupportedReportOrCPU(t *testing.T) {
 		_, err = VerifyModelAttestation(context.Background(), model, ClientBinding{Nonce: model.Nonce}, VerificationOptions{})
 		requireCode(t, err, "quote.verification_failed")
 	}
+}
+
+func TestInvalidDstackEvidenceCannotUseValidIntelQuote(t *testing.T) {
+	model, quote, _ := attestationFixture(t, Ed25519)
+	model.DstackAttestation = "ff"
+	_, err := VerifyModelAttestation(t.Context(), model, ClientBinding{Nonce: model.Nonce}, VerificationOptions{QuoteVerifier: fixedQuote(quote)})
+	requireCode(t, err, "quote.verification_failed")
 }
 
 func TestSignedSNPMeasurements(t *testing.T) {
