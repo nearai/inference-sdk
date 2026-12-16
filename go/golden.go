@@ -113,11 +113,11 @@ func NewGoldenMeasurements(document, signature []byte) (*GoldenMeasurements, err
 
 var goldenAliases = map[string]string{"vcpus": "cpu_count", "memory_bytes": "memory_size", "qemu": "qemu_version", "gpus": "num_gpus", "nvswitches": "num_nvswitches"}
 
-func (s goldenShape) matches(vm map[string]any, q QuoteVerificationResult, now time.Time) bool {
+func (s goldenShape) matches(vm map[string]any, boot TDXBootMeasurements, now time.Time) bool {
 	if s.Measurement != nil || s.From.After(now) {
 		return false
 	}
-	for i, r := range [][]byte{q.MRTD, q.RTMR0, q.RTMR1, q.RTMR2} {
+	for i, r := range [][]byte{boot.MRTD, boot.RTMR0, boot.RTMR1, boot.RTMR2} {
 		if len(r) != 48 || hex.EncodeToString(r) != [4]string{s.MRTD, s.RTMR0, s.RTMR1, s.RTMR2}[i] {
 			return false
 		}
@@ -146,7 +146,7 @@ func (s goldenShape) matches(vm map[string]any, q QuoteVerificationResult, now t
 var goldenRef = regexp.MustCompile(`(?i)(?:\$\{[a-z_][a-z0-9_]*:?-)?([a-z0-9][a-z0-9._:/-]*)@(sha256:[0-9a-f]{64})\b`)
 var goldenHub = regexp.MustCompile(`^(?:index\.|registry-1\.)?docker\.io/(?:library/)?`)
 
-func (g *GoldenMeasurements) check(kind string, q QuoteVerificationResult, d MeasuredDeployment, config string, now time.Time) error {
+func (g *GoldenMeasurements) check(kind string, boot TDXBootMeasurements, d MeasuredDeployment, config string, now time.Time) error {
 	s := &g.snapshot
 	m := d.RuntimeMeasurements
 	if m.AppID == "" || m.AppID != s.Keys.AppIDs[kind] || m.MRKMS == "" || !slices.Contains(s.Keys.Accepted, m.MRKMS) {
@@ -157,7 +157,7 @@ func (g *GoldenMeasurements) check(kind string, q QuoteVerificationResult, d Mea
 		return goldenError("os_image")
 	}
 	var vm map[string]any
-	if json.Unmarshal([]byte(config), &vm) != nil || !slices.ContainsFunc(os.Shapes, func(sh goldenShape) bool { return sh.matches(vm, q, now) }) {
+	if json.Unmarshal([]byte(config), &vm) != nil || !slices.ContainsFunc(os.Shapes, func(sh goldenShape) bool { return sh.matches(vm, boot, now) }) {
 		return goldenError("shape")
 	}
 	var app struct {
@@ -326,7 +326,7 @@ func (g *goldenCache) compose(ctx context.Context, h string, entry goldenFile) (
 func (g *goldenCache) report(ctx context.Context, catalog *GoldenMeasurements, v VerifiedAttestation, kind string) (GoldenReport, error) {
 	var out GoldenReport
 	now := time.Now()
-	if err := catalog.check(kind, v.quote, v.Deployment, v.Report.VMConfig, now); err != nil {
+	if err := catalog.check(kind, v.BootMeasurements, v.Deployment, v.Report.VMConfig, now); err != nil {
 		return out, err
 	}
 	out.Boot = "verified"

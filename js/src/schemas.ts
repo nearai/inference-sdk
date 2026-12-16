@@ -200,10 +200,14 @@ export const TdxQuoteVerificationResultSchema = objectSchema({
   reportData: Uint8ArraySchema,
   mrConfigId: Uint8ArraySchema,
   rtMr3: Uint8ArraySchema,
-  mrTd: v.optional(Uint8ArraySchema),
-  rtMr0: v.optional(Uint8ArraySchema),
-  rtMr1: v.optional(Uint8ArraySchema),
-  rtMr2: v.optional(Uint8ArraySchema),
+  bootMeasurements: v.optional(
+    objectSchema({
+      mrTd: Uint8ArraySchema,
+      rtMr0: Uint8ArraySchema,
+      rtMr1: Uint8ArraySchema,
+      rtMr2: Uint8ArraySchema,
+    }),
+  ),
 });
 
 export const CloudApiTcbInfoSchema = objectSchema({

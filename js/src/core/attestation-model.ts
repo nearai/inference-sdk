@@ -1,4 +1,3 @@
-import { rememberQuote } from './golden';
 import { Buffer } from 'buffer';
 import { computeAddress } from 'ethers';
 import { decodeNvidiaPayloadNonce } from '../boundaries/nvidia';
@@ -185,7 +184,6 @@ export async function verifyModelDeployment({
     composeManager === undefined
       ? baseDeployment
       : { ...baseDeployment, composeManager };
-  rememberQuote(deployment, verifiedQuote.quote);
   const deploymentProvenance = await runDeploymentVerifier(
     deployment,
     deploymentVerifier,
@@ -199,6 +197,7 @@ export async function verifyModelDeployment({
 
   return {
     signer: verifiedQuote.signer,
+    bootMeasurements: verifiedQuote.quote.bootMeasurements,
     tcbStatus: verifiedQuote.quote.tcbStatus,
     advisoryIds: verifiedQuote.quote.advisoryIds,
     deployment,

@@ -1676,8 +1676,12 @@ mod cache_tests {
             }),
             signing_public_key: Some(public_key),
             evidence: VerifiedAttestationEvidence {
-                #[cfg(feature = "golden-measurements")]
-                boot_registers: [[0; 48]; 4],
+                boot_measurements: crate::TdxBootMeasurements {
+                    mr_td: [1; 48],
+                    rt_mr0: [2; 48],
+                    rt_mr1: [3; 48],
+                    rt_mr2: [4; 48],
+                },
                 signer,
                 tcb_status: TcbStatus::UpToDate,
                 advisory_ids: Vec::new(),
@@ -1804,7 +1808,6 @@ mod cache_tests {
         })
         .to_string();
         let mut evidence = model.evidence;
-        evidence.boot_registers = [[1; 48], [2; 48], [3; 48], [4; 48]];
         evidence.deployment.app_compose = report.app_compose.clone();
         evidence.deployment.runtime_measurements = RuntimeMeasurements {
             app_id: Some("22".repeat(20)),

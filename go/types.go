@@ -75,8 +75,14 @@ type CompletionSignature struct {
 	Signature  string          `json:"signature"`
 	Signer     SigningIdentity `json:"signer"`
 }
+
+// TDXBootMeasurements holds the boot registers matched against a Golden catalog.
+type TDXBootMeasurements struct {
+	MRTD, RTMR0, RTMR1, RTMR2 []byte
+}
+
 type QuoteVerificationResult struct {
-	MRTD, RTMR0, RTMR1, RTMR2     []byte
+	BootMeasurements              TDXBootMeasurements
 	TCBStatus                     string
 	AdvisoryIDs                   []string
 	DebugEnabled                  bool
@@ -104,7 +110,7 @@ type VerificationOptions struct {
 	DeploymentVerifier DeploymentVerifier
 }
 type VerifiedAttestation struct {
-	quote QuoteVerificationResult
+	BootMeasurements TDXBootMeasurements
 	// Report is the original decoded attestation for read-only inspection.
 	Report                Attestation
 	Signer                SigningIdentity

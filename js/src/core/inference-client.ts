@@ -241,7 +241,7 @@ export abstract class VerifiedInferenceClientBase<
   protected readonly supportsGatewayEndpoints: boolean = false;
   protected readonly signingAlgo: SigningAlgo;
   protected readonly ohttpEnabled: boolean;
-  private readonly golden?: GoldenCache;
+  private golden?: GoldenCache;
   private readonly options: InferenceTransportOptions;
   private readonly requestConfiguration: CloudApiRequestConfiguration;
   private readonly cachedVerifications = new Map<
@@ -346,7 +346,7 @@ export abstract class VerifiedInferenceClientBase<
         forceRefreshGolden,
       );
       return {
-        ...structuredClone(session.attestationResult),
+        ...session.attestationResult,
         goldenMeasurements: summary,
       };
     }

@@ -47,7 +47,12 @@ func CreateTDXQuoteVerifier(pccsURL string) QuoteVerifier {
 			DebugEnabled: report.TdAttributes[0]&1 != 0,
 			ReportData:   report.ReportData,
 			MRConfigID:   report.MrConfigID,
-			MRTD:         report.MrTD, RTMR0: report.RTMR0, RTMR1: report.RTMR1, RTMR2: report.RTMR2,
+			BootMeasurements: TDXBootMeasurements{
+				MRTD:  report.MrTD,
+				RTMR0: report.RTMR0,
+				RTMR1: report.RTMR1,
+				RTMR2: report.RTMR2,
+			},
 			RTMR3: report.RTMR3,
 		}, ctx.Err()
 	}

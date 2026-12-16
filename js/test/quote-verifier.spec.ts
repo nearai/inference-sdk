@@ -12,6 +12,12 @@ jest.mock('@phala/dcap-qvl', () => ({
 
 describe('Intel quote verifier configuration', () => {
   const collateral = {} as Awaited<ReturnType<typeof getCollateral>>;
+  const bootMeasurements = {
+    mrTd: Buffer.alloc(48, 1),
+    rtMr0: Buffer.alloc(48, 2),
+    rtMr1: Buffer.alloc(48, 3),
+    rtMr2: Buffer.alloc(48, 4),
+  };
   let verifiedReport: ReturnType<typeof verify>;
 
   beforeEach(() => {
@@ -24,6 +30,7 @@ describe('Intel quote verifier configuration', () => {
       ppid: Buffer.alloc(0),
       report: {
         asTd10: () => ({
+          ...bootMeasurements,
           reportData: quote.reportData,
           mrConfigId: quote.mrConfigId,
           rtMr3: quote.rtMr3,
@@ -68,7 +75,7 @@ describe('Intel quote verifier configuration', () => {
       'https://api.trustedservices.intel.com',
       expect.any(Uint8Array),
     );
-    expect(quote).toEqual(createModelQuote());
+    expect(quote).toEqual(createModelQuote({ bootMeasurements }));
   });
 
   test('verifies collateral fetched through a configured PCCS proxy', async () => {
@@ -86,7 +93,7 @@ describe('Intel quote verifier configuration', () => {
       collateral,
       expect.any(Number),
     );
-    expect(quote).toEqual(createModelQuote());
+    expect(quote).toEqual(createModelQuote({ bootMeasurements }));
   });
 
   test('rejects a bad quote before fetching collateral', async () => {

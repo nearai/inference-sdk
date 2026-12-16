@@ -18,7 +18,7 @@ from sigstore.verify.policy import Identity
 from ..utils.errors import VerificationError, verification_failure
 
 if TYPE_CHECKING:
-    from ..types.verification import MeasuredDeployment, TdxQuoteVerificationResult
+    from ..types.verification import MeasuredDeployment, TdxBootMeasurements
 
 _SIGNER = 'https://github.com/nearai/golden-measurements/.github/workflows/publish.yml@refs/heads/main'
 _ISSUER = 'https://token.actions.githubusercontent.com'
@@ -70,7 +70,7 @@ class GoldenMeasurements:
             raise _error('signature') from exc
         self._snapshot = _parse(document)
         self._digest = hashlib.sha256(document).hexdigest()
-        self._files = dict(compose_files or {})
+        self._files = compose_files if compose_files is not None else {}
 
     @property
     def digest(self) -> str:
@@ -80,13 +80,18 @@ class GoldenMeasurements:
     def check(
         self,
         kind: str,
-        quote: TdxQuoteVerificationResult,
+        boot_measurements: TdxBootMeasurements | None,
         deployment: MeasuredDeployment,
         vm_config: str | None,
     ) -> None:
         try:
             _check(
-                self._snapshot, kind, quote, deployment, vm_config, datetime.now(UTC)
+                self._snapshot,
+                kind,
+                boot_measurements,
+                deployment,
+                vm_config,
+                datetime.now(UTC),
             )
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             raise _error('invalid_evidence') from exc
@@ -115,7 +120,7 @@ def _parse(document):
         raise _error('snapshot') from exc
 
 
-def _check(data, kind, quote, deployment, vm_config, now):
+def _check(data, kind, boot_measurements, deployment, vm_config, now):
     runtime = deployment.runtime_measurements
     keys = data['keys']
     if (
@@ -128,8 +133,15 @@ def _check(data, kind, quote, deployment, vm_config, now):
     os = data['os_images'].get(runtime.os_image_hash)
     if not _active(os, now) or os['kind'] != kind:
         raise _error('os_image')
-    registers = (quote.mr_td, quote.rt_mr0, quote.rt_mr1, quote.rt_mr2)
-    if not vm_config or any(not r or len(r) != 48 for r in registers):
+    if not vm_config or boot_measurements is None:
+        raise _error('shape')
+    registers = (
+        boot_measurements.mr_td,
+        boot_measurements.rt_mr0,
+        boot_measurements.rt_mr1,
+        boot_measurements.rt_mr2,
+    )
+    if any(len(r) != 48 for r in registers):
         raise _error('shape')
     try:
         vm = json.loads(vm_config)
@@ -293,7 +305,10 @@ class GoldenCache:
         async def check(report, kind):
             try:
                 catalog.check(
-                    kind, report._quote, report.deployment, report.report.vm_config
+                    kind,
+                    report.boot_measurements,
+                    report.deployment,
+                    report.report.vm_config,
                 )
                 manager = report.deployment.compose_manager
                 if manager is None:

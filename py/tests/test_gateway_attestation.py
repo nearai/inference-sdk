@@ -6,11 +6,13 @@ from nearai_inference_sdk import (
     AttestationPolicy,
     AttestationVerifiers,
     GatewayClientBinding,
+    TdxBootMeasurements,
     VerificationError,
     verify_gateway_attestation,
 )
 
 from .support.attestation import (
+    BOOT_MEASUREMENTS,
     NONCE,
     TLS_FINGERPRINT,
     create_gateway_attestation,
@@ -19,15 +21,21 @@ from .support.attestation import (
 )
 
 
-async def test_gateway_attestation_binds_the_observed_tls_peer() -> None:
+@pytest.mark.parametrize('boot', [BOOT_MEASUREMENTS, None])
+async def test_gateway_attestation_binds_the_observed_tls_peer(
+    boot: TdxBootMeasurements | None,
+) -> None:
     result = await verify_gateway_attestation(
         create_gateway_attestation(),
         GatewayClientBinding(
             nonce=NONCE,
             spki_fingerprint=TLS_FINGERPRINT,
         ),
-        verifiers=AttestationVerifiers(tdx_quote=lambda _: create_gateway_tls_quote()),
+        verifiers=AttestationVerifiers(
+            tdx_quote=lambda _: create_gateway_tls_quote(boot_measurements=boot)
+        ),
     )
+    assert result.boot_measurements == boot
     assert result.tls_binding.kind == 'attested'
     assert result.tls_binding.spki_fingerprint == TLS_FINGERPRINT
 

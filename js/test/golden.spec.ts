@@ -6,7 +6,6 @@ import { SigstoreVerifier } from '@freedomofpress/sigstore-browser';
 import { GoldenMeasurements, InferenceClient } from '../src';
 import { composeFile } from '../src/core/golden';
 import composeCases from '../../test-fixtures/golden-compose.json';
-import { createModelQuote } from './fixtures';
 import {
   createTestGateway,
   inferenceClientOptions,
@@ -18,12 +17,12 @@ const snapshot = readFileSync(
 );
 const vm =
   '{"cpu_count":4,"memory_size":8589934592,"qemu_version":"9","num_gpus":1}';
-const quote = createModelQuote({
+const bootMeasurements = {
   mrTd: Buffer.alloc(48, 1),
   rtMr0: Buffer.alloc(48, 2),
   rtMr1: Buffer.alloc(48, 3),
   rtMr2: Buffer.alloc(48, 4),
-});
+};
 const runtimeMeasurements = {
   appId: '11'.repeat(20),
   mrKms: '33'.repeat(32),
@@ -61,22 +60,27 @@ test('matches a signed boot policy and rejects revoked images or altered registe
   });
   const bare = deployment('ab');
   bare.appCompose = bare.appCompose.replace('docker.io/', '');
-  expect(() => g.check('inference', quote, bare, vm)).toThrow(/image/);
-  g.check('inference', quote, deployment('ab'), vm);
-  expect(() => g.check('inference', quote, deployment('cd'), vm)).toThrow(
+  expect(() => g.check('inference', bootMeasurements, bare, vm)).toThrow(
     /image/,
   );
+  g.check('inference', bootMeasurements, deployment('ab'), vm);
+  expect(() => g.check('inference', undefined, deployment('ab'), vm)).toThrow(
+    /shape/,
+  );
+  expect(() =>
+    g.check('inference', bootMeasurements, deployment('cd'), vm),
+  ).toThrow(/image/);
   expect(() =>
     g.check(
       'inference',
-      { ...quote, rtMr1: Buffer.alloc(48) },
+      { ...bootMeasurements, rtMr1: Buffer.alloc(48) },
       deployment('ab'),
       vm,
     ),
   ).toThrow(/shape/);
-  expect(() => g.check('cloud_api', quote, deployment('ab'), vm)).toThrow(
-    /keys/,
-  );
+  expect(() =>
+    g.check('cloud_api', bootMeasurements, deployment('ab'), vm),
+  ).toThrow(/keys/);
 });
 
 test.each(composeCases)(
@@ -94,6 +98,34 @@ test.each(composeCases)(
   },
 );
 
+test('Golden uses the boot measurements on both verified reports after copying', async () => {
+  const gateway = createTestGateway({ attestationSupported: true });
+  jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
+  const options = inferenceClientOptions({
+    ...gateway,
+    tdxQuoteVerifier: (quote) => ({
+      ...gateway.tdxQuoteVerifier(quote),
+      bootMeasurements,
+    }),
+  });
+  const result = await new InferenceClient(options).verify(model);
+  expect(result.gateway.bootMeasurements).toEqual(bootMeasurements);
+  expect(result.models[0].bootMeasurements).toEqual(bootMeasurements);
+
+  jest
+    .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
+    .mockResolvedValue(true);
+  const catalog = await GoldenMeasurements.fromSigned(snapshot, '{}');
+  const check = jest.spyOn(catalog, 'check').mockImplementation(() => {});
+  await catalog.match(structuredClone(result), new Map(), false);
+  expect(
+    check.mock.calls.map(([role, measurements]) => [role, measurements]),
+  ).toEqual([
+    ['cloud_api', bootMeasurements],
+    ['inference', bootMeasurements],
+  ]);
+});
+
 test('a cached allow decision cannot survive a revocation boundary', async () => {
   jest
     .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
@@ -108,7 +140,7 @@ test('a cached allow decision cannot survive a revocation boundary', async () =>
   const check = jest.spyOn(g, 'check').mockImplementation(() =>
     original(
       'inference',
-      quote,
+      bootMeasurements,
       {
         runtimeMeasurements,
         appCompose: JSON.stringify({

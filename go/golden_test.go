@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -55,6 +56,33 @@ func TestGoldenComposeComments(t *testing.T) {
 	}
 }
 
+func goldenBootMeasurements() TDXBootMeasurements {
+	return TDXBootMeasurements{
+		MRTD:  bytes.Repeat([]byte{1}, 48),
+		RTMR0: bytes.Repeat([]byte{2}, 48),
+		RTMR1: bytes.Repeat([]byte{3}, 48),
+		RTMR2: bytes.Repeat([]byte{4}, 48),
+	}
+}
+
+func TestAttestationBootMeasurements(t *testing.T) {
+	a, q, _ := attestationFixture(t, Ed25519)
+	q.BootMeasurements = goldenBootMeasurements()
+	options := VerificationOptions{QuoteVerifier: fixedQuote(q)}
+	binding := ClientBinding{Nonce: a.Nonce}
+	gateway, err := VerifyGatewayAttestation(t.Context(), a, binding, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, err := VerifyModelAttestation(t.Context(), a, binding, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gateway.BootMeasurements, q.BootMeasurements) || !reflect.DeepEqual(model.BootMeasurements, q.BootMeasurements) {
+		t.Fatal("gateway and model must expose the boot measurements from the verified quote")
+	}
+}
+
 func TestGoldenBoot(t *testing.T) {
 	data, err := os.ReadFile("../test-fixtures/golden-boot.json")
 	if err != nil {
@@ -64,14 +92,14 @@ func TestGoldenBoot(t *testing.T) {
 	if err = json.Unmarshal(data, &golden.snapshot); err != nil {
 		t.Fatal(err)
 	}
-	q := QuoteVerificationResult{MRTD: bytes.Repeat([]byte{1}, 48), RTMR0: bytes.Repeat([]byte{2}, 48), RTMR1: bytes.Repeat([]byte{3}, 48), RTMR2: bytes.Repeat([]byte{4}, 48)}
+	boot := goldenBootMeasurements()
 	d := MeasuredDeployment{RuntimeMeasurements: RuntimeMeasurements{AppID: strings.Repeat("11", 20), MRKMS: strings.Repeat("33", 32), OSImageHash: strings.Repeat("55", 32)}}
 	const vm = `{"cpu_count":4,"memory_size":8589934592,"qemu_version":"9","num_gpus":1}`
 	now := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
 	requireGoldenReason(t, golden.images("library/demo@sha256:"+strings.Repeat("ab", 32), now, false), "image")
 	for _, tc := range []struct{ digest, config, reason string }{{"ab", vm, ""}, {"cd", vm, "image"}, {"ef", vm, "image"}, {"ab", "{}", "shape"}} {
 		d.AppCompose = `{"docker_compose_file":"image: ${IMAGE:-docker.io/library/Demo:tag@sha256:` + strings.Repeat(tc.digest, 32) + `}"}`
-		err := golden.check("inference", q, d, tc.config, now)
+		err := golden.check("inference", boot, d, tc.config, now)
 		if tc.reason == "" {
 			if err != nil {
 				t.Fatal(err)
@@ -80,6 +108,9 @@ func TestGoldenBoot(t *testing.T) {
 		}
 		requireGoldenReason(t, err, tc.reason)
 	}
+	requireGoldenReason(t, golden.check("inference", TDXBootMeasurements{}, d, vm, now), "shape")
+	boot.RTMR1[0] ^= 1
+	requireGoldenReason(t, golden.check("inference", boot, d, vm, now), "shape")
 }
 
 func TestGoldenMismatchBlocksChat(t *testing.T) {
@@ -112,8 +143,7 @@ func goldenGateway(t *testing.T, digest string) *fakeCloud {
 	f.a.VMConfig = `{"cpu_count":4,"memory_size":8589934592,"qemu_version":"9","num_gpus":1}`
 	compose := sha256.Sum256([]byte(f.a.AppCompose))
 	copy(f.q.MRConfigID[1:], compose[:])
-	f.q.MRTD, f.q.RTMR0 = bytes.Repeat([]byte{1}, 48), bytes.Repeat([]byte{2}, 48)
-	f.q.RTMR1, f.q.RTMR2 = bytes.Repeat([]byte{3}, 48), bytes.Repeat([]byte{4}, 48)
+	f.q.BootMeasurements = goldenBootMeasurements()
 	var events []map[string]any
 	replay := make([]byte, 48)
 	for _, e := range []struct{ name, value string }{
@@ -170,6 +200,8 @@ func TestGoldenRefresh(t *testing.T) {
 		if calls != step.Catalogs || int(f.attestations.Load()) != step.Attestations {
 			t.Fatalf("%s: %d catalogs, %d attestations", step.Name, calls, f.attestations.Load())
 		}
+		// A returned result must not change the next match against the same session.
+		result.Gateway.BootMeasurements.MRTD[0] ^= 1
 	}
 	fixed, _ := fakeClient(t, f, func(o *InferenceOptions) { o.GoldenMeasurements = &GoldenOptions{Catalog: catalog} })
 	fixed.golden.load = nil

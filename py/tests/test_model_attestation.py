@@ -18,6 +18,7 @@ from nearai_inference_sdk import (
     ModelAttestationPolicy,
     ModelAttestationVerifiers,
     SigningIdentity,
+    TdxBootMeasurements,
     VerificationError,
     create_gpu_evidence_verifier,
     verify_direct_model_attestation,
@@ -29,6 +30,7 @@ from nearai_inference_sdk.utils.fetch import FetchResponse
 
 from .support.attestation import (
     APP_COMPOSE,
+    BOOT_MEASUREMENTS,
     MODEL_CLIENT_BINDING,
     NONCE,
     create_gateway_tls_quote,
@@ -202,13 +204,19 @@ async def test_nras_factory_compares_payload_and_signed_nonce_as_bytes(
     await verifier(json.dumps({'nonce': '0X' + 'ab' * 32}))
 
 
-async def test_model_attestation_returns_verified_evidence() -> None:
+@pytest.mark.parametrize('boot', [BOOT_MEASUREMENTS, None])
+async def test_model_attestation_returns_verified_evidence(
+    boot: TdxBootMeasurements | None,
+) -> None:
     attestation = create_model_attestation()
     result = await verify_model_attestation(
         attestation,
         MODEL_CLIENT_BINDING,
-        verifiers=ModelAttestationVerifiers(tdx_quote=lambda _: create_model_quote()),
+        verifiers=ModelAttestationVerifiers(
+            tdx_quote=lambda _: create_model_quote(boot_measurements=boot)
+        ),
     )
+    assert result.boot_measurements == boot
 
     assert result.tcb_status == 'UpToDate'
     assert result.report == attestation

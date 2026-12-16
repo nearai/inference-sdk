@@ -151,6 +151,7 @@ export type {
   ModelAttestationPolicy,
   ModelAttestationVerifiers,
   TdxQuoteVerifier,
+  TdxBootMeasurements,
   TdxQuoteVerificationResult,
   RuntimeMeasurements,
   TcbStatus,

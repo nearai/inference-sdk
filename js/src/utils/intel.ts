@@ -1,8 +1,8 @@
-import { Buffer } from 'buffer';
 import {
   Quote,
   getCollateral,
   type Collateral,
+  type TDReport10,
   type VerifiedReport,
   verify,
 } from '@phala/dcap-qvl';
@@ -86,7 +86,7 @@ export async function verifyDcapQuote(
     );
   }
 
-  let td10: unknown;
+  let td10: TDReport10 | null;
   try {
     td10 = verifiedReport.report.asTd10();
   } catch (cause) {
@@ -104,16 +104,16 @@ export async function verifyDcapQuote(
     result = {
       tcbStatus: verifiedReport.status,
       advisoryIds: verifiedReport.advisory_ids,
-      debugEnabled: getDebugEnabled(
-        (td10 as { tdAttributes: unknown }).tdAttributes,
-      ),
-      reportData: (td10 as { reportData: unknown }).reportData,
-      mrConfigId: (td10 as { mrConfigId: unknown }).mrConfigId,
-      rtMr3: (td10 as { rtMr3: unknown }).rtMr3,
-      mrTd: (td10 as { mrTd: unknown }).mrTd,
-      rtMr0: (td10 as { rtMr0: unknown }).rtMr0,
-      rtMr1: (td10 as { rtMr1: unknown }).rtMr1,
-      rtMr2: (td10 as { rtMr2: unknown }).rtMr2,
+      debugEnabled: getDebugEnabled(td10.tdAttributes),
+      reportData: td10.reportData,
+      mrConfigId: td10.mrConfigId,
+      rtMr3: td10.rtMr3,
+      bootMeasurements: {
+        mrTd: td10.mrTd,
+        rtMr0: td10.rtMr0,
+        rtMr1: td10.rtMr1,
+        rtMr2: td10.rtMr2,
+      },
     };
   } catch (cause) {
     throw invalidDcapResult(cause);
@@ -121,29 +121,18 @@ export async function verifyDcapQuote(
   return decodeTdxQuoteVerifierOutput(result);
 }
 
-function getDebugEnabled(value: unknown): boolean {
-  const attributes = requireBytes(value, 'tdAttributes');
+function getDebugEnabled(attributes: Uint8Array): boolean {
   if (attributes.length < 1) {
     throw new VerificationError({
       code: 'quote.invalid_result',
       details: {
         path: 'tdAttributes',
         expected: 'at least one byte',
-        actual: describeValue(value),
+        actual: `${attributes.length} bytes`,
       },
     });
   }
   return (attributes[0] & 0x01) !== 0;
-}
-
-function requireBytes(value: unknown, path: string): Buffer {
-  if (value instanceof Uint8Array) {
-    return Buffer.from(value);
-  }
-  throw new VerificationError({
-    code: 'quote.invalid_result',
-    details: { path, expected: 'Uint8Array', actual: describeValue(value) },
-  });
 }
 
 function invalidDcapResult(cause: unknown): VerificationError {
@@ -161,14 +150,4 @@ function invalidDcapResult(cause: unknown): VerificationError {
     },
     { cause },
   );
-}
-
-function describeValue(value: unknown): string {
-  if (value === null) {
-    return 'null';
-  }
-  if (Array.isArray(value)) {
-    return 'array';
-  }
-  return typeof value;
 }

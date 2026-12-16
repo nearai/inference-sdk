@@ -6,11 +6,18 @@ use ed25519_dalek::Signer;
 use nearai_inference_sdk::{
     AttestationEventLog, AttestationEvidence, CompletionSignature, CompletionSignatureKind,
     DeploymentProvenanceStatus, GatewayAttestation, GpuEvidenceStatus, GpuEvidenceVerifier,
-    ModelAttestation, SigningAlgo, SigningIdentity, TcbStatus, TdxQuoteVerificationResult,
-    TdxQuoteVerifier, VerificationError, VerifiedAttestationEvidence, VerifiedGatewayAttestation,
-    VerifiedModelAttestation,
+    ModelAttestation, SigningAlgo, SigningIdentity, TcbStatus, TdxBootMeasurements,
+    TdxQuoteVerificationResult, TdxQuoteVerifier, VerificationError, VerifiedAttestationEvidence,
+    VerifiedGatewayAttestation, VerifiedModelAttestation,
 };
 use sha2::Digest;
+
+const BOOT_MEASUREMENTS: TdxBootMeasurements = TdxBootMeasurements {
+    mr_td: [1; 48],
+    rt_mr0: [2; 48],
+    rt_mr1: [3; 48],
+    rt_mr2: [4; 48],
+};
 
 pub const NONCE: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 pub const ECDSA_ADDRESS: &str = "2222222222222222222222222222222222222222";
@@ -150,8 +157,7 @@ fn quote_with_report_data(
         debug_enabled: false,
         report_data,
         mr_config_id,
-        #[cfg(feature = "golden-measurements")]
-        boot_registers: [[0; 48]; 4],
+        boot_measurements: BOOT_MEASUREMENTS,
         rt_mr3: sha384_bytes(&rtmr_input),
     }
 }
@@ -195,8 +201,7 @@ pub fn verified_gateway_attestation(signer: SigningIdentity) -> VerifiedGatewayA
 
 fn verified_evidence(signer: SigningIdentity) -> VerifiedAttestationEvidence {
     VerifiedAttestationEvidence {
-        #[cfg(feature = "golden-measurements")]
-        boot_registers: [[0; 48]; 4],
+        boot_measurements: BOOT_MEASUREMENTS,
         signer,
         tcb_status: TcbStatus::UpToDate,
         advisory_ids: vec![],

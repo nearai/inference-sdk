@@ -59,7 +59,7 @@ async def verify_model_attestation(
     )
     return VerifiedModelAttestation(
         report=attestation,
-        _quote=evidence._quote,
+        boot_measurements=evidence.boot_measurements,
         signer=evidence.signer,
         tcb_status=evidence.tcb_status,
         advisory_ids=evidence.advisory_ids,
@@ -176,7 +176,7 @@ async def verify_model_deployment(
         deployment, None if verifiers is None else verifiers.deployment
     )
     return VerifiedAttestationEvidence(
-        _quote=verified_quote.quote,
+        boot_measurements=verified_quote.quote.boot_measurements,
         signer=verified_quote.signer,
         tcb_status=verified_quote.quote.tcb_status,
         advisory_ids=tuple(verified_quote.quote.advisory_ids),

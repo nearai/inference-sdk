@@ -62,7 +62,7 @@ async def verify_gateway_attestation(
         deployment, None if verifiers is None else verifiers.deployment
     )
     return VerifiedGatewayAttestation(
-        _quote=verified_quote.quote,
+        boot_measurements=verified_quote.quote.boot_measurements,
         report=attestation,
         signer=verified_quote.signer,
         tcb_status=verified_quote.quote.tcb_status,

@@ -223,7 +223,7 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 		return v, e
 	}
 	v = VerifiedAttestation{
-		quote:                q,
+		BootMeasurements:     q.BootMeasurements,
 		Report:               a,
 		Signer:               a.Signer,
 		TCBStatus:            q.TCBStatus,

@@ -9,10 +9,11 @@ import pytest
 from nearai_inference_sdk import (
     MeasuredDeployment,
     RuntimeMeasurements,
-    TdxQuoteVerificationResult,
     VerificationError,
 )
 from nearai_inference_sdk.core.golden import _check, _compose, _images, _parse
+
+from .support.attestation import BOOT_MEASUREMENTS
 
 SNAPSHOT = _parse(
     (
@@ -20,18 +21,6 @@ SNAPSHOT = _parse(
     ).read_bytes()
 )
 VM = '{"cpu_count":4,"memory_size":8589934592,"qemu_version":"9","num_gpus":1}'
-QUOTE = TdxQuoteVerificationResult(
-    tcb_status='UpToDate',
-    advisory_ids=(),
-    debug_enabled=False,
-    report_data=b'',
-    mr_config_id=b'',
-    rt_mr3=b'',
-    mr_td=b'\x01' * 48,
-    rt_mr0=b'\x02' * 48,
-    rt_mr1=b'\x03' * 48,
-    rt_mr2=b'\x04' * 48,
-)
 MEASURED = RuntimeMeasurements(
     app_id='11' * 20, mr_kms='33' * 32, os_image_hash='55' * 32
 )
@@ -41,7 +30,7 @@ def check(
     *,
     digest='ab',
     vm=VM,
-    quote=QUOTE,
+    boot=BOOT_MEASUREMENTS,
     measurements=MEASURED,
     when='2025-02-01T00:00:00Z',
 ):
@@ -56,7 +45,7 @@ def check(
     _check(
         SNAPSHOT,
         'inference',
-        quote,
+        boot,
         deployment,
         vm,
         datetime.fromisoformat(when).astimezone(UTC),
@@ -74,7 +63,8 @@ def test_golden_boot_matches_at_valid_from_and_before_revocation():
         ({'digest': 'cd'}, 'image'),
         ({'digest': 'ef'}, 'image'),
         ({'vm': '{}'}, 'shape'),
-        ({'quote': replace(QUOTE, rt_mr1=b'\x01' * 48)}, 'shape'),
+        ({'boot': None}, 'shape'),
+        ({'boot': replace(BOOT_MEASUREMENTS, rt_mr1=b'\x01' * 48)}, 'shape'),
         ({'measurements': replace(MEASURED, mr_kms='00' * 32)}, 'keys'),
         ({'measurements': replace(MEASURED, app_id=None)}, 'keys'),
         ({'when': '2025-01-01T03:59:59Z'}, 'os_image'),

@@ -368,11 +368,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         )
         if summary is None:
             return session.attestation_result
-        from copy import deepcopy
-
-        return replace(
-            deepcopy(session.attestation_result), golden_measurements=summary
-        )
+        return replace(session.attestation_result, golden_measurements=summary)
 
     async def send(self, request: httpx.Request) -> httpx.Response:
         """Send a Chat or Gateway Responses request; read or stream the body.

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Literal
 
 from .attestation_common import SigningAlgo, SigningIdentity, TcbStatus
@@ -28,6 +28,16 @@ class MeasuredDeployment:
 
 
 @dataclass(frozen=True, kw_only=True)
+class TdxBootMeasurements:
+    """TDX boot registers used to match a Golden Measurements catalog."""
+
+    mr_td: bytes
+    rt_mr0: bytes
+    rt_mr1: bytes
+    rt_mr2: bytes
+
+
+@dataclass(frozen=True, kw_only=True)
 class TdxQuoteVerificationResult:
     tcb_status: TcbStatus
     advisory_ids: tuple[str, ...]
@@ -35,10 +45,7 @@ class TdxQuoteVerificationResult:
     report_data: bytes
     mr_config_id: bytes
     rt_mr3: bytes
-    mr_td: bytes | None = None
-    rt_mr0: bytes | None = None
-    rt_mr1: bytes | None = None
-    rt_mr2: bytes | None = None
+    boot_measurements: TdxBootMeasurements | None = None
 
 
 type TdxQuoteVerifier = Callable[
@@ -98,10 +105,8 @@ class VerifiedAttestationEvidence:
     tcb_status: TcbStatus
     advisory_ids: tuple[str, ...]
     deployment: MeasuredDeployment
-    _quote: TdxQuoteVerificationResult | None = field(
-        default=None, repr=False, compare=False
-    )
     deployment_provenance: Literal['not_checked', 'verified']
+    boot_measurements: TdxBootMeasurements | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -129,6 +134,7 @@ __all__ = [
     'ModelAttestationVerifiers',
     'ModelClientBinding',
     'RuntimeMeasurements',
+    'TdxBootMeasurements',
     'TdxQuoteVerificationResult',
     'TdxQuoteVerifier',
     'VerifiedAttestationEvidence',

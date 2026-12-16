@@ -6,7 +6,7 @@ use futures_util::{
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
-use crate::{MeasuredDeployment, VerificationError};
+use crate::{MeasuredDeployment, TdxBootMeasurements, VerificationError};
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::Deserialize;
@@ -169,7 +169,7 @@ impl GoldenMeasurements {
     pub(crate) fn check(
         &self,
         kind: &str,
-        registers: &[[u8; 48]; 4],
+        boot: &TdxBootMeasurements,
         d: &MeasuredDeployment,
         config: Option<&str>,
     ) -> Result<(), VerificationError> {
@@ -193,16 +193,15 @@ impl GoldenMeasurements {
             .ok_or_else(|| error("os_image"))?;
         let vm: Value =
             serde_json::from_str(config.unwrap_or_default()).map_err(|_| error("shape"))?;
-        let registers = registers.map(hex::encode);
+        let registers = [&boot.mr_td, &boot.rt_mr0, &boot.rt_mr1, &boot.rt_mr2].map(hex::encode);
         if !os.shapes.iter().any(|sh| sh.matches(&vm, &registers, now)) {
             return Err(error("shape"));
         }
         let app: Value = serde_json::from_str(&d.app_compose).map_err(|_| error("image"))?;
         let text = app["docker_compose_file"]
             .as_str()
-            .ok_or_else(|| error("image"))?
-            .to_ascii_lowercase();
-        self.images(&text, false)
+            .ok_or_else(|| error("image"))?;
+        self.images(text, false)
     }
     fn images(&self, text: &str, allow_empty: bool) -> Result<(), VerificationError> {
         let s = &self.snapshot;
@@ -282,7 +281,7 @@ pub struct GoldenResult {
 }
 
 const RELEASE: &str = "https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json";
-async fn download(url: &str) -> Result<Vec<u8>, VerificationError> {
+async fn download(url: &str) -> Result<bytes::Bytes, VerificationError> {
     let response = reqwest::Client::new()
         .get(url)
         .timeout(Duration::from_secs(20))
@@ -290,11 +289,7 @@ async fn download(url: &str) -> Result<Vec<u8>, VerificationError> {
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(|_| error("unavailable"))?;
-    Ok(response
-        .bytes()
-        .await
-        .map_err(|_| error("unavailable"))?
-        .to_vec())
+    response.bytes().await.map_err(|_| error("unavailable"))
 }
 async fn latest() -> Result<GoldenMeasurements, VerificationError> {
     let bundle_url = format!("{RELEASE}.sigstore.json");
@@ -360,12 +355,12 @@ impl GoldenCache {
         result.map(|g| (g, false))
     }
     async fn compose(&self, digest: &str, file: &ComposeFile) -> Result<String, VerificationError> {
-        let bytes = if self.options.catalog.is_some() {
+        let downloaded;
+        let bytes: &[u8] = if self.options.catalog.is_some() {
             self.options
                 .compose_files
                 .get(digest)
                 .ok_or_else(|| error("missing_compose_file"))?
-                .clone()
         } else {
             if file.repo != "https://github.com/nearai/cvm-compose-files"
                 || file.commit.len() != 40
@@ -378,18 +373,19 @@ impl GoldenCache {
             {
                 return Err(error("compose_file"));
             }
-            download(&format!(
+            downloaded = download(&format!(
                 "https://raw.githubusercontent.com/nearai/cvm-compose-files/{}/{}",
                 file.commit, file.path
             ))
-            .await?
+            .await?;
+            &downloaded
         };
-        if hex::encode(Sha256::digest(&bytes)) != digest {
+        if hex::encode(Sha256::digest(bytes)) != digest {
             return Err(error("compose_digest"));
         }
         static COMMENT: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"(^|[ \t\r\n])#[^\r\n]*").unwrap());
-        let text = std::str::from_utf8(&bytes).map_err(|_| error("invalid_evidence"))?;
+        let text = std::str::from_utf8(bytes).map_err(|_| error("invalid_evidence"))?;
         Ok(COMMENT.replace_all(text, " ").into_owned())
     }
     async fn report(
@@ -399,7 +395,7 @@ impl GoldenCache {
         config: Option<&str>,
         kind: &str,
     ) -> Result<GoldenReport, VerificationError> {
-        g.check(kind, &v.boot_registers, &v.deployment, config)?;
+        g.check(kind, &v.boot_measurements, &v.deployment, config)?;
         let mut result = GoldenReport {
             boot: "verified",
             compose_manager: None,
@@ -558,7 +554,12 @@ mod tests {
         );
         let config =
             Some(r#"{"cpu_count":4,"memory_size":8589934592,"qemu_version":"9","num_gpus":1}"#);
-        let mut quote = [[1; 48], [2; 48], [3; 48], [4; 48]];
+        let mut boot = TdxBootMeasurements {
+            mr_td: [1; 48],
+            rt_mr0: [2; 48],
+            rt_mr1: [3; 48],
+            rt_mr2: [4; 48],
+        };
         let deployment = |digest: &str| {
             MeasuredDeployment {
             app_compose: serde_json::json!({
@@ -574,15 +575,15 @@ mod tests {
         }
         };
         golden
-            .check("inference", &quote, &deployment("ab"), config)
+            .check("inference", &boot, &deployment("ab"), config)
             .unwrap();
         assert!(matches!(
-            golden.check("inference", &quote, &deployment("cd"), config),
+            golden.check("inference", &boot, &deployment("cd"), config),
             Err(VerificationError::GoldenMeasurements { reason: "image" })
         ));
-        quote[1][0] = 0;
+        boot.rt_mr0[0] = 0;
         assert!(matches!(
-            golden.check("inference", &quote, &deployment("ab"), config),
+            golden.check("inference", &boot, &deployment("ab"), config),
             Err(VerificationError::GoldenMeasurements { reason: "shape" })
         ));
     }

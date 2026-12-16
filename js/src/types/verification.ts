@@ -19,10 +19,10 @@ export type TcbStatus =
   | 'Unknown';
 
 export type RuntimeMeasurements = {
-  readonly appId?: string;
-  readonly mrKms?: string;
-  readonly osImageHash?: string;
-  readonly composeHash?: string;
+  appId?: string;
+  mrKms?: string;
+  osImageHash?: string;
+  composeHash?: string;
 };
 
 export type MeasuredDeployment = {
@@ -30,6 +30,14 @@ export type MeasuredDeployment = {
   readonly runtimeMeasurements: RuntimeMeasurements;
   /** Authenticated deployment actions when the model report supplied them. */
   readonly composeManager?: VerifiedComposeManagerAttestation;
+};
+
+/** Intel TDX registers measured at boot. */
+export type TdxBootMeasurements = {
+  mrTd: Uint8Array;
+  rtMr0: Uint8Array;
+  rtMr1: Uint8Array;
+  rtMr2: Uint8Array;
 };
 
 /** Facts returned by a quote verifier before SDK policy and binding checks. */
@@ -40,10 +48,8 @@ export type TdxQuoteVerificationResult = {
   reportData: Uint8Array;
   mrConfigId: Uint8Array;
   rtMr3: Uint8Array;
-  mrTd?: Uint8Array;
-  rtMr0?: Uint8Array;
-  rtMr1?: Uint8Array;
-  rtMr2?: Uint8Array;
+  /** Required for Golden matching, optional for custom verifiers otherwise. */
+  bootMeasurements?: TdxBootMeasurements;
 };
 
 export type TdxQuoteVerifier = (
@@ -141,6 +147,7 @@ export type DeploymentProvenanceStatus = 'not_checked' | 'verified';
 
 /** Measurements and identity established by a successful attestation check. */
 export type VerifiedAttestationEvidence = {
+  bootMeasurements?: TdxBootMeasurements;
   /** Verified signer that a later response signature must match. */
   readonly signer: Readonly<SigningIdentity>;
   /** Intel TDX TCB status accepted under the applied policy. */

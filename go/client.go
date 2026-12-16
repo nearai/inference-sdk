@@ -203,6 +203,11 @@ func (c *inferenceClient) Close() error {
 }
 
 func cloneAttestation(a VerifiedAttestation) VerifiedAttestation {
+	boot := &a.BootMeasurements
+	boot.MRTD = bytes.Clone(boot.MRTD)
+	boot.RTMR0 = bytes.Clone(boot.RTMR0)
+	boot.RTMR1 = bytes.Clone(boot.RTMR1)
+	boot.RTMR2 = bytes.Clone(boot.RTMR2)
 	a.AdvisoryIDs = append([]string(nil), a.AdvisoryIDs...)
 	a.Deployment = cloneDeployment(a.Deployment)
 	a.Report.EventLog = bytes.Clone(a.Report.EventLog)

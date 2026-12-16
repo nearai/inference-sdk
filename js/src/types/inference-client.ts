@@ -143,15 +143,15 @@ export type InferenceEncryptionOptions =
 
 /** Configuration for browser-compatible verified Chat Completions. */
 export type GoldenOptions = {
-  readonly goldenMeasurements?:
+  goldenMeasurements?:
     | boolean
     | import('../core/golden').GoldenMeasurements
     | {
         document: Uint8Array;
         bundle: string;
-        composeFiles?: Readonly<Record<string, Uint8Array>>;
+        composeFiles?: Record<string, Uint8Array>;
       };
-  readonly goldenCacheTimeToLiveMs?: number;
+  goldenCacheTimeToLiveMs?: number;
 };
 export type InferenceClientOptions = GoldenOptions &
   Omit<AttestationClientOptions, 'fetch'> &
@@ -168,14 +168,14 @@ export type NodeInferenceClientOptions = GoldenOptions &
 
 export type VerifyOptions = {
   /** Refresh this model's attestation even while its cached session is valid. */
-  readonly forceRefresh?: boolean;
+  forceRefresh?: boolean;
   /** Refresh the online catalog independently of the attestation session. */
-  readonly forceRefreshGolden?: boolean;
+  forceRefreshGolden?: boolean;
 };
 
 /** Gateway and model attestation results, shared by verify() and Chat for this model. */
 export type AttestationVerificationResult = {
-  readonly goldenMeasurements?: import('../core/golden').GoldenResult;
+  goldenMeasurements?: import('../core/golden').GoldenResult;
   readonly gateway: VerifiedGatewayAttestation;
   /** Every returned model report. Empty for Gateway-only models. */
   readonly models: readonly VerifiedModelAttestation[];

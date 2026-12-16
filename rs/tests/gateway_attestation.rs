@@ -58,6 +58,10 @@ async fn binds_the_observed_tls_peer_when_gateway_attestation_reports_an_spki_fi
     .unwrap();
 
     assert_eq!(
+        verified.evidence.boot_measurements,
+        tdx_quote.0.boot_measurements
+    );
+    assert_eq!(
         verified.tls_binding,
         GatewayTlsBinding::Attested {
             spki_fingerprint: TLS_FINGERPRINT.to_owned(),

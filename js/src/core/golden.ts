@@ -8,7 +8,7 @@ import type {
 } from '../types/inference-client';
 import type {
   MeasuredDeployment,
-  TdxQuoteVerificationResult,
+  TdxBootMeasurements,
   VerifiedGatewayAttestation,
   VerifiedModelAttestation,
 } from '../types/verification';
@@ -106,14 +106,14 @@ function object(text: string | undefined, reason: string) {
 /** A verified production snapshot shared by Gateway and model policies. */
 export class GoldenMeasurements {
   private constructor(
-    private readonly data: v.InferOutput<typeof snapshot>,
+    private data: v.InferOutput<typeof snapshot>,
     readonly digest: string,
-    private readonly files: Readonly<Record<string, Uint8Array>>,
+    private files: Record<string, Uint8Array>,
   ) {}
   static async fromSigned(
     document: Uint8Array,
     bundle: string,
-    files: Readonly<Record<string, Uint8Array>> = {},
+    files: Record<string, Uint8Array> = {},
   ): Promise<GoldenMeasurements> {
     const raw = Uint8Array.from(document);
     try {
@@ -147,7 +147,7 @@ export class GoldenMeasurements {
 
   check(
     kind: 'cloud_api' | 'inference',
-    quote: TdxQuoteVerificationResult,
+    boot: TdxBootMeasurements | undefined,
     deployment: MeasuredDeployment,
     vmConfig?: string,
   ): void {
@@ -163,9 +163,10 @@ export class GoldenMeasurements {
     const os = osImageHash && this.data.os_images[osImageHash];
     if (!os || os.kind !== kind || !active(os, now)) fail('os_image');
     const vm = object(vmConfig, 'shape');
-    const registers = [quote.mrTd, quote.rtMr0, quote.rtMr1, quote.rtMr2].map(
+    if (!boot) fail('shape');
+    const registers = [boot.mrTd, boot.rtMr0, boot.rtMr1, boot.rtMr2].map(
       (value) =>
-        value?.length === 48
+        value.length === 48
           ? Buffer.from(value).toString('hex')
           : fail('shape'),
     );
@@ -219,9 +220,12 @@ export class GoldenMeasurements {
       report: VerifiedModelAttestation | VerifiedGatewayAttestation,
       role: 'cloud_api' | 'inference',
     ) => {
-      const quote = quotes.get(report.deployment);
-      if (!quote) fail('invalid_evidence');
-      this.check(role, quote, report.deployment, report.report.vmConfig);
+      this.check(
+        role,
+        report.bootMeasurements,
+        report.deployment,
+        report.report.vmConfig,
+      );
       const manager = report.deployment.composeManager;
       if (!manager) {
         if (
@@ -281,14 +285,6 @@ export class GoldenMeasurements {
 }
 
 export type GoldenResult = Awaited<ReturnType<GoldenMeasurements['match']>>;
-const quotes = new WeakMap<MeasuredDeployment, TdxQuoteVerificationResult>();
-export function rememberQuote(
-  deployment: MeasuredDeployment,
-  quote: TdxQuoteVerificationResult,
-) {
-  quotes.set(deployment, quote);
-}
-
 const release =
   'https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json';
 async function download(url: string) {
@@ -307,7 +303,7 @@ async function download(url: string) {
 export async function composeFile(
   digest: string,
   entry: { repo: string; commit: string; path: string },
-  files?: Readonly<Record<string, Uint8Array>>,
+  files?: Record<string, Uint8Array>,
 ) {
   if (
     !files &&
@@ -317,17 +313,15 @@ export async function composeFile(
       entry.path.split('/').includes('..'))
   )
     fail('compose_file');
-  const raw = files
+  const bytes = files
     ? files[digest]
     : await download(
         `https://raw.githubusercontent.com/nearai/cvm-compose-files/${entry.commit}/${entry.path}`,
       );
-  if (!raw) fail('missing_compose_file');
-  const bytes = Uint8Array.from(raw);
+  if (!bytes) fail('missing_compose_file');
+  const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
   if ((await sha256(bytes)).toString('hex') !== digest) fail('compose_digest');
-  return new TextDecoder('utf-8', { ignoreBOM: true })
-    .decode(bytes)
-    .replace(/(?:^|[ \t\r\n])#[^\r\n]*/g, ' ');
+  return text.replace(/(?:^|[ \t\r\n])#[^\r\n]*/g, ' ');
 }
 export class GoldenCache {
   private cached?: GoldenMeasurements;
