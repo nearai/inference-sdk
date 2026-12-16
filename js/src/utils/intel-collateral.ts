@@ -1,10 +1,7 @@
 import { Buffer } from 'buffer';
 import { findNodeAtLocation, parseTree, type ParseError } from 'jsonc-parser';
 import type { Quote, Collateral } from '@phala/dcap-qvl';
-import type {
-  IntelPcsResponse,
-  IntelTdxCollateral,
-} from '../types/verification-materials';
+import type { IntelPcsResponse, IntelTdxCollateral } from '../types/collateral';
 
 function chain(response: IntelPcsResponse, ...names: string[]): string {
   for (const [name, value] of Object.entries(response.headers)) {

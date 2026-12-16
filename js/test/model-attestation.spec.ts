@@ -855,22 +855,25 @@ test('local GPU verification checks the signed verdict against the caller nonce 
   try {
     const jwks = { keys: NRAS_JWKS.keys.map((key) => ({ ...key, kty: 'EC' })) };
     const requestPayload = JSON.stringify({ nonce, evidence: 'a' });
-    const materials = {
+    const collateral = {
       kind: 'nvidia' as const,
       requestPayload,
       attestationJwt: createNrasJwt(nrasClaims()),
       trustedJwks: jwks,
     };
-    const verify = localGpuVerifier(materials);
+    const verify = localGpuVerifier(collateral);
     await verify(requestPayload);
     await expect(
       verify(JSON.stringify({ nonce, evidence: 'b' })),
     ).rejects.toMatchObject({
-      failure: { code: 'input.invalid' },
+      failure: {
+        code: 'input.invalid',
+        details: { field: 'collateral.gpu', reason: 'invalid_collateral' },
+      },
     });
     const wrongNonce = JSON.stringify({ nonce: '00'.repeat(32) });
     await expect(
-      localGpuVerifier({ ...materials, requestPayload: wrongNonce })(
+      localGpuVerifier({ ...collateral, requestPayload: wrongNonce })(
         wrongNonce,
       ),
     ).rejects.toMatchObject({
@@ -881,7 +884,12 @@ test('local GPU verification checks the signed verdict against the caller nonce 
     });
     await expect(
       localGpuVerifier()(JSON.stringify({ nonce })),
-    ).rejects.toMatchObject({ failure: { code: 'input.invalid' } });
+    ).rejects.toMatchObject({
+      failure: {
+        code: 'input.invalid',
+        details: { field: 'collateral.gpu', reason: 'invalid_collateral' },
+      },
+    });
     expect(http).not.toHaveBeenCalled();
   } finally {
     http.mockRestore();

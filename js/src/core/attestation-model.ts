@@ -46,7 +46,7 @@ export async function verifyModelAttestation(
     verifiers?.tdxQuote;
   if (collateral !== undefined) {
     if (!collateral?.cpu || verifiers?.tdxQuote || verifiers?.gpuEvidence) {
-      throw inputError({ field: 'collateral', reason: 'invalid_materials' });
+      throw inputError({ field: 'collateral', reason: 'invalid_collateral' });
     }
     if (
       collateral.composeManager &&
@@ -54,7 +54,7 @@ export async function verifyModelAttestation(
     ) {
       throw inputError({
         field: 'attestation.composeManagerAttestation',
-        reason: 'invalid_materials',
+        reason: 'invalid_collateral',
       });
     }
     managerVerifier = collateral.composeManager

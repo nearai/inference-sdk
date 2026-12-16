@@ -26,17 +26,17 @@ async def main() -> None:
 
         for report in fetched.attestations:
             manager = report.compose_manager_attestation
-            materials = ModelCollateral(
-                cpu=await intel_materials(http, report.intel_quote),
-                gpu=await nvidia_materials(http, report.nvidia_payload)
+            collateral = ModelCollateral(
+                cpu=await intel_collateral(http, report.intel_quote),
+                gpu=await nvidia_collateral(http, report.nvidia_payload)
                 if report.nvidia_payload is not None
                 else None,
-                compose_manager=await intel_materials(http, manager.intel_quote)
+                compose_manager=await intel_collateral(http, manager.intel_quote)
                 if manager is not None
                 else None,
             )
             verified = await verify_model_attestation(
-                report, fetched.client_binding, collateral=materials
+                report, fetched.client_binding, collateral=collateral
             )
             print(
                 f'{MODEL}: TCB {verified.tcb_status}, GPU {verified.gpu_evidence}, '
@@ -49,7 +49,7 @@ async def pcs(http: httpx.AsyncClient, url: str) -> IntelPcsResponse:
     return IntelPcsResponse(body=response.content, headers=response.headers)
 
 
-async def intel_materials(http: httpx.AsyncClient, encoded: str) -> CpuCollateral:
+async def intel_collateral(http: httpx.AsyncClient, encoded: str) -> CpuCollateral:
     # Select PCS collateral using the quote's embedded PCK certificate chain.
     params = parse_intel_collateral_params(encoded)
     base = 'https://api.trustedservices.intel.com'
@@ -69,7 +69,7 @@ async def intel_materials(http: httpx.AsyncClient, encoded: str) -> CpuCollatera
     )
 
 
-async def nvidia_materials(http: httpx.AsyncClient, payload: str) -> GpuCollateral:
+async def nvidia_collateral(http: httpx.AsyncClient, payload: str) -> GpuCollateral:
     base = 'https://nras.attestation.nvidia.com'
     verdict, keys = await asyncio.gather(
         http.post(

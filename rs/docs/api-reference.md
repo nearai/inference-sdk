@@ -158,13 +158,13 @@ Pass `collateral` to verify without SDK network requests. Missing or incompatibl
 
 For a Gateway report, call `verify_gateway_attestation(&attestation, &binding, AttestationOptions { policy, collateral: Some(&collateral) }, Default::default()).await` with `GatewayCollateral { cpu }`. Supply the nonce and, for TLS-bound reports, the peer SPKI fingerprint your client observed.
 
-For a quote with an embedded PCK certificate chain, `parse_intel_collateral_params` reads the FMSPC and CA type needed to select Intel PCS collateral. It runs locally. Verify the quote after fetching the materials.
+For a quote with an embedded PCK certificate chain, `parse_intel_collateral_params` reads the FMSPC and CA type needed to select Intel PCS collateral. It runs locally. Verify the quote after fetching the collateral.
 
 Call `verify_model_attestation(&attestation, &binding, AttestationOptions { policy, collateral: Some(&collateral) }, Default::default()).await` with the nonce your client sent. The function verifies the supplied evidence locally using the current time.
 
 Set `ModelCollateral::cpu` to `CpuCollateral::Intel(collateral)`. Build the `IntelTdxCollateral` from the PCK CRL, TCB info, and QE identity responses. Each `IntelPcsResponse` takes the original body as `Vec<u8>` and headers as `BTreeMap<String, String>`. Pass the root CA CRL body as `root_ca_crl` and supply `pck_certificate` when the quote omits its certificate chain.
 
-For NVIDIA evidence, pass `Some(GpuCollateral::Nvidia { request_payload, attestation_jwt, trusted_jwks })` in `gpu`. Use the overall token in the first NRAS response entry and the JSON from an independently trusted NVIDIA key source. Supply the manager's CPU materials in `compose_manager` to verify its report. Omitting them leaves `verified.evidence.deployment.compose_manager` unset.
+For NVIDIA evidence, pass `Some(GpuCollateral::Nvidia { request_payload, attestation_jwt, trusted_jwks })` in `gpu`. Use the overall token in the first NRAS response entry and the JSON from an independently trusted NVIDIA key source. Supply the manager's CPU collateral in `compose_manager` to verify its report. Omitting it leaves `verified.evidence.deployment.compose_manager` unset.
 
 Pair each NRAS response with the exact request body in `request_payload`. The SDK checks that body against the report. A successful local GPU check returns `GpuEvidenceStatus::NonceOnly` because the signed verdict authenticates the nonce but does not identify the request body.
 

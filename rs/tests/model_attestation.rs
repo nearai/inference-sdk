@@ -40,7 +40,7 @@ async fn model_collateral_rejects_conflicts_and_missing_manager_report() {
     });
     let verifier = FixtureTdxQuoteVerifier(model_quote(TcbStatus::UpToDate));
     for conflict in [false, true] {
-        let materials = ModelCollateral {
+        let collateral = ModelCollateral {
             cpu: cpu.clone(),
             gpu: None,
             compose_manager: (!conflict).then(|| cpu.clone()),
@@ -50,7 +50,7 @@ async fn model_collateral_rejects_conflicts_and_missing_manager_report() {
             &client_binding(),
             AttestationOptions {
                 policy: None,
-                collateral: Some(&materials),
+                collateral: Some(&collateral),
             },
             ModelAttestationVerifiers {
                 tdx_quote: if conflict { Some(&verifier) } else { None },

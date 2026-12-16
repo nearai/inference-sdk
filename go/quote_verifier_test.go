@@ -56,7 +56,7 @@ func localIntelCollateral(t *testing.T, escape func(string) string) IntelTDXColl
 	return collateral
 }
 
-func TestLocalIntelMaterialsVerifySignedQuote(t *testing.T) {
+func TestLocalIntelCollateralVerifiesSignedQuote(t *testing.T) {
 	quote, err := os.ReadFile("internal/dcap/testdata/tdx_quote")
 	if err != nil {
 		t.Fatal(err)
@@ -92,8 +92,8 @@ func TestLocalGatewayPCKTCB(t *testing.T) {
 		collateral.PCKCertificate = &IntelPCSResponse{Body: []byte("leaf"), Headers: http.Header{
 			"SGX-PCK-Certificate-Issuer-Chain": {"issuer"}, "sgx-tcbm": {level},
 		}}
-		materials := GatewayCollateral{CPU: &collateral}
-		_, err := VerifyGatewayAttestation(t.Context(), a, ClientBinding{Nonce: a.Nonce}, VerificationOptions{Collateral: &materials})
+		gatewayCollateral := GatewayCollateral{CPU: &collateral}
+		_, err := VerifyGatewayAttestation(t.Context(), a, ClientBinding{Nonce: a.Nonce}, VerificationOptions{Collateral: &gatewayCollateral})
 		if level == matched {
 			requireCode(t, err, "quote.verification_failed")
 		} else {

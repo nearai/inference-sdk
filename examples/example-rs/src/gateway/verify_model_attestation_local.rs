@@ -23,16 +23,16 @@ async fn main() -> Result<()> {
         return Err(format!("No attestation returned for {model}").into());
     }
     for report in &fetched.attestations {
-        let cpu = intel_materials(&http, &report.evidence.intel_quote).await?;
+        let cpu = intel_collateral(&http, &report.evidence.intel_quote).await?;
         let gpu = match &report.nvidia_payload {
-            Some(payload) => Some(nvidia_materials(&http, payload).await?),
+            Some(payload) => Some(nvidia_collateral(&http, payload).await?),
             None => None,
         };
         let compose_manager = match &report.compose_manager_attestation {
-            Some(manager) => Some(intel_materials(&http, &manager.intel_quote).await?),
+            Some(manager) => Some(intel_collateral(&http, &manager.intel_quote).await?),
             None => None,
         };
-        let materials = ModelCollateral {
+        let collateral = ModelCollateral {
             cpu,
             gpu,
             compose_manager,
@@ -42,7 +42,7 @@ async fn main() -> Result<()> {
             &fetched.client_binding,
             AttestationOptions {
                 policy: None,
-                collateral: Some(&materials),
+                collateral: Some(&collateral),
             },
             Default::default(),
         )
@@ -71,7 +71,7 @@ async fn pcs(http: &Client, url: &str) -> Result<IntelPcsResponse> {
 }
 
 // The TDX quote carries the PCK certificate chain used to select PCS collateral.
-async fn intel_materials(http: &Client, encoded: &str) -> Result<CpuCollateral> {
+async fn intel_collateral(http: &Client, encoded: &str) -> Result<CpuCollateral> {
     let IntelCollateralParams { fmspc, ca } = parse_intel_collateral_params(encoded)?;
     let base = "https://api.trustedservices.intel.com";
     let pck_url = format!("{base}/sgx/certification/v4/pckcrl?ca={ca}&encoding=der");
@@ -95,7 +95,7 @@ async fn intel_materials(http: &Client, encoded: &str) -> Result<CpuCollateral> 
     }))
 }
 
-async fn nvidia_materials(http: &Client, payload: &str) -> Result<GpuCollateral> {
+async fn nvidia_collateral(http: &Client, payload: &str) -> Result<GpuCollateral> {
     let base = "https://nras.attestation.nvidia.com";
     let verdict: Value = http
         .post(format!("{base}/v3/attest/gpu"))

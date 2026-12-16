@@ -16,7 +16,7 @@ mod deployment_verifier;
 mod errors;
 mod event_log;
 mod gateway;
-mod intel_materials;
+mod intel_collateral;
 mod local_model;
 mod model;
 mod nvidia;
@@ -47,7 +47,7 @@ pub use deployment_provenance::{
 };
 pub use errors::{ApiError, ApiResource, ApiTransportReason, InferenceError, VerificationError};
 pub use gateway::verify_gateway_attestation;
-pub use intel_materials::{
+pub use intel_collateral::{
     parse_intel_collateral_params, IntelCollateralParams, IntelPcsResponse, IntelTdxCollateral,
 };
 pub use local_model::{

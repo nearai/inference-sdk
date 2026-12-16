@@ -1,4 +1,4 @@
-import type { GpuCollateral } from '../types/verification-materials';
+import type { GpuCollateral } from '../types/collateral';
 import { inputError } from './errors';
 import { Buffer } from 'buffer';
 import { createLocalJWKSet, errors, jwtVerify } from 'jose';
@@ -72,17 +72,17 @@ async function nvidiaNrasVerifier({
 }
 
 export function localGpuVerifier(
-  materials?: GpuCollateral,
+  collateral?: GpuCollateral,
 ): GpuEvidenceVerifier {
   return async (payload) => {
-    if (materials?.kind !== 'nvidia' || materials.requestPayload !== payload)
+    if (collateral?.kind !== 'nvidia' || collateral.requestPayload !== payload)
       throw inputError({
         field: 'collateral.gpu',
-        reason: 'invalid_materials',
+        reason: 'invalid_collateral',
       });
     await verifyNrasJwt(
-      materials.attestationJwt,
-      createLocalJWKSet(decodeNvidiaJwks(materials.trustedJwks)),
+      collateral.attestationJwt,
+      createLocalJWKSet(decodeNvidiaJwks(collateral.trustedJwks)),
       decodeNvidiaPayloadNonce(payload),
     );
   };

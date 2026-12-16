@@ -1,4 +1,4 @@
-"""Caller-supplied materials for local verification."""
+"""Caller-supplied collateral for local verification."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass

@@ -354,12 +354,12 @@ func (q localFixtureQuote) localQuote(context.Context, string) (QuoteVerificatio
 func TestManagerCollateralRequiresManagerReport(t *testing.T) {
 	model, quote, _ := attestationFixture(t, Ed25519)
 	cpu := localFixtureQuote{quote}
-	materials := &ModelCollateral{CPU: cpu, ComposeManager: cpu}
-	_, err := VerifyModelAttestation(t.Context(), model, ClientBinding{Nonce: model.Nonce}, VerificationOptions{Collateral: materials})
+	collateral := &ModelCollateral{CPU: cpu, ComposeManager: cpu}
+	_, err := VerifyModelAttestation(t.Context(), model, ClientBinding{Nonce: model.Nonce}, VerificationOptions{Collateral: collateral})
 	requireCode(t, err, "input.invalid")
 }
 
-func TestLocalManagerUsesItsOwnQuoteMaterials(t *testing.T) {
+func TestLocalManagerUsesItsOwnQuoteCollateral(t *testing.T) {
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })
 	http.DefaultTransport = gpuTestTransport(func(*http.Request) (*http.Response, error) {
@@ -370,11 +370,11 @@ func TestLocalManagerUsesItsOwnQuoteMaterials(t *testing.T) {
 	a, model, _ := attestationFixture(t, Ed25519)
 	a.ComposeManagerAttestation = &ComposeManagerAttestation{Actions: f.Actions, ActionsHash: f.ActionsHash, Nonce: a.Nonce, IntelQuote: "bb", EventLog: a.EventLog}
 	binding := ClientBinding{Nonce: a.Nonce}
-	materials := ModelCollateral{CPU: localFixtureQuote{model}}
-	_, conflict := VerifyModelAttestation(t.Context(), a, binding, VerificationOptions{Collateral: &materials, QuoteVerifier: materials.CPU.localQuote})
+	collateral := ModelCollateral{CPU: localFixtureQuote{model}}
+	_, conflict := VerifyModelAttestation(t.Context(), a, binding, VerificationOptions{Collateral: &collateral, QuoteVerifier: collateral.CPU.localQuote})
 	requireCode(t, conflict, "input.invalid")
 	verify := func() (VerifiedAttestation, error) {
-		return VerifyModelAttestation(context.Background(), a, binding, VerificationOptions{Collateral: &materials})
+		return VerifyModelAttestation(context.Background(), a, binding, VerificationOptions{Collateral: &collateral})
 	}
 	result, err := verify()
 	if err != nil || result.Deployment.ComposeManager != nil || result.Report.ComposeManagerAttestation != a.ComposeManagerAttestation {
@@ -387,12 +387,12 @@ func TestLocalManagerUsesItsOwnQuoteMaterials(t *testing.T) {
 		t.Fatal(err)
 	}
 	copy(manager.ReportData, actionsHash)
-	materials.ComposeManager = localFixtureQuote{manager}
+	collateral.ComposeManager = localFixtureQuote{manager}
 	result, err = verify()
 	if err != nil || result.Deployment.ComposeManager == nil {
 		t.Fatalf("verified manager: %v", err)
 	}
-	materials.ComposeManager = materials.CPU
+	collateral.ComposeManager = collateral.CPU
 	_, err = verify()
 	if err == nil {
 		t.Fatal("accepted model quote as manager evidence")

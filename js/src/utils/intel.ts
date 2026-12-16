@@ -1,5 +1,5 @@
-import type { CpuCollateral } from '../types/verification-materials';
-import { decodeIntelCollateral } from './intel-materials';
+import type { CpuCollateral } from '../types/collateral';
+import { decodeIntelCollateral } from './intel-collateral';
 import { inputError } from './errors';
 import { Buffer } from 'buffer';
 import dcap, {
@@ -90,24 +90,24 @@ function parseQuote(quote: string) {
   }
 }
 
-export function localQuoteVerifier(materials: CpuCollateral): TdxQuoteVerifier {
+export function localQuoteVerifier(cpu: CpuCollateral): TdxQuoteVerifier {
   return async (quote) => {
-    if (materials?.kind !== 'intel')
+    if (cpu?.kind !== 'intel')
       throw inputError({
         field: 'collateral.cpu',
-        reason: 'invalid_materials',
+        reason: 'invalid_collateral',
       });
     const { bytes, parsed } = parseQuote(quote);
     let collateral: Collateral;
     try {
-      collateral = decodeIntelCollateral(materials.collateral, parsed);
+      collateral = decodeIntelCollateral(cpu.collateral, parsed);
     } catch (cause) {
       throw new VerificationError(
         {
           code: 'input.invalid',
           details: {
             field: 'collateral.cpu.collateral',
-            reason: 'invalid_materials',
+            reason: 'invalid_collateral',
           },
         },
         { cause },

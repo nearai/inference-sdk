@@ -39,24 +39,24 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("no attestation returned for %s", model)
 	}
 	for _, report := range fetched.Attestations {
-		cpu, err := intelMaterials(ctx, client, report.IntelQuote)
+		cpu, err := intelCollateral(ctx, client, report.IntelQuote)
 		if err != nil {
 			return err
 		}
-		materials := nearai.ModelCollateral{CPU: cpu}
+		collateral := nearai.ModelCollateral{CPU: cpu}
 		if report.NvidiaPayload != nil {
-			materials.GPU, err = nvidiaMaterials(ctx, client, *report.NvidiaPayload)
+			collateral.GPU, err = nvidiaCollateral(ctx, client, *report.NvidiaPayload)
 			if err != nil {
 				return err
 			}
 		}
 		if manager := report.ComposeManagerAttestation; manager != nil {
-			materials.ComposeManager, err = intelMaterials(ctx, client, manager.IntelQuote)
+			collateral.ComposeManager, err = intelCollateral(ctx, client, manager.IntelQuote)
 			if err != nil {
 				return err
 			}
 		}
-		verified, err := nearai.VerifyModelAttestation(ctx, report, fetched.ClientBinding, nearai.VerificationOptions{Collateral: &materials})
+		verified, err := nearai.VerifyModelAttestation(ctx, report, fetched.ClientBinding, nearai.VerificationOptions{Collateral: &collateral})
 		if err != nil {
 			return err
 		}
@@ -66,7 +66,7 @@ func run(ctx context.Context) error {
 }
 
 // Select PCS collateral from the PCK certificate chain embedded in GLM's TDX v4 quote.
-func intelMaterials(ctx context.Context, client *http.Client, encoded string) (*nearai.IntelTDXCollateral, error) {
+func intelCollateral(ctx context.Context, client *http.Client, encoded string) (*nearai.IntelTDXCollateral, error) {
 	params, err := nearai.ParseIntelCollateralParams(encoded)
 	if err != nil {
 		return nil, err
@@ -94,7 +94,7 @@ func intelMaterials(ctx context.Context, client *http.Client, encoded string) (*
 	return &collateral, nil
 }
 
-func nvidiaMaterials(ctx context.Context, client *http.Client, payload string) (*nearai.NvidiaCollateral, error) {
+func nvidiaCollateral(ctx context.Context, client *http.Client, payload string) (*nearai.NvidiaCollateral, error) {
 	const base = "https://nras.attestation.nvidia.com"
 	verdict, _, err := request(ctx, client, http.MethodPost, base+"/v3/attest/gpu", strings.NewReader(payload))
 	if err != nil {

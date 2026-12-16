@@ -50,7 +50,7 @@ pub async fn verify_model_attestation<'a>(
         ModelAttestationVerifiers {
             tdx_quote: Some(&LocalQuoteVerifier(&c.cpu)),
             gpu_evidence: Some(&LocalGpuVerifier {
-                materials: c.gpu.as_ref(),
+                collateral: c.gpu.as_ref(),
                 nonce: &client_binding.nonce,
             }),
             deployment: verifiers.deployment,

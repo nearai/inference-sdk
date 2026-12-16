@@ -60,6 +60,14 @@ from .types.cloud_api import (
     FetchedModelAttestations,
     ModelMetadata,
 )
+from .types.collateral import (
+    CpuCollateral,
+    GatewayCollateral,
+    GpuCollateral,
+    IntelPcsResponse,
+    IntelTdxCollateral,
+    ModelCollateral,
+)
 from .types.compose_manager import (
     ComposeManagerAction,
     ComposeManagerAttestation,
@@ -133,14 +141,6 @@ from .types.verification import (
     VerifiedAttestationEvidence,
     VerifiedGatewayAttestation,
     VerifiedModelAttestation,
-)
-from .types.verification_materials import (
-    CpuCollateral,
-    GatewayCollateral,
-    GpuCollateral,
-    IntelPcsResponse,
-    IntelTdxCollateral,
-    ModelCollateral,
 )
 from .utils.errors import (
     ApiError,

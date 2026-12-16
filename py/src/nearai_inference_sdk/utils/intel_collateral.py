@@ -7,7 +7,7 @@ from urllib.parse import unquote
 
 from dcap_qvl import Quote, QuoteCollateralV3
 
-from ..types.verification_materials import IntelPcsResponse, IntelTdxCollateral
+from ..types.collateral import IntelPcsResponse, IntelTdxCollateral
 
 
 def _chain(response: IntelPcsResponse, *names: str) -> str:
@@ -76,7 +76,7 @@ def decode_intel_collateral(
 ) -> QuoteCollateralV3:
     tcb, tcb_signature = _signed_document(raw.tcb_info.body, 'tcbInfo')
     qe, qe_signature = _signed_document(raw.qe_identity.body, 'enclaveIdentity')
-    material = {
+    collateral = {
         'tcb_info': tcb,
         'tcb_info_signature': tcb_signature,
         'tcb_info_issuer_chain': _chain(
@@ -95,9 +95,9 @@ def decode_intel_collateral(
         for name, value in pck.headers.items():
             if name.lower() == 'sgx-tcbm':
                 _check_pck_tcb(quote, parsed, value)
-        material['pck_certificate_chain'] = (
+        collateral['pck_certificate_chain'] = (
             pck.body.decode().rstrip()
             + '\n'
             + _chain(pck, 'sgx-pck-certificate-issuer-chain')
         )
-    return QuoteCollateralV3.from_json(json.dumps(material))
+    return QuoteCollateralV3.from_json(json.dumps(collateral))

@@ -1,7 +1,4 @@
-import type {
-  ModelCollateral,
-  GatewayCollateral,
-} from './verification-materials';
+import type { ModelCollateral, GatewayCollateral } from './collateral';
 import type { Buffer } from 'buffer';
 import type { GatewayAttestation } from './attestation-gateway';
 import type { ModelAttestation } from './attestation-model';

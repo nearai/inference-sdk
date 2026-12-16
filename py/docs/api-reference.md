@@ -140,13 +140,13 @@ Pass `collateral` to verify without SDK network requests. Missing or incompatibl
 
 For a Gateway report, call `await verify_gateway_attestation(attestation, client_binding, collateral=collateral, policy=policy)` with `GatewayCollateral(cpu=cpu)`. Supply the nonce and, for TLS-bound reports, the peer SPKI fingerprint your client observed.
 
-For a quote with an embedded PCK certificate chain, `parse_intel_collateral_params` reads the FMSPC and CA type needed to select Intel PCS collateral. It runs locally. Verify the quote after fetching the materials.
+For a quote with an embedded PCK certificate chain, `parse_intel_collateral_params` reads the FMSPC and CA type needed to select Intel PCS collateral. It runs locally. Verify the quote after fetching the collateral.
 
 Call `await verify_model_attestation(attestation, client_binding, collateral=collateral, policy=policy)` with the nonce your client sent. The function verifies the supplied evidence locally using the current time.
 
 Build `ModelCollateral(cpu=CpuCollateral(collateral=collateral))` with an `IntelTdxCollateral`. Pass the original body bytes and headers of the PCK CRL, TCB info, and QE identity responses as `IntelPcsResponse(body=..., headers=...)`. Pass the root CA CRL body as `root_ca_crl` and supply `pck_certificate` when the quote omits its certificate chain.
 
-For a report with NVIDIA evidence, set `gpu=GpuCollateral(request_payload=payload, attestation_jwt=nras_response[0][1], trusted_jwks=jwks)`, using a JWKS from an independently trusted NVIDIA key source. Supply the manager's CPU materials in `compose_manager` to verify its report. Omitting them leaves `verified.deployment.compose_manager` unset.
+For a report with NVIDIA evidence, set `gpu=GpuCollateral(request_payload=payload, attestation_jwt=nras_response[0][1], trusted_jwks=jwks)`, using a JWKS from an independently trusted NVIDIA key source. Supply the manager's CPU collateral in `compose_manager` to verify its report. Omitting it leaves `verified.deployment.compose_manager` unset.
 
 Pair each NRAS response with the exact request body in `request_payload`. The SDK checks that body against the report. A successful local GPU check returns `nonce_only` because the signed verdict authenticates the nonce but does not identify the request body.
 

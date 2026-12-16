@@ -28,13 +28,13 @@ async function main(): Promise<void> {
 
   for (const attestation of attestations) {
     const [cpu, gpu, composeManager] = await Promise.all([
-      intelMaterials(attestation.intelQuote),
+      intelCollateral(attestation.intelQuote),
       attestation.nvidiaPayload === undefined
         ? undefined
-        : nvidiaMaterials(attestation.nvidiaPayload),
+        : nvidiaCollateral(attestation.nvidiaPayload),
       attestation.composeManagerAttestation === undefined
         ? undefined
-        : intelMaterials(attestation.composeManagerAttestation.intelQuote),
+        : intelCollateral(attestation.composeManagerAttestation.intelQuote),
     ]);
     const verified = await verifyModelAttestation({
       attestation,
@@ -66,7 +66,7 @@ async function pcs(url: string) {
 }
 
 // This example uses TDX quotes with an embedded PCK certificate chain.
-async function intelMaterials(hexQuote: string): Promise<CpuCollateral> {
+async function intelCollateral(hexQuote: string): Promise<CpuCollateral> {
   const { fmspc, ca } = parseIntelCollateralParams(hexQuote);
   const base = 'https://api.trustedservices.intel.com';
   const [pckCrl, tcbInfo, qeIdentity, root] = await Promise.all([
@@ -88,7 +88,7 @@ async function intelMaterials(hexQuote: string): Promise<CpuCollateral> {
   };
 }
 
-async function nvidiaMaterials(payload: string): Promise<GpuCollateral> {
+async function nvidiaCollateral(payload: string): Promise<GpuCollateral> {
   const base = 'https://nras.attestation.nvidia.com';
   const [verdict, keys] = await Promise.all([
     request(`${base}/v3/attest/gpu`, {

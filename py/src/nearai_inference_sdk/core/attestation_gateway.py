@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..types.attestation_gateway import GatewayAttestation
+from ..types.collateral import GatewayCollateral
 from ..types.verification import (
     AttestationPolicy,
     AttestationVerifiers,
@@ -10,7 +11,6 @@ from ..types.verification import (
     GatewayTlsBinding,
     VerifiedGatewayAttestation,
 )
-from ..types.verification_materials import GatewayCollateral
 from ..utils.errors import verification_failure
 from ..utils.intel import local_quote_verifier
 from .attestation_common import (
@@ -35,7 +35,7 @@ async def verify_gateway_attestation(
     if collateral is not None:
         if collateral.cpu is None or (verifiers and verifiers.tdx_quote is not None):
             raise verification_failure(
-                'input.invalid', {'field': 'collateral', 'reason': 'invalid_materials'}
+                'input.invalid', {'field': 'collateral', 'reason': 'invalid_collateral'}
             )
         verifiers = AttestationVerifiers(
             tdx_quote=local_quote_verifier(collateral.cpu),

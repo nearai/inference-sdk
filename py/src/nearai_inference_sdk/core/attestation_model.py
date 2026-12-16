@@ -11,6 +11,7 @@ from eth_utils.crypto import keccak
 
 from ..types.attestation_common import SigningAlgo
 from ..types.attestation_model import ModelAttestation
+from ..types.collateral import ModelCollateral
 from ..types.verification import (
     GpuEvidenceVerifier,
     ModelAttestationPolicy,
@@ -19,7 +20,6 @@ from ..types.verification import (
     VerifiedAttestationEvidence,
     VerifiedModelAttestation,
 )
-from ..types.verification_materials import ModelCollateral
 from ..utils.common import gather_cancel_on_error, hex_to_bytes, maybe_await
 from ..utils.errors import (
     VerificationError,
@@ -60,7 +60,7 @@ async def verify_model_attestation(
             and (verifiers.tdx_quote is not None or verifiers.gpu_evidence is not None)
         ):
             raise verification_failure(
-                'input.invalid', {'field': 'collateral', 'reason': 'invalid_materials'}
+                'input.invalid', {'field': 'collateral', 'reason': 'invalid_collateral'}
             )
         if (
             collateral.compose_manager is not None
@@ -70,7 +70,7 @@ async def verify_model_attestation(
                 'input.invalid',
                 {
                     'field': 'attestation.compose_manager_attestation',
-                    'reason': 'invalid_materials',
+                    'reason': 'invalid_collateral',
                 },
             )
         verifiers = ModelAttestationVerifiers(

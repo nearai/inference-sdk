@@ -8,12 +8,12 @@ from typing import NamedTuple, cast
 from dcap_qvl import Quote, QuoteCollateralV3, get_collateral, verify
 
 from ..types.attestation_common import SUPPORTED_TCB_STATUSES, TcbStatus
+from ..types.collateral import CpuCollateral
 from ..types.verification import TdxQuoteVerificationResult, TdxQuoteVerifier
-from ..types.verification_materials import CpuCollateral
 from .common import hex_to_bytes
 from .consts import INTEL_PCCS_API_URL
 from .errors import VerificationError, verification_failure
-from .intel_materials import decode_intel_collateral
+from .intel_collateral import decode_intel_collateral
 
 
 class IntelCollateralParams(NamedTuple):
@@ -74,19 +74,17 @@ def _parse_quote(quote: str) -> tuple[bytes, Quote]:
         ) from error
 
 
-def local_quote_verifier(materials: CpuCollateral) -> TdxQuoteVerifier:
+def local_quote_verifier(cpu: CpuCollateral) -> TdxQuoteVerifier:
     def verify_quote(quote: str) -> TdxQuoteVerificationResult:
         quote_bytes, parsed = _parse_quote(quote)
         try:
-            if materials.kind != 'intel':
-                raise ValueError('Expected Intel materials')
-            collateral = decode_intel_collateral(
-                materials.collateral, quote_bytes, parsed
-            )
+            if cpu.kind != 'intel':
+                raise ValueError('Expected Intel collateral')
+            collateral = decode_intel_collateral(cpu.collateral, quote_bytes, parsed)
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise verification_failure(
                 'input.invalid',
-                {'field': 'collateral.cpu.collateral', 'reason': 'invalid_materials'},
+                {'field': 'collateral.cpu.collateral', 'reason': 'invalid_collateral'},
                 cause=error,
             ) from error
         return _verify_with_collateral(quote_bytes, collateral)

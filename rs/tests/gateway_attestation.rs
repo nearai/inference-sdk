@@ -250,7 +250,7 @@ async fn local_gateway_checks_pck_tcb_before_verifying_the_quote() {
     ] {
         let mut pck = response("SGX-PCK-Certificate-Issuer-Chain", b"leaf");
         pck.headers.insert("sgx-tcbm".into(), level.into());
-        let materials = GatewayCollateral {
+        let collateral = GatewayCollateral {
             cpu: CpuCollateral::Intel(IntelTdxCollateral {
                 pck_certificate: Some(pck),
                 pck_crl: response("SGX-PCK-CRL-Issuer-Chain", b"00"),
@@ -270,7 +270,7 @@ async fn local_gateway_checks_pck_tcb_before_verifying_the_quote() {
             &client_binding(None),
             AttestationOptions {
                 policy: None,
-                collateral: Some(&materials),
+                collateral: Some(&collateral),
             },
             Default::default(),
         )

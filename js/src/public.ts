@@ -96,7 +96,7 @@ export type {
 } from './types/streams';
 export type { Awaitable } from './types/shared';
 
-export type * from './types/verification-materials';
+export type * from './types/collateral';
 export type { NvidiaJwks } from './types/nvidia';
 export { verifyModelAttestation } from './core/attestation-model';
 export { verifyGatewayAttestation } from './core/attestation-gateway';

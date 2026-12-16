@@ -97,7 +97,7 @@ func (m IntelTDXCollateral) decode(quote *dcap.Quote) (*dcap.QuoteCollateralV3, 
 
 func (m *IntelTDXCollateral) localQuote(ctx context.Context, encoded string) (QuoteVerificationResult, error) {
 	if m == nil {
-		return QuoteVerificationResult{}, failure("input.invalid", errors.New("missing CPU materials"))
+		return QuoteVerificationResult{}, failure("input.invalid", errors.New("missing CPU collateral"))
 	}
 	quote, parsed, err := parseQuote(ctx, encoded)
 	if err != nil {
@@ -124,7 +124,7 @@ type NvidiaCollateral struct {
 
 func (m *NvidiaCollateral) verifyPayload(payload, nonce string) error {
 	if m == nil || m.RequestPayload != payload {
-		return failure("input.invalid", errors.New("missing or mismatched GPU materials"))
+		return failure("input.invalid", errors.New("missing or mismatched GPU collateral"))
 	}
 	return verifyNrasJWT(m.AttestationJWT, m.TrustedJWKS, nonce)
 }

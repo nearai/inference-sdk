@@ -24,7 +24,7 @@ export async function verifyGatewayAttestation({
   collateral,
 }: VerifyGatewayAttestationParams): Promise<VerifiedGatewayAttestation> {
   if (collateral !== undefined && (!collateral?.cpu || verifiers?.tdxQuote)) {
-    throw inputError({ field: 'collateral', reason: 'invalid_materials' });
+    throw inputError({ field: 'collateral', reason: 'invalid_collateral' });
   }
   const verifiedQuote = await verifyDstackQuote({
     attestation,

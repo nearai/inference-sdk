@@ -44,7 +44,7 @@ underscores in place of hyphens.
 | Direct Chat, standalone verification | `node direct/chat-completions-bare.ts` | `uv run python -m direct.chat_completions_bare` | `cargo run --bin direct-chat-completions-bare` | `go run ./direct/chat-completions-bare` |
 | Direct Chat, official OpenAI SDK | `node direct/chat-completions-with-openai-sdk.ts` | `uv run python -m direct.chat_completions_with_openai_sdk` | — | `go run ./direct/chat-completions-with-openai-sdk` |
 
-The local verification examples fetch public attestation reports for `z-ai/glm-5.3-flash` and verify each report with caller-fetched materials. They run without an API key.
+The local verification examples fetch public attestation reports for `z-ai/glm-5.3-flash` and verify each report with caller-fetched collateral. They run without an API key.
 
 For System One, set `NEARAI_MODEL` to your System One model ID.
 

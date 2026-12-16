@@ -1,4 +1,4 @@
-//! Caller-owned materials for network-free attestation verification.
+//! Caller-owned collateral for network-free attestation verification.
 use crate::{
     GpuEvidenceVerifier, IntelTdxCollateral, TdxQuoteVerificationResult, TdxQuoteVerifier,
     VerificationError,
@@ -47,7 +47,7 @@ pub struct GatewayCollateral {
 pub struct ModelCollateral {
     pub cpu: CpuCollateral,
     pub gpu: Option<GpuCollateral>,
-    /// Verify the independent manager quote only when its materials are supplied.
+    /// Verify the independent manager quote only when its collateral is supplied.
     pub compose_manager: Option<CpuCollateral>,
 }
 
@@ -73,7 +73,7 @@ impl TdxQuoteVerifier for LocalQuoteVerifier<'_> {
 }
 
 pub(crate) struct LocalGpuVerifier<'a> {
-    pub(crate) materials: Option<&'a GpuCollateral>,
+    pub(crate) collateral: Option<&'a GpuCollateral>,
     pub(crate) nonce: &'a str,
 }
 
@@ -84,11 +84,11 @@ impl GpuEvidenceVerifier for LocalGpuVerifier<'_> {
             request_payload,
             attestation_jwt,
             trusted_jwks,
-        }) = self.materials
+        }) = self.collateral
         else {
             return Err(invalid(
                 "collateral.gpu",
-                "missing NVIDIA verification materials",
+                "missing NVIDIA verification collateral",
             ));
         };
         if request_payload != payload {
@@ -116,17 +116,17 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn rejects_swapped_gpu_materials_with_the_same_nonce() {
+    async fn rejects_swapped_gpu_collateral_with_the_same_nonce() {
         let nonce = "11".repeat(32);
         let payload = |id| serde_json::json!({"nonce": nonce, "evidence": id}).to_string();
         let (attestation_jwt, trusted_jwks) = crate::nvidia::tests::signed_verdict();
-        let materials = GpuCollateral::Nvidia {
+        let collateral = GpuCollateral::Nvidia {
             request_payload: payload("a"),
             attestation_jwt,
             trusted_jwks,
         };
         let verifier = LocalGpuVerifier {
-            materials: Some(&materials),
+            collateral: Some(&collateral),
             nonce: &nonce,
         };
         verifier.verify(&payload("a")).await.unwrap();
