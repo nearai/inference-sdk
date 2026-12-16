@@ -1835,9 +1835,10 @@ mod cache_tests {
         let catalog = GoldenCatalog::fixture();
         for fixed in [false, true] {
             let client = InferenceClient::with_options(InferenceClientOptions {
-                golden_measurements: Some(GoldenMeasurementsOptions {
-                    catalog: fixed.then(|| catalog.clone()),
-                    ..Default::default()
+                golden_measurements: Some(if fixed {
+                    GoldenMeasurementsOptions::Fixed(catalog.clone())
+                } else {
+                    GoldenMeasurementsOptions::default()
                 }),
                 ..Default::default()
             })
@@ -1889,10 +1890,7 @@ mod cache_tests {
         let server = wiremock::MockServer::start().await;
         let client = InferenceClient::with_options(InferenceClientOptions {
             base_url: format!("{}/v1", server.uri()),
-            golden_measurements: Some(GoldenMeasurementsOptions {
-                catalog: Some(GoldenCatalog::fixture()),
-                ..Default::default()
-            }),
+            golden_measurements: Some(GoldenMeasurementsOptions::Fixed(GoldenCatalog::fixture())),
             ..Default::default()
         })
         .unwrap();

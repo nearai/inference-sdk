@@ -266,17 +266,31 @@ struct ComposeFile {
 
 /// Use the latest production release, a custom catalog URL, or a fixed snapshot.
 #[derive(Clone, Debug)]
-pub struct GoldenMeasurementsOptions {
-    pub url: Option<String>,
-    pub catalog: Option<GoldenCatalog>,
-    pub ttl: Duration,
+pub enum GoldenMeasurementsOptions {
+    /// Use the latest production release when no URL is supplied.
+    Online {
+        url: Option<String>,
+        ttl: Duration,
+    },
+    Fixed(GoldenCatalog),
 }
+
+impl GoldenMeasurementsOptions {
+    const DEFAULT_TTL: Duration = Duration::from_secs(3600);
+
+    pub fn from_url(url: impl Into<String>) -> Self {
+        Self::Online {
+            url: Some(url.into()),
+            ttl: Self::DEFAULT_TTL,
+        }
+    }
+}
+
 impl Default for GoldenMeasurementsOptions {
     fn default() -> Self {
-        Self {
+        Self::Online {
             url: None,
-            catalog: None,
-            ttl: Duration::from_secs(3600),
+            ttl: Self::DEFAULT_TTL,
         }
     }
 }
@@ -327,44 +341,48 @@ struct CacheState {
     cached: Option<(Instant, GoldenCatalog)>,
     pending: Option<Flight>,
 }
+enum CatalogSource {
+    Online { url: Url, ttl: Duration },
+    Fixed(GoldenCatalog),
+}
 pub(crate) struct GoldenCache {
-    url: Url,
-    catalog: Option<GoldenCatalog>,
-    ttl: Duration,
+    source: CatalogSource,
     state: Mutex<CacheState>,
     files: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<String>>>>,
 }
+fn catalog_url(endpoint: &str) -> Result<Url, ApiError> {
+    let invalid_url = || {
+        input(
+            "golden_measurements.url",
+            "expected an absolute HTTP(S) URL without credentials",
+        )
+    };
+    let mut url = Url::parse(endpoint).map_err(|_| invalid_url())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !endpoint.split_once("://").is_some_and(|(scheme, rest)| {
+            scheme.eq_ignore_ascii_case(url.scheme()) && !rest.starts_with(['/', '\\'])
+        })
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(invalid_url());
+    }
+    url.set_fragment(None);
+    Ok(url)
+}
+
 impl GoldenCache {
     pub(crate) fn new(options: GoldenMeasurementsOptions) -> Result<Self, ApiError> {
-        if options.url.is_some() && options.catalog.is_some() {
-            return Err(input(
-                "golden_measurements.url",
-                "cannot be combined with catalog",
-            ));
-        }
-        let endpoint = options.url.as_deref().unwrap_or(RELEASE);
-        let invalid_url = || {
-            input(
-                "golden_measurements.url",
-                "expected an absolute HTTP(S) URL without credentials",
-            )
+        let source = match options {
+            GoldenMeasurementsOptions::Online { url, ttl } => CatalogSource::Online {
+                url: catalog_url(url.as_deref().unwrap_or(RELEASE))?,
+                ttl,
+            },
+            GoldenMeasurementsOptions::Fixed(catalog) => CatalogSource::Fixed(catalog),
         };
-        let mut url = Url::parse(endpoint).map_err(|_| invalid_url())?;
-        if !matches!(url.scheme(), "http" | "https")
-            || !endpoint.split_once("://").is_some_and(|(scheme, rest)| {
-                scheme.eq_ignore_ascii_case(url.scheme()) && !rest.starts_with(['/', '\\'])
-            })
-            || url.host_str().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-        {
-            return Err(invalid_url());
-        }
-        url.set_fragment(None);
         Ok(Self {
-            url,
-            catalog: options.catalog,
-            ttl: options.ttl,
+            source,
             state: Mutex::default(),
             files: Mutex::default(),
         })
@@ -373,30 +391,27 @@ impl GoldenCache {
         &self,
         force: bool,
     ) -> Result<(GoldenCatalog, bool), VerificationError> {
-        if let Some(g) = &self.catalog {
-            return Ok((g.clone(), false));
-        }
+        let (url, ttl) = match &self.source {
+            CatalogSource::Fixed(catalog) => return Ok((catalog.clone(), false)),
+            CatalogSource::Online { url, ttl } => (url, *ttl),
+        };
         let pending = {
             let mut state = self.state.lock().await;
             if !force {
-                if let Some((_, g)) = state
-                    .cached
-                    .as_ref()
-                    .filter(|(t, _)| t.elapsed() < self.ttl)
-                {
+                if let Some((_, g)) = state.cached.as_ref().filter(|(t, _)| t.elapsed() < ttl) {
                     return Ok((g.clone(), true));
                 }
             }
             state
                 .pending
-                .get_or_insert_with(|| fetch_catalog(self.url.clone()).boxed().shared())
+                .get_or_insert_with(|| fetch_catalog(url.clone()).boxed().shared())
                 .clone()
         };
         let result = pending.clone().await;
         let mut state = self.state.lock().await;
         if state.pending.as_ref().is_some_and(|p| p.ptr_eq(&pending)) {
             state.pending = None;
-            if !self.ttl.is_zero() {
+            if !ttl.is_zero() {
                 if let Ok(g) = &result {
                     state.cached = Some((Instant::now(), g.clone()));
                 }
@@ -406,7 +421,7 @@ impl GoldenCache {
     }
     async fn compose(&self, digest: &str, file: &ComposeFile) -> Result<String, VerificationError> {
         let downloaded;
-        let bytes: &[u8] = if let Some(catalog) = &self.catalog {
+        let bytes: &[u8] = if let CatalogSource::Fixed(catalog) = &self.source {
             catalog
                 .files
                 .get(digest)
@@ -555,31 +570,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_invalid_or_conflicting_catalog_urls_at_construction() {
+    fn rejects_invalid_catalog_urls_at_construction() {
         use crate::{InferenceClient, InferenceClientOptions, InferenceError};
-        let with_url = |url: &str| GoldenMeasurementsOptions {
-            url: Some(url.into()),
-            ..Default::default()
-        };
-        for options in [
-            with_url(""),
-            with_url("relative.json"),
-            with_url("file:///catalog"),
-            with_url("https:///catalog"),
-            with_url("https://user:password@localhost/catalog"),
-            GoldenMeasurementsOptions {
-                catalog: Some(GoldenCatalog::fixture()),
-                ..with_url(RELEASE)
-            },
+        for url in [
+            "",
+            "relative.json",
+            "file:///catalog",
+            "https:///catalog",
+            "https://user:password@localhost/catalog",
         ] {
             assert!(matches!(
                 InferenceClient::with_options(InferenceClientOptions {
-                    golden_measurements: Some(options),
+                    golden_measurements: Some(GoldenMeasurementsOptions::from_url(url)),
                     ..Default::default()
                 }),
                 Err(InferenceError::Api(ApiError::InvalidInput { field, .. }))
                     if field == "golden_measurements.url"
             ));
+        }
+    }
+
+    #[tokio::test]
+    async fn zero_ttl_fetches_the_latest_catalog_on_each_check() {
+        let cache = GoldenCache::new(GoldenMeasurementsOptions::Online {
+            url: None,
+            ttl: Duration::ZERO,
+        })
+        .unwrap();
+        for _ in 0..2 {
+            let download = cache.queue_catalog(GoldenCatalog::fixture()).await;
+            assert!(!cache.get(false).await.unwrap().1);
+            assert!(download.peek().is_some());
         }
     }
 
@@ -593,10 +614,10 @@ mod tests {
             .mount(&server)
             .await;
         let query = "v=42&part=a%2Fb&part=c+d";
-        let cache = GoldenCache::new(GoldenMeasurementsOptions {
-            url: Some(format!("{}/a%20b/catalog?{query}#ignored", server.uri())),
-            ..Default::default()
-        })
+        let cache = GoldenCache::new(GoldenMeasurementsOptions::from_url(format!(
+            "{}/a%20b/catalog?{query}#ignored",
+            server.uri()
+        )))
         .unwrap();
         let _queued = cache.queue_catalog(GoldenCatalog::fixture()).await;
         assert!(!cache.get(false).await.unwrap().1);
@@ -652,10 +673,9 @@ mod tests {
         for case in cases {
             let raw = format!("{}# {reference}", case["prefix"].as_str().unwrap()).into_bytes();
             let hash = hex::encode(Sha256::digest(&raw));
-            let cache = GoldenCache::new(GoldenMeasurementsOptions {
-                catalog: Some(GoldenCatalog::fixture_with_files(vec![raw])),
-                ..Default::default()
-            })
+            let cache = GoldenCache::new(GoldenMeasurementsOptions::Fixed(
+                GoldenCatalog::fixture_with_files(vec![raw]),
+            ))
             .unwrap();
             let text = cache.compose(&hash, &file).await.unwrap();
             assert_eq!(!text.contains(&reference), case["comment"], "{case}");
@@ -674,11 +694,7 @@ mod tests {
         ]);
         let file = local_compose_entry();
         for catalog in [catalog.clone(), catalog] {
-            let cache = GoldenCache::new(GoldenMeasurementsOptions {
-                catalog: Some(catalog),
-                ..Default::default()
-            })
-            .unwrap();
+            let cache = GoldenCache::new(GoldenMeasurementsOptions::Fixed(catalog)).unwrap();
             for bytes in [first.as_slice(), second.as_slice()] {
                 let hash = hex::encode(Sha256::digest(bytes));
                 assert_eq!(cache.compose(&hash, &file).await.unwrap().as_bytes(), bytes);

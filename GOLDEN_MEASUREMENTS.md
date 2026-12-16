@@ -87,7 +87,7 @@ online catalog again. A fixed catalog stays unchanged.
 | JavaScript | `forceRefresh: true` | `goldenCacheTimeToLiveMs` |
 | Python | `force_refresh=True` | `golden_cache_time_to_live_ms` |
 | Go | `ForceRefresh: true` | `GoldenMeasurementsOptions.TTL` (duration pointer) |
-| Rust | `force_refresh: true` | `GoldenMeasurementsOptions.ttl` (duration) |
+| Rust | `force_refresh: true` | `GoldenMeasurementsOptions::Online { url, ttl }` (duration) |
 
 Each cache defaults to one hour. Set its lifetime to zero to disable it.
 On a mismatch, the client refreshes only the inputs it reused from cache
@@ -106,7 +106,7 @@ the same query string. Both files must come from the signed production release.
 | JavaScript | `goldenMeasurements: url` |
 | Python | `golden_measurements=url` |
 | Go | `GoldenMeasurements: &nearai.GoldenMeasurementsOptions{URL: url}` |
-| Rust | `golden_measurements: Some(GoldenMeasurementsOptions { url: Some(url), ..Default::default() })` |
+| Rust | `golden_measurements: Some(GoldenMeasurementsOptions::from_url(url))` |
 
 To pin a local catalog, supply the original JSON and signature bundle from the
 same release. For Compose Manager, pass the original file contents, one byte
@@ -117,7 +117,7 @@ array per file. The SDK matches them by SHA-256.
 | JavaScript | `goldenMeasurements: await GoldenCatalog.fromSigned(document, bundle, composeFiles)` (`Uint8Array` document, string bundle) |
 | Python | `golden_measurements=GoldenCatalog(document, bundle, compose_files=files)` (bytes) |
 | Go | Pass the catalog from `nearai.NewGoldenCatalog(document, bundle, files)` to `&nearai.GoldenMeasurementsOptions{Catalog: catalog}` |
-| Rust | `GoldenMeasurementsOptions { catalog: Some(GoldenCatalog::from_signed(&document, &bundle, files)?), ..Default::default() }` (document bytes, UTF-8 bundle) |
+| Rust | `golden_measurements: Some(GoldenMeasurementsOptions::Fixed(catalog))` with `let catalog = GoldenCatalog::from_signed(&document, &bundle, files)?;` (document bytes, UTF-8 bundle) |
 
 The client still fetches attestations. It never updates a fixed catalog or
 downloads missing Compose files. Supply a new catalog to pick up revocations.
