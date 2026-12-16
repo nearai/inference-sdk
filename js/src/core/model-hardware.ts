@@ -8,7 +8,6 @@ import type {
 import { AMD_KDS_API_URL } from '../utils/consts';
 import type { VerificationFailure } from '../utils/errors';
 import { VerificationError, wrapVerificationError } from '../utils/errors';
-import bytes from '../wasm/snp-tdx-verifier.wasm';
 import { verifyDstackDeployment, verifyTdxQuote } from './dstack-attestation';
 
 type Prepared =
@@ -40,7 +39,9 @@ type Measurements = {
 let compiled: Promise<WebAssembly.Module> | undefined;
 async function evaluate<T>(request: object): Promise<T> {
   try {
-    compiled ??= WebAssembly.compile(bytes);
+    compiled ??= import('../wasm/snp-tdx-verifier.wasm').then(
+      ({ default: bytes }) => WebAssembly.compile(bytes),
+    );
     const { exports } = await WebAssembly.instantiate(await compiled);
     const { memory, alloc, run } = exports as {
       memory: WebAssembly.Memory;

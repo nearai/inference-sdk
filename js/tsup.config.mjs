@@ -14,7 +14,7 @@ export default defineConfig({
     './typesafe.js',
   ],
   loader: { '.wasm': 'binary' },
-  splitting: false,
+  splitting: true,
   dts: true,
   sourcemap: true,
 });
