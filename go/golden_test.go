@@ -168,7 +168,7 @@ func TestGoldenRefresh(t *testing.T) {
 	}
 	var steps []struct {
 		Name                   string
-		Force, ForceGolden     bool
+		Force                  bool
 		Attestations, Catalogs int
 	}
 	if err = json.Unmarshal(data, &steps); err != nil {
@@ -189,7 +189,7 @@ func TestGoldenRefresh(t *testing.T) {
 	client, _ := fakeClient(t, f, func(o *InferenceOptions) { o.GoldenMeasurements = &GoldenOptions{} })
 	client.golden.load = func(context.Context) (*GoldenMeasurements, error) { calls++; return catalog, nil }
 	for _, step := range steps {
-		o := VerifyOptions{ForceRefresh: step.Force, ForceRefreshGolden: step.ForceGolden}
+		o := VerifyOptions{ForceRefresh: step.Force}
 		result, err := client.VerifyWithOptions(ctx, "canonical/model", o)
 		if err != nil {
 			t.Fatalf("%s: %v", step.Name, err)
@@ -205,7 +205,14 @@ func TestGoldenRefresh(t *testing.T) {
 	}
 	fixed, _ := fakeClient(t, f, func(o *InferenceOptions) { o.GoldenMeasurements = &GoldenOptions{Catalog: catalog} })
 	fixed.golden.load = nil
-	result, err := fixed.VerifyWithOptions(ctx, "canonical/model", VerifyOptions{ForceRefreshGolden: true})
+	if _, err := fixed.Verify(ctx, "canonical/model"); err != nil {
+		t.Fatal(err)
+	}
+	before := f.attestations.Load()
+	result, err := fixed.VerifyWithOptions(ctx, "canonical/model", VerifyOptions{ForceRefresh: true})
+	if f.attestations.Load() != before+1 {
+		t.Fatal("expected fresh attestation with the fixed catalog")
+	}
 	if err != nil || result.GoldenMeasurements == nil || result.GoldenMeasurements.Digest != catalog.Digest() {
 		t.Fatalf("forced refresh changed the fixed catalog: %v", err)
 	}

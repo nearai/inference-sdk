@@ -167,10 +167,8 @@ export type NodeInferenceClientOptions = GoldenOptions &
   } & InferenceEncryptionOptions;
 
 export type VerifyOptions = {
-  /** Refresh this model's attestation even while its cached session is valid. */
-  forceRefresh?: boolean;
-  /** Refresh the online catalog independently of the attestation session. */
-  forceRefreshGolden?: boolean;
+  /** Refresh this model's attestation and the online Golden catalog when enabled. */
+  readonly forceRefresh?: boolean;
 };
 
 /** Gateway and model attestation results, shared by verify() and Chat for this model. */

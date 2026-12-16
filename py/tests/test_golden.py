@@ -142,7 +142,7 @@ async def test_revocation_invalidates_cached_session_before_chat(monkeypatch):
         assert not gateway.completion_requests
 
 
-async def test_independent_refresh_and_one_retry(monkeypatch):
+async def test_refresh_both_and_retry_cached_mismatch_once(monkeypatch):
     from unittest.mock import AsyncMock, Mock
 
     from nearai_inference_sdk.core import golden
@@ -163,11 +163,7 @@ async def test_independent_refresh_and_one_retry(monkeypatch):
     gw.install(monkeypatch)
     async with gw.client(golden_measurements=True) as client:
         for step in json.loads((fixtures / 'golden-refresh.json').read_text()):
-            result = await client.verify(
-                MODEL,
-                force_refresh=step['force'],
-                force_refresh_golden=step['forceGolden'],
-            )
+            result = await client.verify(MODEL, force_refresh=step['force'])
             assert result.golden_measurements['digest'] == catalog.digest
             assert latest.await_count == step['catalogs']
             assert gw.gateway_requests == step['attestations']
@@ -179,6 +175,9 @@ async def test_independent_refresh_and_one_retry(monkeypatch):
     latest.reset_mock()
     check.side_effect = None
     async with gw.client(golden_measurements=catalog) as client:
-        result = await client.verify(MODEL, force_refresh_golden=True)
+        await client.verify(MODEL)
+        before = gw.gateway_requests
+        result = await client.verify(MODEL, force_refresh=True)
+        assert gw.gateway_requests == before + 1
         assert result.golden_measurements['digest'] == catalog.digest
         latest.assert_not_called()

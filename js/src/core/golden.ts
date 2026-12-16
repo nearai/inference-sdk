@@ -371,9 +371,8 @@ export class GoldenCache {
   async preflight<T extends { attestationResult: unknown }>(
     load: (force: boolean) => Promise<{ session: T; cached: boolean }>,
     force: boolean,
-    forceGolden: boolean,
   ) {
-    const [a, g] = await Promise.all([load(force), this.get(forceGolden)]);
+    const [a, g] = await Promise.all([load(force), this.get(force)]);
     const match = async (session: T, catalog: GoldenMeasurements) => ({
       session,
       summary: await catalog.match(

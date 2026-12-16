@@ -351,10 +351,8 @@ class GoldenCache:
             'models': [await check(model, 'inference') for model in result.models],
         }
 
-    async def preflight(self, load, force, force_golden):
-        (session, a), (catalog, g) = await asyncio.gather(
-            load(force), self.get(force_golden)
-        )
+    async def preflight(self, load, force):
+        (session, a), (catalog, g) = await asyncio.gather(load(force), self.get(force))
         try:
             return session, await self._match(session.attestation_result, catalog)
         except VerificationError as exc:

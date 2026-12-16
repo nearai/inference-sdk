@@ -427,7 +427,7 @@ func (c *inferenceClient) preflight(ctx context.Context, model string, o VerifyO
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				catalog, catalogHit, catErr = c.golden.get(ctx, c.ctx, o.ForceRefreshGolden || attempt != 0)
+				catalog, catalogHit, catErr = c.golden.get(ctx, c.ctx, o.ForceRefresh)
 			}()
 		}
 		if attempt == 0 || attestationHit {

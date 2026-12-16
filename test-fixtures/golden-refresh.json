@@ -1,7 +1,7 @@
 [
-  {"name":"warm","force":false,"forceGolden":false,"attestations":1,"catalogs":1},
-  {"name":"reuse","force":false,"forceGolden":false,"attestations":1,"catalogs":1},
-  {"name":"golden only","force":false,"forceGolden":true,"attestations":1,"catalogs":2},
-  {"name":"attestation only","force":true,"forceGolden":false,"attestations":2,"catalogs":2},
-  {"name":"both","force":true,"forceGolden":true,"attestations":3,"catalogs":3}
+  {"name":"warm","force":false,"attestations":1,"catalogs":1},
+  {"name":"reuse","force":false,"attestations":1,"catalogs":1},
+  {"name":"refresh both","force":true,"attestations":2,"catalogs":2},
+  {"name":"reuse refreshed inputs","force":false,"attestations":2,"catalogs":2},
+  {"name":"refresh again","force":true,"attestations":3,"catalogs":3}
 ]

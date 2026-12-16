@@ -78,16 +78,17 @@ served a later request or verify the model weights.
 
 ## Refresh cached data
 
-The client caches attestations per model and shares one catalog across models.
-Both expire after an hour by default. Set a lifetime to zero to disable caching.
+Force a refresh to fetch the selected model's attestations and the shared
+online catalog again. A fixed catalog stays unchanged.
 
-| SDK | Refresh attestation | Refresh online catalog | Catalog lifetime |
-| --- | --- | --- | --- |
-| JavaScript | `forceRefresh` | `forceRefreshGolden` | `goldenCacheTimeToLiveMs` |
-| Python | `force_refresh` | `force_refresh_golden` | `golden_cache_time_to_live_ms` |
-| Go | `ForceRefresh` | `ForceRefreshGolden` | `GoldenOptions.TTL` (duration pointer) |
-| Rust | `force_refresh` | `force_refresh_golden` | `GoldenOptions.ttl` (duration) |
+| SDK | Force refresh | Catalog lifetime |
+| --- | --- | --- |
+| JavaScript | `forceRefresh: true` | `goldenCacheTimeToLiveMs` |
+| Python | `force_refresh=True` | `golden_cache_time_to_live_ms` |
+| Go | `ForceRefresh: true` | `GoldenOptions.TTL` (duration pointer) |
+| Rust | `force_refresh: true` | `GoldenOptions.ttl` (duration) |
 
+Each cache defaults to one hour. Set its lifetime to zero to disable it.
 On a mismatch, the client refreshes only the inputs it reused from cache
 and checks once more. Download and signature failures stop the request.
 Even a forced refresh can return an older signed catalog that omits recent

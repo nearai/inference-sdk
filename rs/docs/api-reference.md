@@ -118,7 +118,7 @@ model attestation use Gateway-only verification. Model E2EE and model deployment
 policies require verified model evidence. The verified Gateway and model
 attestations expose their original decoded reports in `report`.
 Call `verify_with_options(model, VerifyOptions { force_refresh: true })` to
-refresh the model's cached reports.
+refresh the model's cached reports and the online Golden catalog, if enabled.
 
 **After inference.** `client.verify_response(id).await?` verifies the signature
 over the original request and response bytes. Read JSON responses before verification.

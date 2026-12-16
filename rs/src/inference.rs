@@ -143,9 +143,7 @@ impl Default for InferenceClientOptions {
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct VerifyOptions {
-    #[cfg(feature = "golden-measurements")]
-    pub force_refresh_golden: bool,
-    /// Start or join a fresh verification even when this model has an unexpired session.
+    /// Refresh this model's attestation and the online Golden catalog when enabled.
     pub force_refresh: bool,
 }
 #[derive(Clone, Debug)]
@@ -473,7 +471,7 @@ impl InferenceClient {
             .map(|(_, s)| s.clone());
         let (session, golden) = futures_util::future::join(
             self.session_with_options(model, options),
-            cache.get(options.force_refresh_golden),
+            cache.get(options.force_refresh),
         )
         .await;
         let session = session?;
@@ -496,7 +494,6 @@ impl InferenceClient {
                         model,
                         VerifyOptions {
                             force_refresh: true,
-                            ..options
                         },
                     )
                     .await
@@ -1831,7 +1828,7 @@ mod cache_tests {
 
     #[cfg(feature = "golden-measurements")]
     #[tokio::test]
-    async fn golden_refreshes_attestation_and_catalog_independently() {
+    async fn golden_refreshes_attestation_and_online_catalog_together() {
         let steps: Vec<Value> =
             serde_json::from_str(include_str!("../../test-fixtures/golden-refresh.json")).unwrap();
         let catalog = GoldenMeasurements::fixture();
@@ -1864,7 +1861,6 @@ mod cache_tests {
                         "model",
                         VerifyOptions {
                             force_refresh: step["force"].as_bool().unwrap(),
-                            force_refresh_golden: step["forceGolden"].as_bool().unwrap(),
                         },
                     )
                     .await

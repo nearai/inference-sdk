@@ -124,10 +124,10 @@ type VerifiedAttestation struct {
 	ModelName, InstanceID string
 }
 
-// VerifyOptions controls how VerifyWithOptions uses the model's cached attestation.
+// VerifyOptions controls how VerifyWithOptions uses cached verification data.
 type VerifyOptions struct {
-	ForceRefresh       bool
-	ForceRefreshGolden bool
+	// Refresh this model's attestation and the online Golden catalog when enabled.
+	ForceRefresh bool
 }
 
 type AttestationVerificationResult struct {

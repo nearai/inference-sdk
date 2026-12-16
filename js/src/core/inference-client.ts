@@ -337,14 +337,10 @@ export abstract class VerifiedInferenceClientBase<
   /** Verify the required deployment attestations before sending a prompt. */
   async verify(
     model: string,
-    { forceRefresh = false, forceRefreshGolden = false }: VerifyOptions = {},
+    { forceRefresh = false }: VerifyOptions = {},
   ): Promise<AttestationResult> {
     if (this.golden) {
-      const { session, summary } = await this.preflight(
-        model,
-        forceRefresh,
-        forceRefreshGolden,
-      );
+      const { session, summary } = await this.preflight(model, forceRefresh);
       return {
         ...session.attestationResult,
         goldenMeasurements: summary,
@@ -701,25 +697,19 @@ export abstract class VerifiedInferenceClientBase<
     });
   }
 
-  private preflight(model: string, force: boolean, forceGolden: boolean) {
+  private preflight(model: string, force: boolean) {
     const golden = this.golden;
     if (!golden) throw new Error('Golden verification is disabled');
-    return golden.preflight(
-      async (refresh: boolean) => {
-        const cached = this.cachedVerifications.get(model);
-        const session = await this.attestation(model, refresh);
-        return { session, cached: !refresh && session === cached?.session };
-      },
-      force,
-      forceGolden,
-    );
+    return golden.preflight(async (refresh: boolean) => {
+      const cached = this.cachedVerifications.get(model);
+      const session = await this.attestation(model, refresh);
+      return { session, cached: !refresh && session === cached?.session };
+    }, force);
   }
 
   protected startVerification(model: string, forceRefresh = false) {
     if (!this.golden) return this.attestation(model, forceRefresh);
-    return this.preflight(model, forceRefresh, false).then(
-      ({ session }) => session,
-    );
+    return this.preflight(model, forceRefresh).then(({ session }) => session);
   }
 
   private attestation(

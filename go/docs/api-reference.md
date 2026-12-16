@@ -134,7 +134,7 @@ model attestation use Gateway-only verification. Model E2EE and model deployment
 policies require verified model evidence. The verified Gateway and model
 attestations expose their original decoded reports in `Report`.
 Call `VerifyWithOptions(ctx, model, nearai.VerifyOptions{ForceRefresh: true})`
-to refresh the model's cached reports.
+to refresh the model's cached reports and the online Golden catalog, if enabled.
 
 **After inference.** `client.VerifyResponse(ctx, id)` verifies the signature
 over the original request and response bytes. Read JSON responses before verification.

@@ -356,16 +356,10 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         self._responses.clear()
 
     async def verify(
-        self,
-        model: str,
-        *,
-        force_refresh: bool = False,
-        force_refresh_golden: bool = False,
+        self, model: str, *, force_refresh: bool = False
     ) -> AttestationResult:
-        """Verify this model's deployment, optionally refreshing its cached session."""
-        session, summary = await self._preflight(
-            model, force_refresh, force_refresh_golden
-        )
+        """Verify the deployment. A forced refresh also reloads the online Golden catalog."""
+        session, summary = await self._preflight(model, force_refresh)
         if summary is None:
             return session.attestation_result
         return replace(session.attestation_result, golden_measurements=summary)
@@ -652,7 +646,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                 record.verification = None
             raise
 
-    async def _preflight(self, model, force_refresh=False, force_refresh_golden=False):
+    async def _preflight(self, model, force_refresh=False):
         if self._golden is None:
             return await self._attestation(model, force_refresh=force_refresh), None
 
@@ -661,9 +655,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             session = await self._attestation(model, force_refresh=force)
             return session, not force and cached is not None and cached[1] is session
 
-        return await self._golden.preflight(
-            get_session, force_refresh, force_refresh_golden
-        )
+        return await self._golden.preflight(get_session, force_refresh)
 
     async def _start_verification(self, model: str, *, force_refresh: bool = False):
         session, _ = await self._preflight(model, force_refresh)

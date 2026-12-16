@@ -156,9 +156,9 @@ test('a cached allow decision cannot survive a revocation boundary', async () =>
     goldenMeasurements: g,
   });
   await client.verify(model);
-  const fixed = await client.verify(model, { forceRefreshGolden: true });
+  const fixed = await client.verify(model, { forceRefresh: true });
   expect(fixed.goldenMeasurements?.digest).toBe(g.digest);
-  expect(gateway.state.gatewayAttestationRequests).toBe(1);
+  expect(gateway.state.gatewayAttestationRequests).toBe(2);
   check.mockClear();
   now.mockReturnValue(boundary);
   await expect(
@@ -175,11 +175,11 @@ test('a cached allow decision cannot survive a revocation boundary', async () =>
     },
   });
   expect(check).toHaveBeenCalledTimes(2);
-  expect(gateway.state.gatewayAttestationRequests).toBe(2);
+  expect(gateway.state.gatewayAttestationRequests).toBe(3);
   expect(gateway.state.completionRequests).toBe(0);
 });
 
-test('verify independently refreshes evidence and catalog and retries cached mismatches once', async () => {
+test('verify refreshes evidence and the online catalog together and retries cached mismatches once', async () => {
   jest
     .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
     .mockResolvedValue(true);
@@ -209,10 +209,7 @@ test('verify independently refreshes evidence and catalog and retries cached mis
     ),
   );
   for (const step of steps) {
-    const r = await client.verify(model, {
-      forceRefresh: step.force,
-      forceRefreshGolden: step.forceGolden,
-    });
+    const r = await client.verify(model, { forceRefresh: step.force });
     expect(r.goldenMeasurements?.digest).toBe(golden.digest);
     expect(catalogs).toBe(step.catalogs);
     expect(gateway.state.gatewayAttestationRequests).toBe(step.attestations);
