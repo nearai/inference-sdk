@@ -12,7 +12,11 @@ import type {
   FetchModelAttestationsParams,
   ModelMetadata,
 } from '../types/cloud-api';
-import type { E2eeModelKey, PreparedE2eeChatRequest } from '../types/e2ee';
+import type {
+  E2eeModelKey,
+  E2eeV4EndpointPath,
+  PreparedE2eeChatRequest,
+} from '../types/e2ee';
 import type {
   AttestationVerificationResult,
   InferenceChat,
@@ -23,15 +27,16 @@ import type {
   InferenceMessages,
   InferenceResponses,
   NodeInferenceClientOptions,
+  SecureChatJsonObject,
   VerifiedCompletionResult,
   VerifyOptions,
 } from '../types/inference-client';
+import type { InferenceSystemOne } from '../types/legacy-systemone';
 import type { OhttpAttestation } from '../types/ohttp';
 import type { Awaitable } from '../types/shared';
-import type { InferenceSystemOne } from '../types/legacy-systemone';
 import type {
-  SystemOneParams,
   SystemOneDecision,
+  SystemOneParams,
   SystemOneRequestOptions,
 } from '../types/systemone';
 import type {
@@ -71,8 +76,10 @@ import {
   removeE2eeHeaders,
   removeTransformedBodyHeaders,
 } from './e2ee-request';
+import { createSystemOne } from './legacy-systemone';
 import { verifyOhttpKeyConfig } from './ohttp-attestation';
 import { createOhttpFetch } from './ohttp-fetch';
+import { type PQRequestOptions, pqRequest } from './pq-request';
 import {
   dispatch,
   type NativeAttempt,
@@ -81,7 +88,6 @@ import {
   retryInference,
 } from './retry';
 import { captureSystemOne } from './systemone';
-import { createSystemOne } from './legacy-systemone';
 
 // OpenAI's client requires an API key even when a compatible aggregator uses
 // another authentication header. `createOpenAiDefaultHeaders` removes this
@@ -223,8 +229,8 @@ export abstract class VerifiedInferenceClientBase<
   AttestationResult,
 > {
   protected readonly maxRetries: number;
-  private readonly baseUrl: string;
-  private readonly attestationCacheTimeToLiveMs: number;
+  protected readonly baseUrl: string;
+  protected readonly attestationCacheTimeToLiveMs: number;
   protected readonly e2eeEnabled: boolean;
   protected readonly e2eeVersion: 3 | 4;
   protected readonly modelKeyMode?: 'ephemeral';
@@ -240,7 +246,7 @@ export abstract class VerifiedInferenceClientBase<
   protected readonly signingAlgo: SigningAlgo;
   protected readonly ohttpEnabled: boolean;
   private readonly options: InferenceTransportOptions;
-  private readonly requestConfiguration: CloudApiRequestConfiguration;
+  protected readonly requestConfiguration: CloudApiRequestConfiguration;
   private readonly cachedVerifications = new Map<
     string,
     CachedVerification<VerificationResult, AttestationResult>
@@ -840,6 +846,36 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   VerifiedCompletionResult,
   AttestationVerificationResult
 > {
+  protected pqTransport(_tls: Uint8Array): typeof globalThis.fetch {
+    throw new Error('TLS pinning requires the Node client');
+  }
+
+  /** Events are provisional until the returned promise verifies the receipt. */
+  pqRequest(
+    path: E2eeV4EndpointPath,
+    payload: SecureChatJsonObject,
+    options: Pick<
+      PQRequestOptions,
+      'algorithm' | 'tls' | 'signal' | 'onEvent' | 'verifyQuote'
+    >,
+  ) {
+    if (this.ohttpEnabled) throw new Error('PQ requests do not support OHTTP');
+    return pqRequest(
+      {
+        ...options,
+        baseUrl: this.baseUrl,
+        apiKey: this.requestConfiguration.apiKey ?? '',
+        headers: this.requestConfiguration.defaultHeaders,
+        attestationCacheTtlMs: this.attestationCacheTimeToLiveMs,
+        policy: this.gatewayOptions.modelVerification?.policy,
+        verifiers: this.getModelVerifiers(String(payload.model)),
+        fetch: options.tls ? this.pqTransport(options.tls) : undefined,
+      },
+      path,
+      payload,
+      this,
+    );
+  }
   private readonly gatewayOptions: NodeInferenceClientOptions;
   protected override readonly supportsGatewayEndpoints = true;
   readonly responses: InferenceResponses;

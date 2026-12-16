@@ -13,7 +13,7 @@ export function findDirectModelAttestationIndex(
 }
 
 // Object key order is not evidence. Preserve array order and string contents.
-function serializeAttestation(attestation: DirectModelAttestation): string {
+export function serializeAttestation(attestation: unknown): string {
   return JSON.stringify(attestation, (_key, value: unknown) => {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {
       return value;

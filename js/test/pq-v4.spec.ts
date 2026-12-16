@@ -7,6 +7,7 @@ import {
   pqRequest,
   verifyPQGatewayBinding,
   verifyPQModelBinding,
+  verifyPQReceipt,
 } from '../src';
 
 const cases = JSON.parse(
@@ -50,6 +51,7 @@ test('a rejected quote stops the request before inference', async () => {
     return Response.json({
       signing_algo: 'ml-dsa-65',
       model_name: cases[0].model,
+      request_nonce: url.searchParams.get('nonce'),
       key_mode: 'ephemeral',
       signing_address: bytesToHex(sha512(signing)),
       signing_public_key: bytesToHex(signing),
@@ -111,6 +113,36 @@ for (const c of JSON.parse(
         ...c.receipt,
         signature: '00'.repeat(c.receipt.signature.length / 2),
       }),
+    ).toThrow();
+  });
+}
+
+for (const v of JSON.parse(
+  readFileSync(
+    resolve(__dirname, '../../test-fixtures/pq-interop.json'),
+    'utf8',
+  ),
+)) {
+  test('exact ML-DSA transcript ' + v.algorithm, () => {
+    const record = {
+      algorithm: v.algorithm,
+      id: 'r.1',
+      address: v.receipt.signing_address,
+      text: v.receipt.text,
+      publicKey: v.signing_key,
+    };
+    const hash = (text: string) =>
+      bytesToHex(sha512(new TextEncoder().encode(text)));
+    expect(JSON.parse(record.text).slice(-2)).toEqual([
+      hash(v.request),
+      hash(v.response),
+    ]);
+    verifyPQReceipt(record, v.receipt);
+    expect(() =>
+      verifyPQReceipt(record, { ...v.receipt, signature_kind: 'gateway' }),
+    ).toThrow();
+    expect(() =>
+      verifyPQReceipt({ ...record, text: record.text + ' ' }, v.receipt),
     ).toThrow();
   });
 }

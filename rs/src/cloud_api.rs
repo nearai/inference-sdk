@@ -893,12 +893,12 @@ struct WireAttestation {
 }
 
 #[derive(Deserialize)]
-struct WireInfo {
-    tcb_info: WireTcbInfo,
+pub(crate) struct WireInfo {
+    pub(crate) tcb_info: WireTcbInfo,
 }
 
-struct WireTcbInfo {
-    app_compose: String,
+pub(crate) struct WireTcbInfo {
+    pub(crate) app_compose: String,
 }
 
 #[derive(Deserialize)]

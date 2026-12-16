@@ -1,24 +1,35 @@
-"""Buffered, receipt-verified v4 requests with an application-supplied quote policy."""
+"""Receipt-verified v4 requests with incremental delivery."""
 
+import asyncio
+import codecs
 import json
 import os
 import re
 import time
 from collections.abc import Awaitable, Callable
+from copy import deepcopy
 from dataclasses import dataclass
 from enum import IntEnum
 from hashlib import sha3_256, sha512
-from typing import Any
+from typing import Any, Literal
 from weakref import WeakKeyDictionary
 
 import httpx
+from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives.asymmetric import mldsa, mlkem, x25519
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pyhpke import AEADId, CipherSuite, KDFId
 from pyhpke.aead import AEAD
 from pyhpke.kdf import KDF
 
+from ..schemas import CloudModelAttestationSchema
+from ..types.attestation_common import SigningIdentity
+from ..utils.common import maybe_await
 from ..utils.sse import get_sse_record_data, take_complete_sse_records
+from .attestation_common import verify_advertised_report_data
+from .attestation_model import _verify_gpu_evidence, verify_model_deployment
+from .cloud_api import _map_model_attestation
+from .dstack_attestation import VerifiedDstackQuote, verify_tdx_quote
 from .e2ee_v4 import (
     _STREAM_ENDPOINTS,
     E2EE_V4_SUPPORTED_ENDPOINTS,
@@ -37,9 +48,181 @@ class _Evidence:
     nonce: bytes
     body: bytes
 
+    verified: tuple[bytes, bytes, str] | None = None
+    policy: Any = None
+    verifiers: Any = None
 
-# Keep the original evidence and challenge, never the verifier's decision.
-_cache: WeakKeyDictionary[httpx.AsyncClient, _Evidence] = WeakKeyDictionary()
+
+_cache: WeakKeyDictionary[httpx.AsyncClient, dict[tuple, _Evidence]] = (
+    WeakKeyDictionary()
+)
+
+
+class PQError(ValueError):
+    """Output on receipt_unavailable is pending verification."""
+
+    def __init__(
+        self, code: str, message: str = '', *, values=None, record=None, status=None
+    ):
+        self.code, self.values, self.record, self.status = code, values, record, status
+        super().__init__(message or code)
+
+
+class _Report(CloudModelAttestationSchema):
+    signing_algo: Literal['ml-dsa-65', 'ml-dsa-87']
+
+
+async def _authenticate(report, nonce, policy, verifiers):
+    raw = _Report.model_validate(report)
+    evidence = _map_model_attestation(
+        raw,
+        'model',
+        signer=SigningIdentity(
+            signing_algo=raw.signing_algo, signing_address=raw.signing_address
+        ),
+    )
+    quote = await verify_tdx_quote(
+        raw.intel_quote, policy, verifiers.tdx_quote if verifiers else None
+    )
+    verify_advertised_report_data(raw.report_data, quote.report_data)
+    verified = VerifiedDstackQuote(
+        attestation=evidence, signer=evidence.signer, quote=quote
+    )
+    await verify_model_deployment(evidence, verified, nonce, policy, verifiers)
+    await _verify_gpu_evidence(
+        payload=evidence.nvidia_payload,
+        nonce=nonce,
+        policy=policy,
+        verifier=verifiers.gpu_evidence if verifiers else None,
+    )
+    return quote.report_data
+
+
+async def _select(entry, verify_quote, policy, verifiers):
+    _, model, algorithm, tls = entry.scope
+    evidence = _strict_json_loads(entry.body.decode())
+    if not isinstance(evidence, dict):
+        raise PQError('binding_failed')
+    reports = evidence.get('model_attestations', [evidence])
+    if 'all_attestations' in evidence:
+        serving = {
+            key: value
+            for key, value in evidence.items()
+            if key
+            not in (
+                'all_attestations',
+                'compose_manager_attestation',
+                'ohttp_key_config',
+                'ohttp_attestation',
+            )
+        }
+        all_reports = evidence['all_attestations']
+        if not isinstance(all_reports, list) or serving not in all_reports:
+            raise PQError('binding_failed')
+    if not isinstance(reports, list):
+        raise PQError('binding_failed')
+    failure = None
+    for report in reports:
+        if not isinstance(report, dict) or (
+            report.get('signing_algo'),
+            report.get('key_mode'),
+            report.get('model_name'),
+            report.get('request_nonce'),
+        ) != (algorithm, 'ephemeral', model, entry.nonce.hex()):
+            continue
+        try:
+            encryption = _decode(report.get('encryption_public_key'))
+            signing = _decode(report.get('signing_public_key'))
+            if report.get('signing_address') != sha512(signing).hexdigest():
+                continue
+            if verify_quote:
+                data = await verify_quote(deepcopy(report))
+            else:
+                data = await _authenticate(report, entry.nonce.hex(), policy, verifiers)
+            pin = verify_pq_model_binding(
+                algorithm=algorithm,
+                model=model,
+                encryption=encryption,
+                signing=signing,
+                nonce=entry.nonce,
+                tls=tls,
+                report_data=data,
+            )
+            return encryption, signing, pin
+        except Exception as error:  # noqa: BLE001 - try the next independent quote
+            failure = error
+    raise PQError(
+        'binding_failed', str(failure) if isinstance(failure, ValueError) else ''
+    ) from failure
+
+
+def verify_pq_receipt(record, receipt):
+    """Verify a later lookup against a locally retained verification record."""
+    try:
+        algorithm = record['algorithm']
+        if (
+            not isinstance(receipt, dict)
+            or receipt.get('signature_kind', 'provider_tee') != 'provider_tee'
+            or receipt.get('signing_algo') != algorithm
+            or receipt.get('text') != record['text']
+            or receipt.get('signing_address') != record['address']
+        ):
+            raise PQError('invalid_receipt')
+        public = _decode(record['public_key'])
+        if sha512(public).hexdigest() != record['address']:
+            raise PQError('invalid_receipt')
+        key_type = {
+            'ml-dsa-65': mldsa.MLDSA65PublicKey,
+            'ml-dsa-87': mldsa.MLDSA87PublicKey,
+        }[algorithm]
+        key_type.from_public_bytes(public).verify(
+            _decode(receipt.get('signature')), record['text'].encode()
+        )
+    except (InvalidSignature, KeyError, ValueError, TypeError) as exc:
+        raise PQError('invalid_receipt') from exc
+
+
+async def _lookup(client, record, values):
+    for attempt in range(3):
+        if attempt:
+            await asyncio.sleep(0.05 * attempt)
+        try:
+            response = await client.get(
+                '/v1/signature/' + record['id'],
+                params={'signing_algo': record['algorithm']},
+                follow_redirects=False,
+            )
+        except httpx.TransportError:
+            continue
+        if response.status_code in (404, 408, 429, 500, 502, 503, 504):
+            continue
+        if not response.is_success:
+            break
+        try:
+            receipt = _strict_json_loads(response.text)
+        except ValueError as exc:
+            raise PQError('invalid_receipt') from exc
+        if (
+            isinstance(receipt, dict)
+            and (
+                receipt.get('status') == 'unavailable'
+                or isinstance(receipt.get('error_code'), str)
+                and isinstance(receipt.get('message'), str)
+            )
+            and receipt.keys().isdisjoint(
+                {
+                    'signature',
+                    'text',
+                    'signing_algo',
+                    'signing_address',
+                    'signature_kind',
+                }
+            )
+        ):
+            continue
+        verify_pq_receipt(record, receipt)
+        return
+    raise PQError('receipt_unavailable', values=values, record=record)
 
 
 class _KemId(IntEnum):
@@ -84,13 +267,16 @@ async def pq_request(
     payload: dict[str, Any],
     *,
     algorithm: str,
-    verify_quote: Callable[[dict[str, Any]], Awaitable[bytes]],
+    verify_quote: Callable[[dict[str, Any]], Awaitable[bytes]] | None = None,
+    policy=None,
+    verifiers=None,
+    on_event=None,
     tls: bytes | None = None,
     attestation_cache_ttl: float = 3600,
 ) -> list[dict[str, Any]]:
     """Use an authenticated client rooted at the service origin, without retries.
 
-    verify_quote must authenticate the selected quote, enforce the caller's TEE
+    An optional verify_quote override must authenticate the selected quote, enforce the caller's TEE
     policy and return its report data. Supply the expected SPKI digest for TLS
     binding. Return one JSON result or the ordered SSE events after verification.
     """
@@ -99,7 +285,9 @@ async def pq_request(
         or path not in E2EE_V4_SUPPORTED_ENDPOINTS
     ):
         raise ValueError('Unsupported v4 request')
-    model = payload['model']
+    model = payload.get('model')
+    if not isinstance(model, str) or not model:
+        raise PQError('binding_failed')
     stream = payload.get('stream', False)
     if not isinstance(stream, bool) or (
         'stream' in payload and path not in _STREAM_ENDPOINTS
@@ -108,11 +296,15 @@ async def pq_request(
     raw = _compact(payload)
     scope = (str(client.base_url), model, algorithm, tls)
     started = time.monotonic()
-    cached = _cache.get(client)
+    cache = _cache.setdefault(client, {})
+    cache_key = (*scope, verify_quote is not None)
+    cached = cache.get(cache_key)
     entry = cached
     if (
         entry is None
         or entry.scope != scope
+        or entry.policy is not policy
+        or entry.verifiers is not verifiers
         or not started - entry.started < attestation_cache_ttl
     ):
         nonce = os.urandom(32)
@@ -131,32 +323,31 @@ async def pq_request(
         )
         entry = _Evidence(scope, started, nonce, response.raise_for_status().content)
 
-    evidence = json.loads(entry.body)
-    report = evidence.get('model_attestations', [evidence])[0]
-    if (report['signing_algo'], report['key_mode'], report['model_name']) != (
-        algorithm,
-        'ephemeral',
-        model,
-    ):
-        raise ValueError('Unexpected attestation profile')
-    encryption = _decode(report['encryption_public_key'])
-    signing = _decode(report['signing_public_key'])
+    if entry.verified is None or verify_quote is not None:
+        encryption, signing, pin = await _select(entry, verify_quote, policy, verifiers)
+        if attestation_cache_ttl > 0 and entry is not cached:
+            if len(cache) >= 32:
+                cache.pop(next(iter(cache)))
+            entry = _Evidence(
+                scope,
+                started,
+                entry.nonce,
+                entry.body,
+                None if verify_quote else (encryption, signing, pin),
+                policy,
+                verifiers,
+            )
+            cache[cache_key] = entry
+    else:
+        encryption, signing, pin = entry.verified
+    if tls is not None:
+        from .pinned_tls import requires_pin
+
+        if not requires_pin(client, tls):
+            raise PQError(
+                'binding_failed', 'Use create_pinned_tls_client with this SPKI digest'
+            )
     address = sha512(signing).hexdigest()
-    if report['signing_address'] != address:
-        raise ValueError('Unexpected signing address')
-    pin = verify_pq_model_binding(
-        algorithm=algorithm,
-        model=model,
-        encryption=encryption,
-        signing=signing,
-        nonce=entry.nonce,
-        tls=tls,
-        report_data=await verify_quote(report),
-    )
-
-    if attestation_cache_ttl > 0 and entry is not cached:
-        _cache[client] = entry
-
     bundle = bytes.fromhex(pin)
     request_id = os.urandom(16)
     frame = encode_e2ee_v4_request_frame(int(time.time()), request_id, raw)
@@ -177,7 +368,8 @@ async def pq_request(
     if path in _STREAM_ENDPOINTS:
         envelope['stream'] = stream
     body = _compact(envelope)
-    result = await client.post(
+    request = client.build_request(
+        'POST',
         path,
         content=body,
         headers={
@@ -188,18 +380,17 @@ async def pq_request(
             'X-Model-Pub-Key': pin,
             'X-Signing-Algo': algorithm,
         },
-        follow_redirects=False,
     )
-    if not result.is_success:
-        _cache.pop(client, None)
-    wire = result.raise_for_status().content
     salt = None
 
     def open_frame(outer: dict[str, Any], kind: int, seq: int) -> dict[str, Any]:
         nonlocal salt
-        field = {1: 'encrypted_response', 2: 'encrypted_event', 3: 'encrypted_end'}[
-            kind
-        ]
+        field = {
+            1: 'encrypted_response',
+            2: 'encrypted_event',
+            3: 'encrypted_end',
+            4: 'encrypted_abort',
+        }[kind]
         _validate_v4_outer_envelope(outer, frozenset([field]), is_sse=stream)
         blob = _decode(outer[field])
         if (
@@ -230,31 +421,98 @@ async def pq_request(
             raise TypeError('Invalid v4 result')
         return value
 
-    if stream:
-        records = take_complete_sse_records(wire.decode('utf-8-sig'), eof=True)
-        data = [d for r in records.records if (d := get_sse_record_data(r.value))]
-        if records.pending or len(data) < 3 or data[-1] != '[DONE]':
-            raise ValueError('Incomplete v4 stream')
-        values = [
-            open_frame(_strict_json_loads(d), 2, i) for i, d in enumerate(data[:-2])
-        ]
-        end = open_frame(_strict_json_loads(data[-2]), 3, len(values))
-        if type(end.get('chunk_count')) is not int or end != {
-            'chunk_count': len(values)
-        }:
-            raise ValueError('Unexpected v4 stream length')
-    else:
-        values = [open_frame(_strict_json_loads(wire.decode()), 1, 0)]
+    digest = sha512()
+    values = []
+    ended = done = False
+    pending = ''
+    decoder = codecs.getincrementaldecoder('utf-8-sig')()
+    result = await client.send(request, stream=True, follow_redirects=False)
+    try:
+        if not result.is_success:
+            stale = False
+            if result.status_code == 409:
+                await result.aread()
+                try:
+                    error = result.json()
+                    stale = error.get('error', error).get('code') == 'stale_model_key'
+                except (ValueError, AttributeError):
+                    pass
+            if stale and cache.get(cache_key) is entry:
+                cache.pop(cache_key, None)
+            raise PQError(
+                'stale_model_key' if stale else 'replica_error',
+                status=result.status_code,
+            )
+        size = 0
+        async for chunk in result.aiter_bytes():
+            size += len(chunk)
+            if size > 64 * 1024 * 1024:
+                raise PQError('response_too_large')
+            digest.update(chunk)
+            pending += decoder.decode(chunk)
+            if not stream:
+                continue
+            records = take_complete_sse_records(pending)
+            pending = records.pending
+            for record in records.records:
+                data = get_sse_record_data(record.value)
+                if data is None:
+                    continue
+                if done:
+                    raise PQError('invalid_stream')
+                if ended and data == '[DONE]':
+                    done = True
+                    continue
+                if ended:
+                    raise PQError('invalid_stream')
+                outer = _strict_json_loads(data)
+                if not isinstance(outer, dict):
+                    raise PQError('invalid_stream')
+                if 'encrypted_abort' in outer or 'encrypted_end' in outer:
+                    abort = 'encrypted_abort' in outer
+                    end = open_frame(outer, 4 if abort else 3, len(values))
+                    if (
+                        type(end.get('chunk_count')) is not int
+                        or end['chunk_count'] != len(values)
+                        or len(end) != 1 + int(abort)
+                    ):
+                        raise PQError('invalid_stream')
+                    if abort:
+                        if not isinstance(end.get('error'), dict):
+                            raise PQError('invalid_stream')
+                        raise PQError('stream_aborted')
+                    ended = True
+                    continue
+                event = open_frame(outer, 2, len(values))
+                values.append(event)
+                if on_event:
+                    await maybe_await(on_event(deepcopy(event)))
+        pending += decoder.decode(b'', final=True)
+        if stream:
+            if not done or pending or not values:
+                raise PQError('invalid_stream')
+        else:
+            values = [open_frame(_strict_json_loads(pending), 1, 0)]
+    except (InvalidTag, ValueError, TypeError, KeyError) as exc:
+        if isinstance(exc, PQError):
+            raise
+        raise PQError('invalid_response') from exc
+    finally:
+        await result.aclose()
 
-    lookup = values[0]['id']
-    if not re.fullmatch(r'[a-zA-Z0-9_-]+', lookup):
-        raise ValueError('Invalid receipt identifier')
-    response = await client.get(
-        f'/v1/signature/{lookup}',
-        params={'signing_algo': algorithm},
-        follow_redirects=False,
-    )
-    receipt = response.raise_for_status().json()
+    lookup = ''
+    for value in values:
+        identifier = value.get('id')
+        if identifier is None or isinstance(identifier, str) and not identifier.strip():
+            continue
+        if (
+            not isinstance(identifier, str)
+            or identifier in ('.', '..')
+            or not re.fullmatch(r'[a-zA-Z0-9_.:-]{1,255}', identifier)
+            or (lookup and identifier != lookup)
+        ):
+            raise PQError('invalid_response')
+        lookup = identifier
     expected = _compact(
         [
             'nearai-e2ee-receipt-v1',
@@ -267,17 +525,17 @@ async def pq_request(
             stream,
             'success',
             sha512(body).hexdigest(),
-            sha512(wire).hexdigest(),
+            digest.hexdigest(),
         ]
     )
-    if (receipt['signing_algo'], receipt['signing_address'], receipt['text']) != (
-        algorithm,
-        address,
-        expected.decode(),
-    ):
-        raise ValueError('Invalid v4 receipt')
-    key_type = (
-        mldsa.MLDSA65PublicKey if algorithm == 'ml-dsa-65' else mldsa.MLDSA87PublicKey
-    )
-    key_type.from_public_bytes(signing).verify(_decode(receipt['signature']), expected)
+    record = {
+        'id': lookup,
+        'algorithm': algorithm,
+        'address': address,
+        'text': expected.decode(),
+        'public_key': signing.hex(),
+    }
+    if not lookup or result.headers.get('x-receipt-status') == 'unavailable':
+        raise PQError('receipt_unavailable', values=values, record=record)
+    await _lookup(client, record, values)
     return values

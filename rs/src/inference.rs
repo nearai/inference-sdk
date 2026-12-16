@@ -240,6 +240,7 @@ struct CapturedResponse {
 }
 #[derive(Default)]
 struct State {
+    pq_clients: HashMap<(String, &'static str), Arc<pq_v4::Client>>,
     sessions: HashMap<String, (Instant, Arc<Session>)>,
     pending: HashMap<String, PendingSession>,
     responses: HashMap<String, Arc<Record>>,
@@ -384,6 +385,60 @@ impl InferenceClient {
             }),
         })
     }
+    /// Run a PQ v4 request with the client's configured model verification policy.
+    /// Event callbacks are provisional until the receipt has been authenticated.
+    pub async fn pq_request(
+        &self,
+        path: &str,
+        payload: &Value,
+        profile: pq_v4::Profile,
+        on_event: impl FnMut(&Value),
+    ) -> Result<Vec<Value>, InferenceError> {
+        let options = &self.inner.options;
+        if self.inner.direct || options.ohttp {
+            return Err(
+                protocol("input.invalid", "PQ requires a non-OHTTP inference client").into(),
+            );
+        }
+        let model = payload["model"]
+            .as_str()
+            .ok_or_else(|| protocol("input.invalid", "missing model"))?;
+        let client = {
+            let mut state = self.inner.state.lock().await;
+            let key = (model.to_owned(), profile.name());
+            if let Some(client) = state.pq_clients.get(&key) {
+                client.clone()
+            } else {
+                let mut client = pq_v4::Client::new(
+                    options
+                        .base_url
+                        .parse()
+                        .map_err(|_| protocol("input.invalid", "invalid base URL"))?,
+                    options.api_key.clone().unwrap_or_default(),
+                    profile,
+                )?;
+                client.attestation_cache_ttl = options.attestation_cache_ttl;
+                client.headers = options.headers.clone();
+                let client = Arc::new(client);
+                if state.pq_clients.len() >= 32 {
+                    state.pq_clients.clear();
+                }
+                state.pq_clients.insert(key, client.clone());
+                client
+            }
+        };
+        client
+            .exchange(
+                path,
+                payload,
+                None,
+                |report| pq_v4::authenticate(report, model, options),
+                on_event,
+                true,
+            )
+            .await
+    }
+
     /// Return a client with this retry limit, sharing verified sessions and receipts.
     pub fn with_max_retries(&self, count: u32) -> Self {
         Self {

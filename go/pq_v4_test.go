@@ -71,6 +71,7 @@ func TestPQClientStopsAtUnboundQuote(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{
 			"model_name":            r.URL.Query().Get("model"),
+			"request_nonce":         r.URL.Query().Get("nonce"),
 			"signing_algo":          "ml-dsa-87",
 			"key_mode":              "ephemeral",
 			"signing_address":       pqDigest(signing),
@@ -138,6 +139,62 @@ func TestPQGatewayReceipt(t *testing.T) {
 		wrongKind := bytes.Replace(c.Receipt, []byte("\"gateway\""), []byte("\"provider_tee\""), 1)
 		if key.VerifyReceipt("id", res, req, c.Receipt) == nil || key.VerifyReceipt("id", req, res, wrongKind) == nil {
 			t.Fatal("accepted a mismatched gateway receipt")
+		}
+	}
+}
+
+func TestPQReceiptUnavailable(t *testing.T) {
+	for _, tc := range []struct {
+		input    string
+		expected bool
+	}{
+		{`{"error_code":"unavailable","message":"pending"}`, true},
+		{`{"error_code":"unavailable","message":"pending","text":"invalid"}`, false},
+		{`{"status":"unavailable","signature":"invalid"}`, false},
+	} {
+		if unavailableReceipt([]byte(tc.input)) != tc.expected {
+			t.Fatal(tc.input)
+		}
+	}
+}
+
+func TestPQInterop(t *testing.T) {
+	data, err := os.ReadFile("../test-fixtures/pq-interop.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Algorithm string
+		PublicKey string `json:"signing_key"`
+		Receipt   json.RawMessage
+	}
+	if err = json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range cases {
+		var receipt struct {
+			Address string `json:"signing_address"`
+			Text    string
+		}
+		if err = json.Unmarshal(v.Receipt, &receipt); err != nil {
+			t.Fatal(err)
+		}
+		record := PQRecord{ID: "r.1", Algorithm: v.Algorithm, Address: receipt.Address, Text: receipt.Text, PublicKey: v.PublicKey}
+		if err = record.Verify(v.Receipt); err != nil {
+			t.Fatal(err)
+		}
+
+		var fields []any
+		if err = json.Unmarshal([]byte(receipt.Text), &fields); err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := pqJSON(fields)
+		if err != nil || string(encoded) != receipt.Text {
+			t.Fatal("noncanonical UTF-8 transcript")
+		}
+		record.Text += " "
+		if record.Verify(v.Receipt) == nil {
+			t.Fatal("accepted modified receipt")
 		}
 	}
 }

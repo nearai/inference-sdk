@@ -422,6 +422,17 @@ func (c *AttestationClient) FetchCompletionSignature(ctx context.Context, id str
 }
 
 func decodeAttestation(data []byte) (Attestation, error) {
+	a, e := decodeEvidence(data)
+	if e != nil {
+		return a, e
+	}
+	if _, e = signingBytes(a.Signer); e != nil {
+		return a, failure("api.invalid_response", e)
+	}
+	return a, nil
+}
+
+func decodeEvidence(data []byte) (Attestation, error) {
 	var a Attestation
 	var raw struct {
 		Nonce    string          `json:"request_nonce"`
@@ -473,9 +484,6 @@ func decodeAttestation(data []byte) (Attestation, error) {
 		InstanceID:                raw.Info.InstanceID,
 	}
 	if _, e := hexSize(a.Nonce, 32); e != nil {
-		return a, failure("api.invalid_response", e)
-	}
-	if _, e := signingBytes(a.Signer); e != nil {
 		return a, failure("api.invalid_response", e)
 	}
 	return a, nil

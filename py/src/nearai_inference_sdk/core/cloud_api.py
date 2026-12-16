@@ -457,7 +457,10 @@ def _decode_gateway_attestation_report(value: object) -> GatewayAttestation:
 
 
 def _map_model_attestation(
-    raw: CloudModelAttestationSchema | DirectModelAttestationSchema, label: str
+    raw: CloudModelAttestationSchema | DirectModelAttestationSchema,
+    label: str,
+    *,
+    signer: SigningIdentity | None = None,
 ) -> ModelAttestation:
     # Direct reports carry manager evidence only on the response envelope.
     manager = getattr(raw, 'compose_manager_attestation', None)
@@ -465,7 +468,7 @@ def _map_model_attestation(
         _api_hex_to_bytes(raw.signing_public_key, f'{label}.signing_public_key')
     return ModelAttestation(
         nonce=_validate_api_nonce(raw.request_nonce, f'{label}.request_nonce'),
-        signer=_api_signer(raw.signing_algo, raw.signing_address, label),
+        signer=signer or _api_signer(raw.signing_algo, raw.signing_address, label),
         intel_quote=raw.intel_quote,
         event_log=raw.event_log,
         app_compose=raw.info.tcb_info.app_compose,
@@ -494,10 +497,11 @@ def _map_gateway_attestation(
     label: str,
     *,
     ohttp_attestation: OhttpAttestation | None = None,
+    signer: SigningIdentity | None = None,
 ) -> GatewayAttestation:
     return GatewayAttestation(
         nonce=_validate_api_nonce(raw.request_nonce, f'{label}.request_nonce'),
-        signer=_api_signer(raw.signing_algo, raw.signing_address, label),
+        signer=signer or _api_signer(raw.signing_algo, raw.signing_address, label),
         intel_quote=raw.intel_quote,
         event_log=raw.event_log,
         app_compose=raw.info.tcb_info.app_compose,

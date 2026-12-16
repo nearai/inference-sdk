@@ -2,6 +2,7 @@ package nearai
 
 import (
 	"bytes"
+	"context"
 	"crypto/mldsa"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -77,7 +78,7 @@ func (k *PQGatewayKey) VerifyReceipt(id string, request, response []byte, receip
 	}
 
 	req, res := sha256.Sum256(request), sha256.Sum256(response)
-	expected, err := json.Marshal([]string{"nearai-gateway-receipt-v1", k.algorithm, k.address, id, hex.EncodeToString(req[:]), hex.EncodeToString(res[:])})
+	expected, err := pqJSON([]string{"nearai-gateway-receipt-v1", k.algorithm, k.address, id, hex.EncodeToString(req[:]), hex.EncodeToString(res[:])})
 	if err != nil || string(expected) != r.Text {
 		return errPQ
 	}
@@ -86,4 +87,31 @@ func (k *PQGatewayKey) VerifyReceipt(id string, request, response []byte, receip
 		return errPQ
 	}
 	return nil
+}
+
+// VerifyPQGatewayAttestation applies the configured quote and deployment policy before binding the key.
+func VerifyPQGatewayAttestation(ctx context.Context, algorithm string, report json.RawMessage, nonce, tls []byte, o VerificationOptions) (*PQGatewayKey, error) {
+	a, err := decodeEvidence(report)
+	if err != nil {
+		return nil, err
+	}
+	q, err := verifyQuote(ctx, a.IntelQuote, o)
+	if err != nil {
+		return nil, err
+	}
+	if !sameHex(a.ReportedQuoteData, hex.EncodeToString(q.ReportData)) {
+		return nil, errPQ
+	}
+	key, err := VerifyPQGatewayBinding(algorithm, report, nonce, tls, q.ReportData)
+	if err != nil {
+		return nil, err
+	}
+	d, err := verifyDstackDeployment(a, q)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = runDeploymentVerifier(ctx, d, o.DeploymentVerifier); err != nil {
+		return nil, err
+	}
+	return key, nil
 }

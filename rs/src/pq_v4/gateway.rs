@@ -10,6 +10,42 @@ pub struct GatewayKey {
 }
 
 impl Profile {
+    /// Authenticate Gateway evidence and deployment before returning the receipt key.
+    pub async fn verify_gateway_attestation(
+        self,
+        report: &Value,
+        nonce: &[u8; 32],
+        tls: Option<&[u8; 32]>,
+        options: &crate::GatewayVerificationOptions,
+    ) -> Result<GatewayKey, VerificationError> {
+        let evidence: super::client::QuoteEvidence =
+            serde_json::from_value(report.clone()).map_err(|_| invalid())?;
+        let quote = crate::attestation::verify_tdx_quote_policy(
+            &evidence.intel_quote,
+            options.policy.as_ref(),
+            options.tdx_quote.as_deref(),
+        )
+        .await?;
+        let advertised = evidence.report_data.as_deref().ok_or_else(invalid)?;
+        crate::bindings::verify_advertised_report_data(Some(advertised), &quote.report_data)?;
+        let key = self.verify_gateway_binding(report, nonce, tls, &quote.report_data)?;
+        let app_compose = evidence.info.tcb_info.app_compose;
+        crate::bindings::verify_app_compose_mrconfigid_binding(&app_compose, &quote.mr_config_id)?;
+        let runtime_measurements =
+            crate::event_log::verify_and_replay_rtmr3(&evidence.event_log, &quote.rt_mr3)?;
+        let deployment = crate::MeasuredDeployment {
+            app_compose,
+            runtime_measurements,
+            compose_manager: None,
+        };
+        crate::deployment_verifier::run_deployment_verifier(
+            &deployment,
+            options.deployment.as_deref(),
+        )
+        .await?;
+        Ok(key)
+    }
+
     /// Supply the selected gateway_attestation and report data extracted by
     /// a trusted quote verifier, never a digest copied from the JSON response.
     pub fn verify_gateway_binding(

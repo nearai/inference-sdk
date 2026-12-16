@@ -168,7 +168,7 @@ pub(crate) async fn verify_model_with_binding(
     })
 }
 
-async fn verify_gpu_evidence(
+pub(crate) async fn verify_gpu_evidence(
     payload: Option<&str>,
     nonce: &str,
     requirement: GpuEvidenceRequirement,

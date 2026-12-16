@@ -44,6 +44,7 @@ type pendingResponse struct {
 // InferenceClient provides verified Gateway inference. Close it when finished.
 // Call VerifyResponse after consuming the result or stream to verify its receipt.
 type InferenceClient struct {
+	pqClients sync.Map
 	*inferenceClient
 	Chat      ChatService
 	Responses ResponsesService
@@ -306,18 +307,7 @@ func (c *inferenceClient) createSession(ctx context.Context, model string) (*ses
 		transport = http.DefaultTransport
 	}
 	s.transport = transport
-	opts := o.ModelVerification
-	original := opts.DeploymentVerifier
-	if o.DeploymentPolicy != nil {
-		opts.DeploymentVerifier = func(ctx context.Context, d MeasuredDeployment) error {
-			if original != nil {
-				if e := original(ctx, d); e != nil {
-					return e
-				}
-			}
-			return o.DeploymentPolicy(ctx, model, d)
-		}
-	}
+	opts := o.modelOptions(model)
 	configureOHTTP := func(attestation *OHTTPAttestation, signer SigningIdentity) error {
 		if !o.OHTTP {
 			return nil
@@ -925,4 +915,20 @@ func isEphemeralReplicaUnavailable(body []byte) bool {
 		} `json:"error"`
 	}
 	return json.Unmarshal(body, &parsed) == nil && parsed.Error.Code == "ephemeral_replica_unavailable"
+}
+
+func (o InferenceOptions) modelOptions(model string) VerificationOptions {
+	opts := o.ModelVerification
+	original := opts.DeploymentVerifier
+	if o.DeploymentPolicy != nil {
+		opts.DeploymentVerifier = func(ctx context.Context, d MeasuredDeployment) error {
+			if original != nil {
+				if e := original(ctx, d); e != nil {
+					return e
+				}
+			}
+			return o.DeploymentPolicy(ctx, model, d)
+		}
+	}
+	return opts
 }

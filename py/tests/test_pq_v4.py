@@ -52,6 +52,7 @@ async def test_pq_rejects_an_unbound_quote_before_inference():
             json={
                 'signing_algo': case['algorithm'],
                 'model_name': case['model'],
+                'request_nonce': request.url.params['nonce'],
                 'key_mode': 'ephemeral',
                 'signing_address': sha512(signing).hexdigest(),
                 'signing_public_key': signing.hex(),
@@ -100,3 +101,161 @@ def test_gateway_receipt(case):
         key.verify_receipt(
             'id', b'\1', b'\2', receipt | {'signature_kind': 'provider_tee'}
         )
+
+
+@pytest.mark.parametrize(
+    'case', json.loads(CASES.with_name('pq-interop.json').read_text())
+)
+def test_cross_language_transcript(case):
+    from hashlib import sha3_256, shake_256
+
+    from cryptography.hazmat.primitives.asymmetric import mlkem, x25519
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    from nearai_inference_sdk import PQError, verify_pq_receipt
+    from nearai_inference_sdk.core.pq_request import _XWing
+
+    def raw(key):
+        return bytes.fromhex(case[key])
+
+    expanded = shake_256(raw('xwing_seed')).digest(96)
+    pq = mlkem.MLKEM768PrivateKey.from_seed_bytes(expanded[:64])
+    x = x25519.X25519PrivateKey.from_private_bytes(expanded[64:])
+    public = pq.public_key().public_bytes_raw() + x.public_key().public_bytes_raw()
+    assert public == raw('public_key')
+
+    def decap(enc):
+        peer = x25519.X25519PublicKey.from_public_bytes(enc[1088:])
+        return sha3_256(
+            pq.decapsulate(enc[:1088])
+            + x.exchange(peer)
+            + enc[1088:]
+            + public[1184:]
+            + b'\\.//^\\'
+        ).digest()
+
+    assert decap(raw('enc')) == raw('secret')
+    secret, enc = _XWing.encap(public, None, None)
+    assert secret == decap(enc)
+
+    for frame in case['frames']:
+        iv = (int.from_bytes(raw('nonce'), 'big') ^ frame['seq']).to_bytes(12, 'big')
+        assert iv.hex() == frame['nonce']
+        assert (
+            AESGCM(raw('key'))
+            .decrypt(
+                iv, bytes.fromhex(frame['ciphertext']), bytes.fromhex(frame['aad'])
+            )
+            .hex()
+            == frame['frame']
+        )
+
+    receipt = case['receipt']
+    text = json.loads(receipt['text'])
+    assert text[-2:] == [
+        sha512(case[key].encode()).hexdigest() for key in ['request', 'response']
+    ]
+    record = {
+        'algorithm': case['algorithm'],
+        'text': receipt['text'],
+        'address': receipt['signing_address'],
+        'public_key': case['signing_key'],
+    }
+    verify_pq_receipt(record, receipt)
+    with pytest.raises(PQError, match='invalid_receipt'):
+        verify_pq_receipt(record, {**receipt, 'signature_kind': 'gateway'})
+
+
+@pytest.mark.asyncio
+async def test_lookup_retries_only_transient_errors_and_keeps_output():
+    from nearai_inference_sdk import PQError, verify_pq_receipt
+    from nearai_inference_sdk.core.pq_request import _lookup
+
+    case = json.loads(CASES.with_name('pq-interop.json').read_text())[0]
+    receipt = case['receipt']
+    record = {
+        'id': 'r.1',
+        'algorithm': case['algorithm'],
+        'text': receipt['text'],
+        'address': receipt['signing_address'],
+        'public_key': case['signing_key'],
+    }
+    statuses = iter([503, 404, 200, 503, 503, 503])
+
+    async def respond(request):
+        assert request.method == 'GET' and request.url.path == '/v1/signature/r.1'
+        status = next(statuses)
+        if status == 503:
+            return httpx.Response(
+                200, json={'error_code': 'unavailable', 'message': 'pending'}
+            )
+        return httpx.Response(status, json=receipt)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(respond), base_url='https://example.test'
+    ) as client:
+        await _lookup(client, record, [])
+        with pytest.raises(PQError, match='receipt_unavailable') as caught:
+            await _lookup(client, record, [{'id': 'r.1'}])
+
+    assert caught.value.values == [{'id': 'r.1'}]
+    verify_pq_receipt(json.loads(json.dumps(caught.value.record)), receipt)
+
+
+@pytest.mark.asyncio
+async def test_builtin_quote_policy_and_gateway_binding():
+    from nearai_inference_sdk import (
+        ModelAttestationPolicy,
+        ModelAttestationVerifiers,
+        VerificationError,
+        verify_pq_gateway_attestation,
+    )
+    from nearai_inference_sdk.core.pq_request import _authenticate
+
+    from .support.attestation import (
+        APP_COMPOSE,
+        create_model_attestation,
+        create_model_quote,
+    )
+
+    case = json.loads(CASES.with_name('pq-gateway.json').read_text())[0]
+    report = {
+        **case['report'],
+        'intel_quote': 'aa',
+        'report_data': case['report_data'],
+        'event_log': create_model_attestation().event_log,
+        'info': {'tcb_info': {'app_compose': APP_COMPOSE}},
+    }
+    data = bytes.fromhex(case['report_data'])
+    calls = []
+    verifiers = ModelAttestationVerifiers(
+        tdx_quote=lambda _: create_model_quote(report_data=data),
+        deployment=lambda deployment: calls.append(deployment.app_compose),
+    )
+    params = {
+        'report': report,
+        'algorithm': case['algorithm'],
+        'nonce': bytes.fromhex(case['nonce']),
+        'tls': bytes.fromhex(case['tls']) if case['tls'] else None,
+    }
+
+    await verify_pq_gateway_attestation(**params, verifiers=verifiers)
+    assert await _authenticate(report, case['nonce'], None, verifiers) == data
+    assert calls == [APP_COMPOSE, APP_COMPOSE]
+
+    debug = ModelAttestationVerifiers(
+        tdx_quote=lambda _: create_model_quote(report_data=data, debug_enabled=True)
+    )
+    with pytest.raises(VerificationError):
+        await verify_pq_gateway_attestation(**params, verifiers=debug)
+    with pytest.raises(VerificationError):
+        await _authenticate(report, case['nonce'], None, debug)
+    with pytest.raises(VerificationError):
+        await _authenticate(
+            report,
+            case['nonce'],
+            ModelAttestationPolicy(gpu_evidence='required'),
+            verifiers,
+        )
+    with pytest.raises(VerificationError):
+        await _authenticate({**report, 'event_log': []}, case['nonce'], None, verifiers)

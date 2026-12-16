@@ -16,11 +16,13 @@ struct Evidence {
     started: Instant,
     nonce: [u8; 32],
     report: Value,
+    verified: Option<super::ModelKeys>,
 }
 
 /// Authenticated HTTP client for the receipt-verified v4 profiles.
 pub struct Client {
     http: reqwest::Client,
+    pub(crate) headers: reqwest::header::HeaderMap,
     base: reqwest::Url,
     api_key: String,
     profile: Profile,
@@ -43,6 +45,7 @@ impl Client {
 
         Ok(Self {
             http,
+            headers: Default::default(),
             base,
             api_key,
             profile,
@@ -54,10 +57,10 @@ impl Client {
     async fn send(
         &self,
         request: reqwest::Request,
+        http: &reqwest::Client,
         resource: ApiResource,
     ) -> Result<reqwest::Response, InferenceError> {
-        let response = self
-            .http
+        let response = http
             .execute(request)
             .await
             .map_err(|_| ApiError::Transport {
@@ -66,6 +69,19 @@ impl Client {
             })?;
 
         if !response.status().is_success() {
+            if response.status().as_u16() == 409 && matches!(resource, ApiResource::Completion) {
+                let bytes = bounded(response, resource, 65536).await?;
+                if serde_json::from_slice::<Value>(&bytes)
+                    .is_ok_and(|v| v["error"]["code"] == "stale_model_key")
+                {
+                    return Err(ApiError::StaleModelKey.into());
+                }
+                return Err(ApiError::HttpStatus {
+                    resource,
+                    status: 409,
+                }
+                .into());
+            }
             return Err(ApiError::HttpStatus {
                 resource,
                 status: response.status().as_u16(),
@@ -77,6 +93,7 @@ impl Client {
 
     async fn get(
         &self,
+        http: &reqwest::Client,
         path: &str,
         query: &[(&str, &str)],
         resource: ApiResource,
@@ -84,16 +101,15 @@ impl Client {
         let request = self
             .http
             .get(self.base.join(path).map_err(|_| invalid())?)
+            .headers(self.headers.clone())
             .bearer_auth(&self.api_key)
             .query(query)
             .build()
             .map_err(|_| invalid())?;
 
-        self.send(request, resource)
-            .await?
-            .json()
-            .await
-            .map_err(|_| ApiError::InvalidJson { resource }.into())
+        let response = self.send(request, http, resource).await?;
+        let body = bounded(response, resource, 8 << 20).await?;
+        serde_json::from_slice(&body).map_err(|_| ApiError::InvalidJson { resource }.into())
     }
 
     /// Return a single JSON result or ordered SSE events after verifying the receipt.
@@ -107,7 +123,41 @@ impl Client {
         verify_quote: F,
     ) -> Result<Vec<Value>, InferenceError>
     where
-        F: FnOnce(Value) -> Fut,
+        F: Fn(Value) -> Fut,
+        Fut: Future<Output = Result<[u8; 64], VerificationError>>,
+    {
+        self.request_with_events(path, payload, tls, verify_quote, |_| {})
+            .await
+    }
+
+    /// Events remain provisional until this call succeeds.
+    pub async fn request_with_events<F, Fut>(
+        &self,
+        path: &str,
+        payload: &Value,
+        tls: Option<&[u8; 32]>,
+        verify_quote: F,
+        on_event: impl FnMut(&Value),
+    ) -> Result<Vec<Value>, InferenceError>
+    where
+        F: Fn(Value) -> Fut,
+        Fut: Future<Output = Result<[u8; 64], VerificationError>>,
+    {
+        self.exchange(path, payload, tls, verify_quote, on_event, false)
+            .await
+    }
+
+    pub(crate) async fn exchange<F, Fut>(
+        &self,
+        path: &str,
+        payload: &Value,
+        tls: Option<&[u8; 32]>,
+        verify_quote: F,
+        mut on_event: impl FnMut(&Value),
+        builtin: bool,
+    ) -> Result<Vec<Value>, InferenceError>
+    where
+        F: Fn(Value) -> Fut,
         Fut: Future<Output = Result<[u8; 64], VerificationError>>,
     {
         if crate::e2ee::v4::resolve_endpoint_path(path)? != path {
@@ -128,7 +178,7 @@ impl Client {
             .cloned();
 
         let fresh = cached.is_none();
-        let entry = if let Some(entry) = cached {
+        let mut entry = if let Some(entry) = cached {
             entry
         } else {
             let started = Instant::now();
@@ -147,60 +197,105 @@ impl Client {
 
             let evidence = self
                 .get(
+                    &self.http,
                     "/v1/attestation/report",
                     &query,
                     ApiResource::ModelAttestation,
                 )
                 .await?;
 
-            let report = match evidence.get("model_attestations") {
-                Some(reports) => reports.get(0).ok_or_else(invalid)?,
-                None => &evidence,
-            };
-
             Evidence {
                 model: model.to_owned(),
                 tls: tls.copied(),
                 started,
                 nonce,
-                report: report.clone(),
+                report: evidence,
+                verified: None,
             }
         };
-
-        let report = &entry.report;
-        if report["signing_algo"] != algorithm
-            || report["key_mode"] != "ephemeral"
-            || report["model_name"] != model
-        {
-            return Err(invalid().into());
-        }
-
-        let encryption = decode(report, "encryption_public_key")?;
-        let signing = decode(report, "signing_public_key")?;
-        if report["signing_address"] != hex::encode(Sha512::digest(&signing)) {
-            return Err(invalid().into());
-        }
-        let data = verify_quote(report.clone()).await?;
-        let keys =
-            self.profile
-                .verify_binding(model, &encryption, &signing, &entry.nonce, tls, &data)?;
-
+        let keys = if let Some(keys) = entry.verified.as_ref().filter(|_| builtin) {
+            keys.clone()
+        } else {
+            if let Some(all) = entry.report.get("all_attestations") {
+                let mut serving = entry.report.clone();
+                let object = serving.as_object_mut().ok_or_else(invalid)?;
+                for field in [
+                    "all_attestations",
+                    "compose_manager_attestation",
+                    "ohttp_key_config",
+                    "ohttp_attestation",
+                ] {
+                    object.remove(field);
+                }
+                if !all.as_array().is_some_and(|items| items.contains(&serving)) {
+                    return Err(invalid().into());
+                }
+            }
+            let candidates = match entry.report.get("model_attestations") {
+                Some(items) => items.as_array().ok_or_else(invalid)?.as_slice(),
+                None => std::slice::from_ref(&entry.report),
+            };
+            let mut selected = Err(invalid());
+            for report in candidates {
+                if report["signing_algo"] != algorithm
+                    || report["model_name"] != model
+                    || report["key_mode"] != "ephemeral"
+                    || report["request_nonce"] != hex::encode(entry.nonce)
+                {
+                    continue;
+                }
+                selected = async {
+                    let encryption = decode(report, "encryption_public_key")?;
+                    let signing = decode(report, "signing_public_key")?;
+                    if report["signing_address"] != hex::encode(Sha512::digest(&signing)) {
+                        return Err(invalid());
+                    }
+                    let data = verify_quote(report.clone()).await?;
+                    self.profile.verify_binding(
+                        model,
+                        &encryption,
+                        &signing,
+                        &entry.nonce,
+                        tls,
+                        &data,
+                    )
+                }
+                .await;
+                if selected.is_ok() {
+                    break;
+                }
+            }
+            selected?
+        };
+        let nonce = entry.nonce;
         if fresh && !self.attestation_cache_ttl.is_zero() {
+            if builtin {
+                entry.verified = Some(keys.clone());
+            }
             *self.evidence.lock().map_err(|_| invalid())? = Some(entry);
         }
-
+        let pinned = tls
+            .map(|pin| crate::create_pinned_tls_client(&[hex::encode(pin)]))
+            .transpose()?;
+        let http = pinned.as_ref().unwrap_or(&self.http);
         let request = self
             .http
             .post(self.base.join(path).map_err(|_| invalid())?)
+            .headers(self.headers.clone())
             .bearer_auth(&self.api_key)
             .json(payload)
             .build()
             .map_err(|_| invalid())?;
         let (request, pending) = keys.prepare(request)?;
-        let mut response = match self.send(request, ApiResource::Completion).await {
+        let mut response = match self.send(request, http, ApiResource::Completion).await {
             Ok(response) => response,
             Err(error) => {
-                self.evidence.lock().map_err(|_| invalid())?.take();
+                if matches!(error, InferenceError::Api(ApiError::StaleModelKey)) {
+                    self.evidence
+                        .lock()
+                        .map_err(|_| invalid())?
+                        .take_if(|e| e.nonce == nonce);
+                }
                 return Err(error);
             }
         };
@@ -210,50 +305,214 @@ impl Client {
             reason: ApiTransportReason::ResponseBody,
         };
 
+        let unavailable = response
+            .headers()
+            .get("x-receipt-status")
+            .is_some_and(|v| v == "unavailable");
         let (values, check) = if payload["stream"] == true {
             let mut stream = pending.into_stream()?;
             let mut events = Vec::new();
+            let mut size = 0;
             while let Some(chunk) = response.chunk().await.map_err(read_error)? {
-                events.extend(stream.push(&chunk)?);
+                size += chunk.len();
+                if size > 64 << 20 {
+                    return Err(ApiError::BodyTooLarge {
+                        resource: ApiResource::Completion,
+                    }
+                    .into());
+                }
+                for value in stream.push(&chunk)? {
+                    on_event(&value);
+                    events.push(value);
+                }
             }
             (events, stream.finish()?)
         } else {
-            let bytes = response.bytes().await.map_err(read_error)?;
+            let bytes = bounded(response, ApiResource::Completion, 64 << 20).await?;
             let (value, check) = pending.open_json(&bytes)?;
             (vec![value], check)
         };
 
-        let id = values
-            .first()
-            .and_then(|first| first["id"].as_str())
-            .filter(|id| {
-                !id.is_empty()
-                    && id
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-            })
-            .ok_or_else(invalid)?;
-        let receipt = self
-            .get(
-                &format!("/v1/signature/{id}"),
-                &[("signing_algo", algorithm)],
-                ApiResource::CompletionSignature,
-            )
-            .await?;
-
-        check.verify(
-            receipt["signing_algo"].as_str().ok_or_else(invalid)?,
-            receipt["signing_address"].as_str().ok_or_else(invalid)?,
-            receipt["text"].as_str().ok_or_else(invalid)?,
-            &decode(&receipt, "signature")?,
-        )?;
-        Ok(values)
+        let mut id = "";
+        for value in &values {
+            if value["id"].is_null() {
+                continue;
+            }
+            let next = value["id"].as_str().ok_or_else(invalid)?;
+            if next.trim().is_empty() {
+                continue;
+            }
+            if matches!(next, "." | "..")
+                || next.len() > 255
+                || (!id.is_empty() && next != id)
+                || !next
+                    .bytes()
+                    .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'-' | b'_' | b'.' | b':'))
+            {
+                return Err(invalid().into());
+            }
+            id = next;
+        }
+        if !unavailable && !id.is_empty() {
+            for attempt in 0..3 {
+                if attempt > 0 {
+                    tokio::time::sleep(Duration::from_millis(50 * attempt)).await;
+                }
+                let receipt = match self
+                    .get(
+                        http,
+                        &format!("/v1/signature/{id}"),
+                        &[("signing_algo", algorithm)],
+                        ApiResource::CompletionSignature,
+                    )
+                    .await
+                {
+                    Err(e) if e.retryable() => continue,
+                    Err(InferenceError::Api(ApiError::HttpStatus { .. })) => break,
+                    Err(e) => return Err(e),
+                    Ok(v)
+                        if (v["status"] == "unavailable"
+                            || (v["error_code"].is_string() && v["message"].is_string()))
+                            && [
+                                "signature",
+                                "signature_kind",
+                                "text",
+                                "signing_address",
+                                "signing_algo",
+                            ]
+                            .iter()
+                            .all(|key| v.get(key).is_none()) =>
+                    {
+                        continue
+                    }
+                    Ok(v) => v,
+                };
+                if receipt
+                    .get("signature_kind")
+                    .is_some_and(|v| v != "provider_tee")
+                    || check
+                        .verify(
+                            receipt["signing_algo"].as_str().unwrap_or_default(),
+                            receipt["signing_address"].as_str().unwrap_or_default(),
+                            receipt["text"].as_str().unwrap_or_default(),
+                            &decode(&receipt, "signature").unwrap_or_default(),
+                        )
+                        .is_err()
+                {
+                    return Err(crate::errors::protocol(
+                        "e2ee.invalid_receipt",
+                        "model receipt did not match the transcript",
+                    )
+                    .into());
+                }
+                return Ok(values);
+            }
+        }
+        Err(ApiError::PQReceiptUnavailable {
+            record: Box::new(check.record(id.into())),
+            values,
+        }
+        .into())
     }
+}
+
+async fn bounded(
+    mut response: reqwest::Response,
+    resource: ApiResource,
+    max: usize,
+) -> Result<Vec<u8>, InferenceError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| ApiError::Transport {
+        resource,
+        reason: ApiTransportReason::ResponseBody,
+    })? {
+        if bytes.len() + chunk.len() > max {
+            return Err(ApiError::BodyTooLarge { resource }.into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 fn decode(value: &Value, field: &str) -> Result<Vec<u8>, VerificationError> {
     let text = value[field].as_str().ok_or_else(invalid)?;
     hex::decode(text).map_err(|_| invalid())
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct QuoteEvidence {
+    pub(super) intel_quote: String,
+    pub(super) request_nonce: String,
+    pub(super) event_log: crate::AttestationEventLog,
+    pub(super) info: crate::cloud_api::WireInfo,
+    pub(super) report_data: Option<String>,
+    pub(super) compose_manager_attestation: Option<crate::ComposeManagerAttestation>,
+    pub(super) nvidia_payload: Option<String>,
+}
+
+pub(crate) async fn authenticate(
+    value: Value,
+    model: &str,
+    options: &crate::InferenceClientOptions,
+) -> Result<[u8; 64], VerificationError> {
+    use crate::{
+        AttestationPolicy, DeploymentVerifier, GpuEvidenceRequirement, MeasuredDeployment,
+    };
+    let evidence: QuoteEvidence = serde_json::from_value(value).map_err(|_| invalid())?;
+    let o = &options.model_verification;
+    let policy = o.policy.as_ref().map(|policy| AttestationPolicy {
+        accepted_tcb_statuses: policy.accepted_tcb_statuses.clone(),
+    });
+    let quote = crate::attestation::verify_tdx_quote_policy(
+        &evidence.intel_quote,
+        policy.as_ref(),
+        o.tdx_quote.as_deref(),
+    )
+    .await?;
+    crate::bindings::verify_advertised_report_data(
+        evidence.report_data.as_deref(),
+        &quote.report_data,
+    )?;
+    let app_compose = evidence.info.tcb_info.app_compose;
+    crate::bindings::verify_app_compose_mrconfigid_binding(&app_compose, &quote.mr_config_id)?;
+    let runtime_measurements =
+        crate::event_log::verify_and_replay_rtmr3(&evidence.event_log, &quote.rt_mr3)?;
+    let compose_manager = if let Some(manager) = evidence.compose_manager_attestation {
+        Some(
+            crate::compose_manager::verify_compose_manager_attestation(
+                &manager,
+                &app_compose,
+                &evidence.request_nonce,
+                policy.as_ref(),
+                o.tdx_quote.as_deref(),
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    crate::inference::PolicyVerifier {
+        model,
+        original: o.deployment.as_deref(),
+        policy: options.deployment_policy.as_deref(),
+    }
+    .verify(&MeasuredDeployment {
+        app_compose,
+        runtime_measurements,
+        compose_manager,
+    })
+    .await?;
+    crate::model::verify_gpu_evidence(
+        evidence.nvidia_payload.as_deref(),
+        &evidence.request_nonce,
+        o.policy
+            .as_ref()
+            .map(|policy| policy.gpu_evidence)
+            .unwrap_or(GpuEvidenceRequirement::IfPresent),
+        o.gpu_evidence.as_deref(),
+    )
+    .await?;
+    quote.report_data.try_into().map_err(|_| invalid())
 }
 
 #[cfg(test)]

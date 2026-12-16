@@ -9,16 +9,29 @@ import {
 import { ml_dsa65, ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 import { KEM_MLKEM768_X25519 } from '@panva/hpke-noble';
 import { AEAD_AES_256_GCM, CipherSuite, KDF_HKDF_SHA256 } from 'hpke';
+import * as v from 'valibot';
+import {
+  CloudApiUnavailableSignatureResponseSchema,
+  PQReportSchema,
+} from '../schemas';
 import type { E2eeV4EndpointPath } from '../types/e2ee';
 import type { SecureChatJsonObject } from '../types/inference-client';
-import { VerificationError } from '../utils/errors';
+import type {
+  ModelAttestationPolicy,
+  ModelAttestationVerifiers,
+} from '../types/verification';
+import { serializeAttestation } from '../utils/direct-attestation';
+import { createGpuEvidenceVerifier } from '../utils/nvidia';
 import { getSseRecordData, takeCompleteSseRecords } from '../utils/sse';
+import { verifyAdvertisedReportData } from './attestation-common';
+import { verifyGpuEvidence, verifyMeasuredModel } from './attestation-model';
+import { verifyTdxQuote } from './dstack-attestation';
 import {
   decodeE2eeV4ResponseFrame,
-  encodeE2eeV4RequestFrame,
   E2EE_V4_REQUEST_DOMAIN,
   E2EE_V4_RESPONSE_DOMAIN,
   E2EE_V4_SUPPORTED_ENDPOINTS,
+  encodeE2eeV4RequestFrame,
   validateV4OuterEnvelope,
 } from './e2ee-v4';
 import { type PQModelBinding, verifyPQModelBinding } from './pq-v4';
@@ -30,28 +43,187 @@ export type PQRequestOptions = {
   tls?: Uint8Array;
   /** Reuse this options object for cached evidence. Zero disables caching. */
   attestationCacheTtlMs?: number;
-  /** Authenticate the quote, enforce TEE policy, and return its report data. */
-  verifyQuote: (report: SecureChatJsonObject) => Promise<Uint8Array>;
+  policy?: ModelAttestationPolicy;
+  verifiers?: ModelAttestationVerifiers;
+  onEvent?: (event: SecureChatJsonObject) => void | Promise<void>;
+  headers?: Headers;
+  /** Override the built-in verifier and return authenticated report data. */
+  verifyQuote?: (
+    report: SecureChatJsonObject,
+    challenge: Uint8Array,
+  ) => Promise<Uint8Array>;
   fetch?: typeof globalThis.fetch;
   signal?: AbortSignal;
 };
 
-// Cache only evidence. Reapply the caller's current policy on every use.
-const evidenceCache = new WeakMap<
-  PQRequestOptions,
-  {
-    scope: string;
-    started: number;
-    challenge: Uint8Array;
-    evidence: string;
+type Selected = { pin: string; signing: Uint8Array; encryption: Uint8Array };
+type Entry = {
+  started: number;
+  challenge: Uint8Array;
+  evidence: string;
+  verified?: Selected;
+  policy?: ModelAttestationPolicy;
+  verifiers?: ModelAttestationVerifiers;
+};
+const evidenceCache = new WeakMap<object, Map<string, Entry>>();
+export type PQRecord = {
+  id: string;
+  algorithm: PQModelBinding['algorithm'];
+  address: string;
+  publicKey: string;
+  text: string;
+};
+export class PQError extends Error {
+  constructor(
+    readonly code:
+      | 'binding_failed'
+      | 'stale_model_key'
+      | 'replica_error'
+      | 'stream_aborted'
+      | 'invalid_response'
+      | 'receipt_unavailable'
+      | 'invalid_receipt',
+    readonly status?: number,
+    readonly record?: PQRecord,
+    readonly values?: SecureChatJsonObject[],
+    cause?: unknown,
+  ) {
+    super(cause instanceof Error ? cause.message : code, { cause });
   }
->();
+}
 
 function invalid(): never {
-  throw new VerificationError({
-    code: 'e2ee.decryption_failed',
-    details: { field: 'pq_v4' },
+  throw new PQError('invalid_response');
+}
+
+async function authenticate(
+  report: SecureChatJsonObject,
+  nonce: string,
+  options: PQRequestOptions,
+) {
+  const raw = v.parse(PQReportSchema, report);
+  const { policy, verifiers } = options;
+  const quote = await verifyTdxQuote({
+    intelQuote: raw.intel_quote,
+    policy,
+    verifier: verifiers?.tdxQuote,
   });
+  verifyAdvertisedReportData(raw.report_data, quote.reportData);
+  const manager = raw.compose_manager_attestation;
+  const attestation = {
+    appCompose: raw.info.tcb_info.app_compose,
+    eventLog: raw.event_log,
+    composeManagerAttestation: manager && {
+      actions: manager.actions,
+      actionsHash: manager.actions_hash,
+      nonce: manager.nonce,
+      intelQuote: manager.quote,
+      eventLog: manager.event_log,
+      reportedQuoteData: manager.report_data,
+    },
+  };
+  await verifyMeasuredModel({
+    attestation,
+    verifiedQuote: { attestation, quote },
+    nonce,
+    policy,
+    deploymentVerifier: verifiers?.deployment,
+    tdxQuoteVerifier: verifiers?.tdxQuote,
+  });
+  await verifyGpuEvidence({
+    payload: raw.nvidia_payload,
+    nonce,
+    requirement: policy?.gpuEvidence ?? 'if-present',
+    verifier: verifiers?.gpuEvidence ?? createGpuEvidenceVerifier(),
+  });
+  return quote.reportData;
+}
+
+async function select(
+  entry: Entry,
+  model: string,
+  options: PQRequestOptions,
+  tls?: Uint8Array,
+): Promise<Selected> {
+  const { algorithm, verifyQuote } = options;
+  const evidence = object(JSON.parse(entry.evidence));
+  const reports = evidence.model_attestations ?? [evidence];
+  if ('all_attestations' in evidence) {
+    const serving = { ...evidence };
+    for (const field of [
+      'all_attestations',
+      'compose_manager_attestation',
+      'ohttp_key_config',
+      'ohttp_attestation',
+    ])
+      Reflect.deleteProperty(serving, field);
+    const identity = serializeAttestation(serving);
+    if (
+      !Array.isArray(evidence.all_attestations) ||
+      !evidence.all_attestations.some(
+        (v) => serializeAttestation(v) === identity,
+      )
+    )
+      throw new PQError('binding_failed');
+  }
+  if (!Array.isArray(reports)) throw new PQError('binding_failed');
+  let failure: unknown;
+  for (const candidate of reports) {
+    try {
+      const report = object(candidate);
+      const challenge = entry.challenge;
+      if (
+        report.signing_algo !== algorithm ||
+        report.model_name !== model ||
+        report.key_mode !== 'ephemeral' ||
+        report.request_nonce !== bytesToHex(challenge)
+      )
+        continue;
+      const encryption = decode(report.encryption_public_key);
+      const signing = decode(report.signing_public_key);
+      if (report.signing_address !== digest(signing)) continue;
+      const reportData = verifyQuote
+        ? await verifyQuote(structuredClone(report), challenge.slice())
+        : await authenticate(report, bytesToHex(challenge), options);
+      const pin = verifyPQModelBinding({
+        model,
+        algorithm,
+        signing,
+        encryption,
+        nonce: challenge,
+        tls,
+        reportData,
+      });
+      return { pin, signing, encryption };
+    } catch (error) {
+      failure = error;
+    }
+  }
+  throw new PQError('binding_failed', undefined, undefined, undefined, failure);
+}
+
+export function verifyPQReceipt(
+  record: PQRecord,
+  receipt: SecureChatJsonObject,
+) {
+  const { algorithm, address, publicKey, text } = record;
+  try {
+    const signing = decode(publicKey);
+    const signer = algorithm === 'ml-dsa-65' ? ml_dsa65 : ml_dsa87;
+    if (
+      receipt.signing_algo === algorithm &&
+      receipt.signing_address === address &&
+      digest(signing) === address &&
+      (receipt.signature_kind === undefined ||
+        receipt.signature_kind === 'provider_tee') &&
+      receipt.text === text &&
+      signer.verify(decode(receipt.signature), utf8ToBytes(text), signing)
+    )
+      return;
+  } catch {
+    throw new PQError('invalid_receipt');
+  }
+  throw new PQError('invalid_receipt');
 }
 
 function object(value: unknown): SecureChatJsonObject {
@@ -74,6 +246,7 @@ export async function pqRequest(
   options: PQRequestOptions,
   path: E2eeV4EndpointPath,
   payload: SecureChatJsonObject,
+  owner: object = options,
 ): Promise<SecureChatJsonObject[]> {
   const { algorithm, apiKey, baseUrl, verifyQuote, signal } = options;
   const transport = options.fetch ?? globalThis.fetch.bind(globalThis);
@@ -93,8 +266,11 @@ export async function pqRequest(
     return invalid();
 
   const send = async (route: string, init: RequestInit = {}) => {
-    const headers = new Headers(init.headers);
-    headers.set('Authorization', `Bearer ${apiKey}`);
+    const headers = new Headers(options.headers);
+    new Headers(init.headers).forEach((v, k) => {
+      headers.set(k, v);
+    });
+    if (apiKey) headers.set('Authorization', `Bearer ${apiKey}`);
     const response = await transport(new URL(route, baseUrl), {
       ...init,
       headers,
@@ -102,12 +278,24 @@ export async function pqRequest(
       redirect: 'error',
     });
     if (!response.ok) {
-      if (init.method === 'POST') evidenceCache.delete(options);
-      throw new Error(`PQ request failed with status ${response.status}`);
+      const stale =
+        init.method === 'POST' &&
+        response.status === 409 &&
+        (await response.json().catch(() => null))?.error?.code ===
+          'stale_model_key';
+      if (stale && cache.get(scope) === entry) cache.delete(scope);
+      await response.body?.cancel().catch(() => {});
+      throw new PQError(
+        stale ? 'stale_model_key' : 'replica_error',
+        response.status,
+      );
     }
     return response;
   };
   const tls = options.tls?.slice();
+  if (tls && !options.fetch) throw new PQError('binding_failed');
+  const cache = evidenceCache.get(owner) ?? new Map<string, Entry>();
+  evidenceCache.set(owner, cache);
   const scope = JSON.stringify([
     baseUrl,
     model,
@@ -116,9 +304,14 @@ export async function pqRequest(
   ]);
   const ttl = options.attestationCacheTtlMs ?? 3_600_000;
   const started = performance.now();
-  const cached = evidenceCache.get(options);
+  const cached = cache.get(scope);
   let entry = cached;
-  if (!entry || entry.scope !== scope || !(started - entry.started < ttl)) {
+  if (
+    !entry ||
+    entry.policy !== options.policy ||
+    entry.verifiers !== options.verifiers ||
+    !(started - entry.started < ttl)
+  ) {
     const challenge = globalThis.crypto.getRandomValues(new Uint8Array(32));
     const query = new URLSearchParams({
       model,
@@ -130,39 +323,25 @@ export async function pqRequest(
     const evidence = await (
       await send(`/v1/attestation/report?${query}`)
     ).text();
-    entry = { scope, started, challenge, evidence };
+    entry = {
+      started,
+      challenge,
+      evidence,
+      policy: options.policy,
+      verifiers: options.verifiers,
+    };
   }
 
-  const { challenge } = entry;
-  const evidence = object(JSON.parse(entry.evidence));
-  const report =
-    evidence.model_attestations === undefined
-      ? evidence
-      : Array.isArray(evidence.model_attestations)
-        ? object(evidence.model_attestations[0])
-        : invalid();
-  if (
-    report.signing_algo !== algorithm ||
-    report.model_name !== model ||
-    report.key_mode !== 'ephemeral'
-  )
-    return invalid();
-  const encryption = decode(report.encryption_public_key);
-  const signing = decode(report.signing_public_key);
+  const keys =
+    (!verifyQuote && entry.verified) ||
+    (await select(entry, model, options, tls));
+  if (!verifyQuote) entry.verified = keys;
+  if (ttl > 0 && entry !== cached) {
+    if (cache.size >= 32) cache.delete(cache.keys().next().value ?? '');
+    cache.set(scope, entry);
+  }
+  const { pin, signing, encryption } = keys;
   const address = digest(signing);
-  if (report.signing_address !== address) return invalid();
-  const pin = verifyPQModelBinding({
-    model,
-    algorithm,
-    signing,
-    encryption,
-    nonce: challenge,
-    tls,
-    reportData: await verifyQuote(report),
-  });
-
-  if (ttl > 0 && entry !== cached) evidenceCache.set(options, entry);
-
   const bundle = hexToBytes(pin);
   const id = globalThis.crypto.getRandomValues(new Uint8Array(16));
   const flag = Uint8Array.of(Number(stream));
@@ -208,16 +387,17 @@ export async function pqRequest(
       'X-No-Aliasing': 'true',
     },
   });
-  const wire = new Uint8Array(await result.arrayBuffer());
+  const wire = sha512.create();
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let salt: Uint8Array | undefined;
-  const open = async (raw: string, kind: 1 | 2 | 3, seq: number) => {
+  const open = async (raw: string, kind: 1 | 2 | 3 | 4, seq: number) => {
     const outer = object(JSON.parse(raw));
     const field = [
       '',
       'encrypted_response',
       'encrypted_event',
       'encrypted_end',
+      'encrypted_abort',
     ][kind];
     validateV4OuterEnvelope(outer, [field], stream);
     const blob = decode(outer[field]);
@@ -261,33 +441,84 @@ export async function pqRequest(
   };
 
   const values: SecureChatJsonObject[] = [];
-  if (stream) {
-    const { records, pending } = takeCompleteSseRecords(
-      decoder.decode(wire),
-      true,
+  const reader = result.body?.getReader();
+  if (!reader) return invalid();
+  let pending = '',
+    ended = false,
+    done = false,
+    size = 0;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      size += chunk.value.length;
+      if (size > 64 * 1024 * 1024) return invalid();
+      wire.update(chunk.value);
+      pending += decoder.decode(chunk.value, { stream: true });
+      if (!stream) continue;
+      const split = takeCompleteSseRecords(pending);
+      pending = split.pending;
+      for (const record of split.records) {
+        const data = getSseRecordData(record.value);
+        if (!data) continue;
+        if (done) return invalid();
+        if (ended) {
+          if (data !== '[DONE]') return invalid();
+          done = true;
+          continue;
+        }
+        const outer = object(JSON.parse(data));
+        const abort = 'encrypted_abort' in outer;
+        if (abort || 'encrypted_end' in outer) {
+          const end = await open(data, abort ? 4 : 3, values.length);
+          if (
+            end.chunk_count !== values.length ||
+            Object.keys(end).length !== 1 + Number(abort)
+          )
+            return invalid();
+          if (abort) {
+            object(end.error);
+            throw new PQError('stream_aborted');
+          }
+          ended = true;
+        } else {
+          const event = await open(data, 2, values.length);
+          values.push(event);
+          await options.onEvent?.(structuredClone(event));
+        }
+      }
+    }
+    pending += decoder.decode();
+    if (stream) {
+      if (pending || !done || !values.length) return invalid();
+    } else values.push(await open(pending, 1, 0));
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    if (error instanceof PQError || signal?.aborted) throw error;
+    throw new PQError(
+      'invalid_response',
+      undefined,
+      undefined,
+      undefined,
+      error,
     );
-    const data = records
-      .map((record) => getSseRecordData(record.value))
-      .filter(Boolean);
-    if (pending || data.length < 3 || data.pop() !== '[DONE]') return invalid();
-    const terminal = data.pop();
-    if (!terminal) return invalid();
-    for (const event of data) values.push(await open(event, 2, values.length));
-    const end = await open(terminal, 3, values.length);
-    if (end.chunk_count !== values.length || Object.keys(end).length !== 1)
-      return invalid();
-  } else {
-    values.push(await open(decoder.decode(wire), 1, 0));
+  } finally {
+    reader.releaseLock();
   }
-
-  const lookup = values[0].id;
-  if (typeof lookup !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(lookup))
-    return invalid();
-  const receipt = object(
-    await (
-      await send(`/v1/signature/${lookup}?signing_algo=${algorithm}`)
-    ).json(),
-  );
+  let lookup = '';
+  for (const value of values) {
+    const cur = value.id;
+    if (cur == null || (typeof cur === 'string' && !cur.trim())) continue;
+    if (
+      typeof cur !== 'string' ||
+      !/^[-a-zA-Z0-9_.:]{1,255}$/.test(cur) ||
+      cur === '.' ||
+      cur === '..' ||
+      (lookup && lookup !== cur)
+    )
+      return invalid();
+    lookup = cur;
+  }
   const text = JSON.stringify([
     'nearai-e2ee-receipt-v1',
     algorithm,
@@ -299,15 +530,49 @@ export async function pqRequest(
     stream,
     'success',
     digest(utf8ToBytes(body)),
-    digest(wire),
+    bytesToHex(wire.digest()),
   ]);
-  const signer = algorithm === 'ml-dsa-65' ? ml_dsa65 : ml_dsa87;
-  if (
-    receipt.signing_algo !== algorithm ||
-    receipt.signing_address !== address ||
-    receipt.text !== text ||
-    !signer.verify(decode(receipt.signature), utf8ToBytes(text), signing)
-  )
-    return invalid();
-  return values;
+  const record = {
+    id: lookup,
+    algorithm,
+    address,
+    publicKey: bytesToHex(signing),
+    text,
+  };
+  if (lookup && result.headers.get('x-receipt-status') !== 'unavailable') {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt)
+        await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
+      let response: Response;
+      try {
+        response = await send(
+          `/v1/signature/${lookup}?signing_algo=${algorithm}`,
+        );
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (
+          error instanceof PQError &&
+          ![404, 408, 429, 500, 502, 503, 504].includes(error.status ?? 0)
+        )
+          break;
+        continue;
+      }
+      const receipt = await response.json().catch(() => null);
+      if (
+        v.is(CloudApiUnavailableSignatureResponseSchema, receipt) ||
+        (receipt?.status === 'unavailable' &&
+          [
+            'signature',
+            'text',
+            'signing_address',
+            'signing_algo',
+            'signature_kind',
+          ].every((key) => !(key in receipt)))
+      )
+        continue;
+      verifyPQReceipt(record, receipt);
+      return values;
+    }
+  }
+  throw new PQError('receipt_unavailable', undefined, record, values);
 }

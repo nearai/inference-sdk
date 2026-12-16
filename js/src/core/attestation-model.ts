@@ -169,26 +169,14 @@ export async function verifyModelDeployment({
   policy,
   tdxQuoteVerifier,
 }: VerifyModelDeploymentParams): Promise<VerifiedModelDeployment> {
-  const composeManager =
-    attestation.composeManagerAttestation === undefined
-      ? undefined
-      : await verifyComposeManagerAttestation({
-          attestation: attestation.composeManagerAttestation,
-          appCompose: attestation.appCompose,
-          nonce,
-          policy,
-          tdxQuoteVerifier,
-        });
-  const baseDeployment = await verifyDstackDeployment(verifiedQuote);
-  const deployment =
-    composeManager === undefined
-      ? baseDeployment
-      : { ...baseDeployment, composeManager };
-  const deploymentProvenance = await runDeploymentVerifier(
-    deployment,
+  const { deployment, deploymentProvenance } = await verifyMeasuredModel({
+    attestation,
+    verifiedQuote,
+    nonce,
+    policy,
+    tdxQuoteVerifier,
     deploymentVerifier,
-  );
-
+  });
   const signingPublicKey = verifySigningPublicKey({
     attestation,
     signingAlgo: verifiedQuote.signer.signingAlgo,
@@ -293,7 +281,7 @@ type VerifyGpuEvidenceParams = {
   verifier: GpuEvidenceVerifier;
 };
 
-async function verifyGpuEvidence(
+export async function verifyGpuEvidence(
   input: VerifyGpuEvidenceParams,
 ): Promise<GpuEvidenceStatus> {
   if (input.payload === undefined) {
@@ -325,4 +313,41 @@ async function verifyGpuEvidence(
     );
   }
   return 'verified';
+}
+
+export async function verifyMeasuredModel({
+  attestation,
+  verifiedQuote,
+  deploymentVerifier,
+  nonce,
+  policy,
+  tdxQuoteVerifier,
+}: Omit<VerifyModelDeploymentParams, 'attestation' | 'verifiedQuote'> & {
+  attestation: Pick<
+    ModelAttestation,
+    'appCompose' | 'composeManagerAttestation'
+  >;
+  verifiedQuote: Parameters<typeof verifyDstackDeployment>[0];
+}) {
+  const composeManager =
+    attestation.composeManagerAttestation === undefined
+      ? undefined
+      : await verifyComposeManagerAttestation({
+          attestation: attestation.composeManagerAttestation,
+          appCompose: attestation.appCompose,
+          nonce,
+          policy,
+          tdxQuoteVerifier,
+        });
+  const baseDeployment = await verifyDstackDeployment(verifiedQuote);
+  const deployment =
+    composeManager === undefined
+      ? baseDeployment
+      : { ...baseDeployment, composeManager };
+  const deploymentProvenance = await runDeploymentVerifier(
+    deployment,
+    deploymentVerifier,
+  );
+
+  return { deployment, deploymentProvenance };
 }

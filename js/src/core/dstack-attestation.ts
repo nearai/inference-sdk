@@ -1,12 +1,12 @@
+import { decodeTdxQuoteVerifierOutput } from '../boundaries/quote-verifier';
 import type { AttestationEvidence } from '../types/attestation-common';
 import type {
   AttestationPolicy,
   MeasuredDeployment,
-  TdxQuoteVerifier,
   TcbStatus,
+  TdxQuoteVerifier,
   VerifiedTdxQuote,
 } from '../types/verification';
-import { decodeTdxQuoteVerifierOutput } from '../boundaries/quote-verifier';
 import { requireByteLength } from '../utils/common';
 import { VerificationError, wrapVerificationError } from '../utils/errors';
 import { verifyDcapQuote } from '../utils/intel';
@@ -102,9 +102,10 @@ export async function verifyTdxQuote({
 }
 
 /** Verify the compose binding and replay dstack runtime measurements. */
-export async function verifyDstackDeployment(
-  verifiedQuote: VerifiedDstackQuote,
-): Promise<MeasuredDeployment> {
+export async function verifyDstackDeployment(verifiedQuote: {
+  attestation: Pick<AttestationEvidence, 'appCompose' | 'eventLog'>;
+  quote: VerifiedTdxQuote;
+}): Promise<MeasuredDeployment> {
   const { attestation, quote } = verifiedQuote;
   const runtimeMeasurements = await verifyAndReplayRtmr3(
     attestation.eventLog,

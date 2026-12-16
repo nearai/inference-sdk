@@ -1029,6 +1029,40 @@ class InferenceClient(
             raise verification_failure('e2ee.model_public_key_required')
         return session
 
+    async def pq_request(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        algorithm: str,
+        tls: bytes | None = None,
+        on_event=None,
+        verify_quote=None,
+    ):
+        """Use v4 with explicit ML-DSA signing and the configured model policy."""
+        from .pq_request import pq_request
+
+        if self._ohttp or self._chat_client.is_closed:
+            raise ValueError('PQ requests require an open client without OHTTP')
+        key = ('pq', tls.hex() if tls is not None else '')
+        if key not in self._http_clients:
+            client = self._create_gateway_client(tls.hex() if tls is not None else None)
+            client.base_url = httpx.URL(self.base_url).copy_with(path='/')
+            client.headers.update(self._headers)
+            self._http_clients[key] = client
+        return await pq_request(
+            self._http_clients[key],
+            path,
+            payload,
+            algorithm=algorithm,
+            tls=tls,
+            verify_quote=verify_quote,
+            on_event=on_event,
+            policy=self._model_options.policy,
+            verifiers=self._get_model_verifiers(payload.get('model', '')),
+            attestation_cache_ttl=self._attestation_ttl,
+        )
+
     async def _verify_gateway(
         self, fetched: FetchedGatewayAttestation
     ) -> tuple[VerifiedGatewayAttestation, bytes | None]:

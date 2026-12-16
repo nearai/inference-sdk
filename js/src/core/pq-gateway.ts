@@ -7,7 +7,16 @@ import {
   utf8ToBytes,
 } from '@noble/hashes/utils';
 import { ml_dsa65, ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
+import * as v from 'valibot';
+import { PQReportSchema } from '../schemas';
+import type {
+  AttestationPolicy,
+  AttestationVerifiers,
+} from '../types/verification';
 import { VerificationError } from '../utils/errors';
+import { verifyAdvertisedReportData } from './attestation-common';
+import { runDeploymentVerifier } from './deployment-verifier';
+import { verifyDstackDeployment, verifyTdxQuote } from './dstack-attestation';
 import type { PQModelBinding } from './pq-v4';
 
 export type PQGatewayBinding = Pick<
@@ -90,4 +99,34 @@ export function verifyPQGatewayBinding(input: PQGatewayBinding): PQGatewayKey {
         invalid();
     },
   };
+}
+
+/** Verify the full Gateway quote and deployment policy before using its receipt key. */
+export async function verifyPQGatewayAttestation(
+  input: Omit<PQGatewayBinding, 'reportData'> & {
+    policy?: AttestationPolicy;
+    verifiers?: AttestationVerifiers;
+  },
+): Promise<PQGatewayKey> {
+  const raw = v.parse(PQReportSchema, input.report);
+  if (!raw.report_data) return invalid();
+  const quote = await verifyTdxQuote({
+    intelQuote: raw.intel_quote,
+    policy: input.policy,
+    verifier: input.verifiers?.tdxQuote,
+  });
+  verifyAdvertisedReportData(raw.report_data, quote.reportData);
+  const key = verifyPQGatewayBinding({
+    ...input,
+    reportData: quote.reportData,
+  });
+  const deployment = await verifyDstackDeployment({
+    attestation: {
+      appCompose: raw.info.tcb_info.app_compose,
+      eventLog: raw.event_log,
+    },
+    quote,
+  });
+  await runDeploymentVerifier(deployment, input.verifiers?.deployment);
+  return key;
 }

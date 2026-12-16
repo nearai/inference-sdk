@@ -18,16 +18,19 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"regexp"
+	"strings"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
 
-// PQClient verifies the receipt before returning any decrypted results.
-// VerifyQuote must authenticate the selected report, check the TEE policy,
-// and return its authenticated report data. Use a transport without retries.
+// PQClient verifies the model quote and receipt. Set VerifyQuote only when
+// replacing the built-in attestation policy. Keep client options immutable.
 type PQClient struct {
+	headers http.Header
+	options InferenceOptions
 	// A nil TTL uses one hour. Zero disables caching.
 	AttestationCacheTTL *time.Duration
 	evidence            atomic.Pointer[pqEvidence]
@@ -40,14 +43,48 @@ type PQClient struct {
 }
 
 var errPQ = errors.New("invalid PQ v4 binding, response or receipt")
-var pqLookupID = regexp.MustCompile("^[A-Za-z0-9_-]+$")
+var pqLookupID = regexp.MustCompile("^[-A-Za-z0-9_.:]{1,255}$")
 
 func pqDigest(b []byte) string {
 	sum := sha512.Sum512(b)
 	return hex.EncodeToString(sum[:])
 }
 
-func (c *PQClient) send(ctx context.Context, path string, body []byte, pin string) ([]byte, error) {
+// PQError retains provisional output and verification material only on receipt loss.
+type PQError struct {
+	cause  error
+	Code   string
+	Status int
+	Record *PQRecord
+	Values []json.RawMessage
+}
+
+func (e *PQError) Unwrap() error { return e.cause }
+
+func (e *PQError) Error() string { return fmt.Sprintf("PQ %s (HTTP %d)", e.Code, e.Status) }
+
+type PQRecord struct {
+	ID, Algorithm, Address, PublicKey, Text string
+}
+
+// PQRequest delivers provisional events before terminal and receipt verification.
+func (c *InferenceClient) PQRequest(ctx context.Context, path string, raw json.RawMessage, algorithm string, onEvent func(json.RawMessage) error) ([]json.RawMessage, error) {
+	var input struct{ Model string }
+	if json.Unmarshal(raw, &input) != nil || input.Model == "" || c.options.OHTTP || algorithm != "ml-dsa-65" && algorithm != "ml-dsa-87" {
+		return nil, errPQ
+	}
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+	if closed {
+		return nil, errPQ
+	}
+	key := [2]string{algorithm, input.Model}
+	client, _ := c.pqClients.LoadOrStore(key, &PQClient{Algorithm: algorithm, AttestationCacheTTL: &c.attestationTTL, BaseURL: c.api.base.Scheme + "://" + c.api.base.Host, HTTP: c.api.http, headers: c.api.headers, options: c.options})
+	return client.(*PQClient).RequestWithEvents(ctx, path, raw, onEvent)
+}
+
+func (c *PQClient) send(ctx context.Context, path string, body []byte, pin string) (*http.Response, error) {
 	method := http.MethodGet
 	if body != nil {
 		method = http.MethodPost
@@ -56,7 +93,12 @@ func (c *PQClient) send(ctx context.Context, path string, body []byte, pin strin
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	if c.headers != nil {
+		req.Header = c.headers.Clone()
+	}
+	if c.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Encryption-Version", "4")
@@ -71,14 +113,39 @@ func (c *PQClient) send(ctx context.Context, path string, body []byte, pin strin
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("PQ request failed with status %d", resp.StatusCode)
+		defer resp.Body.Close()
+		code := "replica_error"
+		if body != nil && resp.StatusCode == 409 {
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
+			if isStaleModelKey(raw) {
+				code = "stale_model_key"
+			}
+		}
+		return nil, &PQError{Code: code, Status: resp.StatusCode}
 	}
-	return io.ReadAll(resp.Body)
+	return resp, nil
+}
+
+func (c *PQClient) get(ctx context.Context, url string) ([]byte, error) {
+	resp, err := c.send(ctx, url, nil, "")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	return pqRead(resp.Body, 8<<20)
+}
+
+func pqRead(r io.Reader, max int64) ([]byte, error) {
+	data, e := io.ReadAll(io.LimitReader(r, max+1))
+	if int64(len(data)) > max {
+		return nil, errPQ
+	}
+	return data, e
 }
 
 type pqExchange struct {
+	evidence    *pqEvidence
 	path, model string
 	stream      bool
 	id          [16]byte
@@ -88,6 +155,7 @@ type pqExchange struct {
 }
 
 type pqEvidence struct {
+	encryption, signing, pin    []byte
 	base, model, algorithm, tls string
 	started                     time.Time
 	nonce, body                 []byte
@@ -115,7 +183,7 @@ func (c *PQClient) attest(ctx context.Context, x *pqExchange) ([]byte, []byte, e
 			query.Set("include_tls_fingerprint", "true")
 		}
 
-		body, err := c.send(ctx, "/v1/attestation/report?"+query.Encode(), nil, "")
+		body, err := c.get(ctx, "/v1/attestation/report?"+query.Encode())
 		if err != nil {
 			return nil, nil, err
 		}
@@ -124,23 +192,91 @@ func (c *PQClient) attest(ctx context.Context, x *pqExchange) ([]byte, []byte, e
 			started: started, nonce: nonce, body: body,
 		}
 	}
-	// The policy callback receives a fresh copy of the evidence on each use.
-	report := bytes.Clone(entry.body)
-
+	x.evidence = entry
+	if c.VerifyQuote == nil && entry.pin != nil {
+		x.pin = entry.pin
+		return entry.encryption, entry.signing, nil
+	}
 	var wrapper struct {
 		Reports []json.RawMessage `json:"model_attestations"`
+		All     []json.RawMessage `json:"all_attestations"`
 	}
-	if json.Unmarshal(report, &wrapper) != nil {
+	if json.Unmarshal(entry.body, &wrapper) != nil {
 		return nil, nil, errPQ
 	}
-	if wrapper.Reports != nil {
-		if len(wrapper.Reports) == 0 {
+	candidates := wrapper.Reports
+	if wrapper.All != nil {
+		var report map[string]any
+		if json.Unmarshal(entry.body, &report) != nil {
 			return nil, nil, errPQ
 		}
-		report = wrapper.Reports[0]
+		for _, field := range []string{"all_attestations", "compose_manager_attestation", "ohttp_key_config", "ohttp_attestation"} {
+			delete(report, field)
+		}
+		found := false
+		for _, item := range wrapper.All {
+			var candidate map[string]any
+			if json.Unmarshal(item, &candidate) == nil && reflect.DeepEqual(report, candidate) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, nil, errPQ
+		}
 	}
+	if candidates == nil {
+		candidates = []json.RawMessage{entry.body}
+	}
+	var last error = errPQ
+	for _, report := range candidates {
+		encryption, signing, err := c.selectKeys(ctx, x, entry, report)
+		if err != nil {
+			last = err
+			continue
+		}
+		if ttl > 0 && entry != cached {
+			if c.VerifyQuote == nil {
+				entry.encryption, entry.signing, entry.pin = encryption, signing, x.pin
+			}
+			c.evidence.CompareAndSwap(cached, entry)
+		}
+		return encryption, signing, nil
+	}
+	return nil, nil, &PQError{Code: "binding_failed", cause: last}
+}
 
+func (c *PQClient) authenticate(ctx context.Context, report json.RawMessage, model, nonce string) ([]byte, error) {
+	if c.VerifyQuote != nil {
+		return c.VerifyQuote(ctx, bytes.Clone(report))
+	}
+	a, err := decodeEvidence(report)
+	if err != nil {
+		return nil, err
+	}
+	o := c.options.modelOptions(model)
+	q, err := verifyQuote(ctx, a.IntelQuote, o)
+	if err != nil {
+		return nil, err
+	}
+	if a.ReportedQuoteData != "" && !sameHex(a.ReportedQuoteData, hex.EncodeToString(q.ReportData)) {
+		return nil, errPQ
+	}
+	deployment, err := verifyDstackDeployment(a, q)
+	if err != nil {
+		return nil, err
+	}
+	v := VerifiedAttestation{Deployment: deployment, SigningPublicKey: a.SigningPublicKey}
+	_, err = verifyModelEvidence(ctx, a, ClientBinding{Nonce: nonce}, o, v, nil)
+	if err != nil {
+		return nil, err
+	}
+	return q.ReportData, nil
+}
+
+func (c *PQClient) selectKeys(ctx context.Context, x *pqExchange, entry *pqEvidence, report json.RawMessage) ([]byte, []byte, error) {
 	var keys struct {
+		Nonce      string `json:"request_nonce"`
 		Encryption string `json:"encryption_public_key"`
 		Signing    string `json:"signing_public_key"`
 		Address    string `json:"signing_address"`
@@ -148,7 +284,7 @@ func (c *PQClient) attest(ctx context.Context, x *pqExchange) ([]byte, []byte, e
 		Mode       string `json:"key_mode"`
 		Model      string `json:"model_name"`
 	}
-	if json.Unmarshal(report, &keys) != nil || keys.Profile != c.Algorithm || keys.Mode != "ephemeral" || keys.Model != x.model {
+	if json.Unmarshal(report, &keys) != nil || keys.Profile != c.Algorithm || keys.Mode != "ephemeral" || keys.Model != x.model || keys.Nonce != hex.EncodeToString(entry.nonce) {
 		return nil, nil, errPQ
 	}
 	encryption, err := hex.DecodeString(keys.Encryption)
@@ -159,16 +295,13 @@ func (c *PQClient) attest(ctx context.Context, x *pqExchange) ([]byte, []byte, e
 	if err != nil || pqDigest(signing) != keys.Address {
 		return nil, nil, errPQ
 	}
-	data, err := c.VerifyQuote(ctx, report)
+	data, err := c.authenticate(ctx, report, x.model, keys.Nonce)
 	if err != nil {
 		return nil, nil, err
 	}
 	pin, err := VerifyPQModelBinding(c.Algorithm, x.model, encryption, signing, entry.nonce, c.TLSFingerprint, data)
 	if err != nil {
 		return nil, nil, err
-	}
-	if ttl > 0 && entry != cached {
-		c.evidence.CompareAndSwap(cached, entry)
 	}
 	x.pin, err = hex.DecodeString(pin)
 	return encryption, signing, err
@@ -210,7 +343,7 @@ func (x *pqExchange) seal(raw, encryption []byte) ([]byte, error) {
 }
 
 func (x *pqExchange) open(raw []byte, kind byte, seq uint64) (json.RawMessage, error) {
-	field := []string{"", "encrypted_response", "encrypted_event", "encrypted_end"}[kind]
+	field := []string{"", "encrypted_response", "encrypted_event", "encrypted_end", "encrypted_abort"}[kind]
 
 	var outer map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -258,15 +391,19 @@ func (x *pqExchange) open(raw []byte, kind byte, seq uint64) (json.RawMessage, e
 	return value, nil
 }
 
-func (x *pqExchange) decode(wire []byte) ([]json.RawMessage, error) {
+func (x *pqExchange) decode(wire io.Reader, onEvent func(json.RawMessage) error) ([]json.RawMessage, error) {
 	if !x.stream {
-		value, err := x.open(wire, 1, 0)
+		data, err := pqRead(wire, 64<<20)
+		if err != nil {
+			return nil, err
+		}
+		value, err := x.open(data, 1, 0)
 		if err != nil {
 			return nil, err
 		}
 		return []json.RawMessage{value}, nil
 	}
-	reader := sseReader{reader: bufio.NewReader(bytes.NewReader(wire))}
+	reader := sseReader{reader: bufio.NewReader(wire)}
 
 	var events []json.RawMessage
 	ended, done := false, false
@@ -298,11 +435,22 @@ func (x *pqExchange) decode(wire []byte) ([]json.RawMessage, error) {
 			return nil, errPQ
 		}
 		seq := uint64(len(events))
+		if _, ok := envelope["encrypted_abort"]; ok {
+			terminal, e := x.open([]byte(data), 4, seq)
+			var abort struct {
+				Count *uint64 `json:"chunk_count"`
+				Error map[string]any
+			}
+			if e != nil || json.Unmarshal(terminal, &abort) != nil || abort.Count == nil || *abort.Count != seq || abort.Error == nil {
+				return nil, errPQ
+			}
+			return nil, &PQError{Code: "stream_aborted"}
+		}
 		if _, ok := envelope["encrypted_end"]; ok {
 			terminal, err := x.open([]byte(data), 3, seq)
 
-			var end map[string]uint64
-			if err != nil || json.Unmarshal(terminal, &end) != nil || len(end) != 1 || end["chunk_count"] != seq {
+			var end map[string]*uint64
+			if err != nil || json.Unmarshal(terminal, &end) != nil || len(end) != 1 || end["chunk_count"] == nil || *end["chunk_count"] != seq {
 				return nil, errPQ
 			}
 			ended = true
@@ -313,6 +461,11 @@ func (x *pqExchange) decode(wire []byte) ([]json.RawMessage, error) {
 			return nil, err
 		}
 		events = append(events, event)
+		if onEvent != nil {
+			if err := onEvent(bytes.Clone(event)); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if !done || len(events) == 0 {
 		return nil, errPQ
@@ -322,17 +475,22 @@ func (x *pqExchange) decode(wire []byte) ([]json.RawMessage, error) {
 
 // Request returns one JSON object or the ordered SSE events after verification.
 func (c *PQClient) Request(ctx context.Context, path string, raw json.RawMessage) ([]json.RawMessage, error) {
-	endpoint, err := resolveV4EndpointPath(path)
-	if err != nil || endpoint != path || c.HTTP == nil || c.VerifyQuote == nil || !utf8.Valid(raw) {
-		return nil, errPQ
-	}
-	params := mldsa.MLDSA65()
-	if c.Algorithm == "ml-dsa-87" {
-		params = mldsa.MLDSA87()
-	} else if c.Algorithm != "ml-dsa-65" {
-		return nil, errPQ
-	}
+	return c.RequestWithEvents(ctx, path, raw, nil)
+}
 
+// RequestWithEvents invokes onEvent after each authenticated event.
+func (c *PQClient) RequestWithEvents(ctx context.Context, path string, raw json.RawMessage, onEvent func(json.RawMessage) error) ([]json.RawMessage, error) {
+	endpoint, err := resolveV4EndpointPath(path)
+	if err != nil || endpoint != path || c.HTTP == nil || !utf8.Valid(raw) {
+		return nil, errPQ
+	}
+	if c.Algorithm != "ml-dsa-65" && c.Algorithm != "ml-dsa-87" {
+		return nil, errPQ
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || string(fields["stream"]) == "null" {
+		return nil, errPQ
+	}
 	var input struct {
 		Model  string `json:"model"`
 		Stream *bool  `json:"stream"`
@@ -346,60 +504,155 @@ func (c *PQClient) Request(ctx context.Context, path string, raw json.RawMessage
 	if err != nil {
 		return nil, err
 	}
-	public, err := mldsa.NewPublicKey(params, signing)
-	if err != nil {
-		return nil, err
+	owner := c
+	if c.TLSFingerprint != nil {
+		base, ok := c.HTTP.Transport.(*http.Transport)
+		if !strings.HasPrefix(c.BaseURL, "https://") || (!ok && c.HTTP.Transport != nil) {
+			return nil, errPQ
+		}
+		pinned, e := NewPinnedTransport(base, hex.EncodeToString(c.TLSFingerprint))
+		if e != nil {
+			return nil, e
+		}
+		defer pinned.CloseIdleConnections()
+		client := *c.HTTP
+		client.Transport = pinned
+		c = &PQClient{HTTP: &client, BaseURL: c.BaseURL, APIKey: c.APIKey, Algorithm: c.Algorithm, headers: c.headers}
 	}
 	body, err := x.seal(raw, encryption)
 	if err != nil {
 		return nil, err
 	}
 
-	wire, err := c.send(ctx, path, body, hex.EncodeToString(x.pin))
+	resp, err := c.send(ctx, path, body, hex.EncodeToString(x.pin))
 	if err != nil {
-		c.evidence.Store(nil)
+		var pq *PQError
+		if errors.As(err, &pq) && pq.Code == "stale_model_key" {
+			owner.evidence.CompareAndSwap(x.evidence, nil)
+		}
 		return nil, err
 	}
-	values, err := x.decode(wire)
-	if err != nil {
-		return nil, err
-	}
-
-	var first struct {
-		ID string `json:"id"`
-	}
-	if json.Unmarshal(values[0], &first) != nil || !pqLookupID.MatchString(first.ID) {
-		return nil, errPQ
-	}
-	response, err := c.send(ctx, "/v1/signature/"+first.ID+"?signing_algo="+c.Algorithm, nil, "")
+	defer resp.Body.Close()
+	hash := sha512.New()
+	limited := &io.LimitedReader{R: resp.Body, N: (64 << 20) + 1}
+	values, err := x.decode(io.TeeReader(limited, hash), onEvent)
 	if err != nil {
 		return nil, err
 	}
-
-	var receipt struct {
-		Algorithm string `json:"signing_algo"`
-		Address   string `json:"signing_address"`
-		Text      string `json:"text"`
-		Signature string `json:"signature"`
-	}
-	if json.Unmarshal(response, &receipt) != nil || receipt.Algorithm != c.Algorithm || receipt.Address != pqDigest(signing) {
+	if limited.N == 0 {
 		return nil, errPQ
 	}
-
-	expected := []any{"nearai-e2ee-receipt-v1", c.Algorithm, receipt.Address, hex.EncodeToString(x.pin[1:]), hex.EncodeToString(x.id[:]), path, x.model, x.stream, "success", pqDigest(body), pqDigest(wire)}
-
-	var fields []any
-	if json.Unmarshal([]byte(receipt.Text), &fields) != nil || len(fields) != len(expected) {
-		return nil, errPQ
-	}
-	for i, v := range expected {
-		if fields[i] != v {
+	var id string
+	for _, v := range values {
+		var event struct{ ID string }
+		if json.Unmarshal(v, &event) != nil {
 			return nil, errPQ
 		}
+		if strings.TrimSpace(event.ID) == "" {
+			continue
+		}
+		if !pqLookupID.MatchString(event.ID) || event.ID == "." || event.ID == ".." || id != "" && id != event.ID {
+			return nil, errPQ
+		}
+		id = event.ID
+	}
+	record := &PQRecord{ID: id, Algorithm: c.Algorithm, PublicKey: hex.EncodeToString(signing), Address: pqDigest(signing)}
+	text, err := pqJSON([]any{"nearai-e2ee-receipt-v1", c.Algorithm, record.Address, hex.EncodeToString(x.pin[1:]), hex.EncodeToString(x.id[:]), path, x.model, x.stream, "success", pqDigest(body), hex.EncodeToString(hash.Sum(nil))})
+	if err != nil {
+		return nil, err
+	}
+	record.Text = string(text)
+	if id != "" && resp.Header.Get("X-Receipt-Status") != "unavailable" {
+		for attempt := 0; attempt < 3; attempt++ {
+			if attempt > 0 {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(time.Duration(attempt) * 50 * time.Millisecond):
+				}
+			}
+			data, e := c.get(ctx, "/v1/signature/"+id+"?signing_algo="+c.Algorithm)
+			if e != nil {
+				var pq *PQError
+				if errors.As(e, &pq) && !transientReceiptStatus(pq.Status) {
+					break
+				}
+				continue
+			}
+			if unavailableReceipt(data) {
+				continue
+			}
+			if record.Verify(data) != nil {
+				return nil, &PQError{Code: "invalid_receipt"}
+			}
+			return values, nil
+		}
+	}
+	return nil, &PQError{Code: "receipt_unavailable", Record: record, Values: values}
+}
+
+func pqJSON(value any) ([]byte, error) {
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
+// Verify checks a later receipt against the locally saved transcript.
+func (r *PQRecord) Verify(data json.RawMessage) error {
+	var receipt struct {
+		Algorithm       string          `json:"signing_algo"`
+		Address         string          `json:"signing_address"`
+		Kind            json.RawMessage `json:"signature_kind"`
+		Text, Signature string
+	}
+	if json.Unmarshal(data, &receipt) != nil || receipt.Algorithm != r.Algorithm || receipt.Address != r.Address || receipt.Text != r.Text ||
+		receipt.Kind != nil && string(receipt.Kind) != "\"provider_tee\"" {
+		return errPQ
+	}
+	signing, err := hex.DecodeString(r.PublicKey)
+	if err != nil || pqDigest(signing) != r.Address {
+		return errPQ
+	}
+	params := mldsa.MLDSA65()
+	if r.Algorithm == "ml-dsa-87" {
+		params = mldsa.MLDSA87()
+	} else if r.Algorithm != "ml-dsa-65" {
+		return errPQ
+	}
+	public, err := mldsa.NewPublicKey(params, signing)
+	if err != nil {
+		return errPQ
 	}
 	signature, err := hex.DecodeString(receipt.Signature)
-	if err != nil || mldsa.Verify(public, []byte(receipt.Text), signature, nil) != nil {
-		return nil, errPQ
+	if err != nil || mldsa.Verify(public, []byte(r.Text), signature, nil) != nil {
+		return errPQ
 	}
-	return values, nil
+	return nil
+}
+
+func unavailableReceipt(data []byte) bool {
+	var fields map[string]any
+	if json.Unmarshal(data, &fields) != nil {
+		return false
+	}
+	for _, key := range []string{"signature", "signing_algo", "text", "signature_kind", "signing_address"} {
+		if _, present := fields[key]; present {
+			return false
+		}
+	}
+	_, code := fields["error_code"].(string)
+	_, message := fields["message"].(string)
+	return fields["status"] == "unavailable" || code && message
+}
+
+func transientReceiptStatus(status int) bool {
+	switch status {
+	case 404, 408, 429, 500, 502, 503, 504:
+		return true
+	}
+	return false
 }

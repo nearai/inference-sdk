@@ -1,6 +1,6 @@
-//! Post-quantum v4 requests. The caller authenticates the TDX quote
-//! and verifies its policy before supplying its report data to this module.
+//! Post-quantum v4 requests. InferenceClient uses the configured model policy.
 mod client;
+pub(crate) use client::authenticate;
 mod gateway;
 pub use client::Client;
 pub use gateway::GatewayKey;
@@ -140,7 +140,7 @@ impl ModelKeys {
             return Err(invalid().into());
         }
         let stream = match value.get("stream") {
-            None | Some(Value::Null) => false,
+            None => false,
             Some(Value::Bool(flag)) if v4::supports_stream(path) => *flag,
             _ => return Err(invalid().into()),
         };
@@ -368,13 +368,16 @@ impl ReceiptCheck {
         text: &str,
         signature: &[u8],
     ) -> Result<(), VerificationError> {
+        self.record(String::new())
+            .verify(algorithm, address, text, signature)
+    }
+
+    /// Retain only the transcript and signing identity for later verification.
+    pub fn record(&self, id: String) -> Record {
         let ctx = &self.ctx;
         let keys = &ctx.keys;
-        if algorithm != keys.profile.name() || address != hex::encode(Sha512::digest(&keys.signing))
-        {
-            return Err(invalid());
-        }
-
+        let algorithm = keys.profile.name();
+        let address = hex::encode(Sha512::digest(&keys.signing));
         let expected = json!([
             "nearai-e2ee-receipt-v1",
             algorithm,
@@ -389,13 +392,42 @@ impl ReceiptCheck {
             self.response_hash
         ])
         .to_string();
-        if expected != text {
+        Record {
+            id,
+            algorithm: algorithm.into(),
+            public_key: hex::encode(&keys.signing),
+            text: expected,
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Record {
+    pub id: String,
+    pub algorithm: String,
+    pub public_key: String,
+    pub text: String,
+}
+
+impl Record {
+    pub fn verify(
+        &self,
+        algorithm: &str,
+        address: &str,
+        text: &str,
+        signature: &[u8],
+    ) -> Result<(), VerificationError> {
+        let key = hex::decode(&self.public_key).map_err(|_| invalid())?;
+        if algorithm != self.algorithm
+            || text != self.text
+            || address != hex::encode(Sha512::digest(&key))
+        {
             return Err(invalid());
         }
-
-        match keys.profile {
-            Profile::MlDsa65 => verify_signature::<MlDsa65>(&keys.signing, text, signature),
-            Profile::MlDsa87 => verify_signature::<MlDsa87>(&keys.signing, text, signature),
+        match algorithm {
+            "ml-dsa-65" => verify_signature::<MlDsa65>(&key, text, signature),
+            "ml-dsa-87" => verify_signature::<MlDsa87>(&key, text, signature),
+            _ => Err(invalid()),
         }
     }
 }
@@ -414,6 +446,43 @@ fn verify_signature<P: MlDsaParams>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_transcripts() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../test-fixtures/pq-interop.json")).unwrap();
+        for case in cases {
+            let receipt = &case["receipt"];
+            let record = Record {
+                id: "r.1".into(),
+                algorithm: case["algorithm"].as_str().unwrap().into(),
+                public_key: case["signing_key"].as_str().unwrap().into(),
+                text: receipt["text"].as_str().unwrap().into(),
+            };
+            let data = serde_json::to_string(&record).unwrap();
+            let loaded: Record = serde_json::from_str(&data).unwrap();
+            let address = receipt["signing_address"].as_str().unwrap();
+            let signature = hex::decode(receipt["signature"].as_str().unwrap()).unwrap();
+
+            loaded
+                .verify(&record.algorithm, address, &record.text, &signature)
+                .unwrap();
+            assert!(loaded
+                .verify(&record.algorithm, address, "", &signature)
+                .is_err());
+
+            let pin = hex::decode(case["pin"].as_str().unwrap()).unwrap();
+            let aad = v4::request_aad(
+                pin[0],
+                &pin[1..],
+                case["path"].as_str().unwrap(),
+                case["model"].as_str().unwrap(),
+                case["stream"].as_bool().unwrap(),
+            );
+
+            assert_eq!(hex::encode(aad), case["request_info"]);
+        }
+    }
 
     #[test]
     fn shared_report_and_pin_vectors() {
