@@ -188,6 +188,26 @@ test('lists models and a catalog page without inference preflight', async () => 
   ]);
 });
 
+test('rejects empty model IDs in both list endpoints', async () => {
+  const badList = { ...list, data: [{ ...list.data[0], id: '' }] };
+  const badPage = {
+    ...catalog,
+    models: [{ ...catalog.models[0], modelId: '' }],
+  };
+  await using server = createServer((req, res) => {
+    res.end(JSON.stringify(req.url === '/v1/models' ? badList : badPage));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const client = new InferenceClient({
+    baseUrl: `http://127.0.0.1:${port}/v1`,
+    apiKey: 'test',
+  });
+  const invalid = { failure: { code: 'api.invalid_response' } };
+  await expect(client.models.list()).rejects.toMatchObject(invalid);
+  await expect(client.models.listCatalog()).rejects.toMatchObject(invalid);
+});
+
 describe('request authentication', () => {
   test.each<RequestAuthenticationCase>([
     {

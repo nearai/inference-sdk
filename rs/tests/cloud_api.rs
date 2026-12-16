@@ -66,6 +66,48 @@ async fn list_models_and_catalog_page_without_preflight() {
     assert_eq!(entry.pricing.input_cost_per_token.amount, 1000);
 }
 
+#[tokio::test]
+async fn list_endpoints_reject_empty_model_ids() {
+    let server = MockServer::start().await;
+    for (route, body) in [
+        (
+            "/v1/models",
+            include_str!("../../test-fixtures/model-list.json"),
+        ),
+        (
+            "/v1/model/list",
+            include_str!("../../test-fixtures/model-catalog.json"),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(body.replace("example/model", "")),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let client = InferenceClient::with_options(InferenceClientOptions {
+        base_url: format!("{}/v1", server.uri()),
+        api_key: Some("test".into()),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(
+        client.list_models().await.unwrap_err().code(),
+        "api.invalid_response"
+    );
+    assert_eq!(
+        client
+            .list_model_catalog(Default::default())
+            .await
+            .unwrap_err()
+            .code(),
+        "api.invalid_response"
+    );
+}
+
 #[derive(Clone)]
 struct ModelAttestationResponder;
 

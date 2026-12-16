@@ -48,7 +48,7 @@ class ModelOpenRouter(ApiSchema):
 
 
 class Model(ApiSchema):
-    id: str
+    id: str = Field(min_length=1)
     object: Literal['model']
     created: int
     owned_by: str
@@ -125,7 +125,7 @@ class ModelCatalogMetadata(_CamelCaseModel):
 
 
 class ModelCatalogEntry(ModelCatalogPricing):
-    model_id: str
+    model_id: str = Field(min_length=1)
     upcoming_pricing: UpcomingCatalogPricing | None = None
     metadata: ModelCatalogMetadata
 

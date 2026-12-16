@@ -80,6 +80,29 @@ async def test_list_models_and_catalog_page_without_preflight():
         assert page.model_dump(by_alias=True, exclude_none=True) == catalog
 
 
+async def test_list_endpoints_reject_empty_model_ids():
+    fixtures = Path(__file__).resolve().parents[2] / 'test-fixtures'
+    models = json.loads((fixtures / 'model-list.json').read_bytes())
+    catalog = json.loads((fixtures / 'model-catalog.json').read_bytes())
+    models['data'][0]['id'] = ''
+    catalog['models'][0]['modelId'] = ''
+
+    async def handle(request):
+        return web.json_response(models if request.path == '/v1/models' else catalog)
+
+    app = web.Application()
+    app.router.add_get('/v1/models', handle)
+    app.router.add_get('/v1/model/list', handle)
+    async with (
+        TestServer(app) as server,
+        InferenceClient('test', base_url=str(server.make_url('/v1'))) as client,
+    ):
+        for fetch in (client.models.list, client.models.list_catalog):
+            with pytest.raises(ApiError) as exc:
+                await fetch()
+            assert exc.value.failure.code == 'api.invalid_response'
+
+
 async def test_default_client_rejects_evidence_redirects():
     async def redirect(_request):
         raise web.HTTPFound('/redirected')

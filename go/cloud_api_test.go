@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -52,6 +53,33 @@ func TestListModelsAndCatalogPage(t *testing.T) {
 	if page.Total != 2 || entry.ModelID != model.ID || !entry.Metadata.AttestationSupported || entry.InputCostPerToken.Amount != 1000 {
 		t.Fatal("unexpected catalog page")
 	}
+}
+
+func TestListEndpointsRejectEmptyModelIDs(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		file := "model-list.json"
+		if r.URL.Path == "/v1/model/list" {
+			file = "model-catalog.json"
+		}
+		body, err := os.ReadFile("../test-fixtures/" + file)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		io.WriteString(w, strings.ReplaceAll(string(body), "example/model", ""))
+	}))
+	defer server.Close()
+	client, err := NewInferenceClient(InferenceOptions{
+		ClientOptions: ClientOptions{BaseURL: server.URL + "/v1", APIKey: "test"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	_, err = client.Models.List(t.Context())
+	requireCode(t, err, "api.invalid_response")
+	_, err = client.Models.ListCatalog(t.Context(), ModelCatalogParams{})
+	requireCode(t, err, "api.invalid_response")
 }
 
 func TestSignatureAPIErrorBoundaries(t *testing.T) {

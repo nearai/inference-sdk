@@ -83,7 +83,7 @@ export const ModelOpenRouterSchema = objectSchema({
 });
 
 export const ModelSchema = objectSchema({
-  id: v.string(),
+  id: v.pipe(v.string(), v.minLength(1)),
   object: v.literal('model'),
   created: v.pipe(v.number(), v.integer()),
   owned_by: v.string(),
@@ -161,7 +161,7 @@ export const ModelCatalogMetadataSchema = objectSchema({
 });
 
 export const ModelCatalogEntrySchema = objectSchema({
-  modelId: v.string(),
+  modelId: v.pipe(v.string(), v.minLength(1)),
   ...catalogPricing,
   upcomingPricing: v.optional(UpcomingCatalogPricingSchema),
   metadata: ModelCatalogMetadataSchema,

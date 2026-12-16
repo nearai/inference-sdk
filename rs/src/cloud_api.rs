@@ -111,7 +111,16 @@ impl AttestationClient {
         }
         let resource = ApiResource::ModelMetadata;
         let response = get_cloud_api_response(self, url, resource, None, false, true).await?;
-        decode_wire_response(&response.body, resource, "model catalog")
+        let page: crate::ModelCatalog =
+            decode_wire_response(&response.body, resource, "model catalog")?;
+        if page.models.iter().any(|model| model.model_id.is_empty()) {
+            return Err(ApiError::InvalidResponse {
+                path: "model catalog".into(),
+                expected: "nonempty model IDs".into(),
+                actual: "empty model ID".into(),
+            });
+        }
+        Ok(page)
     }
 
     pub(crate) async fn fetch_model_list(&self) -> Result<crate::ModelList, ApiError> {
@@ -120,7 +129,12 @@ impl AttestationClient {
             get_cloud_api_response(self, self.endpoint("models")?, resource, None, false, true)
                 .await?;
         let list: crate::ModelList = decode_wire_response(&response.body, resource, "model list")?;
-        if list.object != "list" || list.data.iter().any(|model| model.object != "model") {
+        if list.object != "list"
+            || list
+                .data
+                .iter()
+                .any(|model| model.object != "model" || model.id.is_empty())
+        {
             return Err(ApiError::InvalidResponse {
                 path: "model list".into(),
                 expected: "a list of models".into(),
