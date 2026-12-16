@@ -61,16 +61,17 @@ class GoldenCatalog:
         bundle: bytes,
         *,
         compose_files: list[bytes] | None = None,
+        certificate_identity: str = _SIGNER,
     ):
         try:
             Verifier.production(offline=True).verify_artifact(
                 document,
                 Bundle.from_json(bundle),
-                Identity(identity=_SIGNER, issuer=_ISSUER),
+                Identity(identity=certificate_identity, issuer=_ISSUER),
             )
         except Exception as exc:
             raise _error('signature') from exc
-        self._snapshot = _parse(document)
+        self._snapshot = _parse(document, certificate_identity)
         self._digest = hashlib.sha256(document).hexdigest()
         self._files = {
             hashlib.sha256(raw).hexdigest(): raw for raw in compose_files or ()
@@ -105,17 +106,18 @@ class GoldenMeasurementsOptions(TypedDict, total=False):
     """Keyword arguments for InferenceClient's Golden Measurements checks."""
 
     golden_measurements: bool | str | GoldenCatalog
+    golden_certificate_identity: str
     golden_cache_time_to_live_ms: float
 
 
-def _parse(document):
+def _parse(document, certificate_identity=_SIGNER):
     try:
         data = json.loads(document)
         if (
             type(data['schema_version']) is not int
             or data['schema_version'] != 1
             or data['environment'] != 'prod'
-            or data['signing']['certificate_identity'] != _SIGNER
+            or data['signing']['certificate_identity'] != certificate_identity
             or data['signing']['oidc_issuer'] != _ISSUER
         ):
             raise _error('snapshot')
@@ -241,9 +243,11 @@ def _catalog_urls(url: str) -> tuple[str, str]:
     return document.geturl(), bundle.geturl()
 
 
-async def _latest(document_url: str, bundle_url: str):
+async def _latest(document_url: str, bundle_url: str, certificate_identity: str):
     raw, bundle = await asyncio.gather(_download(document_url), _download(bundle_url))
-    return await asyncio.to_thread(GoldenCatalog, raw, bundle)
+    return await asyncio.to_thread(
+        GoldenCatalog, raw, bundle, certificate_identity=certificate_identity
+    )
 
 
 def _deployment_files(actions, data, now):
@@ -293,7 +297,7 @@ async def _compose(digest, entry, source):
 class GoldenCache:
     """One catalog per client. Compose content is identified by its authenticated hash."""
 
-    def __init__(self, source, ttl):
+    def __init__(self, source, ttl, certificate_identity: str | None = None):
         import math
 
         if source is True:
@@ -305,8 +309,15 @@ class GoldenCache:
         ):
             raise ValueError('Invalid Golden Measurements configuration')
         self.fixed = source if isinstance(source, GoldenCatalog) else None
+        if self.fixed is not None and certificate_identity is not None:
+            raise ValueError(
+                'Set the certificate identity when constructing the Golden catalog'
+            )
         if isinstance(source, str):
             self.urls = _catalog_urls(source)
+            self.certificate_identity = (
+                _SIGNER if certificate_identity is None else certificate_identity
+            )
         self.ttl = ttl
         self.expires = 0
         self.catalog = None
@@ -315,7 +326,7 @@ class GoldenCache:
 
     async def _refresh(self):
         try:
-            catalog = await _latest(*self.urls)
+            catalog = await _latest(*self.urls, self.certificate_identity)
             if self.ttl:
                 self.catalog = catalog
                 self.expires = monotonic() + self.ttl

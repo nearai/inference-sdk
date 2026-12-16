@@ -141,6 +141,16 @@ impl GoldenCatalog {
         signature: &str,
         compose_files: Vec<Vec<u8>>,
     ) -> Result<Self, VerificationError> {
+        Self::from_signed_with_identity(document, signature, compose_files, SIGNER)
+    }
+
+    /// Require this exact certificate identity in both the signature and the catalog.
+    pub fn from_signed_with_identity(
+        document: &[u8],
+        signature: &str,
+        compose_files: Vec<Vec<u8>>,
+        certificate_identity: &str,
+    ) -> Result<Self, VerificationError> {
         let root = TrustedRoot::from_json(SIGSTORE_PRODUCTION_TRUSTED_ROOT)
             .map_err(|_| error("signature"))?;
         let bundle = Bundle::from_json(signature).map_err(|_| error("signature"))?;
@@ -150,13 +160,23 @@ impl GoldenCatalog {
         let result = Verifier::new(&root)
             .verify(document, &bundle, &VerificationPolicy::default())
             .map_err(|_| error("signature"))?;
-        if result.identity.as_deref() != Some(SIGNER) || result.issuer.as_deref() != Some(ISSUER) {
+        if result.identity.as_deref() != Some(certificate_identity)
+            || result.issuer.as_deref() != Some(ISSUER)
+        {
             return Err(error("signature"));
         }
+        Self::from_verified(document, compose_files, certificate_identity)
+    }
+
+    fn from_verified(
+        document: &[u8],
+        compose_files: Vec<Vec<u8>>,
+        certificate_identity: &str,
+    ) -> Result<Self, VerificationError> {
         let s: Snapshot = serde_json::from_slice(document).map_err(|_| error("snapshot"))?;
         if s.schema_version != 1
             || s.environment != "prod"
-            || s.signing.certificate_identity != SIGNER
+            || s.signing.certificate_identity != certificate_identity
             || s.signing.oidc_issuer != ISSUER
         {
             return Err(error("snapshot"));
@@ -266,7 +286,11 @@ struct ComposeFile {
 
 #[derive(Clone, Debug)]
 enum CatalogSource<U> {
-    Online { url: U, ttl: Duration },
+    Online {
+        url: U,
+        ttl: Duration,
+        certificate_identity: String,
+    },
     Fixed(GoldenCatalog),
 }
 
@@ -276,9 +300,19 @@ pub struct GoldenMeasurementsOptions(CatalogSource<String>);
 
 impl GoldenMeasurementsOptions {
     pub fn from_url(url: impl Into<String>, ttl: Duration) -> Self {
+        Self::from_url_with_identity(url, ttl, SIGNER)
+    }
+
+    /// Pin an alternate workflow identity for every download from this URL.
+    pub fn from_url_with_identity(
+        url: impl Into<String>,
+        ttl: Duration,
+        certificate_identity: impl Into<String>,
+    ) -> Self {
         Self(CatalogSource::Online {
             url: url.into(),
             ttl,
+            certificate_identity: certificate_identity.into(),
         })
     }
 
@@ -322,15 +356,19 @@ async fn download(url: impl reqwest::IntoUrl) -> Result<bytes::Bytes, Verificati
         .map_err(|_| error("unavailable"))?;
     response.bytes().await.map_err(|_| error("unavailable"))
 }
-async fn fetch_catalog(url: Url) -> Result<GoldenCatalog, VerificationError> {
+async fn fetch_catalog(
+    url: Url,
+    certificate_identity: String,
+) -> Result<GoldenCatalog, VerificationError> {
     let mut bundle_url = url.clone();
     bundle_url.set_path(&format!("{}.sigstore.json", url.path()));
     let (raw, signature) =
         futures_util::future::try_join(download(url), download(bundle_url)).await?;
-    GoldenCatalog::from_signed(
+    GoldenCatalog::from_signed_with_identity(
         &raw,
         std::str::from_utf8(&signature).map_err(|_| error("signature"))?,
         Vec::new(),
+        &certificate_identity,
     )
 }
 type Flight = Shared<BoxFuture<'static, Result<GoldenCatalog, VerificationError>>>;
@@ -369,9 +407,14 @@ fn catalog_url(endpoint: &str) -> Result<Url, ApiError> {
 impl GoldenCache {
     pub(crate) fn new(options: GoldenMeasurementsOptions) -> Result<Self, ApiError> {
         let source = match options.0 {
-            CatalogSource::Online { url, ttl } => CatalogSource::Online {
+            CatalogSource::Online {
+                url,
+                ttl,
+                certificate_identity,
+            } => CatalogSource::Online {
                 url: catalog_url(&url)?,
                 ttl,
+                certificate_identity,
             },
             CatalogSource::Fixed(catalog) => CatalogSource::Fixed(catalog),
         };
@@ -385,9 +428,13 @@ impl GoldenCache {
         &self,
         force: bool,
     ) -> Result<(GoldenCatalog, bool), VerificationError> {
-        let (url, ttl) = match &self.source {
+        let (url, ttl, certificate_identity) = match &self.source {
             CatalogSource::Fixed(catalog) => return Ok((catalog.clone(), false)),
-            CatalogSource::Online { url, ttl } => (url, *ttl),
+            CatalogSource::Online {
+                url,
+                ttl,
+                certificate_identity,
+            } => (url, *ttl, certificate_identity),
         };
         let pending = {
             let mut state = self.state.lock().await;
@@ -398,7 +445,11 @@ impl GoldenCache {
             }
             state
                 .pending
-                .get_or_insert_with(|| fetch_catalog(url.clone()).boxed().shared())
+                .get_or_insert_with(|| {
+                    fetch_catalog(url.clone(), certificate_identity.clone())
+                        .boxed()
+                        .shared()
+                })
                 .clone()
         };
         let result = pending.clone().await;
@@ -632,6 +683,27 @@ mod tests {
         }
         paths.sort();
         assert_eq!(paths, ["/a%20b/catalog", "/a%20b/catalog.sigstore.json"]);
+    }
+
+    #[test]
+    fn signed_metadata_must_match_the_configured_identity() {
+        let other = "https://example.org/publish";
+        let doc = include_str!("../../test-fixtures/golden-boot.json").replace(SIGNER, other);
+        let parse = |identity| GoldenCatalog::from_verified(doc.as_bytes(), vec![], identity);
+        parse(other).unwrap();
+        assert!(matches!(
+            parse(SIGNER),
+            Err(VerificationError::GoldenMeasurements { reason: "snapshot" })
+        ));
+        let cache = GoldenCache::new(GoldenMeasurementsOptions::from_url_with_identity(
+            RELEASE,
+            Duration::ZERO,
+            other,
+        ))
+        .unwrap();
+        assert!(
+            matches!(cache.source, CatalogSource::Online { certificate_identity, .. } if certificate_identity == other)
+        );
     }
 
     #[test]

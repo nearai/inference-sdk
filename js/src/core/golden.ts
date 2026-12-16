@@ -65,7 +65,7 @@ const snapshot = v.object({
   ),
   environment: v.literal('prod'),
   signing: v.object({
-    certificate_identity: v.literal(signer),
+    certificate_identity: v.string(),
     oidc_issuer: v.literal(issuer),
   }),
   keys: v.object({
@@ -114,6 +114,7 @@ export class GoldenCatalog {
     document: Uint8Array,
     bundle: string,
     composeFiles: Uint8Array[] = [],
+    certificateIdentity = signer,
   ): Promise<GoldenCatalog> {
     const raw = Uint8Array.from(document);
     try {
@@ -121,7 +122,7 @@ export class GoldenCatalog {
       await verifier.loadSigstoreRoot(trustedRoot);
       if (
         !(await verifier.verifyArtifact(
-          signer,
+          certificateIdentity,
           issuer,
           JSON.parse(bundle),
           raw,
@@ -132,11 +133,14 @@ export class GoldenCatalog {
       fail('signature');
     }
     try {
+      const data = v.parse(
+        snapshot,
+        JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)),
+      );
+      if (data.signing.certificate_identity !== certificateIdentity)
+        fail('snapshot');
       return new GoldenCatalog(
-        v.parse(
-          snapshot,
-          JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)),
-        ),
+        data,
         (await sha256(raw)).toString('hex'),
         new Map(await Promise.all(composeFiles.map(indexComposeFile))),
       );
@@ -348,7 +352,12 @@ export class GoldenCache {
   constructor(
     source: GoldenSource,
     private ttl: number,
+    private certificateIdentity?: string,
   ) {
+    if (source instanceof GoldenCatalog && certificateIdentity !== undefined)
+      throw new TypeError(
+        'Set the certificate identity when constructing the Golden catalog',
+      );
     if (!Number.isFinite(ttl) || ttl < 0)
       throw new TypeError('Invalid Golden cache lifetime');
     if (source === true || typeof source === 'string') {
@@ -374,6 +383,7 @@ export class GoldenCache {
         this.source.document,
         this.source.bundle,
         this.source.composeFiles,
+        this.certificateIdentity,
       );
     const bundleUrl = new URL(this.source);
     bundleUrl.pathname += '.sigstore.json';
@@ -381,7 +391,12 @@ export class GoldenCache {
       download(this.source.href),
       download(bundleUrl.href),
     ]);
-    return GoldenCatalog.fromSigned(doc, new TextDecoder().decode(bundle));
+    return GoldenCatalog.fromSigned(
+      doc,
+      new TextDecoder().decode(bundle),
+      [],
+      this.certificateIdentity,
+    );
   }
   private get online() {
     return this.source instanceof URL;

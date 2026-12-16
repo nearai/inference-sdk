@@ -152,6 +152,8 @@ export type GoldenMeasurementsOptions = {
         bundle: string;
         composeFiles?: Uint8Array[];
       };
+  /** Exact signing identity for a downloaded or raw signed catalog. */
+  goldenCertificateIdentity?: string;
   goldenCacheTimeToLiveMs?: number;
 };
 

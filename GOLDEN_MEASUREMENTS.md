@@ -99,7 +99,9 @@ revocations.
 
 To use a mirror, set `url` to the full HTTP(S) URL of the catalog JSON.
 The SDK appends `.sigstore.json` to the path for the signature bundle and keeps
-the same query string. Both files must come from the signed production release.
+the same query string. Changing the download host does not change the trusted
+signer. The default is the production repository's `publish.yml` workflow on
+`main`.
 
 | SDK | Custom URL |
 | --- | --- |
@@ -121,3 +123,17 @@ array per file. The SDK matches them by SHA-256.
 
 The client still fetches attestations. It never updates a fixed catalog or
 downloads missing Compose files. Supply a new catalog to pick up revocations.
+
+To trust another GitHub Actions workflow, set `identity` to its exact certificate
+URI from a trusted source. This replaces the default identity. Both the signing
+certificate and the signed JSON must match it. The OIDC issuer remains
+`https://token.actions.githubusercontent.com`. The SDK still requires a v1
+catalog with `environment: "prod"`. For a fixed catalog, set the identity when
+verifying the files.
+
+| SDK | Online option | Fixed catalog |
+| --- | --- | --- |
+| JavaScript | `goldenCertificateIdentity: identity` | `await GoldenCatalog.fromSigned(document, bundle, files, identity)` |
+| Python | `golden_certificate_identity=identity` | `GoldenCatalog(document, bundle, compose_files=files, certificate_identity=identity)` |
+| Go | `&nearai.GoldenMeasurementsOptions{URL: url, CertificateIdentity: identity}` | `nearai.NewGoldenCatalogWithIdentity(document, bundle, files, identity)` |
+| Rust | `GoldenMeasurementsOptions::from_url_with_identity(url, ttl, identity)` | `GoldenCatalog::from_signed_with_identity(&document, &bundle, files, identity)?` |

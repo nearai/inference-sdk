@@ -86,6 +86,11 @@ func goldenError(reason string) error { return detail("policy.golden_measurement
 
 // NewGoldenCatalog verifies the release and indexes the supplied Compose files by SHA-256.
 func NewGoldenCatalog(document, signature []byte, composeFiles [][]byte) (*GoldenCatalog, error) {
+	return NewGoldenCatalogWithIdentity(document, signature, composeFiles, goldenSigner)
+}
+
+// NewGoldenCatalogWithIdentity requires the given certificate identity in both the signature and the catalog.
+func NewGoldenCatalogWithIdentity(document, signature []byte, composeFiles [][]byte, certificateIdentity string) (*GoldenCatalog, error) {
 	var b bundle.Bundle
 	if json.Unmarshal(signature, &b) != nil {
 		return nil, goldenError("signature")
@@ -98,15 +103,19 @@ func NewGoldenCatalog(document, signature []byte, composeFiles [][]byte) (*Golde
 	if err != nil {
 		return nil, goldenError("signature")
 	}
-	identity, err := verify.NewShortCertificateIdentity(goldenIssuer, "", goldenSigner, "")
+	identity, err := verify.NewShortCertificateIdentity(goldenIssuer, "", certificateIdentity, "")
 	if err != nil {
 		return nil, goldenError("signature")
 	}
 	if _, err = verifier.Verify(&b, verify.NewPolicy(verify.WithArtifact(bytes.NewReader(document)), verify.WithCertificateIdentity(identity))); err != nil {
 		return nil, goldenError("signature")
 	}
+	return goldenCatalogFromVerified(document, composeFiles, certificateIdentity)
+}
+
+func goldenCatalogFromVerified(document []byte, composeFiles [][]byte, certificateIdentity string) (*GoldenCatalog, error) {
 	var s goldenSnapshot
-	if json.Unmarshal(document, &s) != nil || s.Published.IsZero() || s.Version != 1 || s.Environment != "prod" || s.Signing.Signer != goldenSigner || s.Signing.Issuer != goldenIssuer || s.Files == nil || s.OS == nil || s.Images == nil || s.Keys.AppIDs == nil {
+	if json.Unmarshal(document, &s) != nil || s.Published.IsZero() || s.Version != 1 || s.Environment != "prod" || s.Signing.Signer != certificateIdentity || s.Signing.Issuer != goldenIssuer || s.Files == nil || s.OS == nil || s.Images == nil || s.Keys.AppIDs == nil {
 		return nil, goldenError("snapshot")
 	}
 	return newGoldenCatalog(s, document, composeFiles), nil
@@ -200,9 +209,10 @@ func (g *GoldenCatalog) images(input string, now time.Time, allowEmpty bool) err
 
 // GoldenMeasurementsOptions configures verification against an online or fixed catalog.
 type GoldenMeasurementsOptions struct {
-	URL     string
-	Catalog *GoldenCatalog
-	TTL     *time.Duration
+	URL                 string
+	CertificateIdentity string
+	Catalog             *GoldenCatalog
+	TTL                 *time.Duration
 }
 
 // GoldenMeasurementsReport summarizes the checks for one deployment.
@@ -242,7 +252,14 @@ func newGoldenCache(config GoldenMeasurementsOptions) (*goldenCache, error) {
 	}
 	g := &goldenCache{fixed: config.Catalog, ttl: ttl}
 	if g.fixed != nil {
+		if config.CertificateIdentity != "" {
+			return nil, detail("api.invalid_input", "field", "GoldenMeasurements.CertificateIdentity")
+		}
 		return g, nil
+	}
+	identity := config.CertificateIdentity
+	if identity == "" {
+		identity = goldenSigner
 	}
 	documentURL, bundleURL, err := goldenURLs(config.URL)
 	if err != nil {
@@ -257,7 +274,7 @@ func newGoldenCache(config GoldenMeasurementsOptions) (*goldenCache, error) {
 		if err != nil {
 			return nil, err
 		}
-		return NewGoldenCatalog(doc, bundle, nil)
+		return NewGoldenCatalogWithIdentity(doc, bundle, nil, identity)
 	}
 	return g, nil
 }

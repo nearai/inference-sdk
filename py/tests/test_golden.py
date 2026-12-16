@@ -251,6 +251,8 @@ async def test_custom_catalog_url_uses_same_query_and_verification_on_refresh(
     document = (
         Path(__file__).resolve().parents[2] / 'test-fixtures/golden-boot.json'
     ).read_bytes()
+    identity = 'https://example.org/publish'
+    document = document.replace(golden._SIGNER.encode(), identity.encode())
     requests = []
 
     async def send(_transport, request):
@@ -267,7 +269,12 @@ async def test_custom_catalog_url_uses_same_query_and_verification_on_refresh(
     monkeypatch.setattr(GoldenCatalog, 'check', Mock())
     gw = Gateway()
     gw.install(monkeypatch)
-    options = GoldenMeasurementsOptions(golden_measurements=base + query + '#local')
+    policy = Mock(wraps=golden.Identity)
+    monkeypatch.setattr(golden, 'Identity', policy)
+    options = GoldenMeasurementsOptions(
+        golden_measurements=base + query + '#local',
+        golden_certificate_identity=identity,
+    )
     async with gw.client(headers={'x-client-header': 'test'}, **options) as client:
         for _ in range(2):
             result = await client.verify(MODEL)
@@ -282,6 +289,17 @@ async def test_custom_catalog_url_uses_same_query_and_verification_on_refresh(
             await client.verify(MODEL, force_refresh=True)
         assert exc.value.failure.details['reason'] == 'signature'
         assert sorted(requests) == sorted(expected * 2)
+        assert policy.call_count == 2
+        for call in policy.call_args_list:
+            assert call.kwargs == {'identity': identity, 'issuer': golden._ISSUER}
+
+    verifier.verify_artifact.side_effect = None
+    fixed = GoldenCatalog(document, b'{}', certificate_identity=identity)
+    with pytest.raises(ValueError, match='certificate identity'):
+        golden.GoldenCache(fixed, 60, identity)
+    with pytest.raises(VerificationError) as exc:
+        GoldenCatalog(document, b'{}')
+    assert exc.value.failure.details['reason'] == 'snapshot'
 
 
 async def test_refresh_both_and_retry_cached_mismatch_once(monkeypatch):
@@ -311,7 +329,7 @@ async def test_refresh_both_and_retry_cached_mismatch_once(monkeypatch):
             assert summary['digest'] == catalog.digest
             assert report['boot'] == 'verified'
             latest.assert_awaited_with(
-                golden._RELEASE, golden._RELEASE + '.sigstore.json'
+                golden._RELEASE, golden._RELEASE + '.sigstore.json', golden._SIGNER
             )
             assert latest.await_count == step['catalogs']
             assert gw.gateway_requests == step['attestations']

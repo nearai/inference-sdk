@@ -808,6 +808,7 @@ class InferenceClient(
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         response_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         golden_measurements: bool | str | GoldenCatalog = False,
+        golden_certificate_identity: str | None = None,
         golden_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         gateway_verification: GatewayVerificationOptions | None = None,
         model_verification: ModelVerificationOptions | None = None,
@@ -830,7 +831,9 @@ class InferenceClient(
         )
         if golden_measurements is not False:
             self._golden = GoldenCache(
-                golden_measurements, golden_cache_time_to_live_ms / 1000
+                golden_measurements,
+                golden_cache_time_to_live_ms / 1000,
+                golden_certificate_identity,
             )
         self._gateway_options = gateway_verification or GatewayVerificationOptions()
         self.responses = _CreateResource(self._openai.responses.create)

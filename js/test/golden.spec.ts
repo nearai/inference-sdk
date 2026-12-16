@@ -262,6 +262,45 @@ test.each([
   );
 });
 
+test('pins the configured certificate identity on download and refresh', async () => {
+  const identity = 'https://example.org/publish';
+  const data = JSON.parse(snapshot.toString());
+  const { oidc_issuer: issuer } = data.signing;
+  data.signing.certificate_identity = identity;
+  const document = Buffer.from(JSON.stringify(data));
+  const verify = jest
+    .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
+    .mockResolvedValue(true);
+  jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(
+      async (input) =>
+        new Response(input === customCatalog ? new Uint8Array(document) : '{}'),
+    );
+  const cache = new GoldenCache(customCatalog, 60_000, identity);
+  for (const force of [false, true]) {
+    await cache.get(force);
+    expect(verify).toHaveBeenLastCalledWith(
+      identity,
+      issuer,
+      {},
+      expect.any(Uint8Array),
+    );
+  }
+  expect(verify).toHaveBeenCalledTimes(2);
+  const fixed = await GoldenCatalog.fromSigned(document, '{}', [], identity);
+  expect(
+    () =>
+      new InferenceClient({
+        goldenMeasurements: fixed,
+        goldenCertificateIdentity: identity,
+      }),
+  ).toThrow(TypeError);
+  await expect(GoldenCatalog.fromSigned(document, '{}')).rejects.toMatchObject({
+    failure: { details: { reason: 'snapshot' } },
+  });
+});
+
 test('a custom URL still requires a valid signature and never falls back to production', async () => {
   const fetch = jest
     .spyOn(globalThis, 'fetch')

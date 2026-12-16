@@ -33,6 +33,20 @@ func TestGoldenInvalidSignature(t *testing.T) {
 	requireGoldenReason(t, err, "signature")
 }
 
+func TestGoldenCertificateIdentity(t *testing.T) {
+	raw, err := os.ReadFile("../test-fixtures/golden-boot.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const other = "https://example.org/publish"
+	doc := bytes.Replace(raw, []byte(goldenSigner), []byte(other), 1)
+	if _, err := goldenCatalogFromVerified(doc, nil, other); err != nil {
+		t.Fatal(err)
+	}
+	_, err = goldenCatalogFromVerified(doc, nil, goldenSigner)
+	requireGoldenReason(t, err, "snapshot")
+}
+
 func TestGoldenURLModes(t *testing.T) {
 	disabled, _ := fakeClient(t, newFakeCloud(t), nil)
 	if disabled.golden != nil {
@@ -48,6 +62,7 @@ func TestGoldenURLModes(t *testing.T) {
 		{URL: "file:///catalog.json"}, {URL: "ftp://example.org/catalog.json"},
 		{URL: "https://user@example.org/catalog.json"},
 		{URL: endpoint, Catalog: &GoldenCatalog{}},
+		{CertificateIdentity: "https://example.org/publish", Catalog: &GoldenCatalog{}},
 	} {
 		c, err := NewInferenceClient(InferenceOptions{GoldenMeasurements: &config})
 		if err == nil {

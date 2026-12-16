@@ -292,6 +292,7 @@ export abstract class VerifiedInferenceClientBase<
       this.golden = new GoldenCache(
         goldenMeasurements,
         options.goldenCacheTimeToLiveMs ?? DEFAULT_CACHE_TIME_TO_LIVE_MS,
+        options.goldenCertificateIdentity,
       );
     this.options = options;
     this.requestConfiguration = createCloudApiRequestConfiguration(options);
