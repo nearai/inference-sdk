@@ -11,26 +11,26 @@ import (
 )
 
 //go:embed snp-tdx-verifier.wasm
-var binary []byte
-var runtime = wazero.NewRuntimeWithConfig(context.Background(), wazero.NewRuntimeConfig().WithCloseOnContextDone(true))
-var compiled = sync.OnceValues(func() (wazero.CompiledModule, error) {
-	return runtime.CompileModule(context.Background(), binary)
+var snpTDXWASM []byte
+var snpTDXRuntime = wazero.NewRuntimeWithConfig(context.Background(), wazero.NewRuntimeConfig().WithCloseOnContextDone(true))
+var snpTDXCompiled = sync.OnceValues(func() (wazero.CompiledModule, error) {
+	return snpTDXRuntime.CompileModule(context.Background(), snpTDXWASM)
 })
 
 type CheckFailure struct{ Code, Reason string }
 
 func (e *CheckFailure) Error() string { return e.Code + ": " + e.Reason }
 
-func Evaluate(ctx context.Context, request any, out any) error {
+func RunSNPTDX(ctx context.Context, request, result any) error {
 	input, err := json.Marshal(request)
 	if err != nil {
 		return err
 	}
-	code, err := compiled()
+	code, err := snpTDXCompiled()
 	if err != nil {
 		return err
 	}
-	module, err := runtime.InstantiateModule(ctx, code, wazero.NewModuleConfig().WithName(""))
+	module, err := snpTDXRuntime.InstantiateModule(ctx, code, wazero.NewModuleConfig().WithName(""))
 	if err != nil {
 		return err
 	}
@@ -65,5 +65,5 @@ func Evaluate(ctx context.Context, request any, out any) error {
 	if reply.Error != "" {
 		return errors.New(reply.Error)
 	}
-	return json.Unmarshal(reply.Result, out)
+	return json.Unmarshal(reply.Result, result)
 }

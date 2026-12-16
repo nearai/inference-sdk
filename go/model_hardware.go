@@ -22,7 +22,7 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 		CRLPath     string `json:"crl_path"`
 		VCEKPath    string `json:"vcek_path"`
 	}
-	if err := wasm.Evaluate(ctx, req, &proof); err != nil {
+	if err := wasm.RunSNPTDX(ctx, req, &proof); err != nil {
 		return quote, measurements, failure("quote.verification_failed", err)
 	}
 	var claims map[string]string
@@ -53,7 +53,7 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 				return quote, measurements, &Error{Code: "quote.collateral_unavailable", Retryable: true, Cause: err}
 			}
 		}
-		if err := wasm.Evaluate(ctx, req, &claims); err != nil {
+		if err := wasm.RunSNPTDX(ctx, req, &claims); err != nil {
 			return quote, measurements, failure("quote.verification_failed", err)
 		}
 		quote.ReportData, err = hex.DecodeString(claims["report_data"])
@@ -72,7 +72,7 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 		"app_compose": model.AppCompose,
 		"claims":      claims,
 	}
-	if err := wasm.Evaluate(ctx, deployment, &measured); err != nil {
+	if err := wasm.RunSNPTDX(ctx, deployment, &measured); err != nil {
 		var check *wasm.CheckFailure
 		if errors.As(err, &check) {
 			return quote, measurements, failure(check.Code, check)

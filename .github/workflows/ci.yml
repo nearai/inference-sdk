@@ -135,7 +135,7 @@ jobs:
         run: |
           cargo fmt --manifest-path go/internal/dcap/wasm-src/Cargo.toml --check
           go/scripts/build-dcap-wasm.sh
-          git diff --exit-code -- go/internal/dcap/dcap.wasm
+          git diff --exit-code -- go/internal/wasm/dcap.wasm
       - name: Reproduce the SNP and TDX verifier WASM
         run: |
           cargo +1.99.0 fmt --manifest-path tools/snp-tdx-verifier-wasm/Cargo.toml --check
