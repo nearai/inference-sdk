@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { SigstoreVerifier } from '@freedomofpress/sigstore-browser';
 import { GoldenMeasurements, InferenceClient } from '../src';
+import { composeFile } from '../src/core/golden';
+import composeCases from '../../test-fixtures/golden-compose.json';
 import { createModelQuote } from './fixtures';
 import {
   createTestGateway,
@@ -57,6 +59,9 @@ test('matches a signed boot policy and rejects revoked images or altered registe
         '}',
     }),
   });
+  const bare = deployment('ab');
+  bare.appCompose = bare.appCompose.replace('docker.io/', '');
+  expect(() => g.check('inference', quote, bare, vm)).toThrow(/image/);
   g.check('inference', quote, deployment('ab'), vm);
   expect(() => g.check('inference', quote, deployment('cd'), vm)).toThrow(
     /image/,
@@ -73,6 +78,21 @@ test('matches a signed boot policy and rejects revoked images or altered registe
     /keys/,
   );
 });
+
+test.each(composeCases)(
+  'Compose comment after $name',
+  async ({ prefix, comment }) => {
+    const ref = `library/demo@sha256:${'ab'.repeat(32)}`;
+    const raw = Buffer.from(`${prefix}# ${ref}`);
+    const digest = createHash('sha256').update(raw).digest('hex');
+    const text = await composeFile(
+      digest,
+      { repo: '', commit: '', path: '' },
+      { [digest]: raw },
+    );
+    expect(text.includes(ref)).toBe(!comment);
+  },
+);
 
 test('a cached allow decision cannot survive a revocation boundary', async () => {
   jest
@@ -123,6 +143,7 @@ test('a cached allow decision cannot survive a revocation boundary', async () =>
     },
   });
   expect(check).toHaveBeenCalledTimes(2);
+  expect(gateway.state.gatewayAttestationRequests).toBe(2);
   expect(gateway.state.completionRequests).toBe(0);
 });
 

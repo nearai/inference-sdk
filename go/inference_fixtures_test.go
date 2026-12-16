@@ -157,6 +157,9 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"report_data":        hex.EncodeToString(report),
 			"info":               map[string]any{"tcb_info": map[string]any{"app_compose": f.a.AppCompose}},
 		}
+		if f.a.VMConfig != "" {
+			a["info"].(map[string]any)["vm_config"] = f.a.VMConfig
+		}
 		if keyMode == "ephemeral" {
 			a["key_mode"] = keyMode
 			a["model_name"] = model

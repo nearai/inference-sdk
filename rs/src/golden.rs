@@ -328,19 +328,6 @@ impl GoldenCache {
         &self,
         force: bool,
     ) -> Result<(GoldenMeasurements, bool), VerificationError> {
-        self.get_with(force, latest).await
-    }
-
-    async fn get_with<F>(
-        &self,
-        force: bool,
-        fetch: impl FnOnce() -> F,
-    ) -> Result<(GoldenMeasurements, bool), VerificationError>
-    where
-        F: std::future::Future<Output = Result<GoldenMeasurements, VerificationError>>
-            + Send
-            + 'static,
-    {
         if let Some(g) = &self.options.catalog {
             return Ok((g.clone(), false));
         }
@@ -357,7 +344,7 @@ impl GoldenCache {
             }
             state
                 .pending
-                .get_or_insert_with(|| fetch().boxed().shared())
+                .get_or_insert_with(|| latest().boxed().shared())
                 .clone()
         };
         let result = pending.clone().await;
@@ -522,6 +509,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_invalid_signature_before_matching() {
+        assert!(matches!(
+            GoldenMeasurements::from_signed(b"{}", "{}"),
+            Err(VerificationError::GoldenMeasurements {
+                reason: "signature"
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn catalog_compose_comments_and_image_names() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../test-fixtures/golden-compose.json")).unwrap();
+        let catalog = GoldenMeasurements::fixture();
+        let reference = format!("library/demo@sha256:{}", "ab".repeat(32));
+        catalog
+            .images(&format!("docker.io/{reference}"), false)
+            .unwrap();
+        assert!(matches!(
+            catalog.images(&reference, false),
+            Err(VerificationError::GoldenMeasurements { reason: "image" })
+        ));
+        let file: ComposeFile = serde_json::from_value(serde_json::json!({
+            "valid_from":"2025-01-01T00:00:00Z", "repo":"", "path":"", "commit":""
+        }))
+        .unwrap();
+        for case in cases {
+            let raw = format!("{}# {reference}", case["prefix"].as_str().unwrap()).into_bytes();
+            let hash = hex::encode(Sha256::digest(&raw));
+            let cache = GoldenCache::new(GoldenOptions {
+                catalog: Some(catalog.clone()),
+                compose_files: HashMap::from([(hash.clone(), raw)]),
+                ..Default::default()
+            });
+            let text = cache.compose(&hash, &file).await.unwrap();
+            assert_eq!(!text.contains(&reference), case["comment"], "{case}");
+        }
+    }
+
+    #[test]
     fn matches_boot_and_rejects_revoked_images_and_altered_registers() {
         let snapshot =
             serde_json::from_str(include_str!("../../test-fixtures/golden-boot.json")).unwrap();
@@ -560,37 +587,18 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn refreshes_only_online_catalogs() {
-        let bytes = include_bytes!("../../test-fixtures/golden-boot.json");
-        let catalog = GoldenMeasurements::new(serde_json::from_slice(bytes).unwrap(), bytes);
-        let steps: Vec<Value> =
-            serde_json::from_str(include_str!("../../test-fixtures/golden-refresh.json")).unwrap();
-        let cache = GoldenCache::new(GoldenOptions::default());
-        let mut calls = 0;
-        for step in steps {
-            let options = crate::VerifyOptions {
-                force_refresh: step["force"].as_bool().unwrap(),
-                force_refresh_golden: step["forceGolden"].as_bool().unwrap(),
-            };
-            let (value, _) = cache
-                .get_with(options.force_refresh_golden, || {
-                    calls += 1;
-                    std::future::ready(Ok(catalog.clone()))
-                })
-                .await
-                .unwrap();
-            assert_eq!(value.digest(), catalog.digest());
-            assert_eq!(step["catalogs"], calls);
+    impl GoldenMeasurements {
+        pub(crate) fn fixture() -> Self {
+            let bytes = include_bytes!("../../test-fixtures/golden-boot.json");
+            Self::new(serde_json::from_slice(bytes).unwrap(), bytes)
         }
-        let fixed = GoldenCache::new(GoldenOptions {
-            catalog: Some(catalog),
-            ..Default::default()
-        });
-        let (_, hit) = fixed
-            .get_with(true, || std::future::ready(Err(error("unavailable"))))
-            .await
-            .unwrap();
-        assert!(!hit);
+    }
+
+    impl GoldenCache {
+        pub(crate) async fn queue_catalog(&self, catalog: GoldenMeasurements) -> Flight {
+            let download = std::future::ready(Ok(catalog)).boxed().shared();
+            self.state.lock().await.pending = Some(download.clone());
+            download
+        }
     }
 }

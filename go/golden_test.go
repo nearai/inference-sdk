@@ -3,12 +3,57 @@ package nearai
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
 	"time"
 )
+
+func requireGoldenReason(t *testing.T, err error, reason string) {
+	t.Helper()
+	var failure *Error
+	if !errors.As(err, &failure) || failure.Code != "policy.golden_measurements" {
+		t.Fatalf("expected a Golden verification error, got %v", err)
+	}
+	if got := failure.Details["reason"]; got != reason {
+		t.Fatalf("expected reason %q, got %v", reason, got)
+	}
+}
+
+func TestGoldenInvalidSignature(t *testing.T) {
+	_, err := NewGoldenMeasurements([]byte("{}"), []byte("{}"))
+	requireGoldenReason(t, err, "signature")
+}
+
+func TestGoldenComposeComments(t *testing.T) {
+	data, err := os.ReadFile("../test-fixtures/golden-compose.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name, Prefix string
+		Comment      bool
+	}
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	ref := "library/demo@sha256:" + strings.Repeat("ab", 32)
+	for _, tc := range cases {
+		raw := []byte(tc.Prefix + "# " + ref)
+		digest := sha256.Sum256(raw)
+		key := hex.EncodeToString(digest[:])
+		cache := newGoldenCache(GoldenOptions{Catalog: &GoldenMeasurements{}, ComposeFiles: map[string][]byte{key: raw}})
+		text, err := cache.compose(t.Context(), key, goldenFile{})
+		if err != nil || strings.Contains(text, ref) == tc.Comment {
+			t.Fatalf("%s: %q, %v", tc.Name, text, err)
+		}
+	}
+}
 
 func TestGoldenBoot(t *testing.T) {
 	data, err := os.ReadFile("../test-fixtures/golden-boot.json")
@@ -23,6 +68,7 @@ func TestGoldenBoot(t *testing.T) {
 	d := MeasuredDeployment{RuntimeMeasurements: RuntimeMeasurements{AppID: strings.Repeat("11", 20), MRKMS: strings.Repeat("33", 32), OSImageHash: strings.Repeat("55", 32)}}
 	const vm = `{"cpu_count":4,"memory_size":8589934592,"qemu_version":"9","num_gpus":1}`
 	now := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
+	requireGoldenReason(t, golden.images("library/demo@sha256:"+strings.Repeat("ab", 32), now, false), "image")
 	for _, tc := range []struct{ digest, config, reason string }{{"ab", vm, ""}, {"cd", vm, "image"}, {"ef", vm, "image"}, {"ab", "{}", "shape"}} {
 		d.AppCompose = `{"docker_compose_file":"image: ${IMAGE:-docker.io/library/Demo:tag@sha256:` + strings.Repeat(tc.digest, 32) + `}"}`
 		err := golden.check("inference", q, d, tc.config, now)
@@ -32,10 +78,7 @@ func TestGoldenBoot(t *testing.T) {
 			}
 			continue
 		}
-		requireCode(t, err, "policy.golden_measurements")
-		if err.(*Error).Details["reason"] != tc.reason {
-			t.Fatalf("expected %s, got %v", tc.reason, err)
-		}
+		requireGoldenReason(t, err, tc.reason)
 	}
 }
 
@@ -49,15 +92,43 @@ func TestGoldenMismatchBlocksChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := &GoldenMeasurements{snapshot: s}
-	f := newFakeCloud(t)
+	f := goldenGateway(t, "cd")
 	c, _ := fakeClient(t, f, func(o *InferenceOptions) {
 		o.GoldenMeasurements = &GoldenOptions{Catalog: g}
 	})
+	_, err = c.Verify(t.Context(), "canonical/model")
+	requireGoldenReason(t, err, "image")
 	_, err = c.Chat.Completions.New(t.Context(), typedChatRequest())
-	requireCode(t, err, "policy.golden_measurements")
-	if f.chats.Load() != 0 {
-		t.Fatal("sent inference data after failed verification")
+	requireGoldenReason(t, err, "image")
+	if f.attestations.Load() != 2 || f.chats.Load() != 0 {
+		t.Fatalf("revoked image: %v, %d attestations, %d chats", err, f.attestations.Load(), f.chats.Load())
 	}
+}
+
+func goldenGateway(t *testing.T, digest string) *fakeCloud {
+	t.Helper()
+	f := newFakeCloud(t)
+	f.a.AppCompose = `{"docker_compose_file":"image: demo@sha256:` + strings.Repeat(digest, 32) + `"}`
+	f.a.VMConfig = `{"cpu_count":4,"memory_size":8589934592,"qemu_version":"9","num_gpus":1}`
+	compose := sha256.Sum256([]byte(f.a.AppCompose))
+	copy(f.q.MRConfigID[1:], compose[:])
+	f.q.MRTD, f.q.RTMR0 = bytes.Repeat([]byte{1}, 48), bytes.Repeat([]byte{2}, 48)
+	f.q.RTMR1, f.q.RTMR2 = bytes.Repeat([]byte{3}, 48), bytes.Repeat([]byte{4}, 48)
+	var events []map[string]any
+	replay := make([]byte, 48)
+	for _, e := range []struct{ name, value string }{
+		{"app-id", strings.Repeat("22", 20)}, {"mr-kms", strings.Repeat("33", 32)}, {"os-image-hash", strings.Repeat("66", 32)},
+	} {
+		payload, _ := hex.DecodeString(e.value)
+		data := append([]byte{1, 0, 0, 8}, []byte(":"+e.name+":")...)
+		digest := sha512.Sum384(append(data, payload...))
+		next := sha512.Sum384(append(replay, digest[:]...))
+		replay = next[:]
+		events = append(events, map[string]any{"imr": 3, "event_type": 0x08000001, "event": e.name, "event_payload": e.value, "digest": hex.EncodeToString(digest[:])})
+	}
+	f.q.RTMR3 = replay
+	f.a.EventLog, _ = json.Marshal(events)
+	return f
 }
 
 func TestGoldenRefresh(t *testing.T) {
@@ -75,26 +146,36 @@ func TestGoldenRefresh(t *testing.T) {
 	}
 	var calls int
 	ctx := t.Context()
-	g := newGoldenCache(GoldenOptions{})
-	g.load = func(context.Context) (*GoldenMeasurements, error) { calls++; return &GoldenMeasurements{}, nil }
-	f := newFakeCloud(t)
-	client, _ := fakeClient(t, f, nil)
+	raw, err := os.ReadFile("../test-fixtures/golden-boot.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	catalog := &GoldenMeasurements{digest: hex.EncodeToString(sum[:])}
+	if err := json.Unmarshal(raw, &catalog.snapshot); err != nil {
+		t.Fatal(err)
+	}
+	f := goldenGateway(t, "ab")
+	client, _ := fakeClient(t, f, func(o *InferenceOptions) { o.GoldenMeasurements = &GoldenOptions{} })
+	client.golden.load = func(context.Context) (*GoldenMeasurements, error) { calls++; return catalog, nil }
 	for _, step := range steps {
 		o := VerifyOptions{ForceRefresh: step.Force, ForceRefreshGolden: step.ForceGolden}
-		if _, err := client.VerifyWithOptions(ctx, "canonical/model", o); err != nil {
-			t.Fatal(err)
+		result, err := client.VerifyWithOptions(ctx, "canonical/model", o)
+		if err != nil {
+			t.Fatalf("%s: %v", step.Name, err)
 		}
-		if _, _, err := g.get(ctx, ctx, o.ForceRefreshGolden); err != nil {
-			t.Fatal(err)
+		if result.GoldenMeasurements == nil || result.GoldenMeasurements.Digest != catalog.Digest() {
+			t.Fatalf("%s: wrong Golden digest", step.Name)
 		}
 		if calls != step.Catalogs || int(f.attestations.Load()) != step.Attestations {
 			t.Fatalf("%s: %d catalogs, %d attestations", step.Name, calls, f.attestations.Load())
 		}
 	}
-	fixed := newGoldenCache(GoldenOptions{Catalog: &GoldenMeasurements{}})
-	fixed.load = nil
-	if _, hit, err := fixed.get(ctx, ctx, true); err != nil || hit {
-		t.Fatal("fixed catalog was refreshable")
+	fixed, _ := fakeClient(t, f, func(o *InferenceOptions) { o.GoldenMeasurements = &GoldenOptions{Catalog: catalog} })
+	fixed.golden.load = nil
+	result, err := fixed.VerifyWithOptions(ctx, "canonical/model", VerifyOptions{ForceRefreshGolden: true})
+	if err != nil || result.GoldenMeasurements == nil || result.GoldenMeasurements.Digest != catalog.Digest() {
+		t.Fatalf("forced refresh changed the fixed catalog: %v", err)
 	}
 }
 

@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -86,19 +87,26 @@ def test_rejects_unapproved_measurements(change, reason):
     assert err.value.failure.details['reason'] == reason
 
 
+def test_invalid_signature_rejected_before_matching():
+    from nearai_inference_sdk import GoldenMeasurements
+
+    with pytest.raises(VerificationError) as exc:
+        GoldenMeasurements(b'{}', b'{}')
+    assert exc.value.failure.code == 'policy.golden_measurements'
+    assert exc.value.failure.details['reason'] == 'signature'
+
+
 async def test_catalog_compose_comments_and_image_names():
     import hashlib
 
     ref = 'library/demo@sha256:' + 'ab' * 32
     now = datetime.fromisoformat('2025-02-01T00:00:00Z')
-    for prefix in ('', ' ', '\t', '\r', '\n', '\r\n', '\ufeff', '\u2028'):
-        raw = (prefix + '# ' + ref).encode()
+    cases = Path(__file__).resolve().parents[2] / 'test-fixtures/golden-compose.json'
+    for case in json.loads(cases.read_bytes()):
+        raw = (case['prefix'] + '# ' + ref).encode()
         digest = hashlib.sha256(raw).hexdigest()
         text = await _compose(digest, {}, {digest: raw})
-        if prefix in ('\ufeff', '\u2028'):
-            assert ref in text
-        else:
-            assert ref not in text
+        assert (ref not in text) == case['comment'], case['name']
     _images('docker.io/' + ref, SNAPSHOT, now)
     with pytest.raises(VerificationError):
         _images(ref, SNAPSHOT, now)
@@ -138,13 +146,13 @@ async def test_revocation_invalidates_cached_session_before_chat(monkeypatch):
             await client.chat.completions.create(model=MODEL, messages=MESSAGES)
         cause = error.value.__cause__
         assert isinstance(cause, VerificationError)
+        assert cause.failure.code == 'policy.golden_measurements'
         assert cause.failure.details['reason'] == 'image'
         assert gateway.gateway_requests == 2
         assert not gateway.completion_requests
 
 
 async def test_independent_refresh_and_one_retry(monkeypatch):
-    import json
     from unittest.mock import AsyncMock, Mock
 
     from nearai_inference_sdk.core import golden
@@ -181,5 +189,6 @@ async def test_independent_refresh_and_one_retry(monkeypatch):
     latest.reset_mock()
     check.side_effect = None
     async with gw.client(golden_measurements=catalog) as client:
-        await client.verify(MODEL, force_refresh_golden=True)
+        result = await client.verify(MODEL, force_refresh_golden=True)
+        assert result.golden_measurements['digest'] == catalog.digest
         latest.assert_not_called()

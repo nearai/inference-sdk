@@ -304,7 +304,7 @@ async function download(url: string) {
   }
   fail('unavailable');
 }
-async function composeFile(
+export async function composeFile(
   digest: string,
   entry: { repo: string; commit: string; path: string },
   files?: Readonly<Record<string, Uint8Array>>,

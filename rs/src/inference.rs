@@ -1778,9 +1778,8 @@ mod cache_tests {
         );
     }
 
-    async fn captured_client() -> (InferenceClient, Arc<Record>) {
-        let client = InferenceClient::new(None).unwrap();
-        let session = Arc::new(Session {
+    fn empty_session() -> Session {
+        Session {
             retired_keys: Vec::new(),
             gateway: None,
             models: Vec::new(),
@@ -1790,7 +1789,150 @@ mod cache_tests {
             client: reqwest::Client::new(),
             api: EvidenceApi::Gateway(AttestationClient::new(None)),
             ohttp: None,
-        });
+        }
+    }
+
+    #[cfg(feature = "golden-measurements")]
+    fn golden_session(image: &str) -> Arc<Session> {
+        let model = selection_report(7);
+        let mut report = model.report.evidence.clone();
+        report.vm_config = Some(
+            r#"{"cpu_count":4,"memory_size":8589934592,"qemu_version":"9","num_gpus":1}"#.into(),
+        );
+        report.app_compose = serde_json::json!({
+            "docker_compose_file": format!("image: demo@sha256:{}", image.repeat(32))
+        })
+        .to_string();
+        let mut evidence = model.evidence;
+        evidence.boot_registers = [[1; 48], [2; 48], [3; 48], [4; 48]];
+        evidence.deployment.app_compose = report.app_compose.clone();
+        evidence.deployment.runtime_measurements = RuntimeMeasurements {
+            app_id: Some("22".repeat(20)),
+            mr_kms: Some("33".repeat(32)),
+            os_image_hash: Some("66".repeat(32)),
+            ..Default::default()
+        };
+        Arc::new(Session {
+            gateway: Some(VerifiedGatewayAttestation {
+                report: Arc::new(GatewayAttestation {
+                    evidence: report,
+                    spki_fingerprint: None,
+                    reported_quote_data: String::new(),
+                }),
+                evidence,
+                tls_binding: GatewayTlsBinding::None,
+            }),
+            ..empty_session()
+        })
+    }
+
+    #[cfg(feature = "golden-measurements")]
+    #[tokio::test]
+    async fn golden_refreshes_attestation_and_catalog_independently() {
+        let steps: Vec<Value> =
+            serde_json::from_str(include_str!("../../test-fixtures/golden-refresh.json")).unwrap();
+        let catalog = GoldenMeasurements::fixture();
+        for fixed in [false, true] {
+            let client = InferenceClient::with_options(InferenceClientOptions {
+                golden_measurements: Some(GoldenOptions {
+                    catalog: fixed.then(|| catalog.clone()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+            let cache = client.inner.golden.as_ref().unwrap();
+            let (mut attestations, mut catalogs) = (0usize, 0usize);
+            for step in &steps {
+                // Queue both inputs. Only a cache miss or a forced refresh should poll them.
+                let att = std::future::ready(Ok(golden_session("ab")))
+                    .boxed()
+                    .shared();
+                client
+                    .inner
+                    .state
+                    .lock()
+                    .await
+                    .pending
+                    .insert("model".into(), att.downgrade().unwrap());
+                let download = cache.queue_catalog(catalog.clone()).await;
+                let result = client
+                    .verify_with_options(
+                        "model",
+                        VerifyOptions {
+                            force_refresh: step["force"].as_bool().unwrap(),
+                            force_refresh_golden: step["forceGolden"].as_bool().unwrap(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(result.golden_measurements.unwrap().digest, catalog.digest());
+                attestations += usize::from(att.peek().is_some());
+                catalogs += usize::from(download.peek().is_some());
+                assert_eq!(step["attestations"], attestations, "{step}");
+                assert_eq!(
+                    catalogs,
+                    if fixed {
+                        0
+                    } else {
+                        step["catalogs"].as_u64().unwrap() as usize
+                    },
+                    "{step}"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "golden-measurements")]
+    #[tokio::test]
+    async fn golden_mismatch_blocks_chat_before_sending() {
+        let server = wiremock::MockServer::start().await;
+        let client = InferenceClient::with_options(InferenceClientOptions {
+            base_url: format!("{}/v1", server.uri()),
+            golden_measurements: Some(GoldenOptions {
+                catalog: Some(GoldenMeasurements::fixture()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+        client
+            .inner
+            .state
+            .lock()
+            .await
+            .sessions
+            .insert("model".into(), (Instant::now(), golden_session("cd")));
+        let pending = std::future::ready(Ok(golden_session("cd")))
+            .boxed()
+            .shared();
+        client
+            .inner
+            .state
+            .lock()
+            .await
+            .pending
+            .insert("model".into(), pending.downgrade().unwrap());
+        let error = client
+            .create_chat_completion(serde_json::json!({
+                "model":"model", "messages":[{"role":"user","content":"test"}]
+            }))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            InferenceError::Verification(VerificationError::GoldenMeasurements { reason: "image" })
+        ));
+        assert!(
+            pending.peek().is_some(),
+            "cached evidence must be refreshed once"
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    async fn captured_client() -> (InferenceClient, Arc<Record>) {
+        let client = InferenceClient::new(None).unwrap();
+        let session = Arc::new(empty_session());
         client
             .register(
                 "receipt".into(),
