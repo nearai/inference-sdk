@@ -264,34 +264,39 @@ struct ComposeFile {
     commit: String,
 }
 
-/// Use the latest production release, a custom catalog URL, or a fixed snapshot.
 #[derive(Clone, Debug)]
-pub enum GoldenMeasurementsOptions {
-    /// Use the latest production release when no URL is supplied.
-    Online {
-        url: Option<String>,
-        ttl: Duration,
-    },
+enum CatalogSource<U> {
+    Online { url: U, ttl: Duration },
     Fixed(GoldenCatalog),
 }
+
+/// Use the latest production release, a custom catalog URL, or a fixed snapshot.
+#[derive(Clone, Debug)]
+pub struct GoldenMeasurementsOptions(CatalogSource<String>);
 
 impl GoldenMeasurementsOptions {
     const DEFAULT_TTL: Duration = Duration::from_secs(3600);
 
     pub fn from_url(url: impl Into<String>) -> Self {
-        Self::Online {
-            url: Some(url.into()),
-            ttl: Self::DEFAULT_TTL,
-        }
+        Self::online(Some(url.into()), Self::DEFAULT_TTL)
+    }
+
+    /// Set the cache lifetime. A missing URL selects the latest production release.
+    pub fn online(url: Option<String>, ttl: Duration) -> Self {
+        Self(CatalogSource::Online {
+            url: url.unwrap_or_else(|| RELEASE.to_owned()),
+            ttl,
+        })
+    }
+
+    pub fn from_catalog(catalog: GoldenCatalog) -> Self {
+        Self(CatalogSource::Fixed(catalog))
     }
 }
 
 impl Default for GoldenMeasurementsOptions {
     fn default() -> Self {
-        Self::Online {
-            url: None,
-            ttl: Self::DEFAULT_TTL,
-        }
+        Self::online(None, Self::DEFAULT_TTL)
     }
 }
 
@@ -341,12 +346,8 @@ struct CacheState {
     cached: Option<(Instant, GoldenCatalog)>,
     pending: Option<Flight>,
 }
-enum CatalogSource {
-    Online { url: Url, ttl: Duration },
-    Fixed(GoldenCatalog),
-}
 pub(crate) struct GoldenCache {
-    source: CatalogSource,
+    source: CatalogSource<Url>,
     state: Mutex<CacheState>,
     files: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<String>>>>,
 }
@@ -374,12 +375,12 @@ fn catalog_url(endpoint: &str) -> Result<Url, ApiError> {
 
 impl GoldenCache {
     pub(crate) fn new(options: GoldenMeasurementsOptions) -> Result<Self, ApiError> {
-        let source = match options {
-            GoldenMeasurementsOptions::Online { url, ttl } => CatalogSource::Online {
-                url: catalog_url(url.as_deref().unwrap_or(RELEASE))?,
+        let source = match options.0 {
+            CatalogSource::Online { url, ttl } => CatalogSource::Online {
+                url: catalog_url(&url)?,
                 ttl,
             },
-            GoldenMeasurementsOptions::Fixed(catalog) => CatalogSource::Fixed(catalog),
+            CatalogSource::Fixed(catalog) => CatalogSource::Fixed(catalog),
         };
         Ok(Self {
             source,
@@ -592,11 +593,8 @@ mod tests {
 
     #[tokio::test]
     async fn zero_ttl_fetches_the_latest_catalog_on_each_check() {
-        let cache = GoldenCache::new(GoldenMeasurementsOptions::Online {
-            url: None,
-            ttl: Duration::ZERO,
-        })
-        .unwrap();
+        let cache =
+            GoldenCache::new(GoldenMeasurementsOptions::online(None, Duration::ZERO)).unwrap();
         for _ in 0..2 {
             let download = cache.queue_catalog(GoldenCatalog::fixture()).await;
             assert!(!cache.get(false).await.unwrap().1);
@@ -673,7 +671,7 @@ mod tests {
         for case in cases {
             let raw = format!("{}# {reference}", case["prefix"].as_str().unwrap()).into_bytes();
             let hash = hex::encode(Sha256::digest(&raw));
-            let cache = GoldenCache::new(GoldenMeasurementsOptions::Fixed(
+            let cache = GoldenCache::new(GoldenMeasurementsOptions::from_catalog(
                 GoldenCatalog::fixture_with_files(vec![raw]),
             ))
             .unwrap();
@@ -694,7 +692,7 @@ mod tests {
         ]);
         let file = local_compose_entry();
         for catalog in [catalog.clone(), catalog] {
-            let cache = GoldenCache::new(GoldenMeasurementsOptions::Fixed(catalog)).unwrap();
+            let cache = GoldenCache::new(GoldenMeasurementsOptions::from_catalog(catalog)).unwrap();
             for bytes in [first.as_slice(), second.as_slice()] {
                 let hash = hex::encode(Sha256::digest(bytes));
                 assert_eq!(cache.compose(&hash, &file).await.unwrap().as_bytes(), bytes);
