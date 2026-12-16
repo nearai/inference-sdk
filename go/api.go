@@ -578,15 +578,18 @@ func matchingModelAttestations(items []VerifiedAttestation, sig CompletionSignat
 // Compare parsed event logs so JSON whitespace/key ordering cannot affect routing.
 // UseNumber preserves large integer values, and arrays remain ordered.
 func sameAttestation(a, b Attestation) bool {
-	parse := func(raw json.RawMessage) (any, error) {
+	parse := func(raw json.RawMessage, dstack string) (any, error) {
+		if raw == nil && dstack != "" {
+			return []any{}, nil
+		}
 		d := json.NewDecoder(bytes.NewReader(raw))
 		d.UseNumber()
 		var value any
 		err := d.Decode(&value)
 		return value, err
 	}
-	x, ex := parse(a.EventLog)
-	y, ey := parse(b.EventLog)
+	x, ex := parse(a.EventLog, a.DstackAttestation)
+	y, ey := parse(b.EventLog, b.DstackAttestation)
 	a.EventLog, b.EventLog = nil, nil
 	return ex == nil && ey == nil && reflect.DeepEqual(a, b) && reflect.DeepEqual(x, y)
 }
