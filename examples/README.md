@@ -7,6 +7,9 @@ after the stream finishes; verification failures exit with an error.
 
 ## Configuration
 
+The local verification example fetches public reports and collateral for
+`z-ai/glm-5.3-flash`, then verifies them locally. No API key is needed.
+
 For Gateway inference examples, use your NEAR AI Cloud API key. For Direct examples,
 use an API key accepted by the model endpoint.
 
@@ -43,8 +46,6 @@ underscores in place of hyphens.
 | Direct Chat, native client | `node direct/chat-completions.ts` | `uv run python -m direct.chat_completions` | `cargo run --bin direct-chat-completions` | `go run ./direct/chat-completions` |
 | Direct Chat, standalone verification | `node direct/chat-completions-bare.ts` | `uv run python -m direct.chat_completions_bare` | `cargo run --bin direct-chat-completions-bare` | `go run ./direct/chat-completions-bare` |
 | Direct Chat, official OpenAI SDK | `node direct/chat-completions-with-openai-sdk.ts` | `uv run python -m direct.chat_completions_with_openai_sdk` | — | `go run ./direct/chat-completions-with-openai-sdk` |
-
-The local verification examples fetch public attestation reports for `z-ai/glm-5.3-flash` and verify each report with caller-fetched collateral. They run without an API key.
 
 For System One, set `NEARAI_MODEL` to your System One model ID.
 

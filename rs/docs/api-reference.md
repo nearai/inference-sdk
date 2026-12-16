@@ -150,25 +150,21 @@ Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#recommended-flow) · [Evidence and result types](../src/types.rs)
 
-For both verification functions, pass `None` as the third argument for the default policy. An untyped `Default::default()` is now ambiguous. For a policy stored in an `Arc`, pass `Some(policy.as_ref())` to borrow the inner policy.
+For both verification functions, pass `None` for the default policy or
+`Some(policy.as_ref())` for a policy held in an `Arc`.
 
-### Verify with your own HTTP client
+### Verify a report locally
 
-Pass `collateral` to verify without SDK network requests. Missing or incompatible inputs fail locally. Omit it to keep the default lookups. Custom CPU and GPU verifiers cannot be combined with `collateral`.
+Pass `AttestationOptions { policy: None, collateral: Some(&collateral) }` as the third argument with a `ModelCollateral` or `GatewayCollateral`.
+The SDK verifies the report offline and fails if required collateral is missing.
+Omit `collateral` when using custom CPU or GPU verifiers.
 
-For a Gateway report, call `verify_gateway_attestation(&attestation, &binding, AttestationOptions { policy, collateral: Some(&collateral) }, Default::default()).await` with `GatewayCollateral { cpu }`. Supply the nonce and, for TLS-bound reports, the peer SPKI fingerprint your client observed.
+Use your original nonce and, for TLS-bound reports, the peer SPKI fingerprint
+you observed. See the [local verification example](../../examples/example-rs/src/gateway/verify_model_attestation_local.rs).
 
-For a quote with an embedded PCK certificate chain, `parse_intel_collateral_params` reads the FMSPC and CA type needed to select Intel PCS collateral. It runs locally. Verify the quote after fetching the collateral.
-
-Call `verify_model_attestation(&attestation, &binding, AttestationOptions { policy, collateral: Some(&collateral) }, Default::default()).await` with the nonce your client sent. The function verifies the supplied evidence locally using the current time.
-
-Set `ModelCollateral::cpu` to `CpuCollateral::Intel(collateral)`. Build the `IntelTdxCollateral` from the PCK CRL, TCB info, and QE identity responses. Each `IntelPcsResponse` takes the original body as `Vec<u8>` and headers as `BTreeMap<String, String>`. Pass the root CA CRL body as `root_ca_crl` and supply `pck_certificate` when the quote omits its certificate chain.
-
-For NVIDIA evidence, pass `Some(GpuCollateral::Nvidia { request_payload, attestation_jwt, trusted_jwks })` in `gpu`. Use the overall token in the first NRAS response entry and the JSON from an independently trusted NVIDIA key source. Supply the manager's CPU collateral in `compose_manager` to verify its report. Omitting it leaves `verified.evidence.deployment.compose_manager` unset.
-
-Pair each NRAS response with the exact request body in `request_payload`. The SDK checks that body against the report. A successful local GPU check returns `GpuEvidenceStatus::NonceOnly` because the signed verdict authenticates the nonce but does not identify the request body.
-
-For a runnable example, see [local model attestation verification](../../examples/example-rs/src/gateway/verify_model_attestation_local.rs).
+- **Intel TDX** — Keep the original PCS response bodies and issuer-chain headers. For quotes with a PCK chain, `parse_intel_collateral_params` gives you the FMSPC and CA type. For other quotes, supply the PCK certificate.
+- **NVIDIA** — Pair the exact request body with the overall NRAS JWT and independently trusted NVIDIA keys. `GpuEvidenceStatus::NonceOnly` means the signed verdict authenticates only the nonce.
+- **Compose Manager** — Supply its CPU collateral in `compose_manager` to verify its report. Otherwise the SDK skips that check.
 
 ## Experimental Direct client
 
