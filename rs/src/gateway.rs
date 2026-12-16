@@ -52,6 +52,8 @@ pub async fn verify_gateway_attestation(
     let deployment = verify_dstack_deployment(&verified_quote)?;
     let deployment_provenance = run_deployment_verifier(&deployment, verifiers.deployment).await?;
     let evidence = VerifiedAttestationEvidence {
+        #[cfg(feature = "golden-measurements")]
+        boot_registers: verified_quote.quote.boot_registers,
         signer: verified_quote.signer,
         tcb_status: verified_quote.quote.tcb_status,
         advisory_ids: verified_quote.quote.advisory_ids,

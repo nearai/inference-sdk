@@ -1,0 +1,575 @@
+use crate::{inference::Session, VerifiedAttestationEvidence};
+use futures_util::{
+    future::{BoxFuture, Shared},
+    FutureExt,
+};
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
+
+use crate::{MeasuredDeployment, VerificationError};
+use chrono::{DateTime, Utc};
+use regex::Regex;
+use serde::Deserialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use sigstore_verify::{
+    trust_root::{TrustedRoot, SIGSTORE_PRODUCTION_TRUSTED_ROOT},
+    types::{Bundle, SignatureContent},
+    VerificationPolicy, Verifier,
+};
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock},
+    time::SystemTime,
+};
+
+const SIGNER: &str =
+    "https://github.com/nearai/golden-measurements/.github/workflows/publish.yml@refs/heads/main";
+const ISSUER: &str = "https://token.actions.githubusercontent.com";
+
+#[derive(Debug, Deserialize)]
+struct Window {
+    valid_from: DateTime<Utc>,
+    revoked_at: Option<DateTime<Utc>>,
+}
+impl Window {
+    fn active(&self, now: DateTime<Utc>) -> bool {
+        self.valid_from <= now && self.revoked_at.is_none_or(|end| now < end)
+    }
+}
+#[derive(Debug, Deserialize)]
+struct Shape {
+    mrtd: String,
+    rtmr0: String,
+    rtmr1: String,
+    rtmr2: String,
+    vm_config: Option<HashMap<String, Value>>,
+    valid_from: Option<DateTime<Utc>>,
+}
+impl Shape {
+    fn matches(&self, vm: &Value, registers: &[String; 4], now: DateTime<Utc>) -> bool {
+        let Some(cfg) = self.vm_config.as_ref() else {
+            return false;
+        };
+        self.valid_from.is_none_or(|start| start <= now)
+            && [&self.mrtd, &self.rtmr0, &self.rtmr1, &self.rtmr2] == registers.each_ref()
+            && ["vcpus", "memory_bytes", "qemu", "gpus"]
+                .iter()
+                .all(|k| cfg.contains_key(*k))
+            && cfg.iter().all(|(k, v)| {
+                let key = match k.as_str() {
+                    "vcpus" => "cpu_count",
+                    "memory_bytes" => "memory_size",
+                    "qemu" => "qemu_version",
+                    "gpus" => "num_gpus",
+                    "nvswitches" => "num_nvswitches",
+                    name => name,
+                };
+                vm.get(key) == Some(v)
+            })
+    }
+}
+#[derive(Debug, Deserialize)]
+struct Os {
+    #[serde(flatten)]
+    window: Window,
+    kind: String,
+    shapes: Vec<Shape>,
+}
+#[derive(Debug, Deserialize)]
+struct Keys {
+    app_ids: HashMap<String, String>,
+    accepted_mr_kms: Vec<String>,
+}
+#[derive(Debug, Deserialize)]
+struct Signing {
+    certificate_identity: String,
+    oidc_issuer: String,
+}
+#[derive(Debug, Deserialize)]
+struct Snapshot {
+    published_at: DateTime<Utc>,
+    compose_files: HashMap<String, ComposeFile>,
+    schema_version: u32,
+    environment: String,
+    signing: Signing,
+    keys: Keys,
+    os_images: HashMap<String, Os>,
+    images: HashMap<String, HashMap<String, Window>>,
+}
+
+fn error(reason: &'static str) -> VerificationError {
+    VerificationError::GoldenMeasurements { reason }
+}
+
+/// A verified production snapshot, cheaply cloned across Gateway and model policies.
+#[derive(Clone, Debug)]
+pub struct GoldenMeasurements {
+    snapshot: Arc<Snapshot>,
+    digest: Arc<str>,
+}
+impl GoldenMeasurements {
+    pub fn from_signed(document: &[u8], signature: &str) -> Result<Self, VerificationError> {
+        let root = TrustedRoot::from_json(SIGSTORE_PRODUCTION_TRUSTED_ROOT)
+            .map_err(|_| error("signature"))?;
+        let bundle = Bundle::from_json(signature).map_err(|_| error("signature"))?;
+        if matches!(&bundle.content, SignatureContent::DsseEnvelope(_)) {
+            return Err(error("signature"));
+        }
+        let result = Verifier::new(&root)
+            .verify(document, &bundle, &VerificationPolicy::default())
+            .map_err(|_| error("signature"))?;
+        if result.identity.as_deref() != Some(SIGNER) || result.issuer.as_deref() != Some(ISSUER) {
+            return Err(error("signature"));
+        }
+        let s: Snapshot = serde_json::from_slice(document).map_err(|_| error("snapshot"))?;
+        if s.schema_version != 1
+            || s.environment != "prod"
+            || s.signing.certificate_identity != SIGNER
+            || s.signing.oidc_issuer != ISSUER
+        {
+            return Err(error("snapshot"));
+        }
+        Ok(Self::new(s, document))
+    }
+
+    fn new(s: Snapshot, document: &[u8]) -> Self {
+        Self {
+            snapshot: Arc::new(s),
+            digest: hex::encode(Sha256::digest(document)).into(),
+        }
+    }
+
+    /// SHA-256 of the original signed bytes, in lowercase hex.
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    pub(crate) fn check(
+        &self,
+        kind: &str,
+        registers: &[[u8; 48]; 4],
+        d: &MeasuredDeployment,
+        config: Option<&str>,
+    ) -> Result<(), VerificationError> {
+        let s = &self.snapshot;
+        let m = &d.runtime_measurements;
+        let now: DateTime<Utc> = SystemTime::now().into();
+        if m.app_id.is_none()
+            || m.app_id.as_ref() != s.keys.app_ids.get(kind)
+            || !m
+                .mr_kms
+                .as_ref()
+                .is_some_and(|k| s.keys.accepted_mr_kms.contains(k))
+        {
+            return Err(error("keys"));
+        }
+        let os = m
+            .os_image_hash
+            .as_ref()
+            .and_then(|h| s.os_images.get(h))
+            .filter(|os| os.kind == kind && os.window.active(now))
+            .ok_or_else(|| error("os_image"))?;
+        let vm: Value =
+            serde_json::from_str(config.unwrap_or_default()).map_err(|_| error("shape"))?;
+        let registers = registers.map(hex::encode);
+        if !os.shapes.iter().any(|sh| sh.matches(&vm, &registers, now)) {
+            return Err(error("shape"));
+        }
+        let app: Value = serde_json::from_str(&d.app_compose).map_err(|_| error("image"))?;
+        let text = app["docker_compose_file"]
+            .as_str()
+            .ok_or_else(|| error("image"))?
+            .to_ascii_lowercase();
+        self.images(&text, false)
+    }
+    fn images(&self, text: &str, allow_empty: bool) -> Result<(), VerificationError> {
+        let s = &self.snapshot;
+        let now = SystemTime::now().into();
+        let text = text.to_ascii_lowercase();
+        static IMAGE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(
+                r"(?:\$\{[a-z_][a-z0-9_]*:?-)?([a-z0-9][a-z0-9._:/-]*)@(sha256:[0-9a-f]{64})\b",
+            )
+            .unwrap()
+        });
+        static HUB: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"^(?:(?:index\.|registry-1\.)?docker\.io/)?(?:library/)?").unwrap()
+        });
+        let mut count = 0;
+        for caps in IMAGE.captures_iter(&text) {
+            let name = HUB.replace(&caps[1], "");
+            let name = name
+                .rsplit_once(':')
+                .filter(|(_, tag)| !tag.contains('/'))
+                .map_or(name.as_ref(), |(n, _)| n);
+            if !s
+                .images
+                .get(name)
+                .and_then(|entries| entries.get(&caps[2]))
+                .is_some_and(|w| w.active(now))
+            {
+                return Err(error("image"));
+            }
+            count += 1;
+        }
+        if (!allow_empty && count == 0) || count != text.matches("@sha256:").count() {
+            return Err(error("image"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ComposeFile {
+    #[serde(flatten)]
+    window: Window,
+    repo: String,
+    path: String,
+    commit: String,
+}
+
+/// Use the latest signed production release, or supply a fixed verified snapshot.
+#[derive(Clone, Debug)]
+pub struct GoldenOptions {
+    pub catalog: Option<GoldenMeasurements>,
+    pub compose_files: HashMap<String, Vec<u8>>,
+    pub ttl: Duration,
+}
+impl Default for GoldenOptions {
+    fn default() -> Self {
+        Self {
+            catalog: None,
+            compose_files: HashMap::new(),
+            ttl: Duration::from_secs(3600),
+        }
+    }
+}
+#[derive(Clone, Debug)]
+pub struct GoldenReport {
+    pub boot: &'static str,
+    pub compose_manager: Option<&'static str>,
+    pub compose_files: Vec<String>,
+}
+#[derive(Clone, Debug)]
+pub struct GoldenResult {
+    pub schema_version: u32,
+    pub digest: String,
+    pub published_at: DateTime<Utc>,
+    pub gateway: GoldenReport,
+    pub models: Vec<GoldenReport>,
+}
+
+const RELEASE: &str = "https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json";
+async fn download(url: &str) -> Result<Vec<u8>, VerificationError> {
+    let response = reqwest::Client::new()
+        .get(url)
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|_| error("unavailable"))?;
+    Ok(response
+        .bytes()
+        .await
+        .map_err(|_| error("unavailable"))?
+        .to_vec())
+}
+async fn latest() -> Result<GoldenMeasurements, VerificationError> {
+    let bundle_url = format!("{RELEASE}.sigstore.json");
+    let (raw, signature) =
+        futures_util::future::try_join(download(RELEASE), download(&bundle_url)).await?;
+    GoldenMeasurements::from_signed(
+        &raw,
+        std::str::from_utf8(&signature).map_err(|_| error("signature"))?,
+    )
+}
+type Flight = Shared<BoxFuture<'static, Result<GoldenMeasurements, VerificationError>>>;
+#[derive(Default)]
+struct CacheState {
+    cached: Option<(Instant, GoldenMeasurements)>,
+    pending: Option<Flight>,
+}
+pub(crate) struct GoldenCache {
+    options: GoldenOptions,
+    state: Mutex<CacheState>,
+    files: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<String>>>>,
+}
+impl GoldenCache {
+    pub(crate) fn new(options: GoldenOptions) -> Self {
+        Self {
+            options,
+            state: Mutex::default(),
+            files: Mutex::default(),
+        }
+    }
+    pub(crate) async fn get(
+        &self,
+        force: bool,
+    ) -> Result<(GoldenMeasurements, bool), VerificationError> {
+        self.get_with(force, latest).await
+    }
+
+    async fn get_with<F>(
+        &self,
+        force: bool,
+        fetch: impl FnOnce() -> F,
+    ) -> Result<(GoldenMeasurements, bool), VerificationError>
+    where
+        F: std::future::Future<Output = Result<GoldenMeasurements, VerificationError>>
+            + Send
+            + 'static,
+    {
+        if let Some(g) = &self.options.catalog {
+            return Ok((g.clone(), false));
+        }
+        let pending = {
+            let mut state = self.state.lock().await;
+            if !force {
+                if let Some((_, g)) = state
+                    .cached
+                    .as_ref()
+                    .filter(|(t, _)| t.elapsed() < self.options.ttl)
+                {
+                    return Ok((g.clone(), true));
+                }
+            }
+            state
+                .pending
+                .get_or_insert_with(|| fetch().boxed().shared())
+                .clone()
+        };
+        let result = pending.clone().await;
+        let mut state = self.state.lock().await;
+        if state.pending.as_ref().is_some_and(|p| p.ptr_eq(&pending)) {
+            state.pending = None;
+            if !self.options.ttl.is_zero() {
+                if let Ok(g) = &result {
+                    state.cached = Some((Instant::now(), g.clone()));
+                }
+            }
+        }
+        result.map(|g| (g, false))
+    }
+    async fn compose(&self, digest: &str, file: &ComposeFile) -> Result<String, VerificationError> {
+        let bytes = if self.options.catalog.is_some() {
+            self.options
+                .compose_files
+                .get(digest)
+                .ok_or_else(|| error("missing_compose_file"))?
+                .clone()
+        } else {
+            if file.repo != "https://github.com/nearai/cvm-compose-files"
+                || file.commit.len() != 40
+                || !file.commit.bytes().all(|c| c.is_ascii_hexdigit())
+                || !file
+                    .path
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_/.".contains(&c))
+                || file.path.split('/').any(|s| s == "..")
+            {
+                return Err(error("compose_file"));
+            }
+            download(&format!(
+                "https://raw.githubusercontent.com/nearai/cvm-compose-files/{}/{}",
+                file.commit, file.path
+            ))
+            .await?
+        };
+        if hex::encode(Sha256::digest(&bytes)) != digest {
+            return Err(error("compose_digest"));
+        }
+        static COMMENT: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?m)(^|[ \t])#[^\r\n]*").unwrap());
+        let text = std::str::from_utf8(&bytes).map_err(|_| error("invalid_evidence"))?;
+        Ok(COMMENT.replace_all(text, " ").into_owned())
+    }
+    async fn report(
+        &self,
+        g: &GoldenMeasurements,
+        v: &VerifiedAttestationEvidence,
+        config: Option<&str>,
+        kind: &str,
+    ) -> Result<GoldenReport, VerificationError> {
+        g.check(kind, &v.boot_registers, &v.deployment, config)?;
+        let mut result = GoldenReport {
+            boot: "verified",
+            compose_manager: None,
+            compose_files: vec![],
+        };
+        let Some(manager) = &v.deployment.compose_manager else {
+            if kind == "inference"
+                && v.deployment
+                    .app_compose
+                    .to_ascii_lowercase()
+                    .contains("nearaidev/compose-manager")
+            {
+                return Err(error("missing_manager"));
+            }
+            return Ok(result);
+        };
+        let mut current = HashMap::new();
+        for a in &manager.actions {
+            let when: DateTime<Utc> = a.timestamp.parse().map_err(|_| error("invalid_evidence"))?;
+            match a.action.as_str() {
+                "compose_manager_started" => {
+                    g.images(a.image.as_deref().unwrap_or_default(), false)?
+                }
+                "compose_up" | "compose_down" => {
+                    let path = a.file.as_deref().ok_or_else(|| error("invalid_evidence"))?;
+                    let existing = current.entry(path).or_insert((when, a));
+                    if when >= existing.0 {
+                        *existing = (when, a);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (path, (_, a)) in current {
+            if a.action != "compose_up" {
+                continue;
+            }
+            let hash = a
+                .file_sha256
+                .as_deref()
+                .ok_or_else(|| error("compose_file"))?;
+            let file = g
+                .snapshot
+                .compose_files
+                .get(hash)
+                .filter(|f| f.path == path && f.window.active(SystemTime::now().into()))
+                .ok_or_else(|| error("compose_file"))?;
+            let slot = self
+                .files
+                .lock()
+                .await
+                .entry(hash.into())
+                .or_default()
+                .clone();
+            let text = slot.get_or_try_init(|| self.compose(hash, file)).await?;
+            g.images(text, true)?;
+            result.compose_files.push(hash.into());
+        }
+        if result.compose_files.is_empty() {
+            return Err(error("compose_file"));
+        }
+        result.compose_files.sort();
+        result.compose_manager = Some("verified");
+        Ok(result)
+    }
+    pub(crate) async fn verify(
+        &self,
+        session: &Session,
+        g: &GoldenMeasurements,
+    ) -> Result<GoldenResult, VerificationError> {
+        let v = session
+            .gateway
+            .as_ref()
+            .ok_or_else(|| error("invalid_evidence"))?;
+        let gateway = self
+            .report(
+                g,
+                &v.evidence,
+                v.report.evidence.vm_config.as_deref(),
+                "cloud_api",
+            )
+            .await?;
+        let mut models = vec![];
+        for m in &session.models {
+            models.push(
+                self.report(
+                    g,
+                    &m.evidence,
+                    m.report.evidence.vm_config.as_deref(),
+                    "inference",
+                )
+                .await?,
+            );
+        }
+        Ok(GoldenResult {
+            schema_version: 1,
+            digest: g.digest().to_owned(),
+            published_at: g.snapshot.published_at,
+            gateway,
+            models,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_boot_and_rejects_revoked_images_and_altered_registers() {
+        let snapshot =
+            serde_json::from_str(include_str!("../../test-fixtures/golden-boot.json")).unwrap();
+        let golden = GoldenMeasurements::new(
+            snapshot,
+            include_bytes!("../../test-fixtures/golden-boot.json"),
+        );
+        let config =
+            Some(r#"{"cpu_count":4,"memory_size":8589934592,"qemu_version":"9","num_gpus":1}"#);
+        let mut quote = [[1; 48], [2; 48], [3; 48], [4; 48]];
+        let deployment = |digest: &str| {
+            MeasuredDeployment {
+            app_compose: serde_json::json!({
+                "docker_compose_file": format!("image: ${{IMAGE:-docker.io/library/Demo:tag@sha256:{}}}",digest.repeat(32))
+            }).to_string(),
+            compose_manager: None,
+            runtime_measurements: crate::RuntimeMeasurements {
+                app_id: Some("11".repeat(20)),
+                mr_kms: Some("33".repeat(32)),
+                os_image_hash: Some("55".repeat(32)),
+                ..Default::default()
+            },
+        }
+        };
+        golden
+            .check("inference", &quote, &deployment("ab"), config)
+            .unwrap();
+        assert!(matches!(
+            golden.check("inference", &quote, &deployment("cd"), config),
+            Err(VerificationError::GoldenMeasurements { reason: "image" })
+        ));
+        quote[1][0] = 0;
+        assert!(matches!(
+            golden.check("inference", &quote, &deployment("ab"), config),
+            Err(VerificationError::GoldenMeasurements { reason: "shape" })
+        ));
+    }
+
+    #[tokio::test]
+    async fn refreshes_only_online_catalogs() {
+        let bytes = include_bytes!("../../test-fixtures/golden-boot.json");
+        let catalog = GoldenMeasurements::new(serde_json::from_slice(bytes).unwrap(), bytes);
+        let steps: Vec<Value> =
+            serde_json::from_str(include_str!("../../test-fixtures/golden-refresh.json")).unwrap();
+        let cache = GoldenCache::new(GoldenOptions::default());
+        let mut calls = 0;
+        for step in steps {
+            let options = crate::VerifyOptions {
+                force_refresh: step["force"].as_bool().unwrap(),
+                force_refresh_golden: step["forceGolden"].as_bool().unwrap(),
+            };
+            let (value, _) = cache
+                .get_with(options.force_refresh_golden, || {
+                    calls += 1;
+                    std::future::ready(Ok(catalog.clone()))
+                })
+                .await
+                .unwrap();
+            assert_eq!(value.digest(), catalog.digest());
+            assert_eq!(step["catalogs"], calls);
+        }
+        let fixed = GoldenCache::new(GoldenOptions {
+            catalog: Some(catalog),
+            ..Default::default()
+        });
+        let (_, hit) = fixed
+            .get_with(true, || std::future::ready(Err(error("unavailable"))))
+            .await
+            .unwrap();
+        assert!(!hit);
+    }
+}

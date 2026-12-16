@@ -430,6 +430,7 @@ func decodeAttestation(data []byte) (Attestation, error) {
 		Quote    string          `json:"intel_quote"`
 		EventLog json.RawMessage `json:"event_log"`
 		Info     struct {
+			VMConfig   any             `json:"vm_config"`
 			TCB        json.RawMessage `json:"tcb_info"`
 			InstanceID string          `json:"instance_id"`
 		} `json:"info"`
@@ -457,7 +458,9 @@ func decodeAttestation(data []byte) (Attestation, error) {
 	if e := json.Unmarshal(raw.Info.TCB, &tcb); e != nil || tcb.Compose == nil || raw.Quote == "" || len(raw.EventLog) == 0 {
 		return a, failure("api.invalid_response", e)
 	}
+	vmConfig, _ := raw.Info.VMConfig.(string)
 	a = Attestation{
+		VMConfig:                  vmConfig,
 		ComposeManagerAttestation: raw.Manager,
 		Nonce:                     raw.Nonce,
 		Signer:                    SigningIdentity{raw.Algo, raw.Address},

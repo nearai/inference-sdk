@@ -1,0 +1,358 @@
+"""Match authenticated production TDX boot evidence against a signed v1 release."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import re
+from datetime import UTC, datetime
+from time import monotonic
+from typing import TYPE_CHECKING
+
+import httpx
+from sigstore.models import Bundle
+from sigstore.verify import Verifier
+from sigstore.verify.policy import Identity
+
+from ..utils.errors import VerificationError, verification_failure
+
+if TYPE_CHECKING:
+    from ..types.verification import MeasuredDeployment, TdxQuoteVerificationResult
+
+_SIGNER = 'https://github.com/nearai/golden-measurements/.github/workflows/publish.yml@refs/heads/main'
+_ISSUER = 'https://token.actions.githubusercontent.com'
+_FIELDS = {
+    'vcpus': 'cpu_count',
+    'memory_bytes': 'memory_size',
+    'qemu': 'qemu_version',
+    'gpus': 'num_gpus',
+    'nvswitches': 'num_nvswitches',
+}
+_IMAGE = re.compile(
+    r'(?:\$\{[A-Za-z_][A-Za-z0-9_]*:?-)?([A-Za-z0-9][A-Za-z0-9._:/-]*)@(sha256:[0-9a-f]{64})\b',
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def _error(reason: str):
+    return verification_failure('policy.golden_measurements', {'reason': reason})
+
+
+def _active(entry, now):
+    return (
+        entry is not None
+        and datetime.fromisoformat(entry['valid_from']) <= now
+        and (
+            'revoked_at' not in entry
+            or now < datetime.fromisoformat(entry['revoked_at'])
+        )
+    )
+
+
+class GoldenMeasurements:
+    """Verify the original release bytes once, then reuse the snapshot across policies."""
+
+    def __init__(
+        self,
+        document: bytes,
+        bundle: bytes,
+        *,
+        compose_files: dict[str, bytes] | None = None,
+    ):
+        try:
+            Verifier.production(offline=True).verify_artifact(
+                document,
+                Bundle.from_json(bundle),
+                Identity(identity=_SIGNER, issuer=_ISSUER),
+            )
+        except Exception as exc:
+            raise _error('signature') from exc
+        self._snapshot = _parse(document)
+        self._digest = hashlib.sha256(document).hexdigest()
+        self._files = dict(compose_files or {})
+
+    @property
+    def digest(self) -> str:
+        """SHA-256 of the original signed bytes, in lowercase hex."""
+        return self._digest
+
+    def check(
+        self,
+        kind: str,
+        quote: TdxQuoteVerificationResult,
+        deployment: MeasuredDeployment,
+        vm_config: str | None,
+    ) -> None:
+        try:
+            _check(
+                self._snapshot, kind, quote, deployment, vm_config, datetime.now(UTC)
+            )
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise _error('invalid_evidence') from exc
+
+
+def _parse(document):
+    try:
+        data = json.loads(document)
+        if (
+            type(data['schema_version']) is not int
+            or data['schema_version'] != 1
+            or data['environment'] != 'prod'
+            or data['signing']['certificate_identity'] != _SIGNER
+            or data['signing']['oidc_issuer'] != _ISSUER
+        ):
+            raise _error('snapshot')
+        if datetime.fromisoformat(data['published_at']).tzinfo is None:
+            raise _error('snapshot')
+        if not all(
+            isinstance(data[k], dict)
+            for k in ('keys', 'images', 'os_images', 'compose_files')
+        ):
+            raise _error('snapshot')
+        return data
+    except (ValueError, TypeError, KeyError) as exc:
+        raise _error('snapshot') from exc
+
+
+def _check(data, kind, quote, deployment, vm_config, now):
+    runtime = deployment.runtime_measurements
+    keys = data['keys']
+    if (
+        not runtime.app_id
+        or runtime.app_id != keys['app_ids'][kind]
+        or not runtime.mr_kms
+        or runtime.mr_kms not in keys['accepted_mr_kms']
+    ):
+        raise _error('keys')
+    os = data['os_images'].get(runtime.os_image_hash)
+    if not _active(os, now) or os['kind'] != kind:
+        raise _error('os_image')
+    registers = (quote.mr_td, quote.rt_mr0, quote.rt_mr1, quote.rt_mr2)
+    if not vm_config or any(not r or len(r) != 48 for r in registers):
+        raise _error('shape')
+    try:
+        vm = json.loads(vm_config)
+    except (ValueError, TypeError) as exc:
+        raise _error('shape') from exc
+    if not isinstance(vm, dict):
+        raise _error('shape')
+
+    def matches(shape):
+        cfg = shape.get('vm_config')
+        return (
+            cfg
+            and {'vcpus', 'memory_bytes', 'qemu', 'gpus'} <= cfg.keys()
+            and (
+                'valid_from' not in shape
+                or datetime.fromisoformat(shape['valid_from']) <= now
+            )
+            and all(
+                shape[k] == v.hex()
+                for k, v in zip(
+                    ('mrtd', 'rtmr0', 'rtmr1', 'rtmr2'), registers, strict=True
+                )
+            )
+            and all(
+                type(vm.get(_FIELDS.get(k, k))) is type(v)
+                and vm[_FIELDS.get(k, k)] == v
+                for k, v in cfg.items()
+            )
+        )
+
+    if not any(matches(shape) for shape in os['shapes']):
+        raise _error('shape')
+    try:
+        text = json.loads(deployment.app_compose)['docker_compose_file']
+    except (ValueError, TypeError, KeyError) as exc:
+        raise _error('image') from exc
+    if not isinstance(text, str):
+        raise _error('image')
+    _images(text, data, now)
+
+
+def _images(text, data, now, *, allow_empty=False):
+    refs = _IMAGE.findall(text)
+    if (not refs and not allow_empty) or len(refs) != text.lower().count('@sha256:'):
+        raise _error('image')
+    for ref, digest in refs:
+        name = re.sub(
+            r'^(?:(?:index\.|registry-1\.)?docker\.io/)?(?:library/)?', '', ref.lower()
+        )
+        name = re.sub(r':[^/]*$', '', name)
+        if not _active(data['images'].get(name, {}).get(digest.lower()), now):
+            raise _error('image')
+
+
+_RELEASE = 'https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json'
+_REPO = 'https://github.com/nearai/cvm-compose-files'
+
+
+async def _download(url):
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=20) as client:
+            return (await client.get(url)).raise_for_status().content
+    except httpx.HTTPError as exc:
+        raise _error('unavailable') from exc
+
+
+async def _latest():
+    raw, bundle = await asyncio.gather(
+        _download(_RELEASE), _download(_RELEASE + '.sigstore.json')
+    )
+    return await asyncio.to_thread(GoldenMeasurements, raw, bundle)
+
+
+def _deployment_files(actions, data, now):
+    current = {}
+    for a in sorted(
+        actions, key=lambda entry: datetime.fromisoformat(entry['timestamp'])
+    ):
+        if a['action'] == 'compose_manager_started':
+            _images(a['image'], data, now)
+        if a['action'] in ('compose_up', 'compose_down'):
+            current[a['file']] = a
+    result = {}
+    for path, action in current.items():
+        if action['action'] != 'compose_up':
+            continue
+        digest = action['file_sha256']
+        entry = data['compose_files'].get(digest)
+        if not _active(entry, now) or entry['path'] != path:
+            raise _error('compose_file')
+        result[digest] = entry
+    if not result:
+        raise _error('compose_file')
+    return result
+
+
+async def _compose(digest, entry, source):
+    if source is None:
+        if (
+            entry['repo'] != _REPO
+            or not re.fullmatch('[a-f0-9]{40}', entry['commit'])
+            or not re.fullmatch(r'[a-zA-Z0-9_./-]+', entry['path'])
+            or '..' in entry['path'].split('/')
+        ):
+            raise _error('compose_file')
+        raw = await _download(
+            f'https://raw.githubusercontent.com/nearai/cvm-compose-files/{entry["commit"]}/{entry["path"]}'
+        )
+    else:
+        raw = source.get(digest)
+        if raw is None:
+            raise _error('missing_compose_file')
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise _error('compose_digest')
+    return re.sub(r'(?m)(?:^|[ \t])#[^\r\n]*', ' ', raw.decode())
+
+
+class GoldenCache:
+    """One catalog per client. Compose content is identified by its authenticated hash."""
+
+    def __init__(self, source, ttl):
+        import math
+
+        if (
+            not math.isfinite(ttl)
+            or ttl < 0
+            or (source is not True and not isinstance(source, GoldenMeasurements))
+        ):
+            raise ValueError('Invalid Golden Measurements configuration')
+        self.fixed = source if source is not True else None
+        self.ttl = ttl
+        self.expires = 0
+        self.catalog = None
+        self.pending = None
+        self.files = {}
+
+    async def _refresh(self):
+        try:
+            catalog = await _latest()
+            if self.ttl:
+                self.catalog = catalog
+                self.expires = monotonic() + self.ttl
+            return catalog
+        finally:
+            self.pending = None
+
+    async def get(self, force):
+        if self.fixed is not None:
+            return self.fixed, False
+        if not force and self.catalog and monotonic() < self.expires:
+            return self.catalog, True
+        if self.pending is None:
+            self.pending = asyncio.create_task(self._refresh())
+        return await asyncio.shield(self.pending), False
+
+    async def _match(self, result, catalog):
+        data = catalog._snapshot
+
+        async def check(report, kind):
+            try:
+                catalog.check(
+                    kind, report._quote, report.deployment, report.report.vm_config
+                )
+                manager = report.deployment.compose_manager
+                if manager is None:
+                    if (
+                        kind == 'inference'
+                        and 'nearaidev/compose-manager'
+                        in report.deployment.app_compose.lower()
+                    ):
+                        raise _error('missing_manager')
+                    return {'boot': 'verified'}
+                files = _deployment_files(manager.actions, data, datetime.now(UTC))
+                for digest, entry in files.items():
+                    if digest not in self.files:
+                        self.files[digest] = asyncio.create_task(
+                            _compose(
+                                digest, entry, catalog._files if self.fixed else None
+                            )
+                        )
+                    task = self.files[digest]
+                    try:
+                        text = await asyncio.shield(task)
+                    except Exception:
+                        if self.files.get(digest) is task:
+                            self.files.pop(digest, None)
+                        raise
+                    _images(text, data, datetime.now(UTC), allow_empty=True)
+                return {
+                    'boot': 'verified',
+                    'compose_manager': 'verified',
+                    'compose_files': sorted(files),
+                }
+            except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                raise _error('invalid_evidence') from exc
+
+        return {
+            'schema_version': 1,
+            'digest': catalog.digest,
+            'published_at': data['published_at'],
+            'gateway': await check(result.gateway, 'cloud_api'),
+            'models': [await check(model, 'inference') for model in result.models],
+        }
+
+    async def preflight(self, load, force, force_golden):
+        (session, a), (catalog, g) = await asyncio.gather(
+            load(force), self.get(force_golden)
+        )
+        try:
+            return session, await self._match(session.attestation_result, catalog)
+        except VerificationError as exc:
+            if not (a or g) or exc.failure.details['reason'] in (
+                'unavailable',
+                'missing_compose_file',
+                'compose_digest',
+            ):
+                raise
+
+        async def retry_attestation():
+            return (await load(True))[0] if a else session
+
+        async def retry_catalog():
+            return (await self.get(True))[0] if g else catalog
+
+        session, catalog = await asyncio.gather(retry_attestation(), retry_catalog())
+        return session, await self._match(session.attestation_result, catalog)

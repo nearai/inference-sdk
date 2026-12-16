@@ -51,6 +51,7 @@ type InferenceClient struct {
 }
 
 type inferenceClient struct {
+	golden                      *goldenCache
 	options                     InferenceOptions
 	api                         *AttestationClient
 	ctx                         context.Context
@@ -107,8 +108,16 @@ func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, erro
 	if at < 0 || rt < 0 {
 		return nil, failure("api.invalid_input", nil)
 	}
+	var golden *goldenCache
+	if config := o.GoldenMeasurements; config != nil {
+		if direct || (config.TTL != nil && *config.TTL < 0) {
+			return nil, failure("api.invalid_input", nil)
+		}
+		golden = newGoldenCache(*config)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &inferenceClient{
+		golden:         golden,
 		options:        o,
 		api:            a,
 		ctx:            ctx,
@@ -233,18 +242,21 @@ func (c *InferenceClient) Verify(ctx context.Context, model string) (Attestation
 
 // VerifyWithOptions verifies a model's deployment with the requested cache behavior.
 func (c *InferenceClient) VerifyWithOptions(ctx context.Context, model string, options VerifyOptions) (AttestationVerificationResult, error) {
-	s, e := c.getSessionWithOptions(ctx, model, options)
+	s, summary, e := c.preflight(ctx, model, options)
 	if e != nil {
 		return AttestationVerificationResult{}, e
 	}
-	return cloneResult(s.result), nil
+	result := cloneResult(s.result)
+	result.GoldenMeasurements = summary
+	return result, nil
 }
 
 func (c *inferenceClient) getSession(ctx context.Context, model string) (*session, error) {
 	if c.retryCount(ctx) < 0 {
 		return nil, detail("api.invalid_input", "field", "MaxRetries")
 	}
-	return c.getSessionWithOptions(ctx, model, VerifyOptions{})
+	s, _, err := c.preflight(ctx, model, VerifyOptions{})
+	return s, err
 }
 
 func (c *inferenceClient) getSessionWithOptions(ctx context.Context, model string, options VerifyOptions) (*session, error) {

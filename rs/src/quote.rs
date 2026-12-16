@@ -80,6 +80,8 @@ pub async fn verify_tdx_quote(
         .ok_or(VerificationError::QuoteUnsupportedReportType)?;
 
     Ok(TdxQuoteVerificationResult {
+        #[cfg(feature = "golden-measurements")]
+        boot_registers: [td10.mr_td, td10.rt_mr0, td10.rt_mr1, td10.rt_mr2],
         tcb_status: parse_tcb_status(&verified.status)?,
         advisory_ids: verified.advisory_ids,
         debug_enabled: (td10.td_attributes[0] & 0x01) != 0,

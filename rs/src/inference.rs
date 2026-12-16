@@ -91,6 +91,8 @@ pub trait DeploymentPolicy: Send + Sync {
 }
 #[derive(Clone)]
 pub struct InferenceClientOptions {
+    #[cfg(feature = "golden-measurements")]
+    pub golden_measurements: Option<GoldenOptions>,
     pub api_key: Option<String>,
     pub base_url: String,
     pub headers: HeaderMap,
@@ -132,6 +134,8 @@ impl Default for InferenceClientOptions {
             attestation_cache_ttl: Duration::from_secs(3600),
             response_cache_ttl: Duration::from_secs(3600),
             gateway_verification: GatewayVerificationOptions::default(),
+            #[cfg(feature = "golden-measurements")]
+            golden_measurements: None,
             model_verification: ModelVerificationOptions::default(),
             deployment_policy: None,
         }
@@ -139,11 +143,15 @@ impl Default for InferenceClientOptions {
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct VerifyOptions {
+    #[cfg(feature = "golden-measurements")]
+    pub force_refresh_golden: bool,
     /// Start or join a fresh verification even when this model has an unexpired session.
     pub force_refresh: bool,
 }
 #[derive(Clone, Debug)]
 pub struct AttestationVerificationResult {
+    #[cfg(feature = "golden-measurements")]
+    pub golden_measurements: Option<GoldenResult>,
     pub gateway: VerifiedGatewayAttestation,
     pub models: Vec<VerifiedModelAttestation>,
     pub verified_at: u64,
@@ -246,6 +254,8 @@ struct State {
     response_generation: u64,
 }
 struct Inner {
+    #[cfg(feature = "golden-measurements")]
+    golden: Option<crate::golden::GoldenCache>,
     options: InferenceClientOptions,
     direct: bool,
     state: Mutex<State>,
@@ -378,6 +388,11 @@ impl InferenceClient {
         Ok(Self {
             max_retries: options.max_retries,
             inner: Arc::new(Inner {
+                #[cfg(feature = "golden-measurements")]
+                golden: options
+                    .golden_measurements
+                    .take()
+                    .map(crate::golden::GoldenCache::new),
                 options,
                 direct,
                 state: Mutex::new(State::default()),
@@ -415,8 +430,13 @@ impl InferenceClient {
         model: &str,
         options: VerifyOptions,
     ) -> Result<AttestationVerificationResult, InferenceError> {
+        #[cfg(feature = "golden-measurements")]
+        let (session, golden_measurements) = self.preflight(model, options).await?;
+        #[cfg(not(feature = "golden-measurements"))]
         let session = self.session_with_options(model, options).await?;
         Ok(AttestationVerificationResult {
+            #[cfg(feature = "golden-measurements")]
+            golden_measurements,
             gateway: session
                 .gateway
                 .clone()
@@ -426,8 +446,76 @@ impl InferenceClient {
         })
     }
     pub(crate) async fn session(&self, model: &str) -> Result<Arc<Session>, InferenceError> {
+        #[cfg(feature = "golden-measurements")]
+        if self.inner.golden.is_some() {
+            return Ok(self.preflight(model, VerifyOptions::default()).await?.0);
+        }
         self.session_with_options(model, VerifyOptions::default())
             .await
+    }
+
+    #[cfg(feature = "golden-measurements")]
+    async fn preflight(
+        &self,
+        model: &str,
+        options: VerifyOptions,
+    ) -> Result<(Arc<Session>, Option<GoldenResult>), InferenceError> {
+        let Some(cache) = &self.inner.golden else {
+            return Ok((self.session_with_options(model, options).await?, None));
+        };
+        let cached = self
+            .inner
+            .state
+            .lock()
+            .await
+            .sessions
+            .get(model)
+            .map(|(_, s)| s.clone());
+        let (session, golden) = futures_util::future::join(
+            self.session_with_options(model, options),
+            cache.get(options.force_refresh_golden),
+        )
+        .await;
+        let session = session?;
+        let (golden, hit) = golden?;
+        let refresh = !options.force_refresh && cached.is_some_and(|s| Arc::ptr_eq(&s, &session));
+        match cache.verify(&session, &golden).await {
+            Ok(summary) => return Ok((session, Some(summary))),
+            Err(VerificationError::GoldenMeasurements { reason })
+                if (refresh || hit)
+                    && !matches!(
+                        reason,
+                        "unavailable" | "missing_compose_file" | "compose_digest"
+                    ) => {}
+            Err(e) => return Err(e.into()),
+        }
+        let (session, golden) = futures_util::future::join(
+            async {
+                if refresh {
+                    self.session_with_options(
+                        model,
+                        VerifyOptions {
+                            force_refresh: true,
+                            ..options
+                        },
+                    )
+                    .await
+                } else {
+                    Ok(session)
+                }
+            },
+            async {
+                if hit {
+                    cache.get(true).await.map(|v| v.0)
+                } else {
+                    Ok(golden)
+                }
+            },
+        )
+        .await;
+        let session = session?;
+        let summary = cache.verify(&session, &golden?).await?;
+        Ok((session, Some(summary)))
     }
     pub(crate) async fn session_with_options(
         &self,
@@ -1575,6 +1663,8 @@ mod cache_tests {
                 signing_public_key: Some(public_key.clone()),
                 compose_manager_attestation: None,
                 evidence: AttestationEvidence {
+                    #[cfg(feature = "golden-measurements")]
+                    vm_config: None,
                     nonce: String::new(),
                     signer: signer.clone(),
                     intel_quote: String::new(),
@@ -1586,6 +1676,8 @@ mod cache_tests {
             }),
             signing_public_key: Some(public_key),
             evidence: VerifiedAttestationEvidence {
+                #[cfg(feature = "golden-measurements")]
+                boot_registers: [[0; 48]; 4],
                 signer,
                 tcb_status: TcbStatus::UpToDate,
                 advisory_ids: Vec::new(),

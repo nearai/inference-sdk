@@ -6,6 +6,7 @@ export {
   NO_ALIASING_HEADER,
   supportsNearModelAttestation,
 } from './core/cloud-api';
+export { GoldenMeasurements } from './core/golden';
 export { InferenceClient } from './core/inference-client';
 export {
   DirectInferenceClient,

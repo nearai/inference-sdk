@@ -16,6 +16,10 @@ mod deployment_verifier;
 mod errors;
 mod event_log;
 mod gateway;
+#[cfg(feature = "golden-measurements")]
+mod golden;
+#[cfg(feature = "golden-measurements")]
+pub use golden::{GoldenMeasurements, GoldenOptions, GoldenReport, GoldenResult};
 mod model;
 mod nvidia;
 mod provenance;

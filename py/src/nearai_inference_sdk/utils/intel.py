@@ -98,6 +98,16 @@ async def verify_dcap_quote(
         report_data=report_data,
         mr_config_id=mr_config_id,
         rt_mr3=rt_mr3,
+        mr_td=_decode_quote_bytes(td10['mr_td'], 'mr_td') if 'mr_td' in td10 else None,
+        rt_mr0=_decode_quote_bytes(td10['rt_mr0'], 'rt_mr0')
+        if 'rt_mr0' in td10
+        else None,
+        rt_mr1=_decode_quote_bytes(td10['rt_mr1'], 'rt_mr1')
+        if 'rt_mr1' in td10
+        else None,
+        rt_mr2=_decode_quote_bytes(td10['rt_mr2'], 'rt_mr2')
+        if 'rt_mr2' in td10
+        else None,
     )
 
 

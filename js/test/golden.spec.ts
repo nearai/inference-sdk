@@ -1,0 +1,173 @@
+import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { SigstoreVerifier } from '@freedomofpress/sigstore-browser';
+import { GoldenMeasurements, InferenceClient } from '../src';
+import { createModelQuote } from './fixtures';
+import {
+  createTestGateway,
+  inferenceClientOptions,
+  model,
+} from './inference-client-fixtures';
+
+const snapshot = readFileSync(
+  resolve(__dirname, '../../test-fixtures/golden-boot.json'),
+);
+const vm =
+  '{"cpu_count":4,"memory_size":8589934592,"qemu_version":"9","num_gpus":1}';
+const quote = createModelQuote({
+  mrTd: Buffer.alloc(48, 1),
+  rtMr0: Buffer.alloc(48, 2),
+  rtMr1: Buffer.alloc(48, 3),
+  rtMr2: Buffer.alloc(48, 4),
+});
+const runtimeMeasurements = {
+  appId: '11'.repeat(20),
+  mrKms: '33'.repeat(32),
+  osImageHash: '55'.repeat(32),
+};
+beforeEach(() => {
+  jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2025-02-01T00:00:00Z'));
+});
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+test('rejects an invalid signature before reading the snapshot', async () => {
+  await expect(
+    GoldenMeasurements.fromSigned(snapshot, '{}'),
+  ).rejects.toMatchObject({
+    failure: {
+      code: 'policy.golden_measurements',
+      details: { reason: 'signature' },
+    },
+  });
+});
+test('matches a signed boot policy and rejects revoked images or altered registers', async () => {
+  jest
+    .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
+    .mockResolvedValue(true);
+  const g = await GoldenMeasurements.fromSigned(snapshot, '{}');
+  const deployment = (digest: string) => ({
+    runtimeMeasurements,
+    appCompose: JSON.stringify({
+      docker_compose_file:
+        'image: ${IMAGE:-docker.io/library/Demo:tag@sha256:' +
+        digest.repeat(32) +
+        '}',
+    }),
+  });
+  g.check('inference', quote, deployment('ab'), vm);
+  expect(() => g.check('inference', quote, deployment('cd'), vm)).toThrow(
+    /image/,
+  );
+  expect(() =>
+    g.check(
+      'inference',
+      { ...quote, rtMr1: Buffer.alloc(48) },
+      deployment('ab'),
+      vm,
+    ),
+  ).toThrow(/shape/);
+  expect(() => g.check('cloud_api', quote, deployment('ab'), vm)).toThrow(
+    /keys/,
+  );
+});
+
+test('a cached allow decision cannot survive a revocation boundary', async () => {
+  jest
+    .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
+    .mockResolvedValue(true);
+  const g = await GoldenMeasurements.fromSigned(snapshot, '{}');
+  expect(g.digest).toBe(createHash('sha256').update(snapshot).digest('hex'));
+  const gateway = createTestGateway({ attestationSupported: true });
+  jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
+  const boundary = Date.parse('2025-02-01T00:00:00Z');
+  const now = jest.spyOn(Date, 'now').mockReturnValue(boundary - 1);
+  const original = g.check.bind(g);
+  const check = jest.spyOn(g, 'check').mockImplementation(() =>
+    original(
+      'inference',
+      quote,
+      {
+        runtimeMeasurements,
+        appCompose: JSON.stringify({
+          docker_compose_file: `image: demo@sha256:${'cd'.repeat(32)}`,
+        }),
+      },
+      vm,
+    ),
+  );
+  const options = inferenceClientOptions(gateway);
+  const client = new InferenceClient({
+    ...options,
+    goldenMeasurements: g,
+  });
+  await client.verify(model);
+  const fixed = await client.verify(model, { forceRefreshGolden: true });
+  expect(fixed.goldenMeasurements?.digest).toBe(g.digest);
+  expect(gateway.state.gatewayAttestationRequests).toBe(1);
+  check.mockClear();
+  now.mockReturnValue(boundary);
+  await expect(
+    client.chat.completions.create({
+      model,
+      messages: [{ role: 'user', content: 'test' }],
+    }),
+  ).rejects.toMatchObject({
+    cause: {
+      failure: {
+        code: 'policy.golden_measurements',
+        details: { reason: 'image' },
+      },
+    },
+  });
+  expect(check).toHaveBeenCalledTimes(2);
+  expect(gateway.state.completionRequests).toBe(0);
+});
+
+test('verify independently refreshes evidence and catalog and retries cached mismatches once', async () => {
+  jest
+    .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
+    .mockResolvedValue(true);
+  const golden = await GoldenMeasurements.fromSigned(snapshot, '{}');
+  const check = jest.spyOn(golden, 'check').mockImplementation(() => {});
+  const gateway = createTestGateway({ attestationSupported: true });
+  let catalogs = 0;
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    if (
+      String(input).startsWith('https://github.com/nearai/golden-measurements/')
+    ) {
+      if (String(input).endsWith('sigstore.json')) return new Response('{}');
+      catalogs++;
+      return new Response(new Uint8Array(snapshot));
+    }
+    return gateway.fetch(input, init);
+  });
+  jest.spyOn(GoldenMeasurements, 'fromSigned').mockResolvedValue(golden);
+  const client = new InferenceClient({
+    ...inferenceClientOptions(gateway),
+    goldenMeasurements: true,
+  });
+  const steps = JSON.parse(
+    readFileSync(
+      resolve(__dirname, '../../test-fixtures/golden-refresh.json'),
+      'utf8',
+    ),
+  );
+  for (const step of steps) {
+    const r = await client.verify(model, {
+      forceRefresh: step.force,
+      forceRefreshGolden: step.forceGolden,
+    });
+    expect(r.goldenMeasurements?.digest).toBe(golden.digest);
+    expect(catalogs).toBe(step.catalogs);
+    expect(gateway.state.gatewayAttestationRequests).toBe(step.attestations);
+  }
+  check.mockRestore();
+  await expect(client.verify(model)).rejects.toMatchObject({
+    failure: { code: 'policy.golden_measurements' },
+  });
+  expect(catalogs).toBe(4);
+  expect(gateway.state.gatewayAttestationRequests).toBe(4);
+});

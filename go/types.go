@@ -24,6 +24,7 @@ type SigningIdentity struct {
 	SigningAddress string      `json:"signingAddress"`
 }
 type Attestation struct {
+	VMConfig                  string
 	ComposeManagerAttestation *ComposeManagerAttestation
 	Nonce                     string
 	Signer                    SigningIdentity
@@ -75,12 +76,13 @@ type CompletionSignature struct {
 	Signer     SigningIdentity `json:"signer"`
 }
 type QuoteVerificationResult struct {
+	MRTD, RTMR0, RTMR1, RTMR2     []byte
 	TCBStatus                     string
 	AdvisoryIDs                   []string
 	DebugEnabled                  bool
 	ReportData, MRConfigID, RTMR3 []byte
 }
-type RuntimeMeasurements struct{ OSImageHash, ComposeHash string }
+type RuntimeMeasurements struct{ OSImageHash, ComposeHash, AppID, MRKMS string }
 type MeasuredDeployment struct {
 	ComposeManager      *VerifiedComposeManagerAttestation
 	AppCompose          string
@@ -102,6 +104,7 @@ type VerificationOptions struct {
 	DeploymentVerifier DeploymentVerifier
 }
 type VerifiedAttestation struct {
+	quote QuoteVerificationResult
 	// Report is the original decoded attestation for read-only inspection.
 	Report                Attestation
 	Signer                SigningIdentity
@@ -117,13 +120,15 @@ type VerifiedAttestation struct {
 
 // VerifyOptions controls how VerifyWithOptions uses the model's cached attestation.
 type VerifyOptions struct {
-	ForceRefresh bool
+	ForceRefresh       bool
+	ForceRefreshGolden bool
 }
 
 type AttestationVerificationResult struct {
-	Gateway    *VerifiedAttestation
-	Models     []VerifiedAttestation
-	VerifiedAt time.Time
+	GoldenMeasurements *GoldenResult
+	Gateway            *VerifiedAttestation
+	Models             []VerifiedAttestation
+	VerifiedAt         time.Time
 }
 type VerifiedCompletionResult struct {
 	ID string
@@ -168,6 +173,7 @@ const (
 // InferenceOptions configures the Gateway inference client. Nil TTLs
 // default to one hour; a pointer to zero disables the corresponding cache.
 type InferenceOptions struct {
+	GoldenMeasurements *GoldenOptions
 	ClientOptions
 	// MaxRetries is the number of extra inference attempts. The default is zero.
 	MaxRetries          int

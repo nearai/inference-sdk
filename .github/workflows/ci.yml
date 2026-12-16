@@ -79,6 +79,8 @@ jobs:
         with:
           toolchain: stable
       - run: make check
+      - name: Test Golden Measurements
+        run: cargo test --locked --features golden-measurements
       - name: Check Rust examples
         working-directory: examples/example-rs
         run: |

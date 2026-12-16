@@ -26,6 +26,7 @@ from .core.direct_inference_client import (
     verify_direct_model_response,
 )
 from .core.e2ee_request import prepare_e2ee_chat_request, prepare_e2ee_v4_request
+from .core.golden import GoldenMeasurements
 from .core.inference_client import InferenceClient
 from .core.ohttp import create_ohttp_client
 from .core.ohttp_attestation import verify_ohttp_key_config
@@ -180,6 +181,7 @@ __all__ = [
     'GatewayClientBinding',
     'GatewayTlsBinding',
     'GatewayVerificationOptions',
+    'GoldenMeasurements',
     'GpuEvidenceVerifier',
     'ImageProvenancePolicy',
     'InferenceClient',

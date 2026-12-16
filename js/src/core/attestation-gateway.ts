@@ -1,3 +1,4 @@
+import { rememberQuote } from './golden';
 import type {
   VerifiedGatewayAttestation,
   VerifyGatewayAttestationParams,
@@ -53,6 +54,7 @@ export async function verifyGatewayAttestation({
     tlsBinding = { kind: 'none' };
   }
   const deployment = await verifyDstackDeployment(verifiedQuote);
+  rememberQuote(deployment, verifiedQuote.quote);
   const deploymentProvenance = await runDeploymentVerifier(
     deployment,
     verifiers?.deployment,

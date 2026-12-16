@@ -39,6 +39,7 @@ def verify_and_replay_rtmr3(
     count = 0
     os_image_hash: str | None = None
     compose_hash: str | None = None
+    app_id = mr_kms = None
     for index, entry in enumerate(events):
         if entry.imr != 3:
             continue
@@ -48,6 +49,10 @@ def verify_and_replay_rtmr3(
         if entry.event_type == DSTACK_RUNTIME_EVENT_TYPE:
             if entry.event == 'os-image-hash':
                 os_image_hash = entry.event_payload
+            elif entry.event == 'app-id':
+                app_id = entry.event_payload
+            elif entry.event == 'mr-kms':
+                mr_kms = entry.event_payload
             elif entry.event == 'compose-hash':
                 compose_hash = entry.event_payload
 
@@ -63,6 +68,8 @@ def verify_and_replay_rtmr3(
     return RuntimeMeasurements(
         os_image_hash=os_image_hash,
         compose_hash=compose_hash,
+        app_id=app_id,
+        mr_kms=mr_kms,
     )
 
 

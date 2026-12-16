@@ -223,6 +223,7 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 		return v, e
 	}
 	v = VerifiedAttestation{
+		quote:                q,
 		Report:               a,
 		Signer:               a.Signer,
 		TCBStatus:            q.TCBStatus,
@@ -378,6 +379,12 @@ func replayEvents(raw json.RawMessage, expected []byte) (RuntimeMeasurements, er
 			digest = h[:]
 			if *entry.Digest != "" && !sameHex(*entry.Digest, hex.EncodeToString(digest)) {
 				return result, failure("measurement.event_log_invalid", nil)
+			}
+			if entry.Event == "mr-kms" {
+				result.MRKMS = entry.Payload
+			}
+			if entry.Event == "app-id" {
+				result.AppID = entry.Payload
 			}
 			if entry.Event == "os-image-hash" {
 				result.OSImageHash = entry.Payload

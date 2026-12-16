@@ -45,6 +45,10 @@ pub fn verify_and_replay_rtmr3(
 
         if event.event_type == DSTACK_RUNTIME_EVENT_TYPE {
             match event.event.as_str() {
+                #[cfg(feature = "golden-measurements")]
+                "app-id" => measurements.app_id = Some(event.event_payload),
+                #[cfg(feature = "golden-measurements")]
+                "mr-kms" => measurements.mr_kms = Some(event.event_payload),
                 "os-image-hash" => measurements.os_image_hash = Some(event.event_payload),
                 "compose-hash" => measurements.compose_hash = Some(event.event_payload),
                 _ => {}

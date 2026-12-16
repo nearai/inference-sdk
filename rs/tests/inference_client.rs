@@ -734,6 +734,8 @@ async fn forced_refresh_shares_verification_and_keeps_the_current_session_availa
     let other = client.verify("vendor/other").await.unwrap();
     let refresh = VerifyOptions {
         force_refresh: true,
+        #[cfg(feature = "golden-measurements")]
+        force_refresh_golden: false,
     };
     let mut first = Box::pin(client.verify_with_options(model, refresh));
     assert!(futures_util::poll!(&mut first).is_pending());
@@ -768,6 +770,8 @@ async fn failed_refresh_preserves_the_cached_session_and_can_be_retried() {
     let original = client.verify(model).await.unwrap();
     let refresh = VerifyOptions {
         force_refresh: true,
+        #[cfg(feature = "golden-measurements")]
+        force_refresh_golden: false,
     };
     *fixture.metadata.lock().unwrap() = Some(json!({"metadata":{}}));
     assert!(client.verify_with_options(model, refresh).await.is_err());

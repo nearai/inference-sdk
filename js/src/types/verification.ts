@@ -19,6 +19,8 @@ export type TcbStatus =
   | 'Unknown';
 
 export type RuntimeMeasurements = {
+  readonly appId?: string;
+  readonly mrKms?: string;
   readonly osImageHash?: string;
   readonly composeHash?: string;
 };
@@ -38,6 +40,10 @@ export type TdxQuoteVerificationResult = {
   reportData: Uint8Array;
   mrConfigId: Uint8Array;
   rtMr3: Uint8Array;
+  mrTd?: Uint8Array;
+  rtMr0?: Uint8Array;
+  rtMr1?: Uint8Array;
+  rtMr2?: Uint8Array;
 };
 
 export type TdxQuoteVerifier = (

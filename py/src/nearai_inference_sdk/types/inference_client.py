@@ -59,6 +59,7 @@ class AttestationVerificationResult:
     models: tuple[VerifiedModelAttestation, ...]
     # Unix milliseconds when verification completed.
     verified_at: int
+    golden_measurements: dict[str, object] | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

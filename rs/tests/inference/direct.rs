@@ -29,6 +29,8 @@ async fn direct_deployment_verifier_checks_every_report() {
             "vendor/model",
             VerifyOptions {
                 force_refresh: true,
+                #[cfg(feature = "golden-measurements")]
+                force_refresh_golden: false,
             },
         )
         .await

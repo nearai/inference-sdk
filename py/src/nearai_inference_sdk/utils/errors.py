@@ -218,6 +218,8 @@ def _format_failure(failure: ApiFailure | VerificationFailure) -> str:
                 f'[{code}] Verified quote has an unsupported report type; expected '
                 f'{_detail(details, "expected")}'
             )
+        case 'policy.golden_measurements':
+            return f'[{code}] Golden measurements check failed ({_detail(details, "reason")})'
         case 'policy.debug_enabled':
             return f'[{code}] TDX debug mode is enabled'
         case 'policy.tcb_status_not_allowed':

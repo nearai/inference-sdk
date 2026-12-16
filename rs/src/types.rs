@@ -117,6 +117,8 @@ pub enum AttestationEventLog {
 /// Evidence shared by NEAR model and Gateway attestations.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AttestationEvidence {
+    #[cfg(feature = "golden-measurements")]
+    pub vm_config: Option<String>,
     pub nonce: String,
     pub signer: SigningIdentity,
     pub intel_quote: String,
@@ -181,6 +183,8 @@ pub enum TcbStatus {
 /// Facts returned by a TDX quote verifier before SDK policy and binding checks.
 #[derive(Clone, Debug)]
 pub struct TdxQuoteVerificationResult {
+    #[cfg(feature = "golden-measurements")]
+    pub boot_registers: [[u8; 48]; 4],
     pub tcb_status: TcbStatus,
     pub advisory_ids: Vec<String>,
     pub debug_enabled: bool,
@@ -255,6 +259,10 @@ pub struct ModelAttestationVerifiers<'a> {
 /// Runtime measurements reconstructed from dstack's RTMR3 event log.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RuntimeMeasurements {
+    #[cfg(feature = "golden-measurements")]
+    pub app_id: Option<String>,
+    #[cfg(feature = "golden-measurements")]
+    pub mr_kms: Option<String>,
     pub os_image_hash: Option<String>,
     pub compose_hash: Option<String>,
 }
@@ -276,6 +284,8 @@ pub enum DeploymentProvenanceStatus {
 /// Measurements and signer identity established by a successful attestation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VerifiedAttestationEvidence {
+    #[cfg(feature = "golden-measurements")]
+    pub boot_registers: [[u8; 48]; 4],
     pub signer: SigningIdentity,
     pub tcb_status: TcbStatus,
     pub advisory_ids: Vec<String>,

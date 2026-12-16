@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from .attestation_common import SigningAlgo, SigningIdentity, TcbStatus
@@ -16,6 +16,8 @@ from .compose_manager import VerifiedComposeManagerAttestation
 class RuntimeMeasurements:
     os_image_hash: str | None = None
     compose_hash: str | None = None
+    app_id: str | None = None
+    mr_kms: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -33,6 +35,10 @@ class TdxQuoteVerificationResult:
     report_data: bytes
     mr_config_id: bytes
     rt_mr3: bytes
+    mr_td: bytes | None = None
+    rt_mr0: bytes | None = None
+    rt_mr1: bytes | None = None
+    rt_mr2: bytes | None = None
 
 
 type TdxQuoteVerifier = Callable[
@@ -92,6 +98,9 @@ class VerifiedAttestationEvidence:
     tcb_status: TcbStatus
     advisory_ids: tuple[str, ...]
     deployment: MeasuredDeployment
+    _quote: TdxQuoteVerificationResult | None = field(
+        default=None, repr=False, compare=False
+    )
     deployment_provenance: Literal['not_checked', 'verified']
 
 

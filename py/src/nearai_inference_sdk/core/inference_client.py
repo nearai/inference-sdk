@@ -78,6 +78,7 @@ from .e2ee_request import (
     remove_e2ee_headers,
     transformed_body_headers,
 )
+from .golden import GoldenCache, GoldenMeasurements
 from .legacy_systemone import InferenceSystemOne
 from .ohttp import create_ohttp_client
 from .ohttp_attestation import verify_ohttp_key_config
@@ -266,6 +267,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             )
         self._model_key_mode = model_key_mode
         self._ohttp = ohttp
+        self._golden: GoldenCache | None = None
         self._attestation_ttl = attestation_cache_time_to_live_ms / 1000
         self._response_ttl = response_cache_time_to_live_ms / 1000
         self._model_options = model_verification or ModelVerificationOptions()
@@ -354,11 +356,23 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         self._responses.clear()
 
     async def verify(
-        self, model: str, *, force_refresh: bool = False
+        self,
+        model: str,
+        *,
+        force_refresh: bool = False,
+        force_refresh_golden: bool = False,
     ) -> AttestationResult:
         """Verify this model's deployment, optionally refreshing its cached session."""
-        session = await self._start_verification(model, force_refresh=force_refresh)
-        return session.attestation_result
+        session, summary = await self._preflight(
+            model, force_refresh, force_refresh_golden
+        )
+        if summary is None:
+            return session.attestation_result
+        from copy import deepcopy
+
+        return replace(
+            deepcopy(session.attestation_result), golden_measurements=summary
+        )
 
     async def send(self, request: httpx.Request) -> httpx.Response:
         """Send a Chat or Gateway Responses request; read or stream the body.
@@ -642,7 +656,24 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                 record.verification = None
             raise
 
-    async def _start_verification(
+    async def _preflight(self, model, force_refresh=False, force_refresh_golden=False):
+        if self._golden is None:
+            return await self._attestation(model, force_refresh=force_refresh), None
+
+        async def get_session(force):
+            cached = self._sessions.get(model)
+            session = await self._attestation(model, force_refresh=force)
+            return session, not force and cached is not None and cached[1] is session
+
+        return await self._golden.preflight(
+            get_session, force_refresh, force_refresh_golden
+        )
+
+    async def _start_verification(self, model: str, *, force_refresh: bool = False):
+        session, _ = await self._preflight(model, force_refresh)
+        return session
+
+    async def _attestation(
         self, model: str, *, force_refresh: bool = False
     ) -> _VerifiedSession[Result, AttestationResult]:
         if model == '':
@@ -788,6 +819,8 @@ class InferenceClient(
         signing_algo: SigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         response_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
+        golden_measurements: bool | GoldenMeasurements = False,
+        golden_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         gateway_verification: GatewayVerificationOptions | None = None,
         model_verification: ModelVerificationOptions | None = None,
         deployment_policy: DeploymentPolicy | None = None,
@@ -807,6 +840,10 @@ class InferenceClient(
             model_verification=model_verification,
             deployment_policy=deployment_policy,
         )
+        if golden_measurements is not False:
+            self._golden = GoldenCache(
+                golden_measurements, golden_cache_time_to_live_ms / 1000
+            )
         self._gateway_options = gateway_verification or GatewayVerificationOptions()
         self.responses = _CreateResource(self._openai.responses.create)
         self._anthropic = ant.AsyncAnthropic(

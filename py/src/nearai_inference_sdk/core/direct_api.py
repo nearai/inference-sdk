@@ -131,6 +131,7 @@ def _map_direct_attestation(
         intel_quote=model.intel_quote,
         event_log=model.event_log,
         app_compose=model.app_compose,
+        vm_config=model.vm_config,
         reported_quote_data=model.reported_quote_data,
         nvidia_payload=model.nvidia_payload,
         signing_public_key=model.signing_public_key,

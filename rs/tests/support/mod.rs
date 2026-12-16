@@ -48,6 +48,8 @@ pub fn model_attestation(nvidia_payload: Option<&str>) -> ModelAttestation {
         signing_public_key: None,
         compose_manager_attestation: None,
         evidence: AttestationEvidence {
+            #[cfg(feature = "golden-measurements")]
+            vm_config: None,
             nonce: NONCE.to_owned(),
             signer: SigningIdentity {
                 signing_algo: SigningAlgo::Ecdsa,
@@ -70,6 +72,8 @@ pub fn gateway_attestation() -> GatewayAttestation {
     let reported_quote_data = hex::encode(&quote.report_data);
     GatewayAttestation {
         evidence: AttestationEvidence {
+            #[cfg(feature = "golden-measurements")]
+            vm_config: None,
             nonce: NONCE.to_owned(),
             signer: SigningIdentity {
                 signing_algo: SigningAlgo::Ecdsa,
@@ -92,6 +96,8 @@ pub fn gateway_attestation_without_tls_binding() -> GatewayAttestation {
     let reported_quote_data = hex::encode(&quote.report_data);
     GatewayAttestation {
         evidence: AttestationEvidence {
+            #[cfg(feature = "golden-measurements")]
+            vm_config: None,
             nonce: NONCE.to_owned(),
             signer: SigningIdentity {
                 signing_algo: SigningAlgo::Ecdsa,
@@ -144,6 +150,8 @@ fn quote_with_report_data(
         debug_enabled: false,
         report_data,
         mr_config_id,
+        #[cfg(feature = "golden-measurements")]
+        boot_registers: [[0; 48]; 4],
         rt_mr3: sha384_bytes(&rtmr_input),
     }
 }
@@ -187,6 +195,8 @@ pub fn verified_gateway_attestation(signer: SigningIdentity) -> VerifiedGatewayA
 
 fn verified_evidence(signer: SigningIdentity) -> VerifiedAttestationEvidence {
     VerifiedAttestationEvidence {
+        #[cfg(feature = "golden-measurements")]
+        boot_registers: [[0; 48]; 4],
         signer,
         tcb_status: TcbStatus::UpToDate,
         advisory_ids: vec![],

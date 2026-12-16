@@ -51,6 +51,8 @@ export async function verifyAndReplayRtmr3(
   let count = 0;
   let osImageHash: string | undefined;
   let composeHash: string | undefined;
+  let appId: string | undefined;
+  let mrKms: string | undefined;
 
   for (const entry of events) {
     if (entry.imr !== 3) {
@@ -67,6 +69,10 @@ export async function verifyAndReplayRtmr3(
     if (entry.event_type === DSTACK_RUNTIME_EVENT_TYPE) {
       if (entry.event === 'os-image-hash') {
         osImageHash = entry.event_payload;
+      } else if (entry.event === 'app-id') {
+        appId = entry.event_payload;
+      } else if (entry.event === 'mr-kms') {
+        mrKms = entry.event_payload;
       } else if (entry.event === 'compose-hash') {
         composeHash = entry.event_payload;
       }
@@ -86,7 +92,7 @@ export async function verifyAndReplayRtmr3(
     });
   }
 
-  return { osImageHash, composeHash };
+  return { osImageHash, composeHash, appId, mrKms };
 }
 
 function parseEventLog(eventLog: AttestationEventLog): EventLogEntry[] {
