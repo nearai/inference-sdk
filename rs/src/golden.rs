@@ -275,16 +275,9 @@ enum CatalogSource<U> {
 pub struct GoldenMeasurementsOptions(CatalogSource<String>);
 
 impl GoldenMeasurementsOptions {
-    const DEFAULT_TTL: Duration = Duration::from_secs(3600);
-
-    pub fn from_url(url: impl Into<String>) -> Self {
-        Self::online(Some(url.into()), Self::DEFAULT_TTL)
-    }
-
-    /// Set the cache lifetime. A missing URL selects the latest production release.
-    pub fn online(url: Option<String>, ttl: Duration) -> Self {
+    pub fn from_url(url: impl Into<String>, ttl: Duration) -> Self {
         Self(CatalogSource::Online {
-            url: url.unwrap_or_else(|| RELEASE.to_owned()),
+            url: url.into(),
             ttl,
         })
     }
@@ -296,7 +289,7 @@ impl GoldenMeasurementsOptions {
 
 impl Default for GoldenMeasurementsOptions {
     fn default() -> Self {
-        Self::online(None, Self::DEFAULT_TTL)
+        Self::from_url(RELEASE, Duration::from_secs(3600))
     }
 }
 
@@ -582,7 +575,7 @@ mod tests {
         ] {
             assert!(matches!(
                 InferenceClient::with_options(InferenceClientOptions {
-                    golden_measurements: Some(GoldenMeasurementsOptions::from_url(url)),
+                    golden_measurements: Some(GoldenMeasurementsOptions::from_url(url, Duration::ZERO)),
                     ..Default::default()
                 }),
                 Err(InferenceError::Api(ApiError::InvalidInput { field, .. }))
@@ -592,9 +585,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn zero_ttl_fetches_the_latest_catalog_on_each_check() {
-        let cache =
-            GoldenCache::new(GoldenMeasurementsOptions::online(None, Duration::ZERO)).unwrap();
+    async fn zero_ttl_fetches_the_custom_catalog_on_each_check() {
+        let cache = GoldenCache::new(GoldenMeasurementsOptions::from_url(
+            "https://example.org/catalog.json",
+            Duration::ZERO,
+        ))
+        .unwrap();
         for _ in 0..2 {
             let download = cache.queue_catalog(GoldenCatalog::fixture()).await;
             assert!(!cache.get(false).await.unwrap().1);
@@ -612,10 +608,11 @@ mod tests {
             .mount(&server)
             .await;
         let query = "v=42&part=a%2Fb&part=c+d";
-        let cache = GoldenCache::new(GoldenMeasurementsOptions::from_url(format!(
-            "{}/a%20b/catalog?{query}#ignored",
-            server.uri()
-        )))
+        let url = format!("{}/a%20b/catalog?{query}#ignored", server.uri());
+        let cache = GoldenCache::new(GoldenMeasurementsOptions::from_url(
+            url,
+            Duration::from_secs(60),
+        ))
         .unwrap();
         let _queued = cache.queue_catalog(GoldenCatalog::fixture()).await;
         assert!(!cache.get(false).await.unwrap().1);

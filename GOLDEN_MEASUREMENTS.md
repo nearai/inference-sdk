@@ -87,7 +87,7 @@ online catalog again. A fixed catalog stays unchanged.
 | JavaScript | `forceRefresh: true` | `goldenCacheTimeToLiveMs` |
 | Python | `force_refresh=True` | `golden_cache_time_to_live_ms` |
 | Go | `ForceRefresh: true` | `GoldenMeasurementsOptions.TTL` (duration pointer) |
-| Rust | `force_refresh: true` | `GoldenMeasurementsOptions::online(url, ttl)` (duration) |
+| Rust | `force_refresh: true` | `GoldenMeasurementsOptions::from_url(url, ttl)` (duration) |
 
 Each cache defaults to one hour. Set its lifetime to zero to disable it.
 On a mismatch, the client refreshes only the inputs it reused from cache
@@ -106,7 +106,7 @@ the same query string. Both files must come from the signed production release.
 | JavaScript | `goldenMeasurements: url` |
 | Python | `golden_measurements=url` |
 | Go | `GoldenMeasurements: &nearai.GoldenMeasurementsOptions{URL: url}` |
-| Rust | `golden_measurements: Some(GoldenMeasurementsOptions::from_url(url))` |
+| Rust | `golden_measurements: Some(GoldenMeasurementsOptions::from_url(url, ttl))` |
 
 To pin a local catalog, supply the original JSON and signature bundle from the
 same release. For Compose Manager, pass the original file contents, one byte
