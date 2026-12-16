@@ -1,44 +1,12 @@
-mod certificates;
-mod report;
-
 use super::{HardwareClaims, Measurements, Prepared, Snp};
-use anyhow::{ensure, Context, Result};
-use base64::{engine::general_purpose::STANDARD, Engine};
-use report::Report;
+use crate::snp::{self, Collateral};
+use anyhow::{ensure, Result};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-pub struct Collateral<'a> {
-    pub crl: &'a [u8],
-    pub chain: Option<&'a [u8]>,
-    pub vcek: Option<&'a [u8]>,
-}
-
-pub(super) fn cert_der(input: &[u8]) -> Result<Vec<u8>> {
-    if input.starts_with(b"-----BEGIN CERTIFICATE-----") {
-        let pem = std::str::from_utf8(input)?.trim();
-        let body = pem
-            .strip_prefix("-----BEGIN CERTIFICATE-----")
-            .and_then(|s| {
-                s.split_once("-----END CERTIFICATE-----")
-                    .map(|(cert, _)| cert)
-            })
-            .context("invalid PEM certificate")?;
-        Ok(STANDARD.decode(body.split_ascii_whitespace().collect::<String>())?)
-    } else {
-        Ok(input.to_vec())
-    }
-}
-
 impl Snp {
     pub(super) fn prepare(&self) -> Result<Prepared> {
-        let report = Report::parse(&self.report)?;
-        let fetch_certs = self.cert_chain.is_empty();
-        Ok(Prepared::SevSnp {
-            crl_path: "/vcek/v1/Turin/crl".into(),
-            vcek_path: fetch_certs.then(|| report.vcek_path()).transpose()?,
-            chain_path: fetch_certs.then(|| "/vcek/v1/Turin/cert_chain".into()),
-        })
+        snp::collateral_paths(&self.report, &self.cert_chain).map(Prepared::SevSnp)
     }
 
     pub(super) fn verify_report(
@@ -46,9 +14,8 @@ impl Snp {
         collateral: Collateral<'_>,
         now: u64,
     ) -> Result<HardwareClaims> {
-        let report = Report::parse(&self.report)?;
-        let key = certificates::verify(&self.cert_chain, collateral, &report, now)?;
-        report.authenticate(&key)
+        snp::verify_report(&self.report, &self.cert_chain, collateral, now)
+            .map(HardwareClaims::SevSnp)
     }
 
     pub(super) fn verify_snp_deployment(

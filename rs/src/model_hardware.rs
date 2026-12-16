@@ -1,6 +1,7 @@
 use crate::attestation::verify_tdx_quote_policy;
-use crate::dstack::{CheckFailure, Collateral, Evidence, HardwareClaims, Prepared};
+use crate::dstack::{CheckFailure, Evidence, HardwareClaims, Prepared};
 use crate::errors::{protocol, VerificationError};
+use crate::snp::{Collateral, CollateralPaths};
 use crate::types::{AttestationPolicy, RuntimeMeasurements, TcbStatus, TdxQuoteVerifier};
 
 const AMD_KDS_API_URL: &str = "https://kdsintf.amd.com";
@@ -48,11 +49,11 @@ pub(crate) async fn verify_model_hardware(
                 verified.advisory_ids,
             )
         }
-        Prepared::SevSnp {
+        Prepared::SevSnp(CollateralPaths {
             crl_path,
             vcek_path,
             chain_path,
-        } => {
+        }) => {
             if let Some(accepted) = policy.and_then(|p| p.accepted_tcb_statuses.as_ref()) {
                 if !accepted.contains(&TcbStatus::UpToDate) {
                     return Err(VerificationError::TcbStatusNotAllowed {

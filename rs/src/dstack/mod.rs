@@ -1,6 +1,7 @@
 //! Decode the versioned proof returned by dstack Attest.
 mod snp;
 
+use crate::snp::{Claims, Collateral, CollateralPaths};
 use anyhow::{bail, ensure, Context, Result};
 use parity_scale_codec::Decode;
 use serde::{Deserialize, Serialize};
@@ -251,14 +252,9 @@ impl Evidence {
                     ..
                 },
             ) => self.verify_tdx_deployment(tdx, rtmr3, mr_config_id, app_compose),
-            (
-                Platform::Snp(snp),
-                HardwareClaims::SevSnp {
-                    host_data,
-                    measurement,
-                    ..
-                },
-            ) => snp.verify_snp_deployment(host_data, measurement, app_compose),
+            (Platform::Snp(snp), HardwareClaims::SevSnp(claims)) => {
+                snp.verify_snp_deployment(&claims.host_data, &claims.measurement, app_compose)
+            }
             _ => bail!("hardware claims do not match the attestation platform"),
         }
     }
@@ -372,21 +368,14 @@ pub enum HardwareClaims {
         #[serde(with = "hex::serde")]
         mr_config_id: Vec<u8>,
     },
-    SevSnp {
-        #[serde(with = "hex::serde")]
-        report_data: [u8; 64],
-        #[serde(with = "hex::serde")]
-        host_data: [u8; 32],
-        #[serde(with = "hex::serde")]
-        measurement: [u8; 48],
-    },
+    SevSnp(Claims),
 }
 
 impl HardwareClaims {
     pub fn report_data(&self) -> &[u8] {
         match self {
             Self::Tdx { report_data, .. } => report_data,
-            Self::SevSnp { report_data, .. } => report_data,
+            Self::SevSnp(claims) => &claims.report_data,
         }
     }
 }
@@ -394,14 +383,8 @@ impl HardwareClaims {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Prepared {
-    Tdx {
-        quote: String,
-    },
-    SevSnp {
-        crl_path: String,
-        vcek_path: Option<String>,
-        chain_path: Option<String>,
-    },
+    Tdx { quote: String },
+    SevSnp(CollateralPaths),
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -410,7 +393,6 @@ pub struct Measurements {
     pub os_image_hash: Option<String>,
     pub compose_hash: Option<String>,
 }
-pub use snp::Collateral;
 
 #[cfg(test)]
 mod tests;

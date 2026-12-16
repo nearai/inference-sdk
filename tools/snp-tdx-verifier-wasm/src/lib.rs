@@ -1,6 +1,7 @@
-#[allow(unused_imports)]
 #[path = "../../../rs/src/dstack/mod.rs"]
 mod dstack;
+#[path = "../../../rs/src/snp/mod.rs"]
+mod snp;
 
 #[cfg(target_arch = "wasm32")]
 #[link_section = "third_party_licenses"]
@@ -9,9 +10,10 @@ static LICENSES: [u8; include_bytes!("../THIRD_PARTY_NOTICES").len()] =
     *include_bytes!("../THIRD_PARTY_NOTICES");
 
 use anyhow::Result;
-use dstack::{Collateral, Evidence, HardwareClaims};
+use dstack::{Evidence, HardwareClaims};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use snp::Collateral;
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]

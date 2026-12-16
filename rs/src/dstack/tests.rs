@@ -39,7 +39,7 @@ fn verifies_turin_v5_with_embedded_and_detached_certificates() {
     let Platform::Snp(mut snp) = evidence.platform else {
         panic!("expected SNP")
     };
-    let ask = include_bytes!("snp/turin-ask.der");
+    let ask = include_bytes!("../snp/turin-ask.der");
     let vcek = include_bytes!("fixtures/turin-vcek.pem");
     let crl = include_bytes!("fixtures/turin.crl");
     let supplied = || Collateral {
@@ -64,7 +64,7 @@ fn verifies_turin_v5_with_embedded_and_detached_certificates() {
         .is_err());
 
     snp.cert_chain.clear();
-    let der = snp::cert_der(vcek).unwrap();
+    let der = crate::snp::cert_der(vcek).unwrap();
     let detached = || Collateral {
         crl,
         chain: Some(ask),
@@ -144,11 +144,11 @@ fn prepares_v5_turin_collateral_from_signed_field_layout() {
     let Platform::Snp(mut snp) = evidence.platform else {
         unreachable!()
     };
-    let Prepared::SevSnp {
+    let Prepared::SevSnp(CollateralPaths {
         vcek_path,
         chain_path,
         crl_path,
-    } = snp.prepare().unwrap()
+    }) = snp.prepare().unwrap()
     else {
         unreachable!()
     };
@@ -211,11 +211,11 @@ fn binds_snp_deployment_to_authenticated_fields() {
         .chain_update(snp.mr_config.as_bytes())
         .finalize()
         .into();
-    let claims = HardwareClaims::SevSnp {
+    let claims = HardwareClaims::SevSnp(Claims {
         report_data: evidence.report_data,
         host_data,
         measurement: [0x42; 48],
-    };
+    });
     let claims = serde_json::from_value(serde_json::to_value(claims).unwrap()).unwrap();
     let measured = evidence.verify_deployment(&claims, "{}").unwrap();
     assert_eq!(measured.snp_launch_measurement, Some("42".repeat(48)));

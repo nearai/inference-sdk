@@ -24,6 +24,7 @@ mod provenance;
 mod quote;
 mod response;
 mod retry;
+mod snp;
 mod types;
 mod util;
 

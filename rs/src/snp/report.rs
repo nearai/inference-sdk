@@ -1,5 +1,5 @@
 //! AMD SEV-SNP Firmware ABI (56860), v5 ATTESTATION_REPORT and Turin TCB_VERSION.
-use super::HardwareClaims;
+use super::Claims;
 use anyhow::{ensure, Context, Result};
 use p384::ecdsa::{signature::Verifier, Signature, VerifyingKey};
 
@@ -150,7 +150,7 @@ impl<'a> Report<'a> {
         ))
     }
 
-    pub fn authenticate(&self, key: &VerifyingKey) -> Result<HardwareClaims> {
+    pub fn authenticate(&self, key: &VerifyingKey) -> Result<Claims> {
         let r = self.bytes;
         // AMD stores R and S little-endian in separate 72-byte slots.
         let mut signature = [0u8; 96];
@@ -160,7 +160,7 @@ impl<'a> Report<'a> {
         signature[48..].reverse();
         key.verify(&r[..SIGNED_SIZE], &Signature::from_slice(&signature)?)
             .context("invalid SNP report signature")?;
-        Ok(HardwareClaims::SevSnp {
+        Ok(Claims {
             report_data: r[0x50..0x90].try_into()?,
             measurement: r[0x90..0xc0].try_into()?,
             host_data: r[0xc0..0xe0].try_into()?,
