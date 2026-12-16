@@ -121,7 +121,7 @@ export type InferenceSessionTransport = {
 };
 
 export type InferenceTransportOptions = InferenceClientCommonOptions &
-  import('../types/inference-client').GoldenOptions &
+  import('../types/inference-client').GoldenMeasurementsOptions &
   InferenceEncryptionOptions & {
     readonly baseUrl?: string;
     readonly apiKey?: string;

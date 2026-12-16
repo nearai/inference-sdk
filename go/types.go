@@ -131,7 +131,7 @@ type VerifyOptions struct {
 }
 
 type AttestationVerificationResult struct {
-	GoldenMeasurements *GoldenResult
+	GoldenMeasurements *GoldenMeasurementsResult
 	Gateway            *VerifiedAttestation
 	Models             []VerifiedAttestation
 	VerifiedAt         time.Time
@@ -179,7 +179,7 @@ const (
 // InferenceOptions configures the Gateway inference client. Nil TTLs
 // default to one hour; a pointer to zero disables the corresponding cache.
 type InferenceOptions struct {
-	GoldenMeasurements *GoldenOptions
+	GoldenMeasurements *GoldenMeasurementsOptions
 	ClientOptions
 	// MaxRetries is the number of extra inference attempts. The default is zero.
 	MaxRetries          int

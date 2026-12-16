@@ -125,11 +125,11 @@ fn error(reason: &'static str) -> VerificationError {
 
 /// A verified production snapshot, cheaply cloned across Gateway and model policies.
 #[derive(Clone, Debug)]
-pub struct GoldenMeasurements {
+pub struct GoldenCatalog {
     snapshot: Arc<Snapshot>,
     digest: Arc<str>,
 }
-impl GoldenMeasurements {
+impl GoldenCatalog {
     pub fn from_signed(document: &[u8], signature: &str) -> Result<Self, VerificationError> {
         let root = TrustedRoot::from_json(SIGSTORE_PRODUCTION_TRUSTED_ROOT)
             .map_err(|_| error("signature"))?;
@@ -251,12 +251,12 @@ struct ComposeFile {
 
 /// Use the latest signed production release, or supply a fixed verified snapshot.
 #[derive(Clone, Debug)]
-pub struct GoldenOptions {
-    pub catalog: Option<GoldenMeasurements>,
+pub struct GoldenMeasurementsOptions {
+    pub catalog: Option<GoldenCatalog>,
     pub compose_files: Vec<Vec<u8>>,
     pub ttl: Duration,
 }
-impl Default for GoldenOptions {
+impl Default for GoldenMeasurementsOptions {
     fn default() -> Self {
         Self {
             catalog: None,
@@ -265,19 +265,23 @@ impl Default for GoldenOptions {
         }
     }
 }
+
+/// Checks for one deployment.
 #[derive(Clone, Debug)]
-pub struct GoldenReport {
+pub struct GoldenMeasurementsReport {
     pub boot: &'static str,
     pub compose_manager: Option<&'static str>,
     pub compose_files: Vec<String>,
 }
+
+/// The catalog and deployments checked during verification.
 #[derive(Clone, Debug)]
-pub struct GoldenResult {
+pub struct GoldenMeasurementsResult {
     pub schema_version: u32,
     pub digest: String,
     pub published_at: DateTime<Utc>,
-    pub gateway: GoldenReport,
-    pub models: Vec<GoldenReport>,
+    pub gateway: GoldenMeasurementsReport,
+    pub models: Vec<GoldenMeasurementsReport>,
 }
 
 const RELEASE: &str = "https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json";
@@ -291,30 +295,30 @@ async fn download(url: &str) -> Result<bytes::Bytes, VerificationError> {
         .map_err(|_| error("unavailable"))?;
     response.bytes().await.map_err(|_| error("unavailable"))
 }
-async fn latest() -> Result<GoldenMeasurements, VerificationError> {
+async fn latest() -> Result<GoldenCatalog, VerificationError> {
     let bundle_url = format!("{RELEASE}.sigstore.json");
     let (raw, signature) =
         futures_util::future::try_join(download(RELEASE), download(&bundle_url)).await?;
-    GoldenMeasurements::from_signed(
+    GoldenCatalog::from_signed(
         &raw,
         std::str::from_utf8(&signature).map_err(|_| error("signature"))?,
     )
 }
-type Flight = Shared<BoxFuture<'static, Result<GoldenMeasurements, VerificationError>>>;
+type Flight = Shared<BoxFuture<'static, Result<GoldenCatalog, VerificationError>>>;
 #[derive(Default)]
 struct CacheState {
-    cached: Option<(Instant, GoldenMeasurements)>,
+    cached: Option<(Instant, GoldenCatalog)>,
     pending: Option<Flight>,
 }
 pub(crate) struct GoldenCache {
-    catalog: Option<GoldenMeasurements>,
+    catalog: Option<GoldenCatalog>,
     local_files: HashMap<String, Vec<u8>>,
     ttl: Duration,
     state: Mutex<CacheState>,
     files: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<String>>>>,
 }
 impl GoldenCache {
-    pub(crate) fn new(options: GoldenOptions) -> Self {
+    pub(crate) fn new(options: GoldenMeasurementsOptions) -> Self {
         let local_files = if options.catalog.is_some() {
             options
                 .compose_files
@@ -335,7 +339,7 @@ impl GoldenCache {
     pub(crate) async fn get(
         &self,
         force: bool,
-    ) -> Result<(GoldenMeasurements, bool), VerificationError> {
+    ) -> Result<(GoldenCatalog, bool), VerificationError> {
         if let Some(g) = &self.catalog {
             return Ok((g.clone(), false));
         }
@@ -402,13 +406,13 @@ impl GoldenCache {
     }
     async fn report(
         &self,
-        g: &GoldenMeasurements,
+        g: &GoldenCatalog,
         v: &VerifiedAttestationEvidence,
         config: Option<&str>,
         kind: &str,
-    ) -> Result<GoldenReport, VerificationError> {
+    ) -> Result<GoldenMeasurementsReport, VerificationError> {
         g.check(kind, &v.boot_measurements, &v.deployment, config)?;
-        let mut result = GoldenReport {
+        let mut result = GoldenMeasurementsReport {
             boot: "verified",
             compose_manager: None,
             compose_files: vec![],
@@ -476,8 +480,8 @@ impl GoldenCache {
     pub(crate) async fn verify(
         &self,
         session: &Session,
-        g: &GoldenMeasurements,
-    ) -> Result<GoldenResult, VerificationError> {
+        g: &GoldenCatalog,
+    ) -> Result<GoldenMeasurementsResult, VerificationError> {
         let v = session
             .gateway
             .as_ref()
@@ -502,7 +506,7 @@ impl GoldenCache {
                 .await?,
             );
         }
-        Ok(GoldenResult {
+        Ok(GoldenMeasurementsResult {
             schema_version: 1,
             digest: g.digest().to_owned(),
             published_at: g.snapshot.published_at,
@@ -519,7 +523,7 @@ mod tests {
     #[test]
     fn rejects_invalid_signature_before_matching() {
         assert!(matches!(
-            GoldenMeasurements::from_signed(b"{}", "{}"),
+            GoldenCatalog::from_signed(b"{}", "{}"),
             Err(VerificationError::GoldenMeasurements {
                 reason: "signature"
             })
@@ -537,7 +541,7 @@ mod tests {
     async fn catalog_compose_comments_and_image_names() {
         let cases: Vec<Value> =
             serde_json::from_str(include_str!("../../test-fixtures/golden-compose.json")).unwrap();
-        let catalog = GoldenMeasurements::fixture();
+        let catalog = GoldenCatalog::fixture();
         let reference = format!("library/demo@sha256:{}", "ab".repeat(32));
         catalog
             .images(&format!("docker.io/{reference}"), false)
@@ -550,7 +554,7 @@ mod tests {
         for case in cases {
             let raw = format!("{}# {reference}", case["prefix"].as_str().unwrap()).into_bytes();
             let hash = hex::encode(Sha256::digest(&raw));
-            let cache = GoldenCache::new(GoldenOptions {
+            let cache = GoldenCache::new(GoldenMeasurementsOptions {
                 catalog: Some(catalog.clone()),
                 compose_files: vec![raw],
                 ..Default::default()
@@ -564,8 +568,8 @@ mod tests {
     async fn fixed_catalog_finds_compose_bytes_by_digest_without_downloading() {
         let first = b"services: {}\n";
         let second = b"services: {app: {}}\n";
-        let cache = GoldenCache::new(GoldenOptions {
-            catalog: Some(GoldenMeasurements::fixture()),
+        let cache = GoldenCache::new(GoldenMeasurementsOptions {
+            catalog: Some(GoldenCatalog::fixture()),
             compose_files: vec![second.to_vec(), vec![0xff], first.to_vec(), second.to_vec()],
             ..Default::default()
         });
@@ -587,7 +591,7 @@ mod tests {
     fn matches_boot_and_rejects_revoked_images_and_altered_registers() {
         let snapshot =
             serde_json::from_str(include_str!("../../test-fixtures/golden-boot.json")).unwrap();
-        let golden = GoldenMeasurements::new(
+        let golden = GoldenCatalog::new(
             snapshot,
             include_bytes!("../../test-fixtures/golden-boot.json"),
         );
@@ -627,7 +631,7 @@ mod tests {
         ));
     }
 
-    impl GoldenMeasurements {
+    impl GoldenCatalog {
         pub(crate) fn fixture() -> Self {
             let bytes = include_bytes!("../../test-fixtures/golden-boot.json");
             Self::new(serde_json::from_slice(bytes).unwrap(), bytes)
@@ -635,7 +639,7 @@ mod tests {
     }
 
     impl GoldenCache {
-        pub(crate) async fn queue_catalog(&self, catalog: GoldenMeasurements) -> Flight {
+        pub(crate) async fn queue_catalog(&self, catalog: GoldenCatalog) -> Flight {
             let download = std::future::ready(Ok(catalog)).boxed().shared();
             self.state.lock().await.pending = Some(download.clone());
             download

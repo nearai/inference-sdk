@@ -8,13 +8,14 @@ import json
 import re
 from datetime import UTC, datetime
 from time import monotonic
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 
 import httpx
 from sigstore.models import Bundle
 from sigstore.verify import Verifier
 from sigstore.verify.policy import Identity
 
+from ..types.golden import GoldenMeasurementsReport, GoldenMeasurementsResult
 from ..utils.errors import VerificationError, verification_failure
 
 if TYPE_CHECKING:
@@ -50,7 +51,7 @@ def _active(entry, now):
     )
 
 
-class GoldenMeasurements:
+class GoldenCatalog:
     """Verify the original release bytes once, then reuse the snapshot across policies."""
 
     def __init__(
@@ -97,6 +98,13 @@ class GoldenMeasurements:
             )
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             raise _error('invalid_evidence') from exc
+
+
+class GoldenMeasurementsOptions(TypedDict, total=False):
+    """Keyword arguments for InferenceClient's Golden Measurements checks."""
+
+    golden_measurements: bool | GoldenCatalog
+    golden_cache_time_to_live_ms: float
 
 
 def _parse(document):
@@ -216,7 +224,7 @@ async def _latest():
     raw, bundle = await asyncio.gather(
         _download(_RELEASE), _download(_RELEASE + '.sigstore.json')
     )
-    return await asyncio.to_thread(GoldenMeasurements, raw, bundle)
+    return await asyncio.to_thread(GoldenCatalog, raw, bundle)
 
 
 def _deployment_files(actions, data, now):
@@ -272,7 +280,7 @@ class GoldenCache:
         if (
             not math.isfinite(ttl)
             or ttl < 0
-            or (source is not True and not isinstance(source, GoldenMeasurements))
+            or (source is not True and not isinstance(source, GoldenCatalog))
         ):
             raise ValueError('Invalid Golden Measurements configuration')
         self.fixed = source if source is not True else None
@@ -301,10 +309,10 @@ class GoldenCache:
             self.pending = asyncio.create_task(self._refresh())
         return await asyncio.shield(self.pending), False
 
-    async def _match(self, result, catalog):
+    async def _match(self, result, catalog: GoldenCatalog) -> GoldenMeasurementsResult:
         data = catalog._snapshot
 
-        async def check(report, kind):
+        async def check(report, kind) -> GoldenMeasurementsReport:
             try:
                 catalog.check(
                     kind,

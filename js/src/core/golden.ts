@@ -4,7 +4,7 @@ import * as v from 'valibot';
 import type { ComposeManagerAction } from '../types/compose-manager';
 import type {
   AttestationVerificationResult,
-  GoldenOptions,
+  GoldenMeasurementsOptions,
 } from '../types/inference-client';
 import type {
   MeasuredDeployment,
@@ -104,7 +104,7 @@ function object(text: string | undefined, reason: string) {
 }
 
 /** A verified production snapshot shared by Gateway and model policies. */
-export class GoldenMeasurements {
+export class GoldenCatalog {
   private constructor(
     private data: v.InferOutput<typeof snapshot>,
     readonly digest: string,
@@ -114,7 +114,7 @@ export class GoldenMeasurements {
     document: Uint8Array,
     bundle: string,
     composeFiles: Uint8Array[] = [],
-  ): Promise<GoldenMeasurements> {
+  ): Promise<GoldenCatalog> {
     const raw = Uint8Array.from(document);
     try {
       const verifier = new SigstoreVerifier({ bundleVersions: ['0.3'] });
@@ -132,7 +132,7 @@ export class GoldenMeasurements {
       fail('signature');
     }
     try {
-      return new GoldenMeasurements(
+      return new GoldenCatalog(
         v.parse(
           snapshot,
           JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)),
@@ -289,7 +289,11 @@ export class GoldenMeasurements {
   }
 }
 
-export type GoldenResult = Awaited<ReturnType<GoldenMeasurements['match']>>;
+export type GoldenMeasurementsResult = Awaited<
+  ReturnType<GoldenCatalog['match']>
+>;
+export type GoldenMeasurementsReport = GoldenMeasurementsResult['gateway'];
+
 const release =
   'https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json';
 async function download(url: string) {
@@ -330,13 +334,13 @@ async function downloadComposeFile(
   return text;
 }
 export class GoldenCache {
-  private cached?: GoldenMeasurements;
+  private cached?: GoldenCatalog;
   private expires = 0;
-  private pending?: Promise<GoldenMeasurements>;
+  private pending?: Promise<GoldenCatalog>;
   private files = new Map<string, Promise<string>>();
   constructor(
     private source: Exclude<
-      GoldenOptions['goldenMeasurements'],
+      GoldenMeasurementsOptions['goldenMeasurements'],
       false | undefined
     >,
     private ttl: number,
@@ -345,9 +349,9 @@ export class GoldenCache {
       throw new TypeError('Invalid Golden cache lifetime');
   }
   private async load() {
-    if (this.source instanceof GoldenMeasurements) return this.source;
+    if (this.source instanceof GoldenCatalog) return this.source;
     if (this.source !== true)
-      return GoldenMeasurements.fromSigned(
+      return GoldenCatalog.fromSigned(
         this.source.document,
         this.source.bundle,
         this.source.composeFiles,
@@ -356,7 +360,7 @@ export class GoldenCache {
       download(release),
       download(`${release}.sigstore.json`),
     ]);
-    return GoldenMeasurements.fromSigned(doc, new TextDecoder().decode(bundle));
+    return GoldenCatalog.fromSigned(doc, new TextDecoder().decode(bundle));
   }
   async get(force: boolean) {
     if (this.cached && this.source !== true)
@@ -379,7 +383,7 @@ export class GoldenCache {
     force: boolean,
   ) {
     const [a, g] = await Promise.all([load(force), this.get(force)]);
-    const match = async (session: T, catalog: GoldenMeasurements) => ({
+    const match = async (session: T, catalog: GoldenCatalog) => ({
       session,
       summary: await catalog.match(
         session.attestationResult as AttestationVerificationResult,

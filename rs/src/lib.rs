@@ -19,7 +19,9 @@ mod gateway;
 #[cfg(feature = "golden-measurements")]
 mod golden;
 #[cfg(feature = "golden-measurements")]
-pub use golden::{GoldenMeasurements, GoldenOptions, GoldenReport, GoldenResult};
+pub use golden::{
+    GoldenCatalog, GoldenMeasurementsOptions, GoldenMeasurementsReport, GoldenMeasurementsResult,
+};
 mod model;
 mod nvidia;
 mod provenance;

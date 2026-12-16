@@ -92,7 +92,7 @@ pub trait DeploymentPolicy: Send + Sync {
 #[derive(Clone)]
 pub struct InferenceClientOptions {
     #[cfg(feature = "golden-measurements")]
-    pub golden_measurements: Option<GoldenOptions>,
+    pub golden_measurements: Option<GoldenMeasurementsOptions>,
     pub api_key: Option<String>,
     pub base_url: String,
     pub headers: HeaderMap,
@@ -149,7 +149,7 @@ pub struct VerifyOptions {
 #[derive(Clone, Debug)]
 pub struct AttestationVerificationResult {
     #[cfg(feature = "golden-measurements")]
-    pub golden_measurements: Option<GoldenResult>,
+    pub golden_measurements: Option<GoldenMeasurementsResult>,
     pub gateway: VerifiedGatewayAttestation,
     pub models: Vec<VerifiedModelAttestation>,
     pub verified_at: u64,
@@ -457,7 +457,7 @@ impl InferenceClient {
         &self,
         model: &str,
         options: VerifyOptions,
-    ) -> Result<(Arc<Session>, Option<GoldenResult>), InferenceError> {
+    ) -> Result<(Arc<Session>, Option<GoldenMeasurementsResult>), InferenceError> {
         let Some(cache) = &self.inner.golden else {
             return Ok((self.session_with_options(model, options).await?, None));
         };
@@ -1831,10 +1831,10 @@ mod cache_tests {
     async fn golden_refreshes_attestation_and_online_catalog_together() {
         let steps: Vec<Value> =
             serde_json::from_str(include_str!("../../test-fixtures/golden-refresh.json")).unwrap();
-        let catalog = GoldenMeasurements::fixture();
+        let catalog = GoldenCatalog::fixture();
         for fixed in [false, true] {
             let client = InferenceClient::with_options(InferenceClientOptions {
-                golden_measurements: Some(GoldenOptions {
+                golden_measurements: Some(GoldenMeasurementsOptions {
                     catalog: fixed.then(|| catalog.clone()),
                     ..Default::default()
                 }),
@@ -1888,8 +1888,8 @@ mod cache_tests {
         let server = wiremock::MockServer::start().await;
         let client = InferenceClient::with_options(InferenceClientOptions {
             base_url: format!("{}/v1", server.uri()),
-            golden_measurements: Some(GoldenOptions {
-                catalog: Some(GoldenMeasurements::fixture()),
+            golden_measurements: Some(GoldenMeasurementsOptions {
+                catalog: Some(GoldenCatalog::fixture()),
                 ..Default::default()
             }),
             ..Default::default()

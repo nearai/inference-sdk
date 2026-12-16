@@ -27,7 +27,7 @@ func requireGoldenReason(t *testing.T, err error, reason string) {
 }
 
 func TestGoldenInvalidSignature(t *testing.T) {
-	_, err := NewGoldenMeasurements([]byte("{}"), []byte("{}"))
+	_, err := NewGoldenCatalog([]byte("{}"), []byte("{}"))
 	requireGoldenReason(t, err, "signature")
 }
 
@@ -48,7 +48,7 @@ func TestGoldenComposeComments(t *testing.T) {
 		raw := []byte(tc.Prefix + "# " + ref)
 		digest := sha256.Sum256(raw)
 		key := hex.EncodeToString(digest[:])
-		cache := newGoldenCache(GoldenOptions{Catalog: &GoldenMeasurements{}, ComposeFiles: [][]byte{raw}})
+		cache := newGoldenCache(GoldenMeasurementsOptions{Catalog: &GoldenCatalog{}, ComposeFiles: [][]byte{raw}})
 		text, err := cache.compose(t.Context(), key, goldenFile{})
 		if err != nil || strings.Contains(text, ref) == tc.Comment {
 			t.Fatalf("%s: %q, %v", tc.Name, text, err)
@@ -61,8 +61,8 @@ func TestGoldenFixedComposeFiles(t *testing.T) {
 	second := []byte("image: second")
 	firstHash, secondHash := sha256.Sum256(first), sha256.Sum256(second)
 	firstKey, secondKey := hex.EncodeToString(firstHash[:]), hex.EncodeToString(secondHash[:])
-	cache := newGoldenCache(GoldenOptions{
-		Catalog:      &GoldenMeasurements{},
+	cache := newGoldenCache(GoldenMeasurementsOptions{
+		Catalog:      &GoldenCatalog{},
 		ComposeFiles: [][]byte{second, []byte("unused"), first, second},
 	})
 	clear(first)
@@ -111,7 +111,7 @@ func TestGoldenBoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var golden GoldenMeasurements
+	var golden GoldenCatalog
 	if err = json.Unmarshal(data, &golden.snapshot); err != nil {
 		t.Fatal(err)
 	}
@@ -145,10 +145,10 @@ func TestGoldenMismatchBlocksChat(t *testing.T) {
 	if err := json.Unmarshal(data, &s); err != nil {
 		t.Fatal(err)
 	}
-	g := &GoldenMeasurements{snapshot: s}
+	g := &GoldenCatalog{snapshot: s}
 	f := goldenGateway(t, "cd")
 	c, _ := fakeClient(t, f, func(o *InferenceOptions) {
-		o.GoldenMeasurements = &GoldenOptions{Catalog: g}
+		o.GoldenMeasurements = &GoldenMeasurementsOptions{Catalog: g}
 	})
 	_, err = c.Verify(t.Context(), "canonical/model")
 	requireGoldenReason(t, err, "image")
@@ -204,13 +204,13 @@ func TestGoldenRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(raw)
-	catalog := &GoldenMeasurements{digest: hex.EncodeToString(sum[:])}
+	catalog := &GoldenCatalog{digest: hex.EncodeToString(sum[:])}
 	if err := json.Unmarshal(raw, &catalog.snapshot); err != nil {
 		t.Fatal(err)
 	}
 	f := goldenGateway(t, "ab")
-	client, _ := fakeClient(t, f, func(o *InferenceOptions) { o.GoldenMeasurements = &GoldenOptions{} })
-	client.golden.load = func(context.Context) (*GoldenMeasurements, error) { calls++; return catalog, nil }
+	client, _ := fakeClient(t, f, func(o *InferenceOptions) { o.GoldenMeasurements = &GoldenMeasurementsOptions{} })
+	client.golden.load = func(context.Context) (*GoldenCatalog, error) { calls++; return catalog, nil }
 	for _, step := range steps {
 		o := VerifyOptions{ForceRefresh: step.Force}
 		result, err := client.VerifyWithOptions(ctx, "canonical/model", o)
@@ -226,7 +226,7 @@ func TestGoldenRefresh(t *testing.T) {
 		// A returned result must not change the next match against the same session.
 		result.Gateway.BootMeasurements.MRTD[0] ^= 1
 	}
-	fixed, _ := fakeClient(t, f, func(o *InferenceOptions) { o.GoldenMeasurements = &GoldenOptions{Catalog: catalog} })
+	fixed, _ := fakeClient(t, f, func(o *InferenceOptions) { o.GoldenMeasurements = &GoldenMeasurementsOptions{Catalog: catalog} })
 	fixed.golden.load = nil
 	if _, err := fixed.Verify(ctx, "canonical/model"); err != nil {
 		t.Fatal(err)
@@ -243,9 +243,9 @@ func TestGoldenRefresh(t *testing.T) {
 
 func TestGoldenMismatchRefreshesOnlyCachedInputs(t *testing.T) {
 	f := newFakeCloud(t)
-	client, _ := fakeClient(t, f, func(o *InferenceOptions) { o.GoldenMeasurements = &GoldenOptions{} })
+	client, _ := fakeClient(t, f, func(o *InferenceOptions) { o.GoldenMeasurements = &GoldenMeasurementsOptions{} })
 	var calls int
-	client.golden.load = func(context.Context) (*GoldenMeasurements, error) { calls++; return &GoldenMeasurements{}, nil }
+	client.golden.load = func(context.Context) (*GoldenCatalog, error) { calls++; return &GoldenCatalog{}, nil }
 	for i := 1; i <= 2; i++ {
 		_, err := client.Verify(t.Context(), "canonical/model")
 		requireCode(t, err, "policy.golden_measurements")

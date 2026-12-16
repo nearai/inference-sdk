@@ -141,11 +141,11 @@ export type InferenceEncryptionOptions =
       readonly signingAlgo?: 'ed25519';
     };
 
-/** Configuration for browser-compatible verified Chat Completions. */
-export type GoldenOptions = {
+/** Verify deployments against the online catalog or a fixed signed snapshot. */
+export type GoldenMeasurementsOptions = {
   goldenMeasurements?:
     | boolean
-    | import('../core/golden').GoldenMeasurements
+    | import('../core/golden').GoldenCatalog
     | {
         document: Uint8Array;
         bundle: string;
@@ -153,14 +153,16 @@ export type GoldenOptions = {
       };
   goldenCacheTimeToLiveMs?: number;
 };
-export type InferenceClientOptions = GoldenOptions &
+
+/** Configuration for browser-compatible verified Chat Completions. */
+export type InferenceClientOptions = GoldenMeasurementsOptions &
   Omit<AttestationClientOptions, 'fetch'> &
   InferenceClientCommonOptions & {
     readonly gatewayVerification?: GatewayVerificationOptions;
   } & InferenceEncryptionOptions;
 
 /** Options accepted by the Node-specific `InferenceClient`. */
-export type NodeInferenceClientOptions = GoldenOptions &
+export type NodeInferenceClientOptions = GoldenMeasurementsOptions &
   Omit<AttestationClientOptions, 'fetch'> &
   InferenceClientCommonOptions & {
     readonly gatewayVerification?: NodeGatewayVerificationOptions;
@@ -173,7 +175,7 @@ export type VerifyOptions = {
 
 /** Gateway and model attestation results, shared by verify() and Chat for this model. */
 export type AttestationVerificationResult = {
-  goldenMeasurements?: import('../core/golden').GoldenResult;
+  goldenMeasurements?: import('../core/golden').GoldenMeasurementsResult;
   readonly gateway: VerifiedGatewayAttestation;
   /** Every returned model report. Empty for Gateway-only models. */
   readonly models: readonly VerifiedModelAttestation[];

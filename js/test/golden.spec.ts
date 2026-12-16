@@ -3,7 +3,13 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { SigstoreVerifier } from '@freedomofpress/sigstore-browser';
-import { GoldenMeasurements, InferenceClient } from '../src';
+import {
+  GoldenCatalog,
+  type GoldenMeasurementsOptions,
+  type GoldenMeasurementsReport,
+  type GoldenMeasurementsResult,
+  InferenceClient,
+} from '../src';
 import { GoldenCache, indexComposeFile } from '../src/core/golden';
 import composeCases from '../../test-fixtures/golden-compose.json';
 import {
@@ -35,9 +41,7 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 test('rejects an invalid signature before reading the snapshot', async () => {
-  await expect(
-    GoldenMeasurements.fromSigned(snapshot, '{}'),
-  ).rejects.toMatchObject({
+  await expect(GoldenCatalog.fromSigned(snapshot, '{}')).rejects.toMatchObject({
     failure: {
       code: 'policy.golden_measurements',
       details: { reason: 'signature' },
@@ -48,7 +52,7 @@ test('matches a signed boot policy and rejects revoked images or altered registe
   jest
     .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
     .mockResolvedValue(true);
-  const g = await GoldenMeasurements.fromSigned(snapshot, '{}');
+  const g = await GoldenCatalog.fromSigned(snapshot, '{}');
   const deployment = (digest: string) => ({
     runtimeMeasurements,
     appCompose: JSON.stringify({
@@ -139,9 +143,7 @@ test('Compose files match the signed digest in fixed and online catalogs', async
   jest
     .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
     .mockResolvedValue(true);
-  jest
-    .spyOn(GoldenMeasurements.prototype, 'check')
-    .mockImplementation(() => {});
+  jest.spyOn(GoldenCatalog.prototype, 'check').mockImplementation(() => {});
   const document = Buffer.from(JSON.stringify(data));
   const fixed = async (composeFiles: Uint8Array[]) => {
     const cache = new GoldenCache({ document, bundle: '{}', composeFiles }, 0);
@@ -157,7 +159,7 @@ test('Compose files match the signed digest in fixed and online catalogs', async
   });
   expect(fetch).not.toHaveBeenCalled();
 
-  const online = await GoldenMeasurements.fromSigned(document, '{}');
+  const online = await GoldenCatalog.fromSigned(document, '{}');
   fetch.mockResolvedValueOnce(new Response('changed'));
   await expect(online.match(evidence, new Map(), true)).rejects.toMatchObject({
     failure: { details: { reason: 'compose_digest' } },
@@ -181,7 +183,7 @@ test('Golden uses the boot measurements on both verified reports after copying',
   jest
     .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
     .mockResolvedValue(true);
-  const catalog = await GoldenMeasurements.fromSigned(snapshot, '{}');
+  const catalog = await GoldenCatalog.fromSigned(snapshot, '{}');
   const check = jest.spyOn(catalog, 'check').mockImplementation(() => {});
   await catalog.match(structuredClone(result), new Map(), false);
   expect(
@@ -196,7 +198,7 @@ test('a cached allow decision cannot survive a revocation boundary', async () =>
   jest
     .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
     .mockResolvedValue(true);
-  const g = await GoldenMeasurements.fromSigned(snapshot, '{}');
+  const g = await GoldenCatalog.fromSigned(snapshot, '{}');
   expect(g.digest).toBe(createHash('sha256').update(snapshot).digest('hex'));
   const gateway = createTestGateway({ attestationSupported: true });
   jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
@@ -249,7 +251,7 @@ test('verify refreshes evidence and the online catalog together and retries cach
   jest
     .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
     .mockResolvedValue(true);
-  const golden = await GoldenMeasurements.fromSigned(snapshot, '{}');
+  const golden = await GoldenCatalog.fromSigned(snapshot, '{}');
   const check = jest.spyOn(golden, 'check').mockImplementation(() => {});
   const gateway = createTestGateway({ attestationSupported: true });
   let catalogs = 0;
@@ -263,10 +265,11 @@ test('verify refreshes evidence and the online catalog together and retries cach
     }
     return gateway.fetch(input, init);
   });
-  jest.spyOn(GoldenMeasurements, 'fromSigned').mockResolvedValue(golden);
+  jest.spyOn(GoldenCatalog, 'fromSigned').mockResolvedValue(golden);
+  const options: GoldenMeasurementsOptions = { goldenMeasurements: true };
   const client = new InferenceClient({
     ...inferenceClientOptions(gateway),
-    goldenMeasurements: true,
+    ...options,
   });
   const steps = JSON.parse(
     readFileSync(
@@ -276,7 +279,10 @@ test('verify refreshes evidence and the online catalog together and retries cach
   );
   for (const step of steps) {
     const r = await client.verify(model, { forceRefresh: step.force });
-    expect(r.goldenMeasurements?.digest).toBe(golden.digest);
+    const result: GoldenMeasurementsResult | undefined = r.goldenMeasurements;
+    const report: GoldenMeasurementsReport | undefined = result?.gateway;
+    expect(result?.digest).toBe(golden.digest);
+    expect(report?.boot).toBe('verified');
     expect(catalogs).toBe(step.catalogs);
     expect(gateway.state.gatewayAttestationRequests).toBe(step.attestations);
   }

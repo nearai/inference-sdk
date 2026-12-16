@@ -36,7 +36,7 @@ Import `github.com/nearai/inference-sdk/go` as `nearai`.
 
 ```go
 client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
-    GoldenMeasurements: &nearai.GoldenOptions{},
+    GoldenMeasurements: &nearai.GoldenMeasurementsOptions{},
 })
 if err != nil {
     return err
@@ -54,10 +54,10 @@ fmt.Println(result.GoldenMeasurements)
 Enable the `golden-measurements` Cargo feature.
 
 ```rust
-use nearai_inference_sdk::{GoldenOptions, InferenceClient, InferenceClientOptions};
+use nearai_inference_sdk::{GoldenMeasurementsOptions, InferenceClient, InferenceClientOptions};
 
 let client = InferenceClient::with_options(InferenceClientOptions {
-    golden_measurements: Some(GoldenOptions::default()),
+    golden_measurements: Some(GoldenMeasurementsOptions::default()),
     ..Default::default()
 })?;
 let result = client.verify(model).await?;
@@ -85,8 +85,8 @@ online catalog again. A fixed catalog stays unchanged.
 | --- | --- | --- |
 | JavaScript | `forceRefresh: true` | `goldenCacheTimeToLiveMs` |
 | Python | `force_refresh=True` | `golden_cache_time_to_live_ms` |
-| Go | `ForceRefresh: true` | `GoldenOptions.TTL` (duration pointer) |
-| Rust | `force_refresh: true` | `GoldenOptions.ttl` (duration) |
+| Go | `ForceRefresh: true` | `GoldenMeasurementsOptions.TTL` (duration pointer) |
+| Rust | `force_refresh: true` | `GoldenMeasurementsOptions.ttl` (duration) |
 
 Each cache defaults to one hour. Set its lifetime to zero to disable it.
 On a mismatch, the client refreshes only the inputs it reused from cache
@@ -102,10 +102,10 @@ original file contents, one byte array per file. The SDK matches them by SHA-256
 
 | SDK | Client option |
 | --- | --- |
-| JavaScript | `goldenMeasurements: { document, bundle, composeFiles }` (`Uint8Array` document, string bundle) |
-| Python | `golden_measurements=GoldenMeasurements(document, bundle, compose_files=files)` (bytes) |
-| Go | Pass the catalog from `nearai.NewGoldenMeasurements(document, bundle)` to `&nearai.GoldenOptions{Catalog: catalog, ComposeFiles: files}` |
-| Rust | `GoldenOptions { catalog: Some(GoldenMeasurements::from_signed(&document, &bundle)?), compose_files: files, ..Default::default() }` (document bytes, UTF-8 bundle) |
+| JavaScript | `goldenMeasurements: await GoldenCatalog.fromSigned(document, bundle, composeFiles)` (`Uint8Array` document, string bundle) |
+| Python | `golden_measurements=GoldenCatalog(document, bundle, compose_files=files)` (bytes) |
+| Go | Pass the catalog from `nearai.NewGoldenCatalog(document, bundle)` to `&nearai.GoldenMeasurementsOptions{Catalog: catalog, ComposeFiles: files}` |
+| Rust | `GoldenMeasurementsOptions { catalog: Some(GoldenCatalog::from_signed(&document, &bundle)?), compose_files: files, ..Default::default() }` (document bytes, UTF-8 bundle) |
 
 The client still fetches attestations. It never updates a fixed catalog or
 downloads missing Compose files. Supply a new catalog to pick up revocations.

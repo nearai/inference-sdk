@@ -71,19 +71,19 @@ type goldenSnapshot struct {
 	OS     map[string]goldenOS `json:"os_images"`
 }
 
-// GoldenMeasurements holds a verified production snapshot shared by Gateway and model policies.
-type GoldenMeasurements struct {
+// GoldenCatalog holds a verified production snapshot shared by Gateway and model policies.
+type GoldenCatalog struct {
 	snapshot goldenSnapshot
 	digest   string
 }
 
 // Digest returns the SHA-256 of the original signed bytes as lowercase hex.
-func (g *GoldenMeasurements) Digest() string { return g.digest }
+func (g *GoldenCatalog) Digest() string { return g.digest }
 
 func goldenError(reason string) error { return detail("policy.golden_measurements", "reason", reason) }
 
-// NewGoldenMeasurements verifies the original release bytes against the publishing workflow.
-func NewGoldenMeasurements(document, signature []byte) (*GoldenMeasurements, error) {
+// NewGoldenCatalog verifies the original release bytes against the publishing workflow.
+func NewGoldenCatalog(document, signature []byte) (*GoldenCatalog, error) {
 	var b bundle.Bundle
 	if json.Unmarshal(signature, &b) != nil {
 		return nil, goldenError("signature")
@@ -108,7 +108,7 @@ func NewGoldenMeasurements(document, signature []byte) (*GoldenMeasurements, err
 		return nil, goldenError("snapshot")
 	}
 	digest := sha256.Sum256(document)
-	return &GoldenMeasurements{snapshot: s, digest: hex.EncodeToString(digest[:])}, nil
+	return &GoldenCatalog{snapshot: s, digest: hex.EncodeToString(digest[:])}, nil
 }
 
 var goldenAliases = map[string]string{"vcpus": "cpu_count", "memory_bytes": "memory_size", "qemu": "qemu_version", "gpus": "num_gpus", "nvswitches": "num_nvswitches"}
@@ -146,7 +146,7 @@ func (s goldenShape) matches(vm map[string]any, boot TDXBootMeasurements, now ti
 var goldenRef = regexp.MustCompile(`(?i)(?:\$\{[a-z_][a-z0-9_]*:?-)?([a-z0-9][a-z0-9._:/-]*)@(sha256:[0-9a-f]{64})\b`)
 var goldenHub = regexp.MustCompile(`^(?:index\.|registry-1\.)?docker\.io/(?:library/)?`)
 
-func (g *GoldenMeasurements) check(kind string, boot TDXBootMeasurements, d MeasuredDeployment, config string, now time.Time) error {
+func (g *GoldenCatalog) check(kind string, boot TDXBootMeasurements, d MeasuredDeployment, config string, now time.Time) error {
 	s := &g.snapshot
 	m := d.RuntimeMeasurements
 	if m.AppID == "" || m.AppID != s.Keys.AppIDs[kind] || m.MRKMS == "" || !slices.Contains(s.Keys.Accepted, m.MRKMS) {
@@ -168,7 +168,7 @@ func (g *GoldenMeasurements) check(kind string, boot TDXBootMeasurements, d Meas
 	}
 	return g.images(app.Compose, now, false)
 }
-func (g *GoldenMeasurements) images(input string, now time.Time, allowEmpty bool) error {
+func (g *GoldenCatalog) images(input string, now time.Time, allowEmpty bool) error {
 	s := &g.snapshot
 	text := strings.ToLower(input)
 	refs := goldenRef.FindAllStringSubmatch(text, -1)
@@ -187,36 +187,41 @@ func (g *GoldenMeasurements) images(input string, now time.Time, allowEmpty bool
 	return nil
 }
 
-// GoldenOptions enables signed production measurements. Supply a catalog to pin it.
-type GoldenOptions struct {
-	Catalog      *GoldenMeasurements
+// GoldenMeasurementsOptions configures verification against an online or fixed catalog.
+type GoldenMeasurementsOptions struct {
+	Catalog      *GoldenCatalog
 	ComposeFiles [][]byte
 	TTL          *time.Duration
 }
-type GoldenReport struct {
+
+// GoldenMeasurementsReport summarizes the checks for one deployment.
+type GoldenMeasurementsReport struct {
 	Boot           string
 	ComposeManager string
 	ComposeFiles   []string
 }
-type GoldenResult struct {
+
+// GoldenMeasurementsResult identifies the catalog and the deployments checked against it.
+type GoldenMeasurementsResult struct {
 	SchemaVersion int
 	Digest        string
 	PublishedAt   time.Time
-	Gateway       GoldenReport
-	Models        []GoldenReport
+	Gateway       GoldenMeasurementsReport
+	Models        []GoldenMeasurementsReport
 }
+
 type goldenCache struct {
-	fixed    *GoldenMeasurements
+	fixed    *GoldenCatalog
 	ttl      time.Duration
 	mu       sync.Mutex
-	current  *GoldenMeasurements
+	current  *GoldenCatalog
 	expires  time.Time
 	files    sync.Map
 	requests singleflight.Group
-	load     func(context.Context) (*GoldenMeasurements, error)
+	load     func(context.Context) (*GoldenCatalog, error)
 }
 
-func newGoldenCache(config GoldenOptions) *goldenCache {
+func newGoldenCache(config GoldenMeasurementsOptions) *goldenCache {
 	ttl := time.Hour
 	if config.TTL != nil {
 		ttl = *config.TTL
@@ -249,7 +254,7 @@ func goldenDownload(ctx context.Context, url string) ([]byte, error) {
 	}
 	return raw, nil
 }
-func latestGolden(ctx context.Context) (*GoldenMeasurements, error) {
+func latestGolden(ctx context.Context) (*GoldenCatalog, error) {
 	doc, err := goldenDownload(ctx, goldenURL)
 	if err != nil {
 		return nil, err
@@ -258,9 +263,9 @@ func latestGolden(ctx context.Context) (*GoldenMeasurements, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewGoldenMeasurements(doc, bundle)
+	return NewGoldenCatalog(doc, bundle)
 }
-func (g *goldenCache) get(ctx, client context.Context, force bool) (*GoldenMeasurements, bool, error) {
+func (g *goldenCache) get(ctx, client context.Context, force bool) (*GoldenCatalog, bool, error) {
 	if g.fixed != nil {
 		return g.fixed, false, nil
 	}
@@ -288,7 +293,7 @@ func (g *goldenCache) get(ctx, client context.Context, force bool) (*GoldenMeasu
 		if r.Err != nil {
 			return nil, false, r.Err
 		}
-		return r.Val.(*GoldenMeasurements), false, nil
+		return r.Val.(*GoldenCatalog), false, nil
 	}
 }
 
@@ -329,8 +334,8 @@ func (g *goldenCache) compose(ctx context.Context, h string, entry goldenFile) (
 	return value.(string), nil
 }
 
-func (g *goldenCache) report(ctx context.Context, catalog *GoldenMeasurements, v VerifiedAttestation, kind string) (GoldenReport, error) {
-	var out GoldenReport
+func (g *goldenCache) report(ctx context.Context, catalog *GoldenCatalog, v VerifiedAttestation, kind string) (GoldenMeasurementsReport, error) {
+	var out GoldenMeasurementsReport
 	now := time.Now()
 	if err := catalog.check(kind, v.BootMeasurements, v.Deployment, v.Report.VMConfig, now); err != nil {
 		return out, err
@@ -396,8 +401,8 @@ func (g *goldenCache) report(ctx context.Context, catalog *GoldenMeasurements, v
 	out.ComposeManager = "verified"
 	return out, nil
 }
-func (g *goldenCache) match(ctx context.Context, catalog *GoldenMeasurements, s *session) (*GoldenResult, error) {
-	out := &GoldenResult{SchemaVersion: 1, Digest: catalog.digest, PublishedAt: catalog.snapshot.Published}
+func (g *goldenCache) match(ctx context.Context, catalog *GoldenCatalog, s *session) (*GoldenMeasurementsResult, error) {
+	out := &GoldenMeasurementsResult{SchemaVersion: 1, Digest: catalog.digest, PublishedAt: catalog.snapshot.Published}
 	var err error
 	if s.result.Gateway == nil {
 		return nil, goldenError("invalid_evidence")
@@ -415,7 +420,7 @@ func (g *goldenCache) match(ctx context.Context, catalog *GoldenMeasurements, s 
 	}
 	return out, nil
 }
-func (c *inferenceClient) preflight(ctx context.Context, model string, o VerifyOptions) (*session, *GoldenResult, error) {
+func (c *inferenceClient) preflight(ctx context.Context, model string, o VerifyOptions) (*session, *GoldenMeasurementsResult, error) {
 	if c.golden == nil {
 		s, e := c.getSessionWithOptions(ctx, model, o)
 		return s, nil, e
@@ -424,7 +429,7 @@ func (c *inferenceClient) preflight(ctx context.Context, model string, o VerifyO
 	cached := c.sessions[model]
 	c.mu.Unlock()
 	var s *session
-	var catalog *GoldenMeasurements
+	var catalog *GoldenCatalog
 	var attestationHit, catalogHit bool
 	for attempt := 0; ; attempt++ {
 		var attErr, catErr error

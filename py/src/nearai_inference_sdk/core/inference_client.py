@@ -78,7 +78,7 @@ from .e2ee_request import (
     remove_e2ee_headers,
     transformed_body_headers,
 )
-from .golden import GoldenCache, GoldenMeasurements
+from .golden import GoldenCache, GoldenCatalog
 from .legacy_systemone import InferenceSystemOne
 from .ohttp import create_ohttp_client
 from .ohttp_attestation import verify_ohttp_key_config
@@ -807,7 +807,7 @@ class InferenceClient(
         signing_algo: SigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         response_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
-        golden_measurements: bool | GoldenMeasurements = False,
+        golden_measurements: bool | GoldenCatalog = False,
         golden_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         gateway_verification: GatewayVerificationOptions | None = None,
         model_verification: ModelVerificationOptions | None = None,

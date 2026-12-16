@@ -8,6 +8,10 @@ import openai
 import pytest
 
 from nearai_inference_sdk import (
+    GoldenCatalog,
+    GoldenMeasurementsOptions,
+    GoldenMeasurementsReport,
+    GoldenMeasurementsResult,
     MeasuredDeployment,
     RuntimeMeasurements,
     VerificationError,
@@ -79,10 +83,8 @@ def test_rejects_unapproved_measurements(change, reason):
 
 
 def test_invalid_signature_rejected_before_matching():
-    from nearai_inference_sdk import GoldenMeasurements
-
     with pytest.raises(VerificationError) as exc:
-        GoldenMeasurements(b'{}', b'{}')
+        GoldenCatalog(b'{}', b'{}')
     assert exc.value.failure.code == 'policy.golden_measurements'
     assert exc.value.failure.details['reason'] == 'signature'
 
@@ -137,7 +139,7 @@ async def test_fixed_compose_files_are_selected_by_content(monkeypatch):
     )
 
     async def match(files):
-        catalog = golden.GoldenMeasurements(document, b'{}', compose_files=files)
+        catalog = GoldenCatalog(document, b'{}', compose_files=files)
         return await golden.GoldenCache(catalog, 0)._match(result, catalog)
 
     summary = await match([second, b'\xff', first, first])
@@ -180,9 +182,6 @@ async def test_catalog_compose_comments_and_image_names():
 async def test_revocation_invalidates_cached_session_before_chat(monkeypatch):
     from unittest.mock import Mock
 
-    from nearai_inference_sdk import (
-        GoldenMeasurements,
-    )
     from nearai_inference_sdk.core import golden, inference_client
 
     from .support.gateway import MESSAGES, MODEL, Gateway
@@ -192,7 +191,7 @@ async def test_revocation_invalidates_cached_session_before_chat(monkeypatch):
     ).read_bytes()
     monkeypatch.setattr(golden.Verifier, 'production', Mock())
     monkeypatch.setattr(golden.Bundle, 'from_json', Mock())
-    g = GoldenMeasurements(document, b'{}')
+    g = GoldenCatalog(document, b'{}')
     assert g.digest == hashlib.sha256(document).hexdigest()
     gateway = Gateway()
     gateway.install(monkeypatch)
@@ -226,19 +225,22 @@ async def test_refresh_both_and_retry_cached_mismatch_once(monkeypatch):
     fixtures = Path(__file__).resolve().parents[2] / 'test-fixtures'
     monkeypatch.setattr(golden.Verifier, 'production', Mock())
     monkeypatch.setattr(golden.Bundle, 'from_json', Mock())
-    catalog = golden.GoldenMeasurements(
-        (fixtures / 'golden-boot.json').read_bytes(), b'{}'
-    )
+    catalog = GoldenCatalog((fixtures / 'golden-boot.json').read_bytes(), b'{}')
     latest = AsyncMock(return_value=catalog)
     monkeypatch.setattr(golden, '_latest', latest)
     check = Mock()
     monkeypatch.setattr(catalog, 'check', check)
     gw = Gateway()
     gw.install(monkeypatch)
-    async with gw.client(golden_measurements=True) as client:
+    options = GoldenMeasurementsOptions(golden_measurements=True)
+    async with gw.client(**options) as client:
         for step in json.loads((fixtures / 'golden-refresh.json').read_text()):
             result = await client.verify(MODEL, force_refresh=step['force'])
-            assert result.golden_measurements['digest'] == catalog.digest
+            assert result.golden_measurements is not None
+            summary: GoldenMeasurementsResult = result.golden_measurements
+            report: GoldenMeasurementsReport = summary['gateway']
+            assert summary['digest'] == catalog.digest
+            assert report['boot'] == 'verified'
             assert latest.await_count == step['catalogs']
             assert gw.gateway_requests == step['attestations']
         check.side_effect = golden._error('image')

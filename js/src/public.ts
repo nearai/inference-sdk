@@ -6,7 +6,11 @@ export {
   NO_ALIASING_HEADER,
   supportsNearModelAttestation,
 } from './core/cloud-api';
-export { GoldenMeasurements } from './core/golden';
+export { GoldenCatalog } from './core/golden';
+export type {
+  GoldenMeasurementsReport,
+  GoldenMeasurementsResult,
+} from './core/golden';
 export { InferenceClient } from './core/inference-client';
 export {
   DirectInferenceClient,
@@ -78,6 +82,7 @@ export type {
   ResponseStreamEvent,
   DeploymentPolicy,
   DeploymentPolicyParams,
+  GoldenMeasurementsOptions,
   ModelVerificationOptions,
   InferenceChat,
   InferenceChatCompletions,
