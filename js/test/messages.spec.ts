@@ -258,7 +258,10 @@ describe('Messages API', () => {
         await expect(body).resolves.toBe(messageStart + ending);
         await expect(
           client.verifyResponse('msg_fixture'),
-        ).resolves.toMatchObject({ signatureKind: 'gateway' });
+        ).resolves.toMatchObject({
+          id: 'msg_fixture',
+          signatureKind: 'gateway',
+        });
       } else {
         await expect(body).rejects.toMatchObject({
           failure: { code: error },
@@ -268,11 +271,11 @@ describe('Messages API', () => {
         ).rejects.toMatchObject({
           failure: { code: error },
         });
-        expect(fixture.signatureCalls()).toBe(0);
       }
       await expect(client.verifyResponse('other')).rejects.toMatchObject({
         failure: { code: 'api.completion_not_found' },
       });
+      expect(fixture.signatureCalls()).toBe(error === null ? 1 : 0);
       expect(fixture.requests).toHaveLength(1);
     },
   );

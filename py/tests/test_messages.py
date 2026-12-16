@@ -345,7 +345,9 @@ async def test_messages_stream_contract(monkeypatch, ending, error):
         )
         if error is None:
             assert await response.aread() == visible
-            await client.verify_response('msg_fixture')
+            receipt = await client.verify_response('msg_fixture')
+            assert receipt.id == 'msg_fixture'
+            assert receipt.signature_kind == 'gateway'
         else:
             with pytest.raises(ApiError) as read_error:
                 await response.aread()
@@ -353,9 +355,9 @@ async def test_messages_stream_contract(monkeypatch, ending, error):
             with pytest.raises(ApiError) as verification_error:
                 await client.verify_response('msg_fixture')
             assert verification_error.value.failure.code == error
-            assert not gateway.signature_requests
         with pytest.raises(ApiError, match='api.completion_not_found'):
             await client.verify_response('other')
+    assert gateway.signature_requests == (1 if error is None else 0)
     assert len(gateway.completion_requests) == 1
 
 

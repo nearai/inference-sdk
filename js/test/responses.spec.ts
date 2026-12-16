@@ -293,8 +293,10 @@ describe('Responses API', () => {
         }
         await expect(
           client.verifyResponse('resp_fixture'),
-        ).resolves.toMatchObject({ signatureKind: 'gateway' });
-        expect(fixture.signatureCalls()).toBe(1);
+        ).resolves.toMatchObject({
+          id: 'resp_fixture',
+          signatureKind: 'gateway',
+        });
       } else {
         const response = await client.fetch(
           `${baseUrl}responses`,
@@ -306,11 +308,13 @@ describe('Responses API', () => {
         await expect(
           client.verifyResponse('resp_fixture'),
         ).rejects.toMatchObject({ failure: { code: error } });
-        expect(fixture.signatureCalls()).toBe(0);
       }
-      await expect(client.verifyResponse('other')).rejects.toMatchObject({
-        failure: { code: 'api.completion_not_found' },
-      });
+      for (const id of ['msg_1', 'event_only', 'other']) {
+        await expect(client.verifyResponse(id)).rejects.toMatchObject({
+          failure: { code: 'api.completion_not_found' },
+        });
+      }
+      expect(fixture.signatureCalls()).toBe(error === null ? 1 : 0);
       expect(fixture.requests).toHaveLength(1);
     },
   );

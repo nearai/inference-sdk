@@ -334,14 +334,20 @@ async fn messages_stream_contract() {
                     .code(),
                 expected
             );
-            assert_eq!(fixture.signatures.load(Ordering::SeqCst), 0);
         } else {
             assert_eq!(body.unwrap(), visible.as_bytes(), "{name}");
-            client.verify_response("msg_fixture").await.unwrap();
+            let receipt = client.verify_response("msg_fixture").await.unwrap();
+            assert_eq!(receipt.id, "msg_fixture");
+            assert_eq!(receipt.signature_kind(), CompletionSignatureKind::Gateway);
         }
         assert_eq!(
             client.verify_response("other").await.unwrap_err().code(),
             "api.completion_not_found",
+            "{name}"
+        );
+        assert_eq!(
+            fixture.signatures.load(Ordering::SeqCst),
+            usize::from(error.is_none()),
             "{name}"
         );
         assert_eq!(fixture.chat.load(Ordering::SeqCst), 1);

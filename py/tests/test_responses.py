@@ -223,12 +223,12 @@ async def test_responses_stream_identity_contract(monkeypatch, ending, error):
                     if event.type != 'response.created':
                         break
             receipt = await client.verify_response('resp_fixture')
+            assert receipt.id == 'resp_fixture'
             assert receipt.signature_kind == 'gateway'
             assert receipt.signature.signed_text == (
                 f'{hashlib.sha256(gateway.completion_requests[0].content).hexdigest()}:'
                 f'{hashlib.sha256(gateway.raw).hexdigest()}'
             )
-            assert gateway.signature_requests == 1
         else:
             response = await client.send(
                 httpx.Request(
@@ -241,10 +241,10 @@ async def test_responses_stream_identity_contract(monkeypatch, ending, error):
             with pytest.raises(ApiError) as verification_error:
                 await client.verify_response('resp_fixture')
             assert verification_error.value.failure.code == error
-            assert gateway.signature_requests == 0
         for unrelated_id in ('msg_1', 'event_only', 'other'):
             with pytest.raises(ApiError, match='api.completion_not_found'):
                 await client.verify_response(unrelated_id)
+    assert gateway.signature_requests == (1 if error is None else 0)
     assert len(gateway.completion_requests) == 1
 
 

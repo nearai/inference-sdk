@@ -326,21 +326,27 @@ func TestMessagesStreamContract(t *testing.T) {
 				if !bytes.Equal(body, visible) {
 					t.Fatal("response bytes changed")
 				}
-				if _, err = client.VerifyResponse(context.Background(), "msg_fixture"); err != nil {
-					t.Fatal(err)
+				receipt, err := client.VerifyResponse(context.Background(), "msg_fixture")
+				if err != nil || receipt.ID != "msg_fixture" || receipt.SignatureKind != "gateway" {
+					t.Fatalf("receipt: %+v, %v", receipt, err)
 				}
 			} else {
 				requireCode(t, err, tc.Error)
 				_, err = client.VerifyResponse(context.Background(), "msg_fixture")
 				requireCode(t, err, tc.Error)
-				if fixture.cloud.signatureCalls.Load() != 0 {
-					t.Fatal("invalid stream fetched a receipt")
-				}
+
 			}
 			_, err = client.VerifyResponse(context.Background(), "other")
 			requireCode(t, err, "api.completion_not_found")
 			if fixture.cloud.chats.Load() != 1 {
 				t.Fatal("inference replayed")
+			}
+			wantCalls := 0
+			if tc.Error == "" {
+				wantCalls = 1
+			}
+			if got := int(fixture.cloud.signatureCalls.Load()); got != wantCalls {
+				t.Fatalf("signature requests: got %d, want %d", got, wantCalls)
 			}
 		})
 	}

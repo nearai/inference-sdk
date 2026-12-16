@@ -100,7 +100,6 @@ async fn responses_stream_receipt() {
                 expected,
                 "{name}"
             );
-            assert_eq!(f.signatures.load(Ordering::SeqCst), 0, "{name}");
         } else {
             let mut received = Vec::new();
             while let Some(chunk) = response.body.next().await {
@@ -112,9 +111,9 @@ async fn responses_stream_receipt() {
             assert_eq!(received, events.as_bytes(), "{name}");
             drop(response);
             let receipt = client.verify_response("resp_fixture").await.unwrap();
+            assert_eq!(receipt.id, "resp_fixture");
             assert_eq!(receipt.signature_kind(), CompletionSignatureKind::Gateway);
             assert!(receipt.attestations.is_empty());
-            assert_eq!(f.signatures.load(Ordering::SeqCst), 1, "{name}");
         }
         for unrelated_id in ["msg_1", "event_only", "other"] {
             assert_eq!(
@@ -127,6 +126,11 @@ async fn responses_stream_receipt() {
                 "{name}: {unrelated_id}"
             );
         }
+        assert_eq!(
+            f.signatures.load(Ordering::SeqCst),
+            usize::from(error.is_none()),
+            "{name}"
+        );
         assert_eq!(f.chat.load(Ordering::SeqCst), 1, "{name}");
     }
 }

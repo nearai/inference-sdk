@@ -243,15 +243,22 @@ func TestResponsesStreamContract(t *testing.T) {
 				requireCode(t, err, tc.Error)
 				_, err = client.VerifyResponse(context.Background(), "resp_fixture")
 				requireCode(t, err, tc.Error)
-				if fixture.cloud.signatureCalls.Load() != 0 {
-					t.Fatal("invalid stream fetched a receipt")
-				}
+
 			}
 			if fixture.cloud.chats.Load() != 1 {
 				t.Fatal("stream replayed inference")
 			}
-			_, err = client.VerifyResponse(context.Background(), "other")
-			requireCode(t, err, "api.completion_not_found")
+			for _, id := range []string{"msg_1", "event_only", "other"} {
+				_, err = client.VerifyResponse(context.Background(), id)
+				requireCode(t, err, "api.completion_not_found")
+			}
+			wantCalls := 0
+			if tc.Error == "" {
+				wantCalls = 1
+			}
+			if got := int(fixture.cloud.signatureCalls.Load()); got != wantCalls {
+				t.Fatalf("signature requests: got %d, want %d", got, wantCalls)
+			}
 		})
 	}
 }
