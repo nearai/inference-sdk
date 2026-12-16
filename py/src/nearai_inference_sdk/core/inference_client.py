@@ -1038,6 +1038,7 @@ class InferenceClient(
         tls: bytes | None = None,
         on_event=None,
         verify_quote=None,
+        verify_quote_with_challenge=None,
     ):
         """Use v4 with explicit ML-DSA signing and the configured model policy."""
         from .pq_request import pq_request
@@ -1057,6 +1058,7 @@ class InferenceClient(
             algorithm=algorithm,
             tls=tls,
             verify_quote=verify_quote,
+            verify_quote_with_challenge=verify_quote_with_challenge,
             on_event=on_event,
             policy=self._model_options.policy,
             verifiers=self._get_model_verifiers(payload.get('model', '')),

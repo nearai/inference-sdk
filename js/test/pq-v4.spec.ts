@@ -123,6 +123,70 @@ for (const v of JSON.parse(
     'utf8',
   ),
 )) {
+  test(`fresh and cached challenge ${v.algorithm}`, async () => {
+    let challenge = '';
+    let posts = 0;
+    let gets = 0;
+    const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        posts++;
+        return new Response(null, { status: 503 });
+      }
+      const url = new URL(input instanceof Request ? input.url : input);
+      challenge = url.searchParams.get('nonce') ?? '';
+      gets++;
+      return Response.json({
+        model_name: 'm',
+        key_mode: 'ephemeral',
+        signing_algo: v.algorithm,
+        signing_address: v.receipt.signing_address,
+        signing_public_key: v.signing_key,
+        encryption_public_key: v.public_key,
+        request_nonce: gets === 1 ? '00'.repeat(32) : challenge,
+      });
+    };
+    const verifyQuote = jest.fn(async (_report: unknown, nonce: Uint8Array) => {
+      expect(bytesToHex(nonce)).toBe(challenge);
+      const digest = sha512
+        .create()
+        .update(
+          new TextEncoder().encode(
+            `nearai-ephemeral-xwing-${v.algorithm}-model-key-v1\0`,
+          ),
+        )
+        .update(hexToBytes(v.public_key))
+        .update(hexToBytes(v.signing_key))
+        .update(Uint8Array.of(0, 0, 0, 1, 109, 0))
+        .update(nonce)
+        .digest();
+      nonce.fill(0);
+      return digest;
+    });
+    const options = {
+      algorithm: v.algorithm,
+      baseUrl: 'https://example.test',
+      apiKey: '',
+      fetch,
+      verifyQuote,
+    };
+    const request = () => pqRequest(options, '/v1/embeddings', { model: 'm' });
+
+    await expect(request()).rejects.toMatchObject({ code: 'binding_failed' });
+    expect(verifyQuote).not.toHaveBeenCalled();
+    expect(posts).toBe(0);
+
+    await expect(request()).rejects.toMatchObject({
+      code: 'replica_error',
+      status: 503,
+    });
+    verifyQuote.mockImplementationOnce(async (_report, nonce) => {
+      expect(bytesToHex(nonce)).toBe(challenge);
+      throw new Error('GPU challenge mismatch');
+    });
+    await expect(request()).rejects.toThrow('GPU challenge mismatch');
+    expect([gets, posts]).toEqual([2, 1]);
+  });
+
   test('exact ML-DSA transcript ' + v.algorithm, () => {
     const record = {
       algorithm: v.algorithm,
@@ -146,3 +210,28 @@ for (const v of JSON.parse(
     ).toThrow();
   });
 }
+
+test('oversized chunked attestation cancels the stream before verification', async () => {
+  const cancel = jest.fn();
+  const stream = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new Uint8Array(1 << 20));
+    },
+    cancel,
+  });
+  const fetch = jest.fn(async () => new Response(stream));
+  await expect(
+    pqRequest(
+      {
+        algorithm: 'ml-dsa-65',
+        baseUrl: 'https://example.test',
+        apiKey: '',
+        fetch,
+      },
+      '/v1/embeddings',
+      { model: 'm' },
+    ),
+  ).rejects.toMatchObject({ code: 'response_too_large' });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(cancel).toHaveBeenCalledTimes(1);
+});

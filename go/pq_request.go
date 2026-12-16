@@ -26,7 +26,7 @@ import (
 	"unicode/utf8"
 )
 
-// PQClient verifies the model quote and receipt. Set VerifyQuote only when
+// PQClient verifies the model quote and receipt. Set one verifier only when
 // replacing the built-in attestation policy. Keep client options immutable.
 type PQClient struct {
 	headers http.Header
@@ -40,6 +40,8 @@ type PQClient struct {
 	Algorithm           string
 	TLSFingerprint      []byte
 	VerifyQuote         func(context.Context, json.RawMessage) ([]byte, error)
+	// VerifyQuoteWithChallenge receives independent copies of the report and the original challenge.
+	VerifyQuoteWithChallenge func(context.Context, json.RawMessage, []byte) ([]byte, error)
 }
 
 var errPQ = errors.New("invalid PQ v4 binding, response or receipt")
@@ -117,8 +119,8 @@ func (c *PQClient) send(ctx context.Context, path string, body []byte, pin strin
 		defer resp.Body.Close()
 		code := "replica_error"
 		if body != nil && resp.StatusCode == 409 {
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
-			if isStaleModelKey(raw) {
+			raw, readErr := pqRead(resp.Body, 64<<10)
+			if readErr == nil && isStaleModelKey(raw) {
 				code = "stale_model_key"
 			}
 		}
@@ -193,7 +195,7 @@ func (c *PQClient) attest(ctx context.Context, x *pqExchange) ([]byte, []byte, e
 		}
 	}
 	x.evidence = entry
-	if c.VerifyQuote == nil && entry.pin != nil {
+	if !c.customVerifier() && entry.pin != nil {
 		x.pin = entry.pin
 		return entry.encryption, entry.signing, nil
 	}
@@ -236,7 +238,7 @@ func (c *PQClient) attest(ctx context.Context, x *pqExchange) ([]byte, []byte, e
 			continue
 		}
 		if ttl > 0 && entry != cached {
-			if c.VerifyQuote == nil {
+			if !c.customVerifier() {
 				entry.encryption, entry.signing, entry.pin = encryption, signing, x.pin
 			}
 			c.evidence.CompareAndSwap(cached, entry)
@@ -246,7 +248,14 @@ func (c *PQClient) attest(ctx context.Context, x *pqExchange) ([]byte, []byte, e
 	return nil, nil, &PQError{Code: "binding_failed", cause: last}
 }
 
-func (c *PQClient) authenticate(ctx context.Context, report json.RawMessage, model, nonce string) ([]byte, error) {
+func (c *PQClient) customVerifier() bool {
+	return c.VerifyQuote != nil || c.VerifyQuoteWithChallenge != nil
+}
+
+func (c *PQClient) authenticate(ctx context.Context, report json.RawMessage, model string, nonce []byte) ([]byte, error) {
+	if c.VerifyQuoteWithChallenge != nil {
+		return c.VerifyQuoteWithChallenge(ctx, bytes.Clone(report), bytes.Clone(nonce))
+	}
 	if c.VerifyQuote != nil {
 		return c.VerifyQuote(ctx, bytes.Clone(report))
 	}
@@ -267,7 +276,7 @@ func (c *PQClient) authenticate(ctx context.Context, report json.RawMessage, mod
 		return nil, err
 	}
 	v := VerifiedAttestation{Deployment: deployment, SigningPublicKey: a.SigningPublicKey}
-	_, err = verifyModelEvidence(ctx, a, ClientBinding{Nonce: nonce}, o, v, nil)
+	_, err = verifyModelEvidence(ctx, a, ClientBinding{Nonce: hex.EncodeToString(nonce)}, o, v, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +304,7 @@ func (c *PQClient) selectKeys(ctx context.Context, x *pqExchange, entry *pqEvide
 	if err != nil || pqDigest(signing) != keys.Address {
 		return nil, nil, errPQ
 	}
-	data, err := c.authenticate(ctx, report, x.model, keys.Nonce)
+	data, err := c.authenticate(ctx, report, x.model, entry.nonce)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -480,6 +489,9 @@ func (c *PQClient) Request(ctx context.Context, path string, raw json.RawMessage
 
 // RequestWithEvents invokes onEvent after each authenticated event.
 func (c *PQClient) RequestWithEvents(ctx context.Context, path string, raw json.RawMessage, onEvent func(json.RawMessage) error) ([]json.RawMessage, error) {
+	if c.VerifyQuote != nil && c.VerifyQuoteWithChallenge != nil {
+		return nil, errPQ
+	}
 	endpoint, err := resolveV4EndpointPath(path)
 	if err != nil || endpoint != path || c.HTTP == nil || !utf8.Valid(raw) {
 		return nil, errPQ

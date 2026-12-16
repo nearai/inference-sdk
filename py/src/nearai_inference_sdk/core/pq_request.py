@@ -135,8 +135,8 @@ async def _select(entry, verify_quote, policy, verifiers):
             signing = _decode(report.get('signing_public_key'))
             if report.get('signing_address') != sha512(signing).hexdigest():
                 continue
-            if verify_quote:
-                data = await verify_quote(deepcopy(report))
+            if verify_quote is not None:
+                data = await verify_quote(deepcopy(report), entry.nonce)
             else:
                 data = await _authenticate(report, entry.nonce.hex(), policy, verifiers)
             pin = verify_pq_model_binding(
@@ -182,24 +182,35 @@ def verify_pq_receipt(record, receipt):
         raise PQError('invalid_receipt') from exc
 
 
+async def _read_metadata(response: httpx.Response, limit: int = 8 << 20) -> bytes:
+    data = bytearray()
+    async for chunk in response.aiter_bytes():
+        if len(data) + len(chunk) > limit:
+            raise PQError('response_too_large')
+        data.extend(chunk)
+    return bytes(data)
+
+
 async def _lookup(client, record, values):
     for attempt in range(3):
         if attempt:
             await asyncio.sleep(0.05 * attempt)
         try:
-            response = await client.get(
+            async with client.stream(
+                'GET',
                 '/v1/signature/' + record['id'],
                 params={'signing_algo': record['algorithm']},
                 follow_redirects=False,
-            )
+            ) as response:
+                if response.status_code in (404, 408, 429, 500, 502, 503, 504):
+                    continue
+                if not response.is_success:
+                    break
+                body = await _read_metadata(response)
         except httpx.TransportError:
             continue
-        if response.status_code in (404, 408, 429, 500, 502, 503, 504):
-            continue
-        if not response.is_success:
-            break
         try:
-            receipt = _strict_json_loads(response.text)
+            receipt = _strict_json_loads(body.decode())
         except ValueError as exc:
             raise PQError('invalid_receipt') from exc
         if (
@@ -268,6 +279,8 @@ async def pq_request(
     *,
     algorithm: str,
     verify_quote: Callable[[dict[str, Any]], Awaitable[bytes]] | None = None,
+    verify_quote_with_challenge: Callable[[dict[str, Any], bytes], Awaitable[bytes]]
+    | None = None,
     policy=None,
     verifiers=None,
     on_event=None,
@@ -276,7 +289,8 @@ async def pq_request(
 ) -> list[dict[str, Any]]:
     """Use an authenticated client rooted at the service origin, without retries.
 
-    An optional verify_quote override must authenticate the selected quote, enforce the caller's TEE
+    verify_quote_with_challenge receives the report and immutable original challenge.
+    Either verifier override must authenticate the quote, enforce the caller's TEE
     policy and return its report data. Supply the expected SPKI digest for TLS
     binding. Return one JSON result or the ordered SSE events after verification.
     """
@@ -293,11 +307,19 @@ async def pq_request(
         'stream' in payload and path not in _STREAM_ENDPOINTS
     ):
         raise ValueError('Invalid stream selection')
+    verifier = verify_quote_with_challenge
+    if verify_quote is not None:
+        if verifier is not None:
+            raise ValueError('Specify only one quote verifier')
+
+        async def verifier(report, _challenge):
+            return await verify_quote(report)
+
     raw = _compact(payload)
     scope = (str(client.base_url), model, algorithm, tls)
     started = time.monotonic()
     cache = _cache.setdefault(client, {})
-    cache_key = (*scope, verify_quote is not None)
+    cache_key = (*scope, verifier is not None)
     cached = cache.get(cache_key)
     entry = cached
     if (
@@ -316,15 +338,18 @@ async def pq_request(
         }
         if tls is not None:
             params['include_tls_fingerprint'] = 'true'
-        response = await client.get(
+        async with client.stream(
+            'GET',
             '/v1/attestation/report',
             params=params,
             follow_redirects=False,
-        )
-        entry = _Evidence(scope, started, nonce, response.raise_for_status().content)
+        ) as response:
+            response.raise_for_status()
+            body = await _read_metadata(response)
+        entry = _Evidence(scope, started, nonce, body)
 
-    if entry.verified is None or verify_quote is not None:
-        encryption, signing, pin = await _select(entry, verify_quote, policy, verifiers)
+    if entry.verified is None or verifier is not None:
+        encryption, signing, pin = await _select(entry, verifier, policy, verifiers)
         if attestation_cache_ttl > 0 and entry is not cached:
             if len(cache) >= 32:
                 cache.pop(next(iter(cache)))
@@ -333,7 +358,7 @@ async def pq_request(
                 started,
                 entry.nonce,
                 entry.body,
-                None if verify_quote else (encryption, signing, pin),
+                None if verifier is not None else (encryption, signing, pin),
                 policy,
                 verifiers,
             )
@@ -431,9 +456,10 @@ async def pq_request(
         if not result.is_success:
             stale = False
             if result.status_code == 409:
-                await result.aread()
                 try:
-                    error = result.json()
+                    error = _strict_json_loads(
+                        (await _read_metadata(result, 64 << 10)).decode()
+                    )
                     stale = error.get('error', error).get('code') == 'stale_model_key'
                 except (ValueError, AttributeError):
                     pass

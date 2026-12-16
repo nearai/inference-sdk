@@ -3,11 +3,14 @@ package nearai
 import (
 	"bytes"
 	"context"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync/atomic"
 	"testing"
 )
 
@@ -196,5 +199,107 @@ func TestPQInterop(t *testing.T) {
 		if record.Verify(v.Receipt) == nil {
 			t.Fatal("accepted modified receipt")
 		}
+	}
+}
+
+func TestPQFreshAndCachedChallenge(t *testing.T) {
+	raw, err := os.ReadFile("../test-fixtures/pq-interop.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Algorithm  string
+		PublicKey  string `json:"public_key"`
+		SigningKey string `json:"signing_key"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.Algorithm, func(t *testing.T) {
+			enc, err := hex.DecodeString(tc.PublicKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			signing, err := hex.DecodeString(tc.SigningKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var gets, posts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					posts.Add(1)
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+
+				nonce := r.URL.Query().Get("nonce")
+				if gets.Add(1) == 1 {
+					nonce = hex.EncodeToString(make([]byte, 32))
+				}
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"model_name":            "m",
+					"key_mode":              "ephemeral",
+					"request_nonce":         nonce,
+					"signing_algo":          tc.Algorithm,
+					"signing_address":       pqDigest(signing),
+					"signing_public_key":    tc.SigningKey,
+					"encryption_public_key": tc.PublicKey,
+				})
+			}))
+			defer server.Close()
+
+			var expected []byte
+			mismatch := errors.New("GPU challenge mismatch")
+			verify := func(_ context.Context, report json.RawMessage, nonce []byte) ([]byte, error) {
+				if expected != nil {
+					if !bytes.Equal(expected, nonce) {
+						t.Fatal("cache changed original challenge")
+					}
+					return nil, mismatch
+				}
+
+				expected = bytes.Clone(nonce)
+				h := sha512.New()
+				h.Write([]byte("nearai-ephemeral-xwing-" + tc.Algorithm + "-model-key-v1\x00"))
+				h.Write(enc)
+				h.Write(signing)
+				h.Write([]byte{0, 0, 0, 1, 'm', 0})
+				h.Write(nonce)
+				clear(nonce)
+				clear(report)
+				return h.Sum(nil), nil
+			}
+			client := PQClient{
+				BaseURL:                  server.URL,
+				HTTP:                     server.Client(),
+				Algorithm:                tc.Algorithm,
+				VerifyQuoteWithChallenge: verify,
+			}
+			request := func() error {
+				_, err := client.Request(t.Context(), "/v1/embeddings", json.RawMessage(`{"model":"m"}`))
+				return err
+			}
+			if err := request(); err == nil || expected != nil || posts.Load() != 0 {
+				t.Fatal("accepted mismatched nonce")
+			}
+			var replica *PQError
+			if err := request(); !errors.As(err, &replica) || replica.Status != 503 {
+				t.Fatalf("expected one POST: %v", err)
+			}
+			if err := request(); !errors.Is(err, mismatch) || gets.Load() != 2 || posts.Load() != 1 {
+				t.Fatalf("cached challenge verification failed: %v", err)
+			}
+		})
+	}
+}
+
+func TestPQBoundedRead(t *testing.T) {
+	if _, err := pqRead(bytes.NewReader([]byte("12345")), 4); err == nil {
+		t.Fatal("accepted oversized response")
+	}
+	if data, err := pqRead(bytes.NewReader([]byte("1234")), 4); err != nil || string(data) != "1234" {
+		t.Fatal(err)
 	}
 }

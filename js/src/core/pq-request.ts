@@ -80,6 +80,7 @@ export class PQError extends Error {
       | 'stale_model_key'
       | 'replica_error'
       | 'stream_aborted'
+      | 'response_too_large'
       | 'invalid_response'
       | 'receipt_unavailable'
       | 'invalid_receipt',
@@ -94,6 +95,32 @@ export class PQError extends Error {
 
 function invalid(): never {
   throw new PQError('invalid_response');
+}
+
+// Count actual decoded bytes, including chunked responses without Content-Length.
+async function readMetadata(
+  response: Response,
+  limit = 8 << 20,
+): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let text = '';
+  let size = 0;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) return text + decoder.decode();
+      size += chunk.value.byteLength;
+      if (size > limit) throw new PQError('response_too_large');
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 async function authenticate(
@@ -281,8 +308,11 @@ export async function pqRequest(
       const stale =
         init.method === 'POST' &&
         response.status === 409 &&
-        (await response.json().catch(() => null))?.error?.code ===
-          'stale_model_key';
+        (
+          await readMetadata(response, 64 << 10)
+            .then(JSON.parse)
+            .catch(() => null)
+        )?.error?.code === 'stale_model_key';
       if (stale && cache.get(scope) === entry) cache.delete(scope);
       await response.body?.cancel().catch(() => {});
       throw new PQError(
@@ -320,9 +350,9 @@ export async function pqRequest(
       nonce: bytesToHex(challenge),
     });
     if (tls) query.set('include_tls_fingerprint', 'true');
-    const evidence = await (
-      await send(`/v1/attestation/report?${query}`)
-    ).text();
+    const evidence = await readMetadata(
+      await send(`/v1/attestation/report?${query}`),
+    );
     entry = {
       started,
       challenge,
@@ -557,7 +587,9 @@ export async function pqRequest(
           break;
         continue;
       }
-      const receipt = await response.json().catch(() => null);
+      const receipt = await readMetadata(response)
+        .then(JSON.parse)
+        .catch(() => null);
       if (
         v.is(CloudApiUnavailableSignatureResponseSchema, receipt) ||
         (receipt?.status === 'unavailable' &&

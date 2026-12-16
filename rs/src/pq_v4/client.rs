@@ -143,6 +143,30 @@ impl Client {
         F: Fn(Value) -> Fut,
         Fut: Future<Output = Result<[u8; 64], VerificationError>>,
     {
+        self.request_with_challenge(
+            path,
+            payload,
+            tls,
+            |report, _| verify_quote(report),
+            on_event,
+        )
+        .await
+    }
+
+    /// Verify the report against a copy of the original attestation challenge.
+    /// Custom verifiers must use this challenge for all auxiliary evidence.
+    pub async fn request_with_challenge<F, Fut>(
+        &self,
+        path: &str,
+        payload: &Value,
+        tls: Option<&[u8; 32]>,
+        verify_quote: F,
+        on_event: impl FnMut(&Value),
+    ) -> Result<Vec<Value>, InferenceError>
+    where
+        F: Fn(Value, [u8; 32]) -> Fut,
+        Fut: Future<Output = Result<[u8; 64], VerificationError>>,
+    {
         self.exchange(path, payload, tls, verify_quote, on_event, false)
             .await
     }
@@ -157,7 +181,7 @@ impl Client {
         builtin: bool,
     ) -> Result<Vec<Value>, InferenceError>
     where
-        F: Fn(Value) -> Fut,
+        F: Fn(Value, [u8; 32]) -> Fut,
         Fut: Future<Output = Result<[u8; 64], VerificationError>>,
     {
         if crate::e2ee::v4::resolve_endpoint_path(path)? != path {
@@ -250,7 +274,7 @@ impl Client {
                     if report["signing_address"] != hex::encode(Sha512::digest(&signing)) {
                         return Err(invalid());
                     }
-                    let data = verify_quote(report.clone()).await?;
+                    let data = verify_quote(report.clone(), entry.nonce).await?;
                     self.profile.verify_binding(
                         model,
                         &encryption,
@@ -442,7 +466,6 @@ fn decode(value: &Value, field: &str) -> Result<Vec<u8>, VerificationError> {
 #[derive(serde::Deserialize)]
 pub(super) struct QuoteEvidence {
     pub(super) intel_quote: String,
-    pub(super) request_nonce: String,
     pub(super) event_log: crate::AttestationEventLog,
     pub(super) info: crate::cloud_api::WireInfo,
     pub(super) report_data: Option<String>,
@@ -452,6 +475,7 @@ pub(super) struct QuoteEvidence {
 
 pub(crate) async fn authenticate(
     value: Value,
+    challenge: [u8; 32],
     model: &str,
     options: &crate::InferenceClientOptions,
 ) -> Result<[u8; 64], VerificationError> {
@@ -459,6 +483,7 @@ pub(crate) async fn authenticate(
         AttestationPolicy, DeploymentVerifier, GpuEvidenceRequirement, MeasuredDeployment,
     };
     let evidence: QuoteEvidence = serde_json::from_value(value).map_err(|_| invalid())?;
+    let nonce = hex::encode(challenge);
     let o = &options.model_verification;
     let policy = o.policy.as_ref().map(|policy| AttestationPolicy {
         accepted_tcb_statuses: policy.accepted_tcb_statuses.clone(),
@@ -482,7 +507,7 @@ pub(crate) async fn authenticate(
             crate::compose_manager::verify_compose_manager_attestation(
                 &manager,
                 &app_compose,
-                &evidence.request_nonce,
+                &nonce,
                 policy.as_ref(),
                 o.tdx_quote.as_deref(),
             )
@@ -504,7 +529,7 @@ pub(crate) async fn authenticate(
     .await?;
     crate::model::verify_gpu_evidence(
         evidence.nvidia_payload.as_deref(),
-        &evidence.request_nonce,
+        &nonce,
         o.policy
             .as_ref()
             .map(|policy| policy.gpu_evidence)
@@ -520,6 +545,112 @@ mod tests {
     use super::*;
     use serde_json::json;
     use wiremock::{matchers, Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn fresh_and_cached_challenge() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../../test-fixtures/pq-interop.json")).unwrap();
+        for case in cases {
+            let profile = match case["algorithm"].as_str().unwrap() {
+                "ml-dsa-65" => Profile::MlDsa65,
+                "ml-dsa-87" => Profile::MlDsa87,
+                _ => panic!("unknown test profile"),
+            };
+            let encryption = decode(&case, "public_key").unwrap();
+            let signing = decode(&case, "signing_key").unwrap();
+            let report = json!({
+                "model_name": "m",
+                "key_mode": "ephemeral",
+                "signing_algo": profile.name(),
+                "signing_address": case["receipt"]["signing_address"],
+                "signing_public_key": case["signing_key"],
+                "encryption_public_key": case["public_key"],
+                "request_nonce": hex::encode([0; 32]),
+            });
+
+            let server = MockServer::start().await;
+            Mock::given(matchers::method("GET"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&report))
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(matchers::method("GET"))
+                .respond_with(move |req: &wiremock::Request| {
+                    let (_, challenge) = req.url.query_pairs().find(|(k, _)| k == "nonce").unwrap();
+                    let mut current = report.clone();
+                    current["request_nonce"] = json!(challenge);
+                    ResponseTemplate::new(200).set_body_json(current)
+                })
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(matchers::method("POST"))
+                .respond_with(ResponseTemplate::new(503))
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            let client =
+                Client::new(server.uri().parse().unwrap(), String::new(), profile).unwrap();
+            let verified = std::cell::RefCell::new(Vec::new());
+            let verify = |report: Value, nonce: [u8; 32]| {
+                assert_eq!(report["request_nonce"], hex::encode(nonce));
+                let mut calls = verified.borrow_mut();
+                calls.push(nonce);
+                if calls.len() > 1 {
+                    // Simulate a GPU verifier rejecting the cached report.
+                    assert_eq!(calls[0], nonce);
+                    return std::future::ready(Err(invalid()));
+                }
+                let digest = Sha512::new_with_prefix(format!(
+                    "nearai-ephemeral-xwing-{}-model-key-v1\0",
+                    profile.name()
+                ))
+                .chain_update(&encryption)
+                .chain_update(&signing)
+                .chain_update([0, 0, 0, 1, b'm', 0])
+                .chain_update(nonce)
+                .finalize();
+                std::future::ready(Ok(digest.into()))
+            };
+            let payload = json!({"model": "m"});
+            let request =
+                || client.request_with_challenge("/v1/embeddings", &payload, None, verify, |_| {});
+
+            assert_eq!(
+                request().await.unwrap_err().code(),
+                "e2ee.pq_binding_failed"
+            );
+            assert!(verified.borrow().is_empty());
+            assert_eq!(server.received_requests().await.unwrap().len(), 1);
+
+            assert_eq!(request().await.unwrap_err().code(), "api.http_status");
+            assert_eq!(verified.borrow().len(), 1);
+            assert_eq!(
+                request().await.unwrap_err().code(),
+                "e2ee.pq_binding_failed"
+            );
+            assert_eq!(verified.borrow().len(), 2);
+            assert_eq!(server.received_requests().await.unwrap().len(), 3);
+        }
+    }
+
+    #[tokio::test]
+    async fn metadata_limit_counts_response_bytes() {
+        let server = MockServer::start().await;
+        Mock::given(matchers::method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes("12345"))
+            .mount(&server)
+            .await;
+
+        let response = reqwest::get(server.uri()).await.unwrap();
+        let error = bounded(response, ApiResource::ModelAttestation, 4)
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.code(), "api.body_too_large");
+    }
 
     #[tokio::test]
     async fn mismatched_binding_stops_before_inference() {

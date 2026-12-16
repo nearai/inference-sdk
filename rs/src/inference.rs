@@ -432,7 +432,7 @@ impl InferenceClient {
                 path,
                 payload,
                 None,
-                |report| pq_v4::authenticate(report, model, options),
+                |report, challenge| pq_v4::authenticate(report, challenge, model, options),
                 on_event,
                 true,
             )

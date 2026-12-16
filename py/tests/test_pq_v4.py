@@ -259,3 +259,89 @@ async def test_builtin_quote_policy_and_gateway_binding():
         )
     with pytest.raises(VerificationError):
         await _authenticate({**report, 'event_log': []}, case['nonce'], None, verifiers)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'case', json.loads(CASES.with_name('pq-interop.json').read_text())
+)
+async def test_fresh_and_cached_challenge(case):
+    from nearai_inference_sdk import PQError
+
+    algorithm = case['algorithm']
+    challenges = []
+    posts = []
+    verified = []
+
+    async def respond(request):
+        if request.method == 'POST':
+            posts.append(request.method)
+            return httpx.Response(503)
+        challenges.append(bytes.fromhex(request.url.params['nonce']))
+        return httpx.Response(
+            200,
+            json={
+                'model_name': 'm',
+                'key_mode': 'ephemeral',
+                'signing_algo': algorithm,
+                'signing_address': case['receipt']['signing_address'],
+                'signing_public_key': case['signing_key'],
+                'encryption_public_key': case['public_key'],
+                'request_nonce': '00' * 32
+                if len(challenges) == 1
+                else challenges[-1].hex(),
+            },
+        )
+
+    async def verify(report, challenge):
+        verified.append(challenge)
+        if len(verified) > 1:
+            raise ValueError('GPU challenge mismatch')
+        report.clear()
+        return sha512(
+            f'nearai-ephemeral-xwing-{algorithm}-model-key-v1\0'.encode()
+            + bytes.fromhex(case['public_key'])
+            + bytes.fromhex(case['signing_key'])
+            + b'\0\0\0\1m\0'
+            + challenge
+        ).digest()
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(respond), base_url='https://example.test'
+    ) as client:
+
+        async def request():
+            await pq_request(
+                client,
+                '/v1/embeddings',
+                {'model': 'm'},
+                algorithm=algorithm,
+                verify_quote_with_challenge=verify,
+            )
+
+        with pytest.raises(PQError, match='binding_failed'):
+            await request()
+        assert not verified and not posts
+
+        with pytest.raises(PQError, match='replica_error'):
+            await request()
+        with pytest.raises(PQError, match='GPU challenge mismatch'):
+            await request()
+        assert len(challenges) == 2
+        assert verified == [challenges[1], challenges[1]]
+        assert posts == ['POST']
+
+
+@pytest.mark.asyncio
+async def test_metadata_limit_stops_chunked_response():
+    from nearai_inference_sdk.core.pq_request import PQError, _read_metadata
+
+    class Chunks(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'1234'
+            yield b'5'
+            pytest.fail('read past limit')
+
+    with pytest.raises(PQError, match='response_too_large'):
+        await _read_metadata(httpx.Response(200, stream=Chunks()), 4)
+    assert await _read_metadata(httpx.Response(200, content=b'1234'), 4) == b'1234'
