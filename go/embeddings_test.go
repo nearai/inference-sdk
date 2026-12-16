@@ -79,18 +79,19 @@ func TestEmbeddings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result.Data[0].Embedding[1] != -2 || result.Usage.TotalTokens != 2 {
+		if len(result.Data) != 1 || len(result.Data[0].Embedding) != 2 || result.Data[0].Embedding[0] != 1 || result.Data[0].Embedding[1] != -2 || result.Usage.TotalTokens != 2 {
 			t.Fatal("incorrect embedding")
 		}
 		if encrypted {
 			if result.ID != "emb-test" {
 				t.Fatalf("id = %q", result.ID)
 			}
-			if _, err = c.VerifyResponse(context.Background(), result.ID); err != nil {
-				t.Fatal(err)
+			receipt, err := c.VerifyResponse(t.Context(), result.ID)
+			if err != nil || receipt.ID != result.ID || receipt.SignatureKind != "provider_tee" || cloud.signatureCalls.Load() != 1 {
+				t.Fatalf("unexpected embedding receipt: %+v, %v", receipt, err)
 			}
-		} else if result.ID != "" {
-			t.Error("unexpected receipt ID")
+		} else if result.ID != "" || cloud.signatureCalls.Load() != 0 {
+			t.Error("unexpected receipt for an embedding without an ID")
 		}
 	}
 }
@@ -105,7 +106,9 @@ func TestEmbeddingsRejectUnsupportedModes(t *testing.T) {
 		c, _ := fakeClient(t, cloud, func(o *InferenceOptions) { o.E2EE = true; o.E2EEVersion = tc.version; o.ModelKeyMode = tc.mode })
 		raw, _ := json.Marshal(map[string]any{"model": "canonical/model", "input": "hello", "stream": tc.stream})
 		req, _ := http.NewRequest("POST", c.BaseURL()+"embeddings", strings.NewReader(string(raw)))
-		if _, err := c.RoundTrip(req); err == nil || cloud.metadata.Load() != 0 || cloud.attestations.Load() != 0 {
+		_, err := c.RoundTrip(req)
+		requireCode(t, err, "api.invalid_input")
+		if cloud.metadata.Load() != 0 || cloud.attestations.Load() != 0 || cloud.signatureCalls.Load() != 0 {
 			t.Fatal("unsupported embeddings request should fail before verification")
 		}
 	}

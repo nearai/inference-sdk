@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 #[tokio::test]
 async fn embeddings_support_plain_lists_and_v4_model_receipts() {
     for encrypted in [true, false] {
-        let (_server, _, mut options) = setup(Fixture::default()).await;
+        let (_server, fixture, mut options) = setup(Fixture::default()).await;
         options.e2ee = encrypted;
         options.e2ee_version = E2eeVersion::V4;
         let client = InferenceClient::with_options(options).unwrap();
@@ -17,10 +17,12 @@ async fn embeddings_support_plain_lists_and_v4_model_receipts() {
         assert_eq!(result["data"][0]["embedding"], json!([1.0, -2.0]));
         assert_eq!(result["usage"]["total_tokens"], 2);
         if encrypted {
+            assert_eq!(result["id"], "emb-test");
             let receipt = client
                 .verify_response(result["id"].as_str().unwrap())
                 .await
                 .unwrap();
+            assert_eq!(receipt.id, "emb-test");
             assert_eq!(
                 receipt.signature_kind(),
                 CompletionSignatureKind::ProviderTee
@@ -28,6 +30,10 @@ async fn embeddings_support_plain_lists_and_v4_model_receipts() {
         } else {
             assert!(result.get("id").is_none());
         }
+        assert_eq!(
+            fixture.signatures.load(Ordering::SeqCst),
+            usize::from(encrypted)
+        );
     }
 }
 
@@ -38,7 +44,7 @@ async fn embeddings_reject_unsupported_modes_before_preflight() {
         (E2eeVersion::V4, Some(ModelKeyMode::Ephemeral), false),
         (E2eeVersion::V4, None, true),
     ] {
-        let (_server, fixture, mut options) = setup(Fixture::default()).await;
+        let (server, fixture, mut options) = setup(Fixture::default()).await;
         options.e2ee = true;
         options.e2ee_version = version;
         options.model_key_mode = mode;
@@ -51,5 +57,6 @@ async fn embeddings_reject_unsupported_modes_before_preflight() {
             "api.invalid_input"
         );
         assert_eq!(fixture.gateway.load(Ordering::SeqCst), 0);
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 }

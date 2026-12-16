@@ -31,11 +31,15 @@ test('embeddings encrypt the full request, decode the default encoding and verif
     attestationSupported: true,
   });
   let receipt: Record<string, string>;
+  let signatureRequests = 0;
   const id = 'emb-test';
   jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const request = new Request(input, init);
     const path = new URL(request.url).pathname;
-    if (path === `/v1/signature/${id}`) return jsonResponse(receipt);
+    if (path === `/v1/signature/${id}`) {
+      signatureRequests++;
+      return jsonResponse(receipt);
+    }
     if (path !== endpointPath) return gateway.fetch(request);
     gateway.expectRequestHeader(request);
     expect(gateway.state.modelAttestationRequests).toBe(1);
@@ -110,7 +114,11 @@ test('embeddings encrypt the full request, decode the default encoding and verif
   expect(result.data[0].embedding).toEqual([1, -2]);
   expect(result.usage.total_tokens).toBe(2);
   expect(result).toMatchObject({ id });
-  await client.verifyResponse(id);
+  await expect(client.verifyResponse(id)).resolves.toMatchObject({
+    id,
+    signatureKind: 'provider_tee',
+  });
+  expect(signatureRequests).toBe(1);
 });
 
 test('plaintext OpenAI lists can omit id and preserve explicit base64', async () => {
@@ -142,6 +150,7 @@ test('plaintext OpenAI lists can omit id and preserve explicit base64', async ()
   });
   const encoded: string = result.data[0].embedding;
   expect(encoded).toBe('AACAPw==');
+  expect(result.usage.total_tokens).toBe(2);
   expect(result).not.toHaveProperty('id');
 });
 

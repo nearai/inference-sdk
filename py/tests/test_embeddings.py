@@ -109,7 +109,11 @@ async def test_embeddings_v4_and_wire_receipt(monkeypatch):
         result: CreateEmbeddingResponse = await client.embeddings.create(**params)
         assert result.data[0].embedding == [1.0, -2.0]
         assert result.usage.total_tokens == 2
-        await client.verify_response(result.id)
+        assert result.id == 'emb-test'
+        receipt = await client.verify_response(result.id)
+        assert receipt.id == result.id
+        assert receipt.signature_kind == 'provider_tee'
+        assert gateway.signature_requests == 1
         gateway.plaintext_reply = True
         with pytest.raises(VerificationError):
             await client.send(
@@ -135,6 +139,9 @@ async def test_embeddings_without_receipt_id(monkeypatch):
             model=MODEL, input=[[1, 2]], encoding_format='base64'
         )
         assert result.data[0].embedding == 'AACAPwAAAMA='
+        assert result.usage.total_tokens == 2
+        assert getattr(result, 'id', None) is None
+        assert gateway.signature_requests == 0
 
 
 @pytest.mark.parametrize(
@@ -147,7 +154,7 @@ async def test_unsupported_modes_fail_before_preflight(
     gateway = EmbeddingGateway()
     gateway.install(monkeypatch)
     async with gateway.client(e2ee_version=version, model_key_mode=mode) as client:
-        with pytest.raises(ApiError):
+        with pytest.raises(ApiError) as invalid:
             await client.send(
                 httpx.Request(
                     'POST',
@@ -155,4 +162,8 @@ async def test_unsupported_modes_fail_before_preflight(
                     json={'model': MODEL, 'input': 'hello', 'stream': stream},
                 )
             )
+    assert invalid.value.failure.code == 'api.invalid_input'
     assert not gateway.gateway_requests
+    assert not gateway.model_requests
+    assert not gateway.completion_requests
+    assert not gateway.signature_requests
