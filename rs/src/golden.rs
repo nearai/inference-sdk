@@ -284,6 +284,37 @@ struct ComposeFile {
     commit: String,
 }
 
+impl ComposeFile {
+    fn download_url(&self) -> Result<String, VerificationError> {
+        static REPO: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$").unwrap()
+        });
+        let captures = REPO
+            .captures(&self.repo)
+            .ok_or_else(|| error("compose_file"))?;
+        let repo = &captures[1];
+        if repo.split('/').any(|s| matches!(s, "." | ".."))
+            || self.commit.len() != 40
+            || !self
+                .commit
+                .bytes()
+                .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+            || self.path.is_empty()
+            || !self
+                .path
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_/.".contains(&c))
+            || self.path.split('/').any(|s| s == "..")
+        {
+            return Err(error("compose_file"));
+        }
+        Ok(format!(
+            "https://raw.githubusercontent.com/{repo}/{}/{}",
+            self.commit, self.path
+        ))
+    }
+}
+
 #[derive(Clone, Debug)]
 enum CatalogSource<U> {
     Online {
@@ -472,22 +503,7 @@ impl GoldenCache {
                 .get(digest)
                 .ok_or_else(|| error("missing_compose_file"))?
         } else {
-            if file.repo != "https://github.com/nearai/cvm-compose-files"
-                || file.commit.len() != 40
-                || !file.commit.bytes().all(|c| c.is_ascii_hexdigit())
-                || !file
-                    .path
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-_/.".contains(&c))
-                || file.path.split('/').any(|s| s == "..")
-            {
-                return Err(error("compose_file"));
-            }
-            downloaded = download(format!(
-                "https://raw.githubusercontent.com/nearai/cvm-compose-files/{}/{}",
-                file.commit, file.path
-            ))
-            .await?;
+            downloaded = download(file.download_url()?).await?;
             if hex::encode(Sha256::digest(&downloaded)) != digest {
                 return Err(error("compose_digest"));
             }
@@ -721,6 +737,38 @@ mod tests {
             "valid_from":"2025-01-01T00:00:00Z", "repo":"", "path":"", "commit":""
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn compose_url_uses_the_signed_github_repository() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!(
+            "../../test-fixtures/golden-compose-repos.json"
+        ))
+        .unwrap();
+        let mut file = local_compose_entry();
+        file.commit = "a".repeat(40);
+        file.path = "prod/test.yaml".into();
+        for case in cases {
+            file.repo = case["repo"].as_str().unwrap().into();
+            match case["slug"].as_str() {
+                Some(slug) => assert_eq!(
+                    file.download_url().unwrap(),
+                    format!(
+                        "https://raw.githubusercontent.com/{slug}/{}/prod/test.yaml",
+                        file.commit
+                    )
+                ),
+                None => assert!(
+                    matches!(
+                        file.download_url(),
+                        Err(VerificationError::GoldenMeasurements {
+                            reason: "compose_file"
+                        })
+                    ),
+                    "{case}"
+                ),
+            }
+        }
     }
 
     #[tokio::test]

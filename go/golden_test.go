@@ -104,6 +104,29 @@ func TestGoldenCustomURL(t *testing.T) {
 	requireGoldenReason(t, err, "signature")
 }
 
+func TestGoldenComposeURL(t *testing.T) {
+	raw, err := os.ReadFile("../test-fixtures/golden-compose-repos.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct{ Repo, Slug string }
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		entry := goldenFile{Repo: tc.Repo, Commit: strings.Repeat("a", 40), Path: "prod/test.yaml"}
+		got, err := entry.downloadURL()
+		if tc.Slug == "" {
+			requireGoldenReason(t, err, "compose_file")
+			continue
+		}
+		want := "https://raw.githubusercontent.com/" + tc.Slug + "/" + entry.Commit + "/prod/test.yaml"
+		if err != nil || got != want {
+			t.Fatalf("%s: got %q, %v, want %q", tc.Repo, got, err, want)
+		}
+	}
+}
+
 func TestGoldenComposeComments(t *testing.T) {
 	data, err := os.ReadFile("../test-fixtures/golden-compose.json")
 	if err != nil {

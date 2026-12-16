@@ -10,7 +10,12 @@ import {
   type GoldenMeasurementsResult,
   InferenceClient,
 } from '../src';
-import { GoldenCache, indexComposeFile } from '../src/core/golden';
+import {
+  composeFileUrl,
+  GoldenCache,
+  indexComposeFile,
+} from '../src/core/golden';
+import composeRepos from '../../test-fixtures/golden-compose-repos.json';
 import composeCases from '../../test-fixtures/golden-compose.json';
 import {
   createTestGateway,
@@ -98,6 +103,24 @@ test.each(composeCases)(
   },
 );
 
+test.each(composeRepos)('Compose repository $repo', ({ repo, slug }) => {
+  const commit = 'a'.repeat(40);
+  const url = () => composeFileUrl({ repo, commit, path: 'prod/test.yaml' });
+  if (slug) {
+    expect(url()).toBe(
+      `https://raw.githubusercontent.com/${slug}/${commit}/prod/test.yaml`,
+    );
+  } else {
+    expect(url).toThrow(
+      expect.objectContaining({
+        failure: expect.objectContaining({
+          details: { reason: 'compose_file' },
+        }),
+      }),
+    );
+  }
+});
+
 test('Compose files match the signed digest in fixed and online catalogs', async () => {
   const gateway = createTestGateway({ attestationSupported: true });
   const fetch = jest
@@ -119,7 +142,7 @@ test('Compose files match the signed digest in fixed and online catalogs', async
   for (const { file, file_sha256 } of actions) {
     data.compose_files[file_sha256] = {
       valid_from: data.published_at,
-      repo: 'https://github.com/nearai/cvm-compose-files',
+      repo: 'https://github.com/Example-Org/compose_files.v2',
       commit: 'a'.repeat(40),
       path: file,
     };
@@ -164,6 +187,10 @@ test('Compose files match the signed digest in fixed and online catalogs', async
   await expect(online.match(evidence, new Map(), true)).rejects.toMatchObject({
     failure: { details: { reason: 'compose_digest' } },
   });
+  expect(fetch).toHaveBeenCalledWith(
+    `https://raw.githubusercontent.com/Example-Org/compose_files.v2/${'a'.repeat(40)}/prod/0.yaml`,
+    expect.anything(),
+  );
 });
 
 test('Golden uses the boot measurements on both verified reports after copying', async () => {

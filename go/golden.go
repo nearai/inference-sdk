@@ -344,12 +344,24 @@ func (g *goldenCache) get(ctx, client context.Context, force bool) (*GoldenCatal
 	}
 }
 
+var goldenRepo = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$`)
 var goldenPath = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
 var goldenCommit = regexp.MustCompile(`^[a-f0-9]{40}$`)
 var goldenComment = regexp.MustCompile(`(^|[ \t\r\n])#[^\r\n]*`)
 
 func goldenComposeText(raw []byte) string {
 	return goldenComment.ReplaceAllString(string(raw), " ")
+}
+
+func (entry goldenFile) downloadURL() (string, error) {
+	match := goldenRepo.FindStringSubmatch(entry.Repo)
+	if match == nil ||
+		slices.ContainsFunc(strings.Split(match[1], "/"), func(s string) bool { return s == "." || s == ".." }) ||
+		!goldenCommit.MatchString(entry.Commit) || !goldenPath.MatchString(entry.Path) ||
+		slices.Contains(strings.Split(entry.Path, "/"), "..") {
+		return "", goldenError("compose_file")
+	}
+	return "https://raw.githubusercontent.com/" + match[1] + "/" + entry.Commit + "/" + entry.Path, nil
 }
 
 func (g *goldenCache) compose(ctx context.Context, h string, entry goldenFile) (string, error) {
@@ -364,10 +376,11 @@ func (g *goldenCache) compose(ctx context.Context, h string, entry goldenFile) (
 		return text.(string), nil
 	}
 	value, err, _ := g.requests.Do("compose:"+h, func() (any, error) {
-		if entry.Repo != "https://github.com/nearai/cvm-compose-files" || !goldenCommit.MatchString(entry.Commit) || !goldenPath.MatchString(entry.Path) || slices.Contains(strings.Split(entry.Path, "/"), "..") {
-			return nil, goldenError("compose_file")
+		url, err := entry.downloadURL()
+		if err != nil {
+			return nil, err
 		}
-		raw, err := goldenDownload(ctx, "https://raw.githubusercontent.com/nearai/cvm-compose-files/"+entry.Commit+"/"+entry.Path)
+		raw, err := goldenDownload(ctx, url)
 		if err != nil {
 			return nil, err
 		}

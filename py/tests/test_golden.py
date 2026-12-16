@@ -104,7 +104,7 @@ async def test_fixed_compose_files_are_selected_by_content(monkeypatch):
         hashlib.sha256(raw).hexdigest(): {
             'path': f'prod/{name}.yaml',
             'valid_from': SNAPSHOT['published_at'],
-            'repo': golden._REPO,
+            'repo': 'https://github.com/Example-Org/compose_files.v2',
             'commit': 'a' * 40,
         }
         for name, raw in [('first', first), ('second', second)]
@@ -151,15 +151,41 @@ async def test_fixed_compose_files_are_selected_by_content(monkeypatch):
     download.assert_not_awaited()
 
 
+def test_compose_url_uses_the_signed_github_repository():
+    from nearai_inference_sdk.core.golden import _compose_url
+
+    cases = (
+        Path(__file__).resolve().parents[2] / 'test-fixtures/golden-compose-repos.json'
+    )
+    for case in json.loads(cases.read_bytes()):
+        entry = {'repo': case['repo'], 'commit': 'a' * 40, 'path': 'prod/test.yaml'}
+        if 'slug' in case:
+            assert (
+                _compose_url(entry)
+                == f'https://raw.githubusercontent.com/{case["slug"]}/{entry["commit"]}/prod/test.yaml'
+            )
+        else:
+            with pytest.raises(VerificationError) as err:
+                _compose_url(entry)
+            assert err.value.failure.details['reason'] == 'compose_file'
+
+
 async def test_downloaded_compose_bytes_must_match_the_digest(monkeypatch):
     from unittest.mock import AsyncMock
 
     from nearai_inference_sdk.core import golden
 
-    entry = {'repo': golden._REPO, 'commit': 'a' * 40, 'path': 'prod/test.yaml'}
+    entry = {
+        'repo': 'https://github.com/Example-Org/compose_files.v2',
+        'commit': 'a' * 40,
+        'path': 'prod/test.yaml',
+    }
     raw = b'services: {}'
     monkeypatch.setattr(golden, '_download', AsyncMock(return_value=raw))
     assert await _compose(hashlib.sha256(raw).hexdigest(), entry, None) == raw.decode()
+    golden._download.assert_awaited_once_with(
+        f'https://raw.githubusercontent.com/Example-Org/compose_files.v2/{entry["commit"]}/prod/test.yaml'
+    )
     with pytest.raises(VerificationError) as err:
         await _compose('00' * 32, entry, None)
     assert err.value.failure.details['reason'] == 'compose_digest'

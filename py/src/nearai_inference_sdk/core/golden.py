@@ -212,7 +212,6 @@ def _images(text, data, now, *, allow_empty=False):
 
 
 _RELEASE = 'https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json'
-_REPO = 'https://github.com/nearai/cvm-compose-files'
 
 
 async def _download(url):
@@ -273,18 +272,26 @@ def _deployment_files(actions, data, now):
     return result
 
 
+def _compose_url(entry):
+    repo = re.fullmatch(
+        r'https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)', entry['repo']
+    )
+    if (
+        not repo
+        or any(part in ('.', '..') for part in repo[1].split('/'))
+        or not re.fullmatch('[a-f0-9]{40}', entry['commit'])
+        or not re.fullmatch(r'[a-zA-Z0-9_./-]+', entry['path'])
+        or '..' in entry['path'].split('/')
+    ):
+        raise _error('compose_file')
+    return (
+        f'https://raw.githubusercontent.com/{repo[1]}/{entry["commit"]}/{entry["path"]}'
+    )
+
+
 async def _compose(digest, entry, source):
     if source is None:
-        if (
-            entry['repo'] != _REPO
-            or not re.fullmatch('[a-f0-9]{40}', entry['commit'])
-            or not re.fullmatch(r'[a-zA-Z0-9_./-]+', entry['path'])
-            or '..' in entry['path'].split('/')
-        ):
-            raise _error('compose_file')
-        raw = await _download(
-            f'https://raw.githubusercontent.com/nearai/cvm-compose-files/{entry["commit"]}/{entry["path"]}'
-        )
+        raw = await _download(_compose_url(entry))
         if hashlib.sha256(raw).hexdigest() != digest:
             raise _error('compose_digest')
     else:

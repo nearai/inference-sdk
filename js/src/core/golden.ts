@@ -319,20 +319,26 @@ export async function indexComposeFile(bytes: Uint8Array) {
   return [digest, text.replace(/(?:^|[ \t\r\n])#[^\r\n]*/g, ' ')] as const;
 }
 
-async function downloadComposeFile(
-  digest: string,
-  entry: { repo: string; commit: string; path: string },
-) {
+type ComposeFile = { repo: string; commit: string; path: string };
+
+export function composeFileUrl(entry: ComposeFile) {
+  const repo =
+    /^https:\/\/github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)$/.exec(
+      entry.repo,
+    )?.[1];
   if (
-    entry.repo !== 'https://github.com/nearai/cvm-compose-files' ||
+    !repo ||
+    repo.split('/').some((part) => part === '.' || part === '..') ||
     !/^[a-f0-9]{40}$/.test(entry.commit) ||
     !/^[a-zA-Z0-9_./-]+$/.test(entry.path) ||
     entry.path.split('/').includes('..')
   )
     fail('compose_file');
-  const bytes = await download(
-    `https://raw.githubusercontent.com/nearai/cvm-compose-files/${entry.commit}/${entry.path}`,
-  );
+  return `https://raw.githubusercontent.com/${repo}/${entry.commit}/${entry.path}`;
+}
+
+async function downloadComposeFile(digest: string, entry: ComposeFile) {
+  const bytes = await download(composeFileUrl(entry));
   const [actual, text] = await indexComposeFile(bytes);
   if (actual !== digest) fail('compose_digest');
   return text;
