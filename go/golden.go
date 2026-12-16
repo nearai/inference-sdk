@@ -190,7 +190,7 @@ func (g *GoldenMeasurements) images(input string, now time.Time, allowEmpty bool
 // GoldenOptions enables signed production measurements. Supply a catalog to pin it.
 type GoldenOptions struct {
 	Catalog      *GoldenMeasurements
-	ComposeFiles map[string][]byte
+	ComposeFiles [][]byte
 	TTL          *time.Duration
 }
 type GoldenReport struct {
@@ -206,7 +206,7 @@ type GoldenResult struct {
 	Models        []GoldenReport
 }
 type goldenCache struct {
-	config   GoldenOptions
+	fixed    *GoldenMeasurements
 	ttl      time.Duration
 	mu       sync.Mutex
 	current  *GoldenMeasurements
@@ -221,7 +221,14 @@ func newGoldenCache(config GoldenOptions) *goldenCache {
 	if config.TTL != nil {
 		ttl = *config.TTL
 	}
-	return &goldenCache{config: config, ttl: ttl, load: latestGolden}
+	g := &goldenCache{fixed: config.Catalog, ttl: ttl, load: latestGolden}
+	if g.fixed != nil {
+		for _, raw := range config.ComposeFiles {
+			hash := sha256.Sum256(raw)
+			g.storeCompose(hex.EncodeToString(hash[:]), raw)
+		}
+	}
+	return g
 }
 
 const goldenURL = "https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json"
@@ -254,8 +261,8 @@ func latestGolden(ctx context.Context) (*GoldenMeasurements, error) {
 	return NewGoldenMeasurements(doc, bundle)
 }
 func (g *goldenCache) get(ctx, client context.Context, force bool) (*GoldenMeasurements, bool, error) {
-	if g.config.Catalog != nil {
-		return g.config.Catalog, false, nil
+	if g.fixed != nil {
+		return g.fixed, false, nil
 	}
 	g.mu.Lock()
 	if !force && g.current != nil && time.Now().Before(g.expires) {
@@ -289,40 +296,39 @@ var goldenPath = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
 var goldenCommit = regexp.MustCompile(`^[a-f0-9]{40}$`)
 var goldenComment = regexp.MustCompile(`(^|[ \t\r\n])#[^\r\n]*`)
 
+func (g *goldenCache) storeCompose(digest string, raw []byte) string {
+	text := goldenComment.ReplaceAllString(string(raw), " ")
+	g.files.Store(digest, text)
+	return text
+}
+
 func (g *goldenCache) compose(ctx context.Context, h string, entry goldenFile) (string, error) {
 	if text, ok := g.files.Load(h); ok {
 		return text.(string), nil
 	}
+	if g.fixed != nil {
+		return "", goldenError("missing_compose_file")
+	}
 	value, err, _ := g.requests.Do("compose:"+h, func() (any, error) {
-		var raw []byte
-		if g.config.Catalog != nil {
-			raw = g.config.ComposeFiles[h]
-			if raw == nil {
-				return nil, goldenError("missing_compose_file")
-			}
-		} else {
-			if entry.Repo != "https://github.com/nearai/cvm-compose-files" || !goldenCommit.MatchString(entry.Commit) || !goldenPath.MatchString(entry.Path) || slices.Contains(strings.Split(entry.Path, "/"), "..") {
-				return nil, goldenError("compose_file")
-			}
-			var e error
-			raw, e = goldenDownload(ctx, "https://raw.githubusercontent.com/nearai/cvm-compose-files/"+entry.Commit+"/"+entry.Path)
-			if e != nil {
-				return nil, e
-			}
+		if entry.Repo != "https://github.com/nearai/cvm-compose-files" || !goldenCommit.MatchString(entry.Commit) || !goldenPath.MatchString(entry.Path) || slices.Contains(strings.Split(entry.Path, "/"), "..") {
+			return nil, goldenError("compose_file")
+		}
+		raw, err := goldenDownload(ctx, "https://raw.githubusercontent.com/nearai/cvm-compose-files/"+entry.Commit+"/"+entry.Path)
+		if err != nil {
+			return nil, err
 		}
 		hash := sha256.Sum256(raw)
 		if hex.EncodeToString(hash[:]) != h {
 			return nil, goldenError("compose_digest")
 		}
-		text := goldenComment.ReplaceAllString(string(raw), " ")
-		g.files.Store(h, text)
-		return text, nil
+		return g.storeCompose(h, raw), nil
 	})
 	if err != nil {
 		return "", err
 	}
 	return value.(string), nil
 }
+
 func (g *goldenCache) report(ctx context.Context, catalog *GoldenMeasurements, v VerifiedAttestation, kind string) (GoldenReport, error) {
 	var out GoldenReport
 	now := time.Now()

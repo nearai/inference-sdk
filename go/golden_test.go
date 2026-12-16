@@ -48,12 +48,35 @@ func TestGoldenComposeComments(t *testing.T) {
 		raw := []byte(tc.Prefix + "# " + ref)
 		digest := sha256.Sum256(raw)
 		key := hex.EncodeToString(digest[:])
-		cache := newGoldenCache(GoldenOptions{Catalog: &GoldenMeasurements{}, ComposeFiles: map[string][]byte{key: raw}})
+		cache := newGoldenCache(GoldenOptions{Catalog: &GoldenMeasurements{}, ComposeFiles: [][]byte{raw}})
 		text, err := cache.compose(t.Context(), key, goldenFile{})
 		if err != nil || strings.Contains(text, ref) == tc.Comment {
 			t.Fatalf("%s: %q, %v", tc.Name, text, err)
 		}
 	}
+}
+
+func TestGoldenFixedComposeFiles(t *testing.T) {
+	first := []byte("image: first")
+	second := []byte("image: second")
+	firstHash, secondHash := sha256.Sum256(first), sha256.Sum256(second)
+	firstKey, secondKey := hex.EncodeToString(firstHash[:]), hex.EncodeToString(secondHash[:])
+	cache := newGoldenCache(GoldenOptions{
+		Catalog:      &GoldenMeasurements{},
+		ComposeFiles: [][]byte{second, []byte("unused"), first, second},
+	})
+	clear(first)
+	clear(second)
+	for _, tc := range []struct{ digest, text string }{
+		{firstKey, "image: first"}, {secondKey, "image: second"},
+	} {
+		got, err := cache.compose(t.Context(), tc.digest, goldenFile{})
+		if err != nil || got != tc.text {
+			t.Fatalf("expected %q, got %q, %v", tc.text, got, err)
+		}
+	}
+	_, err := cache.compose(t.Context(), strings.Repeat("00", 32), goldenFile{})
+	requireGoldenReason(t, err, "missing_compose_file")
 }
 
 func goldenBootMeasurements() TDXBootMeasurements {

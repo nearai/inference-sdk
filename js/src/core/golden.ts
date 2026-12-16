@@ -108,12 +108,12 @@ export class GoldenMeasurements {
   private constructor(
     private data: v.InferOutput<typeof snapshot>,
     readonly digest: string,
-    private files: Record<string, Uint8Array>,
+    private files: Map<string, string>,
   ) {}
   static async fromSigned(
     document: Uint8Array,
     bundle: string,
-    files: Record<string, Uint8Array> = {},
+    composeFiles: Uint8Array[] = [],
   ): Promise<GoldenMeasurements> {
     const raw = Uint8Array.from(document);
     try {
@@ -138,7 +138,7 @@ export class GoldenMeasurements {
           JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)),
         ),
         (await sha256(raw)).toString('hex'),
-        files,
+        new Map(await Promise.all(composeFiles.map(indexComposeFile))),
       );
     } catch {
       fail('snapshot');
@@ -256,13 +256,18 @@ export class GoldenMeasurements {
         const entry = this.data.compose_files[digest];
         if (!entry || entry.path !== path || !active(entry, Date.now()))
           fail('compose_file');
-        let promise = fileCache.get(digest);
-        if (!promise) {
-          promise = composeFile(digest, entry, online ? undefined : this.files);
-          fileCache.set(digest, promise);
-          void promise.catch(() => fileCache.delete(digest));
+        let text = this.files.get(digest);
+        if (text === undefined) {
+          if (!online) fail('missing_compose_file');
+          let promise = fileCache.get(digest);
+          if (!promise) {
+            promise = downloadComposeFile(digest, entry);
+            fileCache.set(digest, promise);
+            void promise.catch(() => fileCache.delete(digest));
+          }
+          text = await promise;
         }
-        this.images(await promise, Date.now(), true);
+        this.images(text, Date.now(), true);
         hashes.push(digest);
       }
       if (!hashes.length) fail('compose_file');
@@ -300,28 +305,29 @@ async function download(url: string) {
   }
   fail('unavailable');
 }
-export async function composeFile(
+export async function indexComposeFile(bytes: Uint8Array) {
+  const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+  const digest = (await sha256(bytes)).toString('hex');
+  return [digest, text.replace(/(?:^|[ \t\r\n])#[^\r\n]*/g, ' ')] as const;
+}
+
+async function downloadComposeFile(
   digest: string,
   entry: { repo: string; commit: string; path: string },
-  files?: Record<string, Uint8Array>,
 ) {
   if (
-    !files &&
-    (entry.repo !== 'https://github.com/nearai/cvm-compose-files' ||
-      !/^[a-f0-9]{40}$/.test(entry.commit) ||
-      !/^[-a-zA-Z0-9_./]+$/.test(entry.path) ||
-      entry.path.split('/').includes('..'))
+    entry.repo !== 'https://github.com/nearai/cvm-compose-files' ||
+    !/^[a-f0-9]{40}$/.test(entry.commit) ||
+    !/^[a-zA-Z0-9_./-]+$/.test(entry.path) ||
+    entry.path.split('/').includes('..')
   )
     fail('compose_file');
-  const bytes = files
-    ? files[digest]
-    : await download(
-        `https://raw.githubusercontent.com/nearai/cvm-compose-files/${entry.commit}/${entry.path}`,
-      );
-  if (!bytes) fail('missing_compose_file');
-  const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
-  if ((await sha256(bytes)).toString('hex') !== digest) fail('compose_digest');
-  return text.replace(/(?:^|[ \t\r\n])#[^\r\n]*/g, ' ');
+  const bytes = await download(
+    `https://raw.githubusercontent.com/nearai/cvm-compose-files/${entry.commit}/${entry.path}`,
+  );
+  const [actual, text] = await indexComposeFile(bytes);
+  if (actual !== digest) fail('compose_digest');
+  return text;
 }
 export class GoldenCache {
   private cached?: GoldenMeasurements;

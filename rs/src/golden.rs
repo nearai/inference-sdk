@@ -253,14 +253,14 @@ struct ComposeFile {
 #[derive(Clone, Debug)]
 pub struct GoldenOptions {
     pub catalog: Option<GoldenMeasurements>,
-    pub compose_files: HashMap<String, Vec<u8>>,
+    pub compose_files: Vec<Vec<u8>>,
     pub ttl: Duration,
 }
 impl Default for GoldenOptions {
     fn default() -> Self {
         Self {
             catalog: None,
-            compose_files: HashMap::new(),
+            compose_files: Vec::new(),
             ttl: Duration::from_secs(3600),
         }
     }
@@ -307,14 +307,27 @@ struct CacheState {
     pending: Option<Flight>,
 }
 pub(crate) struct GoldenCache {
-    options: GoldenOptions,
+    catalog: Option<GoldenMeasurements>,
+    local_files: HashMap<String, Vec<u8>>,
+    ttl: Duration,
     state: Mutex<CacheState>,
     files: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<String>>>>,
 }
 impl GoldenCache {
     pub(crate) fn new(options: GoldenOptions) -> Self {
+        let local_files = if options.catalog.is_some() {
+            options
+                .compose_files
+                .into_iter()
+                .map(|bytes| (hex::encode(Sha256::digest(&bytes)), bytes))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         Self {
-            options,
+            catalog: options.catalog,
+            local_files,
+            ttl: options.ttl,
             state: Mutex::default(),
             files: Mutex::default(),
         }
@@ -323,7 +336,7 @@ impl GoldenCache {
         &self,
         force: bool,
     ) -> Result<(GoldenMeasurements, bool), VerificationError> {
-        if let Some(g) = &self.options.catalog {
+        if let Some(g) = &self.catalog {
             return Ok((g.clone(), false));
         }
         let pending = {
@@ -332,7 +345,7 @@ impl GoldenCache {
                 if let Some((_, g)) = state
                     .cached
                     .as_ref()
-                    .filter(|(t, _)| t.elapsed() < self.options.ttl)
+                    .filter(|(t, _)| t.elapsed() < self.ttl)
                 {
                     return Ok((g.clone(), true));
                 }
@@ -346,7 +359,7 @@ impl GoldenCache {
         let mut state = self.state.lock().await;
         if state.pending.as_ref().is_some_and(|p| p.ptr_eq(&pending)) {
             state.pending = None;
-            if !self.options.ttl.is_zero() {
+            if !self.ttl.is_zero() {
                 if let Ok(g) = &result {
                     state.cached = Some((Instant::now(), g.clone()));
                 }
@@ -356,9 +369,8 @@ impl GoldenCache {
     }
     async fn compose(&self, digest: &str, file: &ComposeFile) -> Result<String, VerificationError> {
         let downloaded;
-        let bytes: &[u8] = if self.options.catalog.is_some() {
-            self.options
-                .compose_files
+        let bytes: &[u8] = if self.catalog.is_some() {
+            self.local_files
                 .get(digest)
                 .ok_or_else(|| error("missing_compose_file"))?
         } else {
@@ -378,11 +390,11 @@ impl GoldenCache {
                 file.commit, file.path
             ))
             .await?;
+            if hex::encode(Sha256::digest(&downloaded)) != digest {
+                return Err(error("compose_digest"));
+            }
             &downloaded
         };
-        if hex::encode(Sha256::digest(bytes)) != digest {
-            return Err(error("compose_digest"));
-        }
         static COMMENT: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"(^|[ \t\r\n])#[^\r\n]*").unwrap());
         let text = std::str::from_utf8(bytes).map_err(|_| error("invalid_evidence"))?;
@@ -514,6 +526,13 @@ mod tests {
         ));
     }
 
+    fn local_compose_entry() -> ComposeFile {
+        serde_json::from_value(serde_json::json!({
+            "valid_from":"2025-01-01T00:00:00Z", "repo":"", "path":"", "commit":""
+        }))
+        .unwrap()
+    }
+
     #[tokio::test]
     async fn catalog_compose_comments_and_image_names() {
         let cases: Vec<Value> =
@@ -527,21 +546,41 @@ mod tests {
             catalog.images(&reference, false),
             Err(VerificationError::GoldenMeasurements { reason: "image" })
         ));
-        let file: ComposeFile = serde_json::from_value(serde_json::json!({
-            "valid_from":"2025-01-01T00:00:00Z", "repo":"", "path":"", "commit":""
-        }))
-        .unwrap();
+        let file = local_compose_entry();
         for case in cases {
             let raw = format!("{}# {reference}", case["prefix"].as_str().unwrap()).into_bytes();
             let hash = hex::encode(Sha256::digest(&raw));
             let cache = GoldenCache::new(GoldenOptions {
                 catalog: Some(catalog.clone()),
-                compose_files: HashMap::from([(hash.clone(), raw)]),
+                compose_files: vec![raw],
                 ..Default::default()
             });
             let text = cache.compose(&hash, &file).await.unwrap();
             assert_eq!(!text.contains(&reference), case["comment"], "{case}");
         }
+    }
+
+    #[tokio::test]
+    async fn fixed_catalog_finds_compose_bytes_by_digest_without_downloading() {
+        let first = b"services: {}\n";
+        let second = b"services: {app: {}}\n";
+        let cache = GoldenCache::new(GoldenOptions {
+            catalog: Some(GoldenMeasurements::fixture()),
+            compose_files: vec![second.to_vec(), vec![0xff], first.to_vec(), second.to_vec()],
+            ..Default::default()
+        });
+        let file = local_compose_entry();
+        for bytes in [first.as_slice(), second.as_slice()] {
+            let hash = hex::encode(Sha256::digest(bytes));
+            assert_eq!(cache.compose(&hash, &file).await.unwrap().as_bytes(), bytes);
+        }
+        let missing = hex::encode(Sha256::digest(b"services: {}"));
+        assert!(matches!(
+            cache.compose(&missing, &file).await,
+            Err(VerificationError::GoldenMeasurements {
+                reason: "missing_compose_file"
+            })
+        ));
     }
 
     #[test]

@@ -149,7 +149,7 @@ export type GoldenOptions = {
     | {
         document: Uint8Array;
         bundle: string;
-        composeFiles?: Record<string, Uint8Array>;
+        composeFiles?: Uint8Array[];
       };
   goldenCacheTimeToLiveMs?: number;
 };

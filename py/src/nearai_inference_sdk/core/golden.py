@@ -58,7 +58,7 @@ class GoldenMeasurements:
         document: bytes,
         bundle: bytes,
         *,
-        compose_files: dict[str, bytes] | None = None,
+        compose_files: list[bytes] | None = None,
     ):
         try:
             Verifier.production(offline=True).verify_artifact(
@@ -70,7 +70,9 @@ class GoldenMeasurements:
             raise _error('signature') from exc
         self._snapshot = _parse(document)
         self._digest = hashlib.sha256(document).hexdigest()
-        self._files = compose_files if compose_files is not None else {}
+        self._files = {
+            hashlib.sha256(raw).hexdigest(): raw for raw in compose_files or ()
+        }
 
     @property
     def digest(self) -> str:
@@ -252,12 +254,12 @@ async def _compose(digest, entry, source):
         raw = await _download(
             f'https://raw.githubusercontent.com/nearai/cvm-compose-files/{entry["commit"]}/{entry["path"]}'
         )
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise _error('compose_digest')
     else:
         raw = source.get(digest)
         if raw is None:
             raise _error('missing_compose_file')
-    if hashlib.sha256(raw).hexdigest() != digest:
-        raise _error('compose_digest')
     return re.sub(r'(?:^|[ \t\r\n])#[^\r\n]*', ' ', raw.decode())
 
 

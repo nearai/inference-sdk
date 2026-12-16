@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { SigstoreVerifier } from '@freedomofpress/sigstore-browser';
 import { GoldenMeasurements, InferenceClient } from '../src';
-import { composeFile } from '../src/core/golden';
+import { GoldenCache, indexComposeFile } from '../src/core/golden';
 import composeCases from '../../test-fixtures/golden-compose.json';
 import {
   createTestGateway,
@@ -88,15 +88,81 @@ test.each(composeCases)(
   async ({ prefix, comment }) => {
     const ref = `library/demo@sha256:${'ab'.repeat(32)}`;
     const raw = Buffer.from(`${prefix}# ${ref}`);
-    const digest = createHash('sha256').update(raw).digest('hex');
-    const text = await composeFile(
-      digest,
-      { repo: '', commit: '', path: '' },
-      { [digest]: raw },
-    );
+    const [digest, text] = await indexComposeFile(raw);
+    expect(digest).toBe(createHash('sha256').update(raw).digest('hex'));
     expect(text.includes(ref)).toBe(!comment);
   },
 );
+
+test('Compose files match the signed digest in fixed and online catalogs', async () => {
+  const gateway = createTestGateway({ attestationSupported: true });
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(gateway.fetch);
+  const result = await new InferenceClient(
+    inferenceClientOptions(gateway),
+  ).verify(model);
+  fetch.mockClear();
+  const first = Buffer.from(`image: demo@sha256:${'ab'.repeat(32)}\r\n`);
+  const second = Buffer.from('# another file\n');
+  const actions = [first, second].map((file, i) => ({
+    action: 'compose_up',
+    timestamp: '2025-01-31T00:00:00Z',
+    file: `prod/${i}.yaml`,
+    file_sha256: createHash('sha256').update(file).digest('hex'),
+  }));
+  const data = JSON.parse(snapshot.toString());
+  for (const { file, file_sha256 } of actions) {
+    data.compose_files[file_sha256] = {
+      valid_from: data.published_at,
+      repo: 'https://github.com/nearai/cvm-compose-files',
+      commit: 'a'.repeat(40),
+      path: file,
+    };
+  }
+  const report = result.models[0];
+  const composeManager = {
+    tcbStatus: report.tcbStatus,
+    advisoryIds: [],
+    runtimeMeasurements,
+    actions,
+  };
+  const evidence = {
+    ...result,
+    models: [
+      {
+        ...report,
+        deployment: { ...report.deployment, composeManager },
+      },
+    ],
+  };
+  jest
+    .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
+    .mockResolvedValue(true);
+  jest
+    .spyOn(GoldenMeasurements.prototype, 'check')
+    .mockImplementation(() => {});
+  const document = Buffer.from(JSON.stringify(data));
+  const fixed = async (composeFiles: Uint8Array[]) => {
+    const cache = new GoldenCache({ document, bundle: '{}', composeFiles }, 0);
+    const { catalog } = await cache.get(false);
+    return catalog.match(evidence, new Map(), false);
+  };
+  const summary = await fixed([second, Buffer.from('unused'), first, second]);
+  expect(summary.models[0].composeFiles).toEqual(
+    actions.map((a) => a.file_sha256).sort(),
+  );
+  await expect(fixed([first, Buffer.from('changed')])).rejects.toMatchObject({
+    failure: { details: { reason: 'missing_compose_file' } },
+  });
+  expect(fetch).not.toHaveBeenCalled();
+
+  const online = await GoldenMeasurements.fromSigned(document, '{}');
+  fetch.mockResolvedValueOnce(new Response('changed'));
+  await expect(online.match(evidence, new Map(), true)).rejects.toMatchObject({
+    failure: { details: { reason: 'compose_digest' } },
+  });
+});
 
 test('Golden uses the boot measurements on both verified reports after copying', async () => {
   const gateway = createTestGateway({ attestationSupported: true });

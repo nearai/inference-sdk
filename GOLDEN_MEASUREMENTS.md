@@ -97,8 +97,8 @@ revocations.
 ## Use a fixed catalog
 
 Supply the original bytes of `golden-measurements.json` and its `.sigstore.json`
-bundle from the same release. For Compose Manager, map each lowercase SHA-256
-hex digest to the original file bytes.
+bundle from the same release. For Compose Manager, pass a list of the
+original file contents, one byte array per file. The SDK matches them by SHA-256.
 
 | SDK | Client option |
 | --- | --- |
