@@ -76,6 +76,7 @@ type goldenSnapshot struct {
 type GoldenCatalog struct {
 	snapshot goldenSnapshot
 	digest   string
+	files    map[string]string
 }
 
 // Digest returns the SHA-256 of the original signed bytes as lowercase hex.
@@ -83,8 +84,8 @@ func (g *GoldenCatalog) Digest() string { return g.digest }
 
 func goldenError(reason string) error { return detail("policy.golden_measurements", "reason", reason) }
 
-// NewGoldenCatalog verifies the original release bytes against the publishing workflow.
-func NewGoldenCatalog(document, signature []byte) (*GoldenCatalog, error) {
+// NewGoldenCatalog verifies the release and indexes the supplied Compose files by SHA-256.
+func NewGoldenCatalog(document, signature []byte, composeFiles [][]byte) (*GoldenCatalog, error) {
 	var b bundle.Bundle
 	if json.Unmarshal(signature, &b) != nil {
 		return nil, goldenError("signature")
@@ -108,8 +109,17 @@ func NewGoldenCatalog(document, signature []byte) (*GoldenCatalog, error) {
 	if json.Unmarshal(document, &s) != nil || s.Published.IsZero() || s.Version != 1 || s.Environment != "prod" || s.Signing.Signer != goldenSigner || s.Signing.Issuer != goldenIssuer || s.Files == nil || s.OS == nil || s.Images == nil || s.Keys.AppIDs == nil {
 		return nil, goldenError("snapshot")
 	}
+	return newGoldenCatalog(s, document, composeFiles), nil
+}
+
+func newGoldenCatalog(s goldenSnapshot, document []byte, composeFiles [][]byte) *GoldenCatalog {
+	files := make(map[string]string, len(composeFiles))
+	for _, raw := range composeFiles {
+		hash := sha256.Sum256(raw)
+		files[hex.EncodeToString(hash[:])] = goldenComposeText(raw)
+	}
 	digest := sha256.Sum256(document)
-	return &GoldenCatalog{snapshot: s, digest: hex.EncodeToString(digest[:])}, nil
+	return &GoldenCatalog{snapshot: s, digest: hex.EncodeToString(digest[:]), files: files}
 }
 
 var goldenAliases = map[string]string{"vcpus": "cpu_count", "memory_bytes": "memory_size", "qemu": "qemu_version", "gpus": "num_gpus", "nvswitches": "num_nvswitches"}
@@ -190,10 +200,9 @@ func (g *GoldenCatalog) images(input string, now time.Time, allowEmpty bool) err
 
 // GoldenMeasurementsOptions configures verification against an online or fixed catalog.
 type GoldenMeasurementsOptions struct {
-	URL          string
-	Catalog      *GoldenCatalog
-	ComposeFiles [][]byte
-	TTL          *time.Duration
+	URL     string
+	Catalog *GoldenCatalog
+	TTL     *time.Duration
 }
 
 // GoldenMeasurementsReport summarizes the checks for one deployment.
@@ -224,7 +233,7 @@ type goldenCache struct {
 }
 
 func newGoldenCache(config GoldenMeasurementsOptions) (*goldenCache, error) {
-	if config.URL != "" && (config.Catalog != nil || len(config.ComposeFiles) > 0) {
+	if config.URL != "" && config.Catalog != nil {
 		return nil, detail("api.invalid_input", "field", "GoldenMeasurements.URL")
 	}
 	ttl := time.Hour
@@ -233,10 +242,6 @@ func newGoldenCache(config GoldenMeasurementsOptions) (*goldenCache, error) {
 	}
 	g := &goldenCache{fixed: config.Catalog, ttl: ttl}
 	if g.fixed != nil {
-		for _, raw := range config.ComposeFiles {
-			hash := sha256.Sum256(raw)
-			g.storeCompose(hex.EncodeToString(hash[:]), raw)
-		}
 		return g, nil
 	}
 	documentURL, bundleURL, err := goldenURLs(config.URL)
@@ -252,7 +257,7 @@ func newGoldenCache(config GoldenMeasurementsOptions) (*goldenCache, error) {
 		if err != nil {
 			return nil, err
 		}
-		return NewGoldenCatalog(doc, bundle)
+		return NewGoldenCatalog(doc, bundle, nil)
 	}
 	return g, nil
 }
@@ -326,18 +331,20 @@ var goldenPath = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
 var goldenCommit = regexp.MustCompile(`^[a-f0-9]{40}$`)
 var goldenComment = regexp.MustCompile(`(^|[ \t\r\n])#[^\r\n]*`)
 
-func (g *goldenCache) storeCompose(digest string, raw []byte) string {
-	text := goldenComment.ReplaceAllString(string(raw), " ")
-	g.files.Store(digest, text)
-	return text
+func goldenComposeText(raw []byte) string {
+	return goldenComment.ReplaceAllString(string(raw), " ")
 }
 
 func (g *goldenCache) compose(ctx context.Context, h string, entry goldenFile) (string, error) {
+	if g.fixed != nil {
+		text, ok := g.fixed.files[h]
+		if !ok {
+			return "", goldenError("missing_compose_file")
+		}
+		return text, nil
+	}
 	if text, ok := g.files.Load(h); ok {
 		return text.(string), nil
-	}
-	if g.fixed != nil {
-		return "", goldenError("missing_compose_file")
 	}
 	value, err, _ := g.requests.Do("compose:"+h, func() (any, error) {
 		if entry.Repo != "https://github.com/nearai/cvm-compose-files" || !goldenCommit.MatchString(entry.Commit) || !goldenPath.MatchString(entry.Path) || slices.Contains(strings.Split(entry.Path, "/"), "..") {
@@ -351,7 +358,9 @@ func (g *goldenCache) compose(ctx context.Context, h string, entry goldenFile) (
 		if hex.EncodeToString(hash[:]) != h {
 			return nil, goldenError("compose_digest")
 		}
-		return g.storeCompose(h, raw), nil
+		text := goldenComposeText(raw)
+		g.files.Store(h, text)
+		return text, nil
 	})
 	if err != nil {
 		return "", err

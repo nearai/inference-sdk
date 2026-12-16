@@ -116,8 +116,8 @@ array per file. The SDK matches them by SHA-256.
 | --- | --- |
 | JavaScript | `goldenMeasurements: await GoldenCatalog.fromSigned(document, bundle, composeFiles)` (`Uint8Array` document, string bundle) |
 | Python | `golden_measurements=GoldenCatalog(document, bundle, compose_files=files)` (bytes) |
-| Go | Pass the catalog from `nearai.NewGoldenCatalog(document, bundle)` to `&nearai.GoldenMeasurementsOptions{Catalog: catalog, ComposeFiles: files}` |
-| Rust | `GoldenMeasurementsOptions { catalog: Some(GoldenCatalog::from_signed(&document, &bundle)?), compose_files: files, ..Default::default() }` (document bytes, UTF-8 bundle) |
+| Go | Pass the catalog from `nearai.NewGoldenCatalog(document, bundle, files)` to `&nearai.GoldenMeasurementsOptions{Catalog: catalog}` |
+| Rust | `GoldenMeasurementsOptions { catalog: Some(GoldenCatalog::from_signed(&document, &bundle, files)?), ..Default::default() }` (document bytes, UTF-8 bundle) |
 
 The client still fetches attestations. It never updates a fixed catalog or
 downloads missing Compose files. Supply a new catalog to pick up revocations.

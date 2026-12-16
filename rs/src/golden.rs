@@ -132,9 +132,15 @@ fn error(reason: &'static str) -> VerificationError {
 pub struct GoldenCatalog {
     snapshot: Arc<Snapshot>,
     digest: Arc<str>,
+    files: Arc<HashMap<String, Vec<u8>>>,
 }
 impl GoldenCatalog {
-    pub fn from_signed(document: &[u8], signature: &str) -> Result<Self, VerificationError> {
+    /// Verify the release and index the supplied Compose files by their original SHA-256.
+    pub fn from_signed(
+        document: &[u8],
+        signature: &str,
+        compose_files: Vec<Vec<u8>>,
+    ) -> Result<Self, VerificationError> {
         let root = TrustedRoot::from_json(SIGSTORE_PRODUCTION_TRUSTED_ROOT)
             .map_err(|_| error("signature"))?;
         let bundle = Bundle::from_json(signature).map_err(|_| error("signature"))?;
@@ -155,13 +161,18 @@ impl GoldenCatalog {
         {
             return Err(error("snapshot"));
         }
-        Ok(Self::new(s, document))
+        Ok(Self::new(s, document, compose_files))
     }
 
-    fn new(s: Snapshot, document: &[u8]) -> Self {
+    fn new(s: Snapshot, document: &[u8], compose_files: Vec<Vec<u8>>) -> Self {
+        let files = compose_files
+            .into_iter()
+            .map(|bytes| (hex::encode(Sha256::digest(&bytes)), bytes))
+            .collect();
         Self {
             snapshot: Arc::new(s),
             digest: hex::encode(Sha256::digest(document)).into(),
+            files: Arc::new(files),
         }
     }
 
@@ -258,7 +269,6 @@ struct ComposeFile {
 pub struct GoldenMeasurementsOptions {
     pub url: Option<String>,
     pub catalog: Option<GoldenCatalog>,
-    pub compose_files: Vec<Vec<u8>>,
     pub ttl: Duration,
 }
 impl Default for GoldenMeasurementsOptions {
@@ -266,7 +276,6 @@ impl Default for GoldenMeasurementsOptions {
         Self {
             url: None,
             catalog: None,
-            compose_files: Vec::new(),
             ttl: Duration::from_secs(3600),
         }
     }
@@ -309,6 +318,7 @@ async fn fetch_catalog(url: Url) -> Result<GoldenCatalog, VerificationError> {
     GoldenCatalog::from_signed(
         &raw,
         std::str::from_utf8(&signature).map_err(|_| error("signature"))?,
+        Vec::new(),
     )
 }
 type Flight = Shared<BoxFuture<'static, Result<GoldenCatalog, VerificationError>>>;
@@ -320,18 +330,16 @@ struct CacheState {
 pub(crate) struct GoldenCache {
     url: Url,
     catalog: Option<GoldenCatalog>,
-    local_files: HashMap<String, Vec<u8>>,
     ttl: Duration,
     state: Mutex<CacheState>,
     files: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<String>>>>,
 }
 impl GoldenCache {
     pub(crate) fn new(options: GoldenMeasurementsOptions) -> Result<Self, ApiError> {
-        if options.url.is_some() && (options.catalog.is_some() || !options.compose_files.is_empty())
-        {
+        if options.url.is_some() && options.catalog.is_some() {
             return Err(input(
                 "golden_measurements.url",
-                "cannot be combined with catalog or compose_files",
+                "cannot be combined with catalog",
             ));
         }
         let endpoint = options.url.as_deref().unwrap_or(RELEASE);
@@ -353,19 +361,9 @@ impl GoldenCache {
             return Err(invalid_url());
         }
         url.set_fragment(None);
-        let local_files = if options.catalog.is_some() {
-            options
-                .compose_files
-                .into_iter()
-                .map(|bytes| (hex::encode(Sha256::digest(&bytes)), bytes))
-                .collect()
-        } else {
-            HashMap::new()
-        };
         Ok(Self {
             url,
             catalog: options.catalog,
-            local_files,
             ttl: options.ttl,
             state: Mutex::default(),
             files: Mutex::default(),
@@ -408,8 +406,9 @@ impl GoldenCache {
     }
     async fn compose(&self, digest: &str, file: &ComposeFile) -> Result<String, VerificationError> {
         let downloaded;
-        let bytes: &[u8] = if self.catalog.is_some() {
-            self.local_files
+        let bytes: &[u8] = if let Some(catalog) = &self.catalog {
+            catalog
+                .files
                 .get(digest)
                 .ok_or_else(|| error("missing_compose_file"))?
         } else {
@@ -572,10 +571,6 @@ mod tests {
                 catalog: Some(GoldenCatalog::fixture()),
                 ..with_url(RELEASE)
             },
-            GoldenMeasurementsOptions {
-                compose_files: vec![vec![]],
-                ..with_url(RELEASE)
-            },
         ] {
             assert!(matches!(
                 InferenceClient::with_options(InferenceClientOptions {
@@ -626,7 +621,7 @@ mod tests {
     #[test]
     fn rejects_invalid_signature_before_matching() {
         assert!(matches!(
-            GoldenCatalog::from_signed(b"{}", "{}"),
+            GoldenCatalog::from_signed(b"{}", "{}", Vec::new()),
             Err(VerificationError::GoldenMeasurements {
                 reason: "signature"
             })
@@ -658,8 +653,7 @@ mod tests {
             let raw = format!("{}# {reference}", case["prefix"].as_str().unwrap()).into_bytes();
             let hash = hex::encode(Sha256::digest(&raw));
             let cache = GoldenCache::new(GoldenMeasurementsOptions {
-                catalog: Some(catalog.clone()),
-                compose_files: vec![raw],
+                catalog: Some(GoldenCatalog::fixture_with_files(vec![raw])),
                 ..Default::default()
             })
             .unwrap();
@@ -672,24 +666,31 @@ mod tests {
     async fn fixed_catalog_finds_compose_bytes_by_digest_without_downloading() {
         let first = b"services: {}\n";
         let second = b"services: {app: {}}\n";
-        let cache = GoldenCache::new(GoldenMeasurementsOptions {
-            catalog: Some(GoldenCatalog::fixture()),
-            compose_files: vec![second.to_vec(), vec![0xff], first.to_vec(), second.to_vec()],
-            ..Default::default()
-        })
-        .unwrap();
+        let catalog = GoldenCatalog::fixture_with_files(vec![
+            second.to_vec(),
+            vec![0xff],
+            first.to_vec(),
+            second.to_vec(),
+        ]);
         let file = local_compose_entry();
-        for bytes in [first.as_slice(), second.as_slice()] {
-            let hash = hex::encode(Sha256::digest(bytes));
-            assert_eq!(cache.compose(&hash, &file).await.unwrap().as_bytes(), bytes);
-        }
-        let missing = hex::encode(Sha256::digest(b"services: {}"));
-        assert!(matches!(
-            cache.compose(&missing, &file).await,
-            Err(VerificationError::GoldenMeasurements {
-                reason: "missing_compose_file"
+        for catalog in [catalog.clone(), catalog] {
+            let cache = GoldenCache::new(GoldenMeasurementsOptions {
+                catalog: Some(catalog),
+                ..Default::default()
             })
-        ));
+            .unwrap();
+            for bytes in [first.as_slice(), second.as_slice()] {
+                let hash = hex::encode(Sha256::digest(bytes));
+                assert_eq!(cache.compose(&hash, &file).await.unwrap().as_bytes(), bytes);
+            }
+            let missing = hex::encode(Sha256::digest(b"services: {}"));
+            assert!(matches!(
+                cache.compose(&missing, &file).await,
+                Err(VerificationError::GoldenMeasurements {
+                    reason: "missing_compose_file"
+                })
+            ));
+        }
     }
 
     #[test]
@@ -699,6 +700,7 @@ mod tests {
         let golden = GoldenCatalog::new(
             snapshot,
             include_bytes!("../../test-fixtures/golden-boot.json"),
+            Vec::new(),
         );
         let config =
             Some(r#"{"cpu_count":4,"memory_size":8589934592,"qemu_version":"9","num_gpus":1}"#);
@@ -738,8 +740,12 @@ mod tests {
 
     impl GoldenCatalog {
         pub(crate) fn fixture() -> Self {
+            Self::fixture_with_files(Vec::new())
+        }
+
+        fn fixture_with_files(files: Vec<Vec<u8>>) -> Self {
             let bytes = include_bytes!("../../test-fixtures/golden-boot.json");
-            Self::new(serde_json::from_slice(bytes).unwrap(), bytes)
+            Self::new(serde_json::from_slice(bytes).unwrap(), bytes, files)
         }
     }
 
