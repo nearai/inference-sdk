@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nearai/inference-sdk/go/internal/wasm"
+	"golang.org/x/sync/errgroup"
 )
 
 func verifyModelHardware(ctx context.Context, model Attestation, options VerificationOptions) (QuoteVerificationResult, RuntimeMeasurements, error) {
@@ -43,15 +44,28 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 		if accepted := options.Policy.AcceptedTCBStatuses; accepted != nil && !slices.Contains(accepted, quote.TCBStatus) {
 			return quote, measurements, detail("policy.tcb_status_not_allowed", "actual", quote.TCBStatus)
 		}
-		req["op"], req["now"] = "verify_snp_report", time.Now().Unix()
-		for name, path := range map[string]string{"crl": proof.CRLPath, "vcek": proof.VCEKPath, "chain": proof.ChainPath} {
+		group, fetchCtx := errgroup.WithContext(ctx)
+		var crl, vcek, chain string
+		fetch := func(path string, dst *string) {
 			if path == "" {
-				continue
+				return
 			}
-			req[name], err = fetchSNPCollateral(ctx, path)
-			if err != nil {
-				return quote, measurements, &Error{Code: "quote.collateral_unavailable", Retryable: true, Cause: err}
-			}
+			group.Go(func() error {
+				value, err := fetchSNPCollateral(fetchCtx, path)
+				*dst = value
+				return err
+			})
+		}
+		fetch(proof.CRLPath, &crl)
+		fetch(proof.VCEKPath, &vcek)
+		fetch(proof.ChainPath, &chain)
+		if err := group.Wait(); err != nil {
+			return quote, measurements, &Error{Code: "quote.collateral_unavailable", Retryable: true, Cause: err}
+		}
+		req["op"], req["now"] = "verify_snp_report", time.Now().Unix()
+		req["crl"] = crl
+		if proof.VCEKPath != "" {
+			req["vcek"], req["chain"] = vcek, chain
 		}
 		if err := wasm.RunSNPTDX(ctx, req, &claims); err != nil {
 			return quote, measurements, failure("quote.verification_failed", err)

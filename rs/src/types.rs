@@ -181,7 +181,7 @@ pub struct GatewayAttestation {
     pub reported_quote_data: String,
 }
 
-/// Intel TDX status returned by a quote verifier.
+/// CPU TCB status. On AMD, `UpToDate` means the SDK firmware baseline was met.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum TcbStatus {
     #[serde(rename = "UpToDate")]
@@ -235,8 +235,7 @@ pub trait GpuEvidenceVerifier: Send + Sync {
     async fn verify(&self, payload: &str) -> Result<(), VerificationError>;
 }
 
-/// A caller-owned deployment-provenance verifier. It receives measurements
-/// that have already been authenticated by the Intel quote.
+/// A caller-owned deployment verifier that receives authenticated CPU measurements.
 #[async_trait]
 pub trait DeploymentVerifier: Send + Sync {
     async fn verify(&self, deployment: &MeasuredDeployment) -> Result<(), VerificationError>;

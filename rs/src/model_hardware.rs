@@ -67,15 +67,15 @@ pub(crate) async fn verify_model_hardware(
                 .timeout(std::time::Duration::from_secs(15))
                 .build()
                 .map_err(|_| VerificationError::QuoteCollateralUnavailable)?;
-            let crl = fetch_snp_collateral(&client, &crl_path).await?;
-            let vcek = match vcek_path {
-                Some(path) => Some(fetch_snp_collateral(&client, &path).await?),
-                None => None,
+            let optional = async |path: Option<&str>| match path {
+                Some(path) => fetch_snp_collateral(&client, path).await.map(Some),
+                None => Ok(None),
             };
-            let chain = match chain_path {
-                Some(path) => Some(fetch_snp_collateral(&client, &path).await?),
-                None => None,
-            };
+            let (crl, vcek, chain) = futures_util::try_join!(
+                fetch_snp_collateral(&client, &crl_path),
+                optional(vcek_path.as_deref()),
+                optional(chain_path.as_deref()),
+            )?;
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|e| invalid_evidence(e.into()))?
@@ -137,12 +137,15 @@ async fn fetch_snp_collateral(
     client: &reqwest::Client,
     path: &str,
 ) -> Result<bytes::Bytes, VerificationError> {
-    client
+    let response = client
         .get(format!("{AMD_KDS_API_URL}{path}"))
         .send()
         .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|_| VerificationError::QuoteCollateralUnavailable)?
+        .map_err(|_| VerificationError::QuoteCollateralUnavailable)?;
+    if !response.status().is_success() {
+        return Err(VerificationError::QuoteCollateralUnavailable);
+    }
+    response
         .bytes()
         .await
         .map_err(|_| VerificationError::QuoteCollateralUnavailable)

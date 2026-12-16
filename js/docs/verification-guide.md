@@ -82,7 +82,7 @@ const result = await client.verify(model);
 console.log('Gateway TCB status:', result.gateway.tcbStatus);
 for (const attestation of result.models) {
   console.log('Model TCB status:', attestation.tcbStatus);
-  console.log('Intel quote:', attestation.report.intelQuote);
+  console.log('Measurements:', attestation.deployment.runtimeMeasurements);
 }
 
 // Later, send the user's message using the same client and model.
@@ -258,6 +258,7 @@ Intel and NVIDIA directly. The built-in verifiers use these defaults:
 | Service | Browser | Node.js |
 | --- | --- | --- |
 | PCCS base | `https://cloud.near.ai/api/proxy/pccs` | `https://api.trustedservices.intel.com` |
+| AMD KDS base | `https://kdsintf.amd.com` | `https://kdsintf.amd.com` |
 | NRAS evidence | `https://cloud.near.ai/api/proxy/nras/v3/attest/gpu` | `https://nras.attestation.nvidia.com/v3/attest/gpu` |
 | NVIDIA signing keys | `https://nras.attestation.nvidia.com/.well-known/jwks.json` | `https://nras.attestation.nvidia.com/.well-known/jwks.json` |
 
