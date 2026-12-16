@@ -66,29 +66,14 @@ Direct model clients are experimental. See the guides for
 
 ### AMD model attestation
 
-The SDK automatically verifies dstack AMD SEV-SNP v5 model reports. It requires
-a VCEK signature and a current AMD revocation list. The verifier checks that
-the configuration bound to `HOST_DATA` declares `key_provider: "kms"` and that
-its compose hash matches the supplied app compose. This check does not prove
-that the KMS released a key. GPU and TLS checks are unchanged.
+The SDK automatically verifies AMD SEV-SNP v5 model reports. On AMD, `UpToDate`
+means the reported, committed and launch firmware versions meet the SDK's
+[Turin baseline](./rs/src/snp/report.rs).
 
-For `dstack_attestation`, each SDK first authenticates the Intel TDX quote
-with its DCAP verifier or the AMD SEV-SNP report with `verify_snp_report`.
-Both paths pass the authenticated fields to `verify_deployment`, which checks
-the report data and binds the app compose to TDX measurements or SNP HOST_DATA.
-Python, TypeScript and Go use the bundled [`snp-tdx-verifier.wasm`](./tools/snp-tdx-verifier-wasm)
-for SNP report verification and both deployment checks. Rust runs the shared code directly.
-
-The built-in firmware policy admits AMD EPYC Turin family `0x1a`, model `0x02`,
-stepping `0x01`. Reported, committed and launch TCBs must each meet the
-component minimums (FMC 1, bootloader 3, TEE 3, SNP 8, microcode 118).
-Unknown steppings or lower components fail verification. On AMD, the returned
-`UpToDate` status means the report meets this SDK baseline.
-
-The default policy requires a nonzero launch measurement. To restrict key
-selection to known guests, use the deployment callback to reject any signed
-launch measurement outside an independently approved set. The callback receives
-the 48-byte measurement in hex and the compose hash. The OS image hash is unset.
+To allow only known guests, check the SNP launch measurement in your deployment
+policy. The default accepts any nonzero measurement. The SDK checks the signed
+configuration for a matching app compose hash and a KMS key provider. This
+check cannot confirm whether KMS released a key.
 
 ## Documentation
 
