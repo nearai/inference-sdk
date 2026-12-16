@@ -1,8 +1,7 @@
 # Live E2E tests
 
-Run the SDKs against staging or production to check deployment attestation,
-inference, and response signatures. These tests make billable requests and
-require a funded test account.
+These tests send billable requests to check attestation, inference and response
+signatures. Use a funded test account. PR checks skip live requests.
 
 ## Local use
 
@@ -14,9 +13,9 @@ Set `NEARAI_API_KEY` through your local secret manager or shell and set
 | Staging | `https://cloud-stg-api.near.ai/v1` |
 | Production | `https://cloud-api.near.ai/v1` |
 
-Install Node.js 24.22.1 or later, then validate the fixed models once from the repository root.
-Set `NEARAI_E2E_LANGUAGE` to `javascript`, `python`, `rust`, or `go` to select
-one SDK's suites; the default selects all available suites.
+From the repository root, select the test models with Node.js 24.22.1+.
+To run one SDK, set `NEARAI_E2E_LANGUAGE` to `javascript`, `python`, `rust`
+or `go` before selecting models.
 
 ```sh
 export NEARAI_E2E_MODELS="$(node e2e/select-models.mjs)"
@@ -52,22 +51,15 @@ export CGO_ENABLED=0
 go -C go test -tags=e2e ./e2e -v -timeout 15m
 ```
 
-Run precompiled Go E2E binaries from the repository root.
-
+Run precompiled Go test binaries from the repository root.
 Live tests allow two retries per inference request.
-
-Ordinary unit-test commands exclude the live suites. PR CI checks their source
-without making live requests.
 
 ## CI configuration
 
-Add `NEARAI_STG_API_KEY` and `NEARAI_PRD_API_KEY` as repository Actions secrets.
-Both are required. Each test job receives only its environment's key.
-
-The [Live E2E workflow](../.github/workflows/e2e.yml) runs all four SDKs against
-both environments after pushes to `main`, daily at 03:00 UTC, and on manual
-dispatch from `main`. Releases test all four SDKs in both environments and
-block publication on failure.
+Set both Actions secrets, `NEARAI_STG_API_KEY` and `NEARAI_PRD_API_KEY`.
+The [workflow](../.github/workflows/e2e.yml) tests all four SDKs in both environments
+on pushes to `main`, daily at 03:00 UTC and on manual dispatch from `main`.
+Failing live tests block releases.
 
 ### Slack failure notifications
 
@@ -77,7 +69,7 @@ for the destination channel and save its URL as the repository Actions secret
 
 A failed configuration or SDK job sends the failed job names and a workflow run link.
 
-## Coverage
+## Change a test model
 
 To replace a model, change its `id` in [models.json](models.json) and keep its
 provider and endpoints. The first NEAR Chat model is the default for shared
@@ -88,7 +80,5 @@ node --test e2e/select-models.test.mjs
 NEARAI_BASE_URL=https://cloud-stg-api.near.ai/v1 node e2e/select-models.mjs
 NEARAI_BASE_URL=https://cloud-api.near.ai/v1 node e2e/select-models.mjs
 ```
-
-The selector checks each configured model ID and its capabilities against `/model/list`.
 
 See [live-cases.json](live-cases.json) for each endpoint’s signing and encryption modes.

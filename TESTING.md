@@ -1,8 +1,9 @@
 # SDK tests
 
 Run `pnpm check` in `js/` or `make check` in `py/`, `go/` or `rs/`.
+For billable requests, follow the [live E2E guide](e2e/README.md).
 
-| Endpoint | JavaScript | Python | Go | Rust |
+| Test suite | JavaScript | Python | Go | Rust |
 | --- | --- | --- | --- | --- |
 | Gateway Chat | [tests](js/test/inference-client.spec.ts) | [tests](py/tests/test_inference_client.py) | [tests](go/inference_client_test.go) | [tests](rs/tests/inference_client.rs) |
 | Responses | [tests](js/test/responses.spec.ts) | [tests](py/tests/test_responses.py) | [tests](go/responses_test.go) | [tests](rs/tests/inference/responses.rs) |
@@ -12,4 +13,4 @@ Run `pnpm check` in `js/` or `make check` in `py/`, `go/` or `rs/`.
 | Direct Chat | [tests](js/test/direct-inference-client.spec.ts) | [tests](py/tests/test_direct_inference_client.py) | [tests](go/direct_test.go) | [tests](rs/tests/inference/direct.rs) |
 | Inference retries | [tests](js/test/inference-retry.spec.ts) | [tests](py/tests/test_inference_retry.py) | [tests](go/inference_retry_test.go) | [tests](rs/tests/inference/retry.rs) |
 
-[Shared fixtures](test-fixtures/) · [Live E2E guide](e2e/README.md)
+[Shared fixtures](test-fixtures/)
