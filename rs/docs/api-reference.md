@@ -150,6 +150,8 @@ Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#recommended-flow) · [Evidence and result types](../src/types.rs)
 
+For both verification functions, pass `None` as the third argument for the default policy. An untyped `Default::default()` is now ambiguous. For a policy stored in an `Arc`, pass `Some(policy.as_ref())` to borrow the inner policy.
+
 ### Verify with your own HTTP client
 
 Pass `collateral` to verify without SDK network requests. Missing or incompatible inputs fail locally. Omit it to keep the default lookups. Custom CPU and GPU verifiers cannot be combined with `collateral`.
