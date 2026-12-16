@@ -25,6 +25,7 @@ mod quote;
 mod response;
 mod retry;
 mod snp;
+mod snp_collateral;
 mod types;
 mod util;
 

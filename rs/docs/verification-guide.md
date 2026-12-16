@@ -341,6 +341,11 @@ DCAP builds the SGX and TDX collateral paths beneath the PCCS base URL.
 `NrasGpuEvidenceVerifier` accepts the complete GPU evidence POST URL. Signing
 keys come from NVIDIA; call `with_jwks_url` to use another trusted key source.
 
+Concurrent SEV-SNP checks share a download only while it is in progress and
+only for the same AMD KDS URL. Each report is verified independently. On HTTP
+429, the SDK retries once if `Retry-After` fits within the 15-second download
+timeout.
+
 ## Verify an image's build provenance
 
 Use image provenance policies to require a GitHub repository, build workflow,

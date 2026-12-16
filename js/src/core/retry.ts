@@ -8,7 +8,7 @@ export function retryCount(value: number): number {
 
 const BACKOFF = -1;
 
-function responseDelay(response: Response): number | undefined {
+export function responseDelay(response: Response): number | undefined {
   const { status, headers } = response;
   const hint = headers.get('x-should-retry');
   if (
@@ -184,7 +184,7 @@ export async function dispatch(
   }
 }
 
-function wait(ms: number, signal: AbortSignal): Promise<void> {
+export function wait(ms: number, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const abort = () => {

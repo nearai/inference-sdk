@@ -286,6 +286,11 @@ DCAP builds the SGX and TDX collateral paths beneath `pccsUrl`. `nrasUrl` is the
 complete GPU evidence POST URL. Signing keys come from NVIDIA; set `jwksUrl`
 separately to use another trusted key source.
 
+Concurrent SEV-SNP checks share a download only while it is in progress and
+only for the same AMD KDS URL. Each report is verified independently. On HTTP
+429, the SDK retries once if `Retry-After` fits within the 15-second download
+timeout.
+
 ## E2EE scope and response handling
 
 Chat E2EE uses v4 to encrypt the full request and response payloads. The model name and stream flag remain visible for routing.

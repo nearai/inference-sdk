@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-	"fmt"
-	"net/http"
 	"slices"
 	"time"
 
@@ -51,7 +49,7 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 				return
 			}
 			group.Go(func() error {
-				value, err := fetchSNPCollateral(fetchCtx, path)
+				value, err := amdKDS.fetch(fetchCtx, amdKDSAPIURL+path)
 				*dst = value
 				return err
 			})
@@ -98,24 +96,4 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 		OSImageHash:          measured.OSImageHash,
 		ComposeHash:          measured.ComposeHash,
 	}, nil
-}
-
-func fetchSNPCollateral(ctx context.Context, path string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, amdKDSAPIURL+path, nil)
-	if err != nil {
-		return "", err
-	}
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	response, err := client.Do(request)
-	if err != nil {
-		return "", err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("AMD KDS returned %s", response.Status)
-	}
-	body, err := readBounded(response.Body, 1<<20)
-	return hex.EncodeToString(body), err
 }

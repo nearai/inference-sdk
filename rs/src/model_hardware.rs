@@ -1,10 +1,9 @@
 use crate::attestation::verify_tdx_quote_policy;
 use crate::dstack::{CheckFailure, Evidence, HardwareClaims, Prepared};
 use crate::errors::{protocol, VerificationError};
-use crate::snp::{Collateral, CollateralPaths};
+use crate::snp::Collateral;
+use crate::snp_collateral;
 use crate::types::{AttestationPolicy, RuntimeMeasurements, TcbStatus, TdxQuoteVerifier};
-
-const AMD_KDS_API_URL: &str = "https://kdsintf.amd.com";
 
 pub(crate) struct ModelHardware {
     pub report_data: Vec<u8>,
@@ -49,11 +48,7 @@ pub(crate) async fn verify_model_hardware(
                 verified.advisory_ids,
             )
         }
-        Prepared::SevSnp(CollateralPaths {
-            crl_path,
-            vcek_path,
-            chain_path,
-        }) => {
+        Prepared::SevSnp(paths) => {
             if let Some(accepted) = policy.and_then(|p| p.accepted_tcb_statuses.as_ref()) {
                 if !accepted.contains(&TcbStatus::UpToDate) {
                     return Err(VerificationError::TcbStatusNotAllowed {
@@ -63,20 +58,7 @@ pub(crate) async fn verify_model_hardware(
                     });
                 }
             }
-            let client = reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(std::time::Duration::from_secs(15))
-                .build()
-                .map_err(|_| VerificationError::QuoteCollateralUnavailable)?;
-            let optional = async |path: Option<&str>| match path {
-                Some(path) => fetch_snp_collateral(&client, path).await.map(Some),
-                None => Ok(None),
-            };
-            let (crl, vcek, chain) = futures_util::try_join!(
-                fetch_snp_collateral(&client, &crl_path),
-                optional(vcek_path.as_deref()),
-                optional(chain_path.as_deref()),
-            )?;
+            let (crl, vcek, chain) = snp_collateral::fetch(paths).await?;
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|e| invalid_evidence(e.into()))?
@@ -132,22 +114,4 @@ fn invalid_evidence(error: anyhow::Error) -> VerificationError {
         }
         _ => protocol("quote.verification_failed", format!("{error:#}")),
     }
-}
-
-async fn fetch_snp_collateral(
-    client: &reqwest::Client,
-    path: &str,
-) -> Result<bytes::Bytes, VerificationError> {
-    let response = client
-        .get(format!("{AMD_KDS_API_URL}{path}"))
-        .send()
-        .await
-        .map_err(|_| VerificationError::QuoteCollateralUnavailable)?;
-    if !response.status().is_success() {
-        return Err(VerificationError::QuoteCollateralUnavailable);
-    }
-    response
-        .bytes()
-        .await
-        .map_err(|_| VerificationError::QuoteCollateralUnavailable)
 }

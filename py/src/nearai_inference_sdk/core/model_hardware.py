@@ -5,7 +5,6 @@ import time
 from functools import cache
 from importlib.resources import files
 
-import httpx
 import wasmtime
 
 from ..types.attestation_model import ModelAttestation
@@ -15,13 +14,13 @@ from ..types.verification import (
     TdxQuoteVerifier,
 )
 from ..utils.common import gather_cancel_on_error
-from ..utils.consts import AMD_KDS_API_URL
 from ..utils.errors import verification_failure
 from .dstack_attestation import (
     VerifiedDstackQuote,
     verify_dstack_deployment,
     verify_tdx_quote,
 )
+from .snp_collateral import fetch_snp_collateral
 
 
 @cache
@@ -54,21 +53,6 @@ def _evaluate(request: dict) -> dict:
             'quote.verification_failed', {'reason': result['error']}
         )
     return result['result']
-
-
-async def _fetch_snp_collateral(
-    client: httpx.AsyncClient, path: str | None
-) -> str | None:
-    if path is None:
-        return None
-    try:
-        response = await client.get(path)
-        response.raise_for_status()
-    except httpx.HTTPError as error:
-        raise verification_failure(
-            'quote.collateral_unavailable', retryable=True, cause=error
-        ) from error
-    return response.content.hex()
 
 
 async def verify_model_hardware(
@@ -110,12 +94,11 @@ async def verify_model_hardware(
                 'policy.tcb_status_not_allowed',
                 {'actual': status, 'accepted': list(policy.accepted_tcb_statuses)},
             )
-        async with httpx.AsyncClient(base_url=AMD_KDS_API_URL, timeout=15) as client:
-            crl, vcek, chain = await gather_cancel_on_error(
-                _fetch_snp_collateral(client, proof['crl_path']),
-                _fetch_snp_collateral(client, proof['vcek_path']),
-                _fetch_snp_collateral(client, proof['chain_path']),
-            )
+        crl, vcek, chain = await gather_cancel_on_error(
+            fetch_snp_collateral(proof['crl_path']),
+            fetch_snp_collateral(proof['vcek_path']),
+            fetch_snp_collateral(proof['chain_path']),
+        )
         claims = _evaluate(
             {
                 'op': 'verify_snp_report',

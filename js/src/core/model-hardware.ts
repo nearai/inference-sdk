@@ -5,10 +5,10 @@ import type {
   TcbStatus,
   TdxQuoteVerifier,
 } from '../types/verification';
-import { AMD_KDS_API_URL } from '../utils/consts';
 import type { VerificationFailure } from '../utils/errors';
 import { VerificationError, wrapVerificationError } from '../utils/errors';
 import { verifyDstackDeployment, verifyTdxQuote } from './dstack-attestation';
+import { fetchSnpCollateral } from './snp-collateral';
 
 type Prepared =
   | { kind: 'tdx'; quote: string }
@@ -81,23 +81,6 @@ async function evaluate<T>(request: object): Promise<T> {
         code: 'quote.verification_failed',
         details: { reason: 'invalid_quote' },
       },
-      cause,
-    );
-  }
-}
-
-async function fetchSnpCollateral(path: string) {
-  try {
-    const response = await fetch(new URL(path, AMD_KDS_API_URL), {
-      signal: AbortSignal.timeout(15000),
-      credentials: 'omit',
-      redirect: 'error',
-    });
-    if (!response.ok) throw new Error(String(response.status));
-    return Buffer.from(await response.arrayBuffer()).toString('hex');
-  } catch (cause) {
-    throw wrapVerificationError(
-      { code: 'quote.collateral_unavailable', retryable: true },
       cause,
     );
   }

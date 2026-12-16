@@ -671,6 +671,11 @@ DCAP builds the SGX and TDX collateral paths beneath `pccs_url`. `nras_url` is t
 complete GPU evidence POST URL. Signing keys come from NVIDIA; set `jwks_url`
 separately to use another trusted key source.
 
+Concurrent SEV-SNP checks share a download only while it is in progress and
+only for the same AMD KDS URL. Each report is verified independently. On HTTP
+429, the SDK retries once if `Retry-After` fits within the 15-second download
+timeout.
+
 ## Direct model endpoints
 
 The experimental Direct client sends Chat requests to the configured model
