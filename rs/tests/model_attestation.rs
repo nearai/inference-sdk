@@ -22,6 +22,53 @@ fn client_binding() -> ModelClientBinding {
     }
 }
 
+#[tokio::test]
+async fn model_collateral_rejects_conflicts_and_missing_manager_report() {
+    use nearai_inference_sdk::{
+        AttestationOptions, CpuCollateral, IntelPcsResponse, IntelTdxCollateral, ModelCollateral,
+    };
+    let empty = IntelPcsResponse {
+        body: vec![],
+        headers: Default::default(),
+    };
+    let cpu = CpuCollateral::Intel(IntelTdxCollateral {
+        pck_certificate: None,
+        pck_crl: empty.clone(),
+        tcb_info: empty.clone(),
+        qe_identity: empty,
+        root_ca_crl: vec![],
+    });
+    let verifier = FixtureTdxQuoteVerifier(model_quote(TcbStatus::UpToDate));
+    for conflict in [false, true] {
+        let materials = ModelCollateral {
+            cpu: cpu.clone(),
+            gpu: None,
+            compose_manager: (!conflict).then(|| cpu.clone()),
+        };
+        let err = verify_model_attestation(
+            &model_attestation(None),
+            &client_binding(),
+            AttestationOptions {
+                policy: None,
+                collateral: Some(&materials),
+            },
+            ModelAttestationVerifiers {
+                tdx_quote: if conflict { Some(&verifier) } else { None },
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code(), "input.invalid");
+        let expected = if conflict {
+            "collateral"
+        } else {
+            "attestation.compose_manager_attestation"
+        };
+        assert!(matches!(err, VerificationError::InvalidInput { field, .. } if field == expected));
+    }
+}
+
 struct ExpectedDeploymentVerifier;
 
 #[async_trait]

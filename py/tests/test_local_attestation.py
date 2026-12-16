@@ -97,6 +97,9 @@ async def test_manager_materials_require_a_manager_report():
             collateral=ModelCollateral(cpu=cpu, compose_manager=cpu),
         )
     assert exc.value.failure.code == 'input.invalid'
+    assert (
+        exc.value.failure.details['field'] == 'attestation.compose_manager_attestation'
+    )
 
 
 @pytest.mark.asyncio

@@ -1,12 +1,12 @@
+import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Buffer } from 'node:buffer';
-import * as intel from '../src/utils/intel';
 import {
+  type CpuCollateral,
   verifyGatewayAttestation,
   verifyModelAttestation,
-  type CpuCollateral,
 } from '../src';
+import * as intel from '../src/utils/intel';
 import { createModelAttestation, createModelQuote, nonce } from './fixtures';
 
 const fixture = join(__dirname, '../../go/internal/dcap/testdata');
@@ -98,7 +98,12 @@ test('rejects conflicting or mismatched collateral without fetching', async () =
       clientBinding: { nonce },
       collateral: { cpu, composeManager: cpu },
     }),
-  ).rejects.toMatchObject({ failure: { code: 'input.invalid' } });
+  ).rejects.toMatchObject({
+    failure: {
+      code: 'input.invalid',
+      details: { field: 'attestation.composeManagerAttestation' },
+    },
+  });
   expect(http).not.toHaveBeenCalled();
 });
 

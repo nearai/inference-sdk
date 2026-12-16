@@ -351,6 +351,14 @@ func (q localFixtureQuote) localQuote(context.Context, string) (QuoteVerificatio
 	return q.result, nil
 }
 
+func TestManagerCollateralRequiresManagerReport(t *testing.T) {
+	model, quote, _ := attestationFixture(t, Ed25519)
+	cpu := localFixtureQuote{quote}
+	materials := &ModelCollateral{CPU: cpu, ComposeManager: cpu}
+	_, err := VerifyModelAttestation(t.Context(), model, ClientBinding{Nonce: model.Nonce}, VerificationOptions{Collateral: materials})
+	requireCode(t, err, "input.invalid")
+}
+
 func TestLocalManagerUsesItsOwnQuoteMaterials(t *testing.T) {
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })

@@ -38,7 +38,7 @@ pub async fn verify_model_attestation<'a>(
     }
     if c.compose_manager.is_some() && attestation.compose_manager_attestation.is_none() {
         return Err(invalid(
-            "collateral.compose_manager",
+            "attestation.compose_manager_attestation",
             "missing Compose Manager report",
         ));
     }
