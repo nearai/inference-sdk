@@ -139,6 +139,8 @@ def _check(data, kind, quote, deployment, vm_config, now):
         raise _error('shape')
 
     def matches(shape):
+        if 'measurement' in shape:
+            return False
         cfg = shape.get('vm_config')
         return (
             cfg
@@ -177,7 +179,7 @@ def _images(text, data, now, *, allow_empty=False):
         raise _error('image')
     for ref, digest in refs:
         name = re.sub(
-            r'^(?:(?:index\.|registry-1\.)?docker\.io/)?(?:library/)?', '', ref.lower()
+            r'^(?:index\.|registry-1\.)?docker\.io/(?:library/)?', '', ref.lower()
         )
         name = re.sub(r':[^/]*$', '', name)
         if not _active(data['images'].get(name, {}).get(digest.lower()), now):
@@ -244,7 +246,7 @@ async def _compose(digest, entry, source):
             raise _error('missing_compose_file')
     if hashlib.sha256(raw).hexdigest() != digest:
         raise _error('compose_digest')
-    return re.sub(r'(?m)(?:^|[ \t])#[^\r\n]*', ' ', raw.decode())
+    return re.sub(r'(?:^|[ \t\r\n])#[^\r\n]*', ' ', raw.decode())
 
 
 class GoldenCache:

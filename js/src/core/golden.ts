@@ -31,16 +31,23 @@ const windowFields = {
   valid_from: v.string(),
   revoked_at: v.optional(v.string()),
 };
-const shape = v.object({
-  mrtd: v.string(),
-  rtmr0: v.string(),
-  rtmr1: v.string(),
-  rtmr2: v.string(),
+const shapeFields = {
   valid_from: v.optional(v.string()),
   vm_config: v.optional(
     v.record(v.string(), v.union([v.string(), v.number(), v.boolean()])),
   ),
-});
+};
+const measurement = v.pipe(v.string(), v.regex(/^[0-9a-f]{96}$/));
+const shape = v.union([
+  v.strictObject({
+    ...shapeFields,
+    mrtd: measurement,
+    rtmr0: measurement,
+    rtmr1: measurement,
+    rtmr2: measurement,
+  }),
+  v.strictObject({ ...shapeFields, measurement }),
+]);
 const snapshot = v.object({
   schema_version: v.literal(1),
   published_at: v.pipe(
@@ -164,6 +171,7 @@ export class GoldenMeasurements {
     );
     if (
       !os.shapes.some((s) => {
+        if ('measurement' in s) return false;
         const cfg = s.vm_config;
         return (
           cfg &&
@@ -194,10 +202,7 @@ export class GoldenMeasurements {
     let count = 0;
     for (const [, ref, digest] of refs) {
       const name = ref
-        .replace(
-          /^(?:(?:index\.|registry-1\.)?docker\.io\/)?(?:library\/)?/,
-          '',
-        )
+        .replace(/^(?:index\.|registry-1\.)?docker\.io\/(?:library\/)?/, '')
         .replace(/:[^/]*$/, '');
       if (!active(this.data.images[name]?.[digest], now)) fail('image');
       count++;
@@ -320,7 +325,9 @@ async function composeFile(
   if (!raw) fail('missing_compose_file');
   const bytes = Uint8Array.from(raw);
   if ((await sha256(bytes)).toString('hex') !== digest) fail('compose_digest');
-  return new TextDecoder().decode(bytes).replace(/(?:^|[ \t])#[^\r\n]*/gm, ' ');
+  return new TextDecoder('utf-8', { ignoreBOM: true })
+    .decode(bytes)
+    .replace(/(?:^|[ \t\r\n])#[^\r\n]*/g, ' ');
 }
 export class GoldenCache {
   private cached?: GoldenMeasurements;

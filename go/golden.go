@@ -40,6 +40,7 @@ func (w goldenWindow) active(now time.Time) bool {
 }
 
 type goldenShape struct {
+	Measurement               *string `json:"measurement"`
 	MRTD, RTMR0, RTMR1, RTMR2 string
 	Config                    map[string]any `json:"vm_config"`
 	From                      time.Time      `json:"valid_from"`
@@ -113,7 +114,7 @@ func NewGoldenMeasurements(document, signature []byte) (*GoldenMeasurements, err
 var goldenAliases = map[string]string{"vcpus": "cpu_count", "memory_bytes": "memory_size", "qemu": "qemu_version", "gpus": "num_gpus", "nvswitches": "num_nvswitches"}
 
 func (s goldenShape) matches(vm map[string]any, q QuoteVerificationResult, now time.Time) bool {
-	if s.From.After(now) {
+	if s.Measurement != nil || s.From.After(now) {
 		return false
 	}
 	for i, r := range [][]byte{q.MRTD, q.RTMR0, q.RTMR1, q.RTMR2} {
@@ -143,7 +144,7 @@ func (s goldenShape) matches(vm map[string]any, q QuoteVerificationResult, now t
 }
 
 var goldenRef = regexp.MustCompile(`(?i)(?:\$\{[a-z_][a-z0-9_]*:?-)?([a-z0-9][a-z0-9._:/-]*)@(sha256:[0-9a-f]{64})\b`)
-var goldenHub = regexp.MustCompile(`^(?:(?:index\.|registry-1\.)?docker\.io/)?(?:library/)?`)
+var goldenHub = regexp.MustCompile(`^(?:index\.|registry-1\.)?docker\.io/(?:library/)?`)
 
 func (g *GoldenMeasurements) check(kind string, q QuoteVerificationResult, d MeasuredDeployment, config string, now time.Time) error {
 	s := &g.snapshot
@@ -286,7 +287,7 @@ func (g *goldenCache) get(ctx, client context.Context, force bool) (*GoldenMeasu
 
 var goldenPath = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
 var goldenCommit = regexp.MustCompile(`^[a-f0-9]{40}$`)
-var goldenComment = regexp.MustCompile(`(?m)(^|[ \t])#[^\r\n]*`)
+var goldenComment = regexp.MustCompile(`(^|[ \t\r\n])#[^\r\n]*`)
 
 func (g *goldenCache) compose(ctx context.Context, h string, entry goldenFile) (string, error) {
 	if text, ok := g.files.Load(h); ok {

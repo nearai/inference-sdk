@@ -11,7 +11,7 @@ from nearai_inference_sdk import (
     TdxQuoteVerificationResult,
     VerificationError,
 )
-from nearai_inference_sdk.core.golden import _check, _parse
+from nearai_inference_sdk.core.golden import _check, _compose, _images, _parse
 
 SNAPSHOT = _parse(
     (
@@ -84,6 +84,24 @@ def test_rejects_unapproved_measurements(change, reason):
         check(**change)
     assert err.value.failure.code == 'policy.golden_measurements'
     assert err.value.failure.details['reason'] == reason
+
+
+async def test_catalog_compose_comments_and_image_names():
+    import hashlib
+
+    ref = 'library/demo@sha256:' + 'ab' * 32
+    now = datetime.fromisoformat('2025-02-01T00:00:00Z')
+    for prefix in ('', ' ', '\t', '\r', '\n', '\r\n', '\ufeff', '\u2028'):
+        raw = (prefix + '# ' + ref).encode()
+        digest = hashlib.sha256(raw).hexdigest()
+        text = await _compose(digest, {}, {digest: raw})
+        if prefix in ('\ufeff', '\u2028'):
+            assert ref in text
+        else:
+            assert ref not in text
+    _images('docker.io/' + ref, SNAPSHOT, now)
+    with pytest.raises(VerificationError):
+        _images(ref, SNAPSHOT, now)
 
 
 async def test_revocation_invalidates_cached_session_before_chat(monkeypatch):

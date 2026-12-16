@@ -2,6 +2,8 @@
 
 Enable Golden Measurements on an InferenceClient to check production Intel TDX attestations against the [signed catalog](https://github.com/nearai/golden-measurements/releases/latest). The check is off by default. It runs alongside the existing attestation policy before the client sends a prompt. A failed check stops the request. Chat response types stay the same.
 
+A v1 catalog can contain both Intel TDX and AMD SEV-SNP shapes. The TDX verifier skips SEV-SNP shapes and requires a matching TDX shape for each checked report.
+
 Use `verify(model)` to inspect the evidence without sending a prompt. The Golden result includes the catalog SHA-256 digest, publication time, schema version, and a summary for the Gateway and each verified model report. An empty model list means only the Gateway was checked.
 
 ## Enable verification and refresh the catalog

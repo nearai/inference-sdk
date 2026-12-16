@@ -38,21 +38,42 @@ impl Window {
     }
 }
 #[derive(Debug, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum BootMeasurements {
+    Tdx {
+        mrtd: String,
+        rtmr0: String,
+        rtmr1: String,
+        rtmr2: String,
+    },
+    Snp {
+        #[serde(rename = "measurement")]
+        _measurement: String,
+    },
+}
+#[derive(Debug, Deserialize)]
 struct Shape {
-    mrtd: String,
-    rtmr0: String,
-    rtmr1: String,
-    rtmr2: String,
+    #[serde(flatten)]
+    boot: BootMeasurements,
     vm_config: Option<HashMap<String, Value>>,
     valid_from: Option<DateTime<Utc>>,
 }
 impl Shape {
     fn matches(&self, vm: &Value, registers: &[String; 4], now: DateTime<Utc>) -> bool {
+        let BootMeasurements::Tdx {
+            mrtd,
+            rtmr0,
+            rtmr1,
+            rtmr2,
+        } = &self.boot
+        else {
+            return false;
+        };
         let Some(cfg) = self.vm_config.as_ref() else {
             return false;
         };
         self.valid_from.is_none_or(|start| start <= now)
-            && [&self.mrtd, &self.rtmr0, &self.rtmr1, &self.rtmr2] == registers.each_ref()
+            && [mrtd, rtmr0, rtmr1, rtmr2] == registers.each_ref()
             && ["vcpus", "memory_bytes", "qemu", "gpus"]
                 .iter()
                 .all(|k| cfg.contains_key(*k))
@@ -194,7 +215,7 @@ impl GoldenMeasurements {
             .unwrap()
         });
         static HUB: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"^(?:(?:index\.|registry-1\.)?docker\.io/)?(?:library/)?").unwrap()
+            Regex::new(r"^(?:index\.|registry-1\.)?docker\.io/(?:library/)?").unwrap()
         });
         let mut count = 0;
         for caps in IMAGE.captures_iter(&text) {
@@ -380,7 +401,7 @@ impl GoldenCache {
             return Err(error("compose_digest"));
         }
         static COMMENT: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"(?m)(^|[ \t])#[^\r\n]*").unwrap());
+            LazyLock::new(|| Regex::new(r"(^|[ \t\r\n])#[^\r\n]*").unwrap());
         let text = std::str::from_utf8(&bytes).map_err(|_| error("invalid_evidence"))?;
         Ok(COMMENT.replace_all(text, " ").into_owned())
     }
