@@ -39,16 +39,17 @@ See each language guide for runtime requirements and configuration.
 
 ## List models
 
-`GET /v1/models` lists available models and applies organization access rules when
-an API key is configured. `GET /v1/model/list` returns a page of the public catalog
-with pricing and attestation capabilities. It accepts `limit` and `offset`.
+Use the Gateway client to find models available to your API key or browse
+the public catalog for pricing and attestation support.
 
-| Gateway client | Available models (`data`) | Public catalog (`models`, `total`) |
+| SDK | Available models | Public catalog |
 | --- | --- | --- |
-| TypeScript | `await client.models.list()` | `await client.models.listCatalog({ limit: 10 })` |
-| Python | `await client.models.list()` | `await client.models.list_catalog(limit=10)` |
-| Go | `client.Models.List(ctx)` | `client.Models.ListCatalog(ctx, nearai.ModelCatalogParams{Limit: new(10)})` |
-| Rust | `client.list_models().await?` | `client.list_model_catalog(ModelCatalogParams { limit: Some(10), ..Default::default() }).await?` |
+| JavaScript | `await client.models.list()` | `await client.models.listCatalog()` |
+| Python | `await client.models.list()` | `await client.models.list_catalog()` |
+| Go | `client.Models.List(ctx)` | `client.Models.ListCatalog(ctx, nearai.ModelCatalogParams{})` |
+| Rust | `client.list_models().await?` | `client.list_model_catalog(Default::default()).await?` |
+
+The catalog accepts `limit` and `offset` for pagination.
 
 ## How verification works
 
