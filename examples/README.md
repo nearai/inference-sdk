@@ -1,9 +1,8 @@
 # NEAR AI Inference SDK examples
 
-These examples verify deployment evidence before inference. Embeddings examples
-use E2EE v4 and print vector dimensions without checking a response receipt.
-Other examples verify the receipt before printing JSON answers or after streaming
-the text. Verification failures exit with an error.
+The inference examples verify the deployment before sending a request.
+Embeddings examples use E2EE v4 and print the vector size. Other inference
+examples check the receipt before printing JSON or after the stream ends.
 
 ## Configuration
 
@@ -18,15 +17,9 @@ Set `NEARAI_MODEL` to override an example's default model.
 
 ## Entry points
 
-Each Chat, Responses, and Messages entry point runs JSON and SSE. Commands below
-run from `examples/example-js`, `examples/example-py`, `examples/example-rs`, or
-`examples/example-go`, respectively.
-
-Entry points are grouped under `gateway/` and `direct/` (`src/gateway/` and
-`src/direct/` in Rust). All languages share the entry-point names
-`chat-completions`, `embeddings`, `systemone`, `messages`, and `responses`. Standalone verification
-adds `-bare`; official SDK integrations add `-with-<vendor>-sdk`. Python and Rust source filenames use
-underscores in place of hyphens.
+Run each command from its language directory under `examples/` —
+`example-js`, `example-py`, `example-rs` or `example-go`.
+Chat, Responses and Messages examples run both JSON and streaming requests.
 
 | Capability | JavaScript | Python | Rust | Go |
 | --- | --- | --- | --- | --- |

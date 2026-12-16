@@ -1,7 +1,7 @@
 # NEAR AI Inference SDK for TypeScript
 
-`@nearai/inference-sdk` provides Chat Completions, Embeddings, Responses, Messages, and System One
-with deployment attestation, response signature verification, and optional encryption.
+Use NEAR AI Cloud for Chat Completions,
+[Embeddings](./docs/api-reference.md#embeddings), Responses, Messages or System One.
 
 ## Install
 
@@ -55,8 +55,8 @@ expose the TLS peer certificate.
 | --- | --- |
 | Gateway and supported model attestation | Enabled |
 | Signing algorithm | Ed25519; ECDSA also supported |
-| E2EE for supported Chat and Embeddings models | Disabled; enable with `e2ee: true` |
-| OHTTP for Chat, Embeddings, Responses, and Messages | Disabled; enable with `ohttp: true`; requires Ed25519 |
+| E2EE for supported Chat and Embeddings models | Off by default. Enable with `e2ee: true` |
+| OHTTP for Chat, Embeddings, Responses and Messages | Off by default. Enable with `ohttp: true` and Ed25519 |
 
 Call `await client.verify(model)` to verify a deployment before sending a prompt.
 Use deployment and image provenance policies to restrict accepted deployments.

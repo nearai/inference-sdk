@@ -42,8 +42,9 @@ const result = await client.embeddings.create({ model, input: ['hello', 'world']
 const vector = result.data[0].embedding;
 ```
 
-Embeddings are non-streaming and require a Gateway client. For encryption,
-use E2EE v4 with the default model key. Receipts are optional.
+Use the Gateway client. Embeddings return all vectors at once and may omit
+the receipt ID. For encrypted inputs, use E2EE v4 with the default model key.
+[Embeddings example](../../examples/example-js/gateway/embeddings.ts)
 
 ## Responses
 
@@ -100,7 +101,7 @@ reads only `maxRetries` from the TypeSafe retry policy.
 | `apiKey`, `headers` | Bearer credential and additional request headers. |
 | `baseUrl` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
 | `signingAlgo` | `ed25519` by default, or `ecdsa`. |
-| `e2ee`, `e2eeVersion` | Chat and Embeddings E2EE is off by default. When enabled, v4 encrypts the full payload. Set `e2eeVersion: 3` to use v3 field encryption for Chat only. |
+| `e2ee`, `e2eeVersion` | Off by default. v4 encrypts the full Chat or Embeddings request. Set `e2eeVersion: 3` for Chat field encryption only. |
 | `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |
 | `attestationCacheTimeToLiveMs` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |
 | `responseCacheTimeToLiveMs` | How long a completed response can be verified. Defaults to one hour. Set to `0` to disable retention. |

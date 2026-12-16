@@ -61,8 +61,9 @@ if err != nil { return err }
 vector := result.Data[0].Embedding
 ```
 
-Embeddings are non-streaming and require a Gateway client. For encryption,
-use E2EE v4 with the default model key. Receipts are optional.
+Use the Gateway client. Embeddings return all vectors at once and may omit
+the receipt ID. For encrypted inputs, use E2EE v4 with the default model key.
+[Embeddings example](../../examples/example-go/gateway/embeddings/main.go)
 
 ## Responses
 
@@ -131,7 +132,7 @@ For per-request retry limits, import `github.com/openai/openai-go/v3/option` as
 | `ClientOptions.APIKey`, `ClientOptions.Headers` | Bearer credential and additional request headers. |
 | `ClientOptions.BaseURL`, `ClientOptions.HTTPClient` | API root and optional HTTP client. The root defaults to `https://cloud-api.near.ai/v1`. |
 | `SigningAlgo` | `nearai.Ed25519` by default, or `nearai.ECDSA`. |
-| `E2EE`, `E2EEVersion` | Chat and Embeddings E2EE is off by default. When enabled, v4 encrypts the full payload. Set `E2EEVersion: nearai.E2EEVersion3` to use v3 field encryption for Chat only. |
+| `E2EE`, `E2EEVersion` | Off by default. v4 encrypts the full Chat or Embeddings request. Set `E2EEVersion: nearai.E2EEVersion3` for Chat field encryption only. |
 | `OHTTP` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |
 | `AttestationTTL` | How long verified deployments can be reused. Defaults to one hour. A pointer to zero verifies each request. |
 | `ResponseTTL` | How long a completed response can be verified. Defaults to one hour. A pointer to zero disables retention. |
