@@ -280,7 +280,7 @@ pub struct ModelAttestationVerifiers<'a> {
     pub gpu_evidence: Option<&'a dyn GpuEvidenceVerifier>,
 }
 
-/// Runtime measurements reconstructed from dstack's RTMR3 event log.
+/// Deployment measurements authenticated by Intel TDX or AMD SEV-SNP evidence.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RuntimeMeasurements {
     pub snp_launch_measurement: Option<String>,

@@ -2100,10 +2100,12 @@ dependencies = [
  "jsonwebtoken",
  "k256",
  "ohttp",
+ "p384",
  "parity-scale-codec",
  "rand 0.8.8",
  "reqwest 0.12.28",
  "rmp-serde",
+ "rsa",
  "rustls",
  "serde",
  "serde_bytes",
@@ -2112,13 +2114,13 @@ dependencies = [
  "sha2 0.10.9",
  "sha3",
  "sigstore-verify",
- "stogas-sev-snp",
  "thiserror",
  "tokio",
  "url",
  "webpki-roots",
  "x25519-dalek 3.0.0",
  "x509-cert 0.2.5",
+ "x509-cert 0.3.0",
  "yaml_serde",
 ]
 
@@ -3463,21 +3465,6 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
-
-[[package]]
-name = "stogas-sev-snp"
-version = "0.1.0-alpha.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb5fb3331a7922aa25fe0991ab48d185e026eaa835beedb6cf2ec4a4d66ac34f"
-dependencies = [
- "const-oid 0.10.3",
- "der 0.8.3",
- "p384",
- "rsa",
- "serde",
- "sha2 0.11.1",
- "x509-cert 0.3.0",
-]
 
 [[package]]
 name = "subtle"

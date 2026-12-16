@@ -19,7 +19,9 @@ serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"
 serde_json = "1"
 sha2 = "0.10"
-stogas-sev-snp = { version = "=0.1.0-alpha.17", features = ["serde"] }
+p384 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+rsa = { version = "0.10", default-features = false, features = ["encoding"] }
+x509 = { package = "x509-cert", version = "0.3", default-features = false }
 
 [profile.release]
 opt-level = "s"

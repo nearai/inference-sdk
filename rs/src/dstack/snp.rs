@@ -1,42 +1,12 @@
+mod certificates;
+mod report;
+
 use super::{HardwareClaims, Measurements, Prepared, Snp};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use report::Report;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use stogas_sev_snp::{
-    self as amd, guest_policy, kds, platform_info, CertificateTable, Endorsements, Report,
-    SigningKey, TcbVersion,
-};
-
-// Turin family 1Ah, model 02h, stepping 01h: SEV firmware 1.58.10 and
-// microcode 0x0B002176. Other CPU steppings need their own reference values.
-const TURIN_MIN_TCB: TcbVersion = TcbVersion {
-    fmc: Some(1),
-    bootloader: 3,
-    tee: 3,
-    snp: 8,
-    microcode: 118,
-};
-
-fn check_firmware(report: &Report) -> Result<()> {
-    ensure!(
-        report.cpuid() == Some([0x1a, 0x02, 0x01]),
-        "unsupported SNP CPU stepping"
-    );
-    // The verified VCEK binds reported_tcb, which cannot exceed current_tcb
-    // under the AMD SEV-SNP Firmware ABI, sections 2.3 and 3.4.
-    ensure!(
-        [
-            report.reported_tcb(),
-            report.committed_tcb(),
-            report.launch_tcb()
-        ]
-        .iter()
-        .all(|tcb| tcb.at_least(TURIN_MIN_TCB)),
-        "SNP firmware below minimum TCB"
-    );
-    Ok(())
-}
 
 pub struct Collateral<'a> {
     pub crl: &'a [u8],
@@ -61,37 +31,13 @@ pub(super) fn cert_der(input: &[u8]) -> Result<Vec<u8>> {
 }
 
 impl Snp {
-    fn check_signing_key(report: &Report) -> Result<()> {
-        ensure!(
-            report.signing_key() == SigningKey::Vcek && !report.mask_chip_key(),
-            "expected an unmasked SNP VCEK report"
-        );
-        Ok(())
-    }
-
     pub(super) fn prepare(&self) -> Result<Prepared> {
         let report = Report::parse(&self.report)?;
-        Self::check_signing_key(&report)?;
-        check_firmware(&report)?;
-        let product = report.product().context("missing signed CPU type")?;
-        let vcek_path = if self.cert_chain.is_empty() {
-            Some(kds::vcek_path(
-                product,
-                report.chip_id(),
-                report.reported_tcb(),
-            )?)
-        } else {
-            None
-        };
-        let chain_path = if vcek_path.is_some() {
-            Some(kds::certificate_chain_path(product, SigningKey::Vcek)?)
-        } else {
-            None
-        };
+        let fetch_certs = self.cert_chain.is_empty();
         Ok(Prepared::SevSnp {
-            crl_path: kds::crl_path(product),
-            vcek_path,
-            chain_path,
+            crl_path: "/vcek/v1/Turin/crl".into(),
+            vcek_path: fetch_certs.then(|| report.vcek_path()).transpose()?,
+            chain_path: fetch_certs.then(|| "/vcek/v1/Turin/cert_chain".into()),
         })
     }
 
@@ -100,54 +46,9 @@ impl Snp {
         collateral: Collateral<'_>,
         now: u64,
     ) -> Result<HardwareClaims> {
-        let (ask, vcek);
-        let mut certs = match &self.cert_chain[..] {
-            [] => {
-                ask = cert_der(collateral.chain.context("missing AMD signing chain")?)?;
-                Endorsements {
-                    leaf: collateral.vcek.context("missing VCEK")?,
-                    intermediate: Some(&ask),
-                    ..Default::default()
-                }
-            }
-            [table] => CertificateTable::parse(table)?.endorsements(SigningKey::Vcek)?,
-            [a, v] => {
-                ask = cert_der(a)?;
-                vcek = cert_der(v)?;
-                Endorsements {
-                    intermediate: Some(&ask),
-                    leaf: &vcek,
-                    ..Default::default()
-                }
-            }
-            _ => bail!("invalid SNP certificate chain"),
-        };
-        certs.crl = Some(collateral.crl);
-        let rules = amd::Policy {
-            vmpl: Some(0),
-            require_crl: true,
-            signers: vec![SigningKey::Vcek],
-            ..Default::default()
-        };
-        let verified = amd::verify(&self.report, &certs, &rules, now)?;
-        let report = verified.report();
-        Self::check_signing_key(report)?;
-        let policy_bits = report.guest_policy();
-        let info = report.platform_info();
-        ensure!(
-            (policy_bits & guest_policy::SMT != 0 || info & platform_info::SMT_EN == 0)
-                && (policy_bits & guest_policy::RAPL_DIS == 0
-                    || info & platform_info::RAPL_DIS != 0)
-                && (policy_bits & guest_policy::CIPHERTEXT_HIDING == 0
-                    || info & platform_info::CIPHERTEXT_HIDING_EN != 0),
-            "SNP platform policy mismatch"
-        );
-        check_firmware(report)?;
-        Ok(HardwareClaims::SevSnp {
-            report_data: *report.report_data(),
-            host_data: *report.host_data(),
-            measurement: *report.measurement(),
-        })
+        let report = Report::parse(&self.report)?;
+        let key = certificates::verify(&self.cert_chain, collateral, &report, now)?;
+        report.authenticate(&key)
     }
 
     pub(super) fn verify_snp_deployment(

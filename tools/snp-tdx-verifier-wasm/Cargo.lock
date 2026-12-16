@@ -425,13 +425,15 @@ dependencies = [
  "anyhow",
  "base64",
  "hex",
+ "p384",
  "parity-scale-codec",
  "rmp-serde",
+ "rsa",
  "serde",
  "serde_bytes",
  "serde_json",
  "sha2 0.10.9",
- "stogas-sev-snp",
+ "x509-cert",
 ]
 
 [[package]]
@@ -751,21 +753,6 @@ checksum = "7ef958a98b9d5da290cfc78946e9f3e61e1e62a18db0d92cac0b83cc161491a9"
 dependencies = [
  "base64ct",
  "der",
-]
-
-[[package]]
-name = "stogas-sev-snp"
-version = "0.1.0-alpha.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb5fb3331a7922aa25fe0991ab48d185e026eaa835beedb6cf2ec4a4d66ac34f"
-dependencies = [
- "const-oid",
- "der",
- "p384",
- "rsa",
- "serde",
- "sha2 0.11.2",
- "x509-cert",
 ]
 
 [[package]]

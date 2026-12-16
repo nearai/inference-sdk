@@ -1,11 +1,10 @@
 use super::*;
 
+const TURIN: &[u8] = include_bytes!("fixtures/turin.scale");
 const MILAN: &[u8] = include_bytes!("fixtures/milan.scale");
-const CRL: &[u8] = include_bytes!("fixtures/milan.crl");
-const NOVEMBER_30_2026: u64 = 1795996800;
 
 #[test]
-fn checks_milan_v3_signature_and_policy_but_rejects_model_admission() {
+fn rejects_milan_v3_in_both_envelopes() {
     let scale = Evidence::decode_envelope(MILAN).unwrap();
     let Platform::Snp(raw) = &scale.platform else {
         panic!("expected SNP")
@@ -30,41 +29,53 @@ fn checks_milan_v3_signature_and_policy_but_rejects_model_admission() {
             error.to_string(),
             "unsupported dstack SNP report version 3: expected 5"
         );
-
-        // Bypass the envelope version check to exercise the signed Milan fixture.
-        // Even a valid signature does not authorize an unlisted CPU.
-        let mut evidence = Evidence::decode_envelope(bytes).unwrap();
-        let Platform::Snp(snp) = &mut evidence.platform else {
-            unreachable!()
-        };
-        let collateral = || Collateral {
-            crl: CRL,
-            vcek: None,
-            chain: None,
-        };
-        let verify = |snp: &Snp| snp.verify_report(collateral(), NOVEMBER_30_2026);
-        let unsupported = verify(snp).err().unwrap();
-        assert_eq!(unsupported.to_string(), "unsupported SNP CPU stepping");
-
-        let ask = snp.cert_chain[0].clone();
-        let vcek = snp::cert_der(&snp.cert_chain[1]).unwrap();
-        snp.cert_chain.clear();
-        let from_kds = || Collateral {
-            crl: CRL,
-            vcek: Some(&vcek),
-            chain: Some(&ask),
-        };
-        let verify_detached = |snp: &Snp| snp.verify_report(from_kds(), NOVEMBER_30_2026);
-        assert_eq!(
-            verify_detached(snp).err().unwrap().to_string(),
-            unsupported.to_string()
-        );
-        snp.report[0x2a0] ^= 1;
-        assert_ne!(
-            verify_detached(snp).err().unwrap().to_string(),
-            unsupported.to_string()
-        );
     }
+}
+
+#[test]
+fn verifies_turin_v5_with_embedded_and_detached_certificates() {
+    const NOW: u64 = 1_797_292_800; // 2026-12-15
+    let evidence = Evidence::decode(&hex::encode(TURIN)).unwrap();
+    let Platform::Snp(mut snp) = evidence.platform else {
+        panic!("expected SNP")
+    };
+    let ask = include_bytes!("snp/turin-ask.der");
+    let vcek = include_bytes!("fixtures/turin-vcek.pem");
+    let crl = include_bytes!("fixtures/turin.crl");
+    let supplied = || Collateral {
+        crl,
+        chain: None,
+        vcek: None,
+    };
+    snp.cert_chain = vec![ask.to_vec(), vcek.to_vec()];
+    let verified = snp.verify_report(supplied(), NOW).unwrap();
+    assert_eq!(verified.report_data(), evidence.report_data);
+    assert!(snp.verify_report(supplied(), NOW + 90 * 86400).is_err());
+    let mut bad_crl = crl.to_vec();
+    *bad_crl.last_mut().unwrap() ^= 1;
+    assert!(snp
+        .verify_report(
+            Collateral {
+                crl: &bad_crl,
+                ..supplied()
+            },
+            NOW
+        )
+        .is_err());
+
+    snp.cert_chain.clear();
+    let der = snp::cert_der(vcek).unwrap();
+    let detached = || Collateral {
+        crl,
+        chain: Some(ask),
+        vcek: Some(&der),
+    };
+    assert_eq!(
+        snp.verify_report(detached(), NOW).unwrap().report_data(),
+        evidence.report_data
+    );
+    snp.report[0x2a0] ^= 1;
+    assert!(snp.verify_report(detached(), NOW).is_err());
 }
 
 #[test]
@@ -129,20 +140,10 @@ fn verifies_messagepack_v2_runtime_events_against_the_signed_rtmr() {
 
 #[test]
 fn prepares_v5_turin_collateral_from_signed_field_layout() {
-    let mut evidence = Evidence::decode_envelope(MILAN).unwrap();
-    let Platform::Snp(snp) = &mut evidence.platform else {
+    let evidence = Evidence::decode(&hex::encode(TURIN)).unwrap();
+    let Platform::Snp(mut snp) = evidence.platform else {
         unreachable!()
     };
-    snp.cert_chain.clear();
-    // Synthetic layout for the preparation step. It does not carry a valid signature.
-    snp.report[..4].copy_from_slice(&5u32.to_le_bytes());
-    snp.report[0x188..0x18b].copy_from_slice(&[0x1a, 2, 1]);
-    snp.report[0x1a0..0x1e0].fill(0);
-    snp.report[0x1a0..0x1a8].fill(0x11);
-    for offset in [0x38, 0x180, 0x1e0, 0x1f0] {
-        snp.report[offset..offset + 8].copy_from_slice(&[1, 3, 3, 8, 0, 0, 0, 118]);
-    }
-    snp.report[0x1f8..0x200].copy_from_slice(&1u64.to_le_bytes());
     let Prepared::SevSnp {
         vcek_path,
         chain_path,
@@ -152,8 +153,11 @@ fn prepares_v5_turin_collateral_from_signed_field_layout() {
         unreachable!()
     };
     let vcek = vcek_path.unwrap();
-    assert!(vcek.starts_with("/vcek/v1/Turin/1111111111111111?"));
-    assert!(vcek.contains("fmcSPL=1"));
+    let chip = hex::encode(&snp.report[0x1a0..0x1a8]);
+    assert_eq!(
+        vcek,
+        format!("/vcek/v1/Turin/{chip}?fmcSPL=1&blSPL=3&teeSPL=3&snpSPL=8&ucodeSPL=118")
+    );
     assert_eq!(chain_path.as_deref(), Some("/vcek/v1/Turin/cert_chain"));
     assert_eq!(crl_path, "/vcek/v1/Turin/crl");
     // Each signed TCB must meet every component floor independently.

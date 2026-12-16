@@ -8,7 +8,7 @@ import type {
 import { AMD_KDS_API_URL } from '../utils/consts';
 import type { VerificationFailure } from '../utils/errors';
 import { VerificationError, wrapVerificationError } from '../utils/errors';
-import bytes from '../wasm/snp-tdx-verifier.wasm';
+import bytes from '../../../go/internal/dstack/snp-tdx-verifier.wasm';
 import { verifyDstackDeployment, verifyTdxQuote } from './dstack-attestation';
 
 type Prepared =

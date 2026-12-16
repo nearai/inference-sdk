@@ -55,7 +55,6 @@ pub use provenance::{
 };
 pub use quote::{verify_tdx_quote, DefaultTdxQuoteVerifier, DEFAULT_INTEL_PCCS_URL};
 pub use response::{verify_gateway_response, verify_model_response};
-pub use stogas_sev_snp::TcbVersion as SnpTcbVersion;
 pub use types::*;
 
 mod e2ee;
