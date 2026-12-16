@@ -61,9 +61,11 @@ export async function verifyModelAttestation(
       ? localQuoteVerifier(collateral.composeManager)
       : null;
     params = {
-      ...params,
+      attestation: params.attestation,
+      clientBinding: params.clientBinding,
+      policy: params.policy,
       verifiers: {
-        ...verifiers,
+        deployment: verifiers?.deployment?.bind(verifiers),
         tdxQuote: localQuoteVerifier(collateral.cpu),
         gpuEvidence: localGpuVerifier(collateral.gpu),
       },

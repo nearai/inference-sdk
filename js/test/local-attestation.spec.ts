@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Buffer } from 'node:buffer';
-import { localQuoteVerifier } from '../src/utils/intel';
+import * as intel from '../src/utils/intel';
 import {
   verifyGatewayAttestation,
   verifyModelAttestation,
   type CpuCollateral,
 } from '../src';
-import { createModelAttestation, nonce } from './fixtures';
+import { createModelAttestation, createModelQuote, nonce } from './fixtures';
 
 const fixture = join(__dirname, '../../go/internal/dcap/testdata');
 const quote = readFileSync(join(fixture, 'tdx_quote')).toString('hex');
@@ -65,10 +65,10 @@ test('verifies the signed TDX fixture at issuance and rejects expired collateral
         .replaceAll('%2B', '+');
     }
   }
-  await expect(localQuoteVerifier(form)(quote)).resolves.toMatchObject({
+  await expect(intel.localQuoteVerifier(form)(quote)).resolves.toMatchObject({
     tcbStatus: 'UpToDate',
   });
-  const verify = localQuoteVerifier(cpu);
+  const verify = intel.localQuoteVerifier(cpu);
   await expect(verify(quote)).resolves.toMatchObject({
     tcbStatus: 'UpToDate',
     debugEnabled: false,
@@ -89,7 +89,7 @@ test('rejects conflicting or mismatched collateral without fetching', async () =
       attestation: createModelAttestation(),
       clientBinding: { nonce },
       collateral: { cpu },
-      verifiers: { tdxQuote: localQuoteVerifier(cpu) },
+      verifiers: { tdxQuote: intel.localQuoteVerifier(cpu) },
     }),
   ).rejects.toMatchObject({ failure: { code: 'input.invalid' } });
   await expect(
@@ -100,6 +100,34 @@ test('rejects conflicting or mismatched collateral without fetching', async () =
     }),
   ).rejects.toMatchObject({ failure: { code: 'input.invalid' } });
   expect(http).not.toHaveBeenCalled();
+});
+
+test('collateral preserves prototype deployment checks and policy getters', async () => {
+  jest
+    .spyOn(intel, 'localQuoteVerifier')
+    .mockReturnValue(async () => createModelQuote());
+  class Verifiers {
+    deployment() {
+      throw new Error('deployment rejected');
+    }
+  }
+  class Params {
+    attestation = createModelAttestation();
+    clientBinding = { nonce };
+    collateral = { cpu };
+    get policy() {
+      return { gpuEvidence: 'required' as const };
+    }
+  }
+  const params = new Params();
+  await expect(verifyModelAttestation(params)).rejects.toMatchObject({
+    failure: { code: 'policy.gpu_evidence_required' },
+  });
+  await expect(
+    verifyModelAttestation({ ...params, verifiers: new Verifiers() }),
+  ).rejects.toMatchObject({
+    failure: { code: 'provenance.verification_failed' },
+  });
 });
 
 test('local Gateway checks the PCK TCB before verifying the quote', async () => {
