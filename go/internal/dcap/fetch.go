@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/nearai/inference-sdk/go/internal/httpretry"
 )
 
 // GetCollateral fetches collateral from a PCCS server for a given quote.
 func GetCollateral(ctx context.Context, pccsURL string, rawQuote []byte) (*QuoteCollateralV3, error) {
-	ctx, cancel := context.WithTimeout(ctx, httpTimeout)
+	ctx, cancel := context.WithTimeout(ctx, httpretry.VerificationTimeout)
 	defer cancel()
 	if pccsURL == "" {
 		return nil, fmt.Errorf("dcap: empty PCCS URL input")
@@ -24,7 +26,6 @@ func GetCollateral(ctx context.Context, pccsURL string, rawQuote []byte) (*Quote
 	}
 
 	client := &http.Client{
-		Timeout:       httpTimeout,
 		Transport:     contextTransport{ctx},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -77,7 +78,9 @@ func GetCollateralForFMSPC(pccsURL, fmspc, ca string, isSGX bool) (*QuoteCollate
 		return nil, fmt.Errorf("dcap: empty CA input")
 	}
 
-	client := &http.Client{Timeout: httpTimeout}
+	ctx, cancel := context.WithTimeout(context.Background(), httpretry.VerificationTimeout)
+	defer cancel()
+	client := &http.Client{Transport: contextTransport{ctx}}
 	return getCollateralForFMSPCImpl(client, pccsURL, fmspc, ca, isSGX)
 }
 
@@ -103,9 +106,9 @@ func GetCollateralAndVerify(rawQuote []byte, pccsURL string) (*VerifiedReport, e
 	return Verify(rawQuote, coll, nowSecs)
 }
 
-// Context is installed on every collateral request, including concurrent fetches.
+// Every collateral GET and retry shares the quote deadline.
 type contextTransport struct{ ctx context.Context }
 
 func (t contextTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	return http.DefaultTransport.RoundTrip(r.Clone(t.ctx))
+	return httpretry.Verification(t.ctx, func() (*http.Response, error) { return http.DefaultTransport.RoundTrip(r.Clone(t.ctx)) })
 }

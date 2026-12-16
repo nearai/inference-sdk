@@ -67,6 +67,7 @@ describe('Intel quote verifier configuration', () => {
     expect(getCollateral).toHaveBeenCalledWith(
       'https://api.trustedservices.intel.com',
       expect.any(Uint8Array),
+      { timeoutMs: 30000 },
     );
     expect(quote).toEqual(createModelQuote());
   });
@@ -80,6 +81,7 @@ describe('Intel quote verifier configuration', () => {
     expect(getCollateral).toHaveBeenCalledWith(
       'https://app.example.com/api/attestation/intel',
       expect.any(Uint8Array),
+      { timeoutMs: 30000 },
     );
     expect(verify).toHaveBeenCalledWith(
       expect.any(Uint8Array),

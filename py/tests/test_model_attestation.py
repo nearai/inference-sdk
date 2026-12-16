@@ -77,6 +77,45 @@ def nras_verifier() -> GpuEvidenceVerifier:
     )
 
 
+@pytest.mark.parametrize(
+    ('status', 'after', 'attempts'),
+    [(408, '0', 3), (429, '0', 3), (503, '0', 3), (409, '0', 1), (429, '30', 1)],
+)
+async def test_nras_retry_budget(
+    monkeypatch: pytest.MonkeyPatch, status: int, after: str, attempts: int
+) -> None:
+    payload = json.dumps({'nonce': NONCE})
+    calls = []
+
+    async def send(url: str, **kwargs: object) -> FetchResponse:
+        calls.append((kwargs['method'], kwargs['data']))
+        return FetchResponse(status=status, body=b'', headers={'retry-after': after})
+
+    monkeypatch.setattr(nvidia, 'fetch', send)
+    with pytest.raises(VerificationError) as caught:
+        await create_gpu_evidence_verifier()(payload)
+    assert caught.value.failure.details == {'reason': 'http_status', 'status': status}
+    assert calls == [('POST', payload)] * attempts
+
+
+async def test_jwks_retry_does_not_resubmit_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = []
+    token = nras_jwt({})
+
+    async def send(url: str, **kwargs: object) -> FetchResponse:
+        calls.append(kwargs.get('method', 'GET'))
+        if calls == ['POST', 'GET']:
+            raise ConnectionResetError()
+        body = [['JWT', token]] if calls[-1] == 'POST' else {'keys': [NRAS_TEST_JWK]}
+        return FetchResponse(status=200, body=json.dumps(body).encode())
+
+    monkeypatch.setattr(nvidia, 'fetch', send)
+    await create_gpu_evidence_verifier()(json.dumps({'nonce': NONCE}))
+    assert calls == ['POST', 'GET', 'GET']
+
+
 async def test_nras_factories_route_evidence_and_jwks_independently(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

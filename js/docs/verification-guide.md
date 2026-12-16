@@ -261,6 +261,16 @@ Intel and NVIDIA directly. The built-in verifiers use these defaults:
 | NRAS evidence | `https://cloud.near.ai/api/proxy/nras/v3/attest/gpu` | `https://nras.attestation.nvidia.com/v3/attest/gpu` |
 | NVIDIA signing keys | `https://nras.attestation.nvidia.com/.well-known/jwks.json` | `https://nras.attestation.nvidia.com/.well-known/jwks.json` |
 
+The built-in verifiers allow 30 seconds to fetch Intel collateral for one quote
+and 30 seconds each for the NVIDIA verdict and signing keys. These limits
+include retries and waits. DCAP handles individual Intel requests internally.
+
+Each NVIDIA lookup can retry twice on transient connection errors, HTTP 408,
+429 or 5xx. The SDK honors `Retry-After` when provided and otherwise backs
+off for up to 500 ms and 1 second with jitter. If the delay would exhaust the
+remaining time, the lookup fails immediately. Local verification failures
+never trigger a retry.
+
 To use your own services, pass verifier callbacks with custom URLs:
 
 ```ts

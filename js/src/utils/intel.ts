@@ -6,6 +6,7 @@ import {
   type VerifiedReport,
   verify,
 } from '@phala/dcap-qvl';
+import { VERIFICATION_TIMEOUT_MS } from '../core/retry';
 import type {
   CreateTdxQuoteVerifierParams,
   TdxQuoteVerifier,
@@ -58,7 +59,9 @@ export async function verifyDcapQuote(
 
   let collateral: Collateral;
   try {
-    collateral = await getCollateral(pccsUrl, quoteBytes);
+    collateral = await getCollateral(pccsUrl, quoteBytes, {
+      timeoutMs: VERIFICATION_TIMEOUT_MS,
+    });
   } catch (cause) {
     throw new VerificationError(
       {

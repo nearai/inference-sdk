@@ -19,6 +19,10 @@ function responseDelay(response: Response): number | undefined {
       !(status >= 500 && status < 600))
   )
     return;
+  return retryAfter(headers);
+}
+
+function retryAfter(headers: Headers): number | undefined {
   const ms = headers.get('retry-after-ms')?.trim();
   const raw = headers.get('retry-after')?.trim();
   let delay = ms ? Number(ms) : NaN;
@@ -28,6 +32,52 @@ function responseDelay(response: Response): number | undefined {
   }
   if (delay > 120_000) return;
   return delay >= 0 ? delay : BACKOFF;
+}
+
+function backoff(attempt: number): number {
+  return 500 * 2 ** Math.min(attempt, 4) * (1 - Math.random() / 4);
+}
+
+export const VERIFICATION_TIMEOUT_MS = 30_000;
+
+export async function fetchVerification(
+  url: string,
+  signal: AbortSignal,
+  body?: string,
+): Promise<Response> {
+  const deadline = performance.now() + VERIFICATION_TIMEOUT_MS;
+  const init: RequestInit =
+    body === undefined
+      ? { signal }
+      : {
+          signal,
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body,
+        };
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    let delay: number;
+    try {
+      const response = await fetch(url, init);
+      const { status } = response;
+      if (
+        attempt === 2 ||
+        !(status === 408 || status === 429 || (status >= 500 && status < 600))
+      )
+        return response;
+      const after = retryAfter(response.headers);
+      if (after === undefined) return response;
+      delay = after === BACKOFF ? backoff(attempt) : after;
+      if (performance.now() + delay >= deadline) return response;
+      void response.body?.cancel().catch(() => undefined);
+    } catch (cause) {
+      if (attempt === 2 || !isNetworkFailure(cause)) throw cause;
+      delay = backoff(attempt);
+      if (performance.now() + delay >= deadline) throw cause;
+    }
+    await wait(delay, signal);
+  }
 }
 
 const sendDelays = new WeakMap<object, number>();
@@ -219,11 +269,6 @@ export async function retryInference<T extends { response: Response }>(
       delay = failureDelay(error);
       if (delay === undefined || attempt === maxRetries) throw error;
     }
-    await wait(
-      delay === BACKOFF
-        ? 500 * 2 ** Math.min(attempt, 4) * (1 - Math.random() / 4)
-        : delay,
-      signal,
-    );
+    await wait(delay === BACKOFF ? backoff(attempt) : delay, signal);
   }
 }

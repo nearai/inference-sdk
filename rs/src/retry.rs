@@ -18,29 +18,7 @@ pub(crate) struct Attempt {
 
 impl Attempt {
     pub fn transport(&mut self, error: reqwest::Error, resource: ApiResource) -> ApiError {
-        let mut source = error.source();
-        let mut transient = error.is_timeout();
-        while let Some(cause) = source {
-            if let Some(io) = cause.downcast_ref::<io::Error>() {
-                transient |= matches!(
-                    io.kind(),
-                    io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::ConnectionRefused
-                        | io::ErrorKind::ConnectionAborted
-                        | io::ErrorKind::BrokenPipe
-                        | io::ErrorKind::UnexpectedEof
-                        | io::ErrorKind::NotConnected
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::NetworkUnreachable
-                        | io::ErrorKind::HostUnreachable
-                );
-            }
-            if let Some(http) = cause.downcast_ref::<hyper::Error>() {
-                transient |= http.is_incomplete_message() || http.is_closed();
-            }
-            source = cause.source();
-        }
-        if transient {
+        if transient(&error) {
             self.delay = Some(RetryDelay::Backoff);
         }
         ApiError::Transport {
@@ -50,48 +28,120 @@ impl Attempt {
     }
 
     pub fn status(&mut self, status: StatusCode, headers: &HeaderMap) {
-        let header = |key: &str| headers.get(key).and_then(|v| v.to_str().ok());
-        let hint = header("x-should-retry");
+        let hint = headers.get("x-should-retry").and_then(|v| v.to_str().ok());
         if status.as_u16() < 300
             || hint == Some("false")
             || (hint != Some("true") && !matches!(status.as_u16(), 408 | 409 | 429 | 500..=599))
         {
             return;
         }
-        let seconds = header("retry-after-ms")
-            .and_then(|v| v.parse::<f64>().ok())
-            .filter(|v| *v >= 0.0)
-            .map(|v| v / 1000.0)
-            .or_else(|| {
-                let raw = header("retry-after")?;
-                if let Ok(value) = raw.parse::<f64>() {
-                    return (value >= 0.0).then_some(value);
-                }
-                let date = httpdate::parse_http_date(raw).ok()?;
-                Some(
-                    date.duration_since(SystemTime::now())
-                        .unwrap_or_default()
-                        .as_secs_f64(),
-                )
-            });
-        self.delay = match seconds {
-            Some(s) if s > 120.0 => None,
-            Some(s) => Some(RetryDelay::After(Duration::from_secs_f64(s))),
-            None => Some(RetryDelay::Backoff),
-        };
+        self.delay = retry_after(headers);
+    }
+}
+
+fn transient(error: &reqwest::Error) -> bool {
+    let mut source = error.source();
+    let mut transient = error.is_timeout();
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<io::Error>() {
+            transient |= matches!(
+                io.kind(),
+                io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionRefused
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::NotConnected
+                    | io::ErrorKind::TimedOut
+                    | io::ErrorKind::NetworkUnreachable
+                    | io::ErrorKind::HostUnreachable
+            );
+        }
+        if let Some(http) = cause.downcast_ref::<hyper::Error>() {
+            transient |= http.is_incomplete_message() || http.is_closed();
+        }
+        source = cause.source();
+    }
+    transient
+}
+
+fn retry_after(headers: &HeaderMap) -> Option<RetryDelay> {
+    let header = |key: &str| headers.get(key).and_then(|v| v.to_str().ok());
+    let seconds = header("retry-after-ms")
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| *v >= 0.0)
+        .map(|v| v / 1000.0)
+        .or_else(|| {
+            let raw = header("retry-after")?;
+            if let Ok(value) = raw.parse::<f64>() {
+                return (value >= 0.0).then_some(value);
+            }
+            let date = httpdate::parse_http_date(raw).ok()?;
+            Some(
+                date.duration_since(SystemTime::now())
+                    .unwrap_or_default()
+                    .as_secs_f64(),
+            )
+        });
+    match seconds {
+        Some(s) if s > 120.0 => None,
+        Some(s) => Some(RetryDelay::After(Duration::from_secs_f64(s))),
+        None => Some(RetryDelay::Backoff),
     }
 }
 
 impl RetryDelay {
-    pub async fn sleep(self, index: u32) {
-        let delay = match self {
+    fn duration(self, index: u32) -> Duration {
+        match self {
             Self::After(delay) => delay,
             Self::Backoff => Duration::from_secs_f64(
                 0.5 * f64::from(1u32 << index.min(4)) * (1.0 - rand::random::<f64>() / 4.0),
             ),
-        };
-        tokio::time::sleep(delay).await;
+        }
     }
+
+    pub async fn sleep(self, index: u32) {
+        tokio::time::sleep(self.duration(index)).await;
+    }
+}
+
+pub(crate) const VERIFICATION_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub(crate) async fn fetch_verification(
+    request: impl Fn() -> reqwest::RequestBuilder,
+) -> Result<(StatusCode, bytes::Bytes), ()> {
+    use tokio::time::{timeout_at, Instant};
+    let deadline = Instant::now() + VERIFICATION_TIMEOUT;
+    timeout_at(deadline, async {
+        for attempt in 0..=2 {
+            let result = request().send().await;
+            let delay = match &result {
+                Ok(response) if matches!(response.status().as_u16(), 408 | 429 | 500..=599) => {
+                    retry_after(response.headers())
+                }
+                Err(error) if transient(error) => Some(RetryDelay::Backoff),
+                _ => None,
+            };
+            if let Some(wait) = delay.map(|d| d.duration(attempt)) {
+                if attempt < 2 && Instant::now() + wait < deadline {
+                    drop(result);
+                    tokio::time::sleep(wait).await;
+                    continue;
+                }
+            }
+            let response = result.map_err(|_| ())?;
+            let status = response.status();
+            let body = if status.is_success() {
+                response.bytes().await.map_err(|_| ())?
+            } else {
+                bytes::Bytes::new()
+            };
+            return Ok((status, body));
+        }
+        unreachable!()
+    })
+    .await
+    .map_err(|_| ())?
 }
 
 #[cfg(test)]

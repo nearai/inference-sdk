@@ -6,6 +6,7 @@ import {
   decodeNvidiaJwks,
   decodeNvidiaPayloadNonce,
 } from '../boundaries/nvidia';
+import { fetchVerification, VERIFICATION_TIMEOUT_MS } from '../core/retry';
 import type {
   CreateGpuEvidenceVerifierParams,
   GpuEvidenceVerifier,
@@ -62,10 +63,15 @@ async function nvidiaNrasVerifier({
   nrasUrl,
   jwksUrl,
 }: NvidiaNrasVerifierParams): Promise<void> {
-  const [token, jwks] = await Promise.all([
-    fetchNrasToken(nvidiaPayload, nrasUrl),
-    fetchNvidiaJwks(jwksUrl),
+  const pending = new AbortController();
+  const signal = AbortSignal.any([
+    pending.signal,
+    AbortSignal.timeout(VERIFICATION_TIMEOUT_MS),
   ]);
+  const [token, jwks] = await Promise.all([
+    fetchNrasToken(nvidiaPayload, nrasUrl, signal),
+    fetchNvidiaJwks(jwksUrl, signal),
+  ]).finally(() => pending.abort());
   let payload: unknown;
   try {
     const verified = await jwtVerify(
@@ -122,8 +128,9 @@ async function nvidiaNrasVerifier({
 async function fetchNrasToken(
   nvidiaPayload: string,
   nrasUrl: string,
+  signal: AbortSignal,
 ): Promise<string> {
-  const response = await fetchNras(nvidiaPayload, nrasUrl);
+  const response = await fetchNras(nvidiaPayload, nrasUrl, signal);
   if (!response.ok) {
     throw new VerificationError({
       code: 'gpu.nras_request_failed',
@@ -135,10 +142,13 @@ async function fetchNrasToken(
   return decodeNrasOverallAttestationJwt(raw);
 }
 
-async function fetchNvidiaJwks(jwksUrl: string): Promise<NvidiaJwksResolver> {
+async function fetchNvidiaJwks(
+  jwksUrl: string,
+  signal: AbortSignal,
+): Promise<NvidiaJwksResolver> {
   let response: Response;
   try {
-    response = await fetch(jwksUrl);
+    response = await fetchVerification(jwksUrl, signal);
   } catch (cause) {
     throw new VerificationError(
       {
@@ -186,15 +196,10 @@ function jwtFailure(
 async function fetchNras(
   nvidiaPayload: string,
   nrasUrl: string,
+  signal: AbortSignal,
 ): Promise<Response> {
   try {
-    return await fetch(nrasUrl, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-      },
-      body: nvidiaPayload,
-    });
+    return await fetchVerification(nrasUrl, signal, nvidiaPayload);
   } catch (cause) {
     throw new VerificationError(
       {

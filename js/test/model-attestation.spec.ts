@@ -545,6 +545,47 @@ describe('model attestation verification', () => {
     });
   });
 
+  test.each([
+    [408, 0, 3],
+    [429, 0, 3],
+    [503, 0, 3],
+    [409, 0, 1],
+    [429, 30, 1],
+  ])(
+    'NRAS status %i with Retry-After %i sends %i attempts',
+    async (status, after, attempts) => {
+      const payload = JSON.stringify({ nonce });
+      const bodies: unknown[] = [];
+      jest.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
+        if (init?.method !== 'POST') return Response.json(NRAS_JWKS);
+        bodies.push(init.body);
+        return new Response(null, {
+          status,
+          headers: { 'Retry-After': String(after) },
+        });
+      });
+      await expect(createGpuEvidenceVerifier()(payload)).rejects.toMatchObject({
+        failure: { code: 'gpu.nras_request_failed', details: { status } },
+      });
+      expect(bodies).toEqual(Array(attempts).fill(payload));
+    },
+  );
+
+  test('retries a transient JWKS failure without resubmitting evidence', async () => {
+    const token = createNrasJwt(nrasClaims());
+    let gets = 0;
+    const send = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (_, init) => {
+        if (init?.method === 'POST') return Response.json([['JWT', token]]);
+        if (++gets === 1) throw new TypeError('fetch failed');
+        return Response.json(NRAS_JWKS);
+      });
+    await createGpuEvidenceVerifier()(JSON.stringify({ nonce }));
+    expect(gets).toBe(2);
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
   test('fetches NRAS evidence and JWKS concurrently before verifying the GPU', async () => {
     const nras = createDeferred<Response>();
     const jwks = createDeferred<Response>();
@@ -567,6 +608,7 @@ describe('model attestation verification', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(fetch).toHaveBeenCalledWith(
       'https://nras.attestation.nvidia.com/.well-known/jwks.json',
+      { signal: expect.any(AbortSignal) },
     );
     expect(fetch).toHaveBeenCalledWith(
       'https://nras.attestation.nvidia.com/v3/attest/gpu',
@@ -604,6 +646,7 @@ describe('model attestation verification', () => {
 
       expect(result.gpuEvidence).toBe('verified');
       expect(globalThis.fetch).toHaveBeenCalledWith(params.nrasUrl, {
+        signal: expect.any(AbortSignal),
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: nvidiaPayload,
@@ -611,6 +654,7 @@ describe('model attestation verification', () => {
       expect(globalThis.fetch).toHaveBeenCalledWith(
         params.jwksUrl ??
           'https://nras.attestation.nvidia.com/.well-known/jwks.json',
+        { signal: expect.any(AbortSignal) },
       );
     },
   );

@@ -1,4 +1,5 @@
 use crate::errors::VerificationError;
+use crate::retry::fetch_verification;
 use crate::types::GpuEvidenceVerifier;
 use crate::util::{require_hex_length, NONCE_BYTES};
 use async_trait::async_trait;
@@ -79,19 +80,18 @@ impl GpuEvidenceVerifier for NrasGpuEvidenceVerifier {
                 reason: "expected a 32-byte hexadecimal nonce".to_owned(),
             }
         })?;
-        let response = self
-            .client
-            .post(&self.url)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(nvidia_payload.to_owned())
-            .send()
-            .await
-            .map_err(|_| VerificationError::NrasRequestFailed {
-                reason: "transport",
-                status: None,
-                retryable: true,
-            })?;
-        let status = response.status();
+        let (status, body) = fetch_verification(|| {
+            self.client
+                .post(&self.url)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(nvidia_payload.to_owned())
+        })
+        .await
+        .map_err(|_| VerificationError::NrasRequestFailed {
+            reason: "transport",
+            status: None,
+            retryable: true,
+        })?;
         if !status.is_success() {
             return Err(VerificationError::NrasRequestFailed {
                 reason: "http_status",
@@ -105,21 +105,17 @@ impl GpuEvidenceVerifier for NrasGpuEvidenceVerifier {
         // invalid JSON document and an invalid NRAS envelope remain distinct
         // public failures.
         let raw: Value =
-            response
-                .json()
-                .await
-                .map_err(|_| VerificationError::NrasResponseInvalid {
-                    reason: "invalid_json",
-                })?;
+            serde_json::from_slice(&body).map_err(|_| VerificationError::NrasResponseInvalid {
+                reason: "invalid_json",
+            })?;
         let jwt = decode_nras_overall_attestation_jwt(raw)?;
-        let response = self.client.get(&self.jwks_url).send().await.map_err(|_| {
-            VerificationError::NvidiaJwksRequestFailed {
+        let (status, body) = fetch_verification(|| self.client.get(&self.jwks_url))
+            .await
+            .map_err(|_| VerificationError::NvidiaJwksRequestFailed {
                 reason: "transport",
                 status: None,
                 retryable: true,
-            }
-        })?;
-        let status = response.status();
+            })?;
         if !status.is_success() {
             return Err(VerificationError::NvidiaJwksRequestFailed {
                 reason: "http_status",
@@ -129,10 +125,8 @@ impl GpuEvidenceVerifier for NrasGpuEvidenceVerifier {
                     || status.is_server_error(),
             });
         }
-        let jwks: JwkSet = response
-            .json()
-            .await
-            .map_err(|_| invalid_nras_response("invalid_jwks"))?;
+        let jwks: JwkSet =
+            serde_json::from_slice(&body).map_err(|_| invalid_nras_response("invalid_jwks"))?;
         verify_nras_jwt(&jwt, &jwks, &nonce)
     }
 }
@@ -397,6 +391,58 @@ mod tests {
             NrasGpuEvidenceVerifier::new("https://proxy.example/attest").jwks_url,
             verifier.jwks_url
         );
+    }
+
+    #[tokio::test]
+    async fn limits_replays_of_the_original_nras_payload() {
+        let payload = json!({"nonce": "11".repeat(32)}).to_string();
+        for (status, after, attempts) in [
+            (408, "0", 3),
+            (429, "0", 3),
+            (503, "0", 3),
+            (409, "0", 1),
+            (429, "30", 1),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(body_string(&payload))
+                .respond_with(ResponseTemplate::new(status).insert_header("Retry-After", after))
+                .expect(attempts)
+                .mount(&server)
+                .await;
+            let verifier = NrasGpuEvidenceVerifier::new(server.uri());
+            assert!(matches!(
+                verifier.verify(&payload).await,
+                Err(VerificationError::NrasRequestFailed { status: Some(s), .. }) if s == status
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn retries_jwks_without_resubmitting_evidence() {
+        let server = MockServer::start().await;
+        let jwt = sign_claims(&claims(), "test-nras");
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([["JWT", jwt]])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(test_jwks()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        NrasGpuEvidenceVerifier::new(server.uri())
+            .with_jwks_url(server.uri())
+            .verify(&json!({"nonce": "11".repeat(32)}).to_string())
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

@@ -10,7 +10,8 @@ import (
 	"math"
 	"math/big"
 	"net/http"
-	"time"
+
+	"github.com/nearai/inference-sdk/go/internal/httpretry"
 
 	jwt "github.com/golang-jwt/jwt/v5"
 )
@@ -35,7 +36,7 @@ func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
 	}
 	client := o.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: time.Minute}
+		client = &http.Client{}
 	}
 	clone := *client
 	clone.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -51,12 +52,16 @@ func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
 			return e
 		}
 		fetch := func(method, target string, body []byte) ([]byte, error) {
-			req, e := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
-			if e != nil {
-				return nil, e
-			}
-			req.Header.Set("Content-Type", "application/json")
-			res, e := client.Do(req)
+			ctx, cancel := context.WithTimeout(ctx, httpretry.VerificationTimeout)
+			defer cancel()
+			res, e := httpretry.Verification(ctx, func() (*http.Response, error) {
+				req, e := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
+				if e != nil {
+					return nil, e
+				}
+				req.Header.Set("Content-Type", "application/json")
+				return client.Do(req)
+			})
 			if e != nil {
 				return nil, &Error{Code: "gpu.nras_request_failed", Retryable: true, Cause: e}
 			}

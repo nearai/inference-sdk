@@ -10,10 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 )
-
-const httpTimeout = 180 * time.Second
 
 // pcsEndpoints constructs PCCS/PCS API URLs.
 type pcsEndpoints struct {

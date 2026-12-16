@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import cast
 
 from dcap_qvl import Quote, get_collateral, verify
 
+from ..core.retry import VERIFICATION_TIMEOUT
 from ..types.attestation_common import SUPPORTED_TCB_STATUSES, TcbStatus
 from ..types.verification import TdxQuoteVerificationResult, TdxQuoteVerifier
 from .common import hex_to_bytes
@@ -49,7 +51,8 @@ async def verify_dcap_quote(
         ) from error
 
     try:
-        collateral = await get_collateral(pccs_url, quote_bytes)
+        async with asyncio.timeout(VERIFICATION_TIMEOUT):
+            collateral = await get_collateral(pccs_url, quote_bytes)
     except Exception as error:
         raise verification_failure(
             'quote.collateral_unavailable', retryable=True, cause=error

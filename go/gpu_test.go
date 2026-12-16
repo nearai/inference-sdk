@@ -72,6 +72,7 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 					t.Errorf("request path = %s, want %s", r.URL.Path, expectedPath)
 				}
 				if (variant == "verdict timeout" && r.Method == "POST") || (variant == "jwks timeout" && r.Method == "GET") {
+					w.Header().Set("Retry-After", "0")
 					w.WriteHeader(http.StatusRequestTimeout)
 					return
 				}
@@ -159,5 +160,54 @@ func TestGPUServiceURLs(t *testing.T) {
 				t.Fatalf("requests = %v, want %v", requests, expected)
 			}
 		})
+	}
+}
+
+func TestJWKSRetryDoesNotResubmitEvidence(t *testing.T) {
+	var calls []string
+	client := &http.Client{Transport: gpuTestTransport(func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.Method)
+		body := `[["JWT","invalid-test-token"]]`
+		if r.Method == http.MethodGet {
+			if len(calls) == 2 {
+				return nil, io.EOF
+			}
+			body = `{"keys":[]}`
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	verify := CreateGPUEvidenceVerifier(GPUVerifierOptions{HTTPClient: client})
+	err := verify(t.Context(), `{"nonce":"`+strings.Repeat("11", 32)+`"}`)
+	requireCode(t, err, "gpu.jwt_verification_failed")
+	if !slices.Equal(calls, []string{"POST", "GET", "GET"}) {
+		t.Fatalf("requests = %v", calls)
+	}
+}
+
+func TestGPURetryBudget(t *testing.T) {
+	payload := `{"nonce":"` + strings.Repeat("11", 32) + `"}`
+	for _, tc := range []struct {
+		status   int
+		after    string
+		attempts int
+	}{
+		{408, "0", 3}, {429, "0", 3}, {503, "0", 3}, {409, "0", 1}, {429, "30", 1},
+	} {
+		calls := 0
+		client := &http.Client{Transport: gpuTestTransport(func(r *http.Request) (*http.Response, error) {
+			calls++
+			body, err := io.ReadAll(r.Body)
+			r.Body.Close()
+			if err != nil || r.Method != "POST" || string(body) != payload {
+				t.Fatal("NRAS payload changed")
+			}
+			return &http.Response{StatusCode: tc.status, Header: http.Header{"Retry-After": {tc.after}}, Body: http.NoBody}, nil
+		})}
+		verify := CreateGPUEvidenceVerifier(GPUVerifierOptions{HTTPClient: client})
+		err := verify(context.Background(), payload)
+		var sdk *Error
+		if !errors.As(err, &sdk) || sdk.Details["status"] != tc.status || calls != tc.attempts {
+			t.Fatalf("%+v: got %d requests and %v", tc, calls, err)
+		}
 	}
 }

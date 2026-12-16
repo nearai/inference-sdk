@@ -3,14 +3,10 @@ package nearai
 import (
 	"context"
 	"errors"
-	"io"
-	"math"
-	"math/rand/v2"
-	"net"
 	"net/http"
-	"strconv"
-	"syscall"
 	"time"
+
+	"github.com/nearai/inference-sdk/go/internal/httpretry"
 )
 
 type retryCountKey struct{}
@@ -29,19 +25,13 @@ func classifySendError(err error) error {
 	if err == nil || errors.As(err, &sdk) {
 		return err
 	}
-	var n net.Error
-	var dns *net.DNSError
-	if (errors.As(err, &n) && n.Timeout()) || errors.As(err, &dns) ||
-		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
-		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ENETUNREACH) ||
-		errors.Is(err, syscall.EHOSTUNREACH) {
+	if httpretry.Transient(err) {
 		return transientSendError{err}
 	}
 	return err
 }
 
-const retryBackoff time.Duration = -1
+const retryBackoff = httpretry.Backoff
 
 type retryWait time.Duration
 
@@ -62,34 +52,7 @@ func responseRetryDelay(r *http.Response) (time.Duration, bool) {
 	if hint == "false" || (hint != "true" && status != 408 && status != 409 && status != 429 && (status < 500 || status >= 600)) {
 		return 0, false
 	}
-	for _, name := range []string{"retry-after-ms", "retry-after"} {
-		raw := r.Header.Get(name)
-		if raw == "" {
-			continue
-		}
-		value, err := strconv.ParseFloat(raw, 64)
-		if err != nil && !errors.Is(err, strconv.ErrRange) {
-			if name == "retry-after" {
-				if when, err := http.ParseTime(raw); err == nil {
-					d := max(0, time.Until(when))
-					return d, d <= 2*time.Minute
-				}
-			}
-			continue
-		}
-		if math.IsNaN(value) || value < 0 {
-			continue
-		}
-		unit := time.Second
-		if name == "retry-after-ms" {
-			unit = time.Millisecond
-		}
-		if value > float64(2*time.Minute/unit) {
-			return 0, false
-		}
-		return time.Duration(value * float64(unit)), true
-	}
-	return retryBackoff, true
+	return httpretry.RetryAfter(r)
 }
 
 func (c *inferenceClient) retryCount(ctx context.Context) int {
@@ -131,7 +94,7 @@ func (c *inferenceClient) retryInference(ctx context.Context, send func() (*http
 			response.Body.Close()
 		}
 		if delay == retryBackoff {
-			delay = time.Duration(math.Ldexp(float64(500*time.Millisecond), min(attempt, 4)) * (1 - 0.25*rand.Float64()))
+			delay = httpretry.Delay(attempt)
 		}
 		timer := time.NewTimer(delay)
 		select {

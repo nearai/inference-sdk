@@ -8,6 +8,7 @@ import aiohttp
 import jwt
 from pydantic import ValidationError
 
+from ..core.retry import fetch_verification
 from ..schemas import (
     NvidiaPayloadNonceSchema,
     _NrasOverallAttestationJwtClaimsSchema,
@@ -73,11 +74,13 @@ async def verify_nvidia_nras(
     """
 
     try:
-        response = await fetch(
-            nras_url,
-            method='POST',
-            data=nvidia_payload,
-            headers={'content-type': 'application/json'},
+        response = await fetch_verification(
+            lambda: fetch(
+                nras_url,
+                method='POST',
+                data=nvidia_payload,
+                headers={'content-type': 'application/json'},
+            )
         )
     except (aiohttp.ClientError, TimeoutError, OSError) as error:
         raise verification_failure(
@@ -123,7 +126,7 @@ def _decode_nras_overall_attestation_jwt(value: object) -> str:
 
 async def _fetch_nvidia_jwks(jwks_url: str) -> jwt.PyJWKSet:
     try:
-        response = await fetch(jwks_url)
+        response = await fetch_verification(lambda: fetch(jwks_url))
     except (aiohttp.ClientError, TimeoutError, OSError) as error:
         raise verification_failure(
             'gpu.jwks_request_failed',

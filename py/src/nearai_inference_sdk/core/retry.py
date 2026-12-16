@@ -1,15 +1,17 @@
-"""Retry buffered inference sends before a successful response is consumed."""
+"""Retry online verification lookups and buffered inference sends."""
 
 import asyncio
 import random
 import ssl
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from email.utils import parsedate_to_datetime
 from time import time
 
+import aiohttp
 import httpx
 
 from ..utils.errors import ApiError, VerificationError, api_failure
+from ..utils.fetch import FetchResponse
 
 BACKOFF = -1.0
 
@@ -31,8 +33,12 @@ def response_delay(response: httpx.Response) -> float | None:
         )
     ):
         return None
+    return _retry_after(response.headers)
+
+
+def _retry_after(headers: Mapping[str, str]) -> float | None:
     for name, scale in [('retry-after-ms', 0.001), ('retry-after', 1)]:
-        raw = response.headers.get(name)
+        raw = headers.get(name)
         if raw is None:
             continue
         try:
@@ -49,6 +55,48 @@ def response_delay(response: httpx.Response) -> float | None:
         if delay >= 0:
             return delay
     return BACKOFF
+
+
+def _backoff(attempt: int) -> float:
+    return 0.5 * 2 ** min(attempt, 4) * (1 - random.random() / 4)
+
+
+VERIFICATION_TIMEOUT = 30
+
+
+async def fetch_verification(
+    send: Callable[[], Awaitable[FetchResponse]],
+) -> FetchResponse:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + VERIFICATION_TIMEOUT
+    async with asyncio.timeout_at(deadline):
+        for attempt in range(3):
+            try:
+                response = await send()
+            except (
+                aiohttp.ClientSSLError,
+                aiohttp.ServerFingerprintMismatch,
+                ssl.SSLError,
+            ):
+                raise
+            except (aiohttp.ClientConnectionError, TimeoutError, ConnectionError):
+                delay = _backoff(attempt)
+                if attempt == 2 or loop.time() + delay >= deadline:
+                    raise
+            else:
+                status = response.status
+                if attempt == 2 or (
+                    status not in (408, 429) and not 500 <= status < 600
+                ):
+                    return response
+                after = _retry_after(response.headers)
+                if after is None:
+                    return response
+                delay = _backoff(attempt) if after == BACKOFF else after
+                if loop.time() + delay >= deadline:
+                    return response
+            await asyncio.sleep(delay)
+    raise AssertionError('unreachable')
 
 
 class RelayStatusError(ApiError):
@@ -129,6 +177,6 @@ async def retry_inference(
                 return response
             await response.aclose()
         if delay == BACKOFF:
-            delay = 0.5 * 2 ** min(attempt, 4) * (1 - random.random() / 4)
+            delay = _backoff(attempt)
         await asyncio.sleep(delay)
     raise AssertionError('unreachable')

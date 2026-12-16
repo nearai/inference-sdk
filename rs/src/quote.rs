@@ -1,4 +1,5 @@
 use crate::errors::VerificationError;
+use crate::retry::VERIFICATION_TIMEOUT;
 use crate::types::{TcbStatus, TdxQuoteVerificationResult, TdxQuoteVerifier};
 use crate::util::decode_hex;
 use async_trait::async_trait;
@@ -58,10 +59,11 @@ pub async fn verify_tdx_quote(
         reason: "invalid_quote",
     })?;
 
-    let collateral = CollateralClient::with_default_http(pccs_url)
-        .map_err(|_| VerificationError::QuoteCollateralUnavailable)?
-        .fetch(&quote_bytes)
+    let client = CollateralClient::with_default_http(pccs_url)
+        .map_err(|_| VerificationError::QuoteCollateralUnavailable)?;
+    let collateral = tokio::time::timeout(VERIFICATION_TIMEOUT, client.fetch(&quote_bytes))
         .await
+        .map_err(|_| VerificationError::QuoteCollateralUnavailable)?
         .map_err(|_| VerificationError::QuoteCollateralUnavailable)?;
     let current_time = SystemTime::now()
         .duration_since(UNIX_EPOCH)
