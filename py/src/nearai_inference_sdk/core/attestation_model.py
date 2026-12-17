@@ -99,9 +99,7 @@ async def verify_model_attestation(
         advisory_ids=evidence.advisory_ids,
         deployment=evidence.deployment,
         deployment_provenance=evidence.deployment_provenance,
-        gpu_evidence='nonce_only'
-        if collateral is not None and gpu_evidence == 'verified'
-        else gpu_evidence,
+        gpu_evidence=gpu_evidence,
         signing_public_key=_verify_signing_public_key(attestation),
     )
 
@@ -126,7 +124,7 @@ async def verify_model_cpu_attestation(
         attestation,
         policy,
         None if verifiers is None else verifiers.tdx_quote,
-        offline=local is not None,
+        cpu=local.cpu if local is not None else None,
     )
     verify_advertised_report_data(attestation.reported_quote_data, data)
     if client_binding.ephemeral_model is None:

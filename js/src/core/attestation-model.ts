@@ -74,8 +74,7 @@ export async function verifyModelAttestation(
   ]);
   return {
     ...deployment,
-    gpuEvidence:
-      collateral && gpuEvidence === 'verified' ? 'nonce_only' : gpuEvidence,
+    gpuEvidence,
     report: params.attestation,
   };
 }
@@ -106,7 +105,7 @@ export async function verifyModelCpuAttestation(
     attestation,
     policy,
     verifiers?.tdxQuote,
-    collateral !== undefined,
+    collateral?.cpu,
   );
   verifyAdvertisedReportData(
     attestation.reportedQuoteData,

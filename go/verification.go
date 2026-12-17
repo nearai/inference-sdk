@@ -322,9 +322,6 @@ func verifyModelEvidence(ctx context.Context, a Attestation, b ClientBinding, o 
 			return VerifiedAttestation{}, e
 		}
 		v.GPUEvidence = "verified"
-		if o.Collateral != nil {
-			v.GPUEvidence = "nonce_only"
-		}
 	}
 	if a.SigningPublicKey != "" && v.SigningPublicKey == "" {
 		key, err := verifyAttestedPublicKey(a, signer)

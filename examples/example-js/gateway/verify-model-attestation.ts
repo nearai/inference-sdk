@@ -2,8 +2,8 @@ import {
   AttestationClient,
   type CpuCollateral,
   type GpuCollateral,
-  modelIntelQuote,
-  parseIntelCollateralParams,
+  type ModelCollateralParams,
+  parseModelCollateralParams,
   verifyModelAttestation,
 } from '@nearai/inference-sdk/node';
 
@@ -28,14 +28,17 @@ async function main(): Promise<void> {
     throw new Error(`No attestation returned for ${MODEL}`);
 
   for (const attestation of attestations) {
+    const params = await parseModelCollateralParams(attestation);
     const [cpu, gpu, composeManager] = await Promise.all([
-      intelCollateral(await modelIntelQuote(attestation)),
+      params.cpu.kind === 'amd'
+        ? amdCollateral(params.cpu)
+        : intelCollateral(params.cpu),
       attestation.nvidiaPayload === undefined
         ? undefined
         : nvidiaCollateral(attestation.nvidiaPayload),
-      attestation.composeManagerAttestation === undefined
+      params.composeManager === undefined
         ? undefined
-        : intelCollateral(attestation.composeManagerAttestation.intelQuote),
+        : intelCollateral(params.composeManager),
     ]);
     const verified = await verifyModelAttestation({
       attestation,
@@ -66,9 +69,30 @@ async function pcs(url: string) {
   };
 }
 
-// This example uses TDX quotes with an embedded PCK certificate chain.
-async function intelCollateral(hexQuote: string): Promise<CpuCollateral> {
-  const { fmspc, ca } = parseIntelCollateralParams(hexQuote);
+async function amdCollateral(
+  params: Extract<ModelCollateralParams['cpu'], { kind: 'amd' }>,
+): Promise<CpuCollateral> {
+  const get = async (path: string) =>
+    new Uint8Array(
+      await (await request(`https://kdsintf.amd.com${path}`)).arrayBuffer(),
+    );
+  const crl = await get(params.crlPath);
+  if (!params.vcekPath || !params.chainPath)
+    return { kind: 'amd', collateral: { crl } };
+  const [vcek, chain] = await Promise.all([
+    get(params.vcekPath),
+    get(params.chainPath),
+  ]);
+  return { kind: 'amd', collateral: { crl, vcek, chain } };
+}
+
+async function intelCollateral({
+  fmspc,
+  ca,
+}: {
+  fmspc: string;
+  ca: string;
+}): Promise<CpuCollateral> {
   const base = 'https://api.trustedservices.intel.com';
   const [pckCrl, tcbInfo, qeIdentity, root] = await Promise.all([
     pcs(`${base}/sgx/certification/v4/pckcrl?ca=${ca}&encoding=der`),

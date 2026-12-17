@@ -21,9 +21,18 @@ class IntelTdxCollateral:
 
 
 @dataclass(frozen=True, kw_only=True)
+class AmdSnpCollateral:
+    """Raw KDS bodies. Supply VCEK and chain only for reports without certificates."""
+
+    crl: bytes
+    vcek: bytes | None = None
+    chain: bytes | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
 class CpuCollateral:
-    collateral: IntelTdxCollateral
-    kind: Literal['intel'] = 'intel'
+    collateral: IntelTdxCollateral | AmdSnpCollateral
+    kind: Literal['intel', 'amd'] = 'intel'
 
 
 @dataclass(frozen=True, kw_only=True)

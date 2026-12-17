@@ -1,7 +1,8 @@
 use example_rs::utils::{gateway, model, Result};
 use nearai_inference_sdk::{
-    model_intel_quote, parse_intel_collateral_params, verify_model_attestation, AttestationClient,
-    AttestationOptions, CpuCollateral, GpuCollateral, IntelCollateralParams, IntelPcsResponse,
+    parse_model_collateral_params, verify_model_attestation, AmdSnpCollateral,
+    AmdSnpCollateralParams, AttestationClient, AttestationOptions, CpuCollateral,
+    CpuCollateralParams, GpuCollateral, IntelCollateralParams, IntelPcsResponse,
     IntelTdxCollateral, ModelCollateral, SigningAlgo,
 };
 use reqwest::{redirect::Policy, Client};
@@ -23,13 +24,17 @@ async fn main() -> Result<()> {
         return Err(format!("No attestation returned for {model}").into());
     }
     for report in &fetched.attestations {
-        let cpu = intel_collateral(&http, &model_intel_quote(report)?).await?;
+        let params = parse_model_collateral_params(report)?;
+        let cpu = match params.cpu {
+            CpuCollateralParams::Intel(data) => intel_collateral(&http, data).await?,
+            CpuCollateralParams::Amd(data) => amd_collateral(&http, data).await?,
+        };
         let gpu = match &report.nvidia_payload {
             Some(payload) => Some(nvidia_collateral(&http, payload).await?),
             None => None,
         };
-        let compose_manager = match &report.compose_manager_attestation {
-            Some(manager) => Some(intel_collateral(&http, &manager.intel_quote).await?),
+        let compose_manager = match params.compose_manager {
+            Some(manager) => Some(intel_collateral(&http, manager).await?),
             None => None,
         };
         let collateral = ModelCollateral {
@@ -70,9 +75,31 @@ async fn pcs(http: &Client, url: &str) -> Result<IntelPcsResponse> {
     })
 }
 
-// The TDX quote carries the PCK certificate chain used to select PCS collateral.
-async fn intel_collateral(http: &Client, encoded: &str) -> Result<CpuCollateral> {
-    let IntelCollateralParams { fmspc, ca } = parse_intel_collateral_params(encoded)?;
+async fn amd_collateral(http: &Client, params: AmdSnpCollateralParams) -> Result<CpuCollateral> {
+    async fn get(http: &Client, path: &str) -> Result<Vec<u8>> {
+        Ok(http
+            .get(format!("https://kdsintf.amd.com{path}"))
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?
+            .to_vec())
+    }
+    let crl = get(http, &params.crl_path).await?;
+    let (vcek, chain) = match (params.vcek_path, params.chain_path) {
+        (Some(vcek), Some(chain)) => (
+            Some(get(http, &vcek).await?),
+            Some(get(http, &chain).await?),
+        ),
+        (None, None) => (None, None),
+        _ => return Err("missing AMD certificate path".into()),
+    };
+    Ok(CpuCollateral::Amd(AmdSnpCollateral { crl, vcek, chain }))
+}
+
+async fn intel_collateral(http: &Client, params: IntelCollateralParams) -> Result<CpuCollateral> {
+    let IntelCollateralParams { fmspc, ca } = params;
     let base = "https://api.trustedservices.intel.com";
     let pck_url = format!("{base}/sgx/certification/v4/pckcrl?ca={ca}&encoding=der");
     let tcb_url = format!("{base}/tdx/certification/v4/tcb?fmspc={fmspc}");

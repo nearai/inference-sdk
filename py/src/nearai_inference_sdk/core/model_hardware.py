@@ -4,10 +4,12 @@ import json
 import time
 from functools import cache
 from importlib.resources import files
+from typing import NamedTuple
 
 import wasmtime
 
 from ..types.attestation_model import ModelAttestation
+from ..types.collateral import AmdSnpCollateral, CpuCollateral
 from ..types.verification import (
     ModelAttestationPolicy,
     RuntimeMeasurements,
@@ -15,6 +17,7 @@ from ..types.verification import (
 )
 from ..utils.common import gather_cancel_on_error
 from ..utils.errors import VerificationError, verification_failure
+from ..utils.intel import IntelCollateralParams, parse_intel_collateral_params
 from .dstack_attestation import (
     VerifiedDstackQuote,
     verify_dstack_deployment,
@@ -65,6 +68,37 @@ def _prepare(attestation: str | None) -> dict | None:
     return _evaluate({'op': 'prepare', 'attestation': attestation})
 
 
+class AmdSnpCollateralParams(NamedTuple):
+    crl_path: str
+    vcek_path: str | None
+    chain_path: str | None
+
+
+class ModelCollateralParams(NamedTuple):
+    cpu: IntelCollateralParams | AmdSnpCollateralParams
+    compose_manager: IntelCollateralParams | None
+
+
+def parse_model_collateral_params(model: ModelAttestation) -> ModelCollateralParams:
+    """Read unverified CPU and manager lookup parameters without fetching collateral."""
+    proof = _prepare(model.dstack_attestation)
+    if proof is not None and proof['kind'] == 'sev-snp':
+        cpu = AmdSnpCollateralParams(
+            proof['crl_path'], proof['vcek_path'], proof['chain_path']
+        )
+    else:
+        cpu = parse_intel_collateral_params(
+            model.intel_quote if proof is None else proof['quote']
+        )
+    manager = model.compose_manager_attestation
+    return ModelCollateralParams(
+        cpu,
+        parse_intel_collateral_params(manager.intel_quote)
+        if manager is not None
+        else None,
+    )
+
+
 def model_intel_quote(model: ModelAttestation) -> str:
     """Read the unverified TDX quote for Intel collateral lookup."""
     proof = _prepare(model.dstack_attestation)
@@ -77,12 +111,65 @@ def model_intel_quote(model: ModelAttestation) -> str:
     return proof['quote']
 
 
+async def _verify_snp_report(
+    attestation: str, proof: dict, cpu: CpuCollateral | None
+) -> dict:
+    def verify(crl, vcek, chain):
+        return _evaluate(
+            {
+                'op': 'verify_snp_report',
+                'attestation': attestation,
+                'crl': crl,
+                'vcek': vcek,
+                'chain': chain,
+                'now': int(time.time()),
+            }
+        )
+
+    if cpu is not None:
+        data = cpu.collateral
+        detached = proof['vcek_path'] is not None
+        if (
+            cpu.kind != 'amd'
+            or not isinstance(data, AmdSnpCollateral)
+            or not data.crl
+            or (detached and (not data.vcek or not data.chain))
+            or (not detached and (data.vcek is not None or data.chain is not None))
+        ):
+            raise verification_failure(
+                'input.invalid',
+                {'field': 'collateral.cpu', 'reason': 'invalid_collateral'},
+            )
+        return verify(
+            data.crl.hex(),
+            data.vcek.hex() if data.vcek else None,
+            data.chain.hex() if data.chain else None,
+        )
+
+    crl, vcek, chain = await gather_cancel_on_error(
+        fetch_snp_collateral(proof['crl_path']),
+        fetch_snp_collateral(proof['vcek_path']),
+        fetch_snp_collateral(proof['chain_path']),
+    )
+    try:
+        claims = verify(
+            crl.value, vcek.value if vcek else None, chain.value if chain else None
+        )
+    except VerificationError as error:
+        reason = (error.failure.details or {}).get('reason')
+        if reason == 'AMD CRL outside validity period':
+            evict_snp_crl(crl)
+        raise
+    cache_verified_snp_collateral(crl, vcek, chain)
+    return claims
+
+
 async def verify_model_hardware(
     model: ModelAttestation,
     policy: ModelAttestationPolicy | None,
     verifier: TdxQuoteVerifier | None,
     *,
-    offline: bool = False,
+    cpu: CpuCollateral | None = None,
 ):
     attestation = model.dstack_attestation
     proof = _prepare(attestation)
@@ -108,11 +195,6 @@ async def verify_model_hardware(
         }
         status, advisories = quote.tcb_status, tuple(quote.advisory_ids)
     else:
-        if offline:
-            raise verification_failure(
-                'input.invalid',
-                {'field': 'collateral.cpu', 'reason': 'invalid_collateral'},
-            )
         status, advisories = 'UpToDate', ()
         if (
             policy is not None
@@ -123,28 +205,7 @@ async def verify_model_hardware(
                 'policy.tcb_status_not_allowed',
                 {'actual': status, 'accepted': list(policy.accepted_tcb_statuses)},
             )
-        crl, vcek, chain = await gather_cancel_on_error(
-            fetch_snp_collateral(proof['crl_path']),
-            fetch_snp_collateral(proof['vcek_path']),
-            fetch_snp_collateral(proof['chain_path']),
-        )
-        try:
-            claims = _evaluate(
-                {
-                    'op': 'verify_snp_report',
-                    'attestation': attestation,
-                    'crl': crl.value,
-                    'vcek': vcek.value if vcek else None,
-                    'chain': chain.value if chain else None,
-                    'now': int(time.time()),
-                }
-            )
-        except VerificationError as error:
-            reason = (error.failure.details or {}).get('reason')
-            if reason == 'AMD CRL outside validity period':
-                evict_snp_crl(crl)
-            raise
-        cache_verified_snp_collateral(crl, vcek, chain)
+        claims = await _verify_snp_report(attestation, proof, cpu)
     measured = _evaluate(
         {
             'op': 'verify_deployment',

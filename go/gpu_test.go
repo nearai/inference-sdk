@@ -80,8 +80,8 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 				payload := `{"nonce":"` + n + `","evidence":"a"}`
 				a.NvidiaPayload = &payload
 				collateral := ModelCollateral{CPU: localFixtureQuote{q}, GPU: &NvidiaCollateral{RequestPayload: payload, AttestationJWT: signed, TrustedJWKS: jwks}}
-				result, err := VerifyModelAttestation(t.Context(), a, ClientBinding{Nonce: n}, VerificationOptions{Collateral: &collateral})
-				if err != nil || result.GPUEvidence != "nonce_only" {
+				result, err := VerifyModelAttestation(t.Context(), a, ClientBinding{Nonce: n}, VerificationOptions{Collateral: &collateral, Policy: AttestationPolicy{RequireGPUEvidence: true}})
+				if err != nil || result.GPUEvidence != "verified" {
 					t.Fatalf("local GPU status %s: %v", result.GPUEvidence, err)
 				}
 				payload = `{"nonce":"` + n + `","evidence":"b"}`

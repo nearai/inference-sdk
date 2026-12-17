@@ -1,3 +1,4 @@
+import * as intel from '../src/utils/intel';
 import { localGpuVerifier } from '../src/utils/nvidia';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -899,7 +900,32 @@ test('local GPU verification checks the signed verdict against the caller nonce 
       trustedJwks: jwks,
     };
     const verify = localGpuVerifier(collateral);
-    await verify(requestPayload);
+    const pcs = { body: new Uint8Array(), headers: {} };
+    const quote = jest
+      .spyOn(intel, 'localQuoteVerifier')
+      .mockReturnValue(async () => createModelQuote());
+    try {
+      const result = await verifyModelAttestation({
+        attestation: createModelAttestation({ nvidiaPayload: requestPayload }),
+        clientBinding: { nonce },
+        collateral: {
+          cpu: {
+            kind: 'intel',
+            collateral: {
+              pckCrl: pcs,
+              tcbInfo: pcs,
+              qeIdentity: pcs,
+              rootCaCrl: pcs.body,
+            },
+          },
+          gpu: collateral,
+        },
+        policy: { gpuEvidence: 'required' },
+      });
+      expect(result.gpuEvidence).toBe('verified');
+    } finally {
+      quote.mockRestore();
+    }
     await expect(
       verify(JSON.stringify({ nonce, evidence: 'b' })),
     ).rejects.toMatchObject({

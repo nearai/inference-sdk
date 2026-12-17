@@ -55,10 +55,13 @@ pub use intel_collateral::{
     parse_intel_collateral_params, IntelCollateralParams, IntelPcsResponse, IntelTdxCollateral,
 };
 pub use local_model::{
-    AttestationOptions, CpuCollateral, GatewayCollateral, GpuCollateral, ModelCollateral,
+    AmdSnpCollateral, AttestationOptions, CpuCollateral, GatewayCollateral, GpuCollateral,
+    ModelCollateral,
 };
 pub use model::verify_model_attestation;
-pub use model_hardware::model_intel_quote;
+pub use model_hardware::{
+    model_intel_quote, parse_model_collateral_params, CpuCollateralParams, ModelCollateralParams,
+};
 pub use nvidia::{NrasGpuEvidenceVerifier, DEFAULT_NVIDIA_JWKS_URL, DEFAULT_NVIDIA_NRAS_URL};
 pub use provenance::{
     fetch_image_provenance, fetch_image_provenance_with_options, verify_image_provenance,
@@ -66,6 +69,7 @@ pub use provenance::{
 };
 pub use quote::{verify_tdx_quote, DefaultTdxQuoteVerifier, DEFAULT_INTEL_PCCS_URL};
 pub use response::{verify_gateway_response, verify_model_response};
+pub use snp::CollateralPaths as AmdSnpCollateralParams;
 pub use types::*;
 
 mod e2ee;

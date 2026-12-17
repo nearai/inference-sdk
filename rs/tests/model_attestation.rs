@@ -15,7 +15,10 @@ use support::{
 
 #[test]
 fn model_intel_quote_for_collateral() {
-    use nearai_inference_sdk::{model_intel_quote, parse_intel_collateral_params};
+    use nearai_inference_sdk::{
+        model_intel_quote, parse_intel_collateral_params, parse_model_collateral_params,
+        ComposeManagerAttestation, CpuCollateralParams,
+    };
     let mut report = model_attestation(None);
     let quote = hex::encode(include_bytes!("../../go/internal/dcap/testdata/tdx_quote"));
     report.evidence.intel_quote = quote.clone();
@@ -26,7 +29,32 @@ fn model_intel_quote_for_collateral() {
     )));
     let embedded = model_intel_quote(&report).unwrap();
     assert_eq!(embedded, quote);
-    parse_intel_collateral_params(&embedded).unwrap();
+    let intel = parse_intel_collateral_params(&embedded).unwrap();
+    let params = parse_model_collateral_params(&report).unwrap();
+    assert!(
+        matches!(params.cpu, CpuCollateralParams::Intel(p) if p.fmspc==intel.fmspc && p.ca==intel.ca)
+    );
+    assert!(params.compose_manager.is_none());
+    report.dstack_attestation = Some(hex::encode(include_bytes!(
+        "../../test-fixtures/turin-with-chain.scale"
+    )));
+    report.compose_manager_attestation = Some(ComposeManagerAttestation {
+        actions: vec![],
+        actions_hash: String::new(),
+        nonce: NONCE.into(),
+        intel_quote: quote,
+        event_log: AttestationEventLog::Entries(vec![]),
+        reported_quote_data: None,
+    });
+    let params = parse_model_collateral_params(&report).unwrap();
+    let CpuCollateralParams::Amd(paths) = params.cpu else {
+        panic!("expected AMD")
+    };
+    assert_eq!(paths.crl_path, "/vcek/v1/Turin/crl");
+    assert!(paths.vcek_path.is_none() && paths.chain_path.is_none());
+    let manager = params.compose_manager.unwrap();
+    assert_eq!(manager.fmspc, intel.fmspc);
+    assert_eq!(manager.ca, intel.ca);
 }
 
 fn client_binding() -> ModelClientBinding {

@@ -1,10 +1,12 @@
 import { Buffer } from 'buffer';
+import type { CpuCollateral } from '../types/collateral';
 import type { ModelAttestation } from '../types/attestation-model';
 import type {
   ModelAttestationPolicy,
   TcbStatus,
   TdxQuoteVerifier,
 } from '../types/verification';
+import { parseIntelCollateralParams } from '../utils/intel';
 import type { VerificationFailure } from '../utils/errors';
 import {
   inputError,
@@ -94,32 +96,117 @@ async function evaluate<T>(request: object): Promise<T> {
   }
 }
 
-function prepareModel(attestation: string | undefined) {
-  return attestation === undefined
-    ? undefined
-    : evaluate<Prepared>({ op: 'prepare', attestation });
+export function prepareModel(attestation: string) {
+  return evaluate<Prepared>({ op: 'prepare', attestation });
+}
+
+type IntelParams = ReturnType<typeof parseIntelCollateralParams>;
+
+export type ModelCollateralParams = {
+  cpu:
+    | ({ kind: 'intel' } & IntelParams)
+    | { kind: 'amd'; crlPath: string; vcekPath?: string; chainPath?: string };
+  composeManager?: IntelParams;
+};
+
+/** Read unverified CPU and manager lookup parameters without fetching collateral. */
+export async function parseModelCollateralParams(
+  model: ModelAttestation,
+): Promise<ModelCollateralParams> {
+  const proof =
+    model.dstackAttestation === undefined
+      ? { kind: 'tdx' as const, quote: model.intelQuote }
+      : await prepareModel(model.dstackAttestation);
+  const cpu: ModelCollateralParams['cpu'] =
+    proof.kind === 'tdx'
+      ? { kind: 'intel', ...parseIntelCollateralParams(proof.quote) }
+      : {
+          kind: 'amd',
+          crlPath: proof.crl_path,
+          ...(proof.vcek_path && proof.chain_path
+            ? { vcekPath: proof.vcek_path, chainPath: proof.chain_path }
+            : {}),
+        };
+  const manager = model.composeManagerAttestation;
+  return manager
+    ? { cpu, composeManager: parseIntelCollateralParams(manager.intelQuote) }
+    : { cpu };
 }
 
 /** Read the unverified TDX quote for Intel collateral lookup. */
 export async function modelIntelQuote(
   model: ModelAttestation,
 ): Promise<string> {
+  if (model.dstackAttestation === undefined) return model.intelQuote;
   const proof = await prepareModel(model.dstackAttestation);
-  if (!proof) return model.intelQuote;
   if (proof.kind !== 'tdx')
     throw inputError({ field: 'collateral.cpu', reason: 'invalid_collateral' });
   return proof.quote;
+}
+
+export async function verifySnpReport(
+  attestation: string,
+  proof: Extract<Prepared, { kind: 'sev-snp' }>,
+  cpu?: CpuCollateral,
+) {
+  const verify = (crl: string, vcek?: string, chain?: string) =>
+    evaluate<SnpClaims>({
+      op: 'verify_snp_report',
+      attestation,
+      crl,
+      vcek,
+      chain,
+      now: Math.floor(Date.now() / 1000),
+    });
+  if (cpu !== undefined) {
+    const data = cpu.kind === 'amd' ? cpu.collateral : undefined;
+    const detached = proof.vcek_path !== null;
+    if (
+      !data?.crl?.length ||
+      (detached
+        ? !data.vcek?.length || !data.chain?.length
+        : data.vcek !== undefined || data.chain !== undefined)
+    ) {
+      throw inputError({
+        field: 'collateral.cpu',
+        reason: 'invalid_collateral',
+      });
+    }
+    return verify(
+      Buffer.from(data.crl).toString('hex'),
+      data.vcek && Buffer.from(data.vcek).toString('hex'),
+      data.chain && Buffer.from(data.chain).toString('hex'),
+    );
+  }
+  const [crl, vcek, chain] = await Promise.all([
+    fetchSnpCollateral(proof.crl_path),
+    proof.vcek_path ? fetchSnpCollateral(proof.vcek_path) : undefined,
+    proof.chain_path ? fetchSnpCollateral(proof.chain_path) : undefined,
+  ]);
+  try {
+    const claims = await verify(crl.value, vcek?.value, chain?.value);
+    cacheVerifiedSnpCollateral(crl, vcek, chain);
+    return claims;
+  } catch (error) {
+    if (
+      error instanceof VerificationError &&
+      error.cause instanceof Error &&
+      error.cause.message === 'AMD CRL outside validity period'
+    ) {
+      evictSnpCrl(crl);
+    }
+    throw error;
+  }
 }
 
 export async function verifyModelHardware(
   model: ModelAttestation,
   policy?: ModelAttestationPolicy,
   verifier?: TdxQuoteVerifier,
-  offline = false,
+  cpu?: CpuCollateral,
 ) {
   const attestation = model.dstackAttestation;
-  const prepared = prepareModel(attestation);
-  if (!prepared) {
+  if (attestation === undefined) {
     const quote = await verifyTdxQuote({
       intelQuote: model.intelQuote,
       policy,
@@ -137,7 +224,7 @@ export async function verifyModelHardware(
       measurements: deployment.runtimeMeasurements,
     };
   }
-  const proof = await prepared;
+  const proof = await prepareModel(attestation);
   let claims: TdxClaims | SnpClaims;
   let tcbStatus: TcbStatus = 'UpToDate';
   let advisoryIds: readonly string[] = [];
@@ -166,11 +253,6 @@ export async function verifyModelHardware(
     };
     ({ tcbStatus, advisoryIds } = quote);
   } else {
-    if (offline)
-      throw inputError({
-        field: 'collateral.cpu',
-        reason: 'invalid_collateral',
-      });
     if (
       policy?.acceptedTcbStatuses &&
       !policy.acceptedTcbStatuses.includes(tcbStatus)
@@ -184,31 +266,7 @@ export async function verifyModelHardware(
         },
       });
     }
-    const [crl, vcek, chain] = await Promise.all([
-      fetchSnpCollateral(proof.crl_path),
-      proof.vcek_path ? fetchSnpCollateral(proof.vcek_path) : undefined,
-      proof.chain_path ? fetchSnpCollateral(proof.chain_path) : undefined,
-    ]);
-    try {
-      claims = await evaluate<SnpClaims>({
-        op: 'verify_snp_report',
-        attestation,
-        crl: crl.value,
-        vcek: vcek?.value,
-        chain: chain?.value,
-        now: Math.floor(Date.now() / 1000),
-      });
-    } catch (error) {
-      if (
-        error instanceof VerificationError &&
-        error.cause instanceof Error &&
-        error.cause.message === 'AMD CRL outside validity period'
-      ) {
-        evictSnpCrl(crl);
-      }
-      throw error;
-    }
-    cacheVerifiedSnpCollateral(crl, vcek, chain);
+    claims = await verifySnpReport(attestation, proof, cpu);
   }
   const measured = await evaluate<Measurements>({
     op: 'verify_deployment',

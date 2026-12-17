@@ -134,7 +134,7 @@ Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#standalone-workflow) · [Verification types](../src/nearai_inference_sdk/types/verification.py)
 
-### Verify an attestation you fetched yourself
+### Verify an attestation with caller-supplied collateral
 
 Pass the report and its matching client binding to `verify_model_attestation`
 or `verify_gateway_attestation`. Use the nonce from your request and, for TLS-bound
@@ -148,9 +148,12 @@ Omit `collateral` when using custom CPU or GPU verifiers.
 
 See the [model attestation example](../../examples/example-py/gateway/verify_model_attestation.py).
 
-- **Intel TDX** — Use `model_intel_quote(report)` to read the unverified quote, including when it is embedded in a dstack envelope. Keep the original PCS response bodies and issuer-chain headers. For quotes with a PCK chain, `parse_intel_collateral_params` gives you the FMSPC and CA type. For other quotes, supply the PCK certificate.
-- **NVIDIA** — Pair the exact request body with the overall NRAS JWT and independently trusted NVIDIA keys. `nonce_only` means the signed verdict authenticates only the nonce.
-- **Compose Manager** — Supply its CPU collateral in `compose_manager` to verify its report. Otherwise the SDK skips that check.
+Use `parse_model_collateral_params(report)` to get separate lookup parameters for the model and any Compose Manager. This reads unverified evidence without making network requests.
+
+- **Intel TDX** — For quotes with an embedded PCK chain, the helper returns the FMSPC and CA type. Keep the original PCS response bodies and issuer-chain headers. If the quote omits the chain, supply the PCK certificate separately.
+- **AMD SEV-SNP** — For model reports, supply `AmdSnpCollateral` with `kind='amd'`. Always include the CRL. Add the VCEK and signing chain only when the report lacks certificates. Use the raw response bytes from the returned AMD KDS paths.
+- **NVIDIA** — Keep each NRAS request body with its signed verdict because reports can share a nonce. Supply independently trusted public keys. The SDK checks the signature, issuer, validity period, nonce and verdict. Successful verification returns `verified` and satisfies `gpu_evidence='required'`.
+- **Compose Manager** — The report already contains the manager’s quote and action log. Use `compose_manager_attestation.intel_quote` to select its TDX collateral. Omitting `compose_manager` skips this check even when the report includes the evidence. If you require it, check `verified.deployment.compose_manager`.
 
 ## Experimental Direct client
 

@@ -41,7 +41,7 @@ pub async fn verify_model_attestation<'a>(
             "missing Compose Manager report",
         ));
     }
-    let mut result = verify_model(
+    verify_model(
         attestation,
         client_binding,
         policy,
@@ -57,11 +57,7 @@ pub async fn verify_model_attestation<'a>(
         None,
         Some(c),
     )
-    .await?;
-    if result.gpu_evidence == GpuEvidenceStatus::Verified {
-        result.gpu_evidence = GpuEvidenceStatus::NonceOnly;
-    }
-    Ok(result)
+    .await
 }
 
 pub(crate) async fn verify_model_with_tls(
@@ -151,7 +147,7 @@ async fn verify_model(
         attestation,
         common_policy.as_ref(),
         verifiers.tdx_quote,
-        local.is_some(),
+        local.map(|c| &c.cpu),
     )
     .await?;
     crate::bindings::verify_advertised_report_data(
@@ -318,4 +314,39 @@ fn verify_signing_public_key(
         return Err(invalid());
     }
     Ok(Some(hex::encode(key)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{local_model::LocalGpuVerifier, GpuCollateral};
+
+    #[tokio::test]
+    async fn required_gpu_evidence_accepts_matching_collateral_and_rejects_swaps() {
+        let nonce = "11".repeat(32);
+        let payload = |id| serde_json::json!({"nonce": nonce, "evidence": id}).to_string();
+        let (attestation_jwt, trusted_jwks) = crate::nvidia::tests::signed_verdict();
+        let collateral = GpuCollateral::Nvidia {
+            request_payload: payload("a"),
+            attestation_jwt,
+            trusted_jwks,
+        };
+        let verifier = LocalGpuVerifier {
+            collateral: Some(&collateral),
+            nonce: &nonce,
+        };
+        let verified = verify_gpu_evidence(
+            Some(&payload("a")),
+            &nonce,
+            GpuEvidenceRequirement::Required,
+            Some(&verifier),
+        )
+        .await
+        .unwrap();
+        assert_eq!(verified, GpuEvidenceStatus::Verified);
+        assert_eq!(
+            verifier.verify(&payload("b")).await.unwrap_err().code(),
+            "input.invalid"
+        );
+    }
 }

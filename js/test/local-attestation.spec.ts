@@ -5,6 +5,7 @@ import {
   type CpuCollateral,
   modelIntelQuote,
   parseIntelCollateralParams,
+  parseModelCollateralParams,
   verifyGatewayAttestation,
   verifyModelAttestation,
 } from '../src';
@@ -56,6 +57,27 @@ afterEach(() => jest.restoreAllMocks());
 test('selects the model TDX quote for collateral lookup with or without an envelope', async () => {
   const report = createModelAttestation({ intelQuote: quote });
   expect(await modelIntelQuote(report)).toBe(quote);
+  const intel = parseIntelCollateralParams(quote);
+  expect(await parseModelCollateralParams(report)).toEqual({
+    cpu: { kind: 'intel', ...intel },
+  });
+  const withManager = await parseModelCollateralParams({
+    ...report,
+    dstackAttestation: readFileSync(
+      join(__dirname, '../../test-fixtures/turin-with-chain.scale'),
+    ).toString('hex'),
+    composeManagerAttestation: {
+      intelQuote: quote,
+      actions: [],
+      actionsHash: '',
+      nonce,
+      eventLog: [],
+    },
+  });
+  expect(withManager).toEqual({
+    cpu: { kind: 'amd', crlPath: '/vcek/v1/Turin/crl' },
+    composeManager: intel,
+  });
   const dstackAttestation = readFileSync(
     join(__dirname, '../../test-fixtures/tdx-quote.scale'),
   ).toString('hex');

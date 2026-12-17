@@ -165,7 +165,7 @@ Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#manual-verification) · [Evidence and result types](../types.go)
 
-### Verify an attestation you fetched yourself
+### Verify an attestation with caller-supplied collateral
 
 Pass the report and its matching client binding to `VerifyModelAttestation`
 or `VerifyGatewayAttestation`. Use the nonce from your request and, for TLS-bound
@@ -179,9 +179,12 @@ Omit `Collateral` when using custom CPU or GPU verifiers.
 
 See the [model attestation example](../../examples/example-go/gateway/verify-model-attestation/main.go).
 
-- **Intel TDX** — Use `ModelIntelQuote(ctx, report)` to read the unverified quote, including when it is embedded in a dstack envelope. Keep the original PCS response bodies and issuer-chain headers. For quotes with a PCK chain, `ParseIntelCollateralParams` gives you the FMSPC and CA type. For other quotes, supply the PCK certificate.
-- **NVIDIA** — Pair the exact request body with the overall NRAS JWT and independently trusted NVIDIA keys. `nonce_only` means the signed verdict authenticates only the nonce.
-- **Compose Manager** — Supply its CPU collateral in `ComposeManager` to verify its report. Otherwise the SDK skips that check.
+Use `ParseModelCollateralParams(ctx, report)` to get separate lookup parameters for the model and any Compose Manager. This reads unverified evidence without making network requests.
+
+- **Intel TDX** — For quotes with an embedded PCK chain, the helper returns the FMSPC and CA type. Keep the original PCS response bodies and issuer-chain headers. If the quote omits the chain, supply the PCK certificate separately.
+- **AMD SEV-SNP** — For model reports, supply `*AMDSNPCollateral`. Always include the CRL. Add the VCEK and signing chain only when the report lacks certificates. Use the raw response bytes from the returned AMD KDS paths.
+- **NVIDIA** — Keep each NRAS request body with its signed verdict because reports can share a nonce. Supply independently trusted public keys. The SDK checks the signature, issuer, validity period, nonce and verdict. Successful verification returns `verified` and satisfies `RequireGPUEvidence: true`.
+- **Compose Manager** — The report already contains the manager’s quote and action log. Use `ComposeManagerAttestation.IntelQuote` to select its TDX collateral. Omitting `ComposeManager` skips this check even when the report includes the evidence. If you require it, check `verified.Deployment.ComposeManager`.
 
 ## Experimental Direct client
 

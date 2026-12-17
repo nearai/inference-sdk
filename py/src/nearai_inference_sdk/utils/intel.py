@@ -8,7 +8,7 @@ from typing import NamedTuple, cast
 from dcap_qvl import Quote, QuoteCollateralV3, get_collateral, verify
 
 from ..types.attestation_common import SUPPORTED_TCB_STATUSES, TcbStatus
-from ..types.collateral import CpuCollateral
+from ..types.collateral import CpuCollateral, IntelTdxCollateral
 from ..types.verification import TdxQuoteVerificationResult, TdxQuoteVerifier
 from .common import hex_to_bytes
 from .consts import INTEL_PCCS_API_URL
@@ -76,10 +76,13 @@ def _parse_quote(quote: str) -> tuple[bytes, Quote]:
 
 def local_quote_verifier(cpu: CpuCollateral) -> TdxQuoteVerifier:
     def verify_quote(quote: str) -> TdxQuoteVerificationResult:
+        if cpu.kind != 'intel' or not isinstance(cpu.collateral, IntelTdxCollateral):
+            raise verification_failure(
+                'input.invalid',
+                {'field': 'collateral.cpu', 'reason': 'invalid_collateral'},
+            )
         quote_bytes, parsed = _parse_quote(quote)
         try:
-            if cpu.kind != 'intel':
-                raise ValueError('Expected Intel collateral')
             collateral = decode_intel_collateral(cpu.collateral, quote_bytes, parsed)
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise verification_failure(

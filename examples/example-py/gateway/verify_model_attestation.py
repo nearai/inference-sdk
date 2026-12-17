@@ -3,14 +3,16 @@ import os
 
 import httpx
 from nearai_inference_sdk import (
+    AmdSnpCollateral,
+    AmdSnpCollateralParams,
     AttestationClient,
     CpuCollateral,
     GpuCollateral,
+    IntelCollateralParams,
     IntelPcsResponse,
     IntelTdxCollateral,
     ModelCollateral,
-    model_intel_quote,
-    parse_intel_collateral_params,
+    parse_model_collateral_params,
     verify_model_attestation,
 )
 
@@ -26,14 +28,16 @@ async def main() -> None:
             raise RuntimeError(f'No attestation returned for {MODEL}')
 
         for report in fetched.attestations:
-            manager = report.compose_manager_attestation
+            params = parse_model_collateral_params(report)
             collateral = ModelCollateral(
-                cpu=await intel_collateral(http, model_intel_quote(report)),
+                cpu=await amd_collateral(http, params.cpu)
+                if isinstance(params.cpu, AmdSnpCollateralParams)
+                else await intel_collateral(http, params.cpu),
                 gpu=await nvidia_collateral(http, report.nvidia_payload)
                 if report.nvidia_payload is not None
                 else None,
-                compose_manager=await intel_collateral(http, manager.intel_quote)
-                if manager is not None
+                compose_manager=await intel_collateral(http, params.compose_manager)
+                if params.compose_manager is not None
                 else None,
             )
             verified = await verify_model_attestation(
@@ -50,9 +54,30 @@ async def pcs(http: httpx.AsyncClient, url: str) -> IntelPcsResponse:
     return IntelPcsResponse(body=response.content, headers=response.headers)
 
 
-async def intel_collateral(http: httpx.AsyncClient, encoded: str) -> CpuCollateral:
-    # Select PCS collateral using the quote's embedded PCK certificate chain.
-    params = parse_intel_collateral_params(encoded)
+async def amd_collateral(
+    http: httpx.AsyncClient, params: AmdSnpCollateralParams
+) -> CpuCollateral:
+    async def get(path: str | None) -> bytes | None:
+        if path is None:
+            return None
+        return (
+            (await http.get('https://kdsintf.amd.com' + path))
+            .raise_for_status()
+            .content
+        )
+
+    crl, vcek, chain = await asyncio.gather(
+        get(params.crl_path), get(params.vcek_path), get(params.chain_path)
+    )
+    assert crl is not None
+    return CpuCollateral(
+        kind='amd', collateral=AmdSnpCollateral(crl=crl, vcek=vcek, chain=chain)
+    )
+
+
+async def intel_collateral(
+    http: httpx.AsyncClient, params: IntelCollateralParams
+) -> CpuCollateral:
     base = 'https://api.trustedservices.intel.com'
     pck, tcb, qe, root = await asyncio.gather(
         pcs(http, f'{base}/sgx/certification/v4/pckcrl?ca={params.ca}&encoding=der'),

@@ -46,6 +46,15 @@ type IntelTDXCollateral struct {
 	PCKCertificate              *IntelPCSResponse
 }
 
+// AMDSNPCollateral holds raw KDS bodies. Supply VCEK and Chain only for reports without certificates.
+type AMDSNPCollateral struct {
+	CRL, VCEK, Chain []byte
+}
+
+func (*AMDSNPCollateral) localQuote(context.Context, string) (QuoteVerificationResult, error) {
+	return QuoteVerificationResult{}, failure("input.invalid", errors.New("expected Intel TDX collateral"))
+}
+
 // CPUCollateral selects the CPU verification implementation.
 type CPUCollateral interface {
 	localQuote(context.Context, string) (QuoteVerificationResult, error)

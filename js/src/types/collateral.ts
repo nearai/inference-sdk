@@ -15,10 +15,16 @@ export type IntelTdxCollateral = {
   pckCertificate?: IntelPcsResponse;
 };
 
-export type CpuCollateral = {
-  kind: 'intel';
-  collateral: IntelTdxCollateral;
+/** Raw KDS response bodies. Supply VCEK and chain only for reports without certificates. */
+export type AmdSnpCollateral = {
+  crl: Uint8Array;
+  vcek?: Uint8Array;
+  chain?: Uint8Array;
 };
+
+export type CpuCollateral =
+  | { kind: 'intel'; collateral: IntelTdxCollateral }
+  | { kind: 'amd'; collateral: AmdSnpCollateral };
 
 export type GpuCollateral = {
   kind: 'nvidia';

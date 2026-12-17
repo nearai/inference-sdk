@@ -31,7 +31,12 @@ from .core.direct_inference_client import (
 )
 from .core.e2ee_request import prepare_e2ee_chat_request, prepare_e2ee_v4_request
 from .core.inference_client import InferenceClient
-from .core.model_hardware import model_intel_quote
+from .core.model_hardware import (
+    AmdSnpCollateralParams,
+    ModelCollateralParams,
+    model_intel_quote,
+    parse_model_collateral_params,
+)
 from .core.ohttp import create_ohttp_client
 from .core.ohttp_attestation import verify_ohttp_key_config
 from .core.pinned_tls import create_pinned_tls_client
@@ -62,6 +67,7 @@ from .types.cloud_api import (
     ModelMetadata,
 )
 from .types.collateral import (
+    AmdSnpCollateral,
     CpuCollateral,
     GatewayCollateral,
     GpuCollateral,
@@ -160,6 +166,8 @@ from .utils.nvidia import create_gpu_evidence_verifier
 __all__ = [
     'DEFAULT_NEAR_AI_CLOUD_BASE_URL',
     'NO_ALIASING_HEADER',
+    'AmdSnpCollateral',
+    'AmdSnpCollateralParams',
     'ApiError',
     'ApiFailure',
     'AttestationClient',
@@ -215,6 +223,7 @@ __all__ = [
     'ModelAttestationVerifiers',
     'ModelClientBinding',
     'ModelCollateral',
+    'ModelCollateralParams',
     'ModelMetadata',
     'ModelVerificationOptions',
     'OhttpAttestation',
@@ -264,6 +273,7 @@ __all__ = [
     'model_intel_quote',
     'openai',
     'parse_intel_collateral_params',
+    'parse_model_collateral_params',
     'prepare_e2ee_chat_request',
     'prepare_e2ee_v4_request',
     'supports_near_model_attestation',

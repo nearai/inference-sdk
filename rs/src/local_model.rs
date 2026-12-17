@@ -24,6 +24,15 @@ impl<'a, P, C> From<Option<&'a P>> for AttestationOptions<'a, P, C> {
 #[non_exhaustive]
 pub enum CpuCollateral {
     Intel(IntelTdxCollateral),
+    Amd(AmdSnpCollateral),
+}
+
+/// Raw KDS response bodies. Supply VCEK and chain only for reports without certificates.
+#[derive(Clone, Debug)]
+pub struct AmdSnpCollateral {
+    pub crl: Vec<u8>,
+    pub vcek: Option<Vec<u8>>,
+    pub chain: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug)]
@@ -63,7 +72,9 @@ pub(crate) struct LocalQuoteVerifier<'a>(pub(crate) &'a CpuCollateral);
 #[async_trait]
 impl TdxQuoteVerifier for LocalQuoteVerifier<'_> {
     async fn verify(&self, quote: &str) -> Result<TdxQuoteVerificationResult, VerificationError> {
-        let CpuCollateral::Intel(raw) = self.0;
+        let CpuCollateral::Intel(raw) = self.0 else {
+            return Err(invalid("collateral.cpu", "expected Intel TDX collateral"));
+        };
         let (bytes, parsed) = crate::quote::parse_quote(quote)?;
         let collateral = raw
             .dcap(&parsed)
@@ -108,31 +119,5 @@ impl GpuEvidenceVerifier for LocalGpuVerifier<'_> {
             &crate::util::require_hex_length(self.nonce, 32)
                 .map_err(|_| invalid("nonce", "expected 32 bytes"))?,
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn rejects_swapped_gpu_collateral_with_the_same_nonce() {
-        let nonce = "11".repeat(32);
-        let payload = |id| serde_json::json!({"nonce": nonce, "evidence": id}).to_string();
-        let (attestation_jwt, trusted_jwks) = crate::nvidia::tests::signed_verdict();
-        let collateral = GpuCollateral::Nvidia {
-            request_payload: payload("a"),
-            attestation_jwt,
-            trusted_jwks,
-        };
-        let verifier = LocalGpuVerifier {
-            collateral: Some(&collateral),
-            nonce: &nonce,
-        };
-        verifier.verify(&payload("a")).await.unwrap();
-        assert_eq!(
-            verifier.verify(&payload("b")).await.unwrap_err().code(),
-            "input.invalid"
-        );
     }
 }

@@ -39,11 +39,19 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("no attestation returned for %s", model)
 	}
 	for _, report := range fetched.Attestations {
-		quote, err := nearai.ModelIntelQuote(ctx, report)
+		params, err := nearai.ParseModelCollateralParams(ctx, report)
 		if err != nil {
 			return err
 		}
-		cpu, err := intelCollateral(ctx, client, quote)
+		var cpu nearai.CPUCollateral
+		switch lookup := params.CPU.(type) {
+		case nearai.IntelCollateralParams:
+			cpu, err = intelCollateral(ctx, client, lookup)
+		case nearai.AMDSNPCollateralParams:
+			cpu, err = amdCollateral(ctx, client, lookup)
+		default:
+			return errors.New("unsupported CPU")
+		}
 		if err != nil {
 			return err
 		}
@@ -54,8 +62,8 @@ func run(ctx context.Context) error {
 				return err
 			}
 		}
-		if manager := report.ComposeManagerAttestation; manager != nil {
-			collateral.ComposeManager, err = intelCollateral(ctx, client, manager.IntelQuote)
+		if manager := params.ComposeManager; manager != nil {
+			collateral.ComposeManager, err = intelCollateral(ctx, client, *manager)
 			if err != nil {
 				return err
 			}
@@ -69,12 +77,28 @@ func run(ctx context.Context) error {
 	return nil
 }
 
-// Select PCS collateral from the PCK certificate chain embedded in GLM's TDX v4 quote.
-func intelCollateral(ctx context.Context, client *http.Client, encoded string) (*nearai.IntelTDXCollateral, error) {
-	params, err := nearai.ParseIntelCollateralParams(encoded)
-	if err != nil {
-		return nil, err
+func amdCollateral(ctx context.Context, client *http.Client, params nearai.AMDSNPCollateralParams) (*nearai.AMDSNPCollateral, error) {
+	var data nearai.AMDSNPCollateral
+	for _, item := range []struct {
+		path string
+		dst  *[]byte
+	}{
+		{params.CRLPath, &data.CRL}, {params.VCEKPath, &data.VCEK}, {params.ChainPath, &data.Chain},
+	} {
+		if item.path == "" {
+			continue
+		}
+		raw, _, err := request(ctx, client, http.MethodGet, "https://kdsintf.amd.com"+item.path, nil)
+		if err != nil {
+			return nil, err
+		}
+		*item.dst = raw
 	}
+	return &data, nil
+}
+
+func intelCollateral(ctx context.Context, client *http.Client, params nearai.IntelCollateralParams) (*nearai.IntelTDXCollateral, error) {
+	var err error
 	const base = "https://api.trustedservices.intel.com"
 	get := func(url string) (nearai.IntelPCSResponse, error) {
 		body, headers, err := request(ctx, client, http.MethodGet, url, nil)

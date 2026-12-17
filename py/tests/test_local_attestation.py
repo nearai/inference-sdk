@@ -7,6 +7,7 @@ from urllib.parse import quote
 import pytest
 
 from nearai_inference_sdk import (
+    AmdSnpCollateralParams,
     ComposeManagerAttestation,
     CpuCollateral,
     GatewayClientBinding,
@@ -14,11 +15,13 @@ from nearai_inference_sdk import (
     GpuCollateral,
     IntelPcsResponse,
     IntelTdxCollateral,
+    ModelAttestationPolicy,
     ModelAttestationVerifiers,
     ModelCollateral,
     VerificationError,
     model_intel_quote,
     parse_intel_collateral_params,
+    parse_model_collateral_params,
     verify_gateway_attestation,
     verify_model_attestation,
 )
@@ -84,6 +87,27 @@ def test_model_intel_quote_for_collateral():
     quote = (FIXTURES / 'tdx_quote').read_bytes().hex()
     report = create_model_attestation(intel_quote=quote)
     assert model_intel_quote(report) == quote
+    intel = parse_intel_collateral_params(quote)
+    assert parse_model_collateral_params(report).cpu == intel
+    with_manager = parse_model_collateral_params(
+        replace(
+            report,
+            dstack_attestation=(
+                FIXTURES.parents[3] / 'test-fixtures/turin-with-chain.scale'
+            )
+            .read_bytes()
+            .hex(),
+            compose_manager_attestation=ComposeManagerAttestation(
+                actions=(),
+                actions_hash='',
+                nonce=NONCE,
+                intel_quote=quote,
+                event_log=[],
+            ),
+        )
+    )
+    assert with_manager.cpu == AmdSnpCollateralParams('/vcek/v1/Turin/crl', None, None)
+    assert with_manager.compose_manager == intel
     envelope = (
         (FIXTURES.parents[3] / 'test-fixtures/tdx-quote.scale').read_bytes().hex()
     )
@@ -226,11 +250,14 @@ async def test_local_model_binds_signed_gpu_verdict_and_skips_unsupplied_manager
     assert conflict.value.failure.code == 'input.invalid'
 
     verified = await verify_model_attestation(
-        attestation, MODEL_CLIENT_BINDING, collateral=paired
+        attestation,
+        MODEL_CLIENT_BINDING,
+        collateral=paired,
+        policy=ModelAttestationPolicy(gpu_evidence='required'),
     )
     assert verified.report is attestation
     assert verified.deployment.compose_manager is None
-    assert verified.gpu_evidence == 'nonce_only'
+    assert verified.gpu_evidence == 'verified'
     other = replace(
         attestation, nvidia_payload=json.dumps({'nonce': NONCE, 'evidence': 'other'})
     )
