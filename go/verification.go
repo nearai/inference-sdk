@@ -58,17 +58,37 @@ func keccak(b []byte) []byte { h := sha3.NewLegacyKeccak256(); h.Write(b); retur
 func hashText(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
 func VerifyModelResponse(request, response []byte, signature CompletionSignature, attestation VerifiedAttestation) error {
-	var body struct {
-		Model string `json:"model"`
+	var body map[string]json.RawMessage
+	err := json.Unmarshal(request, &body)
+	var model string
+	if err != nil || json.Unmarshal(body["model"], &model) != nil || model == "" {
+		reason := "missing_model"
+		var syntax *json.SyntaxError
+		if errors.As(err, &syntax) {
+			reason = "invalid_json"
+		}
+		return &Error{
+			Code:    "signature.payload_mismatch",
+			Details: map[string]any{"source": "request_model", "reason": reason},
+			Cause:   err,
+		}
 	}
-	if json.Unmarshal(request, &body) != nil || body.Model == "" {
-		return failure("input.invalid", nil)
-	}
-	return verifyResponse(signature, "provider_tee", body.Model+":"+hashText(request)+":"+hashText(response), attestation.Signer)
+	return verifyResponse(signature, "provider_tee", model+":"+hashText(request)+":"+hashText(response), attestation.Signer)
 }
 
 func VerifyGatewayResponse(request, response []byte, signature CompletionSignature, attestation VerifiedAttestation) error {
 	return verifyResponse(signature, "gateway", hashText(request)+":"+hashText(response), attestation.Signer)
+}
+
+func receiptHex(value, field string, size int) ([]byte, error) {
+	raw, err := unhex(value)
+	if err != nil {
+		return nil, &Error{Code: "signature.format_invalid", Details: map[string]any{"field": field, "reason": "invalid_hex"}, Cause: err}
+	}
+	if len(raw) != size {
+		return nil, &Error{Code: "signature.format_invalid", Details: map[string]any{"field": field, "reason": "wrong_length", "expectedBytes": size, "actualBytes": len(raw)}}
+	}
+	return raw, nil
 }
 
 func verifyResponse(sig CompletionSignature, kind, text string, signer SigningIdentity) error {
@@ -78,29 +98,38 @@ func verifyResponse(sig CompletionSignature, kind, text string, signer SigningId
 	if sig.SignedText != text {
 		return failure("signature.payload_mismatch", nil)
 	}
-	if sig.Signer.SigningAlgo != signer.SigningAlgo || !sameHex(sig.Signer.SigningAddress, signer.SigningAddress) {
-		return failure("signature.signer_mismatch", nil)
-	}
-	key, e := signingBytes(signer)
-	if e != nil {
-		return e
-	}
-	raw, e := unhex(sig.Signature)
-	if e != nil {
-		return failure("signature.invalid", e)
-	}
-	switch signer.SigningAlgo {
+	keySize, signatureSize := ed25519.PublicKeySize, ed25519.SignatureSize
+	switch sig.Signer.SigningAlgo {
 	case Ed25519:
-		if len(raw) != 64 || !ed25519.Verify(key, []byte(text), raw) {
+	case ECDSA:
+		keySize, signatureSize = 20, 65
+	default:
+		return failure("input.invalid", nil)
+	}
+	key, err := receiptHex(sig.Signer.SigningAddress, "signer.signingAddress", keySize)
+	if err != nil {
+		return err
+	}
+	raw, err := receiptHex(sig.Signature, "signature", signatureSize)
+	if err != nil {
+		return err
+	}
+	switch sig.Signer.SigningAlgo {
+	case Ed25519:
+		if !ed25519.Verify(key, []byte(text), raw) {
 			return failure("signature.invalid", nil)
 		}
 	case ECDSA:
-		if len(raw) != 65 || (raw[64] != 27 && raw[64] != 28 && raw[64] != 0 && raw[64] != 1) {
+		var rec byte
+		switch v := raw[64]; {
+		case v <= 1:
+			rec = 27 + v
+		case v == 27 || v == 28:
+			rec = v
+		case v >= 35:
+			rec = 27 + (v-35)%2
+		default:
 			return failure("signature.invalid", nil)
-		}
-		rec := raw[64]
-		if rec < 27 {
-			rec += 27
 		}
 		compact := append([]byte{rec}, raw[:64]...)
 		digest := keccak([]byte(fmt.Sprintf("\x19Ethereum Signed Message:\n%d%s", len([]byte(text)), text)))
@@ -108,6 +137,9 @@ func verifyResponse(sig CompletionSignature, kind, text string, signer SigningId
 		if err != nil || !bytes.Equal(keccak(pub.SerializeUncompressed()[1:])[12:], key) {
 			return failure("signature.invalid", err)
 		}
+	}
+	if sig.Signer.SigningAlgo != signer.SigningAlgo || !sameHex(sig.Signer.SigningAddress, signer.SigningAddress) {
+		return failure("signature.signer_mismatch", nil)
 	}
 	return nil
 }

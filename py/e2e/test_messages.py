@@ -4,17 +4,20 @@ import asyncio
 
 import pytest
 
-from e2e.helpers import required_env, retry_receipt, selected_models
+from e2e.helpers import CASES, endpoint_models, required_env, retry_receipt
 from nearai_inference_sdk import InferenceClient
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'signing_algo,ohttp', [('ed25519', False), ('ecdsa', False), ('ed25519', True)]
+    'signing_algo,ohttp,model',
+    [
+        pytest.param(c['signing_algo'], c['ohttp'], model, id=f'{c["id"]}/{model}')
+        for c in CASES['receipts']
+        for model, _ in endpoint_models('messages')
+    ],
 )
-async def test_messages_json_and_sse(signing_algo: str, ohttp: bool) -> None:
-    models = selected_models('messages', 'external')
-    assert len(models) == 1, 'Expected one Anthropic Messages model'
+async def test_messages(signing_algo: str, ohttp: bool, model: str) -> None:
     api_key = required_env('NEARAI_API_KEY')
     async with (
         asyncio.timeout(180),
@@ -28,7 +31,7 @@ async def test_messages_json_and_sse(signing_algo: str, ohttp: bool) -> None:
         ) as client,
     ):
         request = {
-            'model': models[0],
+            'model': model,
             'messages': [{'role': 'user', 'content': 'Reply with the word OK.'}],
             'max_tokens': 128,
         }

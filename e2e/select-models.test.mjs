@@ -107,6 +107,29 @@ test('validates the fixed Chat, Responses, Messages and System One matrix', asyn
   assert.equal(requests[0].pathname, '/v1/model/list');
 });
 
+test('selects every configured model when an endpoint has multiple models', async t => {
+  const extra = [
+    { id: 'openai/alternative', provider: 'external', endpoints: ['responses'] },
+    { id: 'anthropic/alternative', provider: 'external', endpoints: ['messages'] },
+    { id: 'typesafe/alternative', provider: 'external', endpoints: ['systemone'] },
+  ];
+  const { result } = await runSelector(t, [...catalog, ...alternatives], { config: [...fixtureConfig, ...extra] });
+  for (const { id, endpoints: [endpoint] } of extra) {
+    const ids = expected.filter(m => m.endpoint === endpoint).map(m => m.id);
+    assert.deepEqual(result.filter(m => m.endpoint === endpoint).map(m => m.id), [...ids, id]);
+  }
+});
+
+test('encrypted Chat covers automatic and explicit verification for both versions', async () => {
+  const { chat } = JSON.parse(await readFile(new URL('./live-cases.json', import.meta.url), 'utf8'));
+  const encrypted = chat.filter(mode => mode.e2ee);
+  assert.ok(encrypted.some(mode => mode.version === undefined), 'exercise the default E2EE version');
+  for (const version of [3, 4]) {
+    const modes = encrypted.filter(mode => (mode.version ?? 4) === version);
+    assert.deepEqual(new Set(modes.map(mode => mode.verify_first)), new Set([true, false]), `E2EE v${version}`);
+  }
+});
+
 test('the production model configuration preserves required endpoint and provider coverage', async t => {
   const config = JSON.parse(await readFile(new URL('./models.json', import.meta.url), 'utf8'));
   const models = config.map(({ id, provider, endpoints }) =>
@@ -118,7 +141,9 @@ test('the production model configuration preserves required endpoint and provide
     'responses:near', 'responses:external', 'messages:external', 'systemone:external',
   ]);
   assert.equal(new Set(config.map(m => m.id)).size, config.length);
-  assert.deepEqual(new Set(result.map(m => m.id)), new Set(config.map(m => m.id)));
+  for (const { id, endpoints } of config) {
+    assert.deepEqual(result.filter(m => m.id === id).map(m => m.endpoint).sort(), [...endpoints].sort());
+  }
 });
 
 test('catalog order, prices, reasoning flags and additional models do not change selection', async t => {

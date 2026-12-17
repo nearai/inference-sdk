@@ -149,9 +149,13 @@ async fn inference_retry_transport_failure() {
         let client = InferenceClient::with_options(options)
             .unwrap()
             .with_max_retries(1);
-        let mut req = client.chat_request(body()).unwrap();
-        *req.timeout_mut() = Some(Duration::from_secs(1));
-        let data = client.send(req).await.unwrap().json().await.unwrap();
+        let data = if timeout {
+            let mut req = client.chat_request(body()).unwrap();
+            *req.timeout_mut() = Some(Duration::from_secs(1));
+            client.send(req).await.unwrap().json().await.unwrap()
+        } else {
+            client.create_chat_completion(body()).await.unwrap()
+        };
         client
             .verify_response(data["id"].as_str().unwrap())
             .await

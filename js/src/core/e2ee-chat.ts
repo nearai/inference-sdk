@@ -16,6 +16,7 @@ import {
   VerificationError,
 } from '../utils/errors';
 import {
+  drainSseRecords,
   getSseData,
   getSseEvent,
   getSseRecordData,
@@ -163,7 +164,8 @@ export function createE2eeChatSseTransform({
   let text = '';
   let done = false;
 
-  return new TransformStream({
+  let streamError: Error | undefined;
+  const transform = new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
       if (done) {
         controller.enqueue(chunk);
@@ -206,7 +208,8 @@ export function createE2eeChatSseTransform({
         text += decoder.decode(pending.subarray(decoded), { stream: true });
         pending = pending.slice(consumed);
       } catch (cause) {
-        throw asSseResponseError(cause);
+        streamError = asSseResponseError(cause);
+        controller.terminate();
       }
     },
     flush(controller) {
@@ -224,10 +227,14 @@ export function createE2eeChatSseTransform({
           );
         }
       } catch (cause) {
-        throw asSseResponseError(cause);
+        streamError = asSseResponseError(cause);
       }
     },
   });
+  return {
+    readable: drainSseRecords(transform.readable, () => streamError),
+    writable: transform.writable,
+  };
 }
 
 type EncryptRequestBodyParams = {

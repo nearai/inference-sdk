@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import secrets
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -51,7 +50,9 @@ from nearai_inference_sdk.utils.sse import (
     take_complete_sse_records,
 )
 
-FIXTURE_PATH = Path(__file__).resolve().parents[3] / 'test-fixtures' / 'e2ee-v4.json'
+from .support.paths import SHARED_FIXTURES
+
+FIXTURE_PATH = SHARED_FIXTURES / 'e2ee-v4.json'
 FIXTURE: dict[str, Any] = json.loads(FIXTURE_PATH.read_text('utf-8'))
 SUITE_VECTORS: list[dict[str, Any]] = [
     FIXTURE['suites']['ecdsa'],

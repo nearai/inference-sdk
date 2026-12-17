@@ -16,7 +16,7 @@ pub(crate) struct OpenAiSseStream {
     mode: OpenAiMode,
     first: bool,
     done: bool,
-    id: Option<String>,
+    pub(super) id: Option<String>,
     v4: V4SseState,
 }
 
@@ -154,15 +154,17 @@ impl OpenAiSseStream {
             body
         } else {
             // Output item IDs are unrelated to the Responses receipt.
-            let Some(response) = body.get("response") else {
-                return Ok(());
-            };
-            if matches!(
+            self.done = matches!(
                 body["type"].as_str(),
                 Some("response.completed" | "response.incomplete" | "response.failed")
-            ) {
-                self.done = true;
-            }
+            );
+            let Some(response) = body.get("response") else {
+                return if self.done {
+                    Err(invalid_response().into())
+                } else {
+                    Ok(())
+                };
+            };
             response
         };
         let id = receipt["id"]
@@ -190,9 +192,9 @@ impl OpenAiSseStream {
         Ok(())
     }
 
-    pub(crate) fn finish(self, is_v4: bool) -> Result<String, InferenceError> {
+    pub(crate) fn finish(&mut self, is_v4: bool) -> Result<String, InferenceError> {
         self.finish_decrypt(is_v4)?;
-        Ok(self.id.ok_or_else(invalid_response)?)
+        Ok(self.id.take().ok_or_else(invalid_response)?)
     }
 }
 

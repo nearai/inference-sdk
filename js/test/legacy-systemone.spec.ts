@@ -1,6 +1,7 @@
-import invalidRequests from '../../test-fixtures/systemone-legacy-invalid-requests.json';
 import legacyBody from '../../test-fixtures/systemone-legacy.json';
 import legacyBox from '../../test-fixtures/systemone-legacy-box.json';
+import invalidRequests from '../../test-fixtures/systemone-legacy-invalid-requests.json';
+import invalidResponses from '../../test-fixtures/systemone-legacy-invalid-responses.json';
 import { InferenceClient, type SystemOneRequest } from '../src';
 import {
   baseUrl,
@@ -75,18 +76,7 @@ describe('legacy-systemone decisions', () => {
     { missingId: true },
     { decisionId: '' },
     { malformed: true },
-    {
-      response: {
-        ...legacyBody,
-        usage: { input_tokens: null, output_tokens: 0 },
-      },
-    },
-    {
-      response: {
-        ...legacyBody,
-        usage: { input_tokens: 0, output_tokens: null },
-      },
-    },
+    ...Object.values(invalidResponses).map((response) => ({ response })),
     { status: 429 },
   ])(
     'rejects invalid/failed responses without replay: %j',
