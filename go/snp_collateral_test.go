@@ -1,0 +1,73 @@
+package nearai
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+func TestSNPCollateralSharesOnlyOverlappingRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		var kds snpCollateralClient
+		kds.client.Transport = gpuTestTransport(func(req *http.Request) (*http.Response, error) {
+			resp := &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok")), Header: http.Header{}}
+			if calls.Add(1) == 1 {
+				resp.StatusCode = 429
+				resp.Header.Set("Retry-After", "10")
+			}
+			return resp, nil
+		})
+		url := amdKDSAPIURL + "/vcek/v1/Turin/chip?fmcSPL=1"
+		start := time.Now()
+		done := make(chan error, 3)
+		fetch := func(ctx context.Context) {
+			data, err := kds.fetch(ctx, url)
+			if err == nil && data != "6f6b" {
+				t.Errorf("unexpected collateral %q", data)
+			}
+			done <- err
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		go fetch(ctx)
+		synctest.Wait()
+		go fetch(t.Context())
+		go fetch(t.Context())
+		synctest.Wait()
+		cancel()
+		if err := <-done; err != context.Canceled {
+			t.Fatalf("cancellation: %v", err)
+		}
+		for range 2 {
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if calls.Load() != 2 || time.Since(start) != 10*time.Second {
+			t.Fatalf("got %d requests in %s", calls.Load(), time.Since(start))
+		}
+		fetch(t.Context())
+		if err := <-done; err != nil || calls.Load() != 3 {
+			t.Fatalf("completed request was reused: %v", err)
+		}
+	})
+}
+
+func TestSNPCollateralRetryBudget(t *testing.T) {
+	for delay, want := range map[string]int{"0": 2, "60": 1, "invalid": 1} {
+		var calls int
+		var kds snpCollateralClient
+		kds.client.Transport = gpuTestTransport(func(req *http.Request) (*http.Response, error) {
+			calls++
+			return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {delay}}, Body: http.NoBody}, nil
+		})
+		if _, err := kds.fetch(t.Context(), amdKDSAPIURL+"/vcek/v1/Turin/crl"); err == nil || calls != want {
+			t.Fatalf("delay %s: %d requests, error %v", delay, calls, err)
+		}
+	}
+}

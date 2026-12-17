@@ -262,6 +262,24 @@ func TestFindModelAttestationsForSignature(t *testing.T) {
 	}
 }
 
+func TestDstackAttestationOmittedEventLog(t *testing.T) {
+	a := Attestation{DstackAttestation: "0102"}
+	b := a
+	b.EventLog = json.RawMessage("[]")
+	if !sameAttestation(a, a) || !sameAttestation(a, b) || !sameAttestation(b, a) {
+		t.Fatal("omitted dstack event log must match an empty array")
+	}
+	for _, raw := range []string{"[1]", "null", "invalid"} {
+		b.EventLog = json.RawMessage(raw)
+		if sameAttestation(a, b) {
+			t.Fatalf("omitted event log matched %s", raw)
+		}
+	}
+	if sameAttestation(Attestation{}, Attestation{EventLog: json.RawMessage("[]")}) {
+		t.Fatal("legacy reports still require an event log")
+	}
+}
+
 func TestStructuralAttestationComparison(t *testing.T) {
 	a := Attestation{EventLog: json.RawMessage(`[{"imr":3,"nested":{"b":2,"a":9007199254740993}}]`)}
 	b := a
