@@ -1,4 +1,3 @@
-use crate::attestation::{verify_dstack_deployment, verify_dstack_quote};
 use crate::bindings::{verify_report_data_binding, verify_reported_nonce};
 use crate::deployment_verifier::run_deployment_verifier;
 use crate::errors::VerificationError;
@@ -42,7 +41,6 @@ pub async fn verify_model_attestation<'a>(
             "missing Compose Manager report",
         ));
     }
-    let manager = c.compose_manager.as_ref().map(LocalQuoteVerifier);
     let mut result = verify_model(
         attestation,
         client_binding,
@@ -57,7 +55,7 @@ pub async fn verify_model_attestation<'a>(
         },
         None,
         None,
-        manager.as_ref().map(|v| v as &dyn crate::TdxQuoteVerifier),
+        Some(c),
     )
     .await?;
     if result.gpu_evidence == GpuEvidenceStatus::Verified {
@@ -92,8 +90,6 @@ pub(crate) async fn verify_model_with_binding(
     fingerprint: Option<&str>,
     ephemeral_model: Option<(&str, crate::SigningAlgo)>,
 ) -> Result<VerifiedModelAttestation, VerificationError> {
-    let default = crate::DefaultTdxQuoteVerifier::default();
-    let manager = verifiers.tdx_quote.unwrap_or(&default);
     verify_model(
         attestation,
         client_binding,
@@ -101,7 +97,7 @@ pub(crate) async fn verify_model_with_binding(
         verifiers,
         fingerprint,
         ephemeral_model,
-        Some(manager),
+        None,
     )
     .await
 }
@@ -113,7 +109,7 @@ async fn verify_model(
     verifiers: ModelAttestationVerifiers<'_>,
     fingerprint: Option<&str>,
     ephemeral_model: Option<(&str, crate::SigningAlgo)>,
-    manager_verifier: Option<&dyn crate::TdxQuoteVerifier>,
+    local: Option<&crate::ModelCollateral>,
 ) -> Result<VerifiedModelAttestation, VerificationError> {
     let expected = if client_binding.key_mode == Some(crate::ModelKeyMode::Ephemeral) {
         Some((
@@ -148,16 +144,22 @@ async fn verify_model(
     let common_policy = policy.map(|policy| AttestationPolicy {
         accepted_tcb_statuses: policy.accepted_tcb_statuses.clone(),
     });
-    let verified_quote = verify_dstack_quote(
-        &attestation.evidence,
-        &client_binding.nonce,
+    let model = &attestation.evidence;
+    verify_reported_nonce(&model.nonce, &client_binding.nonce, "attestation_nonce")?;
+    let signer = crate::bindings::validate_signing_identity(&model.signer)?;
+    let hardware = crate::model_hardware::verify_model_hardware(
+        attestation,
         common_policy.as_ref(),
         verifiers.tdx_quote,
-        attestation.reported_quote_data.as_deref(),
+        local.is_some(),
     )
     .await?;
+    crate::bindings::verify_advertised_report_data(
+        attestation.reported_quote_data.as_deref(),
+        &hardware.report_data,
+    )?;
     let verified_key = if let Some((model, algo)) = expected {
-        if verified_quote.signer.signing_algo != algo {
+        if signer.signing_algo != algo {
             return Err(VerificationError::ReportDataMismatch {
                 binding: "ephemeral_model",
             });
@@ -167,31 +169,42 @@ async fn verify_model(
                 binding: "ephemeral_model",
             },
         )?;
-        crate::bindings::verify_ephemeral_model_binding(
-            &verified_quote.quote.report_data,
+        crate::bindings::verify_ephemeral_model_binding_with_tls(
+            &hardware.report_data,
             &client_binding.nonce,
             &key,
             model,
             algo,
+            fingerprint,
         )?;
         Some(key)
     } else {
         if let Some(fingerprint) = fingerprint {
             crate::bindings::verify_report_data_binding_with_tls_fingerprint(
-                &verified_quote.quote.report_data,
+                &hardware.report_data,
                 &client_binding.nonce,
-                &verified_quote.signer.signing_address,
+                &signer.signing_address,
                 fingerprint,
                 fingerprint,
             )?;
         } else {
             verify_report_data_binding(
-                &verified_quote.quote.report_data,
+                &hardware.report_data,
                 &client_binding.nonce,
-                &verified_quote.signer.signing_address,
+                &signer.signing_address,
             )?;
         }
         verify_signing_public_key(attestation)?
+    };
+    let default = crate::DefaultTdxQuoteVerifier::default();
+    let local_manager = local
+        .and_then(|c| c.compose_manager.as_ref())
+        .map(crate::local_model::LocalQuoteVerifier);
+    let manager_verifier = match local {
+        Some(_) => local_manager
+            .as_ref()
+            .map(|v| v as &dyn crate::TdxQuoteVerifier),
+        None => Some(verifiers.tdx_quote.unwrap_or(&default)),
     };
     let manager = if let (Some(manager), Some(verifier)) =
         (&attestation.compose_manager_attestation, manager_verifier)
@@ -209,13 +222,16 @@ async fn verify_model(
     } else {
         None
     };
-    let mut deployment = verify_dstack_deployment(&verified_quote)?;
-    deployment.compose_manager = manager;
+    let deployment = crate::MeasuredDeployment {
+        compose_manager: manager,
+        app_compose: model.app_compose.clone(),
+        runtime_measurements: hardware.measurements,
+    };
     let deployment_provenance = run_deployment_verifier(&deployment, verifiers.deployment).await?;
     let evidence = VerifiedAttestationEvidence {
-        signer: verified_quote.signer,
-        tcb_status: verified_quote.quote.tcb_status,
-        advisory_ids: verified_quote.quote.advisory_ids,
+        signer,
+        tcb_status: hardware.tcb_status,
+        advisory_ids: hardware.advisory_ids,
         deployment,
         deployment_provenance,
     };

@@ -1,10 +1,13 @@
 import { localGpuVerifier } from '../src/utils/nvidia';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { Buffer } from 'node:buffer';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { SigningKey, computeAddress } from 'ethers';
 import {
   ApiError,
   createGpuEvidenceVerifier,
+  modelAttestationFromDstack,
   verifyModelAttestation,
 } from '../src';
 import type { MeasuredDeployment, TdxQuoteVerifier } from '../src';
@@ -93,6 +96,40 @@ describe('model attestation verification', () => {
       report: attestation,
     });
     expect(result.deployment).toEqual({ appCompose, runtimeMeasurements: {} });
+  });
+
+  test.each([3, 5])(
+    'rejects the Milan fixture with report version %i',
+    async (version) => {
+      const evidence = readFileSync(
+        resolve(__dirname, '../../test-fixtures/milan.scale'),
+      );
+      // Changing the version does not make the Milan CPU an approved Turin stepping.
+      evidence.writeUInt32LE(version, 4);
+      await expect(
+        verifyModelAttestation({
+          attestation: modelAttestationFromDstack({
+            nonce,
+            appCompose,
+            signer: createModelAttestation().signer,
+            dstackAttestation: evidence.toString('hex'),
+          }),
+          clientBinding: { nonce },
+        }),
+      ).rejects.toMatchObject({
+        failure: { code: 'quote.verification_failed' },
+      });
+    },
+  );
+
+  test('invalid dstack evidence cannot fall back to a valid Intel quote', async () => {
+    await expect(
+      verifyModelAttestation({
+        attestation: createModelAttestation({ dstackAttestation: 'ff' }),
+        clientBinding: { nonce },
+        verifiers: { tdxQuote: tdxQuoteVerifier },
+      }),
+    ).rejects.toMatchObject({ failure: { code: 'quote.verification_failed' } });
   });
 
   test('rejects a report whose echoed nonce is not the caller nonce', async () => {

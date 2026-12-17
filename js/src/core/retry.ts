@@ -8,7 +8,10 @@ export function retryCount(value: number): number {
 
 const BACKOFF = -1;
 
-function responseDelay(response: Response): number | undefined {
+export function responseDelay(
+  response: Response,
+  missingDelayMs = BACKOFF,
+): number | undefined {
   const { status, headers } = response;
   const hint = headers.get('x-should-retry');
   if (
@@ -21,6 +24,7 @@ function responseDelay(response: Response): number | undefined {
     return;
   const ms = headers.get('retry-after-ms')?.trim();
   const raw = headers.get('retry-after')?.trim();
+  if (!ms && !raw) return missingDelayMs;
   let delay = ms ? Number(ms) : NaN;
   if (!(delay >= 0) && raw) {
     delay = Number(raw) * 1000;
@@ -184,7 +188,7 @@ export async function dispatch(
   }
 }
 
-function wait(ms: number, signal: AbortSignal): Promise<void> {
+export function wait(ms: number, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const abort = () => {

@@ -104,6 +104,19 @@ test('rejects conflicting or mismatched collateral without fetching', async () =
       details: { field: 'attestation.composeManagerAttestation' },
     },
   });
+  await expect(
+    verifyModelAttestation({
+      attestation: createModelAttestation({
+        dstackAttestation: readFileSync(
+          join(__dirname, '../../rs/src/dstack/fixtures/turin.scale'),
+        ).toString('hex'),
+      }),
+      clientBinding: { nonce },
+      collateral: { cpu },
+    }),
+  ).rejects.toMatchObject({
+    failure: { code: 'input.invalid', details: { field: 'collateral.cpu' } },
+  });
   expect(http).not.toHaveBeenCalled();
 });
 

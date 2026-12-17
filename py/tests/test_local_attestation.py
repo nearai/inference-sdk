@@ -88,6 +88,24 @@ def test_local_quote_verifies_signature_and_expiry(monkeypatch, space):
 
 
 @pytest.mark.asyncio
+async def test_intel_collateral_rejects_snp_without_fetching(monkeypatch):
+    def unexpected(*args):
+        pytest.fail('unexpected AMD KDS request')
+
+    monkeypatch.setattr(
+        'nearai_inference_sdk.core.model_hardware.fetch_snp_collateral', unexpected
+    )
+    report = Path(__file__).resolve().parents[2] / 'rs/src/dstack/fixtures/turin.scale'
+    with pytest.raises(VerificationError) as exc:
+        await verify_model_attestation(
+            create_model_attestation(dstack_attestation=report.read_bytes().hex()),
+            MODEL_CLIENT_BINDING,
+            collateral=ModelCollateral(cpu=cpu_collateral()),
+        )
+    assert exc.value.failure.code == 'input.invalid'
+
+
+@pytest.mark.asyncio
 async def test_manager_collateral_requires_a_manager_report():
     cpu = cpu_collateral()
     with pytest.raises(VerificationError) as exc:

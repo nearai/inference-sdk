@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sync/atomic"
 
 	"context"
 	"github.com/nearai/inference-sdk/go/internal/dcap"
@@ -77,6 +78,27 @@ func TestLocalIntelCollateralVerifiesSignedQuote(t *testing.T) {
 	cpu := localIntelCollateral(t, url.PathEscape)
 	_, err = VerifyModelAttestation(context.Background(), a, ClientBinding{Nonce: a.Nonce}, VerificationOptions{Collateral: &ModelCollateral{CPU: &cpu, ComposeManager: &cpu}})
 	requireCode(t, err, "input.invalid")
+}
+
+func TestOfflineIntelCollateralRejectsSNPWithoutKDS(t *testing.T) {
+	report, err := os.ReadFile("../rs/src/dstack/fixtures/turin.scale")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	old := amdKDS.client.Transport
+	t.Cleanup(func() { amdKDS.client.Transport = old })
+	amdKDS.client.Transport = gpuTestTransport(func(*http.Request) (*http.Response, error) {
+		requests.Add(1)
+		return nil, fmt.Errorf("unexpected AMD KDS request")
+	})
+	a, _, _ := attestationFixture(t, Ed25519)
+	a.DstackAttestation = hex.EncodeToString(report)
+	_, err = VerifyModelAttestation(t.Context(), a, ClientBinding{Nonce: a.Nonce}, VerificationOptions{Collateral: &ModelCollateral{CPU: &IntelTDXCollateral{}}})
+	requireCode(t, err, "input.invalid")
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("offline verification made %d KDS requests", got)
+	}
 }
 
 func TestLocalGatewayPCKTCB(t *testing.T) {
