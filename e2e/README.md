@@ -81,4 +81,9 @@ NEARAI_BASE_URL=https://cloud-stg-api.near.ai/v1 node e2e/select-models.mjs
 NEARAI_BASE_URL=https://cloud-api.near.ai/v1 node e2e/select-models.mjs
 ```
 
+Set `ephemeral` to `true` on a NEAR Chat model in [models.json](models.json) to
+also test ephemeral keys. The E2EE v4 cases cover Ed25519, ECDSA and Ed25519
+over OHTTP. For both JSON and streaming responses, each SDK checks that the
+model signer matches a verified ephemeral key for the requested model.
+
 See [live-cases.json](live-cases.json) for each endpoint’s signing and encryption modes.

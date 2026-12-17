@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type * as openai from 'openai';
+import { InferenceClient as GenericInferenceClient } from '../dist/index.js';
 import type {
   AttestationVerificationResult,
   SigningAlgo,
   VerifiedCompletionResult,
 } from '../dist/node.js';
 import { InferenceClient } from '../dist/node.js';
-import { InferenceClient as GenericInferenceClient } from '../dist/index.js';
 import {
   cases,
   requiredEnv,
@@ -28,15 +28,21 @@ const CHAT_REQUEST = {
   max_completion_tokens: 1024,
 } satisfies openai.OpenAI.ChatCompletionCreateParamsNonStreaming;
 
-for (const { id: model, provider } of MODELS) {
+assert.ok(
+  MODELS.some((m) => m.provider === 'near' && m.ephemeral),
+  'Expected a NEAR Chat model for ephemeral keys',
+);
+for (const { id: model, provider, ephemeral } of MODELS) {
   for (const mode of cases.chat) {
     if (mode.e2ee && provider !== 'near') continue;
+    if (mode.model_key_mode && !ephemeral) continue;
     test(`chat/${mode.id}/${model}`, { timeout: 180_000 }, async () => {
       const inferenceClient = new InferenceClient({
         apiKey: API_KEY,
         baseUrl: BASE_URL,
         maxRetries: 2,
         e2ee: mode.e2ee,
+        modelKeyMode: mode.model_key_mode,
         ...(mode.version === undefined ? {} : { e2eeVersion: mode.version }),
         ...(mode.ohttp
           ? { ohttp: true as const, signingAlgo: mode.signing_algo }
@@ -45,6 +51,7 @@ for (const { id: model, provider } of MODELS) {
       await verifyClientCompletions({
         inferenceClient,
         verifyFirst: mode.verify_first,
+        modelKeyMode: mode.model_key_mode,
         expectsModel: provider === 'near',
         tlsBinding: 'attested',
         model,
@@ -94,6 +101,7 @@ for (const e2eeVersion of [3, 4] as const) {
 type VerifyClientCompletionsParams = {
   inferenceClient: Pick<InferenceClient, 'verify' | 'verifyResponse' | 'chat'>;
   verifyFirst: boolean;
+  modelKeyMode?: 'ephemeral';
   expectsModel: boolean;
   tlsBinding: 'attested' | 'none';
   signingAlgo: SigningAlgo;
@@ -105,6 +113,7 @@ type VerifyClientCompletionsParams = {
 async function verifyClientCompletions({
   inferenceClient,
   verifyFirst,
+  modelKeyMode,
   expectsModel,
   tlsBinding,
   signingAlgo,
@@ -126,8 +135,15 @@ async function verifyClientCompletions({
   const preflight = explicit ?? (await inferenceClient.verify(model));
   assert.equal(preflight.gateway.tlsBinding.kind, tlsBinding);
   assert.equal(preflight.models.length > 0, expectsModel);
-  for (const report of preflight.models)
+  for (const report of preflight.models) {
     assert.equal(report.gpuEvidence, 'verified');
+    if (modelKeyMode === 'ephemeral') {
+      assert.equal(report.report.keyMode, 'ephemeral');
+      assert.equal(report.report.modelName, model);
+      assert.equal(report.signer.signingAlgo, signingAlgo);
+      assert.ok(report.signingPublicKey);
+    }
+  }
   assert.deepEqual(await inferenceClient.verify(model), preflight);
   assert.deepEqual(
     await inferenceClient.verifyResponse(completion.id),
@@ -135,7 +151,7 @@ async function verifyClientCompletions({
   );
   assert.equal(verified.id, completion.id);
   assert.equal(verified.signature.signer.signingAlgo, signingAlgo);
-  assertReceiptEvidence(verified, preflight);
+  assertReceiptEvidence(verified, preflight, modelKeyMode);
   if (expectedSignatureKind) {
     assert.equal(verified.signature.kind, expectedSignatureKind);
   }
@@ -168,7 +184,7 @@ async function verifyClientCompletions({
   );
   assert.equal(verifiedStream.id, streamedId);
   assert.equal(verifiedStream.signature.signer.signingAlgo, signingAlgo);
-  assertReceiptEvidence(verifiedStream, preflight);
+  assertReceiptEvidence(verifiedStream, preflight, modelKeyMode);
   if (expectedSignatureKind) {
     assert.equal(verifiedStream.signature.kind, expectedSignatureKind);
   }
@@ -177,12 +193,14 @@ async function verifyClientCompletions({
 function assertReceiptEvidence(
   receipt: VerifiedCompletionResult,
   preflight: AttestationVerificationResult,
+  modelKeyMode?: 'ephemeral',
 ): void {
   if (receipt.signatureKind === 'provider_tee') {
     const selected = preflight.models.find(
       (report) =>
         report.signer.signingAlgo === receipt.signature.signer.signingAlgo &&
-        report.signingPublicKey !== undefined,
+        report.signingPublicKey !== undefined &&
+        (!modelKeyMode || sameSigner(report.signer, receipt.signature.signer)),
     );
     assert.ok(selected);
     const expected = preflight.models.filter((report) =>
