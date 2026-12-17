@@ -23,6 +23,49 @@ import (
 	"github.com/cloudflare/circl/hpke"
 )
 
+func TestFirstEncryptedChatDefaultsToV4(t *testing.T) {
+	f := newFakeCloud(t)
+	f.tee = true
+	var gatewayReports, modelReports atomic.Int32
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/attestation/report" {
+			if r.URL.Query().Has("model") {
+				modelReports.Add(1)
+			} else {
+				gatewayReports.Add(1)
+			}
+		}
+		if r.URL.Path != "/v1/chat/completions" {
+			f.ServeHTTP(w, r)
+			return
+		}
+		f.chats.Add(1)
+		if got := r.Header.Get("X-Encryption-Version"); got != "4" {
+			t.Errorf("X-Encryption-Version = %q, want 4", got)
+		}
+		w.WriteHeader(http.StatusBadRequest)
+	})
+	client, _ := fakeClient(t, handler, func(o *InferenceOptions) {
+		o.E2EE = true
+		o.E2EEVersion = 0 // Undo the fixture's explicit v3 selection.
+	})
+	raw, err := json.Marshal(chatRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := client.HTTPClient().Post(client.BaseURL()+"chat/completions", "application/json", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusBadRequest || f.chats.Load() != 1 {
+		t.Fatalf("status %d, Chat requests %d", res.StatusCode, f.chats.Load())
+	}
+	if gatewayReports.Load() != 1 || modelReports.Load() != 1 {
+		t.Fatalf("attestation requests: Gateway %d, model %d", gatewayReports.Load(), modelReports.Load())
+	}
+}
+
 func TestRejectedGatewayDoesNotFetchModelReports(t *testing.T) {
 	fixture := newFakeCloud(t)
 	fixture.tee = true

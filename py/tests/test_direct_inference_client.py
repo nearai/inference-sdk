@@ -149,15 +149,29 @@ async def test_direct_default_plaintext_chat_and_receipt(monkeypatch):
     assert endpoint.model_requests == ['direct']
 
 
-async def test_direct_preflight_rejects_an_invalid_sibling_before_chat(monkeypatch):
+@pytest.mark.parametrize('api', ['chat', 'send'])
+async def test_direct_preflight_rejects_an_invalid_sibling_before_chat(
+    monkeypatch, api
+):
     endpoint = DirectEndpoint()
     endpoint.bad_sibling = True
     endpoint.install(monkeypatch)
     async with endpoint.client() as client:
-        with pytest.raises(APIConnectionError) as raised:
-            await client.chat.completions.create(model=MODEL, messages=MESSAGES)
-        error = get_sdk_error(raised.value)
-        assert isinstance(error, VerificationError)
+        if api == 'chat':
+            with pytest.raises(APIConnectionError) as wrapped:
+                await client.chat.completions.create(model=MODEL, messages=MESSAGES)
+            error = get_sdk_error(wrapped.value)
+            assert isinstance(error, VerificationError)
+        else:
+            with pytest.raises(VerificationError) as raw:
+                await client.send(
+                    httpx.Request(
+                        'POST',
+                        BASE_URL + 'chat/completions',
+                        json={'model': MODEL, 'messages': MESSAGES},
+                    )
+                )
+            error = raw.value
         assert error.failure.code == 'policy.debug_enabled'
     assert endpoint.completion_requests == []
 

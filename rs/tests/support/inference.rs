@@ -625,6 +625,14 @@ impl Respond for Shared {
     }
 }
 pub(super) async fn setup(fixture: Fixture) -> (MockServer, Arc<Fixture>, InferenceClientOptions) {
+    let (server, fixture, mut options) = setup_with_default_version(fixture).await;
+    options.e2ee_version = E2eeVersion::V3;
+    (server, fixture, options)
+}
+
+pub(super) async fn setup_with_default_version(
+    fixture: Fixture,
+) -> (MockServer, Arc<Fixture>, InferenceClientOptions) {
     let server = MockServer::start().await;
     let fixture = Arc::new(fixture);
     Mock::given(wiremock::matchers::any())
@@ -634,7 +642,6 @@ pub(super) async fn setup(fixture: Fixture) -> (MockServer, Arc<Fixture>, Infere
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert("x-test", "custom".parse().unwrap());
     let options = InferenceClientOptions {
-        e2ee_version: E2eeVersion::V3,
         api_key: Some("fixture".into()),
         base_url: format!("{}/v1", server.uri()),
         headers,

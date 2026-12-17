@@ -125,6 +125,37 @@ async fn chat_http_errors_keep_completion_resource_and_retryability() {
 }
 
 #[tokio::test]
+async fn first_encrypted_chat_defaults_to_v4() {
+    let (server, fixture, mut options) =
+        fixture::setup_with_default_version(Fixture::default()).await;
+    Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(400))
+        .with_priority(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    options.e2ee = true;
+    let client = InferenceClient::with_options(options).unwrap();
+    let error = client.create_chat_completion(body()).await.unwrap_err();
+    assert!(matches!(
+        error,
+        InferenceError::Api(ApiError::HttpStatus {
+            resource: ApiResource::Completion,
+            status: 400,
+            ..
+        })
+    ));
+    let requests = server.received_requests().await.unwrap();
+    let chat = requests
+        .iter()
+        .find(|r| r.url.path() == "/v1/chat/completions")
+        .unwrap();
+    assert_eq!(chat.headers["x-encryption-version"], "4");
+    assert_eq!(fixture.gateway.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.model.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn chat_surfaces_stale_model_key_and_reattests_on_caller_retry() {
     for algo in [SigningAlgo::Ed25519, SigningAlgo::Ecdsa] {
         assert_ephemeral_stale_key_recovery(algo).await;

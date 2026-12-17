@@ -30,6 +30,33 @@ from .support.gateway_ohttp import ObliviousGateway
 from .support.stream_receipts import stream_receipt_cases
 
 
+async def test_first_encrypted_chat_defaults_to_v4(monkeypatch):
+    gateway = Gateway()
+    handle = gateway.handle
+
+    async def capture(request):
+        if request.url.path != '/v1/chat/completions':
+            return await handle(request)
+        gateway.completion_requests.append(request)
+        return httpx.Response(400)
+
+    monkeypatch.setattr(gateway, 'handle', capture)
+    gateway.install(monkeypatch)
+    async with gateway.build_client(e2ee=True) as client:
+        response = await client.send(
+            httpx.Request(
+                'POST',
+                BASE_URL + 'chat/completions',
+                json={'model': MODEL, 'messages': MESSAGES},
+            )
+        )
+    assert response.status_code == 400
+    assert len(gateway.completion_requests) == 1
+    assert gateway.completion_requests[0].headers['x-encryption-version'] == '4'
+    assert gateway.gateway_requests == 1
+    assert gateway.model_requests == [MODEL]
+
+
 async def test_native_resources_expose_only_supported_operations():
     gateway = Gateway()
     async with gateway.client(e2ee=False) as client:
