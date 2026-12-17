@@ -1,10 +1,12 @@
 use crate::errors::VerificationError;
 use crate::types::{TcbStatus, TdxQuoteVerificationResult, TdxQuoteVerifier};
-use crate::util::decode_hex;
+use crate::util::{decode_hex, sha256};
+use crate::verified_cache::{Download, VerifiedCache};
 use async_trait::async_trait;
 use dcap_qvl::collateral::CollateralClient;
 use dcap_qvl::quote::Quote;
 use dcap_qvl::verify::verify;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_INTEL_PCCS_URL: &str = "https://api.trustedservices.intel.com";
@@ -47,13 +49,37 @@ pub async fn verify_tdx_quote(
     pccs_url: &str,
     intel_quote: &str,
 ) -> Result<TdxQuoteVerificationResult, VerificationError> {
-    let (quote_bytes, _) = parse_quote(intel_quote)?;
-    let collateral = CollateralClient::with_default_http(pccs_url)
-        .map_err(|_| VerificationError::QuoteCollateralUnavailable)?
-        .fetch(&quote_bytes)
-        .await
-        .map_err(|_| VerificationError::QuoteCollateralUnavailable)?;
-    verify_with_collateral(&quote_bytes, &collateral)
+    let (quote_bytes, quote) = parse_quote(intel_quote)?;
+    // DCAP includes the platform's PCK chain in the returned collateral.
+    // Without an embedded chain, only reuse it for the exact same quote.
+    let chain = quote.raw_cert_chain().ok();
+    let key = (
+        pccs_url.to_owned(),
+        chain.map(|_| quote.header.tee_type),
+        sha256(chain.unwrap_or(&quote_bytes)),
+    );
+    let raw = quote_bytes.clone();
+    let url = pccs_url.to_owned();
+    let collateral = CACHE
+        .get(key, async move {
+            CollateralClient::with_default_http(&url)
+                .map_err(|_| VerificationError::QuoteCollateralUnavailable)?
+                .fetch(&raw)
+                .await
+                .map_err(|_| VerificationError::QuoteCollateralUnavailable)
+        })
+        .await?;
+    let verified = verify_collateral(&quote_bytes, collateral, current_time()?)?;
+    quote_result(verified)
+}
+
+fn current_time() -> Result<u64, VerificationError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .map_err(|_| VerificationError::QuoteVerificationFailed {
+            reason: "verifier_error",
+        })
 }
 
 pub(crate) fn parse_quote(intel_quote: &str) -> Result<(Vec<u8>, Quote), VerificationError> {
@@ -75,17 +101,17 @@ pub(crate) fn verify_with_collateral(
     quote_bytes: &[u8],
     collateral: &dcap_qvl::QuoteCollateralV3,
 ) -> Result<TdxQuoteVerificationResult, VerificationError> {
-    let current_time = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| VerificationError::QuoteVerificationFailed {
-            reason: "verifier_error",
-        })?
-        .as_secs();
-    let verified = verify(quote_bytes, collateral, current_time).map_err(|_| {
+    let verified = verify(quote_bytes, collateral, current_time()?).map_err(|_| {
         VerificationError::QuoteVerificationFailed {
             reason: "verifier_error",
         }
     })?;
+    quote_result(verified)
+}
+
+fn quote_result(
+    verified: dcap_qvl::verify::VerifiedReport,
+) -> Result<TdxQuoteVerificationResult, VerificationError> {
     let td10 = verified
         .report
         .as_td10()
@@ -99,6 +125,29 @@ pub(crate) fn verify_with_collateral(
         mr_config_id: td10.mr_config_id.to_vec(),
         rt_mr3: td10.rt_mr3.to_vec(),
     })
+}
+
+type Key = (String, Option<u32>, Vec<u8>);
+static CACHE: VerifiedCache<Key, dcap_qvl::QuoteCollateralV3> = VerifiedCache::new();
+
+fn verify_collateral(
+    raw: &[u8],
+    collateral: Arc<Download<Key, dcap_qvl::QuoteCollateralV3>>,
+    now: u64,
+) -> Result<dcap_qvl::verify::VerifiedReport, VerificationError> {
+    let verified = verify(raw, &collateral.value, now).map_err(|error| {
+        if format!("{error:#}")
+            .to_ascii_lowercase()
+            .contains("expired")
+        {
+            CACHE.evict(&collateral);
+        }
+        VerificationError::QuoteVerificationFailed {
+            reason: "verifier_error",
+        }
+    })?;
+    CACHE.remember(collateral);
+    Ok(verified)
 }
 
 fn parse_tcb_status(status: &str) -> Result<TcbStatus, VerificationError> {
@@ -128,6 +177,22 @@ mod tests {
         matchers::{method, path},
         Mock, MockServer, ResponseTemplate,
     };
+
+    #[test]
+    fn evicts_expired_pck_crl_before_cache_ttl() {
+        let raw = include_bytes!("../../go/internal/dcap/testdata/tdx_quote");
+        let collateral = serde_json::from_slice(include_bytes!(
+            "../../go/internal/dcap/testdata/tdx_quote_collateral.json"
+        ))
+        .unwrap();
+        let key = ("expiry".to_owned(), None, sha256(raw));
+        let download = Download::new(key.clone(), collateral);
+        const NEXT_UPDATE: u64 = 1_752_919_235;
+        verify_collateral(raw, download.clone(), NEXT_UPDATE - 1).unwrap();
+        assert!(CACHE.peek(&key).is_some());
+        assert!(verify_collateral(raw, download, NEXT_UPDATE + 1).is_err());
+        assert!(CACHE.peek(&key).is_none());
+    }
 
     #[test]
     fn uses_the_official_intel_endpoint_by_default() {

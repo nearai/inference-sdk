@@ -31,6 +31,7 @@ mod snp;
 mod snp_collateral;
 mod types;
 mod util;
+mod verified_cache;
 
 #[allow(deprecated)]
 pub use cloud_api::find_model_attestation_for_signature;

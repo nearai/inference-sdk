@@ -14,6 +14,7 @@ from nearai_inference_sdk import (
 )
 from nearai_inference_sdk.core import model_hardware, snp_collateral
 from nearai_inference_sdk.core.snp_collateral import fetch_snp_collateral
+from nearai_inference_sdk.utils import verified_cache
 
 from .support.attestation import MODEL_CLIENT_BINDING, create_model_attestation
 
@@ -32,13 +33,17 @@ def response(status, body=b'', delay='0'):
 
 @pytest.fixture(autouse=True)
 def empty_cache(monkeypatch):
-    monkeypatch.setattr(snp_collateral, '_cache', {})
+    monkeypatch.setattr(
+        snp_collateral,
+        '_cache',
+        verified_cache.VerifiedCache(share_verified_across_loops=True),
+    )
 
 
 @pytest.mark.parametrize('delay', ['10', None])
 async def test_shared_retry_and_verified_cache_expiry(monkeypatch, delay):
     now = 0
-    monkeypatch.setattr(snp_collateral, 'monotonic', lambda: now)
+    monkeypatch.setattr(verified_cache, 'monotonic', lambda: now)
     get = AsyncMock(
         side_effect=[
             response(429, delay=delay),
@@ -219,3 +224,12 @@ async def test_refetches_only_the_crl_after_next_update(monkeypatch):
     assert await verify(next_update) == 'AMD CRL outside validity period'
     assert len(calls) == 4
     assert calls[-1].endswith('/crl')
+
+
+def test_verified_kds_entries_survive_event_loop_changes(monkeypatch):
+    get = AsyncMock(return_value=response(200, b'ok'))
+    monkeypatch.setattr(httpx.AsyncClient, 'get', get)
+    entry = asyncio.run(fetch_snp_collateral(PATH))
+    snp_collateral.cache_verified_snp_collateral(entry)
+    assert asyncio.run(fetch_snp_collateral(PATH)) is entry
+    assert get.await_count == 1
