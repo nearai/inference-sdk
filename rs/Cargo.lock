@@ -2444,6 +2444,7 @@ dependencies = [
  "ohttp",
  "p384",
  "parity-scale-codec",
+ "percent-encoding",
  "rand 0.8.8",
  "rcgen",
  "reqwest 0.12.28",

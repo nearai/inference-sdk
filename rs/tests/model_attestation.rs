@@ -13,12 +13,135 @@ use support::{
     APP_COMPOSE, NONCE,
 };
 
+#[test]
+fn model_intel_quote_for_collateral() {
+    use nearai_inference_sdk::{
+        model_intel_quote, parse_intel_collateral_params, parse_model_collateral_params,
+        parse_model_cpu_collateral_params, ComposeManagerAttestation, CpuCollateralParams,
+    };
+    let mut report = model_attestation(None);
+    let quote = hex::encode(include_bytes!("../../go/internal/dcap/testdata/tdx_quote"));
+    report.evidence.intel_quote = quote.clone();
+    assert_eq!(model_intel_quote(&report).unwrap(), quote);
+    report.evidence.intel_quote.clear();
+    report.dstack_attestation = Some(hex::encode(include_bytes!(
+        "../../test-fixtures/tdx-quote.scale"
+    )));
+    let embedded = model_intel_quote(&report).unwrap();
+    assert_eq!(embedded, quote);
+    let intel = parse_intel_collateral_params(&embedded).unwrap();
+    let params = parse_model_collateral_params(&report).unwrap();
+    assert!(
+        matches!(params.cpu, CpuCollateralParams::Intel(p) if p.fmspc==intel.fmspc && p.ca==intel.ca)
+    );
+    assert!(params.compose_manager.is_none());
+    report.dstack_attestation = Some(hex::encode(include_bytes!(
+        "../../test-fixtures/turin-with-chain.scale"
+    )));
+    report.compose_manager_attestation = Some(ComposeManagerAttestation {
+        actions: vec![],
+        actions_hash: String::new(),
+        nonce: NONCE.into(),
+        intel_quote: quote,
+        event_log: AttestationEventLog::Entries(vec![]),
+        reported_quote_data: None,
+    });
+    let params = parse_model_collateral_params(&report).unwrap();
+    let CpuCollateralParams::Amd(paths) = params.cpu else {
+        panic!("expected AMD")
+    };
+    assert_eq!(paths.crl_path, "/vcek/v1/Turin/crl");
+    assert!(paths.vcek_path.is_none() && paths.chain_path.is_none());
+    let manager = params.compose_manager.unwrap();
+    assert_eq!(manager.fmspc, intel.fmspc);
+    assert_eq!(manager.ca, intel.ca);
+    report
+        .compose_manager_attestation
+        .as_mut()
+        .unwrap()
+        .intel_quote = hex::encode(include_bytes!(
+        "../../test-fixtures/tdx-quote-encrypted-ppid"
+    ));
+    assert!(
+        matches!(parse_model_cpu_collateral_params(&report).unwrap(), CpuCollateralParams::Amd(cpu) if cpu.crl_path == paths.crl_path)
+    );
+    assert!(parse_model_collateral_params(&report).is_err());
+}
+
 fn client_binding() -> ModelClientBinding {
     ModelClientBinding {
         key_mode: None,
         model_name: None,
         signing_algo: None,
         nonce: NONCE.to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn model_collateral_rejects_platform_mismatch_conflicts_and_missing_manager_report() {
+    use nearai_inference_sdk::{
+        AttestationOptions, CpuCollateral, IntelPcsResponse, IntelTdxCollateral, ModelCollateral,
+    };
+    let empty = IntelPcsResponse {
+        body: vec![],
+        headers: Default::default(),
+    };
+    let cpu = CpuCollateral::Intel(IntelTdxCollateral {
+        pck_certificate: None,
+        pck_crl: empty.clone(),
+        tcb_info: empty.clone(),
+        qe_identity: empty,
+        root_ca_crl: vec![],
+    });
+    let mut snp = model_attestation(None);
+    snp.dstack_attestation = Some(hex::encode(include_bytes!(
+        "../src/dstack/fixtures/turin.scale"
+    )));
+    let intel = ModelCollateral {
+        cpu: cpu.clone(),
+        gpu: None,
+        compose_manager: None,
+    };
+    let err = verify_model_attestation(
+        &snp,
+        &client_binding(),
+        AttestationOptions {
+            policy: None,
+            collateral: Some(&intel),
+        },
+        ModelAttestationVerifiers::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, VerificationError::InvalidInput {field,..} if field=="collateral.cpu"));
+    let verifier = FixtureTdxQuoteVerifier(model_quote(TcbStatus::UpToDate));
+    for conflict in [false, true] {
+        let collateral = ModelCollateral {
+            cpu: cpu.clone(),
+            gpu: None,
+            compose_manager: (!conflict).then(|| cpu.clone()),
+        };
+        let err = verify_model_attestation(
+            &model_attestation(None),
+            &client_binding(),
+            AttestationOptions {
+                policy: None,
+                collateral: Some(&collateral),
+            },
+            ModelAttestationVerifiers {
+                tdx_quote: if conflict { Some(&verifier) } else { None },
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code(), "input.invalid");
+        let expected = if conflict {
+            "collateral"
+        } else {
+            "attestation.compose_manager_attestation"
+        };
+        assert!(matches!(err, VerificationError::InvalidInput { field, .. } if field == expected));
     }
 }
 

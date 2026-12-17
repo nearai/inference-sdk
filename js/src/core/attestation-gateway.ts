@@ -2,7 +2,8 @@ import type {
   VerifiedGatewayAttestation,
   VerifyGatewayAttestationParams,
 } from '../types/verification';
-import { VerificationError } from '../utils/errors';
+import { localQuoteVerifier } from '../utils/intel';
+import { inputError, VerificationError } from '../utils/errors';
 import {
   verifyPeerSpkiFingerprint,
   verifyReportDataBinding,
@@ -20,12 +21,18 @@ export async function verifyGatewayAttestation({
   clientBinding,
   policy,
   verifiers,
+  collateral,
 }: VerifyGatewayAttestationParams): Promise<VerifiedGatewayAttestation> {
+  if (collateral !== undefined && (!collateral?.cpu || verifiers?.tdxQuote)) {
+    throw inputError({ field: 'collateral', reason: 'invalid_collateral' });
+  }
   const verifiedQuote = await verifyDstackQuote({
     attestation,
     nonce: clientBinding.nonce,
     policy,
-    tdxQuoteVerifier: verifiers?.tdxQuote,
+    tdxQuoteVerifier: collateral
+      ? localQuoteVerifier(collateral.cpu)
+      : verifiers?.tdxQuote,
     reportedQuoteData: attestation.reportedQuoteData,
   });
   let tlsBinding: VerifiedGatewayAttestation['tlsBinding'];
