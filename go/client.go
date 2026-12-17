@@ -300,6 +300,66 @@ func (c *inferenceClient) getSessionWithOptions(ctx context.Context, model strin
 	}
 }
 
+// Authenticate the Gateway before constructing a credential-bearing transport.
+func (c *inferenceClient) verifiedGateway(ctx context.Context) (*session, *OHTTPAttestation, error) {
+	o := c.options
+	transport := c.api.http.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	s := &session{api: c.api, transport: transport}
+	fetched, e := c.api.FetchGatewayAttestation(ctx, FetchOptions{SigningAlgo: o.SigningAlgo, DisableTLSBinding: o.DisableTLSBinding})
+	if e != nil {
+		return nil, nil, e
+	}
+	verified, e := VerifyGatewayAttestation(ctx, fetched.Attestation, fetched.ClientBinding, o.GatewayVerification)
+	if e != nil {
+		return nil, nil, e
+	}
+	if verified.Signer.SigningAlgo != o.SigningAlgo {
+		return nil, nil, failure("signature.signer_mismatch", nil)
+	}
+	s.result.Gateway = &verified
+	if !o.DisableTLSBinding {
+		base, ok := transport.(*http.Transport)
+		if !ok {
+			return nil, nil, detail("api.invalid_input", "reason", "TLS pinning requires *http.Transport")
+		}
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return nil, nil, failure("api.client_closed", nil)
+		}
+		pinned := c.transports[verified.SPKIFingerprint]
+		if pinned == nil {
+			pinned, e = NewPinnedTransport(base, verified.SPKIFingerprint)
+			if e != nil {
+				c.mu.Unlock()
+				return nil, nil, e
+			}
+			// Bound pools across Gateway key rotations. Eviction closes idle
+			// sockets; sessions still holding a pool may finish normally.
+			if len(c.transports) >= 16 {
+				for key, old := range c.transports {
+					old.CloseIdleConnections()
+					delete(c.transports, key)
+					break
+				}
+			}
+			c.transports[verified.SPKIFingerprint] = pinned
+		}
+		c.mu.Unlock()
+		s.transport = pinned
+		api := *c.api
+		client := *c.api.http
+		client.Transport = pinned
+		api.http = &client
+		s.api = &api
+	}
+
+	return s, fetched.OHTTPAttestation, nil
+}
+
 func (c *inferenceClient) createSession(ctx context.Context, model string) (*session, error) {
 	o := c.options
 	s := &session{api: c.api}
@@ -338,55 +398,12 @@ func (c *inferenceClient) createSession(ctx context.Context, model string) (*ses
 			return nil, e
 		}
 	} else {
-		fetched, e := c.api.FetchGatewayAttestation(ctx, FetchOptions{SigningAlgo: o.SigningAlgo, DisableTLSBinding: o.DisableTLSBinding})
+		gateway, attestation, e := c.verifiedGateway(ctx)
 		if e != nil {
 			return nil, e
 		}
-		verified, e := VerifyGatewayAttestation(ctx, fetched.Attestation, fetched.ClientBinding, o.GatewayVerification)
-		if e != nil {
-			return nil, e
-		}
-		if verified.Signer.SigningAlgo != o.SigningAlgo {
-			return nil, failure("signature.signer_mismatch", nil)
-		}
-		s.result.Gateway = &verified
-		if !o.DisableTLSBinding {
-			base, ok := transport.(*http.Transport)
-			if !ok {
-				return nil, detail("api.invalid_input", "reason", "TLS pinning requires *http.Transport")
-			}
-			c.mu.Lock()
-			if c.closed {
-				c.mu.Unlock()
-				return nil, failure("api.client_closed", nil)
-			}
-			pinned := c.transports[verified.SPKIFingerprint]
-			if pinned == nil {
-				pinned, e = NewPinnedTransport(base, verified.SPKIFingerprint)
-				if e != nil {
-					c.mu.Unlock()
-					return nil, e
-				}
-				// Bound pools across Gateway key rotations. Eviction closes idle
-				// sockets; sessions still holding a pool may finish normally.
-				if len(c.transports) >= 16 {
-					for key, old := range c.transports {
-						old.CloseIdleConnections()
-						delete(c.transports, key)
-						break
-					}
-				}
-				c.transports[verified.SPKIFingerprint] = pinned
-			}
-			c.mu.Unlock()
-			s.transport = pinned
-			api := *c.api
-			client := *c.api.http
-			client.Transport = pinned
-			api.http = &client
-			s.api = &api
-		}
-		if e := configureOHTTP(fetched.OHTTPAttestation, verified.Signer); e != nil {
+		s = gateway
+		if e := configureOHTTP(attestation, s.result.Gateway.Signer); e != nil {
 			return nil, e
 		}
 		metadata, e := s.api.FetchModelMetadata(ctx, model)

@@ -635,9 +635,16 @@ impl V4SseState {
         if !v4.streaming() {
             return Err(decryption_failed("non-streaming request cannot decode SSE").into());
         }
-        let Some(obj) = body.as_object() else {
+        let Some(obj) = body.as_object_mut() else {
             return Err(decryption_failed("expected sse json object").into());
         };
+        if obj
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.trim().is_empty())
+        {
+            obj.remove("id");
+        }
         validate_v4_outer_envelope(
             obj,
             &["encrypted_event", "encrypted_end", "encrypted_abort"],
@@ -659,7 +666,7 @@ impl V4SseState {
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| decryption_failed("encrypted_event must be non-empty string"))?;
-            let (payload, salt) = decrypt_payload(
+            let (mut payload, salt) = decrypt_payload(
                 ct,
                 v4,
                 FRAME_KIND_STREAM_EVENT,
@@ -669,6 +676,13 @@ impl V4SseState {
             )?;
             if self.pinned_salt.is_none() {
                 self.pinned_salt = Some(salt);
+            }
+            if payload
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.trim().is_empty())
+            {
+                payload.remove("id");
             }
             let inner_id = match payload.get("id") {
                 None | Some(Value::Null) => None,

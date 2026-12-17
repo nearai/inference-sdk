@@ -77,7 +77,12 @@ func TestRejectedGatewayDoesNotFetchModelReports(t *testing.T) {
 	if _, err := client.Verify(context.Background(), "canonical/model"); err == nil {
 		t.Fatal("expected Gateway verification rejection")
 	}
-	if fixture.attestations.Load() != 1 || fixture.chats.Load() != 0 {
+	raw, _ := json.Marshal(map[string]string{"model": "canonical/model"})
+	if _, err := client.PQRequest(t.Context(), "/v1/embeddings", raw, "ml-dsa-65", nil); err == nil {
+		t.Fatal("expected PQ Gateway verification rejection")
+	}
+
+	if fixture.attestations.Load() != 2 || fixture.chats.Load() != 0 {
 		t.Fatal("rejected Gateway was used for further requests")
 	}
 }

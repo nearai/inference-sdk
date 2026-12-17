@@ -956,7 +956,16 @@ async def test_gateway_verification_precedes_authenticated_requests(
             with pytest.raises(VerificationError) as raised:
                 await client.verify(MODEL)
             assert raised.value.failure.code == 'policy.debug_enabled'
+
+            if not isinstance(gateway, ObliviousGateway):
+                with pytest.raises(VerificationError) as rejected_pq:
+                    await client.pq_request(
+                        '/v1/embeddings', {'model': MODEL}, algorithm='ml-dsa-87'
+                    )
+
+                assert rejected_pq.value.failure.code == 'policy.debug_enabled'
             assert gateway.headers == []
+            assert gateway.model_requests == []
         else:
             await client.verify(MODEL)
             assert gateway.model_requests == [MODEL]

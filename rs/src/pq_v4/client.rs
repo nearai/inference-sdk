@@ -167,7 +167,7 @@ impl Client {
         F: Fn(Value, [u8; 32]) -> Fut,
         Fut: Future<Output = Result<[u8; 64], VerificationError>>,
     {
-        self.exchange(path, payload, tls, verify_quote, on_event, false)
+        self.exchange(path, payload, tls, verify_quote, on_event, None)
             .await
     }
 
@@ -178,7 +178,7 @@ impl Client {
         tls: Option<&[u8; 32]>,
         verify_quote: F,
         mut on_event: impl FnMut(&Value),
-        builtin: bool,
+        gateway: Option<&reqwest::Client>,
     ) -> Result<Vec<Value>, InferenceError>
     where
         F: Fn(Value, [u8; 32]) -> Fut,
@@ -188,6 +188,11 @@ impl Client {
             return Err(invalid().into());
         }
         let model = payload["model"].as_str().ok_or_else(invalid)?;
+        let builtin = gateway.is_some();
+        let pinned = tls
+            .map(|pin| crate::create_pinned_tls_client(&[hex::encode(pin)]))
+            .transpose()?;
+        let http = pinned.as_ref().or(gateway).unwrap_or(&self.http);
         let algorithm = self.profile.name();
         let cached = self
             .evidence
@@ -221,7 +226,7 @@ impl Client {
 
             let evidence = self
                 .get(
-                    &self.http,
+                    http,
                     "/v1/attestation/report",
                     &query,
                     ApiResource::ModelAttestation,
@@ -298,10 +303,6 @@ impl Client {
             }
             *self.evidence.lock().map_err(|_| invalid())? = Some(entry);
         }
-        let pinned = tls
-            .map(|pin| crate::create_pinned_tls_client(&[hex::encode(pin)]))
-            .transpose()?;
-        let http = pinned.as_ref().unwrap_or(&self.http);
         let request = self
             .http
             .post(self.base.join(path).map_err(|_| invalid())?)
@@ -663,7 +664,6 @@ mod tests {
         });
         Mock::given(matchers::method("GET"))
             .and(matchers::path("/v1/attestation/report"))
-            .and(matchers::query_param("include_tls_fingerprint", "true"))
             .respond_with(ResponseTemplate::new(200).set_body_json(report))
             .expect(1)
             .mount(&server)
@@ -675,11 +675,23 @@ mod tests {
             Profile::MlDsa65,
         )
         .unwrap();
-        let result = client
+        let unpinned = client
             .request(
                 "/v1/embeddings",
                 &json!({"model": "model"}),
                 Some(&[0; 32]),
+                |_| async { Ok([0; 64]) },
+            )
+            .await;
+
+        assert!(unpinned.is_err());
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        let result = client
+            .request(
+                "/v1/embeddings",
+                &json!({"model": "model"}),
+                None,
                 |_| async { Ok([0; 64]) },
             )
             .await;

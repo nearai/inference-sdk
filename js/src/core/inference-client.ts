@@ -1,4 +1,5 @@
 import * as ant from '@anthropic-ai/sdk';
+import { bytesToHex } from '@noble/hashes/utils';
 import * as typesafe from '@typesafe-ai/sdk';
 import * as openai from 'openai';
 import * as v from 'valibot';
@@ -852,7 +853,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   }
 
   /** Events are provisional until the returned promise verifies the receipt. */
-  pqRequest(
+  async pqRequest(
     path: E2eeV4EndpointPath,
     payload: SecureChatJsonObject,
     options: Pick<
@@ -861,6 +862,15 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     >,
   ) {
     if (this.ohttpEnabled) throw new Error('PQ requests do not support OHTTP');
+    const tls = options.tls?.slice();
+    const { gateway } = await this.verifiedGateway();
+    const peer = gateway.clientBinding.spkiFingerprint;
+    if (tls && peer && bytesToHex(tls) !== peer) {
+      throw new VerificationError({
+        code: 'binding.spki_fingerprint_mismatch',
+      });
+    }
+    const gatewayFetch = this.createGatewayFetch(peer);
     return pqRequest(
       {
         ...options,
@@ -870,7 +880,8 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
         attestationCacheTtlMs: this.attestationCacheTimeToLiveMs,
         policy: this.gatewayOptions.modelVerification?.policy,
         verifiers: this.getModelVerifiers(String(payload.model)),
-        fetch: options.tls ? this.pqTransport(options.tls) : undefined,
+        tls,
+        fetch: tls ? this.pqTransport(tls) : gatewayFetch,
       },
       path,
       payload,
@@ -1039,11 +1050,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     peerSpkiFingerprint?: string,
   ): typeof globalThis.fetch;
 
-  protected override async createVerificationState(
-    model: string,
-  ): Promise<
-    InferenceSession<VerifiedCompletionResult, AttestationVerificationResult>
-  > {
+  private async verifiedGateway() {
     const gateway = await this.fetchGatewayAttestation();
     // Authenticate the Gateway before sending configured credentials to it.
     const gatewayAttestation = await verifyGatewayAttestation({
@@ -1055,6 +1062,15 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     if (gatewayAttestation.signer.signingAlgo !== this.signingAlgo) {
       throw new VerificationError({ code: 'signature.signer_mismatch' });
     }
+    return { gateway, gatewayAttestation };
+  }
+
+  protected override async createVerificationState(
+    model: string,
+  ): Promise<
+    InferenceSession<VerifiedCompletionResult, AttestationVerificationResult>
+  > {
+    const { gateway, gatewayAttestation } = await this.verifiedGateway();
     const ohttpKeyConfig = this.getOhttpKeyConfig(
       gateway.attestation.ohttpAttestation,
       gatewayAttestation.signer,

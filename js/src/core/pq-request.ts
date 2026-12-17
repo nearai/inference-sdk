@@ -34,6 +34,7 @@ import {
   encodeE2eeV4RequestFrame,
   validateV4OuterEnvelope,
 } from './e2ee-v4';
+import { pinnedFetchDigest } from './pinned-fetch';
 import { type PQModelBinding, verifyPQModelBinding } from './pq-v4';
 
 export type PQRequestOptions = {
@@ -52,6 +53,7 @@ export type PQRequestOptions = {
     report: SecureChatJsonObject,
     challenge: Uint8Array,
   ) => Promise<Uint8Array>;
+  /** Caller-managed transport. An explicit TLS pin requires createPinnedTlsFetch. */
   fetch?: typeof globalThis.fetch;
   signal?: AbortSignal;
 };
@@ -326,7 +328,8 @@ export async function pqRequest(
     return response;
   };
   const tls = options.tls?.slice();
-  if (tls && !options.fetch) throw new PQError('binding_failed');
+  if (tls && pinnedFetchDigest.get(transport) !== bytesToHex(tls))
+    throw new PQError('binding_failed');
   const cache = evidenceCache.get(owner) ?? new Map<string, Entry>();
   evidenceCache.set(owner, cache);
   const scope = JSON.stringify([
@@ -423,6 +426,7 @@ export async function pqRequest(
   const wire = sha512.create();
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let salt: Uint8Array | undefined;
+  let streamId: string | undefined;
   const open = async (raw: string, kind: 1 | 2 | 3 | 4, seq: number) => {
     const outer = object(JSON.parse(raw));
     const field = [
@@ -432,6 +436,8 @@ export async function pqRequest(
       'encrypted_end',
       'encrypted_abort',
     ][kind];
+    if (stream && typeof outer.id === 'string' && !outer.id.trim())
+      delete outer.id;
     validateV4OuterEnvelope(outer, [field], stream);
     const blob = decode(outer[field]);
     if (blob.length < 32 || seq >= 0xffffffff) return invalid();
@@ -468,9 +474,21 @@ export async function pqRequest(
       Uint8Array.of(Number(kind !== 2)),
     );
     const plain = gcm(key, nonce, aad).decrypt(blob.subarray(16));
-    return object(
+    const value = object(
       JSON.parse(decoder.decode(decodeE2eeV4ResponseFrame(plain, field))),
     );
+    if (stream) {
+      if (kind === 2 && value.id != null) {
+        if (typeof value.id !== 'string') return invalid();
+        if (!value.id.trim()) delete value.id;
+        else if (streamId !== undefined && streamId !== value.id)
+          return invalid();
+        else streamId = value.id;
+      }
+      const expected = kind === 2 ? value.id : streamId;
+      if (outer.id != null && outer.id !== expected) return invalid();
+    }
+    return value;
   };
 
   const values: SecureChatJsonObject[] = [];

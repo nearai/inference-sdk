@@ -325,6 +325,14 @@ async def pq_request(
             return await verify_quote(report)
 
     raw = _compact(payload)
+    if tls is not None:
+        from .pinned_tls import requires_pin
+
+        if not requires_pin(client, tls):
+            raise PQError(
+                'binding_failed', 'Use create_pinned_tls_client with this SPKI digest'
+            )
+
     scope = (str(client.base_url), model, algorithm, tls)
     started = time.monotonic()
     cache = _cache.setdefault(client, {})
@@ -374,13 +382,6 @@ async def pq_request(
             cache[cache_key] = entry
     else:
         encryption, signing, pin = entry.verified
-    if tls is not None:
-        from .pinned_tls import requires_pin
-
-        if not requires_pin(client, tls):
-            raise PQError(
-                'binding_failed', 'Use create_pinned_tls_client with this SPKI digest'
-            )
     address = sha512(signing).hexdigest()
     bundle = bytes.fromhex(pin)
     request_id = os.urandom(16)
@@ -417,14 +418,18 @@ async def pq_request(
     )
     salt = None
 
+    stream_id = None
+
     def open_frame(outer: dict[str, Any], kind: int, seq: int) -> dict[str, Any]:
-        nonlocal salt
+        nonlocal salt, stream_id
         field = {
             1: 'encrypted_response',
             2: 'encrypted_event',
             3: 'encrypted_end',
             4: 'encrypted_abort',
         }[kind]
+        if stream and isinstance(outer.get('id'), str) and not outer['id'].strip():
+            del outer['id']
         _validate_v4_outer_envelope(outer, frozenset([field]), is_sse=stream)
         blob = _decode(outer[field])
         if (
@@ -453,6 +458,21 @@ async def pq_request(
         value = _strict_json_loads(decode_e2ee_v4_response_frame(plain, field).decode())
         if not isinstance(value, dict):
             raise TypeError('Invalid v4 result')
+        if stream:
+            if kind == 2:
+                identifier = value.get('id')
+                if isinstance(identifier, str) and not identifier.strip():
+                    del value['id']
+                elif identifier is not None:
+                    if not isinstance(identifier, str) or stream_id not in (
+                        None,
+                        identifier,
+                    ):
+                        raise ValueError('Conflicting stream identifier')
+                    stream_id = identifier
+            expected = value.get('id') if kind == 2 else stream_id
+            if outer.get('id') is not None and outer['id'] != expected:
+                raise ValueError('Conflicting outer identifier')
         return value
 
     digest = sha512()

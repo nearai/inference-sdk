@@ -409,7 +409,7 @@ async fn gateway_verification_precedes_authenticated_requests() {
             Quote.verify(quote).await
         }
     }
-    for reject in [false, true] {
+    for (reject, pq) in [(false, false), (true, false), (true, true)] {
         let (server, fixture, mut options) = setup(Fixture::default()).await;
         let server = Arc::new(server);
         options.gateway_verification.tdx_quote = Some(Arc::new(CheckingGateway {
@@ -417,6 +417,21 @@ async fn gateway_verification_precedes_authenticated_requests() {
             reject,
         }));
         let client = InferenceClient::with_options(options).unwrap();
+        if pq {
+            let result = client
+                .pq_request(
+                    "/v1/embeddings",
+                    &json!({"model": "vendor/model"}),
+                    pq_v4::Profile::MlDsa65,
+                    |_| {},
+                )
+                .await;
+
+            assert_eq!(result.unwrap_err().code(), "policy.debug_enabled");
+            assert_eq!(server.received_requests().await.unwrap().len(), 1);
+            continue;
+        }
+
         let result = client.verify("vendor/model").await;
         if reject {
             assert_eq!(result.unwrap_err().code(), "policy.debug_enabled");

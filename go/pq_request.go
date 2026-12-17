@@ -81,9 +81,14 @@ func (c *InferenceClient) PQRequest(ctx context.Context, path string, raw json.R
 	if closed {
 		return nil, errPQ
 	}
+	gateway, _, err := c.verifiedGateway(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	key := [2]string{algorithm, input.Model}
 	client, _ := c.pqClients.LoadOrStore(key, &PQClient{Algorithm: algorithm, AttestationCacheTTL: &c.attestationTTL, BaseURL: c.api.base.Scheme + "://" + c.api.base.Host, HTTP: c.api.http, headers: c.api.headers, options: c.options})
-	return client.(*PQClient).RequestWithEvents(ctx, path, raw, onEvent)
+	return client.(*PQClient).requestWithTransport(ctx, path, raw, onEvent, gateway.api.http)
 }
 
 func (c *PQClient) send(ctx context.Context, path string, body []byte, pin string) (*http.Response, error) {
@@ -150,6 +155,7 @@ type pqExchange struct {
 	evidence    *pqEvidence
 	path, model string
 	stream      bool
+	streamID    string
 	id          [16]byte
 	pin         []byte
 	sender      *hpke.Sender
@@ -163,7 +169,7 @@ type pqEvidence struct {
 	nonce, body                 []byte
 }
 
-func (c *PQClient) attest(ctx context.Context, x *pqExchange) ([]byte, []byte, error) {
+func (c *PQClient) attest(ctx context.Context, x *pqExchange, transport *PQClient) ([]byte, []byte, error) {
 	ttl := time.Hour
 	if c.AttestationCacheTTL != nil {
 		ttl = *c.AttestationCacheTTL
@@ -185,7 +191,7 @@ func (c *PQClient) attest(ctx context.Context, x *pqExchange) ([]byte, []byte, e
 			query.Set("include_tls_fingerprint", "true")
 		}
 
-		body, err := c.get(ctx, "/v1/attestation/report?"+query.Encode())
+		body, err := transport.get(ctx, "/v1/attestation/report?"+query.Encode())
 		if err != nil {
 			return nil, nil, err
 		}
@@ -357,7 +363,13 @@ func (x *pqExchange) open(raw []byte, kind byte, seq uint64) (json.RawMessage, e
 	var outer map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
-	if !json.Valid(raw) || decoder.Decode(&outer) != nil || validateV4OuterEnvelope(outer, field) != nil {
+	if !json.Valid(raw) || decoder.Decode(&outer) != nil {
+		return nil, errPQ
+	}
+	if id, ok := outer["id"].(string); x.stream && ok && strings.TrimSpace(id) == "" {
+		delete(outer, "id")
+	}
+	if validateV4OuterEnvelope(outer, field) != nil {
 		return nil, errPQ
 	}
 	encoded, _ := outer[field].(string)
@@ -396,6 +408,25 @@ func (x *pqExchange) open(raw []byte, kind byte, seq uint64) (json.RawMessage, e
 	value, err := decodeV4ResponseFrame(frame)
 	if err != nil || !utf8.Valid(value) || !json.Valid(value) || !bytes.HasPrefix(bytes.TrimSpace(value), []byte("{")) {
 		return nil, errPQ
+	}
+	if x.stream {
+		expected := x.streamID
+		if kind == 2 {
+			var event struct{ ID string }
+			if json.Unmarshal(value, &event) != nil {
+				return nil, errPQ
+			}
+			expected = event.ID
+			if strings.TrimSpace(expected) != "" {
+				if x.streamID != "" && x.streamID != expected {
+					return nil, errPQ
+				}
+				x.streamID = expected
+			}
+		}
+		if id, ok := outer["id"].(string); ok && id != expected {
+			return nil, errPQ
+		}
 	}
 	return value, nil
 }
@@ -489,6 +520,10 @@ func (c *PQClient) Request(ctx context.Context, path string, raw json.RawMessage
 
 // RequestWithEvents invokes onEvent after each authenticated event.
 func (c *PQClient) RequestWithEvents(ctx context.Context, path string, raw json.RawMessage, onEvent func(json.RawMessage) error) ([]json.RawMessage, error) {
+	return c.requestWithTransport(ctx, path, raw, onEvent, c.HTTP)
+}
+
+func (c *PQClient) requestWithTransport(ctx context.Context, path string, raw json.RawMessage, onEvent func(json.RawMessage) error, httpClient *http.Client) ([]json.RawMessage, error) {
 	if c.VerifyQuote != nil && c.VerifyQuoteWithChallenge != nil {
 		return nil, errPQ
 	}
@@ -512,10 +547,6 @@ func (c *PQClient) RequestWithEvents(ctx context.Context, path string, raw json.
 	}
 
 	x := pqExchange{path: path, model: input.Model, stream: input.Stream != nil && *input.Stream}
-	encryption, signing, err := c.attest(ctx, &x)
-	if err != nil {
-		return nil, err
-	}
 	owner := c
 	if c.TLSFingerprint != nil {
 		base, ok := c.HTTP.Transport.(*http.Transport)
@@ -529,7 +560,13 @@ func (c *PQClient) RequestWithEvents(ctx context.Context, path string, raw json.
 		defer pinned.CloseIdleConnections()
 		client := *c.HTTP
 		client.Transport = pinned
-		c = &PQClient{HTTP: &client, BaseURL: c.BaseURL, APIKey: c.APIKey, Algorithm: c.Algorithm, headers: c.headers}
+		httpClient = &client
+	}
+	c = &PQClient{HTTP: httpClient, BaseURL: owner.BaseURL, APIKey: owner.APIKey, Algorithm: owner.Algorithm, headers: owner.headers}
+
+	encryption, signing, err := owner.attest(ctx, &x, c)
+	if err != nil {
+		return nil, err
 	}
 	body, err := x.seal(raw, encryption)
 	if err != nil {

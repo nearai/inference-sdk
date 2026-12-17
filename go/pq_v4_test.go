@@ -69,9 +69,6 @@ func TestPQClientStopsAtUnboundQuote(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if r.URL.Query().Get("include_tls_fingerprint") != "true" {
-			t.Error("expected TLS binding to be requested")
-		}
 		_ = json.NewEncoder(w).Encode(map[string]string{
 			"model_name":            r.URL.Query().Get("model"),
 			"request_nonce":         r.URL.Query().Get("nonce"),
@@ -96,6 +93,11 @@ func TestPQClientStopsAtUnboundQuote(t *testing.T) {
 	}
 
 	raw, _ := json.Marshal(map[string]string{"model": t.Name()})
+	if _, err := client.Request(t.Context(), "/v1/embeddings", raw); err == nil || verified {
+		t.Fatal("a pinned client must reject plaintext before fetching evidence")
+	}
+
+	client.TLSFingerprint = nil
 	result, err := client.Request(t.Context(), "/v1/embeddings", raw)
 
 	if !verified || err == nil || result != nil {

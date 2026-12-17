@@ -899,19 +899,7 @@ class InferenceClient(
     async def _create_session(
         self, model: str
     ) -> _VerifiedSession[VerifiedCompletionResult, AttestationVerificationResult]:
-        fetched = await self._attestation_client.fetch_gateway_attestation(
-            signing_algo=self._signing_algo,
-            include_spki_fingerprint=self._gateway_options.include_spki_fingerprint,
-        )
-        # Authenticate the Gateway before sending configured credentials to it.
-        gateway_attestation, key_config = await self._verify_gateway(fetched)
-        # Pin subsequent requests to the verified report's observed TLS peer.
-        fingerprint = fetched.client_binding.spki_fingerprint
-        if self._gateway_options.include_spki_fingerprint:
-            if fingerprint is None:
-                raise verification_failure('binding.spki_fingerprint_required')
-        else:
-            fingerprint = None
+        gateway_attestation, key_config, fingerprint = await self._verified_gateway()
         client = self._http_clients.get(fingerprint)
         if client is None:
             client = self._create_gateway_client(fingerprint)
@@ -1029,6 +1017,22 @@ class InferenceClient(
             raise verification_failure('e2ee.model_public_key_required')
         return session
 
+    async def _verified_gateway(self):
+        fetched = await self._attestation_client.fetch_gateway_attestation(
+            signing_algo=self._signing_algo,
+            include_spki_fingerprint=self._gateway_options.include_spki_fingerprint,
+        )
+        # Authenticate the Gateway before sending configured credentials to it.
+        gateway_attestation, key_config = await self._verify_gateway(fetched)
+        # Pin subsequent requests to the verified report's observed TLS peer.
+        fingerprint = fetched.client_binding.spki_fingerprint
+        if self._gateway_options.include_spki_fingerprint:
+            if fingerprint is None:
+                raise verification_failure('binding.spki_fingerprint_required')
+        else:
+            fingerprint = None
+        return gateway_attestation, key_config, fingerprint
+
     async def pq_request(
         self,
         path: str,
@@ -1045,9 +1049,15 @@ class InferenceClient(
 
         if self._ohttp or self._chat_client.is_closed:
             raise ValueError('PQ requests require an open client without OHTTP')
-        key = ('pq', tls.hex() if tls is not None else '')
+        _, _, fingerprint = await self._verified_gateway()
+        if tls is not None:
+            if fingerprint is not None and fingerprint != tls.hex():
+                raise verification_failure('binding.spki_fingerprint_mismatch')
+            fingerprint = tls.hex()
+
+        key = ('pq', fingerprint or '')
         if key not in self._http_clients:
-            client = self._create_gateway_client(tls.hex() if tls is not None else None)
+            client = self._create_gateway_client(fingerprint)
             client.base_url = httpx.URL(self.base_url).copy_with(path='/')
             client.headers.update(self._headers)
             self._http_clients[key] = client

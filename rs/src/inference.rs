@@ -430,6 +430,7 @@ impl InferenceClient {
         let model = payload["model"]
             .as_str()
             .ok_or_else(|| protocol("input.invalid", "missing model"))?;
+        let gateway = verified_gateway(options).await?;
         let client = {
             let mut state = self.inner.state.lock().await;
             let key = (model.to_owned(), profile.name());
@@ -461,7 +462,7 @@ impl InferenceClient {
                 None,
                 |report, challenge| pq_v4::authenticate(report, challenge, model, options),
                 on_event,
-                true,
+                Some(&gateway.client),
             )
             .await
     }
@@ -1439,10 +1440,16 @@ impl DeploymentVerifier for PolicyVerifier<'_> {
         Ok(())
     }
 }
-async fn create_session(
-    model: &str,
-    options: InferenceClientOptions,
-) -> Result<Arc<Session>, InferenceError> {
+struct GatewaySession {
+    api: AttestationClient,
+    client: reqwest::Client,
+    gateway: VerifiedGatewayAttestation,
+    ohttp: Option<crate::OhttpClient>,
+}
+
+async fn verified_gateway(
+    options: &InferenceClientOptions,
+) -> Result<GatewaySession, InferenceError> {
     let api = AttestationClient::with_base_url(options.api_key.clone(), &options.base_url)?
         .with_headers(options.headers.clone());
     let fetched = api
@@ -1462,42 +1469,57 @@ async fn create_session(
         ordinary_client()?
     };
     let api = api.with_http_client(client.clone());
-    let gateway = async {
-        let o = &options.gateway_verification;
-        let result = verify_gateway_attestation(
-            &fetched.attestation,
-            &fetched.client_binding,
-            o.policy.as_ref(),
-            AttestationVerifiers {
-                tdx_quote: o.tdx_quote.as_deref(),
-                deployment: o.deployment.as_deref(),
-            },
-        )
-        .await?;
-        if result.evidence.signer.signing_algo != options.signing_algo {
-            return Err(InferenceError::from(
-                VerificationError::SignatureSignerMismatch,
-            ));
-        }
-        let ohttp = if options.ohttp {
-            let raw = fetched.ohttp_attestation.as_ref().ok_or_else(|| {
-                protocol(
-                    "ohttp.attestation_required",
-                    "Gateway omitted OHTTP evidence",
-                )
-            })?;
-            let config = verify_ohttp_key_config(raw, &result.evidence.signer)?;
-            Some(create_ohttp_client(
-                &config,
-                &options.base_url,
-                client.clone(),
-                options.headers.keys().map(|k| k.to_string()).collect(),
-            )?)
-        } else {
-            None
-        };
-        Ok((result, ohttp))
+    let o = &options.gateway_verification;
+    let result = verify_gateway_attestation(
+        &fetched.attestation,
+        &fetched.client_binding,
+        o.policy.as_ref(),
+        AttestationVerifiers {
+            tdx_quote: o.tdx_quote.as_deref(),
+            deployment: o.deployment.as_deref(),
+        },
+    )
+    .await?;
+    if result.evidence.signer.signing_algo != options.signing_algo {
+        return Err(InferenceError::from(
+            VerificationError::SignatureSignerMismatch,
+        ));
+    }
+    let ohttp = if options.ohttp {
+        let raw = fetched.ohttp_attestation.as_ref().ok_or_else(|| {
+            protocol(
+                "ohttp.attestation_required",
+                "Gateway omitted OHTTP evidence",
+            )
+        })?;
+        let config = verify_ohttp_key_config(raw, &result.evidence.signer)?;
+        Some(create_ohttp_client(
+            &config,
+            &options.base_url,
+            client.clone(),
+            options.headers.keys().map(|k| k.to_string()).collect(),
+        )?)
+    } else {
+        None
     };
+    Ok(GatewaySession {
+        api,
+        client,
+        gateway: result,
+        ohttp,
+    })
+}
+
+async fn create_session(
+    model: &str,
+    options: InferenceClientOptions,
+) -> Result<Arc<Session>, InferenceError> {
+    let GatewaySession {
+        api,
+        client,
+        gateway,
+        ohttp,
+    } = verified_gateway(&options).await?;
     let model_attestations = async {
         let metadata = api.fetch_model_metadata(model).await?;
         let o = &options.model_verification;
@@ -1578,8 +1600,6 @@ async fn create_session(
         }
         Ok::<_, InferenceError>(verified)
     };
-    // Authenticate the Gateway before sending configured credentials to it.
-    let (gateway, ohttp) = gateway.await?;
     let model_attestations = model_attestations.await?;
     let selected_index = select_model_index(
         &model_attestations,

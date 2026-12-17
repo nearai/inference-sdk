@@ -47,7 +47,6 @@ test('a rejected quote stops the request before inference', async () => {
   });
   const fetch = jest.fn(async (input: RequestInfo | URL) => {
     const url = new URL(input instanceof Request ? input.url : input);
-    expect(url.searchParams.get('include_tls_fingerprint')).toBe('true');
     return Response.json({
       signing_algo: 'ml-dsa-65',
       model_name: cases[0].model,
@@ -66,6 +65,21 @@ test('a rejected quote stops the request before inference', async () => {
         apiKey: '',
         algorithm: 'ml-dsa-65',
         tls: new Uint8Array(32),
+        fetch,
+        verifyQuote,
+      },
+      '/v1/embeddings',
+      { model: cases[0].model },
+    ),
+  ).rejects.toMatchObject({ code: 'binding_failed' });
+  expect(fetch).not.toHaveBeenCalled();
+
+  await expect(
+    pqRequest(
+      {
+        baseUrl: 'https://example.test',
+        apiKey: '',
+        algorithm: 'ml-dsa-65',
         fetch,
         verifyQuote,
       },

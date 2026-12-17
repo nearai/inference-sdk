@@ -1,6 +1,6 @@
-import streamCases from '../../test-fixtures/stream-receipts.json';
 import { Buffer } from 'node:buffer';
 import nacl from 'tweetnacl';
+import streamCases from '../../test-fixtures/stream-receipts.json';
 import {
   type AttestationVerificationResult,
   InferenceClient,
@@ -2971,7 +2971,15 @@ describe('inference client', () => {
             ? new TestNodeInferenceClient(options, providerFetch)
             : new InferenceClient(options);
         for (let attempt = 0; attempt < 2; attempt += 1) {
-          await expect(client.verify(model)).rejects.toBe(failure);
+          const request =
+            attempt === 0
+              ? client.verify(model)
+              : client.pqRequest(
+                  '/v1/embeddings',
+                  { model },
+                  { algorithm: 'ml-dsa-65' },
+                );
+          await expect(request).rejects.toBe(failure);
           expect(gateway.state.metadataModels).toEqual([]);
           expect(gateway.state.modelAttestationRequests).toBe(0);
           expect(gateway.state.completionRequests).toBe(0);
