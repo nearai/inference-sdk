@@ -90,6 +90,9 @@ async def test_nras_retry_budget(
     calls = []
 
     async def send(url: str, **kwargs: object) -> FetchResponse:
+        if url == nvidia.NVIDIA_JWKS_URL:
+            body = json.dumps({'keys': [NRAS_TEST_JWK]}).encode()
+            return FetchResponse(status=200, body=body)
         calls.append((kwargs['method'], kwargs['data']))
         return FetchResponse(status=status, body=b'', headers={'retry-after': after})
 
@@ -108,44 +111,87 @@ async def test_jwks_retry_does_not_resubmit_evidence(
 
     async def send(url: str, **kwargs: object) -> FetchResponse:
         calls.append(kwargs.get('method', 'GET'))
-        if calls == ['POST', 'GET']:
+        if calls[-1] == 'GET' and calls.count('GET') == 1:
             raise ConnectionResetError()
         body = [['JWT', token]] if calls[-1] == 'POST' else {'keys': [NRAS_TEST_JWK]}
         return FetchResponse(status=200, body=json.dumps(body).encode())
 
     monkeypatch.setattr(nvidia, 'fetch', send)
     await create_gpu_evidence_verifier()(json.dumps({'nonce': NONCE}))
-    assert calls == ['POST', 'GET', 'GET']
+    assert sorted(calls) == ['GET', 'GET', 'POST']
 
 
+async def test_nras_refreshes_keys_that_expire_while_waiting_for_the_verdict(
+    monkeypatch, nras_verifier
+):
+    now = 0.0
+    gets = posts = 0
+    keys_started = asyncio.Event()
+
+    async def fake_fetch(url, **_):
+        nonlocal now, gets, posts
+        if url == PROXY_JWKS_URL:
+            gets += 1
+            keys_started.set()
+            body = {'keys': [NRAS_TEST_JWK]}
+        else:
+            posts += 1
+            await asyncio.wait_for(keys_started.wait(), timeout=2)
+            if posts == 3:
+                now = 31.5
+            body = [['JWT', nras_jwt({})]]
+        return FetchResponse(status=200, body=json.dumps(body).encode())
+
+    monkeypatch.setattr(
+        'nearai_inference_sdk.utils.verified_cache.monotonic', lambda: now
+    )
+    monkeypatch.setattr(nvidia, 'fetch', fake_fetch)
+    payload = json.dumps({'nonce': NONCE})
+    await nras_verifier(payload)
+    now = 29.9
+    await nras_verifier(payload)
+    assert (posts, gets) == (2, 1)
+    await nras_verifier(payload)
+    assert (posts, gets) == (3, 2)
+
+
+@pytest.mark.parametrize('warm', [False, True])
 @pytest.mark.parametrize('rotate', [True, False])
-async def test_nras_refreshes_cached_keys_once_without_reposting(
-    monkeypatch, nras_verifier, rotate
+async def test_nras_refreshes_keys_once_without_reposting(
+    monkeypatch, nras_verifier, warm, rotate
 ):
     gets = posts = 0
+    first_keys = asyncio.Event()
 
     async def fake_fetch(url, **_):
         nonlocal gets, posts
         if url == PROXY_JWKS_URL:
             gets += 1
+            first_keys.set()
             kid = 'rotated' if rotate and gets > 1 else 'test-nras'
             body = {'keys': [{**NRAS_TEST_JWK, 'kid': kid}]}
         else:
             posts += 1
-            body = [['JWT', nras_jwt({}, 'test-nras' if posts == 1 else 'rotated')]]
+            await asyncio.wait_for(first_keys.wait(), timeout=2)
+            kid = 'test-nras' if warm and posts == 1 else 'rotated'
+            body = [['JWT', nras_jwt({}, kid)]]
         return FetchResponse(status=200, body=json.dumps(body).encode())
 
     monkeypatch.setattr(nvidia, 'fetch', fake_fetch)
     payload = json.dumps({'nonce': NONCE})
-    await nras_verifier(payload)
-    if rotate:
+    if warm:
+        await nras_verifier(payload)
+    if warm and rotate:
         await asyncio.gather(nras_verifier(payload), nras_verifier(payload))
         assert posts == 3
+    elif rotate:
+        await nras_verifier(payload)
+        assert posts == 1
     else:
         with pytest.raises(VerificationError) as raised:
             await nras_verifier(payload)
         assert raised.value.failure.details == {'reason': 'key_not_found'}
-        assert posts == 2
+        assert posts == (2 if warm else 1)
     assert gets == 2
 
 
@@ -451,7 +497,7 @@ async def test_model_attestation_rejects_gateway_tls_report_data_layout() -> Non
     assert raised.value.failure.details == {'source': 'signerBinding'}
 
 
-async def test_model_attestation_checks_advertised_quote_report_data() -> None:
+async def test_model_attestation_checks_reported_quote_data() -> None:
     quote = create_model_quote()
 
     result = await verify_model_attestation(

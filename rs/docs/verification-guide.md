@@ -310,11 +310,12 @@ The SDK retries NVIDIA requests up to twice on transient connection errors
 or HTTP 408, 429 or 5xx. It honors `Retry-After` or waits up to 500 ms, then
 1 second. If the delay would exhaust the remaining time, the request fails.
 
-The SDK reuses verified Intel DCAP collateral and NVIDIA signing keys for up to
-30 seconds per service URL, including custom URLs. It verifies every quote and
-submits each GPU payload to NRAS with its own nonce. If NVIDIA signs a verdict
-with a key ID missing from the cached set, the SDK refreshes the keys once
-without resubmitting the payload.
+When fetching collateral online, the SDK reuses verified Intel DCAP collateral
+and NVIDIA signing keys for up to 30 seconds per service URL, including custom
+URLs. It verifies every quote and submits each GPU payload to NRAS. If
+the signing keys expire while waiting for the verdict or lack its key ID, the
+SDK refreshes them once without resubmitting the payload. Caller-supplied
+collateral bypasses these downloads and caches.
 
 To use your own services, construct verifiers with custom URLs:
 

@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
@@ -27,9 +28,18 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	n := strings.Repeat("11", 32)
-	for _, variant := range []string{"ok", "rotated", "still missing", "wrong nonce", "rejected", "expired", "wrong issuer", "missing nbf", "wrong signature", "unknown kid", "verdict timeout", "jwks timeout"} {
-		t.Run(variant, func(t *testing.T) {
+	a, q, _ := attestationFixture(t, Ed25519)
+	n := a.Nonce
+	jwksFor := func(kid string) []byte {
+		return fixtureJSON(t, map[string]any{"keys": []any{map[string]any{
+			"kty": "EC", "crv": "P-384", "kid": kid, "alg": "ES384",
+			"x": base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, 48))),
+			"y": base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, 48))),
+		}}})
+	}
+	jwks, rotated := jwksFor("test"), jwksFor("rotated")
+	for _, variant := range []string{"ok", "expiry", "cold rotation", "rotated", "still missing", "wrong nonce", "rejected", "expired", "wrong issuer", "missing nbf", "wrong signature", "unknown kid", "verdict timeout", "jwks timeout"} {
+		run := func(t *testing.T) {
 			claims := jwt.MapClaims{
 				"iss":                         "https://nras.attestation.nvidia.com",
 				"iat":                         time.Now().Unix() - 1,
@@ -66,13 +76,27 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
+			if variant == "ok" {
+				payload := `{"nonce":"` + n + `","evidence":"a"}`
+				a.NvidiaPayload = &payload
+				collateral := ModelCollateral{CPU: localFixtureQuote{q}, GPU: &NvidiaCollateral{RequestPayload: payload, AttestationJWT: signed, TrustedJWKS: jwks}}
+				result, err := VerifyModelAttestation(t.Context(), a, ClientBinding{Nonce: n}, VerificationOptions{Collateral: &collateral, Policy: AttestationPolicy{RequireGPUEvidence: true}})
+				if err != nil || result.GPUEvidence != "verified" {
+					t.Fatalf("local GPU status %s: %v", result.GPUEvidence, err)
+				}
+				payload = `{"nonce":"` + n + `","evidence":"b"}`
+				_, err = VerifyModelAttestation(t.Context(), a, ClientBinding{Nonce: n}, VerificationOptions{Collateral: &collateral})
+				requireCode(t, err, "input.invalid")
+			}
 			token.Header["kid"] = "rotated"
 			next, err := token.SignedString(key)
 			if err != nil {
 				t.Fatal(err)
 			}
+			cold := variant == "cold rotation" || variant == "unknown kid"
+			firstKeys := make(chan struct{})
 			var posts, gets atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				expectedPath := "/keys"
 				if r.Method == "POST" {
 					posts.Add(1)
@@ -90,29 +114,63 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 				}
 				if r.Method == "POST" {
 					verdict := signed
-					if posts.Load() > 1 && (variant == "rotated" || variant == "still missing") {
+					if cold {
+						select {
+						case <-firstKeys:
+						case <-r.Context().Done():
+							return
+						}
+					}
+					if variant == "cold rotation" || (posts.Load() > 1 && (variant == "rotated" || variant == "still missing")) {
 						verdict = next
 					}
 					json.NewEncoder(w).Encode([]any{[]any{"JWT", verdict}, map[string]any{}})
 				} else {
-					kid := "test"
-					if gets.Load() > 1 && variant == "rotated" {
-						kid = "rotated"
+					if cold && gets.Load() == 1 {
+						defer close(firstKeys)
 					}
-					json.NewEncoder(w).Encode(map[string]any{
-						"keys": []any{
-							map[string]any{
-								"kty": "EC",
-								"crv": "P-384",
-								"kid": kid,
-								"alg": "ES384",
-								"x":   base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, 48))),
-								"y":   base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, 48))),
-							},
-						},
-					})
+					if gets.Load() > 1 && (variant == "rotated" || variant == "cold rotation") {
+						w.Write(rotated)
+					} else {
+						w.Write(jwks)
+					}
 				}
-			}))
+			})
+			if variant == "expiry" {
+				keysStarted := make(chan struct{})
+				transport := gpuTestTransport(func(r *http.Request) (*http.Response, error) {
+					if r.Method == "GET" && gets.Load() == 0 {
+						close(keysStarted)
+					}
+					if r.Method == "POST" {
+						<-keysStarted
+						if posts.Load() == 2 {
+							time.Sleep(1600 * time.Millisecond)
+						}
+					}
+					w := httptest.NewRecorder()
+					handler.ServeHTTP(w, r)
+					return w.Result(), nil
+				})
+				verify := CreateGPUEvidenceVerifier(GPUVerifierOptions{
+					NRASURL:    "https://example.com/proxy/nras/v3/attest/gpu",
+					JWKSURL:    "https://example.com/keys",
+					HTTPClient: &http.Client{Transport: transport},
+				})
+				for i, count := range []int32{1, 1, 2} {
+					if i == 1 {
+						time.Sleep(29900 * time.Millisecond)
+					}
+					if err := verify(t.Context(), `{"nonce":"`+n+`"}`); err != nil {
+						t.Fatal(err)
+					}
+					if posts.Load() != int32(i+1) || gets.Load() != count {
+						t.Fatalf("got %d POSTs, %d GETs", posts.Load(), gets.Load())
+					}
+				}
+				return
+			}
+			server := httptest.NewServer(handler)
 			defer server.Close()
 			verifier := CreateGPUEvidenceVerifier(GPUVerifierOptions{
 				NRASURL: server.URL + "/proxy/nras/v3/attest/gpu",
@@ -129,6 +187,17 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 				if !errors.As(e, &sdkErr) || !sdkErr.Retryable {
 					t.Fatalf("timeout is not retryable: %v", e)
 				}
+			}
+			if cold {
+				if variant == "unknown kid" {
+					requireCode(t, e, code)
+				} else if e != nil {
+					t.Fatal(e)
+				}
+				if posts.Load() != 1 || gets.Load() != 2 {
+					t.Fatalf("got %d POSTs, %d GETs", posts.Load(), gets.Load())
+				}
+				return
 			}
 			if variant == "rotated" || variant == "still missing" {
 				if e != nil {
@@ -157,7 +226,12 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 					t.Fatalf("got %d POSTs, %d GETs", posts.Load(), gets.Load())
 				}
 			}
-		})
+		}
+		if variant == "expiry" {
+			t.Run(variant, func(t *testing.T) { synctest.Test(t, run) })
+		} else {
+			t.Run(variant, run)
+		}
 	}
 }
 
@@ -175,9 +249,12 @@ func TestGPUServiceURLs(t *testing.T) {
 		{"custom endpoint", "https://attestation.example/attest", "https://attestation.example/attest"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
 			var requests []string
 			client := &http.Client{Transport: gpuTestTransport(func(r *http.Request) (*http.Response, error) {
+				mu.Lock()
 				requests = append(requests, r.Method+" "+r.URL.String())
+				mu.Unlock()
 				body := `[["JWT","invalid-test-token"]]`
 				if r.Method == "GET" {
 					body = `{"keys":[]}`
@@ -194,9 +271,10 @@ func TestGPUServiceURLs(t *testing.T) {
 				t.Fatalf("expected the fetched token to fail verification, got %v", err)
 			}
 			expected := []string{
-				"POST " + tc.attestURL,
 				"GET https://nras.attestation.nvidia.com/.well-known/jwks.json",
+				"POST " + tc.attestURL,
 			}
+			slices.Sort(requests)
 			if !slices.Equal(requests, expected) {
 				t.Fatalf("requests = %v, want %v", requests, expected)
 			}
@@ -205,12 +283,14 @@ func TestGPUServiceURLs(t *testing.T) {
 }
 
 func TestJWKSRetryDoesNotResubmitEvidence(t *testing.T) {
-	var calls []string
+	var posts, gets atomic.Int32
 	client := &http.Client{Transport: gpuTestTransport(func(r *http.Request) (*http.Response, error) {
-		calls = append(calls, r.Method)
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		}
 		body := `[["JWT","invalid-test-token"]]`
 		if r.Method == http.MethodGet {
-			if len(calls) == 2 {
+			if gets.Add(1) == 1 {
 				return nil, io.EOF
 			}
 			body = `{"keys":[]}`
@@ -220,8 +300,8 @@ func TestJWKSRetryDoesNotResubmitEvidence(t *testing.T) {
 	verify := CreateGPUEvidenceVerifier(GPUVerifierOptions{HTTPClient: client})
 	err := verify(t.Context(), `{"nonce":"`+strings.Repeat("11", 32)+`"}`)
 	requireCode(t, err, "gpu.jwt_verification_failed")
-	if !slices.Equal(calls, []string{"POST", "GET", "GET"}) {
-		t.Fatalf("requests = %v", calls)
+	if posts.Load() != 1 || gets.Load() != 2 {
+		t.Fatalf("got %d POSTs, %d GETs", posts.Load(), gets.Load())
 	}
 }
 
@@ -270,6 +350,9 @@ func TestGPUResponseBodyTimeout(t *testing.T) {
 		var calls atomic.Int32
 		client := &http.Client{Transport: gpuTestTransport(func(r *http.Request) (*http.Response, error) {
 			var body io.Reader = strings.NewReader(`[["JWT","invalid-test-token"]]`)
+			if r.Method == http.MethodGet {
+				body = strings.NewReader("{\"keys\":[]}")
+			}
 			if r.Method == method {
 				calls.Add(1)
 				body = iotest.ErrReader(context.DeadlineExceeded)
@@ -296,11 +379,14 @@ func TestGPURetryBudget(t *testing.T) {
 	} {
 		calls := 0
 		client := &http.Client{Transport: gpuTestTransport(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodGet {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{\"keys\":[]}")), Header: make(http.Header)}, nil
+			}
 			calls++
 			body, err := io.ReadAll(r.Body)
 			r.Body.Close()
 			if err != nil || r.Method != "POST" || string(body) != payload {
-				t.Fatal("NRAS payload changed")
+				t.Error("NRAS payload changed")
 			}
 			return &http.Response{StatusCode: tc.status, Header: http.Header{"Retry-After": {tc.after}}, Body: http.NoBody}, nil
 		})}

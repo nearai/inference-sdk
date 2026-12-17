@@ -25,7 +25,7 @@ type managerFixture struct {
 
 func loadManagerFixture(t *testing.T) managerFixture {
 	t.Helper()
-	b, e := os.ReadFile("testdata/compose-manager/deployment.json")
+	b, e := os.ReadFile("../test-fixtures/compose-manager/deployment.json")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -164,11 +164,11 @@ func TestStandaloneManagerEvidenceResultsAreIndependent(t *testing.T) {
 
 func TestComposeManagerImagePolicyAndProxy(t *testing.T) {
 	f := loadManagerFixture(t)
-	bundle, e := os.ReadFile("testdata/provenance/compose-manager-launcher.bundle.json")
+	bundle, e := os.ReadFile("../test-fixtures/provenance/compose-manager-launcher.bundle.json")
 	if e != nil {
 		t.Fatal(e)
 	}
-	rootJSON, e := os.ReadFile("testdata/provenance/trusted-root.json")
+	rootJSON, e := os.ReadFile("../test-fixtures/provenance/trusted-root.json")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -342,5 +342,59 @@ func TestComposeFileSizeBoundPrecedesHashAndParsing(t *testing.T) {
 				t.Fatalf("image proof fetched after oversized file: %d", calls)
 			}
 		})
+	}
+}
+
+type localFixtureQuote struct{ result QuoteVerificationResult }
+
+func (q localFixtureQuote) localQuote(context.Context, string) (QuoteVerificationResult, error) {
+	return q.result, nil
+}
+
+func TestManagerCollateralRequiresManagerReport(t *testing.T) {
+	model, quote, _ := attestationFixture(t, Ed25519)
+	cpu := localFixtureQuote{quote}
+	collateral := &ModelCollateral{CPU: cpu, ComposeManager: cpu}
+	_, err := VerifyModelAttestation(t.Context(), model, ClientBinding{Nonce: model.Nonce}, VerificationOptions{Collateral: collateral})
+	requireCode(t, err, "input.invalid")
+}
+
+func TestLocalManagerUsesItsOwnQuoteCollateral(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = gpuTestTransport(func(*http.Request) (*http.Response, error) {
+		t.Error("unexpected request with caller-supplied collateral")
+		return nil, context.Canceled
+	})
+	f := loadManagerFixture(t)
+	a, model, _ := attestationFixture(t, Ed25519)
+	a.ComposeManagerAttestation = &ComposeManagerAttestation{Actions: f.Actions, ActionsHash: f.ActionsHash, Nonce: a.Nonce, IntelQuote: "bb", EventLog: a.EventLog}
+	binding := ClientBinding{Nonce: a.Nonce}
+	collateral := ModelCollateral{CPU: localFixtureQuote{model}}
+	_, conflict := VerifyModelAttestation(t.Context(), a, binding, VerificationOptions{Collateral: &collateral, QuoteVerifier: collateral.CPU.localQuote})
+	requireCode(t, conflict, "input.invalid")
+	verify := func() (VerifiedAttestation, error) {
+		return VerifyModelAttestation(context.Background(), a, binding, VerificationOptions{Collateral: &collateral})
+	}
+	result, err := verify()
+	if err != nil || result.Deployment.ComposeManager != nil || result.Report.ComposeManagerAttestation != a.ComposeManagerAttestation {
+		t.Fatalf("skipped manager: %v", err)
+	}
+	manager := model
+	manager.ReportData = bytes.Clone(model.ReportData)
+	actionsHash, err := hex.DecodeString(f.ActionsHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(manager.ReportData, actionsHash)
+	collateral.ComposeManager = localFixtureQuote{manager}
+	result, err = verify()
+	if err != nil || result.Deployment.ComposeManager == nil {
+		t.Fatalf("verified manager: %v", err)
+	}
+	collateral.ComposeManager = collateral.CPU
+	_, err = verify()
+	if err == nil {
+		t.Fatal("accepted model quote as manager evidence")
 	}
 }

@@ -191,11 +191,8 @@ func verifyComposeManager(ctx context.Context, a ComposeManagerAttestation, appC
 	if err != nil || !bytes.Equal(q.ReportData[32:], nb) {
 		return nil, failure("binding.nonce_mismatch", err)
 	}
-	if a.ReportedQuoteData != "" {
-		data, err := hexSize(a.ReportedQuoteData, 64)
-		if err != nil || !bytes.Equal(data, q.ReportData) {
-			return nil, failure("binding.report_data_mismatch", err)
-		}
+	if err := verifyReportDataClaim(a.ReportedQuoteData, q.ReportData); err != nil {
+		return nil, err
 	}
 	canonical, err := canonicalActions(a.Actions)
 	if err != nil {

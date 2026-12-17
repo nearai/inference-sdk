@@ -17,6 +17,10 @@ class Download[K, V]:
     value: V
     expires_at: float
 
+    @property
+    def expired(self) -> bool:
+        return self.expires_at <= monotonic()
+
 
 class VerifiedCache[K, V]:
     def __init__(self, *, share_verified_across_loops: bool = False):
@@ -40,7 +44,7 @@ class VerifiedCache[K, V]:
         with self._lock:
             entries = self._store()
             if hit := entries.get(key):
-                if monotonic() < hit.expires_at:
+                if not hit.expired:
                     return hit
                 del entries[key]
         return None

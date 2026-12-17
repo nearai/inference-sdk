@@ -5,12 +5,18 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from nearai_inference_sdk import VerificationError
+from nearai_inference_sdk import (
+    AmdSnpCollateral,
+    CpuCollateral,
+    ModelCollateral,
+    VerificationError,
+    verify_model_attestation,
+)
 from nearai_inference_sdk.core import model_hardware, snp_collateral
 from nearai_inference_sdk.core.snp_collateral import fetch_snp_collateral
 from nearai_inference_sdk.utils import verified_cache
 
-from .support.attestation import create_model_attestation
+from .support.attestation import MODEL_CLIENT_BINDING, create_model_attestation
 
 PATH = '/vcek/v1/Turin/chip?fmcSPL=1'
 FIXTURES = Path(__file__).resolve().parents[2] / 'rs/src/dstack/fixtures'
@@ -117,6 +123,65 @@ async def test_bounded_retry(monkeypatch, delay, count):
     assert error.value.failure.code == 'quote.collateral_unavailable'
     assert error.value.failure.retryable
     assert get.await_count == count
+
+
+async def test_supplied_snp_collateral_verifies_both_certificate_sources_without_kds(
+    monkeypatch,
+):
+    now = 1797292800
+    monkeypatch.setattr(model_hardware.time, 'time', lambda: now)
+    get = AsyncMock(side_effect=AssertionError('unexpected KDS request'))
+    monkeypatch.setattr(model_hardware, 'fetch_snp_collateral', get)
+    crl = (FIXTURES / 'turin.crl').read_bytes()
+    chain = (FIXTURES / '../../snp/turin-ask.der').read_bytes()
+    vcek = (FIXTURES / 'turin-vcek.pem').read_bytes()
+    detached = (FIXTURES / 'turin.scale').read_bytes().hex()
+    embedded = (
+        (Path(__file__).resolve().parents[2] / 'test-fixtures/turin-with-chain.scale')
+        .read_bytes()
+        .hex()
+    )
+
+    async def verify(raw, **kwargs):
+        cpu = CpuCollateral(kind='amd', collateral=AmdSnpCollateral(**kwargs))
+        return await model_hardware._verify_snp_report(
+            raw, model_hardware._prepare(raw), cpu
+        )
+
+    supplied = {'crl': crl, 'chain': chain, 'vcek': vcek}
+    for raw, data in [(detached, supplied), (embedded, {'crl': crl})]:
+        claims = await verify(raw, **data)
+        assert claims['report_data'] == detached[2 * 0x54 : 2 * 0x94]
+        # This signed hardware fixture lacks a KMS deployment.
+        with pytest.raises(VerificationError) as error:
+            await verify_model_attestation(
+                create_model_attestation(dstack_attestation=raw),
+                MODEL_CLIENT_BINDING,
+                collateral=ModelCollateral(
+                    cpu=CpuCollateral(kind='amd', collateral=AmdSnpCollateral(**data))
+                ),
+            )
+        assert (
+            'expected dstack KMS key provider' in error.value.failure.details['reason']
+        )
+
+    for raw, data in [
+        (detached, {**supplied, 'crl': b''}),
+        (detached, {'crl': crl, 'chain': chain}),
+        (detached, {'crl': crl, 'vcek': vcek}),
+        (embedded, supplied),
+    ]:
+        with pytest.raises(VerificationError) as error:
+            await verify(raw, **data)
+        assert error.value.failure.code == 'input.invalid'
+    with pytest.raises(VerificationError) as error:
+        await verify(detached, crl=crl, vcek=chain, chain=chain)
+    assert error.value.failure.code == 'quote.verification_failed'
+    now = 1799456400
+    with pytest.raises(VerificationError) as error:
+        await verify(embedded, crl=crl)
+    assert error.value.failure.code == 'quote.verification_failed'
+    get.assert_not_called()
 
 
 def collateral_response(url):
