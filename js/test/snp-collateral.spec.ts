@@ -185,3 +185,27 @@ test('reports sharing KDS downloads still authenticate each signature', async ()
   });
   expect(get).toHaveBeenCalledTimes(3);
 });
+
+test('refetches only the CRL after it crosses nextUpdate within the cache TTL', async () => {
+  const nextUpdate = Date.parse('2027-01-09T01:00:00Z');
+  const now = jest.spyOn(Date, 'now').mockReturnValue(nextUpdate - 1000);
+  const get = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (url) => collateralResponse(String(url)));
+  const model = createModelAttestation({
+    dstackAttestation: fixture('turin.scale').toString('hex'),
+  });
+  await jest.isolateModulesAsync(async () => {
+    const { verifyModelHardware } = await import('../src/core/model-hardware');
+    await expect(verifyModelHardware(model)).rejects.toMatchObject({
+      cause: { message: 'expected dstack KMS key provider' },
+    });
+    now.mockReturnValue(nextUpdate);
+    const expired = { cause: { message: 'AMD CRL outside validity period' } };
+    await expect(verifyModelHardware(model)).rejects.toMatchObject(expired);
+    expect(get).toHaveBeenCalledTimes(3);
+    await expect(verifyModelHardware(model)).rejects.toMatchObject(expired);
+    expect(get).toHaveBeenCalledTimes(4);
+    expect(String(get.mock.calls[3][0])).toMatch(/\/crl$/);
+  });
+});

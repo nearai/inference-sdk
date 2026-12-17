@@ -66,6 +66,7 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 			req["vcek"], req["chain"] = vcek.value, chain.value
 		}
 		if err := wasm.RunSNPTDX(ctx, req, &claims); err != nil {
+			amdKDS.evictExpiredCRL(crl, err)
 			return quote, measurements, failure("quote.verification_failed", err)
 		}
 		amdKDS.cacheVerified(crl, vcek, chain)

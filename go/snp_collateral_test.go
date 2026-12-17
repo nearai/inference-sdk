@@ -2,13 +2,17 @@ package nearai
 
 import (
 	"context"
+	"encoding/hex"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/nearai/inference-sdk/go/internal/wasm"
 )
 
 func TestSNPCollateralSharedRetryAndVerifiedCacheExpiry(t *testing.T) {
@@ -99,5 +103,53 @@ func TestSNPCollateralRetryBudget(t *testing.T) {
 		if _, err := kds.fetch(t.Context(), amdKDSAPIURL+"/vcek/v1/Turin/crl"); err == nil || calls != want {
 			t.Fatalf("delay %s: %d requests, error %v", delay, calls, err)
 		}
+	}
+}
+
+func TestSNPCollateralRefetchesExpiredCRL(t *testing.T) {
+	fixture := func(name string) string {
+		raw, err := os.ReadFile("../rs/src/dstack/fixtures/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return hex.EncodeToString(raw)
+	}
+	const nextUpdate = 1799456400 // turin.crl
+	crl := kdsEntry{
+		url:     amdKDSAPIURL + "/vcek/v1/Turin/crl",
+		value:   fixture("turin.crl"),
+		expires: time.Now().Add(kdsCacheTTL),
+	}
+	req := map[string]any{
+		"op":          "verify_snp_report",
+		"attestation": fixture("turin.scale"),
+		"crl":         crl.value,
+		"vcek":        fixture("turin-vcek.pem"),
+		"chain":       fixture("../../snp/turin-ask.der"),
+		"now":         nextUpdate - 1,
+	}
+	var claims map[string]string
+	if err := wasm.RunSNPTDX(t.Context(), req, &claims); err != nil {
+		t.Fatal(err)
+	}
+	var kds snpCollateralClient
+	kds.client.Transport = gpuTestTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("new"))}, nil
+	})
+	kds.cacheVerified(crl)
+	req["now"] = nextUpdate
+	err := wasm.RunSNPTDX(t.Context(), req, &claims)
+	if err == nil {
+		t.Fatal("expired CRL accepted")
+	}
+	kds.evictExpiredCRL(crl, err)
+	fresh, fetchErr := kds.fetch(t.Context(), crl.url)
+	if fetchErr != nil || fresh.value != "6e6577" {
+		t.Fatalf("CRL not refreshed: %v", fetchErr)
+	}
+	kds.cacheVerified(fresh)
+	kds.evictExpiredCRL(crl, err)
+	if got, ok := kds.cached(crl.url); !ok || got != fresh {
+		t.Fatal("late failure evicted replacement CRL")
 	}
 }

@@ -28,6 +28,12 @@ _lock = Lock()
 _pending: dict[tuple[asyncio.AbstractEventLoop, str], asyncio.Task[_Collateral]] = {}
 
 
+def evict_snp_crl(crl: _Collateral) -> None:
+    with _lock:
+        if _cache.get(crl.url) is crl:
+            del _cache[crl.url]
+
+
 def cache_verified_snp_collateral(*entries: _Collateral | None) -> None:
     with _lock:
         now = monotonic()

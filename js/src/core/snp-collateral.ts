@@ -30,6 +30,10 @@ export function fetchSnpCollateral(path: string): Promise<Collateral> {
   return request;
 }
 
+export function evictSnpCrl(crl: Collateral) {
+  if (cache.get(crl.url) === crl) cache.delete(crl.url);
+}
+
 export function cacheVerifiedSnpCollateral(
   ...entries: (Collateral | undefined)[]
 ) {

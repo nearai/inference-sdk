@@ -12,6 +12,7 @@ from nearai_inference_sdk.core.snp_collateral import fetch_snp_collateral
 from .support.attestation import create_model_attestation
 
 PATH = '/vcek/v1/Turin/chip?fmcSPL=1'
+FIXTURES = Path(__file__).resolve().parents[2] / 'rs/src/dstack/fixtures'
 
 
 def response(status, body=b'', delay='0'):
@@ -87,24 +88,27 @@ async def test_bounded_retry(monkeypatch, delay, count):
     assert get.await_count == count
 
 
+def collateral_response(url):
+    if url.endswith('/crl'):
+        file = 'turin.crl'
+    elif url.endswith('/cert_chain'):
+        file = '../../snp/turin-ask.der'
+    else:
+        file = 'turin-vcek.pem'
+    return response(200, (FIXTURES / file).read_bytes())
+
+
 async def test_reports_sharing_downloads_still_authenticate_each_signature(monkeypatch):
-    fixtures = Path(__file__).resolve().parents[2] / 'rs/src/dstack/fixtures'
-    report = (fixtures / 'turin.scale').read_bytes()
+    report = (FIXTURES / 'turin.scale').read_bytes()
     damaged = bytearray(report)
     damaged[4 + 0x2A0] ^= 1
     calls = []
 
     async def get(self, url):
         calls.append(url)
-        if url.endswith('/crl'):
-            if calls.count(url) == 1:
-                return response(200, b'invalid CRL')
-            file = 'turin.crl'
-        elif url.endswith('/cert_chain'):
-            file = '../../snp/turin-ask.der'
-        else:
-            file = 'turin-vcek.pem'
-        return response(200, (fixtures / file).read_bytes())
+        if url.endswith('/crl') and calls.count(url) == 1:
+            return response(200, b'invalid CRL')
+        return collateral_response(url)
 
     monkeypatch.setattr(httpx.AsyncClient, 'get', get)
     monkeypatch.setattr(model_hardware.time, 'time', lambda: 1797292800)
@@ -124,3 +128,29 @@ async def test_reports_sharing_downloads_still_authenticate_each_signature(monke
     assert len(calls) == calls_before_retry + 3
     assert 'invalid SNP report signature' in await verify(damaged)
     assert len(calls) == calls_before_retry + 3
+
+
+async def test_refetches_only_the_crl_after_next_update(monkeypatch):
+    model = create_model_attestation(
+        dstack_attestation=(FIXTURES / 'turin.scale').read_bytes().hex()
+    )
+    calls = []
+
+    async def get(self, url):
+        calls.append(url)
+        return collateral_response(url)
+
+    async def verify(now):
+        monkeypatch.setattr(model_hardware.time, 'time', lambda: now)
+        with pytest.raises(VerificationError) as error:
+            await model_hardware.verify_model_hardware(model, None, None)
+        return error.value.failure.details['reason']
+
+    monkeypatch.setattr(httpx.AsyncClient, 'get', get)
+    next_update = 1_799_456_400  # turin.crl
+    assert await verify(next_update - 1) == 'expected dstack KMS key provider'
+    assert await verify(next_update) == 'AMD CRL outside validity period'
+    assert len(calls) == 3
+    assert await verify(next_update) == 'AMD CRL outside validity period'
+    assert len(calls) == 4
+    assert calls[-1].endswith('/crl')

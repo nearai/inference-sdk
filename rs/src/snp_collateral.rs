@@ -18,7 +18,7 @@ const CACHE_TTL: Duration = Duration::from_secs(30);
 const MAX_ENTRIES: usize = 64;
 const RETRY_DELAY: Duration = Duration::from_secs(10);
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Entry {
     url: String,
     pub(crate) value: Bytes,
@@ -26,6 +26,12 @@ pub(crate) struct Entry {
 }
 
 static CACHE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+
+pub(crate) fn evict_expired_crl(crl: &Entry, error: &anyhow::Error) {
+    if error.to_string() == "AMD CRL outside validity period" {
+        CACHE.lock().unwrap().retain(|entry| entry != crl);
+    }
+}
 
 pub(crate) fn cache_verified(entries: impl IntoIterator<Item = Entry>) {
     let mut cache = CACHE.lock().unwrap();
@@ -204,6 +210,47 @@ mod tests {
         let result = fetch_url(&reqwest::Client::new(), url).await.unwrap();
         assert_eq!(result.value, entry.value);
         assert_eq!(result.expires, entry.expires);
+    }
+
+    #[tokio::test]
+    async fn refetches_expired_crl() {
+        use crate::{dstack::Evidence, snp::Collateral};
+
+        const NEXT_UPDATE: u64 = 1_799_456_400; // turin.crl
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("new"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let crl = Entry {
+            url: format!("{}/crl", server.uri()),
+            value: Bytes::from_static(include_bytes!("dstack/fixtures/turin.crl")),
+            expires: Instant::now() + CACHE_TTL,
+        };
+        let proof =
+            Evidence::decode(&hex::encode(include_bytes!("dstack/fixtures/turin.scale"))).unwrap();
+        let verify = |now| {
+            proof.verify_snp_report(
+                Collateral {
+                    crl: &crl.value,
+                    chain: Some(include_bytes!("snp/turin-ask.der")),
+                    vcek: Some(include_bytes!("dstack/fixtures/turin-vcek.pem")),
+                },
+                now,
+            )
+        };
+        verify(NEXT_UPDATE - 1).unwrap();
+        cache_verified([crl.clone()]);
+        let error = verify(NEXT_UPDATE).err().expect("expired CRL accepted");
+        evict_expired_crl(&crl, &error);
+        let fresh = fetch_url(&reqwest::Client::new(), crl.url.clone())
+            .await
+            .unwrap();
+        assert_eq!(fresh.value, "new");
+        cache_verified([fresh]);
+        evict_expired_crl(&crl, &error);
+        assert_eq!(cached(&crl.url).unwrap().value, "new");
     }
 
     #[tokio::test]

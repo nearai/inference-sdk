@@ -57,6 +57,17 @@ func (c *snpCollateralClient) cacheVerified(entries ...kdsEntry) {
 	}
 }
 
+func (c *snpCollateralClient) evictExpiredCRL(crl kdsEntry, err error) {
+	if err.Error() != "AMD CRL outside validity period" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cache[crl.url] == crl {
+		delete(c.cache, crl.url)
+	}
+}
+
 func (c *snpCollateralClient) cached(url string) (kdsEntry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

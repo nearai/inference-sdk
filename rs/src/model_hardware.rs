@@ -72,6 +72,7 @@ pub(crate) async fn verify_model_hardware(
                     },
                     now,
                 )
+                .inspect_err(|error| snp_collateral::evict_expired_crl(&crl, error))
                 .map_err(invalid_evidence)?;
             snp_collateral::cache_verified([Some(crl), vcek, chain].into_iter().flatten());
             (claims, TcbStatus::UpToDate, vec![])
