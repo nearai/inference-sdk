@@ -310,6 +310,12 @@ The SDK retries NVIDIA requests up to twice on transient connection errors
 or HTTP 408, 429 or 5xx. It honors `Retry-After` or waits up to 500 ms, then
 1 second. If the delay would exhaust the remaining time, the request fails.
 
+The SDK reuses verified Intel DCAP collateral and NVIDIA signing keys for up to
+30 seconds per service URL, including custom URLs. It verifies every quote and
+submits each GPU payload to NRAS with its own nonce. If NVIDIA signs a verdict
+with a key ID missing from the cached set, the SDK refreshes the keys once
+without resubmitting the payload.
+
 To use your own services, construct verifiers with custom URLs:
 
 ```rust,no_run
@@ -360,7 +366,7 @@ Concurrent checks share downloads for the same URL. After SNP verification succe
 the SDK can reuse those certificates and revocation lists for up to 30 seconds.
 It verifies each report separately. On HTTP 429, it waits for the delay in
 `Retry-After`, or 10 seconds if the header is unavailable. It retries once if
-the wait fits within the original 15-second timeout.
+the wait fits within the original 30-second timeout for that download.
 
 ## Verify an image's build provenance
 

@@ -8,6 +8,7 @@ import pytest
 from nearai_inference_sdk import VerificationError
 from nearai_inference_sdk.core import model_hardware, snp_collateral
 from nearai_inference_sdk.core.snp_collateral import fetch_snp_collateral
+from nearai_inference_sdk.utils import verified_cache
 
 from .support.attestation import create_model_attestation
 
@@ -26,13 +27,17 @@ def response(status, body=b'', delay='0'):
 
 @pytest.fixture(autouse=True)
 def empty_cache(monkeypatch):
-    monkeypatch.setattr(snp_collateral, '_cache', {})
+    monkeypatch.setattr(
+        snp_collateral,
+        '_cache',
+        verified_cache.VerifiedCache(share_verified_across_loops=True),
+    )
 
 
 @pytest.mark.parametrize('delay', ['10', None])
 async def test_shared_retry_and_verified_cache_expiry(monkeypatch, delay):
     now = 0
-    monkeypatch.setattr(snp_collateral, 'monotonic', lambda: now)
+    monkeypatch.setattr(verified_cache, 'monotonic', lambda: now)
     get = AsyncMock(
         side_effect=[
             response(429, delay=delay),
@@ -77,7 +82,33 @@ async def test_reuses_collateral_verified_during_backoff(monkeypatch):
     assert get.await_count == 2
 
 
-@pytest.mark.parametrize(('delay', 'count'), [('0', 2), ('60', 1), ('invalid', 1)])
+@pytest.mark.parametrize(('elapsed', 'attempts'), [(6, 2), (20, 1)])
+async def test_fallback_uses_remaining_time(monkeypatch, elapsed, attempts):
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    monkeypatch.setattr(loop, 'time', lambda: now)
+    calls = 0
+
+    async def get(self, url):
+        nonlocal now, calls
+        calls += 1
+        if calls == 1:
+            now += elapsed
+        return response(429, delay=None)
+
+    wait = AsyncMock()
+    monkeypatch.setattr(httpx.AsyncClient, 'get', get)
+    monkeypatch.setattr(asyncio, 'sleep', wait)
+    with pytest.raises(VerificationError):
+        await fetch_snp_collateral(PATH)
+    assert calls == attempts
+    if attempts == 2:
+        wait.assert_awaited_once_with(10)
+    else:
+        wait.assert_not_awaited()
+
+
+@pytest.mark.parametrize(('delay', 'count'), [('0', 2), ('30', 1), ('invalid', 1)])
 async def test_bounded_retry(monkeypatch, delay, count):
     get = AsyncMock(return_value=response(429, delay=delay))
     monkeypatch.setattr(httpx.AsyncClient, 'get', get)
@@ -154,3 +185,12 @@ async def test_refetches_only_the_crl_after_next_update(monkeypatch):
     assert await verify(next_update) == 'AMD CRL outside validity period'
     assert len(calls) == 4
     assert calls[-1].endswith('/crl')
+
+
+def test_verified_kds_entries_survive_event_loop_changes(monkeypatch):
+    get = AsyncMock(return_value=response(200, b'ok'))
+    monkeypatch.setattr(httpx.AsyncClient, 'get', get)
+    entry = asyncio.run(fetch_snp_collateral(PATH))
+    snp_collateral.cache_verified_snp_collateral(entry)
+    assert asyncio.run(fetch_snp_collateral(PATH)) is entry
+    assert get.await_count == 1

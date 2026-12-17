@@ -16,6 +16,21 @@ import (
 	jwt "github.com/golang-jwt/jwt/v5"
 )
 
+type nvidiaJWKS struct {
+	Keys []struct{ Kty, Crv, X, Y, Kid, Alg, Use string }
+}
+
+func (s nvidiaJWKS) hasKey(kid string) bool {
+	for _, key := range s.Keys {
+		if key.Kid == kid {
+			return true
+		}
+	}
+	return false
+}
+
+var defaultSigningKeys verifiedCache[string, *nvidiaJWKS]
+
 type GPUVerifierOptions struct {
 	// NRASURL is a complete GPU attestation POST URL.
 	// It defaults to https://nras.attestation.nvidia.com/v3/attest/gpu.
@@ -34,9 +49,13 @@ func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
 	if o.JWKSURL == "" {
 		o.JWKSURL = "https://nras.attestation.nvidia.com/.well-known/jwks.json"
 	}
+	keys := &defaultSigningKeys
 	client := o.HTTPClient
 	if client == nil {
 		client = &http.Client{}
+	} else {
+		// Keep keys obtained via a custom transport private to this verifier.
+		keys = &verifiedCache[string, *nvidiaJWKS]{}
 	}
 	clone := *client
 	clone.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -52,7 +71,12 @@ func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
 			return e
 		}
 		fetch := func(method, target string, body []byte) ([]byte, error) {
-			ctx, cancel := context.WithTimeout(ctx, httpretry.VerificationTimeout)
+			requestCtx := ctx
+			if method == http.MethodGet {
+				// A shared JWKS download can outlive the caller that started it.
+				requestCtx = context.WithoutCancel(ctx)
+			}
+			ctx, cancel := context.WithTimeout(requestCtx, httpretry.VerificationTimeout)
 			defer cancel()
 			res, e := httpretry.Verification(ctx, func() (*http.Response, error) {
 				req, e := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
@@ -73,7 +97,11 @@ func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
 					Details:   map[string]any{"status": res.StatusCode},
 				}
 			}
-			return readBounded(res.Body, 8<<20)
+			raw, err := readBounded(res.Body, 8<<20)
+			if err != nil && httpretry.Transient(err) {
+				return nil, &Error{Code: "gpu.nras_request_failed", Retryable: true, Cause: err}
+			}
+			return raw, err
 		}
 		raw, e := fetch("POST", o.NRASURL, []byte(payload))
 		if e != nil {
@@ -91,24 +119,41 @@ func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
 		if json.Unmarshal(entry[0], &label) != nil || label != "JWT" || json.Unmarshal(entry[1], &token) != nil || token == "" {
 			return failure("gpu.nras_response_invalid", nil)
 		}
-		raw, e = fetch("GET", o.JWKSURL, nil)
-		if e != nil {
-			return e
+		load := func() (*nvidiaJWKS, error) {
+			var set nvidiaJWKS
+			raw, err := fetch("GET", o.JWKSURL, nil)
+			if err != nil {
+				return nil, err
+			}
+			if json.Unmarshal(raw, &set) != nil {
+				return nil, failure("gpu.nras_response_invalid", nil)
+			}
+			return &set, nil
 		}
-		var jwks struct {
-			Keys []struct{ Kty, Crv, X, Y, Kid, Alg, Use string }
+		jwks, cached := keys.peek(o.JWKSURL)
+		if !cached {
+			jwks, e = keys.get(ctx, o.JWKSURL, load)
+			if e != nil {
+				return e
+			}
 		}
-		if json.Unmarshal(raw, &jwks) != nil {
-			return failure("gpu.nras_response_invalid", nil)
-		}
+		var refreshErr error
 		claims := jwt.MapClaims{}
 		parsed, e := jwt.ParseWithClaims(token, claims, func(t *jwt.Token) (any, error) {
 			kid, ok := t.Header["kid"].(string)
 			if !ok || kid == "" {
 				return nil, failure("gpu.jwt_verification_failed", nil)
 			}
+			if cached && !jwks.value.hasKey(kid) {
+				keys.evict(jwks)
+				cached = false
+				jwks, refreshErr = keys.get(ctx, o.JWKSURL, load)
+				if refreshErr != nil {
+					return nil, refreshErr
+				}
+			}
 			var selected *ecdsa.PublicKey
-			for _, key := range jwks.Keys {
+			for _, key := range jwks.value.Keys {
 				if key.Kid != kid || key.Kty != "EC" || key.Crv != "P-384" || (key.Alg != "" && key.Alg != "ES384") || (key.Use != "" && key.Use != "sig") {
 					continue
 				}
@@ -131,6 +176,9 @@ func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
 			}
 			return selected, nil
 		}, jwt.WithValidMethods([]string{"ES384"}), jwt.WithIssuer("https://nras.attestation.nvidia.com"), jwt.WithExpirationRequired(), jwt.WithIssuedAt())
+		if refreshErr != nil {
+			return refreshErr
+		}
 		if e != nil || !parsed.Valid {
 			return failure("gpu.jwt_verification_failed", e)
 		}
@@ -146,6 +194,9 @@ func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
 		verdict, ok := claims["x-nvidia-overall-att-result"].(bool)
 		if !ok || !verdict {
 			return failure("gpu.attestation_rejected", nil)
+		}
+		if !cached {
+			keys.remember(jwks)
 		}
 		return nil
 	}

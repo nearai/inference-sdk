@@ -2,6 +2,7 @@ use crate::errors::VerificationError;
 use crate::retry::fetch_verification;
 use crate::types::GpuEvidenceVerifier;
 use crate::util::{require_hex_length, NONCE_BYTES};
+use crate::verified_cache::VerifiedCache;
 use async_trait::async_trait;
 use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::jwk::JwkSet;
@@ -11,6 +12,7 @@ use jsonwebtoken::{
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::Value;
+use std::sync::{Arc, LazyLock};
 
 pub const DEFAULT_NVIDIA_NRAS_URL: &str = "https://nras.attestation.nvidia.com/v3/attest/gpu";
 pub const DEFAULT_NVIDIA_JWKS_URL: &str =
@@ -27,6 +29,7 @@ pub struct NrasGpuEvidenceVerifier {
     client: Client,
     url: String,
     jwks_url: String,
+    keys: Arc<VerifiedCache<String, JwkSet>>,
 }
 
 impl Default for NrasGpuEvidenceVerifier {
@@ -39,16 +42,45 @@ impl NrasGpuEvidenceVerifier {
     /// Submit evidence to a complete POST URL.
     /// Signing keys come from NVIDIA's official JWKS URL by default.
     pub fn new(url: impl Into<String>) -> Self {
-        Self::with_client(Client::new(), url)
+        static KEYS: LazyLock<Arc<VerifiedCache<String, JwkSet>>> =
+            LazyLock::new(|| Arc::new(VerifiedCache::new()));
+        Self {
+            client: Client::new(),
+            url: url.into(),
+            jwks_url: DEFAULT_NVIDIA_JWKS_URL.to_owned(),
+            keys: KEYS.clone(),
+        }
     }
 
     /// Submit evidence to a complete POST URL with a caller-provided HTTP client.
     pub fn with_client(client: Client, url: impl Into<String>) -> Self {
         Self {
             client,
+            // Keep keys obtained through a custom transport private to this verifier.
+            keys: Arc::new(VerifiedCache::new()),
             url: url.into(),
             jwks_url: DEFAULT_NVIDIA_JWKS_URL.to_owned(),
         }
+    }
+
+    async fn fetch_jwks(client: Client, url: String) -> Result<JwkSet, VerificationError> {
+        let (status, body) = fetch_verification(|| client.get(&url)).await.map_err(|_| {
+            VerificationError::NvidiaJwksRequestFailed {
+                reason: "transport",
+                status: None,
+                retryable: true,
+            }
+        })?;
+        if !status.is_success() {
+            return Err(VerificationError::NvidiaJwksRequestFailed {
+                reason: "http_status",
+                status: Some(status.as_u16()),
+                retryable: status.as_u16() == 408
+                    || status.as_u16() == 429
+                    || status.is_server_error(),
+            });
+        }
+        serde_json::from_slice(&body).map_err(|_| invalid_nras_response("invalid_jwks"))
     }
 
     /// Fetch JWT signing keys from a trusted JWKS proxy. The required NVIDIA
@@ -109,25 +141,24 @@ impl GpuEvidenceVerifier for NrasGpuEvidenceVerifier {
                 reason: "invalid_json",
             })?;
         let jwt = decode_nras_overall_attestation_jwt(raw)?;
-        let (status, body) = fetch_verification(|| self.client.get(&self.jwks_url))
-            .await
-            .map_err(|_| VerificationError::NvidiaJwksRequestFailed {
-                reason: "transport",
-                status: None,
-                retryable: true,
-            })?;
-        if !status.is_success() {
-            return Err(VerificationError::NvidiaJwksRequestFailed {
-                reason: "http_status",
-                status: Some(status.as_u16()),
-                retryable: status.as_u16() == 408
-                    || status.as_u16() == 429
-                    || status.is_server_error(),
-            });
+        if let Some(hit) = self.keys.peek(&self.jwks_url) {
+            match verify_nras_jwt(&jwt, &hit.value, &nonce) {
+                Err(VerificationError::NvidiaJwtVerificationFailed {
+                    reason: "key_not_found",
+                }) if nras_key_id(&jwt).is_ok() => self.keys.evict(&hit),
+                result => return result,
+            }
         }
-        let jwks: JwkSet =
-            serde_json::from_slice(&body).map_err(|_| invalid_nras_response("invalid_jwks"))?;
-        verify_nras_jwt(&jwt, &jwks, &nonce)
+        let keys = self
+            .keys
+            .get(
+                self.jwks_url.clone(),
+                Self::fetch_jwks(self.client.clone(), self.jwks_url.clone()),
+            )
+            .await?;
+        verify_nras_jwt(&jwt, &keys.value, &nonce)?;
+        self.keys.remember(keys);
+        Ok(())
     }
 }
 
@@ -172,12 +203,19 @@ fn decode_nras_overall_attestation_jwt(raw: Value) -> Result<String, Verificatio
     }
 }
 
-fn verify_nras_jwt(jwt: &str, jwks: &JwkSet, nonce: &[u8]) -> Result<(), VerificationError> {
+fn nras_key_id(jwt: &str) -> Result<String, VerificationError> {
     let header = decode_header(jwt).map_err(map_jwt_error)?;
     if header.alg != Algorithm::ES384 {
         return Err(jwt_failure("unsupported_algorithm"));
     }
-    let kid = header.kid.ok_or_else(|| jwt_failure("key_not_found"))?;
+    header
+        .kid
+        .filter(|k| !k.is_empty())
+        .ok_or_else(|| jwt_failure("key_not_found"))
+}
+
+fn verify_nras_jwt(jwt: &str, jwks: &JwkSet, nonce: &[u8]) -> Result<(), VerificationError> {
+    let kid = nras_key_id(jwt)?;
     let jwk = jwks
         .find(&kid)
         .ok_or_else(|| jwt_failure("key_not_found"))?;
@@ -419,6 +457,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn refreshes_cached_keys_once_for_a_new_kid_without_reposting() {
+        for rotate in [true, false] {
+            let server = MockServer::start().await;
+            let payload = json!({"nonce": "11".repeat(32)}).to_string();
+            let verifier = NrasGpuEvidenceVerifier::with_client(
+                Client::builder().no_proxy().build().unwrap(),
+                format!("{}/gpu", server.uri()),
+            )
+            .with_jwks_url(format!("{}/keys", server.uri()));
+            for kid in ["test-nras", "rotated"] {
+                let token = sign_claims(&claims(), kid);
+                let mut keys = test_jwks();
+                if rotate {
+                    keys.keys[0].common.key_id = Some(kid.to_owned());
+                }
+                let _post = Mock::given(method("POST"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(json!([["JWT", token]])))
+                    .expect(1)
+                    .mount_as_scoped(&server)
+                    .await;
+                let _get = Mock::given(method("GET"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(keys))
+                    .expect(1)
+                    .mount_as_scoped(&server)
+                    .await;
+                let result = verifier.verify(&payload).await;
+                if !rotate && kid == "rotated" {
+                    assert!(matches!(
+                        result,
+                        Err(VerificationError::NvidiaJwtVerificationFailed {
+                            reason: "key_not_found"
+                        })
+                    ));
+                } else {
+                    result.unwrap();
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn retries_jwks_without_resubmitting_evidence() {
         let server = MockServer::start().await;
         let jwt = sign_claims(&claims(), "test-nras");
@@ -457,13 +536,13 @@ mod tests {
                 .and(path("/proxy/attest"))
                 .and(body_string(&payload))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!([["JWT", jwt]])))
-                .expect(1)
+                .expect(2)
                 .mount(&server)
                 .await;
             Mock::given(method("GET"))
                 .and(path("/proxy/jwks"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(test_jwks()))
-                .expect(1)
+                .expect(if issuer == NVIDIA_ISSUER { 1 } else { 2 })
                 .mount(&server)
                 .await;
 
@@ -472,16 +551,18 @@ mod tests {
                 format!("{}/proxy/attest", server.uri()),
             )
             .with_jwks_url(format!("{}/proxy/jwks", server.uri()));
-            let result = verifier.verify(&payload).await;
-            if issuer == NVIDIA_ISSUER {
-                result.unwrap();
-            } else {
-                assert!(matches!(
-                    result.unwrap_err(),
-                    VerificationError::NvidiaJwtVerificationFailed {
-                        reason: "invalid_claims"
-                    }
-                ));
+            for _ in 0..2 {
+                let result = verifier.verify(&payload).await;
+                if issuer == NVIDIA_ISSUER {
+                    result.unwrap();
+                } else {
+                    assert!(matches!(
+                        result.unwrap_err(),
+                        VerificationError::NvidiaJwtVerificationFailed {
+                            reason: "invalid_claims"
+                        }
+                    ));
+                }
             }
         }
     }

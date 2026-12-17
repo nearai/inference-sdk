@@ -76,23 +76,34 @@ test('retries once after 10 seconds when CORS hides Retry-After', async () => {
   expect(get).toHaveBeenCalledTimes(2);
 });
 
-test('skips the fallback when the first request used up the retry budget', async () => {
-  jest.useFakeTimers();
-  const get = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 5000));
-    return new Response(null, { status: 429 });
-  });
-  const result = expect(kds.fetchSnpCollateral(path)).rejects.toMatchObject({
-    failure: { code: 'quote.collateral_unavailable', retryable: true },
-  });
-  await jest.advanceTimersByTimeAsync(15000);
-  await result;
-  expect(get).toHaveBeenCalledTimes(1);
-});
+test.each([
+  [6000, 2],
+  [20000, 1],
+])(
+  'applies the 10s fallback within the original 30s budget after %i ms',
+  async (elapsed, attempts) => {
+    jest.useFakeTimers();
+    const get = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, elapsed));
+        return new Response(null, { status: 429 });
+      })
+      .mockImplementation(async () => new Response(null, { status: 429 }));
+    const result = expect(kds.fetchSnpCollateral(path)).rejects.toMatchObject({
+      failure: { code: 'quote.collateral_unavailable', retryable: true },
+    });
+    await jest.advanceTimersByTimeAsync(elapsed + 9999);
+    expect(get).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1);
+    await result;
+    expect(get).toHaveBeenCalledTimes(attempts);
+  },
+);
 
 test.each([
   ['0', 2],
-  ['60', 1],
+  ['30', 1],
   ['invalid', 1],
 ] as const)('bounded retry for Retry-After %s', async (delay, count) => {
   const get = jest

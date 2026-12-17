@@ -5,28 +5,18 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
-	"sync"
 	"time"
 
-	"golang.org/x/sync/singleflight"
+	"github.com/nearai/inference-sdk/go/internal/httpretry"
 )
 
-const (
-	kdsCacheTTL   = 30 * time.Second
-	kdsMaxEntries = 64
-	kdsRetryDelay = 10 * time.Second
-)
+const kdsRetryDelay = 10 * time.Second
 
-type kdsEntry struct {
-	url, value string
-	expires    time.Time
-}
+type kdsEntry = download[string, string]
 
 type snpCollateralClient struct {
-	client  http.Client
-	pending singleflight.Group
-	mu      sync.Mutex
-	cache   map[string]kdsEntry
+	client http.Client
+	cache  verifiedCache[string, string]
 }
 
 var amdKDS = snpCollateralClient{client: http.Client{
@@ -34,69 +24,23 @@ var amdKDS = snpCollateralClient{client: http.Client{
 }}
 
 func (c *snpCollateralClient) cacheVerified(entries ...kdsEntry) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.cache == nil {
-		c.cache = make(map[string]kdsEntry)
-	}
-	now := time.Now()
 	for _, entry := range entries {
-		if !now.Before(entry.expires) || now.Before(c.cache[entry.url].expires) {
-			continue
-		}
-		if len(c.cache) >= kdsMaxEntries {
-			var oldest kdsEntry
-			for _, e := range c.cache {
-				if oldest.expires.IsZero() || e.expires.Before(oldest.expires) {
-					oldest = e
-				}
-			}
-			delete(c.cache, oldest.url)
-		}
-		c.cache[entry.url] = entry
+		c.cache.remember(entry)
 	}
 }
 
 func (c *snpCollateralClient) evictExpiredCRL(crl kdsEntry, err error) {
-	if err.Error() != "AMD CRL outside validity period" {
-		return
+	if err.Error() == "AMD CRL outside validity period" {
+		c.cache.evict(crl)
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.cache[crl.url] == crl {
-		delete(c.cache, crl.url)
-	}
-}
-
-func (c *snpCollateralClient) cached(url string) (kdsEntry, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entry := c.cache[url]
-	return entry, time.Now().Before(entry.expires)
 }
 
 func (c *snpCollateralClient) fetch(ctx context.Context, url string) (kdsEntry, error) {
-	if err := ctx.Err(); err != nil {
-		return kdsEntry{}, err
-	}
-	// A caller can stop waiting without cancelling another report's download.
-	ch := c.pending.DoChan(url, func() (any, error) {
-		if entry, ok := c.cached(url); ok {
-			return entry, nil
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	return c.cache.getEntry(ctx, url, func() (kdsEntry, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), httpretry.VerificationTimeout)
 		defer cancel()
 		return c.download(ctx, url)
 	})
-	select {
-	case <-ctx.Done():
-		return kdsEntry{}, ctx.Err()
-	case result := <-ch:
-		if result.Err != nil {
-			return kdsEntry{}, result.Err
-		}
-		return result.Val.(kdsEntry), nil
-	}
 }
 
 func (c *snpCollateralClient) download(ctx context.Context, url string) (kdsEntry, error) {
@@ -121,7 +65,7 @@ func (c *snpCollateralClient) download(ctx context.Context, url string) (kdsEntr
 				return kdsEntry{}, ctx.Err()
 			case <-time.After(delay):
 			}
-			if entry, ok := c.cached(url); ok {
+			if entry, ok := c.cache.peek(url); ok {
 				return entry, nil
 			}
 			response, err = c.client.Do(request)
@@ -138,5 +82,5 @@ func (c *snpCollateralClient) download(ctx context.Context, url string) (kdsEntr
 	if err != nil {
 		return kdsEntry{}, err
 	}
-	return kdsEntry{url: url, value: hex.EncodeToString(body), expires: time.Now().Add(kdsCacheTTL)}, nil
+	return newDownload(url, hex.EncodeToString(body)), nil
 }

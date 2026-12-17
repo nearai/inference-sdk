@@ -118,6 +118,37 @@ async def test_jwks_retry_does_not_resubmit_evidence(
     assert calls == ['POST', 'GET', 'GET']
 
 
+@pytest.mark.parametrize('rotate', [True, False])
+async def test_nras_refreshes_cached_keys_once_without_reposting(
+    monkeypatch, nras_verifier, rotate
+):
+    gets = posts = 0
+
+    async def fake_fetch(url, **_):
+        nonlocal gets, posts
+        if url == PROXY_JWKS_URL:
+            gets += 1
+            kid = 'rotated' if rotate and gets > 1 else 'test-nras'
+            body = {'keys': [{**NRAS_TEST_JWK, 'kid': kid}]}
+        else:
+            posts += 1
+            body = [['JWT', nras_jwt({}, 'test-nras' if posts == 1 else 'rotated')]]
+        return FetchResponse(status=200, body=json.dumps(body).encode())
+
+    monkeypatch.setattr(nvidia, 'fetch', fake_fetch)
+    payload = json.dumps({'nonce': NONCE})
+    await nras_verifier(payload)
+    if rotate:
+        await asyncio.gather(nras_verifier(payload), nras_verifier(payload))
+        assert posts == 3
+    else:
+        with pytest.raises(VerificationError) as raised:
+            await nras_verifier(payload)
+        assert raised.value.failure.details == {'reason': 'key_not_found'}
+        assert posts == 2
+    assert gets == 2
+
+
 async def test_nras_factories_route_evidence_and_jwks_independently(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -174,19 +205,18 @@ async def test_nras_factories_route_evidence_and_jwks_independently(
             'https://first.example/keys',
         ),
     ):
-        expected_calls.extend(
-            [
-                (
-                    url,
-                    {
-                        'method': 'POST',
-                        'data': payload,
-                        'headers': {'content-type': 'application/json'},
-                    },
-                ),
-                (jwks_url, {}),
-            ]
+        expected_calls.append(
+            (
+                url,
+                {
+                    'method': 'POST',
+                    'data': payload,
+                    'headers': {'content-type': 'application/json'},
+                },
+            )
         )
+        if (jwks_url, {}) not in expected_calls:
+            expected_calls.append((jwks_url, {}))
     assert calls == expected_calls
 
 

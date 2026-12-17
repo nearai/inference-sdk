@@ -14,6 +14,7 @@ import type {
 import { NVIDIA_GPU_VERIFIER_API_URL } from './consts';
 import { isVerificationError, VerificationError } from './errors';
 import type { VerificationFailure } from './errors';
+import { VerifiedCache } from './verified-cache';
 
 type NvidiaJwksResolver = ReturnType<typeof createLocalJWKSet>;
 type NvidiaJwtFailureReason = Extract<
@@ -23,6 +24,7 @@ type NvidiaJwtFailureReason = Extract<
   }
 >['details']['reason'];
 
+const signingKeys = new VerifiedCache<NvidiaJwksResolver>();
 const NVIDIA_ISSUER = 'https://nras.attestation.nvidia.com';
 const NVIDIA_JWKS_URL = `${NVIDIA_ISSUER}/.well-known/jwks.json`;
 
@@ -68,17 +70,29 @@ async function nvidiaNrasVerifier({
     pending.signal,
     AbortSignal.timeout(VERIFICATION_TIMEOUT_MS),
   ]);
-  const [token, jwks] = await Promise.all([
+  const cached = signingKeys.peek(jwksUrl);
+  const loadKeys = () =>
+    signingKeys.get(jwksUrl, () => fetchNvidiaJwks(jwksUrl));
+  const [token, initial] = await Promise.all([
     fetchNrasToken(nvidiaPayload, nrasUrl, signal),
-    fetchNvidiaJwks(jwksUrl, signal),
+    cached ?? loadKeys(),
   ]).finally(() => pending.abort());
+  let jwks = initial;
   let payload: unknown;
   try {
     const verified = await jwtVerify(
       token,
-      (header, signature) => {
-        if (header.kid === undefined) throw jwtFailure('key_not_found');
-        return jwks(header, signature);
+      async (header, signature) => {
+        if (typeof header.kid !== 'string' || !header.kid)
+          throw jwtFailure('key_not_found');
+        if (
+          cached &&
+          !cached.value.jwks().keys.some((key) => key.kid === header.kid)
+        ) {
+          signingKeys.evict(cached);
+          jwks = await loadKeys();
+        }
+        return jwks.value(header, signature);
       },
       {
         algorithms: ['ES384'],
@@ -117,6 +131,7 @@ async function nvidiaNrasVerifier({
     throw jwtFailure('nonce_mismatch');
   }
   if (claims['x-nvidia-overall-att-result']) {
+    if (jwks !== cached) signingKeys.remember(jwks);
     return;
   }
   throw new VerificationError({
@@ -130,53 +145,20 @@ async function fetchNrasToken(
   nrasUrl: string,
   signal: AbortSignal,
 ): Promise<string> {
-  const response = await fetchNras(nvidiaPayload, nrasUrl, signal);
-  if (!response.ok) {
-    throw new VerificationError({
-      code: 'gpu.nras_request_failed',
-      details: { reason: 'http_status', status: response.status },
-      retryable: isRetryableNrasStatus(response.status),
-    });
-  }
-  const raw = await getNrasJson(response);
+  const raw = await fetchNvidiaJson(nrasUrl, signal, nvidiaPayload);
   return decodeNrasOverallAttestationJwt(raw);
 }
 
-async function fetchNvidiaJwks(
-  jwksUrl: string,
-  signal: AbortSignal,
-): Promise<NvidiaJwksResolver> {
-  let response: Response;
+async function fetchNvidiaJwks(jwksUrl: string): Promise<NvidiaJwksResolver> {
+  // Shared downloads and key rotation must outlive an individual NRAS request.
+  const raw = await fetchNvidiaJson(
+    jwksUrl,
+    AbortSignal.timeout(VERIFICATION_TIMEOUT_MS),
+  );
   try {
-    response = await fetchVerification(jwksUrl, signal);
-  } catch (cause) {
-    throw new VerificationError(
-      {
-        code: 'gpu.jwks_request_failed',
-        details: { reason: 'transport' },
-        retryable: true,
-      },
-      { cause },
-    );
-  }
-  if (!response.ok) {
-    throw new VerificationError({
-      code: 'gpu.jwks_request_failed',
-      details: { reason: 'http_status', status: response.status },
-      retryable: isRetryableNrasStatus(response.status),
-    });
-  }
-  try {
-    const raw: unknown = await response.json();
     return createLocalJWKSet(decodeNvidiaJwks(raw));
   } catch (cause) {
-    throw new VerificationError(
-      {
-        code: 'gpu.nras_response_invalid',
-        details: { reason: 'invalid_jwks' },
-      },
-      { cause },
-    );
+    throw invalidNrasResponse('invalid_jwks', cause);
   }
 }
 
@@ -193,35 +175,43 @@ function jwtFailure(
   );
 }
 
-async function fetchNras(
-  nvidiaPayload: string,
-  nrasUrl: string,
+async function fetchNvidiaJson(
+  url: string,
   signal: AbortSignal,
-): Promise<Response> {
+  body?: string,
+): Promise<unknown> {
+  const code =
+    body === undefined ? 'gpu.jwks_request_failed' : 'gpu.nras_request_failed';
+  let text: string;
   try {
-    return await fetchVerification(nrasUrl, signal, nvidiaPayload);
+    const response = await fetchVerification(url, signal, body);
+    if (!response.ok) {
+      throw new VerificationError({
+        code,
+        details: { reason: 'http_status', status: response.status },
+        retryable: isRetryableNrasStatus(response.status),
+      });
+    }
+    text = await response.text();
   } catch (cause) {
+    if (isVerificationError(cause)) throw cause;
     throw new VerificationError(
-      {
-        code: 'gpu.nras_request_failed',
-        details: { reason: 'transport' },
-        retryable: true,
-      },
+      { code, details: { reason: 'transport' }, retryable: true },
       { cause },
+    );
+  }
+  try {
+    return JSON.parse(text);
+  } catch (cause) {
+    throw invalidNrasResponse(
+      body === undefined ? 'invalid_jwks' : 'invalid_json',
+      cause,
     );
   }
 }
 
-async function getNrasJson(response: Response): Promise<unknown> {
-  try {
-    return await response.json();
-  } catch (cause) {
-    throw invalidNrasResponse('invalid_json', cause);
-  }
-}
-
 function invalidNrasResponse(
-  reason: 'invalid_json',
+  reason: 'invalid_json' | 'invalid_jwks',
   cause?: unknown,
 ): VerificationError {
   return new VerificationError(
