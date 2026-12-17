@@ -4,8 +4,27 @@ import asyncio
 import json
 import os
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
-from nearai_inference_sdk import ApiError, SigningIdentity, SystemOneParams
+from nearai_inference_sdk import (
+    ApiError,
+    ModelAttestationPolicy,
+    ModelVerificationOptions,
+    SigningIdentity,
+    SystemOneParams,
+)
+
+CASES = json.loads(
+    (Path(__file__).resolve().parents[2] / 'e2e/live-cases.json').read_text()
+)
+
+
+def chat_model_verification(provider: str) -> ModelVerificationOptions | None:
+    if provider != 'near':
+        return None
+    return ModelVerificationOptions(
+        policy=ModelAttestationPolicy(gpu_evidence='required')
+    )
 
 
 def same_signer(left: SigningIdentity, right: SigningIdentity) -> bool:
@@ -57,9 +76,9 @@ async def retry_receipt[T](lookup: Callable[[], Awaitable[T]]) -> T:
     return await lookup()
 
 
-def decision_request() -> SystemOneParams:
+def decision_request(model: str) -> SystemOneParams:
     return {
-        'model': selected_models('systemone', 'external')[0],
+        'model': model,
         'state': {'message': 'I was charged twice for my subscription. Please help.'},
         'questions': {
             'billing': {'type': 'noul', 'instructions': 'Is this about billing?'},
