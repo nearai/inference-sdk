@@ -2990,6 +2990,38 @@ describe('inference client', () => {
   );
 
   describe('Node inference client', () => {
+    test('uses E2EE v4 on the first Chat when no version is specified', async () => {
+      const gateway = createTestGateway();
+      mockNodeGatewayAttestation({ gateway });
+      const { baseUrl, gatewayVerification, modelVerification, headers } =
+        inferenceClientOptions(gateway);
+      const versions: (string | null)[] = [];
+      const client = new TestNodeInferenceClient(
+        {
+          baseUrl,
+          gatewayVerification,
+          modelVerification,
+          headers,
+          e2ee: true,
+        },
+        async (input, init) => {
+          const request = new Request(input, init);
+          if (new URL(request.url).pathname !== '/v1/chat/completions')
+            return gateway.fetch(request);
+          versions.push(request.headers.get('x-encryption-version'));
+          return new Response(null, { status: 400 });
+        },
+      );
+      const response = await client.fetch(
+        `${baseUrl}chat/completions`,
+        chatRequest({ messages: [] }),
+      );
+      expect(response.status).toBe(400);
+      expect(versions).toEqual(['4']);
+      expect(gateway.state.gatewayAttestationRequests).toBe(1);
+      expect(gateway.state.modelAttestationRequests).toBe(1);
+    });
+
     test('waits for Gateway verification before sending model credentials and Chat', async () => {
       const gateway = createTestGateway();
       const unpinnedFetch = jest

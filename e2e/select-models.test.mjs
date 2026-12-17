@@ -120,6 +120,16 @@ test('selects every configured model when an endpoint has multiple models', asyn
   }
 });
 
+test('encrypted Chat covers automatic and explicit verification for both versions', async () => {
+  const { chat } = JSON.parse(await readFile(new URL('./live-cases.json', import.meta.url), 'utf8'));
+  const encrypted = chat.filter(mode => mode.e2ee);
+  assert.ok(encrypted.some(mode => mode.version === undefined), 'exercise the default E2EE version');
+  for (const version of [3, 4]) {
+    const modes = encrypted.filter(mode => (mode.version ?? 4) === version);
+    assert.deepEqual(new Set(modes.map(mode => mode.verify_first)), new Set([true, false]), `E2EE v${version}`);
+  }
+});
+
 test('the production model configuration preserves required endpoint and provider coverage', async t => {
   const config = JSON.parse(await readFile(new URL('./models.json', import.meta.url), 'utf8'));
   const models = config.map(({ id, provider, endpoints }) =>

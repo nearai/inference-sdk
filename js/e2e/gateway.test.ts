@@ -37,14 +37,14 @@ for (const { id: model, provider } of MODELS) {
         baseUrl: BASE_URL,
         maxRetries: 2,
         e2ee: mode.e2ee,
-        e2eeVersion: mode.version,
+        ...(mode.version === undefined ? {} : { e2eeVersion: mode.version }),
         ...(mode.ohttp
           ? { ohttp: true as const, signingAlgo: mode.signing_algo }
           : { signingAlgo: mode.signing_algo }),
       });
       await verifyClientCompletions({
         inferenceClient,
-        autoVerify: mode.e2ee,
+        verifyFirst: mode.verify_first,
         expectsModel: provider === 'near',
         tlsBinding: 'attested',
         model,
@@ -53,7 +53,7 @@ for (const { id: model, provider } of MODELS) {
         expectedSignatureKind:
           provider !== 'near'
             ? 'gateway'
-            : mode.version === 4 ||
+            : (mode.version ?? 4) === 4 ||
                 (model === MODEL &&
                   mode.e2ee &&
                   mode.signing_algo === 'ed25519' &&
@@ -67,7 +67,7 @@ for (const { id: model, provider } of MODELS) {
 
 // The generic entry runs in Node without access to the peer TLS certificate.
 for (const e2eeVersion of [3, 4] as const) {
-  test(`chat/generic-v${e2eeVersion}/${MODEL}`, {
+  test(`browser-entry/chat/v${e2eeVersion}/${MODEL}`, {
     timeout: 180_000,
   }, async () => {
     const inferenceClient = new GenericInferenceClient({
@@ -83,7 +83,7 @@ for (const e2eeVersion of [3, 4] as const) {
       model: CHAT_REQUEST.model,
       signingAlgo: 'ed25519',
       streaming: true,
-      autoVerify: true,
+      verifyFirst: true,
       expectsModel: true,
       tlsBinding: 'none',
       expectedSignatureKind: e2eeVersion === 4 ? 'provider_tee' : undefined,
@@ -93,7 +93,7 @@ for (const e2eeVersion of [3, 4] as const) {
 
 type VerifyClientCompletionsParams = {
   inferenceClient: Pick<InferenceClient, 'verify' | 'verifyResponse' | 'chat'>;
-  autoVerify: boolean;
+  verifyFirst: boolean;
   expectsModel: boolean;
   tlsBinding: 'attested' | 'none';
   signingAlgo: SigningAlgo;
@@ -104,7 +104,7 @@ type VerifyClientCompletionsParams = {
 
 async function verifyClientCompletions({
   inferenceClient,
-  autoVerify,
+  verifyFirst,
   expectsModel,
   tlsBinding,
   signingAlgo,
@@ -112,7 +112,9 @@ async function verifyClientCompletions({
   streaming,
   expectedSignatureKind,
 }: VerifyClientCompletionsParams): Promise<void> {
-  const explicit = autoVerify ? undefined : await inferenceClient.verify(model);
+  const explicit = verifyFirst
+    ? await inferenceClient.verify(model)
+    : undefined;
   const request = { ...CHAT_REQUEST, model };
   const completion = await inferenceClient.chat.completions.create(request);
   assert.ok(completion.id);

@@ -14,6 +14,7 @@ pub(super) async fn verify_chat(
     signing_algo: SigningAlgo,
     ohttp: bool,
     e2ee_version: E2eeVersion,
+    verify_first: bool,
     primary: bool,
 ) -> Result<(), Box<dyn Error>> {
     let client = InferenceClient::with_options(InferenceClientOptions {
@@ -27,11 +28,10 @@ pub(super) async fn verify_chat(
         ..Default::default()
     })?;
 
-    // Let the first encrypted request establish its own session.
-    let mut preflight = if e2ee {
-        None
-    } else {
+    let mut preflight = if verify_first {
         Some(client.verify(&model.id).await?)
+    } else {
+        None
     };
 
     for stream in [false, true] {

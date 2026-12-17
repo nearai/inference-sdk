@@ -29,48 +29,48 @@ const questions = {
 
 const models = selectedModels('systemone');
 for (const { id: model } of models) {
-  const entries = cases.systemone.map((signingAlgo) => ({
-    signingAlgo,
-    generic: false,
-  }));
-  if (model === models[0]?.id)
-    entries.push({ signingAlgo: 'ed25519', generic: true });
-  for (const { signingAlgo, generic } of entries) {
-    test(`systemone/${generic ? 'generic' : signingAlgo}/${model}`, {
-      timeout: 180_000,
-    }, async () => {
-      const Client = generic ? GenericInferenceClient : InferenceClient;
-      const client = new Client({
-        maxRetries: 2,
-        apiKey: API_KEY,
-        baseUrl: BASE_URL,
-        signingAlgo,
-        e2ee: false,
-      });
-      const result = await client.systemOne({
-        model,
-        state: {
-          message: 'I was charged twice for my subscription. Please help.',
-        },
-        questions,
-      });
-      assert.ok(
-        result.decisionId,
-        'Expected the X-Generation-Id receipt index',
-      );
-      const verified = await retryReceipt(() =>
-        client.verifyResponse(result.decisionId),
-      );
-      assert.equal(verified.id, result.decisionId);
-      assert.equal(verified.signatureKind, 'gateway');
-      assert.equal(verified.signature.signer.signingAlgo, signingAlgo);
-      assert.equal(
-        verified.attestation.tlsBinding.kind,
-        generic ? 'none' : 'attested',
-      );
-      assertAnswers(result);
-    });
+  for (const signingAlgo of cases.systemone) {
+    test(`systemone/${signingAlgo}/${model}`, { timeout: 180_000 }, () =>
+      verifyDecision(model, signingAlgo, InferenceClient, 'attested'),
+    );
   }
+}
+
+const primary = models[0];
+assert.ok(primary);
+test(`browser-entry/systemone/${primary.id}`, { timeout: 180_000 }, () =>
+  verifyDecision(primary.id, 'ed25519', GenericInferenceClient, 'none'),
+);
+
+async function verifyDecision(
+  model: string,
+  signingAlgo: 'ed25519' | 'ecdsa',
+  Client: typeof InferenceClient | typeof GenericInferenceClient,
+  tlsBinding: 'attested' | 'none',
+) {
+  const client = new Client({
+    maxRetries: 2,
+    apiKey: API_KEY,
+    baseUrl: BASE_URL,
+    signingAlgo,
+    e2ee: false,
+  });
+  const result = await client.systemOne({
+    model,
+    state: {
+      message: 'I was charged twice for my subscription. Please help.',
+    },
+    questions,
+  });
+  assert.ok(result.decisionId, 'Expected the X-Generation-Id receipt index');
+  const verified = await retryReceipt(() =>
+    client.verifyResponse(result.decisionId),
+  );
+  assert.equal(verified.id, result.decisionId);
+  assert.equal(verified.signatureKind, 'gateway');
+  assert.equal(verified.signature.signer.signingAlgo, signingAlgo);
+  assert.equal(verified.attestation.tlsBinding.kind, tlsBinding);
+  assertAnswers(result);
 }
 
 function assertAnswers(response: SystemOneDecision<typeof questions>): void {

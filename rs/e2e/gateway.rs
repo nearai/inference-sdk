@@ -19,7 +19,8 @@ struct ChatMode {
     #[serde(flatten)]
     receipt: ReceiptMode,
     e2ee: bool,
-    version: u8,
+    version: Option<u8>,
+    verify_first: bool,
 }
 #[derive(Deserialize)]
 struct LiveCases {
@@ -194,9 +195,14 @@ fn main() -> io::Result<()> {
     let chat = select_models(&catalog, "chat")?;
     for mode in cases.chat {
         let version = match mode.version {
-            3 => E2eeVersion::V3,
-            4 => E2eeVersion::V4,
-            v => panic!("unknown E2EE version {v}"),
+            Some(3) => E2eeVersion::V3,
+            Some(4) => E2eeVersion::V4,
+            Some(v) => panic!("unknown E2EE version {v}"),
+            None => {
+                let default = nearai_inference_sdk::InferenceClientOptions::default().e2ee_version;
+                assert_eq!(default, E2eeVersion::V4);
+                default
+            }
         };
         let selected: Vec<_> = chat
             .iter()
@@ -219,6 +225,7 @@ fn main() -> io::Result<()> {
                         mode.receipt.signing_algo,
                         mode.receipt.ohttp,
                         version,
+                        mode.verify_first,
                         index == 0,
                     )
                     .await

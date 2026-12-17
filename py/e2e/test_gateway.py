@@ -40,13 +40,12 @@ async def test_chat(mode, model, provider):
             base_url=required_env('NEARAI_BASE_URL'),
             signing_algo=mode['signing_algo'],
             e2ee=mode['e2ee'],
-            e2ee_version=mode['version'],
+            **({'e2ee_version': mode['version']} if 'version' in mode else {}),
             ohttp=mode['ohttp'],
             model_verification=chat_model_verification(provider),
         ) as client,
     ):
-        # Let the first encrypted request establish its own session.
-        preflight = None if mode['e2ee'] else await client.verify(model)
+        preflight = await client.verify(model) if mode['verify_first'] else None
         for stream in (False,) if provider == 'chutes' else (False, True):
             receipt = await verify_client_chat(
                 client, model, mode['signing_algo'], stream
@@ -63,7 +62,7 @@ async def test_chat(mode, model, provider):
             assert_receipt_evidence(receipt, preflight)
             if provider != 'near':
                 assert receipt.signature_kind == 'gateway'
-            elif mode['version'] == 4 or (
+            elif mode.get('version', 4) == 4 or (
                 model == selected_models('chat', 'near')[0]
                 and mode['e2ee']
                 and mode['signing_algo'] == 'ed25519'

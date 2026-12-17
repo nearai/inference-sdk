@@ -10,7 +10,11 @@ type ReceiptMode = { id: string } & (
   | { signing_algo: 'ecdsa'; ohttp: false }
 );
 export const cases: {
-  chat: (ReceiptMode & { e2ee: boolean; version: 3 | 4 })[];
+  chat: (ReceiptMode & {
+    e2ee: boolean;
+    version?: 3 | 4;
+    verify_first: boolean;
+  })[];
   receipts: ReceiptMode[];
   systemone: ('ed25519' | 'ecdsa')[];
 } = JSON.parse(

@@ -212,12 +212,14 @@ type receiptMode struct {
 	Algo  nearai.SigningAlgo `json:"signing_algo"`
 	OHTTP bool
 }
+type chatMode struct {
+	receiptMode
+	E2EE        bool
+	Version     nearai.E2EEVersion
+	VerifyFirst bool `json:"verify_first"`
+}
 type liveCases struct {
-	Chat []struct {
-		receiptMode
-		E2EE    bool
-		Version nearai.E2EEVersion
-	}
+	Chat      []chatMode
 	Receipts  []receiptMode
 	SystemOne []nearai.SigningAlgo
 }
@@ -240,11 +242,12 @@ func readCases(t *testing.T) liveCases {
 }
 func TestChat(t *testing.T) {
 	for _, c := range readCases(t).Chat {
-		t.Run(c.ID, func(t *testing.T) { integrated(t, c.E2EE, c.Algo, c.OHTTP, c.Version) })
+		t.Run(c.ID, func(t *testing.T) { integrated(t, c) })
 	}
 }
 
-func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool, version nearai.E2EEVersion) {
+func integrated(t *testing.T, mode chatMode) {
+	e2ee, algo, ohttp, version := mode.E2EE, mode.Algo, mode.OHTTP, mode.Version
 	base, key := required(t, "NEARAI_BASE_URL"), required(t, "NEARAI_API_KEY")
 	for index, m := range models(t, e2ee || ohttp) {
 		t.Run(m.ID, func(t *testing.T) {
@@ -262,9 +265,8 @@ func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool, ve
 				t.Fatal(err)
 			}
 			defer client.Close()
-			// Let the first encrypted request establish its own session.
 			var verified nearai.AttestationVerificationResult
-			if !e2ee {
+			if mode.VerifyFirst {
 				verified, err = client.Verify(ctx, m.ID)
 				if err != nil {
 					t.Fatal(err)
@@ -280,7 +282,7 @@ func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool, ve
 					t.Fatal(err)
 				}
 				if !stream {
-					if e2ee {
+					if !mode.VerifyFirst {
 						verified, err = client.Verify(ctx, m.ID)
 						if err != nil {
 							t.Fatal(err)
@@ -302,7 +304,7 @@ func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool, ve
 				if receipt.ID != id || receipt.Signature.Signer.SigningAlgo != algo {
 					t.Fatal("wrong receipt ID or algorithm")
 				}
-				if (version == nearai.E2EEVersion4 || (index == 0 && e2ee && algo == nearai.Ed25519 && !ohttp)) && receipt.SignatureKind != "provider_tee" {
+				if (version == 0 || version == nearai.E2EEVersion4 || (index == 0 && e2ee && algo == nearai.Ed25519 && !ohttp)) && receipt.SignatureKind != "provider_tee" {
 					t.Fatal("expected model-signed receipt")
 				}
 				if m.Provider != "near" && receipt.SignatureKind != "gateway" {
