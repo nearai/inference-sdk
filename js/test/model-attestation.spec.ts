@@ -773,6 +773,26 @@ describe('model attestation verification', () => {
     });
   });
 
+  test('refreshes JWKS only if it expires before the verdict arrives', async () => {
+    const clock = jest.spyOn(performance, 'now').mockReturnValue(0);
+    const nrasUrl = '/expiry/gpu';
+    const jwksUrl = '/expiry/jwks.json';
+    const verify = createGpuEvidenceVerifier({ nrasUrl, jwksUrl });
+    const payload = JSON.stringify({ nonce });
+    mockNrasOverallResult(true);
+    await verify(payload);
+
+    clock.mockReturnValue(29_900);
+    await verify(payload);
+    const pending = verify(payload);
+    clock.mockReturnValue(31_500);
+    await pending;
+
+    expect(
+      jest.mocked(globalThis.fetch).mock.calls.map(([url]) => url),
+    ).toEqual([nrasUrl, jwksUrl, nrasUrl, nrasUrl, jwksUrl]);
+  });
+
   test.each([true, false])(
     'refreshes cached JWKS once without reposting the verdict (rotated: %s)',
     async (rotate) => {

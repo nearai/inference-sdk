@@ -79,6 +79,40 @@ def nras_verifier() -> GpuEvidenceVerifier:
     )
 
 
+async def test_nras_refreshes_keys_that_expire_while_waiting_for_the_verdict(
+    monkeypatch, nras_verifier
+):
+    now = 0.0
+    gets = posts = 0
+    keys_started = asyncio.Event()
+
+    async def fake_fetch(url, **_):
+        nonlocal now, gets, posts
+        if url == PROXY_JWKS_URL:
+            gets += 1
+            keys_started.set()
+            body = {'keys': [NRAS_TEST_JWK]}
+        else:
+            posts += 1
+            await asyncio.wait_for(keys_started.wait(), timeout=2)
+            if posts == 3:
+                now = 31.5
+            body = [['JWT', nras_jwt({})]]
+        return FetchResponse(status=200, body=json.dumps(body).encode())
+
+    monkeypatch.setattr(
+        'nearai_inference_sdk.utils.verified_cache.monotonic', lambda: now
+    )
+    monkeypatch.setattr(nvidia, 'fetch', fake_fetch)
+    payload = json.dumps({'nonce': NONCE})
+    await nras_verifier(payload)
+    now = 29.9
+    await nras_verifier(payload)
+    assert (posts, gets) == (2, 1)
+    await nras_verifier(payload)
+    assert (posts, gets) == (3, 2)
+
+
 @pytest.mark.parametrize('rotate', [True, False])
 async def test_nras_refreshes_cached_keys_once_without_reposting(
     monkeypatch, nras_verifier, rotate

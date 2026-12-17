@@ -80,10 +80,11 @@ async function nvidiaNrasVerifier({
         if (typeof header.kid !== 'string' || !header.kid)
           throw jwtFailure('key_not_found');
         if (
-          cached &&
-          !cached.value.jwks().keys.some((key) => key.kid === header.kid)
+          initial.expiresAt <= performance.now() ||
+          (cached &&
+            !cached.value.jwks().keys.some((key) => key.kid === header.kid))
         ) {
-          signingKeys.evict(cached);
+          signingKeys.evict(initial);
           jwks = await loadKeys();
         }
         return jwks.value(header, signature);

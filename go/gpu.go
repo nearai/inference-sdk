@@ -13,6 +13,7 @@ import (
 	"time"
 
 	jwt "github.com/golang-jwt/jwt/v5"
+	"golang.org/x/sync/errgroup"
 )
 
 type nvidiaJWKS struct {
@@ -69,7 +70,7 @@ func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
 		if _, e := hexSize(input.Nonce, 32); e != nil {
 			return e
 		}
-		fetch := func(method, target string, body []byte) ([]byte, error) {
+		fetch := func(ctx context.Context, method, target string, body []byte) ([]byte, error) {
 			req, e := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
 			if e != nil {
 				return nil, e
@@ -89,39 +90,55 @@ func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
 			}
 			return readBounded(res.Body, 8<<20)
 		}
-		raw, e := fetch("POST", o.NRASURL, []byte(payload))
-		if e != nil {
-			return e
-		}
-		var result []json.RawMessage
-		if json.Unmarshal(raw, &result) != nil || len(result) < 1 {
-			return failure("gpu.nras_response_invalid", nil)
-		}
-		var entry []json.RawMessage
-		if json.Unmarshal(result[0], &entry) != nil || len(entry) < 2 {
-			return failure("gpu.nras_response_invalid", nil)
-		}
-		var label, token string
-		if json.Unmarshal(entry[0], &label) != nil || label != "JWT" || json.Unmarshal(entry[1], &token) != nil || token == "" {
-			return failure("gpu.nras_response_invalid", nil)
-		}
-		load := func() (*nvidiaJWKS, error) {
-			var set nvidiaJWKS
-			raw, err := fetch("GET", o.JWKSURL, nil)
-			if err != nil {
-				return nil, err
+		fetchToken := func(ctx context.Context) (string, error) {
+			raw, e := fetch(ctx, "POST", o.NRASURL, []byte(payload))
+			if e != nil {
+				return "", e
 			}
-			if json.Unmarshal(raw, &set) != nil {
-				return nil, failure("gpu.nras_response_invalid", nil)
+			var result []json.RawMessage
+			if json.Unmarshal(raw, &result) != nil || len(result) < 1 {
+				return "", failure("gpu.nras_response_invalid", nil)
 			}
-			return &set, nil
+			var entry []json.RawMessage
+			if json.Unmarshal(result[0], &entry) != nil || len(entry) < 2 {
+				return "", failure("gpu.nras_response_invalid", nil)
+			}
+			var label, token string
+			if json.Unmarshal(entry[0], &label) != nil || label != "JWT" || json.Unmarshal(entry[1], &token) != nil || token == "" {
+				return "", failure("gpu.nras_response_invalid", nil)
+			}
+			return token, nil
+		}
+		loadKeys := func(ctx context.Context) (download[string, *nvidiaJWKS], error) {
+			return keys.get(ctx, o.JWKSURL, func() (*nvidiaJWKS, error) {
+				var set nvidiaJWKS
+				raw, err := fetch(ctx, "GET", o.JWKSURL, nil)
+				if err != nil {
+					return nil, err
+				}
+				if json.Unmarshal(raw, &set) != nil {
+					return nil, failure("gpu.nras_response_invalid", nil)
+				}
+				return &set, nil
+			})
 		}
 		jwks, cached := keys.peek(o.JWKSURL)
+		var token string
+		group, fetchCtx := errgroup.WithContext(ctx)
+		group.Go(func() error {
+			var err error
+			token, err = fetchToken(fetchCtx)
+			return err
+		})
 		if !cached {
-			jwks, e = keys.get(ctx, o.JWKSURL, load)
-			if e != nil {
-				return e
-			}
+			group.Go(func() error {
+				var err error
+				jwks, err = loadKeys(fetchCtx)
+				return err
+			})
+		}
+		if err := group.Wait(); err != nil {
+			return err
 		}
 		var refreshErr error
 		claims := jwt.MapClaims{}
@@ -130,10 +147,10 @@ func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
 			if !ok || kid == "" {
 				return nil, failure("gpu.jwt_verification_failed", nil)
 			}
-			if cached && !jwks.value.hasKey(kid) {
+			if !time.Now().Before(jwks.expires) || (cached && !jwks.value.hasKey(kid)) {
 				keys.evict(jwks)
 				cached = false
-				jwks, refreshErr = keys.get(ctx, o.JWKSURL, load)
+				jwks, refreshErr = loadKeys(ctx)
 				if refreshErr != nil {
 					return nil, refreshErr
 				}
