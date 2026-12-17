@@ -73,7 +73,7 @@ A failed configuration or SDK job sends the failed job names and a workflow run 
 
 To replace a model, change its `id` in [models.json](models.json) and keep its
 provider and endpoints. The first NEAR Chat model is the default for shared
-encryption and client tests. Validate the new ID in both environments.
+encryption and client tests. Live runs skip Chutes and Tinfoil. Validate the new ID in both environments.
 
 ```sh
 node --test e2e/select-models.test.mjs

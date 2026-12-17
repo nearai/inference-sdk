@@ -126,14 +126,10 @@ test('the production model configuration preserves required endpoint and provide
     model(id, provider === 'near' ? 'vllm' : provider, endpoints.includes('systemone')),
   );
   const { result } = await runSelector(t, models, { config });
-  const selected = result.map(({ endpoint, provider }) => `${endpoint}:${provider}`);
-  for (const required of [
-    'chat:chutes', 'chat:tinfoil', 'chat:external', 'responses:near',
-    'responses:external', 'messages:external', 'systemone:external',
-  ]) {
-    assert.ok(selected.includes(required), `Missing ${required} coverage`);
-  }
-  assert.ok(selected.filter(pair => pair === 'chat:near').length >= 2);
+  assert.deepEqual(result.map(({ endpoint, provider }) => `${endpoint}:${provider}`), [
+    'chat:near', 'chat:near', 'chat:external',
+    'responses:near', 'responses:external', 'messages:external', 'systemone:external',
+  ]);
   assert.equal(new Set(config.map(m => m.id)).size, config.length);
   for (const { id, endpoints } of config) {
     assert.deepEqual(result.filter(m => m.id === id).map(m => m.endpoint).sort(), [...endpoints].sort());

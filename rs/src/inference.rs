@@ -1611,6 +1611,7 @@ mod cache_tests {
 
         VerifiedModelAttestation {
             report: Arc::new(ModelAttestation {
+                dstack_attestation: None,
                 key_mode: None,
                 model_name: None,
                 signing_public_key: Some(public_key.clone()),

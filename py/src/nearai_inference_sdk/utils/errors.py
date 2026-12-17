@@ -199,7 +199,7 @@ def _format_failure(failure: ApiFailure | VerificationFailure) -> str:
                 f'{_detail(details, "providerMessage")}'
             )
         case 'quote.collateral_unavailable':
-            return f'[{code}] Intel quote collateral is unavailable'
+            return f'[{code}] CPU attestation collateral is unavailable'
         case 'api.duplicate_completion_id':
             return (
                 f'[{code}] A response with this ID is already retained by this client'
@@ -207,7 +207,7 @@ def _format_failure(failure: ApiFailure | VerificationFailure) -> str:
         case 'api.completion_not_found':
             return f'[{code}] Completion is not retained by this client'
         case 'quote.verification_failed':
-            return f'[{code}] Intel TDX quote verification failed: {_detail(details, "reason")}'
+            return f'[{code}] CPU attestation verification failed: {_detail(details, "reason")}'
         case 'quote.invalid_result':
             return (
                 f'[{code}] Quote verifier returned an invalid {_detail(details, "path")}: '
@@ -222,7 +222,7 @@ def _format_failure(failure: ApiFailure | VerificationFailure) -> str:
             return f'[{code}] TDX debug mode is enabled'
         case 'policy.tcb_status_not_allowed':
             return (
-                f'[{code}] TDX TCB status {_detail(details, "actual")} '
+                f'[{code}] CPU TCB status {_detail(details, "actual")} '
                 'is not allowed by policy'
             )
         case 'policy.gpu_evidence_required':
