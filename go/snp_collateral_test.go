@@ -71,6 +71,23 @@ func TestSNPCollateralSharedRetryAndVerifiedCacheExpiry(t *testing.T) {
 	})
 }
 
+func TestSNPCollateralVerifiedDuringBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var kds snpCollateralClient
+		var calls atomic.Int32
+		kds.client.Transport = gpuTestTransport(func(req *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"10"}}, Body: http.NoBody}, nil
+		})
+		entry := kdsEntry{url: amdKDSAPIURL + "/vcek/v1/Turin/chip", value: "6f6b", expires: time.Now().Add(kdsCacheTTL)}
+		time.AfterFunc(time.Second, func() { kds.cacheVerified(entry) })
+		got, err := kds.fetch(t.Context(), entry.url)
+		if err != nil || got != entry || calls.Load() != 1 {
+			t.Fatalf("got %v, err %v, requests %d", got, err, calls.Load())
+		}
+	})
+}
+
 func TestSNPCollateralRetryBudget(t *testing.T) {
 	for delay, want := range map[string]int{"0": 2, "60": 1, "invalid": 1} {
 		var calls int

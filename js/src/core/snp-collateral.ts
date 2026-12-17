@@ -10,22 +10,22 @@ type Collateral = { url: string; value: string; expiresAt: number };
 const cache = new Map<string, Collateral>();
 const pending = new Map<string, Promise<Collateral>>();
 
-export function fetchSnpCollateral(path: string): Promise<Collateral> {
-  const url = new URL(path, AMD_KDS_API_URL).href;
+function cachedCollateral(url: string): Collateral | undefined {
   const cached = cache.get(url);
   if (cached && performance.now() < cached.expiresAt) {
-    return Promise.resolve(cached);
+    return cached;
   }
   cache.delete(url);
+  return undefined;
+}
+
+export function fetchSnpCollateral(path: string): Promise<Collateral> {
+  const url = new URL(path, AMD_KDS_API_URL).href;
+  const cached = cachedCollateral(url);
+  if (cached) return Promise.resolve(cached);
   const active = pending.get(url);
   if (active) return active;
-  const request = download(url)
-    .then((value) => ({
-      url,
-      value,
-      expiresAt: performance.now() + CACHE_TTL_MS,
-    }))
-    .finally(() => pending.delete(url));
+  const request = download(url).finally(() => pending.delete(url));
   pending.set(url, request);
   return request;
 }
@@ -44,7 +44,7 @@ export function cacheVerifiedSnpCollateral(
   }
 }
 
-async function download(url: string): Promise<string> {
+async function download(url: string): Promise<Collateral> {
   const deadline = Date.now() + 15000;
   const signal = AbortSignal.timeout(15000);
   const get = () =>
@@ -57,11 +57,14 @@ async function download(url: string): Promise<string> {
       if (delay !== undefined && delay >= 0 && Date.now() + delay < deadline) {
         void response.body?.cancel().catch(() => undefined);
         await wait(delay, signal);
+        const cached = cachedCollateral(url);
+        if (cached) return cached;
         response = await get();
       }
     }
     if (!response.ok) throw new Error(String(response.status));
-    return Buffer.from(await response.arrayBuffer()).toString('hex');
+    const value = Buffer.from(await response.arrayBuffer()).toString('hex');
+    return { url, value, expiresAt: performance.now() + CACHE_TTL_MS };
   } catch (cause) {
     throw wrapVerificationError(
       { code: 'quote.collateral_unavailable', retryable: true },

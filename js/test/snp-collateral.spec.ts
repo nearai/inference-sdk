@@ -42,6 +42,23 @@ test('overlapping KDS downloads share a retry and cache the result for 30 second
   expect(get).toHaveBeenCalledTimes(3);
 });
 
+test('reuses collateral verified during backoff without extending its expiry', async () => {
+  jest.useFakeTimers();
+  const url = '/vcek/v1/Turin/chip?fmcSPL=4';
+  const get = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response('ok'))
+    .mockResolvedValueOnce(throttled('10'))
+    .mockResolvedValueOnce(new Response('new'));
+  const entry = await kds.fetchSnpCollateral(url);
+  const pending = kds.fetchSnpCollateral(url);
+  await jest.advanceTimersByTimeAsync(1000);
+  kds.cacheVerifiedSnpCollateral(entry);
+  await jest.advanceTimersByTimeAsync(9000);
+  expect(await pending).toBe(entry);
+  expect(get).toHaveBeenCalledTimes(2);
+});
+
 test('retries once after 10 seconds when CORS hides Retry-After', async () => {
   jest.useFakeTimers();
   const url = '/vcek/v1/Turin/chip?fmcSPL=3';

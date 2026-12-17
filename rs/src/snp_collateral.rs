@@ -65,15 +65,19 @@ pub(crate) async fn fetch(
     )
 }
 
-// Share in-flight downloads on the same runtime. Dropping all waiters cancels it.
-async fn fetch_url(client: &reqwest::Client, url: String) -> Result<Entry, VerificationError> {
-    if let Some(entry) = CACHE
+fn cached(url: &str) -> Option<Entry> {
+    CACHE
         .lock()
         .unwrap()
         .iter()
         .find(|e| e.url == url && e.expires > Instant::now())
-    {
-        return Ok(entry.clone());
+        .cloned()
+}
+
+// Share in-flight downloads on the same runtime. Dropping all waiters cancels it.
+async fn fetch_url(client: &reqwest::Client, url: String) -> Result<Entry, VerificationError> {
+    if let Some(entry) = cached(&url) {
+        return Ok(entry);
     }
     let key = (tokio::runtime::Handle::current().id(), url);
     let flight = {
@@ -86,16 +90,11 @@ async fn fetch_url(client: &reqwest::Client, url: String) -> Result<Entry, Verif
             let url = key.1.clone();
             let flight = async move {
                 let deadline = Instant::now() + Duration::from_secs(15);
-                let value = timeout_at(deadline, download(&client, &url, deadline))
+                timeout_at(deadline, download(&client, url, deadline))
                     .await
                     .ok()
                     .flatten()
-                    .ok_or(VerificationError::QuoteCollateralUnavailable)?;
-                Ok(Entry {
-                    url,
-                    value,
-                    expires: Instant::now() + CACHE_TTL,
-                })
+                    .ok_or(VerificationError::QuoteCollateralUnavailable)
             }
             .boxed()
             .shared();
@@ -106,8 +105,8 @@ async fn fetch_url(client: &reqwest::Client, url: String) -> Result<Entry, Verif
     flight.await
 }
 
-async fn download(client: &reqwest::Client, url: &str, deadline: Instant) -> Option<Bytes> {
-    let mut response = client.get(url).send().await.ok()?;
+async fn download(client: &reqwest::Client, url: String, deadline: Instant) -> Option<Entry> {
+    let mut response = client.get(&url).send().await.ok()?;
     if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
         let mut attempt = Attempt::default();
         attempt.status(response.status(), response.headers());
@@ -125,14 +124,21 @@ async fn download(client: &reqwest::Client, url: &str, deadline: Instant) -> Opt
             if Instant::now() + delay < deadline {
                 drop(response);
                 tokio::time::sleep(delay).await;
-                response = client.get(url).send().await.ok()?;
+                if let Some(entry) = cached(&url) {
+                    return Some(entry);
+                }
+                response = client.get(&url).send().await.ok()?;
             }
         }
     }
     if !response.status().is_success() {
         return None;
     }
-    response.bytes().await.ok()
+    Some(Entry {
+        url,
+        value: response.bytes().await.ok()?,
+        expires: Instant::now() + CACHE_TTL,
+    })
 }
 
 #[cfg(test)]
@@ -175,6 +181,29 @@ mod tests {
         tokio::time::resume();
         assert_eq!(get().await.unwrap().value, "ok");
         assert_eq!(server.received_requests().await.unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn reuses_collateral_verified_during_backoff() {
+        let server = MockServer::start().await;
+        let url = format!("{}/verified-during-backoff", server.uri());
+        let entry = Entry {
+            url: url.clone(),
+            value: Bytes::from_static(b"ok"),
+            expires: Instant::now() + CACHE_TTL,
+        };
+        let verified = entry.clone();
+        Mock::given(method("GET"))
+            .respond_with(move |_: &wiremock::Request| {
+                cache_verified([verified.clone()]);
+                ResponseTemplate::new(429).insert_header("Retry-After", "0")
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        let result = fetch_url(&reqwest::Client::new(), url).await.unwrap();
+        assert_eq!(result.value, entry.value);
+        assert_eq!(result.expires, entry.expires);
     }
 
     #[tokio::test]

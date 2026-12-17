@@ -39,16 +39,22 @@ def cache_verified_snp_collateral(*entries: _Collateral | None) -> None:
             _cache[entry.url] = entry
 
 
-async def fetch_snp_collateral(path: str | None) -> _Collateral | None:
-    if path is None:
-        return None
-    loop = asyncio.get_running_loop()
-    url = AMD_KDS_API_URL + path
+def _cached_collateral(url: str) -> _Collateral | None:
     with _lock:
         if cached := _cache.get(url):
             if monotonic() < cached.expires_at:
                 return cached
             del _cache[url]
+    return None
+
+
+async def fetch_snp_collateral(path: str | None) -> _Collateral | None:
+    if path is None:
+        return None
+    loop = asyncio.get_running_loop()
+    url = AMD_KDS_API_URL + path
+    if cached := _cached_collateral(url):
+        return cached
     key = (loop, url)
     task = _pending.get(key)
     if task is None or task.done():
@@ -83,6 +89,8 @@ async def _download(url: str) -> _Collateral:
                     and 0 <= delay < budget.when() - asyncio.get_running_loop().time()
                 ):
                     await asyncio.sleep(delay)
+                    if cached := _cached_collateral(url):
+                        return cached
                     response = await client.get(url)
             response.raise_for_status()
             return _Collateral(url, response.content.hex(), monotonic() + _TTL)

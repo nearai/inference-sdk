@@ -56,6 +56,26 @@ async def test_shared_retry_and_verified_cache_expiry(monkeypatch, delay):
     assert get.await_count == 3
 
 
+async def test_reuses_collateral_verified_during_backoff(monkeypatch):
+    get = AsyncMock(
+        side_effect=[
+            response(200, b'ok'),
+            response(429, delay='10'),
+            response(200, b'new'),
+        ]
+    )
+    monkeypatch.setattr(httpx.AsyncClient, 'get', get)
+    entry = await fetch_snp_collateral(PATH)
+
+    async def wait(delay):
+        assert delay == 10
+        snp_collateral.cache_verified_snp_collateral(entry)
+
+    monkeypatch.setattr(asyncio, 'sleep', wait)
+    assert await fetch_snp_collateral(PATH) is entry
+    assert get.await_count == 2
+
+
 @pytest.mark.parametrize(('delay', 'count'), [('0', 2), ('60', 1), ('invalid', 1)])
 async def test_bounded_retry(monkeypatch, delay, count):
     get = AsyncMock(return_value=response(429, delay=delay))

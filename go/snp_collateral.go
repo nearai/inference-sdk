@@ -57,25 +57,25 @@ func (c *snpCollateralClient) cacheVerified(entries ...kdsEntry) {
 	}
 }
 
+func (c *snpCollateralClient) cached(url string) (kdsEntry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry := c.cache[url]
+	return entry, time.Now().Before(entry.expires)
+}
+
 func (c *snpCollateralClient) fetch(ctx context.Context, url string) (kdsEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return kdsEntry{}, err
 	}
 	// A caller can stop waiting without cancelling another report's download.
 	ch := c.pending.DoChan(url, func() (any, error) {
-		c.mu.Lock()
-		cached := c.cache[url]
-		c.mu.Unlock()
-		if time.Now().Before(cached.expires) {
-			return cached, nil
+		if entry, ok := c.cached(url); ok {
+			return entry, nil
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		value, err := c.download(ctx, url)
-		if err != nil {
-			return nil, err
-		}
-		return kdsEntry{url: url, value: value, expires: time.Now().Add(kdsCacheTTL)}, nil
+		return c.download(ctx, url)
 	})
 	select {
 	case <-ctx.Done():
@@ -88,14 +88,14 @@ func (c *snpCollateralClient) fetch(ctx context.Context, url string) (kdsEntry, 
 	}
 }
 
-func (c *snpCollateralClient) download(ctx context.Context, url string) (string, error) {
+func (c *snpCollateralClient) download(ctx context.Context, url string) (kdsEntry, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return "", err
+		return kdsEntry{}, err
 	}
 	response, err := c.client.Do(request)
 	if err != nil {
-		return "", err
+		return kdsEntry{}, err
 	}
 	if response.StatusCode == http.StatusTooManyRequests {
 		delay, ok := responseRetryDelay(response)
@@ -107,19 +107,25 @@ func (c *snpCollateralClient) download(ctx context.Context, url string) (string,
 			response.Body.Close()
 			select {
 			case <-ctx.Done():
-				return "", ctx.Err()
+				return kdsEntry{}, ctx.Err()
 			case <-time.After(delay):
+			}
+			if entry, ok := c.cached(url); ok {
+				return entry, nil
 			}
 			response, err = c.client.Do(request)
 			if err != nil {
-				return "", err
+				return kdsEntry{}, err
 			}
 		}
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("AMD KDS returned %s", response.Status)
+		return kdsEntry{}, fmt.Errorf("AMD KDS returned %s", response.Status)
 	}
 	body, err := readBounded(response.Body, 1<<20)
-	return hex.EncodeToString(body), err
+	if err != nil {
+		return kdsEntry{}, err
+	}
+	return kdsEntry{url: url, value: hex.EncodeToString(body), expires: time.Now().Add(kdsCacheTTL)}, nil
 }
