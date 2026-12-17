@@ -9,7 +9,7 @@ use nearai_inference_sdk::{
 use serde_json::{json, Value};
 use support::{model_attestation, model_quote, NONCE};
 
-const FIXTURE: &str = include_str!("fixtures/compose-manager/deployment.json");
+const FIXTURE: &str = include_str!("../../test-fixtures/compose-manager/deployment.json");
 
 fn manager_report() -> ComposeManagerAttestation {
     let fixture: Value = serde_json::from_str(FIXTURE).unwrap();

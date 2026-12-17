@@ -20,7 +20,7 @@ import {
 
 const FIXTURE = JSON.parse(
   readFileSync(
-    resolve(__dirname, './fixtures/compose-manager/deployment.json'),
+    resolve(__dirname, '../../test-fixtures/compose-manager/deployment.json'),
     'utf8',
   ),
 );

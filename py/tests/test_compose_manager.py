@@ -27,9 +27,9 @@ from .support.attestation import (
     create_model_attestation,
     create_model_quote,
 )
-from .support.paths import TEST_FIXTURES
+from .support.paths import SHARED_FIXTURES
 
-FIXTURE = json.loads((TEST_FIXTURES / 'compose-manager/deployment.json').read_text())
+FIXTURE = json.loads((SHARED_FIXTURES / 'compose-manager/deployment.json').read_text())
 
 
 def manager_report() -> ComposeManagerAttestation:

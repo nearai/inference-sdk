@@ -1,3 +1,4 @@
+import type { ModelCollateral, GatewayCollateral } from './collateral';
 import type { Buffer } from 'buffer';
 import type { GatewayAttestation } from './attestation-gateway';
 import type { ModelAttestation } from './attestation-model';
@@ -103,6 +104,7 @@ export type ModelClientBinding = {
 };
 
 export type VerifyModelAttestationParams = {
+  readonly collateral?: ModelCollateral;
   readonly attestation: ModelAttestation;
   readonly clientBinding: ModelClientBinding;
   readonly policy?: ModelAttestationPolicy;
@@ -118,6 +120,7 @@ export type GatewayClientBinding = {
 };
 
 export type VerifyGatewayAttestationParams = {
+  readonly collateral?: GatewayCollateral;
   readonly attestation: GatewayAttestation;
   readonly clientBinding: GatewayClientBinding;
   /** TCB statuses accepted for this Gateway attestation. */

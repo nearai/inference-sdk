@@ -162,17 +162,17 @@ fn verify_ecdsa_signature(signature: &CompletionSignature) -> Result<(), Verific
 }
 
 fn normalize_recovery_id(value: u8) -> Result<k256::ecdsa::RecoveryId, VerificationError> {
-    let normalized = match value {
-        27 | 28 => value - 27,
-        value if value >= 35 => (value - 35) % 2,
-        value => value,
-    };
-    k256::ecdsa::RecoveryId::try_from(normalized).map_err(|_| {
-        VerificationError::SignatureFormatInvalid {
-            field: "signature",
-            reason: "invalid_recovery_id",
+    let odd = match value {
+        0 | 27 => false,
+        1 | 28 => true,
+        35.. => (value - 35) % 2 == 1,
+        _ => {
+            return Err(VerificationError::SignatureInvalid {
+                signing_algo: SigningAlgo::Ecdsa,
+            });
         }
-    })
+    };
+    Ok(k256::ecdsa::RecoveryId::new(odd, false))
 }
 
 fn verify_ed25519_signature(signature: &CompletionSignature) -> Result<(), VerificationError> {
