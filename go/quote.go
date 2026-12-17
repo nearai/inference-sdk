@@ -23,10 +23,11 @@ func CreateTDXQuoteVerifier(pccsURL string) QuoteVerifier {
 		if e != nil {
 			return result, failure("quote.verification_failed", e)
 		}
-		if _, e = dcap.ParseQuoteContext(ctx, raw); e != nil {
+		q, e := dcap.ParseQuoteContext(ctx, raw)
+		if e != nil {
 			return result, failure("quote.verification_failed", e)
 		}
-		collateral, e := dcap.GetCollateral(ctx, pccsURL, raw)
+		collateral, e := dcap.GetCollateral(ctx, pccsURL, q)
 		if e != nil {
 			return result, &Error{Code: "quote.collateral_unavailable", Retryable: true, Cause: e}
 		}

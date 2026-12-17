@@ -32,9 +32,9 @@ from ..utils.errors import (
 from ..utils.nvidia import decode_nvidia_payload_nonce, verify_nvidia_nras
 from .attestation_common import (
     _verify_quote_report_data_length_and_nonce,
-    verify_advertised_report_data,
     verify_report_data_binding,
     verify_report_data_binding_with_tls_fingerprint,
+    verify_report_data_claim,
     verify_reported_nonce,
 )
 from .compose_manager_attestation import verify_compose_manager_attestation
@@ -90,7 +90,7 @@ async def verify_model_cpu_attestation(
     data, status, advisories, measurements = await verify_model_hardware(
         attestation, policy, None if verifiers is None else verifiers.tdx_quote
     )
-    verify_advertised_report_data(attestation.reported_quote_data, data)
+    verify_report_data_claim(attestation.reported_quote_data, data)
     if client_binding.ephemeral_model is None:
         if attestation.key_mode is not None:
             raise verification_failure('binding.model_public_key_mismatch')
