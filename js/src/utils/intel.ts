@@ -1,6 +1,5 @@
 import type { CpuCollateral } from '../types/collateral';
 import { decodeIntelCollateral } from './intel-collateral';
-import { inputError } from './errors';
 import { Buffer } from 'buffer';
 import dcap, {
   Quote,
@@ -16,9 +15,31 @@ import type {
   VerifiedTdxQuote,
 } from '../types/verification';
 import { decodeTdxQuoteVerifierOutput } from '../boundaries/quote-verifier';
-import { hexToBuffer } from './common';
+import { hexToBuffer, sha256 } from './common';
 import { INTEL_PCCS_API_URL } from './consts';
-import { isVerificationError, VerificationError } from './errors';
+import { inputError, isVerificationError, VerificationError } from './errors';
+
+import { type Download, VerifiedCache } from './verified-cache';
+
+const collateralCache = new VerifiedCache<Collateral>();
+
+// DCAP returns the PCK chain with the collateral. Quotes without an embedded
+// chain need a quote-specific lookup.
+async function cacheKey(url: string, quote: Quote, raw: Uint8Array) {
+  let chain: Uint8Array | undefined;
+  try {
+    chain = quote.rawCertChain();
+  } catch {
+    // Encrypted PPID quotes have no embedded chain.
+  }
+  const digest = await sha256(chain ?? raw);
+  return JSON.stringify([
+    url,
+    quote.header.teeType,
+    !!chain,
+    digest.toString('hex'),
+  ]);
+}
 
 /** Read PCS lookup parameters from the embedded PCK chain without verifying the quote. */
 export function parseIntelCollateralParams(encoded: string): {
@@ -47,10 +68,13 @@ export async function verifyDcapQuote(
   quote: string,
   pccsUrl = INTEL_PCCS_API_URL,
 ): Promise<VerifiedTdxQuote> {
-  const { bytes: quoteBytes } = parseQuote(quote);
-  let collateral: Collateral;
+  const { bytes: quoteBytes, parsed } = parseQuote(quote);
+  let collateral: Download<Collateral>;
   try {
-    collateral = await getCollateral(pccsUrl, quoteBytes);
+    const key = await cacheKey(pccsUrl, parsed, quoteBytes);
+    collateral = await collateralCache.get(key, () =>
+      getCollateral(pccsUrl, quoteBytes),
+    );
   } catch (cause) {
     throw new VerificationError(
       {
@@ -61,7 +85,7 @@ export async function verifyDcapQuote(
     );
   }
 
-  return verifyWithCollateral(quoteBytes, collateral);
+  return verifyWithCollateral(quoteBytes, collateral.value, collateral);
 }
 
 function parseQuote(quote: string) {
@@ -121,6 +145,7 @@ export function localQuoteVerifier(cpu: CpuCollateral): TdxQuoteVerifier {
 function verifyWithCollateral(
   quoteBytes: Uint8Array,
   collateral: Collateral,
+  download?: Download<Collateral>,
 ): VerifiedTdxQuote {
   let verifiedReport: VerifiedReport;
   try {
@@ -130,6 +155,8 @@ function verifyWithCollateral(
       Math.floor(Date.now() / 1000),
     );
   } catch (cause) {
+    if (download && cause instanceof Error && /expired/i.test(cause.message))
+      collateralCache.evict(download);
     throw new VerificationError(
       {
         code: 'quote.verification_failed',
@@ -139,6 +166,7 @@ function verifyWithCollateral(
     );
   }
 
+  if (download) collateralCache.remember(download);
   let td10: TDReport10 | null;
   try {
     td10 = verifiedReport.report.asTd10();
