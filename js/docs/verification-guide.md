@@ -293,8 +293,9 @@ For AMD, check `snpLaunchMeasurement` in your deployment policy.
 The SDK leaves the OS image hash unset.
 
 The SDK fetches the revocation list and any missing certificates from AMD KDS.
-Checks for the same URL share one download and reuse the result for up to 30 seconds.
-The SDK verifies each report separately. On HTTP 429, it waits for the delay in
+Concurrent checks share downloads for the same URL. After SNP verification succeeds,
+the SDK can reuse those certificates and revocation lists for up to 30 seconds.
+It verifies each report separately. On HTTP 429, it waits for the delay in
 `Retry-After`, or 10 seconds if the header is unavailable. It retries once if
 the wait fits within the original 15-second timeout.
 

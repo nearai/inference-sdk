@@ -6,30 +6,42 @@ import { responseDelay, wait } from './retry';
 const CACHE_TTL_MS = 30_000;
 const KDS_RETRY_DELAY_MS = 10_000;
 const MAX_CACHE_ENTRIES = 64;
-const cache = new Map<string, { value: string; expiresAt: number }>();
-const pending = new Map<string, Promise<string>>();
+type Collateral = { url: string; value: string; expiresAt: number };
+const cache = new Map<string, Collateral>();
+const pending = new Map<string, Promise<Collateral>>();
 
-export function fetchSnpCollateral(path: string): Promise<string> {
+export function fetchSnpCollateral(path: string): Promise<Collateral> {
   const url = new URL(path, AMD_KDS_API_URL).href;
   const cached = cache.get(url);
   if (cached && performance.now() < cached.expiresAt) {
-    return Promise.resolve(cached.value);
+    return Promise.resolve(cached);
   }
   cache.delete(url);
   const active = pending.get(url);
   if (active) return active;
   const request = download(url)
-    .then((value) => {
-      if (cache.size >= MAX_CACHE_ENTRIES) {
-        const oldest = cache.keys().next();
-        if (!oldest.done) cache.delete(oldest.value);
-      }
-      cache.set(url, { value, expiresAt: performance.now() + CACHE_TTL_MS });
-      return value;
-    })
+    .then((value) => ({
+      url,
+      value,
+      expiresAt: performance.now() + CACHE_TTL_MS,
+    }))
     .finally(() => pending.delete(url));
   pending.set(url, request);
   return request;
+}
+
+export function cacheVerifiedSnpCollateral(
+  ...entries: (Collateral | undefined)[]
+) {
+  const now = performance.now();
+  for (const entry of entries) {
+    if (!entry || entry.expiresAt <= now || cache.has(entry.url)) continue;
+    if (cache.size >= MAX_CACHE_ENTRIES) {
+      const oldest = cache.keys().next();
+      if (!oldest.done) cache.delete(oldest.value);
+    }
+    cache.set(entry.url, entry);
+  }
 }
 
 async function download(url: string): Promise<string> {
