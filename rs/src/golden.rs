@@ -468,19 +468,29 @@ async fn fetch_catalog(
     certificate_identity: String,
 ) -> Result<GoldenCatalog, VerificationError> {
     let url = if url.as_str() == RELEASE {
-        let meta =
-            download("https://api.github.com/repos/nearai/golden-measurements/releases/latest")
-                .await?;
-        let release: Value = serde_json::from_slice(&meta).map_err(|_| error("unavailable"))?;
-        let tag = release["tag_name"]
-            .as_str()
-            .filter(|t| {
-                !t.is_empty()
-                    && !t.starts_with(['.', '-'])
-                    && t.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-            })
-            .ok_or_else(|| error("unavailable"))?;
+        static TAG: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"^https://github\.com/nearai/golden-measurements/releases/tag/(prod-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\.[0-9]+)?)$").unwrap()
+        });
+        let response = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| error("unavailable"))?
+            .head("https://github.com/nearai/golden-measurements/releases/latest")
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .map_err(|_| error("unavailable"))?;
+        if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            return Err(error("unavailable"));
+        }
+        let tag = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|location| TAG.captures(location))
+            .and_then(|m| m.get(1))
+            .ok_or_else(|| error("unavailable"))?
+            .as_str();
         Url::parse(&RELEASE.replace("/latest/download/", &format!("/download/{tag}/")))
             .map_err(|_| error("unavailable"))?
     } else {
@@ -650,6 +660,13 @@ impl GoldenCache {
             }
             return Ok(result);
         };
+        if v.deployment
+            .runtime_measurements
+            .snp_launch_measurement
+            .is_some()
+        {
+            return Err(error("unsupported_snp_manager"));
+        }
         let id = v.deployment.runtime_measurements.instance_id.as_deref();
         if !id.is_some_and(|id| {
             id.len() == 40

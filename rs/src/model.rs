@@ -154,6 +154,7 @@ pub(crate) async fn verify_model_with_binding(
     let deployment_provenance = run_deployment_verifier(&deployment, verifiers.deployment).await?;
     let evidence = VerifiedAttestationEvidence {
         signer,
+        #[cfg(feature = "golden-measurements")]
         boot_measurements: hardware.boot_measurements,
         tcb_status: hardware.tcb_status,
         advisory_ids: hardware.advisory_ids,

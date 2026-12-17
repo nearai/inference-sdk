@@ -210,6 +210,7 @@ pub enum TcbStatus {
     Unknown,
 }
 
+#[cfg(feature = "golden-measurements")]
 /// TDX measurements of the initial trust domain and its boot sequence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TdxBootMeasurements {
@@ -222,6 +223,7 @@ pub struct TdxBootMeasurements {
 /// Facts returned by a TDX quote verifier before SDK policy and binding checks.
 #[derive(Clone, Debug)]
 pub struct TdxQuoteVerificationResult {
+    #[cfg(feature = "golden-measurements")]
     pub boot_measurements: TdxBootMeasurements,
     pub tcb_status: TcbStatus,
     pub advisory_ids: Vec<String>,
@@ -324,6 +326,7 @@ pub enum DeploymentProvenanceStatus {
 /// Measurements and signer identity established by a successful attestation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VerifiedAttestationEvidence {
+    #[cfg(feature = "golden-measurements")]
     pub boot_measurements: Option<TdxBootMeasurements>,
     pub signer: SigningIdentity,
     pub tcb_status: TcbStatus,

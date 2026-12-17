@@ -87,6 +87,10 @@ Every external boot image must include a SHA-256 digest.
   its measurement. The result reports `mrKms` (Python/Rust `mr_kms`, Go `MRKMS`)
   as `unavailable`. Require `verified` if your policy needs that check.
 
+SNP deployments are supported only without Compose Manager. The SDK can verify
+only TDX manager quotes, so it rejects an SNP model paired with a manager
+even when their instance IDs match (`unsupported_snp_manager`).
+
 For Compose Manager, both reports must authenticate the same dstack instance
 ID. A cloned disk may reuse the same ID. The SDK checks the files and images recorded
 in the [action log](https://github.com/nearai/golden-measurements/blob/main/docs/reading.md).

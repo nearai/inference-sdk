@@ -261,6 +261,7 @@ func TestGoldenSNPBoot(t *testing.T) {
 	m := RuntimeMeasurements{AppID: strings.Repeat("11", 20), SNPLaunchMeasurement: strings.Repeat("01", 48)}
 	vm := map[string]any{"os_image_hash": strings.Repeat("55", 32), "cpu_count": 4, "memory_size": 8589934592, "qemu_version": "9", "num_gpus": 1, "vcpu_type": "EPYC-v4", "guest_features": 1}
 	decision := &goldenDecision{now: time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)}
+	var manager *VerifiedComposeManagerAttestation
 	check := func(boot TDXBootMeasurements) error {
 		config, err := json.Marshal(vm)
 		if err != nil {
@@ -269,7 +270,7 @@ func TestGoldenSNPBoot(t *testing.T) {
 		att := VerifiedAttestation{
 			BootMeasurements: boot,
 			Report:           Attestation{VMConfig: string(config)},
-			Deployment:       MeasuredDeployment{RuntimeMeasurements: m, AppCompose: `{"docker_compose_file":"image: demo@sha256:` + strings.Repeat("ab", 32) + `"}`},
+			Deployment:       MeasuredDeployment{ComposeManager: manager, RuntimeMeasurements: m, AppCompose: `{"docker_compose_file":"image: demo@sha256:` + strings.Repeat("ab", 32) + `"}`},
 		}
 		r, err := (&goldenCache{}).report(t.Context(), t.Context(), decision, catalog, att, "inference")
 		if err == nil && (r.MRKMS != "unavailable" || r.Boot != "verified") {
@@ -281,6 +282,10 @@ func TestGoldenSNPBoot(t *testing.T) {
 	if err := check(none); err != nil {
 		t.Fatal(err)
 	}
+	m.InstanceID = strings.Repeat("44", 20)
+	manager = &VerifiedComposeManagerAttestation{RuntimeMeasurements: RuntimeMeasurements{InstanceID: m.InstanceID}}
+	requireGoldenReason(t, check(none), "unsupported_snp_manager")
+	manager = nil
 	requireGoldenReason(t, check(goldenBootMeasurements()), "shape")
 	m.AppID = ""
 	requireGoldenReason(t, check(none), "keys")

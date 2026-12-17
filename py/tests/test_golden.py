@@ -206,6 +206,18 @@ async def test_fixed_compose_files_are_selected_by_content(monkeypatch):
     manager.runtime_measurements = replace(MEASURED, instance_id='44' * 20)
     summary = await match([second, b'\xff', first, first])
     assert summary['models'][0]['compose_files'] == sorted(entries)
+    up = {**actions[0], 'timestamp': '2025-01-31T00:00:00.000000900Z'}
+    down = {
+        **up,
+        'action': 'compose_down',
+        'timestamp': '2025-01-31T00:00:00.000000100Z',
+    }
+    for pair in [(up, down), (down, up)]:
+        manager.actions = [*pair, actions[1]]
+        assert (await match([first, second]))['models'][0]['compose_files'] == sorted(
+            entries
+        )
+    manager.actions = actions
     snp = report(
         RuntimeMeasurements(
             app_id=MEASURED.app_id,
@@ -224,6 +236,10 @@ async def test_fixed_compose_files_are_selected_by_content(monkeypatch):
         )
     )
     result.models.append(snp)
+    with pytest.raises(VerificationError) as exc:
+        await match([first, second])
+    assert exc.value.failure.details['reason'] == 'unsupported_snp_manager'
+    snp.deployment = replace(snp.deployment, compose_manager=None)
     summary = await match([first, second])
     assert summary['gateway']['mr_kms'] == 'verified'
     assert [r['mr_kms'] for r in summary['models']] == ['verified', 'unavailable']

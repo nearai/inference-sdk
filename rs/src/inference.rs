@@ -1675,6 +1675,7 @@ mod cache_tests {
             }),
             signing_public_key: Some(public_key),
             evidence: VerifiedAttestationEvidence {
+                #[cfg(feature = "golden-measurements")]
                 boot_measurements: Some(crate::TdxBootMeasurements {
                     mr_td: [1; 48],
                     rt_mr0: [2; 48],
@@ -1862,6 +1863,26 @@ mod cache_tests {
         let summary = cache.verify(&session, &catalog).await.unwrap();
         assert_eq!(summary.gateway.mr_kms, "verified");
         assert_eq!(summary.models[0].mr_kms, "unavailable");
+        let deployment = &mut Arc::get_mut(&mut session).unwrap().models[0]
+            .evidence
+            .deployment;
+        let instance_id = Some("44".repeat(20));
+        deployment.runtime_measurements.instance_id = instance_id.clone();
+        deployment.compose_manager = Some(crate::VerifiedComposeManagerAttestation {
+            actions: vec![],
+            tcb_status: TcbStatus::UpToDate,
+            advisory_ids: vec![],
+            runtime_measurements: RuntimeMeasurements {
+                instance_id,
+                ..Default::default()
+            },
+        });
+        assert!(matches!(
+            cache.verify(&session, &catalog).await,
+            Err(crate::VerificationError::GoldenMeasurements {
+                reason: "unsupported_snp_manager"
+            })
+        ));
     }
 
     #[cfg(feature = "golden-measurements")]

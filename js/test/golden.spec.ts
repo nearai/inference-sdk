@@ -320,11 +320,17 @@ test('Compose files match the signed digest in fixed and online catalogs', async
     });
   }
   composeManager.runtimeMeasurements.instanceId = correctId;
-  const up = { ...actions[0], timestamp: '2025-01-31T00:00:00.000900Z' };
+  const measurements = evidence.models[0].deployment.runtimeMeasurements;
+  Object.assign(measurements, { snpLaunchMeasurement: '01'.repeat(48) });
+  await expect(fixed([first, second])).rejects.toMatchObject({
+    failure: { details: { reason: 'unsupported_snp_manager' } },
+  });
+  Reflect.deleteProperty(measurements, 'snpLaunchMeasurement');
+  const up = { ...actions[0], timestamp: '2025-01-31T00:00:00.000000900Z' };
   const down = {
     ...up,
     action: 'compose_down',
-    timestamp: '2025-01-31T00:00:00.000100Z',
+    timestamp: '2025-01-31T00:00:00.000000100Z',
   };
   for (const order of [
     [up, down],
@@ -392,7 +398,17 @@ test('Golden uses the boot measurements on both verified reports after copying',
     .mockResolvedValue(true);
   const catalog = await GoldenCatalog.fromSigned(snapshot, '{}');
   const check = jest.spyOn(catalog, 'check').mockImplementation(() => {});
-  await catalog.match(structuredClone(result), new Map(), false);
+  const client = new InferenceClient({
+    ...options,
+    goldenMeasurements: catalog,
+  });
+  const exposed = await client.verify(model);
+  exposed.models[0].bootMeasurements?.mrTd.fill(0);
+  check.mockClear();
+  const again = await client.verify(model);
+  expect(again.models[0].deployment).not.toBe(exposed.models[0].deployment);
+  expect(again.models[0].bootMeasurements?.mrTd[0]).toBe(1);
+  expect(gateway.state.gatewayAttestationRequests).toBe(2);
   expect(
     check.mock.calls.map(([role, measurements]) => [role, measurements]),
   ).toEqual([
@@ -522,10 +538,24 @@ test('a custom URL still requires a valid signature and never falls back to prod
   ]);
 });
 
+test('latest release rejects a redirect outside the production repository', async () => {
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(
+      Response.redirect(
+        'https://github.com/other/golden-measurements/releases/tag/prod-2025-01-01',
+      ),
+    );
+  await expect(new GoldenCache(true, 0).get(false)).rejects.toMatchObject({
+    failure: { details: { reason: 'unavailable' } },
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
 test.each([
   {
     source: true,
-    url: 'https://github.com/nearai/golden-measurements/releases/download/test-1/golden-measurements.json',
+    url: 'https://github.com/nearai/golden-measurements/releases/download/prod-2025-01-01.1/golden-measurements.json',
     query: '',
   },
   { source: customCatalog + query, url: customCatalog, query },
@@ -544,13 +574,26 @@ test.each([
     jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       if (
         input ===
-        'https://api.github.com/repos/nearai/golden-measurements/releases/latest'
-      )
-        return Response.json({ tag_name: 'test-' + ++releases });
+        'https://github.com/nearai/golden-measurements/releases/latest'
+      ) {
+        expect(init?.redirect).toBe('manual');
+        expect(init?.method).toBe('HEAD');
+        return Response.redirect(
+          'https://github.com/nearai/golden-measurements/releases/tag/prod-2025-01-01.' +
+            ++releases,
+        );
+      }
       const pinned =
-        source === true ? url.replace('test-1', 'test-' + (catalogs + 1)) : url;
+        source === true
+          ? url.replace(
+              'prod-2025-01-01.1',
+              'prod-2025-01-01.' + (catalogs + 1),
+            )
+          : url;
       const pinnedBundle =
-        source === true ? url.replace('test-1', 'test-' + (bundles + 1)) : url;
+        source === true
+          ? url.replace('prod-2025-01-01.1', 'prod-2025-01-01.' + (bundles + 1))
+          : url;
       if (
         input === pinned + query ||
         input === pinnedBundle + '.sigstore.json' + query

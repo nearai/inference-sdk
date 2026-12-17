@@ -344,7 +344,7 @@ export abstract class VerifiedInferenceClientBase<
     if (this.golden) {
       const { session, summary } = await this.preflight(model, forceRefresh);
       return {
-        ...session.attestationResult,
+        ...structuredClone(session.attestationResult),
         goldenMeasurements: summary,
       };
     }

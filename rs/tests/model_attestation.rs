@@ -53,6 +53,7 @@ async fn accepts_missing_gpu_evidence() {
     .await
     .unwrap();
 
+    #[cfg(feature = "golden-measurements")]
     assert_eq!(
         verified.evidence.boot_measurements,
         Some(tdx_quote.0.boot_measurements)
