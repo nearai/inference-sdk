@@ -38,7 +38,6 @@ pub enum AttestationEventLog {
 /// Evidence shared by NEAR model and Gateway attestations.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AttestationEvidence {
-    #[cfg(feature = "golden-measurements")]
     pub vm_config: Option<String>,
     pub nonce: String,
     pub signer: SigningIdentity,
@@ -78,7 +77,6 @@ impl ModelAttestation {
                 nonce,
                 signer,
                 app_compose,
-                #[cfg(feature = "golden-measurements")]
                 vm_config: None,
                 intel_quote: String::new(),
                 event_log: AttestationEventLog::Entries(vec![]),
@@ -217,11 +215,8 @@ pub struct ModelAttestationVerifiers<'a> {
 /// Deployment measurements authenticated by Intel TDX or AMD SEV-SNP evidence.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RuntimeMeasurements {
-    #[cfg(feature = "golden-measurements")]
     pub app_id: Option<String>,
-    #[cfg(feature = "golden-measurements")]
     pub mr_kms: Option<String>,
-    #[cfg(feature = "golden-measurements")]
     pub instance_id: Option<String>,
     pub snp_launch_measurement: Option<String>,
     pub os_image_hash: Option<String>,

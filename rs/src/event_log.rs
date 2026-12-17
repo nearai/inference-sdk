@@ -47,7 +47,6 @@ pub fn verify_and_replay_rtmr3(
         if event.event_type == DSTACK_RUNTIME_EVENT_TYPE {
             match event.event.as_str() {
                 "system-ready" => boot = false,
-                #[cfg(feature = "golden-measurements")]
                 "instance-id" if boot => {
                     measurements.instance_id = Some(if measurements.instance_id.is_none() {
                         event.event_payload
@@ -55,9 +54,7 @@ pub fn verify_and_replay_rtmr3(
                         String::new()
                     });
                 }
-                #[cfg(feature = "golden-measurements")]
                 "app-id" if boot => measurements.app_id = Some(event.event_payload),
-                #[cfg(feature = "golden-measurements")]
                 "mr-kms" if boot => measurements.mr_kms = Some(event.event_payload),
                 "os-image-hash" if boot => measurements.os_image_hash = Some(event.event_payload),
                 "compose-hash" if boot => measurements.compose_hash = Some(event.event_payload),

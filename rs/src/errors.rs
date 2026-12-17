@@ -179,7 +179,6 @@ pub enum VerificationError {
 
     #[error("quote was created with debug enabled")]
     DebugEnabled,
-    #[cfg(feature = "golden-measurements")]
     #[error("Golden measurements check failed ({reason})")]
     GoldenMeasurements { reason: &'static str },
 
@@ -284,7 +283,6 @@ impl VerificationError {
             Self::QuoteVerificationFailed { .. } => "quote.verification_failed",
             Self::QuoteInvalidResult { .. } => "quote.invalid_result",
             Self::QuoteUnsupportedReportType => "quote.unsupported_report_type",
-            #[cfg(feature = "golden-measurements")]
             Self::GoldenMeasurements { .. } => "policy.golden_measurements",
             Self::DebugEnabled => "policy.debug_enabled",
             Self::TcbStatusNotAllowed { .. } => "policy.tcb_status_not_allowed",

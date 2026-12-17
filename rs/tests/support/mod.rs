@@ -56,7 +56,6 @@ pub fn model_attestation(nvidia_payload: Option<&str>) -> ModelAttestation {
         signing_public_key: None,
         compose_manager_attestation: None,
         evidence: AttestationEvidence {
-            #[cfg(feature = "golden-measurements")]
             vm_config: None,
             nonce: NONCE.to_owned(),
             signer: SigningIdentity {
@@ -80,7 +79,6 @@ pub fn gateway_attestation() -> GatewayAttestation {
     let reported_quote_data = hex::encode(&quote.report_data);
     GatewayAttestation {
         evidence: AttestationEvidence {
-            #[cfg(feature = "golden-measurements")]
             vm_config: None,
             nonce: NONCE.to_owned(),
             signer: SigningIdentity {
@@ -104,7 +102,6 @@ pub fn gateway_attestation_without_tls_binding() -> GatewayAttestation {
     let reported_quote_data = hex::encode(&quote.report_data);
     GatewayAttestation {
         evidence: AttestationEvidence {
-            #[cfg(feature = "golden-measurements")]
             vm_config: None,
             nonce: NONCE.to_owned(),
             signer: SigningIdentity {

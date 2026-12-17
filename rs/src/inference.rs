@@ -91,7 +91,6 @@ pub trait DeploymentPolicy: Send + Sync {
 }
 #[derive(Clone)]
 pub struct InferenceClientOptions {
-    #[cfg(feature = "golden-measurements")]
     pub golden_measurements: Option<GoldenMeasurementsOptions>,
     pub api_key: Option<String>,
     pub base_url: String,
@@ -134,7 +133,6 @@ impl Default for InferenceClientOptions {
             attestation_cache_ttl: Duration::from_secs(3600),
             response_cache_ttl: Duration::from_secs(3600),
             gateway_verification: GatewayVerificationOptions::default(),
-            #[cfg(feature = "golden-measurements")]
             golden_measurements: None,
             model_verification: ModelVerificationOptions::default(),
             deployment_policy: None,
@@ -148,7 +146,6 @@ pub struct VerifyOptions {
 }
 #[derive(Clone, Debug)]
 pub struct AttestationVerificationResult {
-    #[cfg(feature = "golden-measurements")]
     pub golden_measurements: Option<GoldenMeasurementsResult>,
     pub gateway: VerifiedGatewayAttestation,
     pub models: Vec<VerifiedModelAttestation>,
@@ -252,7 +249,6 @@ struct State {
     response_generation: u64,
 }
 struct Inner {
-    #[cfg(feature = "golden-measurements")]
     golden: Option<crate::golden::GoldenCache>,
     options: InferenceClientOptions,
     direct: bool,
@@ -386,7 +382,6 @@ impl InferenceClient {
         Ok(Self {
             max_retries: options.max_retries,
             inner: Arc::new(Inner {
-                #[cfg(feature = "golden-measurements")]
                 golden: options
                     .golden_measurements
                     .take()
@@ -429,12 +424,8 @@ impl InferenceClient {
         model: &str,
         options: VerifyOptions,
     ) -> Result<AttestationVerificationResult, InferenceError> {
-        #[cfg(feature = "golden-measurements")]
         let (session, golden_measurements) = self.preflight(model, options).await?;
-        #[cfg(not(feature = "golden-measurements"))]
-        let session = self.session_with_options(model, options).await?;
         Ok(AttestationVerificationResult {
-            #[cfg(feature = "golden-measurements")]
             golden_measurements,
             gateway: session
                 .gateway
@@ -445,15 +436,9 @@ impl InferenceClient {
         })
     }
     pub(crate) async fn session(&self, model: &str) -> Result<Arc<Session>, InferenceError> {
-        #[cfg(feature = "golden-measurements")]
-        if self.inner.golden.is_some() {
-            return Ok(self.preflight(model, VerifyOptions::default()).await?.0);
-        }
-        self.session_with_options(model, VerifyOptions::default())
-            .await
+        Ok(self.preflight(model, VerifyOptions::default()).await?.0)
     }
 
-    #[cfg(feature = "golden-measurements")]
     async fn preflight(
         &self,
         model: &str,
@@ -1662,7 +1647,6 @@ mod cache_tests {
                 signing_public_key: Some(public_key.clone()),
                 compose_manager_attestation: None,
                 evidence: AttestationEvidence {
-                    #[cfg(feature = "golden-measurements")]
                     vm_config: None,
                     nonce: String::new(),
                     signer: signer.clone(),
@@ -1795,7 +1779,6 @@ mod cache_tests {
         }
     }
 
-    #[cfg(feature = "golden-measurements")]
     fn golden_session(image: &str) -> Arc<Session> {
         let model = selection_report(7);
         let mut report = model.report.evidence.clone();
@@ -1828,7 +1811,6 @@ mod cache_tests {
         })
     }
 
-    #[cfg(feature = "golden-measurements")]
     #[tokio::test]
     async fn golden_reports_kms_coverage_per_platform() {
         let catalog = GoldenCatalog::fixture();
@@ -1862,9 +1844,28 @@ mod cache_tests {
         let summary = cache.verify(&session, &catalog).await.unwrap();
         assert_eq!(summary.gateway.mr_kms, "verified");
         assert_eq!(summary.models[0].mr_kms, "unavailable");
+        let deployment = &mut Arc::get_mut(&mut session).unwrap().models[0]
+            .evidence
+            .deployment;
+        let instance_id = Some("44".repeat(20));
+        deployment.runtime_measurements.instance_id = instance_id.clone();
+        deployment.compose_manager = Some(crate::VerifiedComposeManagerAttestation {
+            actions: vec![],
+            tcb_status: TcbStatus::UpToDate,
+            advisory_ids: vec![],
+            runtime_measurements: RuntimeMeasurements {
+                instance_id,
+                ..Default::default()
+            },
+        });
+        assert!(matches!(
+            cache.verify(&session, &catalog).await,
+            Err(crate::VerificationError::GoldenMeasurements {
+                reason: "unsupported_snp_manager"
+            })
+        ));
     }
 
-    #[cfg(feature = "golden-measurements")]
     #[tokio::test]
     async fn golden_refreshes_attestation_and_online_catalog_together() {
         let steps: Vec<Value> =
@@ -1921,7 +1922,6 @@ mod cache_tests {
         }
     }
 
-    #[cfg(feature = "golden-measurements")]
     #[tokio::test]
     async fn golden_mismatch_blocks_chat_before_sending() {
         let server = wiremock::MockServer::start().await;

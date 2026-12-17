@@ -328,17 +328,11 @@ func newGoldenCache(config GoldenMeasurementsOptions) (*goldenCache, error) {
 	g.load = func(ctx context.Context) (*GoldenCatalog, error) {
 		documentURL, bundleURL := documentURL, bundleURL
 		if documentURL == defaultGoldenURL {
-			metadata, err := goldenDownload(ctx, "https://api.github.com/repos/nearai/golden-measurements/releases/latest")
+			tag, err := latestGoldenTag(ctx)
 			if err != nil {
 				return nil, err
 			}
-			var release struct {
-				Tag string `json:"tag_name"`
-			}
-			if json.Unmarshal(metadata, &release) != nil || !goldenTag.MatchString(release.Tag) {
-				return nil, goldenError("unavailable")
-			}
-			documentURL = strings.Replace(documentURL, "/latest/download/", "/download/"+release.Tag+"/", 1)
+			documentURL = strings.Replace(documentURL, "/latest/download/", "/download/"+tag+"/", 1)
 			bundleURL = documentURL + ".sigstore.json"
 		}
 		doc, err := goldenDownload(ctx, documentURL)
@@ -419,7 +413,28 @@ func (g *goldenCache) get(ctx, client context.Context, force bool) (*GoldenCatal
 	}
 }
 
-var goldenTag = regexp.MustCompile("^[a-zA-Z0-9_][-a-zA-Z0-9_.]*$")
+var goldenTag = regexp.MustCompile(`^https://github\.com/nearai/golden-measurements/releases/tag/(prod-\d{4}-\d{2}-\d{2}(?:\.\d+)?)$`)
+
+func latestGoldenTag(ctx context.Context) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://github.com/nearai/golden-measurements/releases/latest", nil)
+	if err != nil {
+		return "", goldenError("unavailable")
+	}
+	client := http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", goldenError("unavailable")
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case 301, 302, 303, 307, 308:
+		if match := goldenTag.FindStringSubmatch(resp.Header.Get("Location")); match != nil {
+			return match[1], nil
+		}
+	}
+	return "", goldenError("unavailable")
+}
+
 var goldenRepo = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$`)
 var goldenPath = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
 var goldenCommit = regexp.MustCompile(`^[a-f0-9]{40}$`)
@@ -500,6 +515,9 @@ func (g *goldenCache) report(ctx, client context.Context, decision *goldenDecisi
 			return out, goldenError("missing_manager")
 		}
 		return out, nil
+	}
+	if v.Deployment.RuntimeMeasurements.SNPLaunchMeasurement != "" {
+		return out, goldenError("unsupported_snp_manager")
 	}
 	id := v.Deployment.RuntimeMeasurements.InstanceID
 	if _, err := hexSize(id, 20); err != nil || !sameHex(id, manager.RuntimeMeasurements.InstanceID) {

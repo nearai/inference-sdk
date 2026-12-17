@@ -92,11 +92,8 @@ pub(crate) async fn verify_model_hardware(
             snp_launch_measurement: measurements.snp_launch_measurement,
             os_image_hash: measurements.os_image_hash,
             compose_hash: measurements.compose_hash,
-            #[cfg(feature = "golden-measurements")]
             app_id: measurements.app_id,
-            #[cfg(feature = "golden-measurements")]
             mr_kms: measurements.mr_kms,
-            #[cfg(feature = "golden-measurements")]
             instance_id: measurements.instance_id,
         },
         tcb_status,

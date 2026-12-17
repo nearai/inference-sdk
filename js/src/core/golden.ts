@@ -287,6 +287,10 @@ export class GoldenCatalog {
           fail('missing_manager');
         return { boot: 'verified' as const, mrKms };
       }
+      if (
+        report.deployment.runtimeMeasurements.snpLaunchMeasurement !== undefined
+      )
+        fail('unsupported_snp_manager');
       const id = report.deployment.runtimeMeasurements.instanceId;
       if (
         !id ||
@@ -368,6 +372,31 @@ export type GoldenMeasurementsReport = GoldenMeasurementsResult['gateway'];
 
 const productionCatalogUrl =
   'https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json';
+async function latestProductionTag(): Promise<string> {
+  try {
+    const response = await fetch(
+      'https://github.com/nearai/golden-measurements/releases/latest',
+      {
+        method: 'HEAD',
+        redirect: 'manual',
+        credentials: 'omit',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(20000),
+      },
+    );
+    const location = response.headers.get('location') ?? '';
+    const match =
+      /^https:\/\/github\.com\/nearai\/golden-measurements\/releases\/tag\/(prod-\d{4}-\d{2}-\d{2}(?:\.\d+)?)$/.exec(
+        location,
+      );
+    if ([301, 302, 303, 307, 308].includes(response.status) && match)
+      return match[1];
+  } catch {
+    fail('unavailable');
+  }
+  fail('unavailable');
+}
+
 async function download(url: string) {
   try {
     const r = await fetch(url, {
@@ -463,18 +492,7 @@ export class GoldenCache {
     if (documentUrl.href === productionCatalogUrl) {
       if (typeof window !== 'undefined' || typeof self !== 'undefined')
         fail('browser_requires_fixed_catalog');
-      const metadata = await download(
-        'https://api.github.com/repos/nearai/golden-measurements/releases/latest',
-      );
-      let release: { tag_name?: unknown };
-      try {
-        release = JSON.parse(new TextDecoder().decode(metadata));
-      } catch {
-        fail('unavailable');
-      }
-      const tag = release?.tag_name;
-      if (typeof tag !== 'string' || !/^[a-z0-9_][-a-z0-9._]*$/i.test(tag))
-        fail('unavailable');
+      const tag = await latestProductionTag();
       documentUrl.pathname = documentUrl.pathname.replace(
         '/latest/download/',
         '/download/' + tag + '/',

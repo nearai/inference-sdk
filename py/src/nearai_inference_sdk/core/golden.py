@@ -273,15 +273,20 @@ def _catalog_urls(url: str) -> tuple[str, str]:
 
 async def _latest(document_url: str, bundle_url: str, certificate_identity: str):
     if document_url == _RELEASE:
-        metadata = await _download(
-            'https://api.github.com/repos/nearai/golden-measurements/releases/latest'
-        )
         try:
-            tag = json.loads(metadata)['tag_name']
-            if not re.fullmatch(r'[a-zA-Z0-9_][-a-zA-Z0-9_.]*', tag):
-                raise ValueError
-        except (ValueError, KeyError, TypeError) as exc:
+            async with httpx.AsyncClient(follow_redirects=False, timeout=20) as client:
+                response = await client.head(
+                    'https://github.com/nearai/golden-measurements/releases/latest'
+                )
+        except httpx.HTTPError as exc:
             raise _error('unavailable') from exc
+        match = re.fullmatch(
+            r'https://github\.com/nearai/golden-measurements/releases/tag/(prod-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\.[0-9]+)?)',
+            response.headers.get('location', ''),
+        )
+        if not response.has_redirect_location or not match:
+            raise _error('unavailable')
+        tag = match[1]
         document_url, bundle_url = _catalog_urls(
             _RELEASE.replace('/latest/download/', f'/download/{tag}/')
         )
@@ -291,11 +296,19 @@ async def _latest(document_url: str, bundle_url: str, certificate_identity: str)
     )
 
 
+def _action_time(entry):
+    timestamp = entry['timestamp']
+    fraction = re.search(r'\.(\d+)(?:Z|[+-]\d\d:\d\d)$', timestamp)
+    digits = fraction[1] if fraction else ''
+    if len(digits) > 9:
+        raise _error('invalid_evidence')
+    # datetime retains microseconds. Keep the remaining nanoseconds for ties.
+    return datetime.fromisoformat(timestamp), digits.ljust(9, '0')[6:]
+
+
 def _deployment_files(actions, data, now):
     current = {}
-    for a in sorted(
-        actions, key=lambda entry: datetime.fromisoformat(entry['timestamp'])
-    ):
+    for a in sorted(actions, key=_action_time):
         if a['action'] == 'compose_manager_started':
             _images(a['image'], data, now)
         if a['action'] in ('compose_up', 'compose_down'):
@@ -416,6 +429,8 @@ class GoldenCache:
                     ):
                         raise _error('missing_manager')
                     return result
+                if runtime.snp_launch_measurement is not None:
+                    raise _error('unsupported_snp_manager')
                 instance = runtime.instance_id
                 other = manager.runtime_measurements.instance_id
                 if (

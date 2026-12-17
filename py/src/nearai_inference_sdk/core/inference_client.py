@@ -9,6 +9,7 @@ import re
 import traceback
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from functools import wraps
 from time import monotonic, time
@@ -362,7 +363,9 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         session, summary = await self._preflight(model, force_refresh)
         if summary is None:
             return session.attestation_result
-        return replace(session.attestation_result, golden_measurements=summary)
+        return replace(
+            deepcopy(session.attestation_result), golden_measurements=summary
+        )
 
     async def send(self, request: httpx.Request) -> httpx.Response:
         """Send a Chat or Gateway Responses request; read or stream the body.
