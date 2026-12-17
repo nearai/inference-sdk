@@ -27,7 +27,16 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	n := strings.Repeat("11", 32)
+	a, q, _ := attestationFixture(t, Ed25519)
+	n := a.Nonce
+	jwksFor := func(kid string) []byte {
+		return fixtureJSON(t, map[string]any{"keys": []any{map[string]any{
+			"kty": "EC", "crv": "P-384", "kid": kid, "alg": "ES384",
+			"x": base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, 48))),
+			"y": base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, 48))),
+		}}})
+	}
+	jwks, rotated := jwksFor("test"), jwksFor("rotated")
 	for _, variant := range []string{"ok", "expiry", "cold rotation", "rotated", "still missing", "wrong nonce", "rejected", "expired", "wrong issuer", "missing nbf", "wrong signature", "unknown kid", "verdict timeout", "jwks timeout"} {
 		run := func(t *testing.T) {
 			claims := jwt.MapClaims{
@@ -66,6 +75,18 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
+			if variant == "ok" {
+				payload := `{"nonce":"` + n + `","evidence":"a"}`
+				a.NvidiaPayload = &payload
+				collateral := ModelCollateral{CPU: localFixtureQuote{q}, GPU: &NvidiaCollateral{RequestPayload: payload, AttestationJWT: signed, TrustedJWKS: jwks}}
+				result, err := VerifyModelAttestation(t.Context(), a, ClientBinding{Nonce: n}, VerificationOptions{Collateral: &collateral, Policy: AttestationPolicy{RequireGPUEvidence: true}})
+				if err != nil || result.GPUEvidence != "verified" {
+					t.Fatalf("local GPU status %s: %v", result.GPUEvidence, err)
+				}
+				payload = `{"nonce":"` + n + `","evidence":"b"}`
+				_, err = VerifyModelAttestation(t.Context(), a, ClientBinding{Nonce: n}, VerificationOptions{Collateral: &collateral})
+				requireCode(t, err, "input.invalid")
+			}
 			token.Header["kid"] = "rotated"
 			next, err := token.SignedString(key)
 			if err != nil {
@@ -103,25 +124,14 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 					}
 					json.NewEncoder(w).Encode([]any{[]any{"JWT", verdict}, map[string]any{}})
 				} else {
-					kid := "test"
 					if cold && gets.Load() == 1 {
 						defer close(firstKeys)
 					}
 					if gets.Load() > 1 && (variant == "rotated" || variant == "cold rotation") {
-						kid = "rotated"
+						w.Write(rotated)
+					} else {
+						w.Write(jwks)
 					}
-					json.NewEncoder(w).Encode(map[string]any{
-						"keys": []any{
-							map[string]any{
-								"kty": "EC",
-								"crv": "P-384",
-								"kid": kid,
-								"alg": "ES384",
-								"x":   base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, 48))),
-								"y":   base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, 48))),
-							},
-						},
-					})
 				}
 			})
 			if variant == "expiry" {

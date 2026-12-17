@@ -13,8 +13,6 @@ async fn main() -> Result<()> {
         // Optional OHTTP requires Ed25519 and signed configuration.
         ..Default::default()
     })?;
-    let verified = client.verify(&model()).await?;
-    println!("Verified {} model reports", verified.attestations.len());
     // Direct TLS evidence fetching is disabled; ordinary HTTPS validation applies.
     let completion = client.create_chat_completion(chat_params()).await?;
     let id = completion["id"].as_str().ok_or("missing completion ID")?;

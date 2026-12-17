@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..types.attestation_gateway import GatewayAttestation
+from ..types.collateral import GatewayCollateral
 from ..types.verification import (
     AttestationPolicy,
     AttestationVerifiers,
@@ -11,6 +12,7 @@ from ..types.verification import (
     VerifiedGatewayAttestation,
 )
 from ..utils.errors import verification_failure
+from ..utils.intel import local_quote_verifier
 from .attestation_common import (
     verify_peer_spki_fingerprint,
     verify_report_data_binding,
@@ -26,12 +28,24 @@ async def verify_gateway_attestation(
     *,
     policy: AttestationPolicy | None = None,
     verifiers: AttestationVerifiers | None = None,
+    collateral: GatewayCollateral | None = None,
 ) -> VerifiedGatewayAttestation:
     """Verify Gateway evidence and its quote-bound TLS identity when present."""
 
+    if collateral is not None:
+        if collateral.cpu is None or (
+            verifiers is not None and verifiers.tdx_quote is not None
+        ):
+            raise verification_failure(
+                'input.invalid', {'field': 'collateral', 'reason': 'invalid_collateral'}
+            )
+        verifiers = AttestationVerifiers(
+            tdx_quote=local_quote_verifier(collateral.cpu),
+            deployment=verifiers.deployment if verifiers is not None else None,
+        )
     verified_quote = await verify_dstack_quote(
         attestation=attestation,
-        advertised_report_data=attestation.reported_quote_data,
+        reported_quote_data=attestation.reported_quote_data,
         nonce=client_binding.nonce,
         policy=policy,
         tdx_quote_verifier=None if verifiers is None else verifiers.tdx_quote,

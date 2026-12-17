@@ -97,3 +97,27 @@ export function getSseDataRecords(text: string): string[] {
   if (pending) values.push(getSseRecordData(pending));
   return values;
 }
+
+export function drainSseRecords(
+  body: ReadableStream<Uint8Array>,
+  getError: () => Error | undefined,
+) {
+  // Throwing inside the transform discards queued records. Surface the error
+  // on the first read after the last valid record instead.
+  const reader = body.getReader();
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        const { value, done } = await reader.read();
+        if (!done) controller.enqueue(value);
+        else {
+          const error = getError();
+          if (error) controller.error(error);
+          else controller.close();
+        }
+      },
+      cancel: (reason) => reader.cancel(reason),
+    },
+    { highWaterMark: 0 },
+  );
+}

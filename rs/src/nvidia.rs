@@ -228,6 +228,14 @@ fn nras_key_id(jwt: &str) -> Result<String, VerificationError> {
         .ok_or_else(|| jwt_failure("key_not_found"))
 }
 
+pub(crate) fn verify_nras_jwt(
+    jwt: &str,
+    jwks: &JwkSet,
+    nonce: &[u8],
+) -> Result<(), VerificationError> {
+    verify_nras_signature_and_claims(jwt, jwks, &nras_key_id(jwt)?, nonce)
+}
+
 fn verify_nras_signature_and_claims(
     jwt: &str,
     jwks: &JwkSet,
@@ -285,7 +293,7 @@ fn invalid_nras_response(reason: &'static str) -> VerificationError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use base64::Engine;
     use jsonwebtoken::{encode, EncodingKey, Header};
@@ -298,8 +306,11 @@ mod tests {
     // Generated solely for tests, with no external signing authority.
     const TEST_KEY: &str = "MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDCePTWKqKn0TfSE/GYSS2wdy5aHKuyYx9xqZ+zTvl+nUZcb1nD+Lh2wXFWw08fD3tuhZANiAAT24KHioVPwh2q+byRqsjf4RSQzHwTypoDo87l/T6cxCM/U5tO7HGrgk0Xjw6XVPe4vGTppRZpDqsia4KGU7M1ehd2V4U37KgNps9qPHLrSt7/n4j3mzrLWuE3/Gm2sUD0=";
 
-    fn verify_nras_jwt(jwt: &str, jwks: &JwkSet, nonce: &[u8]) -> Result<(), VerificationError> {
-        verify_nras_signature_and_claims(jwt, jwks, &nras_key_id(jwt)?, nonce)
+    pub(crate) fn signed_verdict() -> (String, Value) {
+        (
+            sign_claims(&claims(), "test-nras"),
+            serde_json::to_value(test_jwks()).unwrap(),
+        )
     }
 
     fn test_jwks() -> JwkSet {

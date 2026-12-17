@@ -1,5 +1,11 @@
+import type { GpuCollateral } from '../types/collateral';
 import { Buffer } from 'buffer';
-import { createLocalJWKSet, errors, jwtVerify } from 'jose';
+import {
+  createLocalJWKSet,
+  errors,
+  jwtVerify,
+  type JWTVerifyGetKey,
+} from 'jose';
 import {
   decodeNrasOverallAttestationClaims,
   decodeNrasOverallAttestationJwt,
@@ -11,7 +17,7 @@ import type {
   GpuEvidenceVerifier,
 } from '../types/verification';
 import { NVIDIA_GPU_VERIFIER_API_URL } from './consts';
-import { isVerificationError, VerificationError } from './errors';
+import { inputError, isVerificationError, VerificationError } from './errors';
 import type { VerificationFailure } from './errors';
 import { VerifiedCache } from './verified-cache';
 
@@ -72,21 +78,53 @@ async function nvidiaNrasVerifier({
     cached ?? loadKeys(),
   ]);
   let jwks = initial;
+  await verifyNrasJwt(
+    token,
+    async (header, signature) => {
+      if (
+        initial.expiresAt <= performance.now() ||
+        !initial.value.jwks().keys.some((key) => key.kid === header.kid)
+      ) {
+        signingKeys.evict(initial);
+        jwks = await loadKeys();
+      }
+      return jwks.value(header, signature);
+    },
+    nonce,
+  );
+  if (jwks !== cached) signingKeys.remember(jwks);
+}
+
+export function localGpuVerifier(
+  collateral?: GpuCollateral,
+): GpuEvidenceVerifier {
+  return async (payload) => {
+    if (collateral?.kind !== 'nvidia' || collateral.requestPayload !== payload)
+      throw inputError({
+        field: 'collateral.gpu',
+        reason: 'invalid_collateral',
+      });
+    await verifyNrasJwt(
+      collateral.attestationJwt,
+      createLocalJWKSet(decodeNvidiaJwks(collateral.trustedJwks)),
+      decodeNvidiaPayloadNonce(payload),
+    );
+  };
+}
+
+async function verifyNrasJwt(
+  token: string,
+  jwks: JWTVerifyGetKey,
+  nonce: string,
+): Promise<void> {
   let payload: unknown;
   try {
     const verified = await jwtVerify(
       token,
-      async (header, signature) => {
+      (header, signature) => {
         if (typeof header.kid !== 'string' || !header.kid)
           throw jwtFailure('key_not_found');
-        if (
-          initial.expiresAt <= performance.now() ||
-          !initial.value.jwks().keys.some((key) => key.kid === header.kid)
-        ) {
-          signingKeys.evict(initial);
-          jwks = await loadKeys();
-        }
-        return jwks.value(header, signature);
+        return jwks(header, signature);
       },
       {
         algorithms: ['ES384'],
@@ -125,7 +163,6 @@ async function nvidiaNrasVerifier({
     throw jwtFailure('nonce_mismatch');
   }
   if (claims['x-nvidia-overall-att-result']) {
-    if (jwks !== cached) signingKeys.remember(jwks);
     return;
   }
   throw new VerificationError({

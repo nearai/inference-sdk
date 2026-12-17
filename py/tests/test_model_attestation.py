@@ -455,7 +455,7 @@ async def test_model_attestation_rejects_gateway_tls_report_data_layout() -> Non
     assert raised.value.failure.details == {'source': 'signerBinding'}
 
 
-async def test_model_attestation_checks_advertised_quote_report_data() -> None:
+async def test_model_attestation_checks_reported_quote_data() -> None:
     quote = create_model_quote()
 
     result = await verify_model_attestation(

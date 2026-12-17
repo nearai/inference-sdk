@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type * as openai from 'openai';
-import { InferenceClient as GenericInferenceClient } from '../dist/index.js';
 import type {
   AttestationVerificationResult,
-  InferenceClientOptions,
   SigningAlgo,
   VerifiedCompletionResult,
 } from '../dist/node.js';
 import { InferenceClient } from '../dist/node.js';
+import { InferenceClient as GenericInferenceClient } from '../dist/index.js';
 import {
+  cases,
   requiredEnv,
   retryReceipt,
   sameSigner,
@@ -28,181 +28,93 @@ const CHAT_REQUEST = {
   max_completion_tokens: 1024,
 } satisfies openai.OpenAI.ChatCompletionCreateParamsNonStreaming;
 
-type ClientCase = {
-  name: string;
-  options: InferenceClientOptions;
-};
-
-const CLIENT_CASES: readonly ClientCase[] = [
-  {
-    name: 'unencrypted Chat',
-    options: { apiKey: API_KEY, baseUrl: BASE_URL, e2ee: false },
-  },
-  {
-    name: 'Ed25519 E2EE',
-    options: {
-      apiKey: API_KEY,
-      baseUrl: BASE_URL,
-      e2ee: true,
-      e2eeVersion: 3,
-      signingAlgo: 'ed25519',
-    },
-  },
-  {
-    name: 'ECDSA E2EE',
-    options: {
-      apiKey: API_KEY,
-      baseUrl: BASE_URL,
-      e2ee: true,
-      e2eeVersion: 3,
-      signingAlgo: 'ecdsa',
-    },
-  },
-  {
-    name: 'OHTTP with Ed25519 E2EE',
-    options: {
-      apiKey: API_KEY,
-      baseUrl: BASE_URL,
-      e2ee: true,
-      e2eeVersion: 3,
-      ohttp: true,
-    },
-  },
-  {
-    name: 'Ed25519 E2EE v4 (default)',
-    options: {
-      apiKey: API_KEY,
-      baseUrl: BASE_URL,
-      e2ee: true,
-      signingAlgo: 'ed25519',
-    },
-  },
-  {
-    name: 'ECDSA E2EE v4',
-    options: {
-      apiKey: API_KEY,
-      baseUrl: BASE_URL,
-      e2ee: true,
-      e2eeVersion: 4,
-      signingAlgo: 'ecdsa',
-    },
-  },
-  {
-    name: 'OHTTP with Ed25519 E2EE v4',
-    options: {
-      apiKey: API_KEY,
-      baseUrl: BASE_URL,
-      e2ee: true,
-      e2eeVersion: 4,
-      ohttp: true,
-    },
-  },
-];
-
-for (const { id: model } of MODELS.filter(
-  ({ provider }) => provider === 'near',
-)) {
-  for (const { name, options } of CLIENT_CASES) {
-    test(`Node client verifies JSON and SSE with ${name}, model=${model}`, {
-      timeout: 180_000,
-    }, async () => {
+for (const { id: model, provider } of MODELS) {
+  for (const mode of cases.chat) {
+    if (mode.e2ee && provider !== 'near') continue;
+    test(`chat/${mode.id}/${model}`, { timeout: 180_000 }, async () => {
       const inferenceClient = new InferenceClient({
-        ...options,
+        apiKey: API_KEY,
+        baseUrl: BASE_URL,
         maxRetries: 2,
+        e2ee: mode.e2ee,
+        ...(mode.version === undefined ? {} : { e2eeVersion: mode.version }),
+        ...(mode.ohttp
+          ? { ohttp: true as const, signingAlgo: mode.signing_algo }
+          : { signingAlgo: mode.signing_algo }),
       });
-      const preflight = await inferenceClient.verify(model);
-      assert.equal(preflight.gateway.tlsBinding.kind, 'attested');
-      assert.ok(preflight.models.length > 0);
-      for (const report of preflight.models)
-        assert.equal(report.gpuEvidence, 'verified');
       await verifyClientCompletions({
         inferenceClient,
-        preflight,
+        verifyFirst: mode.verify_first,
+        expectsModel: provider === 'near',
+        tlsBinding: 'attested',
         model,
-        signingAlgo: options.signingAlgo,
+        signingAlgo: mode.signing_algo,
+        streaming: provider !== 'chutes',
         expectedSignatureKind:
-          (options.e2ee && options.e2eeVersion !== 3) ||
-          (model === MODEL &&
-            options.e2ee &&
-            options.signingAlgo === 'ed25519' &&
-            !options.ohttp)
-            ? 'provider_tee'
-            : undefined,
+          provider !== 'near'
+            ? 'gateway'
+            : (mode.version ?? 4) === 4 ||
+                (model === MODEL &&
+                  mode.e2ee &&
+                  mode.signing_algo === 'ed25519' &&
+                  !mode.ohttp)
+              ? 'provider_tee'
+              : undefined,
       });
     });
   }
 }
 
-for (const model of MODELS.filter(({ provider }) => provider !== 'near')) {
-  test(`Node client handles ${model.provider} Chat: ${model.id}`, {
-    timeout: 180_000,
-  }, async () => {
-    const inferenceClient = new InferenceClient({
-      maxRetries: 2,
-      apiKey: API_KEY,
-      baseUrl: BASE_URL,
-      e2ee: false,
-    });
-    const preflight = await inferenceClient.verify(model.id);
-    if (model.provider === 'chutes') {
-      const completion = await inferenceClient.chat.completions.create({
-        ...CHAT_REQUEST,
-        model: model.id,
-      });
-      assert.ok(completion.id);
-      assert.equal(completion.choices[0]?.finish_reason, 'stop');
-      assert.ok(completion.choices[0]?.message.content?.trim());
-      const verified = await retryReceipt(() =>
-        inferenceClient.verifyResponse(completion.id),
-      );
-      assert.equal(verified.signature.kind, 'gateway');
-      assertReceiptEvidence(verified, preflight);
-    } else {
-      await verifyClientCompletions({
-        inferenceClient,
-        preflight,
-        model: model.id,
-        expectedSignatureKind: 'gateway',
-      });
-    }
-  });
-}
-
+// The generic entry runs in Node without access to the peer TLS certificate.
 for (const e2eeVersion of [3, 4] as const) {
-  test(`Generic entry verifies E2EE v${e2eeVersion} JSON and SSE without peer TLS binding`, {
+  test(`browser-entry/chat/v${e2eeVersion}/${MODEL}`, {
     timeout: 180_000,
   }, async () => {
-    // Exercise the browser-compatible entry in Node, not browser networking/CORS.
     const inferenceClient = new GenericInferenceClient({
-      maxRetries: 2,
       apiKey: API_KEY,
       baseUrl: BASE_URL,
+      maxRetries: 2,
       e2ee: true,
       e2eeVersion,
+      signingAlgo: 'ed25519',
     });
     await verifyClientCompletions({
       inferenceClient,
-      preflight: await inferenceClient.verify(CHAT_REQUEST.model),
+      model: CHAT_REQUEST.model,
+      signingAlgo: 'ed25519',
+      streaming: true,
+      verifyFirst: true,
+      expectsModel: true,
+      tlsBinding: 'none',
       expectedSignatureKind: e2eeVersion === 4 ? 'provider_tee' : undefined,
     });
   });
 }
 
 type VerifyClientCompletionsParams = {
-  inferenceClient: Pick<InferenceClient, 'verifyResponse' | 'chat'>;
-  preflight: AttestationVerificationResult;
-  signingAlgo?: SigningAlgo;
-  model?: string;
+  inferenceClient: Pick<InferenceClient, 'verify' | 'verifyResponse' | 'chat'>;
+  verifyFirst: boolean;
+  expectsModel: boolean;
+  tlsBinding: 'attested' | 'none';
+  signingAlgo: SigningAlgo;
+  streaming: boolean;
+  model: string;
   expectedSignatureKind?: 'gateway' | 'provider_tee';
 };
 
 async function verifyClientCompletions({
   inferenceClient,
-  preflight,
-  signingAlgo = 'ed25519',
-  model = CHAT_REQUEST.model,
+  verifyFirst,
+  expectsModel,
+  tlsBinding,
+  signingAlgo,
+  model,
+  streaming,
   expectedSignatureKind,
 }: VerifyClientCompletionsParams): Promise<void> {
+  const explicit = verifyFirst
+    ? await inferenceClient.verify(model)
+    : undefined;
   const request = { ...CHAT_REQUEST, model };
   const completion = await inferenceClient.chat.completions.create(request);
   assert.ok(completion.id);
@@ -211,12 +123,24 @@ async function verifyClientCompletions({
   const verified = await retryReceipt(() =>
     inferenceClient.verifyResponse(completion.id),
   );
+  const preflight = explicit ?? (await inferenceClient.verify(model));
+  assert.equal(preflight.gateway.tlsBinding.kind, tlsBinding);
+  assert.equal(preflight.models.length > 0, expectsModel);
+  for (const report of preflight.models)
+    assert.equal(report.gpuEvidence, 'verified');
+  assert.deepEqual(await inferenceClient.verify(model), preflight);
+  assert.deepEqual(
+    await inferenceClient.verifyResponse(completion.id),
+    verified,
+  );
+  assert.equal(verified.id, completion.id);
   assert.equal(verified.signature.signer.signingAlgo, signingAlgo);
   assertReceiptEvidence(verified, preflight);
   if (expectedSignatureKind) {
     assert.equal(verified.signature.kind, expectedSignatureKind);
   }
 
+  if (!streaming) return;
   const stream = await inferenceClient.chat.completions.create({
     ...request,
     stream: true,
@@ -238,6 +162,11 @@ async function verifyClientCompletions({
   const verifiedStream = await retryReceipt(() =>
     inferenceClient.verifyResponse(streamedId),
   );
+  assert.deepEqual(
+    await inferenceClient.verifyResponse(streamedId),
+    verifiedStream,
+  );
+  assert.equal(verifiedStream.id, streamedId);
   assert.equal(verifiedStream.signature.signer.signingAlgo, signingAlgo);
   assertReceiptEvidence(verifiedStream, preflight);
   if (expectedSignatureKind) {

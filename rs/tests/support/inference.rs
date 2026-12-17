@@ -22,6 +22,7 @@ impl TdxQuoteVerifier for Quote {
         let mut result = model_quote(TcbStatus::UpToDate);
         let quote = if let Some((label, quote)) = quote.split_once(':') {
             result.advisory_ids.push(label.to_owned());
+            result.debug_enabled = label == "debug";
             quote
         } else {
             quote
@@ -186,7 +187,8 @@ impl Respond for Fixture {
                         ));
                     }
                     if self.bad_model {
-                        other["report_data"] = json!("ff".repeat(64));
+                        other["intel_quote"] =
+                            json!(format!("debug:{}", other["intel_quote"].as_str().unwrap()));
                     }
                     value["all_attestations"] = json!([root, other]);
                     return ResponseTemplate::new(200).set_body_json(self.with_ohttp(value));
@@ -360,9 +362,9 @@ impl Respond for Fixture {
                 let streaming = request["stream"] == true;
                 let raw = self.response_body.clone().unwrap_or_else(|| {
                     if streaming {
-                        include_bytes!("../fixtures/responses/response.sse").to_vec()
+                        include_bytes!("../../../test-fixtures/responses/response.sse").to_vec()
                     } else {
-                        include_bytes!("../fixtures/responses/response.json").to_vec()
+                        include_bytes!("../../../test-fixtures/responses/response.json").to_vec()
                     }
                 });
                 self.receipts.lock().unwrap().insert(
@@ -410,9 +412,9 @@ impl Respond for Fixture {
                 let streaming = request["stream"] == true;
                 let raw = self.response_body.clone().unwrap_or_else(|| {
                     if streaming {
-                        include_bytes!("../fixtures/messages/message.sse").to_vec()
+                        include_bytes!("../../../test-fixtures/messages/message.sse").to_vec()
                     } else {
-                        include_bytes!("../fixtures/messages/message.json").to_vec()
+                        include_bytes!("../../../test-fixtures/messages/message.json").to_vec()
                     }
                 });
                 self.receipts.lock().unwrap().insert(
@@ -623,6 +625,14 @@ impl Respond for Shared {
     }
 }
 pub(super) async fn setup(fixture: Fixture) -> (MockServer, Arc<Fixture>, InferenceClientOptions) {
+    let (server, fixture, mut options) = setup_with_default_version(fixture).await;
+    options.e2ee_version = E2eeVersion::V3;
+    (server, fixture, options)
+}
+
+pub(super) async fn setup_with_default_version(
+    fixture: Fixture,
+) -> (MockServer, Arc<Fixture>, InferenceClientOptions) {
     let server = MockServer::start().await;
     let fixture = Arc::new(fixture);
     Mock::given(wiremock::matchers::any())
@@ -632,7 +642,6 @@ pub(super) async fn setup(fixture: Fixture) -> (MockServer, Arc<Fixture>, Infere
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert("x-test", "custom".parse().unwrap());
     let options = InferenceClientOptions {
-        e2ee_version: E2eeVersion::V3,
         api_key: Some("fixture".into()),
         base_url: format!("{}/v1", server.uri()),
         headers,

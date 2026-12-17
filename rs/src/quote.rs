@@ -49,18 +49,7 @@ pub async fn verify_tdx_quote(
     pccs_url: &str,
     intel_quote: &str,
 ) -> Result<TdxQuoteVerificationResult, VerificationError> {
-    let quote_bytes =
-        decode_hex(intel_quote).map_err(|_| VerificationError::QuoteVerificationFailed {
-            reason: "invalid_encoding",
-        })?;
-
-    // Validate the quote before requesting collateral. Invalid quote bytes are
-    // permanent local failures, not a retryable PCCS failure.
-    let quote =
-        Quote::parse(&quote_bytes).map_err(|_| VerificationError::QuoteVerificationFailed {
-            reason: "invalid_quote",
-        })?;
-
+    let (quote_bytes, quote) = parse_quote(intel_quote)?;
     // DCAP includes the platform's PCK chain in the returned collateral.
     // Without an embedded chain, only reuse it for the exact same quote.
     let chain = quote.raw_cert_chain().ok();
@@ -80,13 +69,49 @@ pub async fn verify_tdx_quote(
                 .map_err(|_| VerificationError::QuoteCollateralUnavailable)
         })
         .await?;
-    let current_time = SystemTime::now()
+    let verified = verify_collateral(&quote_bytes, collateral, current_time()?)?;
+    quote_result(verified)
+}
+
+fn current_time() -> Result<u64, VerificationError> {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
         .map_err(|_| VerificationError::QuoteVerificationFailed {
             reason: "verifier_error",
-        })?
-        .as_secs();
-    let verified = verify_collateral(&quote_bytes, collateral, current_time)?;
+        })
+}
+
+pub(crate) fn parse_quote(intel_quote: &str) -> Result<(Vec<u8>, Quote), VerificationError> {
+    let quote_bytes =
+        decode_hex(intel_quote).map_err(|_| VerificationError::QuoteVerificationFailed {
+            reason: "invalid_encoding",
+        })?;
+
+    // Validate the quote before requesting collateral. Invalid quote bytes are
+    // permanent local failures, not a retryable PCCS failure.
+    let parsed =
+        Quote::parse(&quote_bytes).map_err(|_| VerificationError::QuoteVerificationFailed {
+            reason: "invalid_quote",
+        })?;
+    Ok((quote_bytes, parsed))
+}
+
+pub(crate) fn verify_with_collateral(
+    quote_bytes: &[u8],
+    collateral: &dcap_qvl::QuoteCollateralV3,
+) -> Result<TdxQuoteVerificationResult, VerificationError> {
+    let verified = verify(quote_bytes, collateral, current_time()?).map_err(|_| {
+        VerificationError::QuoteVerificationFailed {
+            reason: "verifier_error",
+        }
+    })?;
+    quote_result(verified)
+}
+
+fn quote_result(
+    verified: dcap_qvl::verify::VerifiedReport,
+) -> Result<TdxQuoteVerificationResult, VerificationError> {
     let td10 = verified
         .report
         .as_td10()
