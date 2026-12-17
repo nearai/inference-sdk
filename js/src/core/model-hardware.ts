@@ -14,6 +14,7 @@ import {
 import { verifyDstackDeployment, verifyTdxQuote } from './dstack-attestation';
 import {
   cacheVerifiedSnpCollateral,
+  evictSnpCrl,
   fetchSnpCollateral,
 } from './snp-collateral';
 
@@ -170,14 +171,25 @@ export async function verifyModelHardware(
       proof.vcek_path ? fetchSnpCollateral(proof.vcek_path) : undefined,
       proof.chain_path ? fetchSnpCollateral(proof.chain_path) : undefined,
     ]);
-    claims = await evaluate<SnpClaims>({
-      op: 'verify_snp_report',
-      attestation,
-      crl: crl.value,
-      vcek: vcek?.value,
-      chain: chain?.value,
-      now: Math.floor(Date.now() / 1000),
-    });
+    try {
+      claims = await evaluate<SnpClaims>({
+        op: 'verify_snp_report',
+        attestation,
+        crl: crl.value,
+        vcek: vcek?.value,
+        chain: chain?.value,
+        now: Math.floor(Date.now() / 1000),
+      });
+    } catch (error) {
+      if (
+        error instanceof VerificationError &&
+        error.cause instanceof Error &&
+        error.cause.message === 'AMD CRL outside validity period'
+      ) {
+        evictSnpCrl(crl);
+      }
+      throw error;
+    }
     cacheVerifiedSnpCollateral(crl, vcek, chain);
   }
   const measured = await evaluate<Measurements>({

@@ -2,7 +2,7 @@ module example.com/nearai-inference-example
 
 go 1.27.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/anthropics/anthropic-sdk-go/v2 v2.20.0
