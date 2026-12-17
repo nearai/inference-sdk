@@ -42,6 +42,23 @@ test('overlapping KDS downloads share a retry and cache the result for 30 second
   expect(get).toHaveBeenCalledTimes(3);
 });
 
+test('reuses collateral verified during backoff without extending its expiry', async () => {
+  jest.useFakeTimers();
+  const url = '/vcek/v1/Turin/chip?fmcSPL=4';
+  const get = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response('ok'))
+    .mockResolvedValueOnce(throttled('10'))
+    .mockResolvedValueOnce(new Response('new'));
+  const entry = await kds.fetchSnpCollateral(url);
+  const pending = kds.fetchSnpCollateral(url);
+  await jest.advanceTimersByTimeAsync(1000);
+  kds.cacheVerifiedSnpCollateral(entry);
+  await jest.advanceTimersByTimeAsync(9000);
+  expect(await pending).toBe(entry);
+  expect(get).toHaveBeenCalledTimes(2);
+});
+
 test('retries once after 10 seconds when CORS hides Retry-After', async () => {
   jest.useFakeTimers();
   const url = '/vcek/v1/Turin/chip?fmcSPL=3';
@@ -167,4 +184,28 @@ test('reports sharing KDS downloads still authenticate each signature', async ()
     }),
   });
   expect(get).toHaveBeenCalledTimes(3);
+});
+
+test('refetches only the CRL after it crosses nextUpdate within the cache TTL', async () => {
+  const nextUpdate = Date.parse('2027-01-09T01:00:00Z');
+  const now = jest.spyOn(Date, 'now').mockReturnValue(nextUpdate - 1000);
+  const get = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (url) => collateralResponse(String(url)));
+  const model = createModelAttestation({
+    dstackAttestation: fixture('turin.scale').toString('hex'),
+  });
+  await jest.isolateModulesAsync(async () => {
+    const { verifyModelHardware } = await import('../src/core/model-hardware');
+    await expect(verifyModelHardware(model)).rejects.toMatchObject({
+      cause: { message: 'expected dstack KMS key provider' },
+    });
+    now.mockReturnValue(nextUpdate);
+    const expired = { cause: { message: 'AMD CRL outside validity period' } };
+    await expect(verifyModelHardware(model)).rejects.toMatchObject(expired);
+    expect(get).toHaveBeenCalledTimes(3);
+    await expect(verifyModelHardware(model)).rejects.toMatchObject(expired);
+    expect(get).toHaveBeenCalledTimes(4);
+    expect(String(get.mock.calls[3][0])).toMatch(/\/crl$/);
+  });
 });
