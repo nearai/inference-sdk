@@ -10,7 +10,7 @@ import type {
 import { requireByteLength, sha256, utf8 } from '../utils/common';
 import { VerificationError } from '../utils/errors';
 import {
-  verifyAdvertisedReportData,
+  verifyReportedQuoteData,
   verifyAppComposeMrConfigBinding,
   verifyQuoteReportDataNonce,
   verifyReportedNonce,
@@ -48,7 +48,7 @@ export async function verifyComposeManagerAttestation({
     policy,
     verifier: tdxQuoteVerifier,
   });
-  verifyAdvertisedReportData(attestation.reportedQuoteData, quote.reportData);
+  verifyReportedQuoteData(attestation.reportedQuoteData, quote.reportData);
   const reportData = verifyQuoteReportDataNonce({
     reportData: quote.reportData,
     nonce,

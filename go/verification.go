@@ -200,8 +200,8 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 		return v, failure("binding.nonce_mismatch", nil)
 	}
 	if a.ReportedQuoteData != "" {
-		advertised, e := hexSize(a.ReportedQuoteData, 64)
-		if e != nil || !bytes.Equal(advertised, q.ReportData) {
+		reported, e := hexSize(a.ReportedQuoteData, 64)
+		if e != nil || !bytes.Equal(reported, q.ReportData) {
 			return v, failure("binding.report_data_mismatch", e)
 		}
 	}

@@ -11,7 +11,7 @@ import { requireByteLength } from '../utils/common';
 import { VerificationError, wrapVerificationError } from '../utils/errors';
 import { verifyDcapQuote } from '../utils/intel';
 import {
-  verifyAdvertisedReportData,
+  verifyReportedQuoteData,
   verifyAppComposeMrConfigBinding,
   verifyReportedNonce,
 } from './attestation-common';
@@ -35,7 +35,7 @@ type VerifyDstackQuoteParams = {
   nonce: string;
   policy?: AttestationPolicy;
   tdxQuoteVerifier?: TdxQuoteVerifier;
-  advertisedReportData?: string;
+  reportedQuoteData?: string;
 };
 
 /**
@@ -48,7 +48,7 @@ export async function verifyDstackQuote({
   nonce,
   policy,
   tdxQuoteVerifier,
-  advertisedReportData,
+  reportedQuoteData,
 }: VerifyDstackQuoteParams): Promise<VerifiedDstackQuote> {
   verifyReportedNonce({
     reportedNonce: attestation.nonce,
@@ -64,7 +64,7 @@ export async function verifyDstackQuote({
     policy,
     verifier: tdxQuoteVerifier,
   });
-  verifyAdvertisedReportData(advertisedReportData, quote.reportData);
+  verifyReportedQuoteData(reportedQuoteData, quote.reportData);
   return { attestation, quote, signer };
 }
 

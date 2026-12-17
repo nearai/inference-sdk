@@ -90,7 +90,7 @@ pub(crate) async fn verify_model_with_binding(
         verifiers.tdx_quote,
     )
     .await?;
-    crate::bindings::verify_advertised_report_data(
+    crate::bindings::verify_reported_quote_data(
         attestation.reported_quote_data.as_deref(),
         &hardware.report_data,
     )?;

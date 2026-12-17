@@ -382,12 +382,12 @@ async fn rejects_unbound_evidence_before_running_deployment_policy() {
         ),
         ("debug quote", "policy.debug_enabled", ""),
         (
-            "advertised report",
+            "reported quote data",
             "binding.report_data_mismatch",
             "reported_quote_data",
         ),
         (
-            "short advertised report",
+            "short reported quote data",
             "binding.report_data_invalid",
             "reported_quote_data",
         ),
@@ -451,8 +451,8 @@ async fn rejects_unbound_evidence_before_running_deployment_policy() {
         match case {
             "echoed nonce" => model_attestation.evidence.nonce = "22".repeat(32),
             "debug quote" => quote.debug_enabled = true,
-            "advertised report" => model_attestation.reported_quote_data = Some("00".repeat(64)),
-            "short advertised report" => {
+            "reported quote data" => model_attestation.reported_quote_data = Some("00".repeat(64)),
+            "short reported quote data" => {
                 model_attestation.reported_quote_data = Some("00".repeat(63))
             }
             "short quoted report" => {

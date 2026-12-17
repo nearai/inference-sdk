@@ -26,7 +26,7 @@ export async function verifyGatewayAttestation({
     nonce: clientBinding.nonce,
     policy,
     tdxQuoteVerifier: verifiers?.tdxQuote,
-    advertisedReportData: attestation.reportedQuoteData,
+    reportedQuoteData: attestation.reportedQuoteData,
   });
   let tlsBinding: VerifiedGatewayAttestation['tlsBinding'];
   if (attestation.spkiFingerprint !== undefined) {
