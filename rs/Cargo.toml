@@ -1,6 +1,6 @@
 [package]
 name = "nearai-inference-sdk"
-version = "0.5.0-rc.2"
+version = "0.5.0"
 edition = "2021"
 description = "Rust SDK for NEAR AI inference with attestation verification and end-to-end encryption"
 license = "MIT"
@@ -50,7 +50,7 @@ bytes = "1"
 httpdate = "1"
 hyper = "1"
 url = "2"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 webpki-roots = "1.0.10"
 x25519-dalek = { version = "3", features = ["getrandom", "static_secrets"] }
 curve25519-dalek = "5.1"
@@ -63,7 +63,7 @@ ohttp = { version = "0.8", default-features = false, features = ["client", "rust
 flate2 = "1"
 brotli = "9"
 rcgen = "0.14"
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 ohttp = { version = "0.8", default-features = false, features = ["server", "client", "rust-hpke", "stream"] }
 futures = "0.3"
 bhttp = "0.7.2"
