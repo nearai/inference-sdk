@@ -11,8 +11,8 @@ from ..utils.common import require_byte_length, sha256
 from ..utils.errors import verification_failure
 from .attestation_common import (
     _verify_quote_report_data_length_and_nonce,
-    verify_advertised_report_data,
     verify_app_compose_mrconfig_binding,
+    verify_report_data_claim,
     verify_reported_nonce,
 )
 from .dstack_attestation import verify_tdx_quote
@@ -28,7 +28,7 @@ async def verify_compose_manager_attestation(
 ) -> VerifiedComposeManagerAttestation:
     verify_reported_nonce(attestation.nonce, nonce, 'composeManagerAttestation')
     quote = await verify_tdx_quote(attestation.intel_quote, policy, tdx_quote_verifier)
-    verify_advertised_report_data(attestation.reported_quote_data, quote.report_data)
+    verify_report_data_claim(attestation.reported_quote_data, quote.report_data)
     _verify_quote_report_data_length_and_nonce(quote.report_data, nonce)
     actions_json = json.dumps(
         attestation.actions, sort_keys=True, separators=(',', ':'), ensure_ascii=False

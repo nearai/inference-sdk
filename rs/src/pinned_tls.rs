@@ -39,7 +39,7 @@ pub(crate) fn pinned_client(
                 .map_err(|_| protocol("input.invalid", "expected a SHA256 SPKI fingerprint"))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let normal = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
         .build()
         .map_err(|_| protocol("input.invalid", "invalid TLS roots"))?;
@@ -138,7 +138,7 @@ mod tests {
                 let private = rustls::pki_types::PrivatePkcs8KeyDer::from(
                     certified.signing_key.serialize_der(),
                 );
-                let provider = Arc::new(rustls::crypto::ring::default_provider());
+                let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
                 let server = rustls::ServerConfig::builder_with_provider(provider)
                     .with_safe_default_protocol_versions()
                     .unwrap()

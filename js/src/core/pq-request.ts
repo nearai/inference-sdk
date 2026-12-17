@@ -23,7 +23,7 @@ import type {
 import { serializeAttestation } from '../utils/direct-attestation';
 import { createGpuEvidenceVerifier } from '../utils/nvidia';
 import { getSseRecordData, takeCompleteSseRecords } from '../utils/sse';
-import { verifyAdvertisedReportData } from './attestation-common';
+import { verifyReportDataClaim } from './attestation-common';
 import { verifyGpuEvidence, verifyMeasuredModel } from './attestation-model';
 import { verifyDstackDeployment, verifyTdxQuote } from './dstack-attestation';
 import {
@@ -135,7 +135,7 @@ async function authenticate(
     policy,
     verifier: verifiers?.tdxQuote,
   });
-  verifyAdvertisedReportData(raw.report_data, quote.reportData);
+  verifyReportDataClaim(raw.report_data, quote.reportData);
   const manager = raw.compose_manager_attestation;
   const attestation = {
     appCompose: raw.info.tcb_info.app_compose,

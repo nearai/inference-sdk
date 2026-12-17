@@ -1,9 +1,10 @@
 use crate::attestation::verify_tdx_quote_policy;
 use crate::dstack::{CheckFailure, Evidence, HardwareClaims, Prepared};
 use crate::errors::{protocol, VerificationError};
-use crate::snp::Collateral;
+use crate::snp::{Collateral, CollateralPaths};
 use crate::snp_collateral;
 use crate::types::{AttestationPolicy, RuntimeMeasurements, TcbStatus, TdxQuoteVerifier};
+use crate::CpuCollateral;
 
 pub(crate) struct ModelHardware {
     pub report_data: Vec<u8>,
@@ -12,13 +13,126 @@ pub(crate) struct ModelHardware {
     pub advisory_ids: Vec<String>,
 }
 
+fn prepare_model(
+    model: &crate::ModelAttestation,
+) -> Result<Option<(Evidence, Prepared)>, VerificationError> {
+    let Some(encoded) = &model.dstack_attestation else {
+        return Ok(None);
+    };
+    let proof = Evidence::decode(encoded).map_err(invalid_evidence)?;
+    let prepared = proof.prepare().map_err(invalid_evidence)?;
+    Ok(Some((proof, prepared)))
+}
+
+pub enum CpuCollateralParams {
+    Intel(crate::IntelCollateralParams),
+    Amd(CollateralPaths),
+}
+
+pub struct ModelCollateralParams {
+    pub cpu: CpuCollateralParams,
+    pub compose_manager: Option<crate::IntelCollateralParams>,
+}
+
+/// Read the model CPU lookup parameters without parsing the manager quote.
+pub fn parse_model_cpu_collateral_params(
+    model: &crate::ModelAttestation,
+) -> anyhow::Result<CpuCollateralParams> {
+    Ok(match prepare_model(model)? {
+        Some((_, Prepared::SevSnp(paths))) => CpuCollateralParams::Amd(paths),
+        Some((_, Prepared::Tdx { quote })) => {
+            CpuCollateralParams::Intel(crate::parse_intel_collateral_params(&quote)?)
+        }
+        None => CpuCollateralParams::Intel(crate::parse_intel_collateral_params(
+            &model.evidence.intel_quote,
+        )?),
+    })
+}
+
+/// Read unverified CPU and manager lookup parameters without fetching collateral.
+pub fn parse_model_collateral_params(
+    model: &crate::ModelAttestation,
+) -> anyhow::Result<ModelCollateralParams> {
+    let cpu = parse_model_cpu_collateral_params(model)?;
+    let compose_manager = model
+        .compose_manager_attestation
+        .as_ref()
+        .map(|manager| crate::parse_intel_collateral_params(&manager.intel_quote))
+        .transpose()?;
+    Ok(ModelCollateralParams {
+        cpu,
+        compose_manager,
+    })
+}
+
+/// Read the unverified TDX quote for Intel collateral lookup.
+pub fn model_intel_quote(model: &crate::ModelAttestation) -> Result<String, VerificationError> {
+    match prepare_model(model)? {
+        None => Ok(model.evidence.intel_quote.clone()),
+        Some((_, Prepared::Tdx { quote })) => Ok(quote),
+        Some((_, Prepared::SevSnp(_))) => Err(crate::local_model::invalid(
+            "collateral.cpu",
+            "invalid_collateral",
+        )),
+    }
+}
+
+async fn verify_snp_report(
+    proof: &Evidence,
+    paths: CollateralPaths,
+    cpu: Option<&CpuCollateral>,
+    now: impl FnOnce() -> std::time::SystemTime,
+) -> Result<HardwareClaims, VerificationError> {
+    let verify = |data| {
+        let now = now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+        proof.verify_snp_report(data, now)
+    };
+    if let Some(cpu) = cpu {
+        let CpuCollateral::Amd(data) = cpu else {
+            return Err(crate::local_model::invalid(
+                "collateral.cpu",
+                "expected AMD SNP collateral",
+            ));
+        };
+        let detached = paths.vcek_path.is_some();
+        if data.crl.is_empty()
+            || (detached
+                && (data.vcek.as_ref().is_none_or(Vec::is_empty)
+                    || data.chain.as_ref().is_none_or(Vec::is_empty)))
+            || (!detached && (data.vcek.is_some() || data.chain.is_some()))
+        {
+            return Err(crate::local_model::invalid(
+                "collateral.cpu",
+                "invalid AMD SNP collateral",
+            ));
+        }
+        return verify(Collateral {
+            crl: &data.crl,
+            chain: data.chain.as_deref(),
+            vcek: data.vcek.as_deref(),
+        })
+        .map_err(invalid_evidence);
+    }
+    let (crl, vcek, chain) = snp_collateral::fetch(paths).await?;
+    let claims = verify(Collateral {
+        crl: &crl.value,
+        chain: chain.as_ref().map(|e| e.value.as_ref()),
+        vcek: vcek.as_ref().map(|e| e.value.as_ref()),
+    })
+    .inspect_err(|error| snp_collateral::evict_expired_crl(&crl, error))
+    .map_err(invalid_evidence)?;
+    snp_collateral::cache_verified([Some(crl), vcek, chain].into_iter().flatten());
+    Ok(claims)
+}
+
 pub(crate) async fn verify_model_hardware(
     model: &crate::ModelAttestation,
     policy: Option<&AttestationPolicy>,
     verifier: Option<&dyn TdxQuoteVerifier>,
+    cpu: Option<&CpuCollateral>,
 ) -> Result<ModelHardware, VerificationError> {
     let app_compose = &model.evidence.app_compose;
-    let Some(encoded) = &model.dstack_attestation else {
+    let Some((proof, prepared)) = prepare_model(model)? else {
         let quote = verify_tdx_quote_policy(&model.evidence.intel_quote, policy, verifier).await?;
         let verified = crate::attestation::VerifiedDstackQuote {
             attestation: &model.evidence,
@@ -34,8 +148,7 @@ pub(crate) async fn verify_model_hardware(
             measurements,
         });
     };
-    let proof = Evidence::decode(encoded).map_err(invalid_evidence)?;
-    let (claims, tcb_status, advisory_ids) = match proof.prepare().map_err(invalid_evidence)? {
+    let (claims, tcb_status, advisory_ids) = match prepared {
         Prepared::Tdx { quote } => {
             let verified = verify_tdx_quote_policy(&quote, policy, verifier).await?;
             (
@@ -58,25 +171,8 @@ pub(crate) async fn verify_model_hardware(
                     });
                 }
             }
-            let (crl, vcek, chain) = snp_collateral::fetch(paths).await?;
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|e| invalid_evidence(e.into()))?
-                .as_secs();
-            (
-                proof
-                    .verify_snp_report(
-                        Collateral {
-                            crl: &crl,
-                            chain: chain.as_deref(),
-                            vcek: vcek.as_deref(),
-                        },
-                        now,
-                    )
-                    .map_err(invalid_evidence)?,
-                TcbStatus::UpToDate,
-                vec![],
-            )
+            let claims = verify_snp_report(&proof, paths, cpu, std::time::SystemTime::now).await?;
+            (claims, TcbStatus::UpToDate, vec![])
         }
     };
     let measurements = proof
@@ -113,5 +209,94 @@ fn invalid_evidence(error: anyhow::Error) -> VerificationError {
             VerificationError::AppComposeMrConfigIdMismatch
         }
         _ => protocol("quote.verification_failed", format!("{error:#}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::AmdSnpCollateral;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[tokio::test]
+    async fn supplied_snp_collateral_verifies_both_certificate_sources_without_kds() {
+        let detached = include_bytes!("dstack/fixtures/turin.scale").as_slice();
+        let embedded = include_bytes!("../../test-fixtures/turin-with-chain.scale").as_slice();
+        let crl = include_bytes!("dstack/fixtures/turin.crl").to_vec();
+        let chain = include_bytes!("snp/turin-ask.der").to_vec();
+        let vcek = include_bytes!("dstack/fixtures/turin-vcek.pem").to_vec();
+        let supplied = AmdSnpCollateral {
+            crl: crl.clone(),
+            chain: Some(chain.clone()),
+            vcek: Some(vcek),
+        };
+        let crl_only = AmdSnpCollateral {
+            crl,
+            chain: None,
+            vcek: None,
+        };
+        const VALID: u64 = 1797292800;
+        const EXPIRED: u64 = 1799456400;
+        for (raw, data, timestamp, expected) in [
+            (detached, supplied.clone(), VALID, None),
+            (embedded, crl_only.clone(), VALID, None),
+            (
+                detached,
+                AmdSnpCollateral {
+                    crl: vec![],
+                    ..supplied.clone()
+                },
+                VALID,
+                Some("input.invalid"),
+            ),
+            (
+                detached,
+                AmdSnpCollateral {
+                    vcek: None,
+                    ..supplied.clone()
+                },
+                VALID,
+                Some("input.invalid"),
+            ),
+            (
+                detached,
+                AmdSnpCollateral {
+                    chain: None,
+                    ..supplied.clone()
+                },
+                VALID,
+                Some("input.invalid"),
+            ),
+            (embedded, supplied.clone(), VALID, Some("input.invalid")),
+            (
+                detached,
+                AmdSnpCollateral {
+                    vcek: Some(chain),
+                    ..supplied
+                },
+                VALID,
+                Some("quote.verification_failed"),
+            ),
+            (
+                embedded,
+                crl_only,
+                EXPIRED,
+                Some("quote.verification_failed"),
+            ),
+        ] {
+            let proof = Evidence::decode(&hex::encode(raw)).unwrap();
+            let Prepared::SevSnp(paths) = proof.prepare().unwrap() else {
+                panic!("expected SNP")
+            };
+            let cpu = CpuCollateral::Amd(data);
+            let result = verify_snp_report(&proof, paths, Some(&cpu), || {
+                UNIX_EPOCH + Duration::from_secs(timestamp)
+            })
+            .await;
+            match expected {
+                Some(code) => assert_eq!(result.err().unwrap().code(), code),
+                None => assert_eq!(result.unwrap().report_data(), &detached[0x54..0x94]),
+            }
+        }
     }
 }

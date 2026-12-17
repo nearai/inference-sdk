@@ -494,10 +494,7 @@ pub(crate) async fn authenticate(
         o.tdx_quote.as_deref(),
     )
     .await?;
-    crate::bindings::verify_advertised_report_data(
-        evidence.report_data.as_deref(),
-        &quote.report_data,
-    )?;
+    crate::bindings::verify_report_data_claim(evidence.report_data.as_deref(), &quote.report_data)?;
     let app_compose = evidence.info.tcb_info.app_compose;
     crate::bindings::verify_app_compose_mrconfigid_binding(&app_compose, &quote.mr_config_id)?;
     let runtime_measurements =

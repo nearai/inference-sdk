@@ -26,7 +26,7 @@ from ..schemas import CloudModelAttestationSchema
 from ..types.attestation_common import SigningIdentity
 from ..utils.common import maybe_await
 from ..utils.sse import get_sse_record_data, take_complete_sse_records
-from .attestation_common import verify_advertised_report_data
+from .attestation_common import verify_report_data_claim
 from .attestation_model import _verify_gpu_evidence, verify_model_deployment
 from .cloud_api import _map_model_attestation
 from .dstack_attestation import (
@@ -90,7 +90,7 @@ async def _authenticate(report, nonce, policy, verifiers):
     quote = await verify_tdx_quote(
         raw.intel_quote, policy, verifiers.tdx_quote if verifiers else None
     )
-    verify_advertised_report_data(raw.report_data, quote.report_data)
+    verify_report_data_claim(raw.report_data, quote.report_data)
     verified = VerifiedDstackQuote(
         attestation=evidence, signer=evidence.signer, quote=quote
     )

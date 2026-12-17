@@ -14,7 +14,7 @@ import type {
   AttestationVerifiers,
 } from '../types/verification';
 import { VerificationError } from '../utils/errors';
-import { verifyAdvertisedReportData } from './attestation-common';
+import { verifyReportDataClaim } from './attestation-common';
 import { runDeploymentVerifier } from './deployment-verifier';
 import { verifyDstackDeployment, verifyTdxQuote } from './dstack-attestation';
 import type { PQModelBinding } from './pq-v4';
@@ -115,7 +115,7 @@ export async function verifyPQGatewayAttestation(
     policy: input.policy,
     verifier: input.verifiers?.tdxQuote,
   });
-  verifyAdvertisedReportData(raw.report_data, quote.reportData);
+  verifyReportDataClaim(raw.report_data, quote.reportData);
   const key = verifyPQGatewayBinding({
     ...input,
     reportData: quote.reportData,

@@ -1,4 +1,4 @@
-"""Fetch AMD KDS collateral, sharing only concurrent requests on the same loop."""
+"""Fetch AMD KDS collateral, sharing downloads and reusing verified inputs."""
 
 import asyncio
 
@@ -6,32 +6,32 @@ import httpx
 
 from ..utils.consts import AMD_KDS_API_URL
 from ..utils.errors import verification_failure
-from .retry import response_delay
+from ..utils.verified_cache import Download, VerifiedCache
+from .retry import BACKOFF, response_delay
 
-_pending: dict[tuple[asyncio.AbstractEventLoop, str], asyncio.Task[str]] = {}
+_RETRY_DELAY = 10
+type _Collateral = Download[str, str]
+_cache = VerifiedCache[str, str](share_verified_across_loops=True)
 
 
-async def fetch_snp_collateral(path: str | None) -> str | None:
+def evict_snp_crl(crl: _Collateral) -> None:
+    _cache.evict(crl)
+
+
+def cache_verified_snp_collateral(*entries: _Collateral | None) -> None:
+    for entry in entries:
+        if entry is not None:
+            _cache.remember(entry)
+
+
+async def fetch_snp_collateral(path: str | None) -> _Collateral | None:
     if path is None:
         return None
-    loop = asyncio.get_running_loop()
-    key = (loop, AMD_KDS_API_URL + path)
-    task = _pending.get(key)
-    if task is None or task.done():
-        task = loop.create_task(_download(key[1]))
-        _pending[key] = task
-
-        def cleanup(done: asyncio.Task[str]) -> None:
-            if _pending.get(key) is done:
-                del _pending[key]
-            if not done.cancelled():
-                done.exception()  # All waiters may have cancelled.
-
-        task.add_done_callback(cleanup)
-    return await asyncio.shield(task)
+    url = AMD_KDS_API_URL + path
+    return await _cache.get_entry(url, lambda: _download(url))
 
 
-async def _download(url: str) -> str:
+async def _download(url: str) -> _Collateral:
     try:
         async with (
             asyncio.timeout(15) as budget,
@@ -40,14 +40,20 @@ async def _download(url: str) -> str:
             response = await client.get(url)
             if response.status_code == 429:
                 delay = response_delay(response)
+                if delay == BACKOFF and not any(
+                    response.headers.get(h) for h in ('retry-after-ms', 'retry-after')
+                ):
+                    delay = _RETRY_DELAY
                 if (
                     delay is not None
                     and 0 <= delay < budget.when() - asyncio.get_running_loop().time()
                 ):
                     await asyncio.sleep(delay)
+                    if cached := _cache.peek(url):
+                        return cached
                     response = await client.get(url)
             response.raise_for_status()
-            return response.content.hex()
+            return _cache.entry(url, response.content.hex())
     except (httpx.HTTPError, TimeoutError) as error:
         raise verification_failure(
             'quote.collateral_unavailable', retryable=True, cause=error

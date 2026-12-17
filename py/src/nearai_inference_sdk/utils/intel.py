@@ -2,16 +2,34 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
-from typing import cast
+from typing import NamedTuple, cast
 
-from dcap_qvl import Quote, get_collateral, verify
+from dcap_qvl import Quote, QuoteCollateralV3, get_collateral, verify
 
 from ..types.attestation_common import SUPPORTED_TCB_STATUSES, TcbStatus
+from ..types.collateral import CpuCollateral, IntelTdxCollateral
 from ..types.verification import TdxQuoteVerificationResult, TdxQuoteVerifier
 from .common import hex_to_bytes
 from .consts import INTEL_PCCS_API_URL
 from .errors import VerificationError, verification_failure
+from .intel_collateral import decode_intel_collateral
+from .verified_cache import Download, VerifiedCache
+
+type _CollateralKey = tuple[str, int, bool, bytes]
+_collateral = VerifiedCache[_CollateralKey, QuoteCollateralV3]()
+
+
+class IntelCollateralParams(NamedTuple):
+    fmspc: str
+    ca: str
+
+
+def parse_intel_collateral_params(encoded: str) -> IntelCollateralParams:
+    """Read PCS lookup parameters from the embedded PCK chain without verifying the quote."""
+    quote = Quote.parse(hex_to_bytes(encoded, 'attestation.intel_quote'))
+    return IntelCollateralParams(quote.fmspc().lower(), quote.ca())
 
 
 def create_tdx_quote_verifier(
@@ -30,6 +48,28 @@ async def verify_dcap_quote(
 ) -> TdxQuoteVerificationResult:
     """Verify a TDX quote and expose the facts used by the SDK core."""
 
+    quote_bytes, parsed = _parse_quote(quote)
+    try:
+        # DCAP includes the PCK chain. Without one, scope the lookup to this quote.
+        chain = parsed.cert_chain_pem_bytes()
+        key = (
+            pccs_url,
+            parsed.header.tee_type,
+            chain is not None,
+            hashlib.sha256(chain if chain is not None else quote_bytes).digest(),
+        )
+        collateral = await _collateral.get(
+            key, lambda: get_collateral(pccs_url, quote_bytes)
+        )
+    except Exception as error:
+        raise verification_failure(
+            'quote.collateral_unavailable', retryable=True, cause=error
+        ) from error
+
+    return _verify_with_collateral(quote_bytes, collateral.value, collateral)
+
+
+def _parse_quote(quote: str) -> tuple[bytes, Quote]:
     try:
         quote_bytes = hex_to_bytes(quote, 'attestation.intel_quote')
     except VerificationError as error:
@@ -40,7 +80,7 @@ async def verify_dcap_quote(
         ) from error
 
     try:
-        Quote.parse(quote_bytes)
+        return quote_bytes, Quote.parse(quote_bytes)
     except Exception as error:
         raise verification_failure(
             'quote.verification_failed',
@@ -48,22 +88,46 @@ async def verify_dcap_quote(
             cause=error,
         ) from error
 
-    try:
-        collateral = await get_collateral(pccs_url, quote_bytes)
-    except Exception as error:
-        raise verification_failure(
-            'quote.collateral_unavailable', retryable=True, cause=error
-        ) from error
 
+def local_quote_verifier(cpu: CpuCollateral) -> TdxQuoteVerifier:
+    def verify_quote(quote: str) -> TdxQuoteVerificationResult:
+        if cpu.kind != 'intel' or not isinstance(cpu.collateral, IntelTdxCollateral):
+            raise verification_failure(
+                'input.invalid',
+                {'field': 'collateral.cpu', 'reason': 'invalid_collateral'},
+            )
+        quote_bytes, parsed = _parse_quote(quote)
+        try:
+            collateral = decode_intel_collateral(cpu.collateral, quote_bytes, parsed)
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            raise verification_failure(
+                'input.invalid',
+                {'field': 'collateral.cpu.collateral', 'reason': 'invalid_collateral'},
+                cause=error,
+            ) from error
+        return _verify_with_collateral(quote_bytes, collateral)
+
+    return verify_quote
+
+
+def _verify_with_collateral(
+    quote_bytes: bytes,
+    collateral: QuoteCollateralV3,
+    download: Download[_CollateralKey, QuoteCollateralV3] | None = None,
+) -> TdxQuoteVerificationResult:
     try:
         verified = verify(quote_bytes, collateral, _unix_time())
     except Exception as error:
+        if download and 'expired' in str(error).lower():
+            _collateral.evict(download)
         raise verification_failure(
             'quote.verification_failed',
             {'reason': 'verifier_error'},
             cause=error,
         ) from error
 
+    if download:
+        _collateral.remember(download)
     try:
         raw = json.loads(verified.to_json())
         td10 = _td10_base(raw['report'])

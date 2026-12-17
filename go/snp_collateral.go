@@ -6,69 +6,79 @@ import (
 	"fmt"
 	"net/http"
 	"time"
-
-	"golang.org/x/sync/singleflight"
 )
 
+const kdsRetryDelay = 10 * time.Second
+
+type kdsEntry = download[string, string]
+
 type snpCollateralClient struct {
-	client  http.Client
-	pending singleflight.Group
+	client http.Client
+	cache  verifiedCache[string, string]
 }
 
 var amdKDS = snpCollateralClient{client: http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }}
 
-func (c *snpCollateralClient) fetch(ctx context.Context, url string) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
+func (c *snpCollateralClient) cacheVerified(entries ...kdsEntry) {
+	for _, entry := range entries {
+		c.cache.remember(entry)
 	}
-	// A caller can stop waiting without cancelling another report's download.
-	ch := c.pending.DoChan(url, func() (any, error) {
+}
+
+func (c *snpCollateralClient) evictExpiredCRL(crl kdsEntry, err error) {
+	if err.Error() == "AMD CRL outside validity period" {
+		c.cache.evict(crl)
+	}
+}
+
+func (c *snpCollateralClient) fetch(ctx context.Context, url string) (kdsEntry, error) {
+	return c.cache.getEntry(ctx, url, func() (kdsEntry, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		return c.download(ctx, url)
 	})
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case result := <-ch:
-		if result.Err != nil {
-			return "", result.Err
-		}
-		return result.Val.(string), nil
-	}
 }
 
-func (c *snpCollateralClient) download(ctx context.Context, url string) (string, error) {
+func (c *snpCollateralClient) download(ctx context.Context, url string) (kdsEntry, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return "", err
+		return kdsEntry{}, err
 	}
 	response, err := c.client.Do(request)
 	if err != nil {
-		return "", err
+		return kdsEntry{}, err
 	}
 	if response.StatusCode == http.StatusTooManyRequests {
 		delay, ok := responseRetryDelay(response)
+		if delay == retryBackoff && response.Header.Get("Retry-After") == "" && response.Header.Get("Retry-After-Ms") == "" {
+			delay = kdsRetryDelay
+		}
 		deadline, _ := ctx.Deadline()
 		if ok && delay >= 0 && delay < time.Until(deadline) {
 			response.Body.Close()
 			select {
 			case <-ctx.Done():
-				return "", ctx.Err()
+				return kdsEntry{}, ctx.Err()
 			case <-time.After(delay):
+			}
+			if entry, ok := c.cache.peek(url); ok {
+				return entry, nil
 			}
 			response, err = c.client.Do(request)
 			if err != nil {
-				return "", err
+				return kdsEntry{}, err
 			}
 		}
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("AMD KDS returned %s", response.Status)
+		return kdsEntry{}, fmt.Errorf("AMD KDS returned %s", response.Status)
 	}
 	body, err := readBounded(response.Body, 1<<20)
-	return hex.EncodeToString(body), err
+	if err != nil {
+		return kdsEntry{}, err
+	}
+	return newDownload(url, hex.EncodeToString(body)), nil
 }

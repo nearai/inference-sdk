@@ -297,8 +297,13 @@ class Gateway:
         monkeypatch.setattr(InferenceClient, '_create_gateway_client', create_client)
 
     def client(self, api_key: str | None = 'test-key', **options) -> InferenceClient:
-        options.setdefault('e2ee', True)
         options.setdefault('e2ee_version', 3)
+        return self.build_client(api_key, **options)
+
+    def build_client(
+        self, api_key: str | None = 'test-key', **options
+    ) -> InferenceClient:
+        options.setdefault('e2ee', True)
         options.setdefault('signing_algo', self.signing_algo)
         options.setdefault(
             'model_verification',

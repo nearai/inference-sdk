@@ -10,6 +10,7 @@ from eth_utils.crypto import keccak
 
 from ..types.attestation_common import SigningAlgo
 from ..types.attestation_model import ModelAttestation
+from ..types.collateral import ModelCollateral
 from ..types.verification import (
     GpuEvidenceVerifier,
     MeasuredDeployment,
@@ -30,12 +31,17 @@ from ..utils.errors import (
     VerificationError,
     verification_failure,
 )
-from ..utils.nvidia import decode_nvidia_payload_nonce, verify_nvidia_nras
+from ..utils.intel import local_quote_verifier
+from ..utils.nvidia import (
+    decode_nvidia_payload_nonce,
+    local_gpu_verifier,
+    verify_nvidia_nras,
+)
 from .attestation_common import (
     _verify_quote_report_data_length_and_nonce,
-    verify_advertised_report_data,
     verify_report_data_binding,
     verify_report_data_binding_with_tls_fingerprint,
+    verify_report_data_claim,
     verify_reported_nonce,
 )
 from .compose_manager_attestation import verify_compose_manager_attestation
@@ -49,11 +55,37 @@ async def verify_model_attestation(
     *,
     policy: ModelAttestationPolicy | None = None,
     verifiers: ModelAttestationVerifiers | None = None,
+    collateral: ModelCollateral | None = None,
 ) -> VerifiedModelAttestation:
-    """Verify model evidence returned through NEAR AI Cloud."""
-
+    """Verify model evidence using supplied collateral or the default providers."""
+    if collateral is not None:
+        if collateral.cpu is None or (
+            verifiers is not None
+            and (verifiers.tdx_quote is not None or verifiers.gpu_evidence is not None)
+        ):
+            raise verification_failure(
+                'input.invalid', {'field': 'collateral', 'reason': 'invalid_collateral'}
+            )
+        if (
+            collateral.compose_manager is not None
+            and attestation.compose_manager_attestation is None
+        ):
+            raise verification_failure(
+                'input.invalid',
+                {
+                    'field': 'attestation.compose_manager_attestation',
+                    'reason': 'invalid_collateral',
+                },
+            )
+        verifiers = ModelAttestationVerifiers(
+            tdx_quote=local_quote_verifier(collateral.cpu),
+            gpu_evidence=local_gpu_verifier(collateral.gpu),
+            deployment=verifiers.deployment if verifiers is not None else None,
+        )
     evidence, gpu_evidence = await gather_cancel_on_error(
-        verify_model_cpu_attestation(attestation, client_binding, policy, verifiers),
+        verify_model_cpu_attestation(
+            attestation, client_binding, policy, verifiers, local=collateral
+        ),
         _verify_gpu_evidence(
             payload=attestation.nvidia_payload,
             nonce=client_binding.nonce,
@@ -79,6 +111,7 @@ async def verify_model_cpu_attestation(
     policy: ModelAttestationPolicy | None,
     verifiers: ModelAttestationVerifiers | None,
     fingerprint: str | None = None,
+    local: ModelCollateral | None = None,
 ) -> VerifiedAttestationEvidence:
     nonce = client_binding.nonce
     verify_reported_nonce(attestation.nonce, nonce)
@@ -89,9 +122,12 @@ async def verify_model_cpu_attestation(
         'attestation.signer.signing_address',
     )
     data, status, advisories, measurements = await verify_model_hardware(
-        attestation, policy, None if verifiers is None else verifiers.tdx_quote
+        attestation,
+        policy,
+        None if verifiers is None else verifiers.tdx_quote,
+        cpu=local.cpu if local is not None else None,
     )
-    verify_advertised_report_data(attestation.reported_quote_data, data)
+    verify_report_data_claim(attestation.reported_quote_data, data)
     if client_binding.ephemeral_model is None:
         if attestation.key_mode is not None:
             raise verification_failure('binding.model_public_key_mismatch')
@@ -124,7 +160,7 @@ async def verify_model_cpu_attestation(
             fingerprint,
         )
     deployment, provenance = await verify_model_deployment(
-        attestation, measurements, nonce, policy, verifiers
+        attestation, measurements, nonce, policy, verifiers, local=local
     )
     return VerifiedAttestationEvidence(
         signer=signer,
@@ -141,15 +177,21 @@ async def verify_model_deployment(
     nonce: str,
     policy: ModelAttestationPolicy | None,
     verifiers: ModelAttestationVerifiers | None,
+    *,
+    local: ModelCollateral | None = None,
 ):
     manager = None
-    if attestation.compose_manager_attestation is not None:
+    if attestation.compose_manager_attestation is not None and (
+        local is None or local.compose_manager is not None
+    ):
         manager = await verify_compose_manager_attestation(
             attestation.compose_manager_attestation,
             attestation.app_compose,
             nonce,
             policy,
-            None if verifiers is None else verifiers.tdx_quote,
+            local_quote_verifier(local.compose_manager)
+            if local is not None and local.compose_manager is not None
+            else (None if verifiers is None else verifiers.tdx_quote),
         )
     deployment = MeasuredDeployment(
         app_compose=attestation.app_compose,

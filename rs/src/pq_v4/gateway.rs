@@ -27,7 +27,7 @@ impl Profile {
         )
         .await?;
         let advertised = evidence.report_data.as_deref().ok_or_else(invalid)?;
-        crate::bindings::verify_advertised_report_data(Some(advertised), &quote.report_data)?;
+        crate::bindings::verify_report_data_claim(Some(advertised), &quote.report_data)?;
         let key = self.verify_gateway_binding(report, nonce, tls, &quote.report_data)?;
         let app_compose = evidence.info.tcb_info.app_compose;
         crate::bindings::verify_app_compose_mrconfigid_binding(&app_compose, &quote.mr_config_id)?;

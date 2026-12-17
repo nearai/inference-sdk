@@ -99,7 +99,7 @@ async def verify_pq_gateway_attestation(
 
     from ..schemas import CloudGatewayAttestationSchema
     from ..types.attestation_common import SigningIdentity
-    from .attestation_common import verify_advertised_report_data
+    from .attestation_common import verify_report_data_claim
     from .cloud_api import _map_gateway_attestation
     from .deployment_verifier import run_deployment_verifier
     from .dstack_attestation import (
@@ -122,7 +122,7 @@ async def verify_pq_gateway_attestation(
     quote = await verify_tdx_quote(
         raw.intel_quote, policy, verifiers.tdx_quote if verifiers else None
     )
-    verify_advertised_report_data(raw.report_data, quote.report_data)
+    verify_report_data_claim(raw.report_data, quote.report_data)
     key = verify_pq_gateway_binding(
         algorithm=algorithm,
         report=report,

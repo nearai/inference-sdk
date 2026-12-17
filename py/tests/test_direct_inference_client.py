@@ -2,6 +2,7 @@ import json
 
 import httpx
 import pytest
+from openai import APIConnectionError
 
 from nearai_inference_sdk import (
     DirectAttestationVerificationResult,
@@ -9,6 +10,7 @@ from nearai_inference_sdk import (
     ModelAttestationVerifiers,
     ModelVerificationOptions,
     VerificationError,
+    get_sdk_error,
 )
 from nearai_inference_sdk.core import direct_inference_client
 
@@ -129,9 +131,7 @@ async def test_direct_chat_and_stream_verify_the_selected_signer_group(
     assert endpoint.plaintexts == ['Hello', 'Hello']
 
 
-async def test_direct_defaults_to_plaintext_with_preflight_and_response_verification(
-    monkeypatch,
-):
+async def test_direct_default_plaintext_chat_and_receipt(monkeypatch):
     endpoint = DirectEndpoint()
     endpoint.install(monkeypatch)
     async with endpoint.client() as client:
@@ -140,6 +140,8 @@ async def test_direct_defaults_to_plaintext_with_preflight_and_response_verifica
         )
         assert completion.choices[0].message.content == 'Hello back'
         result = await client.verify_response(completion.id)
+        assert result.id == completion.id
+        assert result.signature_kind == 'provider_tee'
         assert len(result.attestations) == 2
     request = endpoint.completion_requests[0]
     assert 'x-client-pub-key' not in request.headers
@@ -147,20 +149,30 @@ async def test_direct_defaults_to_plaintext_with_preflight_and_response_verifica
     assert endpoint.model_requests == ['direct']
 
 
-async def test_direct_preflight_rejects_an_invalid_sibling_before_chat(monkeypatch):
+@pytest.mark.parametrize('api', ['chat', 'send'])
+async def test_direct_preflight_rejects_an_invalid_sibling_before_chat(
+    monkeypatch, api
+):
     endpoint = DirectEndpoint()
     endpoint.bad_sibling = True
     endpoint.install(monkeypatch)
     async with endpoint.client() as client:
-        with pytest.raises(VerificationError) as raised:
-            await client.send(
-                httpx.Request(
-                    'POST',
-                    BASE_URL + 'chat/completions',
-                    json={'model': MODEL, 'messages': MESSAGES},
+        if api == 'chat':
+            with pytest.raises(APIConnectionError) as wrapped:
+                await client.chat.completions.create(model=MODEL, messages=MESSAGES)
+            error = get_sdk_error(wrapped.value)
+            assert isinstance(error, VerificationError)
+        else:
+            with pytest.raises(VerificationError) as raw:
+                await client.send(
+                    httpx.Request(
+                        'POST',
+                        BASE_URL + 'chat/completions',
+                        json={'model': MODEL, 'messages': MESSAGES},
+                    )
                 )
-            )
-        assert raised.value.failure.code == 'policy.debug_enabled'
+            error = raw.value
+        assert error.failure.code == 'policy.debug_enabled'
     assert endpoint.completion_requests == []
 
 

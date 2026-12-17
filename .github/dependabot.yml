@@ -41,7 +41,7 @@ updates:
     directories:
       - "/rs"
       - "/examples/example-rs"
-      - "/go/internal/dcap/wasm-src"
+      - "/tools/dcap-wasm"
       - "/tools/snp-tdx-verifier-wasm"
     schedule:
       interval: "weekly"

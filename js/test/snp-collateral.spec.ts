@@ -1,9 +1,14 @@
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { verifyModelHardware } from '../src/core/model-hardware';
+import { type AmdSnpCollateral, verifyModelAttestation } from '../src';
+import {
+  prepareModel,
+  verifySnpReport,
+  verifyModelHardware,
+} from '../src/core/model-hardware';
 import * as kds from '../src/core/snp-collateral';
-import { createDeferred, createModelAttestation } from './fixtures';
+import { createDeferred, createModelAttestation, nonce } from './fixtures';
 
 const path = '/vcek/v1/Turin/chip?fmcSPL=1';
 const throttled = (delay: string) =>
@@ -40,6 +45,23 @@ test('overlapping KDS downloads share a retry and cache the result for 30 second
     value: '6e6577',
   });
   expect(get).toHaveBeenCalledTimes(3);
+});
+
+test('reuses collateral verified during backoff without extending its expiry', async () => {
+  jest.useFakeTimers();
+  const url = '/vcek/v1/Turin/chip?fmcSPL=4';
+  const get = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response('ok'))
+    .mockResolvedValueOnce(throttled('10'))
+    .mockResolvedValueOnce(new Response('new'));
+  const entry = await kds.fetchSnpCollateral(url);
+  const pending = kds.fetchSnpCollateral(url);
+  await jest.advanceTimersByTimeAsync(1000);
+  kds.cacheVerifiedSnpCollateral(entry);
+  await jest.advanceTimersByTimeAsync(9000);
+  expect(await pending).toBe(entry);
+  expect(get).toHaveBeenCalledTimes(2);
 });
 
 test('retries once after 10 seconds when CORS hides Retry-After', async () => {
@@ -90,6 +112,66 @@ test.each([
 
 const fixture = (file: string) =>
   readFileSync(resolve(__dirname, '../../rs/src/dstack/fixtures', file));
+
+test('supplied SNP collateral verifies both certificate sources without KDS', async () => {
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(1797292800000);
+  const http = jest
+    .spyOn(globalThis, 'fetch')
+    .mockRejectedValue(new Error('unexpected HTTP'));
+  const get = jest.spyOn(kds, 'fetchSnpCollateral');
+  const crl = fixture('turin.crl');
+  const vcek = fixture('turin-vcek.pem');
+  const chain = fixture('../../snp/turin-ask.der');
+  const detached = fixture('turin.scale').toString('hex');
+  const embedded = readFileSync(
+    resolve(__dirname, '../../test-fixtures/turin-with-chain.scale'),
+  ).toString('hex');
+  async function verify(raw: string, collateral: AmdSnpCollateral) {
+    const proof = await prepareModel(raw);
+    if (proof.kind !== 'sev-snp') throw new Error('expected SNP');
+    return verifySnpReport(raw, proof, { kind: 'amd', collateral });
+  }
+  for (const [raw, collateral] of [
+    [detached, { crl, vcek, chain }],
+    [embedded, { crl }],
+  ] as const) {
+    const claims = await verify(raw, collateral);
+    expect(claims.report_data).toBe(detached.slice(2 * 0x54, 2 * 0x94));
+    // This signed hardware fixture lacks a KMS deployment.
+    await expect(
+      verifyModelAttestation({
+        attestation: createModelAttestation({ dstackAttestation: raw }),
+        clientBinding: { nonce },
+        collateral: { cpu: { kind: 'amd', collateral } },
+      }),
+    ).rejects.toMatchObject({
+      cause: expect.objectContaining({
+        message: expect.stringContaining('expected dstack KMS key provider'),
+      }),
+    });
+  }
+  for (const bad of [
+    { crl: new Uint8Array(), vcek, chain },
+    { crl, chain },
+    { crl, vcek },
+  ]) {
+    await expect(verify(detached, bad)).rejects.toMatchObject({
+      failure: { code: 'input.invalid' },
+    });
+  }
+  await expect(verify(embedded, { crl, vcek, chain })).rejects.toMatchObject({
+    failure: { code: 'input.invalid' },
+  });
+  await expect(
+    verify(detached, { crl, vcek: chain, chain }),
+  ).rejects.toMatchObject({ failure: { code: 'quote.verification_failed' } });
+  clock.mockReturnValue(1799456400000);
+  await expect(verify(embedded, { crl })).rejects.toMatchObject({
+    failure: { code: 'quote.verification_failed' },
+  });
+  expect(get).not.toHaveBeenCalled();
+  expect(http).not.toHaveBeenCalled();
+});
 
 function collateralResponse(url: string) {
   const file = url.endsWith('/crl')
@@ -167,4 +249,28 @@ test('reports sharing KDS downloads still authenticate each signature', async ()
     }),
   });
   expect(get).toHaveBeenCalledTimes(3);
+});
+
+test('refetches only the CRL after it crosses nextUpdate within the cache TTL', async () => {
+  const nextUpdate = Date.parse('2027-01-09T01:00:00Z');
+  const now = jest.spyOn(Date, 'now').mockReturnValue(nextUpdate - 1000);
+  const get = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (url) => collateralResponse(String(url)));
+  const model = createModelAttestation({
+    dstackAttestation: fixture('turin.scale').toString('hex'),
+  });
+  await jest.isolateModulesAsync(async () => {
+    const { verifyModelHardware } = await import('../src/core/model-hardware');
+    await expect(verifyModelHardware(model)).rejects.toMatchObject({
+      cause: { message: 'expected dstack KMS key provider' },
+    });
+    now.mockReturnValue(nextUpdate);
+    const expired = { cause: { message: 'AMD CRL outside validity period' } };
+    await expect(verifyModelHardware(model)).rejects.toMatchObject(expired);
+    expect(get).toHaveBeenCalledTimes(3);
+    await expect(verifyModelHardware(model)).rejects.toMatchObject(expired);
+    expect(get).toHaveBeenCalledTimes(4);
+    expect(String(get.mock.calls[3][0])).toMatch(/\/crl$/);
+  });
 });

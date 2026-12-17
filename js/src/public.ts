@@ -7,6 +7,12 @@ export {
   supportsNearModelAttestation,
 } from './core/cloud-api';
 export {
+  modelIntelQuote,
+  parseModelCollateralParams,
+  parseModelCpuCollateralParams,
+  type ModelCollateralParams,
+} from './core/model-hardware';
+export {
   type PQGatewayBinding,
   type PQGatewayKey,
   verifyPQGatewayAttestation,
@@ -110,9 +116,14 @@ export type {
 } from './types/streams';
 export type { Awaitable } from './types/shared';
 
+export type * from './types/collateral';
+export type { NvidiaJwks } from './types/nvidia';
 export { verifyModelAttestation } from './core/attestation-model';
 export { verifyGatewayAttestation } from './core/attestation-gateway';
-export { createTdxQuoteVerifier } from './utils/intel';
+export {
+  createTdxQuoteVerifier,
+  parseIntelCollateralParams,
+} from './utils/intel';
 export { createGpuEvidenceVerifier } from './utils/nvidia';
 export { verifyGatewayResponse, verifyModelResponse } from './core/chat';
 export { fetchImageProvenance, verifyImageProvenance } from './core/provenance';

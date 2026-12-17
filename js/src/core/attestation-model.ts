@@ -1,4 +1,5 @@
 import type {
+  TdxQuoteVerifier,
   GpuEvidenceStatus,
   RuntimeMeasurements,
   GpuEvidenceVerifier,
@@ -9,14 +10,19 @@ import { Buffer } from 'buffer';
 import { computeAddress } from 'ethers';
 import { decodeNvidiaPayloadNonce } from '../boundaries/nvidia';
 import type { SigningAlgo } from '../types/attestation-common';
+import { localQuoteVerifier } from '../utils/intel';
 import { hexToBuffer, sha256, utf8 } from '../utils/common';
-import { VerificationError, wrapVerificationError } from '../utils/errors';
-import { createGpuEvidenceVerifier } from '../utils/nvidia';
+import {
+  inputError,
+  VerificationError,
+  wrapVerificationError,
+} from '../utils/errors';
+import { createGpuEvidenceVerifier, localGpuVerifier } from '../utils/nvidia';
 import {
   verifyQuoteReportDataNonce,
   verifyReportDataBinding,
   verifyReportDataBindingWithTlsFingerprint,
-  verifyAdvertisedReportData,
+  verifyReportDataClaim,
   verifyReportedNonce,
 } from './attestation-common';
 import { verifySigningAddressLength } from './dstack-attestation';
@@ -32,12 +38,46 @@ import { runDeploymentVerifier } from './deployment-verifier';
 export async function verifyModelAttestation(
   params: VerifyModelAttestationParams,
 ): Promise<VerifiedModelAttestation> {
-  // CPU and GPU evidence bind independently to the same client nonce.
+  const { collateral, verifiers } = params;
+  let managerVerifier: TdxQuoteVerifier | null | undefined =
+    verifiers?.tdxQuote;
+  if (collateral !== undefined) {
+    if (!collateral?.cpu || verifiers?.tdxQuote || verifiers?.gpuEvidence) {
+      throw inputError({ field: 'collateral', reason: 'invalid_collateral' });
+    }
+    if (
+      collateral.composeManager &&
+      !params.attestation.composeManagerAttestation
+    ) {
+      throw inputError({
+        field: 'attestation.composeManagerAttestation',
+        reason: 'invalid_collateral',
+      });
+    }
+    managerVerifier = collateral.composeManager
+      ? localQuoteVerifier(collateral.composeManager)
+      : null;
+    params = {
+      attestation: params.attestation,
+      clientBinding: params.clientBinding,
+      policy: params.policy,
+      collateral,
+      verifiers: {
+        deployment: verifiers?.deployment?.bind(verifiers),
+        tdxQuote: localQuoteVerifier(collateral.cpu),
+        gpuEvidence: localGpuVerifier(collateral.gpu),
+      },
+    };
+  }
   const [deployment, gpuEvidence] = await Promise.all([
-    verifyModelCpuAttestation(params),
+    verifyModelCpuAttestation(params, undefined, managerVerifier),
     verifyModelGpuEvidence(params),
   ]);
-  return { ...deployment, gpuEvidence, report: params.attestation };
+  return {
+    ...deployment,
+    gpuEvidence,
+    report: params.attestation,
+  };
 }
 
 type VerifiedModelDeployment = Omit<
@@ -49,10 +89,12 @@ export async function verifyModelCpuAttestation(
   {
     attestation,
     clientBinding,
+    collateral,
     policy,
     verifiers,
   }: VerifyModelAttestationParams,
   fingerprint?: string,
+  managerVerifier: TdxQuoteVerifier | null | undefined = verifiers?.tdxQuote,
 ): Promise<VerifiedModelDeployment> {
   const { nonce } = clientBinding;
   verifyReportedNonce({ reportedNonce: attestation.nonce, nonce });
@@ -64,11 +106,9 @@ export async function verifyModelCpuAttestation(
     attestation,
     policy,
     verifiers?.tdxQuote,
+    collateral?.cpu,
   );
-  verifyAdvertisedReportData(
-    attestation.reportedQuoteData,
-    hardware.reportData,
-  );
+  verifyReportDataClaim(attestation.reportedQuoteData, hardware.reportData);
   const binding = {
     reportData: hardware.reportData,
     nonce,
@@ -111,6 +151,7 @@ export async function verifyModelCpuAttestation(
     nonce,
     policy,
     verifiers,
+    managerVerifier,
   });
 
   return {
@@ -298,23 +339,26 @@ export async function verifyMeasuredModel({
   nonce,
   policy,
   verifiers,
+  managerVerifier = verifiers?.tdxQuote,
 }: Pick<VerifyModelAttestationParams, 'policy' | 'verifiers'> & {
   attestation: Pick<
     VerifyModelAttestationParams['attestation'],
     'appCompose' | 'composeManagerAttestation'
   >;
   measurements: RuntimeMeasurements;
+  managerVerifier?: TdxQuoteVerifier | null;
   nonce: string;
 }) {
   const composeManager =
-    attestation.composeManagerAttestation === undefined
+    attestation.composeManagerAttestation === undefined ||
+    managerVerifier === null
       ? undefined
       : await verifyComposeManagerAttestation({
           attestation: attestation.composeManagerAttestation,
           appCompose: attestation.appCompose,
           nonce,
           policy,
-          tdxQuoteVerifier: verifiers?.tdxQuote,
+          tdxQuoteVerifier: managerVerifier,
         });
   const baseDeployment = {
     appCompose: attestation.appCompose,

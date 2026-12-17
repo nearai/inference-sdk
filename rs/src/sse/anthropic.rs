@@ -5,7 +5,7 @@ use serde_json::Value;
 pub(crate) struct AnthropicSseStream {
     first: bool,
     done: bool,
-    id: Option<String>,
+    pub(super) id: Option<String>,
 }
 
 impl AnthropicSseStream {
@@ -64,10 +64,10 @@ impl AnthropicSseStream {
         self.done
     }
 
-    pub(super) fn finish(self) -> Result<String, InferenceError> {
+    pub(super) fn finish(&mut self) -> Result<String, InferenceError> {
         if !self.done {
             return Err(invalid_response().into());
         }
-        Ok(self.id.ok_or_else(invalid_response)?)
+        Ok(self.id.take().ok_or_else(invalid_response)?)
     }
 }

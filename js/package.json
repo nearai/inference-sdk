@@ -1,6 +1,6 @@
 {
   "name": "@nearai/inference-sdk",
-  "version": "0.5.0-rc.1",
+  "version": "0.5.0",
   "description": "TypeScript SDK for NEAR AI inference with attestation verification and end-to-end encryption",
   "license": "MIT",
   "repository": {
@@ -68,13 +68,14 @@
     "@noble/hashes": "1.8.2",
     "@noble/post-quantum": "0.7.1",
     "@panva/hpke-noble": "1.1.9",
-    "@phala/dcap-qvl": "0.7.4",
+    "@phala/dcap-qvl": "0.7.5",
     "@typesafe-ai/sdk": "0.7.0",
     "buffer": "^6.0.3",
     "ed2curve": "0.3.0",
     "ethers": "^6.17.0",
     "hpke": "1.1.10",
     "jose": "6.3.1",
+    "jsonc-parser": "3.3.1",
     "ohttp-ts": "0.7.3",
     "openai": "7.72.0",
     "tweetnacl": "^1.0.3",

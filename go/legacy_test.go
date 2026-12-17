@@ -138,7 +138,17 @@ func TestLegacySystemOneImageReceipt(t *testing.T) {
 }
 
 func TestLegacySystemOneFailedRequests(t *testing.T) {
-	for _, failure := range []string{"status", "missing_id", "invalid_json"} {
+	raw, err := os.ReadFile("../test-fixtures/systemone-legacy-invalid-responses.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failures := map[string]json.RawMessage{
+		"status": nil, "missing_id": nil, "invalid_json": json.RawMessage("{"),
+	}
+	if err := json.Unmarshal(raw, &failures); err != nil {
+		t.Fatal(err)
+	}
+	for failure, body := range failures {
 		t.Run(failure, func(t *testing.T) {
 			request := map[string]any{"model": "canonical/model", "state": "hello", "questions": map[string]any{"q": map[string]string{"type": "noul", "instructions": "OK?"}}}
 			c, f := systemOneClient(t, false, Ed25519, func(f *systemOneCloud, _ *InferenceOptions) {
@@ -147,8 +157,8 @@ func TestLegacySystemOneFailedRequests(t *testing.T) {
 					f.status = 429
 				case "missing_id":
 					f.id = ""
-				case "invalid_json":
-					f.body = "{"
+				default:
+					f.body = string(body)
 				}
 			})
 			_, err := c.CreateSystemOne(t.Context(), request)
