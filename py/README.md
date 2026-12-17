@@ -63,7 +63,7 @@ Use the client as an asynchronous context manager, or close it with
 | OHTTP for Chat, Responses, and Messages | Disabled; enable with `ohttp=True`; requires Ed25519 |
 
 Call `await client.verify(model)` to verify a deployment before sending a prompt.
-Use deployment and image provenance policies to restrict accepted deployments.
+Use [Golden Measurements](../GOLDEN_MEASUREMENTS.md) to check deployments against a signed catalog.
 For models without model attestation, use Gateway-only verification with E2EE
 disabled and no model attestation policy or deployment checks configured.
 

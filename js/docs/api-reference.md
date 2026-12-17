@@ -158,22 +158,6 @@ For standalone verification, use `DirectAttestationClient`, `verifyDirectModelAt
 To customize quote or GPU verification, use `createTdxQuoteVerifier` or
 `createGpuEvidenceVerifier`. [Service configuration](./verification-guide.md#configure-attestation-service-urls)
 
-## Image build provenance
-
-`verifyDeploymentImageProvenance` checks the digest-pinned images in a verified
-`appCompose` against the required `imagePolicies`. Each policy identifies a build
-repository and workflow and can restrict its source ref, commit, or signing identity.
-
-`verifyComposeManagerDeploymentImageProvenance` checks images from the recorded
-Compose file and the Compose Manager startup image. Pass the measured `deployment`,
-`imagePolicies`, and `composeManagerImagePolicy`. Use `composeFile` to select a
-specific file and `composeRepository` to select its repository.
-
-For a single digest, `fetchImageProvenance` retrieves the Sigstore bundles and
-`verifyImageProvenance` returns the verified build identity. Use `githubToken`
-for GitHub or `githubApiUrl` for a compatible backend.
-[Provenance options](../src/types/provenance.ts) · [Compose Manager example](./verification-guide.md#model-images-deployed-by-compose-manager)
-
 ## Errors
 
 `ApiError` reports request or retrieval failures. `VerificationError` reports

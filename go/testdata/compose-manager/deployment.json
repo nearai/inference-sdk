@@ -1,5 +1,4 @@
 {
-  "compose": "x-model: &model\n  image: nearaidev/compose-manager-launcher@sha256:91fdff3cfa3543d72656b2368c7d8a0a83d95a0f1087378c897aa1537acdba56\nservices:\n  model:\n    <<: *model\n",
   "actions": [
     {
       "action": "compose_up",

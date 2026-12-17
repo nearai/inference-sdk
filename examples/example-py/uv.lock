@@ -1355,7 +1355,6 @@ dependencies = [
     { name = "httpx2" },
     { name = "multidict" },
     { name = "openai" },
-    { name = "pyasn1" },
     { name = "pydantic" },
     { name = "pyhpke" },
     { name = "pyjwt", extra = ["crypto"] },
@@ -1381,7 +1380,6 @@ requires-dist = [
     { name = "httpx2", specifier = ">=2.16.0,<3" },
     { name = "multidict", specifier = ">=6.9.1" },
     { name = "openai", specifier = ">=2.0.0,<3" },
-    { name = "pyasn1", specifier = ">=0.6.4,<0.7" },
     { name = "pydantic", specifier = ">=2.12.5" },
     { name = "pyhpke", specifier = "==0.6.5" },
     { name = "pyjwt", extras = ["crypto"], specifier = "==2.15.1" },
@@ -1554,15 +1552,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/1c/96/e73075d5c885274efada2fbc5db6377022036c2f5b4b470dbcf4106e07d5/py_ecc-8.0.0.tar.gz", hash = "sha256:56aca19e5dc37294f60c1cc76666c03c2276e7666412b9a559fa0145d099933d", size = 51193, upload-time = "2025-04-14T16:14:03.29Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/81/58/383335eac96d2f1aba78741c6ce128c54e7eba2ea1dc47408257d751d35c/py_ecc-8.0.0-py3-none-any.whl", hash = "sha256:c0b2dfc4bde67a55122a392591a10e851a986d5128f680628c80b405f7663e13", size = 47814, upload-time = "2025-04-14T16:14:01.827Z" },
-]
-
-[[package]]
-name = "pyasn1"
-version = "0.6.5"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/88/7e/3c0da41061a2021cac7cd524fd57092adbe5b515e8bf9005702e366802e2/pyasn1-0.6.5.tar.gz", hash = "sha256:6b11616a6bcf3a40e635f082bb232fa57b5e0dd7f517bd7ddd69ec3794508a47", size = 155152, upload-time = "2026-10-27T06:32:49.125Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/19/1f/3eefd5c84c35cae44549ce1c7f7e58f7945b34f5a6bce07a135438522073/pyasn1-0.6.5-py3-none-any.whl", hash = "sha256:4017b0fce125096b8573b39c989fdb1a4b19cf761e683398184550fea0e66587", size = 84807, upload-time = "2026-10-27T06:32:48.045Z" },
 ]
 
 [[package]]
