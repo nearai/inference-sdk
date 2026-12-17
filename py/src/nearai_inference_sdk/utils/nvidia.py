@@ -99,14 +99,19 @@ async def verify_nvidia_nras(
 
     raw = _decode_nras_json(response)
     token = _decode_nras_overall_attestation_jwt(raw)
+    cached = _signing_keys.peek(jwks_url)
+    kid = _nras_key_id(token)
+    if cached and not any(key.key_id == kid for key in cached.value.keys):
+        _signing_keys.evict(cached)
     key_set = await _signing_keys.get(jwks_url, lambda: _fetch_nvidia_jwks(jwks_url))
-    claims = _verify_nras_jwt(token, key_set.value)
+    claims = _verify_nras_jwt(token, key_set.value, kid)
     if bytes.fromhex(claims.eat_nonce) != bytes.fromhex(
         nonce.removeprefix('0x').removeprefix('0X')
     ):
         raise _jwt_failure('nonce_mismatch')
     if claims.overall_attestation_result:
-        _signing_keys.remember(key_set)
+        if key_set is not cached:
+            _signing_keys.remember(key_set)
         return
     raise verification_failure('gpu.attestation_rejected', {'source': 'nras'})
 
@@ -148,16 +153,23 @@ async def _fetch_nvidia_jwks(jwks_url: str) -> jwt.PyJWKSet:
         raise _invalid_nras_response('invalid_jwks', error) from error
 
 
-def _verify_nras_jwt(
-    token: str, key_set: jwt.PyJWKSet
-) -> _NrasOverallAttestationJwtClaimsSchema:
+def _nras_key_id(token: str) -> str:
     try:
         header = jwt.get_unverified_header(token)
-        if header.get('alg') != 'ES384':
-            raise _jwt_failure('unsupported_algorithm')
-        kid = header.get('kid')
-        if not isinstance(kid, str):
-            raise _jwt_failure('key_not_found')
+    except jwt.PyJWTError as error:
+        raise _jwt_failure('invalid_claims', error) from error
+    if header.get('alg') != 'ES384':
+        raise _jwt_failure('unsupported_algorithm')
+    kid = header.get('kid')
+    if not isinstance(kid, str) or not kid:
+        raise _jwt_failure('key_not_found')
+    return kid
+
+
+def _verify_nras_jwt(
+    token: str, key_set: jwt.PyJWKSet, kid: str
+) -> _NrasOverallAttestationJwtClaimsSchema:
+    try:
         try:
             key = key_set[kid]
         except KeyError as error:

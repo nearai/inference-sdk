@@ -773,6 +773,43 @@ describe('model attestation verification', () => {
     });
   });
 
+  test.each([true, false])(
+    'refreshes cached JWKS once without reposting the verdict (rotated: %s)',
+    async (rotate) => {
+      const jwksUrl = `/rotation/${rotate}/jwks.json`;
+      const gpuEvidence = createGpuEvidenceVerifier({ jwksUrl });
+      let gets = 0;
+      let posts = 0;
+      jest.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+        if (String(url) === jwksUrl) {
+          gets++;
+          const kid = rotate && gets > 1 ? 'rotated' : 'test-nras';
+          return Response.json({ keys: [{ ...NRAS_JWKS.keys[0], kid }] });
+        }
+        posts++;
+        const kid = posts > 1 ? 'rotated' : 'test-nras';
+        return Response.json([
+          ['JWT', createNrasJwt(nrasClaims(), { alg: 'ES384', kid })],
+        ]);
+      });
+      const payload = JSON.stringify({ nonce });
+      await gpuEvidence(payload);
+      if (rotate) {
+        await Promise.all([gpuEvidence(payload), gpuEvidence(payload)]);
+        expect(posts).toBe(3);
+      } else {
+        await expect(gpuEvidence(payload)).rejects.toMatchObject({
+          failure: {
+            code: 'gpu.jwt_verification_failed',
+            details: { reason: 'key_not_found' },
+          },
+        });
+        expect(posts).toBe(2);
+      }
+      expect(gets).toBe(2);
+    },
+  );
+
   test('rejects a modified NRAS token even when its verdict is true', async () => {
     const token = createNrasJwt(
       nrasClaims({ 'x-nvidia-overall-att-result': false }),

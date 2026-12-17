@@ -3,6 +3,7 @@ package nearai
 import (
 	"context"
 	"crypto/sha256"
+	"strings"
 	"time"
 
 	dcap "github.com/nearai/inference-sdk/go/internal/dcap"
@@ -56,11 +57,10 @@ func CreateTDXQuoteVerifier(pccsURL string) QuoteVerifier {
 		if e = ctx.Err(); e != nil {
 			return result, e
 		}
-		verified, e := dcap.VerifyContext(ctx, raw, collateral.value, uint64(time.Now().Unix()))
+		verified, e := verifyIntelCollateral(ctx, raw, collateral, uint64(time.Now().Unix()))
 		if e != nil {
 			return result, failure("quote.verification_failed", e)
 		}
-		intelCollateral.remember(collateral)
 		report := verified.Report
 		if (report.Type != "TD10" && report.Type != "TD15" && report.Type != "TD15Ex") || len(report.TdAttributes) != 8 {
 			return result, failure("quote.unsupported_report_type", nil)
@@ -74,4 +74,14 @@ func CreateTDXQuoteVerifier(pccsURL string) QuoteVerifier {
 			RTMR3:        report.RTMR3,
 		}, ctx.Err()
 	}
+}
+
+func verifyIntelCollateral(ctx context.Context, raw []byte, entry download[collateralKey, *dcap.QuoteCollateralV3], now uint64) (*dcap.VerifiedReport, error) {
+	result, err := dcap.VerifyContext(ctx, raw, entry.value, now)
+	if err == nil {
+		intelCollateral.remember(entry)
+	} else if strings.Contains(strings.ToLower(err.Error()), "expired") {
+		intelCollateral.evict(entry)
+	}
+	return result, err
 }

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -185,3 +186,30 @@ async def test_quote_factory_propagates_collateral_and_verification_failures(
         assert raised.value.failure.details == {'reason': 'verifier_error'}
         assert not raised.value.retryable
         assert verification_calls == [b'\xaa\xbb'] * 2
+
+
+async def test_pck_crl_expiry_evicts_cached_collateral(monkeypatch):
+    fixtures = Path(__file__).resolve().parents[2] / 'go/internal/dcap/testdata'
+    quote = (fixtures / 'tdx_quote').read_bytes().hex()
+    collateral = intel.QuoteCollateralV3.from_json(
+        (fixtures / 'tdx_quote_collateral.json').read_text()
+    )
+    calls = 0
+
+    async def load(*_):
+        nonlocal calls
+        calls += 1
+        return collateral
+
+    next_update = 1752919235
+    now = next_update - 1
+    monkeypatch.setattr(intel, '_unix_time', lambda: now)
+    monkeypatch.setattr(intel, 'get_collateral', load)
+    verify = create_tdx_quote_verifier('https://expiry.example')
+    await verify(quote)
+    now = next_update + 1
+    for expected in [1, 2]:
+        with pytest.raises(VerificationError) as raised:
+            await verify(quote)
+        assert raised.value.failure.code == 'quote.verification_failed'
+        assert calls == expected

@@ -83,9 +83,9 @@ func TestSNPCollateralVerifiedDuringBackoff(t *testing.T) {
 			calls.Add(1)
 			return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"10"}}, Body: http.NoBody}, nil
 		})
-		entry := kdsEntry{url: amdKDSAPIURL + "/vcek/v1/Turin/chip", value: "6f6b", expires: time.Now().Add(kdsCacheTTL)}
+		entry := newDownload(amdKDSAPIURL+"/vcek/v1/Turin/chip", "6f6b")
 		time.AfterFunc(time.Second, func() { kds.cacheVerified(entry) })
-		got, err := kds.fetch(t.Context(), entry.url)
+		got, err := kds.fetch(t.Context(), entry.key)
 		if err != nil || got != entry || calls.Load() != 1 {
 			t.Fatalf("got %v, err %v, requests %d", got, err, calls.Load())
 		}
@@ -115,11 +115,7 @@ func TestSNPCollateralRefetchesExpiredCRL(t *testing.T) {
 		return hex.EncodeToString(raw)
 	}
 	const nextUpdate = 1799456400 // turin.crl
-	crl := kdsEntry{
-		url:     amdKDSAPIURL + "/vcek/v1/Turin/crl",
-		value:   fixture("turin.crl"),
-		expires: time.Now().Add(kdsCacheTTL),
-	}
+	crl := newDownload(amdKDSAPIURL+"/vcek/v1/Turin/crl", fixture("turin.crl"))
 	req := map[string]any{
 		"op":          "verify_snp_report",
 		"attestation": fixture("turin.scale"),
@@ -143,13 +139,13 @@ func TestSNPCollateralRefetchesExpiredCRL(t *testing.T) {
 		t.Fatal("expired CRL accepted")
 	}
 	kds.evictExpiredCRL(crl, err)
-	fresh, fetchErr := kds.fetch(t.Context(), crl.url)
+	fresh, fetchErr := kds.fetch(t.Context(), crl.key)
 	if fetchErr != nil || fresh.value != "6e6577" {
 		t.Fatalf("CRL not refreshed: %v", fetchErr)
 	}
 	kds.cacheVerified(fresh)
 	kds.evictExpiredCRL(crl, err)
-	if got, ok := kds.cached(crl.url); !ok || got != fresh {
+	if got, ok := kds.cache.peek(crl.key); !ok || got != fresh {
 		t.Fatal("late failure evicted replacement CRL")
 	}
 }

@@ -72,6 +72,8 @@ async def verify_dcap_quote(
     try:
         verified = verify(quote_bytes, collateral.value, _unix_time())
     except Exception as error:
+        if 'expired' in str(error).lower():
+            _collateral.evict(collateral)
         raise verification_failure(
             'quote.verification_failed',
             {'reason': 'verifier_error'},

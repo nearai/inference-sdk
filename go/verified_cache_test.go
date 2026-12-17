@@ -2,6 +2,8 @@ package nearai
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -88,4 +90,32 @@ func TestVerifiedCacheWaiterCancellation(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestExpiredPCKCRLEvictedBeforeTTL(t *testing.T) {
+	raw, err := os.ReadFile("internal/dcap/testdata/tdx_quote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile("internal/dcap/testdata/tdx_quote_collateral.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var collateral dcap.QuoteCollateralV3
+	if err := json.Unmarshal(data, &collateral); err != nil {
+		t.Fatal(err)
+	}
+	key := collateralKey{url: "expiry"}
+	entry := newDownload(key, &collateral)
+	const nextUpdate = 1752919235
+	if _, err := verifyIntelCollateral(t.Context(), raw, entry, nextUpdate-1); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := intelCollateral.peek(key); !ok || got != entry {
+		t.Fatal("valid collateral was not cached")
+	}
+	_, err = verifyIntelCollateral(t.Context(), raw, entry, nextUpdate+1)
+	if _, ok := intelCollateral.peek(key); err == nil || ok {
+		t.Fatalf("expired collateral not evicted: %v", err)
+	}
 }

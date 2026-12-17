@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from threading import Lock
 from time import monotonic
 from weakref import WeakKeyDictionary
 
@@ -18,7 +19,11 @@ class Download[K, V]:
 
 
 class VerifiedCache[K, V]:
-    def __init__(self):
+    def __init__(self, *, share_verified_across_loops: bool = False):
+        self._lock = Lock()
+        self._shared: dict[K, Download[K, V]] | None = (
+            {} if share_verified_across_loops else None
+        )
         self._entries: WeakKeyDictionary[
             asyncio.AbstractEventLoop, dict[K, Download[K, V]]
         ] = WeakKeyDictionary()
@@ -26,22 +31,45 @@ class VerifiedCache[K, V]:
             tuple[asyncio.AbstractEventLoop, K], asyncio.Task[Download[K, V]]
         ] = {}
 
+    def _store(self) -> dict[K, Download[K, V]]:
+        if self._shared is not None:
+            return self._shared
+        return self._entries.setdefault(asyncio.get_running_loop(), {})
+
+    def peek(self, key: K) -> Download[K, V] | None:
+        with self._lock:
+            entries = self._store()
+            if hit := entries.get(key):
+                if monotonic() < hit.expires_at:
+                    return hit
+                del entries[key]
+        return None
+
+    def evict(self, entry: Download[K, V]) -> None:
+        with self._lock:
+            entries = self._store()
+            if entries.get(entry.key) is entry:
+                del entries[entry.key]
+
+    def entry(self, key: K, value: V) -> Download[K, V]:
+        return Download(key, value, monotonic() + _TTL)
+
     async def get(self, key: K, load: Callable[[], Awaitable[V]]) -> Download[K, V]:
-        loop = asyncio.get_running_loop()
-        entries = self._entries.setdefault(loop, {})
-        if hit := entries.get(key):
-            if monotonic() < hit.expires_at:
-                return hit
-            del entries[key]
-
         async def download() -> Download[K, V]:
-            value = await load()
-            return Download(key, value, monotonic() + _TTL)
+            return self.entry(key, await load())
 
+        return await self.get_entry(key, download)
+
+    async def get_entry(
+        self, key: K, load: Callable[[], Awaitable[Download[K, V]]]
+    ) -> Download[K, V]:
+        if hit := self.peek(key):
+            return hit
+        loop = asyncio.get_running_loop()
         pending_key = (loop, key)
         task = self._pending.get(pending_key)
         if task is None or task.done():
-            task = loop.create_task(download())
+            task = loop.create_task(load())
             self._pending[pending_key] = task
 
             def cleanup(done: asyncio.Task[Download[K, V]]) -> None:
@@ -54,9 +82,12 @@ class VerifiedCache[K, V]:
         return await asyncio.shield(task)
 
     def remember(self, entry: Download[K, V]) -> None:
-        entries = self._entries[asyncio.get_running_loop()]
-        if entry.expires_at <= monotonic() or entry.key in entries:
-            return
-        if len(entries) >= _CAPACITY:
-            del entries[next(iter(entries))]
-        entries[entry.key] = entry
+        with self._lock:
+            entries = self._store()
+            now = monotonic()
+            hit = entries.get(entry.key)
+            if entry.expires_at <= now or (hit and hit.expires_at > now):
+                return
+            if len(entries) >= _CAPACITY:
+                del entries[next(iter(entries))]
+            entries[entry.key] = entry

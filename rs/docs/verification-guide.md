@@ -304,7 +304,9 @@ The built-in verifiers use these defaults:
 
 The SDK reuses verified Intel DCAP collateral and NVIDIA signing keys for up to
 30 seconds per service URL, including custom URLs. It verifies every quote and
-submits each GPU payload to NRAS with its own nonce.
+submits each GPU payload to NRAS with its own nonce. If NVIDIA signs a verdict
+with a key ID missing from the cached set, the SDK refreshes the keys once
+without resubmitting the payload.
 
 To use your own services, construct verifiers with custom URLs:
 

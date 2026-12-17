@@ -64,16 +64,28 @@ async function nvidiaNrasVerifier({
   nrasUrl,
   jwksUrl,
 }: NvidiaNrasVerifierParams): Promise<void> {
-  const [token, jwks] = await Promise.all([
+  const cached = signingKeys.peek(jwksUrl);
+  const loadKeys = () =>
+    signingKeys.get(jwksUrl, () => fetchNvidiaJwks(jwksUrl));
+  const [token, initial] = await Promise.all([
     fetchNrasToken(nvidiaPayload, nrasUrl),
-    signingKeys.get(jwksUrl, () => fetchNvidiaJwks(jwksUrl)),
+    cached ?? loadKeys(),
   ]);
+  let jwks = initial;
   let payload: unknown;
   try {
     const verified = await jwtVerify(
       token,
-      (header, signature) => {
-        if (header.kid === undefined) throw jwtFailure('key_not_found');
+      async (header, signature) => {
+        if (typeof header.kid !== 'string' || !header.kid)
+          throw jwtFailure('key_not_found');
+        if (
+          cached &&
+          !cached.value.jwks().keys.some((key) => key.kid === header.kid)
+        ) {
+          signingKeys.evict(cached);
+          jwks = await loadKeys();
+        }
         return jwks.value(header, signature);
       },
       {
@@ -113,7 +125,7 @@ async function nvidiaNrasVerifier({
     throw jwtFailure('nonce_mismatch');
   }
   if (claims['x-nvidia-overall-att-result']) {
-    signingKeys.remember(jwks);
+    if (jwks !== cached) signingKeys.remember(jwks);
     return;
   }
   throw new VerificationError({

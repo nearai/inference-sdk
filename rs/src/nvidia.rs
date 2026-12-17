@@ -62,8 +62,8 @@ impl NrasGpuEvidenceVerifier {
         }
     }
 
-    async fn fetch_jwks(&self) -> Result<JwkSet, VerificationError> {
-        let response = self.client.get(&self.jwks_url).send().await.map_err(|_| {
+    async fn fetch_jwks(client: Client, url: String) -> Result<JwkSet, VerificationError> {
+        let response = client.get(url).send().await.map_err(|_| {
             VerificationError::NvidiaJwksRequestFailed {
                 reason: "transport",
                 status: None,
@@ -148,11 +148,24 @@ impl GpuEvidenceVerifier for NrasGpuEvidenceVerifier {
                     reason: "invalid_json",
                 })?;
         let jwt = decode_nras_overall_attestation_jwt(raw)?;
-        self.keys
-            .verify(self.jwks_url.clone(), self.fetch_jwks(), |jwks| {
-                verify_nras_jwt(&jwt, jwks, &nonce)
-            })
-            .await
+        if let Some(hit) = self.keys.peek(&self.jwks_url) {
+            match verify_nras_jwt(&jwt, &hit.value, &nonce) {
+                Err(VerificationError::NvidiaJwtVerificationFailed {
+                    reason: "key_not_found",
+                }) if nras_key_id(&jwt).is_ok() => self.keys.evict(&hit),
+                result => return result,
+            }
+        }
+        let keys = self
+            .keys
+            .get(
+                self.jwks_url.clone(),
+                Self::fetch_jwks(self.client.clone(), self.jwks_url.clone()),
+            )
+            .await?;
+        verify_nras_jwt(&jwt, &keys.value, &nonce)?;
+        self.keys.remember(keys);
+        Ok(())
     }
 }
 
@@ -197,12 +210,19 @@ fn decode_nras_overall_attestation_jwt(raw: Value) -> Result<String, Verificatio
     }
 }
 
-fn verify_nras_jwt(jwt: &str, jwks: &JwkSet, nonce: &[u8]) -> Result<(), VerificationError> {
+fn nras_key_id(jwt: &str) -> Result<String, VerificationError> {
     let header = decode_header(jwt).map_err(map_jwt_error)?;
     if header.alg != Algorithm::ES384 {
         return Err(jwt_failure("unsupported_algorithm"));
     }
-    let kid = header.kid.ok_or_else(|| jwt_failure("key_not_found"))?;
+    header
+        .kid
+        .filter(|k| !k.is_empty())
+        .ok_or_else(|| jwt_failure("key_not_found"))
+}
+
+fn verify_nras_jwt(jwt: &str, jwks: &JwkSet, nonce: &[u8]) -> Result<(), VerificationError> {
+    let kid = nras_key_id(jwt)?;
     let jwk = jwks
         .find(&kid)
         .ok_or_else(|| jwt_failure("key_not_found"))?;
@@ -416,6 +436,47 @@ mod tests {
             NrasGpuEvidenceVerifier::new("https://proxy.example/attest").jwks_url,
             verifier.jwks_url
         );
+    }
+
+    #[tokio::test]
+    async fn refreshes_cached_keys_once_for_a_new_kid_without_reposting() {
+        for rotate in [true, false] {
+            let server = MockServer::start().await;
+            let payload = json!({"nonce": "11".repeat(32)}).to_string();
+            let verifier = NrasGpuEvidenceVerifier::with_client(
+                Client::builder().no_proxy().build().unwrap(),
+                format!("{}/gpu", server.uri()),
+            )
+            .with_jwks_url(format!("{}/keys", server.uri()));
+            for kid in ["test-nras", "rotated"] {
+                let token = sign_claims(&claims(), kid);
+                let mut keys = test_jwks();
+                if rotate {
+                    keys.keys[0].common.key_id = Some(kid.to_owned());
+                }
+                let _post = Mock::given(method("POST"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(json!([["JWT", token]])))
+                    .expect(1)
+                    .mount_as_scoped(&server)
+                    .await;
+                let _get = Mock::given(method("GET"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(keys))
+                    .expect(1)
+                    .mount_as_scoped(&server)
+                    .await;
+                let result = verifier.verify(&payload).await;
+                if !rotate && kid == "rotated" {
+                    assert!(matches!(
+                        result,
+                        Err(VerificationError::NvidiaJwtVerificationFailed {
+                            reason: "key_not_found"
+                        })
+                    ));
+                } else {
+                    result.unwrap();
+                }
+            }
+        }
     }
 
     #[tokio::test]

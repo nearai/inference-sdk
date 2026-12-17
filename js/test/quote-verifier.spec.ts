@@ -1,4 +1,6 @@
 import { Buffer } from 'node:buffer';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { Quote, getCollateral, verify } from '@phala/dcap-qvl';
 import { createTdxQuoteVerifier } from '../src';
 import { verifyTdxQuote } from '../src/core/dstack-attestation';
@@ -114,6 +116,39 @@ describe('Intel quote verifier configuration', () => {
       expect(verify).toHaveBeenCalledTimes(6);
     } finally {
       jest.useRealTimers();
+    }
+  });
+
+  test('evicts a PCK CRL that expires before the cache TTL', async () => {
+    const fixture = resolve(
+      __dirname,
+      '../../go/internal/dcap/testdata/tdx_quote',
+    );
+    const quote = readFileSync(fixture).toString('hex');
+    const actual =
+      jest.requireActual<typeof import('@phala/dcap-qvl')>('@phala/dcap-qvl');
+    jest
+      .mocked(getCollateral)
+      .mockResolvedValue(
+        JSON.parse(readFileSync(`${fixture}_collateral.json`, 'utf8')),
+      );
+    jest.mocked(verify).mockImplementation(actual.verify);
+    const check = createTdxQuoteVerifier({ pccsUrl: '/expiry' });
+    const nextUpdate = 1752919235;
+    const now = jest
+      .spyOn(Date, 'now')
+      .mockReturnValue((nextUpdate - 1) * 1000);
+    try {
+      await check(quote);
+      now.mockReturnValue((nextUpdate + 1) * 1000);
+      for (const count of [1, 2]) {
+        await expect(check(quote)).rejects.toMatchObject({
+          failure: { code: 'quote.verification_failed' },
+        });
+        expect(getCollateral).toHaveBeenCalledTimes(count);
+      }
+    } finally {
+      now.mockRestore();
     }
   });
 

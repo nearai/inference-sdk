@@ -102,6 +102,8 @@ export async function verifyDcapQuote(
       Math.floor(Date.now() / 1000),
     );
   } catch (cause) {
+    if (cause instanceof Error && /expired/i.test(cause.message))
+      collateralCache.evict(collateral);
     throw new VerificationError(
       {
         code: 'quote.verification_failed',

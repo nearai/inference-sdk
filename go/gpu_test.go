@@ -26,7 +26,7 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 		t.Fatal(e)
 	}
 	n := strings.Repeat("11", 32)
-	for _, variant := range []string{"ok", "wrong nonce", "rejected", "expired", "wrong issuer", "missing nbf", "wrong signature", "unknown kid", "verdict timeout", "jwks timeout"} {
+	for _, variant := range []string{"ok", "rotated", "still missing", "wrong nonce", "rejected", "expired", "wrong issuer", "missing nbf", "wrong signature", "unknown kid", "verdict timeout", "jwks timeout"} {
 		t.Run(variant, func(t *testing.T) {
 			claims := jwt.MapClaims{
 				"iss":                         "https://nras.attestation.nvidia.com",
@@ -64,6 +64,11 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
+			token.Header["kid"] = "rotated"
+			next, err := token.SignedString(key)
+			if err != nil {
+				t.Fatal(err)
+			}
 			var posts, gets atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				expectedPath := "/keys"
@@ -81,14 +86,22 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 					return
 				}
 				if r.Method == "POST" {
-					json.NewEncoder(w).Encode([]any{[]any{"JWT", signed}, map[string]any{}})
+					verdict := signed
+					if posts.Load() > 1 && (variant == "rotated" || variant == "still missing") {
+						verdict = next
+					}
+					json.NewEncoder(w).Encode([]any{[]any{"JWT", verdict}, map[string]any{}})
 				} else {
+					kid := "test"
+					if gets.Load() > 1 && variant == "rotated" {
+						kid = "rotated"
+					}
 					json.NewEncoder(w).Encode(map[string]any{
 						"keys": []any{
 							map[string]any{
 								"kty": "EC",
 								"crv": "P-384",
-								"kid": "test",
+								"kid": kid,
 								"alg": "ES384",
 								"x":   base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, 48))),
 								"y":   base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, 48))),
@@ -113,6 +126,21 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 				if !errors.As(e, &sdkErr) || !sdkErr.Retryable {
 					t.Fatalf("timeout is not retryable: %v", e)
 				}
+			}
+			if variant == "rotated" || variant == "still missing" {
+				if e != nil {
+					t.Fatal(e)
+				}
+				err := verifier(t.Context(), `{"nonce":"`+n+`"}`)
+				if variant == "still missing" {
+					requireCode(t, err, code)
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				if posts.Load() != 2 || gets.Load() != 2 {
+					t.Fatalf("got %d POSTs, %d GETs", posts.Load(), gets.Load())
+				}
+				return
 			}
 			if variant == "ok" && e != nil {
 				t.Fatal(e)
