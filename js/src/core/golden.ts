@@ -1,6 +1,7 @@
 import { SigstoreVerifier } from '@freedomofpress/sigstore-browser';
 import { Buffer } from 'buffer';
 import * as v from 'valibot';
+import { parse } from 'yaml';
 import type { ComposeManagerAction } from '../types/compose-manager';
 import type {
   AttestationVerificationResult,
@@ -103,6 +104,37 @@ function object(text: string | undefined, reason: string) {
   }
 }
 
+function checkBootImages(text: string, check: (image: string) => void) {
+  let compose: { services?: Record<string, unknown> };
+  try {
+    compose = parse(text, { merge: true, maxAliasCount: 100 });
+  } catch {
+    fail('image');
+  }
+  for (const service of Object.values(compose?.services ?? { main: compose })) {
+    const image = (service as { image?: unknown } | null)?.image;
+    if (image === undefined) continue;
+    if (
+      typeof image !== 'string' ||
+      !/^(?:\$\{[a-z_][a-z0-9_]*:?-)?[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}\}?$/i.test(
+        image,
+      )
+    )
+      fail('image');
+    check(image);
+  }
+}
+
+function actionTime(timestamp: string) {
+  const ms = Date.parse(timestamp);
+  const fraction = timestamp.match(/\.(\d+)(?:Z|[+-]\d\d:\d\d)$/i)?.[1] ?? '';
+  if (!Number.isFinite(ms) || fraction.length > 9) fail('invalid_evidence');
+  return (
+    BigInt(Math.floor(ms / 1000)) * 1_000_000_000n +
+    BigInt(fraction.padEnd(9, '0'))
+  );
+}
+
 /** A verified production snapshot shared by Gateway and model policies. */
 export class GoldenCatalog {
   private constructor(
@@ -196,6 +228,7 @@ export class GoldenCatalog {
       fail('shape');
     const text = object(deployment.appCompose, 'image').docker_compose_file;
     if (typeof text !== 'string') fail('image');
+    checkBootImages(text, (image) => this.images(image, now));
     this.images(text, now);
   }
   private images(text: string, now: number, allowEmpty = false) {
@@ -220,16 +253,12 @@ export class GoldenCatalog {
     fileCache: Map<string, Promise<string>>,
     online: boolean,
   ) {
+    const images: [string, boolean][] = [];
+    const files: { valid_from: string; revoked_at?: string }[] = [];
     const check = async (
       report: VerifiedModelAttestation | VerifiedGatewayAttestation,
       role: 'cloud_api' | 'inference',
     ) => {
-      this.check(
-        role,
-        report.bootMeasurements,
-        report.deployment,
-        report.report.vmConfig,
-      );
       const manager = report.deployment.composeManager;
       if (!manager) {
         if (
@@ -241,16 +270,24 @@ export class GoldenCatalog {
           fail('missing_manager');
         return { boot: 'verified' as const };
       }
+      const id = report.deployment.runtimeMeasurements.instanceId;
+      if (
+        !id ||
+        !/^[0-9a-f]{40}$/i.test(id) ||
+        id.toLowerCase() !==
+          manager.runtimeMeasurements.instanceId?.toLowerCase()
+      )
+        fail('instance_binding');
       const current = new Map<string, ComposeManagerAction>();
-      for (const a of [...manager.actions].sort(
-        (a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp),
-      )) {
-        if (!Number.isFinite(Date.parse(a.timestamp))) fail('invalid_evidence');
+      for (const a of manager.actions) {
+        const when = actionTime(a.timestamp);
         if (a.action === 'compose_manager_started')
-          this.images(a.image ?? '', Date.now());
+          images.push([a.image ?? '', false]);
         if (a.action === 'compose_up' || a.action === 'compose_down') {
           if (!a.file) fail('invalid_evidence');
-          current.set(a.file, a);
+          const last = current.get(a.file);
+          if (!last || when >= actionTime(last.timestamp))
+            current.set(a.file, a);
         }
       }
       const hashes: string[] = [];
@@ -271,7 +308,8 @@ export class GoldenCatalog {
           }
           text = await promise;
         }
-        this.images(text, Date.now(), true);
+        files.push(entry);
+        images.push([text, true]);
         hashes.push(digest);
       }
       if (!hashes.length) fail('compose_file');
@@ -281,14 +319,26 @@ export class GoldenCatalog {
         composeFiles: hashes.sort(),
       };
     };
+    const gateway = await check(result.gateway, 'cloud_api');
+    const models = await Promise.all(
+      result.models.map((m) => check(m, 'inference')),
+    );
+    // Evaluate the entire deployment after the last download.
+    const now = Date.now();
+    for (const entry of files) if (!active(entry, now)) fail('compose_file');
+    for (const [text, allowEmpty] of images) this.images(text, now, allowEmpty);
+    const boot = (
+      r: VerifiedModelAttestation | VerifiedGatewayAttestation,
+      role: 'cloud_api' | 'inference',
+    ) => this.check(role, r.bootMeasurements, r.deployment, r.report.vmConfig);
+    boot(result.gateway, 'cloud_api');
+    for (const model of result.models) boot(model, 'inference');
     return {
       schemaVersion: 1 as const,
       digest: this.digest,
       publishedAt: this.data.published_at,
-      gateway: await check(result.gateway, 'cloud_api'),
-      models: await Promise.all(
-        result.models.map((m) => check(m, 'inference')),
-      ),
+      gateway,
+      models,
     };
   }
 }
@@ -391,10 +441,31 @@ export class GoldenCache {
         this.source.composeFiles,
         this.certificateIdentity,
       );
-    const bundleUrl = new URL(this.source);
+    const documentUrl = new URL(this.source);
+    if (documentUrl.href === productionCatalogUrl) {
+      if (typeof window !== 'undefined' || typeof self !== 'undefined')
+        fail('browser_requires_fixed_catalog');
+      const metadata = await download(
+        'https://api.github.com/repos/nearai/golden-measurements/releases/latest',
+      );
+      let release: { tag_name?: unknown };
+      try {
+        release = JSON.parse(new TextDecoder().decode(metadata));
+      } catch {
+        fail('unavailable');
+      }
+      const tag = release?.tag_name;
+      if (typeof tag !== 'string' || !/^[a-z0-9_][-a-z0-9._]*$/i.test(tag))
+        fail('unavailable');
+      documentUrl.pathname = documentUrl.pathname.replace(
+        '/latest/download/',
+        '/download/' + tag + '/',
+      );
+    }
+    const bundleUrl = new URL(documentUrl);
     bundleUrl.pathname += '.sigstore.json';
     const [doc, bundle] = await Promise.all([
-      download(this.source.href),
+      download(documentUrl.href),
       download(bundleUrl.href),
     ]);
     return GoldenCatalog.fromSigned(

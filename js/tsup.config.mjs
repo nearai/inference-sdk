@@ -13,7 +13,8 @@ export default defineConfig({
     './ant.js',
     './typesafe.js',
   ],
-  splitting: false,
+  loader: { '.wasm': 'binary' },
+  splitting: true,
   dts: true,
   sourcemap: true,
 });

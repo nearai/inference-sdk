@@ -45,6 +45,35 @@ beforeEach(() => {
 afterEach(() => {
   jest.restoreAllMocks();
 });
+test('browser clients verify supplied catalog bytes without requesting a GitHub release', async () => {
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: globalThis,
+  });
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockRejectedValue(new Error('unexpected HTTP'));
+  try {
+    await expect(new GoldenCache(true, 0).get(false)).rejects.toMatchObject({
+      failure: { details: { reason: 'browser_requires_fixed_catalog' } },
+    });
+    const verify = jest
+      .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
+      .mockResolvedValue(true);
+    const { catalog } = await new GoldenCache(
+      { document: snapshot, bundle: '{}' },
+      0,
+    ).get(false);
+    expect(catalog.digest).toBe(
+      createHash('sha256').update(snapshot).digest('hex'),
+    );
+    expect(verify).toHaveBeenCalledTimes(1);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    Reflect.deleteProperty(globalThis, 'window');
+  }
+});
+
 test('rejects an invalid signature before reading the snapshot', async () => {
   await expect(GoldenCatalog.fromSigned(snapshot, '{}')).rejects.toMatchObject({
     failure: {
@@ -73,6 +102,21 @@ test('matches a signed boot policy and rejects revoked images or altered registe
     /image/,
   );
   g.check('inference', bootMeasurements, deployment('ab'), vm);
+  const mixed = readFileSync(
+    resolve(__dirname, '../../test-fixtures/golden-mixed-images.yaml'),
+    'utf8',
+  );
+  expect(() =>
+    g.check(
+      'inference',
+      bootMeasurements,
+      {
+        runtimeMeasurements,
+        appCompose: JSON.stringify({ docker_compose_file: mixed }),
+      },
+      vm,
+    ),
+  ).toThrow(/image/);
   expect(() => g.check('inference', undefined, deployment('ab'), vm)).toThrow(
     /shape/,
   );
@@ -151,7 +195,10 @@ test('Compose files match the signed digest in fixed and online catalogs', async
   const composeManager = {
     tcbStatus: report.tcbStatus,
     advisoryIds: [],
-    runtimeMeasurements,
+    runtimeMeasurements: {
+      ...runtimeMeasurements,
+      instanceId: '44'.repeat(20),
+    },
     actions,
   };
   const evidence = {
@@ -159,7 +206,14 @@ test('Compose files match the signed digest in fixed and online catalogs', async
     models: [
       {
         ...report,
-        deployment: { ...report.deployment, composeManager },
+        deployment: {
+          ...report.deployment,
+          runtimeMeasurements: {
+            ...runtimeMeasurements,
+            instanceId: '44'.repeat(20),
+          },
+          composeManager,
+        },
       },
     ],
   };
@@ -173,6 +227,30 @@ test('Compose files match the signed digest in fixed and online catalogs', async
     const { catalog } = await cache.get(false);
     return catalog.match(evidence, new Map(), false);
   };
+  const correctId = composeManager.runtimeMeasurements.instanceId;
+  for (const id of ['', '55'.repeat(20)]) {
+    composeManager.runtimeMeasurements.instanceId = id;
+    await expect(fixed([first, second])).rejects.toMatchObject({
+      failure: { details: { reason: 'instance_binding' } },
+    });
+  }
+  composeManager.runtimeMeasurements.instanceId = correctId;
+  const up = { ...actions[0], timestamp: '2025-01-31T00:00:00.000900Z' };
+  const down = {
+    ...up,
+    action: 'compose_down',
+    timestamp: '2025-01-31T00:00:00.000100Z',
+  };
+  for (const order of [
+    [up, down],
+    [down, up],
+  ]) {
+    composeManager.actions = [actions[1], ...order];
+    await expect(fixed([second])).rejects.toMatchObject({
+      failure: { details: { reason: 'missing_compose_file' } },
+    });
+  }
+  composeManager.actions = actions;
   const summary = await fixed([second, Buffer.from('unused'), first, second]);
   expect(summary.models[0].composeFiles).toEqual(
     actions.map((a) => a.file_sha256).sort(),
@@ -183,6 +261,23 @@ test('Compose files match the signed digest in fixed and online catalogs', async
   expect(fetch).not.toHaveBeenCalled();
 
   const online = await GoldenCatalog.fromSigned(document, '{}');
+  const at = '2030-01-01T00:00:00Z';
+  data.compose_files[actions[0].file_sha256].revoked_at = at;
+  const expiring = await GoldenCatalog.fromSigned(
+    Buffer.from(JSON.stringify(data)),
+    '{}',
+  );
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.parse(at) - 1);
+  fetch
+    .mockImplementationOnce(async () => new Response(first))
+    .mockImplementationOnce(async () => {
+      clock.mockReturnValue(Date.parse(at));
+      return new Response(second);
+    });
+  await expect(expiring.match(evidence, new Map(), true)).rejects.toMatchObject(
+    { failure: { details: { reason: 'compose_file' } } },
+  );
+  clock.mockRestore();
   fetch.mockResolvedValueOnce(new Response('changed'));
   await expect(online.match(evidence, new Map(), true)).rejects.toMatchObject({
     failure: { details: { reason: 'compose_digest' } },
@@ -345,7 +440,7 @@ test('a custom URL still requires a valid signature and never falls back to prod
 test.each([
   {
     source: true,
-    url: 'https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json',
+    url: 'https://github.com/nearai/golden-measurements/releases/download/test-1/golden-measurements.json',
     query: '',
   },
   { source: customCatalog + query, url: customCatalog, query },
@@ -360,11 +455,24 @@ test.each([
     const gateway = createTestGateway({ attestationSupported: true });
     let catalogs = 0;
     let bundles = 0;
+    let releases = 0;
     jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      if (input === url + query || input === `${url}.sigstore.json${query}`) {
+      if (
+        input ===
+        'https://api.github.com/repos/nearai/golden-measurements/releases/latest'
+      )
+        return Response.json({ tag_name: 'test-' + ++releases });
+      const pinned =
+        source === true ? url.replace('test-1', 'test-' + (catalogs + 1)) : url;
+      const pinnedBundle =
+        source === true ? url.replace('test-1', 'test-' + (bundles + 1)) : url;
+      if (
+        input === pinned + query ||
+        input === pinnedBundle + '.sigstore.json' + query
+      ) {
         expect(init?.credentials).toBe('omit');
         expect(init?.headers).toBeUndefined();
-        if (input === url + query) {
+        if (input === pinned + query) {
           catalogs++;
           return new Response(new Uint8Array(snapshot));
         }
@@ -393,6 +501,7 @@ test.each([
       expect(report?.boot).toBe('verified');
       expect(catalogs).toBe(step.catalogs);
       expect(bundles).toBe(step.catalogs);
+      expect(releases).toBe(source === true ? step.catalogs : 0);
       expect(gateway.state.gatewayAttestationRequests).toBe(step.attestations);
     }
     check.mockRestore();

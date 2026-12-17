@@ -50,6 +50,7 @@ impl GpuEvidenceVerifier for FixtureGpuVerifier {
 pub fn model_attestation(nvidia_payload: Option<&str>) -> ModelAttestation {
     let report_data = hex::encode(model_quote(TcbStatus::UpToDate).report_data);
     ModelAttestation {
+        dstack_attestation: None,
         key_mode: None,
         model_name: None,
         signing_public_key: None,
@@ -201,7 +202,7 @@ pub fn verified_gateway_attestation(signer: SigningIdentity) -> VerifiedGatewayA
 
 fn verified_evidence(signer: SigningIdentity) -> VerifiedAttestationEvidence {
     VerifiedAttestationEvidence {
-        boot_measurements: BOOT_MEASUREMENTS,
+        boot_measurements: Some(BOOT_MEASUREMENTS),
         signer,
         tcb_status: TcbStatus::UpToDate,
         advisory_ids: vec![],

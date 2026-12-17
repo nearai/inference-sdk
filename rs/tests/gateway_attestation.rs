@@ -59,7 +59,7 @@ async fn binds_the_observed_tls_peer_when_gateway_attestation_reports_an_spki_fi
 
     assert_eq!(
         verified.evidence.boot_measurements,
-        tdx_quote.0.boot_measurements
+        Some(tdx_quote.0.boot_measurements)
     );
     assert_eq!(
         verified.tls_binding,

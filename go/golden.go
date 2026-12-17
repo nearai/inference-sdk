@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"go.yaml.in/yaml/v3"
 	"golang.org/x/sync/singleflight"
 	"io"
 	"net/http"
@@ -36,8 +37,24 @@ type goldenWindow struct {
 	Revoked *time.Time `json:"revoked_at"`
 }
 
-func (w goldenWindow) active(now time.Time) bool {
-	return !w.From.IsZero() && !now.Before(w.From) && (w.Revoked == nil || now.Before(*w.Revoked))
+// One decision covers the gateway, every model and all downloaded files.
+type goldenDecision struct {
+	now     time.Time
+	revoked *time.Time
+	reason  string
+}
+
+func (d *goldenDecision) active(w goldenWindow, reason string) bool {
+	if w.Revoked != nil && (d.revoked == nil || w.Revoked.Before(*d.revoked)) {
+		d.revoked, d.reason = w.Revoked, reason
+	}
+	return !w.From.IsZero() && !d.now.Before(w.From) && (w.Revoked == nil || d.now.Before(*w.Revoked))
+}
+func (d *goldenDecision) finish(now time.Time) error {
+	if d.revoked != nil && !now.Before(*d.revoked) {
+		return goldenError(d.reason)
+	}
+	return nil
 }
 
 type goldenShape struct {
@@ -166,18 +183,18 @@ func (s goldenShape) matches(vm map[string]any, boot TDXBootMeasurements, now ti
 var goldenRef = regexp.MustCompile(`(?i)(?:\$\{[a-z_][a-z0-9_]*:?-)?([a-z0-9][a-z0-9._:/-]*)@(sha256:[0-9a-f]{64})\b`)
 var goldenHub = regexp.MustCompile(`^(?:index\.|registry-1\.)?docker\.io/(?:library/)?`)
 
-func (g *GoldenCatalog) check(kind string, boot TDXBootMeasurements, d MeasuredDeployment, config string, now time.Time) error {
+func (g *GoldenCatalog) check(kind string, boot TDXBootMeasurements, d MeasuredDeployment, config string, decision *goldenDecision) error {
 	s := &g.snapshot
 	m := d.RuntimeMeasurements
 	if m.AppID == "" || m.AppID != s.Keys.AppIDs[kind] || m.MRKMS == "" || !slices.Contains(s.Keys.Accepted, m.MRKMS) {
 		return goldenError("keys")
 	}
 	os := s.OS[m.OSImageHash]
-	if os.Kind != kind || !os.active(now) {
+	if os.Kind != kind || !decision.active(os.goldenWindow, "os_image") {
 		return goldenError("os_image")
 	}
 	var vm map[string]any
-	if json.Unmarshal([]byte(config), &vm) != nil || !slices.ContainsFunc(os.Shapes, func(sh goldenShape) bool { return sh.matches(vm, boot, now) }) {
+	if json.Unmarshal([]byte(config), &vm) != nil || !slices.ContainsFunc(os.Shapes, func(sh goldenShape) bool { return sh.matches(vm, boot, decision.now) }) {
 		return goldenError("shape")
 	}
 	var app struct {
@@ -186,9 +203,27 @@ func (g *GoldenCatalog) check(kind string, boot TDXBootMeasurements, d MeasuredD
 	if json.Unmarshal([]byte(d.AppCompose), &app) != nil {
 		return goldenError("image")
 	}
-	return g.images(app.Compose, now, false)
+	var compose struct {
+		Image    *string
+		Services map[string]struct{ Image *string }
+	}
+	if yaml.Unmarshal([]byte(app.Compose), &compose) != nil {
+		return goldenError("image")
+	}
+	for _, service := range compose.Services {
+		if service.Image != nil && (!goldenPinnedImage.MatchString(*service.Image) || g.images(*service.Image, decision, false) != nil) {
+			return goldenError("image")
+		}
+	}
+	if compose.Image != nil && !goldenPinnedImage.MatchString(*compose.Image) {
+		return goldenError("image")
+	}
+	return g.images(app.Compose, decision, false)
 }
-func (g *GoldenCatalog) images(input string, now time.Time, allowEmpty bool) error {
+
+var goldenPinnedImage = regexp.MustCompile("(?i)^(?:\\$\\{[a-z_][a-z0-9_]*:?-)?[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}\\}?$")
+
+func (g *GoldenCatalog) images(input string, decision *goldenDecision, allowEmpty bool) error {
 	s := &g.snapshot
 	text := strings.ToLower(input)
 	refs := goldenRef.FindAllStringSubmatch(text, -1)
@@ -200,7 +235,7 @@ func (g *GoldenCatalog) images(input string, now time.Time, allowEmpty bool) err
 		if i := strings.LastIndex(name, ":"); i > strings.LastIndex(name, "/") {
 			name = name[:i]
 		}
-		if !s.Images[name][ref[2]].active(now) {
+		if !decision.active(s.Images[name][ref[2]], "image") {
 			return goldenError("image")
 		}
 	}
@@ -266,6 +301,21 @@ func newGoldenCache(config GoldenMeasurementsOptions) (*goldenCache, error) {
 		return nil, err
 	}
 	g.load = func(ctx context.Context) (*GoldenCatalog, error) {
+		documentURL, bundleURL := documentURL, bundleURL
+		if documentURL == defaultGoldenURL {
+			metadata, err := goldenDownload(ctx, "https://api.github.com/repos/nearai/golden-measurements/releases/latest")
+			if err != nil {
+				return nil, err
+			}
+			var release struct {
+				Tag string `json:"tag_name"`
+			}
+			if json.Unmarshal(metadata, &release) != nil || !goldenTag.MatchString(release.Tag) {
+				return nil, goldenError("unavailable")
+			}
+			documentURL = strings.Replace(documentURL, "/latest/download/", "/download/"+release.Tag+"/", 1)
+			bundleURL = documentURL + ".sigstore.json"
+		}
 		doc, err := goldenDownload(ctx, documentURL)
 		if err != nil {
 			return nil, err
@@ -344,6 +394,7 @@ func (g *goldenCache) get(ctx, client context.Context, force bool) (*GoldenCatal
 	}
 }
 
+var goldenTag = regexp.MustCompile("^[a-zA-Z0-9_][-a-zA-Z0-9_.]*$")
 var goldenRepo = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$`)
 var goldenPath = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
 var goldenCommit = regexp.MustCompile(`^[a-f0-9]{40}$`)
@@ -364,7 +415,7 @@ func (entry goldenFile) downloadURL() (string, error) {
 	return "https://raw.githubusercontent.com/" + match[1] + "/" + entry.Commit + "/" + entry.Path, nil
 }
 
-func (g *goldenCache) compose(ctx context.Context, h string, entry goldenFile) (string, error) {
+func (g *goldenCache) compose(ctx, client context.Context, h string, entry goldenFile) (string, error) {
 	if g.fixed != nil {
 		text, ok := g.fixed.files[h]
 		if !ok {
@@ -375,12 +426,17 @@ func (g *goldenCache) compose(ctx context.Context, h string, entry goldenFile) (
 	if text, ok := g.files.Load(h); ok {
 		return text.(string), nil
 	}
-	value, err, _ := g.requests.Do("compose:"+h, func() (any, error) {
+	flight := g.requests.DoChan("compose:"+h, func() (any, error) {
+		if text, ok := g.files.Load(h); ok {
+			return text, nil
+		}
+		shared, cancel := context.WithTimeout(client, 20*time.Second)
+		defer cancel()
 		url, err := entry.downloadURL()
 		if err != nil {
 			return nil, err
 		}
-		raw, err := goldenDownload(ctx, url)
+		raw, err := goldenDownload(shared, url)
 		if err != nil {
 			return nil, err
 		}
@@ -392,16 +448,20 @@ func (g *goldenCache) compose(ctx context.Context, h string, entry goldenFile) (
 		g.files.Store(h, text)
 		return text, nil
 	})
-	if err != nil {
-		return "", err
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case r := <-flight:
+		if r.Err != nil {
+			return "", r.Err
+		}
+		return r.Val.(string), nil
 	}
-	return value.(string), nil
 }
 
-func (g *goldenCache) report(ctx context.Context, catalog *GoldenCatalog, v VerifiedAttestation, kind string) (GoldenMeasurementsReport, error) {
+func (g *goldenCache) report(ctx, client context.Context, decision *goldenDecision, catalog *GoldenCatalog, v VerifiedAttestation, kind string) (GoldenMeasurementsReport, error) {
 	var out GoldenMeasurementsReport
-	now := time.Now()
-	if err := catalog.check(kind, v.BootMeasurements, v.Deployment, v.Report.VMConfig, now); err != nil {
+	if err := catalog.check(kind, v.BootMeasurements, v.Deployment, v.Report.VMConfig, decision); err != nil {
 		return out, err
 	}
 	out.Boot = "verified"
@@ -411,6 +471,10 @@ func (g *goldenCache) report(ctx context.Context, catalog *GoldenCatalog, v Veri
 			return out, goldenError("missing_manager")
 		}
 		return out, nil
+	}
+	id := v.Deployment.RuntimeMeasurements.InstanceID
+	if _, err := hexSize(id, 20); err != nil || !sameHex(id, manager.RuntimeMeasurements.InstanceID) {
+		return out, goldenError("instance_binding")
 	}
 	type action struct {
 		when time.Time
@@ -427,7 +491,7 @@ func (g *goldenCache) report(ctx context.Context, catalog *GoldenCatalog, v Veri
 		switch a["action"] {
 		case "compose_manager_started":
 			image, _ := a["image"].(string)
-			if err := catalog.images(image, now, false); err != nil {
+			if err := catalog.images(image, decision, false); err != nil {
 				return out, err
 			}
 		case "compose_up", "compose_down":
@@ -446,14 +510,14 @@ func (g *goldenCache) report(ctx context.Context, catalog *GoldenCatalog, v Veri
 			continue
 		}
 		entry := catalog.snapshot.Files[a.hash]
-		if entry.Path != path || !entry.active(now) {
+		if entry.Path != path || !decision.active(entry.goldenWindow, "compose_file") {
 			return out, goldenError("compose_file")
 		}
-		text, err := g.compose(ctx, a.hash, entry)
+		text, err := g.compose(ctx, client, a.hash, entry)
 		if err != nil {
 			return out, err
 		}
-		if err := catalog.images(text, time.Now(), true); err != nil {
+		if err := catalog.images(text, decision, true); err != nil {
 			return out, err
 		}
 		out.ComposeFiles = append(out.ComposeFiles, a.hash)
@@ -465,22 +529,26 @@ func (g *goldenCache) report(ctx context.Context, catalog *GoldenCatalog, v Veri
 	out.ComposeManager = "verified"
 	return out, nil
 }
-func (g *goldenCache) match(ctx context.Context, catalog *GoldenCatalog, s *session) (*GoldenMeasurementsResult, error) {
+func (g *goldenCache) match(ctx, client context.Context, catalog *GoldenCatalog, s *session) (*GoldenMeasurementsResult, error) {
 	out := &GoldenMeasurementsResult{SchemaVersion: 1, Digest: catalog.digest, PublishedAt: catalog.snapshot.Published}
 	var err error
 	if s.result.Gateway == nil {
 		return nil, goldenError("invalid_evidence")
 	}
-	out.Gateway, err = g.report(ctx, catalog, *s.result.Gateway, "cloud_api")
+	decision := &goldenDecision{now: time.Now()}
+	out.Gateway, err = g.report(ctx, client, decision, catalog, *s.result.Gateway, "cloud_api")
 	if err != nil {
 		return nil, err
 	}
 	for _, v := range s.result.Models {
-		r, e := g.report(ctx, catalog, v, "inference")
+		r, e := g.report(ctx, client, decision, catalog, v, "inference")
 		if e != nil {
 			return nil, e
 		}
 		out.Models = append(out.Models, r)
+	}
+	if err := decision.finish(time.Now()); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -515,7 +583,7 @@ func (c *inferenceClient) preflight(ctx context.Context, model string, o VerifyO
 		if catErr != nil {
 			return nil, nil, catErr
 		}
-		result, err := c.golden.match(ctx, catalog, s)
+		result, err := c.golden.match(ctx, c.ctx, catalog, s)
 		attestationHit = !o.ForceRefresh && s == cached
 		e, ok := err.(*Error)
 		if !ok || (!attestationHit && !catalogHit) || attempt != 0 || e.Code != "policy.golden_measurements" || e.Details["reason"] == "unavailable" || e.Details["reason"] == "missing_compose_file" || e.Details["reason"] == "compose_digest" {

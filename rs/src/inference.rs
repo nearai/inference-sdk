@@ -1656,6 +1656,7 @@ mod cache_tests {
 
         VerifiedModelAttestation {
             report: Arc::new(ModelAttestation {
+                dstack_attestation: None,
                 key_mode: None,
                 model_name: None,
                 signing_public_key: Some(public_key.clone()),
@@ -1674,12 +1675,12 @@ mod cache_tests {
             }),
             signing_public_key: Some(public_key),
             evidence: VerifiedAttestationEvidence {
-                boot_measurements: crate::TdxBootMeasurements {
+                boot_measurements: Some(crate::TdxBootMeasurements {
                     mr_td: [1; 48],
                     rt_mr0: [2; 48],
                     rt_mr1: [3; 48],
                     rt_mr2: [4; 48],
-                },
+                }),
                 signer,
                 tcb_status: TcbStatus::UpToDate,
                 advisory_ids: Vec::new(),

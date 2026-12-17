@@ -53,6 +53,8 @@ export async function verifyAndReplayRtmr3(
   let composeHash: string | undefined;
   let appId: string | undefined;
   let mrKms: string | undefined;
+  let instanceId: string | undefined;
+  let boot = true;
 
   for (const entry of events) {
     if (entry.imr !== 3) {
@@ -67,7 +69,11 @@ export async function verifyAndReplayRtmr3(
     // other event type contributes to RTMR3 replay, but its JSON metadata is
     // not authenticated and must not be exposed as a measured value.
     if (entry.event_type === DSTACK_RUNTIME_EVENT_TYPE) {
-      if (entry.event === 'os-image-hash') {
+      if (entry.event === 'system-ready') boot = false;
+      if (!boot) continue;
+      if (entry.event === 'instance-id') {
+        instanceId = instanceId === undefined ? entry.event_payload : '';
+      } else if (entry.event === 'os-image-hash') {
         osImageHash = entry.event_payload;
       } else if (entry.event === 'app-id') {
         appId = entry.event_payload;
@@ -92,7 +98,7 @@ export async function verifyAndReplayRtmr3(
     });
   }
 
-  return { osImageHash, composeHash, appId, mrKms };
+  return { osImageHash, composeHash, appId, mrKms, instanceId };
 }
 
 function parseEventLog(eventLog: AttestationEventLog): EventLogEntry[] {

@@ -21,6 +21,10 @@ const result = await client.verify(model);
 console.log(result.goldenMeasurements);
 ```
 
+In a browser, supply a [fixed catalog](#choose-a-catalog-source) or a CORS-enabled
+catalog URL. GitHub release redirects block automatic downloads. The SDK checks
+the signature in both cases.
+
 ### Python
 
 ```python
@@ -72,7 +76,10 @@ It lists the Gateway and each verified model deployment. An empty model list
 means only the Gateway was checked.
 
 The SDK checks the app, KMS, OS image, VM configuration, TDX registers and
-container images. For Compose Manager, it checks the files and images recorded
+container images. Every external boot image must include a SHA-256 digest.
+For Compose Manager, both event logs must authenticate the same dstack
+`instance-id` before `system-ready`. This assumes distinct instances have distinct
+IDs. A cloned disk may reuse the same ID. The SDK checks the files and images recorded
 in the [action log](https://github.com/nearai/golden-measurements/blob/main/docs/reading.md).
 A logged `compose_up` can still fail. The check cannot tell you which deployment
 served a later request or verify the model weights.

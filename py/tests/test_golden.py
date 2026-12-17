@@ -57,6 +57,26 @@ def check(
     )
 
 
+def test_rejects_tag_only_service_beside_approved_digest():
+    text = (
+        Path(__file__).resolve().parents[2] / 'test-fixtures/golden-mixed-images.yaml'
+    ).read_text()
+    deployment = MeasuredDeployment(
+        app_compose=json.dumps({'docker_compose_file': text}),
+        runtime_measurements=MEASURED,
+    )
+    with pytest.raises(VerificationError) as exc:
+        _check(
+            SNAPSHOT,
+            'inference',
+            BOOT_MEASUREMENTS,
+            deployment,
+            VM,
+            datetime(2025, 2, 1, tzinfo=UTC),
+        )
+    assert exc.value.failure.details['reason'] == 'image'
+
+
 def test_golden_boot_matches_at_valid_from_and_before_revocation():
     check(when='2025-01-01T04:00:00Z')
     check(digest='cd', when='2025-01-31T23:59:59Z')
@@ -135,13 +155,28 @@ async def test_fixed_compose_files_are_selected_by_content(monkeypatch):
 
     result = SimpleNamespace(
         gateway=report(replace(MEASURED, app_id='22' * 20, os_image_hash='66' * 32)),
-        models=[report(MEASURED, SimpleNamespace(actions=actions))],
+        models=[
+            report(
+                replace(MEASURED, instance_id='44' * 20),
+                SimpleNamespace(
+                    actions=actions,
+                    runtime_measurements=replace(MEASURED, instance_id='44' * 20),
+                ),
+            )
+        ],
     )
 
     async def match(files):
         catalog = GoldenCatalog(document, b'{}', compose_files=files)
         return await golden.GoldenCache(catalog, 0)._match(result, catalog)
 
+    manager = result.models[0].deployment.compose_manager
+    for instance in (None, '55' * 20):
+        manager.runtime_measurements = replace(MEASURED, instance_id=instance)
+        with pytest.raises(VerificationError) as exc:
+            await match([first, second])
+        assert exc.value.failure.details['reason'] == 'instance_binding'
+    manager.runtime_measurements = replace(MEASURED, instance_id='44' * 20)
     summary = await match([second, b'\xff', first, first])
     assert summary['models'][0]['compose_files'] == sorted(entries)
     for files in (None, [], [first, second.rstrip()]):

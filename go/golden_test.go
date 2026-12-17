@@ -8,12 +8,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -149,7 +152,7 @@ func TestGoldenComposeComments(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		text, err := cache.compose(t.Context(), key, goldenFile{})
+		text, err := cache.compose(t.Context(), t.Context(), key, goldenFile{})
 		if err != nil || strings.Contains(text, ref) == tc.Comment {
 			t.Fatalf("%s: %q, %v", tc.Name, text, err)
 		}
@@ -172,12 +175,12 @@ func TestGoldenFixedComposeFiles(t *testing.T) {
 		for _, tc := range []struct{ digest, text string }{
 			{firstKey, "image: first"}, {secondKey, "image: second"},
 		} {
-			got, err := cache.compose(t.Context(), tc.digest, goldenFile{})
+			got, err := cache.compose(t.Context(), t.Context(), tc.digest, goldenFile{})
 			if err != nil || got != tc.text {
 				t.Fatalf("expected %q, got %q, %v", tc.text, got, err)
 			}
 		}
-		_, err = cache.compose(t.Context(), strings.Repeat("00", 32), goldenFile{})
+		_, err = cache.compose(t.Context(), t.Context(), strings.Repeat("00", 32), goldenFile{})
 		requireGoldenReason(t, err, "missing_compose_file")
 	}
 }
@@ -221,7 +224,14 @@ func TestGoldenBoot(t *testing.T) {
 	boot := goldenBootMeasurements()
 	d := MeasuredDeployment{RuntimeMeasurements: RuntimeMeasurements{AppID: strings.Repeat("11", 20), MRKMS: strings.Repeat("33", 32), OSImageHash: strings.Repeat("55", 32)}}
 	const vm = `{"cpu_count":4,"memory_size":8589934592,"qemu_version":"9","num_gpus":1}`
-	now := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
+	now := &goldenDecision{now: time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)}
+	mixed, err := os.ReadFile("../test-fixtures/golden-mixed-images.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, _ := json.Marshal(map[string]string{"docker_compose_file": string(mixed)})
+	d.AppCompose = string(app)
+	requireGoldenReason(t, golden.check("inference", boot, d, vm, now), "image")
 	requireGoldenReason(t, golden.images("library/demo@sha256:"+strings.Repeat("ab", 32), now, false), "image")
 	for _, tc := range []struct{ digest, config, reason string }{{"ab", vm, ""}, {"cd", vm, "image"}, {"ef", vm, "image"}, {"ab", "{}", "shape"}} {
 		d.AppCompose = `{"docker_compose_file":"image: ${IMAGE:-docker.io/library/Demo:tag@sha256:` + strings.Repeat(tc.digest, 32) + `}"}`
@@ -356,4 +366,69 @@ func TestGoldenMismatchRefreshesOnlyCachedInputs(t *testing.T) {
 			t.Fatalf("attempt %d called catalog %d and gateway %d", i, calls, f.attestations.Load())
 		}
 	}
+}
+
+func TestGoldenComposeCancellation(t *testing.T) {
+	for _, cancelFirst := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			cache := &goldenCache{}
+			raw := "services: {}"
+			sum := sha256.Sum256([]byte(raw))
+			key := hex.EncodeToString(sum[:])
+			file := goldenFile{Repo: "https://github.com/example/repo", Commit: strings.Repeat("a", 40), Path: "app.yaml"}
+			release := make(chan struct{})
+			old := http.DefaultTransport
+			defer func() { http.DefaultTransport = old }()
+			var calls atomic.Int32
+			http.DefaultTransport = gpuTestTransport(func(r *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				select {
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				case <-release:
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(raw))}, nil
+				}
+			})
+			caller, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			load := func(ctx context.Context) <-chan error {
+				done := make(chan error, 1)
+				go func() { _, err := cache.compose(ctx, t.Context(), key, file); done <- err }()
+				synctest.Wait()
+				return done
+			}
+			first, second := caller, t.Context()
+			if !cancelFirst {
+				first, second = second, first
+			}
+			a, b := load(first), load(second)
+			if !cancelFirst {
+				a, b = b, a
+			}
+			cancel()
+			synctest.Wait()
+			select {
+			case err := <-a:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatal(err)
+				}
+			default:
+				close(release)
+				t.Fatal("canceled caller still waiting")
+			}
+			close(release)
+			if err := <-b; err != nil || calls.Load() != 1 {
+				t.Fatalf("shared download: %v (%d calls)", err, calls.Load())
+			}
+		})
+	}
+}
+
+func TestGoldenDecisionExpiresDuringDownload(t *testing.T) {
+	end := time.Now()
+	d := goldenDecision{now: end.Add(-time.Second)}
+	if !d.active(goldenWindow{From: end.Add(-time.Hour), Revoked: &end}, "compose_file") {
+		t.Fatal("unexpected rejection before revocation")
+	}
+	requireGoldenReason(t, d.finish(end), "compose_file")
 }

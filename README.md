@@ -64,6 +64,17 @@ Direct model clients are experimental. See the guides for
 [Rust](./rs/docs/verification-guide.md#experimental-direct-endpoints), and
 [Go](./go/docs/verification-guide.md#experimental-direct-endpoints).
 
+### AMD model attestation
+
+The SDK automatically verifies AMD SEV-SNP v5 model reports. On AMD, `UpToDate`
+means the reported, committed and launch firmware versions meet the SDK's
+[Turin baseline](./rs/src/snp/report.rs).
+
+To allow only known guests, check the SNP launch measurement in your deployment
+policy. The default accepts any nonzero measurement. The SDK checks the signed
+configuration for a matching app compose hash and a KMS key provider. This
+check cannot confirm whether KMS released a key.
+
 ## Documentation
 
 | SDK | Verification guide | API reference |

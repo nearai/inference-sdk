@@ -184,7 +184,15 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 	if e != nil {
 		return v, e
 	}
-	q, e := verifyQuote(ctx, a.IntelQuote, o)
+	var q QuoteVerificationResult
+	var deployment MeasuredDeployment
+	envelope := !gateway && a.DstackAttestation != ""
+	if envelope {
+		q, deployment.RuntimeMeasurements, e = verifyModelHardware(ctx, a, o)
+		deployment.AppCompose = a.AppCompose
+	} else {
+		q, e = verifyQuote(ctx, a.IntelQuote, o)
+	}
 	if e != nil {
 		return v, e
 	}
@@ -218,9 +226,11 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 	if !bytes.Equal(binding, q.ReportData[:32]) {
 		return v, failure("binding.report_data_mismatch", nil)
 	}
-	deployment, e := verifyDstackDeployment(a, q)
-	if e != nil {
-		return v, e
+	if !envelope {
+		deployment, e = verifyDstackDeployment(a, q)
+		if e != nil {
+			return v, e
+		}
 	}
 	v = VerifiedAttestation{
 		BootMeasurements:     q.BootMeasurements,
@@ -353,6 +363,8 @@ func replayEvents(raw json.RawMessage, expected []byte) (RuntimeMeasurements, er
 	}
 	replay := make([]byte, 48)
 	count := 0
+	boot := true
+	seenInstance := false
 	for _, entry := range entries {
 		if entry.IMR == nil || entry.Digest == nil {
 			return result, failure("measurement.event_log_invalid", nil)
@@ -380,16 +392,27 @@ func replayEvents(raw json.RawMessage, expected []byte) (RuntimeMeasurements, er
 			if *entry.Digest != "" && !sameHex(*entry.Digest, hex.EncodeToString(digest)) {
 				return result, failure("measurement.event_log_invalid", nil)
 			}
-			if entry.Event == "mr-kms" {
+			if entry.Event == "system-ready" {
+				boot = false
+			}
+			if boot && entry.Event == "instance-id" {
+				if !seenInstance && len(payload) == 20 {
+					result.InstanceID = hex.EncodeToString(payload)
+				} else {
+					result.InstanceID = ""
+				}
+				seenInstance = true
+			}
+			if boot && entry.Event == "mr-kms" {
 				result.MRKMS = entry.Payload
 			}
-			if entry.Event == "app-id" {
+			if boot && entry.Event == "app-id" {
 				result.AppID = entry.Payload
 			}
-			if entry.Event == "os-image-hash" {
+			if boot && entry.Event == "os-image-hash" {
 				result.OSImageHash = entry.Payload
 			}
-			if entry.Event == "compose-hash" {
+			if boot && entry.Event == "compose-hash" {
 				result.ComposeHash = entry.Payload
 			}
 		} else {

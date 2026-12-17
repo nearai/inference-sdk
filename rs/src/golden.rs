@@ -36,9 +36,35 @@ struct Window {
     valid_from: DateTime<Utc>,
     revoked_at: Option<DateTime<Utc>>,
 }
-impl Window {
-    fn active(&self, now: DateTime<Utc>) -> bool {
-        self.valid_from <= now && self.revoked_at.is_none_or(|end| now < end)
+struct Decision {
+    now: DateTime<Utc>,
+    revoked: Option<(DateTime<Utc>, &'static str)>,
+}
+impl Decision {
+    fn new() -> Self {
+        Self {
+            now: SystemTime::now().into(),
+            revoked: None,
+        }
+    }
+    fn active(&mut self, window: &Window, reason: &'static str) -> bool {
+        if let Some(end) = window.revoked_at {
+            if self.revoked.is_none_or(|(previous, _)| end < previous) {
+                self.revoked = Some((end, reason));
+            }
+            if self.now >= end {
+                return false;
+            }
+        }
+        window.valid_from <= self.now
+    }
+    fn finish(self, now: DateTime<Utc>) -> Result<(), VerificationError> {
+        if let Some((end, reason)) = self.revoked {
+            if now >= end {
+                return Err(error(reason));
+            }
+        }
+        Ok(())
     }
 }
 #[derive(Debug, Deserialize)]
@@ -201,8 +227,9 @@ impl GoldenCatalog {
         &self.digest
     }
 
-    pub(crate) fn check(
+    fn check(
         &self,
+        decision: &mut Decision,
         kind: &str,
         boot: &TdxBootMeasurements,
         d: &MeasuredDeployment,
@@ -210,7 +237,7 @@ impl GoldenCatalog {
     ) -> Result<(), VerificationError> {
         let s = &self.snapshot;
         let m = &d.runtime_measurements;
-        let now: DateTime<Utc> = SystemTime::now().into();
+        let now = decision.now;
         if m.app_id.is_none()
             || m.app_id.as_ref() != s.keys.app_ids.get(kind)
             || !m
@@ -224,7 +251,7 @@ impl GoldenCatalog {
             .os_image_hash
             .as_ref()
             .and_then(|h| s.os_images.get(h))
-            .filter(|os| os.kind == kind && os.window.active(now))
+            .filter(|os| os.kind == kind && decision.active(&os.window, "os_image"))
             .ok_or_else(|| error("os_image"))?;
         let vm: Value =
             serde_json::from_str(config.unwrap_or_default()).map_err(|_| error("shape"))?;
@@ -236,11 +263,45 @@ impl GoldenCatalog {
         let text = app["docker_compose_file"]
             .as_str()
             .ok_or_else(|| error("image"))?;
-        self.images(text, false)
+        let mut compose: yaml_serde::Value =
+            yaml_serde::from_str(text).map_err(|_| error("image"))?;
+        compose.apply_merge().map_err(|_| error("image"))?;
+        static PINNED: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(
+                r"(?i)^(?:\$\{[a-z_][a-z0-9_]*:?-)?[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}\}?$",
+            )
+            .unwrap()
+        });
+        let mut check_image = |service: &yaml_serde::Value| {
+            if let Some(image) = service.get("image") {
+                let image = image
+                    .as_str()
+                    .filter(|s| PINNED.is_match(s))
+                    .ok_or_else(|| error("image"))?;
+                self.images(decision, image, false)?;
+            }
+            Ok(())
+        };
+        if let Some(services) = compose.get("services") {
+            for service in services
+                .as_mapping()
+                .ok_or_else(|| error("image"))?
+                .values()
+            {
+                check_image(service)?;
+            }
+        } else {
+            check_image(&compose)?;
+        }
+        self.images(decision, text, false)
     }
-    fn images(&self, text: &str, allow_empty: bool) -> Result<(), VerificationError> {
+    fn images(
+        &self,
+        decision: &mut Decision,
+        text: &str,
+        allow_empty: bool,
+    ) -> Result<(), VerificationError> {
         let s = &self.snapshot;
-        let now = SystemTime::now().into();
         let text = text.to_ascii_lowercase();
         static IMAGE: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(
@@ -262,7 +323,7 @@ impl GoldenCatalog {
                 .images
                 .get(name)
                 .and_then(|entries| entries.get(&caps[2]))
-                .is_some_and(|w| w.active(now))
+                .is_some_and(|w| decision.active(w, "image"))
             {
                 return Err(error("image"));
             }
@@ -380,6 +441,7 @@ const RELEASE: &str = "https://github.com/nearai/golden-measurements/releases/la
 async fn download(url: impl reqwest::IntoUrl) -> Result<bytes::Bytes, VerificationError> {
     let response = reqwest::Client::new()
         .get(url)
+        .header("User-Agent", "nearai-inference-sdk")
         .timeout(Duration::from_secs(20))
         .send()
         .await
@@ -391,6 +453,25 @@ async fn fetch_catalog(
     url: Url,
     certificate_identity: String,
 ) -> Result<GoldenCatalog, VerificationError> {
+    let url = if url.as_str() == RELEASE {
+        let meta =
+            download("https://api.github.com/repos/nearai/golden-measurements/releases/latest")
+                .await?;
+        let release: Value = serde_json::from_slice(&meta).map_err(|_| error("unavailable"))?;
+        let tag = release["tag_name"]
+            .as_str()
+            .filter(|t| {
+                !t.is_empty()
+                    && !t.starts_with(['.', '-'])
+                    && t.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            })
+            .ok_or_else(|| error("unavailable"))?;
+        Url::parse(&RELEASE.replace("/latest/download/", &format!("/download/{tag}/")))
+            .map_err(|_| error("unavailable"))?
+    } else {
+        url
+    };
     let mut bundle_url = url.clone();
     bundle_url.set_path(&format!("{}.sigstore.json", url.path()));
     let (raw, signature) =
@@ -516,12 +597,19 @@ impl GoldenCache {
     }
     async fn report(
         &self,
+        decision: &mut Decision,
         g: &GoldenCatalog,
         v: &VerifiedAttestationEvidence,
         config: Option<&str>,
         kind: &str,
     ) -> Result<GoldenMeasurementsReport, VerificationError> {
-        g.check(kind, &v.boot_measurements, &v.deployment, config)?;
+        g.check(
+            decision,
+            kind,
+            v.boot_measurements.as_ref().ok_or_else(|| error("shape"))?,
+            &v.deployment,
+            config,
+        )?;
         let mut result = GoldenMeasurementsReport {
             boot: "verified",
             compose_manager: None,
@@ -538,12 +626,24 @@ impl GoldenCache {
             }
             return Ok(result);
         };
+        let id = v.deployment.runtime_measurements.instance_id.as_deref();
+        if !id.is_some_and(|id| {
+            id.len() == 40
+                && id.bytes().all(|b| b.is_ascii_hexdigit())
+                && manager
+                    .runtime_measurements
+                    .instance_id
+                    .as_deref()
+                    .is_some_and(|other| id.eq_ignore_ascii_case(other))
+        }) {
+            return Err(error("instance_binding"));
+        }
         let mut current = HashMap::new();
         for a in &manager.actions {
             let when: DateTime<Utc> = a.timestamp.parse().map_err(|_| error("invalid_evidence"))?;
             match a.action.as_str() {
                 "compose_manager_started" => {
-                    g.images(a.image.as_deref().unwrap_or_default(), false)?
+                    g.images(decision, a.image.as_deref().unwrap_or_default(), false)?
                 }
                 "compose_up" | "compose_down" => {
                     let path = a.file.as_deref().ok_or_else(|| error("invalid_evidence"))?;
@@ -567,7 +667,7 @@ impl GoldenCache {
                 .snapshot
                 .compose_files
                 .get(hash)
-                .filter(|f| f.path == path && f.window.active(SystemTime::now().into()))
+                .filter(|f| f.path == path && decision.active(&f.window, "compose_file"))
                 .ok_or_else(|| error("compose_file"))?;
             let slot = self
                 .files
@@ -577,7 +677,7 @@ impl GoldenCache {
                 .or_default()
                 .clone();
             let text = slot.get_or_try_init(|| self.compose(hash, file)).await?;
-            g.images(text, true)?;
+            g.images(decision, text, true)?;
             result.compose_files.push(hash.into());
         }
         if result.compose_files.is_empty() {
@@ -596,8 +696,10 @@ impl GoldenCache {
             .gateway
             .as_ref()
             .ok_or_else(|| error("invalid_evidence"))?;
+        let mut decision = Decision::new();
         let gateway = self
             .report(
+                &mut decision,
                 g,
                 &v.evidence,
                 v.report.evidence.vm_config.as_deref(),
@@ -608,6 +710,7 @@ impl GoldenCache {
         for m in &session.models {
             models.push(
                 self.report(
+                    &mut decision,
                     g,
                     &m.evidence,
                     m.report.evidence.vm_config.as_deref(),
@@ -616,6 +719,7 @@ impl GoldenCache {
                 .await?,
             );
         }
+        decision.finish(SystemTime::now().into())?;
         Ok(GoldenMeasurementsResult {
             schema_version: 1,
             digest: g.digest().to_owned(),
@@ -778,10 +882,14 @@ mod tests {
         let catalog = GoldenCatalog::fixture();
         let reference = format!("library/demo@sha256:{}", "ab".repeat(32));
         catalog
-            .images(&format!("docker.io/{reference}"), false)
+            .images(
+                &mut Decision::new(),
+                &format!("docker.io/{reference}"),
+                false,
+            )
             .unwrap();
         assert!(matches!(
-            catalog.images(&reference, false),
+            catalog.images(&mut Decision::new(), &reference, false),
             Err(VerificationError::GoldenMeasurements { reason: "image" })
         ));
         let file = local_compose_entry();
@@ -856,15 +964,39 @@ mod tests {
         }
         };
         golden
-            .check("inference", &boot, &deployment("ab"), config)
+            .check(
+                &mut Decision::new(),
+                "inference",
+                &boot,
+                &deployment("ab"),
+                config,
+            )
             .unwrap();
         assert!(matches!(
-            golden.check("inference", &boot, &deployment("cd"), config),
+            golden.check(
+                &mut Decision::new(),
+                "inference",
+                &boot,
+                &deployment("cd"),
+                config
+            ),
+            Err(VerificationError::GoldenMeasurements { reason: "image" })
+        ));
+        let mut mixed = deployment("ab");
+        mixed.app_compose = serde_json::json!({"docker_compose_file":include_str!("../../test-fixtures/golden-mixed-images.yaml")}).to_string();
+        assert!(matches!(
+            golden.check(&mut Decision::new(), "inference", &boot, &mixed, config),
             Err(VerificationError::GoldenMeasurements { reason: "image" })
         ));
         boot.rt_mr0[0] = 0;
         assert!(matches!(
-            golden.check("inference", &boot, &deployment("ab"), config),
+            golden.check(
+                &mut Decision::new(),
+                "inference",
+                &boot,
+                &deployment("ab"),
+                config
+            ),
             Err(VerificationError::GoldenMeasurements { reason: "shape" })
         ));
     }

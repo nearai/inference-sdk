@@ -39,7 +39,8 @@ def verify_and_replay_rtmr3(
     count = 0
     os_image_hash: str | None = None
     compose_hash: str | None = None
-    app_id = mr_kms = None
+    app_id = mr_kms = instance_id = None
+    boot = True
     for index, entry in enumerate(events):
         if entry.imr != 3:
             continue
@@ -47,7 +48,13 @@ def verify_and_replay_rtmr3(
         path = f'eventLog[{index}]'
         replayed = sha384(replayed + _event_digest(entry, path))
         if entry.event_type == DSTACK_RUNTIME_EVENT_TYPE:
-            if entry.event == 'os-image-hash':
+            if entry.event == 'system-ready':
+                boot = False
+            if not boot:
+                continue
+            if entry.event == 'instance-id':
+                instance_id = entry.event_payload if instance_id is None else ''
+            elif entry.event == 'os-image-hash':
                 os_image_hash = entry.event_payload
             elif entry.event == 'app-id':
                 app_id = entry.event_payload
@@ -70,6 +77,7 @@ def verify_and_replay_rtmr3(
         compose_hash=compose_hash,
         app_id=app_id,
         mr_kms=mr_kms,
+        instance_id=instance_id,
     )
 
 

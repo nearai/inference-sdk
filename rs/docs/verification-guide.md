@@ -300,6 +300,7 @@ The built-in verifiers use these defaults:
 | Service | URL |
 | --- | --- |
 | PCCS base | `https://api.trustedservices.intel.com` |
+| AMD KDS base | `https://kdsintf.amd.com` |
 | NRAS evidence | `https://nras.attestation.nvidia.com/v3/attest/gpu` |
 | NVIDIA signing keys | `https://nras.attestation.nvidia.com/.well-known/jwks.json` |
 
@@ -341,6 +342,16 @@ Pass the same `tdx_quote` verifier as `AttestationVerifiers { tdx_quote: Some(&t
 DCAP builds the SGX and TDX collateral paths beneath the PCCS base URL.
 `NrasGpuEvidenceVerifier` accepts the complete GPU evidence POST URL. Signing
 keys come from NVIDIA; call `with_jwks_url` to use another trusted key source.
+
+### AMD model reports
+
+`dstack_attestation` can contain either Intel TDX or AMD SEV-SNP evidence.
+For AMD, check `snp_launch_measurement` in your deployment policy.
+The SDK leaves the OS image hash unset.
+
+The SDK fetches the revocation list and any missing certificates from AMD KDS.
+Concurrent checks share downloads for the same URL. On HTTP 429, the SDK retries
+once if `Retry-After` fits within the original 15-second timeout.
 
 ## Verify an image's build provenance
 

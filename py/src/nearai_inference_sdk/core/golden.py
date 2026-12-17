@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, TypedDict
 from urllib.parse import urlsplit
 
 import httpx
+from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 from sigstore.models import Bundle
 from sigstore.verify import Verifier
 from sigstore.verify.policy import Identity
@@ -195,6 +197,20 @@ def _check(data, kind, boot_measurements, deployment, vm_config, now):
         raise _error('image') from exc
     if not isinstance(text, str):
         raise _error('image')
+    try:
+        compose = YAML(typ='safe').load(text)
+        for service in compose.get('services', {'main': compose}).values():
+            if 'image' not in service:
+                continue
+            if not re.fullmatch(
+                r'(?:\$\{[a-z_][a-z0-9_]*:?-)?[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}\}?',
+                service['image'],
+                re.IGNORECASE | re.ASCII,
+            ):
+                raise _error('image')
+            _images(service['image'], data, now)
+    except (YAMLError, TypeError, AttributeError) as exc:
+        raise _error('image') from exc
     _images(text, data, now)
 
 
@@ -243,6 +259,19 @@ def _catalog_urls(url: str) -> tuple[str, str]:
 
 
 async def _latest(document_url: str, bundle_url: str, certificate_identity: str):
+    if document_url == _RELEASE:
+        metadata = await _download(
+            'https://api.github.com/repos/nearai/golden-measurements/releases/latest'
+        )
+        try:
+            tag = json.loads(metadata)['tag_name']
+            if not re.fullmatch(r'[a-zA-Z0-9_][-a-zA-Z0-9_.]*', tag):
+                raise ValueError
+        except (ValueError, KeyError, TypeError) as exc:
+            raise _error('unavailable') from exc
+        document_url, bundle_url = _catalog_urls(
+            _RELEASE.replace('/latest/download/', f'/download/{tag}/')
+        )
     raw, bundle = await asyncio.gather(_download(document_url), _download(bundle_url))
     return await asyncio.to_thread(
         GoldenCatalog, raw, bundle, certificate_identity=certificate_identity
@@ -352,15 +381,12 @@ class GoldenCache:
 
     async def _match(self, result, catalog: GoldenCatalog) -> GoldenMeasurementsResult:
         data = catalog._snapshot
+        downloaded = {}
+        reports = []
 
         async def check(report, kind) -> GoldenMeasurementsReport:
             try:
-                catalog.check(
-                    kind,
-                    report.boot_measurements,
-                    report.deployment,
-                    report.report.vm_config,
-                )
+                reports.append((kind, report))
                 manager = report.deployment.compose_manager
                 if manager is None:
                     if (
@@ -370,6 +396,14 @@ class GoldenCache:
                     ):
                         raise _error('missing_manager')
                     return {'boot': 'verified'}
+                instance = report.deployment.runtime_measurements.instance_id
+                other = manager.runtime_measurements.instance_id
+                if (
+                    not instance
+                    or not re.fullmatch('[0-9a-fA-F]{40}', instance)
+                    or instance.lower() != (other or '').lower()
+                ):
+                    raise _error('instance_binding')
                 files = _deployment_files(manager.actions, data, datetime.now(UTC))
                 for digest, entry in files.items():
                     if digest not in self.files:
@@ -385,7 +419,7 @@ class GoldenCache:
                         if self.files.get(digest) is task:
                             self.files.pop(digest, None)
                         raise
-                    _images(text, data, datetime.now(UTC), allow_empty=True)
+                    downloaded[digest] = text
                 return {
                     'boot': 'verified',
                     'compose_manager': 'verified',
@@ -394,12 +428,27 @@ class GoldenCache:
             except (KeyError, TypeError, ValueError, AttributeError) as exc:
                 raise _error('invalid_evidence') from exc
 
+        gateway = await check(result.gateway, 'cloud_api')
+        models = [await check(model, 'inference') for model in result.models]
+        now = datetime.now(UTC)
+        for kind, report in reports:
+            catalog.check(
+                kind,
+                report.boot_measurements,
+                report.deployment,
+                report.report.vm_config,
+            )
+            manager = report.deployment.compose_manager
+            if manager is not None:
+                _deployment_files(manager.actions, data, now)
+        for text in downloaded.values():
+            _images(text, data, now, allow_empty=True)
         return {
             'schema_version': 1,
             'digest': catalog.digest,
             'published_at': data['published_at'],
-            'gateway': await check(result.gateway, 'cloud_api'),
-            'models': [await check(model, 'inference') for model in result.models],
+            'gateway': gateway,
+            'models': models,
         }
 
     async def preflight(self, load, force):

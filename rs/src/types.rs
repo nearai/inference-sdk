@@ -129,6 +129,7 @@ pub struct AttestationEvidence {
 /// Raw model-serving TEE evidence returned through NEAR AI Cloud.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ModelAttestation {
+    pub dstack_attestation: Option<String>,
     pub key_mode: Option<String>,
     pub model_name: Option<String>,
     /// Optional encryption key; authenticated against the signer during verification.
@@ -143,6 +144,35 @@ pub struct ModelAttestation {
     pub nvidia_payload: Option<String>,
 }
 
+impl ModelAttestation {
+    /// Construct an unverified model report from a dstack envelope.
+    pub fn from_dstack(
+        nonce: String,
+        signer: SigningIdentity,
+        app_compose: String,
+        dstack_attestation: String,
+    ) -> Self {
+        Self {
+            evidence: AttestationEvidence {
+                nonce,
+                signer,
+                app_compose,
+                #[cfg(feature = "golden-measurements")]
+                vm_config: None,
+                intel_quote: String::new(),
+                event_log: AttestationEventLog::Entries(vec![]),
+            },
+            dstack_attestation: Some(dstack_attestation),
+            key_mode: None,
+            model_name: None,
+            signing_public_key: None,
+            compose_manager_attestation: None,
+            reported_quote_data: None,
+            nvidia_payload: None,
+        }
+    }
+}
+
 /// Raw NEAR AI Cloud Gateway evidence.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GatewayAttestation {
@@ -155,7 +185,7 @@ pub struct GatewayAttestation {
     pub reported_quote_data: String,
 }
 
-/// Intel TDX status returned by a quote verifier.
+/// CPU TCB status. On AMD, `UpToDate` means the SDK firmware baseline was met.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum TcbStatus {
     #[serde(rename = "UpToDate")]
@@ -219,8 +249,7 @@ pub trait GpuEvidenceVerifier: Send + Sync {
     async fn verify(&self, payload: &str) -> Result<(), VerificationError>;
 }
 
-/// A caller-owned deployment-provenance verifier. It receives measurements
-/// that have already been authenticated by the Intel quote.
+/// A caller-owned deployment verifier that receives authenticated CPU measurements.
 #[async_trait]
 pub trait DeploymentVerifier: Send + Sync {
     async fn verify(&self, deployment: &MeasuredDeployment) -> Result<(), VerificationError>;
@@ -264,13 +293,16 @@ pub struct ModelAttestationVerifiers<'a> {
     pub gpu_evidence: Option<&'a dyn GpuEvidenceVerifier>,
 }
 
-/// Runtime measurements reconstructed from dstack's RTMR3 event log.
+/// Deployment measurements authenticated by Intel TDX or AMD SEV-SNP evidence.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RuntimeMeasurements {
     #[cfg(feature = "golden-measurements")]
     pub app_id: Option<String>,
     #[cfg(feature = "golden-measurements")]
     pub mr_kms: Option<String>,
+    #[cfg(feature = "golden-measurements")]
+    pub instance_id: Option<String>,
+    pub snp_launch_measurement: Option<String>,
     pub os_image_hash: Option<String>,
     pub compose_hash: Option<String>,
 }
@@ -292,7 +324,7 @@ pub enum DeploymentProvenanceStatus {
 /// Measurements and signer identity established by a successful attestation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VerifiedAttestationEvidence {
-    pub boot_measurements: TdxBootMeasurements,
+    pub boot_measurements: Option<TdxBootMeasurements>,
     pub signer: SigningIdentity,
     pub tcb_status: TcbStatus,
     pub advisory_ids: Vec<String>,
