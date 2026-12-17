@@ -1,6 +1,20 @@
 import json
 
-from e2e.helpers import decision_request, selected_models
+from e2e.helpers import chat_model_verification, decision_request, selected_models
+
+from .support.gateway import MODEL, Gateway
+
+
+async def test_gateway_only_chat_preflight(monkeypatch):
+    gateway = Gateway()
+    gateway.metadata.update(providerType='chutes', attestationSupported=False)
+    gateway.install(monkeypatch)
+    async with gateway.client(
+        e2ee=False, model_verification=chat_model_verification('chutes')
+    ) as client:
+        result = await client.verify(MODEL)
+        assert not result.models
+        assert not gateway.model_requests
 
 
 def test_suites_use_their_entries_from_the_shared_catalog(monkeypatch):
@@ -22,5 +36,8 @@ def test_suites_use_their_entries_from_the_shared_catalog(monkeypatch):
 
     assert selected_models('chat', 'near') == ['near/chat']
     assert selected_models('chat', 'external') == ['external/chat']
-    assert decision_request()['model'] == 'typesafe/jev'
+    assert (
+        decision_request(selected_models('systemone', 'external')[0])['model']
+        == 'typesafe/jev'
+    )
     assert selected_models('messages', 'external') == ['anthropic/text']

@@ -182,6 +182,27 @@ Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#manual-verification) · [Evidence and result types](../types.go)
 
+### Verify an attestation with caller-supplied collateral
+
+Pass the report and its matching client binding to `VerifyModelAttestation`
+or `VerifyGatewayAttestation`. Use the nonce from your request and, for TLS-bound
+reports, the peer SPKI fingerprint you observed.
+
+By default, the SDK fetches the collateral it needs. To supply it yourself,
+set `VerificationOptions.Collateral` to a `*ModelCollateral` or `*GatewayCollateral`.
+When you supply collateral, verification fails if a required input is missing
+or incompatible. The SDK will not fetch a replacement.
+Omit `Collateral` when using custom CPU or GPU verifiers.
+
+See the [model attestation example](../../examples/example-go/gateway/verify-model-attestation/main.go).
+
+Use `ParseModelCollateralParams(ctx, report)` to get separate lookup parameters for the model and any Compose Manager. Use `ParseModelCPUCollateralParams(ctx, report)` to skip the manager quote. Both helpers read unverified evidence without making network requests.
+
+- **Intel TDX** — For quotes with an embedded PCK chain, the helper returns the FMSPC and CA type. Keep the original PCS response bodies and issuer-chain headers. If the quote omits the chain, supply the PCK certificate separately.
+- **AMD SEV-SNP** — For model reports, supply `*AMDSNPCollateral`. Always include the CRL. Add the VCEK and signing chain only when the report lacks certificates. Use the raw response bytes from the returned AMD KDS paths.
+- **NVIDIA** — Keep each NRAS request body with its signed verdict because reports can share a nonce. Supply independently trusted public keys. The SDK checks the signature, issuer, validity period, nonce and verdict. Successful verification returns `verified` and satisfies `RequireGPUEvidence: true`.
+- **Compose Manager** — The report already contains the manager’s quote and action log. Use `ComposeManagerAttestation.IntelQuote` to select its TDX collateral. Omitting `ComposeManager` skips this check even when the report includes the evidence. If you require it, check `verified.Deployment.ComposeManager`.
+
 ## Experimental Direct client
 
 Set `ClientOptions.BaseURL` to the model endpoint and call `NewDirectInferenceClient` to get a `*DirectInferenceClient` for direct Chat Completions.

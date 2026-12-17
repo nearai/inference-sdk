@@ -1,3 +1,5 @@
+import * as intel from '../src/utils/intel';
+import { localGpuVerifier } from '../src/utils/nvidia';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Buffer } from 'node:buffer';
@@ -882,6 +884,79 @@ describe('model attestation verification', () => {
       failure: { code: 'provenance.verification_failed' },
     });
   });
+});
+
+test('local GPU verification checks the signed verdict against the caller nonce without HTTP', async () => {
+  const http = jest
+    .spyOn(globalThis, 'fetch')
+    .mockRejectedValue(new Error('unexpected HTTP'));
+  try {
+    const jwks = { keys: NRAS_JWKS.keys.map((key) => ({ ...key, kty: 'EC' })) };
+    const requestPayload = JSON.stringify({ nonce, evidence: 'a' });
+    const collateral = {
+      kind: 'nvidia' as const,
+      requestPayload,
+      attestationJwt: createNrasJwt(nrasClaims()),
+      trustedJwks: jwks,
+    };
+    const verify = localGpuVerifier(collateral);
+    const pcs = { body: new Uint8Array(), headers: {} };
+    const quote = jest
+      .spyOn(intel, 'localQuoteVerifier')
+      .mockReturnValue(async () => createModelQuote());
+    try {
+      const result = await verifyModelAttestation({
+        attestation: createModelAttestation({ nvidiaPayload: requestPayload }),
+        clientBinding: { nonce },
+        collateral: {
+          cpu: {
+            kind: 'intel',
+            collateral: {
+              pckCrl: pcs,
+              tcbInfo: pcs,
+              qeIdentity: pcs,
+              rootCaCrl: pcs.body,
+            },
+          },
+          gpu: collateral,
+        },
+        policy: { gpuEvidence: 'required' },
+      });
+      expect(result.gpuEvidence).toBe('verified');
+    } finally {
+      quote.mockRestore();
+    }
+    await expect(
+      verify(JSON.stringify({ nonce, evidence: 'b' })),
+    ).rejects.toMatchObject({
+      failure: {
+        code: 'input.invalid',
+        details: { field: 'collateral.gpu', reason: 'invalid_collateral' },
+      },
+    });
+    const wrongNonce = JSON.stringify({ nonce: '00'.repeat(32) });
+    await expect(
+      localGpuVerifier({ ...collateral, requestPayload: wrongNonce })(
+        wrongNonce,
+      ),
+    ).rejects.toMatchObject({
+      failure: {
+        code: 'gpu.jwt_verification_failed',
+        details: { reason: 'nonce_mismatch' },
+      },
+    });
+    await expect(
+      localGpuVerifier()(JSON.stringify({ nonce })),
+    ).rejects.toMatchObject({
+      failure: {
+        code: 'input.invalid',
+        details: { field: 'collateral.gpu', reason: 'invalid_collateral' },
+      },
+    });
+    expect(http).not.toHaveBeenCalled();
+  } finally {
+    http.mockRestore();
+  }
 });
 
 function mockNrasOverallResult(result: boolean | string): void {

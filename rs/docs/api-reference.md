@@ -165,6 +165,30 @@ Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#recommended-flow) · [Evidence and result types](../src/types.rs)
 
+For both verification functions, pass `None` for the default policy or
+`Some(policy.as_ref())` for a policy held in an `Arc`.
+
+### Verify an attestation with caller-supplied collateral
+
+Pass the report and its matching client binding to `verify_model_attestation`
+or `verify_gateway_attestation`. Use the nonce from your request and, for TLS-bound
+reports, the peer SPKI fingerprint you observed.
+
+By default, the SDK fetches the collateral it needs. To supply it yourself,
+pass `AttestationOptions { policy: None, collateral: Some(&collateral) }` as the third argument with a `ModelCollateral` or `GatewayCollateral`.
+When you supply collateral, verification fails if a required input is missing
+or incompatible. The SDK will not fetch a replacement.
+Omit `collateral` when using custom CPU or GPU verifiers.
+
+See the [model attestation example](../../examples/example-rs/src/gateway/verify_model_attestation.rs).
+
+Use `parse_model_collateral_params(&report)?` to get separate lookup parameters for the model and any Compose Manager. Use `parse_model_cpu_collateral_params(&report)?` to skip the manager quote. Both helpers read unverified evidence without making network requests.
+
+- **Intel TDX** — For quotes with an embedded PCK chain, the helper returns the FMSPC and CA type. Keep the original PCS response bodies and issuer-chain headers. If the quote omits the chain, supply the PCK certificate separately.
+- **AMD SEV-SNP** — For model reports, supply `AmdSnpCollateral` with `CpuCollateral::Amd`. Always include the CRL. Add the VCEK and signing chain only when the report lacks certificates. Use the raw response bytes from the returned AMD KDS paths.
+- **NVIDIA** — Keep each NRAS request body with its signed verdict because reports can share a nonce. Supply independently trusted public keys. The SDK checks the signature, issuer, validity period, nonce and verdict. Successful verification returns `GpuEvidenceStatus::Verified` and satisfies `GpuEvidenceRequirement::Required`.
+- **Compose Manager** — The report already contains the manager’s quote and action log. Use `compose_manager_attestation.intel_quote` to select its TDX collateral. Omitting `compose_manager` skips this check even when the report includes the evidence. If you require it, check `verified.evidence.deployment.compose_manager`.
+
 ## Experimental Direct client
 
 Pass the model endpoint to `DirectInferenceClient::new` to send Chat Completions directly.

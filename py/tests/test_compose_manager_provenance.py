@@ -31,10 +31,9 @@ from .support.attestation import (
     create_model_attestation,
     create_model_quote,
 )
-from .support.paths import TEST_FIXTURES
+from .support.paths import SHARED_FIXTURES
 
-FIXTURES = TEST_FIXTURES
-FIXTURE = json.loads((FIXTURES / 'compose-manager/deployment.json').read_text())
+FIXTURE = json.loads((SHARED_FIXTURES / 'compose-manager/deployment.json').read_text())
 POLICIES = {
     'nearaidev/compose-manager-launcher': ImageProvenancePolicy(
         repository='nearai/compose-manager', workflow='.github/workflows/build.yml'
@@ -159,14 +158,16 @@ async def test_verifies_recorded_compose_and_real_image_proof_through_deployment
     direct,
     github_api_url,
 ):
-    root = TrustedRoot.from_file(str(FIXTURES / 'provenance/trusted-root.json'))
+    root = TrustedRoot.from_file(str(SHARED_FIXTURES / 'provenance/trusted-root.json'))
     monkeypatch.setattr(Verifier, 'production', lambda: Verifier(trusted_root=root))
     compose_fetch = AsyncMock(
         return_value=FetchResponse(status=200, body=FIXTURE['compose'].encode())
     )
     monkeypatch.setattr(compose_manager_provenance, 'fetch', compose_fetch)
     bundle = json.loads(
-        (FIXTURES / 'provenance/compose-manager-launcher.bundle.json').read_text()
+        (
+            SHARED_FIXTURES / 'provenance/compose-manager-launcher.bundle.json'
+        ).read_text()
     )
     image_fetch = AsyncMock(
         return_value=FetchResponse(

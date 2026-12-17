@@ -32,31 +32,28 @@ use std::{
 };
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+#[derive(serde::Deserialize)]
+struct StreamReceiptCase {
+    name: String,
+    ending: String,
+    error: Option<String>,
+}
+
+fn stream_receipt_cases(endpoint: &str) -> Vec<StreamReceiptCase> {
+    let mut cases: std::collections::HashMap<String, Vec<StreamReceiptCase>> =
+        serde_json::from_str(include_str!("../../test-fixtures/stream-receipts.json")).unwrap();
+    cases.remove(endpoint).unwrap()
+}
+
 #[tokio::test]
 async fn inference_retry_chat_stream_receipt() {
     let start = "data: {\"id\":\"chat-1\",\"choices\":[]}\n\n";
-    for (name, ending, valid) in [
-        (
-            "normal EOF",
-            "data: {\"id\":\"chat-1\",\"choices\":[]}\n\n",
-            true,
-        ),
-        (
-            "DONE with trailing bytes",
-            "data: [DONE]\n\ndata: not-json\n\n",
-            true,
-        ),
-        (
-            "conflicting response ID",
-            "data: {\"id\":\"other\",\"choices\":[]}\n\n",
-            false,
-        ),
-        (
-            "stream error",
-            "event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"failed\"}}\n\n",
-            false,
-        ),
-    ] {
+    for crate::StreamReceiptCase {
+        name,
+        ending,
+        error,
+    } in crate::stream_receipt_cases("chat")
+    {
         let wire = format!("{start}{ending}").into_bytes();
         for e2ee in [false, true] {
             let (server, fixture, mut options) = setup(Fixture {
@@ -77,21 +74,22 @@ async fn inference_retry_chat_stream_receipt() {
                 .await;
             let receipt = client.verify_response("chat-1").await;
             assert_eq!(retry::chat_sends(&server).await, 1);
-            if valid {
+            if let Some(expected) = error.as_deref() {
+                assert_eq!(read.unwrap_err().code(), expected, "{name}");
+                assert_eq!(receipt.unwrap_err().code(), expected, "{name}");
+                assert_eq!(fixture.signatures.load(Ordering::SeqCst), 0);
+            } else {
                 let chunks = read.unwrap();
-                assert_eq!(chunks.len(), if name == "normal EOF" { 2 } else { 1 });
+                assert_eq!(chunks.len(), if !ending.contains("[DONE]") { 2 } else { 1 });
                 assert!(chunks.iter().all(|chunk| chunk["id"] == "chat-1"));
                 assert_eq!(receipt.unwrap().id, "chat-1");
                 assert_eq!(fixture.signatures.load(Ordering::SeqCst), 1);
-            } else {
-                assert_eq!(read.unwrap_err().code(), "api.invalid_response", "{name}");
-                assert_eq!(
-                    receipt.unwrap_err().code(),
-                    "api.completion_not_found",
-                    "{name}"
-                );
-                assert_eq!(fixture.signatures.load(Ordering::SeqCst), 0);
             }
+            assert_eq!(
+                client.verify_response("other").await.unwrap_err().code(),
+                "api.completion_not_found",
+                "{name}"
+            );
         }
     }
 }
@@ -126,6 +124,37 @@ async fn chat_http_errors_keep_completion_resource_and_retryability() {
             ));
         }
     }
+}
+
+#[tokio::test]
+async fn first_encrypted_chat_defaults_to_v4() {
+    let (server, fixture, mut options) =
+        fixture::setup_with_default_version(Fixture::default()).await;
+    Mock::given(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(400))
+        .with_priority(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    options.e2ee = true;
+    let client = InferenceClient::with_options(options).unwrap();
+    let error = client.create_chat_completion(body()).await.unwrap_err();
+    assert!(matches!(
+        error,
+        InferenceError::Api(ApiError::HttpStatus {
+            resource: ApiResource::Completion,
+            status: 400,
+            ..
+        })
+    ));
+    let requests = server.received_requests().await.unwrap();
+    let chat = requests
+        .iter()
+        .find(|r| r.url.path() == "/v1/chat/completions")
+        .unwrap();
+    assert_eq!(chat.headers["x-encryption-version"], "4");
+    assert_eq!(fixture.gateway.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.model.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

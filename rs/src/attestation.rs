@@ -1,6 +1,6 @@
 use crate::bindings::{
-    validate_signing_identity, verify_advertised_report_data,
-    verify_app_compose_mrconfigid_binding, verify_reported_nonce,
+    validate_signing_identity, verify_app_compose_mrconfigid_binding, verify_report_data_claim,
+    verify_reported_nonce,
 };
 use crate::errors::VerificationError;
 use crate::event_log::verify_and_replay_rtmr3;
@@ -27,13 +27,13 @@ pub(crate) async fn verify_dstack_quote<'a>(
     nonce: &str,
     policy: Option<&AttestationPolicy>,
     tdx_quote_verifier: Option<&dyn TdxQuoteVerifier>,
-    advertised_report_data: Option<&str>,
+    reported_quote_data: Option<&str>,
 ) -> Result<VerifiedDstackQuote<'a>, VerificationError> {
     verify_reported_nonce(&attestation.nonce, nonce, "attestation_nonce")?;
     let signer = validate_signing_identity(&attestation.signer)?;
     let quote =
         verify_tdx_quote_policy(&attestation.intel_quote, policy, tdx_quote_verifier).await?;
-    verify_advertised_report_data(advertised_report_data, &quote.report_data)?;
+    verify_report_data_claim(reported_quote_data, &quote.report_data)?;
     Ok(VerifiedDstackQuote {
         attestation,
         quote,

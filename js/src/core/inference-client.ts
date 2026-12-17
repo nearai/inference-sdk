@@ -46,6 +46,7 @@ import {
   VerificationError,
 } from '../utils/errors';
 import {
+  drainSseRecords,
   getSseEvent,
   getSseRecordData,
   takeCompleteSseRecords,
@@ -1496,7 +1497,17 @@ function captureCompletionResponse(
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let pending: Uint8Array = new Uint8Array();
   let terminal: Uint8Array | undefined;
+  let streamError: ApiError | undefined;
   let id: string | undefined;
+  function failStream(
+    controller: TransformStreamDefaultController<Uint8Array>,
+    error: ApiError,
+  ) {
+    streamError = error;
+    rejectBody(error);
+    chunks.length = 0;
+    controller.terminate();
+  }
   function frame(
     chunk: Uint8Array,
     eof: boolean,
@@ -1520,17 +1531,23 @@ function captureCompletionResponse(
         const text = decoder.decode(record, { stream: separator !== '' });
         observed = observeReceiptEvent(protocol, text, separator !== '', id);
       } catch (cause) {
-        // Preserve upstream error events for native SDKs while rejecting their receipt.
-        rejectBody(isApiError(cause) ? cause : invalidCompletionId(cause));
+        return failStream(
+          controller,
+          isApiError(cause) ? cause : invalidCompletionId(cause),
+        );
+      }
+      if (observed.providerError) {
+        // Native SDKs consume the upstream error event, but it cannot produce a receipt.
         controller.enqueue(record);
-        continue;
+        return failStream(controller, invalidCompletionId());
       }
       if (observed.id !== undefined && id === undefined) {
         register(observed.id, responseBody);
         id = observed.id;
       }
       if (observed.terminal) {
-        if (id === undefined) throw invalidCompletionId();
+        if (id === undefined)
+          return failStream(controller, invalidCompletionId());
         terminal = record;
         break;
       }
@@ -1549,8 +1566,9 @@ function captureCompletionResponse(
       chunks.length = 0;
       if (streaming) {
         frame(new Uint8Array(), true, controller);
+        if (streamError) return;
         if (id === undefined || (protocol === 'messages' && !terminal))
-          throw invalidCompletionId();
+          return failStream(controller, invalidCompletionId());
       } else {
         let jsonId: string | undefined;
         try {
@@ -1572,8 +1590,12 @@ function captureCompletionResponse(
       ),
     );
   const headers = new Headers(response.headers);
-  if (streaming) removeTransformedBodyHeaders(headers);
-  return new Response(transform.readable, {
+  let body = transform.readable;
+  if (streaming) {
+    removeTransformedBodyHeaders(headers);
+    body = drainSseRecords(body, () => streamError);
+  }
+  return new Response(body, {
     status: response.status,
     statusText: response.statusText,
     headers,
@@ -1596,22 +1618,22 @@ function observeReceiptEvent(
   record: string,
   complete: boolean,
   previousId: string | undefined,
-): { id?: string; terminal?: boolean } {
+): { id?: string; terminal?: boolean; providerError?: boolean } {
   const eventName = getSseEvent(record);
-  if (eventName === 'error' || (protocol === 'messages' && !complete))
-    throw invalidCompletionId();
+  if (protocol === 'messages' && !complete) throw invalidCompletionId();
   const data = getSseRecordData(record);
-  if (!data) return {};
-  if (data === '[DONE]' && protocol !== 'messages') return { terminal: true };
+  if (!data && eventName !== 'error') return {};
+  if (data === '[DONE]' && eventName !== 'error' && protocol !== 'messages')
+    return { terminal: true };
   const event: Record<string, unknown> = JSON.parse(data);
-  if (
-    !event ||
-    typeof event !== 'object' ||
-    Array.isArray(event) ||
-    event.type === 'error'
-  ) {
+  if (!event || typeof event !== 'object' || Array.isArray(event))
     throw invalidCompletionId();
-  }
+  if (
+    eventName === 'error' ||
+    event.type === 'error' ||
+    (protocol !== 'messages' && 'error' in event)
+  )
+    return { providerError: true };
   if (protocol === 'messages') {
     if (
       typeof event.type !== 'string' ||
@@ -1625,18 +1647,18 @@ function observeReceiptEvent(
     if (previousId !== undefined) throw invalidCompletionId();
     return { id: parseCompletionId(event.message) };
   }
-  if ('error' in event) throw invalidCompletionId();
-  if (!((protocol === 'responses' ? 'response' : 'id') in event)) return {};
-  const id = parseCompletionId(
-    protocol === 'responses' ? event.response : event,
-  );
-  if (previousId !== undefined && id !== previousId)
-    throw invalidCompletionId();
   const terminal =
     protocol === 'responses' &&
     (event.type === 'response.completed' ||
       event.type === 'response.incomplete' ||
       event.type === 'response.failed');
+  if (!terminal && !((protocol === 'responses' ? 'response' : 'id') in event))
+    return {};
+  const id = parseCompletionId(
+    protocol === 'responses' ? event.response : event,
+  );
+  if (previousId !== undefined && id !== previousId)
+    throw invalidCompletionId();
   return { id, terminal };
 }
 

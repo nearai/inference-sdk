@@ -14,6 +14,7 @@ from ..schemas import (
     _NrasResponseSchema,
     _NvidiaJwksSchema,
 )
+from ..types.collateral import GpuCollateral
 from ..types.verification import GpuEvidenceVerifier
 from .common import require_byte_length
 from .consts import NVIDIA_GPU_VERIFIER_API_URL
@@ -97,6 +98,35 @@ async def verify_nvidia_nras(
     raw = _decode_nras_json(response)
     token = _decode_nras_overall_attestation_jwt(raw)
     key_set = await _fetch_nvidia_jwks(jwks_url)
+    _verify_verdict(token, key_set, nonce)
+
+
+def local_gpu_verifier(
+    collateral: GpuCollateral | None,
+) -> GpuEvidenceVerifier:
+    def verify_payload(payload: str) -> None:
+        if (
+            collateral is None
+            or collateral.kind != 'nvidia'
+            or collateral.request_payload != payload
+        ):
+            raise verification_failure(
+                'input.invalid',
+                {'field': 'collateral.gpu', 'reason': 'invalid_collateral'},
+            )
+        try:
+            keys = _NvidiaJwksSchema.model_validate(collateral.trusted_jwks)
+            key_set = jwt.PyJWKSet.from_dict(keys.model_dump())
+        except (jwt.PyJWTError, ValueError, TypeError, KeyError) as error:
+            raise _invalid_nras_response('invalid_jwks', error) from error
+        _verify_verdict(
+            collateral.attestation_jwt, key_set, decode_nvidia_payload_nonce(payload)
+        )
+
+    return verify_payload
+
+
+def _verify_verdict(token: str, key_set: jwt.PyJWKSet, nonce: str) -> None:
     claims = _verify_nras_jwt(token, key_set)
     if bytes.fromhex(claims.eat_nonce) != bytes.fromhex(
         nonce.removeprefix('0x').removeprefix('0X')
