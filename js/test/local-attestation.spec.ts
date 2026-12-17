@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   type CpuCollateral,
+  modelIntelQuote,
+  parseIntelCollateralParams,
   verifyGatewayAttestation,
   verifyModelAttestation,
 } from '../src';
@@ -50,6 +52,23 @@ const cpu: CpuCollateral = {
   },
 };
 afterEach(() => jest.restoreAllMocks());
+
+test('selects the model TDX quote for collateral lookup with or without an envelope', async () => {
+  const report = createModelAttestation({ intelQuote: quote });
+  expect(await modelIntelQuote(report)).toBe(quote);
+  const dstackAttestation = readFileSync(
+    join(__dirname, '../../test-fixtures/tdx-quote.scale'),
+  ).toString('hex');
+  const embedded = await modelIntelQuote({
+    ...report,
+    intelQuote: '',
+    dstackAttestation,
+  });
+  expect(embedded).toBe(quote);
+  expect(parseIntelCollateralParams(embedded)).toEqual(
+    parseIntelCollateralParams(quote),
+  );
+});
 
 test('verifies the signed TDX fixture at issuance and rejects expired collateral without fetching', async () => {
   const http = jest

@@ -2,6 +2,7 @@ import {
   AttestationClient,
   type CpuCollateral,
   type GpuCollateral,
+  modelIntelQuote,
   parseIntelCollateralParams,
   verifyModelAttestation,
 } from '@nearai/inference-sdk/node';
@@ -28,7 +29,7 @@ async function main(): Promise<void> {
 
   for (const attestation of attestations) {
     const [cpu, gpu, composeManager] = await Promise.all([
-      intelCollateral(attestation.intelQuote),
+      intelCollateral(await modelIntelQuote(attestation)),
       attestation.nvidiaPayload === undefined
         ? undefined
         : nvidiaCollateral(attestation.nvidiaPayload),

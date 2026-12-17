@@ -59,6 +59,24 @@ def _evaluate(request: dict) -> dict:
     return result['result']
 
 
+def _prepare(attestation: str | None) -> dict | None:
+    if attestation is None:
+        return None
+    return _evaluate({'op': 'prepare', 'attestation': attestation})
+
+
+def model_intel_quote(model: ModelAttestation) -> str:
+    """Read the unverified TDX quote for Intel collateral lookup."""
+    proof = _prepare(model.dstack_attestation)
+    if proof is None:
+        return model.intel_quote
+    if proof['kind'] != 'tdx':
+        raise verification_failure(
+            'input.invalid', {'field': 'collateral.cpu', 'reason': 'invalid_collateral'}
+        )
+    return proof['quote']
+
+
 async def verify_model_hardware(
     model: ModelAttestation,
     policy: ModelAttestationPolicy | None,
@@ -66,7 +84,9 @@ async def verify_model_hardware(
     *,
     offline: bool = False,
 ):
-    if model.dstack_attestation is None:
+    attestation = model.dstack_attestation
+    proof = _prepare(attestation)
+    if proof is None:
         quote = await verify_tdx_quote(model.intel_quote, policy, verifier)
         deployment = await verify_dstack_deployment(
             VerifiedDstackQuote(attestation=model, quote=quote, signer=model.signer)
@@ -78,8 +98,6 @@ async def verify_model_hardware(
             deployment.runtime_measurements,
         )
 
-    attestation = model.dstack_attestation
-    proof = _evaluate({'op': 'prepare', 'attestation': attestation})
     if proof['kind'] == 'tdx':
         quote = await verify_tdx_quote(proof['quote'], policy, verifier)
         claims = {

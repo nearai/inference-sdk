@@ -9,6 +9,7 @@ from nearai_inference_sdk import (
     IntelPcsResponse,
     IntelTdxCollateral,
     ModelCollateral,
+    model_intel_quote,
     parse_intel_collateral_params,
     verify_model_attestation,
 )
@@ -27,7 +28,7 @@ async def main() -> None:
         for report in fetched.attestations:
             manager = report.compose_manager_attestation
             collateral = ModelCollateral(
-                cpu=await intel_collateral(http, report.intel_quote),
+                cpu=await intel_collateral(http, model_intel_quote(report)),
                 gpu=await nvidia_collateral(http, report.nvidia_payload)
                 if report.nvidia_payload is not None
                 else None,

@@ -1,8 +1,8 @@
 use example_rs::utils::{gateway, model, Result};
 use nearai_inference_sdk::{
-    parse_intel_collateral_params, verify_model_attestation, AttestationClient, AttestationOptions,
-    CpuCollateral, GpuCollateral, IntelCollateralParams, IntelPcsResponse, IntelTdxCollateral,
-    ModelCollateral, SigningAlgo,
+    model_intel_quote, parse_intel_collateral_params, verify_model_attestation, AttestationClient,
+    AttestationOptions, CpuCollateral, GpuCollateral, IntelCollateralParams, IntelPcsResponse,
+    IntelTdxCollateral, ModelCollateral, SigningAlgo,
 };
 use reqwest::{redirect::Policy, Client};
 use serde_json::Value;
@@ -23,7 +23,7 @@ async fn main() -> Result<()> {
         return Err(format!("No attestation returned for {model}").into());
     }
     for report in &fetched.attestations {
-        let cpu = intel_collateral(&http, &report.evidence.intel_quote).await?;
+        let cpu = intel_collateral(&http, &model_intel_quote(report)?).await?;
         let gpu = match &report.nvidia_payload {
             Some(payload) => Some(nvidia_collateral(&http, payload).await?),
             None => None,

@@ -94,13 +94,32 @@ async function evaluate<T>(request: object): Promise<T> {
   }
 }
 
+function prepareModel(attestation: string | undefined) {
+  return attestation === undefined
+    ? undefined
+    : evaluate<Prepared>({ op: 'prepare', attestation });
+}
+
+/** Read the unverified TDX quote for Intel collateral lookup. */
+export async function modelIntelQuote(
+  model: ModelAttestation,
+): Promise<string> {
+  const proof = await prepareModel(model.dstackAttestation);
+  if (!proof) return model.intelQuote;
+  if (proof.kind !== 'tdx')
+    throw inputError({ field: 'collateral.cpu', reason: 'invalid_collateral' });
+  return proof.quote;
+}
+
 export async function verifyModelHardware(
   model: ModelAttestation,
   policy?: ModelAttestationPolicy,
   verifier?: TdxQuoteVerifier,
   offline = false,
 ) {
-  if (model.dstackAttestation === undefined) {
+  const attestation = model.dstackAttestation;
+  const prepared = prepareModel(attestation);
+  if (!prepared) {
     const quote = await verifyTdxQuote({
       intelQuote: model.intelQuote,
       policy,
@@ -118,8 +137,7 @@ export async function verifyModelHardware(
       measurements: deployment.runtimeMeasurements,
     };
   }
-  const attestation = model.dstackAttestation;
-  const proof = await evaluate<Prepared>({ op: 'prepare', attestation });
+  const proof = await prepared;
   let claims: TdxClaims | SnpClaims;
   let tcbStatus: TcbStatus = 'UpToDate';
   let advisoryIds: readonly string[] = [];

@@ -39,7 +39,11 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("no attestation returned for %s", model)
 	}
 	for _, report := range fetched.Attestations {
-		cpu, err := intelCollateral(ctx, client, report.IntelQuote)
+		quote, err := nearai.ModelIntelQuote(ctx, report)
+		if err != nil {
+			return err
+		}
+		cpu, err := intelCollateral(ctx, client, quote)
 		if err != nil {
 			return err
 		}

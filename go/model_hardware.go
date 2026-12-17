@@ -11,21 +11,45 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+type modelProof struct {
+	Kind, Quote string
+	ChainPath   string `json:"chain_path"`
+	CRLPath     string `json:"crl_path"`
+	VCEKPath    string `json:"vcek_path"`
+}
+
+func prepareModel(ctx context.Context, model Attestation) (modelProof, error) {
+	if model.DstackAttestation == "" {
+		return modelProof{Kind: "tdx", Quote: model.IntelQuote}, nil
+	}
+	var proof modelProof
+	req := map[string]any{"op": "prepare", "attestation": model.DstackAttestation}
+	if err := wasm.RunSNPTDX(ctx, req, &proof); err != nil {
+		return modelProof{}, failure("quote.verification_failed", err)
+	}
+	return proof, nil
+}
+
+// ModelIntelQuote reads the unverified TDX quote for Intel collateral lookup.
+func ModelIntelQuote(ctx context.Context, model Attestation) (string, error) {
+	proof, err := prepareModel(ctx, model)
+	if err != nil {
+		return "", err
+	}
+	if proof.Kind != "tdx" {
+		return "", failure("input.invalid", errors.New("expected TDX evidence"))
+	}
+	return proof.Quote, nil
+}
+
 func verifyModelHardware(ctx context.Context, model Attestation, options VerificationOptions) (QuoteVerificationResult, RuntimeMeasurements, error) {
 	var quote QuoteVerificationResult
 	var measurements RuntimeMeasurements
-	req := map[string]any{"op": "prepare", "attestation": model.DstackAttestation}
-	var proof struct {
-		Kind, Quote string
-		ChainPath   string `json:"chain_path"`
-		CRLPath     string `json:"crl_path"`
-		VCEKPath    string `json:"vcek_path"`
-	}
-	if err := wasm.RunSNPTDX(ctx, req, &proof); err != nil {
-		return quote, measurements, failure("quote.verification_failed", err)
+	proof, err := prepareModel(ctx, model)
+	if err != nil {
+		return quote, measurements, err
 	}
 	var claims map[string]string
-	var err error
 	if proof.Kind == "tdx" {
 		quote, err = verifyQuote(ctx, proof.Quote, options)
 		if err != nil {
@@ -63,7 +87,7 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 		if err := group.Wait(); err != nil {
 			return quote, measurements, &Error{Code: "quote.collateral_unavailable", Retryable: true, Cause: err}
 		}
-		req["op"], req["now"] = "verify_snp_report", time.Now().Unix()
+		req := map[string]any{"op": "verify_snp_report", "attestation": model.DstackAttestation, "now": time.Now().Unix()}
 		req["crl"] = crl.value
 		if proof.VCEKPath != "" {
 			req["vcek"], req["chain"] = vcek.value, chain.value

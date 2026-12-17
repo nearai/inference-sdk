@@ -17,6 +17,8 @@ from nearai_inference_sdk import (
     ModelAttestationVerifiers,
     ModelCollateral,
     VerificationError,
+    model_intel_quote,
+    parse_intel_collateral_params,
     verify_gateway_attestation,
     verify_model_attestation,
 )
@@ -25,7 +27,9 @@ from nearai_inference_sdk.utils import intel
 from .support.attestation import (
     MODEL_CLIENT_BINDING,
     NONCE,
+    TLS_FINGERPRINT,
     create_gateway_attestation,
+    create_gateway_tls_quote,
     create_model_attestation,
     create_model_quote,
 )
@@ -76,6 +80,20 @@ def cpu_collateral(space: str = '%20') -> CpuCollateral:
     )
 
 
+def test_model_intel_quote_for_collateral():
+    quote = (FIXTURES / 'tdx_quote').read_bytes().hex()
+    report = create_model_attestation(intel_quote=quote)
+    assert model_intel_quote(report) == quote
+    envelope = (
+        (FIXTURES.parents[3] / 'test-fixtures/tdx-quote.scale').read_bytes().hex()
+    )
+    embedded = replace(report, intel_quote='', dstack_attestation=envelope)
+    assert model_intel_quote(embedded) == quote
+    assert parse_intel_collateral_params(
+        model_intel_quote(embedded)
+    ) == parse_intel_collateral_params(quote)
+
+
 @pytest.mark.parametrize('space', ['%20', '+'])
 def test_local_quote_verifies_signature_and_expiry(monkeypatch, space):
     verify = intel.local_quote_verifier(cpu_collateral(space))
@@ -85,6 +103,47 @@ def test_local_quote_verifies_signature_and_expiry(monkeypatch, space):
     monkeypatch.setattr(intel, '_unix_time', lambda: 1798761600)
     with pytest.raises(VerificationError, match='quote.verification_failed'):
         verify(quote_hex)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('gateway', [False, True])
+async def test_falsy_verifiers_with_collateral(monkeypatch, gateway):
+    class FalsyVerifiers(ModelAttestationVerifiers):
+        def __bool__(self):
+            return False
+
+    def reject(_deployment):
+        raise ValueError('deployment rejected')
+
+    cpu = cpu_collateral()
+    quote = (FIXTURES / 'tdx_quote').read_bytes().hex()
+    if gateway:
+        verify = verify_gateway_attestation
+        report = create_gateway_attestation(intel_quote=quote)
+        binding = GatewayClientBinding(nonce=NONCE, spki_fingerprint=TLS_FINGERPRINT)
+        collateral = GatewayCollateral(cpu=cpu)
+        result = create_gateway_tls_quote()
+    else:
+        verify = verify_model_attestation
+        report = create_model_attestation(intel_quote=quote)
+        binding = MODEL_CLIENT_BINDING
+        collateral = ModelCollateral(cpu=cpu)
+        result = create_model_quote()
+    monkeypatch.setattr(intel, '_verify_with_collateral', lambda *_: result)
+    with pytest.raises(VerificationError, match='provenance.verification_failed'):
+        await verify(
+            report,
+            binding,
+            collateral=collateral,
+            verifiers=FalsyVerifiers(deployment=reject),
+        )
+    with pytest.raises(VerificationError, match='input.invalid'):
+        await verify(
+            report,
+            binding,
+            collateral=collateral,
+            verifiers=FalsyVerifiers(tdx_quote=intel.local_quote_verifier(cpu)),
+        )
 
 
 @pytest.mark.asyncio

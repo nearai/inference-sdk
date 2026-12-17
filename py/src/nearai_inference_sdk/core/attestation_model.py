@@ -59,7 +59,7 @@ async def verify_model_attestation(
     """Verify model evidence using supplied collateral or the default providers."""
     if collateral is not None:
         if collateral.cpu is None or (
-            verifiers
+            verifiers is not None
             and (verifiers.tdx_quote is not None or verifiers.gpu_evidence is not None)
         ):
             raise verification_failure(
@@ -79,7 +79,7 @@ async def verify_model_attestation(
         verifiers = ModelAttestationVerifiers(
             tdx_quote=local_quote_verifier(collateral.cpu),
             gpu_evidence=local_gpu_verifier(collateral.gpu),
-            deployment=verifiers.deployment if verifiers else None,
+            deployment=verifiers.deployment if verifiers is not None else None,
         )
     evidence, gpu_evidence = await gather_cancel_on_error(
         verify_model_cpu_attestation(

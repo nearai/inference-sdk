@@ -148,7 +148,7 @@ Omit `collateral` when using custom CPU or GPU verifiers.
 
 See the [model attestation example](../../examples/example-py/gateway/verify_model_attestation.py).
 
-- **Intel TDX** — Keep the original PCS response bodies and issuer-chain headers. For quotes with a PCK chain, `parse_intel_collateral_params` gives you the FMSPC and CA type. For other quotes, supply the PCK certificate.
+- **Intel TDX** — Use `model_intel_quote(report)` to read the unverified quote, including when it is embedded in a dstack envelope. Keep the original PCS response bodies and issuer-chain headers. For quotes with a PCK chain, `parse_intel_collateral_params` gives you the FMSPC and CA type. For other quotes, supply the PCK certificate.
 - **NVIDIA** — Pair the exact request body with the overall NRAS JWT and independently trusted NVIDIA keys. `nonce_only` means the signed verdict authenticates only the nonce.
 - **Compose Manager** — Supply its CPU collateral in `compose_manager` to verify its report. Otherwise the SDK skips that check.
 

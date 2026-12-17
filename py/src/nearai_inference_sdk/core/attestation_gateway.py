@@ -33,13 +33,15 @@ async def verify_gateway_attestation(
     """Verify Gateway evidence and its quote-bound TLS identity when present."""
 
     if collateral is not None:
-        if collateral.cpu is None or (verifiers and verifiers.tdx_quote is not None):
+        if collateral.cpu is None or (
+            verifiers is not None and verifiers.tdx_quote is not None
+        ):
             raise verification_failure(
                 'input.invalid', {'field': 'collateral', 'reason': 'invalid_collateral'}
             )
         verifiers = AttestationVerifiers(
             tdx_quote=local_quote_verifier(collateral.cpu),
-            deployment=verifiers.deployment if verifiers else None,
+            deployment=verifiers.deployment if verifiers is not None else None,
         )
     verified_quote = await verify_dstack_quote(
         attestation=attestation,

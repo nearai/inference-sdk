@@ -6,6 +6,7 @@ export {
   NO_ALIASING_HEADER,
   supportsNearModelAttestation,
 } from './core/cloud-api';
+export { modelIntelQuote } from './core/model-hardware';
 export { InferenceClient } from './core/inference-client';
 export {
   DirectInferenceClient,

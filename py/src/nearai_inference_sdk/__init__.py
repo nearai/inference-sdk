@@ -31,6 +31,7 @@ from .core.direct_inference_client import (
 )
 from .core.e2ee_request import prepare_e2ee_chat_request, prepare_e2ee_v4_request
 from .core.inference_client import InferenceClient
+from .core.model_hardware import model_intel_quote
 from .core.ohttp import create_ohttp_client
 from .core.ohttp_attestation import verify_ohttp_key_config
 from .core.pinned_tls import create_pinned_tls_client
@@ -260,6 +261,7 @@ __all__ = [
     'find_model_attestation_for_signature',
     'find_model_attestations_for_signature',
     'get_sdk_error',
+    'model_intel_quote',
     'openai',
     'parse_intel_collateral_params',
     'prepare_e2ee_chat_request',

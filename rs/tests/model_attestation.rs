@@ -13,6 +13,22 @@ use support::{
     APP_COMPOSE, NONCE,
 };
 
+#[test]
+fn model_intel_quote_for_collateral() {
+    use nearai_inference_sdk::{model_intel_quote, parse_intel_collateral_params};
+    let mut report = model_attestation(None);
+    let quote = hex::encode(include_bytes!("../../go/internal/dcap/testdata/tdx_quote"));
+    report.evidence.intel_quote = quote.clone();
+    assert_eq!(model_intel_quote(&report).unwrap(), quote);
+    report.evidence.intel_quote.clear();
+    report.dstack_attestation = Some(hex::encode(include_bytes!(
+        "../../test-fixtures/tdx-quote.scale"
+    )));
+    let embedded = model_intel_quote(&report).unwrap();
+    assert_eq!(embedded, quote);
+    parse_intel_collateral_params(&embedded).unwrap();
+}
+
 fn client_binding() -> ModelClientBinding {
     ModelClientBinding {
         key_mode: None,

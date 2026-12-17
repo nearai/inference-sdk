@@ -12,6 +12,29 @@ pub(crate) struct ModelHardware {
     pub advisory_ids: Vec<String>,
 }
 
+fn prepare_model(
+    model: &crate::ModelAttestation,
+) -> Result<Option<(Evidence, Prepared)>, VerificationError> {
+    let Some(encoded) = &model.dstack_attestation else {
+        return Ok(None);
+    };
+    let proof = Evidence::decode(encoded).map_err(invalid_evidence)?;
+    let prepared = proof.prepare().map_err(invalid_evidence)?;
+    Ok(Some((proof, prepared)))
+}
+
+/// Read the unverified TDX quote for Intel collateral lookup.
+pub fn model_intel_quote(model: &crate::ModelAttestation) -> Result<String, VerificationError> {
+    match prepare_model(model)? {
+        None => Ok(model.evidence.intel_quote.clone()),
+        Some((_, Prepared::Tdx { quote })) => Ok(quote),
+        Some((_, Prepared::SevSnp(_))) => Err(crate::local_model::invalid(
+            "collateral.cpu",
+            "invalid_collateral",
+        )),
+    }
+}
+
 pub(crate) async fn verify_model_hardware(
     model: &crate::ModelAttestation,
     policy: Option<&AttestationPolicy>,
@@ -19,7 +42,7 @@ pub(crate) async fn verify_model_hardware(
     offline: bool,
 ) -> Result<ModelHardware, VerificationError> {
     let app_compose = &model.evidence.app_compose;
-    let Some(encoded) = &model.dstack_attestation else {
+    let Some((proof, prepared)) = prepare_model(model)? else {
         let quote = verify_tdx_quote_policy(&model.evidence.intel_quote, policy, verifier).await?;
         let verified = crate::attestation::VerifiedDstackQuote {
             attestation: &model.evidence,
@@ -35,8 +58,7 @@ pub(crate) async fn verify_model_hardware(
             measurements,
         });
     };
-    let proof = Evidence::decode(encoded).map_err(invalid_evidence)?;
-    let (claims, tcb_status, advisory_ids) = match proof.prepare().map_err(invalid_evidence)? {
+    let (claims, tcb_status, advisory_ids) = match prepared {
         Prepared::Tdx { quote } => {
             let verified = verify_tdx_quote_policy(&quote, policy, verifier).await?;
             (

@@ -57,6 +57,27 @@ func localIntelCollateral(t *testing.T, escape func(string) string) IntelTDXColl
 	return collateral
 }
 
+func TestModelIntelQuoteForCollateral(t *testing.T) {
+	raw, err := os.ReadFile("internal/dcap/testdata/tdx_quote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := os.ReadFile("../test-fixtures/tdx-quote.scale")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := hex.EncodeToString(raw)
+	for _, report := range []Attestation{{IntelQuote: want}, {DstackAttestation: hex.EncodeToString(envelope)}} {
+		quote, err := ModelIntelQuote(t.Context(), report)
+		if err != nil || quote != want {
+			t.Fatalf("wrong TDX quote: %v", err)
+		}
+		if _, err := ParseIntelCollateralParams(quote); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestLocalIntelCollateralVerifiesSignedQuote(t *testing.T) {
 	quote, err := os.ReadFile("internal/dcap/testdata/tdx_quote")
 	if err != nil {
