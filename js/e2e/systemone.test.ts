@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { InferenceClient as GenericInferenceClient } from '../dist/index.js';
 import {
   InferenceClient,
   type SystemOneDecision,
@@ -26,12 +27,20 @@ const questions = {
   },
 } satisfies SystemOneParams['questions'];
 
-for (const { id: model } of selectedModels('systemone')) {
-  for (const signingAlgo of cases.systemone) {
-    test(`systemone/${signingAlgo}/${model}`, {
+const models = selectedModels('systemone');
+for (const { id: model } of models) {
+  const entries = cases.systemone.map((signingAlgo) => ({
+    signingAlgo,
+    generic: false,
+  }));
+  if (model === models[0]?.id)
+    entries.push({ signingAlgo: 'ed25519', generic: true });
+  for (const { signingAlgo, generic } of entries) {
+    test(`systemone/${generic ? 'generic' : signingAlgo}/${model}`, {
       timeout: 180_000,
     }, async () => {
-      const client = new InferenceClient({
+      const Client = generic ? GenericInferenceClient : InferenceClient;
+      const client = new Client({
         maxRetries: 2,
         apiKey: API_KEY,
         baseUrl: BASE_URL,
@@ -55,7 +64,10 @@ for (const { id: model } of selectedModels('systemone')) {
       assert.equal(verified.id, result.decisionId);
       assert.equal(verified.signatureKind, 'gateway');
       assert.equal(verified.signature.signer.signingAlgo, signingAlgo);
-      assert.equal(verified.attestation.tlsBinding.kind, 'attested');
+      assert.equal(
+        verified.attestation.tlsBinding.kind,
+        generic ? 'none' : 'attested',
+      );
       assertAnswers(result);
     });
   }
@@ -64,6 +76,9 @@ for (const { id: model } of selectedModels('systemone')) {
 function assertAnswers(response: SystemOneDecision<typeof questions>): void {
   // The provider may return a dated revision instead of the catalog alias.
   assert.ok(response.model);
+  assert.ok(
+    response.usage.input_tokens === null || response.usage.input_tokens >= 0,
+  );
   assert.equal(response.answers.billing?.type, 'noul');
   assert.equal(response.answers.team?.type, 'choice');
   assert.equal(response.answers.urgency?.type, 'score');

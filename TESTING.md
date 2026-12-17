@@ -14,3 +14,15 @@ For billable requests, follow the [live E2E guide](e2e/README.md).
 | Inference retries | [tests](js/test/inference-retry.spec.ts) | [tests](py/tests/test_inference_retry.py) | [tests](go/inference_retry_test.go) | [tests](rs/tests/inference/retry.rs) |
 
 [Shared fixtures](test-fixtures/)
+
+## Live coverage
+
+All four SDKs run the [shared cases](e2e/live-cases.json). Plaintext Chat calls
+`verify` first. Encrypted Chat lets the first request trigger verification.
+Repeated lookups check that signatures, evidence and verification timestamps
+stay stable. The offline suites cover Direct Chat, malformed streams and exact
+request counts.
+
+JavaScript also runs the browser-compatible entry in Node for E2EE v3 and v4
+Chat (JSON and SSE) and System One. It expects `tlsBinding.kind` to be `none`.
+These tests do not exercise browser networking or CORS.

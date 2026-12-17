@@ -1223,6 +1223,11 @@ class _CapturedResponseStream(httpx.AsyncByteStream):
                 # Preserve the native SDK error while rejecting the receipt.
                 self._fail(_invalid_completion_id())
                 return False
+            terminal = self._responses and kind in (
+                'response.completed',
+                'response.incomplete',
+                'response.failed',
+            )
             if self._messages:
                 if (
                     not isinstance(kind, str)
@@ -1240,9 +1245,12 @@ class _CapturedResponseStream(httpx.AsyncByteStream):
                     raise ValueError
                 value = event.get('message')
             else:
-                if ('response' if self._responses else 'id') not in event:
+                if (
+                    not terminal
+                    and ('response' if self._responses else 'id') not in event
+                ):
                     return False
-                value = event['response'] if self._responses else event
+                value = event.get('response') if self._responses else event
             current_id = CompletionResponseIdSchema.model_validate(value).id
             if self._id is not None and current_id != self._id:
                 raise ValueError
@@ -1251,11 +1259,7 @@ class _CapturedResponseStream(httpx.AsyncByteStream):
         if self._id is None:
             self._register(current_id)
             self._id = current_id
-        return self._responses and kind in (
-            'response.completed',
-            'response.incomplete',
-            'response.failed',
-        )
+        return terminal
 
     def _fail(self, cause: BaseException) -> None:
         if not self._response_body.done():

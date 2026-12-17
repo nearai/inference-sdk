@@ -262,14 +262,14 @@ func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool, ve
 				t.Fatal(err)
 			}
 			defer client.Close()
-			verified, err := client.Verify(ctx, m.ID)
-			if err != nil {
-				t.Fatal(err)
+			// Let the first encrypted request establish its own session.
+			var verified nearai.AttestationVerificationResult
+			if !e2ee {
+				verified, err = client.Verify(ctx, m.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
-			if verified.Gateway == nil || verified.Gateway.SPKIFingerprint == "" {
-				t.Fatal("missing attested Gateway TLS binding")
-			}
-			assertEvidence(t, m, verified.Models)
 			for _, stream := range []bool{false, true} {
 				if stream && m.Provider == "chutes" {
 					continue
@@ -278,6 +278,26 @@ func integrated(t *testing.T, e2ee bool, algo nearai.SigningAlgo, ohttp bool, ve
 				var receipt nearai.VerifiedCompletionResult
 				if err = retry(ctx, func() error { var e error; receipt, e = client.VerifyResponse(ctx, id); return e }); err != nil {
 					t.Fatal(err)
+				}
+				if !stream {
+					if e2ee {
+						verified, err = client.Verify(ctx, m.ID)
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					if verified.Gateway == nil || verified.Gateway.SPKIFingerprint == "" {
+						t.Fatal("missing attested Gateway TLS binding")
+					}
+					assertEvidence(t, m, verified.Models)
+					again, err := client.Verify(ctx, m.ID)
+					if err != nil || !again.VerifiedAt.Equal(verified.VerifiedAt) || !reflect.DeepEqual(again.Models, verified.Models) || !reflect.DeepEqual(again.Gateway, verified.Gateway) {
+						t.Fatalf("cached attestation changed: %v", err)
+					}
+				}
+				cached, err := client.VerifyResponse(ctx, id)
+				if err != nil || !reflect.DeepEqual(cached, receipt) {
+					t.Fatalf("cached receipt changed: %v", err)
 				}
 				if receipt.ID != id || receipt.Signature.Signer.SigningAlgo != algo {
 					t.Fatal("wrong receipt ID or algorithm")

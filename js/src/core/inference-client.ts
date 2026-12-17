@@ -45,6 +45,7 @@ import {
   VerificationError,
 } from '../utils/errors';
 import {
+  drainSseRecords,
   getSseEvent,
   getSseRecordData,
   takeCompleteSseRecords,
@@ -1541,21 +1542,7 @@ function captureCompletionResponse(
   let body = transform.readable;
   if (streaming) {
     removeTransformedBodyHeaders(headers);
-    // Throwing inside the transform discards queued records. Surface the error
-    // on the first read after the last valid record instead.
-    const reader = body.getReader();
-    body = new ReadableStream<Uint8Array>(
-      {
-        async pull(controller) {
-          const { value, done } = await reader.read();
-          if (!done) controller.enqueue(value);
-          else if (streamError) controller.error(streamError);
-          else controller.close();
-        },
-        cancel: (reason) => reader.cancel(reason),
-      },
-      { highWaterMark: 0 },
-    );
+    body = drainSseRecords(body, () => streamError);
   }
   return new Response(body, {
     status: response.status,
@@ -1609,17 +1596,18 @@ function observeReceiptEvent(
     if (previousId !== undefined) throw invalidCompletionId();
     return { id: parseCompletionId(event.message) };
   }
-  if (!((protocol === 'responses' ? 'response' : 'id') in event)) return {};
-  const id = parseCompletionId(
-    protocol === 'responses' ? event.response : event,
-  );
-  if (previousId !== undefined && id !== previousId)
-    throw invalidCompletionId();
   const terminal =
     protocol === 'responses' &&
     (event.type === 'response.completed' ||
       event.type === 'response.incomplete' ||
       event.type === 'response.failed');
+  if (!terminal && !((protocol === 'responses' ? 'response' : 'id') in event))
+    return {};
+  const id = parseCompletionId(
+    protocol === 'responses' ? event.response : event,
+  );
+  if (previousId !== undefined && id !== previousId)
+    throw invalidCompletionId();
   return { id, terminal };
 }
 

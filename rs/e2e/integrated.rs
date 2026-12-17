@@ -27,22 +27,12 @@ pub(super) async fn verify_chat(
         ..Default::default()
     })?;
 
-    let verified = client.verify(&model.id).await?;
-    assert!(matches!(
-        verified.gateway.tls_binding,
-        GatewayTlsBinding::Attested { .. }
-    ));
-    if model.provider == "near" {
-        assert!(!verified.models.is_empty(), "Expected NEAR model evidence");
-        for report in &verified.models {
-            assert_eq!(report.gpu_evidence, GpuEvidenceStatus::Verified);
-        }
+    // Let the first encrypted request establish its own session.
+    let mut preflight = if e2ee {
+        None
     } else {
-        assert!(
-            verified.models.is_empty(),
-            "Expected Gateway-only verification"
-        );
-    }
+        Some(client.verify(&model.id).await?)
+    };
 
     for stream in [false, true] {
         if model.provider == "chutes" && stream {
@@ -67,6 +57,35 @@ pub(super) async fn verify_chat(
         };
         let receipt = verify_receipt_with_retry(&client, &id).await?;
 
+        if preflight.is_none() {
+            preflight = Some(client.verify(&model.id).await?);
+        }
+        let verified = preflight.as_ref().unwrap();
+        if !stream {
+            assert!(matches!(
+                verified.gateway.tls_binding,
+                GatewayTlsBinding::Attested { .. }
+            ));
+            if model.provider == "near" {
+                assert!(!verified.models.is_empty(), "Expected NEAR model evidence");
+                for report in &verified.models {
+                    assert_eq!(report.gpu_evidence, GpuEvidenceStatus::Verified);
+                }
+            } else {
+                assert!(
+                    verified.models.is_empty(),
+                    "Expected Gateway-only verification"
+                );
+            }
+
+            let again = client.verify(&model.id).await?;
+            assert_eq!(again.verified_at, verified.verified_at);
+            assert_eq!(again.gateway, verified.gateway);
+            assert_eq!(again.models, verified.models);
+        }
+        let cached = client.verify_response(&id).await?;
+        assert_eq!(cached.signature, receipt.signature);
+        assert_eq!(cached.attestations, receipt.attestations);
         assert_eq!(receipt.id, id);
         assert_eq!(receipt.signature.signer.signing_algo, signing_algo);
         if e2ee_version == E2eeVersion::V4

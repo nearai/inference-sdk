@@ -154,15 +154,17 @@ impl OpenAiSseStream {
             body
         } else {
             // Output item IDs are unrelated to the Responses receipt.
-            let Some(response) = body.get("response") else {
-                return Ok(());
-            };
-            if matches!(
+            self.done = matches!(
                 body["type"].as_str(),
                 Some("response.completed" | "response.incomplete" | "response.failed")
-            ) {
-                self.done = true;
-            }
+            );
+            let Some(response) = body.get("response") else {
+                return if self.done {
+                    Err(invalid_response().into())
+                } else {
+                    Ok(())
+                };
+            };
             response
         };
         let id = receipt["id"]

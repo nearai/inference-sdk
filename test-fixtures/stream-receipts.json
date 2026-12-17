@@ -38,6 +38,21 @@
       "error": null
     },
     {
+      "name": "completed_without_response",
+      "ending": "event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n",
+      "error": "api.invalid_response"
+    },
+    {
+      "name": "incomplete_without_response",
+      "ending": "event: response.incomplete\ndata: {\"type\":\"response.incomplete\"}\n\n",
+      "error": "api.invalid_response"
+    },
+    {
+      "name": "failed_without_response",
+      "ending": "event: response.failed\ndata: {\"type\":\"response.failed\"}\n\n",
+      "error": "api.invalid_response"
+    },
+    {
       "name": "completed_without_done",
       "ending": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\",\"status\":\"completed\"}}\n\n",
       "error": null

@@ -45,14 +45,22 @@ async def test_chat(mode, model, provider):
             model_verification=chat_model_verification(provider),
         ) as client,
     ):
-        preflight = await client.verify(model)
-        assert preflight.gateway.tls_binding.kind == 'attested'
-        assert bool(preflight.models) == (provider == 'near')
-        assert all(report.gpu_evidence == 'verified' for report in preflight.models)
+        # Let the first encrypted request establish its own session.
+        preflight = None if mode['e2ee'] else await client.verify(model)
         for stream in (False,) if provider == 'chutes' else (False, True):
             receipt = await verify_client_chat(
-                client, model, mode['signing_algo'], stream, preflight=preflight
+                client, model, mode['signing_algo'], stream
             )
+            if preflight is None:
+                preflight = await client.verify(model)
+            if not stream:
+                assert preflight.gateway.tls_binding.kind == 'attested'
+                assert bool(preflight.models) == (provider == 'near')
+                assert all(
+                    report.gpu_evidence == 'verified' for report in preflight.models
+                )
+                assert await client.verify(model) == preflight
+            assert_receipt_evidence(receipt, preflight)
             if provider != 'near':
                 assert receipt.signature_kind == 'gateway'
             elif mode['version'] == 4 or (
@@ -69,8 +77,6 @@ async def verify_client_chat(
     model: str,
     signing_algo: SigningAlgo,
     stream: bool,
-    *,
-    preflight: AttestationVerificationResult,
 ) -> VerifiedCompletionResult:
     response = await inference_client.chat.completions.create(
         model=model,
@@ -109,11 +115,18 @@ async def verify_client_chat(
     )
     assert verified.id == completion_id
     assert verified.signature.signer.signing_algo == signing_algo
+    assert await inference_client.verify_response(completion_id) == verified
+    return verified
+
+
+def assert_receipt_evidence(
+    verified: VerifiedCompletionResult, preflight: AttestationVerificationResult
+) -> None:
     if verified.signature_kind == 'provider_tee':
         selected = next(
             report
             for report in preflight.models
-            if report.signer.signing_algo == signing_algo
+            if report.signer.signing_algo == verified.signature.signer.signing_algo
             and report.signing_public_key is not None
         )
         expected = tuple(
@@ -126,4 +139,3 @@ async def verify_client_chat(
     else:
         assert verified.attestation is preflight.gateway
         assert not hasattr(verified, 'attestations')
-    return verified

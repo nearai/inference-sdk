@@ -52,6 +52,7 @@ async def test_systemone(
         assert verified.attestation.tls_binding.kind == 'attested'
         # The provider may return a dated revision instead of the catalog alias.
         assert result.model
+        assert result.usage.input_tokens is None or result.usage.input_tokens >= 0
         answers = result.answers
         assert answers['billing'].type == 'noul'
         assert answers['team'].type == 'choice'

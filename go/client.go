@@ -723,13 +723,13 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 			if responses {
 				// Output item IDs are not response IDs. Lifecycle events carry
 				// the receipt ID inside their response object.
-				response, exists := obj["response"]
-				if !exists {
-					return nil
-				}
 				switch obj["type"] {
 				case "response.completed", "response.incomplete", "response.failed":
 					terminalEventSeen = true
+				}
+				response, exists := obj["response"]
+				if !exists && !terminalEventSeen {
+					return nil
 				}
 				obj, _ = response.(map[string]any)
 			} else if _, exists := obj["id"]; !exists {

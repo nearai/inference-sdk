@@ -320,25 +320,29 @@ describe('inference client', () => {
 
   const heartbeat = ': keep-alive\n\n';
   const malformed = 'data: not-json\n\n';
-  test.each([
-    {
-      name: 'provider error',
-      parts: [heartbeat + firstChatChunk + providerErrorFrame],
-      provider: true,
-    },
-    {
-      name: 'malformed JSON in one chunk',
-      parts: [heartbeat + firstChatChunk + malformed],
-      provider: false,
-    },
-    {
-      name: 'malformed JSON in separate chunks',
-      parts: [heartbeat, firstChatChunk, malformed],
-      provider: false,
-    },
-  ])(
-    'Chat drains valid records and cancels the source on $name',
-    async ({ parts, provider }) => {
+  test.each(
+    [false, true].flatMap((e2ee) =>
+      [
+        {
+          name: 'provider error',
+          parts: [heartbeat + firstChatChunk + providerErrorFrame],
+          provider: true,
+        },
+        {
+          name: 'malformed JSON in one chunk',
+          parts: [heartbeat + firstChatChunk + malformed],
+          provider: false,
+        },
+        {
+          name: 'malformed JSON in separate chunks',
+          parts: [heartbeat, firstChatChunk, malformed],
+          provider: false,
+        },
+      ].map((c) => ({ ...c, e2ee })),
+    ),
+  )(
+    'Chat drains valid records and cancels the source on $name (E2EE=$e2ee)',
+    async ({ parts, provider, e2ee }) => {
       const wire = Buffer.from(parts.join(''));
       const cancelled = jest.fn();
       const body = new ReadableStream<Uint8Array>({
@@ -350,7 +354,8 @@ describe('inference client', () => {
       const fixture = signedChatResponse(wire, 'text/event-stream', body);
       const client = new InferenceClient({
         ...inferenceClientOptions(fixture.gateway),
-        e2ee: false,
+        e2ee,
+        e2eeVersion: 3,
         maxRetries: 1,
       });
       const response = await client.fetch(
