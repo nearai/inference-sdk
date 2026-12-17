@@ -293,8 +293,9 @@ For AMD, check `snpLaunchMeasurement` in your deployment policy.
 The SDK leaves the OS image hash unset.
 
 The SDK fetches the revocation list and any missing certificates from AMD KDS.
-Concurrent checks share downloads for the same URL. On HTTP 429, the SDK retries
-once if `Retry-After` fits within the original 15-second timeout.
+Checks for the same URL share one download and reuse the result for up to 30 seconds.
+The SDK verifies each report separately. On HTTP 429, it retries once if
+`Retry-After` fits within the original 15-second timeout.
 
 ## E2EE scope and response handling
 

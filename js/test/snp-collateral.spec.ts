@@ -14,8 +14,9 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-test('overlapping KDS downloads share the retry and release the result', async () => {
+test('overlapping KDS downloads share a retry and cache the result for 30 seconds', async () => {
   jest.useFakeTimers();
+  const path = '/vcek/v1/Turin/chip?fmcSPL=2';
   const get = jest
     .spyOn(globalThis, 'fetch')
     .mockResolvedValueOnce(throttled('10'))
@@ -27,6 +28,10 @@ test('overlapping KDS downloads share the retry and release the result', async (
   await jest.advanceTimersByTimeAsync(1);
   await expect(results).resolves.toEqual(['6f6b', '6f6b', '6f6b']);
   expect(get).toHaveBeenCalledTimes(2);
+  await jest.advanceTimersByTimeAsync(29999);
+  await expect(kds.fetchSnpCollateral(path)).resolves.toBe('6f6b');
+  expect(get).toHaveBeenCalledTimes(2);
+  await jest.advanceTimersByTimeAsync(1);
   await expect(kds.fetchSnpCollateral(path)).resolves.toBe('6e6577');
   expect(get).toHaveBeenCalledTimes(3);
 });
@@ -42,7 +47,8 @@ test.each([
   await expect(kds.fetchSnpCollateral(path)).rejects.toMatchObject({
     failure: { code: 'quote.collateral_unavailable', retryable: true },
   });
-  expect(get).toHaveBeenCalledTimes(count);
+  await expect(kds.fetchSnpCollateral(path)).rejects.toBeDefined();
+  expect(get).toHaveBeenCalledTimes(count * 2);
 });
 
 test('reports sharing KDS downloads still authenticate each signature', async () => {
@@ -87,5 +93,10 @@ test('reports sharing KDS downloads still authenticate each signature', async ()
       }),
     }),
   ]);
+  await expect(verify(damaged)).rejects.toMatchObject({
+    cause: expect.objectContaining({
+      message: expect.stringContaining('invalid SNP report signature'),
+    }),
+  });
   expect(get).toHaveBeenCalledTimes(3);
 });
