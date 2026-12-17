@@ -85,12 +85,24 @@ func TestModelIntelQuoteForCollateral(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	params, err := ParseModelCollateralParams(t.Context(), Attestation{
+	report := Attestation{
 		DstackAttestation: hex.EncodeToString(snp), ComposeManagerAttestation: &ComposeManagerAttestation{IntelQuote: want},
-	})
+	}
+	params, err := ParseModelCollateralParams(t.Context(), report)
 	intel, _ := ParseIntelCollateralParams(want)
 	if err != nil || params.CPU != (AMDSNPCollateralParams{CRLPath: "/vcek/v1/Turin/crl"}) || params.ComposeManager == nil || *params.ComposeManager != intel {
 		t.Fatalf("unexpected SNP and manager lookup: %+v, %v", params, err)
+	}
+	ppid, err := os.ReadFile("../test-fixtures/tdx-quote-encrypted-ppid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	report.ComposeManagerAttestation.IntelQuote = hex.EncodeToString(ppid)
+	if cpu, err := ParseModelCPUCollateralParams(t.Context(), report); err != nil || cpu != params.CPU {
+		t.Fatalf("CPU lookup: %v, %v", cpu, err)
+	}
+	if _, err := ParseModelCollateralParams(t.Context(), report); err == nil {
+		t.Fatal("expected manager lookup to fail")
 	}
 }
 

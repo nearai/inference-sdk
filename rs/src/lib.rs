@@ -60,7 +60,8 @@ pub use local_model::{
 };
 pub use model::verify_model_attestation;
 pub use model_hardware::{
-    model_intel_quote, parse_model_collateral_params, CpuCollateralParams, ModelCollateralParams,
+    model_intel_quote, parse_model_collateral_params, parse_model_cpu_collateral_params,
+    CpuCollateralParams, ModelCollateralParams,
 };
 pub use nvidia::{NrasGpuEvidenceVerifier, DEFAULT_NVIDIA_JWKS_URL, DEFAULT_NVIDIA_NRAS_URL};
 pub use provenance::{

@@ -79,17 +79,23 @@ class ModelCollateralParams(NamedTuple):
     compose_manager: IntelCollateralParams | None
 
 
-def parse_model_collateral_params(model: ModelAttestation) -> ModelCollateralParams:
-    """Read unverified CPU and manager lookup parameters without fetching collateral."""
+def parse_model_cpu_collateral_params(
+    model: ModelAttestation,
+) -> IntelCollateralParams | AmdSnpCollateralParams:
+    """Read the model CPU lookup parameters without parsing the manager quote."""
     proof = _prepare(model.dstack_attestation)
     if proof is not None and proof['kind'] == 'sev-snp':
-        cpu = AmdSnpCollateralParams(
+        return AmdSnpCollateralParams(
             proof['crl_path'], proof['vcek_path'], proof['chain_path']
         )
-    else:
-        cpu = parse_intel_collateral_params(
-            model.intel_quote if proof is None else proof['quote']
-        )
+    return parse_intel_collateral_params(
+        model.intel_quote if proof is None else proof['quote']
+    )
+
+
+def parse_model_collateral_params(model: ModelAttestation) -> ModelCollateralParams:
+    """Read unverified CPU and manager lookup parameters without fetching collateral."""
+    cpu = parse_model_cpu_collateral_params(model)
     manager = model.compose_manager_attestation
     return ModelCollateralParams(
         cpu,

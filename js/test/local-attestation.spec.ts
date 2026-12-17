@@ -6,6 +6,7 @@ import {
   modelIntelQuote,
   parseIntelCollateralParams,
   parseModelCollateralParams,
+  parseModelCpuCollateralParams,
   verifyGatewayAttestation,
   verifyModelAttestation,
 } from '../src';
@@ -61,7 +62,7 @@ test('selects the model TDX quote for collateral lookup with or without an envel
   expect(await parseModelCollateralParams(report)).toEqual({
     cpu: { kind: 'intel', ...intel },
   });
-  const withManager = await parseModelCollateralParams({
+  const snp = {
     ...report,
     dstackAttestation: readFileSync(
       join(__dirname, '../../test-fixtures/turin-with-chain.scale'),
@@ -73,7 +74,13 @@ test('selects the model TDX quote for collateral lookup with or without an envel
       nonce,
       eventLog: [],
     },
-  });
+  };
+  const withManager = await parseModelCollateralParams(snp);
+  snp.composeManagerAttestation.intelQuote = readFileSync(
+    join(__dirname, '../../test-fixtures/tdx-quote-encrypted-ppid'),
+  ).toString('hex');
+  expect(await parseModelCpuCollateralParams(snp)).toEqual(withManager.cpu);
+  await expect(parseModelCollateralParams(snp)).rejects.toThrow();
   expect(withManager).toEqual({
     cpu: { kind: 'amd', crlPath: '/vcek/v1/Turin/crl' },
     composeManager: intel,

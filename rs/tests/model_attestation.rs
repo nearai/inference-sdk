@@ -17,7 +17,7 @@ use support::{
 fn model_intel_quote_for_collateral() {
     use nearai_inference_sdk::{
         model_intel_quote, parse_intel_collateral_params, parse_model_collateral_params,
-        ComposeManagerAttestation, CpuCollateralParams,
+        parse_model_cpu_collateral_params, ComposeManagerAttestation, CpuCollateralParams,
     };
     let mut report = model_attestation(None);
     let quote = hex::encode(include_bytes!("../../go/internal/dcap/testdata/tdx_quote"));
@@ -55,6 +55,17 @@ fn model_intel_quote_for_collateral() {
     let manager = params.compose_manager.unwrap();
     assert_eq!(manager.fmspc, intel.fmspc);
     assert_eq!(manager.ca, intel.ca);
+    report
+        .compose_manager_attestation
+        .as_mut()
+        .unwrap()
+        .intel_quote = hex::encode(include_bytes!(
+        "../../test-fixtures/tdx-quote-encrypted-ppid"
+    ));
+    assert!(
+        matches!(parse_model_cpu_collateral_params(&report).unwrap(), CpuCollateralParams::Amd(cpu) if cpu.crl_path == paths.crl_path)
+    );
+    assert!(parse_model_collateral_params(&report).is_err());
 }
 
 fn client_binding() -> ModelClientBinding {

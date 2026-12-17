@@ -46,21 +46,25 @@ type ModelCollateralParams struct {
 	ComposeManager *IntelCollateralParams
 }
 
+// ParseModelCPUCollateralParams reads CPU lookup inputs without parsing the manager quote.
+func ParseModelCPUCollateralParams(ctx context.Context, model Attestation) (CPUCollateralParams, error) {
+	proof, err := prepareModel(ctx, model)
+	if err != nil {
+		return nil, err
+	}
+	if proof.Kind == "tdx" {
+		return ParseIntelCollateralParams(proof.Quote)
+	}
+	return AMDSNPCollateralParams{CRLPath: proof.CRLPath, VCEKPath: proof.VCEKPath, ChainPath: proof.ChainPath}, nil
+}
+
 // ParseModelCollateralParams reads unverified lookup inputs without fetching collateral.
 func ParseModelCollateralParams(ctx context.Context, model Attestation) (ModelCollateralParams, error) {
-	proof, err := prepareModel(ctx, model)
+	cpu, err := ParseModelCPUCollateralParams(ctx, model)
 	if err != nil {
 		return ModelCollateralParams{}, err
 	}
-	var params ModelCollateralParams
-	if proof.Kind == "tdx" {
-		params.CPU, err = ParseIntelCollateralParams(proof.Quote)
-		if err != nil {
-			return ModelCollateralParams{}, err
-		}
-	} else {
-		params.CPU = AMDSNPCollateralParams{CRLPath: proof.CRLPath, VCEKPath: proof.VCEKPath, ChainPath: proof.ChainPath}
-	}
+	params := ModelCollateralParams{CPU: cpu}
 	if manager := model.ComposeManagerAttestation; manager != nil {
 		lookup, err := ParseIntelCollateralParams(manager.IntelQuote)
 		if err != nil {

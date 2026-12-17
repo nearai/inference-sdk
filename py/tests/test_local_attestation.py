@@ -22,6 +22,7 @@ from nearai_inference_sdk import (
     model_intel_quote,
     parse_intel_collateral_params,
     parse_model_collateral_params,
+    parse_model_cpu_collateral_params,
     verify_gateway_attestation,
     verify_model_attestation,
 )
@@ -89,23 +90,37 @@ def test_model_intel_quote_for_collateral():
     assert model_intel_quote(report) == quote
     intel = parse_intel_collateral_params(quote)
     assert parse_model_collateral_params(report).cpu == intel
-    with_manager = parse_model_collateral_params(
-        replace(
-            report,
-            dstack_attestation=(
-                FIXTURES.parents[3] / 'test-fixtures/turin-with-chain.scale'
-            )
-            .read_bytes()
-            .hex(),
-            compose_manager_attestation=ComposeManagerAttestation(
-                actions=(),
-                actions_hash='',
-                nonce=NONCE,
-                intel_quote=quote,
-                event_log=[],
-            ),
+    snp = replace(
+        report,
+        dstack_attestation=(
+            FIXTURES.parents[3] / 'test-fixtures/turin-with-chain.scale'
         )
+        .read_bytes()
+        .hex(),
+        compose_manager_attestation=ComposeManagerAttestation(
+            actions=(),
+            actions_hash='',
+            nonce=NONCE,
+            intel_quote=quote,
+            event_log=[],
+        ),
     )
+    with_manager = parse_model_collateral_params(snp)
+    assert snp.compose_manager_attestation is not None
+    ppid = (
+        (FIXTURES.parents[3] / 'test-fixtures/tdx-quote-encrypted-ppid')
+        .read_bytes()
+        .hex()
+    )
+    snp = replace(
+        snp,
+        compose_manager_attestation=replace(
+            snp.compose_manager_attestation, intel_quote=ppid
+        ),
+    )
+    assert parse_model_cpu_collateral_params(snp) == with_manager.cpu
+    with pytest.raises(ValueError):
+        parse_model_collateral_params(snp)
     assert with_manager.cpu == AmdSnpCollateralParams('/vcek/v1/Turin/crl', None, None)
     assert with_manager.compose_manager == intel
     envelope = (

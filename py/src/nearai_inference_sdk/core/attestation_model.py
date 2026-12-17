@@ -168,7 +168,7 @@ async def verify_model_cpu_attestation(
             nonce,
             policy,
             local_quote_verifier(local.compose_manager)
-            if local and local.compose_manager
+            if local is not None and local.compose_manager is not None
             else (None if verifiers is None else verifiers.tdx_quote),
         )
     deployment = MeasuredDeployment(

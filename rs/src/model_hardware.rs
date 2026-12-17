@@ -34,11 +34,11 @@ pub struct ModelCollateralParams {
     pub compose_manager: Option<crate::IntelCollateralParams>,
 }
 
-/// Read unverified CPU and manager lookup parameters without fetching collateral.
-pub fn parse_model_collateral_params(
+/// Read the model CPU lookup parameters without parsing the manager quote.
+pub fn parse_model_cpu_collateral_params(
     model: &crate::ModelAttestation,
-) -> anyhow::Result<ModelCollateralParams> {
-    let cpu = match prepare_model(model)? {
+) -> anyhow::Result<CpuCollateralParams> {
+    Ok(match prepare_model(model)? {
         Some((_, Prepared::SevSnp(paths))) => CpuCollateralParams::Amd(paths),
         Some((_, Prepared::Tdx { quote })) => {
             CpuCollateralParams::Intel(crate::parse_intel_collateral_params(&quote)?)
@@ -46,7 +46,14 @@ pub fn parse_model_collateral_params(
         None => CpuCollateralParams::Intel(crate::parse_intel_collateral_params(
             &model.evidence.intel_quote,
         )?),
-    };
+    })
+}
+
+/// Read unverified CPU and manager lookup parameters without fetching collateral.
+pub fn parse_model_collateral_params(
+    model: &crate::ModelAttestation,
+) -> anyhow::Result<ModelCollateralParams> {
+    let cpu = parse_model_cpu_collateral_params(model)?;
     let compose_manager = model
         .compose_manager_attestation
         .as_ref()

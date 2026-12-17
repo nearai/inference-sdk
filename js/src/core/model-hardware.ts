@@ -109,24 +109,30 @@ export type ModelCollateralParams = {
   composeManager?: IntelParams;
 };
 
-/** Read unverified CPU and manager lookup parameters without fetching collateral. */
-export async function parseModelCollateralParams(
+/** Read the model CPU lookup parameters without parsing the manager quote. */
+export async function parseModelCpuCollateralParams(
   model: ModelAttestation,
-): Promise<ModelCollateralParams> {
+): Promise<ModelCollateralParams['cpu']> {
   const proof =
     model.dstackAttestation === undefined
       ? { kind: 'tdx' as const, quote: model.intelQuote }
       : await prepareModel(model.dstackAttestation);
-  const cpu: ModelCollateralParams['cpu'] =
-    proof.kind === 'tdx'
-      ? { kind: 'intel', ...parseIntelCollateralParams(proof.quote) }
-      : {
-          kind: 'amd',
-          crlPath: proof.crl_path,
-          ...(proof.vcek_path && proof.chain_path
-            ? { vcekPath: proof.vcek_path, chainPath: proof.chain_path }
-            : {}),
-        };
+  return proof.kind === 'tdx'
+    ? { kind: 'intel', ...parseIntelCollateralParams(proof.quote) }
+    : {
+        kind: 'amd',
+        crlPath: proof.crl_path,
+        ...(proof.vcek_path && proof.chain_path
+          ? { vcekPath: proof.vcek_path, chainPath: proof.chain_path }
+          : {}),
+      };
+}
+
+/** Read unverified CPU and manager lookup parameters without fetching collateral. */
+export async function parseModelCollateralParams(
+  model: ModelAttestation,
+): Promise<ModelCollateralParams> {
+  const cpu = await parseModelCpuCollateralParams(model);
   const manager = model.composeManagerAttestation;
   return manager
     ? { cpu, composeManager: parseIntelCollateralParams(manager.intelQuote) }

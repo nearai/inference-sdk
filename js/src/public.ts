@@ -9,6 +9,7 @@ export {
 export {
   modelIntelQuote,
   parseModelCollateralParams,
+  parseModelCpuCollateralParams,
   type ModelCollateralParams,
 } from './core/model-hardware';
 export { InferenceClient } from './core/inference-client';

@@ -91,7 +91,7 @@ def decode_intel_collateral(
         'pck_crl_issuer_chain': _chain(raw.pck_crl, 'sgx-pck-crl-issuer-chain'),
         'root_ca_crl': _crl(raw.root_ca_crl),
     }
-    if pck := raw.pck_certificate:
+    if (pck := raw.pck_certificate) is not None:
         for name, value in pck.headers.items():
             if name.lower() == 'sgx-tcbm':
                 _check_pck_tcb(quote, parsed, value)

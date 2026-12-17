@@ -148,7 +148,7 @@ Omit `collateral` when using custom CPU or GPU verifiers.
 
 See the [model attestation example](../../examples/example-py/gateway/verify_model_attestation.py).
 
-Use `parse_model_collateral_params(report)` to get separate lookup parameters for the model and any Compose Manager. This reads unverified evidence without making network requests.
+Use `parse_model_collateral_params(report)` to get separate lookup parameters for the model and any Compose Manager. Use `parse_model_cpu_collateral_params(report)` to skip the manager quote. Both helpers read unverified evidence without making network requests.
 
 - **Intel TDX** — For quotes with an embedded PCK chain, the helper returns the FMSPC and CA type. Keep the original PCS response bodies and issuer-chain headers. If the quote omits the chain, supply the PCK certificate separately.
 - **AMD SEV-SNP** — For model reports, supply `AmdSnpCollateral` with `kind='amd'`. Always include the CRL. Add the VCEK and signing chain only when the report lacks certificates. Use the raw response bytes from the returned AMD KDS paths.

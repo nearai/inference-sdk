@@ -36,6 +36,7 @@ from .core.model_hardware import (
     ModelCollateralParams,
     model_intel_quote,
     parse_model_collateral_params,
+    parse_model_cpu_collateral_params,
 )
 from .core.ohttp import create_ohttp_client
 from .core.ohttp_attestation import verify_ohttp_key_config
@@ -274,6 +275,7 @@ __all__ = [
     'openai',
     'parse_intel_collateral_params',
     'parse_model_collateral_params',
+    'parse_model_cpu_collateral_params',
     'prepare_e2ee_chat_request',
     'prepare_e2ee_v4_request',
     'supports_near_model_attestation',
