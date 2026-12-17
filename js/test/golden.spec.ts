@@ -136,6 +136,91 @@ test('matches a signed boot policy and rejects revoked images or altered registe
   ).toThrow(/keys/);
 });
 
+test('SNP matches one active launch digest and VM shape without TDX registers', async () => {
+  jest
+    .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
+    .mockResolvedValue(true);
+  const catalog = await GoldenCatalog.fromSigned(snapshot, '{}');
+  const snp = {
+    appId: runtimeMeasurements.appId,
+    snpLaunchMeasurement: '01'.repeat(48),
+  };
+  const config = {
+    ...JSON.parse(vm),
+    os_image_hash: runtimeMeasurements.osImageHash,
+    vcpu_type: 'EPYC-v4',
+    guest_features: 1,
+  };
+  const deployment = {
+    runtimeMeasurements: snp,
+    appCompose: JSON.stringify({
+      docker_compose_file: `image: demo@sha256:${'ab'.repeat(32)}`,
+    }),
+  };
+  const verify = (measurements = snp, overrides = {}) =>
+    catalog.check(
+      'inference',
+      undefined,
+      { ...deployment, runtimeMeasurements: measurements },
+      JSON.stringify({ ...config, ...overrides }),
+    );
+  verify();
+  const gateway = createTestGateway({ attestationSupported: true });
+  jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
+  const result = await new InferenceClient(
+    inferenceClientOptions(gateway),
+  ).verify(model);
+  const { bootMeasurements: _tdx, ...modelReport } = result.models[0];
+  const summary = await catalog.match(
+    {
+      ...result,
+      gateway: {
+        ...result.gateway,
+        bootMeasurements,
+        report: { ...result.gateway.report, vmConfig: vm },
+        deployment: {
+          ...deployment,
+          runtimeMeasurements: {
+            ...runtimeMeasurements,
+            appId: '22'.repeat(20),
+            osImageHash: '66'.repeat(32),
+          },
+        },
+      },
+      models: [
+        {
+          ...modelReport,
+          report: { ...modelReport.report, vmConfig: JSON.stringify(config) },
+          deployment,
+        },
+      ],
+    },
+    new Map(),
+    false,
+  );
+  expect(summary.gateway.mrKms).toBe('verified');
+  expect(summary.models[0].mrKms).toBe('unavailable');
+  expect(() => verify({ ...snp, appId: '00'.repeat(20) })).toThrow(/keys/);
+  expect(() =>
+    verify({ ...snp, snpLaunchMeasurement: '02'.repeat(48) }),
+  ).toThrow(/shape/);
+  expect(() => verify(snp, { os_image_hash: '66'.repeat(32) })).toThrow(
+    /os_image/,
+  );
+  expect(() => verify(snp, { guest_features: true })).toThrow(/shape/);
+  expect(() => verify(snp, { vcpu_type: undefined })).toThrow(/shape/);
+  expect(() =>
+    catalog.check(
+      'inference',
+      bootMeasurements,
+      deployment,
+      JSON.stringify(config),
+    ),
+  ).toThrow(/shape/);
+  jest.mocked(Date.now).mockReturnValue(Date.parse('2025-01-14T23:59:59Z'));
+  expect(() => verify()).toThrow(/shape/);
+});
+
 test.each(composeCases)(
   'Compose comment after $name',
   async ({ prefix, comment }) => {

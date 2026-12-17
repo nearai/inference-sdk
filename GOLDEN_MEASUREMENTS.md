@@ -2,8 +2,8 @@
 
 Enable Golden Measurements to check the Gateway and supported model deployments
 against the [signed production catalog](https://github.com/nearai/golden-measurements/releases/latest)
-before sending a prompt. Each report must match an Intel TDX entry or the
-client stops the request.
+before sending a prompt. The Gateway uses Intel TDX. Models can use Intel TDX
+or AMD SEV-SNP. A mismatch stops the request.
 
 ## Check a deployment
 
@@ -75,11 +75,20 @@ The result identifies the catalog by digest, publication time and schema version
 It lists the Gateway and each verified model deployment. An empty model list
 means only the Gateway was checked.
 
-The SDK checks the app, KMS, OS image, VM configuration, TDX registers and
-container images. Every external boot image must include a SHA-256 digest.
-For Compose Manager, both event logs must authenticate the same dstack
-`instance-id` before `system-ready`. This assumes distinct instances have distinct
-IDs. A cloned disk may reuse the same ID. The SDK checks the files and images recorded
+The SDK checks the application ID, VM configuration and container images.
+Every external boot image must include a SHA-256 digest.
+
+- **Intel TDX** checks the measured OS image hash, MRTD, RTMR0–2 and the
+  `mr-kms` event against the catalog.
+- **AMD SEV-SNP** uses the OS hash in `vm_config` to find the catalog entry.
+  The signed launch digest must match that entry’s `measurement` for the same
+  VM configuration. The SDK checks the application ID and Compose hash bound
+  by `HOST_DATA`. The report specifies a KMS provider but does not authenticate
+  its measurement. The result reports `mrKms` (Python/Rust `mr_kms`, Go `MRKMS`)
+  as `unavailable`. Require `verified` if your policy needs that check.
+
+For Compose Manager, both reports must authenticate the same dstack instance
+ID. A cloned disk may reuse the same ID. The SDK checks the files and images recorded
 in the [action log](https://github.com/nearai/golden-measurements/blob/main/docs/reading.md).
 A logged `compose_up` can still fail. The check cannot tell you which deployment
 served a later request or verify the model weights.

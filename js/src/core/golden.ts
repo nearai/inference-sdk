@@ -188,27 +188,43 @@ export class GoldenCatalog {
     vmConfig?: string,
   ): void {
     const now = Date.now();
-    const { osImageHash, appId, mrKms } = deployment.runtimeMeasurements;
+    const {
+      osImageHash,
+      appId,
+      mrKms,
+      snpLaunchMeasurement: snp,
+    } = deployment.runtimeMeasurements;
     if (
       !appId ||
       appId !== this.data.keys.app_ids[kind] ||
-      !mrKms ||
-      !this.data.keys.accepted_mr_kms.includes(mrKms)
+      (snp === undefined &&
+        (!mrKms || !this.data.keys.accepted_mr_kms.includes(mrKms)))
     )
       fail('keys');
-    const os = osImageHash && this.data.os_images[osImageHash];
-    if (!os || os.kind !== kind || !active(os, now)) fail('os_image');
     const vm = object(vmConfig, 'shape');
-    if (!boot) fail('shape');
-    const registers = [boot.mrTd, boot.rtMr0, boot.rtMr1, boot.rtMr2].map(
-      (value) =>
+    if (snp !== undefined && (kind !== 'inference' || boot !== undefined))
+      fail('shape');
+    const hash = snp === undefined ? osImageHash : vm.os_image_hash;
+    const os = typeof hash === 'string' && this.data.os_images[hash];
+    if (!os || os.kind !== kind || !active(os, now)) fail('os_image');
+    const registers =
+      boot &&
+      [boot.mrTd, boot.rtMr0, boot.rtMr1, boot.rtMr2].map((value) =>
         value.length === 48
           ? Buffer.from(value).toString('hex')
           : fail('shape'),
-    );
+      );
     if (
       !os.shapes.some((s) => {
-        if ('measurement' in s) return false;
+        if ('measurement' in s) {
+          if (s.measurement !== snp) return false;
+        } else if (
+          !registers ||
+          ![s.mrtd, s.rtmr0, s.rtmr1, s.rtmr2].every(
+            (val, i) => val === registers[i],
+          )
+        )
+          return false;
         const cfg = s.vm_config;
         return (
           cfg &&
@@ -216,9 +232,6 @@ export class GoldenCatalog {
             Object.hasOwn(cfg, k),
           ) &&
           (s.valid_from === undefined || Date.parse(s.valid_from) <= now) &&
-          [s.mrtd, s.rtmr0, s.rtmr1, s.rtmr2].every(
-            (val, i) => val === registers[i],
-          ) &&
           Object.entries(cfg).every(
             ([key, value]) => vm[aliases[key] ?? key] === value,
           )
@@ -259,6 +272,10 @@ export class GoldenCatalog {
       report: VerifiedModelAttestation | VerifiedGatewayAttestation,
       role: 'cloud_api' | 'inference',
     ) => {
+      const mrKms =
+        report.deployment.runtimeMeasurements.snpLaunchMeasurement === undefined
+          ? ('verified' as const)
+          : ('unavailable' as const);
       const manager = report.deployment.composeManager;
       if (!manager) {
         if (
@@ -268,7 +285,7 @@ export class GoldenCatalog {
             .includes('nearaidev/compose-manager')
         )
           fail('missing_manager');
-        return { boot: 'verified' as const };
+        return { boot: 'verified' as const, mrKms };
       }
       const id = report.deployment.runtimeMeasurements.instanceId;
       if (
@@ -315,6 +332,7 @@ export class GoldenCatalog {
       if (!hashes.length) fail('compose_file');
       return {
         boot: 'verified' as const,
+        mrKms,
         composeManager: 'verified' as const,
         composeFiles: hashes.sort(),
       };

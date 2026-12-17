@@ -1830,6 +1830,42 @@ mod cache_tests {
 
     #[cfg(feature = "golden-measurements")]
     #[tokio::test]
+    async fn golden_reports_kms_coverage_per_platform() {
+        let catalog = GoldenCatalog::fixture();
+        let cache = crate::golden::GoldenCache::new(GoldenMeasurementsOptions::from_catalog(
+            catalog.clone(),
+        ))
+        .unwrap();
+        let mut session = golden_session("ab");
+        let mut model = selection_report(7);
+        model.evidence.boot_measurements = None;
+        model.evidence.deployment = session
+            .gateway
+            .as_ref()
+            .unwrap()
+            .evidence
+            .deployment
+            .clone();
+        model.evidence.deployment.runtime_measurements = RuntimeMeasurements {
+            app_id: Some("11".repeat(20)),
+            snp_launch_measurement: Some("01".repeat(48)),
+            ..Default::default()
+        };
+        Arc::make_mut(&mut model.report).evidence.vm_config = Some(
+            serde_json::json!({
+                "os_image_hash":"55".repeat(32), "cpu_count":4, "memory_size":8589934592u64,
+                "qemu_version":"9", "num_gpus":1, "vcpu_type":"EPYC-v4", "guest_features":1
+            })
+            .to_string(),
+        );
+        Arc::get_mut(&mut session).unwrap().models.push(model);
+        let summary = cache.verify(&session, &catalog).await.unwrap();
+        assert_eq!(summary.gateway.mr_kms, "verified");
+        assert_eq!(summary.models[0].mr_kms, "unavailable");
+    }
+
+    #[cfg(feature = "golden-measurements")]
+    #[tokio::test]
     async fn golden_refreshes_attestation_and_online_catalog_together() {
         let steps: Vec<Value> =
             serde_json::from_str(include_str!("../../test-fixtures/golden-refresh.json")).unwrap();

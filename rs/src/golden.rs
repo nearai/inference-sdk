@@ -67,7 +67,7 @@ impl Decision {
         Ok(())
     }
 }
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(untagged, deny_unknown_fields)]
 enum BootMeasurements {
     Tdx {
@@ -77,8 +77,7 @@ enum BootMeasurements {
         rtmr2: String,
     },
     Snp {
-        #[serde(rename = "measurement")]
-        _measurement: String,
+        measurement: String,
     },
 }
 #[derive(Debug, Deserialize)]
@@ -89,21 +88,12 @@ struct Shape {
     valid_from: Option<DateTime<Utc>>,
 }
 impl Shape {
-    fn matches(&self, vm: &Value, registers: &[String; 4], now: DateTime<Utc>) -> bool {
-        let BootMeasurements::Tdx {
-            mrtd,
-            rtmr0,
-            rtmr1,
-            rtmr2,
-        } = &self.boot
-        else {
-            return false;
-        };
+    fn matches(&self, vm: &Value, boot: &BootMeasurements, now: DateTime<Utc>) -> bool {
         let Some(cfg) = self.vm_config.as_ref() else {
             return false;
         };
         self.valid_from.is_none_or(|start| start <= now)
-            && [mrtd, rtmr0, rtmr1, rtmr2] == registers.each_ref()
+            && &self.boot == boot
             && ["vcpus", "memory_bytes", "qemu", "gpus"]
                 .iter()
                 .all(|k| cfg.contains_key(*k))
@@ -231,7 +221,7 @@ impl GoldenCatalog {
         &self,
         decision: &mut Decision,
         kind: &str,
-        boot: &TdxBootMeasurements,
+        boot: Option<&TdxBootMeasurements>,
         d: &MeasuredDeployment,
         config: Option<&str>,
     ) -> Result<(), VerificationError> {
@@ -240,23 +230,46 @@ impl GoldenCatalog {
         let now = decision.now;
         if m.app_id.is_none()
             || m.app_id.as_ref() != s.keys.app_ids.get(kind)
-            || !m
-                .mr_kms
-                .as_ref()
-                .is_some_and(|k| s.keys.accepted_mr_kms.contains(k))
+            || (m.snp_launch_measurement.is_none()
+                && !m
+                    .mr_kms
+                    .as_ref()
+                    .is_some_and(|k| s.keys.accepted_mr_kms.contains(k)))
         {
             return Err(error("keys"));
         }
-        let os = m
-            .os_image_hash
-            .as_ref()
+        let vm: Value =
+            serde_json::from_str(config.unwrap_or_default()).map_err(|_| error("shape"))?;
+        let (hash, expected) = match (boot, m.snp_launch_measurement.as_deref()) {
+            (Some(tdx), None) => (
+                m.os_image_hash.as_deref(),
+                BootMeasurements::Tdx {
+                    mrtd: hex::encode(tdx.mr_td),
+                    rtmr0: hex::encode(tdx.rt_mr0),
+                    rtmr1: hex::encode(tdx.rt_mr1),
+                    rtmr2: hex::encode(tdx.rt_mr2),
+                },
+            ),
+            (None, Some(digest))
+                if kind == "inference"
+                    && digest.len() == 96
+                    && digest.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
+                // The reported hash selects a catalog entry. Only the signed launch digest proves a match.
+                (
+                    vm["os_image_hash"].as_str(),
+                    BootMeasurements::Snp {
+                        measurement: digest.to_owned(),
+                    },
+                )
+            }
+            _ => return Err(error("shape")),
+        };
+        let os = hash
             .and_then(|h| s.os_images.get(h))
             .filter(|os| os.kind == kind && decision.active(&os.window, "os_image"))
             .ok_or_else(|| error("os_image"))?;
-        let vm: Value =
-            serde_json::from_str(config.unwrap_or_default()).map_err(|_| error("shape"))?;
-        let registers = [&boot.mr_td, &boot.rt_mr0, &boot.rt_mr1, &boot.rt_mr2].map(hex::encode);
-        if !os.shapes.iter().any(|sh| sh.matches(&vm, &registers, now)) {
+        if !os.shapes.iter().any(|sh| sh.matches(&vm, &expected, now)) {
             return Err(error("shape"));
         }
         let app: Value = serde_json::from_str(&d.app_compose).map_err(|_| error("image"))?;
@@ -423,6 +436,7 @@ impl Default for GoldenMeasurementsOptions {
 #[derive(Clone, Debug)]
 pub struct GoldenMeasurementsReport {
     pub boot: &'static str,
+    pub mr_kms: &'static str,
     pub compose_manager: Option<&'static str>,
     pub compose_files: Vec<String>,
 }
@@ -606,12 +620,22 @@ impl GoldenCache {
         g.check(
             decision,
             kind,
-            v.boot_measurements.as_ref().ok_or_else(|| error("shape"))?,
+            v.boot_measurements.as_ref(),
             &v.deployment,
             config,
         )?;
         let mut result = GoldenMeasurementsReport {
             boot: "verified",
+            mr_kms: if v
+                .deployment
+                .runtime_measurements
+                .snp_launch_measurement
+                .is_some()
+            {
+                "unavailable"
+            } else {
+                "verified"
+            },
             compose_manager: None,
             compose_files: vec![],
         };
@@ -933,6 +957,64 @@ mod tests {
     }
 
     #[test]
+    fn snp_matches_one_active_launch_digest_and_vm_shape() {
+        let catalog = GoldenCatalog::fixture();
+        let mut deployment = MeasuredDeployment {
+            runtime_measurements: crate::RuntimeMeasurements {
+                app_id: Some("11".repeat(20)),
+                snp_launch_measurement: Some("01".repeat(48)),
+                ..Default::default()
+            },
+            compose_manager: None,
+            app_compose: serde_json::json!({"docker_compose_file": format!("image: demo@sha256:{}", "ab".repeat(32))}).to_string(),
+        };
+        let mut vm = serde_json::json!({"os_image_hash":"55".repeat(32), "cpu_count":4,"memory_size":8589934592u64,"qemu_version":"9","num_gpus":1,"vcpu_type":"EPYC-v4","guest_features":1});
+        let mut decision = Decision::new();
+        let mut check = |d: &MeasuredDeployment, vm: &Value, boot: Option<&TdxBootMeasurements>| {
+            catalog
+                .check(&mut decision, "inference", boot, d, Some(&vm.to_string()))
+                .map_err(|e| match e {
+                    VerificationError::GoldenMeasurements { reason } => reason,
+                    _ => panic!("{e}"),
+                })
+        };
+        check(&deployment, &vm, None).unwrap();
+        let tdx = TdxBootMeasurements {
+            mr_td: [1; 48],
+            rt_mr0: [2; 48],
+            rt_mr1: [3; 48],
+            rt_mr2: [4; 48],
+        };
+        assert_eq!(check(&deployment, &vm, Some(&tdx)), Err("shape"));
+        deployment.runtime_measurements.app_id = None;
+        assert_eq!(check(&deployment, &vm, None), Err("keys"));
+        deployment.runtime_measurements.app_id = Some("11".repeat(20));
+        deployment.runtime_measurements.snp_launch_measurement = Some("02".repeat(48));
+        assert_eq!(check(&deployment, &vm, None), Err("shape"));
+        deployment.runtime_measurements.snp_launch_measurement = Some("01".repeat(48));
+        vm["os_image_hash"] = "66".repeat(32).into();
+        assert_eq!(check(&deployment, &vm, None), Err("os_image"));
+        vm["os_image_hash"] = "55".repeat(32).into();
+        vm["guest_features"] = true.into();
+        assert_eq!(check(&deployment, &vm, None), Err("shape"));
+        vm["guest_features"] = 1.into();
+        vm.as_object_mut().unwrap().remove("vcpu_type");
+        assert_eq!(check(&deployment, &vm, None), Err("shape"));
+        vm["vcpu_type"] = "EPYC-v4".into();
+        decision.now = "2025-01-14T23:59:59Z".parse().unwrap();
+        assert!(matches!(
+            catalog.check(
+                &mut decision,
+                "inference",
+                None,
+                &deployment,
+                Some(&vm.to_string())
+            ),
+            Err(VerificationError::GoldenMeasurements { reason: "shape" })
+        ));
+    }
+
+    #[test]
     fn matches_boot_and_rejects_revoked_images_and_altered_registers() {
         let snapshot =
             serde_json::from_str(include_str!("../../test-fixtures/golden-boot.json")).unwrap();
@@ -967,7 +1049,7 @@ mod tests {
             .check(
                 &mut Decision::new(),
                 "inference",
-                &boot,
+                Some(&boot),
                 &deployment("ab"),
                 config,
             )
@@ -976,7 +1058,7 @@ mod tests {
             golden.check(
                 &mut Decision::new(),
                 "inference",
-                &boot,
+                Some(&boot),
                 &deployment("cd"),
                 config
             ),
@@ -985,7 +1067,13 @@ mod tests {
         let mut mixed = deployment("ab");
         mixed.app_compose = serde_json::json!({"docker_compose_file":include_str!("../../test-fixtures/golden-mixed-images.yaml")}).to_string();
         assert!(matches!(
-            golden.check(&mut Decision::new(), "inference", &boot, &mixed, config),
+            golden.check(
+                &mut Decision::new(),
+                "inference",
+                Some(&boot),
+                &mixed,
+                config
+            ),
             Err(VerificationError::GoldenMeasurements { reason: "image" })
         ));
         boot.rt_mr0[0] = 0;
@@ -993,7 +1081,7 @@ mod tests {
             golden.check(
                 &mut Decision::new(),
                 "inference",
-                &boot,
+                Some(&boot),
                 &deployment("ab"),
                 config
             ),

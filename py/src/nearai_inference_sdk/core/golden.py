@@ -1,4 +1,4 @@
-"""Match authenticated production TDX boot evidence against a signed v1 release."""
+"""Match authenticated TDX and SEV-SNP boot evidence against a signed v1 release."""
 
 from __future__ import annotations
 
@@ -141,23 +141,13 @@ def _check(data, kind, boot_measurements, deployment, vm_config, now):
     if (
         not runtime.app_id
         or runtime.app_id != keys['app_ids'][kind]
-        or not runtime.mr_kms
-        or runtime.mr_kms not in keys['accepted_mr_kms']
+        or (
+            runtime.snp_launch_measurement is None
+            and (not runtime.mr_kms or runtime.mr_kms not in keys['accepted_mr_kms'])
+        )
     ):
         raise _error('keys')
-    os = data['os_images'].get(runtime.os_image_hash)
-    if not _active(os, now) or os['kind'] != kind:
-        raise _error('os_image')
-    if not vm_config or boot_measurements is None:
-        raise _error('shape')
-    registers = (
-        boot_measurements.mr_td,
-        boot_measurements.rt_mr0,
-        boot_measurements.rt_mr1,
-        boot_measurements.rt_mr2,
-    )
-    if any(len(r) != 48 for r in registers):
-        raise _error('shape')
+    snp = runtime.snp_launch_measurement
     try:
         vm = json.loads(vm_config)
     except (ValueError, TypeError) as exc:
@@ -165,9 +155,32 @@ def _check(data, kind, boot_measurements, deployment, vm_config, now):
     if not isinstance(vm, dict):
         raise _error('shape')
 
+    if snp is not None:
+        if (
+            kind != 'inference'
+            or boot_measurements is not None
+            or not re.fullmatch('[0-9a-f]{96}', snp)
+        ):
+            raise _error('shape')
+        os_hash = vm.get('os_image_hash')
+        expected = {'measurement': snp}
+    elif boot_measurements is not None:
+        os_hash = runtime.os_image_hash
+        expected = {
+            'mrtd': boot_measurements.mr_td.hex(),
+            'rtmr0': boot_measurements.rt_mr0.hex(),
+            'rtmr1': boot_measurements.rt_mr1.hex(),
+            'rtmr2': boot_measurements.rt_mr2.hex(),
+        }
+        if any(len(value) != 96 for value in expected.values()):
+            raise _error('shape')
+    else:
+        raise _error('shape')
+    os = data['os_images'].get(os_hash) if isinstance(os_hash, str) else None
+    if not _active(os, now) or os['kind'] != kind:
+        raise _error('os_image')
+
     def matches(shape):
-        if 'measurement' in shape:
-            return False
         cfg = shape.get('vm_config')
         return (
             cfg
@@ -176,12 +189,12 @@ def _check(data, kind, boot_measurements, deployment, vm_config, now):
                 'valid_from' not in shape
                 or datetime.fromisoformat(shape['valid_from']) <= now
             )
-            and all(
-                shape[k] == v.hex()
-                for k, v in zip(
-                    ('mrtd', 'rtmr0', 'rtmr1', 'rtmr2'), registers, strict=True
-                )
-            )
+            and {
+                k: shape[k]
+                for k in ('measurement', 'mrtd', 'rtmr0', 'rtmr1', 'rtmr2')
+                if k in shape
+            }
+            == expected
             and all(
                 type(vm.get(_FIELDS.get(k, k))) is type(v)
                 and vm[_FIELDS.get(k, k)] == v
@@ -387,6 +400,13 @@ class GoldenCache:
         async def check(report, kind) -> GoldenMeasurementsReport:
             try:
                 reports.append((kind, report))
+                runtime = report.deployment.runtime_measurements
+                result: GoldenMeasurementsReport = {
+                    'boot': 'verified',
+                    'mr_kms': 'verified'
+                    if runtime.snp_launch_measurement is None
+                    else 'unavailable',
+                }
                 manager = report.deployment.compose_manager
                 if manager is None:
                     if (
@@ -395,8 +415,8 @@ class GoldenCache:
                         in report.deployment.app_compose.lower()
                     ):
                         raise _error('missing_manager')
-                    return {'boot': 'verified'}
-                instance = report.deployment.runtime_measurements.instance_id
+                    return result
+                instance = runtime.instance_id
                 other = manager.runtime_measurements.instance_id
                 if (
                     not instance
@@ -420,11 +440,9 @@ class GoldenCache:
                             self.files.pop(digest, None)
                         raise
                     downloaded[digest] = text
-                return {
-                    'boot': 'verified',
-                    'compose_manager': 'verified',
-                    'compose_files': sorted(files),
-                }
+                result['compose_manager'] = 'verified'
+                result['compose_files'] = sorted(files)
+                return result
             except (KeyError, TypeError, ValueError, AttributeError) as exc:
                 raise _error('invalid_evidence') from exc
 

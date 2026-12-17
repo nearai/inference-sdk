@@ -102,6 +102,33 @@ def test_rejects_unapproved_measurements(change, reason):
     assert err.value.failure.details['reason'] == reason
 
 
+def test_snp_matches_one_active_launch_digest_and_vm_shape():
+    snp = RuntimeMeasurements(app_id=MEASURED.app_id, snp_launch_measurement='01' * 48)
+    config = dict(
+        json.loads(VM),
+        os_image_hash=MEASURED.os_image_hash,
+        vcpu_type='EPYC-v4',
+        guest_features=1,
+    )
+    valid = {'boot': None, 'measurements': snp, 'vm': json.dumps(config)}
+    check(**valid)
+    for change, reason in [
+        ({'measurements': replace(snp, app_id=None)}, 'keys'),
+        ({'measurements': replace(snp, snp_launch_measurement='02' * 48)}, 'shape'),
+        ({'vm': json.dumps(dict(config, os_image_hash='66' * 32))}, 'os_image'),
+        ({'vm': json.dumps(dict(config, guest_features=True))}, 'shape'),
+        (
+            {'vm': json.dumps({k: v for k, v in config.items() if k != 'vcpu_type'})},
+            'shape',
+        ),
+        ({'boot': BOOT_MEASUREMENTS}, 'shape'),
+        ({'when': '2025-01-14T23:59:59Z'}, 'shape'),
+    ]:
+        with pytest.raises(VerificationError) as err:
+            check(**(valid | change))
+        assert err.value.failure.details['reason'] == reason
+
+
 def test_invalid_signature_rejected_before_matching():
     with pytest.raises(VerificationError) as exc:
         GoldenCatalog(b'{}', b'{}')
@@ -179,6 +206,27 @@ async def test_fixed_compose_files_are_selected_by_content(monkeypatch):
     manager.runtime_measurements = replace(MEASURED, instance_id='44' * 20)
     summary = await match([second, b'\xff', first, first])
     assert summary['models'][0]['compose_files'] == sorted(entries)
+    snp = report(
+        RuntimeMeasurements(
+            app_id=MEASURED.app_id,
+            snp_launch_measurement='01' * 48,
+            instance_id='44' * 20,
+        ),
+        manager,
+    )
+    snp.boot_measurements = None
+    snp.report.vm_config = json.dumps(
+        dict(
+            json.loads(VM),
+            os_image_hash=MEASURED.os_image_hash,
+            vcpu_type='EPYC-v4',
+            guest_features=1,
+        )
+    )
+    result.models.append(snp)
+    summary = await match([first, second])
+    assert summary['gateway']['mr_kms'] == 'verified'
+    assert [r['mr_kms'] for r in summary['models']] == ['verified', 'unavailable']
     for files in (None, [], [first, second.rstrip()]):
         with pytest.raises(VerificationError) as err:
             await match(files)

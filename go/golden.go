@@ -150,13 +150,22 @@ func newGoldenCatalog(s goldenSnapshot, document []byte, composeFiles [][]byte) 
 
 var goldenAliases = map[string]string{"vcpus": "cpu_count", "memory_bytes": "memory_size", "qemu": "qemu_version", "gpus": "num_gpus", "nvswitches": "num_nvswitches"}
 
-func (s goldenShape) matches(vm map[string]any, boot TDXBootMeasurements, now time.Time) bool {
-	if s.Measurement != nil || s.From.After(now) {
+func (s goldenShape) matches(vm map[string]any, boot TDXBootMeasurements, snp string, now time.Time) bool {
+	if s.From.After(now) {
 		return false
 	}
-	for i, r := range [][]byte{boot.MRTD, boot.RTMR0, boot.RTMR1, boot.RTMR2} {
-		if len(r) != 48 || hex.EncodeToString(r) != [4]string{s.MRTD, s.RTMR0, s.RTMR1, s.RTMR2}[i] {
+	if snp != "" {
+		if s.Measurement == nil || *s.Measurement != snp || s.MRTD != "" || s.RTMR0 != "" || s.RTMR1 != "" || s.RTMR2 != "" {
 			return false
+		}
+	} else {
+		if s.Measurement != nil {
+			return false
+		}
+		for i, r := range [][]byte{boot.MRTD, boot.RTMR0, boot.RTMR1, boot.RTMR2} {
+			if len(r) != 48 || hex.EncodeToString(r) != [4]string{s.MRTD, s.RTMR0, s.RTMR1, s.RTMR2}[i] {
+				return false
+			}
 		}
 	}
 	for _, k := range []string{"vcpus", "memory_bytes", "qemu", "gpus"} {
@@ -186,15 +195,30 @@ var goldenHub = regexp.MustCompile(`^(?:index\.|registry-1\.)?docker\.io/(?:libr
 func (g *GoldenCatalog) check(kind string, boot TDXBootMeasurements, d MeasuredDeployment, config string, decision *goldenDecision) error {
 	s := &g.snapshot
 	m := d.RuntimeMeasurements
-	if m.AppID == "" || m.AppID != s.Keys.AppIDs[kind] || m.MRKMS == "" || !slices.Contains(s.Keys.Accepted, m.MRKMS) {
+	snp := m.SNPLaunchMeasurement
+	if m.AppID == "" || m.AppID != s.Keys.AppIDs[kind] ||
+		(snp == "" && (m.MRKMS == "" || !slices.Contains(s.Keys.Accepted, m.MRKMS))) {
 		return goldenError("keys")
 	}
-	os := s.OS[m.OSImageHash]
-	if os.Kind != kind || !decision.active(os.goldenWindow, "os_image") {
+	var vm map[string]any
+	if json.Unmarshal([]byte(config), &vm) != nil || vm == nil {
+		return goldenError("shape")
+	}
+	hash := m.OSImageHash
+	if snp != "" {
+		if kind != "inference" || boot.MRTD != nil || boot.RTMR0 != nil || boot.RTMR1 != nil || boot.RTMR2 != nil {
+			return goldenError("shape")
+		}
+		if _, err := hexSize(snp, 48); err != nil {
+			return goldenError("shape")
+		}
+		hash, _ = vm["os_image_hash"].(string)
+	}
+	os := s.OS[hash]
+	if hash == "" || os.Kind != kind || !decision.active(os.goldenWindow, "os_image") {
 		return goldenError("os_image")
 	}
-	var vm map[string]any
-	if json.Unmarshal([]byte(config), &vm) != nil || !slices.ContainsFunc(os.Shapes, func(sh goldenShape) bool { return sh.matches(vm, boot, decision.now) }) {
+	if !slices.ContainsFunc(os.Shapes, func(sh goldenShape) bool { return sh.matches(vm, boot, snp, decision.now) }) {
 		return goldenError("shape")
 	}
 	var app struct {
@@ -253,6 +277,7 @@ type GoldenMeasurementsOptions struct {
 // GoldenMeasurementsReport summarizes the checks for one deployment.
 type GoldenMeasurementsReport struct {
 	Boot           string
+	MRKMS          string
 	ComposeManager string
 	ComposeFiles   []string
 }
@@ -465,6 +490,10 @@ func (g *goldenCache) report(ctx, client context.Context, decision *goldenDecisi
 		return out, err
 	}
 	out.Boot = "verified"
+	out.MRKMS = "verified"
+	if v.Deployment.RuntimeMeasurements.SNPLaunchMeasurement != "" {
+		out.MRKMS = "unavailable"
+	}
 	manager := v.Deployment.ComposeManager
 	if manager == nil {
 		if kind == "inference" && strings.Contains(strings.ToLower(v.Deployment.AppCompose), "nearaidev/compose-manager") {
