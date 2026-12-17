@@ -153,14 +153,19 @@ The default transport rejects redirects for metadata, attestation, and signature
 For both verification functions, pass `None` for the default policy or
 `Some(policy.as_ref())` for a policy held in an `Arc`.
 
-### Verify a report locally
+### Verify an attestation you fetched yourself
 
-Pass `AttestationOptions { policy: None, collateral: Some(&collateral) }` as the third argument with a `ModelCollateral` or `GatewayCollateral`.
-The SDK verifies the report offline and fails if required collateral is missing.
+Pass the report and its matching client binding to `verify_model_attestation`
+or `verify_gateway_attestation`. Use the nonce from your request and, for TLS-bound
+reports, the peer SPKI fingerprint you observed.
+
+By default, the SDK fetches the collateral it needs. To supply it yourself,
+pass `AttestationOptions { policy: None, collateral: Some(&collateral) }` as the third argument with a `ModelCollateral` or `GatewayCollateral`.
+When you supply collateral, verification fails if a required input is missing
+or incompatible. The SDK will not fetch a replacement.
 Omit `collateral` when using custom CPU or GPU verifiers.
 
-Use your original nonce and, for TLS-bound reports, the peer SPKI fingerprint
-you observed. See the [local verification example](../../examples/example-rs/src/gateway/verify_model_attestation_local.rs).
+See the [model attestation example](../../examples/example-rs/src/gateway/verify_model_attestation.rs).
 
 - **Intel TDX** — Keep the original PCS response bodies and issuer-chain headers. For quotes with a PCK chain, `parse_intel_collateral_params` gives you the FMSPC and CA type. For other quotes, supply the PCK certificate.
 - **NVIDIA** — Pair the exact request body with the overall NRAS JWT and independently trusted NVIDIA keys. `GpuEvidenceStatus::NonceOnly` means the signed verdict authenticates only the nonce.

@@ -7,8 +7,9 @@ after the stream finishes; verification failures exit with an error.
 
 ## Configuration
 
-The local verification example fetches public reports and collateral for
-`z-ai/glm-5.3-flash`, then verifies them locally. No API key is needed.
+The model attestation example fetches public reports for `z-ai/glm-5.3-flash`,
+downloads the collateral, then passes both to the SDK for verification.
+No API key is needed.
 
 For Gateway inference examples, use your NEAR AI Cloud API key. For Direct examples,
 use an API key accepted by the model endpoint.
@@ -33,7 +34,7 @@ underscores in place of hyphens.
 
 | Capability | JavaScript | Python | Rust | Go |
 | --- | --- | --- | --- | --- |
-| Local model attestation verification | `node gateway/verify-model-attestation-local.ts` | `uv run python -m gateway.verify_model_attestation_local` | `cargo run --bin gateway-verify-model-attestation-local` | `go run ./gateway/verify-model-attestation-local` |
+| Fetch and verify model attestations | `node gateway/verify-model-attestation.ts` | `uv run python -m gateway.verify_model_attestation` | `cargo run --bin gateway-verify-model-attestation` | `go run ./gateway/verify-model-attestation` |
 | Gateway Chat, native client | `node gateway/chat-completions.ts` | `uv run python -m gateway.chat_completions` | `cargo run --bin gateway-chat-completions` | `go run ./gateway/chat-completions` |
 | Gateway Chat, standalone verification | `node gateway/chat-completions-bare.ts` | `uv run python -m gateway.chat_completions_bare` | `cargo run --bin gateway-chat-completions-bare` | `go run ./gateway/chat-completions-bare` |
 | Gateway Chat, official OpenAI SDK | `node gateway/chat-completions-with-openai-sdk.ts` | `uv run python -m gateway.chat_completions_with_openai_sdk` | — | `go run ./gateway/chat-completions-with-openai-sdk` |

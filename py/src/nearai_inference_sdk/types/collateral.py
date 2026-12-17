@@ -1,4 +1,4 @@
-"""Caller-supplied collateral for local verification."""
+"""Caller-supplied collateral for Gateway and model attestations."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass

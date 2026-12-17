@@ -5,7 +5,7 @@ See the [shared guide](../README.md) for setup.
 
 | Command | Demonstrates |
 | --- | --- |
-| `go run ./gateway/verify-model-attestation-local` | Fetch a public report and verify it locally |
+| `go run ./gateway/verify-model-attestation` | Fetch a model attestation and pass it to `VerifyModelAttestation` with its collateral |
 | `go run ./gateway/chat-completions` | Native Chat JSON/SSE, E2EE, and receipts |
 | `go run ./gateway/chat-completions-bare` | Standalone Gateway/model verification, pinned TLS, E2EE, and exact ciphertext receipts |
 | `go run ./gateway/chat-completions-with-openai-sdk` | Official OpenAI Chat JSON/SSE through the verified transport, with E2EE |
