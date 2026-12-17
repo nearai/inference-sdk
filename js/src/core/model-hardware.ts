@@ -8,7 +8,10 @@ import type {
 import type { VerificationFailure } from '../utils/errors';
 import { VerificationError, wrapVerificationError } from '../utils/errors';
 import { verifyDstackDeployment, verifyTdxQuote } from './dstack-attestation';
-import { fetchSnpCollateral } from './snp-collateral';
+import {
+  cacheVerifiedSnpCollateral,
+  fetchSnpCollateral,
+} from './snp-collateral';
 
 type Prepared =
   | { kind: 'tdx'; quote: string }
@@ -160,11 +163,12 @@ export async function verifyModelHardware(
     claims = await evaluate<SnpClaims>({
       op: 'verify_snp_report',
       attestation,
-      crl,
-      vcek,
-      chain,
+      crl: crl.value,
+      vcek: vcek?.value,
+      chain: chain?.value,
       now: Math.floor(Date.now() / 1000),
     });
+    cacheVerifiedSnpCollateral(crl, vcek, chain);
   }
   const measured = await evaluate<Measurements>({
     op: 'verify_deployment',
