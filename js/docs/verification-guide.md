@@ -82,7 +82,7 @@ const result = await client.verify(model);
 console.log('Gateway TCB status:', result.gateway.tcbStatus);
 for (const attestation of result.models) {
   console.log('Model TCB status:', attestation.tcbStatus);
-  console.log('Intel quote:', attestation.report.intelQuote);
+  console.log('Measurements:', attestation.deployment.runtimeMeasurements);
 }
 
 // Later, send the user's message using the same client and model.
@@ -258,6 +258,7 @@ Intel and NVIDIA directly. The built-in verifiers use these defaults:
 | Service | Browser | Node.js |
 | --- | --- | --- |
 | PCCS base | `https://cloud.near.ai/api/proxy/pccs` | `https://api.trustedservices.intel.com` |
+| AMD KDS base | `https://kdsintf.amd.com` | `https://kdsintf.amd.com` |
 | NRAS evidence | `https://cloud.near.ai/api/proxy/nras/v3/attest/gpu` | `https://nras.attestation.nvidia.com/v3/attest/gpu` |
 | NVIDIA signing keys | `https://nras.attestation.nvidia.com/.well-known/jwks.json` | `https://nras.attestation.nvidia.com/.well-known/jwks.json` |
 
@@ -284,6 +285,16 @@ model verification through `verifiers`. In `InferenceClient`, these are
 DCAP builds the SGX and TDX collateral paths beneath `pccsUrl`. `nrasUrl` is the
 complete GPU evidence POST URL. Signing keys come from NVIDIA; set `jwksUrl`
 separately to use another trusted key source.
+
+### AMD model reports
+
+`dstackAttestation` can contain either Intel TDX or AMD SEV-SNP evidence.
+For AMD, check `snpLaunchMeasurement` in your deployment policy.
+The SDK leaves the OS image hash unset.
+
+The SDK fetches the revocation list and any missing certificates from AMD KDS.
+Concurrent checks share downloads for the same URL. On HTTP 429, the SDK retries
+once if `Retry-After` fits within the original 15-second timeout.
 
 ## E2EE scope and response handling
 

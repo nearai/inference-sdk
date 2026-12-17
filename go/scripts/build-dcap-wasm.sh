@@ -15,5 +15,5 @@ if [[ "$(rustc --version)" != "rustc 1.99.0 "* ]]; then
 fi
 cargo build --manifest-path "$crate_dir/Cargo.toml" --locked \
   --release --target wasm32-wasip1 --target-dir "$build_dir"
-cp "$build_dir/wasm32-wasip1/release/nearai-dcap-wasm.wasm" "$script_dir/../internal/dcap/dcap.wasm"
-chmod 644 "$script_dir/../internal/dcap/dcap.wasm"
+cp "$build_dir/wasm32-wasip1/release/nearai-dcap-wasm.wasm" "$script_dir/../internal/wasm/dcap.wasm"
+chmod 644 "$script_dir/../internal/wasm/dcap.wasm"

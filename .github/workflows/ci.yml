@@ -130,9 +130,14 @@ jobs:
         with:
           toolchain: 1.99.0
           components: rustfmt
-          targets: wasm32-wasip1
+          targets: wasm32-wasip1,wasm32-unknown-unknown
       - name: Check wrapper formatting and reproduce embedded verifier
         run: |
           cargo fmt --manifest-path go/internal/dcap/wasm-src/Cargo.toml --check
           go/scripts/build-dcap-wasm.sh
-          git diff --exit-code -- go/internal/dcap/dcap.wasm
+          git diff --exit-code -- go/internal/wasm/dcap.wasm
+      - name: Reproduce the SNP and TDX verifier WASM
+        run: |
+          cargo +1.99.0 fmt --manifest-path tools/snp-tdx-verifier-wasm/Cargo.toml --check
+          tools/snp-tdx-verifier-wasm/build.sh
+          git diff --exit-code -- js/src/wasm/snp-tdx-verifier.wasm py/src/nearai_inference_sdk/wasm/snp-tdx-verifier.wasm go/internal/wasm/snp-tdx-verifier.wasm

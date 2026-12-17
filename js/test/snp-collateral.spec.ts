@@ -1,0 +1,91 @@
+import { Buffer } from 'node:buffer';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { verifyModelHardware } from '../src/core/model-hardware';
+import * as kds from '../src/core/snp-collateral';
+import { createDeferred, createModelAttestation } from './fixtures';
+
+const path = '/vcek/v1/Turin/chip?fmcSPL=1';
+const throttled = (delay: string) =>
+  new Response(null, { status: 429, headers: { 'Retry-After': delay } });
+
+afterEach(() => {
+  jest.restoreAllMocks();
+  jest.useRealTimers();
+});
+
+test('overlapping KDS downloads share the retry and release the result', async () => {
+  jest.useFakeTimers();
+  const get = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(throttled('10'))
+    .mockResolvedValueOnce(new Response('ok'))
+    .mockResolvedValueOnce(new Response('new'));
+  const results = Promise.all([path, path, path].map(kds.fetchSnpCollateral));
+  await jest.advanceTimersByTimeAsync(9999);
+  expect(get).toHaveBeenCalledTimes(1);
+  await jest.advanceTimersByTimeAsync(1);
+  await expect(results).resolves.toEqual(['6f6b', '6f6b', '6f6b']);
+  expect(get).toHaveBeenCalledTimes(2);
+  await expect(kds.fetchSnpCollateral(path)).resolves.toBe('6e6577');
+  expect(get).toHaveBeenCalledTimes(3);
+});
+
+test.each([
+  ['0', 2],
+  ['60', 1],
+  ['invalid', 1],
+] as const)('bounded retry for Retry-After %s', async (delay, count) => {
+  const get = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async () => throttled(delay));
+  await expect(kds.fetchSnpCollateral(path)).rejects.toMatchObject({
+    failure: { code: 'quote.collateral_unavailable', retryable: true },
+  });
+  expect(get).toHaveBeenCalledTimes(count);
+});
+
+test('reports sharing KDS downloads still authenticate each signature', async () => {
+  jest.spyOn(Date, 'now').mockReturnValue(1797292800000);
+  const fixture = (file: string) =>
+    readFileSync(resolve(__dirname, '../../rs/src/dstack/fixtures', file));
+  const report = fixture('turin.scale');
+  const damaged = Buffer.from(report);
+  damaged[4 + 0x2a0] ^= 1;
+  const ready = createDeferred<void>();
+  const download = kds.fetchSnpCollateral;
+  let requests = 0;
+  jest.spyOn(kds, 'fetchSnpCollateral').mockImplementation((path) => {
+    const result = download(path);
+    if (++requests === 6) ready.resolve();
+    return result;
+  });
+  const get = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (url) => {
+      await ready.promise;
+      const file = String(url).endsWith('/crl')
+        ? 'turin.crl'
+        : String(url).endsWith('/cert_chain')
+          ? '../../snp/turin-ask.der'
+          : 'turin-vcek.pem';
+      return new Response(new Uint8Array(fixture(file)));
+    });
+  const verify = (raw: Buffer) =>
+    verifyModelHardware(
+      createModelAttestation({ dstackAttestation: raw.toString('hex') }),
+    );
+  await Promise.all([
+    expect(verify(report)).rejects.toMatchObject({
+      cause: expect.objectContaining({
+        message: expect.stringContaining('expected dstack KMS key provider'),
+      }),
+    }),
+    expect(verify(damaged)).rejects.toMatchObject({
+      cause: expect.objectContaining({
+        message: expect.stringContaining('invalid SNP report signature'),
+      }),
+    }),
+  ]);
+  expect(get).toHaveBeenCalledTimes(3);
+});

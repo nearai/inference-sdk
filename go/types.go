@@ -10,6 +10,7 @@ import (
 )
 
 const DefaultBaseURL = "https://cloud-api.near.ai/v1"
+const amdKDSAPIURL = "https://kdsintf.amd.com"
 const NoAliasingHeader = "X-No-Aliasing"
 
 type SigningAlgo string
@@ -27,6 +28,7 @@ type Attestation struct {
 	ComposeManagerAttestation *ComposeManagerAttestation
 	Nonce                     string
 	Signer                    SigningIdentity
+	DstackAttestation         string
 	IntelQuote                string
 	EventLog                  json.RawMessage
 	AppCompose                string
@@ -80,7 +82,7 @@ type QuoteVerificationResult struct {
 	DebugEnabled                  bool
 	ReportData, MRConfigID, RTMR3 []byte
 }
-type RuntimeMeasurements struct{ OSImageHash, ComposeHash string }
+type RuntimeMeasurements struct{ OSImageHash, ComposeHash, SNPLaunchMeasurement string }
 type MeasuredDeployment struct {
 	ComposeManager      *VerifiedComposeManagerAttestation
 	AppCompose          string
