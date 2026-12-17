@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import cast
 
-from dcap_qvl import Quote, get_collateral, verify
+from dcap_qvl import Quote, QuoteCollateralV3, get_collateral, verify
 
 from ..types.attestation_common import SUPPORTED_TCB_STATUSES, TcbStatus
 from ..types.verification import TdxQuoteVerificationResult, TdxQuoteVerifier
 from .common import hex_to_bytes
 from .consts import INTEL_PCCS_API_URL
 from .errors import VerificationError, verification_failure
+from .verified_cache import VerifiedCache
+
+_collateral = VerifiedCache[tuple[str, int, bool, bytes], QuoteCollateralV3]()
 
 
 def create_tdx_quote_verifier(
@@ -40,7 +44,7 @@ async def verify_dcap_quote(
         ) from error
 
     try:
-        Quote.parse(quote_bytes)
+        parsed = Quote.parse(quote_bytes)
     except Exception as error:
         raise verification_failure(
             'quote.verification_failed',
@@ -49,14 +53,24 @@ async def verify_dcap_quote(
         ) from error
 
     try:
-        collateral = await get_collateral(pccs_url, quote_bytes)
+        # DCAP includes the PCK chain. Without one, scope the lookup to this quote.
+        chain = parsed.cert_chain_pem_bytes()
+        key = (
+            pccs_url,
+            parsed.header.tee_type,
+            chain is not None,
+            hashlib.sha256(chain if chain is not None else quote_bytes).digest(),
+        )
+        collateral = await _collateral.get(
+            key, lambda: get_collateral(pccs_url, quote_bytes)
+        )
     except Exception as error:
         raise verification_failure(
             'quote.collateral_unavailable', retryable=True, cause=error
         ) from error
 
     try:
-        verified = verify(quote_bytes, collateral, _unix_time())
+        verified = verify(quote_bytes, collateral.value, _unix_time())
     except Exception as error:
         raise verification_failure(
             'quote.verification_failed',
@@ -64,6 +78,7 @@ async def verify_dcap_quote(
             cause=error,
         ) from error
 
+    _collateral.remember(collateral)
     try:
         raw = json.loads(verified.to_json())
         td10 = _td10_base(raw['report'])

@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,10 +64,14 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
+			var posts, gets atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				expectedPath := "/keys"
 				if r.Method == "POST" {
+					posts.Add(1)
 					expectedPath = "/proxy/nras/v3/attest/gpu"
+				} else {
+					gets.Add(1)
 				}
 				if r.URL.Path != expectedPath {
 					t.Errorf("request path = %s, want %s", r.URL.Path, expectedPath)
@@ -114,6 +119,12 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 			}
 			if variant != "ok" {
 				requireCode(t, e, code)
+			} else {
+				err := verifier(t.Context(), `{"nonce":"`+strings.Repeat("22", 32)+`"}`)
+				requireCode(t, err, "gpu.jwt_verification_failed")
+				if posts.Load() != 2 || gets.Load() != 1 {
+					t.Fatalf("got %d POSTs, %d GETs", posts.Load(), gets.Load())
+				}
 			}
 		})
 	}

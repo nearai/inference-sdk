@@ -373,6 +373,10 @@ The built-in verifiers use these defaults:
 | NRAS evidence | `https://nras.attestation.nvidia.com/v3/attest/gpu` |
 | NVIDIA signing keys | `https://nras.attestation.nvidia.com/.well-known/jwks.json` |
 
+The SDK reuses verified Intel DCAP collateral and NVIDIA signing keys for up to
+30 seconds per service URL, including custom URLs. It verifies every quote and
+submits each GPU payload to NRAS with its own nonce.
+
 To use your own services, configure the verifier callbacks:
 
 ```go

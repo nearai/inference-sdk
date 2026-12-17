@@ -1,6 +1,7 @@
 use crate::errors::VerificationError;
 use crate::types::{TcbStatus, TdxQuoteVerificationResult, TdxQuoteVerifier};
-use crate::util::decode_hex;
+use crate::util::{decode_hex, sha256};
+use crate::verified_cache::VerifiedCache;
 use async_trait::async_trait;
 use dcap_qvl::collateral::CollateralClient;
 use dcap_qvl::quote::Quote;
@@ -54,26 +55,46 @@ pub async fn verify_tdx_quote(
 
     // Validate the quote before requesting collateral. Invalid quote bytes are
     // permanent local failures, not a retryable PCCS failure.
-    Quote::parse(&quote_bytes).map_err(|_| VerificationError::QuoteVerificationFailed {
-        reason: "invalid_quote",
-    })?;
+    let quote =
+        Quote::parse(&quote_bytes).map_err(|_| VerificationError::QuoteVerificationFailed {
+            reason: "invalid_quote",
+        })?;
 
-    let collateral = CollateralClient::with_default_http(pccs_url)
-        .map_err(|_| VerificationError::QuoteCollateralUnavailable)?
-        .fetch(&quote_bytes)
-        .await
-        .map_err(|_| VerificationError::QuoteCollateralUnavailable)?;
-    let current_time = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| VerificationError::QuoteVerificationFailed {
-            reason: "verifier_error",
-        })?
-        .as_secs();
-    let verified = verify(&quote_bytes, &collateral, current_time).map_err(|_| {
-        VerificationError::QuoteVerificationFailed {
-            reason: "verifier_error",
-        }
-    })?;
+    // DCAP includes the platform's PCK chain in the returned collateral.
+    // Without an embedded chain, only reuse it for the exact same quote.
+    type Key = (String, Option<u32>, Vec<u8>);
+    static CACHE: VerifiedCache<Key, dcap_qvl::QuoteCollateralV3> = VerifiedCache::new();
+    let chain = quote.raw_cert_chain().ok();
+    let key = (
+        pccs_url.to_owned(),
+        chain.map(|_| quote.header.tee_type),
+        sha256(chain.unwrap_or(&quote_bytes)),
+    );
+    let verified = CACHE
+        .verify(
+            key,
+            async {
+                CollateralClient::with_default_http(pccs_url)
+                    .map_err(|_| VerificationError::QuoteCollateralUnavailable)?
+                    .fetch(&quote_bytes)
+                    .await
+                    .map_err(|_| VerificationError::QuoteCollateralUnavailable)
+            },
+            |collateral| {
+                let current_time = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(|_| VerificationError::QuoteVerificationFailed {
+                        reason: "verifier_error",
+                    })?
+                    .as_secs();
+                verify(&quote_bytes, collateral, current_time).map_err(|_| {
+                    VerificationError::QuoteVerificationFailed {
+                        reason: "verifier_error",
+                    }
+                })
+            },
+        )
+        .await?;
     let td10 = verified
         .report
         .as_td10()

@@ -15,6 +15,12 @@ import (
 	jwt "github.com/golang-jwt/jwt/v5"
 )
 
+type nvidiaJWKS struct {
+	Keys []struct{ Kty, Crv, X, Y, Kid, Alg, Use string }
+}
+
+var defaultSigningKeys verifiedCache[string, nvidiaJWKS]
+
 type GPUVerifierOptions struct {
 	// NRASURL is a complete GPU attestation POST URL.
 	// It defaults to https://nras.attestation.nvidia.com/v3/attest/gpu.
@@ -33,9 +39,13 @@ func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
 	if o.JWKSURL == "" {
 		o.JWKSURL = "https://nras.attestation.nvidia.com/.well-known/jwks.json"
 	}
+	keys := &defaultSigningKeys
 	client := o.HTTPClient
 	if client == nil {
 		client = &http.Client{Timeout: time.Minute}
+	} else {
+		// Keep keys obtained via a custom transport private to this verifier.
+		keys = &verifiedCache[string, nvidiaJWKS]{}
 	}
 	clone := *client
 	clone.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -86,15 +96,19 @@ func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
 		if json.Unmarshal(entry[0], &label) != nil || label != "JWT" || json.Unmarshal(entry[1], &token) != nil || token == "" {
 			return failure("gpu.nras_response_invalid", nil)
 		}
-		raw, e = fetch("GET", o.JWKSURL, nil)
+		jwks, e := keys.get(ctx, o.JWKSURL, func() (nvidiaJWKS, error) {
+			var set nvidiaJWKS
+			raw, err := fetch("GET", o.JWKSURL, nil)
+			if err != nil {
+				return set, err
+			}
+			if json.Unmarshal(raw, &set) != nil {
+				return set, failure("gpu.nras_response_invalid", nil)
+			}
+			return set, nil
+		})
 		if e != nil {
 			return e
-		}
-		var jwks struct {
-			Keys []struct{ Kty, Crv, X, Y, Kid, Alg, Use string }
-		}
-		if json.Unmarshal(raw, &jwks) != nil {
-			return failure("gpu.nras_response_invalid", nil)
 		}
 		claims := jwt.MapClaims{}
 		parsed, e := jwt.ParseWithClaims(token, claims, func(t *jwt.Token) (any, error) {
@@ -103,7 +117,7 @@ func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
 				return nil, failure("gpu.jwt_verification_failed", nil)
 			}
 			var selected *ecdsa.PublicKey
-			for _, key := range jwks.Keys {
+			for _, key := range jwks.value.Keys {
 				if key.Kid != kid || key.Kty != "EC" || key.Crv != "P-384" || (key.Alg != "" && key.Alg != "ES384") || (key.Use != "" && key.Use != "sig") {
 					continue
 				}
@@ -142,6 +156,7 @@ func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
 		if !ok || !verdict {
 			return failure("gpu.attestation_rejected", nil)
 		}
+		keys.remember(jwks)
 		return nil
 	}
 }

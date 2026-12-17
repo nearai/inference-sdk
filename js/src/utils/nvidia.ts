@@ -13,6 +13,7 @@ import type {
 import { NVIDIA_GPU_VERIFIER_API_URL } from './consts';
 import { isVerificationError, VerificationError } from './errors';
 import type { VerificationFailure } from './errors';
+import { VerifiedCache } from './verified-cache';
 
 type NvidiaJwksResolver = ReturnType<typeof createLocalJWKSet>;
 type NvidiaJwtFailureReason = Extract<
@@ -22,6 +23,7 @@ type NvidiaJwtFailureReason = Extract<
   }
 >['details']['reason'];
 
+const signingKeys = new VerifiedCache<NvidiaJwksResolver>();
 const NVIDIA_ISSUER = 'https://nras.attestation.nvidia.com';
 const NVIDIA_JWKS_URL = `${NVIDIA_ISSUER}/.well-known/jwks.json`;
 
@@ -64,7 +66,7 @@ async function nvidiaNrasVerifier({
 }: NvidiaNrasVerifierParams): Promise<void> {
   const [token, jwks] = await Promise.all([
     fetchNrasToken(nvidiaPayload, nrasUrl),
-    fetchNvidiaJwks(jwksUrl),
+    signingKeys.get(jwksUrl, () => fetchNvidiaJwks(jwksUrl)),
   ]);
   let payload: unknown;
   try {
@@ -72,7 +74,7 @@ async function nvidiaNrasVerifier({
       token,
       (header, signature) => {
         if (header.kid === undefined) throw jwtFailure('key_not_found');
-        return jwks(header, signature);
+        return jwks.value(header, signature);
       },
       {
         algorithms: ['ES384'],
@@ -111,6 +113,7 @@ async function nvidiaNrasVerifier({
     throw jwtFailure('nonce_mismatch');
   }
   if (claims['x-nvidia-overall-att-result']) {
+    signingKeys.remember(jwks);
     return;
   }
   throw new VerificationError({

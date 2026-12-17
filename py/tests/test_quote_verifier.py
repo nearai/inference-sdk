@@ -45,25 +45,42 @@ async def test_quote_factories_route_collateral_and_keep_configuration_isolated(
             to_json=lambda: json.dumps(report),
         )
 
-    monkeypatch.setattr(intel, 'Quote', SimpleNamespace(parse=parsed_quotes.append))
+    def parse(raw):
+        parsed_quotes.append(raw)
+        return SimpleNamespace(
+            cert_chain_pem_bytes=lambda: raw[:1], header=SimpleNamespace(tee_type=129)
+        )
+
+    monkeypatch.setattr(intel, 'Quote', SimpleNamespace(parse=parse))
     monkeypatch.setattr(intel, 'get_collateral', get_collateral)
     monkeypatch.setattr(intel, 'verify', verify)
     monkeypatch.setattr(intel, '_unix_time', lambda: 1800000000)
     first = create_tdx_quote_verifier(pccs_url='https://first.example/pccs')
     second = create_tdx_quote_verifier(pccs_url='https://second.example/pccs')
     default = create_tdx_quote_verifier()
-    for verifier in (first, second, first, default, intel.verify_dcap_quote):
-        assert await verifier('aabb') == quote
+    now = 0
+    monkeypatch.setattr(
+        'nearai_inference_sdk.utils.verified_cache.monotonic', lambda: now
+    )
+    verifiers = (first, second, first, default, intel.verify_dcap_quote, first)
+    inputs = ['aabb', 'aabb', 'aa01', 'aabb', 'aabb', 'bb01']
+    for verifier, raw in zip(verifiers, inputs, strict=True):
+        assert await verifier(raw) == quote
 
     assert requests == [
-        ('https://first.example/pccs', b'\xaa\xbb'),
-        ('https://second.example/pccs', b'\xaa\xbb'),
-        ('https://first.example/pccs', b'\xaa\xbb'),
-        ('https://api.trustedservices.intel.com', b'\xaa\xbb'),
-        ('https://api.trustedservices.intel.com', b'\xaa\xbb'),
+        ('https://first.example/pccs', bytes.fromhex('aabb')),
+        ('https://second.example/pccs', bytes.fromhex('aabb')),
+        ('https://api.trustedservices.intel.com', bytes.fromhex('aabb')),
+        ('https://first.example/pccs', bytes.fromhex('bb01')),
     ]
-    assert parsed_quotes == [b'\xaa\xbb'] * 5
-    assert verified_quotes == [(b'\xaa\xbb', collateral, 1800000000)] * 5
+    assert parsed_quotes == [bytes.fromhex(raw) for raw in inputs]
+    assert verified_quotes == [(raw, collateral, 1800000000) for raw in parsed_quotes]
+    now = 29.99
+    assert await first('aa02') == quote
+    assert len(requests) == 4
+    now = 30
+    assert await first('aa03') == quote
+    assert len(requests) == 5
 
 
 @pytest.mark.parametrize(
@@ -98,7 +115,15 @@ async def test_dcap_td15_reports_and_tcb_policy(
     async def get_collateral(_: str, __: bytes) -> object:
         return object()
 
-    monkeypatch.setattr(intel, 'Quote', SimpleNamespace(parse=lambda _: None))
+    monkeypatch.setattr(
+        intel,
+        'Quote',
+        SimpleNamespace(
+            parse=lambda _: SimpleNamespace(
+                cert_chain_pem_bytes=lambda: None, header=SimpleNamespace(tee_type=129)
+            )
+        ),
+    )
     monkeypatch.setattr(intel, 'get_collateral', get_collateral)
     monkeypatch.setattr(intel, 'verify', lambda *_: verified)
     result = await intel.verify_dcap_quote('aabb')
@@ -133,14 +158,24 @@ async def test_quote_factory_propagates_collateral_and_verification_failures(
         verification_calls.append(raw)
         raise ValueError('untrusted collateral')
 
-    monkeypatch.setattr(intel, 'Quote', SimpleNamespace(parse=lambda _: None))
+    monkeypatch.setattr(
+        intel,
+        'Quote',
+        SimpleNamespace(
+            parse=lambda _: SimpleNamespace(
+                cert_chain_pem_bytes=lambda: None, header=SimpleNamespace(tee_type=129)
+            )
+        ),
+    )
     monkeypatch.setattr(intel, 'get_collateral', get_collateral)
     monkeypatch.setattr(intel, 'verify', verify)
     verifier = create_tdx_quote_verifier(pccs_url='https://proxy.example/pccs')
     with pytest.raises(VerificationError) as raised:
         await verifier('aabb')
 
-    assert requests == ['https://proxy.example/pccs']
+    with pytest.raises(VerificationError):
+        await verifier('aabb')
+    assert requests == ['https://proxy.example/pccs'] * 2
     if stage == 'collateral':
         assert raised.value.failure.code == 'quote.collateral_unavailable'
         assert raised.value.retryable
@@ -149,4 +184,4 @@ async def test_quote_factory_propagates_collateral_and_verification_failures(
         assert raised.value.failure.code == 'quote.verification_failed'
         assert raised.value.failure.details == {'reason': 'verifier_error'}
         assert not raised.value.retryable
-        assert verification_calls == [b'\xaa\xbb']
+        assert verification_calls == [b'\xaa\xbb'] * 2

@@ -16,6 +16,13 @@ describe('Intel quote verifier configuration', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    jest.mocked(Quote.parse).mockImplementation(
+      (bytes) =>
+        ({
+          header: { teeType: 129 },
+          rawCertChain: () => bytes.slice(0, 1),
+        }) as unknown as Quote,
+    );
     jest.mocked(getCollateral).mockResolvedValue(collateral);
     const quote = createModelQuote();
     verifiedReport = {
@@ -62,7 +69,7 @@ describe('Intel quote verifier configuration', () => {
 
   test('fetches collateral from Intel by default in Node.js', async () => {
     const verifyQuote = createTdxQuoteVerifier();
-    const quote = await verifyQuote('abcd');
+    const quote = await verifyQuote('01cd');
 
     expect(getCollateral).toHaveBeenCalledWith(
       'https://api.trustedservices.intel.com',
@@ -89,6 +96,27 @@ describe('Intel quote verifier configuration', () => {
     expect(quote).toEqual(createModelQuote());
   });
 
+  test('reuses verified collateral only for the same PCCS and PCK chain', async () => {
+    jest.useFakeTimers();
+    try {
+      const first = createTdxQuoteVerifier({ pccsUrl: '/first' });
+      const second = createTdxQuoteVerifier({ pccsUrl: '/second' });
+      await Promise.all([first('aa01'), first('aa02')]);
+      expect(getCollateral).toHaveBeenCalledTimes(1);
+      await first('bb01');
+      await second('aa01');
+      jest.advanceTimersByTime(29999);
+      await first('aa03');
+      expect(getCollateral).toHaveBeenCalledTimes(3);
+      jest.advanceTimersByTime(1);
+      await first('aa04');
+      expect(getCollateral).toHaveBeenCalledTimes(4);
+      expect(verify).toHaveBeenCalledTimes(6);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('rejects a bad quote before fetching collateral', async () => {
     jest.mocked(Quote.parse).mockImplementation(() => {
       throw new Error('Invalid quote');
@@ -105,7 +133,7 @@ describe('Intel quote verifier configuration', () => {
   });
 
   test('does not accept invalid collateral from a proxy', async () => {
-    jest.mocked(verify).mockImplementation(() => {
+    jest.mocked(verify).mockImplementationOnce(() => {
       throw new Error('Invalid collateral signature');
     });
     const verifyQuote = createTdxQuoteVerifier({
@@ -118,5 +146,7 @@ describe('Intel quote verifier configuration', () => {
         details: { reason: 'verifier_error' },
       },
     });
+    await verifyQuote('abcd');
+    expect(getCollateral).toHaveBeenCalledTimes(2);
   });
 });

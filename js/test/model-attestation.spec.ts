@@ -598,13 +598,16 @@ describe('model attestation verification', () => {
         nvidiaPayload,
       }),
       clientBinding: { nonce },
-      verifiers: { tdxQuote: tdxQuoteVerifier },
+      verifiers: {
+        tdxQuote: tdxQuoteVerifier,
+        gpuEvidence: createGpuEvidenceVerifier({
+          jwksUrl: '/concurrent/.well-known/jwks.json',
+        }),
+      },
     });
 
     expect(fetch).toHaveBeenCalledTimes(2);
-    expect(fetch).toHaveBeenCalledWith(
-      'https://nras.attestation.nvidia.com/.well-known/jwks.json',
-    );
+    expect(fetch).toHaveBeenCalledWith('/concurrent/.well-known/jwks.json');
     expect(fetch).toHaveBeenCalledWith(
       'https://nras.attestation.nvidia.com/v3/attest/gpu',
       expect.objectContaining({ method: 'POST', body: nvidiaPayload }),
@@ -640,7 +643,9 @@ describe('model attestation verification', () => {
       });
 
       expect(result.gpuEvidence).toBe('verified');
-      expect(globalThis.fetch).toHaveBeenCalledWith(params.nrasUrl, {
+      await gpuEvidence(nvidiaPayload);
+      expect(globalThis.fetch).toHaveBeenCalledTimes(3);
+      expect(globalThis.fetch).toHaveBeenNthCalledWith(3, params.nrasUrl, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: nvidiaPayload,

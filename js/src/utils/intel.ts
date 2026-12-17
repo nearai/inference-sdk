@@ -12,9 +12,30 @@ import type {
   VerifiedTdxQuote,
 } from '../types/verification';
 import { decodeTdxQuoteVerifierOutput } from '../boundaries/quote-verifier';
-import { hexToBuffer } from './common';
+import { hexToBuffer, sha256 } from './common';
 import { INTEL_PCCS_API_URL } from './consts';
 import { isVerificationError, VerificationError } from './errors';
+import { type Download, VerifiedCache } from './verified-cache';
+
+const collateralCache = new VerifiedCache<Collateral>();
+
+// DCAP returns the PCK chain with the collateral. Quotes without an embedded
+// chain need a quote-specific lookup.
+async function cacheKey(url: string, quote: Quote, raw: Uint8Array) {
+  let chain: Uint8Array | undefined;
+  try {
+    chain = quote.rawCertChain();
+  } catch {
+    // Encrypted PPID quotes have no embedded chain.
+  }
+  const digest = await sha256(chain ?? raw);
+  return JSON.stringify([
+    url,
+    quote.header.teeType,
+    !!chain,
+    digest.toString('hex'),
+  ]);
+}
 
 /** Use Intel DCAP verification with collateral fetched from the selected service. */
 export function createTdxQuoteVerifier({
@@ -44,8 +65,9 @@ export async function verifyDcapQuote(
     );
   }
 
+  let parsed: Quote;
   try {
-    Quote.parse(quoteBytes);
+    parsed = Quote.parse(quoteBytes);
   } catch (cause) {
     throw new VerificationError(
       {
@@ -56,9 +78,12 @@ export async function verifyDcapQuote(
     );
   }
 
-  let collateral: Collateral;
+  let collateral: Download<Collateral>;
   try {
-    collateral = await getCollateral(pccsUrl, quoteBytes);
+    const key = await cacheKey(pccsUrl, parsed, quoteBytes);
+    collateral = await collateralCache.get(key, () =>
+      getCollateral(pccsUrl, quoteBytes),
+    );
   } catch (cause) {
     throw new VerificationError(
       {
@@ -73,7 +98,7 @@ export async function verifyDcapQuote(
   try {
     verifiedReport = verify(
       quoteBytes,
-      collateral,
+      collateral.value,
       Math.floor(Date.now() / 1000),
     );
   } catch (cause) {
@@ -86,6 +111,7 @@ export async function verifyDcapQuote(
     );
   }
 
+  collateralCache.remember(collateral);
   let td10: unknown;
   try {
     td10 = verifiedReport.report.asTd10();

@@ -19,6 +19,9 @@ from .common import require_byte_length
 from .consts import NVIDIA_GPU_VERIFIER_API_URL
 from .errors import verification_failure
 from .fetch import FetchResponse, fetch
+from .verified_cache import VerifiedCache
+
+_signing_keys = VerifiedCache[str, jwt.PyJWKSet]()
 
 NVIDIA_ISSUER = 'https://nras.attestation.nvidia.com'
 NVIDIA_JWKS_URL = f'{NVIDIA_ISSUER}/.well-known/jwks.json'
@@ -96,13 +99,14 @@ async def verify_nvidia_nras(
 
     raw = _decode_nras_json(response)
     token = _decode_nras_overall_attestation_jwt(raw)
-    key_set = await _fetch_nvidia_jwks(jwks_url)
-    claims = _verify_nras_jwt(token, key_set)
+    key_set = await _signing_keys.get(jwks_url, lambda: _fetch_nvidia_jwks(jwks_url))
+    claims = _verify_nras_jwt(token, key_set.value)
     if bytes.fromhex(claims.eat_nonce) != bytes.fromhex(
         nonce.removeprefix('0x').removeprefix('0X')
     ):
         raise _jwt_failure('nonce_mismatch')
     if claims.overall_attestation_result:
+        _signing_keys.remember(key_set)
         return
     raise verification_failure('gpu.attestation_rejected', {'source': 'nras'})
 
