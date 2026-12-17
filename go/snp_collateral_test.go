@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-func TestSNPCollateralSharesOnlyOverlappingRequests(t *testing.T) {
+func TestSNPCollateralSharedRetryAndVerifiedCacheExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
 		var kds snpCollateralClient
@@ -19,7 +19,7 @@ func TestSNPCollateralSharesOnlyOverlappingRequests(t *testing.T) {
 			resp := &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok")), Header: http.Header{}}
 			if calls.Add(1) == 1 {
 				resp.StatusCode = 429
-				resp.Header.Set("Retry-After", "10")
+				// Without a retry hint, KDS uses the 10-second fallback.
 			}
 			return resp, nil
 		})
@@ -28,8 +28,8 @@ func TestSNPCollateralSharesOnlyOverlappingRequests(t *testing.T) {
 		done := make(chan error, 3)
 		fetch := func(ctx context.Context) {
 			data, err := kds.fetch(ctx, url)
-			if err == nil && data != "6f6b" {
-				t.Errorf("unexpected collateral %q", data)
+			if err == nil && data.value != "6f6b" {
+				t.Errorf("unexpected collateral %q", data.value)
 			}
 			done <- err
 		}
@@ -51,9 +51,22 @@ func TestSNPCollateralSharesOnlyOverlappingRequests(t *testing.T) {
 		if calls.Load() != 2 || time.Since(start) != 10*time.Second {
 			t.Fatalf("got %d requests in %s", calls.Load(), time.Since(start))
 		}
+		// Nothing gets cached until a report verifies.
+		entry, err := kds.fetch(t.Context(), url)
+		if err != nil || calls.Load() != 3 {
+			t.Fatalf("unverified download was reused: %v", err)
+		}
+		kds.cacheVerified(entry)
+		time.Sleep(30*time.Second - time.Millisecond)
+		cached, err := kds.fetch(t.Context(), url)
+		if err != nil || cached != entry || calls.Load() != 3 {
+			t.Fatalf("early cache miss: %v", err)
+		}
+		kds.cacheVerified(cached)
+		time.Sleep(time.Millisecond)
 		fetch(t.Context())
-		if err := <-done; err != nil || calls.Load() != 3 {
-			t.Fatalf("completed request was reused: %v", err)
+		if err := <-done; err != nil || calls.Load() != 4 {
+			t.Fatalf("expired response reused: %v", err)
 		}
 	})
 }

@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from nearai_inference_sdk import VerificationError
-from nearai_inference_sdk.core import model_hardware
+from nearai_inference_sdk.core import model_hardware, snp_collateral
 from nearai_inference_sdk.core.snp_collateral import fetch_snp_collateral
 
 from .support.attestation import create_model_attestation
@@ -17,16 +17,24 @@ PATH = '/vcek/v1/Turin/chip?fmcSPL=1'
 def response(status, body=b'', delay='0'):
     return httpx.Response(
         status,
-        headers={'Retry-After': delay},
+        headers={'Retry-After': delay} if delay is not None else {},
         content=body,
         request=httpx.Request('GET', 'https://example.test'),
     )
 
 
-async def test_overlapping_downloads_share_only_one_retry(monkeypatch):
+@pytest.fixture(autouse=True)
+def empty_cache(monkeypatch):
+    monkeypatch.setattr(snp_collateral, '_cache', {})
+
+
+@pytest.mark.parametrize('delay', ['10', None])
+async def test_shared_retry_and_verified_cache_expiry(monkeypatch, delay):
+    now = 0
+    monkeypatch.setattr(snp_collateral, 'monotonic', lambda: now)
     get = AsyncMock(
         side_effect=[
-            response(429, delay='10'),
+            response(429, delay=delay),
             response(200, b'ok'),
             response(200, b'new'),
         ]
@@ -35,10 +43,16 @@ async def test_overlapping_downloads_share_only_one_retry(monkeypatch):
     monkeypatch.setattr(httpx.AsyncClient, 'get', get)
     monkeypatch.setattr(asyncio, 'sleep', wait)
     results = await asyncio.gather(*(fetch_snp_collateral(PATH) for _ in range(3)))
-    assert results == ['6f6b'] * 3
+    assert [item.value for item in results] == ['6f6b'] * 3
     assert get.await_count == 2
     wait.assert_awaited_once_with(10)
-    assert await fetch_snp_collateral(PATH) == '6e6577'
+    snp_collateral.cache_verified_snp_collateral(*results)
+    now = 29.99
+    cached = await fetch_snp_collateral(PATH)
+    assert cached.value == '6f6b'
+    snp_collateral.cache_verified_snp_collateral(cached)
+    now = 30
+    assert (await fetch_snp_collateral(PATH)).value == '6e6577'
     assert get.await_count == 3
 
 
@@ -63,6 +77,8 @@ async def test_reports_sharing_downloads_still_authenticate_each_signature(monke
     async def get(self, url):
         calls.append(url)
         if url.endswith('/crl'):
+            if calls.count(url) == 1:
+                return response(200, b'invalid CRL')
             file = 'turin.crl'
         elif url.endswith('/cert_chain'):
             file = '../../snp/turin-ask.der'
@@ -79,7 +95,12 @@ async def test_reports_sharing_downloads_still_authenticate_each_signature(monke
             await model_hardware.verify_model_hardware(model, None, None)
         return error.value.failure.details['reason']
 
+    assert 'expected dstack KMS key provider' not in await verify(report)
+    assert len(calls) == 3
+    calls_before_retry = len(calls)
     good, bad = await asyncio.gather(verify(report), verify(damaged))
     assert 'expected dstack KMS key provider' in good
     assert 'invalid SNP report signature' in bad
-    assert len(calls) == 3
+    assert len(calls) == calls_before_retry + 3
+    assert 'invalid SNP report signature' in await verify(damaged)
+    assert len(calls) == calls_before_retry + 3

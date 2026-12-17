@@ -20,7 +20,7 @@ from .dstack_attestation import (
     verify_dstack_deployment,
     verify_tdx_quote,
 )
-from .snp_collateral import fetch_snp_collateral
+from .snp_collateral import cache_verified_snp_collateral, fetch_snp_collateral
 
 
 @cache
@@ -103,12 +103,13 @@ async def verify_model_hardware(
             {
                 'op': 'verify_snp_report',
                 'attestation': attestation,
-                'crl': crl,
-                'vcek': vcek,
-                'chain': chain,
+                'crl': crl.value,
+                'vcek': vcek.value if vcek else None,
+                'chain': chain.value if chain else None,
                 'now': int(time.time()),
             }
         )
+        cache_verified_snp_collateral(crl, vcek, chain)
     measured = _evaluate(
         {
             'op': 'verify_deployment',

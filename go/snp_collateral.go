@@ -5,38 +5,86 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 )
 
+const (
+	kdsCacheTTL   = 30 * time.Second
+	kdsMaxEntries = 64
+	kdsRetryDelay = 10 * time.Second
+)
+
+type kdsEntry struct {
+	url, value string
+	expires    time.Time
+}
+
 type snpCollateralClient struct {
 	client  http.Client
 	pending singleflight.Group
+	mu      sync.Mutex
+	cache   map[string]kdsEntry
 }
 
 var amdKDS = snpCollateralClient{client: http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }}
 
-func (c *snpCollateralClient) fetch(ctx context.Context, url string) (string, error) {
+func (c *snpCollateralClient) cacheVerified(entries ...kdsEntry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cache == nil {
+		c.cache = make(map[string]kdsEntry)
+	}
+	now := time.Now()
+	for _, entry := range entries {
+		if !now.Before(entry.expires) || now.Before(c.cache[entry.url].expires) {
+			continue
+		}
+		if len(c.cache) >= kdsMaxEntries {
+			var oldest kdsEntry
+			for _, e := range c.cache {
+				if oldest.expires.IsZero() || e.expires.Before(oldest.expires) {
+					oldest = e
+				}
+			}
+			delete(c.cache, oldest.url)
+		}
+		c.cache[entry.url] = entry
+	}
+}
+
+func (c *snpCollateralClient) fetch(ctx context.Context, url string) (kdsEntry, error) {
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return kdsEntry{}, err
 	}
 	// A caller can stop waiting without cancelling another report's download.
 	ch := c.pending.DoChan(url, func() (any, error) {
+		c.mu.Lock()
+		cached := c.cache[url]
+		c.mu.Unlock()
+		if time.Now().Before(cached.expires) {
+			return cached, nil
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		return c.download(ctx, url)
+		value, err := c.download(ctx, url)
+		if err != nil {
+			return nil, err
+		}
+		return kdsEntry{url: url, value: value, expires: time.Now().Add(kdsCacheTTL)}, nil
 	})
 	select {
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return kdsEntry{}, ctx.Err()
 	case result := <-ch:
 		if result.Err != nil {
-			return "", result.Err
+			return kdsEntry{}, result.Err
 		}
-		return result.Val.(string), nil
+		return result.Val.(kdsEntry), nil
 	}
 }
 
@@ -51,6 +99,9 @@ func (c *snpCollateralClient) download(ctx context.Context, url string) (string,
 	}
 	if response.StatusCode == http.StatusTooManyRequests {
 		delay, ok := responseRetryDelay(response)
+		if delay == retryBackoff && response.Header.Get("Retry-After") == "" && response.Header.Get("Retry-After-Ms") == "" {
+			delay = kdsRetryDelay
+		}
 		deadline, _ := ctx.Deadline()
 		if ok && delay >= 0 && delay < time.Until(deadline) {
 			response.Body.Close()

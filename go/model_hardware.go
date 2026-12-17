@@ -43,8 +43,8 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 			return quote, measurements, detail("policy.tcb_status_not_allowed", "actual", quote.TCBStatus)
 		}
 		group, fetchCtx := errgroup.WithContext(ctx)
-		var crl, vcek, chain string
-		fetch := func(path string, dst *string) {
+		var crl, vcek, chain kdsEntry
+		fetch := func(path string, dst *kdsEntry) {
 			if path == "" {
 				return
 			}
@@ -61,13 +61,14 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 			return quote, measurements, &Error{Code: "quote.collateral_unavailable", Retryable: true, Cause: err}
 		}
 		req["op"], req["now"] = "verify_snp_report", time.Now().Unix()
-		req["crl"] = crl
+		req["crl"] = crl.value
 		if proof.VCEKPath != "" {
-			req["vcek"], req["chain"] = vcek, chain
+			req["vcek"], req["chain"] = vcek.value, chain.value
 		}
 		if err := wasm.RunSNPTDX(ctx, req, &claims); err != nil {
 			return quote, measurements, failure("quote.verification_failed", err)
 		}
+		amdKDS.cacheVerified(crl, vcek, chain)
 		quote.ReportData, err = hex.DecodeString(claims["report_data"])
 		if err != nil {
 			return quote, measurements, err

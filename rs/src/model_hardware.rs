@@ -63,20 +63,18 @@ pub(crate) async fn verify_model_hardware(
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|e| invalid_evidence(e.into()))?
                 .as_secs();
-            (
-                proof
-                    .verify_snp_report(
-                        Collateral {
-                            crl: &crl,
-                            chain: chain.as_deref(),
-                            vcek: vcek.as_deref(),
-                        },
-                        now,
-                    )
-                    .map_err(invalid_evidence)?,
-                TcbStatus::UpToDate,
-                vec![],
-            )
+            let claims = proof
+                .verify_snp_report(
+                    Collateral {
+                        crl: &crl.value,
+                        chain: chain.as_ref().map(|e| e.value.as_ref()),
+                        vcek: vcek.as_ref().map(|e| e.value.as_ref()),
+                    },
+                    now,
+                )
+                .map_err(invalid_evidence)?;
+            snp_collateral::cache_verified([Some(crl), vcek, chain].into_iter().flatten());
+            (claims, TcbStatus::UpToDate, vec![])
         }
     };
     let measurements = proof
