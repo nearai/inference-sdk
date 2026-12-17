@@ -9,7 +9,11 @@ const cache = new VerifiedCache<string>();
 
 export function fetchSnpCollateral(path: string): Promise<Download<string>> {
   const url = new URL(path, AMD_KDS_API_URL).href;
-  return cache.get(url, () => download(url));
+  return cache.getEntry(url, () => download(url));
+}
+
+export function evictSnpCrl(crl: Download<string>) {
+  cache.evict(crl);
 }
 
 export function cacheVerifiedSnpCollateral(
@@ -20,7 +24,7 @@ export function cacheVerifiedSnpCollateral(
   }
 }
 
-async function download(url: string): Promise<string> {
+async function download(url: string): Promise<Download<string>> {
   const deadline = Date.now() + 15000;
   const signal = AbortSignal.timeout(15000);
   const get = () =>
@@ -33,11 +37,14 @@ async function download(url: string): Promise<string> {
       if (delay !== undefined && delay >= 0 && Date.now() + delay < deadline) {
         void response.body?.cancel().catch(() => undefined);
         await wait(delay, signal);
+        const cached = cache.peek(url);
+        if (cached) return cached;
         response = await get();
       }
     }
     if (!response.ok) throw new Error(String(response.status));
-    return Buffer.from(await response.arrayBuffer()).toString('hex');
+    const value = Buffer.from(await response.arrayBuffer()).toString('hex');
+    return cache.entry(url, value);
   } catch (cause) {
     throw wrapVerificationError(
       { code: 'quote.collateral_unavailable', retryable: true },
