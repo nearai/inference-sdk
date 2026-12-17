@@ -18,6 +18,17 @@ import (
 	"golang.org/x/crypto/sha3"
 )
 
+func verifyReportDataClaim(claimedReportData string, authenticatedReportData []byte) error {
+	if claimedReportData == "" {
+		return nil
+	}
+	claimed, err := hexSize(claimedReportData, 64)
+	if err != nil || !bytes.Equal(claimed, authenticatedReportData) {
+		return failure("binding.report_data_mismatch", err)
+	}
+	return nil
+}
+
 func unhex(s string) ([]byte, error) {
 	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
 		s = s[2:]
@@ -216,6 +227,15 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 	if e != nil {
 		return v, e
 	}
+	var managerOptions *VerificationOptions
+	if o.Collateral != nil {
+		managerOptions, e = o.useCollateral(a, b.Nonce, gateway)
+		if e != nil {
+			return v, e
+		}
+	} else if !gateway {
+		managerOptions = &o
+	}
 	var q QuoteVerificationResult
 	var deployment MeasuredDeployment
 	envelope := !gateway && a.DstackAttestation != ""
@@ -231,11 +251,8 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 	if !bytes.Equal(nonce, q.ReportData[32:]) {
 		return v, failure("binding.nonce_mismatch", nil)
 	}
-	if a.ReportedQuoteData != "" {
-		advertised, e := hexSize(a.ReportedQuoteData, 64)
-		if e != nil || !bytes.Equal(advertised, q.ReportData) {
-			return v, failure("binding.report_data_mismatch", e)
-		}
+	if err := verifyReportDataClaim(a.ReportedQuoteData, q.ReportData); err != nil {
+		return v, err
 	}
 	binding := make([]byte, 32)
 	copy(binding, signer)
@@ -276,29 +293,23 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 		InstanceID:           a.InstanceID,
 		SigningPublicKey:     hex.EncodeToString(publicKey),
 	}
-	if !gateway {
-		return verifyModelEvidence(ctx, a, b, o, v, signer)
+	if managerOptions != nil && a.ComposeManagerAttestation != nil {
+		v.Deployment.ComposeManager, e = verifyComposeManager(ctx, *a.ComposeManagerAttestation, a.AppCompose, b.Nonce, *managerOptions)
+		if e != nil {
+			return VerifiedAttestation{}, e
+		}
 	}
 	v.DeploymentProvenance, e = runDeploymentVerifier(ctx, v.Deployment, o.DeploymentVerifier)
 	if e != nil {
 		return VerifiedAttestation{}, e
 	}
-	return v, ctx.Err()
+	if gateway {
+		return v, ctx.Err()
+	}
+	return verifyModelEvidence(ctx, a, b, o, v, signer)
 }
 
 func verifyModelEvidence(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, v VerifiedAttestation, signer []byte) (VerifiedAttestation, error) {
-	if a.ComposeManagerAttestation != nil {
-		manager, err := verifyComposeManager(ctx, *a.ComposeManagerAttestation, a.AppCompose, b.Nonce, o)
-		if err != nil {
-			return VerifiedAttestation{}, err
-		}
-		v.Deployment.ComposeManager = manager
-	}
-	provenance, e := runDeploymentVerifier(ctx, v.Deployment, o.DeploymentVerifier)
-	if e != nil {
-		return VerifiedAttestation{}, e
-	}
-	v.DeploymentProvenance = provenance
 	v.GPUEvidence = "not_provided"
 	if a.NvidiaPayload == nil {
 		if o.Policy.RequireGPUEvidence {
@@ -315,7 +326,7 @@ func verifyModelEvidence(ctx context.Context, a Attestation, b ClientBinding, o 
 		if gpu == nil {
 			gpu = CreateGPUEvidenceVerifier(GPUVerifierOptions{})
 		}
-		if e = gpu(ctx, *a.NvidiaPayload); e != nil {
+		if e := gpu(ctx, *a.NvidiaPayload); e != nil {
 			return VerifiedAttestation{}, e
 		}
 		v.GPUEvidence = "verified"
