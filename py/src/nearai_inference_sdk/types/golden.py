@@ -5,6 +5,7 @@ from typing import Literal, NotRequired, TypedDict
 
 class GoldenMeasurementsReport(TypedDict):
     boot: Literal['verified']
+    mr_kms: Literal['verified', 'unavailable']
     compose_manager: NotRequired[Literal['verified']]
     compose_files: NotRequired[list[str]]
 

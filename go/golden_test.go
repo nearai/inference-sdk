@@ -249,6 +249,58 @@ func TestGoldenBoot(t *testing.T) {
 	requireGoldenReason(t, golden.check("inference", boot, d, vm, now), "shape")
 }
 
+func TestGoldenSNPBoot(t *testing.T) {
+	raw, err := os.ReadFile("../test-fixtures/golden-boot.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := goldenCatalogFromVerified(raw, nil, goldenSigner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := RuntimeMeasurements{AppID: strings.Repeat("11", 20), SNPLaunchMeasurement: strings.Repeat("01", 48)}
+	vm := map[string]any{"os_image_hash": strings.Repeat("55", 32), "cpu_count": 4, "memory_size": 8589934592, "qemu_version": "9", "num_gpus": 1, "vcpu_type": "EPYC-v4", "guest_features": 1}
+	decision := &goldenDecision{now: time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)}
+	check := func(boot TDXBootMeasurements) error {
+		config, err := json.Marshal(vm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		att := VerifiedAttestation{
+			BootMeasurements: boot,
+			Report:           Attestation{VMConfig: string(config)},
+			Deployment:       MeasuredDeployment{RuntimeMeasurements: m, AppCompose: `{"docker_compose_file":"image: demo@sha256:` + strings.Repeat("ab", 32) + `"}`},
+		}
+		r, err := (&goldenCache{}).report(t.Context(), t.Context(), decision, catalog, att, "inference")
+		if err == nil && (r.MRKMS != "unavailable" || r.Boot != "verified") {
+			t.Fatalf("SNP checks: %+v", r)
+		}
+		return err
+	}
+	var none TDXBootMeasurements
+	if err := check(none); err != nil {
+		t.Fatal(err)
+	}
+	requireGoldenReason(t, check(goldenBootMeasurements()), "shape")
+	m.AppID = ""
+	requireGoldenReason(t, check(none), "keys")
+	m.AppID = strings.Repeat("11", 20)
+	m.SNPLaunchMeasurement = strings.Repeat("02", 48)
+	requireGoldenReason(t, check(none), "shape")
+	m.SNPLaunchMeasurement = strings.Repeat("01", 48)
+	vm["os_image_hash"] = strings.Repeat("66", 32)
+	requireGoldenReason(t, check(none), "os_image")
+	vm["os_image_hash"] = strings.Repeat("55", 32)
+	vm["guest_features"] = true
+	requireGoldenReason(t, check(none), "shape")
+	vm["guest_features"] = 1
+	delete(vm, "vcpu_type")
+	requireGoldenReason(t, check(none), "shape")
+	vm["vcpu_type"] = "EPYC-v4"
+	decision.now = time.Date(2025, 1, 14, 23, 59, 59, 0, time.UTC)
+	requireGoldenReason(t, check(none), "shape")
+}
+
 func TestGoldenMismatchBlocksChat(t *testing.T) {
 	data, err := os.ReadFile("../test-fixtures/golden-boot.json")
 	if err != nil {
@@ -332,6 +384,9 @@ func TestGoldenRefresh(t *testing.T) {
 		}
 		if result.GoldenMeasurements == nil || result.GoldenMeasurements.Digest != catalog.Digest() {
 			t.Fatalf("%s: wrong Golden digest", step.Name)
+		}
+		if result.GoldenMeasurements.Gateway.MRKMS != "verified" {
+			t.Fatalf("%s: missing TDX KMS check", step.Name)
 		}
 		if calls != step.Catalogs || int(f.attestations.Load()) != step.Attestations {
 			t.Fatalf("%s: %d catalogs, %d attestations", step.Name, calls, f.attestations.Load())
