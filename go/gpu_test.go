@@ -28,7 +28,7 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 		t.Fatal(e)
 	}
 	n := strings.Repeat("11", 32)
-	for _, variant := range []string{"ok", "expiry", "rotated", "still missing", "wrong nonce", "rejected", "expired", "wrong issuer", "missing nbf", "wrong signature", "unknown kid", "verdict timeout", "jwks timeout"} {
+	for _, variant := range []string{"ok", "expiry", "cold rotation", "rotated", "still missing", "wrong nonce", "rejected", "expired", "wrong issuer", "missing nbf", "wrong signature", "unknown kid", "verdict timeout", "jwks timeout"} {
 		run := func(t *testing.T) {
 			claims := jwt.MapClaims{
 				"iss":                         "https://nras.attestation.nvidia.com",
@@ -71,6 +71,8 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			cold := variant == "cold rotation" || variant == "unknown kid"
+			firstKeys := make(chan struct{})
 			var posts, gets atomic.Int32
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				expectedPath := "/keys"
@@ -89,13 +91,23 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 				}
 				if r.Method == "POST" {
 					verdict := signed
-					if posts.Load() > 1 && (variant == "rotated" || variant == "still missing") {
+					if cold {
+						select {
+						case <-firstKeys:
+						case <-r.Context().Done():
+							return
+						}
+					}
+					if variant == "cold rotation" || (posts.Load() > 1 && (variant == "rotated" || variant == "still missing")) {
 						verdict = next
 					}
 					json.NewEncoder(w).Encode([]any{[]any{"JWT", verdict}, map[string]any{}})
 				} else {
 					kid := "test"
-					if gets.Load() > 1 && variant == "rotated" {
+					if cold && gets.Load() == 1 {
+						defer close(firstKeys)
+					}
+					if gets.Load() > 1 && (variant == "rotated" || variant == "cold rotation") {
 						kid = "rotated"
 					}
 					json.NewEncoder(w).Encode(map[string]any{
@@ -163,6 +175,17 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 				if !errors.As(e, &sdkErr) || !sdkErr.Retryable {
 					t.Fatalf("timeout is not retryable: %v", e)
 				}
+			}
+			if cold {
+				if variant == "unknown kid" {
+					requireCode(t, e, code)
+				} else if e != nil {
+					t.Fatal(e)
+				}
+				if posts.Load() != 1 || gets.Load() != 2 {
+					t.Fatalf("got %d POSTs, %d GETs", posts.Load(), gets.Load())
+				}
+				return
 			}
 			if variant == "rotated" || variant == "still missing" {
 				if e != nil {

@@ -793,30 +793,41 @@ describe('model attestation verification', () => {
     ).toEqual([nrasUrl, jwksUrl, nrasUrl, nrasUrl, jwksUrl]);
   });
 
-  test.each([true, false])(
-    'refreshes cached JWKS once without reposting the verdict (rotated: %s)',
-    async (rotate) => {
-      const jwksUrl = `/rotation/${rotate}/jwks.json`;
+  test.each([
+    { warm: false, rotate: true },
+    { warm: false, rotate: false },
+    { warm: true, rotate: true },
+    { warm: true, rotate: false },
+  ])(
+    'refreshes JWKS once for a new kid without reposting (warm: $warm, rotated: $rotate)',
+    async ({ warm, rotate }) => {
+      const jwksUrl = `/rotation/${warm}/${rotate}/jwks.json`;
+      const firstKeys = createDeferred<void>();
       const gpuEvidence = createGpuEvidenceVerifier({ jwksUrl });
       let gets = 0;
       let posts = 0;
       jest.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
         if (String(url) === jwksUrl) {
           gets++;
+          if (gets === 1) firstKeys.resolve();
           const kid = rotate && gets > 1 ? 'rotated' : 'test-nras';
           return Response.json({ keys: [{ ...NRAS_JWKS.keys[0], kid }] });
         }
         posts++;
-        const kid = posts > 1 ? 'rotated' : 'test-nras';
+        await firstKeys.promise;
+        const kid = warm && posts === 1 ? 'test-nras' : 'rotated';
         return Response.json([
           ['JWT', createNrasJwt(nrasClaims(), { alg: 'ES384', kid })],
         ]);
       });
       const payload = JSON.stringify({ nonce });
-      await gpuEvidence(payload);
-      if (rotate) {
+      if (warm) await gpuEvidence(payload);
+      if (warm && rotate) {
         await Promise.all([gpuEvidence(payload), gpuEvidence(payload)]);
         expect(posts).toBe(3);
+      } else if (rotate) {
+        await gpuEvidence(payload);
+        expect(posts).toBe(1);
       } else {
         await expect(gpuEvidence(payload)).rejects.toMatchObject({
           failure: {
@@ -824,7 +835,7 @@ describe('model attestation verification', () => {
             details: { reason: 'key_not_found' },
           },
         });
-        expect(posts).toBe(2);
+        expect(posts).toBe(warm ? 2 : 1);
       }
       expect(gets).toBe(2);
     },

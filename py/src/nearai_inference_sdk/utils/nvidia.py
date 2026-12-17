@@ -83,9 +83,7 @@ async def verify_nvidia_nras(
         _fetch_nras_token(nvidia_payload, nras_url), load_keys()
     )
     kid = _nras_key_id(token)
-    if key_set.expired or (
-        key_set is cached and not any(key.key_id == kid for key in key_set.value.keys)
-    ):
+    if key_set.expired or not any(key.key_id == kid for key in key_set.value.keys):
         _signing_keys.evict(key_set)
         key_set = await load_keys()
     claims = _verify_nras_jwt(token, key_set.value, kid)

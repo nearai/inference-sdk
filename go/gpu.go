@@ -147,7 +147,7 @@ func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
 			if !ok || kid == "" {
 				return nil, failure("gpu.jwt_verification_failed", nil)
 			}
-			if !time.Now().Before(jwks.expires) || (cached && !jwks.value.hasKey(kid)) {
+			if !time.Now().Before(jwks.expires) || !jwks.value.hasKey(kid) {
 				keys.evict(jwks)
 				cached = false
 				jwks, refreshErr = loadKeys(ctx)

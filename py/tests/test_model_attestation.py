@@ -113,34 +113,43 @@ async def test_nras_refreshes_keys_that_expire_while_waiting_for_the_verdict(
     assert (posts, gets) == (3, 2)
 
 
+@pytest.mark.parametrize('warm', [False, True])
 @pytest.mark.parametrize('rotate', [True, False])
-async def test_nras_refreshes_cached_keys_once_without_reposting(
-    monkeypatch, nras_verifier, rotate
+async def test_nras_refreshes_keys_once_without_reposting(
+    monkeypatch, nras_verifier, warm, rotate
 ):
     gets = posts = 0
+    first_keys = asyncio.Event()
 
     async def fake_fetch(url, **_):
         nonlocal gets, posts
         if url == PROXY_JWKS_URL:
             gets += 1
+            first_keys.set()
             kid = 'rotated' if rotate and gets > 1 else 'test-nras'
             body = {'keys': [{**NRAS_TEST_JWK, 'kid': kid}]}
         else:
             posts += 1
-            body = [['JWT', nras_jwt({}, 'test-nras' if posts == 1 else 'rotated')]]
+            await asyncio.wait_for(first_keys.wait(), timeout=2)
+            kid = 'test-nras' if warm and posts == 1 else 'rotated'
+            body = [['JWT', nras_jwt({}, kid)]]
         return FetchResponse(status=200, body=json.dumps(body).encode())
 
     monkeypatch.setattr(nvidia, 'fetch', fake_fetch)
     payload = json.dumps({'nonce': NONCE})
-    await nras_verifier(payload)
-    if rotate:
+    if warm:
+        await nras_verifier(payload)
+    if warm and rotate:
         await asyncio.gather(nras_verifier(payload), nras_verifier(payload))
         assert posts == 3
+    elif rotate:
+        await nras_verifier(payload)
+        assert posts == 1
     else:
         with pytest.raises(VerificationError) as raised:
             await nras_verifier(payload)
         assert raised.value.failure.details == {'reason': 'key_not_found'}
-        assert posts == 2
+        assert posts == (2 if warm else 1)
     assert gets == 2
 
 

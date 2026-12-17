@@ -164,14 +164,14 @@ impl GpuEvidenceVerifier for NrasGpuEvidenceVerifier {
             None => futures_util::try_join!(verdict, load_keys())?,
         };
         let kid = nras_key_id(&jwt)?;
-        if keys.expires <= tokio::time::Instant::now()
-            || (cached.is_some() && keys.value.find(&kid).is_none())
-        {
+        if keys.expires <= tokio::time::Instant::now() || keys.value.find(&kid).is_none() {
             self.keys.evict(&keys);
             keys = load_keys().await?;
         }
         verify_nras_signature_and_claims(&jwt, &keys.value, &kid, &nonce)?;
-        self.keys.remember(keys);
+        if !cached.as_ref().is_some_and(|hit| Arc::ptr_eq(hit, &keys)) {
+            self.keys.remember(keys);
+        }
         Ok(())
     }
 }
@@ -489,8 +489,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refreshes_cached_keys_once_for_a_new_kid_without_reposting() {
-        for rotate in [true, false] {
+    async fn refreshes_keys_once_for_a_new_kid_without_reposting() {
+        for (warm, rotate) in [(false, true), (false, false), (true, true), (true, false)] {
             let server = MockServer::start().await;
             let payload = json!({"nonce": "11".repeat(32)}).to_string();
             let verifier = NrasGpuEvidenceVerifier::with_client(
@@ -498,19 +498,31 @@ mod tests {
                 format!("{}/gpu", server.uri()),
             )
             .with_jwks_url(format!("{}/keys", server.uri()));
-            for kid in ["test-nras", "rotated"] {
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(test_jwks()))
+                .up_to_n_times(1)
+                .with_priority(1)
+                .expect(1)
+                .mount(&server)
+                .await;
+            let mut keys = test_jwks();
+            if rotate {
+                keys.keys[0].common.key_id = Some("rotated".into());
+            }
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(keys))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let kids: &[&str] = if warm {
+                &["test-nras", "rotated"]
+            } else {
+                &["rotated"]
+            };
+            for &kid in kids {
                 let token = sign_claims(&claims(), kid);
-                let mut keys = test_jwks();
-                if rotate {
-                    keys.keys[0].common.key_id = Some(kid.to_owned());
-                }
                 let _post = Mock::given(method("POST"))
                     .respond_with(ResponseTemplate::new(200).set_body_json(json!([["JWT", token]])))
-                    .expect(1)
-                    .mount_as_scoped(&server)
-                    .await;
-                let _get = Mock::given(method("GET"))
-                    .respond_with(ResponseTemplate::new(200).set_body_json(keys))
                     .expect(1)
                     .mount_as_scoped(&server)
                     .await;
