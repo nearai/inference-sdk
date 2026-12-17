@@ -29,7 +29,11 @@ from ..utils.sse import get_sse_record_data, take_complete_sse_records
 from .attestation_common import verify_advertised_report_data
 from .attestation_model import _verify_gpu_evidence, verify_model_deployment
 from .cloud_api import _map_model_attestation
-from .dstack_attestation import VerifiedDstackQuote, verify_tdx_quote
+from .dstack_attestation import (
+    VerifiedDstackQuote,
+    verify_dstack_deployment,
+    verify_tdx_quote,
+)
 from .e2ee_v4 import (
     _STREAM_ENDPOINTS,
     E2EE_V4_SUPPORTED_ENDPOINTS,
@@ -69,6 +73,8 @@ class PQError(ValueError):
 
 
 class _Report(CloudModelAttestationSchema):
+    intel_quote: str
+    event_log: str | list[Any]
     signing_algo: Literal['ml-dsa-65', 'ml-dsa-87']
 
 
@@ -88,7 +94,10 @@ async def _authenticate(report, nonce, policy, verifiers):
     verified = VerifiedDstackQuote(
         attestation=evidence, signer=evidence.signer, quote=quote
     )
-    await verify_model_deployment(evidence, verified, nonce, policy, verifiers)
+    deployment = await verify_dstack_deployment(verified)
+    await verify_model_deployment(
+        evidence, deployment.runtime_measurements, nonce, policy, verifiers
+    )
     await _verify_gpu_evidence(
         payload=evidence.nvidia_payload,
         nonce=nonce,

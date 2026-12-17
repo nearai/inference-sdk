@@ -291,6 +291,9 @@ const CloudApiAttestationEntries = {
 
 const CloudApiModelAttestationEntries = {
   ...CloudApiAttestationEntries,
+  intel_quote: v.optional(v.string()),
+  event_log: v.optional(AttestationEventLogSchema),
+  dstack_attestation: v.optional(v.pipe(v.string(), v.minLength(1))),
   model_name: OptionalCloudApiStringSchema,
   key_mode: v.optional(v.string()),
   nvidia_payload: OptionalCloudApiStringSchema,
@@ -299,6 +302,8 @@ const CloudApiModelAttestationEntries = {
 
 export const PQReportSchema = objectSchema({
   ...CloudApiModelAttestationEntries,
+  intel_quote: v.string(),
+  event_log: AttestationEventLogSchema,
   signing_algo: v.picklist(['ml-dsa-65', 'ml-dsa-87']),
   compose_manager_attestation: OptionalComposeManagerAttestationSchema,
 });

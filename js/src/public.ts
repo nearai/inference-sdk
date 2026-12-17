@@ -142,7 +142,10 @@ export type {
   SigningIdentity,
 } from './types/attestation-common';
 export type { GatewayAttestation } from './types/attestation-gateway';
-export type { ModelAttestation } from './types/attestation-model';
+export {
+  modelAttestationFromDstack,
+  type ModelAttestation,
+} from './types/attestation-model';
 export type {
   CompletionSignature,
   CompletionSignatureKind,

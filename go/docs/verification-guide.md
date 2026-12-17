@@ -369,6 +369,7 @@ The built-in verifiers use these defaults:
 | Service | URL |
 | --- | --- |
 | PCCS base | `https://api.trustedservices.intel.com` |
+| AMD KDS base | `https://kdsintf.amd.com` |
 | NRAS evidence | `https://nras.attestation.nvidia.com/v3/attest/gpu` |
 | NVIDIA signing keys | `https://nras.attestation.nvidia.com/.well-known/jwks.json` |
 
@@ -387,6 +388,16 @@ Pass these options to model verification; Gateway verification uses the same
 quote callback. DCAP builds the SGX and TDX collateral paths beneath the PCCS
 base URL. `NRASURL` is the complete GPU evidence POST URL. Signing keys come
 from NVIDIA; set `JWKSURL` separately to use another trusted key source.
+
+### AMD model reports
+
+`DstackAttestation` can contain either Intel TDX or AMD SEV-SNP evidence.
+For AMD, check `SNPLaunchMeasurement` in your deployment policy.
+The SDK leaves the OS image hash unset.
+
+The SDK fetches the revocation list and any missing certificates from AMD KDS.
+Concurrent checks share downloads for the same URL. On HTTP 429, the SDK retries
+once if `Retry-After` fits within the original 15-second timeout.
 
 ## Encryption and TLS binding
 

@@ -1,32 +1,28 @@
+import type {
+  GpuEvidenceStatus,
+  RuntimeMeasurements,
+  GpuEvidenceVerifier,
+  VerifiedModelAttestation,
+  VerifyModelAttestationParams,
+} from '../types/verification';
 import { Buffer } from 'buffer';
 import { computeAddress } from 'ethers';
 import { decodeNvidiaPayloadNonce } from '../boundaries/nvidia';
 import type { SigningAlgo } from '../types/attestation-common';
-import type { ModelAttestation } from '../types/attestation-model';
-import type {
-  AttestationPolicy,
-  DeploymentVerifier,
-  GpuEvidenceStatus,
-  GpuEvidenceVerifier,
-  TdxQuoteVerifier,
-  VerifiedModelAttestation,
-  VerifyModelAttestationParams,
-} from '../types/verification';
 import { hexToBuffer, sha256, utf8 } from '../utils/common';
 import { VerificationError, wrapVerificationError } from '../utils/errors';
 import { createGpuEvidenceVerifier } from '../utils/nvidia';
 import {
   verifyQuoteReportDataNonce,
   verifyReportDataBinding,
+  verifyReportDataBindingWithTlsFingerprint,
+  verifyAdvertisedReportData,
   verifyReportedNonce,
 } from './attestation-common';
+import { verifySigningAddressLength } from './dstack-attestation';
+import { verifyModelHardware } from './model-hardware';
 import { verifyComposeManagerAttestation } from './compose-manager-attestation';
 import { runDeploymentVerifier } from './deployment-verifier';
-import type { VerifiedDstackQuote } from './dstack-attestation';
-import {
-  verifyDstackDeployment,
-  verifyDstackQuote,
-} from './dstack-attestation';
 
 /**
  * Verify model evidence returned through NEAR AI Cloud. This verifies freshness
@@ -49,59 +45,82 @@ type VerifiedModelDeployment = Omit<
   'gpuEvidence' | 'report'
 >;
 
-async function verifyModelCpuAttestation({
-  attestation,
-  clientBinding,
-  policy,
-  verifiers,
-}: VerifyModelAttestationParams): Promise<VerifiedModelDeployment> {
-  const { nonce } = clientBinding;
-  const verifiedQuote = await verifyDstackQuote({
+export async function verifyModelCpuAttestation(
+  {
     attestation,
-    nonce,
+    clientBinding,
     policy,
-    tdxQuoteVerifier: verifiers?.tdxQuote,
-    advertisedReportData: attestation.reportedQuoteData,
+    verifiers,
+  }: VerifyModelAttestationParams,
+  fingerprint?: string,
+): Promise<VerifiedModelDeployment> {
+  const { nonce } = clientBinding;
+  verifyReportedNonce({ reportedNonce: attestation.nonce, nonce });
+  const signer = verifySigningAddressLength(
+    attestation.signer.signingAlgo,
+    attestation.signer.signingAddress,
+  );
+  const hardware = await verifyModelHardware(
+    attestation,
+    policy,
+    verifiers?.tdxQuote,
+  );
+  verifyAdvertisedReportData(
+    attestation.reportedQuoteData,
+    hardware.reportData,
+  );
+  const binding = {
+    reportData: hardware.reportData,
+    nonce,
+    signingAddress: signer.signingAddress,
+  };
+  const signingPublicKey = verifySigningPublicKey({
+    attestation,
+    signingAlgo: signer.signingAlgo,
+    signingAddress: signer.signingAddress,
   });
-  if (clientBinding.ephemeralModel === undefined) {
-    if (attestation.keyMode !== undefined) throw modelKeyBindingMismatch();
-    verifyReportDataBinding({
-      reportData: verifiedQuote.quote.reportData,
-      nonce,
-      signingAddress: verifiedQuote.signer.signingAddress,
-    });
-  } else {
+  if (clientBinding.ephemeralModel !== undefined) {
     if (
       attestation.keyMode !== 'ephemeral' ||
       attestation.modelName !== clientBinding.ephemeralModel ||
-      verifiedQuote.signer.signingAlgo !==
+      signer.signingAlgo !==
         (clientBinding.ephemeralSigningAlgo ?? 'ed25519') ||
-      attestation.signingPublicKey === undefined
+      signingPublicKey === undefined
     )
       throw modelKeyBindingMismatch();
-
-    const key = verifySigningPublicKey({
-      attestation,
-      signingAlgo: verifiedQuote.signer.signingAlgo,
-      signingAddress: verifiedQuote.signer.signingAddress,
-    });
-    if (key === undefined) throw modelKeyBindingMismatch();
     await verifyEphemeralModelReportData(
-      verifiedQuote.quote.reportData,
+      hardware.reportData,
       nonce,
-      key,
+      signingPublicKey,
       clientBinding.ephemeralModel,
-      verifiedQuote.signer.signingAlgo,
+      signer.signingAlgo,
+      fingerprint,
     );
+  } else {
+    if (attestation.keyMode !== undefined) throw modelKeyBindingMismatch();
+    if (fingerprint === undefined) verifyReportDataBinding(binding);
+    else
+      await verifyReportDataBindingWithTlsFingerprint({
+        ...binding,
+        reportedSpkiFingerprint: fingerprint,
+      });
   }
-  return verifyModelDeployment({
+  const { deployment, deploymentProvenance } = await verifyMeasuredModel({
     attestation,
-    verifiedQuote,
-    deploymentVerifier: verifiers?.deployment,
+    measurements: hardware.measurements,
     nonce,
     policy,
-    tdxQuoteVerifier: verifiers?.tdxQuote,
+    verifiers,
   });
+
+  return {
+    signer,
+    tcbStatus: hardware.tcbStatus,
+    advisoryIds: hardware.advisoryIds,
+    deployment,
+    deploymentProvenance,
+    ...(signingPublicKey === undefined ? {} : { signingPublicKey }),
+  };
 }
 
 function modelKeyBindingMismatch(): VerificationError {
@@ -149,48 +168,6 @@ export async function verifyEphemeralModelReportData(
   );
   if (!reportData.subarray(0, 32).equals(digest))
     throw modelKeyBindingMismatch();
-}
-
-type VerifyModelDeploymentParams = {
-  attestation: ModelAttestation;
-  verifiedQuote: VerifiedDstackQuote;
-  deploymentVerifier?: DeploymentVerifier;
-  nonce: string;
-  policy?: AttestationPolicy;
-  tdxQuoteVerifier?: TdxQuoteVerifier;
-};
-
-/** Shared model checks after the endpoint-specific report-data binding passes. */
-export async function verifyModelDeployment({
-  attestation,
-  verifiedQuote,
-  deploymentVerifier,
-  nonce,
-  policy,
-  tdxQuoteVerifier,
-}: VerifyModelDeploymentParams): Promise<VerifiedModelDeployment> {
-  const { deployment, deploymentProvenance } = await verifyMeasuredModel({
-    attestation,
-    verifiedQuote,
-    nonce,
-    policy,
-    tdxQuoteVerifier,
-    deploymentVerifier,
-  });
-  const signingPublicKey = verifySigningPublicKey({
-    attestation,
-    signingAlgo: verifiedQuote.signer.signingAlgo,
-    signingAddress: verifiedQuote.signer.signingAddress,
-  });
-
-  return {
-    signer: verifiedQuote.signer,
-    tcbStatus: verifiedQuote.quote.tcbStatus,
-    advisoryIds: verifiedQuote.quote.advisoryIds,
-    deployment,
-    deploymentProvenance,
-    ...(signingPublicKey === undefined ? {} : { signingPublicKey }),
-  };
 }
 
 /** GPU verification is independent of the model's CPU quote and deployment. */
@@ -317,17 +294,17 @@ export async function verifyGpuEvidence(
 
 export async function verifyMeasuredModel({
   attestation,
-  verifiedQuote,
-  deploymentVerifier,
+  measurements,
   nonce,
   policy,
-  tdxQuoteVerifier,
-}: Omit<VerifyModelDeploymentParams, 'attestation' | 'verifiedQuote'> & {
+  verifiers,
+}: Pick<VerifyModelAttestationParams, 'policy' | 'verifiers'> & {
   attestation: Pick<
-    ModelAttestation,
+    VerifyModelAttestationParams['attestation'],
     'appCompose' | 'composeManagerAttestation'
   >;
-  verifiedQuote: Parameters<typeof verifyDstackDeployment>[0];
+  measurements: RuntimeMeasurements;
+  nonce: string;
 }) {
   const composeManager =
     attestation.composeManagerAttestation === undefined
@@ -337,16 +314,19 @@ export async function verifyMeasuredModel({
           appCompose: attestation.appCompose,
           nonce,
           policy,
-          tdxQuoteVerifier,
+          tdxQuoteVerifier: verifiers?.tdxQuote,
         });
-  const baseDeployment = await verifyDstackDeployment(verifiedQuote);
+  const baseDeployment = {
+    appCompose: attestation.appCompose,
+    runtimeMeasurements: measurements,
+  };
   const deployment =
     composeManager === undefined
       ? baseDeployment
       : { ...baseDeployment, composeManager };
   const deploymentProvenance = await runDeploymentVerifier(
     deployment,
-    deploymentVerifier,
+    verifiers?.deployment,
   );
 
   return { deployment, deploymentProvenance };

@@ -25,7 +25,7 @@ import { createGpuEvidenceVerifier } from '../utils/nvidia';
 import { getSseRecordData, takeCompleteSseRecords } from '../utils/sse';
 import { verifyAdvertisedReportData } from './attestation-common';
 import { verifyGpuEvidence, verifyMeasuredModel } from './attestation-model';
-import { verifyTdxQuote } from './dstack-attestation';
+import { verifyDstackDeployment, verifyTdxQuote } from './dstack-attestation';
 import {
   decodeE2eeV4ResponseFrame,
   E2EE_V4_REQUEST_DOMAIN,
@@ -149,13 +149,16 @@ async function authenticate(
       reportedQuoteData: manager.report_data,
     },
   };
+  const { runtimeMeasurements } = await verifyDstackDeployment({
+    attestation,
+    quote,
+  });
   await verifyMeasuredModel({
     attestation,
-    verifiedQuote: { attestation, quote },
+    measurements: runtimeMeasurements,
     nonce,
     policy,
-    deploymentVerifier: verifiers?.deployment,
-    tdxQuoteVerifier: verifiers?.tdxQuote,
+    verifiers,
   });
   await verifyGpuEvidence({
     payload: raw.nvidia_payload,

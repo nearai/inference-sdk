@@ -153,7 +153,7 @@ function getAcceptedTcbStatuses(
   return value;
 }
 
-function verifySigningAddressLength(
+export function verifySigningAddressLength(
   signingAlgo: AttestationEvidence['signer']['signingAlgo'],
   signingAddress: string,
 ): VerifiedDstackQuote['signer'] {

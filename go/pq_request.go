@@ -259,7 +259,7 @@ func (c *PQClient) authenticate(ctx context.Context, report json.RawMessage, mod
 	if c.VerifyQuote != nil {
 		return c.VerifyQuote(ctx, bytes.Clone(report))
 	}
-	a, err := decodeEvidence(report)
+	a, err := decodeEvidence(report, false)
 	if err != nil {
 		return nil, err
 	}

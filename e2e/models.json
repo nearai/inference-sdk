@@ -10,16 +10,6 @@
     "endpoints": ["chat"]
   },
   {
-    "id": "moonshotai/kimi-k3",
-    "provider": "chutes",
-    "endpoints": ["chat"]
-  },
-  {
-    "id": "z-ai/glm-5.3",
-    "provider": "tinfoil",
-    "endpoints": ["chat"]
-  },
-  {
     "id": "openai/gpt-6.1-sol",
     "provider": "external",
     "endpoints": ["chat", "responses"]

@@ -91,7 +91,7 @@ func (k *PQGatewayKey) VerifyReceipt(id string, request, response []byte, receip
 
 // VerifyPQGatewayAttestation applies the configured quote and deployment policy before binding the key.
 func VerifyPQGatewayAttestation(ctx context.Context, algorithm string, report json.RawMessage, nonce, tls []byte, o VerificationOptions) (*PQGatewayKey, error) {
-	a, err := decodeEvidence(report)
+	a, err := decodeEvidence(report, false)
 	if err != nil {
 		return nil, err
 	}
