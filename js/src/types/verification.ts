@@ -19,6 +19,7 @@ export type TcbStatus =
   | 'Unknown';
 
 export type RuntimeMeasurements = {
+  readonly snpLaunchMeasurement?: string;
   readonly osImageHash?: string;
   readonly composeHash?: string;
 };
@@ -137,10 +138,10 @@ export type DeploymentProvenanceStatus = 'not_checked' | 'verified';
 export type VerifiedAttestationEvidence = {
   /** Verified signer that a later response signature must match. */
   readonly signer: Readonly<SigningIdentity>;
-  /** Intel TDX TCB status accepted under the applied policy. */
+  /** CPU TCB status accepted under the applied policy. */
   readonly tcbStatus: TcbStatus;
   readonly advisoryIds: readonly string[];
-  /** Deployment measurements authenticated by MRCONFIGID and RTMR3. */
+  /** Deployment measurements authenticated by hardware evidence. */
   readonly deployment: MeasuredDeployment;
   /** `verified` when a supplied deployment verifier accepted the deployment. */
   readonly deploymentProvenance: DeploymentProvenanceStatus;

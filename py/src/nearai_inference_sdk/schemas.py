@@ -152,7 +152,25 @@ class ComposeManagerAttestationSchema(ApiSchema):
     report_data: StrictStr | None = None
 
 
-class CloudModelAttestationSchema(CloudAttestationSchema):
+class ModelCpuSchema(CloudAttestationSchema):
+    intel_quote: StrictStr = ''
+    event_log: StrictStr | list[Any] = Field(default_factory=list)
+    dstack_attestation: StrictStr | None = Field(default=None, min_length=1)
+
+    @model_validator(mode='after')
+    def require_cpu_evidence(self) -> ModelCpuSchema:
+        if self.dstack_attestation is None and (
+            'dstack_attestation' in self.model_fields_set
+            or not self.intel_quote
+            or 'event_log' not in self.model_fields_set
+        ):
+            raise ValueError(
+                'expected dstack_attestation or an Intel quote and event log'
+            )
+        return self
+
+
+class CloudModelAttestationSchema(ModelCpuSchema):
     model_name: str | None = None
     key_mode: str | None = None
     info: CloudInfoSchema
@@ -208,7 +226,7 @@ class DirectInfoSchema(CloudInfoSchema):
     instance_id: StrictStr | None = None
 
 
-class DirectModelAttestationSchema(CloudAttestationSchema):
+class DirectModelAttestationSchema(ModelCpuSchema):
     model_name: StrictStr = Field(min_length=1)
     info: DirectInfoSchema
     report_data: StrictStr | None = None
