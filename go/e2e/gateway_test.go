@@ -18,7 +18,10 @@ import (
 	openai "github.com/openai/openai-go/v3"
 )
 
-type liveModel struct{ ID, Provider, Endpoint string }
+type liveModel struct {
+	ID, Provider, Endpoint string
+	AMD                    bool
+}
 
 func sameSigner(left, right nearai.SigningIdentity) bool {
 	return left.SigningAlgo == right.SigningAlgo &&
@@ -201,6 +204,9 @@ func assertEvidence(t *testing.T, m liveModel, reports []nearai.VerifiedAttestat
 		t.Fatal("expected NEAR model evidence")
 	}
 	for _, a := range reports {
+		if m.AMD && len(a.Deployment.RuntimeMeasurements.SNPLaunchMeasurement) != 96 {
+			t.Fatal("expected verified AMD SEV-SNP launch measurement")
+		}
 		if a.GPUEvidence != "verified" {
 			t.Fatal("expected verified GPU evidence")
 		}

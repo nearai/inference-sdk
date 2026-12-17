@@ -36,7 +36,7 @@ async function main() {
   const endpoints = ['chat', 'responses', 'messages', ...(needsSystemOne ? ['systemone'] : [])];
   const selected = endpoints.flatMap(endpoint =>
     fixedModels.filter(model => model.endpoints.includes(endpoint))
-      .map(({ id, provider }) => ({ id, provider, endpoint })),
+      .map(({ id, provider, amd }) => ({ id, provider, endpoint, amd })),
   );
   const catalog = new Map(models.map(model => [model.modelId, model]));
   for (const { id, provider, endpoint } of selected) {
@@ -67,14 +67,14 @@ async function main() {
     }
 
     const architecture = metadata.architecture;
-    const parameters = metadata.supportedSamplingParameters ?? [];
-    // Older Chat entries may omit architecture but still list token parameters.
+    const parameters = metadata.supportedSamplingParameters;
+    // Some catalog entries advertise text I/O or token limits, but not both.
+    const textIO = architecture?.inputModalities.includes('text') &&
+      architecture.outputModalities.includes('text');
+    const tokenLimit = parameters?.includes('max_tokens') ||
+      parameters?.includes('max_completion_tokens');
     assert.ok(
-      (!architecture ||
-        (architecture.inputModalities.includes('text') &&
-          architecture.outputModalities.includes('text'))) &&
-      (parameters.includes('max_tokens') ||
-        parameters.includes('max_completion_tokens')),
+      (!architecture || textIO) && (parameters ? tokenLimit : textIO),
       `Expected a text generation model: ${id}`,
     );
     if (endpoint === 'responses' && provider === 'external') {

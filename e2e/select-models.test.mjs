@@ -137,10 +137,13 @@ test('the production model configuration preserves required endpoint and provide
   );
   const { result } = await runSelector(t, models, { config });
   assert.deepEqual(result.map(({ endpoint, provider }) => `${endpoint}:${provider}`), [
-    'chat:near', 'chat:near', 'chat:external',
+    'chat:near', 'chat:near', 'chat:near', 'chat:external',
     'responses:near', 'responses:external', 'messages:external', 'systemone:external',
   ]);
   assert.equal(new Set(config.map(m => m.id)).size, config.length);
+  const amd = result.filter(m => m.amd);
+  assert.ok(amd.length > 0);
+  assert.ok(amd.every(m => m.endpoint === 'chat' && m.provider === 'near'));
   for (const { id, endpoints } of config) {
     assert.deepEqual(result.filter(m => m.id === id).map(m => m.endpoint).sort(), [...endpoints].sort());
   }
@@ -226,9 +229,17 @@ test('requires text generation capabilities for Chat, Responses and Messages', a
     { architecture: { inputModalities: ['image'], outputModalities: ['text'] } },
     { architecture: { inputModalities: ['text'], outputModalities: ['decisions'] } },
     { supportedSamplingParameters: [] },
+    { architecture: undefined, supportedSamplingParameters: undefined },
   ]) {
     await assert.rejects(runSelector(t, withMetadata('z-ai/glm-5.3-flash', metadata)), /Expected a text generation model/);
   }
+});
+
+test('accepts explicit text input and output when sampling parameters are omitted', async t => {
+  const { result } = await runSelector(t, withMetadata('Qwen/Qwen3.8-27B', {
+    supportedSamplingParameters: undefined,
+  }));
+  assert.deepEqual(result, expected);
 });
 
 test('accepts legacy text metadata and max_completion_tokens', async t => {

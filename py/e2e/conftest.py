@@ -15,7 +15,7 @@ def pytest_configure(config: pytest.Config) -> None:
     models = json.loads(manifest.read_text(encoding='utf-8'))
     os.environ['NEARAI_E2E_MODELS'] = json.dumps(
         [
-            {'id': model['id'], 'provider': model['provider'], 'endpoint': endpoint}
+            {**model, 'endpoint': endpoint}
             for model in models
             for endpoint in model['endpoints']
         ]
