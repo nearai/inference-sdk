@@ -56,8 +56,6 @@ fmt.Println(result.GoldenMeasurements)
 
 ### Rust
 
-Enable the `golden-measurements` Cargo feature.
-
 ```rust
 use nearai_inference_sdk::{GoldenMeasurementsOptions, InferenceClient, InferenceClientOptions};
 

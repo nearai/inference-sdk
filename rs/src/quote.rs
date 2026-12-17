@@ -1,7 +1,5 @@
 use crate::errors::VerificationError;
-#[cfg(feature = "golden-measurements")]
-use crate::types::TdxBootMeasurements;
-use crate::types::{TcbStatus, TdxQuoteVerificationResult, TdxQuoteVerifier};
+use crate::types::{TcbStatus, TdxBootMeasurements, TdxQuoteVerificationResult, TdxQuoteVerifier};
 use crate::util::decode_hex;
 use async_trait::async_trait;
 use dcap_qvl::collateral::CollateralClient;
@@ -82,7 +80,6 @@ pub async fn verify_tdx_quote(
         .ok_or(VerificationError::QuoteUnsupportedReportType)?;
 
     Ok(TdxQuoteVerificationResult {
-        #[cfg(feature = "golden-measurements")]
         boot_measurements: TdxBootMeasurements {
             mr_td: td10.mr_td,
             rt_mr0: td10.rt_mr0,

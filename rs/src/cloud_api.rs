@@ -795,7 +795,6 @@ fn map_evidence(
     )?;
     Ok((
         AttestationEvidence {
-            #[cfg(feature = "golden-measurements")]
             vm_config: value
                 .info
                 .vm_config
@@ -926,7 +925,6 @@ struct WireAttestation {
 
 #[derive(Deserialize)]
 struct WireInfo {
-    #[cfg(feature = "golden-measurements")]
     vm_config: Option<serde_json::Value>,
     tcb_info: WireTcbInfo,
 }

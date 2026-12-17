@@ -17,12 +17,7 @@ mod dstack;
 mod errors;
 mod event_log;
 mod gateway;
-#[cfg(feature = "golden-measurements")]
 mod golden;
-#[cfg(feature = "golden-measurements")]
-pub use golden::{
-    GoldenCatalog, GoldenMeasurementsOptions, GoldenMeasurementsReport, GoldenMeasurementsResult,
-};
 mod model;
 mod model_hardware;
 mod nvidia;
@@ -55,6 +50,9 @@ pub use deployment_provenance::{
 };
 pub use errors::{ApiError, ApiResource, ApiTransportReason, InferenceError, VerificationError};
 pub use gateway::verify_gateway_attestation;
+pub use golden::{
+    GoldenCatalog, GoldenMeasurementsOptions, GoldenMeasurementsReport, GoldenMeasurementsResult,
+};
 pub use model::verify_model_attestation;
 pub use nvidia::{NrasGpuEvidenceVerifier, DEFAULT_NVIDIA_JWKS_URL, DEFAULT_NVIDIA_NRAS_URL};
 pub use provenance::{

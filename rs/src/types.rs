@@ -117,7 +117,6 @@ pub enum AttestationEventLog {
 /// Evidence shared by NEAR model and Gateway attestations.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AttestationEvidence {
-    #[cfg(feature = "golden-measurements")]
     pub vm_config: Option<String>,
     pub nonce: String,
     pub signer: SigningIdentity,
@@ -157,7 +156,6 @@ impl ModelAttestation {
                 nonce,
                 signer,
                 app_compose,
-                #[cfg(feature = "golden-measurements")]
                 vm_config: None,
                 intel_quote: String::new(),
                 event_log: AttestationEventLog::Entries(vec![]),
@@ -210,7 +208,6 @@ pub enum TcbStatus {
     Unknown,
 }
 
-#[cfg(feature = "golden-measurements")]
 /// TDX measurements of the initial trust domain and its boot sequence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TdxBootMeasurements {
@@ -223,7 +220,6 @@ pub struct TdxBootMeasurements {
 /// Facts returned by a TDX quote verifier before SDK policy and binding checks.
 #[derive(Clone, Debug)]
 pub struct TdxQuoteVerificationResult {
-    #[cfg(feature = "golden-measurements")]
     pub boot_measurements: TdxBootMeasurements,
     pub tcb_status: TcbStatus,
     pub advisory_ids: Vec<String>,
@@ -298,11 +294,8 @@ pub struct ModelAttestationVerifiers<'a> {
 /// Deployment measurements authenticated by Intel TDX or AMD SEV-SNP evidence.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RuntimeMeasurements {
-    #[cfg(feature = "golden-measurements")]
     pub app_id: Option<String>,
-    #[cfg(feature = "golden-measurements")]
     pub mr_kms: Option<String>,
-    #[cfg(feature = "golden-measurements")]
     pub instance_id: Option<String>,
     pub snp_launch_measurement: Option<String>,
     pub os_image_hash: Option<String>,
@@ -326,7 +319,6 @@ pub enum DeploymentProvenanceStatus {
 /// Measurements and signer identity established by a successful attestation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VerifiedAttestationEvidence {
-    #[cfg(feature = "golden-measurements")]
     pub boot_measurements: Option<TdxBootMeasurements>,
     pub signer: SigningIdentity,
     pub tcb_status: TcbStatus,

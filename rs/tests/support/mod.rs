@@ -3,18 +3,15 @@
 
 use async_trait::async_trait;
 use ed25519_dalek::Signer;
-#[cfg(feature = "golden-measurements")]
-use nearai_inference_sdk::TdxBootMeasurements;
 use nearai_inference_sdk::{
     AttestationEventLog, AttestationEvidence, CompletionSignature, CompletionSignatureKind,
     DeploymentProvenanceStatus, GatewayAttestation, GpuEvidenceStatus, GpuEvidenceVerifier,
-    ModelAttestation, SigningAlgo, SigningIdentity, TcbStatus, TdxQuoteVerificationResult,
-    TdxQuoteVerifier, VerificationError, VerifiedAttestationEvidence, VerifiedGatewayAttestation,
-    VerifiedModelAttestation,
+    ModelAttestation, SigningAlgo, SigningIdentity, TcbStatus, TdxBootMeasurements,
+    TdxQuoteVerificationResult, TdxQuoteVerifier, VerificationError, VerifiedAttestationEvidence,
+    VerifiedGatewayAttestation, VerifiedModelAttestation,
 };
 use sha2::Digest;
 
-#[cfg(feature = "golden-measurements")]
 const BOOT_MEASUREMENTS: TdxBootMeasurements = TdxBootMeasurements {
     mr_td: [1; 48],
     rt_mr0: [2; 48],
@@ -59,7 +56,6 @@ pub fn model_attestation(nvidia_payload: Option<&str>) -> ModelAttestation {
         signing_public_key: None,
         compose_manager_attestation: None,
         evidence: AttestationEvidence {
-            #[cfg(feature = "golden-measurements")]
             vm_config: None,
             nonce: NONCE.to_owned(),
             signer: SigningIdentity {
@@ -83,7 +79,6 @@ pub fn gateway_attestation() -> GatewayAttestation {
     let reported_quote_data = hex::encode(&quote.report_data);
     GatewayAttestation {
         evidence: AttestationEvidence {
-            #[cfg(feature = "golden-measurements")]
             vm_config: None,
             nonce: NONCE.to_owned(),
             signer: SigningIdentity {
@@ -107,7 +102,6 @@ pub fn gateway_attestation_without_tls_binding() -> GatewayAttestation {
     let reported_quote_data = hex::encode(&quote.report_data);
     GatewayAttestation {
         evidence: AttestationEvidence {
-            #[cfg(feature = "golden-measurements")]
             vm_config: None,
             nonce: NONCE.to_owned(),
             signer: SigningIdentity {
@@ -161,7 +155,6 @@ fn quote_with_report_data(
         debug_enabled: false,
         report_data,
         mr_config_id,
-        #[cfg(feature = "golden-measurements")]
         boot_measurements: BOOT_MEASUREMENTS,
         rt_mr3: sha384_bytes(&rtmr_input),
     }
@@ -206,7 +199,6 @@ pub fn verified_gateway_attestation(signer: SigningIdentity) -> VerifiedGatewayA
 
 fn verified_evidence(signer: SigningIdentity) -> VerifiedAttestationEvidence {
     VerifiedAttestationEvidence {
-        #[cfg(feature = "golden-measurements")]
         boot_measurements: Some(BOOT_MEASUREMENTS),
         signer,
         tcb_status: TcbStatus::UpToDate,
