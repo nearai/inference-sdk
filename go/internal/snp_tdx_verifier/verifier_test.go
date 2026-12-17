@@ -17,7 +17,7 @@ func TestSNPWithEmbeddedCertificatesFetchesOnlyCRL(t *testing.T) {
 		}
 		return "abcd", nil
 	})
-	if err != nil || collateral != (Collateral{CRL: "abcd"}) {
+	if err != nil || collateral != (Collateral[string]{CRL: "abcd"}) {
 		t.Fatalf("got %+v, %v", collateral, err)
 	}
 }

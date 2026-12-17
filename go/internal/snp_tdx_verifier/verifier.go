@@ -22,12 +22,16 @@ func Prepare(ctx context.Context, attestation string) (Prepared, error) {
 	return proof, err
 }
 
-func VerifySNPReport(ctx context.Context, attestation string, collateral Collateral, now int64) (map[string]string, error) {
+func VerifySNPReport(ctx context.Context, attestation string, collateral Collateral[string], now int64) (map[string]string, error) {
 	var claims map[string]string
-	err := run(ctx, map[string]any{
+	req := map[string]any{
 		"op": "verify_snp_report", "attestation": attestation, "now": now,
-		"crl": collateral.CRL, "vcek": collateral.VCEK, "chain": collateral.Chain,
-	}, &claims)
+		"crl": collateral.CRL,
+	}
+	if collateral.VCEK != "" || collateral.Chain != "" {
+		req["vcek"], req["chain"] = collateral.VCEK, collateral.Chain
+	}
+	err := run(ctx, req, &claims)
 	return claims, err
 }
 
