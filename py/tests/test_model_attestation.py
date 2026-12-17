@@ -79,6 +79,80 @@ def nras_verifier() -> GpuEvidenceVerifier:
     )
 
 
+async def test_nras_refreshes_keys_that_expire_while_waiting_for_the_verdict(
+    monkeypatch, nras_verifier
+):
+    now = 0.0
+    gets = posts = 0
+    keys_started = asyncio.Event()
+
+    async def fake_fetch(url, **_):
+        nonlocal now, gets, posts
+        if url == PROXY_JWKS_URL:
+            gets += 1
+            keys_started.set()
+            body = {'keys': [NRAS_TEST_JWK]}
+        else:
+            posts += 1
+            await asyncio.wait_for(keys_started.wait(), timeout=2)
+            if posts == 3:
+                now = 31.5
+            body = [['JWT', nras_jwt({})]]
+        return FetchResponse(status=200, body=json.dumps(body).encode())
+
+    monkeypatch.setattr(
+        'nearai_inference_sdk.utils.verified_cache.monotonic', lambda: now
+    )
+    monkeypatch.setattr(nvidia, 'fetch', fake_fetch)
+    payload = json.dumps({'nonce': NONCE})
+    await nras_verifier(payload)
+    now = 29.9
+    await nras_verifier(payload)
+    assert (posts, gets) == (2, 1)
+    await nras_verifier(payload)
+    assert (posts, gets) == (3, 2)
+
+
+@pytest.mark.parametrize('warm', [False, True])
+@pytest.mark.parametrize('rotate', [True, False])
+async def test_nras_refreshes_keys_once_without_reposting(
+    monkeypatch, nras_verifier, warm, rotate
+):
+    gets = posts = 0
+    first_keys = asyncio.Event()
+
+    async def fake_fetch(url, **_):
+        nonlocal gets, posts
+        if url == PROXY_JWKS_URL:
+            gets += 1
+            first_keys.set()
+            kid = 'rotated' if rotate and gets > 1 else 'test-nras'
+            body = {'keys': [{**NRAS_TEST_JWK, 'kid': kid}]}
+        else:
+            posts += 1
+            await asyncio.wait_for(first_keys.wait(), timeout=2)
+            kid = 'test-nras' if warm and posts == 1 else 'rotated'
+            body = [['JWT', nras_jwt({}, kid)]]
+        return FetchResponse(status=200, body=json.dumps(body).encode())
+
+    monkeypatch.setattr(nvidia, 'fetch', fake_fetch)
+    payload = json.dumps({'nonce': NONCE})
+    if warm:
+        await nras_verifier(payload)
+    if warm and rotate:
+        await asyncio.gather(nras_verifier(payload), nras_verifier(payload))
+        assert posts == 3
+    elif rotate:
+        await nras_verifier(payload)
+        assert posts == 1
+    else:
+        with pytest.raises(VerificationError) as raised:
+            await nras_verifier(payload)
+        assert raised.value.failure.details == {'reason': 'key_not_found'}
+        assert posts == (2 if warm else 1)
+    assert gets == 2
+
+
 async def test_nras_factories_route_evidence_and_jwks_independently(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -135,19 +209,18 @@ async def test_nras_factories_route_evidence_and_jwks_independently(
             'https://first.example/keys',
         ),
     ):
-        expected_calls.extend(
-            [
-                (
-                    url,
-                    {
-                        'method': 'POST',
-                        'data': payload,
-                        'headers': {'content-type': 'application/json'},
-                    },
-                ),
-                (jwks_url, {}),
-            ]
+        expected_calls.append(
+            (
+                url,
+                {
+                    'method': 'POST',
+                    'data': payload,
+                    'headers': {'content-type': 'application/json'},
+                },
+            )
         )
+        if (jwks_url, {}) not in expected_calls:
+            expected_calls.append((jwks_url, {}))
     assert calls == expected_calls
 
 

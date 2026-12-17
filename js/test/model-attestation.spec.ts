@@ -600,13 +600,16 @@ describe('model attestation verification', () => {
         nvidiaPayload,
       }),
       clientBinding: { nonce },
-      verifiers: { tdxQuote: tdxQuoteVerifier },
+      verifiers: {
+        tdxQuote: tdxQuoteVerifier,
+        gpuEvidence: createGpuEvidenceVerifier({
+          jwksUrl: '/concurrent/.well-known/jwks.json',
+        }),
+      },
     });
 
     expect(fetch).toHaveBeenCalledTimes(2);
-    expect(fetch).toHaveBeenCalledWith(
-      'https://nras.attestation.nvidia.com/.well-known/jwks.json',
-    );
+    expect(fetch).toHaveBeenCalledWith('/concurrent/.well-known/jwks.json');
     expect(fetch).toHaveBeenCalledWith(
       'https://nras.attestation.nvidia.com/v3/attest/gpu',
       expect.objectContaining({ method: 'POST', body: nvidiaPayload }),
@@ -642,7 +645,9 @@ describe('model attestation verification', () => {
       });
 
       expect(result.gpuEvidence).toBe('verified');
-      expect(globalThis.fetch).toHaveBeenCalledWith(params.nrasUrl, {
+      await gpuEvidence(nvidiaPayload);
+      expect(globalThis.fetch).toHaveBeenCalledTimes(3);
+      expect(globalThis.fetch).toHaveBeenNthCalledWith(3, params.nrasUrl, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: nvidiaPayload,
@@ -769,6 +774,74 @@ describe('model attestation verification', () => {
       failure: { code: 'gpu.jwt_verification_failed', details: { reason } },
     });
   });
+
+  test('refreshes JWKS only if it expires before the verdict arrives', async () => {
+    const clock = jest.spyOn(performance, 'now').mockReturnValue(0);
+    const nrasUrl = '/expiry/gpu';
+    const jwksUrl = '/expiry/jwks.json';
+    const verify = createGpuEvidenceVerifier({ nrasUrl, jwksUrl });
+    const payload = JSON.stringify({ nonce });
+    mockNrasOverallResult(true);
+    await verify(payload);
+
+    clock.mockReturnValue(29_900);
+    await verify(payload);
+    const pending = verify(payload);
+    clock.mockReturnValue(31_500);
+    await pending;
+
+    expect(
+      jest.mocked(globalThis.fetch).mock.calls.map(([url]) => url),
+    ).toEqual([nrasUrl, jwksUrl, nrasUrl, nrasUrl, jwksUrl]);
+  });
+
+  test.each([
+    { warm: false, rotate: true },
+    { warm: false, rotate: false },
+    { warm: true, rotate: true },
+    { warm: true, rotate: false },
+  ])(
+    'refreshes JWKS once for a new kid without reposting (warm: $warm, rotated: $rotate)',
+    async ({ warm, rotate }) => {
+      const jwksUrl = `/rotation/${warm}/${rotate}/jwks.json`;
+      const firstKeys = createDeferred<void>();
+      const gpuEvidence = createGpuEvidenceVerifier({ jwksUrl });
+      let gets = 0;
+      let posts = 0;
+      jest.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+        if (String(url) === jwksUrl) {
+          gets++;
+          if (gets === 1) firstKeys.resolve();
+          const kid = rotate && gets > 1 ? 'rotated' : 'test-nras';
+          return Response.json({ keys: [{ ...NRAS_JWKS.keys[0], kid }] });
+        }
+        posts++;
+        await firstKeys.promise;
+        const kid = warm && posts === 1 ? 'test-nras' : 'rotated';
+        return Response.json([
+          ['JWT', createNrasJwt(nrasClaims(), { alg: 'ES384', kid })],
+        ]);
+      });
+      const payload = JSON.stringify({ nonce });
+      if (warm) await gpuEvidence(payload);
+      if (warm && rotate) {
+        await Promise.all([gpuEvidence(payload), gpuEvidence(payload)]);
+        expect(posts).toBe(3);
+      } else if (rotate) {
+        await gpuEvidence(payload);
+        expect(posts).toBe(1);
+      } else {
+        await expect(gpuEvidence(payload)).rejects.toMatchObject({
+          failure: {
+            code: 'gpu.jwt_verification_failed',
+            details: { reason: 'key_not_found' },
+          },
+        });
+        expect(posts).toBe(warm ? 2 : 1);
+      }
+      expect(gets).toBe(2);
+    },
+  );
 
   test('rejects a modified NRAS token even when its verdict is true', async () => {
     const token = createNrasJwt(
