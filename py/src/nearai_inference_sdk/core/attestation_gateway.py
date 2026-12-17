@@ -45,7 +45,7 @@ async def verify_gateway_attestation(
         )
     verified_quote = await verify_dstack_quote(
         attestation=attestation,
-        advertised_report_data=attestation.reported_quote_data,
+        reported_quote_data=attestation.reported_quote_data,
         nonce=client_binding.nonce,
         policy=policy,
         tdx_quote_verifier=None if verifiers is None else verifiers.tdx_quote,

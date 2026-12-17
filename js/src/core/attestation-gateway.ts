@@ -33,7 +33,7 @@ export async function verifyGatewayAttestation({
     tdxQuoteVerifier: collateral
       ? localQuoteVerifier(collateral.cpu)
       : verifiers?.tdxQuote,
-    advertisedReportData: attestation.reportedQuoteData,
+    reportedQuoteData: attestation.reportedQuoteData,
   });
   let tlsBinding: VerifiedGatewayAttestation['tlsBinding'];
   if (attestation.spkiFingerprint !== undefined) {

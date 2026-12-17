@@ -16,11 +16,11 @@ func CreateTDXQuoteVerifier(pccsURL string) QuoteVerifier {
 	}
 	return func(ctx context.Context, encoded string) (QuoteVerificationResult, error) {
 		var result QuoteVerificationResult
-		raw, _, e := parseQuote(ctx, encoded)
+		raw, q, e := parseQuote(ctx, encoded)
 		if e != nil {
 			return result, e
 		}
-		collateral, e := dcap.GetCollateral(ctx, pccsURL, raw)
+		collateral, e := dcap.GetCollateral(ctx, pccsURL, q)
 		if e != nil {
 			return result, &Error{Code: "quote.collateral_unavailable", Retryable: true, Cause: e}
 		}

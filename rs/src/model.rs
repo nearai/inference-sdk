@@ -150,7 +150,7 @@ async fn verify_model(
         local.map(|c| &c.cpu),
     )
     .await?;
-    crate::bindings::verify_advertised_report_data(
+    crate::bindings::verify_report_data_claim(
         attestation.reported_quote_data.as_deref(),
         &hardware.report_data,
     )?;

@@ -7,25 +7,16 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nearai/inference-sdk/go/internal/wasm"
-	"golang.org/x/sync/errgroup"
+	"github.com/nearai/inference-sdk/go/internal/snp_tdx_verifier"
 )
 
-type modelProof struct {
-	Kind, Quote string
-	ChainPath   string `json:"chain_path"`
-	CRLPath     string `json:"crl_path"`
-	VCEKPath    string `json:"vcek_path"`
-}
-
-func prepareModel(ctx context.Context, model Attestation) (modelProof, error) {
+func prepareModel(ctx context.Context, model Attestation) (snptdxverifier.Prepared, error) {
 	if model.DstackAttestation == "" {
-		return modelProof{Kind: "tdx", Quote: model.IntelQuote}, nil
+		return snptdxverifier.Prepared{Kind: "tdx", Quote: model.IntelQuote}, nil
 	}
-	var proof modelProof
-	req := map[string]any{"op": "prepare", "attestation": model.DstackAttestation}
-	if err := wasm.RunSNPTDX(ctx, req, &proof); err != nil {
-		return modelProof{}, failure("quote.verification_failed", err)
+	proof, err := snptdxverifier.Prepare(ctx, model.DstackAttestation)
+	if err != nil {
+		return snptdxverifier.Prepared{}, failure("quote.verification_failed", err)
 	}
 	return proof, nil
 }
@@ -87,8 +78,9 @@ func ModelIntelQuote(ctx context.Context, model Attestation) (string, error) {
 	return proof.Quote, nil
 }
 
-func verifySNPReport(ctx context.Context, attestation string, proof modelProof, supplied VerificationCollateral, now func() time.Time) (map[string]string, error) {
-	var crl, vcek, chain kdsEntry
+func verifySNPReport(ctx context.Context, attestation string, proof snptdxverifier.Prepared, supplied VerificationCollateral, now func() time.Time) (map[string]string, error) {
+	var entries snptdxverifier.Collateral[kdsEntry]
+	var collateral snptdxverifier.Collateral[string]
 	if supplied != nil {
 		model, ok := supplied.(*ModelCollateral)
 		if !ok || model == nil {
@@ -101,41 +93,30 @@ func verifySNPReport(ctx context.Context, attestation string, proof modelProof, 
 			(!detached && (data.VCEK != nil || data.Chain != nil)) {
 			return nil, failure("input.invalid", errors.New("invalid AMD SNP collateral"))
 		}
-		crl.value = hex.EncodeToString(data.CRL)
-		vcek.value = hex.EncodeToString(data.VCEK)
-		chain.value = hex.EncodeToString(data.Chain)
-	} else {
-		group, fetchCtx := errgroup.WithContext(ctx)
-		fetch := func(path string, dst *kdsEntry) {
-			if path == "" {
-				return
-			}
-			group.Go(func() error {
-				value, err := amdKDS.fetch(fetchCtx, amdKDSAPIURL+path)
-				*dst = value
-				return err
-			})
+		collateral = snptdxverifier.Collateral[string]{
+			CRL:   hex.EncodeToString(data.CRL),
+			VCEK:  hex.EncodeToString(data.VCEK),
+			Chain: hex.EncodeToString(data.Chain),
 		}
-		fetch(proof.CRLPath, &crl)
-		fetch(proof.VCEKPath, &vcek)
-		fetch(proof.ChainPath, &chain)
-		if err := group.Wait(); err != nil {
+	} else {
+		var err error
+		entries, err = snptdxverifier.GetCollateral(ctx, amdKDSAPIURL, proof, amdKDS.fetch)
+		if err != nil {
 			return nil, &Error{Code: "quote.collateral_unavailable", Retryable: true, Cause: err}
 		}
+		collateral = snptdxverifier.Collateral[string]{
+			CRL: entries.CRL.value, VCEK: entries.VCEK.value, Chain: entries.Chain.value,
+		}
 	}
-	req := map[string]any{"op": "verify_snp_report", "attestation": attestation, "now": now().Unix(), "crl": crl.value}
-	if proof.VCEKPath != "" {
-		req["vcek"], req["chain"] = vcek.value, chain.value
-	}
-	var claims map[string]string
-	if err := wasm.RunSNPTDX(ctx, req, &claims); err != nil {
+	claims, err := snptdxverifier.VerifySNPReport(ctx, attestation, collateral, now().Unix())
+	if err != nil {
 		if supplied == nil {
-			amdKDS.evictExpiredCRL(crl, err)
+			amdKDS.evictExpiredCRL(entries.CRL, err)
 		}
 		return nil, failure("quote.verification_failed", err)
 	}
 	if supplied == nil {
-		amdKDS.cacheVerified(crl, vcek, chain)
+		amdKDS.cacheVerified(entries.CRL, entries.VCEK, entries.Chain)
 	}
 	return claims, nil
 }
@@ -173,19 +154,9 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 			return quote, measurements, err
 		}
 	}
-	var measured struct {
-		SNPLaunchMeasurement string `json:"snp_launch_measurement"`
-		OSImageHash          string `json:"os_image_hash"`
-		ComposeHash          string `json:"compose_hash"`
-	}
-	deployment := map[string]any{
-		"op":          "verify_deployment",
-		"attestation": model.DstackAttestation,
-		"app_compose": model.AppCompose,
-		"claims":      claims,
-	}
-	if err := wasm.RunSNPTDX(ctx, deployment, &measured); err != nil {
-		var check *wasm.CheckFailure
+	measured, err := snptdxverifier.VerifyDeployment(ctx, model.DstackAttestation, model.AppCompose, claims)
+	if err != nil {
+		var check *snptdxverifier.CheckFailure
 		if errors.As(err, &check) {
 			return quote, measurements, failure(check.Code, check)
 		}
