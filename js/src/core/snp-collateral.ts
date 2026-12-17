@@ -4,6 +4,7 @@ import { wrapVerificationError } from '../utils/errors';
 import { responseDelay, wait } from './retry';
 
 const CACHE_TTL_MS = 30_000;
+const KDS_RETRY_DELAY_MS = 10_000;
 const MAX_CACHE_ENTRIES = 64;
 const cache = new Map<string, { value: string; expiresAt: number }>();
 const pending = new Map<string, Promise<string>>();
@@ -39,7 +40,8 @@ async function download(url: string): Promise<string> {
   try {
     let response = await get();
     if (response.status === 429) {
-      const delay = responseDelay(response);
+      // KDS may send Retry-After without exposing it to browser JavaScript.
+      const delay = responseDelay(response, KDS_RETRY_DELAY_MS);
       if (delay !== undefined && delay >= 0 && Date.now() + delay < deadline) {
         void response.body?.cancel().catch(() => undefined);
         await wait(delay, signal);

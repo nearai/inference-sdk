@@ -36,6 +36,36 @@ test('overlapping KDS downloads share a retry and cache the result for 30 second
   expect(get).toHaveBeenCalledTimes(3);
 });
 
+test('retries once after 10 seconds when CORS hides Retry-After', async () => {
+  jest.useFakeTimers();
+  const url = '/vcek/v1/Turin/chip?fmcSPL=3';
+  const get = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response(null, { status: 429 }))
+    .mockResolvedValueOnce(new Response('ok'));
+  const result = expect(kds.fetchSnpCollateral(url)).resolves.toBe('6f6b');
+  await jest.advanceTimersByTimeAsync(9999);
+  expect(get).toHaveBeenCalledTimes(1);
+  await jest.advanceTimersByTimeAsync(1);
+  await result;
+  await expect(kds.fetchSnpCollateral(url)).resolves.toBe('6f6b');
+  expect(get).toHaveBeenCalledTimes(2);
+});
+
+test('skips the fallback when the first request used up the retry budget', async () => {
+  jest.useFakeTimers();
+  const get = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    return new Response(null, { status: 429 });
+  });
+  const result = expect(kds.fetchSnpCollateral(path)).rejects.toMatchObject({
+    failure: { code: 'quote.collateral_unavailable', retryable: true },
+  });
+  await jest.advanceTimersByTimeAsync(15000);
+  await result;
+  expect(get).toHaveBeenCalledTimes(1);
+});
+
 test.each([
   ['0', 2],
   ['60', 1],
