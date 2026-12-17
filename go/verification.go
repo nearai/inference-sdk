@@ -18,6 +18,17 @@ import (
 	"golang.org/x/crypto/sha3"
 )
 
+func verifyReportDataClaim(claimedReportData string, authenticatedReportData []byte) error {
+	if claimedReportData == "" {
+		return nil
+	}
+	claimed, err := hexSize(claimedReportData, 64)
+	if err != nil || !bytes.Equal(claimed, authenticatedReportData) {
+		return failure("binding.report_data_mismatch", err)
+	}
+	return nil
+}
+
 func unhex(s string) ([]byte, error) {
 	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
 		s = s[2:]
@@ -199,11 +210,8 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 	if !bytes.Equal(nonce, q.ReportData[32:]) {
 		return v, failure("binding.nonce_mismatch", nil)
 	}
-	if a.ReportedQuoteData != "" {
-		reported, e := hexSize(a.ReportedQuoteData, 64)
-		if e != nil || !bytes.Equal(reported, q.ReportData) {
-			return v, failure("binding.report_data_mismatch", e)
-		}
+	if err := verifyReportDataClaim(a.ReportedQuoteData, q.ReportData); err != nil {
+		return v, err
 	}
 	binding := make([]byte, 32)
 	copy(binding, signer)

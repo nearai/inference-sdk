@@ -24,8 +24,8 @@ from ..utils.errors import (
 from ..utils.intel import verify_dcap_quote
 from .attestation_common import (
     verify_app_compose_mrconfig_binding,
+    verify_report_data_claim,
     verify_reported_nonce,
-    verify_reported_quote_data,
 )
 from .event_log import verify_and_replay_rtmr3
 
@@ -60,7 +60,7 @@ async def verify_dstack_quote(
     )
 
     quote = await verify_tdx_quote(attestation.intel_quote, policy, tdx_quote_verifier)
-    verify_reported_quote_data(reported_quote_data, quote.report_data)
+    verify_report_data_claim(reported_quote_data, quote.report_data)
     return VerifiedDstackQuote(attestation=attestation, quote=quote, signer=signer)
 
 

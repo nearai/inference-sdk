@@ -41,19 +41,19 @@ pub fn validate_signing_identity(
     Ok(signer.clone())
 }
 
-pub fn verify_reported_quote_data(
-    reported_quote_data: Option<&str>,
-    verified_report_data: &[u8],
+pub fn verify_report_data_claim(
+    claimed_report_data: Option<&str>,
+    authenticated_report_data: &[u8],
 ) -> Result<(), VerificationError> {
-    let Some(reported_quote_data) = reported_quote_data else {
+    let Some(claimed_report_data) = claimed_report_data else {
         return Ok(());
     };
-    let reported = require_hex_length(reported_quote_data, 64).map_err(|_| {
+    let reported = require_hex_length(claimed_report_data, 64).map_err(|_| {
         VerificationError::ReportDataInvalid {
             reason: "reported_quote_data",
         }
     })?;
-    if reported != verified_report_data {
+    if reported != authenticated_report_data {
         return Err(VerificationError::ReportDataMismatch {
             binding: "reported_quote_data",
         });

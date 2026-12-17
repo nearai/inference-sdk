@@ -222,16 +222,16 @@ export async function verifyAppComposeMrConfigBinding(
 }
 
 /** Compare the API's optional `report_data` with the bytes verified by TDX or SEV-SNP. */
-export function verifyReportedQuoteData(
-  reportedQuoteData: string | undefined,
-  verifiedReportData: Uint8Array,
+export function verifyReportDataClaim(
+  claimedReportData: string | undefined,
+  authenticatedReportData: Uint8Array,
 ): void {
-  if (reportedQuoteData === undefined) {
+  if (claimedReportData === undefined) {
     return;
   }
   let reported: Buffer;
   try {
-    reported = hexToBuffer(reportedQuoteData, 'attestation.reportedQuoteData');
+    reported = hexToBuffer(claimedReportData, 'attestation.reportedQuoteData');
   } catch (cause) {
     throw new VerificationError(
       {
@@ -256,7 +256,7 @@ export function verifyReportedQuoteData(
       },
     });
   }
-  if (!reported.equals(Buffer.from(verifiedReportData))) {
+  if (!reported.equals(Buffer.from(authenticatedReportData))) {
     throw new VerificationError({
       code: 'binding.report_data_mismatch',
       details: { source: 'reportedQuoteData' },

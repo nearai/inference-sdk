@@ -11,7 +11,7 @@ import { requireByteLength } from '../utils/common';
 import { VerificationError, wrapVerificationError } from '../utils/errors';
 import { verifyDcapQuote } from '../utils/intel';
 import {
-  verifyReportedQuoteData,
+  verifyReportDataClaim,
   verifyAppComposeMrConfigBinding,
   verifyReportedNonce,
 } from './attestation-common';
@@ -64,7 +64,7 @@ export async function verifyDstackQuote({
     policy,
     verifier: tdxQuoteVerifier,
   });
-  verifyReportedQuoteData(reportedQuoteData, quote.reportData);
+  verifyReportDataClaim(reportedQuoteData, quote.reportData);
   return { attestation, quote, signer };
 }
 

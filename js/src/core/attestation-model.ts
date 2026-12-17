@@ -15,7 +15,7 @@ import {
   verifyQuoteReportDataNonce,
   verifyReportDataBinding,
   verifyReportDataBindingWithTlsFingerprint,
-  verifyReportedQuoteData,
+  verifyReportDataClaim,
   verifyReportedNonce,
 } from './attestation-common';
 import { verifySigningAddressLength } from './dstack-attestation';
@@ -64,7 +64,7 @@ export async function verifyModelCpuAttestation(
     policy,
     verifiers?.tdxQuote,
   );
-  verifyReportedQuoteData(attestation.reportedQuoteData, hardware.reportData);
+  verifyReportDataClaim(attestation.reportedQuoteData, hardware.reportData);
   const binding = {
     reportData: hardware.reportData,
     nonce,

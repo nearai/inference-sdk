@@ -19,14 +19,14 @@ def verify_reported_nonce(
         raise verification_failure('binding.nonce_mismatch', {'source': source})
 
 
-def verify_reported_quote_data(
-    reported_quote_data: str | None,
-    verified_report_data: bytes,
+def verify_report_data_claim(
+    claimed_report_data: str | None,
+    authenticated_report_data: bytes,
 ) -> None:
-    if reported_quote_data is None:
+    if claimed_report_data is None:
         return
     try:
-        reported = hex_to_bytes(reported_quote_data, 'attestation.reported_quote_data')
+        reported = hex_to_bytes(claimed_report_data, 'attestation.reported_quote_data')
     except VerificationError as error:
         raise verification_failure(
             'binding.report_data_invalid',
@@ -47,7 +47,7 @@ def verify_reported_quote_data(
                 'actualBytes': len(reported),
             },
         )
-    if reported != verified_report_data:
+    if reported != authenticated_report_data:
         raise verification_failure(
             'binding.report_data_mismatch',
             {'source': 'reportedQuoteData'},
