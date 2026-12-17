@@ -1,4 +1,8 @@
-import {
+import type { CpuCollateral } from '../types/collateral';
+import { decodeIntelCollateral } from './intel-collateral';
+import { inputError } from './errors';
+import { Buffer } from 'buffer';
+import dcap, {
   Quote,
   getCollateral,
   type Collateral,
@@ -16,6 +20,18 @@ import { hexToBuffer } from './common';
 import { INTEL_PCCS_API_URL } from './consts';
 import { isVerificationError, VerificationError } from './errors';
 
+/** Read PCS lookup parameters from the embedded PCK chain without verifying the quote. */
+export function parseIntelCollateralParams(encoded: string): {
+  fmspc: string;
+  ca: string;
+} {
+  const quote = Quote.parse(hexToBuffer(encoded, 'attestation.intelQuote'));
+  return {
+    fmspc: Buffer.from(dcap.intel.getFmspc(quote)).toString('hex'),
+    ca: dcap.intel.getCa(quote),
+  };
+}
+
 /** Use Intel DCAP verification with collateral fetched from the selected service. */
 export function createTdxQuoteVerifier({
   pccsUrl = INTEL_PCCS_API_URL,
@@ -31,6 +47,24 @@ export async function verifyDcapQuote(
   quote: string,
   pccsUrl = INTEL_PCCS_API_URL,
 ): Promise<VerifiedTdxQuote> {
+  const { bytes: quoteBytes } = parseQuote(quote);
+  let collateral: Collateral;
+  try {
+    collateral = await getCollateral(pccsUrl, quoteBytes);
+  } catch (cause) {
+    throw new VerificationError(
+      {
+        code: 'quote.collateral_unavailable',
+        retryable: true,
+      },
+      { cause },
+    );
+  }
+
+  return verifyWithCollateral(quoteBytes, collateral);
+}
+
+function parseQuote(quote: string) {
   let quoteBytes: Uint8Array;
   try {
     quoteBytes = hexToBuffer(quote);
@@ -45,7 +79,7 @@ export async function verifyDcapQuote(
   }
 
   try {
-    Quote.parse(quoteBytes);
+    return { bytes: quoteBytes, parsed: Quote.parse(quoteBytes) };
   } catch (cause) {
     throw new VerificationError(
       {
@@ -55,20 +89,39 @@ export async function verifyDcapQuote(
       { cause },
     );
   }
+}
 
-  let collateral: Collateral;
-  try {
-    collateral = await getCollateral(pccsUrl, quoteBytes);
-  } catch (cause) {
-    throw new VerificationError(
-      {
-        code: 'quote.collateral_unavailable',
-        retryable: true,
-      },
-      { cause },
-    );
-  }
+export function localQuoteVerifier(cpu: CpuCollateral): TdxQuoteVerifier {
+  return async (quote) => {
+    if (cpu?.kind !== 'intel')
+      throw inputError({
+        field: 'collateral.cpu',
+        reason: 'invalid_collateral',
+      });
+    const { bytes, parsed } = parseQuote(quote);
+    let collateral: Collateral;
+    try {
+      collateral = decodeIntelCollateral(cpu.collateral, parsed);
+    } catch (cause) {
+      throw new VerificationError(
+        {
+          code: 'input.invalid',
+          details: {
+            field: 'collateral.cpu.collateral',
+            reason: 'invalid_collateral',
+          },
+        },
+        { cause },
+      );
+    }
+    return verifyWithCollateral(bytes, collateral);
+  };
+}
 
+function verifyWithCollateral(
+  quoteBytes: Uint8Array,
+  collateral: Collateral,
+): VerifiedTdxQuote {
   let verifiedReport: VerifiedReport;
   try {
     verifiedReport = verify(

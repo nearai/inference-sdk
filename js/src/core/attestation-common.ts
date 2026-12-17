@@ -221,24 +221,17 @@ export async function verifyAppComposeMrConfigBinding(
   }
 }
 
-/**
- * Cross-check the optional JSON `report_data` copy against the authenticated
- * Intel quote. The quote remains the trust source; this rejects incoherent
- * wire evidence without treating the JSON field as independently trusted.
- */
-export function verifyAdvertisedReportData(
-  advertisedReportData: string | undefined,
-  quoteReportData: Uint8Array,
+/** Compare the API's optional `report_data` with the bytes verified by TDX or SEV-SNP. */
+export function verifyReportDataClaim(
+  claimedReportData: string | undefined,
+  authenticatedReportData: Uint8Array,
 ): void {
-  if (advertisedReportData === undefined) {
+  if (claimedReportData === undefined) {
     return;
   }
-  let advertised: Buffer;
+  let reported: Buffer;
   try {
-    advertised = hexToBuffer(
-      advertisedReportData,
-      'attestation.reportedQuoteData',
-    );
+    reported = hexToBuffer(claimedReportData, 'attestation.reportedQuoteData');
   } catch (cause) {
     throw new VerificationError(
       {
@@ -252,18 +245,18 @@ export function verifyAdvertisedReportData(
       { cause },
     );
   }
-  if (advertised.length !== 64) {
+  if (reported.length !== 64) {
     throw new VerificationError({
       code: 'binding.report_data_invalid',
       details: {
         source: 'reportedQuoteData',
         reason: 'wrong_length',
         expectedBytes: 64,
-        actualBytes: advertised.length,
+        actualBytes: reported.length,
       },
     });
   }
-  if (!advertised.equals(Buffer.from(quoteReportData))) {
+  if (!reported.equals(Buffer.from(authenticatedReportData))) {
     throw new VerificationError({
       code: 'binding.report_data_mismatch',
       details: { source: 'reportedQuoteData' },

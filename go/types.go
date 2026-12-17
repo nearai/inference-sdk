@@ -106,6 +106,8 @@ type GPUEvidenceVerifier func(context.Context, string) error
 // DeploymentVerifier inspects read-only evidence and returns an error to reject it.
 type DeploymentVerifier func(context.Context, MeasuredDeployment) error
 type VerificationOptions struct {
+	// Collateral disables SDK lookups. Supply *ModelCollateral or *GatewayCollateral.
+	Collateral         VerificationCollateral
 	Policy             AttestationPolicy
 	QuoteVerifier      QuoteVerifier
 	GPUVerifier        GPUEvidenceVerifier

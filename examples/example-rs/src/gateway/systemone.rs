@@ -58,16 +58,18 @@ async fn run() -> Result<()> {
     };
     if let Some(image_path) = image_path {
         let image_base64 = STANDARD.encode(std::fs::read(image_path)?);
-        request.state = SystemOneContent::Object(
+        request.state =
+            SystemOneContent::Object([("photo".into(), json!("<photo>"))].into_iter().collect());
+        request.assets = Some(
             [(
-                "photo".into(),
-                json!({
-                    "type": "image_url",
-                    "image_url": {"url": format!("data:image/png;base64,{image_base64}")}
-                }),
+                "<photo>".into(),
+                SystemOneImageAsset {
+                    asset_type: Some(SystemOneImageAssetType::Image),
+                    format: SystemOneImageFormat::Png,
+                    data_base64: image_base64,
+                },
             )]
-            .into_iter()
-            .collect(),
+            .into(),
         );
         request.questions = [(
             "region".into(),
@@ -84,7 +86,10 @@ async fn run() -> Result<()> {
         receipt.signature_kind(),
         result.decision_id
     );
-    println!("{}", serde_json::to_string_pretty(&result)?);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({"answers": result.answers, "usage": result.usage}))?
+    );
     Ok(())
 }
 #[tokio::main]

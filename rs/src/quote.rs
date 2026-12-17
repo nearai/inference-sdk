@@ -47,6 +47,16 @@ pub async fn verify_tdx_quote(
     pccs_url: &str,
     intel_quote: &str,
 ) -> Result<TdxQuoteVerificationResult, VerificationError> {
+    let (quote_bytes, _) = parse_quote(intel_quote)?;
+    let collateral = CollateralClient::with_default_http(pccs_url)
+        .map_err(|_| VerificationError::QuoteCollateralUnavailable)?
+        .fetch(&quote_bytes)
+        .await
+        .map_err(|_| VerificationError::QuoteCollateralUnavailable)?;
+    verify_with_collateral(&quote_bytes, &collateral)
+}
+
+pub(crate) fn parse_quote(intel_quote: &str) -> Result<(Vec<u8>, Quote), VerificationError> {
     let quote_bytes =
         decode_hex(intel_quote).map_err(|_| VerificationError::QuoteVerificationFailed {
             reason: "invalid_encoding",
@@ -54,22 +64,24 @@ pub async fn verify_tdx_quote(
 
     // Validate the quote before requesting collateral. Invalid quote bytes are
     // permanent local failures, not a retryable PCCS failure.
-    Quote::parse(&quote_bytes).map_err(|_| VerificationError::QuoteVerificationFailed {
-        reason: "invalid_quote",
-    })?;
+    let parsed =
+        Quote::parse(&quote_bytes).map_err(|_| VerificationError::QuoteVerificationFailed {
+            reason: "invalid_quote",
+        })?;
+    Ok((quote_bytes, parsed))
+}
 
-    let collateral = CollateralClient::with_default_http(pccs_url)
-        .map_err(|_| VerificationError::QuoteCollateralUnavailable)?
-        .fetch(&quote_bytes)
-        .await
-        .map_err(|_| VerificationError::QuoteCollateralUnavailable)?;
+pub(crate) fn verify_with_collateral(
+    quote_bytes: &[u8],
+    collateral: &dcap_qvl::QuoteCollateralV3,
+) -> Result<TdxQuoteVerificationResult, VerificationError> {
     let current_time = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| VerificationError::QuoteVerificationFailed {
             reason: "verifier_error",
         })?
         .as_secs();
-    let verified = verify(&quote_bytes, &collateral, current_time).map_err(|_| {
+    let verified = verify(quote_bytes, collateral, current_time).map_err(|_| {
         VerificationError::QuoteVerificationFailed {
             reason: "verifier_error",
         }

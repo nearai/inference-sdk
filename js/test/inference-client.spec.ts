@@ -1,10 +1,11 @@
+import streamCases from '../../test-fixtures/stream-receipts.json';
 import { Buffer } from 'node:buffer';
 import nacl from 'tweetnacl';
 import {
-  ApiError,
   type AttestationVerificationResult,
   InferenceClient,
   type InferenceClientOptions,
+  openai,
   VerificationError,
 } from '../src';
 import {
@@ -288,31 +289,144 @@ describe('inference client', () => {
   }
 
   const firstChatChunk = 'data: {"id":"chat-1","choices":[]}\n\n';
-  test.each([
-    {
-      name: 'normal EOF',
-      ending: 'data: {"id":"chat-1","choices":[]}\n\n',
-      valid: true,
+  const providerErrorFrame =
+    'event: error\ndata: {"type":"error","error":{"message":"from-provider"}}\n\n';
+
+  test('Chat preserves a provider error delivered in the same chunk as the first ID', async () => {
+    const fixture = signedChatResponse(
+      Buffer.from(firstChatChunk + providerErrorFrame),
+    );
+    const client = new InferenceClient({
+      ...inferenceClientOptions(fixture.gateway),
+      e2ee: false,
+      maxRetries: 1,
+    });
+    const stream = await client.chat.completions.create({
+      model,
+      messages: [],
+      stream: true,
+    });
+    const iterator = stream[Symbol.asyncIterator]();
+    expect((await iterator.next()).value.id).toBe('chat-1');
+    const next = iterator.next();
+    await expect(next).rejects.toBeInstanceOf(openai.APIError);
+    await expect(next).rejects.toThrow('from-provider');
+    await expect(client.verifyResponse('chat-1')).rejects.toMatchObject({
+      failure: { code: 'api.invalid_response' },
+    });
+    expect(fixture.sends()).toBe(1);
+    expect(fixture.signatureCalls()).toBe(0);
+  });
+
+  const heartbeat = ': keep-alive\n\n';
+  const malformed = 'data: not-json\n\n';
+  test.each(
+    [false, true].flatMap((e2ee) =>
+      [
+        {
+          name: 'provider error',
+          parts: [heartbeat + firstChatChunk + providerErrorFrame],
+          provider: true,
+        },
+        {
+          name: 'malformed JSON in one chunk',
+          parts: [heartbeat + firstChatChunk + malformed],
+          provider: false,
+        },
+        {
+          name: 'malformed JSON in separate chunks',
+          parts: [heartbeat, firstChatChunk, malformed],
+          provider: false,
+        },
+      ].map((c) => ({ ...c, e2ee })),
+    ),
+  )(
+    'Chat drains valid records and cancels the source on $name (E2EE=$e2ee)',
+    async ({ parts, provider, e2ee }) => {
+      const wire = Buffer.from(parts.join(''));
+      const cancelled = jest.fn();
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const part of parts) controller.enqueue(Buffer.from(part));
+        },
+        cancel: cancelled,
+      });
+      const fixture = signedChatResponse(wire, 'text/event-stream', body);
+      const client = new InferenceClient({
+        ...inferenceClientOptions(fixture.gateway),
+        e2ee,
+        e2eeVersion: 3,
+        maxRetries: 1,
+      });
+      const response = await client.fetch(
+        `${baseUrl}chat/completions`,
+        chatRequest({ messages: [], stream: true }),
+      );
+      if (!response.body) throw new Error('Expected a Chat stream');
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      expect(decoder.decode((await reader.read()).value)).toBe(heartbeat);
+      expect(decoder.decode((await reader.read()).value)).toBe(firstChatChunk);
+      if (provider)
+        expect(decoder.decode((await reader.read()).value)).toBe(
+          providerErrorFrame,
+        );
+      await expect(reader.read()).rejects.toMatchObject({
+        failure: { code: 'api.invalid_response' },
+      });
+      await expect(client.verifyResponse('chat-1')).rejects.toMatchObject({
+        failure: { code: 'api.invalid_response' },
+      });
+      expect(cancelled).toHaveBeenCalledTimes(1);
+      expect(fixture.sends()).toBe(1);
+      expect(fixture.signatureCalls()).toBe(0);
     },
-    {
-      name: 'DONE with trailing bytes',
-      ending: 'data: [DONE]\n\ndata: not-json\n\n',
-      valid: true,
+  );
+  test.each(
+    streamCases.chat.filter(
+      ({ name }) => name === 'invalid_json' || name === 'malformed_error',
+    ),
+  )(
+    'Chat stream reports $name after its first ID',
+    async ({ ending, error }) => {
+      let source!: ReadableStreamDefaultController<Uint8Array>;
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          source = controller;
+        },
+      });
+      const fixture = signedChatResponse(
+        Buffer.from(firstChatChunk + ending),
+        'text/event-stream',
+        body,
+      );
+      const client = new InferenceClient({
+        ...inferenceClientOptions(fixture.gateway),
+        e2ee: false,
+      });
+      const stream = await client.chat.completions.create({
+        model,
+        messages: [],
+        stream: true,
+      });
+      const iterator = stream[Symbol.asyncIterator]();
+      source.enqueue(Buffer.from(firstChatChunk));
+      expect((await iterator.next()).value.id).toBe('chat-1');
+      source.enqueue(Buffer.from(ending));
+      await expect(iterator.next()).rejects.toMatchObject({
+        failure: { code: error },
+      });
+      await expect(client.verifyResponse('chat-1')).rejects.toMatchObject({
+        failure: { code: error },
+      });
+      expect(fixture.sends()).toBe(1);
+      expect(fixture.signatureCalls()).toBe(0);
     },
-    {
-      name: 'conflicting response ID',
-      ending: 'data: {"id":"other","choices":[]}\n\n',
-      valid: false,
-    },
-    {
-      name: 'stream error',
-      ending:
-        'event: error\ndata: {"type":"error","error":{"message":"failed"}}\n\n',
-      valid: false,
-    },
-  ])(
+  );
+
+  test.each(streamCases.chat)(
     'inference retry: Chat stream receipt: $name',
-    async ({ ending, valid }) => {
+    async ({ ending, error }) => {
       const wire = Buffer.from(firstChatChunk + ending);
       const fixture = signedChatResponse(wire);
       for (const e2ee of [false, true]) {
@@ -325,23 +439,25 @@ describe('inference client', () => {
           `${baseUrl}chat/completions`,
           chatRequest({ messages: [], stream: true }),
         );
-        if (valid) {
+        if (error === null) {
           expect(await response.text()).not.toContain('data: not-json');
           await expect(client.verifyResponse('chat-1')).resolves.toMatchObject({
             id: 'chat-1',
           });
         } else {
-          // E2EE can reject malformed events while the body is being read.
-          await response
-            .arrayBuffer()
-            .catch((error: unknown) => expect(error).toBeInstanceOf(ApiError));
-          await expect(client.verifyResponse('chat-1')).rejects.toBeInstanceOf(
-            ApiError,
-          );
+          await expect(response.arrayBuffer()).rejects.toMatchObject({
+            failure: { code: error },
+          });
+          await expect(client.verifyResponse('chat-1')).rejects.toMatchObject({
+            failure: { code: error },
+          });
         }
+        await expect(client.verifyResponse('other')).rejects.toMatchObject({
+          failure: { code: 'api.completion_not_found' },
+        });
         client.clearResponseCache();
       }
-      expect(fixture.signatureCalls()).toBe(valid ? 2 : 0);
+      expect(fixture.signatureCalls()).toBe(error === null ? 2 : 0);
       expect(fixture.sends()).toBe(2);
     },
   );
@@ -2874,6 +2990,38 @@ describe('inference client', () => {
   );
 
   describe('Node inference client', () => {
+    test('uses E2EE v4 on the first Chat when no version is specified', async () => {
+      const gateway = createTestGateway();
+      mockNodeGatewayAttestation({ gateway });
+      const { baseUrl, gatewayVerification, modelVerification, headers } =
+        inferenceClientOptions(gateway);
+      const versions: (string | null)[] = [];
+      const client = new TestNodeInferenceClient(
+        {
+          baseUrl,
+          gatewayVerification,
+          modelVerification,
+          headers,
+          e2ee: true,
+        },
+        async (input, init) => {
+          const request = new Request(input, init);
+          if (new URL(request.url).pathname !== '/v1/chat/completions')
+            return gateway.fetch(request);
+          versions.push(request.headers.get('x-encryption-version'));
+          return new Response(null, { status: 400 });
+        },
+      );
+      const response = await client.fetch(
+        `${baseUrl}chat/completions`,
+        chatRequest({ messages: [] }),
+      );
+      expect(response.status).toBe(400);
+      expect(versions).toEqual(['4']);
+      expect(gateway.state.gatewayAttestationRequests).toBe(1);
+      expect(gateway.state.modelAttestationRequests).toBe(1);
+    });
+
     test('waits for Gateway verification before sending model credentials and Chat', async () => {
       const gateway = createTestGateway();
       const unpinnedFetch = jest
