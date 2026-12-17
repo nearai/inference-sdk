@@ -14,13 +14,17 @@ from ..types.verification import (
     TdxQuoteVerifier,
 )
 from ..utils.common import gather_cancel_on_error
-from ..utils.errors import verification_failure
+from ..utils.errors import VerificationError, verification_failure
 from .dstack_attestation import (
     VerifiedDstackQuote,
     verify_dstack_deployment,
     verify_tdx_quote,
 )
-from .snp_collateral import fetch_snp_collateral
+from .snp_collateral import (
+    cache_verified_snp_collateral,
+    evict_snp_crl,
+    fetch_snp_collateral,
+)
 
 
 @cache
@@ -99,16 +103,23 @@ async def verify_model_hardware(
             fetch_snp_collateral(proof['vcek_path']),
             fetch_snp_collateral(proof['chain_path']),
         )
-        claims = _evaluate(
-            {
-                'op': 'verify_snp_report',
-                'attestation': attestation,
-                'crl': crl,
-                'vcek': vcek,
-                'chain': chain,
-                'now': int(time.time()),
-            }
-        )
+        try:
+            claims = _evaluate(
+                {
+                    'op': 'verify_snp_report',
+                    'attestation': attestation,
+                    'crl': crl.value,
+                    'vcek': vcek.value if vcek else None,
+                    'chain': chain.value if chain else None,
+                    'now': int(time.time()),
+                }
+            )
+        except VerificationError as error:
+            reason = (error.failure.details or {}).get('reason')
+            if reason == 'AMD CRL outside validity period':
+                evict_snp_crl(crl)
+            raise
+        cache_verified_snp_collateral(crl, vcek, chain)
     measured = _evaluate(
         {
             'op': 'verify_deployment',
