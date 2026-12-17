@@ -36,8 +36,8 @@ func (c *snpCollateralClient) evictExpiredCRL(crl kdsEntry, err error) {
 }
 
 func (c *snpCollateralClient) fetch(ctx context.Context, url string) (kdsEntry, error) {
-	return c.cache.getEntry(ctx, url, func() (kdsEntry, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), httpretry.VerificationTimeout)
+	return c.cache.getEntry(ctx, url, func(ctx context.Context) (kdsEntry, error) {
+		ctx, cancel := context.WithTimeout(ctx, httpretry.VerificationTimeout)
 		defer cancel()
 		return c.download(ctx, url)
 	})

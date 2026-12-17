@@ -35,7 +35,7 @@ func TestVerifiedCacheExpiry(t *testing.T) {
 		var cache verifiedCache[string, int]
 		calls := 0
 		get := func() download[string, int] {
-			value, err := cache.get(t.Context(), "url", func() (int, error) { calls++; return calls, nil })
+			value, err := cache.get(t.Context(), "url", func(context.Context) (int, error) { calls++; return calls, nil })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -64,25 +64,28 @@ func TestVerifiedCacheWaiterCancellation(t *testing.T) {
 		var cache verifiedCache[string, int]
 		release := make(chan struct{})
 		done := make(chan error, 2)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
 		go func() {
-			_, err := cache.get(t.Context(), "url", func() (int, error) {
+			_, err := cache.get(ctx, "url", func(shared context.Context) (int, error) {
+				if _, ok := shared.Deadline(); ok {
+					t.Error("shared download inherited the first caller's deadline")
+				}
 				<-release
 				return 1, nil
 			})
 			done <- err
 		}()
 		synctest.Wait()
-		ctx, cancel := context.WithCancel(t.Context())
 		go func() {
-			_, err := cache.get(ctx, "url", func() (int, error) {
+			_, err := cache.get(t.Context(), "url", func(context.Context) (int, error) {
 				t.Error("duplicate download")
 				return 2, nil
 			})
 			done <- err
 		}()
 		synctest.Wait()
-		cancel()
-		if err := <-done; err != context.Canceled {
+		if err := <-done; err != context.DeadlineExceeded {
 			t.Fatalf("waiter: %v", err)
 		}
 		close(release)

@@ -2,7 +2,6 @@ package nearai
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"time"
 )
@@ -23,10 +22,9 @@ func newDownload[K, V comparable](key K, value V) download[K, V] {
 }
 
 type flight[K, V comparable] struct {
-	done     chan struct{}
-	entry    download[K, V]
-	err      error
-	canceled bool
+	done  chan struct{}
+	entry download[K, V]
+	err   error
 }
 
 type verifiedCache[K, V comparable] struct {
@@ -57,9 +55,9 @@ func (c *verifiedCache[K, V]) evict(entry download[K, V]) {
 	}
 }
 
-func (c *verifiedCache[K, V]) get(ctx context.Context, key K, load func() (V, error)) (download[K, V], error) {
-	return c.getEntry(ctx, key, func() (download[K, V], error) {
-		value, err := load()
+func (c *verifiedCache[K, V]) get(ctx context.Context, key K, load func(context.Context) (V, error)) (download[K, V], error) {
+	return c.getEntry(ctx, key, func(ctx context.Context) (download[K, V], error) {
+		value, err := load(ctx)
 		if err != nil {
 			return download[K, V]{}, err
 		}
@@ -68,42 +66,36 @@ func (c *verifiedCache[K, V]) get(ctx context.Context, key K, load func() (V, er
 }
 
 // Callers can stop waiting independently. Only the download is shared.
-func (c *verifiedCache[K, V]) getEntry(ctx context.Context, key K, load func() (download[K, V], error)) (download[K, V], error) {
-	for {
-		if err := ctx.Err(); err != nil {
-			return download[K, V]{}, err
-		}
-		c.mu.Lock()
-		if entry, ok := c.lookup(key); ok {
-			c.mu.Unlock()
-			return entry, nil
-		}
-		f := c.pending[key]
-		if f == nil {
-			if c.pending == nil {
-				c.pending = make(map[K]*flight[K, V])
-			}
-			f = &flight[K, V]{done: make(chan struct{})}
-			c.pending[key] = f
-			go func() {
-				f.entry, f.err = load()
-				f.canceled = ctx.Err() != nil && errors.Is(f.err, ctx.Err())
-				c.mu.Lock()
-				delete(c.pending, key)
-				close(f.done)
-				c.mu.Unlock()
-			}()
-		}
+func (c *verifiedCache[K, V]) getEntry(ctx context.Context, key K, load func(context.Context) (download[K, V], error)) (download[K, V], error) {
+	if err := ctx.Err(); err != nil {
+		return download[K, V]{}, err
+	}
+	c.mu.Lock()
+	if entry, ok := c.lookup(key); ok {
 		c.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return download[K, V]{}, ctx.Err()
-		case <-f.done:
-			if f.canceled {
-				continue
-			}
-			return f.entry, f.err
+		return entry, nil
+	}
+	f := c.pending[key]
+	if f == nil {
+		if c.pending == nil {
+			c.pending = make(map[K]*flight[K, V])
 		}
+		f = &flight[K, V]{done: make(chan struct{})}
+		c.pending[key] = f
+		go func() {
+			f.entry, f.err = load(context.WithoutCancel(ctx))
+			c.mu.Lock()
+			delete(c.pending, key)
+			close(f.done)
+			c.mu.Unlock()
+		}()
+	}
+	c.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return download[K, V]{}, ctx.Err()
+	case <-f.done:
+		return f.entry, f.err
 	}
 }
 

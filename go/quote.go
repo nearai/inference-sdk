@@ -30,7 +30,7 @@ func intelCollateralKey(url string, q *dcap.Quote, raw []byte) collateralKey {
 
 // CreateTDXQuoteVerifier uses DCAP QVL's Intel production root and PCCS
 // collateral. An empty base URL selects Intel's official PCS endpoint.
-// Collateral requests honor context cancellation.
+// Cancellation stops the caller from waiting for a shared download.
 func CreateTDXQuoteVerifier(pccsURL string) QuoteVerifier {
 	if pccsURL == "" {
 		pccsURL = dcap.IntelPCSURL
@@ -41,7 +41,7 @@ func CreateTDXQuoteVerifier(pccsURL string) QuoteVerifier {
 		if e != nil {
 			return result, e
 		}
-		collateral, e := intelCollateral.get(ctx, intelCollateralKey(pccsURL, q, raw), func() (*dcap.QuoteCollateralV3, error) {
+		collateral, e := intelCollateral.get(ctx, intelCollateralKey(pccsURL, q, raw), func(ctx context.Context) (*dcap.QuoteCollateralV3, error) {
 			return dcap.GetCollateral(ctx, pccsURL, q)
 		})
 		if e != nil {

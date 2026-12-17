@@ -73,12 +73,7 @@ func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
 			return e
 		}
 		fetch := func(ctx context.Context, method, target string, body []byte) ([]byte, error) {
-			requestCtx := ctx
-			if method == http.MethodGet {
-				// A shared JWKS download can outlive the caller that started it.
-				requestCtx = context.WithoutCancel(ctx)
-			}
-			ctx, cancel := context.WithTimeout(requestCtx, httpretry.VerificationTimeout)
+			ctx, cancel := context.WithTimeout(ctx, httpretry.VerificationTimeout)
 			defer cancel()
 			res, e := httpretry.Verification(ctx, func() (*http.Response, error) {
 				req, e := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
@@ -125,7 +120,7 @@ func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
 			return token, nil
 		}
 		loadKeys := func(ctx context.Context) (download[string, *nvidiaJWKS], error) {
-			return keys.get(ctx, o.JWKSURL, func() (*nvidiaJWKS, error) {
+			return keys.get(ctx, o.JWKSURL, func(ctx context.Context) (*nvidiaJWKS, error) {
 				var set nvidiaJWKS
 				raw, err := fetch(ctx, "GET", o.JWKSURL, nil)
 				if err != nil {
