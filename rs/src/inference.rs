@@ -285,6 +285,29 @@ impl ResponseCapture {
             .await
     }
 
+    async fn remember_invalid_stream(
+        &self,
+        events: &crate::sse::SseStream,
+        error: &InferenceError,
+    ) {
+        if error.code() == "api.invalid_response" {
+            if let Some(id) = events.receipt_id() {
+                let state = RecordState {
+                    captured: None,
+                    verification: Some(
+                        futures_util::future::ready(Err(error.clone()))
+                            .boxed()
+                            .shared(),
+                    ),
+                };
+                let _ = self
+                    .owner
+                    .store_response(id.to_owned(), self.generation, state)
+                    .await;
+            }
+        }
+    }
+
     fn records<T: crate::sse::SseOutput + Send>(
         self,
         mut source: ByteStream,
@@ -302,7 +325,9 @@ impl ResponseCapture {
                 wire.extend_from_slice(bytes);
                 if is_v4 || !events.is_terminal() {
                     for record in decoder.push(bytes, eof) {
-                        let output = events.transform::<T>(record, self.enc_ctx.as_ref())?;
+                        let output = events.transform::<T>(record, self.enc_ctx.as_ref());
+                        if let Err(error) = &output { self.remember_invalid_stream(&events, error).await; }
+                        let output = output?;
                         if !is_v4 && events.is_terminal() {
                             terminal = output;
                             break;
@@ -317,7 +342,9 @@ impl ResponseCapture {
             if is_v4 && events.is_terminal() {
                 terminal = T::control(b"data: [DONE]\n\n".to_vec());
             }
-            let id = events.finish(is_v4)?;
+            let id = events.finish(is_v4);
+            if let Err(error) = &id { self.remember_invalid_stream(&events, error).await; }
+            let id = id?;
             self.register(id, wire.into()).await?;
             if let Some(item) = terminal { yield item; }
         }
@@ -1138,6 +1165,28 @@ impl InferenceClient {
         gateway_only: bool,
         generation: u64,
     ) -> Result<(), InferenceError> {
+        self.store_response(
+            id,
+            generation,
+            RecordState {
+                captured: Some(Arc::new(CapturedResponse {
+                    request,
+                    response,
+                    session,
+                    gateway_only,
+                })),
+                verification: None,
+            },
+        )
+        .await
+    }
+
+    async fn store_response(
+        &self,
+        id: String,
+        generation: u64,
+        record: RecordState,
+    ) -> Result<(), InferenceError> {
         let options = &self.inner.options;
         let mut state = self.inner.state.lock().await;
         if generation != state.response_generation {
@@ -1157,15 +1206,7 @@ impl InferenceClient {
             id,
             Arc::new(Record {
                 finished: Instant::now(),
-                state: StdMutex::new(RecordState {
-                    captured: Some(Arc::new(CapturedResponse {
-                        request,
-                        response,
-                        session,
-                        gateway_only,
-                    })),
-                    verification: None,
-                }),
+                state: StdMutex::new(record),
             }),
         );
         Ok(())

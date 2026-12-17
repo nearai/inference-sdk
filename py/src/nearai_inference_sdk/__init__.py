@@ -8,8 +8,12 @@ from .core.attestation_direct import (
     verify_direct_model_attestation,
     verify_direct_model_attestations,
 )
-from .core.attestation_gateway import verify_gateway_attestation
-from .core.attestation_model import verify_model_attestation
+from .core.attestation_gateway import (
+    verify_gateway_attestation,
+)
+from .core.attestation_model import (
+    verify_model_attestation,
+)
 from .core.chat import verify_gateway_response, verify_model_response
 from .core.cloud_api import (
     AttestationClient,
@@ -27,6 +31,13 @@ from .core.direct_inference_client import (
 )
 from .core.e2ee_request import prepare_e2ee_chat_request, prepare_e2ee_v4_request
 from .core.inference_client import InferenceClient
+from .core.model_hardware import (
+    AmdSnpCollateralParams,
+    ModelCollateralParams,
+    model_intel_quote,
+    parse_model_collateral_params,
+    parse_model_cpu_collateral_params,
+)
 from .core.ohttp import create_ohttp_client
 from .core.ohttp_attestation import verify_ohttp_key_config
 from .core.pinned_tls import create_pinned_tls_client
@@ -55,6 +66,15 @@ from .types.cloud_api import (
     FetchedGatewayAttestation,
     FetchedModelAttestations,
     ModelMetadata,
+)
+from .types.collateral import (
+    AmdSnpCollateral,
+    CpuCollateral,
+    GatewayCollateral,
+    GpuCollateral,
+    IntelPcsResponse,
+    IntelTdxCollateral,
+    ModelCollateral,
 )
 from .types.compose_manager import (
     ComposeManagerAction,
@@ -153,12 +173,18 @@ from .utils.errors import (
     VerificationFailure,
     get_sdk_error,
 )
-from .utils.intel import create_tdx_quote_verifier
+from .utils.intel import (
+    IntelCollateralParams,
+    create_tdx_quote_verifier,
+    parse_intel_collateral_params,
+)
 from .utils.nvidia import create_gpu_evidence_verifier
 
 __all__ = [
     'DEFAULT_NEAR_AI_CLOUD_BASE_URL',
     'NO_ALIASING_HEADER',
+    'AmdSnpCollateral',
+    'AmdSnpCollateralParams',
     'ApiError',
     'ApiFailure',
     'AttestationClient',
@@ -177,6 +203,7 @@ __all__ = [
     'ComposeManagerAction',
     'ComposeManagerAttestation',
     'ComposeManagerImagePolicy',
+    'CpuCollateral',
     'DecimalPrice',
     'DeploymentPolicy',
     'DeploymentVerifier',
@@ -195,11 +222,16 @@ __all__ = [
     'FetchedModelAttestations',
     'GatewayAttestation',
     'GatewayClientBinding',
+    'GatewayCollateral',
     'GatewayTlsBinding',
     'GatewayVerificationOptions',
+    'GpuCollateral',
     'GpuEvidenceVerifier',
     'ImageProvenancePolicy',
     'InferenceClient',
+    'IntelCollateralParams',
+    'IntelPcsResponse',
+    'IntelTdxCollateral',
     'MeasuredDeployment',
     'Message',
     'MessagesCreateParams',
@@ -214,6 +246,8 @@ __all__ = [
     'ModelCatalogMetadata',
     'ModelCatalogPricing',
     'ModelClientBinding',
+    'ModelCollateral',
+    'ModelCollateralParams',
     'ModelDatacenter',
     'ModelList',
     'ModelMetadata',
@@ -267,7 +301,11 @@ __all__ = [
     'find_model_attestation_for_signature',
     'find_model_attestations_for_signature',
     'get_sdk_error',
+    'model_intel_quote',
     'openai',
+    'parse_intel_collateral_params',
+    'parse_model_collateral_params',
+    'parse_model_cpu_collateral_params',
     'prepare_e2ee_chat_request',
     'prepare_e2ee_v4_request',
     'supports_near_model_attestation',

@@ -14,11 +14,11 @@ embedded WASM; the upstream MIT license is retained in [LICENSE](./LICENSE).
 
 The artifact uses [DCAP QVL 0.7.1, revision
 05c200b752ecb824b73e5b1ae63cc047f1702ab2](https://github.com/Phala-Network/dcap-qvl/tree/05c200b752ecb824b73e5b1ae63cc047f1702ab2)
-with the RustCrypto backend and Intel production root. The wrapper and flattened
-JSON serialization live in `wasm-src/`; the serialization is adapted from that
-revision's MIT-licensed FFI, under the accompanying upstream LICENSE. No quote
-verification checks are disabled. Collateral retrieval stays in Go, with context
-cancellation, bounded responses, redirect rejection, and restricted Intel CRL URLs.
+with the RustCrypto backend and Intel production root. The wrapper in
+[`tools/dcap-wasm/`](../../../tools/dcap-wasm/) adapts the JSON serialization from that revision's
+[MIT-licensed FFI](./LICENSE). All quote verification checks remain enabled.
+Go fetches collateral with context cancellation, bounded responses, redirect
+rejection, and restricted Intel CRL URLs.
 
 Each operation uses isolated guest memory with no filesystem or network access.
 Compiled code is cached, but evidence and guest instances are not. Calls have a
@@ -33,8 +33,8 @@ with Rust 1.99.0; use that environment to update the committed artifact:
 
 ```sh
 rustup toolchain install 1.99.0 --profile minimal --component rustfmt --target wasm32-wasip1
-RUSTUP_TOOLCHAIN=1.99.0 ./go/scripts/build-dcap-wasm.sh
-cargo fmt --manifest-path go/internal/dcap/wasm-src/Cargo.toml --check
+RUSTUP_TOOLCHAIN=1.99.0 ./tools/dcap-wasm/build.sh
+cargo fmt --manifest-path tools/dcap-wasm/Cargo.toml --check
 CGO_ENABLED=0 go -C go test ./...
 ```
 

@@ -5,6 +5,7 @@ import {
   type DirectAttestationVerificationResult,
   DirectInferenceClient,
   type DirectInferenceClientOptions,
+  getSdkError,
   type TdxQuoteVerificationResult,
 } from '../src';
 import {
@@ -637,6 +638,37 @@ describe('DirectInferenceClient', () => {
       });
     },
   );
+
+  test('default plaintext Chat and receipt', async () => {
+    const { options, state } = createDirectEndpoint();
+    const client = new DirectInferenceClient(options);
+    const completion = await client.chat.completions.create({
+      model,
+      messages,
+    });
+    expect(completion.choices[0].message.content).toBe(answer);
+    expect(state.verifiedQuotes).toHaveLength(2);
+    expect(state.completionRequests).toBe(1);
+    expect(state.requests[0].body.messages).toEqual(messages);
+    expect(state.requests[0].headers.has('x-client-pub-key')).toBe(false);
+    const receipt = await client.verifyResponse(completion.id);
+    expect(receipt.id).toBe(completion.id);
+    expect(receipt.signatureKind).toBe('provider_tee');
+    expect(receipt.attestations).toHaveLength(2);
+  });
+
+  test('rejects invalid attestation before Chat', async () => {
+    const { options, state } = createDirectEndpoint({
+      invalidSecondQuote: true,
+    });
+    const client = new DirectInferenceClient(options);
+    const error = await client.chat.completions
+      .create({ model, messages })
+      .catch(getSdkError);
+    expect(error).toMatchObject({ failure: { code: 'policy.debug_enabled' } });
+    expect(state.verifiedQuotes).toHaveLength(2);
+    expect(state.completionRequests).toBe(0);
+  });
 
   test('defaults to plaintext without skipping preflight or response verification', async () => {
     const endpoint = createDirectEndpoint();

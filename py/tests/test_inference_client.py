@@ -27,6 +27,34 @@ from nearai_inference_sdk.core import inference_client
 from .support.attestation import APP_COMPOSE
 from .support.gateway import BASE_URL, MESSAGES, MODEL, ChunkStream, Gateway
 from .support.gateway_ohttp import ObliviousGateway
+from .support.stream_receipts import stream_receipt_cases
+
+
+async def test_first_encrypted_chat_defaults_to_v4(monkeypatch):
+    gateway = Gateway()
+    handle = gateway.handle
+
+    async def capture(request):
+        if request.url.path != '/v1/chat/completions':
+            return await handle(request)
+        gateway.completion_requests.append(request)
+        return httpx.Response(400)
+
+    monkeypatch.setattr(gateway, 'handle', capture)
+    gateway.install(monkeypatch)
+    async with gateway.build_client(e2ee=True) as client:
+        response = await client.send(
+            httpx.Request(
+                'POST',
+                BASE_URL + 'chat/completions',
+                json={'model': MODEL, 'messages': MESSAGES},
+            )
+        )
+    assert response.status_code == 400
+    assert len(gateway.completion_requests) == 1
+    assert gateway.completion_requests[0].headers['x-encryption-version'] == '4'
+    assert gateway.gateway_requests == 1
+    assert gateway.model_requests == [MODEL]
 
 
 async def test_native_resources_expose_only_supported_operations():
@@ -1010,25 +1038,30 @@ async def test_async_request_body_is_sent_with_buffered_framing(
 
 
 @pytest.mark.parametrize(
-    'ending, valid',
-    [
-        pytest.param(b'data: {"id":"chat-1","choices":[]}\n\n', True, id='normal-EOF'),
-        pytest.param(
-            b'data: [DONE]\n\ndata: not-json\n\n', True, id='DONE-with-trailing-bytes'
-        ),
-        pytest.param(
-            b'data: {"id":"other","choices":[]}\n\n',
-            False,
-            id='conflicting-response-ID',
-        ),
-        pytest.param(
-            b'event: error\ndata: {"type":"error","error":{"message":"failed"}}\n\n',
-            False,
-            id='stream-error',
-        ),
-    ],
+    'ending, error',
+    stream_receipt_cases('chat', names={'invalid_json', 'malformed_error'}),
 )
-async def test_inference_retry_chat_stream_receipt(monkeypatch, gateway, ending, valid):
+async def test_chat_stream_reports_malformed_json_after_its_first_id(
+    monkeypatch, gateway, ending, error
+):
+    gateway.chat_body = b'data: {"id":"chat-1","choices":[]}\n\n' + ending
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        stream = await client.chat.completions.create(
+            model=MODEL, messages=MESSAGES, stream=True
+        )
+        async with stream:
+            assert (await anext(stream)).id == 'chat-1'
+            with pytest.raises(ApiError, match=error):
+                await anext(stream)
+        with pytest.raises(ApiError, match=error):
+            await client.verify_response('chat-1')
+        assert len(gateway.completion_requests) == 1
+        assert gateway.signature_requests == 0
+
+
+@pytest.mark.parametrize('ending, error', stream_receipt_cases('chat'))
+async def test_inference_retry_chat_stream_receipt(monkeypatch, gateway, ending, error):
     gateway.chat_body = b'data: {"id":"chat-1","choices":[]}\n\n' + ending
     gateway.install(monkeypatch)
     for e2ee in (False, True):
@@ -1040,15 +1073,19 @@ async def test_inference_retry_chat_stream_receipt(monkeypatch, gateway, ending,
                     json={'model': MODEL, 'messages': MESSAGES, 'stream': True},
                 )
             )
-            if valid:
+            if error is None:
                 assert b'data: not-json' not in await response.aread()
                 assert (await client.verify_response('chat-1')).id == 'chat-1'
             else:
-                with pytest.raises(ApiError):
+                with pytest.raises(ApiError) as read_error:
                     await response.aread()
-                with pytest.raises(ApiError):
+                assert read_error.value.failure.code == error
+                with pytest.raises(ApiError) as verification_error:
                     await client.verify_response('chat-1')
-    assert gateway.signature_requests == (2 if valid else 0)
+                assert verification_error.value.failure.code == error
+            with pytest.raises(ApiError, match='api.completion_not_found'):
+                await client.verify_response('other')
+    assert gateway.signature_requests == (2 if error is None else 0)
     assert len(gateway.completion_requests) == 2
 
 

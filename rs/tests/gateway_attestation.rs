@@ -226,3 +226,63 @@ async fn propagates_a_rejected_gateway_deployment_verifier() {
         VerificationError::DeploymentProvenanceRejected
     ));
 }
+
+#[tokio::test]
+async fn local_gateway_checks_pck_tcb_before_verifying_the_quote() {
+    use nearai_inference_sdk::{
+        AttestationOptions, CpuCollateral, GatewayCollateral, IntelPcsResponse, IntelTdxCollateral,
+    };
+    let mut report = gateway_attestation();
+    report.evidence.intel_quote = hex::encode(include_bytes!(
+        "../../test-fixtures/tdx-quote-encrypted-ppid"
+    ));
+    let response = |name: &str, body: &[u8]| IntelPcsResponse {
+        headers: [(name.to_owned(), "issuer".into())].into(),
+        body: body.to_vec(),
+    };
+    let matched = "000102030405060708090a0b0c0d0e0f1234";
+    for level in [
+        matched,
+        &format!("ff{}", &matched[2..]),
+        &format!("{}ffff", &matched[..32]),
+        "xx",
+        "00",
+    ] {
+        let mut pck = response("SGX-PCK-Certificate-Issuer-Chain", b"leaf");
+        pck.headers.insert("sgx-tcbm".into(), level.into());
+        let collateral = GatewayCollateral {
+            cpu: CpuCollateral::Intel(IntelTdxCollateral {
+                pck_certificate: Some(pck),
+                pck_crl: response("SGX-PCK-CRL-Issuer-Chain", b"00"),
+                tcb_info: response(
+                    "TCB-Info-Issuer-Chain",
+                    br#"{"tcbInfo":{},"signature":"00"}"#,
+                ),
+                qe_identity: response(
+                    "SGX-Enclave-Identity-Issuer-Chain",
+                    br#"{"enclaveIdentity":{},"signature":"00"}"#,
+                ),
+                root_ca_crl: vec![0x30],
+            }),
+        };
+        let error = verify_gateway_attestation(
+            &report,
+            &client_binding(None),
+            AttestationOptions {
+                policy: None,
+                collateral: Some(&collateral),
+            },
+            Default::default(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.code(),
+            if level == matched {
+                "quote.verification_failed"
+            } else {
+                "input.invalid"
+            }
+        );
+    }
+}
