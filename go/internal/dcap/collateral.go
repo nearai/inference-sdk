@@ -222,8 +222,8 @@ func fetchPCKCertificate(client *http.Client, pccsURL string, q *Quote) (string,
 	return pckCert + "\n" + pckCertChain, nil
 }
 
-// getCollateralForFMSPCImpl fetches collateral from PCCS for a given FMSPC.
-func getCollateralForFMSPCImpl(client *http.Client, pccsURL, fmspc, ca string, forSGX bool) (*QuoteCollateralV3, error) {
+// getCollateralForFMSPC fetches collateral from PCCS for a given FMSPC.
+func getCollateralForFMSPC(client *http.Client, pccsURL, fmspc, ca string, forSGX bool) (*QuoteCollateralV3, error) {
 	endpoints := newPcsEndpoints(pccsURL, forSGX, fmspc, ca)
 
 	// Fetch PCK CRL
