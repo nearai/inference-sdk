@@ -85,7 +85,7 @@ async def test_reuses_collateral_verified_during_backoff(monkeypatch):
 @pytest.mark.parametrize(('elapsed', 'attempts'), [(6, 2), (20, 1)])
 async def test_fallback_uses_remaining_time(monkeypatch, elapsed, attempts):
     loop = asyncio.get_running_loop()
-    now = loop.time()
+    now = 0.0
     monkeypatch.setattr(loop, 'time', lambda: now)
     calls = 0
 
