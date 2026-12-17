@@ -256,13 +256,14 @@ async def test_nras_factories_route_evidence_and_jwks_independently(
                 url,
                 {
                     'method': 'POST',
+                    'read_error_body': False,
                     'data': payload,
                     'headers': {'content-type': 'application/json'},
                 },
             )
         )
-        if (jwks_url, {}) not in expected_calls:
-            expected_calls.append((jwks_url, {}))
+        if (jwks_url, {'read_error_body': False}) not in expected_calls:
+            expected_calls.append((jwks_url, {'read_error_body': False}))
     assert calls == expected_calls
 
 

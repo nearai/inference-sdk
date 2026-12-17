@@ -31,13 +31,20 @@ async def fetch_snp_collateral(path: str | None) -> _Collateral | None:
     return await _cache.get_entry(url, lambda: _download(url))
 
 
+async def _get(client: httpx.AsyncClient, url: str) -> httpx.Response:
+    async with client.stream('GET', url) as response:
+        if response.is_success:
+            await response.aread()
+        return response
+
+
 async def _download(url: str) -> _Collateral:
     try:
         async with (
             asyncio.timeout(VERIFICATION_TIMEOUT) as budget,
             httpx.AsyncClient(timeout=VERIFICATION_TIMEOUT) as client,
         ):
-            response = await client.get(url)
+            response = await _get(client, url)
             if response.status_code == 429:
                 delay = response_delay(response)
                 if delay == BACKOFF and not any(
@@ -51,7 +58,7 @@ async def _download(url: str) -> _Collateral:
                     await asyncio.sleep(delay)
                     if cached := _cache.peek(url):
                         return cached
-                    response = await client.get(url)
+                    response = await _get(client, url)
             response.raise_for_status()
             return _cache.entry(url, response.content.hex())
     except (httpx.HTTPError, TimeoutError) as error:

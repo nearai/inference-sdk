@@ -42,17 +42,25 @@ def empty_cache(monkeypatch):
 
 @pytest.mark.parametrize('delay', ['10', None])
 async def test_shared_retry_and_verified_cache_expiry(monkeypatch, delay):
+    async def broken_body():
+        yield b'partial'
+        raise httpx.ReadError('truncated rate limit response')
+
     now = 0
     monkeypatch.setattr(verified_cache, 'monotonic', lambda: now)
     get = AsyncMock(
         side_effect=[
-            response(429, delay=delay),
+            httpx.Response(
+                429,
+                headers={'Retry-After': delay} if delay is not None else {},
+                content=broken_body(),
+            ),
             response(200, b'ok'),
             response(200, b'new'),
         ]
     )
     wait = AsyncMock()
-    monkeypatch.setattr(httpx.AsyncClient, 'get', get)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, 'handle_async_request', get)
     monkeypatch.setattr(asyncio, 'sleep', wait)
     results = await asyncio.gather(*(fetch_snp_collateral(PATH) for _ in range(3)))
     assert [item.value for item in results] == ['6f6b'] * 3
@@ -76,7 +84,7 @@ async def test_reuses_collateral_verified_during_backoff(monkeypatch):
             response(200, b'new'),
         ]
     )
-    monkeypatch.setattr(httpx.AsyncClient, 'get', get)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, 'handle_async_request', get)
     entry = await fetch_snp_collateral(PATH)
 
     async def wait(delay):
@@ -95,7 +103,7 @@ async def test_fallback_uses_remaining_time(monkeypatch, elapsed, attempts):
     monkeypatch.setattr(loop, 'time', lambda: now)
     calls = 0
 
-    async def get(self, url):
+    async def get(self, request):
         nonlocal now, calls
         calls += 1
         if calls == 1:
@@ -103,7 +111,7 @@ async def test_fallback_uses_remaining_time(monkeypatch, elapsed, attempts):
         return response(429, delay=None)
 
     wait = AsyncMock()
-    monkeypatch.setattr(httpx.AsyncClient, 'get', get)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, 'handle_async_request', get)
     monkeypatch.setattr(asyncio, 'sleep', wait)
     with pytest.raises(VerificationError):
         await fetch_snp_collateral(PATH)
@@ -117,7 +125,7 @@ async def test_fallback_uses_remaining_time(monkeypatch, elapsed, attempts):
 @pytest.mark.parametrize(('delay', 'count'), [('0', 2), ('30', 1), ('invalid', 1)])
 async def test_bounded_retry(monkeypatch, delay, count):
     get = AsyncMock(return_value=response(429, delay=delay))
-    monkeypatch.setattr(httpx.AsyncClient, 'get', get)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, 'handle_async_request', get)
     with pytest.raises(VerificationError) as error:
         await fetch_snp_collateral(PATH)
     assert error.value.failure.code == 'quote.collateral_unavailable'
@@ -200,13 +208,14 @@ async def test_reports_sharing_downloads_still_authenticate_each_signature(monke
     damaged[4 + 0x2A0] ^= 1
     calls = []
 
-    async def get(self, url):
+    async def get(self, request):
+        url = str(request.url)
         calls.append(url)
         if url.endswith('/crl') and calls.count(url) == 1:
             return response(200, b'invalid CRL')
         return collateral_response(url)
 
-    monkeypatch.setattr(httpx.AsyncClient, 'get', get)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, 'handle_async_request', get)
     monkeypatch.setattr(model_hardware.time, 'time', lambda: 1797292800)
 
     async def verify(raw):
@@ -232,7 +241,8 @@ async def test_refetches_only_the_crl_after_next_update(monkeypatch):
     )
     calls = []
 
-    async def get(self, url):
+    async def get(self, request):
+        url = str(request.url)
         calls.append(url)
         return collateral_response(url)
 
@@ -242,7 +252,7 @@ async def test_refetches_only_the_crl_after_next_update(monkeypatch):
             await model_hardware.verify_model_hardware(model, None, None)
         return error.value.failure.details['reason']
 
-    monkeypatch.setattr(httpx.AsyncClient, 'get', get)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, 'handle_async_request', get)
     next_update = 1_799_456_400  # turin.crl
     assert await verify(next_update - 1) == 'expected dstack KMS key provider'
     assert await verify(next_update) == 'AMD CRL outside validity period'
@@ -254,7 +264,7 @@ async def test_refetches_only_the_crl_after_next_update(monkeypatch):
 
 def test_verified_kds_entries_survive_event_loop_changes(monkeypatch):
     get = AsyncMock(return_value=response(200, b'ok'))
-    monkeypatch.setattr(httpx.AsyncClient, 'get', get)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, 'handle_async_request', get)
     entry = asyncio.run(fetch_snp_collateral(PATH))
     snp_collateral.cache_verified_snp_collateral(entry)
     assert asyncio.run(fetch_snp_collateral(PATH)) is entry

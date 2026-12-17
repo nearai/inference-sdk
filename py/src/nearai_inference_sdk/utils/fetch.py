@@ -45,6 +45,7 @@ async def fetch(
     _capture_peer_spki: bool = False,
     allow_redirects: bool = True,
     max_body_bytes: int | None = None,
+    read_error_body: bool = True,
 ) -> FetchResponse:
     """Send one request, optionally retaining its TLS peer SPKI fingerprint.
 
@@ -65,7 +66,9 @@ async def fetch(
             method, url, data=data, headers=headers, allow_redirects=allow_redirects
         ) as response,
     ):
-        if max_body_bytes is None:
+        if not read_error_body and not 200 <= response.status < 300:
+            body = b''
+        elif max_body_bytes is None:
             body = await response.read()
         else:
             body = bytearray()

@@ -138,6 +138,7 @@ async def _fetch_nras_token(nvidia_payload: str, nras_url: str) -> str:
             lambda: fetch(
                 nras_url,
                 method='POST',
+                read_error_body=False,
                 data=nvidia_payload,
                 headers={'content-type': 'application/json'},
             )
@@ -177,7 +178,9 @@ def _decode_nras_overall_attestation_jwt(value: object) -> str:
 
 async def _fetch_nvidia_jwks(jwks_url: str) -> jwt.PyJWKSet:
     try:
-        response = await fetch_verification(lambda: fetch(jwks_url))
+        response = await fetch_verification(
+            lambda: fetch(jwks_url, read_error_body=False)
+        )
     except (aiohttp.ClientError, TimeoutError, OSError) as error:
         raise verification_failure(
             'gpu.jwks_request_failed',
