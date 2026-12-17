@@ -1,56 +1,27 @@
 use crate::errors::VerificationError;
 use crate::retry::{Attempt, RetryDelay};
 use crate::snp::CollateralPaths;
+use crate::verified_cache::{Download, VerifiedCache};
 use bytes::Bytes;
-use futures_util::{
-    future::{BoxFuture, WeakShared},
-    FutureExt,
-};
-use std::{
-    collections::HashMap,
-    sync::{LazyLock, Mutex},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 use tokio::time::{timeout_at, Instant};
 
 const AMD_KDS_API_URL: &str = "https://kdsintf.amd.com";
-const CACHE_TTL: Duration = Duration::from_secs(30);
-const MAX_ENTRIES: usize = 64;
 const RETRY_DELAY: Duration = Duration::from_secs(10);
-
-#[derive(Clone, PartialEq)]
-pub(crate) struct Entry {
-    url: String,
-    pub(crate) value: Bytes,
-    expires: Instant,
-}
-
-static CACHE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+type Entry = Arc<Download<String, Bytes>>;
+static CACHE: VerifiedCache<String, Bytes> = VerifiedCache::new();
 
 pub(crate) fn evict_expired_crl(crl: &Entry, error: &anyhow::Error) {
     if error.to_string() == "AMD CRL outside validity period" {
-        CACHE.lock().unwrap().retain(|entry| entry != crl);
+        CACHE.evict(crl);
     }
 }
 
 pub(crate) fn cache_verified(entries: impl IntoIterator<Item = Entry>) {
-    let mut cache = CACHE.lock().unwrap();
-    let now = Instant::now();
-    cache.retain(|e| e.expires > now);
     for entry in entries {
-        if entry.expires <= now || cache.iter().any(|e| e.url == entry.url) {
-            continue;
-        }
-        if cache.len() >= MAX_ENTRIES {
-            cache.remove(0);
-        }
-        cache.push(entry);
+        CACHE.remember(entry);
     }
 }
-
-type Download = WeakShared<BoxFuture<'static, Result<Entry, VerificationError>>>;
-type Key = (tokio::runtime::Id, String);
-static PENDING: LazyLock<Mutex<HashMap<Key, Download>>> = LazyLock::new(Mutex::default);
 
 pub(crate) async fn fetch(
     paths: CollateralPaths,
@@ -71,44 +42,18 @@ pub(crate) async fn fetch(
     )
 }
 
-fn cached(url: &str) -> Option<Entry> {
-    CACHE
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|e| e.url == url && e.expires > Instant::now())
-        .cloned()
-}
-
-// Share in-flight downloads on the same runtime. Dropping all waiters cancels it.
 async fn fetch_url(client: &reqwest::Client, url: String) -> Result<Entry, VerificationError> {
-    if let Some(entry) = cached(&url) {
-        return Ok(entry);
-    }
-    let key = (tokio::runtime::Handle::current().id(), url);
-    let flight = {
-        let mut pending = PENDING.lock().unwrap();
-        pending.retain(|_, f| f.upgrade().is_some());
-        if let Some(flight) = pending.get(&key).and_then(WeakShared::upgrade) {
-            flight
-        } else {
-            let client = client.clone();
-            let url = key.1.clone();
-            let flight = async move {
-                let deadline = Instant::now() + Duration::from_secs(15);
-                timeout_at(deadline, download(&client, url, deadline))
-                    .await
-                    .ok()
-                    .flatten()
-                    .ok_or(VerificationError::QuoteCollateralUnavailable)
-            }
-            .boxed()
-            .shared();
-            pending.insert(key, flight.downgrade().expect("live download"));
-            flight
-        }
-    };
-    flight.await
+    let client = client.clone();
+    CACHE
+        .get_entry(url.clone(), async move {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            timeout_at(deadline, download(&client, url, deadline))
+                .await
+                .ok()
+                .flatten()
+                .ok_or(VerificationError::QuoteCollateralUnavailable)
+        })
+        .await
 }
 
 async fn download(client: &reqwest::Client, url: String, deadline: Instant) -> Option<Entry> {
@@ -130,7 +75,7 @@ async fn download(client: &reqwest::Client, url: String, deadline: Instant) -> O
             if Instant::now() + delay < deadline {
                 drop(response);
                 tokio::time::sleep(delay).await;
-                if let Some(entry) = cached(&url) {
+                if let Some(entry) = CACHE.peek(&url) {
                     return Some(entry);
                 }
                 response = client.get(&url).send().await.ok()?;
@@ -140,11 +85,7 @@ async fn download(client: &reqwest::Client, url: String, deadline: Instant) -> O
     if !response.status().is_success() {
         return None;
     }
-    Some(Entry {
-        url,
-        value: response.bytes().await.ok()?,
-        expires: Instant::now() + CACHE_TTL,
-    })
+    Some(Download::new(url, response.bytes().await.ok()?))
 }
 
 #[cfg(test)]
@@ -193,11 +134,7 @@ mod tests {
     async fn reuses_collateral_verified_during_backoff() {
         let server = MockServer::start().await;
         let url = format!("{}/verified-during-backoff", server.uri());
-        let entry = Entry {
-            url: url.clone(),
-            value: Bytes::from_static(b"ok"),
-            expires: Instant::now() + CACHE_TTL,
-        };
+        let entry = Download::new(url.clone(), Bytes::from_static(b"ok"));
         let verified = entry.clone();
         Mock::given(method("GET"))
             .respond_with(move |_: &wiremock::Request| {
@@ -223,11 +160,10 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let crl = Entry {
-            url: format!("{}/crl", server.uri()),
-            value: Bytes::from_static(include_bytes!("dstack/fixtures/turin.crl")),
-            expires: Instant::now() + CACHE_TTL,
-        };
+        let crl = Download::new(
+            format!("{}/crl", server.uri()),
+            Bytes::from_static(include_bytes!("dstack/fixtures/turin.crl")),
+        );
         let proof =
             Evidence::decode(&hex::encode(include_bytes!("dstack/fixtures/turin.scale"))).unwrap();
         let verify = |now| {
@@ -244,13 +180,13 @@ mod tests {
         cache_verified([crl.clone()]);
         let error = verify(NEXT_UPDATE).err().expect("expired CRL accepted");
         evict_expired_crl(&crl, &error);
-        let fresh = fetch_url(&reqwest::Client::new(), crl.url.clone())
+        let fresh = fetch_url(&reqwest::Client::new(), crl.key.clone())
             .await
             .unwrap();
         assert_eq!(fresh.value, "new");
         cache_verified([fresh]);
         evict_expired_crl(&crl, &error);
-        assert_eq!(cached(&crl.url).unwrap().value, "new");
+        assert_eq!(CACHE.peek(&crl.key).unwrap().value, "new");
     }
 
     #[tokio::test]

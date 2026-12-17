@@ -1,4 +1,6 @@
 import { Buffer } from 'node:buffer';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { Quote, getCollateral, verify } from '@phala/dcap-qvl';
 import { createTdxQuoteVerifier } from '../src';
 import { verifyTdxQuote } from '../src/core/dstack-attestation';
@@ -22,6 +24,13 @@ describe('Intel quote verifier configuration', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    jest.mocked(Quote.parse).mockImplementation(
+      (bytes) =>
+        ({
+          header: { teeType: 129 },
+          rawCertChain: () => bytes.slice(0, 1),
+        }) as unknown as Quote,
+    );
     jest.mocked(getCollateral).mockResolvedValue(collateral);
     const quote = createModelQuote();
     verifiedReport = {
@@ -69,7 +78,7 @@ describe('Intel quote verifier configuration', () => {
 
   test('fetches collateral from Intel by default in Node.js', async () => {
     const verifyQuote = createTdxQuoteVerifier();
-    const quote = await verifyQuote('abcd');
+    const quote = await verifyQuote('01cd');
 
     expect(getCollateral).toHaveBeenCalledWith(
       'https://api.trustedservices.intel.com',
@@ -96,6 +105,60 @@ describe('Intel quote verifier configuration', () => {
     expect(quote).toEqual(createModelQuote({ bootMeasurements }));
   });
 
+  test('reuses verified collateral only for the same PCCS and PCK chain', async () => {
+    jest.useFakeTimers();
+    try {
+      const first = createTdxQuoteVerifier({ pccsUrl: '/first' });
+      const second = createTdxQuoteVerifier({ pccsUrl: '/second' });
+      await Promise.all([first('aa01'), first('aa02')]);
+      expect(getCollateral).toHaveBeenCalledTimes(1);
+      await first('bb01');
+      await second('aa01');
+      jest.advanceTimersByTime(29999);
+      await first('aa03');
+      expect(getCollateral).toHaveBeenCalledTimes(3);
+      jest.advanceTimersByTime(1);
+      await first('aa04');
+      expect(getCollateral).toHaveBeenCalledTimes(4);
+      expect(verify).toHaveBeenCalledTimes(6);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('evicts a PCK CRL that expires before the cache TTL', async () => {
+    const fixture = resolve(
+      __dirname,
+      '../../go/internal/dcap/testdata/tdx_quote',
+    );
+    const quote = readFileSync(fixture).toString('hex');
+    const actual =
+      jest.requireActual<typeof import('@phala/dcap-qvl')>('@phala/dcap-qvl');
+    jest
+      .mocked(getCollateral)
+      .mockResolvedValue(
+        JSON.parse(readFileSync(`${fixture}_collateral.json`, 'utf8')),
+      );
+    jest.mocked(verify).mockImplementation(actual.verify);
+    const check = createTdxQuoteVerifier({ pccsUrl: '/expiry' });
+    const nextUpdate = 1752919235;
+    const now = jest
+      .spyOn(Date, 'now')
+      .mockReturnValue((nextUpdate - 1) * 1000);
+    try {
+      await check(quote);
+      now.mockReturnValue((nextUpdate + 1) * 1000);
+      for (const count of [1, 2]) {
+        await expect(check(quote)).rejects.toMatchObject({
+          failure: { code: 'quote.verification_failed' },
+        });
+        expect(getCollateral).toHaveBeenCalledTimes(count);
+      }
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   test('rejects a bad quote before fetching collateral', async () => {
     jest.mocked(Quote.parse).mockImplementation(() => {
       throw new Error('Invalid quote');
@@ -112,7 +175,7 @@ describe('Intel quote verifier configuration', () => {
   });
 
   test('does not accept invalid collateral from a proxy', async () => {
-    jest.mocked(verify).mockImplementation(() => {
+    jest.mocked(verify).mockImplementationOnce(() => {
       throw new Error('Invalid collateral signature');
     });
     const verifyQuote = createTdxQuoteVerifier({
@@ -125,5 +188,7 @@ describe('Intel quote verifier configuration', () => {
         details: { reason: 'verifier_error' },
       },
     });
+    await verifyQuote('abcd');
+    expect(getCollateral).toHaveBeenCalledTimes(2);
   });
 });
