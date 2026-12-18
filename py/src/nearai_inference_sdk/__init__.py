@@ -31,7 +31,7 @@ from .core.direct_inference_client import (
     verify_direct_model_response,
 )
 from .core.e2ee_request import prepare_e2ee_chat_request, prepare_e2ee_v4_request
-from .core.golden import (
+from .core.golden_measurements import (
     GoldenMeasurementsCatalog,
     GoldenMeasurementsVerifier,
     create_default_golden_measurements_verifier,
@@ -105,7 +105,10 @@ from .types.e2ee import (
     E2eeVersion,
     PreparedE2eeChatRequest,
 )
-from .types.golden import GoldenMeasurementsReport, GoldenMeasurementsResult
+from .types.golden_measurements import (
+    GoldenMeasurementsReport,
+    GoldenMeasurementsResult,
+)
 from .types.inference_client import (
     AttestationVerificationResult,
     ChatCompletion,

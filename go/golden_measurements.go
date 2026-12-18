@@ -26,11 +26,12 @@ import (
 
 // Production Sigstore trust data for local verification.
 //
-//go:embed golden-trusted-root.json
-var trustedGoldenRoot []byte
+//go:embed sigstore-trusted-root.json
+var sigstoreTrustedRoot []byte
 
 const goldenSchemaVersion = 1
-const goldenSigner = "https://github.com/nearai/golden-measurements/.github/workflows/publish.yml@refs/heads/main"
+const productionGoldenCatalogURL = "https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json"
+const productionGoldenCertificateIdentity = "https://github.com/nearai/golden-measurements/.github/workflows/publish.yml@refs/heads/main"
 const goldenIssuer = "https://token.actions.githubusercontent.com"
 
 type goldenWindow struct {
@@ -78,8 +79,8 @@ type goldenSnapshot struct {
 	Files       map[string]goldenFile `json:"compose_files"`
 	Environment string
 	Signing     struct {
-		Signer string `json:"certificate_identity"`
-		Issuer string `json:"oidc_issuer"`
+		CertificateIdentity string `json:"certificate_identity"`
+		Issuer              string `json:"oidc_issuer"`
 	}
 	Keys struct {
 		AppIDs   map[string]string `json:"app_ids"`
@@ -101,18 +102,18 @@ func (g *GoldenMeasurementsCatalog) Digest() string { return g.digest }
 
 func goldenError(reason string) error { return detail("policy.golden_measurements", "reason", reason) }
 
-// NewGoldenMeasurementsCatalog verifies the release and indexes the supplied Compose files by SHA-256.
-func NewGoldenMeasurementsCatalog(document, signature []byte, composeFiles [][]byte) (*GoldenMeasurementsCatalog, error) {
-	return NewGoldenMeasurementsCatalogWithIdentity(document, signature, composeFiles, goldenSigner)
+// NewGoldenMeasurementsCatalogFromSigned verifies the release and indexes the supplied Compose files by SHA-256.
+func NewGoldenMeasurementsCatalogFromSigned(catalogJSON, signatureBundle []byte, composeFiles [][]byte) (*GoldenMeasurementsCatalog, error) {
+	return NewGoldenMeasurementsCatalogFromSignedWithIdentity(catalogJSON, signatureBundle, composeFiles, productionGoldenCertificateIdentity)
 }
 
-// NewGoldenMeasurementsCatalogWithIdentity requires the given certificate identity in both the signature and the catalog.
-func NewGoldenMeasurementsCatalogWithIdentity(document, signature []byte, composeFiles [][]byte, certificateIdentity string) (*GoldenMeasurementsCatalog, error) {
+// NewGoldenMeasurementsCatalogFromSignedWithIdentity requires the given certificate identity in both the signature and the catalog.
+func NewGoldenMeasurementsCatalogFromSignedWithIdentity(catalogJSON, signatureBundle []byte, composeFiles [][]byte, certificateIdentity string) (*GoldenMeasurementsCatalog, error) {
 	var b bundle.Bundle
-	if json.Unmarshal(signature, &b) != nil || b.GetMessageSignature() == nil {
+	if json.Unmarshal(signatureBundle, &b) != nil || b.GetMessageSignature() == nil {
 		return nil, goldenError("signature")
 	}
-	trusted, err := root.NewTrustedRootFromJSON(trustedGoldenRoot)
+	trusted, err := root.NewTrustedRootFromJSON(sigstoreTrustedRoot)
 	if err != nil {
 		return nil, goldenError("signature")
 	}
@@ -124,17 +125,17 @@ func NewGoldenMeasurementsCatalogWithIdentity(document, signature []byte, compos
 	if err != nil {
 		return nil, goldenError("signature")
 	}
-	if _, err = verifier.Verify(&b, verify.NewPolicy(verify.WithArtifact(bytes.NewReader(document)), verify.WithCertificateIdentity(identity))); err != nil {
+	if _, err = verifier.Verify(&b, verify.NewPolicy(verify.WithArtifact(bytes.NewReader(catalogJSON)), verify.WithCertificateIdentity(identity))); err != nil {
 		return nil, goldenError("signature")
 	}
-	return goldenMeasurementsCatalogFromVerified(document, composeFiles, certificateIdentity)
+	return goldenMeasurementsCatalogFromVerified(catalogJSON, composeFiles, certificateIdentity)
 }
 
-func goldenMeasurementsCatalogFromVerified(document []byte, composeFiles [][]byte, certificateIdentity string) (*GoldenMeasurementsCatalog, error) {
+func goldenMeasurementsCatalogFromVerified(catalogJSON []byte, composeFiles [][]byte, certificateIdentity string) (*GoldenMeasurementsCatalog, error) {
 	var header struct {
 		Version int `json:"schema_version"`
 	}
-	if json.Unmarshal(document, &header) != nil || header.Version < 1 {
+	if json.Unmarshal(catalogJSON, &header) != nil || header.Version < 1 {
 		return nil, goldenError("snapshot")
 	}
 	if header.Version != goldenSchemaVersion {
@@ -143,13 +144,13 @@ func goldenMeasurementsCatalogFromVerified(document []byte, composeFiles [][]byt
 		}}
 	}
 	var s goldenSnapshot
-	if json.Unmarshal(document, &s) != nil || s.Published.IsZero() || s.Environment != "prod" || s.Signing.Signer != certificateIdentity || s.Signing.Issuer != goldenIssuer || s.Files == nil || s.OS == nil || s.Images == nil || s.Keys.AppIDs == nil {
+	if json.Unmarshal(catalogJSON, &s) != nil || s.Published.IsZero() || s.Environment != "prod" || s.Signing.CertificateIdentity != certificateIdentity || s.Signing.Issuer != goldenIssuer || s.Files == nil || s.OS == nil || s.Images == nil || s.Keys.AppIDs == nil {
 		return nil, goldenError("snapshot")
 	}
-	return newGoldenMeasurementsCatalog(s, document, composeFiles), nil
+	return newGoldenMeasurementsCatalog(s, catalogJSON, composeFiles), nil
 }
 
-func newGoldenMeasurementsCatalog(s goldenSnapshot, document []byte, composeFiles [][]byte) *GoldenMeasurementsCatalog {
+func newGoldenMeasurementsCatalog(s goldenSnapshot, catalogJSON []byte, composeFiles [][]byte) *GoldenMeasurementsCatalog {
 	files := make(map[string]func() goldenImages, len(composeFiles))
 	for _, raw := range composeFiles {
 		hash := sha256.Sum256(raw)
@@ -158,7 +159,7 @@ func newGoldenMeasurementsCatalog(s goldenSnapshot, document []byte, composeFile
 			return composeImages(text, true)
 		})
 	}
-	digest := sha256.Sum256(document)
+	digest := sha256.Sum256(catalogJSON)
 	return &GoldenMeasurementsCatalog{snapshot: s, digest: hex.EncodeToString(digest[:]), files: files}
 }
 
@@ -260,8 +261,9 @@ type goldenImages map[goldenImage]struct{}
 
 func composeImages(text string, managed bool) goldenImages {
 	type service struct {
-		Image *string
-		Build any
+		Image      *string
+		Build      any
+		PullPolicy string `yaml:"pull_policy"`
 	}
 	var compose struct {
 		service  `yaml:",inline"`
@@ -275,7 +277,10 @@ func composeImages(text string, managed bool) goldenImages {
 		compose.Services = map[string]service{"main": compose.service}
 	}
 	for _, svc := range compose.Services {
-		if svc.Image == nil || (managed && svc.Build != nil && !strings.Contains(*svc.Image, "@")) {
+		if svc.Image == nil {
+			continue
+		}
+		if managed && svc.Build != nil && svc.PullPolicy == "build" && !strings.Contains(*svc.Image, "@") {
 			continue
 		}
 		if !goldenPinnedImage.MatchString(*svc.Image) || !images.add(*svc.Image, false) {
@@ -454,7 +459,7 @@ func newGoldenVerifier(options ...GoldenMeasurementsOptions) (*goldenVerifier, e
 	}
 	identity := config.CertificateIdentity
 	if identity == "" {
-		identity = goldenSigner
+		identity = productionGoldenCertificateIdentity
 	}
 	documentURL, bundleURL, err := goldenURLs(config.URL)
 	if err != nil {
@@ -462,7 +467,7 @@ func newGoldenVerifier(options ...GoldenMeasurementsOptions) (*goldenVerifier, e
 	}
 	g.load = func(ctx context.Context) (*GoldenMeasurementsCatalog, error) {
 		documentURL, bundleURL := documentURL, bundleURL
-		if documentURL == defaultGoldenURL {
+		if documentURL == productionGoldenCatalogURL {
 			tag, err := latestGoldenTag(ctx)
 			if err != nil {
 				return nil, err
@@ -470,24 +475,22 @@ func newGoldenVerifier(options ...GoldenMeasurementsOptions) (*goldenVerifier, e
 			documentURL = strings.Replace(documentURL, "/latest/download/", "/download/"+tag+"/", 1)
 			bundleURL = documentURL + ".sigstore.json"
 		}
-		doc, err := goldenDownload(ctx, documentURL)
+		catalogJSON, err := goldenDownload(ctx, documentURL)
 		if err != nil {
 			return nil, err
 		}
-		bundle, err := goldenDownload(ctx, bundleURL)
+		signatureBundle, err := goldenDownload(ctx, bundleURL)
 		if err != nil {
 			return nil, err
 		}
-		return NewGoldenMeasurementsCatalogWithIdentity(doc, bundle, nil, identity)
+		return NewGoldenMeasurementsCatalogFromSignedWithIdentity(catalogJSON, signatureBundle, nil, identity)
 	}
 	return g, nil
 }
 
-const defaultGoldenURL = "https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json"
-
 func goldenURLs(document string) (string, string, error) {
 	if document == "" {
-		document = defaultGoldenURL
+		document = productionGoldenCatalogURL
 	}
 	u, err := url.Parse(document)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {

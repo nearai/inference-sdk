@@ -29,7 +29,8 @@ use std::{
 };
 
 const SCHEMA_VERSION: u32 = 1;
-const SIGNER: &str =
+const PRODUCTION_CATALOG_URL: &str = "https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json";
+const PRODUCTION_CERTIFICATE_IDENTITY: &str =
     "https://github.com/nearai/golden-measurements/.github/workflows/publish.yml@refs/heads/main";
 const ISSUER: &str = "https://token.actions.githubusercontent.com";
 
@@ -155,39 +156,44 @@ pub struct GoldenMeasurementsCatalog {
 impl GoldenMeasurementsCatalog {
     /// Verify the release and index the supplied Compose files by their original SHA-256.
     pub fn from_signed(
-        document: &[u8],
-        signature: &str,
+        catalog_json: &[u8],
+        signature_bundle: &str,
         compose_files: Vec<Vec<u8>>,
     ) -> Result<Self, VerificationError> {
-        Self::from_signed_with_identity(document, signature, compose_files, SIGNER)
+        Self::from_signed_with_identity(
+            catalog_json,
+            signature_bundle,
+            compose_files,
+            PRODUCTION_CERTIFICATE_IDENTITY,
+        )
     }
 
     /// Require this exact certificate identity in both the signature and the catalog.
     pub fn from_signed_with_identity(
-        document: &[u8],
-        signature: &str,
+        catalog_json: &[u8],
+        signature_bundle: &str,
         compose_files: Vec<Vec<u8>>,
         certificate_identity: &str,
     ) -> Result<Self, VerificationError> {
         let root = TrustedRoot::from_json(SIGSTORE_PRODUCTION_TRUSTED_ROOT)
             .map_err(|_| error("signature"))?;
-        let bundle = Bundle::from_json(signature).map_err(|_| error("signature"))?;
+        let bundle = Bundle::from_json(signature_bundle).map_err(|_| error("signature"))?;
         if matches!(&bundle.content, SignatureContent::DsseEnvelope(_)) {
             return Err(error("signature"));
         }
         let result = Verifier::new(&root)
-            .verify(document, &bundle, &VerificationPolicy::default())
+            .verify(catalog_json, &bundle, &VerificationPolicy::default())
             .map_err(|_| error("signature"))?;
         if result.identity.as_deref() != Some(certificate_identity)
             || result.issuer.as_deref() != Some(ISSUER)
         {
             return Err(error("signature"));
         }
-        Self::from_verified(document, compose_files, certificate_identity)
+        Self::from_verified(catalog_json, compose_files, certificate_identity)
     }
 
     fn from_verified(
-        document: &[u8],
+        catalog_json: &[u8],
         compose_files: Vec<Vec<u8>>,
         certificate_identity: &str,
     ) -> Result<Self, VerificationError> {
@@ -196,7 +202,7 @@ impl GoldenMeasurementsCatalog {
             schema_version: u32,
         }
         let Header { schema_version } =
-            serde_json::from_slice(document).map_err(|_| error("snapshot"))?;
+            serde_json::from_slice(catalog_json).map_err(|_| error("snapshot"))?;
         if schema_version == 0 {
             return Err(error("snapshot"));
         }
@@ -206,24 +212,24 @@ impl GoldenMeasurementsCatalog {
                 supported: &[SCHEMA_VERSION],
             });
         }
-        let s: Snapshot = serde_json::from_slice(document).map_err(|_| error("snapshot"))?;
+        let s: Snapshot = serde_json::from_slice(catalog_json).map_err(|_| error("snapshot"))?;
         if s.environment != "prod"
             || s.signing.certificate_identity != certificate_identity
             || s.signing.oidc_issuer != ISSUER
         {
             return Err(error("snapshot"));
         }
-        Ok(Self::new(s, document, compose_files))
+        Ok(Self::new(s, catalog_json, compose_files))
     }
 
-    fn new(s: Snapshot, document: &[u8], compose_files: Vec<Vec<u8>>) -> Self {
+    fn new(s: Snapshot, catalog_json: &[u8], compose_files: Vec<Vec<u8>>) -> Self {
         let files = compose_files
             .into_iter()
             .map(|bytes| (hex::encode(Sha256::digest(&bytes)), bytes))
             .collect();
         Self {
             snapshot: Arc::new(s),
-            digest: hex::encode(Sha256::digest(document)).into(),
+            digest: hex::encode(Sha256::digest(catalog_json)).into(),
             files: Arc::new(files),
         }
     }
@@ -347,7 +353,10 @@ fn visit_compose_images(
     let mut check_image = |service: &yaml_serde::Value| {
         if let Some(image) = service.get("image") {
             let image = image.as_str().ok_or_else(|| error("image"))?;
-            if managed && service.get("build").is_some_and(|v| !v.is_null()) && !image.contains('@')
+            if managed
+                && service.get("build").is_some_and(|v| !v.is_null())
+                && service["pull_policy"].as_str() == Some("build")
+                && !image.contains('@')
             {
                 return Ok(());
             }
@@ -538,7 +547,6 @@ impl GoldenMeasurementsVerifier for GoldenMeasurementsCatalog {
     }
 }
 
-const RELEASE: &str = "https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json";
 async fn download(url: impl reqwest::IntoUrl) -> Result<bytes::Bytes, VerificationError> {
     let response = reqwest::Client::new()
         .get(url)
@@ -554,7 +562,7 @@ async fn fetch_catalog(
     url: Url,
     certificate_identity: String,
 ) -> Result<GoldenMeasurementsCatalog, VerificationError> {
-    let url = if url.as_str() == RELEASE {
+    let url = if url.as_str() == PRODUCTION_CATALOG_URL {
         static TAG: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"^https://github\.com/nearai/golden-measurements/releases/tag/(prod-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\.[0-9]+)?)$").unwrap()
         });
@@ -578,18 +586,20 @@ async fn fetch_catalog(
             .and_then(|m| m.get(1))
             .ok_or_else(|| error("unavailable"))?
             .as_str();
-        Url::parse(&RELEASE.replace("/latest/download/", &format!("/download/{tag}/")))
-            .map_err(|_| error("unavailable"))?
+        Url::parse(
+            &PRODUCTION_CATALOG_URL.replace("/latest/download/", &format!("/download/{tag}/")),
+        )
+        .map_err(|_| error("unavailable"))?
     } else {
         url
     };
     let mut bundle_url = url.clone();
     bundle_url.set_path(&format!("{}.sigstore.json", url.path()));
-    let (raw, signature) =
+    let (catalog_json, signature_bundle) =
         futures_util::future::try_join(download(url), download(bundle_url)).await?;
     GoldenMeasurementsCatalog::from_signed_with_identity(
-        &raw,
-        std::str::from_utf8(&signature).map_err(|_| error("signature"))?,
+        &catalog_json,
+        std::str::from_utf8(&signature_bundle).map_err(|_| error("signature"))?,
         Vec::new(),
         &certificate_identity,
     )
@@ -631,7 +641,8 @@ fn catalog_url(endpoint: &str) -> Result<Url, ApiError> {
 
 impl Default for DefaultGoldenMeasurementsVerifier {
     fn default() -> Self {
-        Self::from_url(RELEASE, Duration::from_secs(3600)).expect("valid production catalog URL")
+        Self::from_url(PRODUCTION_CATALOG_URL, Duration::from_secs(3600))
+            .expect("valid production catalog URL")
     }
 }
 
@@ -661,7 +672,7 @@ pub(crate) fn should_refresh(error: &VerificationError) -> bool {
 impl DefaultGoldenMeasurementsVerifier {
     /// Download the signed catalog from this URL and cache the verified snapshot for `catalog_ttl`.
     pub fn from_url(url: impl AsRef<str>, catalog_ttl: Duration) -> Result<Self, ApiError> {
-        Self::from_url_with_identity(url, catalog_ttl, SIGNER)
+        Self::from_url_with_identity(url, catalog_ttl, PRODUCTION_CERTIFICATE_IDENTITY)
     }
 
     /// Require this exact workflow identity on every catalog download.
@@ -955,7 +966,7 @@ pub(crate) mod tests {
 
         fn fixture_with_files(files: Vec<Vec<u8>>) -> Self {
             let bytes = include_bytes!("../../test-fixtures/golden-boot.json");
-            Self::from_verified(bytes, files, SIGNER).unwrap()
+            Self::from_verified(bytes, files, PRODUCTION_CERTIFICATE_IDENTITY).unwrap()
         }
     }
 
@@ -1170,8 +1181,10 @@ pub(crate) mod tests {
     #[test]
     fn checks_the_signed_schema_before_decoding_v1_fields() {
         let newer = br#"{"schema_version":2,"published_at":{}}"#;
-        let parse =
-            |doc: &[u8]| GoldenMeasurementsCatalog::from_verified(doc, vec![], SIGNER).unwrap_err();
+        let parse = |doc: &[u8]| {
+            GoldenMeasurementsCatalog::from_verified(doc, vec![], PRODUCTION_CERTIFICATE_IDENTITY)
+                .unwrap_err()
+        };
         let err = parse(newer);
         assert_eq!(err.code(), "policy.golden_measurements");
         assert!(matches!(
@@ -1197,16 +1210,17 @@ pub(crate) mod tests {
     #[test]
     fn signed_metadata_must_match_the_configured_identity() {
         let other = "https://example.org/publish";
-        let doc = include_str!("../../test-fixtures/golden-boot.json").replace(SIGNER, other);
+        let doc = include_str!("../../test-fixtures/golden-boot.json")
+            .replace(PRODUCTION_CERTIFICATE_IDENTITY, other);
         let parse =
             |identity| GoldenMeasurementsCatalog::from_verified(doc.as_bytes(), vec![], identity);
         parse(other).unwrap();
         assert!(matches!(
-            parse(SIGNER),
+            parse(PRODUCTION_CERTIFICATE_IDENTITY),
             Err(VerificationError::GoldenMeasurements { reason: "snapshot" })
         ));
         let cache = DefaultGoldenMeasurementsVerifier::from_url_with_identity(
-            RELEASE,
+            PRODUCTION_CATALOG_URL,
             Duration::ZERO,
             other,
         )
@@ -1578,6 +1592,27 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!(result.models[0].compose_files, expected_digests());
             manager.actions.swap(0, 1);
+        }
+    }
+
+    #[test]
+    fn managed_compose_checks_pull_policy_and_image_digests() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../test-fixtures/golden-managed-pull.json"))
+                .unwrap();
+        let catalog = GoldenMeasurementsCatalog::fixture();
+        for case in cases {
+            let mut decision = Decision::new();
+            let result =
+                visit_compose_images(case["compose"].as_str().unwrap(), true, |name, digest| {
+                    catalog.check_image(&mut decision, name, digest)
+                });
+            let expected = if case["accepted"].as_bool().unwrap() {
+                Ok(())
+            } else {
+                Err("image")
+            };
+            assert_eq!(result.map_err(reason), expected, "{}", case["name"]);
         }
     }
 

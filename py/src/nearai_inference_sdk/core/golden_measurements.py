@@ -21,14 +21,17 @@ from sigstore.models import Bundle
 from sigstore.verify import Verifier
 from sigstore.verify.policy import Identity
 
-from ..types.golden import GoldenMeasurementsReport, GoldenMeasurementsResult
+from ..types.golden_measurements import (
+    GoldenMeasurementsReport,
+    GoldenMeasurementsResult,
+)
 from ..types.verification import VerifiedGatewayAttestation, VerifiedModelAttestation
 from ..utils.common import maybe_await
 from ..utils.errors import VerificationError, verification_failure
 
 _SCHEMA_VERSION: Final = 1
 _DEFAULT_CATALOG_TTL_MS = 60 * 60 * 1000
-_SIGNER = 'https://github.com/nearai/golden-measurements/.github/workflows/publish.yml@refs/heads/main'
+_PRODUCTION_CERTIFICATE_IDENTITY = 'https://github.com/nearai/golden-measurements/.github/workflows/publish.yml@refs/heads/main'
 _ISSUER = 'https://token.actions.githubusercontent.com'
 _FIELDS = {
     'vcpus': 'cpu_count',
@@ -72,24 +75,41 @@ class _Decision:
 class GoldenMeasurementsCatalog:
     """Verify the original release bytes once, then reuse the snapshot across policies."""
 
-    def __init__(
-        self,
-        document: bytes,
-        bundle: bytes,
+    @classmethod
+    def from_signed(
+        cls,
+        catalog_json: bytes,
+        signature_bundle: bytes,
         *,
         compose_files: list[bytes] | None = None,
-        certificate_identity: str = _SIGNER,
+        certificate_identity: str = _PRODUCTION_CERTIFICATE_IDENTITY,
+    ) -> GoldenMeasurementsCatalog:
+        """Verify the original catalog JSON bytes against their Sigstore bundle."""
+        return cls(
+            catalog_json,
+            signature_bundle,
+            compose_files=compose_files,
+            certificate_identity=certificate_identity,
+        )
+
+    def __init__(
+        self,
+        catalog_json: bytes,
+        signature_bundle: bytes,
+        *,
+        compose_files: list[bytes] | None = None,
+        certificate_identity: str = _PRODUCTION_CERTIFICATE_IDENTITY,
     ):
         try:
             Verifier.production(offline=True).verify_artifact(
-                document,
-                Bundle.from_json(bundle),
+                catalog_json,
+                Bundle.from_json(signature_bundle),
                 Identity(identity=certificate_identity, issuer=_ISSUER),
             )
         except Exception as exc:
             raise _error('signature') from exc
-        self._snapshot = _parse(document, certificate_identity)
-        self._digest = hashlib.sha256(document).hexdigest()
+        self._snapshot = _parse(catalog_json, certificate_identity)
+        self._digest = hashlib.sha256(catalog_json).hexdigest()
         self._files = {
             hashlib.sha256(raw).hexdigest(): raw for raw in compose_files or ()
         }
@@ -106,7 +126,7 @@ type GoldenMeasurementsVerifier = Callable[
 ]
 
 
-def _parse(document, certificate_identity=_SIGNER):
+def _parse(document, certificate_identity=_PRODUCTION_CERTIFICATE_IDENTITY):
     try:
         data = json.loads(document)
         version = data['schema_version']
@@ -236,6 +256,7 @@ def _compose_images(text, *, managed=False):
             if (
                 managed
                 and service.get('build') is not None
+                and service.get('pull_policy') == 'build'
                 and '@' not in service['image']
             ):
                 continue
@@ -275,7 +296,7 @@ def _check_images(images, data, decision):
         decision.check(data['images'].get(name, {}).get(digest), 'image')
 
 
-_RELEASE = 'https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json'
+_PRODUCTION_CATALOG_URL = 'https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json'
 
 
 async def _download(url):
@@ -307,7 +328,7 @@ def _catalog_urls(url: str) -> tuple[str, str]:
 
 
 async def _latest(document_url: str, bundle_url: str, certificate_identity: str):
-    if document_url == _RELEASE:
+    if document_url == _PRODUCTION_CATALOG_URL:
         try:
             async with httpx.AsyncClient(follow_redirects=False, timeout=20) as client:
                 response = await client.head(
@@ -323,11 +344,11 @@ async def _latest(document_url: str, bundle_url: str, certificate_identity: str)
             raise _error('unavailable')
         tag = match[1]
         document_url, bundle_url = _catalog_urls(
-            _RELEASE.replace('/latest/download/', f'/download/{tag}/')
+            _PRODUCTION_CATALOG_URL.replace('/latest/download/', f'/download/{tag}/')
         )
     raw, bundle = await asyncio.gather(_download(document_url), _download(bundle_url))
     return await asyncio.to_thread(
-        GoldenMeasurementsCatalog,
+        GoldenMeasurementsCatalog.from_signed,
         raw,
         bundle,
         certificate_identity=certificate_identity,
@@ -479,9 +500,13 @@ class _DefaultGoldenMeasurementsVerifier:
             raise ValueError('Invalid Golden Measurements catalog cache lifetime')
         self._fixed_catalog = catalog
         if catalog is None:
-            self._catalog_urls = _catalog_urls(_RELEASE if url is None else url)
+            self._catalog_urls = _catalog_urls(
+                _PRODUCTION_CATALOG_URL if url is None else url
+            )
             self._certificate_identity = (
-                _SIGNER if certificate_identity is None else certificate_identity
+                _PRODUCTION_CERTIFICATE_IDENTITY
+                if certificate_identity is None
+                else certificate_identity
             )
         self._catalog_expires = 0
         self._cached_catalog = None

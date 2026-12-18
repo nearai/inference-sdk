@@ -145,7 +145,7 @@ export type InferenceEncryptionOptions =
 export type InferenceClientOptions = Omit<AttestationClientOptions, 'fetch'> &
   InferenceClientCommonOptions & {
     /** Verify the Gateway and model deployments before inference. Omit to disable. */
-    goldenMeasurements?: import('../core/golden').GoldenMeasurementsVerifier;
+    goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsVerifier;
     readonly gatewayVerification?: GatewayVerificationOptions;
   } & InferenceEncryptionOptions;
 
@@ -156,7 +156,7 @@ export type NodeInferenceClientOptions = Omit<
 > &
   InferenceClientCommonOptions & {
     /** Verify the Gateway and model deployments before inference. Omit to disable. */
-    goldenMeasurements?: import('../core/golden').GoldenMeasurementsVerifier;
+    goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsVerifier;
     readonly gatewayVerification?: NodeGatewayVerificationOptions;
   } & InferenceEncryptionOptions;
 
@@ -167,7 +167,7 @@ export type VerifyOptions = {
 
 /** Gateway and model attestation results, shared by verify() and Chat for this model. */
 export type AttestationVerificationResult = {
-  goldenMeasurements?: import('../core/golden').GoldenMeasurementsResult;
+  goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsResult;
   readonly gateway: VerifiedGatewayAttestation;
   /** Every returned model report. Empty for Gateway-only models. */
   readonly models: readonly VerifiedModelAttestation[];

@@ -79,7 +79,7 @@ from .e2ee_request import (
     remove_e2ee_headers,
     transformed_body_headers,
 )
-from .golden import GoldenMeasurementsVerifier, run_golden_preflight
+from .golden_measurements import GoldenMeasurementsVerifier, run_golden_preflight
 from .legacy_systemone import InferenceSystemOne
 from .ohttp import create_ohttp_client
 from .ohttp_attestation import verify_ohttp_key_config

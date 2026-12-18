@@ -145,8 +145,9 @@ Each omitted verifier uses the SDK default. See the
 ### Golden Measurements
 
 By default, `verify_golden_measurements` fetches the [signed production catalog](../../GOLDEN_MEASUREMENTS.md).
-For offline checks, pass `catalog=GoldenMeasurementsCatalog(document, bundle, compose_files=files)`
-with the original file bytes. Missing Compose files fail verification.
+For offline checks, pass `catalog=GoldenMeasurementsCatalog.from_signed(catalog_json, signature_bundle, compose_files=compose_files)`.
+Use the original bytes of the catalog, Sigstore bundle, and required Compose files.
+Reserializing the JSON can change the signed bytes. Missing Compose files fail verification.
 
 To reuse the online cache, create `verifier = create_default_golden_measurements_verifier()`
 once and pass it to `await verify_golden_measurements(gateway, models, verifier=verifier)`.

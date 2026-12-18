@@ -11,6 +11,7 @@ type ReceiptMode = { id: string } & (
 );
 export const cases: {
   golden_base_url: string;
+  golden_model: string;
   chat: (ReceiptMode & {
     e2ee: boolean;
     version?: 3 | 4;

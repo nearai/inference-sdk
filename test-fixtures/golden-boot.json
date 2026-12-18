@@ -86,7 +86,7 @@
     }
   },
   "compose_files": {
-    "c2244b069ab7a616c0d7a56105f1592ccbad52da709611ddae4a501d336d3237": {
+    "f978b1391c072df7cdc8bd3f4838dcb38a7e53e521c71a42ebd187bf8da2d787": {
       "valid_from": "2025-01-01T00:00:00Z",
       "repo": "https://github.com/Example-Org/compose_files.v2",
       "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

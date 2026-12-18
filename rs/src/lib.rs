@@ -17,7 +17,7 @@ mod dstack;
 mod errors;
 mod event_log;
 mod gateway;
-mod golden;
+mod golden_measurements;
 mod intel_collateral;
 mod local_model;
 mod model;
@@ -53,7 +53,7 @@ pub use deployment_provenance::{
 };
 pub use errors::{ApiError, ApiResource, ApiTransportReason, InferenceError, VerificationError};
 pub use gateway::verify_gateway_attestation;
-pub use golden::{
+pub use golden_measurements::{
     verify_golden_measurements, DefaultGoldenMeasurementsVerifier, GoldenMeasurementsCatalog,
     GoldenMeasurementsReport, GoldenMeasurementsResult, GoldenMeasurementsVerifier,
 };

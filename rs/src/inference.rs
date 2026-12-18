@@ -555,7 +555,7 @@ impl InferenceClient {
             .await
         {
             Ok(summary) => return Ok((session, Some(summary))),
-            Err(e) if (refresh || hit) && crate::golden::should_refresh(&e) => {}
+            Err(e) if (refresh || hit) && crate::golden_measurements::should_refresh(&e) => {}
             Err(e) => return Err(e.into()),
         }
         let (session, golden) = futures_util::future::join(
@@ -1703,7 +1703,7 @@ fn select_model_index(
 #[cfg(test)]
 mod cache_tests {
     use super::*;
-    use crate::golden::tests as golden;
+    use crate::golden_measurements::tests as golden_measurements;
     use std::future::{poll_fn, Future};
 
     #[test]
@@ -1872,7 +1872,7 @@ mod cache_tests {
 
     fn golden_session(image: &str) -> Arc<Session> {
         Arc::new(Session {
-            gateway: Some(golden::gateway(image)),
+            gateway: Some(golden_measurements::gateway(image)),
             ..empty_session()
         })
     }
@@ -1962,9 +1962,11 @@ mod cache_tests {
     #[tokio::test]
     async fn client_propagates_custom_golden_rejection_without_retry() {
         let mut session = golden_session("ab");
-        Arc::make_mut(&mut session).models.push(golden::model());
+        Arc::make_mut(&mut session)
+            .models
+            .push(golden_measurements::model());
         let client = InferenceClient::with_options(InferenceClientOptions {
-            golden_measurements: Some(Arc::new(golden::Reject)),
+            golden_measurements: Some(Arc::new(golden_measurements::Reject)),
             ..Default::default()
         })
         .unwrap();

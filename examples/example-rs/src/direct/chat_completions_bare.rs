@@ -14,7 +14,7 @@ async fn main() -> Result<()> {
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
     for stream in [false, true] {
-        let request = request(&direct(), &key, stream)?;
+        let request = request(&direct(), &key, &model(), stream)?;
         let wire_request = request
             .body()
             .and_then(reqwest::Body::as_bytes)

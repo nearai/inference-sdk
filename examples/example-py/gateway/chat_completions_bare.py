@@ -24,7 +24,7 @@ from utils.chat_output import RecordingStream, read_stream
 BASE_URL = (
     os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/').rstrip('/') + '/'
 )
-MODEL = os.environ.get('NEARAI_MODEL', 'z-ai/glm-5.3-flash')
+MODEL = os.environ.get('NEARAI_MODEL', 'deepseek-ai/DeepSeek-V4.1-Flash-1017')
 SIGNING_ALGO = os.environ.get('NEARAI_SIGNING_ALGO', 'ed25519')
 
 
