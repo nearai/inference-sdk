@@ -85,5 +85,24 @@
       }
     }
   },
-  "compose_files": {}
+  "compose_files": {
+    "c2244b069ab7a616c0d7a56105f1592ccbad52da709611ddae4a501d336d3237": {
+      "valid_from": "2025-01-01T00:00:00Z",
+      "repo": "https://github.com/Example-Org/compose_files.v2",
+      "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "path": "prod/0.yaml"
+    },
+    "c964c6b83a388a361442c6bb0995548a7a0b14196fe0d28060c9916e637dac7c": {
+      "valid_from": "2025-01-01T00:00:00Z",
+      "repo": "https://github.com/Example-Org/compose_files.v2",
+      "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "path": "prod/1.yaml"
+    },
+    "3a31fd8c1089fee6c20a3f1e04028bdca22dbee4457b575707a977e4ea2488b7": {
+      "valid_from": "2025-01-01T00:00:00Z",
+      "repo": "https://github.com/Example-Org/compose_files.v2",
+      "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "path": "prod/mixed.yaml"
+    }
+  }
 }

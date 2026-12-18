@@ -1703,6 +1703,7 @@ fn select_model_index(
 #[cfg(test)]
 mod cache_tests {
     use super::*;
+    use crate::golden::tests as golden;
     use std::future::{poll_fn, Future};
 
     #[test]
@@ -1754,12 +1755,7 @@ mod cache_tests {
             }),
             signing_public_key: Some(public_key),
             evidence: VerifiedAttestationEvidence {
-                boot_measurements: Some(crate::TdxBootMeasurements {
-                    mr_td: [1; 48],
-                    rt_mr0: [2; 48],
-                    rt_mr1: [3; 48],
-                    rt_mr2: [4; 48],
-                }),
+                boot_measurements: None,
                 signer,
                 tcb_status: TcbStatus::UpToDate,
                 advisory_ids: Vec::new(),
@@ -1875,62 +1871,10 @@ mod cache_tests {
     }
 
     fn golden_session(image: &str) -> Arc<Session> {
-        let model = selection_report(7);
-        let mut report = model.report.evidence.clone();
-        report.vm_config = Some(
-            r#"{"cpu_count":4,"memory_size":8589934592,"qemu_version":"9","num_gpus":1}"#.into(),
-        );
-        report.app_compose = serde_json::json!({
-            "docker_compose_file": format!("image: demo@sha256:{}", image.repeat(32))
-        })
-        .to_string();
-        let mut evidence = model.evidence;
-        evidence.deployment.app_compose = report.app_compose.clone();
-        evidence.deployment.runtime_measurements = RuntimeMeasurements {
-            app_id: Some("22".repeat(20)),
-            mr_kms: Some("33".repeat(32)),
-            os_image_hash: Some("66".repeat(32)),
-            ..Default::default()
-        };
         Arc::new(Session {
-            gateway: Some(VerifiedGatewayAttestation {
-                report: Arc::new(GatewayAttestation {
-                    evidence: report,
-                    spki_fingerprint: None,
-                    reported_quote_data: String::new(),
-                }),
-                evidence,
-                tls_binding: GatewayTlsBinding::None,
-            }),
+            gateway: Some(golden::gateway(image)),
             ..empty_session()
         })
-    }
-
-    #[tokio::test]
-    async fn standalone_golden_reuses_online_catalog_and_refreshes_on_mismatch() {
-        let verifier = DefaultGoldenMeasurementsVerifier::default();
-        let catalog = GoldenMeasurementsCatalog::fixture();
-        let first = verifier.queue_catalog(catalog.clone()).await;
-        let session = golden_session("ab");
-        let gateway = session.verified_gateway().unwrap();
-        let result = verify_golden_measurements(gateway, &[], Some(&verifier))
-            .await
-            .unwrap();
-        assert_eq!(result.digest, catalog.digest());
-        assert!(first.peek().is_some());
-
-        let refresh = verifier.queue_catalog(catalog).await;
-        verify_golden_measurements(gateway, &[], Some(&verifier))
-            .await
-            .unwrap();
-        assert!(refresh.peek().is_none());
-        let revoked = golden_session("cd");
-        assert!(matches!(
-            verify_golden_measurements(revoked.verified_gateway().unwrap(), &[], Some(&verifier))
-                .await,
-            Err(VerificationError::GoldenMeasurements { reason: "image" })
-        ));
-        assert!(refresh.peek().is_some());
     }
 
     async fn allow_golden_once(options: InferenceClientOptions) -> InferenceClient {
@@ -2016,35 +1960,11 @@ mod cache_tests {
     }
 
     #[tokio::test]
-    async fn custom_golden_verifier_replaces_standalone_and_client_checks_without_retry() {
-        struct Reject;
-
-        #[async_trait::async_trait]
-        impl GoldenMeasurementsVerifier for Reject {
-            async fn verify(
-                &self,
-                gateway: &VerifiedGatewayAttestation,
-                models: &[VerifiedModelAttestation],
-            ) -> Result<GoldenMeasurementsResult, VerificationError> {
-                assert_eq!(gateway.evidence.signer, models[0].evidence.signer);
-                Err(VerificationError::GoldenMeasurements { reason: "custom" })
-            }
-        }
-
+    async fn client_propagates_custom_golden_rejection_without_retry() {
         let mut session = golden_session("ab");
-        Arc::make_mut(&mut session).models.push(selection_report(7));
-        assert!(matches!(
-            verify_golden_measurements(
-                session.verified_gateway().unwrap(),
-                &session.models,
-                Some(&Reject)
-            )
-            .await,
-            Err(VerificationError::GoldenMeasurements { reason: "custom" })
-        ));
-
+        Arc::make_mut(&mut session).models.push(golden::model());
         let client = InferenceClient::with_options(InferenceClientOptions {
-            golden_measurements: Some(Arc::new(Reject)),
+            golden_measurements: Some(Arc::new(golden::Reject)),
             ..Default::default()
         })
         .unwrap();
@@ -2065,144 +1985,6 @@ mod cache_tests {
             ))
         ));
         assert!(refresh.peek().is_none());
-    }
-
-    #[tokio::test]
-    async fn standalone_golden_checks_gateway_without_models() {
-        let catalog = GoldenMeasurementsCatalog::fixture();
-        let session = golden_session("ab");
-        let result =
-            verify_golden_measurements(session.gateway.as_ref().unwrap(), &[], Some(&catalog))
-                .await
-                .unwrap();
-        assert_eq!(result.digest, catalog.digest());
-        assert_eq!(result.gateway.boot, "verified");
-        assert!(result.models.is_empty());
-        let revoked = golden_session("cd");
-        assert!(matches!(
-            verify_golden_measurements(revoked.gateway.as_ref().unwrap(), &[], Some(&catalog))
-                .await,
-            Err(VerificationError::GoldenMeasurements { reason: "image" })
-        ));
-    }
-
-    #[tokio::test]
-    async fn standalone_golden_checks_every_model_and_requires_local_compose_files() {
-        let session = golden_session("ab");
-        let gateway = session.gateway.as_ref().unwrap();
-        let mut model = selection_report(7);
-        Arc::make_mut(&mut model.report).evidence = gateway.report.evidence.clone();
-        model.evidence.deployment = gateway.evidence.deployment.clone();
-        let measurements = &mut model.evidence.deployment.runtime_measurements;
-        measurements.app_id = Some("11".repeat(20));
-        measurements.os_image_hash = Some("55".repeat(32));
-        measurements.instance_id = Some("44".repeat(20));
-
-        let path = "compose.yaml";
-        let file = include_bytes!("../../test-fixtures/golden-managed-build.yaml").to_vec();
-        let hash = hex::encode(crate::util::sha256(&file));
-        let mut managed = model.clone();
-        managed.evidence.deployment.compose_manager = Some(VerifiedComposeManagerAttestation {
-            actions: serde_json::from_value(serde_json::json!([{
-                "action": "compose_up", "timestamp": "2025-01-02T00:00:00Z",
-                "file": path, "file_sha256": hash
-            }]))
-            .unwrap(),
-            tcb_status: TcbStatus::UpToDate,
-            advisory_ids: vec![],
-            runtime_measurements: model.evidence.deployment.runtime_measurements.clone(),
-        });
-        let mut models = [model, managed];
-        let catalog = GoldenMeasurementsCatalog::fixture_with_compose(path, &hash, vec![file]);
-        let result = verify_golden_measurements(gateway, &models, Some(&catalog))
-            .await
-            .unwrap();
-        assert_eq!(result.models.len(), 2);
-        assert_eq!(result.models[0].compose_manager, None);
-        assert_eq!(result.models[1].compose_manager, Some("verified"));
-        assert_eq!(result.models[1].compose_files, [hash.as_str()]);
-
-        let missing = GoldenMeasurementsCatalog::fixture_with_compose(path, &hash, vec![]);
-        assert!(matches!(
-            verify_golden_measurements(gateway, &models, Some(&missing)).await,
-            Err(VerificationError::GoldenMeasurements {
-                reason: "missing_compose_file"
-            })
-        ));
-        let mixed = include_bytes!("../../test-fixtures/golden-mixed-images.yaml").to_vec();
-        let digest = hex::encode(crate::util::sha256(&mixed));
-        let unpinned = GoldenMeasurementsCatalog::fixture_with_compose(path, &digest, vec![mixed]);
-        let mut unpinned_models = models.clone();
-        unpinned_models[1]
-            .evidence
-            .deployment
-            .compose_manager
-            .as_mut()
-            .unwrap()
-            .actions[0]
-            .file_sha256 = Some(digest);
-        assert!(matches!(
-            verify_golden_measurements(gateway, &unpinned_models, Some(&unpinned)).await,
-            Err(VerificationError::GoldenMeasurements { reason: "image" })
-        ));
-
-        models[1].evidence.deployment.runtime_measurements.app_id = None;
-        assert!(matches!(
-            verify_golden_measurements(gateway, &models, Some(&catalog)).await,
-            Err(VerificationError::GoldenMeasurements { reason: "keys" })
-        ));
-    }
-
-    #[tokio::test]
-    async fn golden_reports_kms_coverage_per_platform() {
-        let cache =
-            DefaultGoldenMeasurementsVerifier::from_catalog(GoldenMeasurementsCatalog::fixture());
-        let mut session = golden_session("ab");
-        let mut model = selection_report(7);
-        model.evidence.boot_measurements = None;
-        model.evidence.deployment = session
-            .gateway
-            .as_ref()
-            .unwrap()
-            .evidence
-            .deployment
-            .clone();
-        model.evidence.deployment.runtime_measurements = RuntimeMeasurements {
-            app_id: Some("11".repeat(20)),
-            snp_launch_measurement: Some("01".repeat(48)),
-            ..Default::default()
-        };
-        Arc::make_mut(&mut model.report).evidence.vm_config =
-            Some(include_str!("../../test-fixtures/golden-snp-vm.json").into());
-        Arc::get_mut(&mut session).unwrap().models.push(model);
-        let summary = cache
-            .verify(session.verified_gateway().unwrap(), &session.models)
-            .await
-            .unwrap();
-        assert_eq!(summary.gateway.mr_kms, "verified");
-        assert_eq!(summary.models[0].mr_kms, "unavailable");
-        let deployment = &mut Arc::get_mut(&mut session).unwrap().models[0]
-            .evidence
-            .deployment;
-        let instance_id = Some("44".repeat(20));
-        deployment.runtime_measurements.instance_id = instance_id.clone();
-        deployment.compose_manager = Some(crate::VerifiedComposeManagerAttestation {
-            actions: vec![],
-            tcb_status: TcbStatus::UpToDate,
-            advisory_ids: vec![],
-            runtime_measurements: RuntimeMeasurements {
-                instance_id,
-                ..Default::default()
-            },
-        });
-        assert!(matches!(
-            cache
-                .verify(session.verified_gateway().unwrap(), &session.models)
-                .await,
-            Err(crate::VerificationError::GoldenMeasurements {
-                reason: "unsupported_snp_manager"
-            })
-        ));
     }
 
     #[tokio::test]
