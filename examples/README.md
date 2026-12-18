@@ -13,6 +13,10 @@ The JavaScript example also verifies `deepseek-ai/DeepSeek-V4.1-Flash-1214`
 with the default AMD verifier. Set `NEARAI_MODEL` to run a single model.
 No API key is needed.
 
+The Golden Measurements example calls `InferenceClient.verify` to check the Gateway
+and model against the latest signed catalog. It prints the verification result
+without sending a prompt or using an API key.
+
 For Gateway inference examples, use your NEAR AI Cloud API key. For Direct examples,
 use an API key accepted by the model endpoint.
 
@@ -37,6 +41,7 @@ underscores in place of hyphens.
 | Capability | JavaScript | Python | Rust | Go |
 | --- | --- | --- | --- | --- |
 | Fetch and verify model attestations | `node gateway/verify-model-attestation.ts` | `uv run python -m gateway.verify_model_attestation` | `cargo run --bin gateway-verify-model-attestation` | `go run ./gateway/verify-model-attestation` |
+| [Golden Measurements](../GOLDEN_MEASUREMENTS.md) with InferenceClient | `node gateway/verify-golden-measurements.ts` | `uv run python -m gateway.verify_golden_measurements` | `cargo run --bin gateway-verify-golden-measurements` | `go run ./gateway/verify-golden-measurements` |
 | Gateway Chat, native client | `node gateway/chat-completions.ts` | `uv run python -m gateway.chat_completions` | `cargo run --bin gateway-chat-completions` | `go run ./gateway/chat-completions` |
 | Gateway Chat, standalone verification | `node gateway/chat-completions-bare.ts` | `uv run python -m gateway.chat_completions_bare` | `cargo run --bin gateway-chat-completions-bare` | `go run ./gateway/chat-completions-bare` |
 | Gateway Chat, official OpenAI SDK | `node gateway/chat-completions-with-openai-sdk.ts` | `uv run python -m gateway.chat_completions_with_openai_sdk` | — | `go run ./gateway/chat-completions-with-openai-sdk` |

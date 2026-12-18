@@ -146,13 +146,13 @@ fn error(reason: &'static str) -> VerificationError {
 
 /// A verified production snapshot, cheaply cloned across Gateway and model policies.
 #[derive(Clone, Debug)]
-pub struct GoldenCatalog {
+pub struct GoldenMeasurementsCatalog {
     snapshot: Arc<Snapshot>,
     digest: Arc<str>,
     files: Arc<HashMap<String, Vec<u8>>>,
 }
 
-impl GoldenCatalog {
+impl GoldenMeasurementsCatalog {
     /// Verify the release and index the supplied Compose files by their original SHA-256.
     pub fn from_signed(
         document: &[u8],
@@ -459,7 +459,7 @@ enum CatalogSource {
         catalog_ttl: Duration,
         certificate_identity: String,
     },
-    Fixed(GoldenCatalog),
+    Fixed(GoldenMeasurementsCatalog),
 }
 
 /// Checks for one deployment.
@@ -493,7 +493,7 @@ pub trait GoldenMeasurementsVerifier: std::any::Any + Send + Sync {
 
 impl dyn GoldenMeasurementsVerifier {
     pub(crate) fn into_client_verifier(self: Arc<Self>) -> Arc<Self> {
-        match (self.as_ref() as &dyn std::any::Any).downcast_ref::<GoldenCatalog>() {
+        match (self.as_ref() as &dyn std::any::Any).downcast_ref::<GoldenMeasurementsCatalog>() {
             Some(catalog) => Arc::new(DefaultGoldenMeasurementsVerifier::from_catalog(
                 catalog.clone(),
             )),
@@ -508,7 +508,7 @@ impl dyn GoldenMeasurementsVerifier {
 }
 
 /// Check a verified Gateway and every verified model. Pass an empty slice for Gateway only.
-/// `None` fetches the latest production catalog. Pass a [`GoldenCatalog`] for offline checks
+/// `None` fetches the latest production catalog. Pass a [`GoldenMeasurementsCatalog`] for offline checks
 /// or a custom [`GoldenMeasurementsVerifier`] to replace the built-in check.
 pub async fn verify_golden_measurements(
     gateway: &VerifiedGatewayAttestation,
@@ -526,7 +526,7 @@ pub async fn verify_golden_measurements(
 }
 
 #[async_trait]
-impl GoldenMeasurementsVerifier for GoldenCatalog {
+impl GoldenMeasurementsVerifier for GoldenMeasurementsCatalog {
     async fn verify(
         &self,
         gateway: &VerifiedGatewayAttestation,
@@ -553,7 +553,7 @@ async fn download(url: impl reqwest::IntoUrl) -> Result<bytes::Bytes, Verificati
 async fn fetch_catalog(
     url: Url,
     certificate_identity: String,
-) -> Result<GoldenCatalog, VerificationError> {
+) -> Result<GoldenMeasurementsCatalog, VerificationError> {
     let url = if url.as_str() == RELEASE {
         static TAG: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"^https://github\.com/nearai/golden-measurements/releases/tag/(prod-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\.[0-9]+)?)$").unwrap()
@@ -587,17 +587,17 @@ async fn fetch_catalog(
     bundle_url.set_path(&format!("{}.sigstore.json", url.path()));
     let (raw, signature) =
         futures_util::future::try_join(download(url), download(bundle_url)).await?;
-    GoldenCatalog::from_signed_with_identity(
+    GoldenMeasurementsCatalog::from_signed_with_identity(
         &raw,
         std::str::from_utf8(&signature).map_err(|_| error("signature"))?,
         Vec::new(),
         &certificate_identity,
     )
 }
-type CatalogDownload = BoxFuture<'static, Result<GoldenCatalog, VerificationError>>;
+type CatalogDownload = BoxFuture<'static, Result<GoldenMeasurementsCatalog, VerificationError>>;
 #[derive(Default)]
 struct CacheState {
-    cached: Option<(Instant, GoldenCatalog)>,
+    cached: Option<(Instant, GoldenMeasurementsCatalog)>,
     // The last waiter to cancel must also drop the unfinished download.
     pending: Option<WeakShared<CatalogDownload>>,
 }
@@ -678,7 +678,7 @@ impl DefaultGoldenMeasurementsVerifier {
     }
 
     /// Verify against a fixed snapshot and its supplied Compose files without downloading anything.
-    pub fn from_catalog(catalog: GoldenCatalog) -> Self {
+    pub fn from_catalog(catalog: GoldenMeasurementsCatalog) -> Self {
         Self::from_source(CatalogSource::Fixed(catalog))
     }
 
@@ -692,7 +692,7 @@ impl DefaultGoldenMeasurementsVerifier {
     pub(crate) async fn get(
         &self,
         force: bool,
-    ) -> Result<(GoldenCatalog, bool), VerificationError> {
+    ) -> Result<(GoldenMeasurementsCatalog, bool), VerificationError> {
         let (url, catalog_ttl, certificate_identity) = match &self.source {
             CatalogSource::Fixed(catalog) => return Ok((catalog.clone(), false)),
             CatalogSource::Online {
@@ -741,7 +741,7 @@ impl DefaultGoldenMeasurementsVerifier {
     }
     async fn check_compose(
         &self,
-        catalog: &GoldenCatalog,
+        catalog: &GoldenMeasurementsCatalog,
         decision: &mut Decision,
         digest: &str,
         file: &ComposeFile,
@@ -789,7 +789,7 @@ impl DefaultGoldenMeasurementsVerifier {
     async fn report(
         &self,
         decision: &mut Decision,
-        g: &GoldenCatalog,
+        g: &GoldenMeasurementsCatalog,
         v: &VerifiedAttestationEvidence,
         config: Option<&str>,
         kind: &str,
@@ -893,7 +893,7 @@ impl DefaultGoldenMeasurementsVerifier {
         &self,
         gateway: &VerifiedGatewayAttestation,
         models: &[VerifiedModelAttestation],
-        g: &GoldenCatalog,
+        g: &GoldenMeasurementsCatalog,
     ) -> Result<GoldenMeasurementsResult, VerificationError> {
         let mut decision = Decision::new();
         let gateway = self
@@ -934,6 +934,105 @@ mod tests {
     use super::*;
     use futures_util::future::Shared;
 
+    fn local_compose_entry() -> ComposeFile {
+        serde_json::from_value(serde_json::json!({
+            "valid_from":"2025-01-01T00:00:00Z", "repo":"", "path":"", "commit":""
+        }))
+        .unwrap()
+    }
+
+    impl GoldenMeasurementsCatalog {
+        pub(crate) fn fixture() -> Self {
+            Self::fixture_with_files(Vec::new())
+        }
+
+        fn fixture_with_files(files: Vec<Vec<u8>>) -> Self {
+            let bytes = include_bytes!("../../test-fixtures/golden-boot.json");
+            Self::new(serde_json::from_slice(bytes).unwrap(), bytes, files)
+        }
+
+        pub(crate) fn fixture_with_compose(path: &str, hash: &str, files: Vec<Vec<u8>>) -> Self {
+            let mut catalog = Self::fixture_with_files(files);
+            let mut entry = local_compose_entry();
+            entry.path = path.into();
+            Arc::get_mut(&mut catalog.snapshot)
+                .unwrap()
+                .compose_files
+                .insert(hash.into(), entry);
+            catalog
+        }
+    }
+
+    impl DefaultGoldenMeasurementsVerifier {
+        pub(crate) async fn queue_catalog(
+            &self,
+            catalog: GoldenMeasurementsCatalog,
+        ) -> Shared<CatalogDownload> {
+            let download = std::future::ready(Ok(catalog)).boxed().shared();
+            self.state.lock().await.pending = download.downgrade();
+            download
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_signature_before_reading_the_schema_version() {
+        assert!(matches!(
+            GoldenMeasurementsCatalog::from_signed(br#"{"schema_version":2}"#, "{}", vec![]),
+            Err(VerificationError::GoldenMeasurements {
+                reason: "signature"
+            })
+        ));
+    }
+
+    #[test]
+    fn checks_the_signed_schema_before_decoding_v1_fields() {
+        let newer = br#"{"schema_version":2,"published_at":{}}"#;
+        let parse =
+            |doc: &[u8]| GoldenMeasurementsCatalog::from_verified(doc, vec![], SIGNER).unwrap_err();
+        let err = parse(newer);
+        assert_eq!(err.code(), "policy.golden_measurements");
+        assert!(matches!(
+            err,
+            VerificationError::UnsupportedGoldenSchemaVersion {
+                actual: 2,
+                supported: &[1]
+            }
+        ));
+        for doc in [
+            r#"{}"#,
+            r#"{"schema_version":"2"}"#,
+            r#"{"schema_version":0}"#,
+            r#"{"schema_version":1}"#,
+        ] {
+            assert!(matches!(
+                parse(doc.as_bytes()),
+                VerificationError::GoldenMeasurements { reason: "snapshot" }
+            ));
+        }
+    }
+
+    #[test]
+    fn signed_metadata_must_match_the_configured_identity() {
+        let other = "https://example.org/publish";
+        let doc = include_str!("../../test-fixtures/golden-boot.json").replace(SIGNER, other);
+        let parse =
+            |identity| GoldenMeasurementsCatalog::from_verified(doc.as_bytes(), vec![], identity);
+        parse(other).unwrap();
+        assert!(matches!(
+            parse(SIGNER),
+            Err(VerificationError::GoldenMeasurements { reason: "snapshot" })
+        ));
+        let cache = DefaultGoldenMeasurementsVerifier::from_url_with_identity(
+            RELEASE,
+            Duration::ZERO,
+            other,
+        )
+        .unwrap();
+        assert!(
+            matches!(cache.source, CatalogSource::Online { certificate_identity, .. } if certificate_identity == other)
+        );
+    }
+
     #[test]
     fn rejects_invalid_catalog_urls_at_construction() {
         for url in [
@@ -959,7 +1058,9 @@ mod tests {
         )
         .unwrap();
         for _ in 0..2 {
-            let download = cache.queue_catalog(GoldenCatalog::fixture()).await;
+            let download = cache
+                .queue_catalog(GoldenMeasurementsCatalog::fixture())
+                .await;
             assert!(!cache.get(false).await.unwrap().1);
             assert!(download.peek().is_some());
         }
@@ -1012,7 +1113,9 @@ mod tests {
         let url = format!("{}/a%20b/catalog?{query}#ignored", server.uri());
         let cache =
             DefaultGoldenMeasurementsVerifier::from_url(url, Duration::from_secs(60)).unwrap();
-        let _queued = cache.queue_catalog(GoldenCatalog::fixture()).await;
+        let _queued = cache
+            .queue_catalog(GoldenMeasurementsCatalog::fixture())
+            .await;
         assert!(!cache.get(false).await.unwrap().1);
         assert!(cache.get(false).await.unwrap().1);
         assert!(matches!(
@@ -1033,268 +1136,10 @@ mod tests {
     }
 
     #[test]
-    fn checks_the_signed_schema_before_decoding_v1_fields() {
-        let newer = br#"{"schema_version":2,"published_at":{}}"#;
-        assert!(matches!(
-            GoldenCatalog::from_signed(newer, "{}", vec![]),
-            Err(VerificationError::GoldenMeasurements {
-                reason: "signature"
-            })
-        ));
-        let parse = |doc: &[u8]| GoldenCatalog::from_verified(doc, vec![], SIGNER).unwrap_err();
-        let err = parse(newer);
-        assert_eq!(err.code(), "policy.golden_measurements");
-        assert!(matches!(
-            err,
-            VerificationError::UnsupportedGoldenSchemaVersion {
-                actual: 2,
-                supported: &[1]
-            }
-        ));
-        for doc in [
-            r#"{}"#,
-            r#"{"schema_version":"2"}"#,
-            r#"{"schema_version":0}"#,
-            r#"{"schema_version":1}"#,
-        ] {
-            assert!(matches!(
-                parse(doc.as_bytes()),
-                VerificationError::GoldenMeasurements { reason: "snapshot" }
-            ));
-        }
-    }
-
-    #[test]
-    fn signed_metadata_must_match_the_configured_identity() {
-        let other = "https://example.org/publish";
-        let doc = include_str!("../../test-fixtures/golden-boot.json").replace(SIGNER, other);
-        let parse = |identity| GoldenCatalog::from_verified(doc.as_bytes(), vec![], identity);
-        parse(other).unwrap();
-        assert!(matches!(
-            parse(SIGNER),
-            Err(VerificationError::GoldenMeasurements { reason: "snapshot" })
-        ));
-        let cache = DefaultGoldenMeasurementsVerifier::from_url_with_identity(
-            RELEASE,
-            Duration::ZERO,
-            other,
-        )
-        .unwrap();
-        assert!(
-            matches!(cache.source, CatalogSource::Online { certificate_identity, .. } if certificate_identity == other)
-        );
-    }
-
-    #[test]
-    fn rejects_invalid_signature_before_matching() {
-        assert!(matches!(
-            GoldenCatalog::from_signed(b"{}", "{}", Vec::new()),
-            Err(VerificationError::GoldenMeasurements {
-                reason: "signature"
-            })
-        ));
-    }
-
-    fn local_compose_entry() -> ComposeFile {
-        serde_json::from_value(serde_json::json!({
-            "valid_from":"2025-01-01T00:00:00Z", "repo":"", "path":"", "commit":""
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn compose_url_uses_the_signed_github_repository() {
-        let cases: Vec<Value> = serde_json::from_str(include_str!(
-            "../../test-fixtures/golden-compose-repos.json"
-        ))
-        .unwrap();
-        let mut file = local_compose_entry();
-        file.commit = "a".repeat(40);
-        file.path = "prod/test.yaml".into();
-        for case in cases {
-            file.repo = case["repo"].as_str().unwrap().into();
-            match case["slug"].as_str() {
-                Some(slug) => assert_eq!(
-                    file.download_url().unwrap(),
-                    format!(
-                        "https://raw.githubusercontent.com/{slug}/{}/prod/test.yaml",
-                        file.commit
-                    )
-                ),
-                None => assert!(
-                    matches!(
-                        file.download_url(),
-                        Err(VerificationError::GoldenMeasurements {
-                            reason: "compose_file"
-                        })
-                    ),
-                    "{case}"
-                ),
-            }
-        }
-    }
-
-    #[test]
-    fn catalog_compose_comments_and_image_names() {
-        let cases: Vec<Value> =
-            serde_json::from_str(include_str!("../../test-fixtures/golden-compose.json")).unwrap();
-        let catalog = GoldenCatalog::fixture();
-        let reference = format!("library/demo@sha256:{}", "ab".repeat(32));
-        let check = |text: &str| {
-            visit_images(text, false, |name, digest| {
-                catalog.check_image(&mut Decision::new(), name, digest)
-            })
-        };
-        check(&format!("docker.io/{reference}")).unwrap();
-        assert!(matches!(
-            check(&reference),
-            Err(VerificationError::GoldenMeasurements { reason: "image" })
-        ));
-        for case in cases {
-            let text = format!("{}# {reference}", case["prefix"].as_str().unwrap());
-            assert_eq!(
-                !COMMENT.replace_all(&text, " ").contains(&reference),
-                case["comment"],
-                "{case}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn cached_compose_images_follow_current_catalog_and_revocations() {
-        let raw = format!("image: demo@sha256:{}", "cd".repeat(32)).into_bytes();
-        let hash = hex::encode(Sha256::digest(&raw));
-        let file = local_compose_entry();
-        let cache = DefaultGoldenMeasurementsVerifier::from_catalog(
-            GoldenCatalog::fixture_with_files(vec![raw]),
-        );
-        let catalog = GoldenCatalog::fixture();
-        let until = "2025-02-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
-        let mut decision = Decision {
-            now: until - Duration::from_secs(1),
-            revoked: None,
-        };
-        cache
-            .check_compose(&catalog, &mut decision, &hash, &file)
-            .await
-            .unwrap();
-        let mut changed = GoldenCatalog::fixture();
-        Arc::get_mut(&mut changed.snapshot).unwrap().images.clear();
-        assert!(cache
-            .check_compose(&changed, &mut decision, &hash, &file)
-            .await
-            .is_err());
-        decision.now = until;
-        assert!(cache
-            .check_compose(&catalog, &mut decision, &hash, &file)
-            .await
-            .is_err());
-    }
-
-    #[tokio::test]
-    async fn fixed_catalog_finds_compose_bytes_by_digest_without_downloading() {
-        let first = b"services: {}\n";
-        let second = b"services: {app: {}}\n";
-        let catalog = GoldenCatalog::fixture_with_files(vec![
-            second.to_vec(),
-            vec![0xff],
-            first.to_vec(),
-            second.to_vec(),
-        ]);
-        let file = local_compose_entry();
-        for catalog in [catalog.clone(), catalog] {
-            let cache = DefaultGoldenMeasurementsVerifier::from_catalog(catalog);
-            for bytes in [first.as_slice(), second.as_slice()] {
-                let hash = hex::encode(Sha256::digest(bytes));
-                assert!(cache.compose(&hash, &file).await.unwrap().is_empty());
-            }
-            let missing = hex::encode(Sha256::digest(b"services: {}"));
-            assert!(matches!(
-                cache.compose(&missing, &file).await,
-                Err(VerificationError::GoldenMeasurements {
-                    reason: "missing_compose_file"
-                })
-            ));
-        }
-    }
-
-    #[test]
-    fn snp_matches_one_active_launch_digest_and_vm_shape() {
-        let catalog = GoldenCatalog::fixture();
-        let mut deployment = MeasuredDeployment {
-            runtime_measurements: crate::RuntimeMeasurements {
-                app_id: Some("11".repeat(20)),
-                snp_launch_measurement: Some("01".repeat(48)),
-                ..Default::default()
-            },
-            compose_manager: None,
-            app_compose: serde_json::json!({"docker_compose_file": format!("image: demo@sha256:{}", "ab".repeat(32))}).to_string(),
-        };
-        let mut vm: Value =
-            serde_json::from_str(include_str!("../../test-fixtures/golden-snp-vm.json")).unwrap();
-        let mut decision = Decision::new();
-        let mut check = |d: &MeasuredDeployment, vm: &Value, boot: Option<&TdxBootMeasurements>| {
-            catalog
-                .check(&mut decision, "inference", boot, d, Some(&vm.to_string()))
-                .map_err(|e| match e {
-                    VerificationError::GoldenMeasurements { reason } => reason,
-                    _ => panic!("{e}"),
-                })
-        };
-        check(&deployment, &vm, None).unwrap();
-        let tdx = TdxBootMeasurements {
-            mr_td: [1; 48],
-            rt_mr0: [2; 48],
-            rt_mr1: [3; 48],
-            rt_mr2: [4; 48],
-        };
-        assert_eq!(check(&deployment, &vm, Some(&tdx)), Err("shape"));
-        deployment.runtime_measurements.app_id = None;
-        assert_eq!(check(&deployment, &vm, None), Err("keys"));
-        deployment.runtime_measurements.app_id = Some("11".repeat(20));
-        deployment.runtime_measurements.snp_launch_measurement = Some("02".repeat(48));
-        assert_eq!(check(&deployment, &vm, None), Err("shape"));
-        deployment.runtime_measurements.snp_launch_measurement = Some("01".repeat(48));
-        vm["os_image_hash"] = "66".repeat(32).into();
-        assert_eq!(check(&deployment, &vm, None), Err("os_image"));
-        vm["os_image_hash"] = "55".repeat(32).into();
-        let mut invalid = vm.clone();
-        invalid["vcpu_type"] = "EPYC-v4".into();
-        invalid["guest_features"] = 1.into();
-        invalid
-            .as_object_mut()
-            .unwrap()
-            .remove("sev_snp_measurement");
-        assert_eq!(check(&deployment, &invalid, None), Err("shape"));
-        for input in [
-            "{",
-            r#"{"guest_features":1}"#,
-            r#"{"vcpu_type":"EPYC-v4"}"#,
-            r#"{"vcpu_type":"EPYC-v4","guest_features":true}"#,
-            r#"{"vcpu_type":"EPYC-v4","guest_features":2}"#,
-            r#"{"vcpu_type":"EPYC-v3","guest_features":1}"#,
-        ] {
-            invalid["sev_snp_measurement"] = input.into();
-            assert_eq!(check(&deployment, &invalid, None), Err("shape"), "{input}");
-        }
-        decision.now = "2025-01-14T23:59:59Z".parse().unwrap();
-        assert!(matches!(
-            catalog.check(
-                &mut decision,
-                "inference",
-                None,
-                &deployment,
-                Some(&vm.to_string())
-            ),
-            Err(VerificationError::GoldenMeasurements { reason: "shape" })
-        ));
-    }
-
-    #[test]
     fn matches_boot_and_rejects_revoked_images_and_altered_registers() {
         let snapshot =
             serde_json::from_str(include_str!("../../test-fixtures/golden-boot.json")).unwrap();
-        let golden = GoldenCatalog::new(
+        let golden = GoldenMeasurementsCatalog::new(
             snapshot,
             include_bytes!("../../test-fixtures/golden-boot.json"),
             Vec::new(),
@@ -1365,36 +1210,191 @@ mod tests {
         ));
     }
 
-    impl GoldenCatalog {
-        pub(crate) fn fixture() -> Self {
-            Self::fixture_with_files(Vec::new())
-        }
-
-        fn fixture_with_files(files: Vec<Vec<u8>>) -> Self {
-            let bytes = include_bytes!("../../test-fixtures/golden-boot.json");
-            Self::new(serde_json::from_slice(bytes).unwrap(), bytes, files)
-        }
-
-        pub(crate) fn fixture_with_compose(path: &str, hash: &str, files: Vec<Vec<u8>>) -> Self {
-            let mut catalog = Self::fixture_with_files(files);
-            let mut entry = local_compose_entry();
-            entry.path = path.into();
-            Arc::get_mut(&mut catalog.snapshot)
-                .unwrap()
-                .compose_files
-                .insert(hash.into(), entry);
+    #[test]
+    fn snp_matches_one_active_launch_digest_and_vm_shape() {
+        let catalog = GoldenMeasurementsCatalog::fixture();
+        let mut deployment = MeasuredDeployment {
+            runtime_measurements: crate::RuntimeMeasurements {
+                app_id: Some("11".repeat(20)),
+                snp_launch_measurement: Some("01".repeat(48)),
+                ..Default::default()
+            },
+            compose_manager: None,
+            app_compose: serde_json::json!({"docker_compose_file": format!("image: demo@sha256:{}", "ab".repeat(32))}).to_string(),
+        };
+        let mut vm: Value =
+            serde_json::from_str(include_str!("../../test-fixtures/golden-snp-vm.json")).unwrap();
+        let mut decision = Decision::new();
+        let mut check = |d: &MeasuredDeployment, vm: &Value, boot: Option<&TdxBootMeasurements>| {
             catalog
+                .check(&mut decision, "inference", boot, d, Some(&vm.to_string()))
+                .map_err(|e| match e {
+                    VerificationError::GoldenMeasurements { reason } => reason,
+                    _ => panic!("{e}"),
+                })
+        };
+        check(&deployment, &vm, None).unwrap();
+        let tdx = TdxBootMeasurements {
+            mr_td: [1; 48],
+            rt_mr0: [2; 48],
+            rt_mr1: [3; 48],
+            rt_mr2: [4; 48],
+        };
+        assert_eq!(check(&deployment, &vm, Some(&tdx)), Err("shape"));
+        deployment.runtime_measurements.app_id = None;
+        assert_eq!(check(&deployment, &vm, None), Err("keys"));
+        deployment.runtime_measurements.app_id = Some("11".repeat(20));
+        deployment.runtime_measurements.snp_launch_measurement = Some("02".repeat(48));
+        assert_eq!(check(&deployment, &vm, None), Err("shape"));
+        deployment.runtime_measurements.snp_launch_measurement = Some("01".repeat(48));
+        vm["os_image_hash"] = "66".repeat(32).into();
+        assert_eq!(check(&deployment, &vm, None), Err("os_image"));
+        vm["os_image_hash"] = "55".repeat(32).into();
+        let mut invalid = vm.clone();
+        invalid["vcpu_type"] = "EPYC-v4".into();
+        invalid["guest_features"] = 1.into();
+        invalid
+            .as_object_mut()
+            .unwrap()
+            .remove("sev_snp_measurement");
+        assert_eq!(check(&deployment, &invalid, None), Err("shape"));
+        for input in [
+            "{",
+            r#"{"guest_features":1}"#,
+            r#"{"vcpu_type":"EPYC-v4"}"#,
+            r#"{"vcpu_type":"EPYC-v4","guest_features":true}"#,
+            r#"{"vcpu_type":"EPYC-v4","guest_features":2}"#,
+            r#"{"vcpu_type":"EPYC-v3","guest_features":1}"#,
+        ] {
+            invalid["sev_snp_measurement"] = input.into();
+            assert_eq!(check(&deployment, &invalid, None), Err("shape"), "{input}");
+        }
+        decision.now = "2025-01-14T23:59:59Z".parse().unwrap();
+        assert!(matches!(
+            catalog.check(
+                &mut decision,
+                "inference",
+                None,
+                &deployment,
+                Some(&vm.to_string())
+            ),
+            Err(VerificationError::GoldenMeasurements { reason: "shape" })
+        ));
+    }
+
+    #[test]
+    fn compose_url_uses_the_signed_github_repository() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!(
+            "../../test-fixtures/golden-compose-repos.json"
+        ))
+        .unwrap();
+        let mut file = local_compose_entry();
+        file.commit = "a".repeat(40);
+        file.path = "prod/test.yaml".into();
+        for case in cases {
+            file.repo = case["repo"].as_str().unwrap().into();
+            match case["slug"].as_str() {
+                Some(slug) => assert_eq!(
+                    file.download_url().unwrap(),
+                    format!(
+                        "https://raw.githubusercontent.com/{slug}/{}/prod/test.yaml",
+                        file.commit
+                    )
+                ),
+                None => assert!(
+                    matches!(
+                        file.download_url(),
+                        Err(VerificationError::GoldenMeasurements {
+                            reason: "compose_file"
+                        })
+                    ),
+                    "{case}"
+                ),
+            }
         }
     }
 
-    impl DefaultGoldenMeasurementsVerifier {
-        pub(crate) async fn queue_catalog(
-            &self,
-            catalog: GoldenCatalog,
-        ) -> Shared<CatalogDownload> {
-            let download = std::future::ready(Ok(catalog)).boxed().shared();
-            self.state.lock().await.pending = download.downgrade();
-            download
+    #[test]
+    fn catalog_compose_comments_and_image_names() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../test-fixtures/golden-compose.json")).unwrap();
+        let catalog = GoldenMeasurementsCatalog::fixture();
+        let reference = format!("library/demo@sha256:{}", "ab".repeat(32));
+        let check = |text: &str| {
+            visit_images(text, false, |name, digest| {
+                catalog.check_image(&mut Decision::new(), name, digest)
+            })
+        };
+        check(&format!("docker.io/{reference}")).unwrap();
+        assert!(matches!(
+            check(&reference),
+            Err(VerificationError::GoldenMeasurements { reason: "image" })
+        ));
+        for case in cases {
+            let text = format!("{}# {reference}", case["prefix"].as_str().unwrap());
+            assert_eq!(
+                !COMMENT.replace_all(&text, " ").contains(&reference),
+                case["comment"],
+                "{case}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn cached_compose_images_follow_current_catalog_and_revocations() {
+        let raw = format!("image: demo@sha256:{}", "cd".repeat(32)).into_bytes();
+        let hash = hex::encode(Sha256::digest(&raw));
+        let file = local_compose_entry();
+        let cache = DefaultGoldenMeasurementsVerifier::from_catalog(
+            GoldenMeasurementsCatalog::fixture_with_files(vec![raw]),
+        );
+        let catalog = GoldenMeasurementsCatalog::fixture();
+        let until = "2025-02-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let mut decision = Decision {
+            now: until - Duration::from_secs(1),
+            revoked: None,
+        };
+        cache
+            .check_compose(&catalog, &mut decision, &hash, &file)
+            .await
+            .unwrap();
+        let mut changed = GoldenMeasurementsCatalog::fixture();
+        Arc::get_mut(&mut changed.snapshot).unwrap().images.clear();
+        assert!(cache
+            .check_compose(&changed, &mut decision, &hash, &file)
+            .await
+            .is_err());
+        decision.now = until;
+        assert!(cache
+            .check_compose(&catalog, &mut decision, &hash, &file)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn fixed_catalog_finds_compose_bytes_by_digest_without_downloading() {
+        let first = b"services: {}\n";
+        let second = b"services: {app: {}}\n";
+        let catalog = GoldenMeasurementsCatalog::fixture_with_files(vec![
+            second.to_vec(),
+            vec![0xff],
+            first.to_vec(),
+            second.to_vec(),
+        ]);
+        let file = local_compose_entry();
+        for catalog in [catalog.clone(), catalog] {
+            let cache = DefaultGoldenMeasurementsVerifier::from_catalog(catalog);
+            for bytes in [first.as_slice(), second.as_slice()] {
+                let hash = hex::encode(Sha256::digest(bytes));
+                assert!(cache.compose(&hash, &file).await.unwrap().is_empty());
+            }
+            let missing = hex::encode(Sha256::digest(b"services: {}"));
+            assert!(matches!(
+                cache.compose(&missing, &file).await,
+                Err(VerificationError::GoldenMeasurements {
+                    reason: "missing_compose_file"
+                })
+            ));
         }
     }
 }

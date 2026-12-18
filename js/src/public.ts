@@ -8,7 +8,7 @@ export {
 } from './core/cloud-api';
 export {
   createDefaultGoldenMeasurementsVerifier,
-  GoldenCatalog,
+  GoldenMeasurementsCatalog,
   verifyGoldenMeasurements,
 } from './core/golden';
 export type {

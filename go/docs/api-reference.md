@@ -165,8 +165,8 @@ and signed bytes yourself. Use the same signing algorithm for evidence and signa
 5. Use `VerifyModelResponse` or `VerifyGatewayResponse` with the request bytes, response bytes, signature, and corresponding verified attestation. Each returns an error if verification fails. For E2EE, supply the encrypted wire bytes.
 
 The last argument to `VerifyGoldenMeasurements` selects the verifier. Pass `nil` for
-the latest signed catalog or a `*nearai.GoldenCatalog` from
-`nearai.NewGoldenCatalog(document, bundle, files)` for offline verification.
+the latest signed catalog or a `*nearai.GoldenMeasurementsCatalog` from
+`nearai.NewGoldenMeasurementsCatalog(document, bundle, files)` for offline verification.
 To reuse the cache, create a verifier once with `nearai.CreateDefaultGoldenMeasurementsVerifier()`.
 Its optional `nearai.GoldenMeasurementsOptions` accepts `URL`, `CertificateIdentity`
 and `CatalogTTL` for online checks, or `Catalog` for offline checks.

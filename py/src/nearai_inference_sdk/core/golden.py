@@ -69,7 +69,7 @@ class _Decision:
             raise _error(self.first[1])
 
 
-class GoldenCatalog:
+class GoldenMeasurementsCatalog:
     """Verify the original release bytes once, then reuse the snapshot across policies."""
 
     def __init__(
@@ -327,7 +327,10 @@ async def _latest(document_url: str, bundle_url: str, certificate_identity: str)
         )
     raw, bundle = await asyncio.gather(_download(document_url), _download(bundle_url))
     return await asyncio.to_thread(
-        GoldenCatalog, raw, bundle, certificate_identity=certificate_identity
+        GoldenMeasurementsCatalog,
+        raw,
+        bundle,
+        certificate_identity=certificate_identity,
     )
 
 
@@ -401,12 +404,12 @@ def create_default_golden_measurements_verifier(
     url: str | None = None,
     certificate_identity: str | None = None,
     catalog_cache_time_to_live_ms: float | None = None,
-    catalog: GoldenCatalog | None = None,
+    catalog: GoldenMeasurementsCatalog | None = None,
 ) -> GoldenMeasurementsVerifier:
     """Create a reusable verifier for an online release or a fixed local catalog."""
     if catalog is not None:
-        if not isinstance(catalog, GoldenCatalog):
-            raise TypeError('Expected a GoldenCatalog')
+        if not isinstance(catalog, GoldenMeasurementsCatalog):
+            raise TypeError('Expected a GoldenMeasurementsCatalog')
         if any(
             value is not None
             for value in (url, certificate_identity, catalog_cache_time_to_live_ms)
@@ -425,7 +428,7 @@ def create_default_golden_measurements_verifier(
 async def verify_golden_measurements(
     gateway: VerifiedGatewayAttestation,
     models: Sequence[VerifiedModelAttestation],
-    catalog: GoldenCatalog | None = None,
+    catalog: GoldenMeasurementsCatalog | None = None,
     *,
     verifier: GoldenMeasurementsVerifier | None = None,
 ) -> GoldenMeasurementsResult:
@@ -464,7 +467,7 @@ class _DefaultGoldenMeasurementsVerifier:
     def __init__(
         self,
         *,
-        catalog: GoldenCatalog | None,
+        catalog: GoldenMeasurementsCatalog | None,
         url: str | None,
         certificate_identity: str | None,
         catalog_cache_time_to_live_ms: float | None,
@@ -521,7 +524,7 @@ class _DefaultGoldenMeasurementsVerifier:
             raise
 
     async def _match(
-        self, gateway, models, catalog: GoldenCatalog
+        self, gateway, models, catalog: GoldenMeasurementsCatalog
     ) -> GoldenMeasurementsResult:
         data = catalog._snapshot
         decision = _Decision(datetime.now(UTC))

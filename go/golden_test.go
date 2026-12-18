@@ -31,18 +31,79 @@ func requireGoldenReason(t *testing.T, err error, reason string) {
 	}
 }
 
+func testGoldenVerifier(t *testing.T, options ...GoldenMeasurementsOptions) *goldenVerifier {
+	t.Helper()
+	v, err := CreateDefaultGoldenMeasurementsVerifier(options...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.(*goldenVerifier)
+}
+
+func goldenBootMeasurements() TDXBootMeasurements {
+	return TDXBootMeasurements{
+		MRTD:  bytes.Repeat([]byte{1}, 48),
+		RTMR0: bytes.Repeat([]byte{2}, 48),
+		RTMR1: bytes.Repeat([]byte{3}, 48),
+		RTMR2: bytes.Repeat([]byte{4}, 48),
+	}
+}
+
+func goldenGateway(t *testing.T, digest string) *fakeCloud {
+	t.Helper()
+	return goldenDeployment(t, digest, "22", "66")
+}
+
+func goldenDeployment(t *testing.T, digest, appID, osHash string) *fakeCloud {
+	t.Helper()
+	f := newFakeCloud(t)
+	f.a.AppCompose = `{"docker_compose_file":"image: demo@sha256:` + strings.Repeat(digest, 32) + `"}`
+	f.a.VMConfig = `{"cpu_count":4,"memory_size":8589934592,"qemu_version":"9","num_gpus":1}`
+	compose := sha256.Sum256([]byte(f.a.AppCompose))
+	copy(f.q.MRConfigID[1:], compose[:])
+	f.q.BootMeasurements = goldenBootMeasurements()
+	var events []map[string]any
+	replay := make([]byte, 48)
+	for _, e := range []struct{ name, value string }{
+		{"app-id", strings.Repeat(appID, 20)}, {"mr-kms", strings.Repeat("33", 32)}, {"os-image-hash", strings.Repeat(osHash, 32)},
+	} {
+		payload, _ := hex.DecodeString(e.value)
+		data := append([]byte{1, 0, 0, 8}, []byte(":"+e.name+":")...)
+		digest := sha512.Sum384(append(data, payload...))
+		next := sha512.Sum384(append(replay, digest[:]...))
+		replay = next[:]
+		events = append(events, map[string]any{"imr": 3, "event_type": 0x08000001, "event": e.name, "event_payload": e.value, "digest": hex.EncodeToString(digest[:])})
+	}
+	f.q.RTMR3 = replay
+	f.a.EventLog, _ = json.Marshal(events)
+	return f
+}
+
+func blockGoldenDownloads(t *testing.T) {
+	t.Helper()
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	http.DefaultTransport = gpuTestTransport(func(*http.Request) (*http.Response, error) {
+		t.Error("unexpected Golden download")
+		return nil, errors.New("unexpected request")
+	})
+}
+
+func TestGoldenInvalidSignatureBeforeSchemaVersion(t *testing.T) {
+	_, err := NewGoldenMeasurementsCatalog([]byte(`{"schema_version":2}`), []byte("{}"), nil)
+	requireGoldenReason(t, err, "signature")
+}
+
 func TestGoldenSchemaVersion(t *testing.T) {
 	newer := []byte(`{"schema_version":2,"published_at":{}}`)
-	_, err := NewGoldenCatalog(newer, []byte("{}"), nil)
-	requireGoldenReason(t, err, "signature")
-	_, err = goldenCatalogFromVerified(newer, nil, goldenSigner)
+	_, err := goldenMeasurementsCatalogFromVerified(newer, nil, goldenSigner)
 	requireGoldenReason(t, err, "unsupported_schema_version")
 	details := err.(*Error).Details
 	if details["actual"] != 2 || !reflect.DeepEqual(details["supported"], []int{1}) {
 		t.Fatalf("unexpected schema details: %v", details)
 	}
 	for _, doc := range []string{`{}`, `{"schema_version":"2"}`, `{"schema_version":0}`, `{"schema_version":1}`} {
-		_, err = goldenCatalogFromVerified([]byte(doc), nil, goldenSigner)
+		_, err = goldenMeasurementsCatalogFromVerified([]byte(doc), nil, goldenSigner)
 		requireGoldenReason(t, err, "snapshot")
 	}
 }
@@ -54,10 +115,10 @@ func TestGoldenCertificateIdentity(t *testing.T) {
 	}
 	const other = "https://example.org/publish"
 	doc := bytes.Replace(raw, []byte(goldenSigner), []byte(other), 1)
-	if _, err := goldenCatalogFromVerified(doc, nil, other); err != nil {
+	if _, err := goldenMeasurementsCatalogFromVerified(doc, nil, other); err != nil {
 		t.Fatal(err)
 	}
-	_, err = goldenCatalogFromVerified(doc, nil, goldenSigner)
+	_, err = goldenMeasurementsCatalogFromVerified(doc, nil, goldenSigner)
 	requireGoldenReason(t, err, "snapshot")
 }
 
@@ -79,23 +140,14 @@ func TestGoldenURLModes(t *testing.T) {
 		{URL: "catalog.json"}, {URL: "https:///catalog.json"}, {URL: "https://:443/catalog.json"},
 		{URL: "file:///catalog.json"}, {URL: "ftp://example.org/catalog.json"},
 		{URL: "https://user@example.org/catalog.json"},
-		{URL: endpoint, Catalog: &GoldenCatalog{}},
-		{CertificateIdentity: "https://example.org/publish", Catalog: &GoldenCatalog{}},
+		{URL: endpoint, Catalog: &GoldenMeasurementsCatalog{}},
+		{CertificateIdentity: "https://example.org/publish", Catalog: &GoldenMeasurementsCatalog{}},
 		{CatalogTTL: new(-time.Second)},
-		{CatalogTTL: new(time.Duration), Catalog: &GoldenCatalog{}},
+		{CatalogTTL: new(time.Duration), Catalog: &GoldenMeasurementsCatalog{}},
 	} {
 		_, err := CreateDefaultGoldenMeasurementsVerifier(config)
 		requireCode(t, err, "api.invalid_input")
 	}
-}
-
-func testGoldenVerifier(t *testing.T, options ...GoldenMeasurementsOptions) *goldenVerifier {
-	t.Helper()
-	v, err := CreateDefaultGoldenMeasurementsVerifier(options...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return v.(*goldenVerifier)
 }
 
 func TestGoldenCustomURL(t *testing.T) {
@@ -120,7 +172,7 @@ func TestGoldenCustomURL(t *testing.T) {
 	client, _ := fakeClient(t, goldenGateway(t, "ab"), func(o *InferenceOptions) {
 		o.GoldenMeasurements = v
 	})
-	v.current = &GoldenCatalog{}
+	v.current = &GoldenMeasurementsCatalog{}
 	v.expires = time.Now().Add(time.Hour)
 	_, cached, err := v.get(t.Context(), client.ctx, false)
 	if err != nil || !cached {
@@ -128,109 +180,6 @@ func TestGoldenCustomURL(t *testing.T) {
 	}
 	_, err = client.VerifyWithOptions(t.Context(), "canonical/model", VerifyOptions{ForceRefresh: true})
 	requireGoldenReason(t, err, "signature")
-}
-
-func TestGoldenComposeURL(t *testing.T) {
-	raw, err := os.ReadFile("../test-fixtures/golden-compose-repos.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cases []struct{ Repo, Slug string }
-	if err := json.Unmarshal(raw, &cases); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range cases {
-		entry := goldenFile{Repo: tc.Repo, Commit: strings.Repeat("a", 40), Path: "prod/test.yaml"}
-		got, err := entry.downloadURL()
-		if tc.Slug == "" {
-			requireGoldenReason(t, err, "compose_file")
-			continue
-		}
-		want := "https://raw.githubusercontent.com/" + tc.Slug + "/" + entry.Commit + "/prod/test.yaml"
-		if err != nil || got != want {
-			t.Fatalf("%s: got %q, %v, want %q", tc.Repo, got, err, want)
-		}
-	}
-}
-
-func TestGoldenComposeComments(t *testing.T) {
-	data, err := os.ReadFile("../test-fixtures/golden-compose.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cases []struct {
-		Name, Prefix string
-		Comment      bool
-	}
-	if err := json.Unmarshal(data, &cases); err != nil {
-		t.Fatal(err)
-	}
-	ref := "library/demo@sha256:" + strings.Repeat("ab", 32)
-	for _, tc := range cases {
-		images := make(goldenImages)
-		if !images.add(tc.Prefix+"# "+ref, true) || (len(images) == 0) != tc.Comment {
-			t.Fatalf("%s: unexpected images %v", tc.Name, images)
-		}
-	}
-}
-
-func TestGoldenFixedComposeFiles(t *testing.T) {
-	digest := "sha256:" + strings.Repeat("ab", 32)
-	first := []byte("image: first@" + digest)
-	second := []byte("image: second@" + digest)
-	firstHash, secondHash := sha256.Sum256(first), sha256.Sum256(second)
-	firstKey, secondKey := hex.EncodeToString(firstHash[:]), hex.EncodeToString(secondHash[:])
-	catalog := newGoldenCatalog(goldenSnapshot{}, nil, [][]byte{second, []byte("unused"), first, second})
-	clear(first)
-	clear(second)
-	for range 2 {
-		cache := testGoldenVerifier(t, GoldenMeasurementsOptions{Catalog: catalog})
-		for _, tc := range []struct{ hash, name string }{
-			{firstKey, "first"}, {secondKey, "second"},
-		} {
-			got, err := cache.compose(t.Context(), t.Context(), tc.hash, goldenFile{})
-			if _, ok := got[goldenImage{tc.name, digest}]; err != nil || !ok || len(got) != 1 {
-				t.Fatalf("expected %s, got %v, %v", tc.name, got, err)
-			}
-		}
-		_, err := cache.compose(t.Context(), t.Context(), strings.Repeat("00", 32), goldenFile{})
-		requireGoldenReason(t, err, "missing_compose_file")
-	}
-}
-
-func TestGoldenCachedComposeRechecksImagePolicy(t *testing.T) {
-	digest := "sha256:" + strings.Repeat("ab", 32)
-	file := []byte("image: demo@" + digest)
-	sum := sha256.Sum256(file)
-	hash := hex.EncodeToString(sum[:])
-	end := time.Now()
-	catalog := newGoldenCatalog(goldenSnapshot{Images: map[string]map[string]goldenWindow{
-		"demo": {digest: {From: end.Add(-time.Hour), Revoked: &end}},
-	}}, nil, [][]byte{file})
-	verifier := testGoldenVerifier(t, GoldenMeasurementsOptions{Catalog: catalog})
-	check := func(now time.Time) error {
-		images, err := verifier.compose(t.Context(), t.Context(), hash, goldenFile{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return catalog.checkImages(images, &goldenDecision{now: now})
-	}
-	before := end.Add(-time.Second)
-	if err := check(before); err != nil {
-		t.Fatal(err)
-	}
-	requireGoldenReason(t, check(end), "image")
-	delete(catalog.snapshot.Images, "demo")
-	requireGoldenReason(t, check(before), "image")
-}
-
-func goldenBootMeasurements() TDXBootMeasurements {
-	return TDXBootMeasurements{
-		MRTD:  bytes.Repeat([]byte{1}, 48),
-		RTMR0: bytes.Repeat([]byte{2}, 48),
-		RTMR1: bytes.Repeat([]byte{3}, 48),
-		RTMR2: bytes.Repeat([]byte{4}, 48),
-	}
 }
 
 func TestAttestationBootMeasurements(t *testing.T) {
@@ -256,7 +205,7 @@ func TestGoldenBoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var golden GoldenCatalog
+	var golden GoldenMeasurementsCatalog
 	if err = json.Unmarshal(data, &golden.snapshot); err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +242,7 @@ func TestGoldenSNPBoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	catalog, err := goldenCatalogFromVerified(raw, nil, goldenSigner)
+	catalog, err := goldenMeasurementsCatalogFromVerified(raw, nil, goldenSigner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,354 +318,98 @@ func TestGoldenSNPBoot(t *testing.T) {
 	}
 }
 
-func TestGoldenMismatchBlocksChat(t *testing.T) {
-	data, err := os.ReadFile("../test-fixtures/golden-boot.json")
+func TestGoldenComposeURL(t *testing.T) {
+	raw, err := os.ReadFile("../test-fixtures/golden-compose-repos.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var s goldenSnapshot
-	if err := json.Unmarshal(data, &s); err != nil {
+	var cases []struct{ Repo, Slug string }
+	if err := json.Unmarshal(raw, &cases); err != nil {
 		t.Fatal(err)
 	}
-	g := &GoldenCatalog{snapshot: s}
-	f := goldenGateway(t, "cd")
-	c, _ := fakeClient(t, f, func(o *InferenceOptions) {
-		o.GoldenMeasurements = g
-	})
-	_, err = c.Verify(t.Context(), "canonical/model")
-	requireGoldenReason(t, err, "image")
-	_, err = c.Chat.Completions.New(t.Context(), typedChatRequest())
-	requireGoldenReason(t, err, "image")
-	if f.attestations.Load() != 2 || f.chats.Load() != 0 {
-		t.Fatalf("revoked image: %v, %d attestations, %d chats", err, f.attestations.Load(), f.chats.Load())
-	}
-}
-
-func goldenGateway(t *testing.T, digest string) *fakeCloud {
-	t.Helper()
-	return goldenDeployment(t, digest, "22", "66")
-}
-
-func goldenDeployment(t *testing.T, digest, appID, osHash string) *fakeCloud {
-	t.Helper()
-	f := newFakeCloud(t)
-	f.a.AppCompose = `{"docker_compose_file":"image: demo@sha256:` + strings.Repeat(digest, 32) + `"}`
-	f.a.VMConfig = `{"cpu_count":4,"memory_size":8589934592,"qemu_version":"9","num_gpus":1}`
-	compose := sha256.Sum256([]byte(f.a.AppCompose))
-	copy(f.q.MRConfigID[1:], compose[:])
-	f.q.BootMeasurements = goldenBootMeasurements()
-	var events []map[string]any
-	replay := make([]byte, 48)
-	for _, e := range []struct{ name, value string }{
-		{"app-id", strings.Repeat(appID, 20)}, {"mr-kms", strings.Repeat("33", 32)}, {"os-image-hash", strings.Repeat(osHash, 32)},
-	} {
-		payload, _ := hex.DecodeString(e.value)
-		data := append([]byte{1, 0, 0, 8}, []byte(":"+e.name+":")...)
-		digest := sha512.Sum384(append(data, payload...))
-		next := sha512.Sum384(append(replay, digest[:]...))
-		replay = next[:]
-		events = append(events, map[string]any{"imr": 3, "event_type": 0x08000001, "event": e.name, "event_payload": e.value, "digest": hex.EncodeToString(digest[:])})
-	}
-	f.q.RTMR3 = replay
-	f.a.EventLog, _ = json.Marshal(events)
-	return f
-}
-
-func TestVerifyGoldenMeasurementsOnline(t *testing.T) {
-	old := http.DefaultTransport
-	defer func() { http.DefaultTransport = old }()
-	var requests []string
-	const release = "https://github.com/nearai/golden-measurements/releases"
-	http.DefaultTransport = gpuTestTransport(func(req *http.Request) (*http.Response, error) {
-		requests = append(requests, req.Method+" "+req.URL.String())
-		res := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}"))}
-		if req.Method == http.MethodHead {
-			res.StatusCode = http.StatusFound
-			res.Header = http.Header{"Location": {release + "/tag/prod-2025-01-01"}}
+	for _, tc := range cases {
+		entry := goldenFile{Repo: tc.Repo, Commit: strings.Repeat("a", 40), Path: "prod/test.yaml"}
+		got, err := entry.downloadURL()
+		if tc.Slug == "" {
+			requireGoldenReason(t, err, "compose_file")
+			continue
 		}
-		return res, nil
-	})
-	_, err := VerifyGoldenMeasurements(t.Context(), VerifiedAttestation{}, nil, nil)
-	requireGoldenReason(t, err, "signature")
-	const document = release + "/download/prod-2025-01-01/golden-measurements.json"
-	want := []string{"HEAD " + release + "/latest", "GET " + document, "GET " + document + ".sigstore.json"}
-	if !reflect.DeepEqual(requests, want) {
-		t.Fatalf("got %v, want %v", requests, want)
+		want := "https://raw.githubusercontent.com/" + tc.Slug + "/" + entry.Commit + "/prod/test.yaml"
+		if err != nil || got != want {
+			t.Fatalf("%s: got %q, %v, want %q", tc.Repo, got, err, want)
+		}
 	}
 }
 
-func blockGoldenDownloads(t *testing.T) {
-	t.Helper()
-	old := http.DefaultTransport
-	t.Cleanup(func() { http.DefaultTransport = old })
-	http.DefaultTransport = gpuTestTransport(func(*http.Request) (*http.Response, error) {
-		t.Error("unexpected Golden download")
-		return nil, errors.New("unexpected request")
-	})
-}
-
-func TestVerifyGoldenMeasurements(t *testing.T) {
-	blockGoldenDownloads(t)
-	raw, err := os.ReadFile("../test-fixtures/golden-boot.json")
+func TestGoldenComposeComments(t *testing.T) {
+	data, err := os.ReadFile("../test-fixtures/golden-compose.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, err := os.ReadFile("../test-fixtures/golden-managed-build.yaml")
-	if err != nil {
+	var cases []struct {
+		Name, Prefix string
+		Comment      bool
+	}
+	if err := json.Unmarshal(data, &cases); err != nil {
 		t.Fatal(err)
 	}
-	catalog, err := goldenCatalogFromVerified(raw, [][]byte{file}, goldenSigner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	g := goldenGateway(t, "ab")
-	gateway, err := VerifyGatewayAttestation(t.Context(), g.a, ClientBinding{Nonce: g.a.Nonce}, VerificationOptions{CPU: CPUVerifiers{Intel: fixedQuote(g.q)}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := goldenDeployment(t, "ab", "11", "55")
-	model, err := VerifyModelAttestation(t.Context(), m.a, ClientBinding{Nonce: m.a.Nonce}, VerificationOptions{CPU: CPUVerifiers{Intel: fixedQuote(m.q)}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	only, err := VerifyGoldenMeasurements(t.Context(), gateway, nil, catalog)
-	if err != nil || only.Gateway.Boot != "verified" || len(only.Models) != 0 {
-		t.Fatalf("Gateway only: %+v, %v", only, err)
-	}
-	_, err = VerifyGoldenMeasurements(t.Context(), model, nil, catalog)
-	requireGoldenReason(t, err, "keys")
-	_, err = VerifyGoldenMeasurements(t.Context(), gateway, []VerifiedAttestation{model, gateway}, catalog)
-	requireGoldenReason(t, err, "keys")
-
-	t.Run("reusable verifier", func(t *testing.T) {
-		verify, err := CreateDefaultGoldenMeasurementsVerifier(GoldenMeasurementsOptions{Catalog: catalog})
-		if err != nil {
-			t.Fatal(err)
+	ref := "library/demo@sha256:" + strings.Repeat("ab", 32)
+	for _, tc := range cases {
+		images := make(goldenImages)
+		if !images.add(tc.Prefix+"# "+ref, true) || (len(images) == 0) != tc.Comment {
+			t.Fatalf("%s: unexpected images %v", tc.Name, images)
 		}
-		for range 2 {
-			result, err := VerifyGoldenMeasurements(t.Context(), gateway, []VerifiedAttestation{model}, verify)
-			if err != nil || result.Digest != catalog.Digest() || len(result.Models) != 1 {
-				t.Fatalf("fixed verifier: %+v, %v", result, err)
-			}
-		}
-	})
-
-	t.Run("recheck at revocation with the same catalog and reports", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			fixture := goldenGateway(t, "cd")
-			report, err := VerifyGatewayAttestation(t.Context(), fixture.a, ClientBinding{Nonce: fixture.a.Nonce}, VerificationOptions{CPU: CPUVerifiers{Intel: fixedQuote(fixture.q)}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			v := testGoldenVerifier(t, GoldenMeasurementsOptions{Catalog: catalog})
-			end := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
-			time.Sleep(time.Until(end) - time.Second)
-			if _, err := VerifyGoldenMeasurements(t.Context(), report, nil, v); err != nil {
-				t.Fatal(err)
-			}
-			time.Sleep(time.Second)
-			_, err = VerifyGoldenMeasurements(t.Context(), report, nil, v)
-			requireGoldenReason(t, err, "image")
-		})
-	})
-
-	t.Run("refresh cached mismatch once", func(t *testing.T) {
-		v := testGoldenVerifier(t)
-		v.current, v.expires = &GoldenCatalog{}, time.Now().Add(time.Hour)
-		loads := 0
-		v.load = func(context.Context) (*GoldenCatalog, error) { loads++; return catalog, nil }
-		for range 2 {
-			if _, err := VerifyGoldenMeasurements(t.Context(), gateway, []VerifiedAttestation{model}, v); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if loads != 1 {
-			t.Fatalf("expected one catalog refresh, got %d", loads)
-		}
-	})
-
-	t.Run("Compose Manager", func(t *testing.T) {
-		sum := sha256.Sum256(file)
-		hash := hex.EncodeToString(sum[:])
-		catalog.snapshot.Files[hash] = goldenFile{
-			goldenWindow: goldenWindow{From: catalog.snapshot.Published},
-			Repo:         "https://github.com/example/repo", Commit: strings.Repeat("a", 40), Path: "app.yaml",
-		}
-		managed := model
-		managed.Deployment.RuntimeMeasurements.InstanceID = strings.Repeat("44", 20)
-		managed.Deployment.ComposeManager = &VerifiedComposeManagerAttestation{
-			RuntimeMeasurements: managed.Deployment.RuntimeMeasurements,
-			Actions: []ComposeManagerAction{
-				{"action": "compose_up", "timestamp": "2025-02-01T00:00:00Z", "file": "app.yaml", "file_sha256": hash},
-			},
-		}
-		models := []VerifiedAttestation{model, managed}
-		result, err := VerifyGoldenMeasurements(t.Context(), gateway, models, catalog)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if result.Digest != catalog.Digest() || result.Gateway.MRKMS != "verified" || len(result.Models) != 2 ||
-			result.Models[0].Boot != "verified" || result.Models[1].ComposeManager != "verified" ||
-			!reflect.DeepEqual(result.Models[1].ComposeFiles, []string{hash}) {
-			t.Fatalf("unexpected Golden result: %+v", result)
-		}
-		missing := newGoldenCatalog(catalog.snapshot, raw, nil)
-		_, err = VerifyGoldenMeasurements(t.Context(), gateway, models, missing)
-		requireGoldenReason(t, err, "missing_compose_file")
-
-		mixed, err := os.ReadFile("../test-fixtures/golden-mixed-images.yaml")
-		if err != nil {
-			t.Fatal(err)
-		}
-		sum = sha256.Sum256(mixed)
-		digest := hex.EncodeToString(sum[:])
-		catalog.snapshot.Files[digest] = catalog.snapshot.Files[hash]
-		managed.Deployment.ComposeManager.Actions[0]["file_sha256"] = digest
-		_, err = VerifyGoldenMeasurements(t.Context(), gateway, models, newGoldenCatalog(catalog.snapshot, raw, [][]byte{mixed}))
-		requireGoldenReason(t, err, "image")
-	})
-}
-
-func TestGoldenCustomVerifier(t *testing.T) {
-	blockGoldenDownloads(t)
-	gateway := VerifiedAttestation{InstanceID: "gateway"}
-	models := []VerifiedAttestation{{InstanceID: "one"}, {InstanceID: "two"}}
-	for _, missing := range []GoldenMeasurementsVerifier{(*GoldenCatalog)(nil), GoldenMeasurementsVerifierFunc(nil)} {
-		_, err := VerifyGoldenMeasurements(t.Context(), gateway, models, missing)
-		requireCode(t, err, "api.invalid_input")
-	}
-	want := &GoldenMeasurementsResult{Digest: "custom"}
-	var rejection error
-	verify := GoldenMeasurementsVerifierFunc(func(ctx context.Context, g VerifiedAttestation, m []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
-		if ctx != t.Context() || !reflect.DeepEqual(g, gateway) || !reflect.DeepEqual(m, models) {
-			t.Error("custom verifier received different evidence")
-		}
-		return want, rejection
-	})
-	got, err := VerifyGoldenMeasurements(t.Context(), gateway, models, verify)
-	if err != nil || got != want {
-		t.Fatalf("custom result: %+v, %v", got, err)
-	}
-	want = nil
-	_, err = VerifyGoldenMeasurements(t.Context(), gateway, models, verify)
-	requireGoldenReason(t, err, "invalid_result")
-	rejection = errors.New("rejected")
-	_, err = VerifyGoldenMeasurements(t.Context(), gateway, models, verify)
-	if !errors.Is(err, rejection) {
-		t.Fatalf("lost verifier error: %v", err)
 	}
 }
 
-func TestGoldenClientRunsCustomVerifierOnEveryRequestWithCachedAttestation(t *testing.T) {
-	f := goldenGateway(t, "ab")
-	f.tee = true
-	calls := 0
-	verify := func(_ context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
-		calls++
-		if !reflect.DeepEqual(gateway.BootMeasurements, goldenBootMeasurements()) || len(models) != 1 || models[0].SigningPublicKey == "" {
-			t.Fatal("expected unchanged Gateway and model evidence")
-		}
-		gateway.BootMeasurements.MRTD[0] = 0
-		models[0].SigningPublicKey = ""
-		if calls == 1 {
-			return &GoldenMeasurementsResult{Digest: "custom"}, nil
-		}
-		return nil, goldenError("keys")
-	}
-	client, _ := fakeClient(t, f, func(o *InferenceOptions) {
-		o.GoldenMeasurements = GoldenMeasurementsVerifierFunc(verify)
-	})
-	result, err := client.Verify(t.Context(), "canonical/model")
-	if err != nil || result.GoldenMeasurements == nil || result.GoldenMeasurements.Digest != "custom" {
-		t.Fatalf("custom client verification: %+v, %v", result.GoldenMeasurements, err)
-	}
-	before := f.attestations.Load()
+func TestGoldenFixedComposeFiles(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	first := []byte("image: first@" + digest)
+	second := []byte("image: second@" + digest)
+	firstHash, secondHash := sha256.Sum256(first), sha256.Sum256(second)
+	firstKey, secondKey := hex.EncodeToString(firstHash[:]), hex.EncodeToString(secondHash[:])
+	catalog := newGoldenMeasurementsCatalog(goldenSnapshot{}, nil, [][]byte{second, []byte("unused"), first, second})
+	clear(first)
+	clear(second)
 	for range 2 {
-		_, err = client.Chat.Completions.New(t.Context(), typedChatRequest())
-		requireGoldenReason(t, err, "keys")
-	}
-	if calls != 3 || f.attestations.Load() != before || f.chats.Load() != 0 {
-		t.Fatalf("got %d checks, %d new attestations, %d chats", calls, f.attestations.Load()-before, f.chats.Load())
+		cache := testGoldenVerifier(t, GoldenMeasurementsOptions{Catalog: catalog})
+		for _, tc := range []struct{ hash, name string }{
+			{firstKey, "first"}, {secondKey, "second"},
+		} {
+			got, err := cache.compose(t.Context(), t.Context(), tc.hash, goldenFile{})
+			if _, ok := got[goldenImage{tc.name, digest}]; err != nil || !ok || len(got) != 1 {
+				t.Fatalf("expected %s, got %v, %v", tc.name, got, err)
+			}
+		}
+		_, err := cache.compose(t.Context(), t.Context(), strings.Repeat("00", 32), goldenFile{})
+		requireGoldenReason(t, err, "missing_compose_file")
 	}
 }
 
-func TestGoldenRefresh(t *testing.T) {
-	data, err := os.ReadFile("../test-fixtures/golden-refresh.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var steps []struct {
-		Name                   string
-		Force                  bool
-		Attestations, Catalogs int
-	}
-	if err = json.Unmarshal(data, &steps); err != nil {
-		t.Fatal(err)
-	}
-	var calls int
-	ctx := t.Context()
-	raw, err := os.ReadFile("../test-fixtures/golden-boot.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256(raw)
-	catalog := &GoldenCatalog{digest: hex.EncodeToString(sum[:])}
-	if err := json.Unmarshal(raw, &catalog.snapshot); err != nil {
-		t.Fatal(err)
-	}
-	f := goldenGateway(t, "ab")
-	v := testGoldenVerifier(t)
-	client, _ := fakeClient(t, f, func(o *InferenceOptions) { o.GoldenMeasurements = v })
-	v.load = func(context.Context) (*GoldenCatalog, error) { calls++; return catalog, nil }
-	for _, step := range steps {
-		o := VerifyOptions{ForceRefresh: step.Force}
-		result, err := client.VerifyWithOptions(ctx, "canonical/model", o)
+func TestGoldenCachedComposeRechecksImagePolicy(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	file := []byte("image: demo@" + digest)
+	sum := sha256.Sum256(file)
+	hash := hex.EncodeToString(sum[:])
+	end := time.Now()
+	catalog := newGoldenMeasurementsCatalog(goldenSnapshot{Images: map[string]map[string]goldenWindow{
+		"demo": {digest: {From: end.Add(-time.Hour), Revoked: &end}},
+	}}, nil, [][]byte{file})
+	verifier := testGoldenVerifier(t, GoldenMeasurementsOptions{Catalog: catalog})
+	check := func(now time.Time) error {
+		images, err := verifier.compose(t.Context(), t.Context(), hash, goldenFile{})
 		if err != nil {
-			t.Fatalf("%s: %v", step.Name, err)
+			t.Fatal(err)
 		}
-		if result.GoldenMeasurements == nil || result.GoldenMeasurements.Digest != catalog.Digest() {
-			t.Fatalf("%s: wrong Golden digest", step.Name)
-		}
-		if result.GoldenMeasurements.Gateway.MRKMS != "verified" {
-			t.Fatalf("%s: missing TDX KMS check", step.Name)
-		}
-		standalone, err := VerifyGoldenMeasurements(ctx, *result.Gateway, result.Models, v)
-		if err != nil || !reflect.DeepEqual(standalone, result.GoldenMeasurements) {
-			t.Fatalf("%s: standalone and client checks differ: %v", step.Name, err)
-		}
-		if calls != step.Catalogs || int(f.attestations.Load()) != step.Attestations {
-			t.Fatalf("%s: %d catalogs, %d attestations", step.Name, calls, f.attestations.Load())
-		}
-		// A returned result must not change the next match against the same session.
-		result.Gateway.BootMeasurements.MRTD[0] ^= 1
+		return catalog.checkImages(images, &goldenDecision{now: now})
 	}
-	fixed, _ := fakeClient(t, f, func(o *InferenceOptions) { o.GoldenMeasurements = catalog })
-	if _, err := fixed.Verify(ctx, "canonical/model"); err != nil {
+	before := end.Add(-time.Second)
+	if err := check(before); err != nil {
 		t.Fatal(err)
 	}
-	before := f.attestations.Load()
-	result, err := fixed.VerifyWithOptions(ctx, "canonical/model", VerifyOptions{ForceRefresh: true})
-	if f.attestations.Load() != before+1 {
-		t.Fatal("expected fresh attestation with the fixed catalog")
-	}
-	if err != nil || result.GoldenMeasurements == nil || result.GoldenMeasurements.Digest != catalog.Digest() {
-		t.Fatalf("forced refresh changed the fixed catalog: %v", err)
-	}
-}
-
-func TestGoldenMismatchRefreshesOnlyCachedInputs(t *testing.T) {
-	f := newFakeCloud(t)
-	v := testGoldenVerifier(t)
-	client, _ := fakeClient(t, f, func(o *InferenceOptions) { o.GoldenMeasurements = v })
-	var calls int
-	v.load = func(context.Context) (*GoldenCatalog, error) { calls++; return &GoldenCatalog{}, nil }
-	for i := 1; i <= 2; i++ {
-		_, err := client.Verify(t.Context(), "canonical/model")
-		requireCode(t, err, "policy.golden_measurements")
-		if calls != i || int(f.attestations.Load()) != i {
-			t.Fatalf("attempt %d called catalog %d and gateway %d", i, calls, f.attestations.Load())
-		}
-	}
+	requireGoldenReason(t, check(end), "image")
+	delete(catalog.snapshot.Images, "demo")
+	requireGoldenReason(t, check(before), "image")
 }
 
 func TestGoldenComposeCancellation(t *testing.T) {
@@ -782,4 +475,317 @@ func TestGoldenDecisionExpiresDuringDownload(t *testing.T) {
 		t.Fatal("unexpected rejection before revocation")
 	}
 	requireGoldenReason(t, d.finish(end), "compose_file")
+}
+
+func TestVerifyGoldenMeasurementsOnline(t *testing.T) {
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	var requests []string
+	const release = "https://github.com/nearai/golden-measurements/releases"
+	http.DefaultTransport = gpuTestTransport(func(req *http.Request) (*http.Response, error) {
+		requests = append(requests, req.Method+" "+req.URL.String())
+		res := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}"))}
+		if req.Method == http.MethodHead {
+			res.StatusCode = http.StatusFound
+			res.Header = http.Header{"Location": {release + "/tag/prod-2025-01-01"}}
+		}
+		return res, nil
+	})
+	_, err := VerifyGoldenMeasurements(t.Context(), VerifiedAttestation{}, nil, nil)
+	requireGoldenReason(t, err, "signature")
+	const document = release + "/download/prod-2025-01-01/golden-measurements.json"
+	want := []string{"HEAD " + release + "/latest", "GET " + document, "GET " + document + ".sigstore.json"}
+	if !reflect.DeepEqual(requests, want) {
+		t.Fatalf("got %v, want %v", requests, want)
+	}
+}
+
+func TestVerifyGoldenMeasurements(t *testing.T) {
+	blockGoldenDownloads(t)
+	raw, err := os.ReadFile("../test-fixtures/golden-boot.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.ReadFile("../test-fixtures/golden-managed-build.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := goldenMeasurementsCatalogFromVerified(raw, [][]byte{file}, goldenSigner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := goldenGateway(t, "ab")
+	gateway, err := VerifyGatewayAttestation(t.Context(), g.a, ClientBinding{Nonce: g.a.Nonce}, VerificationOptions{CPU: CPUVerifiers{Intel: fixedQuote(g.q)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := goldenDeployment(t, "ab", "11", "55")
+	model, err := VerifyModelAttestation(t.Context(), m.a, ClientBinding{Nonce: m.a.Nonce}, VerificationOptions{CPU: CPUVerifiers{Intel: fixedQuote(m.q)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	only, err := VerifyGoldenMeasurements(t.Context(), gateway, nil, catalog)
+	if err != nil || only.Gateway.Boot != "verified" || len(only.Models) != 0 {
+		t.Fatalf("Gateway only: %+v, %v", only, err)
+	}
+	_, err = VerifyGoldenMeasurements(t.Context(), model, nil, catalog)
+	requireGoldenReason(t, err, "keys")
+	_, err = VerifyGoldenMeasurements(t.Context(), gateway, []VerifiedAttestation{model, gateway}, catalog)
+	requireGoldenReason(t, err, "keys")
+
+	t.Run("reusable verifier", func(t *testing.T) {
+		verify, err := CreateDefaultGoldenMeasurementsVerifier(GoldenMeasurementsOptions{Catalog: catalog})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			result, err := VerifyGoldenMeasurements(t.Context(), gateway, []VerifiedAttestation{model}, verify)
+			if err != nil || result.Digest != catalog.Digest() || len(result.Models) != 1 {
+				t.Fatalf("fixed verifier: %+v, %v", result, err)
+			}
+		}
+	})
+
+	t.Run("recheck at revocation with the same catalog and reports", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			fixture := goldenGateway(t, "cd")
+			report, err := VerifyGatewayAttestation(t.Context(), fixture.a, ClientBinding{Nonce: fixture.a.Nonce}, VerificationOptions{CPU: CPUVerifiers{Intel: fixedQuote(fixture.q)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := testGoldenVerifier(t, GoldenMeasurementsOptions{Catalog: catalog})
+			end := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
+			time.Sleep(time.Until(end) - time.Second)
+			if _, err := VerifyGoldenMeasurements(t.Context(), report, nil, v); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Second)
+			_, err = VerifyGoldenMeasurements(t.Context(), report, nil, v)
+			requireGoldenReason(t, err, "image")
+		})
+	})
+
+	t.Run("refresh cached mismatch once", func(t *testing.T) {
+		v := testGoldenVerifier(t)
+		v.current, v.expires = &GoldenMeasurementsCatalog{}, time.Now().Add(time.Hour)
+		loads := 0
+		v.load = func(context.Context) (*GoldenMeasurementsCatalog, error) { loads++; return catalog, nil }
+		for range 2 {
+			if _, err := VerifyGoldenMeasurements(t.Context(), gateway, []VerifiedAttestation{model}, v); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if loads != 1 {
+			t.Fatalf("expected one catalog refresh, got %d", loads)
+		}
+	})
+
+	t.Run("Compose Manager", func(t *testing.T) {
+		sum := sha256.Sum256(file)
+		hash := hex.EncodeToString(sum[:])
+		catalog.snapshot.Files[hash] = goldenFile{
+			goldenWindow: goldenWindow{From: catalog.snapshot.Published},
+			Repo:         "https://github.com/example/repo", Commit: strings.Repeat("a", 40), Path: "app.yaml",
+		}
+		managed := model
+		managed.Deployment.RuntimeMeasurements.InstanceID = strings.Repeat("44", 20)
+		managed.Deployment.ComposeManager = &VerifiedComposeManagerAttestation{
+			RuntimeMeasurements: managed.Deployment.RuntimeMeasurements,
+			Actions: []ComposeManagerAction{
+				{"action": "compose_up", "timestamp": "2025-02-01T00:00:00Z", "file": "app.yaml", "file_sha256": hash},
+			},
+		}
+		models := []VerifiedAttestation{model, managed}
+		result, err := VerifyGoldenMeasurements(t.Context(), gateway, models, catalog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Digest != catalog.Digest() || result.Gateway.MRKMS != "verified" || len(result.Models) != 2 ||
+			result.Models[0].Boot != "verified" || result.Models[1].ComposeManager != "verified" ||
+			!reflect.DeepEqual(result.Models[1].ComposeFiles, []string{hash}) {
+			t.Fatalf("unexpected Golden result: %+v", result)
+		}
+		missing := newGoldenMeasurementsCatalog(catalog.snapshot, raw, nil)
+		_, err = VerifyGoldenMeasurements(t.Context(), gateway, models, missing)
+		requireGoldenReason(t, err, "missing_compose_file")
+
+		mixed, err := os.ReadFile("../test-fixtures/golden-mixed-images.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum = sha256.Sum256(mixed)
+		digest := hex.EncodeToString(sum[:])
+		catalog.snapshot.Files[digest] = catalog.snapshot.Files[hash]
+		managed.Deployment.ComposeManager.Actions[0]["file_sha256"] = digest
+		_, err = VerifyGoldenMeasurements(t.Context(), gateway, models, newGoldenMeasurementsCatalog(catalog.snapshot, raw, [][]byte{mixed}))
+		requireGoldenReason(t, err, "image")
+	})
+}
+
+func TestGoldenCustomVerifier(t *testing.T) {
+	blockGoldenDownloads(t)
+	gateway := VerifiedAttestation{InstanceID: "gateway"}
+	models := []VerifiedAttestation{{InstanceID: "one"}, {InstanceID: "two"}}
+	for _, missing := range []GoldenMeasurementsVerifier{(*GoldenMeasurementsCatalog)(nil), GoldenMeasurementsVerifierFunc(nil)} {
+		_, err := VerifyGoldenMeasurements(t.Context(), gateway, models, missing)
+		requireCode(t, err, "api.invalid_input")
+	}
+	want := &GoldenMeasurementsResult{Digest: "custom"}
+	var rejection error
+	verify := GoldenMeasurementsVerifierFunc(func(ctx context.Context, g VerifiedAttestation, m []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
+		if ctx != t.Context() || !reflect.DeepEqual(g, gateway) || !reflect.DeepEqual(m, models) {
+			t.Error("custom verifier received different evidence")
+		}
+		return want, rejection
+	})
+	got, err := VerifyGoldenMeasurements(t.Context(), gateway, models, verify)
+	if err != nil || got != want {
+		t.Fatalf("custom result: %+v, %v", got, err)
+	}
+	want = nil
+	_, err = VerifyGoldenMeasurements(t.Context(), gateway, models, verify)
+	requireGoldenReason(t, err, "invalid_result")
+	rejection = errors.New("rejected")
+	_, err = VerifyGoldenMeasurements(t.Context(), gateway, models, verify)
+	if !errors.Is(err, rejection) {
+		t.Fatalf("lost verifier error: %v", err)
+	}
+}
+
+func TestGoldenMismatchBlocksChat(t *testing.T) {
+	data, err := os.ReadFile("../test-fixtures/golden-boot.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s goldenSnapshot
+	if err := json.Unmarshal(data, &s); err != nil {
+		t.Fatal(err)
+	}
+	g := &GoldenMeasurementsCatalog{snapshot: s}
+	f := goldenGateway(t, "cd")
+	c, _ := fakeClient(t, f, func(o *InferenceOptions) {
+		o.GoldenMeasurements = g
+	})
+	_, err = c.Verify(t.Context(), "canonical/model")
+	requireGoldenReason(t, err, "image")
+	_, err = c.Chat.Completions.New(t.Context(), typedChatRequest())
+	requireGoldenReason(t, err, "image")
+	if f.attestations.Load() != 2 || f.chats.Load() != 0 {
+		t.Fatalf("revoked image: %v, %d attestations, %d chats", err, f.attestations.Load(), f.chats.Load())
+	}
+}
+
+func TestGoldenClientRunsCustomVerifierOnEveryRequestWithCachedAttestation(t *testing.T) {
+	f := goldenGateway(t, "ab")
+	f.tee = true
+	calls := 0
+	verify := func(_ context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
+		calls++
+		if !reflect.DeepEqual(gateway.BootMeasurements, goldenBootMeasurements()) || len(models) != 1 || models[0].SigningPublicKey == "" {
+			t.Fatal("expected unchanged Gateway and model evidence")
+		}
+		gateway.BootMeasurements.MRTD[0] = 0
+		models[0].SigningPublicKey = ""
+		if calls == 1 {
+			return &GoldenMeasurementsResult{Digest: "custom"}, nil
+		}
+		return nil, goldenError("keys")
+	}
+	client, _ := fakeClient(t, f, func(o *InferenceOptions) {
+		o.GoldenMeasurements = GoldenMeasurementsVerifierFunc(verify)
+	})
+	result, err := client.Verify(t.Context(), "canonical/model")
+	if err != nil || result.GoldenMeasurements == nil || result.GoldenMeasurements.Digest != "custom" {
+		t.Fatalf("custom client verification: %+v, %v", result.GoldenMeasurements, err)
+	}
+	before := f.attestations.Load()
+	for range 2 {
+		_, err = client.Chat.Completions.New(t.Context(), typedChatRequest())
+		requireGoldenReason(t, err, "keys")
+	}
+	if calls != 3 || f.attestations.Load() != before || f.chats.Load() != 0 {
+		t.Fatalf("got %d checks, %d new attestations, %d chats", calls, f.attestations.Load()-before, f.chats.Load())
+	}
+}
+
+func TestGoldenRefresh(t *testing.T) {
+	data, err := os.ReadFile("../test-fixtures/golden-refresh.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var steps []struct {
+		Name                   string
+		Force                  bool
+		Attestations, Catalogs int
+	}
+	if err = json.Unmarshal(data, &steps); err != nil {
+		t.Fatal(err)
+	}
+	var calls int
+	ctx := t.Context()
+	raw, err := os.ReadFile("../test-fixtures/golden-boot.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	catalog := &GoldenMeasurementsCatalog{digest: hex.EncodeToString(sum[:])}
+	if err := json.Unmarshal(raw, &catalog.snapshot); err != nil {
+		t.Fatal(err)
+	}
+	f := goldenGateway(t, "ab")
+	v := testGoldenVerifier(t)
+	client, _ := fakeClient(t, f, func(o *InferenceOptions) { o.GoldenMeasurements = v })
+	v.load = func(context.Context) (*GoldenMeasurementsCatalog, error) { calls++; return catalog, nil }
+	for _, step := range steps {
+		o := VerifyOptions{ForceRefresh: step.Force}
+		result, err := client.VerifyWithOptions(ctx, "canonical/model", o)
+		if err != nil {
+			t.Fatalf("%s: %v", step.Name, err)
+		}
+		if result.GoldenMeasurements == nil || result.GoldenMeasurements.Digest != catalog.Digest() {
+			t.Fatalf("%s: wrong Golden digest", step.Name)
+		}
+		if result.GoldenMeasurements.Gateway.MRKMS != "verified" {
+			t.Fatalf("%s: missing TDX KMS check", step.Name)
+		}
+		standalone, err := VerifyGoldenMeasurements(ctx, *result.Gateway, result.Models, v)
+		if err != nil || !reflect.DeepEqual(standalone, result.GoldenMeasurements) {
+			t.Fatalf("%s: standalone and client checks differ: %v", step.Name, err)
+		}
+		if calls != step.Catalogs || int(f.attestations.Load()) != step.Attestations {
+			t.Fatalf("%s: %d catalogs, %d attestations", step.Name, calls, f.attestations.Load())
+		}
+		// A returned result must not change the next match against the same session.
+		result.Gateway.BootMeasurements.MRTD[0] ^= 1
+	}
+	fixed, _ := fakeClient(t, f, func(o *InferenceOptions) { o.GoldenMeasurements = catalog })
+	if _, err := fixed.Verify(ctx, "canonical/model"); err != nil {
+		t.Fatal(err)
+	}
+	before := f.attestations.Load()
+	result, err := fixed.VerifyWithOptions(ctx, "canonical/model", VerifyOptions{ForceRefresh: true})
+	if f.attestations.Load() != before+1 {
+		t.Fatal("expected fresh attestation with the fixed catalog")
+	}
+	if err != nil || result.GoldenMeasurements == nil || result.GoldenMeasurements.Digest != catalog.Digest() {
+		t.Fatalf("forced refresh changed the fixed catalog: %v", err)
+	}
+}
+
+func TestGoldenMismatchRefreshesOnlyCachedInputs(t *testing.T) {
+	f := newFakeCloud(t)
+	v := testGoldenVerifier(t)
+	client, _ := fakeClient(t, f, func(o *InferenceOptions) { o.GoldenMeasurements = v })
+	var calls int
+	v.load = func(context.Context) (*GoldenMeasurementsCatalog, error) {
+		calls++
+		return &GoldenMeasurementsCatalog{}, nil
+	}
+	for i := 1; i <= 2; i++ {
+		_, err := client.Verify(t.Context(), "canonical/model")
+		requireCode(t, err, "policy.golden_measurements")
+		if calls != i || int(f.attestations.Load()) != i {
+			t.Fatalf("attempt %d called catalog %d and gateway %d", i, calls, f.attestations.Load())
+		}
+	}
 }

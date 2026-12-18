@@ -29,7 +29,7 @@ from .core.direct_inference_client import (
 )
 from .core.e2ee_request import prepare_e2ee_chat_request, prepare_e2ee_v4_request
 from .core.golden import (
-    GoldenCatalog,
+    GoldenMeasurementsCatalog,
     GoldenMeasurementsVerifier,
     create_default_golden_measurements_verifier,
     verify_golden_measurements,
@@ -218,7 +218,7 @@ __all__ = [
     'GatewayCollateral',
     'GatewayTlsBinding',
     'GatewayVerificationOptions',
-    'GoldenCatalog',
+    'GoldenMeasurementsCatalog',
     'GoldenMeasurementsReport',
     'GoldenMeasurementsResult',
     'GoldenMeasurementsVerifier',
