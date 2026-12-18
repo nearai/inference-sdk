@@ -64,7 +64,7 @@ func main() {
     defer client.Close()
 
     // Exercise the shipped WASM artifact without external collateral or API keys.
-    _, err = nearai.CreateTDXQuoteVerifier("")(context.Background(), "ff")
+    _, err = nearai.CreateIntelCPUVerifier("")(context.Background(), "ff")
     var sdkErr *nearai.Error
     if !errors.As(err, &sdkErr) || sdkErr.Code != "quote.verification_failed" {
         panic(fmt.Sprintf("unexpected malformed-quote result: %v", err))

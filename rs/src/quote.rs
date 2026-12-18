@@ -1,5 +1,5 @@
 use crate::errors::VerificationError;
-use crate::types::{TcbStatus, TdxQuoteVerificationResult, TdxQuoteVerifier};
+use crate::types::{IntelCpuVerifier, TcbStatus, TdxQuoteVerificationResult};
 use crate::util::{decode_hex, sha256};
 use crate::verified_cache::{Download, VerifiedCache};
 use async_trait::async_trait;
@@ -13,17 +13,17 @@ pub const DEFAULT_INTEL_PCCS_URL: &str = "https://api.trustedservices.intel.com"
 
 /// Built-in Intel TDX quote verifier, using Intel's official PCS endpoint by default.
 #[derive(Clone, Debug)]
-pub struct DefaultTdxQuoteVerifier {
+pub struct DefaultIntelCpuVerifier {
     pccs_url: String,
 }
 
-impl Default for DefaultTdxQuoteVerifier {
+impl Default for DefaultIntelCpuVerifier {
     fn default() -> Self {
         Self::new(DEFAULT_INTEL_PCCS_URL)
     }
 }
 
-impl DefaultTdxQuoteVerifier {
+impl DefaultIntelCpuVerifier {
     /// Retrieve collateral from a PCCS-compatible base URL. This changes the
     /// collateral source while retaining Intel's cryptographic trust roots.
     pub fn new(pccs_url: impl Into<String>) -> Self {
@@ -34,7 +34,7 @@ impl DefaultTdxQuoteVerifier {
 }
 
 #[async_trait]
-impl TdxQuoteVerifier for DefaultTdxQuoteVerifier {
+impl IntelCpuVerifier for DefaultIntelCpuVerifier {
     async fn verify(
         &self,
         intel_quote: &str,
@@ -197,7 +197,7 @@ mod tests {
     #[test]
     fn uses_the_official_intel_endpoint_by_default() {
         assert_eq!(
-            DefaultTdxQuoteVerifier::default().pccs_url,
+            DefaultIntelCpuVerifier::default().pccs_url,
             "https://api.trustedservices.intel.com"
         );
     }
@@ -226,7 +226,7 @@ mod tests {
         let quote = hex::encode(quote);
 
         for suffix in ["/proxy", "/proxy/tdx/certification/v4/"] {
-            let verifier = DefaultTdxQuoteVerifier::new(format!("{}{suffix}", server.uri()));
+            let verifier = DefaultIntelCpuVerifier::new(format!("{}{suffix}", server.uri()));
             let error = verifier.verify(&quote).await.unwrap_err();
             assert!(matches!(
                 error,
@@ -238,7 +238,7 @@ mod tests {
     #[tokio::test]
     async fn rejects_invalid_quotes_before_contacting_the_custom_pccs() {
         let server = MockServer::start().await;
-        let verifier = DefaultTdxQuoteVerifier::new(server.uri());
+        let verifier = DefaultIntelCpuVerifier::new(server.uri());
         for (quote, expected) in [("zz", "invalid_encoding"), ("00", "invalid_quote")] {
             let error = verifier.verify(quote).await.unwrap_err();
             assert!(matches!(

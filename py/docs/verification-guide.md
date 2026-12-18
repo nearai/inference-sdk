@@ -631,8 +631,10 @@ deployment and must raise for every deployment the application does not accept.
 The SDK authenticates measured values; the callback decides which values are
 acceptable.
 
-Use `AttestationPolicy` for Gateway TCB requirements. Configure `verifiers.tdx_quote`
-and `verifiers.gpu_evidence` to supply custom quote and GPU verifiers.
+Use `AttestationPolicy` for Gateway TCB requirements. A custom `IntelCpuVerifier`
+receives the encoded TDX quote and returns a `TdxQuoteVerificationResult`.
+A custom `NvidiaGpuVerifier` receives the NVIDIA payload and raises on failure.
+Both callbacks can be synchronous or asynchronous.
 
 ## Configure attestation service URLs
 
@@ -652,31 +654,48 @@ the signing keys expire while waiting for the verdict or lack its key ID, the
 SDK refreshes them once without resubmitting the payload. Caller-supplied
 collateral bypasses these downloads and caches.
 
-To use your own services, create verifier callbacks with custom URLs:
+To use your own services, configure either or both verifiers. Omitted settings
+keep their defaults.
 
 ```python
 from nearai_inference_sdk import (
+    AttestationVerifiers,
+    CpuVerifiers,
+    GpuVerifiers,
     ModelAttestationVerifiers,
-    create_tdx_quote_verifier,
-    create_gpu_evidence_verifier,
+    create_intel_cpu_verifier,
+    create_nvidia_gpu_verifier,
 )
 
-verifiers = ModelAttestationVerifiers(
-    tdx_quote=create_tdx_quote_verifier(
+cpu = CpuVerifiers(
+    intel=create_intel_cpu_verifier(
         pccs_url='https://attestation.example.com/pccs',
     ),
-    gpu_evidence=create_gpu_evidence_verifier(
+)
+gpu = GpuVerifiers(
+    nvidia=create_nvidia_gpu_verifier(
         nras_url='https://attestation.example.com/nras/v3/attest/gpu',
+        jwks_url='https://attestation.example.com/nras/.well-known/jwks.json',
     ),
 )
+verifiers = ModelAttestationVerifiers(cpu=cpu, gpu=gpu)
+gateway_verifiers = AttestationVerifiers(cpu=cpu)
 ```
 
-Pass `verifiers` to `verify_model_attestation`; Gateway verification accepts the
-same quote callback through `AttestationVerifiers(tdx_quote=...)`.
+Pass `verifiers` to `verify_model_attestation`, `verify_direct_model_attestations`,
+or `ModelVerificationOptions`. The Intel callback also verifies any Compose
+Manager quote. Pass `gateway_verifiers` to `verify_gateway_attestation` or
+`GatewayVerificationOptions` as the `verifiers` argument.
 
 DCAP builds the SGX and TDX collateral paths beneath `pccs_url`. `nras_url` is the
-complete GPU evidence POST URL. Signing keys come from NVIDIA; set `jwks_url`
-separately to use another trusted key source.
+complete GPU evidence POST URL. Only set `jwks_url` to a trusted signing key source.
+Omit it to keep using NVIDIA's public keys even when proxying NRAS.
+
+The old `tdx_quote` and `gpu_evidence` verifier fields, `TdxQuoteVerifier` and
+`GpuEvidenceVerifier` types, and `create_tdx_quote_verifier` and
+`create_gpu_evidence_verifier` factories are deprecated. Each configured
+`cpu.intel` or `gpu.nvidia` callback takes precedence over its old field.
+The policy and verified result still use `gpu_evidence`.
 
 ### AMD model reports
 

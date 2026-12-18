@@ -11,9 +11,9 @@ import wasmtime
 from ..types.attestation_model import ModelAttestation
 from ..types.collateral import AmdSnpCollateral, CpuCollateral
 from ..types.verification import (
+    IntelCpuVerifier,
     ModelAttestationPolicy,
     RuntimeMeasurements,
-    TdxQuoteVerifier,
 )
 from ..utils.common import gather_cancel_on_error
 from ..utils.errors import VerificationError, verification_failure
@@ -173,7 +173,7 @@ async def _verify_snp_report(
 async def verify_model_hardware(
     model: ModelAttestation,
     policy: ModelAttestationPolicy | None,
-    verifier: TdxQuoteVerifier | None,
+    verifier: IntelCpuVerifier | None,
     *,
     cpu: CpuCollateral | None = None,
 ):

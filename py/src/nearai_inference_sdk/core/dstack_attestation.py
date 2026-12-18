@@ -12,9 +12,9 @@ from ..types.attestation_common import (
 )
 from ..types.verification import (
     AttestationPolicy,
+    IntelCpuVerifier,
     MeasuredDeployment,
     TdxQuoteVerificationResult,
-    TdxQuoteVerifier,
 )
 from ..utils.common import maybe_await, require_byte_length
 from ..utils.errors import (
@@ -49,7 +49,7 @@ async def verify_dstack_quote(
     reported_quote_data: str | None,
     nonce: str,
     policy: AttestationPolicy | None,
-    tdx_quote_verifier: TdxQuoteVerifier | None,
+    tdx_quote_verifier: IntelCpuVerifier | None,
 ) -> VerifiedDstackQuote:
     verify_reported_nonce(attestation.nonce, nonce)
     signer = attestation.signer
@@ -67,9 +67,9 @@ async def verify_dstack_quote(
 async def verify_tdx_quote(
     intel_quote: str,
     policy: AttestationPolicy | None,
-    tdx_quote_verifier: TdxQuoteVerifier | None,
+    tdx_quote_verifier: IntelCpuVerifier | None,
 ) -> TdxQuoteVerificationResult:
-    verifier: TdxQuoteVerifier = (
+    verifier: IntelCpuVerifier = (
         verify_dcap_quote if tdx_quote_verifier is None else tdx_quote_verifier
     )
     try:

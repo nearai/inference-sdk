@@ -42,23 +42,32 @@ export type TdxQuoteVerificationResult = {
   rtMr3: Uint8Array;
 };
 
-export type TdxQuoteVerifier = (
+export type IntelCpuVerifier = (
   quote: string,
 ) => Awaitable<TdxQuoteVerificationResult>;
 
-export type GpuEvidenceVerifier = (payload: string) => Awaitable<void>;
+export type NvidiaGpuVerifier = (payload: string) => Awaitable<void>;
 
-export type CreateTdxQuoteVerifierParams = {
+export type CreateIntelCpuVerifierParams = {
   /** Collateral base URL. Defaults to the NEAR AI proxy in browsers and Intel in Node.js. */
-  readonly pccsUrl?: string;
+  pccsUrl?: string;
 };
 
-export type CreateGpuEvidenceVerifierParams = {
+export type CreateNvidiaGpuVerifierParams = {
   /** GPU attestation POST URL. Defaults to the NEAR AI proxy in browsers and NVIDIA NRAS in Node.js. */
-  readonly nrasUrl?: string;
+  nrasUrl?: string;
   /** Public-key GET URL. Defaults to NVIDIA's JWKS. Use only a trusted proxy. */
-  readonly jwksUrl?: string;
+  jwksUrl?: string;
 };
+
+/** @deprecated Use IntelCpuVerifier. */
+export type TdxQuoteVerifier = IntelCpuVerifier;
+/** @deprecated Use NvidiaGpuVerifier. */
+export type GpuEvidenceVerifier = NvidiaGpuVerifier;
+/** @deprecated Use CreateIntelCpuVerifierParams. */
+export type CreateTdxQuoteVerifierParams = CreateIntelCpuVerifierParams;
+/** @deprecated Use CreateNvidiaGpuVerifierParams. */
+export type CreateGpuEvidenceVerifierParams = CreateNvidiaGpuVerifierParams;
 
 export type DeploymentVerifier = (
   deployment: MeasuredDeployment,
@@ -72,13 +81,25 @@ export type ModelAttestationPolicy = AttestationPolicy & {
   readonly gpuEvidence?: 'if-present' | 'required';
 };
 
+export type CpuVerifiers = {
+  intel?: IntelCpuVerifier;
+};
+
+export type GpuVerifiers = {
+  nvidia?: NvidiaGpuVerifier;
+};
+
 export type AttestationVerifiers = {
-  readonly tdxQuote?: TdxQuoteVerifier;
+  cpu?: CpuVerifiers;
+  /** @deprecated Use cpu.intel, which takes precedence when set. */
+  readonly tdxQuote?: IntelCpuVerifier;
   readonly deployment?: DeploymentVerifier;
 };
 
 export type ModelAttestationVerifiers = AttestationVerifiers & {
-  readonly gpuEvidence?: GpuEvidenceVerifier;
+  gpu?: GpuVerifiers;
+  /** @deprecated Use gpu.nvidia, which takes precedence when set. */
+  readonly gpuEvidence?: NvidiaGpuVerifier;
 };
 
 /** Values supplied by the client for a model-attestation request. */

@@ -288,8 +288,11 @@ by default. Set `ModelAttestationPolicy { gpu_evidence:
 GpuEvidenceRequirement::Required, ..Default::default() }` when GPU evidence is
 mandatory.
 
-Use `AttestationVerifiers` and `ModelAttestationVerifiers` to configure quote,
-deployment, and GPU verification callbacks.
+Set `cpu.intel` for Intel TDX quotes and `gpu.nvidia` for NVIDIA evidence.
+The model's Intel verifier also checks the Compose Manager quote when present.
+Gateway verification uses its own `cpu.intel` setting. Keep deployment checks
+in `deployment`. When supplying offline collateral, leave both hardware
+verifiers unset. You can still provide a deployment verifier.
 
 ### Configure attestation service URLs
 
@@ -309,30 +312,33 @@ the signing keys expire while waiting for the verdict or lack its key ID, the
 SDK refreshes them once without resubmitting the payload. Caller-supplied
 collateral bypasses these downloads and caches.
 
-To use your own services, construct verifiers with custom URLs:
+Standalone verification borrows the configured verifiers. This example routes
+Intel and NVIDIA requests through trusted proxies.
 
 ```rust,no_run
 use nearai_inference_sdk::{
-    verify_model_attestation, DefaultTdxQuoteVerifier, ModelAttestation,
-    ModelAttestationVerifiers, ModelClientBinding, NrasGpuEvidenceVerifier,
-    VerificationError, VerifiedModelAttestation,
+    verify_model_attestation, CpuVerifiers, DefaultIntelCpuVerifier,
+    DefaultNvidiaGpuVerifier, GpuVerifiers, ModelAttestation,
+    ModelAttestationVerifiers, ModelClientBinding, VerificationError,
+    VerifiedModelAttestation,
 };
 
 async fn verify_with_proxies(
     attestation: &ModelAttestation,
     binding: &ModelClientBinding,
 ) -> Result<VerifiedModelAttestation, VerificationError> {
-    let tdx_quote = DefaultTdxQuoteVerifier::new("https://attestation.example.com/pccs");
-    let gpu_evidence = NrasGpuEvidenceVerifier::new(
+    let intel = DefaultIntelCpuVerifier::new("https://attestation.example.com/pccs");
+    let nvidia = DefaultNvidiaGpuVerifier::new(
         "https://attestation.example.com/nras/v3/attest/gpu",
-    );
+    )
+    .with_jwks_url("https://attestation.example.com/nras/.well-known/jwks.json");
     verify_model_attestation(
         attestation,
         binding,
         None,
         ModelAttestationVerifiers {
-            tdx_quote: Some(&tdx_quote),
-            gpu_evidence: Some(&gpu_evidence),
+            cpu: CpuVerifiers { intel: Some(&intel) },
+            gpu: GpuVerifiers { nvidia: Some(&nvidia) },
             ..Default::default()
         },
     )
@@ -340,13 +346,29 @@ async fn verify_with_proxies(
 }
 ```
 
-Pass the same `tdx_quote` verifier as `AttestationVerifiers { tdx_quote: Some(&tdx_quote),
-..Default::default() }` for Gateway verification. Leave either verifier as
-`None` to use the defaults above.
-
 DCAP builds the SGX and TDX collateral paths beneath the PCCS base URL.
-`NrasGpuEvidenceVerifier` accepts the complete GPU evidence POST URL. Signing
-keys come from NVIDIA; call `with_jwks_url` to use another trusted key source.
+`DefaultNvidiaGpuVerifier` accepts the complete GPU evidence POST URL.
+Only use `with_jwks_url` with a trusted signing key source. Omitting it keeps
+the official NVIDIA key source even with a custom NRAS URL.
+
+Inference clients share verifier instances using `Arc`. Both Gateway and
+Direct clients accept `model_verification`. To share a PCCS proxy across
+Gateway and model verification, configure both independently.
+
+```rust,no_run
+use nearai_inference_sdk::{DefaultIntelCpuVerifier, InferenceClientOptions};
+use std::sync::Arc;
+
+let intel = Arc::new(DefaultIntelCpuVerifier::new("https://attestation.example.com/pccs"));
+let mut options = InferenceClientOptions::default();
+options.gateway_verification.cpu.intel = Some(intel.clone());
+options.model_verification.cpu.intel = Some(intel);
+```
+
+With no verifier configured for a vendor, the SDK uses its default. To supply
+your own verification logic, implement
+`IntelCpuVerifier` or `NvidiaGpuVerifier`. The SDK still enforces the configured
+TCB policy and checks the report and GPU nonce bindings.
 
 ### AMD model reports
 

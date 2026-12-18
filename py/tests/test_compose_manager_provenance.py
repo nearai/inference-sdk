@@ -10,6 +10,7 @@ from nearai_inference_sdk import (
     ApiError,
     ComposeManagerAttestation,
     ComposeManagerImagePolicy,
+    CpuVerifiers,
     DirectClientBinding,
     DirectModelAttestation,
     FetchedDirectModelAttestations,
@@ -79,7 +80,7 @@ async def verified_deployment():
     verified = await verify_model_attestation(
         create_model_attestation(compose_manager_attestation=manager_report()),
         MODEL_CLIENT_BINDING,
-        verifiers=ModelAttestationVerifiers(tdx_quote=quote_verifier),
+        verifiers=ModelAttestationVerifiers(cpu=CpuVerifiers(intel=quote_verifier)),
     )
     return verified.deployment
 
@@ -195,7 +196,7 @@ async def test_verifies_recorded_compose_and_real_image_proof_through_deployment
             client_binding=DirectClientBinding(nonce=NONCE),
         )
         verifiers = ModelAttestationVerifiers(
-            tdx_quote=quote_verifier, deployment=deployment_policy
+            cpu=CpuVerifiers(intel=quote_verifier), deployment=deployment_policy
         )
         result = await verify_direct_model_attestations(fetched, verifiers=verifiers)
         sibling = replace(serving, intel_quote='cc', compose_manager_attestation=None)
@@ -213,7 +214,7 @@ async def test_verifies_recorded_compose_and_real_image_proof_through_deployment
             attestation,
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=quote_verifier, deployment=deployment_policy
+                cpu=CpuVerifiers(intel=quote_verifier), deployment=deployment_policy
             ),
         )
 
@@ -333,7 +334,7 @@ async def test_rejects_tampered_or_replayed_manager_evidence_before_policy(
             create_model_attestation(compose_manager_attestation=report),
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=quote_verifier, deployment=policy
+                cpu=CpuVerifiers(intel=quote_verifier), deployment=policy
             ),
         )
     assert raised.value.failure.code == code
@@ -365,7 +366,7 @@ async def test_requires_manager_evidence_when_its_provenance_policy_is_used():
     verified = await verify_model_attestation(
         create_model_attestation(),
         MODEL_CLIENT_BINDING,
-        verifiers=ModelAttestationVerifiers(tdx_quote=quote_verifier),
+        verifiers=ModelAttestationVerifiers(cpu=CpuVerifiers(intel=quote_verifier)),
     )
     with pytest.raises(VerificationError) as raised:
         await verify_compose_manager_deployment_image_provenance(

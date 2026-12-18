@@ -31,7 +31,8 @@ func (s nvidiaJWKS) hasKey(kid string) bool {
 
 var defaultSigningKeys verifiedCache[string, *nvidiaJWKS]
 
-type GPUVerifierOptions struct {
+// NVIDIAGPUVerifierOptions configures the NVIDIA attestation and signing-key requests.
+type NVIDIAGPUVerifierOptions struct {
 	// NRASURL is a complete GPU attestation POST URL.
 	// It defaults to https://nras.attestation.nvidia.com/v3/attest/gpu.
 	NRASURL string
@@ -40,9 +41,9 @@ type GPUVerifierOptions struct {
 	HTTPClient *http.Client
 }
 
-// CreateGPUEvidenceVerifier authenticates NVIDIA's ES384 overall verdict, issuer,
+// CreateNVIDIAGPUVerifier authenticates NVIDIA's ES384 overall verdict, issuer,
 // validity interval and nonce. A custom JWKS URL must be a trusted key source.
-func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
+func CreateNVIDIAGPUVerifier(o NVIDIAGPUVerifierOptions) NVIDIAGPUVerifier {
 	if o.NRASURL == "" {
 		o.NRASURL = "https://nras.attestation.nvidia.com/v3/attest/gpu"
 	}

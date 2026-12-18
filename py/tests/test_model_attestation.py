@@ -14,14 +14,16 @@ from eth_utils import keccak
 from nacl.signing import SigningKey
 
 from nearai_inference_sdk import (
+    CpuVerifiers,
     DirectModelAttestation,
-    GpuEvidenceVerifier,
+    GpuVerifiers,
     ModelAttestation,
     ModelAttestationPolicy,
     ModelAttestationVerifiers,
+    NvidiaGpuVerifier,
     SigningIdentity,
     VerificationError,
-    create_gpu_evidence_verifier,
+    create_nvidia_gpu_verifier,
     verify_direct_model_attestation,
     verify_model_attestation,
 )
@@ -73,8 +75,8 @@ def use_fake_nras_response(monkeypatch: pytest.MonkeyPatch, body: object) -> Non
 
 
 @pytest.fixture
-def nras_verifier() -> GpuEvidenceVerifier:
-    return create_gpu_evidence_verifier(
+def nras_verifier() -> NvidiaGpuVerifier:
+    return create_nvidia_gpu_verifier(
         nras_url='https://nras.example/gpu', jwks_url=PROXY_JWKS_URL
     )
 
@@ -175,19 +177,19 @@ async def test_nras_factories_route_evidence_and_jwks_independently(
         return FetchResponse(status=200, body=json.dumps(body).encode())
 
     monkeypatch.setattr(nvidia, 'fetch', fake_fetch)
-    first = create_gpu_evidence_verifier(
+    first = create_nvidia_gpu_verifier(
         nras_url='https://first.example/nras/v3/attest/gpu',
         jwks_url='https://first.example/keys',
     )
-    second = create_gpu_evidence_verifier(
+    second = create_nvidia_gpu_verifier(
         nras_url='https://second.example/attest',
         jwks_url='https://second.example/keys',
     )
-    default = create_gpu_evidence_verifier()
-    nras_only = create_gpu_evidence_verifier(
+    default = create_nvidia_gpu_verifier()
+    nras_only = create_nvidia_gpu_verifier(
         nras_url='https://first.example/nras/v3/attest/gpu'
     )
-    jwks_only = create_gpu_evidence_verifier(jwks_url='https://first.example/keys')
+    jwks_only = create_nvidia_gpu_verifier(jwks_url='https://first.example/keys')
     for verifier in (first, second, first, default, nras_only, jwks_only):
         await verifier(payload)
 
@@ -252,7 +254,7 @@ async def test_nras_factory_rejects_invalid_payload_nonce_before_network(
         raise AssertionError('invalid evidence must not be sent')
 
     monkeypatch.setattr(nvidia, 'fetch', unexpected_fetch)
-    verifier = create_gpu_evidence_verifier(nras_url='https://nras.example/gpu')
+    verifier = create_nvidia_gpu_verifier(nras_url='https://nras.example/gpu')
     with pytest.raises(VerificationError) as raised:
         if mode == 'standalone':
             await verifier(payload)
@@ -261,7 +263,8 @@ async def test_nras_factory_rejects_invalid_payload_nonce_before_network(
                 create_model_attestation(nvidia_payload=payload),
                 MODEL_CLIENT_BINDING,
                 verifiers=ModelAttestationVerifiers(
-                    tdx_quote=lambda _: create_model_quote(), gpu_evidence=verifier
+                    cpu=CpuVerifiers(intel=lambda _: create_model_quote()),
+                    gpu=GpuVerifiers(nvidia=verifier),
                 ),
             )
     assert raised.value.failure.code == code
@@ -273,7 +276,7 @@ async def test_nras_factory_compares_payload_and_signed_nonce_as_bytes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     use_fake_nras_response(monkeypatch, [['JWT', nras_jwt({'eat_nonce': 'AB' * 32})]])
-    verifier = create_gpu_evidence_verifier(nras_url='https://nras.example/gpu')
+    verifier = create_nvidia_gpu_verifier(nras_url='https://nras.example/gpu')
     await verifier(json.dumps({'nonce': '0X' + 'ab' * 32}))
 
 
@@ -302,7 +305,7 @@ async def test_invalid_dstack_evidence_cannot_use_a_valid_intel_quote() -> None:
             model,
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=lambda _: create_model_quote()
+                cpu=CpuVerifiers(intel=lambda _: create_model_quote())
             ),
         )
     assert error.value.failure.code == 'quote.verification_failed'
@@ -313,7 +316,9 @@ async def test_model_attestation_returns_verified_evidence() -> None:
     result = await verify_model_attestation(
         attestation,
         MODEL_CLIENT_BINDING,
-        verifiers=ModelAttestationVerifiers(tdx_quote=lambda _: create_model_quote()),
+        verifiers=ModelAttestationVerifiers(
+            cpu=CpuVerifiers(intel=lambda _: create_model_quote())
+        ),
     )
 
     assert result.tcb_status == 'UpToDate'
@@ -356,8 +361,12 @@ async def test_failed_verification_awaits_sibling_cleanup(
                 attestation,
                 MODEL_CLIENT_BINDING,
                 verifiers=ModelAttestationVerifiers(
-                    tdx_quote=fail if failed_verifier == 'cpu' else pending,
-                    gpu_evidence=fail if failed_verifier == 'gpu' else pending,
+                    cpu=CpuVerifiers(
+                        intel=fail if failed_verifier == 'cpu' else pending
+                    ),
+                    gpu=GpuVerifiers(
+                        nvidia=fail if failed_verifier == 'gpu' else pending
+                    ),
                 ),
             )
     assert raised.value is failure
@@ -386,7 +395,8 @@ async def test_cancelling_model_verification_waits_for_verifier_cleanup():
                 create_model_attestation(nvidia_payload=json.dumps({'nonce': NONCE})),
                 MODEL_CLIENT_BINDING,
                 verifiers=ModelAttestationVerifiers(
-                    tdx_quote=verify_cpu, gpu_evidence=verify_gpu
+                    cpu=CpuVerifiers(intel=verify_cpu),
+                    gpu=GpuVerifiers(nvidia=verify_gpu),
                 ),
             )
         )
@@ -417,7 +427,7 @@ async def test_model_public_key_is_bound_to_the_quote_signer(signing_algo) -> No
     verified = await verify_model_attestation(
         attestation,
         MODEL_CLIENT_BINDING,
-        verifiers=ModelAttestationVerifiers(tdx_quote=lambda _: quote),
+        verifiers=ModelAttestationVerifiers(cpu=CpuVerifiers(intel=lambda _: quote)),
     )
     expected = public_key if signing_algo == 'ed25519' else public_key[1:]
     assert verified.signing_public_key == expected.hex()
@@ -426,7 +436,9 @@ async def test_model_public_key_is_bound_to_the_quote_signer(signing_algo) -> No
         await verify_model_attestation(
             replace(attestation, signing_public_key='11' * len(expected)),
             MODEL_CLIENT_BINDING,
-            verifiers=ModelAttestationVerifiers(tdx_quote=lambda _: quote),
+            verifiers=ModelAttestationVerifiers(
+                cpu=CpuVerifiers(intel=lambda _: quote)
+            ),
         )
     assert mismatch.value.failure.code == 'binding.model_public_key_mismatch'
 
@@ -435,7 +447,9 @@ async def test_model_attestation_uses_signer_nonce_report_data_binding() -> None
     result = await verify_model_attestation(
         create_model_attestation(),
         MODEL_CLIENT_BINDING,
-        verifiers=ModelAttestationVerifiers(tdx_quote=lambda _: create_model_quote()),
+        verifiers=ModelAttestationVerifiers(
+            cpu=CpuVerifiers(intel=lambda _: create_model_quote())
+        ),
     )
 
     assert not hasattr(result, 'tls_binding')
@@ -447,7 +461,7 @@ async def test_model_attestation_rejects_gateway_tls_report_data_layout() -> Non
             create_model_attestation(),
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=lambda _: create_gateway_tls_quote()
+                cpu=CpuVerifiers(intel=lambda _: create_gateway_tls_quote())
             ),
         )
 
@@ -461,7 +475,7 @@ async def test_model_attestation_checks_reported_quote_data() -> None:
     result = await verify_model_attestation(
         create_model_attestation(reported_quote_data=quote.report_data.hex()),
         MODEL_CLIENT_BINDING,
-        verifiers=ModelAttestationVerifiers(tdx_quote=lambda _: quote),
+        verifiers=ModelAttestationVerifiers(cpu=CpuVerifiers(intel=lambda _: quote)),
     )
     assert result.tcb_status == 'UpToDate'
 
@@ -469,7 +483,9 @@ async def test_model_attestation_checks_reported_quote_data() -> None:
         await verify_model_attestation(
             create_model_attestation(reported_quote_data='44' * 64),
             MODEL_CLIENT_BINDING,
-            verifiers=ModelAttestationVerifiers(tdx_quote=lambda _: quote),
+            verifiers=ModelAttestationVerifiers(
+                cpu=CpuVerifiers(intel=lambda _: quote)
+            ),
         )
     assert raised.value.failure.code == 'binding.report_data_mismatch'
 
@@ -480,7 +496,7 @@ async def test_model_attestation_rejects_mismatched_nonce_before_quote() -> None
             create_model_attestation(nonce='44' * 32),
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=lambda _: create_model_quote()
+                cpu=CpuVerifiers(intel=lambda _: create_model_quote())
             ),
         )
 
@@ -500,7 +516,7 @@ async def test_model_policy_default_and_explicit_tcb_allowlist(
     result = await verify_model_attestation(
         create_model_attestation(),
         MODEL_CLIENT_BINDING,
-        verifiers=ModelAttestationVerifiers(tdx_quote=lambda _: quote),
+        verifiers=ModelAttestationVerifiers(cpu=CpuVerifiers(intel=lambda _: quote)),
     )
     assert result.tcb_status == status
 
@@ -509,7 +525,9 @@ async def test_model_policy_default_and_explicit_tcb_allowlist(
             create_model_attestation(),
             MODEL_CLIENT_BINDING,
             policy=ModelAttestationPolicy(accepted_tcb_statuses=accepted),
-            verifiers=ModelAttestationVerifiers(tdx_quote=lambda _: quote),
+            verifiers=ModelAttestationVerifiers(
+                cpu=CpuVerifiers(intel=lambda _: quote)
+            ),
         )
     assert raised.value.failure.code == 'policy.tcb_status_not_allowed'
 
@@ -521,7 +539,7 @@ async def test_model_gpu_policy_and_nonce_binding() -> None:
             MODEL_CLIENT_BINDING,
             policy=ModelAttestationPolicy(gpu_evidence='required'),
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=lambda _: create_model_quote()
+                cpu=CpuVerifiers(intel=lambda _: create_model_quote())
             ),
         )
     assert missing.value.failure.code == 'policy.gpu_evidence_required'
@@ -536,7 +554,8 @@ async def test_model_gpu_policy_and_nonce_binding() -> None:
             create_model_attestation(nvidia_payload=json.dumps({'nonce': '55' * 32})),
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=lambda _: create_model_quote(), gpu_evidence=verify_gpu
+                cpu=CpuVerifiers(intel=lambda _: create_model_quote()),
+                gpu=GpuVerifiers(nvidia=verify_gpu),
             ),
         )
     assert mismatch.value.failure.code == 'binding.nonce_mismatch'
@@ -546,7 +565,8 @@ async def test_model_gpu_policy_and_nonce_binding() -> None:
         create_model_attestation(nvidia_payload=json.dumps({'nonce': NONCE})),
         MODEL_CLIENT_BINDING,
         verifiers=ModelAttestationVerifiers(
-            tdx_quote=lambda _: create_model_quote(), gpu_evidence=verify_gpu
+            cpu=CpuVerifiers(intel=lambda _: create_model_quote()),
+            gpu=GpuVerifiers(nvidia=verify_gpu),
         ),
     )
     assert result.gpu_evidence == 'verified'
@@ -559,7 +579,7 @@ async def test_empty_gpu_payload_remains_invalid_supplied_json() -> None:
             create_model_attestation(nvidia_payload=''),
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=lambda _: create_model_quote()
+                cpu=CpuVerifiers(intel=lambda _: create_model_quote())
             ),
         )
     assert raised.value.failure.code == 'gpu.payload_invalid'
@@ -572,7 +592,7 @@ async def test_gpu_evidence_requires_an_echoed_nonce() -> None:
             create_model_attestation(nvidia_payload='{}'),
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=lambda _: create_model_quote()
+                cpu=CpuVerifiers(intel=lambda _: create_model_quote())
             ),
         )
 
@@ -586,7 +606,7 @@ async def test_model_attestation_rejects_an_invalid_event_log_entry() -> None:
             create_model_attestation(event_log='[{}]'),
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=lambda _: create_model_quote()
+                cpu=CpuVerifiers(intel=lambda _: create_model_quote())
             ),
         )
 
@@ -612,7 +632,7 @@ async def test_model_attestation_rejects_boolean_event_types() -> None:
             ),
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=lambda _: create_model_quote()
+                cpu=CpuVerifiers(intel=lambda _: create_model_quote())
             ),
         )
 
@@ -630,7 +650,7 @@ async def test_model_attestation_rejects_invalid_serialized_event_log() -> None:
             create_model_attestation(event_log='['),
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=lambda _: create_model_quote()
+                cpu=CpuVerifiers(intel=lambda _: create_model_quote())
             ),
         )
 
@@ -643,7 +663,7 @@ async def test_model_attestation_rejects_invalid_serialized_event_log() -> None:
 
 async def test_nras_rejects_a_malformed_envelope(
     monkeypatch: pytest.MonkeyPatch,
-    nras_verifier: GpuEvidenceVerifier | None,
+    nras_verifier: NvidiaGpuVerifier | None,
 ) -> None:
     use_fake_nras_response(monkeypatch, [['TOKEN', 'not-a-jwt']])
 
@@ -652,7 +672,8 @@ async def test_nras_rejects_a_malformed_envelope(
             create_model_attestation(nvidia_payload=json.dumps({'nonce': NONCE})),
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=lambda _: create_model_quote(), gpu_evidence=nras_verifier
+                cpu=CpuVerifiers(intel=lambda _: create_model_quote()),
+                gpu=GpuVerifiers(nvidia=nras_verifier),
             ),
         )
 
@@ -662,7 +683,7 @@ async def test_nras_rejects_a_malformed_envelope(
 
 async def test_nras_rejects_an_invalid_jwt(
     monkeypatch: pytest.MonkeyPatch,
-    nras_verifier: GpuEvidenceVerifier | None,
+    nras_verifier: NvidiaGpuVerifier | None,
 ) -> None:
     use_fake_nras_response(monkeypatch, [['JWT', 'not-a-jwt']])
 
@@ -671,7 +692,8 @@ async def test_nras_rejects_an_invalid_jwt(
             create_model_attestation(nvidia_payload=json.dumps({'nonce': NONCE})),
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=lambda _: create_model_quote(), gpu_evidence=nras_verifier
+                cpu=CpuVerifiers(intel=lambda _: create_model_quote()),
+                gpu=GpuVerifiers(nvidia=nras_verifier),
             ),
         )
 
@@ -681,7 +703,7 @@ async def test_nras_rejects_an_invalid_jwt(
 
 async def test_nras_rejects_a_non_boolean_verdict(
     monkeypatch: pytest.MonkeyPatch,
-    nras_verifier: GpuEvidenceVerifier | None,
+    nras_verifier: NvidiaGpuVerifier | None,
 ) -> None:
     use_fake_nras_response(
         monkeypatch,
@@ -693,7 +715,8 @@ async def test_nras_rejects_a_non_boolean_verdict(
             create_model_attestation(nvidia_payload=json.dumps({'nonce': NONCE})),
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=lambda _: create_model_quote(), gpu_evidence=nras_verifier
+                cpu=CpuVerifiers(intel=lambda _: create_model_quote()),
+                gpu=GpuVerifiers(nvidia=nras_verifier),
             ),
         )
 
@@ -703,7 +726,7 @@ async def test_nras_rejects_a_non_boolean_verdict(
 
 async def test_nras_rejects_a_false_verdict(
     monkeypatch: pytest.MonkeyPatch,
-    nras_verifier: GpuEvidenceVerifier | None,
+    nras_verifier: NvidiaGpuVerifier | None,
 ) -> None:
     use_fake_nras_response(
         monkeypatch,
@@ -715,7 +738,8 @@ async def test_nras_rejects_a_false_verdict(
             create_model_attestation(nvidia_payload=json.dumps({'nonce': NONCE})),
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=lambda _: create_model_quote(), gpu_evidence=nras_verifier
+                cpu=CpuVerifiers(intel=lambda _: create_model_quote()),
+                gpu=GpuVerifiers(nvidia=nras_verifier),
             ),
         )
 
@@ -726,7 +750,7 @@ async def test_nras_rejects_a_false_verdict(
 @pytest.mark.parametrize('use_factory', [False, True])
 async def test_nras_verifies_a_signed_overall_token(
     monkeypatch: pytest.MonkeyPatch,
-    nras_verifier: GpuEvidenceVerifier | None,
+    nras_verifier: NvidiaGpuVerifier | None,
     use_factory: bool,
 ) -> None:
     use_fake_nras_response(monkeypatch, [['JWT', nras_jwt({})]])
@@ -734,8 +758,8 @@ async def test_nras_verifies_a_signed_overall_token(
         create_model_attestation(nvidia_payload=json.dumps({'nonce': NONCE})),
         MODEL_CLIENT_BINDING,
         verifiers=ModelAttestationVerifiers(
-            tdx_quote=lambda _: create_model_quote(),
-            gpu_evidence=nras_verifier if use_factory else None,
+            cpu=CpuVerifiers(intel=lambda _: create_model_quote()),
+            gpu=GpuVerifiers(nvidia=nras_verifier if use_factory else None),
         ),
     )
     assert result.gpu_evidence == 'verified'
@@ -756,7 +780,7 @@ async def test_nras_verifies_a_signed_overall_token(
 )
 async def test_nras_rejects_unacceptable_signed_claims(
     monkeypatch: pytest.MonkeyPatch,
-    nras_verifier: GpuEvidenceVerifier | None,
+    nras_verifier: NvidiaGpuVerifier | None,
     claims: dict[str, object],
     reason: str,
 ) -> None:
@@ -766,7 +790,8 @@ async def test_nras_rejects_unacceptable_signed_claims(
             create_model_attestation(nvidia_payload=json.dumps({'nonce': NONCE})),
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=lambda _: create_model_quote(), gpu_evidence=nras_verifier
+                cpu=CpuVerifiers(intel=lambda _: create_model_quote()),
+                gpu=GpuVerifiers(nvidia=nras_verifier),
             ),
         )
     assert raised.value.failure.code == 'gpu.jwt_verification_failed'
@@ -775,7 +800,7 @@ async def test_nras_rejects_unacceptable_signed_claims(
 
 async def test_nras_rejects_an_invalid_jwks(
     monkeypatch: pytest.MonkeyPatch,
-    nras_verifier: GpuEvidenceVerifier | None,
+    nras_verifier: NvidiaGpuVerifier | None,
 ) -> None:
     monkeypatch.setitem(NRAS_TEST_JWK, 'alg', ['ES384'])
     use_fake_nras_response(monkeypatch, [['JWT', nras_jwt({})]])
@@ -785,7 +810,8 @@ async def test_nras_rejects_an_invalid_jwks(
             create_model_attestation(nvidia_payload=json.dumps({'nonce': NONCE})),
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=lambda _: create_model_quote(), gpu_evidence=nras_verifier
+                cpu=CpuVerifiers(intel=lambda _: create_model_quote()),
+                gpu=GpuVerifiers(nvidia=nras_verifier),
             ),
         )
 
@@ -796,7 +822,7 @@ async def test_nras_rejects_an_invalid_jwks(
 @pytest.mark.parametrize('case', ['modified', 'unknown_key', 'unsigned'])
 async def test_nras_rejects_untrusted_signatures(
     monkeypatch: pytest.MonkeyPatch,
-    nras_verifier: GpuEvidenceVerifier | None,
+    nras_verifier: NvidiaGpuVerifier | None,
     case: str,
 ) -> None:
     if case == 'modified':
@@ -817,7 +843,8 @@ async def test_nras_rejects_untrusted_signatures(
             create_model_attestation(nvidia_payload=json.dumps({'nonce': NONCE})),
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=lambda _: create_model_quote(), gpu_evidence=nras_verifier
+                cpu=CpuVerifiers(intel=lambda _: create_model_quote()),
+                gpu=GpuVerifiers(nvidia=nras_verifier),
             ),
         )
     assert raised.value.failure.code == 'gpu.jwt_verification_failed'
@@ -831,7 +858,9 @@ async def test_model_attestation_rejects_invalid_custom_quote_results() -> None:
         await verify_model_attestation(
             create_model_attestation(),
             MODEL_CLIENT_BINDING,
-            verifiers=ModelAttestationVerifiers(tdx_quote=lambda _: quote),
+            verifiers=ModelAttestationVerifiers(
+                cpu=CpuVerifiers(intel=lambda _: quote)
+            ),
         )
 
     assert raised.value.failure.code == 'quote.invalid_result'
@@ -847,7 +876,8 @@ async def test_measurement_and_deployment_policy_are_bound_to_quote() -> None:
         create_model_attestation(),
         MODEL_CLIENT_BINDING,
         verifiers=ModelAttestationVerifiers(
-            tdx_quote=lambda _: create_model_quote(), deployment=verify_deployment
+            cpu=CpuVerifiers(intel=lambda _: create_model_quote()),
+            deployment=verify_deployment,
         ),
     )
     assert deployment_calls == [APP_COMPOSE]
@@ -858,7 +888,7 @@ async def test_measurement_and_deployment_policy_are_bound_to_quote() -> None:
             create_model_attestation(app_compose='{"changed":true}'),
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=lambda _: create_model_quote()
+                cpu=CpuVerifiers(intel=lambda _: create_model_quote())
             ),
         )
     assert raised.value.failure.code == 'measurement.app_compose_mrconfigid_mismatch'

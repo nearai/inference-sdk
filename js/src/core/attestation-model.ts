@@ -1,7 +1,7 @@
 import type {
-  TdxQuoteVerifier,
+  IntelCpuVerifier,
   GpuEvidenceStatus,
-  GpuEvidenceVerifier,
+  NvidiaGpuVerifier,
   VerifiedModelAttestation,
   VerifyModelAttestationParams,
 } from '../types/verification';
@@ -9,14 +9,18 @@ import { Buffer } from 'buffer';
 import { computeAddress } from 'ethers';
 import { decodeNvidiaPayloadNonce } from '../boundaries/nvidia';
 import type { SigningAlgo } from '../types/attestation-common';
-import { localQuoteVerifier } from '../utils/intel';
+import { getIntelCpuVerifier, localQuoteVerifier } from '../utils/intel';
 import { hexToBuffer, sha256, utf8 } from '../utils/common';
 import {
   inputError,
   VerificationError,
   wrapVerificationError,
 } from '../utils/errors';
-import { createGpuEvidenceVerifier, localGpuVerifier } from '../utils/nvidia';
+import {
+  createNvidiaGpuVerifier,
+  getNvidiaGpuVerifier,
+  localGpuVerifier,
+} from '../utils/nvidia';
 import {
   verifyQuoteReportDataNonce,
   verifyReportDataBinding,
@@ -38,10 +42,13 @@ export async function verifyModelAttestation(
   params: VerifyModelAttestationParams,
 ): Promise<VerifiedModelAttestation> {
   const { collateral, verifiers } = params;
-  let managerVerifier: TdxQuoteVerifier | null | undefined =
-    verifiers?.tdxQuote;
+  let managerVerifier: IntelCpuVerifier | null | undefined;
   if (collateral !== undefined) {
-    if (!collateral?.cpu || verifiers?.tdxQuote || verifiers?.gpuEvidence) {
+    if (
+      !collateral?.cpu ||
+      getIntelCpuVerifier(verifiers) ||
+      getNvidiaGpuVerifier(verifiers)
+    ) {
       throw inputError({ field: 'collateral', reason: 'invalid_collateral' });
     }
     if (
@@ -63,8 +70,8 @@ export async function verifyModelAttestation(
       collateral,
       verifiers: {
         deployment: verifiers?.deployment?.bind(verifiers),
-        tdxQuote: localQuoteVerifier(collateral.cpu),
-        gpuEvidence: localGpuVerifier(collateral.gpu),
+        cpu: { intel: localQuoteVerifier(collateral.cpu) },
+        gpu: { nvidia: localGpuVerifier(collateral.gpu) },
       },
     };
   }
@@ -93,7 +100,7 @@ export async function verifyModelCpuAttestation(
     verifiers,
   }: VerifyModelAttestationParams,
   fingerprint?: string,
-  managerVerifier: TdxQuoteVerifier | null | undefined = verifiers?.tdxQuote,
+  managerVerifier?: IntelCpuVerifier | null,
 ): Promise<VerifiedModelDeployment> {
   const { nonce } = clientBinding;
   verifyReportedNonce({ reportedNonce: attestation.nonce, nonce });
@@ -101,10 +108,11 @@ export async function verifyModelCpuAttestation(
     attestation.signer.signingAlgo,
     attestation.signer.signingAddress,
   );
+  const intel = getIntelCpuVerifier(verifiers);
   const hardware = await verifyModelHardware(
     attestation,
     policy,
-    verifiers?.tdxQuote,
+    intel,
     collateral?.cpu,
   );
   verifyReportDataClaim(attestation.reportedQuoteData, hardware.reportData);
@@ -153,7 +161,7 @@ export async function verifyModelCpuAttestation(
           appCompose: attestation.appCompose,
           nonce,
           policy,
-          tdxQuoteVerifier: managerVerifier,
+          tdxQuoteVerifier: managerVerifier ?? intel,
         });
   const baseDeployment = {
     appCompose: attestation.appCompose,
@@ -236,7 +244,7 @@ export function verifyModelGpuEvidence({
     payload: attestation.nvidiaPayload,
     nonce,
     requirement: policy?.gpuEvidence ?? 'if-present',
-    verifier: verifiers?.gpuEvidence ?? createGpuEvidenceVerifier(),
+    verifier: getNvidiaGpuVerifier(verifiers) ?? createNvidiaGpuVerifier(),
   });
 }
 
@@ -310,7 +318,7 @@ type VerifyGpuEvidenceParams = {
   payload?: string;
   nonce: string;
   requirement: 'if-present' | 'required';
-  verifier: GpuEvidenceVerifier;
+  verifier: NvidiaGpuVerifier;
 };
 
 async function verifyGpuEvidence(

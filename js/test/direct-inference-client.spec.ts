@@ -286,7 +286,7 @@ function createDirectEndpoint({
   const options: DirectInferenceClientOptions = {
     e2eeVersion: 3,
     baseUrl,
-    modelVerification: { verifiers: { tdxQuote: tdxQuoteVerifier } },
+    modelVerification: { verifiers: { cpu: { intel: tdxQuoteVerifier } } },
   };
   return { state, options, publicKey, fetch };
 }

@@ -1,6 +1,6 @@
 //! Caller-owned collateral for network-free attestation verification.
 use crate::{
-    GpuEvidenceVerifier, IntelTdxCollateral, TdxQuoteVerificationResult, TdxQuoteVerifier,
+    IntelCpuVerifier, IntelTdxCollateral, NvidiaGpuVerifier, TdxQuoteVerificationResult,
     VerificationError,
 };
 use async_trait::async_trait;
@@ -70,7 +70,7 @@ pub(crate) fn invalid(field: &str, reason: &str) -> VerificationError {
 pub(crate) struct LocalQuoteVerifier<'a>(pub(crate) &'a CpuCollateral);
 
 #[async_trait]
-impl TdxQuoteVerifier for LocalQuoteVerifier<'_> {
+impl IntelCpuVerifier for LocalQuoteVerifier<'_> {
     async fn verify(&self, quote: &str) -> Result<TdxQuoteVerificationResult, VerificationError> {
         let CpuCollateral::Intel(raw) = self.0 else {
             return Err(invalid("collateral.cpu", "expected Intel TDX collateral"));
@@ -89,7 +89,7 @@ pub(crate) struct LocalGpuVerifier<'a> {
 }
 
 #[async_trait]
-impl GpuEvidenceVerifier for LocalGpuVerifier<'_> {
+impl NvidiaGpuVerifier for LocalGpuVerifier<'_> {
     async fn verify(&self, payload: &str) -> Result<(), VerificationError> {
         let Some(GpuCollateral::Nvidia {
             request_payload,

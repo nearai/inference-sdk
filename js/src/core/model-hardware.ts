@@ -4,7 +4,7 @@ import type { ModelAttestation } from '../types/attestation-model';
 import type {
   ModelAttestationPolicy,
   TcbStatus,
-  TdxQuoteVerifier,
+  IntelCpuVerifier,
 } from '../types/verification';
 import { parseIntelCollateralParams } from '../utils/intel';
 import type { VerificationFailure } from '../utils/errors';
@@ -208,7 +208,7 @@ export async function verifySnpReport(
 export async function verifyModelHardware(
   model: ModelAttestation,
   policy?: ModelAttestationPolicy,
-  verifier?: TdxQuoteVerifier,
+  verifier?: IntelCpuVerifier,
   cpu?: CpuCollateral,
 ) {
   const attestation = model.dstackAttestation;

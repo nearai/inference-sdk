@@ -2,6 +2,7 @@ use crate::errors::VerificationError;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
 
 /// Caller-approved GitHub build identity. This approves a source, not a model
 /// deployment: obtain the image digest from previously verified evidence.
@@ -221,17 +222,17 @@ pub struct TdxQuoteVerificationResult {
 /// Intel DCAP through PCCS, but tests and specialized deployments can supply
 /// their own implementation.
 #[async_trait]
-pub trait TdxQuoteVerifier: Send + Sync {
+pub trait IntelCpuVerifier: Send + Sync {
     async fn verify(
         &self,
         intel_quote: &str,
     ) -> Result<TdxQuoteVerificationResult, VerificationError>;
 }
 
-/// A caller-supplied GPU evidence verifier. The default implementation
+/// A caller-supplied NVIDIA evidence verifier. The default implementation
 /// delegates to NRAS over HTTPS.
 #[async_trait]
-pub trait GpuEvidenceVerifier: Send + Sync {
+pub trait NvidiaGpuVerifier: Send + Sync {
     async fn verify(&self, payload: &str) -> Result<(), VerificationError>;
 }
 
@@ -264,19 +265,60 @@ pub struct ModelAttestationPolicy {
     pub gpu_evidence: GpuEvidenceRequirement,
 }
 
+/// CPU verifiers by hardware vendor. Standalone calls borrow verifier instances
+/// and inference clients share them through `Arc`. Unset slots use SDK defaults.
+#[derive(Clone, Copy)]
+pub struct CpuVerifiers<I = Arc<dyn IntelCpuVerifier>> {
+    pub intel: Option<I>,
+}
+
+impl<I> Default for CpuVerifiers<I> {
+    fn default() -> Self {
+        Self { intel: None }
+    }
+}
+
+/// GPU verifiers by hardware vendor. Unset slots use SDK defaults.
+#[derive(Clone, Copy)]
+pub struct GpuVerifiers<N = Arc<dyn NvidiaGpuVerifier>> {
+    pub nvidia: Option<N>,
+}
+
+impl<N> Default for GpuVerifiers<N> {
+    fn default() -> Self {
+        Self { nvidia: None }
+    }
+}
+
 /// Optional verifier implementations used by a Gateway verification call.
-#[derive(Default)]
+/// Gateway reports currently use Intel TDX.
+#[derive(Clone, Copy, Default)]
 pub struct AttestationVerifiers<'a> {
-    pub tdx_quote: Option<&'a dyn TdxQuoteVerifier>,
+    pub cpu: CpuVerifiers<&'a dyn IntelCpuVerifier>,
     pub deployment: Option<&'a dyn DeploymentVerifier>,
+    #[deprecated(note = "use cpu.intel")]
+    pub tdx_quote: Option<&'a dyn IntelCpuVerifier>,
 }
 
 /// Optional verifier implementations used by a model verification call.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct ModelAttestationVerifiers<'a> {
-    pub tdx_quote: Option<&'a dyn TdxQuoteVerifier>,
+    pub cpu: CpuVerifiers<&'a dyn IntelCpuVerifier>,
+    pub gpu: GpuVerifiers<&'a dyn NvidiaGpuVerifier>,
     pub deployment: Option<&'a dyn DeploymentVerifier>,
-    pub gpu_evidence: Option<&'a dyn GpuEvidenceVerifier>,
+    #[deprecated(note = "use cpu.intel")]
+    pub tdx_quote: Option<&'a dyn IntelCpuVerifier>,
+    #[deprecated(note = "use gpu.nvidia")]
+    pub gpu_evidence: Option<&'a dyn NvidiaGpuVerifier>,
+}
+
+impl ModelAttestationVerifiers<'_> {
+    #[allow(deprecated)]
+    pub(crate) fn resolved(mut self) -> Self {
+        self.cpu.intel = self.cpu.intel.or(self.tdx_quote);
+        self.gpu.nvidia = self.gpu.nvidia.or(self.gpu_evidence);
+        self
+    }
 }
 
 /// Deployment measurements authenticated by Intel TDX or AMD SEV-SNP evidence.

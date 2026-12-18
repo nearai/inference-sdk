@@ -10,9 +10,11 @@ from nearai_inference_sdk import (
     AmdSnpCollateralParams,
     ComposeManagerAttestation,
     CpuCollateral,
+    CpuVerifiers,
     GatewayClientBinding,
     GatewayCollateral,
     GpuCollateral,
+    GpuVerifiers,
     IntelPcsResponse,
     IntelTdxCollateral,
     ModelAttestationPolicy,
@@ -174,14 +176,25 @@ async def test_falsy_verifiers_with_collateral(monkeypatch, gateway):
             report,
             binding,
             collateral=collateral,
-            verifiers=FalsyVerifiers(deployment=reject),
+            verifiers=FalsyVerifiers(
+                cpu=CpuVerifiers(), gpu=GpuVerifiers(), deployment=reject
+            ),
         )
     with pytest.raises(VerificationError, match='input.invalid'):
         await verify(
             report,
             binding,
             collateral=collateral,
-            verifiers=FalsyVerifiers(tdx_quote=intel.local_quote_verifier(cpu)),
+            verifiers=FalsyVerifiers(
+                cpu=CpuVerifiers(intel=intel.local_quote_verifier(cpu))
+            ),
+        )
+    with pytest.raises(VerificationError, match='input.invalid'):
+        await verify(
+            report,
+            binding,
+            collateral=collateral,
+            verifiers=FalsyVerifiers(gpu=GpuVerifiers(nvidia=lambda _: None)),
         )
 
 
@@ -259,7 +272,7 @@ async def test_local_model_binds_signed_gpu_verdict_and_skips_unsupplied_manager
             MODEL_CLIENT_BINDING,
             collateral=paired,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=intel.local_quote_verifier(cpu)
+                cpu=CpuVerifiers(intel=intel.local_quote_verifier(cpu))
             ),
         )
     assert conflict.value.failure.code == 'input.invalid'

@@ -107,10 +107,14 @@ export type { NvidiaJwks } from './types/nvidia';
 export { verifyModelAttestation } from './core/attestation-model';
 export { verifyGatewayAttestation } from './core/attestation-gateway';
 export {
+  createIntelCpuVerifier,
   createTdxQuoteVerifier,
   parseIntelCollateralParams,
 } from './utils/intel';
-export { createGpuEvidenceVerifier } from './utils/nvidia';
+export {
+  createNvidiaGpuVerifier,
+  createGpuEvidenceVerifier,
+} from './utils/nvidia';
 export { verifyGatewayResponse, verifyModelResponse } from './core/chat';
 export { fetchImageProvenance, verifyImageProvenance } from './core/provenance';
 export { verifyDeploymentImageProvenance } from './core/deployment-provenance';
@@ -151,6 +155,12 @@ export type {
 export type {
   AttestationPolicy,
   AttestationVerifiers,
+  CpuVerifiers,
+  GpuVerifiers,
+  IntelCpuVerifier,
+  NvidiaGpuVerifier,
+  CreateIntelCpuVerifierParams,
+  CreateNvidiaGpuVerifierParams,
   CreateTdxQuoteVerifierParams,
   CreateGpuEvidenceVerifierParams,
   DeploymentProvenanceStatus,

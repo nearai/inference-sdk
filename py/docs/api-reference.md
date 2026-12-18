@@ -134,6 +134,11 @@ Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#standalone-workflow) · [Verification types](../src/nearai_inference_sdk/types/verification.py)
 
+Configure `verifiers.cpu.intel` with `create_intel_cpu_verifier(pccs_url=...)`
+and `verifiers.gpu.nvidia` with `create_nvidia_gpu_verifier(nras_url=..., jwks_url=...)`.
+Each omitted verifier uses the SDK default. See the
+[configuration and migration example](./verification-guide.md#configure-attestation-service-urls).
+
 ### Verify an attestation with caller-supplied collateral
 
 Pass the report and its matching client binding to `verify_model_attestation`
@@ -144,7 +149,8 @@ By default, the SDK fetches the collateral it needs. To supply it yourself,
 pass `collateral=ModelCollateral(cpu=cpu, gpu=gpu, compose_manager=manager)` for a model or `collateral=GatewayCollateral(cpu=cpu)` for the Gateway.
 When you supply collateral, verification fails if a required input is missing
 or incompatible. The SDK will not fetch a replacement.
-Omit `collateral` when using custom CPU or GPU verifiers.
+Omit `collateral` when configuring a CPU or GPU verifier. You can still supply a
+`deployment` callback with offline collateral.
 
 See the [model attestation example](../../examples/example-py/gateway/verify_model_attestation.py).
 
@@ -169,9 +175,6 @@ For standalone verification, use `DirectAttestationClient`, `verify_direct_model
 - `prepare_e2ee_v4_request` encrypts the full JSON payload for Chat, text completions, embeddings, rerank, score, and image generation.
 - `verify_ohttp_key_config` authenticates the Gateway key configuration. Pass the resulting bytes to `create_ohttp_client` to create an OHTTP transport.
 - `create_pinned_tls_client` creates an HTTPS client pinned to one or more verified SPKI fingerprints.
-
-To customize quote or GPU verification, use `create_tdx_quote_verifier` or
-`create_gpu_evidence_verifier`. [Service configuration](./verification-guide.md#configure-attestation-service-urls)
 
 ## Image build provenance
 

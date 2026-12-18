@@ -2,14 +2,14 @@ mod support;
 
 use async_trait::async_trait;
 use nearai_inference_sdk::{
-    verify_model_attestation, AttestationEventLog, DeploymentProvenanceStatus, DeploymentVerifier,
-    GpuEvidenceRequirement, GpuEvidenceStatus, GpuEvidenceVerifier, MeasuredDeployment,
-    ModelAttestation, ModelAttestationPolicy, ModelAttestationVerifiers, ModelClientBinding,
-    SigningAlgo, TcbStatus, VerificationError,
+    verify_model_attestation, AttestationEventLog, CpuVerifiers, DeploymentProvenanceStatus,
+    DeploymentVerifier, GpuEvidenceRequirement, GpuEvidenceStatus, GpuVerifiers,
+    MeasuredDeployment, ModelAttestation, ModelAttestationPolicy, ModelAttestationVerifiers,
+    ModelClientBinding, NvidiaGpuVerifier, SigningAlgo, TcbStatus, VerificationError,
 };
 use sha2::Digest as _;
 use support::{
-    gateway_tls_quote, model_attestation, model_quote, FixtureGpuVerifier, FixtureTdxQuoteVerifier,
+    gateway_tls_quote, model_attestation, model_quote, FixtureGpuVerifier, FixtureIntelCpuVerifier,
     APP_COMPOSE, NONCE,
 };
 
@@ -114,8 +114,9 @@ async fn model_collateral_rejects_platform_mismatch_conflicts_and_missing_manage
     .await
     .unwrap_err();
     assert!(matches!(err, VerificationError::InvalidInput {field,..} if field=="collateral.cpu"));
-    let verifier = FixtureTdxQuoteVerifier(model_quote(TcbStatus::UpToDate));
-    for conflict in [false, true] {
+    let verifier = FixtureIntelCpuVerifier(model_quote(TcbStatus::UpToDate));
+    for (intel_verifier, nvidia_verifier) in [(false, false), (true, false), (false, true)] {
+        let conflict = intel_verifier || nvidia_verifier;
         let collateral = ModelCollateral {
             cpu: cpu.clone(),
             gpu: None,
@@ -129,13 +130,18 @@ async fn model_collateral_rejects_platform_mismatch_conflicts_and_missing_manage
                 collateral: Some(&collateral),
             },
             ModelAttestationVerifiers {
-                tdx_quote: if conflict { Some(&verifier) } else { None },
+                cpu: CpuVerifiers {
+                    intel: intel_verifier.then_some(&verifier),
+                },
+                gpu: GpuVerifiers {
+                    nvidia: nvidia_verifier.then_some(&FixtureGpuVerifier),
+                },
+                deployment: Some(&ExpectedDeploymentVerifier),
                 ..Default::default()
             },
         )
         .await
         .unwrap_err();
-        assert_eq!(err.code(), "input.invalid");
         let expected = if conflict {
             "collateral"
         } else {
@@ -160,7 +166,7 @@ impl DeploymentVerifier for ExpectedDeploymentVerifier {
 
 #[tokio::test]
 async fn accepts_missing_gpu_evidence() {
-    let tdx_quote = FixtureTdxQuoteVerifier(model_quote(TcbStatus::OutOfDate));
+    let tdx_quote = FixtureIntelCpuVerifier(model_quote(TcbStatus::OutOfDate));
     let attestation = model_attestation(None);
     let client_binding = client_binding();
 
@@ -169,7 +175,9 @@ async fn accepts_missing_gpu_evidence() {
         &client_binding,
         None,
         ModelAttestationVerifiers {
-            tdx_quote: Some(&tdx_quote),
+            cpu: CpuVerifiers {
+                intel: Some(&tdx_quote),
+            },
             ..Default::default()
         },
     )
@@ -187,7 +195,7 @@ async fn accepts_missing_gpu_evidence() {
 
 #[tokio::test]
 async fn runs_a_model_deployment_verifier() {
-    let tdx_quote = FixtureTdxQuoteVerifier(model_quote(TcbStatus::UpToDate));
+    let tdx_quote = FixtureIntelCpuVerifier(model_quote(TcbStatus::UpToDate));
     let attestation = model_attestation(None);
     let client_binding = client_binding();
     let deployment = ExpectedDeploymentVerifier;
@@ -197,7 +205,9 @@ async fn runs_a_model_deployment_verifier() {
         &client_binding,
         None,
         ModelAttestationVerifiers {
-            tdx_quote: Some(&tdx_quote),
+            cpu: CpuVerifiers {
+                intel: Some(&tdx_quote),
+            },
             deployment: Some(&deployment),
             ..Default::default()
         },
@@ -221,7 +231,7 @@ async fn enforces_the_model_tcb_policy() {
         (TcbStatus::TdRelaunchAdvisedConfigurationNeeded, false),
         (TcbStatus::Unknown, false),
     ] {
-        let tdx_quote = FixtureTdxQuoteVerifier(model_quote(status));
+        let tdx_quote = FixtureIntelCpuVerifier(model_quote(status));
         for (accepted, should_accept) in [
             (None, accepted_by_default),
             (Some(vec![status]), true),
@@ -236,7 +246,9 @@ async fn enforces_the_model_tcb_policy() {
                 &client_binding,
                 Some(&policy),
                 ModelAttestationVerifiers {
-                    tdx_quote: Some(&tdx_quote),
+                    cpu: CpuVerifiers {
+                        intel: Some(&tdx_quote),
+                    },
                     ..Default::default()
                 },
             )
@@ -256,7 +268,7 @@ async fn enforces_the_model_tcb_policy() {
 
 #[tokio::test]
 async fn rejects_tls_bound_report_data_for_cloud_model_evidence() {
-    let tdx_quote = FixtureTdxQuoteVerifier(gateway_tls_quote(TcbStatus::UpToDate));
+    let tdx_quote = FixtureIntelCpuVerifier(gateway_tls_quote(TcbStatus::UpToDate));
     let mut attestation = model_attestation(None);
     let client_binding = client_binding();
     attestation.reported_quote_data = None;
@@ -266,7 +278,9 @@ async fn rejects_tls_bound_report_data_for_cloud_model_evidence() {
         &client_binding,
         None,
         ModelAttestationVerifiers {
-            tdx_quote: Some(&tdx_quote),
+            cpu: CpuVerifiers {
+                intel: Some(&tdx_quote),
+            },
             ..Default::default()
         },
     )
@@ -283,7 +297,7 @@ async fn rejects_tls_bound_report_data_for_cloud_model_evidence() {
 
 #[tokio::test]
 async fn rejects_an_empty_gpu_payload() {
-    let tdx_quote = FixtureTdxQuoteVerifier(model_quote(TcbStatus::UpToDate));
+    let tdx_quote = FixtureIntelCpuVerifier(model_quote(TcbStatus::UpToDate));
     let attestation = model_attestation(Some(""));
     let client_binding = client_binding();
 
@@ -292,7 +306,9 @@ async fn rejects_an_empty_gpu_payload() {
         &client_binding,
         None,
         ModelAttestationVerifiers {
-            tdx_quote: Some(&tdx_quote),
+            cpu: CpuVerifiers {
+                intel: Some(&tdx_quote),
+            },
             ..Default::default()
         },
     )
@@ -330,13 +346,15 @@ async fn amd_rejects_unsupported_report_or_cpu() {
 async fn invalid_dstack_evidence_cannot_use_a_valid_intel_quote() {
     let mut model = model_attestation(None);
     model.dstack_attestation = Some("ff".into());
-    let verifier = FixtureTdxQuoteVerifier(model_quote(TcbStatus::UpToDate));
+    let verifier = FixtureIntelCpuVerifier(model_quote(TcbStatus::UpToDate));
     let error = verify_model_attestation(
         &model,
         &client_binding(),
         None,
         ModelAttestationVerifiers {
-            tdx_quote: Some(&verifier),
+            cpu: CpuVerifiers {
+                intel: Some(&verifier),
+            },
             ..Default::default()
         },
     )
@@ -388,13 +406,15 @@ async fn verifies_ephemeral_key_from_dstack_tdx_envelope() {
         model_name: model.model_name.clone(),
         signing_algo: Some(SigningAlgo::Ed25519),
     };
-    let verifier = FixtureTdxQuoteVerifier(quote);
+    let verifier = FixtureIntelCpuVerifier(quote);
     let verified = verify_model_attestation(
         &model,
         &binding,
         None,
         ModelAttestationVerifiers {
-            tdx_quote: Some(&verifier),
+            cpu: CpuVerifiers {
+                intel: Some(&verifier),
+            },
             ..Default::default()
         },
     )
@@ -405,7 +425,7 @@ async fn verifies_ephemeral_key_from_dstack_tdx_envelope() {
 
 #[tokio::test]
 async fn enforces_required_gpu_policy() {
-    let tdx_quote = FixtureTdxQuoteVerifier(model_quote(TcbStatus::UpToDate));
+    let tdx_quote = FixtureIntelCpuVerifier(model_quote(TcbStatus::UpToDate));
     let attestation = model_attestation(None);
     let client_binding = client_binding();
     let policy = ModelAttestationPolicy {
@@ -418,7 +438,9 @@ async fn enforces_required_gpu_policy() {
         &client_binding,
         Some(&policy),
         ModelAttestationVerifiers {
-            tdx_quote: Some(&tdx_quote),
+            cpu: CpuVerifiers {
+                intel: Some(&tdx_quote),
+            },
             ..Default::default()
         },
     )
@@ -430,7 +452,7 @@ async fn enforces_required_gpu_policy() {
 
 #[tokio::test]
 async fn verifies_supplied_gpu_evidence_with_a_custom_verifier() {
-    let tdx_quote = FixtureTdxQuoteVerifier(model_quote(TcbStatus::UpToDate));
+    let tdx_quote = FixtureIntelCpuVerifier(model_quote(TcbStatus::UpToDate));
     let gpu_evidence = FixtureGpuVerifier;
     let payload = format!(r#"{{"nonce":"{NONCE}"}}"#);
     let attestation = model_attestation(Some(&payload));
@@ -441,8 +463,12 @@ async fn verifies_supplied_gpu_evidence_with_a_custom_verifier() {
         &client_binding,
         None,
         ModelAttestationVerifiers {
-            tdx_quote: Some(&tdx_quote),
-            gpu_evidence: Some(&gpu_evidence),
+            cpu: CpuVerifiers {
+                intel: Some(&tdx_quote),
+            },
+            gpu: GpuVerifiers {
+                nvidia: Some(&gpu_evidence),
+            },
             ..Default::default()
         },
     )
@@ -457,13 +483,13 @@ async fn checks_the_client_nonce_before_calling_a_custom_gpu_verifier() {
     struct UnreachableGpuVerifier;
 
     #[async_trait]
-    impl GpuEvidenceVerifier for UnreachableGpuVerifier {
+    impl NvidiaGpuVerifier for UnreachableGpuVerifier {
         async fn verify(&self, _payload: &str) -> Result<(), VerificationError> {
             panic!("invalid payload nonces must be rejected before the override runs");
         }
     }
 
-    let tdx_quote = FixtureTdxQuoteVerifier(model_quote(TcbStatus::UpToDate));
+    let tdx_quote = FixtureIntelCpuVerifier(model_quote(TcbStatus::UpToDate));
     for nonce in ["22".repeat(32), "11".repeat(31), "gg".repeat(32)] {
         let payload = serde_json::json!({"nonce": nonce}).to_string();
         let error = verify_model_attestation(
@@ -471,8 +497,12 @@ async fn checks_the_client_nonce_before_calling_a_custom_gpu_verifier() {
             &client_binding(),
             None,
             ModelAttestationVerifiers {
-                tdx_quote: Some(&tdx_quote),
-                gpu_evidence: Some(&UnreachableGpuVerifier),
+                cpu: CpuVerifiers {
+                    intel: Some(&tdx_quote),
+                },
+                gpu: GpuVerifiers {
+                    nvidia: Some(&UnreachableGpuVerifier),
+                },
                 ..Default::default()
             },
         )
@@ -602,13 +632,15 @@ async fn rejects_unbound_evidence_before_running_deployment_policy() {
             "mrconfigid version" => quote.mr_config_id[0] = 2,
             _ => unreachable!(),
         }
-        let tdx_quote = FixtureTdxQuoteVerifier(quote);
+        let tdx_quote = FixtureIntelCpuVerifier(quote);
         let error = verify_model_attestation(
             &model_attestation,
             &client_binding(),
             None,
             ModelAttestationVerifiers {
-                tdx_quote: Some(&tdx_quote),
+                cpu: CpuVerifiers {
+                    intel: Some(&tdx_quote),
+                },
                 deployment: Some(&UnreachableDeploymentVerifier),
                 ..Default::default()
             },
@@ -648,7 +680,7 @@ async fn authenticates_runtime_metadata_by_recomputing_event_payload_hashes() {
         "event": "os-image-hash", "event_payload": "ffff", "digest": ""}));
     let mut quote = model_quote(TcbStatus::UpToDate);
     quote.rt_mr3 = replayed;
-    let tdx_quote = FixtureTdxQuoteVerifier(quote);
+    let tdx_quote = FixtureIntelCpuVerifier(quote);
     for serialized in [false, true] {
         for mutation in ["none", "omitted digest", "payload", "digest"] {
             let mut entries = entries.clone();
@@ -669,7 +701,9 @@ async fn authenticates_runtime_metadata_by_recomputing_event_payload_hashes() {
                 &client_binding(),
                 None,
                 ModelAttestationVerifiers {
-                    tdx_quote: Some(&tdx_quote),
+                    cpu: CpuVerifiers {
+                        intel: Some(&tdx_quote),
+                    },
                     ..Default::default()
                 },
             )
@@ -720,7 +754,7 @@ async fn binds_normalized_public_keys_to_both_attested_signing_algorithms() {
         quote.report_data[..32].fill(0);
         let address_bytes = hex::decode(&address).unwrap();
         quote.report_data[..address_bytes.len()].copy_from_slice(&address_bytes);
-        let tdx_quote = FixtureTdxQuoteVerifier(quote.clone());
+        let tdx_quote = FixtureIntelCpuVerifier(quote.clone());
         let mut valid_keys = vec![
             public_key.clone(),
             format!("0X{}", public_key.to_uppercase()),
@@ -744,7 +778,9 @@ async fn binds_normalized_public_keys_to_both_attested_signing_algorithms() {
                 &client_binding(),
                 None,
                 ModelAttestationVerifiers {
-                    tdx_quote: Some(&tdx_quote),
+                    cpu: CpuVerifiers {
+                        intel: Some(&tdx_quote),
+                    },
                     ..Default::default()
                 },
             )

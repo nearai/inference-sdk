@@ -29,7 +29,7 @@ func TestAMDRejectsUnsupportedReportOrCPU(t *testing.T) {
 func TestInvalidDstackEvidenceCannotUseValidIntelQuote(t *testing.T) {
 	model, quote, _ := attestationFixture(t, Ed25519)
 	model.DstackAttestation = "ff"
-	_, err := VerifyModelAttestation(t.Context(), model, ClientBinding{Nonce: model.Nonce}, VerificationOptions{QuoteVerifier: fixedQuote(quote)})
+	_, err := VerifyModelAttestation(t.Context(), model, ClientBinding{Nonce: model.Nonce}, VerificationOptions{CPU: CPUVerifiers{Intel: fixedQuote(quote)}})
 	requireCode(t, err, "quote.verification_failed")
 }
 
@@ -149,7 +149,7 @@ func TestAttestationRejectsTampering(t *testing.T) {
 			b := ClientBinding{Nonce: a.Nonce}
 			o := VerificationOptions{}
 			tt.mutate(&a, &q, &b, &o)
-			o.QuoteVerifier = fixedQuote(q)
+			o.CPU.Intel = fixedQuote(q)
 			_, e := VerifyModelAttestation(context.Background(), a, b, o)
 			requireCode(t, e, tt.code)
 		})
@@ -157,7 +157,7 @@ func TestAttestationRejectsTampering(t *testing.T) {
 }
 func TestModelAttestationSuccess(t *testing.T) {
 	a, q, _ := attestationFixture(t, Ed25519)
-	o := VerificationOptions{QuoteVerifier: fixedQuote(q)}
+	o := VerificationOptions{CPU: CPUVerifiers{Intel: fixedQuote(q)}}
 	v, e := VerifyModelAttestation(context.Background(), a, ClientBinding{Nonce: a.Nonce}, o)
 	if e != nil || v.GPUEvidence != "not_provided" || !reflect.DeepEqual(v.Report, a) {
 		t.Fatalf("%+v %v", v, e)
@@ -177,7 +177,7 @@ func TestTCBPolicy(t *testing.T) {
 		t.Run(tc.status, func(t *testing.T) {
 			a, q, _ := attestationFixture(t, Ed25519)
 			q.TCBStatus = tc.status
-			options := VerificationOptions{QuoteVerifier: fixedQuote(q)}
+			options := VerificationOptions{CPU: CPUVerifiers{Intel: fixedQuote(q)}}
 			binding := ClientBinding{Nonce: a.Nonce}
 
 			_, err := VerifyModelAttestation(context.Background(), a, binding, options)
@@ -196,5 +196,31 @@ func TestTCBPolicy(t *testing.T) {
 			_, err = VerifyModelAttestation(context.Background(), a, binding, options)
 			requireCode(t, err, "policy.tcb_status_not_allowed")
 		})
+	}
+}
+
+func TestCollateralRejectsHardwareVerifiersAndAllowsDeploymentPolicy(t *testing.T) {
+	a, q, _ := attestationFixture(t, Ed25519)
+	binding := ClientBinding{Nonce: a.Nonce}
+	cpu := localFixtureQuote{q}
+	for name, opts := range map[string]VerificationOptions{
+		"Intel":  {CPU: CPUVerifiers{Intel: fixedQuote(q)}},
+		"NVIDIA": {GPU: GPUVerifiers{NVIDIA: func(context.Context, string) error { return nil }}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts.Collateral = &ModelCollateral{CPU: cpu}
+			_, err := VerifyModelAttestation(t.Context(), a, binding, opts)
+			requireCode(t, err, "input.invalid")
+			opts.Collateral = &GatewayCollateral{CPU: cpu}
+			_, err = VerifyGatewayAttestation(t.Context(), a, binding, opts)
+			requireCode(t, err, "input.invalid")
+		})
+	}
+	verified, err := VerifyModelAttestation(t.Context(), a, binding, VerificationOptions{
+		Collateral:         &ModelCollateral{CPU: cpu},
+		DeploymentVerifier: func(context.Context, MeasuredDeployment) error { return nil },
+	})
+	if err != nil || verified.DeploymentProvenance != "verified" {
+		t.Fatalf("offline deployment verification failed: %v", err)
 	}
 }

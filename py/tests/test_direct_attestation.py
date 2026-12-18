@@ -4,6 +4,7 @@ from dataclasses import replace
 import pytest
 
 from nearai_inference_sdk import (
+    CpuVerifiers,
     DirectClientBinding,
     DirectModelAttestation,
     FetchedDirectModelAttestations,
@@ -58,7 +59,8 @@ async def test_all_direct_reports_are_verified_and_only_serving_report_matches_p
         ),
     )
     verified = await verify_direct_model_attestations(
-        fetched, verifiers=ModelAttestationVerifiers(tdx_quote=verify_quote)
+        fetched,
+        verifiers=ModelAttestationVerifiers(cpu=CpuVerifiers(intel=verify_quote)),
     )
     assert checked == ['bb', 'aa']
     assert verified.serving_attestation == verified.attestations[1]
@@ -89,7 +91,10 @@ async def test_invalid_direct_report_set_or_peer_fails_verification(fault):
     )
     with pytest.raises(VerificationError) as raised:
         await verify_direct_model_attestations(
-            fetched, verifiers=ModelAttestationVerifiers(tdx_quote=quotes.__getitem__)
+            fetched,
+            verifiers=ModelAttestationVerifiers(
+                cpu=CpuVerifiers(intel=quotes.__getitem__)
+            ),
         )
     assert (
         raised.value.failure.code
@@ -127,7 +132,10 @@ async def test_invalid_direct_report_cancels_and_awaits_sibling_verification():
     async with asyncio.timeout(1):
         with pytest.raises(VerificationError) as raised:
             await verify_direct_model_attestations(
-                fetched, verifiers=ModelAttestationVerifiers(tdx_quote=verify_quote)
+                fetched,
+                verifiers=ModelAttestationVerifiers(
+                    cpu=CpuVerifiers(intel=verify_quote)
+                ),
             )
     assert raised.value.failure.code == 'policy.debug_enabled'
     assert cleaned_up.is_set()

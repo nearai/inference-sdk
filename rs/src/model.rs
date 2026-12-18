@@ -1,10 +1,10 @@
 use crate::bindings::{verify_report_data_binding, verify_reported_nonce};
 use crate::deployment_verifier::run_deployment_verifier;
 use crate::errors::VerificationError;
-use crate::nvidia::NrasGpuEvidenceVerifier;
+use crate::nvidia::DefaultNvidiaGpuVerifier;
 use crate::types::{
-    AttestationPolicy, GpuEvidenceRequirement, GpuEvidenceStatus, GpuEvidenceVerifier,
-    ModelAttestation, ModelAttestationPolicy, ModelAttestationVerifiers, ModelClientBinding,
+    AttestationPolicy, GpuEvidenceRequirement, GpuEvidenceStatus, ModelAttestation,
+    ModelAttestationPolicy, ModelAttestationVerifiers, ModelClientBinding, NvidiaGpuVerifier,
     VerifiedAttestationEvidence, VerifiedModelAttestation,
 };
 use serde_json::Value;
@@ -32,7 +32,8 @@ pub async fn verify_model_attestation<'a>(
         )
         .await;
     };
-    if verifiers.tdx_quote.is_some() || verifiers.gpu_evidence.is_some() {
+    let verifiers = verifiers.resolved();
+    if verifiers.cpu.intel.is_some() || verifiers.gpu.nvidia.is_some() {
         return Err(invalid("collateral", "conflicting quote or GPU verifier"));
     }
     if c.compose_manager.is_some() && attestation.compose_manager_attestation.is_none() {
@@ -46,12 +47,17 @@ pub async fn verify_model_attestation<'a>(
         client_binding,
         policy,
         ModelAttestationVerifiers {
-            tdx_quote: Some(&LocalQuoteVerifier(&c.cpu)),
-            gpu_evidence: Some(&LocalGpuVerifier {
-                collateral: c.gpu.as_ref(),
-                nonce: &client_binding.nonce,
-            }),
+            cpu: crate::CpuVerifiers {
+                intel: Some(&LocalQuoteVerifier(&c.cpu)),
+            },
+            gpu: crate::GpuVerifiers {
+                nvidia: Some(&LocalGpuVerifier {
+                    collateral: c.gpu.as_ref(),
+                    nonce: &client_binding.nonce,
+                }),
+            },
             deployment: verifiers.deployment,
+            ..Default::default()
         },
         None,
         None,
@@ -90,7 +96,7 @@ pub(crate) async fn verify_model_with_binding(
         attestation,
         client_binding,
         policy,
-        verifiers,
+        verifiers.resolved(),
         fingerprint,
         ephemeral_model,
         None,
@@ -146,7 +152,7 @@ async fn verify_model(
     let hardware = crate::model_hardware::verify_model_hardware(
         attestation,
         common_policy.as_ref(),
-        verifiers.tdx_quote,
+        verifiers.cpu.intel,
         local.map(|c| &c.cpu),
     )
     .await?;
@@ -192,15 +198,15 @@ async fn verify_model(
         }
         verify_signing_public_key(attestation)?
     };
-    let default = crate::DefaultTdxQuoteVerifier::default();
+    let default = crate::DefaultIntelCpuVerifier::default();
     let local_manager = local
         .and_then(|c| c.compose_manager.as_ref())
         .map(crate::local_model::LocalQuoteVerifier);
     let manager_verifier = match local {
         Some(_) => local_manager
             .as_ref()
-            .map(|v| v as &dyn crate::TdxQuoteVerifier),
-        None => Some(verifiers.tdx_quote.unwrap_or(&default)),
+            .map(|v| v as &dyn crate::IntelCpuVerifier),
+        None => Some(verifiers.cpu.intel.unwrap_or(&default)),
     };
     let manager = if let (Some(manager), Some(verifier)) =
         (&attestation.compose_manager_attestation, manager_verifier)
@@ -237,7 +243,7 @@ async fn verify_model(
         policy
             .map(|policy| policy.gpu_evidence)
             .unwrap_or(GpuEvidenceRequirement::IfPresent),
-        verifiers.gpu_evidence,
+        verifiers.gpu.nvidia,
     )
     .await?;
     Ok(VerifiedModelAttestation {
@@ -252,7 +258,7 @@ async fn verify_gpu_evidence(
     payload: Option<&str>,
     nonce: &str,
     requirement: GpuEvidenceRequirement,
-    verifier: Option<&dyn GpuEvidenceVerifier>,
+    verifier: Option<&dyn NvidiaGpuVerifier>,
 ) -> Result<GpuEvidenceStatus, VerificationError> {
     let Some(payload) = payload else {
         return match requirement {
@@ -275,7 +281,7 @@ async fn verify_gpu_evidence(
 
     match verifier {
         Some(verifier) => verifier.verify(payload).await?,
-        None => NrasGpuEvidenceVerifier::default().verify(payload).await?,
+        None => DefaultNvidiaGpuVerifier::default().verify(payload).await?,
     }
     Ok(GpuEvidenceStatus::Verified)
 }

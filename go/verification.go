@@ -227,6 +227,7 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 	if e != nil {
 		return v, e
 	}
+	o.applyLegacyVerifiers()
 	var managerOptions *VerificationOptions
 	if o.Collateral != nil {
 		managerOptions, e = o.useCollateral(a, b.Nonce, gateway)
@@ -322,9 +323,9 @@ func verifyModelEvidence(ctx context.Context, a Attestation, b ClientBinding, o 
 		if json.Unmarshal([]byte(*a.NvidiaPayload), &p) != nil || !sameHex(p.Nonce, b.Nonce) {
 			return VerifiedAttestation{}, failure("binding.nonce_mismatch", nil)
 		}
-		gpu := o.GPUVerifier
+		gpu := o.GPU.NVIDIA
 		if gpu == nil {
-			gpu = CreateGPUEvidenceVerifier(GPUVerifierOptions{})
+			gpu = CreateNVIDIAGPUVerifier(NVIDIAGPUVerifierOptions{})
 		}
 		if e := gpu(ctx, *a.NvidiaPayload); e != nil {
 			return VerifiedAttestation{}, e
@@ -474,9 +475,9 @@ func VerifyOHTTPKeyConfig(a OHTTPAttestation, signer SigningIdentity) ([]byte, e
 }
 
 func verifyQuote(ctx context.Context, intelQuote string, o VerificationOptions) (QuoteVerificationResult, error) {
-	verifier := o.QuoteVerifier
+	verifier := o.CPU.Intel
 	if verifier == nil {
-		verifier = CreateTDXQuoteVerifier("")
+		verifier = CreateIntelCPUVerifier("")
 	}
 	q, e := verifier(ctx, intelQuote)
 	if e != nil {

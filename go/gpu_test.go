@@ -150,7 +150,7 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 					handler.ServeHTTP(w, r)
 					return w.Result(), nil
 				})
-				verify := CreateGPUEvidenceVerifier(GPUVerifierOptions{
+				verify := CreateNVIDIAGPUVerifier(NVIDIAGPUVerifierOptions{
 					NRASURL:    "https://example.com/proxy/nras/v3/attest/gpu",
 					JWKSURL:    "https://example.com/keys",
 					HTTPClient: &http.Client{Transport: transport},
@@ -170,7 +170,7 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 			}
 			server := httptest.NewServer(handler)
 			defer server.Close()
-			verifier := CreateGPUEvidenceVerifier(GPUVerifierOptions{
+			verifier := CreateNVIDIAGPUVerifier(NVIDIAGPUVerifierOptions{
 				NRASURL: server.URL + "/proxy/nras/v3/attest/gpu",
 				JWKSURL: server.URL + "/keys",
 			})
@@ -259,11 +259,17 @@ func TestGPUServiceURLs(t *testing.T) {
 				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
 			})}
-			verifier := CreateGPUEvidenceVerifier(GPUVerifierOptions{
+			verifier := CreateNVIDIAGPUVerifier(NVIDIAGPUVerifierOptions{
 				NRASURL:    tc.nrasURL,
 				HTTPClient: client,
 			})
-			err := verifier(context.Background(), `{"nonce":"`+strings.Repeat("11", 32)+`"}`)
+			a, q, _ := attestationFixture(t, Ed25519)
+			payload := `{"nonce":"` + a.Nonce + `"}`
+			a.NvidiaPayload = &payload
+			_, err := VerifyModelAttestation(t.Context(), a, ClientBinding{Nonce: a.Nonce}, VerificationOptions{
+				CPU: CPUVerifiers{Intel: fixedQuote(q)},
+				GPU: GPUVerifiers{NVIDIA: verifier},
+			})
 			var sdkErr *Error
 			if !errors.As(err, &sdkErr) || sdkErr.Code != "gpu.jwt_verification_failed" {
 				t.Fatalf("expected the fetched token to fail verification, got %v", err)

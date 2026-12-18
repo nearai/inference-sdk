@@ -3,7 +3,7 @@ use crate::dstack::{CheckFailure, Evidence, HardwareClaims, Prepared};
 use crate::errors::{protocol, VerificationError};
 use crate::snp::{Collateral, CollateralPaths};
 use crate::snp_collateral;
-use crate::types::{AttestationPolicy, RuntimeMeasurements, TcbStatus, TdxQuoteVerifier};
+use crate::types::{AttestationPolicy, IntelCpuVerifier, RuntimeMeasurements, TcbStatus};
 use crate::CpuCollateral;
 
 pub(crate) struct ModelHardware {
@@ -128,7 +128,7 @@ async fn verify_snp_report(
 pub(crate) async fn verify_model_hardware(
     model: &crate::ModelAttestation,
     policy: Option<&AttestationPolicy>,
-    verifier: Option<&dyn TdxQuoteVerifier>,
+    verifier: Option<&dyn IntelCpuVerifier>,
     cpu: Option<&CpuCollateral>,
 ) -> Result<ModelHardware, VerificationError> {
     let app_compose = &model.evidence.app_compose;

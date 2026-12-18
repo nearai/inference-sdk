@@ -9,8 +9,9 @@ import dcap, {
   verify,
 } from '@phala/dcap-qvl';
 import type {
-  CreateTdxQuoteVerifierParams,
-  TdxQuoteVerifier,
+  AttestationVerifiers,
+  CreateIntelCpuVerifierParams,
+  IntelCpuVerifier,
   VerifiedTdxQuote,
 } from '../types/verification';
 import { decodeTdxQuoteVerifierOutput } from '../boundaries/quote-verifier';
@@ -53,10 +54,17 @@ export function parseIntelCollateralParams(encoded: string): {
 }
 
 /** Use Intel DCAP verification with collateral fetched from the selected service. */
-export function createTdxQuoteVerifier({
+export function createIntelCpuVerifier({
   pccsUrl = INTEL_PCCS_API_URL,
-}: CreateTdxQuoteVerifierParams = {}): TdxQuoteVerifier {
+}: CreateIntelCpuVerifierParams = {}): IntelCpuVerifier {
   return (quote) => verifyDcapQuote(quote, pccsUrl);
+}
+
+/** @deprecated Use createIntelCpuVerifier. */
+export const createTdxQuoteVerifier = createIntelCpuVerifier;
+
+export function getIntelCpuVerifier(verifiers?: AttestationVerifiers) {
+  return verifiers?.cpu?.intel ?? verifiers?.tdxQuote;
 }
 
 /**
@@ -114,7 +122,7 @@ function parseQuote(quote: string) {
   }
 }
 
-export function localQuoteVerifier(cpu: CpuCollateral): TdxQuoteVerifier {
+export function localQuoteVerifier(cpu: CpuCollateral): IntelCpuVerifier {
   return async (quote) => {
     if (cpu?.kind !== 'intel')
       throw inputError({

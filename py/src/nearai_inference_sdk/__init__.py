@@ -135,14 +135,18 @@ from .types.systemone import SystemOneDecision, SystemOneParams
 from .types.verification import (
     AttestationPolicy,
     AttestationVerifiers,
+    CpuVerifiers,
     DeploymentVerifier,
     GatewayClientBinding,
     GatewayTlsBinding,
     GpuEvidenceVerifier,
+    GpuVerifiers,
+    IntelCpuVerifier,
     MeasuredDeployment,
     ModelAttestationPolicy,
     ModelAttestationVerifiers,
     ModelClientBinding,
+    NvidiaGpuVerifier,
     RuntimeMeasurements,
     TdxQuoteVerificationResult,
     TdxQuoteVerifier,
@@ -159,10 +163,11 @@ from .utils.errors import (
 )
 from .utils.intel import (
     IntelCollateralParams,
+    create_intel_cpu_verifier,
     create_tdx_quote_verifier,
     parse_intel_collateral_params,
 )
-from .utils.nvidia import create_gpu_evidence_verifier
+from .utils.nvidia import create_gpu_evidence_verifier, create_nvidia_gpu_verifier
 
 __all__ = [
     'DEFAULT_NEAR_AI_CLOUD_BASE_URL',
@@ -188,6 +193,7 @@ __all__ = [
     'ComposeManagerAttestation',
     'ComposeManagerImagePolicy',
     'CpuCollateral',
+    'CpuVerifiers',
     'DeploymentPolicy',
     'DeploymentVerifier',
     'DirectAttestationClient',
@@ -210,9 +216,11 @@ __all__ = [
     'GatewayVerificationOptions',
     'GpuCollateral',
     'GpuEvidenceVerifier',
+    'GpuVerifiers',
     'ImageProvenancePolicy',
     'InferenceClient',
     'IntelCollateralParams',
+    'IntelCpuVerifier',
     'IntelPcsResponse',
     'IntelTdxCollateral',
     'MeasuredDeployment',
@@ -227,6 +235,7 @@ __all__ = [
     'ModelCollateralParams',
     'ModelMetadata',
     'ModelVerificationOptions',
+    'NvidiaGpuVerifier',
     'OhttpAttestation',
     'PreparedE2eeChatRequest',
     'RawMessageStreamEvent',
@@ -264,6 +273,8 @@ __all__ = [
     'VerifiedModelCompletionResult',
     'ant',
     'create_gpu_evidence_verifier',
+    'create_intel_cpu_verifier',
+    'create_nvidia_gpu_verifier',
     'create_ohttp_client',
     'create_pinned_tls_client',
     'create_tdx_quote_verifier',

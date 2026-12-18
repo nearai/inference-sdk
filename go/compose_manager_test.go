@@ -80,12 +80,13 @@ func TestManagerEvidenceAuthenticatesEverySignedField(t *testing.T) {
 	h, _ := hex.DecodeString(f.ActionsHash)
 	copy(managerQuote.ReportData, h)
 	a.ComposeManagerAttestation = &ComposeManagerAttestation{Actions: f.Actions, ActionsHash: f.ActionsHash, Nonce: a.Nonce, IntelQuote: "bb", EventLog: a.EventLog}
-	o := VerificationOptions{QuoteVerifier: func(_ context.Context, raw string) (QuoteVerificationResult, error) {
+	var o VerificationOptions
+	o.CPU.Intel = func(_ context.Context, raw string) (QuoteVerificationResult, error) {
 		if raw == "bb" {
 			return managerQuote, nil
 		}
 		return q, nil
-	}}
+	}
 	verified, e := VerifyModelAttestation(context.Background(), a, ClientBinding{Nonce: a.Nonce}, o)
 	if e != nil {
 		t.Fatal(e)
@@ -133,12 +134,13 @@ func TestStandaloneManagerEvidenceResultsAreIndependent(t *testing.T) {
 		Actions: fixture.Actions, ActionsHash: fixture.ActionsHash,
 		Nonce: a.Nonce, IntelQuote: "bb", EventLog: a.EventLog,
 	}
-	opts := VerificationOptions{QuoteVerifier: func(_ context.Context, raw string) (QuoteVerificationResult, error) {
+	var opts VerificationOptions
+	opts.CPU.Intel = func(_ context.Context, raw string) (QuoteVerificationResult, error) {
 		if raw == "bb" {
 			return managerQuote, nil
 		}
 		return q, nil
-	}}
+	}
 	result, err := VerifyDirectModelAttestations(context.Background(), FetchedModelAttestations{
 		Attestations: []Attestation{a}, ServingAttestation: &a, ClientBinding: ClientBinding{Nonce: a.Nonce},
 	}, opts)
@@ -371,8 +373,6 @@ func TestLocalManagerUsesItsOwnQuoteCollateral(t *testing.T) {
 	a.ComposeManagerAttestation = &ComposeManagerAttestation{Actions: f.Actions, ActionsHash: f.ActionsHash, Nonce: a.Nonce, IntelQuote: "bb", EventLog: a.EventLog}
 	binding := ClientBinding{Nonce: a.Nonce}
 	collateral := ModelCollateral{CPU: localFixtureQuote{model}}
-	_, conflict := VerifyModelAttestation(t.Context(), a, binding, VerificationOptions{Collateral: &collateral, QuoteVerifier: collateral.CPU.localQuote})
-	requireCode(t, conflict, "input.invalid")
 	verify := func() (VerifiedAttestation, error) {
 		return VerifyModelAttestation(context.Background(), a, binding, VerificationOptions{Collateral: &collateral})
 	}

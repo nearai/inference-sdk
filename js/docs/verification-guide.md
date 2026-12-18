@@ -230,8 +230,8 @@ headers unchanged so decryption and signature verification work. Forward the
 Browser Fetch does not expose the TLS peer certificate, so the generic client
 does not verify Gateway TLS binding. Depending on the browser build, the default
 Intel verifier may need `crypto`, `buffer`, and `stream` polyfills. A custom
-quote verifier can be supplied through `gatewayVerification.verifiers.tdxQuote`
-and `modelVerification.verifiers.tdxQuote`.
+quote verifier can be supplied through `gatewayVerification.verifiers.cpu.intel`
+and `modelVerification.verifiers.cpu.intel`.
 
 For a Node client connecting through a proxy, disable Gateway TLS binding
 because the observed certificate belongs
@@ -273,21 +273,33 @@ To use your own services, pass verifier callbacks with custom URLs:
 
 ```ts
 import {
-  createTdxQuoteVerifier,
-  createGpuEvidenceVerifier,
+  createIntelCpuVerifier,
+  createNvidiaGpuVerifier,
 } from '@nearai/inference-sdk';
 
-const tdxQuote = createTdxQuoteVerifier({
-  pccsUrl: 'https://attestation.example.com/pccs',
-});
-const gpuEvidence = createGpuEvidenceVerifier({
-  nrasUrl: 'https://attestation.example.com/nras/v3/attest/gpu',
-});
+const cpu = {
+  intel: createIntelCpuVerifier({
+    pccsUrl: 'https://attestation.example.com/pccs',
+  }),
+};
+const gpu = {
+  nvidia: createNvidiaGpuVerifier({
+    nrasUrl: 'https://attestation.example.com/nras/v3/attest/gpu',
+    jwksUrl: 'https://attestation.example.com/nras/.well-known/jwks.json',
+  }),
+};
 ```
 
-Pass `{ tdxQuote }` to Gateway verification or `{ tdxQuote, gpuEvidence }` to
-model verification through `verifiers`. In `InferenceClient`, these are
-`gatewayVerification.verifiers` and `modelVerification.verifiers`.
+Pass `{ cpu }` to Gateway verification or `{ cpu, gpu }` to model verification
+through `verifiers`. In `InferenceClient`, use `gatewayVerification.verifiers`
+and `modelVerification.verifiers`, respectively. The model's Intel verifier also
+checks Compose Manager quotes.
+
+To replace the verification logic, supply your own `IntelCpuVerifier` or
+`NvidiaGpuVerifier` callback. Each vendor uses the configured callback, then
+the deprecated `tdxQuote` or `gpuEvidence` field if the callback is absent,
+and otherwise the built-in verifier. The policy and result fields named
+`gpuEvidence` are unchanged.
 
 DCAP builds the SGX and TDX collateral paths beneath `pccsUrl`. `nrasUrl` is the
 complete GPU evidence POST URL. Signing keys come from NVIDIA; set `jwksUrl`

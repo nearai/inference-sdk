@@ -165,6 +165,14 @@ Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#manual-verification) · [Evidence and result types](../types.go)
 
+Use `VerificationOptions.CPU.Intel` for Intel TDX quotes and
+`VerificationOptions.GPU.NVIDIA` for NVIDIA evidence. To customize service
+URLs, use `CreateIntelCPUVerifier` and `CreateNVIDIAGPUVerifier`.
+[Service configuration](./verification-guide.md#configure-attestation-service-urls)
+
+The deprecated `QuoteVerifier` and `GPUVerifier` fields still work.
+Each vendor callback takes precedence over its corresponding deprecated field.
+
 ### Verify an attestation with caller-supplied collateral
 
 Pass the report and its matching client binding to `VerifyModelAttestation`
@@ -175,7 +183,8 @@ By default, the SDK fetches the collateral it needs. To supply it yourself,
 set `VerificationOptions.Collateral` to a `*ModelCollateral` or `*GatewayCollateral`.
 When you supply collateral, verification fails if a required input is missing
 or incompatible. The SDK will not fetch a replacement.
-Omit `Collateral` when using custom CPU or GPU verifiers.
+Omit `Collateral` when using custom CPU or GPU verifiers. You can still set
+`Policy` and `DeploymentVerifier` with caller-supplied collateral.
 
 See the [model attestation example](../../examples/example-go/gateway/verify-model-attestation/main.go).
 
@@ -200,9 +209,6 @@ For standalone verification, call `FetchModelAttestations(ctx, opts)` on the dir
 - `PrepareE2EEV4Request` encrypts the full JSON payload for Chat, text completions, embeddings, rerank, score, and image generation.
 - `VerifyOHTTPKeyConfig` authenticates the Gateway key configuration. Pass the resulting bytes to `NewOHTTPTransport` to create an OHTTP transport.
 - `NewPinnedTransport` pins an HTTPS transport to a single verified SPKI fingerprint.
-
-To customize quote or GPU verification, use `CreateTDXQuoteVerifier` or
-`CreateGPUEvidenceVerifier`. [Service configuration](./verification-guide.md#configure-attestation-service-urls)
 
 ## Image build provenance
 

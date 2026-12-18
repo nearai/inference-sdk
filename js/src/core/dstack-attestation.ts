@@ -2,7 +2,7 @@ import type { AttestationEvidence } from '../types/attestation-common';
 import type {
   AttestationPolicy,
   MeasuredDeployment,
-  TdxQuoteVerifier,
+  IntelCpuVerifier,
   TcbStatus,
   VerifiedTdxQuote,
 } from '../types/verification';
@@ -34,7 +34,7 @@ type VerifyDstackQuoteParams = {
   attestation: AttestationEvidence;
   nonce: string;
   policy?: AttestationPolicy;
-  tdxQuoteVerifier?: TdxQuoteVerifier;
+  tdxQuoteVerifier?: IntelCpuVerifier;
   reportedQuoteData?: string;
 };
 
@@ -71,7 +71,7 @@ export async function verifyDstackQuote({
 type VerifyTdxQuoteParams = {
   intelQuote: string;
   policy?: AttestationPolicy;
-  verifier?: TdxQuoteVerifier;
+  verifier?: IntelCpuVerifier;
 };
 
 /** Shared CPU trust and TCB policy, independent of the report-data layout. */
@@ -119,7 +119,7 @@ export async function verifyDstackDeployment(
 }
 
 async function verifyQuote(
-  verifier: TdxQuoteVerifier | undefined,
+  verifier: IntelCpuVerifier | undefined,
   intelQuote: string,
 ): Promise<VerifiedTdxQuote> {
   if (verifier === undefined) {

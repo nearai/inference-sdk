@@ -157,23 +157,23 @@ func (*GatewayCollateral) verificationCollateral() {}
 func (*ModelCollateral) verificationCollateral()   {}
 
 func (o *VerificationOptions) useCollateral(a Attestation, nonce string, gateway bool) (*VerificationOptions, error) {
-	if o.QuoteVerifier != nil || o.GPUVerifier != nil {
-		return nil, failure("input.invalid", errors.New("collateral conflicts with custom quote or GPU verification"))
+	if o.CPU.Intel != nil || o.GPU.NVIDIA != nil {
+		return nil, failure("input.invalid", errors.New("collateral conflicts with custom CPU or GPU verification"))
 	}
 	if gateway {
 		c, ok := o.Collateral.(*GatewayCollateral)
 		if !ok || c == nil || c.CPU == nil {
 			return nil, failure("input.invalid", errors.New("missing Gateway CPU collateral"))
 		}
-		o.QuoteVerifier = c.CPU.localQuote
+		o.CPU.Intel = c.CPU.localQuote
 		return nil, nil
 	}
 	c, ok := o.Collateral.(*ModelCollateral)
 	if !ok || c == nil || c.CPU == nil {
 		return nil, failure("input.invalid", errors.New("missing model CPU collateral"))
 	}
-	o.QuoteVerifier = c.CPU.localQuote
-	o.GPUVerifier = func(_ context.Context, payload string) error {
+	o.CPU.Intel = c.CPU.localQuote
+	o.GPU.NVIDIA = func(_ context.Context, payload string) error {
 		if c.GPU == nil {
 			return failure("input.invalid", errors.New("missing GPU collateral"))
 		}
@@ -185,5 +185,5 @@ func (o *VerificationOptions) useCollateral(a Attestation, nonce string, gateway
 	if a.ComposeManagerAttestation == nil {
 		return nil, failure("input.invalid", errors.New("missing Compose Manager report"))
 	}
-	return &VerificationOptions{Policy: o.Policy, QuoteVerifier: c.ComposeManager.localQuote}, nil
+	return &VerificationOptions{Policy: o.Policy, CPU: CPUVerifiers{Intel: c.ComposeManager.localQuote}}, nil
 }

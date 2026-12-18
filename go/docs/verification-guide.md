@@ -380,21 +380,32 @@ the signing keys expire while waiting for the verdict or lack its key ID, the
 SDK refreshes them once without resubmitting the payload. Caller-supplied
 collateral bypasses these downloads and caches.
 
-To use your own services, configure the verifier callbacks:
+To use your own services, configure the callbacks for the vendors you need.
+Omit a callback to use its built-in verifier with the default service URLs.
 
 ```go
 verifiers := nearai.VerificationOptions{
-    QuoteVerifier: nearai.CreateTDXQuoteVerifier("https://attestation.example.com/pccs"),
-    GPUVerifier: nearai.CreateGPUEvidenceVerifier(nearai.GPUVerifierOptions{
-        NRASURL: "https://attestation.example.com/nras/v3/attest/gpu",
-    }),
+    CPU: nearai.CPUVerifiers{
+        Intel: nearai.CreateIntelCPUVerifier("https://attestation.example.com/pccs"),
+    },
+    GPU: nearai.GPUVerifiers{
+        NVIDIA: nearai.CreateNVIDIAGPUVerifier(nearai.NVIDIAGPUVerifierOptions{
+            NRASURL: "https://attestation.example.com/nras/v3/attest/gpu",
+            JWKSURL: "https://attestation.example.com/nras/.well-known/jwks.json",
+        }),
+    },
 }
 ```
 
-Pass these options to model verification; Gateway verification uses the same
-quote callback. DCAP builds the SGX and TDX collateral paths beneath the PCCS
-base URL. `NRASURL` is the complete GPU evidence POST URL. Signing keys come
-from NVIDIA; set `JWKSURL` separately to use another trusted key source.
+Set `ModelVerification` on either client or pass `verifiers` directly to
+`VerifyModelAttestation` or `VerifyDirectModelAttestation`. The model's
+`CPU.Intel` also verifies Compose Manager quotes. To configure the Gateway's
+own quote verification, set `GatewayVerification.CPU.Intel` separately.
+
+DCAP builds the SGX and TDX collateral paths beneath the PCCS base URL.
+`NRASURL` is the complete GPU evidence POST URL. Set `JWKSURL` only for a
+trusted key source. Omitting it keeps NVIDIA's signing-key endpoint even when
+you override `NRASURL`.
 
 ### AMD model reports
 
