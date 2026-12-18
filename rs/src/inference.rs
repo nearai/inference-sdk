@@ -1909,7 +1909,7 @@ mod cache_tests {
     #[tokio::test]
     async fn standalone_golden_reuses_online_catalog_and_refreshes_on_mismatch() {
         let verifier = DefaultGoldenMeasurementsVerifier::default();
-        let catalog = GoldenCatalog::fixture();
+        let catalog = GoldenMeasurementsCatalog::fixture();
         let first = verifier.queue_catalog(catalog.clone()).await;
         let session = golden_session("ab");
         let gateway = session.verified_gateway().unwrap();
@@ -1945,7 +1945,9 @@ mod cache_tests {
                 models: &[VerifiedModelAttestation],
             ) -> Result<GoldenMeasurementsResult, VerificationError> {
                 if self.0.swap(false, Ordering::Relaxed) {
-                    return GoldenCatalog::fixture().verify(gateway, models).await;
+                    return GoldenMeasurementsCatalog::fixture()
+                        .verify(gateway, models)
+                        .await;
                 }
                 Err(VerificationError::GoldenMeasurements { reason: "revoked" })
             }
@@ -2067,7 +2069,7 @@ mod cache_tests {
 
     #[tokio::test]
     async fn standalone_golden_checks_gateway_without_models() {
-        let catalog = GoldenCatalog::fixture();
+        let catalog = GoldenMeasurementsCatalog::fixture();
         let session = golden_session("ab");
         let result =
             verify_golden_measurements(session.gateway.as_ref().unwrap(), &[], Some(&catalog))
@@ -2111,7 +2113,7 @@ mod cache_tests {
             runtime_measurements: model.evidence.deployment.runtime_measurements.clone(),
         });
         let mut models = [model, managed];
-        let catalog = GoldenCatalog::fixture_with_compose(path, &hash, vec![file]);
+        let catalog = GoldenMeasurementsCatalog::fixture_with_compose(path, &hash, vec![file]);
         let result = verify_golden_measurements(gateway, &models, Some(&catalog))
             .await
             .unwrap();
@@ -2120,7 +2122,7 @@ mod cache_tests {
         assert_eq!(result.models[1].compose_manager, Some("verified"));
         assert_eq!(result.models[1].compose_files, [hash.as_str()]);
 
-        let missing = GoldenCatalog::fixture_with_compose(path, &hash, vec![]);
+        let missing = GoldenMeasurementsCatalog::fixture_with_compose(path, &hash, vec![]);
         assert!(matches!(
             verify_golden_measurements(gateway, &models, Some(&missing)).await,
             Err(VerificationError::GoldenMeasurements {
@@ -2129,7 +2131,7 @@ mod cache_tests {
         ));
         let mixed = include_bytes!("../../test-fixtures/golden-mixed-images.yaml").to_vec();
         let digest = hex::encode(crate::util::sha256(&mixed));
-        let unpinned = GoldenCatalog::fixture_with_compose(path, &digest, vec![mixed]);
+        let unpinned = GoldenMeasurementsCatalog::fixture_with_compose(path, &digest, vec![mixed]);
         let mut unpinned_models = models.clone();
         unpinned_models[1]
             .evidence
@@ -2153,7 +2155,8 @@ mod cache_tests {
 
     #[tokio::test]
     async fn golden_reports_kms_coverage_per_platform() {
-        let cache = DefaultGoldenMeasurementsVerifier::from_catalog(GoldenCatalog::fixture());
+        let cache =
+            DefaultGoldenMeasurementsVerifier::from_catalog(GoldenMeasurementsCatalog::fixture());
         let mut session = golden_session("ab");
         let mut model = selection_report(7);
         model.evidence.boot_measurements = None;
@@ -2206,7 +2209,7 @@ mod cache_tests {
     async fn golden_refreshes_attestation_and_online_catalog_together() {
         let steps: Vec<Value> =
             serde_json::from_str(include_str!("../../test-fixtures/golden-refresh.json")).unwrap();
-        let catalog = GoldenCatalog::fixture();
+        let catalog = GoldenMeasurementsCatalog::fixture();
         for fixed in [false, true] {
             let cache = Arc::new(if fixed {
                 DefaultGoldenMeasurementsVerifier::from_catalog(catalog.clone())
@@ -2266,9 +2269,13 @@ mod cache_tests {
             ..Default::default()
         })
         .unwrap();
-        let _initial = cache.queue_catalog(GoldenCatalog::fixture()).await;
+        let _initial = cache
+            .queue_catalog(GoldenMeasurementsCatalog::fixture())
+            .await;
         cache.get(false).await.unwrap();
-        let download = cache.queue_catalog(GoldenCatalog::fixture()).await;
+        let download = cache
+            .queue_catalog(GoldenMeasurementsCatalog::fixture())
+            .await;
         let (release, wait) = tokio::sync::oneshot::channel();
         let attestation = async move {
             wait.await.unwrap();
@@ -2301,7 +2308,7 @@ mod cache_tests {
         let server = wiremock::MockServer::start().await;
         let client = InferenceClient::with_options(InferenceClientOptions {
             base_url: format!("{}/v1", server.uri()),
-            golden_measurements: Some(Arc::new(GoldenCatalog::fixture())),
+            golden_measurements: Some(Arc::new(GoldenMeasurementsCatalog::fixture())),
             ..Default::default()
         })
         .unwrap();

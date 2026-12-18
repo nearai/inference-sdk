@@ -190,12 +190,12 @@ export type GoldenMeasurementsVerifier = (
 ) => Awaitable<GoldenMeasurementsResult>;
 
 export type VerifyGoldenMeasurementsParams = GoldenEvidence & {
-  catalog?: GoldenCatalog;
+  catalog?: GoldenMeasurementsCatalog;
   verifier?: GoldenMeasurementsVerifier;
 };
 
 export type CreateDefaultGoldenMeasurementsVerifierParams = {
-  catalog?: GoldenCatalog;
+  catalog?: GoldenMeasurementsCatalog;
   url?: string;
   certificateIdentity?: string;
   /** Lifetime of the online catalog. Deployments are matched on every call. */
@@ -207,7 +207,7 @@ export const checkGoldenBoot = Symbol('checkGoldenBoot');
 const matchGolden = Symbol('matchGolden');
 
 /** A verified production snapshot shared by Gateway and model policies. */
-export class GoldenCatalog {
+export class GoldenMeasurementsCatalog {
   private constructor(
     private data: v.InferOutput<typeof snapshot>,
     readonly digest: string,
@@ -219,7 +219,7 @@ export class GoldenCatalog {
     bundle: string,
     composeFiles: Uint8Array[] = [],
     certificateIdentity = signer,
-  ): Promise<GoldenCatalog> {
+  ): Promise<GoldenMeasurementsCatalog> {
     const raw = Uint8Array.from(document);
     try {
       const signature = JSON.parse(bundle);
@@ -263,7 +263,7 @@ export class GoldenCatalog {
       parsed.output.signing.certificate_identity !== certificateIdentity
     )
       fail('snapshot');
-    return new GoldenCatalog(
+    return new GoldenMeasurementsCatalog(
       parsed.output,
       (await sha256(raw)).toString('hex'),
       new Map(await Promise.all(composeFiles.map(indexComposeFile))),
@@ -442,7 +442,7 @@ export class GoldenCatalog {
 }
 
 export type GoldenMeasurementsResult = Awaited<
-  ReturnType<GoldenCatalog[typeof matchGolden]>
+  ReturnType<GoldenMeasurementsCatalog[typeof matchGolden]>
 >;
 export type GoldenMeasurementsReport = GoldenMeasurementsResult['gateway'];
 
@@ -522,12 +522,12 @@ async function downloadComposeFile(digest: string, entry: ComposeFile) {
 }
 
 export class DefaultGoldenMeasurementsVerifier {
-  private source: URL | GoldenCatalog;
+  private source: URL | GoldenMeasurementsCatalog;
   private catalogTtl: number;
   private certificateIdentity?: string;
-  private cachedCatalog?: GoldenCatalog;
+  private cachedCatalog?: GoldenMeasurementsCatalog;
   private catalogExpiresAt = 0;
-  private pendingCatalog?: Promise<GoldenCatalog>;
+  private pendingCatalog?: Promise<GoldenMeasurementsCatalog>;
   private composeFiles = new Map<string, Promise<ManagedCompose>>();
 
   constructor({
@@ -581,7 +581,7 @@ export class DefaultGoldenMeasurementsVerifier {
       download(documentUrl.href),
       download(bundleUrl.href),
     ]);
-    return GoldenCatalog.fromSigned(
+    return GoldenMeasurementsCatalog.fromSigned(
       doc,
       new TextDecoder().decode(bundle),
       [],
@@ -589,7 +589,7 @@ export class DefaultGoldenMeasurementsVerifier {
     );
   }
   async getCatalog(force: boolean) {
-    if (this.source instanceof GoldenCatalog)
+    if (this.source instanceof GoldenMeasurementsCatalog)
       return { catalog: this.source, cached: false };
     if (!force && this.cachedCatalog && Date.now() < this.catalogExpiresAt)
       return { catalog: this.cachedCatalog, cached: true };
@@ -614,7 +614,10 @@ export class DefaultGoldenMeasurementsVerifier {
     return promise;
   };
 
-  verifyAttestations(evidence: GoldenEvidence, catalog: GoldenCatalog) {
+  verifyAttestations(
+    evidence: GoldenEvidence,
+    catalog: GoldenMeasurementsCatalog,
+  ) {
     return catalog[matchGolden](
       evidence,
       this.source instanceof URL ? this.loadCompose : undefined,

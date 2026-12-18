@@ -33,16 +33,16 @@ func requireGoldenReason(t *testing.T, err error, reason string) {
 
 func TestGoldenSchemaVersion(t *testing.T) {
 	newer := []byte(`{"schema_version":2,"published_at":{}}`)
-	_, err := NewGoldenCatalog(newer, []byte("{}"), nil)
+	_, err := NewGoldenMeasurementsCatalog(newer, []byte("{}"), nil)
 	requireGoldenReason(t, err, "signature")
-	_, err = goldenCatalogFromVerified(newer, nil, goldenSigner)
+	_, err = goldenMeasurementsCatalogFromVerified(newer, nil, goldenSigner)
 	requireGoldenReason(t, err, "unsupported_schema_version")
 	details := err.(*Error).Details
 	if details["actual"] != 2 || !reflect.DeepEqual(details["supported"], []int{1}) {
 		t.Fatalf("unexpected schema details: %v", details)
 	}
 	for _, doc := range []string{`{}`, `{"schema_version":"2"}`, `{"schema_version":0}`, `{"schema_version":1}`} {
-		_, err = goldenCatalogFromVerified([]byte(doc), nil, goldenSigner)
+		_, err = goldenMeasurementsCatalogFromVerified([]byte(doc), nil, goldenSigner)
 		requireGoldenReason(t, err, "snapshot")
 	}
 }
@@ -54,10 +54,10 @@ func TestGoldenCertificateIdentity(t *testing.T) {
 	}
 	const other = "https://example.org/publish"
 	doc := bytes.Replace(raw, []byte(goldenSigner), []byte(other), 1)
-	if _, err := goldenCatalogFromVerified(doc, nil, other); err != nil {
+	if _, err := goldenMeasurementsCatalogFromVerified(doc, nil, other); err != nil {
 		t.Fatal(err)
 	}
-	_, err = goldenCatalogFromVerified(doc, nil, goldenSigner)
+	_, err = goldenMeasurementsCatalogFromVerified(doc, nil, goldenSigner)
 	requireGoldenReason(t, err, "snapshot")
 }
 
@@ -79,10 +79,10 @@ func TestGoldenURLModes(t *testing.T) {
 		{URL: "catalog.json"}, {URL: "https:///catalog.json"}, {URL: "https://:443/catalog.json"},
 		{URL: "file:///catalog.json"}, {URL: "ftp://example.org/catalog.json"},
 		{URL: "https://user@example.org/catalog.json"},
-		{URL: endpoint, Catalog: &GoldenCatalog{}},
-		{CertificateIdentity: "https://example.org/publish", Catalog: &GoldenCatalog{}},
+		{URL: endpoint, Catalog: &GoldenMeasurementsCatalog{}},
+		{CertificateIdentity: "https://example.org/publish", Catalog: &GoldenMeasurementsCatalog{}},
 		{CatalogTTL: new(-time.Second)},
-		{CatalogTTL: new(time.Duration), Catalog: &GoldenCatalog{}},
+		{CatalogTTL: new(time.Duration), Catalog: &GoldenMeasurementsCatalog{}},
 	} {
 		_, err := CreateDefaultGoldenMeasurementsVerifier(config)
 		requireCode(t, err, "api.invalid_input")
@@ -120,7 +120,7 @@ func TestGoldenCustomURL(t *testing.T) {
 	client, _ := fakeClient(t, goldenGateway(t, "ab"), func(o *InferenceOptions) {
 		o.GoldenMeasurements = v
 	})
-	v.current = &GoldenCatalog{}
+	v.current = &GoldenMeasurementsCatalog{}
 	v.expires = time.Now().Add(time.Hour)
 	_, cached, err := v.get(t.Context(), client.ctx, false)
 	if err != nil || !cached {
@@ -180,7 +180,7 @@ func TestGoldenFixedComposeFiles(t *testing.T) {
 	second := []byte("image: second@" + digest)
 	firstHash, secondHash := sha256.Sum256(first), sha256.Sum256(second)
 	firstKey, secondKey := hex.EncodeToString(firstHash[:]), hex.EncodeToString(secondHash[:])
-	catalog := newGoldenCatalog(goldenSnapshot{}, nil, [][]byte{second, []byte("unused"), first, second})
+	catalog := newGoldenMeasurementsCatalog(goldenSnapshot{}, nil, [][]byte{second, []byte("unused"), first, second})
 	clear(first)
 	clear(second)
 	for range 2 {
@@ -204,7 +204,7 @@ func TestGoldenCachedComposeRechecksImagePolicy(t *testing.T) {
 	sum := sha256.Sum256(file)
 	hash := hex.EncodeToString(sum[:])
 	end := time.Now()
-	catalog := newGoldenCatalog(goldenSnapshot{Images: map[string]map[string]goldenWindow{
+	catalog := newGoldenMeasurementsCatalog(goldenSnapshot{Images: map[string]map[string]goldenWindow{
 		"demo": {digest: {From: end.Add(-time.Hour), Revoked: &end}},
 	}}, nil, [][]byte{file})
 	verifier := testGoldenVerifier(t, GoldenMeasurementsOptions{Catalog: catalog})
@@ -256,7 +256,7 @@ func TestGoldenBoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var golden GoldenCatalog
+	var golden GoldenMeasurementsCatalog
 	if err = json.Unmarshal(data, &golden.snapshot); err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +293,7 @@ func TestGoldenSNPBoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	catalog, err := goldenCatalogFromVerified(raw, nil, goldenSigner)
+	catalog, err := goldenMeasurementsCatalogFromVerified(raw, nil, goldenSigner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +378,7 @@ func TestGoldenMismatchBlocksChat(t *testing.T) {
 	if err := json.Unmarshal(data, &s); err != nil {
 		t.Fatal(err)
 	}
-	g := &GoldenCatalog{snapshot: s}
+	g := &GoldenMeasurementsCatalog{snapshot: s}
 	f := goldenGateway(t, "cd")
 	c, _ := fakeClient(t, f, func(o *InferenceOptions) {
 		o.GoldenMeasurements = g
@@ -465,7 +465,7 @@ func TestVerifyGoldenMeasurements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	catalog, err := goldenCatalogFromVerified(raw, [][]byte{file}, goldenSigner)
+	catalog, err := goldenMeasurementsCatalogFromVerified(raw, [][]byte{file}, goldenSigner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,9 +522,9 @@ func TestVerifyGoldenMeasurements(t *testing.T) {
 
 	t.Run("refresh cached mismatch once", func(t *testing.T) {
 		v := testGoldenVerifier(t)
-		v.current, v.expires = &GoldenCatalog{}, time.Now().Add(time.Hour)
+		v.current, v.expires = &GoldenMeasurementsCatalog{}, time.Now().Add(time.Hour)
 		loads := 0
-		v.load = func(context.Context) (*GoldenCatalog, error) { loads++; return catalog, nil }
+		v.load = func(context.Context) (*GoldenMeasurementsCatalog, error) { loads++; return catalog, nil }
 		for range 2 {
 			if _, err := VerifyGoldenMeasurements(t.Context(), gateway, []VerifiedAttestation{model}, v); err != nil {
 				t.Fatal(err)
@@ -560,7 +560,7 @@ func TestVerifyGoldenMeasurements(t *testing.T) {
 			!reflect.DeepEqual(result.Models[1].ComposeFiles, []string{hash}) {
 			t.Fatalf("unexpected Golden result: %+v", result)
 		}
-		missing := newGoldenCatalog(catalog.snapshot, raw, nil)
+		missing := newGoldenMeasurementsCatalog(catalog.snapshot, raw, nil)
 		_, err = VerifyGoldenMeasurements(t.Context(), gateway, models, missing)
 		requireGoldenReason(t, err, "missing_compose_file")
 
@@ -572,7 +572,7 @@ func TestVerifyGoldenMeasurements(t *testing.T) {
 		digest := hex.EncodeToString(sum[:])
 		catalog.snapshot.Files[digest] = catalog.snapshot.Files[hash]
 		managed.Deployment.ComposeManager.Actions[0]["file_sha256"] = digest
-		_, err = VerifyGoldenMeasurements(t.Context(), gateway, models, newGoldenCatalog(catalog.snapshot, raw, [][]byte{mixed}))
+		_, err = VerifyGoldenMeasurements(t.Context(), gateway, models, newGoldenMeasurementsCatalog(catalog.snapshot, raw, [][]byte{mixed}))
 		requireGoldenReason(t, err, "image")
 	})
 }
@@ -581,7 +581,7 @@ func TestGoldenCustomVerifier(t *testing.T) {
 	blockGoldenDownloads(t)
 	gateway := VerifiedAttestation{InstanceID: "gateway"}
 	models := []VerifiedAttestation{{InstanceID: "one"}, {InstanceID: "two"}}
-	for _, missing := range []GoldenMeasurementsVerifier{(*GoldenCatalog)(nil), GoldenMeasurementsVerifierFunc(nil)} {
+	for _, missing := range []GoldenMeasurementsVerifier{(*GoldenMeasurementsCatalog)(nil), GoldenMeasurementsVerifierFunc(nil)} {
 		_, err := VerifyGoldenMeasurements(t.Context(), gateway, models, missing)
 		requireCode(t, err, "api.invalid_input")
 	}
@@ -660,14 +660,14 @@ func TestGoldenRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(raw)
-	catalog := &GoldenCatalog{digest: hex.EncodeToString(sum[:])}
+	catalog := &GoldenMeasurementsCatalog{digest: hex.EncodeToString(sum[:])}
 	if err := json.Unmarshal(raw, &catalog.snapshot); err != nil {
 		t.Fatal(err)
 	}
 	f := goldenGateway(t, "ab")
 	v := testGoldenVerifier(t)
 	client, _ := fakeClient(t, f, func(o *InferenceOptions) { o.GoldenMeasurements = v })
-	v.load = func(context.Context) (*GoldenCatalog, error) { calls++; return catalog, nil }
+	v.load = func(context.Context) (*GoldenMeasurementsCatalog, error) { calls++; return catalog, nil }
 	for _, step := range steps {
 		o := VerifyOptions{ForceRefresh: step.Force}
 		result, err := client.VerifyWithOptions(ctx, "canonical/model", o)
@@ -709,7 +709,10 @@ func TestGoldenMismatchRefreshesOnlyCachedInputs(t *testing.T) {
 	v := testGoldenVerifier(t)
 	client, _ := fakeClient(t, f, func(o *InferenceOptions) { o.GoldenMeasurements = v })
 	var calls int
-	v.load = func(context.Context) (*GoldenCatalog, error) { calls++; return &GoldenCatalog{}, nil }
+	v.load = func(context.Context) (*GoldenMeasurementsCatalog, error) {
+		calls++
+		return &GoldenMeasurementsCatalog{}, nil
+	}
 	for i := 1; i <= 2; i++ {
 		_, err := client.Verify(t.Context(), "canonical/model")
 		requireCode(t, err, "policy.golden_measurements")

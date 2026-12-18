@@ -8,7 +8,7 @@ import composeRepos from '../../test-fixtures/golden-compose-repos.json';
 import snpVm from '../../test-fixtures/golden-snp-vm.json';
 import {
   createDefaultGoldenMeasurementsVerifier,
-  GoldenCatalog,
+  GoldenMeasurementsCatalog,
   type GoldenMeasurementsReport,
   type GoldenMeasurementsResult,
   InferenceClient,
@@ -68,7 +68,7 @@ test('browser clients verify supplied catalog bytes without requesting a GitHub 
     const verify = jest
       .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
       .mockResolvedValue(true);
-    const fixed = await GoldenCatalog.fromSigned(snapshot, '{}');
+    const fixed = await GoldenMeasurementsCatalog.fromSigned(snapshot, '{}');
     const { catalog } = await new DefaultGoldenMeasurementsVerifier({
       catalog: fixed,
     }).getCatalog(false);
@@ -84,7 +84,9 @@ test('browser clients verify supplied catalog bytes without requesting a GitHub 
 
 test('checks the signed schema before decoding v1 fields', async () => {
   const newer = Buffer.from('{"schema_version":2,"published_at":{}}');
-  await expect(GoldenCatalog.fromSigned(newer, '{}')).rejects.toMatchObject({
+  await expect(
+    GoldenMeasurementsCatalog.fromSigned(newer, '{}'),
+  ).rejects.toMatchObject({
     failure: {
       code: 'policy.golden_measurements',
       details: { reason: 'signature' },
@@ -94,12 +96,14 @@ test('checks the signed schema before decoding v1 fields', async () => {
     .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
     .mockResolvedValue(true);
   await expect(
-    GoldenCatalog.fromSigned(newer, '{"dsseEnvelope":{}}'),
+    GoldenMeasurementsCatalog.fromSigned(newer, '{"dsseEnvelope":{}}'),
   ).rejects.toMatchObject({
     failure: { details: { reason: 'signature' } },
   });
   expect(verify).not.toHaveBeenCalled();
-  await expect(GoldenCatalog.fromSigned(newer, '{}')).rejects.toMatchObject({
+  await expect(
+    GoldenMeasurementsCatalog.fromSigned(newer, '{}'),
+  ).rejects.toMatchObject({
     failure: {
       code: 'policy.golden_measurements',
       details: {
@@ -116,7 +120,7 @@ test('checks the signed schema before decoding v1 fields', async () => {
     '{"schema_version":1}',
   ]) {
     await expect(
-      GoldenCatalog.fromSigned(Buffer.from(doc), '{}'),
+      GoldenMeasurementsCatalog.fromSigned(Buffer.from(doc), '{}'),
     ).rejects.toMatchObject({
       failure: { details: { reason: 'snapshot' } },
     });
@@ -127,7 +131,7 @@ test('matches a signed boot policy and rejects revoked images or altered registe
   jest
     .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
     .mockResolvedValue(true);
-  const g = await GoldenCatalog.fromSigned(snapshot, '{}');
+  const g = await GoldenMeasurementsCatalog.fromSigned(snapshot, '{}');
   const deployment = (digest: string) => ({
     runtimeMeasurements,
     appCompose: JSON.stringify({
@@ -181,7 +185,7 @@ test('SNP matches one active launch digest and VM shape without TDX registers', 
   jest
     .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
     .mockResolvedValue(true);
-  const catalog = await GoldenCatalog.fromSigned(snapshot, '{}');
+  const catalog = await GoldenMeasurementsCatalog.fromSigned(snapshot, '{}');
   const snp = {
     appId: runtimeMeasurements.appId,
     snpLaunchMeasurement: '01'.repeat(48),
@@ -384,11 +388,11 @@ test('Compose files match the signed digest in fixed and online catalogs', async
     .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
     .mockResolvedValue(true);
   jest
-    .spyOn(GoldenCatalog.prototype, checkGoldenBoot)
+    .spyOn(GoldenMeasurementsCatalog.prototype, checkGoldenBoot)
     .mockImplementation(() => {});
   const document = Buffer.from(JSON.stringify(data));
   const fixed = async (composeFiles: Uint8Array[]) => {
-    const catalog = await GoldenCatalog.fromSigned(
+    const catalog = await GoldenMeasurementsCatalog.fromSigned(
       document,
       '{}',
       composeFiles,
@@ -397,7 +401,7 @@ test('Compose files match the signed digest in fixed and online catalogs', async
   };
   // A revoked gateway takes precedence over the model's missing Compose file.
   jest
-    .mocked(GoldenCatalog.prototype[checkGoldenBoot])
+    .mocked(GoldenMeasurementsCatalog.prototype[checkGoldenBoot])
     .mockImplementationOnce((kind) => {
       expect(kind).toBe('cloud_api');
       throw new VerificationError({
@@ -451,7 +455,7 @@ test('Compose files match the signed digest in fixed and online catalogs', async
     resolve(__dirname, '../../test-fixtures/golden-mixed-images.yaml'),
   );
   const digest = createHash('sha256').update(mixed).digest('hex');
-  const catalog = await GoldenCatalog.fromSigned(
+  const catalog = await GoldenMeasurementsCatalog.fromSigned(
     Buffer.from(
       JSON.stringify({
         ...data,
@@ -469,11 +473,11 @@ test('Compose files match the signed digest in fixed and online catalogs', async
   });
   composeManager.actions = actions;
 
-  const online = await GoldenCatalog.fromSigned(document, '{}');
+  const online = await GoldenMeasurementsCatalog.fromSigned(document, '{}');
   const at = '2030-01-01T00:00:00Z';
   const imagePolicy = JSON.parse(document.toString());
   imagePolicy.images.demo[`sha256:${'ab'.repeat(32)}`].revoked_at = at;
-  const pinned = await GoldenCatalog.fromSigned(
+  const pinned = await GoldenMeasurementsCatalog.fromSigned(
     Buffer.from(JSON.stringify(imagePolicy)),
     '{}',
     [first, second],
@@ -487,7 +491,7 @@ test('Compose files match the signed digest in fixed and online catalogs', async
   });
 
   data.compose_files[actions[0].file_sha256].revoked_at = at;
-  const expiring = await GoldenCatalog.fromSigned(
+  const expiring = await GoldenMeasurementsCatalog.fromSigned(
     Buffer.from(JSON.stringify(data)),
     '{}',
   );
@@ -533,7 +537,7 @@ test('Golden uses the boot measurements on both verified reports after copying',
   jest
     .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
     .mockResolvedValue(true);
-  const catalog = await GoldenCatalog.fromSigned(snapshot, '{}');
+  const catalog = await GoldenMeasurementsCatalog.fromSigned(snapshot, '{}');
   const check = jest
     .spyOn(catalog, checkGoldenBoot)
     .mockImplementation(() => {});
@@ -569,7 +573,7 @@ test.each(['provider_tee', 'gateway'] as const)(
     jest
       .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
       .mockResolvedValue(true);
-    const catalog = await GoldenCatalog.fromSigned(snapshot, '{}');
+    const catalog = await GoldenMeasurementsCatalog.fromSigned(snapshot, '{}');
     const check = jest
       .spyOn(catalog, checkGoldenBoot)
       .mockImplementation(() => {});
@@ -605,7 +609,7 @@ test('a cached allow decision cannot survive a revocation boundary', async () =>
   jest
     .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
     .mockResolvedValue(true);
-  const g = await GoldenCatalog.fromSigned(snapshot, '{}');
+  const g = await GoldenMeasurementsCatalog.fromSigned(snapshot, '{}');
   expect(g.digest).toBe(createHash('sha256').update(snapshot).digest('hex'));
   const gateway = createTestGateway({ attestationSupported: true });
   jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
@@ -675,7 +679,7 @@ test('standalone verification reuses a configured verifier and refreshes a stale
     .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
     .mockResolvedValue(true);
   const check = jest
-    .spyOn(GoldenCatalog.prototype, checkGoldenBoot)
+    .spyOn(GoldenMeasurementsCatalog.prototype, checkGoldenBoot)
     .mockImplementation(() => {});
   const verifier = createDefaultGoldenMeasurementsVerifier({
     url: customCatalog,
@@ -701,7 +705,7 @@ test('standalone and client checks share the verifier cache and honor a forced r
     .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
     .mockResolvedValue(true);
   jest
-    .spyOn(GoldenCatalog.prototype, checkGoldenBoot)
+    .spyOn(GoldenMeasurementsCatalog.prototype, checkGoldenBoot)
     .mockImplementation(() => {});
   jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     if (input === customCatalog) return new Response(new Uint8Array(snapshot));
@@ -834,7 +838,12 @@ test('pins the configured certificate identity on download and refresh', async (
     );
   }
   expect(verify).toHaveBeenCalledTimes(2);
-  const fixed = await GoldenCatalog.fromSigned(document, '{}', [], identity);
+  const fixed = await GoldenMeasurementsCatalog.fromSigned(
+    document,
+    '{}',
+    [],
+    identity,
+  );
   for (const option of [
     { certificateIdentity: identity },
     { url: customCatalog },
@@ -844,7 +853,9 @@ test('pins the configured certificate identity on download and refresh', async (
       createDefaultGoldenMeasurementsVerifier({ catalog: fixed, ...option }),
     ).toThrow(TypeError);
   }
-  await expect(GoldenCatalog.fromSigned(document, '{}')).rejects.toMatchObject({
+  await expect(
+    GoldenMeasurementsCatalog.fromSigned(document, '{}'),
+  ).rejects.toMatchObject({
     failure: { details: { reason: 'snapshot' } },
   });
 });
@@ -895,7 +906,7 @@ test.each([
     jest
       .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
       .mockResolvedValue(true);
-    const golden = await GoldenCatalog.fromSigned(snapshot, '{}');
+    const golden = await GoldenMeasurementsCatalog.fromSigned(snapshot, '{}');
     const check = jest
       .spyOn(golden, checkGoldenBoot)
       .mockImplementation(() => {});
@@ -941,7 +952,9 @@ test.each([
       }
       return gateway.fetch(input, init);
     });
-    jest.spyOn(GoldenCatalog, 'fromSigned').mockResolvedValue(golden);
+    jest
+      .spyOn(GoldenMeasurementsCatalog, 'fromSigned')
+      .mockResolvedValue(golden);
     const verifier =
       source === undefined
         ? createDefaultGoldenMeasurementsVerifier()

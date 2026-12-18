@@ -11,7 +11,7 @@ import pytest
 
 from nearai_inference_sdk import (
     GatewayTlsBinding,
-    GoldenCatalog,
+    GoldenMeasurementsCatalog,
     GoldenMeasurementsReport,
     GoldenMeasurementsResult,
     GoldenMeasurementsVerifier,
@@ -166,7 +166,7 @@ def test_snp_ignores_top_level_launch_parameters(measurement):
 def test_checks_the_signed_schema_before_decoding_v1_fields():
     newer = b'{"schema_version":2,"published_at":{}}'
     with pytest.raises(VerificationError) as exc:
-        GoldenCatalog(newer, b'{}')
+        GoldenMeasurementsCatalog(newer, b'{}')
     assert exc.value.failure.details['reason'] == 'signature'
     with pytest.raises(VerificationError) as exc:
         _parse(newer)
@@ -225,7 +225,7 @@ def verified_attestations():
 def catalog(monkeypatch):
     monkeypatch.setattr(golden.Verifier, 'production', Mock())
     monkeypatch.setattr(golden.Bundle, 'from_json', Mock())
-    return GoldenCatalog(json.dumps(SNAPSHOT).encode(), b'{}')
+    return GoldenMeasurementsCatalog(json.dumps(SNAPSHOT).encode(), b'{}')
 
 
 @pytest.fixture
@@ -445,7 +445,7 @@ async def test_fixed_compose_files_are_selected_by_content(
     models = [replace(model, deployment=deployment)]
 
     async def match(files):
-        catalog = GoldenCatalog(document, b'{}', compose_files=files)
+        catalog = GoldenMeasurementsCatalog(document, b'{}', compose_files=files)
         return await verify_golden_measurements(gateway, models, catalog)
 
     revoked = replace(
@@ -454,7 +454,9 @@ async def test_fixed_compose_files_are_selected_by_content(
     )
     with pytest.raises(VerificationError, match='image'):
         await verify_golden_measurements(
-            replace(gateway, deployment=revoked), models, GoldenCatalog(document, b'{}')
+            replace(gateway, deployment=revoked),
+            models,
+            GoldenMeasurementsCatalog(document, b'{}'),
         )
 
     for instance in (None, '55' * 20):
@@ -501,7 +503,7 @@ async def test_fixed_compose_files_are_selected_by_content(
     download.assert_not_awaited()
     latest.assert_not_awaited()
 
-    latest.return_value = GoldenCatalog(document, b'{}')
+    latest.return_value = GoldenMeasurementsCatalog(document, b'{}')
     download.side_effect = [first, second]
     verifier = create_default_golden_measurements_verifier()
     for _ in range(2):
@@ -576,7 +578,9 @@ def test_catalog_compose_comments_and_image_names():
 async def test_cached_compose_rechecks_image_policy(latest):
     raw = b'image: demo@sha256:' + b'cd' * 32
     digest = hashlib.sha256(raw).hexdigest()
-    catalog = GoldenCatalog(json.dumps(SNAPSHOT).encode(), b'{}', compose_files=[raw])
+    catalog = GoldenMeasurementsCatalog(
+        json.dumps(SNAPSHOT).encode(), b'{}', compose_files=[raw]
+    )
     verifier = create_default_golden_measurements_verifier(catalog=catalog)
     images = await verifier._load_compose(digest, {})
     golden._check_images(
@@ -601,7 +605,7 @@ async def test_revocation_invalidates_cached_session_before_chat(monkeypatch):
     ).read_bytes()
     monkeypatch.setattr(golden.Verifier, 'production', Mock())
     monkeypatch.setattr(golden.Bundle, 'from_json', Mock())
-    g = GoldenCatalog(document, b'{}')
+    g = GoldenMeasurementsCatalog(document, b'{}')
     assert g.digest == hashlib.sha256(document).hexdigest()
     gateway = Gateway()
     gateway.install(monkeypatch)
@@ -700,10 +704,10 @@ async def test_custom_catalog_url_uses_same_query_and_verification_on_refresh(
             assert call.kwargs == {'identity': identity, 'issuer': golden._ISSUER}
 
     verifier.verify_artifact.side_effect = None
-    fixed = GoldenCatalog(document, b'{}', certificate_identity=identity)
+    fixed = GoldenMeasurementsCatalog(document, b'{}', certificate_identity=identity)
     assert fixed.digest == hashlib.sha256(document).hexdigest()
     with pytest.raises(VerificationError) as exc:
-        GoldenCatalog(document, b'{}')
+        GoldenMeasurementsCatalog(document, b'{}')
     assert exc.value.failure.details['reason'] == 'snapshot'
 
 

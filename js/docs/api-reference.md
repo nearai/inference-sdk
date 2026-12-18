@@ -150,7 +150,7 @@ Use `createDefaultIntelCpuVerifier` for `verifiers.cpu.intel`,
 ### Golden Measurements
 
 By default, `verifyGoldenMeasurements` fetches the latest signed catalog.
-For offline checks, add `catalog` from `await GoldenCatalog.fromSigned(document, bundle, files)`.
+For offline checks, add `catalog` from `await GoldenMeasurementsCatalog.fromSigned(document, bundle, files)`.
 Use the original JSON and Compose file bytes and the signature bundle text.
 
 Pass `verifier` to reuse the client's verifier or supply your own.

@@ -146,13 +146,13 @@ fn error(reason: &'static str) -> VerificationError {
 
 /// A verified production snapshot, cheaply cloned across Gateway and model policies.
 #[derive(Clone, Debug)]
-pub struct GoldenCatalog {
+pub struct GoldenMeasurementsCatalog {
     snapshot: Arc<Snapshot>,
     digest: Arc<str>,
     files: Arc<HashMap<String, Vec<u8>>>,
 }
 
-impl GoldenCatalog {
+impl GoldenMeasurementsCatalog {
     /// Verify the release and index the supplied Compose files by their original SHA-256.
     pub fn from_signed(
         document: &[u8],
@@ -459,7 +459,7 @@ enum CatalogSource {
         catalog_ttl: Duration,
         certificate_identity: String,
     },
-    Fixed(GoldenCatalog),
+    Fixed(GoldenMeasurementsCatalog),
 }
 
 /// Checks for one deployment.
@@ -493,7 +493,7 @@ pub trait GoldenMeasurementsVerifier: std::any::Any + Send + Sync {
 
 impl dyn GoldenMeasurementsVerifier {
     pub(crate) fn into_client_verifier(self: Arc<Self>) -> Arc<Self> {
-        match (self.as_ref() as &dyn std::any::Any).downcast_ref::<GoldenCatalog>() {
+        match (self.as_ref() as &dyn std::any::Any).downcast_ref::<GoldenMeasurementsCatalog>() {
             Some(catalog) => Arc::new(DefaultGoldenMeasurementsVerifier::from_catalog(
                 catalog.clone(),
             )),
@@ -508,7 +508,7 @@ impl dyn GoldenMeasurementsVerifier {
 }
 
 /// Check a verified Gateway and every verified model. Pass an empty slice for Gateway only.
-/// `None` fetches the latest production catalog. Pass a [`GoldenCatalog`] for offline checks
+/// `None` fetches the latest production catalog. Pass a [`GoldenMeasurementsCatalog`] for offline checks
 /// or a custom [`GoldenMeasurementsVerifier`] to replace the built-in check.
 pub async fn verify_golden_measurements(
     gateway: &VerifiedGatewayAttestation,
@@ -526,7 +526,7 @@ pub async fn verify_golden_measurements(
 }
 
 #[async_trait]
-impl GoldenMeasurementsVerifier for GoldenCatalog {
+impl GoldenMeasurementsVerifier for GoldenMeasurementsCatalog {
     async fn verify(
         &self,
         gateway: &VerifiedGatewayAttestation,
@@ -553,7 +553,7 @@ async fn download(url: impl reqwest::IntoUrl) -> Result<bytes::Bytes, Verificati
 async fn fetch_catalog(
     url: Url,
     certificate_identity: String,
-) -> Result<GoldenCatalog, VerificationError> {
+) -> Result<GoldenMeasurementsCatalog, VerificationError> {
     let url = if url.as_str() == RELEASE {
         static TAG: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"^https://github\.com/nearai/golden-measurements/releases/tag/(prod-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\.[0-9]+)?)$").unwrap()
@@ -587,17 +587,17 @@ async fn fetch_catalog(
     bundle_url.set_path(&format!("{}.sigstore.json", url.path()));
     let (raw, signature) =
         futures_util::future::try_join(download(url), download(bundle_url)).await?;
-    GoldenCatalog::from_signed_with_identity(
+    GoldenMeasurementsCatalog::from_signed_with_identity(
         &raw,
         std::str::from_utf8(&signature).map_err(|_| error("signature"))?,
         Vec::new(),
         &certificate_identity,
     )
 }
-type CatalogDownload = BoxFuture<'static, Result<GoldenCatalog, VerificationError>>;
+type CatalogDownload = BoxFuture<'static, Result<GoldenMeasurementsCatalog, VerificationError>>;
 #[derive(Default)]
 struct CacheState {
-    cached: Option<(Instant, GoldenCatalog)>,
+    cached: Option<(Instant, GoldenMeasurementsCatalog)>,
     // The last waiter to cancel must also drop the unfinished download.
     pending: Option<WeakShared<CatalogDownload>>,
 }
@@ -678,7 +678,7 @@ impl DefaultGoldenMeasurementsVerifier {
     }
 
     /// Verify against a fixed snapshot and its supplied Compose files without downloading anything.
-    pub fn from_catalog(catalog: GoldenCatalog) -> Self {
+    pub fn from_catalog(catalog: GoldenMeasurementsCatalog) -> Self {
         Self::from_source(CatalogSource::Fixed(catalog))
     }
 
@@ -692,7 +692,7 @@ impl DefaultGoldenMeasurementsVerifier {
     pub(crate) async fn get(
         &self,
         force: bool,
-    ) -> Result<(GoldenCatalog, bool), VerificationError> {
+    ) -> Result<(GoldenMeasurementsCatalog, bool), VerificationError> {
         let (url, catalog_ttl, certificate_identity) = match &self.source {
             CatalogSource::Fixed(catalog) => return Ok((catalog.clone(), false)),
             CatalogSource::Online {
@@ -741,7 +741,7 @@ impl DefaultGoldenMeasurementsVerifier {
     }
     async fn check_compose(
         &self,
-        catalog: &GoldenCatalog,
+        catalog: &GoldenMeasurementsCatalog,
         decision: &mut Decision,
         digest: &str,
         file: &ComposeFile,
@@ -789,7 +789,7 @@ impl DefaultGoldenMeasurementsVerifier {
     async fn report(
         &self,
         decision: &mut Decision,
-        g: &GoldenCatalog,
+        g: &GoldenMeasurementsCatalog,
         v: &VerifiedAttestationEvidence,
         config: Option<&str>,
         kind: &str,
@@ -893,7 +893,7 @@ impl DefaultGoldenMeasurementsVerifier {
         &self,
         gateway: &VerifiedGatewayAttestation,
         models: &[VerifiedModelAttestation],
-        g: &GoldenCatalog,
+        g: &GoldenMeasurementsCatalog,
     ) -> Result<GoldenMeasurementsResult, VerificationError> {
         let mut decision = Decision::new();
         let gateway = self
@@ -959,7 +959,9 @@ mod tests {
         )
         .unwrap();
         for _ in 0..2 {
-            let download = cache.queue_catalog(GoldenCatalog::fixture()).await;
+            let download = cache
+                .queue_catalog(GoldenMeasurementsCatalog::fixture())
+                .await;
             assert!(!cache.get(false).await.unwrap().1);
             assert!(download.peek().is_some());
         }
@@ -1012,7 +1014,9 @@ mod tests {
         let url = format!("{}/a%20b/catalog?{query}#ignored", server.uri());
         let cache =
             DefaultGoldenMeasurementsVerifier::from_url(url, Duration::from_secs(60)).unwrap();
-        let _queued = cache.queue_catalog(GoldenCatalog::fixture()).await;
+        let _queued = cache
+            .queue_catalog(GoldenMeasurementsCatalog::fixture())
+            .await;
         assert!(!cache.get(false).await.unwrap().1);
         assert!(cache.get(false).await.unwrap().1);
         assert!(matches!(
@@ -1036,12 +1040,13 @@ mod tests {
     fn checks_the_signed_schema_before_decoding_v1_fields() {
         let newer = br#"{"schema_version":2,"published_at":{}}"#;
         assert!(matches!(
-            GoldenCatalog::from_signed(newer, "{}", vec![]),
+            GoldenMeasurementsCatalog::from_signed(newer, "{}", vec![]),
             Err(VerificationError::GoldenMeasurements {
                 reason: "signature"
             })
         ));
-        let parse = |doc: &[u8]| GoldenCatalog::from_verified(doc, vec![], SIGNER).unwrap_err();
+        let parse =
+            |doc: &[u8]| GoldenMeasurementsCatalog::from_verified(doc, vec![], SIGNER).unwrap_err();
         let err = parse(newer);
         assert_eq!(err.code(), "policy.golden_measurements");
         assert!(matches!(
@@ -1068,7 +1073,8 @@ mod tests {
     fn signed_metadata_must_match_the_configured_identity() {
         let other = "https://example.org/publish";
         let doc = include_str!("../../test-fixtures/golden-boot.json").replace(SIGNER, other);
-        let parse = |identity| GoldenCatalog::from_verified(doc.as_bytes(), vec![], identity);
+        let parse =
+            |identity| GoldenMeasurementsCatalog::from_verified(doc.as_bytes(), vec![], identity);
         parse(other).unwrap();
         assert!(matches!(
             parse(SIGNER),
@@ -1088,7 +1094,7 @@ mod tests {
     #[test]
     fn rejects_invalid_signature_before_matching() {
         assert!(matches!(
-            GoldenCatalog::from_signed(b"{}", "{}", Vec::new()),
+            GoldenMeasurementsCatalog::from_signed(b"{}", "{}", Vec::new()),
             Err(VerificationError::GoldenMeasurements {
                 reason: "signature"
             })
@@ -1138,7 +1144,7 @@ mod tests {
     fn catalog_compose_comments_and_image_names() {
         let cases: Vec<Value> =
             serde_json::from_str(include_str!("../../test-fixtures/golden-compose.json")).unwrap();
-        let catalog = GoldenCatalog::fixture();
+        let catalog = GoldenMeasurementsCatalog::fixture();
         let reference = format!("library/demo@sha256:{}", "ab".repeat(32));
         let check = |text: &str| {
             visit_images(text, false, |name, digest| {
@@ -1166,9 +1172,9 @@ mod tests {
         let hash = hex::encode(Sha256::digest(&raw));
         let file = local_compose_entry();
         let cache = DefaultGoldenMeasurementsVerifier::from_catalog(
-            GoldenCatalog::fixture_with_files(vec![raw]),
+            GoldenMeasurementsCatalog::fixture_with_files(vec![raw]),
         );
-        let catalog = GoldenCatalog::fixture();
+        let catalog = GoldenMeasurementsCatalog::fixture();
         let until = "2025-02-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
         let mut decision = Decision {
             now: until - Duration::from_secs(1),
@@ -1178,7 +1184,7 @@ mod tests {
             .check_compose(&catalog, &mut decision, &hash, &file)
             .await
             .unwrap();
-        let mut changed = GoldenCatalog::fixture();
+        let mut changed = GoldenMeasurementsCatalog::fixture();
         Arc::get_mut(&mut changed.snapshot).unwrap().images.clear();
         assert!(cache
             .check_compose(&changed, &mut decision, &hash, &file)
@@ -1195,7 +1201,7 @@ mod tests {
     async fn fixed_catalog_finds_compose_bytes_by_digest_without_downloading() {
         let first = b"services: {}\n";
         let second = b"services: {app: {}}\n";
-        let catalog = GoldenCatalog::fixture_with_files(vec![
+        let catalog = GoldenMeasurementsCatalog::fixture_with_files(vec![
             second.to_vec(),
             vec![0xff],
             first.to_vec(),
@@ -1220,7 +1226,7 @@ mod tests {
 
     #[test]
     fn snp_matches_one_active_launch_digest_and_vm_shape() {
-        let catalog = GoldenCatalog::fixture();
+        let catalog = GoldenMeasurementsCatalog::fixture();
         let mut deployment = MeasuredDeployment {
             runtime_measurements: crate::RuntimeMeasurements {
                 app_id: Some("11".repeat(20)),
@@ -1294,7 +1300,7 @@ mod tests {
     fn matches_boot_and_rejects_revoked_images_and_altered_registers() {
         let snapshot =
             serde_json::from_str(include_str!("../../test-fixtures/golden-boot.json")).unwrap();
-        let golden = GoldenCatalog::new(
+        let golden = GoldenMeasurementsCatalog::new(
             snapshot,
             include_bytes!("../../test-fixtures/golden-boot.json"),
             Vec::new(),
@@ -1365,7 +1371,7 @@ mod tests {
         ));
     }
 
-    impl GoldenCatalog {
+    impl GoldenMeasurementsCatalog {
         pub(crate) fn fixture() -> Self {
             Self::fixture_with_files(Vec::new())
         }
@@ -1390,7 +1396,7 @@ mod tests {
     impl DefaultGoldenMeasurementsVerifier {
         pub(crate) async fn queue_catalog(
             &self,
-            catalog: GoldenCatalog,
+            catalog: GoldenMeasurementsCatalog,
         ) -> Shared<CatalogDownload> {
             let download = std::future::ready(Ok(catalog)).boxed().shared();
             self.state.lock().await.pending = download.downgrade();

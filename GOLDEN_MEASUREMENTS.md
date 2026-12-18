@@ -11,7 +11,7 @@ Golden checks are off by default. These examples use the latest production
 catalog and run the same checks as inference without sending a prompt.
 Set `model` to the model ID you plan to use.
 
-### JavaScript
+### [JavaScript](examples/example-js/gateway/verify-golden-measurements.ts)
 
 ```js
 import { createDefaultGoldenMeasurementsVerifier, InferenceClient } from '@nearai/inference-sdk/node';
@@ -26,7 +26,7 @@ In a browser, supply a [fixed catalog](#choose-a-catalog-source) or a CORS-enabl
 catalog URL. GitHub release redirects block automatic downloads. The SDK checks
 the signature in both cases.
 
-### Python
+### [Python](examples/example-py/gateway/verify_golden_measurements.py)
 
 ```python
 from nearai_inference_sdk import InferenceClient, create_default_golden_measurements_verifier
@@ -37,7 +37,7 @@ async with InferenceClient(golden_measurements=verifier) as client:
     print(result.golden_measurements)
 ```
 
-### Go
+### [Go](examples/example-go/gateway/verify-golden-measurements/main.go)
 
 Import `github.com/nearai/inference-sdk/go` as `nearai`.
 
@@ -60,7 +60,7 @@ if err != nil {
 fmt.Println(result.GoldenMeasurements)
 ```
 
-### Rust
+### [Rust](examples/example-rs/src/gateway/verify_golden_measurements.rs)
 
 ```rust
 use std::sync::Arc;
@@ -170,10 +170,10 @@ array per file. The SDK matches them by SHA-256.
 
 | SDK | Build the catalog | Create a verifier for the client |
 | --- | --- | --- |
-| JavaScript | `await GoldenCatalog.fromSigned(document, bundle, files)` | `createDefaultGoldenMeasurementsVerifier({ catalog })` |
-| Python | `GoldenCatalog(document, bundle, compose_files=files)` | `create_default_golden_measurements_verifier(catalog=catalog)` |
-| Go | `nearai.NewGoldenCatalog(document, bundle, files)` | `nearai.CreateDefaultGoldenMeasurementsVerifier(nearai.GoldenMeasurementsOptions{Catalog: catalog})` |
-| Rust | `GoldenCatalog::from_signed(&document, &bundle, files)?` | `DefaultGoldenMeasurementsVerifier::from_catalog(catalog)` |
+| JavaScript | `await GoldenMeasurementsCatalog.fromSigned(document, bundle, files)` | `createDefaultGoldenMeasurementsVerifier({ catalog })` |
+| Python | `GoldenMeasurementsCatalog(document, bundle, compose_files=files)` | `create_default_golden_measurements_verifier(catalog=catalog)` |
+| Go | `nearai.NewGoldenMeasurementsCatalog(document, bundle, files)` | `nearai.CreateDefaultGoldenMeasurementsVerifier(nearai.GoldenMeasurementsOptions{Catalog: catalog})` |
+| Rust | `GoldenMeasurementsCatalog::from_signed(&document, &bundle, files)?` | `DefaultGoldenMeasurementsVerifier::from_catalog(catalog)` |
 
 The client still fetches attestations. It never updates a fixed catalog or
 downloads missing Compose files. Supply a new catalog to pick up revocations.
@@ -187,7 +187,7 @@ If the signed catalog uses another schema, verification stops with
 
 | SDK | Online verifier option | Fixed catalog |
 | --- | --- | --- |
-| JavaScript | `certificateIdentity: identity` | `await GoldenCatalog.fromSigned(document, bundle, files, identity)` |
-| Python | `certificate_identity=identity` | `GoldenCatalog(document, bundle, compose_files=files, certificate_identity=identity)` |
-| Go | `nearai.GoldenMeasurementsOptions{URL: url, CertificateIdentity: identity}` | `nearai.NewGoldenCatalogWithIdentity(document, bundle, files, identity)` |
-| Rust | `DefaultGoldenMeasurementsVerifier::from_url_with_identity(url, catalog_ttl, identity)?` | `GoldenCatalog::from_signed_with_identity(&document, &bundle, files, identity)?` |
+| JavaScript | `certificateIdentity: identity` | `await GoldenMeasurementsCatalog.fromSigned(document, bundle, files, identity)` |
+| Python | `certificate_identity=identity` | `GoldenMeasurementsCatalog(document, bundle, compose_files=files, certificate_identity=identity)` |
+| Go | `nearai.GoldenMeasurementsOptions{URL: url, CertificateIdentity: identity}` | `nearai.NewGoldenMeasurementsCatalogWithIdentity(document, bundle, files, identity)` |
+| Rust | `DefaultGoldenMeasurementsVerifier::from_url_with_identity(url, catalog_ttl, identity)?` | `GoldenMeasurementsCatalog::from_signed_with_identity(&document, &bundle, files, identity)?` |
