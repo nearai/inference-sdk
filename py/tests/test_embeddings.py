@@ -32,6 +32,7 @@ class EmbeddingGateway(Gateway):
         if request.url.path != PATH:
             return await super().handle(request)
         assert self.model_requests == [MODEL]
+        assert 'x-stainless-raw-response' not in request.headers
         self.completion_requests.append(request)
         body = json.loads(request.content)
         usage = {'prompt_tokens': 2, 'total_tokens': 2}
@@ -106,7 +107,8 @@ async def test_embeddings_v4_and_wire_receipt(monkeypatch):
             'input': 'hello',
             'dimensions': 2,
         }
-        result: CreateEmbeddingResponse = await client.embeddings.create(**params)
+        result = await client.embeddings.create(**params)
+        assert isinstance(result, CreateEmbeddingResponse)
         assert result.data[0].embedding == [1.0, -2.0]
         assert result.usage.total_tokens == 2
         assert result.id == 'emb-test'
@@ -140,7 +142,7 @@ async def test_embeddings_without_receipt_id(monkeypatch):
         )
         assert result.data[0].embedding == 'AACAPwAAAMA='
         assert result.usage.total_tokens == 2
-        assert getattr(result, 'id', None) is None
+        assert result.id is None
         assert gateway.signature_requests == 0
 
 

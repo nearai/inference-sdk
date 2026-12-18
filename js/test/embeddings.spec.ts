@@ -107,14 +107,13 @@ test('embeddings encrypt the full request, decode the default encoding and verif
     input: [[1, 2]],
     dimensions: 2,
   };
-  const result: CreateEmbeddingResponse = await client.embeddings.create(
-    params,
-    { maxRetries: 1 },
-  );
+  const result = (await client.embeddings.create(params, {
+    maxRetries: 1,
+  })) satisfies CreateEmbeddingResponse;
   expect(result.data[0].embedding).toEqual([1, -2]);
   expect(result.usage.total_tokens).toBe(2);
-  expect(result).toMatchObject({ id });
-  await expect(client.verifyResponse(id)).resolves.toMatchObject({
+  if (!result.id) throw new Error('Missing receipt ID');
+  await expect(client.verifyResponse(result.id)).resolves.toMatchObject({
     id,
     signatureKind: 'provider_tee',
   });
@@ -151,7 +150,7 @@ test('plaintext OpenAI lists can omit id and preserve explicit base64', async ()
   const encoded: string = result.data[0].embedding;
   expect(encoded).toBe('AACAPw==');
   expect(result.usage.total_tokens).toBe(2);
-  expect(result).not.toHaveProperty('id');
+  expect(result.id).toBeUndefined();
 });
 
 test('unsupported embedding modes fail before preflight', async () => {

@@ -22,7 +22,9 @@ export type ChatCompletionsCreateParams =
 export type ChatCompletion = openai.OpenAI.ChatCompletion;
 export type ChatCompletionChunk = openai.OpenAI.ChatCompletionChunk;
 export type EmbeddingCreateParams = openai.OpenAI.EmbeddingCreateParams;
-export type CreateEmbeddingResponse = openai.OpenAI.CreateEmbeddingResponse;
+type WithReceiptId<T> = T & { id?: string };
+export type CreateEmbeddingResponse =
+  WithReceiptId<openai.OpenAI.CreateEmbeddingResponse>;
 export type ResponsesCreateParams =
   openai.OpenAI.Responses.ResponseCreateParams;
 export type Response = openai.OpenAI.Responses.Response;
@@ -224,7 +226,16 @@ type InferenceResource<Create> = Create extends {
 export type InferenceChatCompletions = InferenceResource<
   openai.OpenAI.Chat.Completions['create']
 >;
-export type InferenceEmbeddings = Pick<openai.OpenAI.Embeddings, 'create'>;
+// OpenAI infers a different vector type for explicit base64 encoding.
+export type InferenceEmbeddings = openai.OpenAI.Embeddings['create'] extends {
+  (...args: infer Base64): openai.APIPromise<infer Encoded>;
+  (...args: infer Default): unknown;
+}
+  ? {
+      create(...args: Base64): openai.APIPromise<WithReceiptId<Encoded>>;
+      create(...args: Default): openai.APIPromise<CreateEmbeddingResponse>;
+    }
+  : never;
 export type InferenceResponses = InferenceResource<
   openai.OpenAI.Responses['create']
 >;

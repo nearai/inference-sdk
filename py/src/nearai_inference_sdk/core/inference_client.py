@@ -34,6 +34,7 @@ from ..types.cloud_api import (
 from ..types.e2ee import E2eeModelKey, E2eeVersion
 from ..types.inference_client import (
     AttestationVerificationResult,
+    CreateEmbeddingResponse,
     DeploymentPolicy,
     GatewayVerificationOptions,
     ModelVerificationOptions,
@@ -94,6 +95,17 @@ class _CreateResource[Create]:
 @dataclass(frozen=True, slots=True)
 class _Chat[Create]:
     completions: _CreateResource[Create]
+
+
+def _embedding_resource[**P](
+    create: Callable[P, Awaitable[Any]],
+) -> _CreateResource[Callable[P, Awaitable[CreateEmbeddingResponse]]]:
+    @wraps(create)
+    async def embed(*args: P.args, **kwargs: P.kwargs) -> CreateEmbeddingResponse:
+        response = await create(*args, **kwargs)
+        return response.parse(to=CreateEmbeddingResponse)
+
+    return _CreateResource(embed)
 
 
 class _ChatCalls:
@@ -432,6 +444,8 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             )
         body = request.content
         headers = self._request_headers(request.headers)
+        if embeddings:
+            headers.pop('x-stainless-raw-response', None)
         if messages:
             headers.pop('x-api-key', None)
             if 'x-api-key' in self._headers:
@@ -863,7 +877,9 @@ class InferenceClient(
             deployment_policy=deployment_policy,
         )
         self._gateway_options = gateway_verification or GatewayVerificationOptions()
-        self.embeddings = _CreateResource(self._openai.embeddings.create)
+        self.embeddings = _embedding_resource(
+            self._openai.embeddings.with_raw_response.create
+        )
         self.responses = _CreateResource(self._openai.responses.create)
         self._anthropic = ant.AsyncAnthropic(
             api_key='@nearai/inference-sdk-internal',
