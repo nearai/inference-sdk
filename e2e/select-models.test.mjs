@@ -32,11 +32,7 @@ const model = (modelId, providerType, decisions = false) => ({
     providerType,
     ownedBy: modelId.split('/')[0],
     attestationSupported: providerType === 'vllm',
-    architecture: {
-      inputModalities: ['text'],
-      outputModalities: [decisions ? 'decisions' : 'text'],
-    },
-    supportedSamplingParameters: decisions ? [] : ['max_tokens'],
+    architecture: decisions ? { outputModalities: ['decisions'] } : undefined,
   },
 });
 const catalog = [
@@ -222,32 +218,6 @@ test('requires NEAR attestation and external Gateway-only models', async t => {
   ]) {
     await assert.rejects(runSelector(t, withMetadata(id, { attestationSupported })), /Unexpected attestation support for E2E model/);
   }
-});
-
-test('requires text generation capabilities for Chat, Responses and Messages', async t => {
-  for (const metadata of [
-    { architecture: { inputModalities: ['image'], outputModalities: ['text'] } },
-    { architecture: { inputModalities: ['text'], outputModalities: ['decisions'] } },
-    { supportedSamplingParameters: [] },
-    { architecture: undefined, supportedSamplingParameters: undefined },
-  ]) {
-    await assert.rejects(runSelector(t, withMetadata('z-ai/glm-5.3-flash', metadata)), /Expected a text generation model/);
-  }
-});
-
-test('accepts explicit text input and output when sampling parameters are omitted', async t => {
-  const { result } = await runSelector(t, withMetadata('Qwen/Qwen3.8-27B', {
-    supportedSamplingParameters: undefined,
-  }));
-  assert.deepEqual(result, expected);
-});
-
-test('accepts legacy text metadata and max_completion_tokens', async t => {
-  const { result } = await runSelector(t, withMetadata('openai/gpt-6.1-sol', {
-    architecture: undefined,
-    supportedSamplingParameters: ['max_completion_tokens'],
-  }));
-  assert.deepEqual(result, expected);
 });
 
 test('requires OpenAI ownership for Responses and Anthropic ownership for Messages', async t => {

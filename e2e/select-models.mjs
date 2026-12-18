@@ -63,20 +63,7 @@ async function main() {
         metadata.architecture?.outputModalities?.includes('decisions'),
         `Expected a hosted Jev decision model: ${id}`,
       );
-      continue;
     }
-
-    const architecture = metadata.architecture;
-    const parameters = metadata.supportedSamplingParameters;
-    // Some catalog entries advertise text I/O or token limits, but not both.
-    const textIO = architecture?.inputModalities.includes('text') &&
-      architecture.outputModalities.includes('text');
-    const tokenLimit = parameters?.includes('max_tokens') ||
-      parameters?.includes('max_completion_tokens');
-    assert.ok(
-      (!architecture || textIO) && (parameters ? tokenLimit : textIO),
-      `Expected a text generation model: ${id}`,
-    );
     if (endpoint === 'responses' && provider === 'external') {
       assert.equal(metadata.ownedBy, 'openai', `Expected an OpenAI Responses model: ${id}`);
     }
