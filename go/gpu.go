@@ -43,7 +43,12 @@ type DefaultNVIDIAGPUVerifierOptions struct {
 
 // CreateDefaultNVIDIAGPUVerifier authenticates NVIDIA's ES384 overall verdict, issuer,
 // validity interval and nonce. A custom JWKS URL must be a trusted key source.
-func CreateDefaultNVIDIAGPUVerifier(o DefaultNVIDIAGPUVerifierOptions) NVIDIAGPUVerifier {
+// Omit the options to use NVIDIA's NRAS and JWKS endpoints.
+func CreateDefaultNVIDIAGPUVerifier(options ...DefaultNVIDIAGPUVerifierOptions) NVIDIAGPUVerifier {
+	o, err := verifierOption(options, "nvidia")
+	if err != nil {
+		return func(context.Context, string) error { return err }
+	}
 	if o.NRASURL == "" {
 		o.NRASURL = "https://nras.attestation.nvidia.com/v3/attest/gpu"
 	}

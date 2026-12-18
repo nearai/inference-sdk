@@ -11,8 +11,14 @@ import (
 )
 
 // CreateDefaultAMDCPUVerifier verifies AMD SEV-SNP reports using the trusted AMD roots.
-// An empty base URL selects AMD's KDS endpoint.
-func CreateDefaultAMDCPUVerifier(kdsURL string) AMDCPUVerifier {
+// Omit the base URL to use AMD's KDS endpoint.
+func CreateDefaultAMDCPUVerifier(url ...string) AMDCPUVerifier {
+	kdsURL, err := verifierOption(url, "kdsURL")
+	if err != nil {
+		return func(context.Context, SNPReportEvidence) (SNPReportVerificationResult, error) {
+			return SNPReportVerificationResult{}, err
+		}
+	}
 	if kdsURL == "" {
 		kdsURL = amdKDSAPIURL
 	}

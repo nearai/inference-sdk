@@ -29,9 +29,15 @@ func intelCollateralKey(url string, q *dcap.Quote, raw []byte) collateralKey {
 }
 
 // CreateDefaultIntelCPUVerifier uses DCAP QVL's Intel production root and PCCS
-// collateral. An empty base URL selects Intel's official PCS endpoint.
+// collateral. Omit the base URL to use Intel's official PCS endpoint.
 // Collateral requests honor context cancellation.
-func CreateDefaultIntelCPUVerifier(pccsURL string) IntelCPUVerifier {
+func CreateDefaultIntelCPUVerifier(url ...string) IntelCPUVerifier {
+	pccsURL, err := verifierOption(url, "pccsURL")
+	if err != nil {
+		return func(context.Context, string) (QuoteVerificationResult, error) {
+			return QuoteVerificationResult{}, err
+		}
+	}
 	if pccsURL == "" {
 		pccsURL = dcap.IntelPCSURL
 	}

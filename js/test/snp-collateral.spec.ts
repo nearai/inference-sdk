@@ -242,9 +242,14 @@ test('reports sharing KDS downloads still authenticate each signature', async ()
       await ready.promise;
       return collateralResponse(String(url));
     });
-  const verify = (raw: Buffer) =>
+  const verify = (
+    raw: Buffer,
+    amd?: ReturnType<typeof createDefaultAmdCpuVerifier>,
+  ) =>
     verifyModelHardware(
       createModelAttestation({ dstackAttestation: raw.toString('hex') }),
+      undefined,
+      { amd },
     );
   await Promise.all([
     expect(verify(report)).rejects.toMatchObject({
@@ -252,7 +257,9 @@ test('reports sharing KDS downloads still authenticate each signature', async ()
         message: expect.stringContaining('expected dstack KMS key provider'),
       }),
     }),
-    expect(verify(damaged)).rejects.toMatchObject({
+    expect(
+      verify(damaged, createDefaultAmdCpuVerifier()),
+    ).rejects.toMatchObject({
       cause: expect.objectContaining({
         message: expect.stringContaining('invalid SNP report signature'),
       }),

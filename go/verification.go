@@ -18,6 +18,18 @@ import (
 	"golang.org/x/crypto/sha3"
 )
 
+func verifierOption[T any](values []T, field string) (T, error) {
+	var zero T
+	switch len(values) {
+	case 0:
+		return zero, nil
+	case 1:
+		return values[0], nil
+	default:
+		return zero, detail("api.invalid_input", "field", field)
+	}
+}
+
 func verifyReportDataClaim(claimedReportData string, authenticatedReportData []byte) error {
 	if claimedReportData == "" {
 		return nil
@@ -325,7 +337,7 @@ func verifyModelEvidence(ctx context.Context, a Attestation, b ClientBinding, o 
 		}
 		gpu := o.GPU.NVIDIA
 		if gpu == nil {
-			gpu = CreateDefaultNVIDIAGPUVerifier(DefaultNVIDIAGPUVerifierOptions{})
+			gpu = CreateDefaultNVIDIAGPUVerifier()
 		}
 		if e := gpu(ctx, *a.NvidiaPayload); e != nil {
 			return VerifiedAttestation{}, e
@@ -485,7 +497,7 @@ func cpuVerificationError(err error) error {
 func verifyQuote(ctx context.Context, intelQuote string, o VerificationOptions) (QuoteVerificationResult, error) {
 	verifier := o.CPU.Intel
 	if verifier == nil {
-		verifier = CreateDefaultIntelCPUVerifier("")
+		verifier = CreateDefaultIntelCPUVerifier()
 	}
 	q, e := verifier(ctx, intelQuote)
 	if e != nil {

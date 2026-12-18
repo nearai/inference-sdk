@@ -15,8 +15,18 @@ import (
 )
 
 func TestDefaultIntelCPUVerifierRejectsMalformedQuote(t *testing.T) {
-	_, e := CreateDefaultIntelCPUVerifier("")(context.Background(), "ff")
+	_, e := CreateDefaultIntelCPUVerifier()(context.Background(), "ff")
 	requireCode(t, e, "quote.verification_failed")
+}
+
+func TestDefaultVerifiersRejectMultipleConfigurations(t *testing.T) {
+	_, err := CreateDefaultIntelCPUVerifier("one", "two")(t.Context(), "")
+	requireCode(t, err, "api.invalid_input")
+	_, err = CreateDefaultAMDCPUVerifier("one", "two")(t.Context(), SNPReportEvidence{})
+	requireCode(t, err, "api.invalid_input")
+	var options DefaultNVIDIAGPUVerifierOptions
+	err = CreateDefaultNVIDIAGPUVerifier(options, options)(t.Context(), "")
+	requireCode(t, err, "api.invalid_input")
 }
 
 func TestIntelCPUVerifierPreservesSDKError(t *testing.T) {

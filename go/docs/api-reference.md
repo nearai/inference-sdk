@@ -165,8 +165,9 @@ Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#manual-verification) · [Evidence and result types](../types.go)
 
-Set hardware callbacks on `VerificationOptions`. To customize service URLs
-while keeping the built-in checks and caches, use the corresponding factory.
+Set hardware callbacks on `VerificationOptions`. Each factory uses the SDK's
+default endpoints when called without arguments. Pass a URL or options to
+change endpoints while keeping the built-in checks and caches.
 
 | Callback | Evidence | Factory |
 | --- | --- | --- |

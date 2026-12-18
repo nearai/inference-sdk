@@ -182,7 +182,7 @@ func TestAMDCPUVerifierKDSBaseURLAndCache(t *testing.T) {
 		detached.Report[0x50] ^= 1
 		_, err := CreateDefaultAMDCPUVerifier(base)(t.Context(), detached)
 		requireCode(t, err, "quote.verification_failed")
-		if _, err := CreateDefaultAMDCPUVerifier("")(t.Context(), embedded); err != nil || calls.Load() != 4 {
+		if _, err := CreateDefaultAMDCPUVerifier()(t.Context(), embedded); err != nil || calls.Load() != 4 {
 			t.Fatalf("default KDS: %v, %d requests", err, calls.Load())
 		}
 	})
