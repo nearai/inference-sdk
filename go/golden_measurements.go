@@ -156,7 +156,8 @@ func newGoldenMeasurementsCatalog(s goldenSnapshot, catalogJSON []byte, composeF
 		hash := sha256.Sum256(raw)
 		text := string(raw)
 		files[hex.EncodeToString(hash[:])] = sync.OnceValue(func() goldenImages {
-			return composeImages(text, true)
+			images, _ := composeImages(text, true)
+			return images
 		})
 	}
 	digest := sha256.Sum256(catalogJSON)
@@ -251,7 +252,14 @@ func (g *GoldenMeasurementsCatalog) check(kind string, boot TDXBootMeasurements,
 	if json.Unmarshal([]byte(d.AppCompose), &app) != nil {
 		return goldenError("image")
 	}
-	return g.checkImages(composeImages(app.Compose, false), decision)
+	images, requiresManager := composeImages(app.Compose, false)
+	if err := g.checkImages(images, decision); err != nil {
+		return err
+	}
+	if kind == "inference" && requiresManager && d.ComposeManager == nil {
+		return goldenError("missing_manager")
+	}
+	return nil
 }
 
 // Compose bytes determine image references. Approval depends on the current
@@ -259,7 +267,7 @@ func (g *GoldenMeasurementsCatalog) check(kind string, boot TDXBootMeasurements,
 type goldenImage struct{ name, digest string }
 type goldenImages map[goldenImage]struct{}
 
-func composeImages(text string, managed bool) goldenImages {
+func composeImages(text string, managed bool) (images goldenImages, requiresManager bool) {
 	type service struct {
 		Image      *string
 		Build      any
@@ -270,9 +278,9 @@ func composeImages(text string, managed bool) goldenImages {
 		Services map[string]service
 	}
 	if yaml.Unmarshal([]byte(text), &compose) != nil {
-		return nil
+		return nil, false
 	}
-	images := make(goldenImages)
+	images = make(goldenImages)
 	if compose.Services == nil {
 		compose.Services = map[string]service{"main": compose.service}
 	}
@@ -284,13 +292,22 @@ func composeImages(text string, managed bool) goldenImages {
 			continue
 		}
 		if !goldenPinnedImage.MatchString(*svc.Image) || !images.add(*svc.Image, false) {
-			return nil
+			return nil, false
+		}
+	}
+	// Only boot service images require manager evidence. Still check every pinned reference below.
+	if !managed {
+		for image := range images {
+			if image.name == "nearaidev/compose-manager" || image.name == "nearaidev/compose-manager-launcher" {
+				requiresManager = true
+				break
+			}
 		}
 	}
 	if !images.add(text, managed) {
-		return nil
+		return nil, false
 	}
-	return images
+	return images, requiresManager
 }
 
 var goldenPinnedImage = regexp.MustCompile("(?i)^(?:\\$\\{[a-z_][a-z0-9_]*:?-)?[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}\\}?$")
@@ -624,7 +641,7 @@ func (g *goldenVerifier) compose(ctx, client context.Context, h string, entry go
 		if hex.EncodeToString(hash[:]) != h {
 			return nil, goldenError("compose_digest")
 		}
-		images := composeImages(string(raw), true)
+		images, _ := composeImages(string(raw), true)
 		g.files.Store(h, images)
 		return images, nil
 	})
@@ -651,9 +668,6 @@ func (g *goldenVerifier) report(ctx, client context.Context, decision *goldenDec
 	}
 	manager := v.Deployment.ComposeManager
 	if manager == nil {
-		if kind == "inference" && strings.Contains(strings.ToLower(v.Deployment.AppCompose), "nearaidev/compose-manager") {
-			return out, goldenError("missing_manager")
-		}
 		return out, nil
 	}
 	if v.Deployment.RuntimeMeasurements.SNPLaunchMeasurement != "" {

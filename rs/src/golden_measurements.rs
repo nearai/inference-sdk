@@ -310,9 +310,13 @@ impl GoldenMeasurementsCatalog {
         let text = app["docker_compose_file"]
             .as_str()
             .ok_or_else(|| error("image"))?;
-        visit_compose_images(text, false, |name, digest| {
+        let has_manager = visit_compose_images(text, false, |name, digest| {
             self.check_image(decision, name, digest)
-        })
+        })?;
+        if kind == "inference" && has_manager && d.compose_manager.is_none() {
+            return Err(error("missing_manager"));
+        }
+        Ok(())
     }
 
     fn check_image(
@@ -337,11 +341,12 @@ impl GoldenMeasurementsCatalog {
 type ImageRefs = HashSet<(String, String)>;
 static COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(^|[ \t\r\n])#[^\r\n]*").unwrap());
 
+/// Visits all image references and reports whether a service runs Compose Manager.
 fn visit_compose_images(
     text: &str,
     managed: bool,
     mut visit: impl FnMut(&str, &str) -> Result<(), VerificationError>,
-) -> Result<(), VerificationError> {
+) -> Result<bool, VerificationError> {
     let mut compose: yaml_serde::Value = yaml_serde::from_str(text).map_err(|_| error("image"))?;
     compose.apply_merge().map_err(|_| error("image"))?;
     static PINNED: LazyLock<Regex> = LazyLock::new(|| {
@@ -350,6 +355,7 @@ fn visit_compose_images(
         )
         .unwrap()
     });
+    let mut has_manager = false;
     let mut check_image = |service: &yaml_serde::Value| {
         if let Some(image) = service.get("image") {
             let image = image.as_str().ok_or_else(|| error("image"))?;
@@ -363,7 +369,13 @@ fn visit_compose_images(
             if !PINNED.is_match(image) {
                 return Err(error("image"));
             }
-            visit_images(image, false, &mut visit)?;
+            visit_images(image, false, |name, digest| {
+                has_manager |= matches!(
+                    name,
+                    "nearaidev/compose-manager" | "nearaidev/compose-manager-launcher"
+                );
+                visit(name, digest)
+            })?;
         }
         Ok(())
     };
@@ -379,10 +391,11 @@ fn visit_compose_images(
         check_image(&compose)?;
     }
     if managed {
-        visit_images(&COMMENT.replace_all(text, " "), true, visit)
+        visit_images(&COMMENT.replace_all(text, " "), true, visit)?;
     } else {
-        visit_images(text, false, visit)
+        visit_images(text, false, visit)?;
     }
+    Ok(has_manager)
 }
 
 fn visit_images(
@@ -828,14 +841,6 @@ impl DefaultGoldenMeasurementsVerifier {
             compose_files: vec![],
         };
         let Some(manager) = &v.deployment.compose_manager else {
-            if kind == "inference"
-                && v.deployment
-                    .app_compose
-                    .to_ascii_lowercase()
-                    .contains("nearaidev/compose-manager")
-            {
-                return Err(error("missing_manager"));
-            }
             return Ok(result);
         };
         if v.deployment
@@ -1353,6 +1358,30 @@ pub(crate) mod tests {
         assert_eq!(check_model(&model, &mut Decision::new()), Err("image"));
     }
 
+    #[tokio::test]
+    async fn only_manager_service_images_require_manager_evidence() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!(
+            "../../test-fixtures/golden-boot-services.json"
+        ))
+        .unwrap();
+        let catalog = GoldenMeasurementsCatalog::fixture();
+        for case in cases {
+            let mut model = model();
+            model.evidence.deployment.app_compose =
+                json!({ "docker_compose_file": case["compose"] }).to_string();
+            let expected = case["requires_manager"]
+                .as_bool()
+                .unwrap()
+                .then_some("missing_manager");
+            assert_eq!(
+                verify_models(&[model], &catalog).await.err(),
+                expected,
+                "{}",
+                case["name"]
+            );
+        }
+    }
+
     #[test]
     fn tdx_rejects_an_altered_boot_register() {
         let mut model = model();
@@ -1607,12 +1636,8 @@ pub(crate) mod tests {
                 visit_compose_images(case["compose"].as_str().unwrap(), true, |name, digest| {
                     catalog.check_image(&mut decision, name, digest)
                 });
-            let expected = if case["accepted"].as_bool().unwrap() {
-                Ok(())
-            } else {
-                Err("image")
-            };
-            assert_eq!(result.map_err(reason), expected, "{}", case["name"]);
+            let expected = (!case["accepted"].as_bool().unwrap()).then_some("image");
+            assert_eq!(result.err().map(reason), expected, "{}", case["name"]);
         }
     }
 

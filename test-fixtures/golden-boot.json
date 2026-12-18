@@ -73,6 +73,24 @@
     }
   },
   "images": {
+    "nearaidev/compose-manager": {
+      "sha256:abababababababababababababababababababababababababababababababab": {
+        "upstream": true,
+        "valid_from": "2025-01-01T04:00:00Z"
+      }
+    },
+    "nearaidev/compose-manager-launcher": {
+      "sha256:abababababababababababababababababababababababababababababababab": {
+        "upstream": true,
+        "valid_from": "2025-01-01T04:00:00Z"
+      }
+    },
+    "nearaidev/compose-manager-otelcol": {
+      "sha256:abababababababababababababababababababababababababababababababab": {
+        "upstream": true,
+        "valid_from": "2025-01-01T04:00:00Z"
+      }
+    },
     "demo": {
       "sha256:abababababababababababababababababababababababababababababababab": {
         "upstream": true,

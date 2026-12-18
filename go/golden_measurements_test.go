@@ -318,6 +318,30 @@ func TestGoldenBoot(t *testing.T) {
 	requireGoldenReason(t, golden.check("inference", boot, d, vm, now), "shape")
 }
 
+func TestGoldenBootServices(t *testing.T) {
+	var cases []struct {
+		Name, Compose   string
+		RequiresManager bool `json:"requires_manager"`
+	}
+	if err := json.Unmarshal(goldenFixture(t, "boot-services.json"), &cases); err != nil {
+		t.Fatal(err)
+	}
+	catalog := goldenCatalog(t)
+	gateway := goldenGatewayReport(t, "ab")
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			model := goldenModelReport(t)
+			model.Deployment.AppCompose = string(fixtureJSON(t, map[string]string{"docker_compose_file": tc.Compose}))
+			_, err := VerifyGoldenMeasurements(t.Context(), gateway, []VerifiedAttestation{model}, catalog)
+			if tc.RequiresManager {
+				requireGoldenReason(t, err, "missing_manager")
+			} else if err != nil {
+				t.Fatalf("expected verification without manager evidence, got %#v", err)
+			}
+		})
+	}
+}
+
 func TestGoldenSNPRejectsComposeManager(t *testing.T) {
 	model := goldenSNPReport(t)
 	model.Deployment.RuntimeMeasurements.InstanceID = strings.Repeat("44", 20)
@@ -455,7 +479,8 @@ func TestGoldenManagedComposePullPolicy(t *testing.T) {
 	catalog := goldenCatalog(t)
 	for _, tc := range cases {
 		t.Run(tc.Name, func(t *testing.T) {
-			err := catalog.checkImages(composeImages(tc.Compose, true), &goldenDecision{now: time.Now()})
+			images, _ := composeImages(tc.Compose, true)
+			err := catalog.checkImages(images, &goldenDecision{now: time.Now()})
 			if !tc.Accepted {
 				requireGoldenReason(t, err, "image")
 			} else if err != nil {

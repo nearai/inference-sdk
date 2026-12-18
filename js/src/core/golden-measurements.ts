@@ -140,8 +140,9 @@ function imageRefs(text: string, managed = false): ImageRef[] {
   return refs;
 }
 
-function composeImages(text: string, managed = false): ImageRef[] {
+function composeImages(text: string, managed = false) {
   const refs = imageRefs(managed ? stripComposeComments(text) : text, managed);
+  let requiresManager = false;
   let compose: { services?: Record<string, unknown> };
   try {
     compose = parse(text, { merge: true, maxAliasCount: managed ? 512 : 100 });
@@ -170,9 +171,15 @@ function composeImages(text: string, managed = false): ImageRef[] {
       )
     )
       fail('image');
-    refs.push(...imageRefs(image));
+    const [ref] = imageRefs(image);
+    refs.push(ref);
+    if (
+      ref[0] === 'nearaidev/compose-manager' ||
+      ref[0] === 'nearaidev/compose-manager-launcher'
+    )
+      requiresManager = true;
   }
-  return refs;
+  return { refs, requiresManager };
 }
 
 function actionTime(timestamp: string) {
@@ -340,7 +347,10 @@ export class GoldenMeasurementsCatalog {
       fail('shape');
     const text = parseObject(deployment.appCompose)?.docker_compose_file;
     if (typeof text !== 'string') fail('image');
-    this.checkImages(composeImages(text), decision);
+    const { refs, requiresManager } = composeImages(text);
+    this.checkImages(refs, decision);
+    if (kind === 'inference' && requiresManager && !deployment.composeManager)
+      fail('missing_manager');
   }
 
   private checkImages(refs: ImageRef[], decision: GoldenDecision) {
@@ -372,16 +382,7 @@ export class GoldenMeasurementsCatalog {
           ? ('verified' as const)
           : ('unavailable' as const);
       const manager = report.deployment.composeManager;
-      if (!manager) {
-        if (
-          role === 'inference' &&
-          report.deployment.appCompose
-            .toLowerCase()
-            .includes('nearaidev/compose-manager')
-        )
-          fail('missing_manager');
-        return { boot: 'verified' as const, mrKms };
-      }
+      if (!manager) return { boot: 'verified' as const, mrKms };
       if (
         report.deployment.runtimeMeasurements.snpLaunchMeasurement !== undefined
       )
@@ -418,7 +419,7 @@ export class GoldenMeasurementsCatalog {
           if (!loadCompose) fail('missing_compose_file');
           file = await loadCompose(digest, entry);
         }
-        file.images ??= composeImages(file.text, true);
+        file.images ??= composeImages(file.text, true).refs;
         this.checkImages(file.images, decision);
         hashes.push(digest);
       }

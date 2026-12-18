@@ -44,6 +44,7 @@ _IMAGE = re.compile(
     r'(?:\$\{[A-Za-z_][A-Za-z0-9_]*:?-)?([A-Za-z0-9][A-Za-z0-9._:/-]*)@(sha256:[0-9a-f]{64})\b',
     re.IGNORECASE | re.ASCII,
 )
+_MANAGER_IMAGES = {'nearaidev/compose-manager', 'nearaidev/compose-manager-launcher'}
 
 
 def _error(reason: str):
@@ -241,13 +242,17 @@ def _check(data, kind, boot_measurements, deployment, vm_config, decision):
         raise _error('image') from exc
     if not isinstance(text, str):
         raise _error('image')
-    _check_images(_compose_images(text), data, decision)
+    images, requires_manager = _compose_images(text)
+    _check_images(images, data, decision)
+    if kind == 'inference' and requires_manager and deployment.compose_manager is None:
+        raise _error('missing_manager')
 
 
 def _compose_images(text, *, managed=False):
     refs = _image_refs(
         _strip_compose_comments(text) if managed else text, managed=managed
     )
+    requires_manager = False
     try:
         compose = YAML(typ='safe').load(text) or {}
         for service in compose.get('services', {'main': compose}).values():
@@ -266,10 +271,13 @@ def _compose_images(text, *, managed=False):
                 re.IGNORECASE | re.ASCII,
             ):
                 raise _error('image')
-            refs.update(_image_refs(service['image']))
+            service_refs = _image_refs(service['image'])
+            refs.update(service_refs)
+            if any(name in _MANAGER_IMAGES for name, _ in service_refs):
+                requires_manager = True
     except (YAMLError, TypeError, AttributeError) as exc:
         raise _error('image') from exc
-    return refs
+    return refs, requires_manager
 
 
 def _image_refs(text, *, managed=False):
@@ -413,7 +421,8 @@ async def _compose(digest, entry, source):
         raw = source.get(digest)
         if raw is None:
             raise _error('missing_compose_file')
-    return _compose_images(raw.decode(), managed=True)
+    images, _ = _compose_images(raw.decode(), managed=True)
+    return images
 
 
 def _strip_compose_comments(text: str) -> str:
@@ -574,12 +583,6 @@ class _DefaultGoldenMeasurementsVerifier:
                 }
                 manager = report.deployment.compose_manager
                 if manager is None:
-                    if (
-                        kind == 'inference'
-                        and 'nearaidev/compose-manager'
-                        in report.deployment.app_compose.lower()
-                    ):
-                        raise _error('missing_manager')
                     return result
                 if runtime.snp_launch_measurement is not None:
                     raise _error('unsupported_snp_manager')

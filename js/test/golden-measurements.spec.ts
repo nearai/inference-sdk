@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { SigstoreVerifier } from '@freedomofpress/sigstore-browser';
+import bootServiceCases from '../../test-fixtures/golden-boot-services.json';
 import composeCases from '../../test-fixtures/golden-compose.json';
 import composeRepos from '../../test-fixtures/golden-compose-repos.json';
 import managedPullCases from '../../test-fixtures/golden-managed-pull.json';
@@ -531,6 +532,31 @@ describe('Golden Measurements Compose Manager', () => {
     const catalog = await fixtureCatalog(files);
     return verifyGoldenMeasurements({ ...evidence, catalog });
   }
+
+  test.each(bootServiceCases)(
+    'boot services: $name',
+    async ({ compose, requires_manager }) => {
+      const base = modelReport(runtimeMeasurements);
+      const appCompose = JSON.stringify({ docker_compose_file: compose });
+      const model = {
+        ...base,
+        report: { ...base.report, appCompose },
+        deployment: { ...base.deployment, appCompose },
+      };
+      const result = verifyGoldenMeasurements({
+        gateway: gatewayReport(),
+        models: [model],
+        catalog: await fixtureCatalog(),
+      });
+      if (requires_manager) {
+        await expect(result).rejects.toMatchObject(
+          goldenFailure('missing_manager'),
+        );
+      } else {
+        expect((await result).models[0].boot).toBe('verified');
+      }
+    },
+  );
 
   test('selects fixed files by digest and returns sorted active hashes without downloading', async () => {
     const fetch = blockFetch();

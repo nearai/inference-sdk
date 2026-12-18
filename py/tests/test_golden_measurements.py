@@ -89,8 +89,7 @@ def app_compose(digest='ab'):
     return json.dumps({'docker_compose_file': 'image: demo@sha256:' + digest * 32})
 
 
-def with_revoked_image(attestation):
-    compose = app_compose('cd')
+def with_app_compose(attestation, compose):
     return replace(
         attestation,
         report=replace(attestation.report, app_compose=compose),
@@ -373,6 +372,26 @@ def test_rejects_tag_only_service_beside_approved_digest():
 
 
 @pytest.mark.parametrize(
+    'case',
+    json.loads((SHARED_FIXTURES / 'golden-boot-services.json').read_bytes()),
+    ids=lambda case: case['name'],
+)
+async def test_manager_evidence_depends_on_boot_service_images(
+    verified_attestations, catalog, case
+):
+    gateway, model = verified_attestations
+    compose = json.dumps({'docker_compose_file': case['compose']})
+    model = with_app_compose(model, compose)
+    if case['requires_manager']:
+        with pytest.raises(VerificationError) as exc:
+            await verify_golden_measurements(gateway, [model], catalog)
+        assert exc.value.failure.details == {'reason': 'missing_manager'}
+    else:
+        result = await verify_golden_measurements(gateway, [model], catalog)
+        assert result['models'] == [{'boot': 'verified', 'mr_kms': 'verified'}]
+
+
+@pytest.mark.parametrize(
     ('digest', 'when'), [('ab', '2025-01-01T04:00:00Z'), ('cd', '2025-01-31T23:59:59Z')]
 )
 def test_golden_boot_matches_at_valid_from_and_before_revocation(digest, when):
@@ -526,7 +545,7 @@ async def test_managed_compose_rejects_tag_only_service(
 )
 def test_managed_compose_image_policy(case):
     def verify():
-        images = golden._compose_images(case['compose'], managed=True)
+        images, _ = golden._compose_images(case['compose'], managed=True)
         decision = golden._Decision(datetime.fromisoformat('2025-02-01T00:00:00Z'))
         golden._check_images(images, SNAPSHOT, decision)
 
@@ -544,7 +563,9 @@ async def test_revoked_gateway_image_precedes_missing_model_file(
     gateway, model = verified_attestations
     with pytest.raises(VerificationError) as err:
         await verify_golden_measurements(
-            with_revoked_image(gateway), [managed_model(model)], offline_catalog()
+            with_app_compose(gateway, app_compose('cd')),
+            [managed_model(model)],
+            offline_catalog(),
         )
     assert err.value.failure.details['reason'] == 'image'
 
@@ -759,7 +780,7 @@ async def test_cached_catalog_rechecks_same_evidence_at_revocation(
     clock, latest, verified_attestations
 ):
     gateway, model = verified_attestations
-    model = with_revoked_image(model)
+    model = with_app_compose(model, app_compose('cd'))
     verifier = create_default_golden_measurements_verifier()
     await verify_golden_measurements(gateway, [model], verifier=verifier)
     clock.now.return_value = datetime.fromisoformat('2025-02-01T00:00:00Z')
