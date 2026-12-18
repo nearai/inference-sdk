@@ -8,7 +8,7 @@ use futures_util::{
     FutureExt,
 };
 use std::time::{Duration, Instant};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell};
 
 use crate::{MeasuredDeployment, TdxBootMeasurements, VerificationError};
 use chrono::{DateTime, Utc};
@@ -23,7 +23,7 @@ use sigstore_verify::{
     VerificationPolicy, Verifier,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, LazyLock},
     time::SystemTime,
 };
@@ -151,6 +151,7 @@ pub struct GoldenCatalog {
     digest: Arc<str>,
     files: Arc<HashMap<String, Vec<u8>>>,
 }
+
 impl GoldenCatalog {
     /// Verify the release and index the supplied Compose files by their original SHA-256.
     pub fn from_signed(
@@ -289,77 +290,112 @@ impl GoldenCatalog {
         let text = app["docker_compose_file"]
             .as_str()
             .ok_or_else(|| error("image"))?;
-        let mut compose: yaml_serde::Value =
-            yaml_serde::from_str(text).map_err(|_| error("image"))?;
-        compose.apply_merge().map_err(|_| error("image"))?;
-        static PINNED: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(
-                r"(?i)^(?:\$\{[a-z_][a-z0-9_]*:?-)?[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}\}?$",
-            )
-            .unwrap()
-        });
-        let mut check_image = |service: &yaml_serde::Value| {
-            if let Some(image) = service.get("image") {
-                let image = image
-                    .as_str()
-                    .filter(|s| PINNED.is_match(s))
-                    .ok_or_else(|| error("image"))?;
-                self.images(decision, image, false)?;
-            }
-            Ok(())
-        };
-        if let Some(services) = compose.get("services") {
-            for service in services
-                .as_mapping()
-                .ok_or_else(|| error("image"))?
-                .values()
-            {
-                check_image(service)?;
-            }
-        } else {
-            check_image(&compose)?;
-        }
-        self.images(decision, text, false)
+        visit_compose_images(text, false, |name, digest| {
+            self.check_image(decision, name, digest)
+        })
     }
-    fn images(
+
+    fn check_image(
         &self,
         decision: &mut Decision,
-        text: &str,
-        allow_empty: bool,
+        name: &str,
+        digest: &str,
     ) -> Result<(), VerificationError> {
-        let s = &self.snapshot;
-        let text = text.to_ascii_lowercase();
-        static IMAGE: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(
-                r"(?:\$\{[a-z_][a-z0-9_]*:?-)?([a-z0-9][a-z0-9._:/-]*)@(sha256:[0-9a-f]{64})\b",
-            )
-            .unwrap()
-        });
-        static HUB: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"^(?:index\.|registry-1\.)?docker\.io/(?:library/)?").unwrap()
-        });
-        let mut count = 0;
-        for caps in IMAGE.captures_iter(&text) {
-            let name = HUB.replace(&caps[1], "");
-            let name = name
-                .rsplit_once(':')
-                .filter(|(_, tag)| !tag.contains('/'))
-                .map_or(name.as_ref(), |(n, _)| n);
-            if !s
-                .images
-                .get(name)
-                .and_then(|entries| entries.get(&caps[2]))
-                .is_some_and(|w| decision.active(w, "image"))
+        let window = self
+            .snapshot
+            .images
+            .get(name)
+            .and_then(|entries| entries.get(digest));
+        if window.is_some_and(|w| decision.active(w, "image")) {
+            Ok(())
+        } else {
+            Err(error("image"))
+        }
+    }
+}
+
+type ImageRefs = HashSet<(String, String)>;
+static COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(^|[ \t\r\n])#[^\r\n]*").unwrap());
+
+fn visit_compose_images(
+    text: &str,
+    managed: bool,
+    mut visit: impl FnMut(&str, &str) -> Result<(), VerificationError>,
+) -> Result<(), VerificationError> {
+    let mut compose: yaml_serde::Value = yaml_serde::from_str(text).map_err(|_| error("image"))?;
+    compose.apply_merge().map_err(|_| error("image"))?;
+    static PINNED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)^(?:\$\{[a-z_][a-z0-9_]*:?-)?[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}\}?$",
+        )
+        .unwrap()
+    });
+    let mut check_image = |service: &yaml_serde::Value| {
+        if let Some(image) = service.get("image") {
+            let image = image.as_str().ok_or_else(|| error("image"))?;
+            if managed && service.get("build").is_some_and(|v| !v.is_null()) && !image.contains('@')
             {
+                return Ok(());
+            }
+            if !PINNED.is_match(image) {
                 return Err(error("image"));
             }
-            count += 1;
-        }
-        if (!allow_empty && count == 0) || count != text.matches("@sha256:").count() {
-            return Err(error("image"));
+            visit_images(image, false, &mut visit)?;
         }
         Ok(())
+    };
+    if let Some(services) = compose.get("services") {
+        for service in services
+            .as_mapping()
+            .ok_or_else(|| error("image"))?
+            .values()
+        {
+            check_image(service)?;
+        }
+    } else {
+        check_image(&compose)?;
     }
+    if managed {
+        visit_images(&COMMENT.replace_all(text, " "), true, visit)
+    } else {
+        visit_images(text, false, visit)
+    }
+}
+
+fn visit_images(
+    text: &str,
+    managed: bool,
+    mut visit: impl FnMut(&str, &str) -> Result<(), VerificationError>,
+) -> Result<(), VerificationError> {
+    let text = text.to_ascii_lowercase();
+    static IMAGE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:\$\{[a-z_][a-z0-9_]*:?-)?([a-z0-9][a-z0-9._:/-]*)@(sha256:[0-9a-f]{64})\b")
+            .unwrap()
+    });
+    static HUB: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:index\.|registry-1\.)?docker\.io/(?:library/)?").unwrap()
+    });
+    let mut count = 0;
+    for caps in IMAGE.captures_iter(&text) {
+        let name = HUB.replace(&caps[1], "");
+        let name = name
+            .rsplit_once(':')
+            .filter(|(_, tag)| !tag.contains('/'))
+            .map_or(name.as_ref(), |(n, _)| n);
+        visit(name, &caps[2])?;
+        count += 1;
+    }
+    let markers = if managed {
+        static DIGEST: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"@sha256:[0-9a-f]{64}").unwrap());
+        DIGEST.find_iter(&text).count()
+    } else {
+        text.matches("@sha256:").count()
+    };
+    if (!managed && count == 0) || count != markers {
+        return Err(error("image"));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]
@@ -554,7 +590,7 @@ struct CacheState {
 pub struct DefaultGoldenMeasurementsVerifier {
     source: CatalogSource,
     state: Mutex<CacheState>,
-    files: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<String>>>>,
+    files: Mutex<HashMap<String, Arc<OnceCell<ImageRefs>>>>,
 }
 fn catalog_url(endpoint: &str) -> Result<Url, ApiError> {
     let invalid_url = || {
@@ -682,7 +718,32 @@ impl DefaultGoldenMeasurementsVerifier {
         }
         result.map(|g| (g, false))
     }
-    async fn compose(&self, digest: &str, file: &ComposeFile) -> Result<String, VerificationError> {
+    async fn check_compose(
+        &self,
+        catalog: &GoldenCatalog,
+        decision: &mut Decision,
+        digest: &str,
+        file: &ComposeFile,
+    ) -> Result<(), VerificationError> {
+        let slot = self
+            .files
+            .lock()
+            .await
+            .entry(digest.into())
+            .or_default()
+            .clone();
+        let refs = slot.get_or_try_init(|| self.compose(digest, file)).await?;
+        for (name, digest) in refs {
+            catalog.check_image(decision, name, digest)?;
+        }
+        Ok(())
+    }
+
+    async fn compose(
+        &self,
+        digest: &str,
+        file: &ComposeFile,
+    ) -> Result<ImageRefs, VerificationError> {
         let downloaded;
         let bytes: &[u8] = if let CatalogSource::Fixed(catalog) = &self.source {
             catalog
@@ -696,10 +757,13 @@ impl DefaultGoldenMeasurementsVerifier {
             }
             &downloaded
         };
-        static COMMENT: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"(^|[ \t\r\n])#[^\r\n]*").unwrap());
         let text = std::str::from_utf8(bytes).map_err(|_| error("invalid_evidence"))?;
-        Ok(COMMENT.replace_all(text, " ").into_owned())
+        let mut refs = ImageRefs::new();
+        visit_compose_images(text, true, |name, digest| {
+            refs.insert((name.to_owned(), digest.to_owned()));
+            Ok(())
+        })?;
+        Ok(refs)
     }
     async fn report(
         &self,
@@ -765,9 +829,11 @@ impl DefaultGoldenMeasurementsVerifier {
         for a in &manager.actions {
             let when: DateTime<Utc> = a.timestamp.parse().map_err(|_| error("invalid_evidence"))?;
             match a.action.as_str() {
-                "compose_manager_started" => {
-                    g.images(decision, a.image.as_deref().unwrap_or_default(), false)?
-                }
+                "compose_manager_started" => visit_images(
+                    a.image.as_deref().unwrap_or_default(),
+                    false,
+                    |name, digest| g.check_image(decision, name, digest),
+                )?,
                 "compose_up" | "compose_down" => {
                     let path = a.file.as_deref().ok_or_else(|| error("invalid_evidence"))?;
                     let existing = current.entry(path).or_insert((when, a));
@@ -792,15 +858,7 @@ impl DefaultGoldenMeasurementsVerifier {
                 .get(hash)
                 .filter(|f| f.path == path && decision.active(&f.window, "compose_file"))
                 .ok_or_else(|| error("compose_file"))?;
-            let slot = self
-                .files
-                .lock()
-                .await
-                .entry(hash.into())
-                .or_default()
-                .clone();
-            let text = slot.get_or_try_init(|| self.compose(hash, file)).await?;
-            g.images(decision, text, true)?;
+            self.check_compose(g, decision, hash, file).await?;
             result.compose_files.push(hash.into());
         }
         if result.compose_files.is_empty() {
@@ -988,33 +1046,61 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn catalog_compose_comments_and_image_names() {
+    #[test]
+    fn catalog_compose_comments_and_image_names() {
         let cases: Vec<Value> =
             serde_json::from_str(include_str!("../../test-fixtures/golden-compose.json")).unwrap();
         let catalog = GoldenCatalog::fixture();
         let reference = format!("library/demo@sha256:{}", "ab".repeat(32));
-        catalog
-            .images(
-                &mut Decision::new(),
-                &format!("docker.io/{reference}"),
-                false,
-            )
-            .unwrap();
+        let check = |text: &str| {
+            visit_images(text, false, |name, digest| {
+                catalog.check_image(&mut Decision::new(), name, digest)
+            })
+        };
+        check(&format!("docker.io/{reference}")).unwrap();
         assert!(matches!(
-            catalog.images(&mut Decision::new(), &reference, false),
+            check(&reference),
             Err(VerificationError::GoldenMeasurements { reason: "image" })
         ));
-        let file = local_compose_entry();
         for case in cases {
-            let raw = format!("{}# {reference}", case["prefix"].as_str().unwrap()).into_bytes();
-            let hash = hex::encode(Sha256::digest(&raw));
-            let cache = DefaultGoldenMeasurementsVerifier::from_catalog(
-                GoldenCatalog::fixture_with_files(vec![raw]),
+            let text = format!("{}# {reference}", case["prefix"].as_str().unwrap());
+            assert_eq!(
+                !COMMENT.replace_all(&text, " ").contains(&reference),
+                case["comment"],
+                "{case}"
             );
-            let text = cache.compose(&hash, &file).await.unwrap();
-            assert_eq!(!text.contains(&reference), case["comment"], "{case}");
         }
+    }
+
+    #[tokio::test]
+    async fn cached_compose_images_follow_current_catalog_and_revocations() {
+        let raw = format!("image: demo@sha256:{}", "cd".repeat(32)).into_bytes();
+        let hash = hex::encode(Sha256::digest(&raw));
+        let file = local_compose_entry();
+        let cache = DefaultGoldenMeasurementsVerifier::from_catalog(
+            GoldenCatalog::fixture_with_files(vec![raw]),
+        );
+        let catalog = GoldenCatalog::fixture();
+        let until = "2025-02-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let mut decision = Decision {
+            now: until - Duration::from_secs(1),
+            revoked: None,
+        };
+        cache
+            .check_compose(&catalog, &mut decision, &hash, &file)
+            .await
+            .unwrap();
+        let mut changed = GoldenCatalog::fixture();
+        Arc::get_mut(&mut changed.snapshot).unwrap().images.clear();
+        assert!(cache
+            .check_compose(&changed, &mut decision, &hash, &file)
+            .await
+            .is_err());
+        decision.now = until;
+        assert!(cache
+            .check_compose(&catalog, &mut decision, &hash, &file)
+            .await
+            .is_err());
     }
 
     #[tokio::test]
@@ -1032,7 +1118,7 @@ mod tests {
             let cache = DefaultGoldenMeasurementsVerifier::from_catalog(catalog);
             for bytes in [first.as_slice(), second.as_slice()] {
                 let hash = hex::encode(Sha256::digest(bytes));
-                assert_eq!(cache.compose(&hash, &file).await.unwrap().as_bytes(), bytes);
+                assert!(cache.compose(&hash, &file).await.unwrap().is_empty());
             }
             let missing = hex::encode(Sha256::digest(b"services: {}"));
             assert!(matches!(

@@ -93,7 +93,7 @@ type goldenSnapshot struct {
 type GoldenCatalog struct {
 	snapshot goldenSnapshot
 	digest   string
-	files    map[string]string
+	files    map[string]func() goldenImages
 }
 
 // Digest returns the SHA-256 of the original signed bytes as lowercase hex.
@@ -139,10 +139,13 @@ func goldenCatalogFromVerified(document []byte, composeFiles [][]byte, certifica
 }
 
 func newGoldenCatalog(s goldenSnapshot, document []byte, composeFiles [][]byte) *GoldenCatalog {
-	files := make(map[string]string, len(composeFiles))
+	files := make(map[string]func() goldenImages, len(composeFiles))
 	for _, raw := range composeFiles {
 		hash := sha256.Sum256(raw)
-		files[hex.EncodeToString(hash[:])] = goldenComposeText(raw)
+		text := string(raw)
+		files[hex.EncodeToString(hash[:])] = sync.OnceValue(func() goldenImages {
+			return composeImages(text, true)
+		})
 	}
 	digest := sha256.Sum256(document)
 	return &GoldenCatalog{snapshot: s, digest: hex.EncodeToString(digest[:]), files: files}
@@ -189,6 +192,7 @@ func (s goldenShape) matches(vm map[string]any, boot TDXBootMeasurements, snp st
 	return true
 }
 
+var goldenDigest = regexp.MustCompile(`@sha256:[0-9a-f]{64}`)
 var goldenRef = regexp.MustCompile(`(?i)(?:\$\{[a-z_][a-z0-9_]*:?-)?([a-z0-9][a-z0-9._:/-]*)@(sha256:[0-9a-f]{64})\b`)
 var goldenHub = regexp.MustCompile(`^(?:index\.|registry-1\.)?docker\.io/(?:library/)?`)
 
@@ -235,39 +239,83 @@ func (g *GoldenCatalog) check(kind string, boot TDXBootMeasurements, d MeasuredD
 	if json.Unmarshal([]byte(d.AppCompose), &app) != nil {
 		return goldenError("image")
 	}
+	return g.checkImages(composeImages(app.Compose, false), decision)
+}
+
+// Compose bytes determine image references. Approval depends on the current
+// catalog and decision time, so cache only these references by file digest.
+type goldenImage struct{ name, digest string }
+type goldenImages map[goldenImage]struct{}
+
+func composeImages(text string, managed bool) goldenImages {
+	type service struct {
+		Image *string
+		Build any
+	}
 	var compose struct {
-		Image    *string
-		Services map[string]struct{ Image *string }
+		service  `yaml:",inline"`
+		Services map[string]service
 	}
-	if yaml.Unmarshal([]byte(app.Compose), &compose) != nil {
-		return goldenError("image")
+	if yaml.Unmarshal([]byte(text), &compose) != nil {
+		return nil
 	}
-	for _, service := range compose.Services {
-		if service.Image != nil && (!goldenPinnedImage.MatchString(*service.Image) || g.images(*service.Image, decision, false) != nil) {
-			return goldenError("image")
+	images := make(goldenImages)
+	if compose.Services == nil {
+		compose.Services = map[string]service{"main": compose.service}
+	}
+	for _, svc := range compose.Services {
+		if svc.Image == nil || (managed && svc.Build != nil && !strings.Contains(*svc.Image, "@")) {
+			continue
+		}
+		if !goldenPinnedImage.MatchString(*svc.Image) || !images.add(*svc.Image, false) {
+			return nil
 		}
 	}
-	if compose.Image != nil && !goldenPinnedImage.MatchString(*compose.Image) {
-		return goldenError("image")
+	if !images.add(text, managed) {
+		return nil
 	}
-	return g.images(app.Compose, decision, false)
+	return images
 }
 
 var goldenPinnedImage = regexp.MustCompile("(?i)^(?:\\$\\{[a-z_][a-z0-9_]*:?-)?[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}\\}?$")
 
-func (g *GoldenCatalog) images(input string, decision *goldenDecision, allowEmpty bool) error {
-	s := &g.snapshot
+func (images goldenImages) add(input string, managed bool) bool {
+	if managed {
+		input = goldenComment.ReplaceAllString(input, " ")
+	}
 	text := strings.ToLower(input)
 	refs := goldenRef.FindAllStringSubmatch(text, -1)
-	if (!allowEmpty && len(refs) == 0) || len(refs) != strings.Count(text, "@sha256:") {
-		return goldenError("image")
+	markers := strings.Count(text, "@sha256:")
+	if managed {
+		markers = len(goldenDigest.FindAllStringIndex(text, -1))
+	}
+	if (!managed && len(refs) == 0) || len(refs) != markers {
+		return false
 	}
 	for _, ref := range refs {
 		name := goldenHub.ReplaceAllString(ref[1], "")
 		if i := strings.LastIndex(name, ":"); i > strings.LastIndex(name, "/") {
 			name = name[:i]
 		}
-		if !decision.active(s.Images[name][ref[2]], "image") {
+		images[goldenImage{name, strings.Clone(ref[2])}] = struct{}{}
+	}
+	return true
+}
+
+func (g *GoldenCatalog) images(input string, decision *goldenDecision, managed bool) error {
+	images := make(goldenImages)
+	if !images.add(input, managed) {
+		return goldenError("image")
+	}
+	return g.checkImages(images, decision)
+}
+
+func (g *GoldenCatalog) checkImages(images goldenImages, decision *goldenDecision) error {
+	if images == nil {
+		return goldenError("image")
+	}
+	for image := range images {
+		if !decision.active(g.snapshot.Images[image.name][image.digest], "image") {
 			return goldenError("image")
 		}
 	}
@@ -522,10 +570,6 @@ var goldenPath = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
 var goldenCommit = regexp.MustCompile(`^[a-f0-9]{40}$`)
 var goldenComment = regexp.MustCompile(`(^|[ \t\r\n])#[^\r\n]*`)
 
-func goldenComposeText(raw []byte) string {
-	return goldenComment.ReplaceAllString(string(raw), " ")
-}
-
 func (entry goldenFile) downloadURL() (string, error) {
 	match := goldenRepo.FindStringSubmatch(entry.Repo)
 	if match == nil ||
@@ -537,20 +581,20 @@ func (entry goldenFile) downloadURL() (string, error) {
 	return "https://raw.githubusercontent.com/" + match[1] + "/" + entry.Commit + "/" + entry.Path, nil
 }
 
-func (g *goldenVerifier) compose(ctx, client context.Context, h string, entry goldenFile) (string, error) {
+func (g *goldenVerifier) compose(ctx, client context.Context, h string, entry goldenFile) (goldenImages, error) {
 	if g.fixed != nil {
-		text, ok := g.fixed.files[h]
+		parse, ok := g.fixed.files[h]
 		if !ok {
-			return "", goldenError("missing_compose_file")
+			return nil, goldenError("missing_compose_file")
 		}
-		return text, nil
+		return parse(), nil
 	}
-	if text, ok := g.files.Load(h); ok {
-		return text.(string), nil
+	if images, ok := g.files.Load(h); ok {
+		return images.(goldenImages), nil
 	}
 	flight := g.requests.DoChan("compose:"+h, func() (any, error) {
-		if text, ok := g.files.Load(h); ok {
-			return text, nil
+		if images, ok := g.files.Load(h); ok {
+			return images, nil
 		}
 		shared, cancel := context.WithTimeout(client, 20*time.Second)
 		defer cancel()
@@ -566,18 +610,18 @@ func (g *goldenVerifier) compose(ctx, client context.Context, h string, entry go
 		if hex.EncodeToString(hash[:]) != h {
 			return nil, goldenError("compose_digest")
 		}
-		text := goldenComposeText(raw)
-		g.files.Store(h, text)
-		return text, nil
+		images := composeImages(string(raw), true)
+		g.files.Store(h, images)
+		return images, nil
 	})
 	select {
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return nil, ctx.Err()
 	case r := <-flight:
 		if r.Err != nil {
-			return "", r.Err
+			return nil, r.Err
 		}
-		return r.Val.(string), nil
+		return r.Val.(goldenImages), nil
 	}
 }
 
@@ -642,11 +686,11 @@ func (g *goldenVerifier) report(ctx, client context.Context, decision *goldenDec
 		if entry.Path != path || !decision.active(entry.goldenWindow, "compose_file") {
 			return out, goldenError("compose_file")
 		}
-		text, err := g.compose(ctx, client, a.hash, entry)
+		images, err := g.compose(ctx, client, a.hash, entry)
 		if err != nil {
 			return out, err
 		}
-		if err := catalog.images(text, decision, true); err != nil {
+		if err := catalog.checkImages(images, decision); err != nil {
 			return out, err
 		}
 		out.ComposeFiles = append(out.ComposeFiles, a.hash)

@@ -19,6 +19,7 @@ import {
   composeFileUrl,
   DefaultGoldenMeasurementsVerifier,
   indexComposeFile,
+  stripComposeComments,
 } from '../src/core/golden';
 import {
   createTestGateway,
@@ -266,9 +267,9 @@ test.each(composeCases)(
   async ({ prefix, comment }) => {
     const ref = `library/demo@sha256:${'ab'.repeat(32)}`;
     const raw = Buffer.from(`${prefix}# ${ref}`);
-    const [digest, text] = await indexComposeFile(raw);
+    const [digest, { text }] = await indexComposeFile(raw);
     expect(digest).toBe(createHash('sha256').update(raw).digest('hex'));
-    expect(text.includes(ref)).toBe(!comment);
+    expect(stripComposeComments(text).includes(ref)).toBe(!comment);
   },
 );
 
@@ -299,7 +300,9 @@ test('Compose files match the signed digest in fixed and online catalogs', async
     inferenceClientOptions(gateway),
   ).verify(model);
   fetch.mockClear();
-  const first = Buffer.from(`image: demo@sha256:${'ab'.repeat(32)}\r\n`);
+  const first = readFileSync(
+    resolve(__dirname, '../../test-fixtures/golden-managed-build.yaml'),
+  );
   const second = Buffer.from('# another file\n');
   const actions = [first, second].map((file, i) => ({
     action: 'compose_up',
@@ -396,8 +399,45 @@ test('Compose files match the signed digest in fixed and online catalogs', async
   });
   expect(fetch).not.toHaveBeenCalled();
 
+  const mixed = readFileSync(
+    resolve(__dirname, '../../test-fixtures/golden-mixed-images.yaml'),
+  );
+  const digest = createHash('sha256').update(mixed).digest('hex');
+  const catalog = await GoldenCatalog.fromSigned(
+    Buffer.from(
+      JSON.stringify({
+        ...data,
+        compose_files: { [digest]: data.compose_files[actions[0].file_sha256] },
+      }),
+    ),
+    '{}',
+    [mixed],
+  );
+  composeManager.actions = [{ ...actions[0], file_sha256: digest }];
+  await expect(
+    verifyGoldenMeasurements({ ...evidence, catalog }),
+  ).rejects.toMatchObject({
+    failure: { details: { reason: 'image' } },
+  });
+  composeManager.actions = actions;
+
   const online = await GoldenCatalog.fromSigned(document, '{}');
   const at = '2030-01-01T00:00:00Z';
+  const imagePolicy = JSON.parse(document.toString());
+  imagePolicy.images.demo[`sha256:${'ab'.repeat(32)}`].revoked_at = at;
+  const pinned = await GoldenCatalog.fromSigned(
+    Buffer.from(JSON.stringify(imagePolicy)),
+    '{}',
+    [first, second],
+  );
+  const recheck = () =>
+    verifyGoldenMeasurements({ ...evidence, catalog: pinned });
+  await expect(recheck()).resolves.toBeDefined();
+  jest.mocked(Date.now).mockReturnValue(Date.parse(at));
+  await expect(recheck()).rejects.toMatchObject({
+    failure: { details: { reason: 'image' } },
+  });
+
   data.compose_files[actions[0].file_sha256].revoked_at = at;
   const expiring = await GoldenCatalog.fromSigned(
     Buffer.from(JSON.stringify(data)),

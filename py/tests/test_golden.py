@@ -25,7 +25,7 @@ from nearai_inference_sdk import (
     verify_golden_measurements,
 )
 from nearai_inference_sdk.core import golden
-from nearai_inference_sdk.core.golden import _check, _compose, _images, _parse
+from nearai_inference_sdk.core.golden import _check, _compose, _parse
 
 from .support.attestation import (
     BOOT_MEASUREMENTS,
@@ -367,7 +367,9 @@ async def test_fixed_compose_files_are_selected_by_content(
     gateway, model = verified_attestations
     download = AsyncMock()
     monkeypatch.setattr(golden, '_download', download)
-    first, second = b'services: {}\n', b'services: {}\r\n'
+    fixtures = Path(__file__).resolve().parents[2] / 'test-fixtures'
+    first = (fixtures / 'golden-managed-build.yaml').read_bytes()
+    second = b'services: {}\r\n'
     entries = {
         hashlib.sha256(raw).hexdigest(): {
             'path': f'prod/{name}.yaml',
@@ -454,6 +456,15 @@ async def test_fixed_compose_files_are_selected_by_content(
     latest.assert_awaited_once()
     assert download.await_count == 2
 
+    mixed = (fixtures / 'golden-mixed-images.yaml').read_bytes()
+    digest = hashlib.sha256(mixed).hexdigest()
+    entries[digest] = entries[actions[0]['file_sha256']]
+    document = json.dumps({**SNAPSHOT, 'compose_files': entries}).encode()
+    manager.actions = [{**actions[0], 'file_sha256': digest}]
+    with pytest.raises(VerificationError) as exc:
+        await match([mixed])
+    assert exc.value.failure.details['reason'] == 'image'
+
 
 def test_compose_url_uses_the_signed_github_repository():
     from nearai_inference_sdk.core.golden import _compose_url
@@ -480,9 +491,10 @@ async def test_downloaded_compose_bytes_must_match_the_digest(monkeypatch):
         'commit': 'a' * 40,
         'path': 'prod/test.yaml',
     }
-    raw = b'services: {}'
+    raw = b'image: demo@sha256:' + b'ab' * 32
     monkeypatch.setattr(golden, '_download', AsyncMock(return_value=raw))
-    assert await _compose(hashlib.sha256(raw).hexdigest(), entry, None) == raw.decode()
+    refs = await _compose(hashlib.sha256(raw).hexdigest(), entry, None)
+    assert refs == {('demo', 'sha256:' + 'ab' * 32)}
     golden._download.assert_awaited_once_with(
         f'https://raw.githubusercontent.com/Example-Org/compose_files.v2/{entry["commit"]}/prod/test.yaml'
     )
@@ -491,18 +503,34 @@ async def test_downloaded_compose_bytes_must_match_the_digest(monkeypatch):
     assert err.value.failure.details['reason'] == 'compose_digest'
 
 
-async def test_catalog_compose_comments_and_image_names():
+def test_catalog_compose_comments_and_image_names():
     ref = 'library/demo@sha256:' + 'ab' * 32
     now = datetime.fromisoformat('2025-02-01T00:00:00Z')
     cases = Path(__file__).resolve().parents[2] / 'test-fixtures/golden-compose.json'
     for case in json.loads(cases.read_bytes()):
-        raw = (case['prefix'] + '# ' + ref).encode()
-        digest = hashlib.sha256(raw).hexdigest()
-        text = await _compose(digest, {}, {digest: raw})
-        assert (ref not in text) == case['comment'], case['name']
-    _images('docker.io/' + ref, SNAPSHOT, now)
+        text = case['prefix'] + '# ' + ref
+        assert (ref not in golden._strip_compose_comments(text)) == case['comment'], (
+            case['name']
+        )
+    golden._check_images(golden._image_refs('docker.io/' + ref), SNAPSHOT, now)
     with pytest.raises(VerificationError):
-        _images(ref, SNAPSHOT, now)
+        golden._check_images(golden._image_refs(ref), SNAPSHOT, now)
+
+
+async def test_cached_compose_rechecks_image_policy(latest):
+    raw = b'image: demo@sha256:' + b'cd' * 32
+    digest = hashlib.sha256(raw).hexdigest()
+    catalog = GoldenCatalog(json.dumps(SNAPSHOT).encode(), b'{}', compose_files=[raw])
+    verifier = create_default_golden_measurements_verifier(catalog=catalog)
+    images = await verifier._load_compose(digest, {})
+    golden._check_images(images, SNAPSHOT, datetime(2025, 1, 31, tzinfo=UTC))
+    with pytest.raises(VerificationError, match='image'):
+        golden._check_images(
+            await verifier._load_compose(digest, {}),
+            SNAPSHOT,
+            datetime(2025, 2, 1, tzinfo=UTC),
+        )
+    latest.assert_not_awaited()
 
 
 async def test_revocation_invalidates_cached_session_before_chat(monkeypatch):

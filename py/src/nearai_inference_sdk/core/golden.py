@@ -196,10 +196,23 @@ def _check(data, kind, boot_measurements, deployment, vm_config, now):
         raise _error('image') from exc
     if not isinstance(text, str):
         raise _error('image')
+    _check_images(_compose_images(text), data, now)
+
+
+def _compose_images(text, *, managed=False):
+    refs = _image_refs(
+        _strip_compose_comments(text) if managed else text, managed=managed
+    )
     try:
-        compose = YAML(typ='safe').load(text)
+        compose = YAML(typ='safe').load(text) or {}
         for service in compose.get('services', {'main': compose}).values():
             if 'image' not in service:
+                continue
+            if (
+                managed
+                and service.get('build') is not None
+                and '@' not in service['image']
+            ):
                 continue
             if not re.fullmatch(
                 r'(?:\$\{[a-z_][a-z0-9_]*:?-)?[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}\}?',
@@ -207,22 +220,34 @@ def _check(data, kind, boot_measurements, deployment, vm_config, now):
                 re.IGNORECASE | re.ASCII,
             ):
                 raise _error('image')
-            _images(service['image'], data, now)
+            refs.update(_image_refs(service['image']))
     except (YAMLError, TypeError, AttributeError) as exc:
         raise _error('image') from exc
-    _images(text, data, now)
+    return refs
 
 
-def _images(text, data, now, *, allow_empty=False):
+def _image_refs(text, *, managed=False):
     refs = _IMAGE.findall(text)
-    if (not refs and not allow_empty) or len(refs) != text.lower().count('@sha256:'):
+    markers = (
+        len(re.findall(r'@sha256:[0-9a-f]{64}', text, re.IGNORECASE))
+        if managed
+        else text.lower().count('@sha256:')
+    )
+    if (not refs and not managed) or len(refs) != markers:
         raise _error('image')
+    images = set()
     for ref, digest in refs:
         name = re.sub(
             r'^(?:index\.|registry-1\.)?docker\.io/(?:library/)?', '', ref.lower()
         )
         name = re.sub(r':[^/]*$', '', name)
-        if not _active(data['images'].get(name, {}).get(digest.lower()), now):
+        images.add((name, digest.lower()))
+    return images
+
+
+def _check_images(images, data, now):
+    for name, digest in images:
+        if not _active(data['images'].get(name, {}).get(digest), now):
             raise _error('image')
 
 
@@ -296,7 +321,7 @@ def _deployment_files(actions, data, now):
     current = {}
     for a in sorted(actions, key=_action_time):
         if a['action'] == 'compose_manager_started':
-            _images(a['image'], data, now)
+            _check_images(_image_refs(a['image']), data, now)
         if a['action'] in ('compose_up', 'compose_down'):
             current[a['file']] = a
     result = {}
@@ -339,7 +364,11 @@ async def _compose(digest, entry, source):
         raw = source.get(digest)
         if raw is None:
             raise _error('missing_compose_file')
-    return re.sub(r'(?:^|[ \t\r\n])#[^\r\n]*', ' ', raw.decode())
+    return _compose_images(raw.decode(), managed=True)
+
+
+def _strip_compose_comments(text: str) -> str:
+    return re.sub(r'(?:^|[ \t\r\n])#[^\r\n]*', ' ', text)
 
 
 def create_default_golden_measurements_verifier(
@@ -530,8 +559,8 @@ class _DefaultGoldenMeasurementsVerifier:
             manager = report.deployment.compose_manager
             if manager is not None:
                 _deployment_files(manager.actions, data, now)
-        for text in downloaded.values():
-            _images(text, data, now, allow_empty=True)
+        for images in downloaded.values():
+            _check_images(images, data, now)
         return {
             'schema_version': 1,
             'digest': catalog.digest,

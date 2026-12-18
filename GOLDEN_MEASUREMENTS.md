@@ -102,7 +102,9 @@ It lists the Gateway and each verified model deployment. An empty model list
 means only the Gateway was checked.
 
 The SDK checks the application ID, VM configuration and container images.
-Every external boot image must include a SHA-256 digest.
+External images in the boot and managed Compose files must include a SHA-256
+digest. For images built inside the VM, Golden checks the hash of the Compose
+file containing the build instructions.
 
 - **Intel TDX** checks the measured OS image hash, MRTD, RTMR0–2 and the
   `mr-kms` event against the catalog.

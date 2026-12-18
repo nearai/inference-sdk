@@ -156,45 +156,61 @@ func TestGoldenComposeComments(t *testing.T) {
 	}
 	ref := "library/demo@sha256:" + strings.Repeat("ab", 32)
 	for _, tc := range cases {
-		raw := []byte(tc.Prefix + "# " + ref)
-		digest := sha256.Sum256(raw)
-		key := hex.EncodeToString(digest[:])
-		catalog := newGoldenCatalog(goldenSnapshot{}, nil, [][]byte{raw})
-		cache, err := newGoldenVerifier(GoldenMeasurementsOptions{Catalog: catalog})
-		if err != nil {
-			t.Fatal(err)
-		}
-		text, err := cache.compose(t.Context(), t.Context(), key, goldenFile{})
-		if err != nil || strings.Contains(text, ref) == tc.Comment {
-			t.Fatalf("%s: %q, %v", tc.Name, text, err)
+		images := make(goldenImages)
+		if !images.add(tc.Prefix+"# "+ref, true) || (len(images) == 0) != tc.Comment {
+			t.Fatalf("%s: unexpected images %v", tc.Name, images)
 		}
 	}
 }
 
 func TestGoldenFixedComposeFiles(t *testing.T) {
-	first := []byte("image: first")
-	second := []byte("image: second")
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	first := []byte("image: first@" + digest)
+	second := []byte("image: second@" + digest)
 	firstHash, secondHash := sha256.Sum256(first), sha256.Sum256(second)
 	firstKey, secondKey := hex.EncodeToString(firstHash[:]), hex.EncodeToString(secondHash[:])
 	catalog := newGoldenCatalog(goldenSnapshot{}, nil, [][]byte{second, []byte("unused"), first, second})
 	clear(first)
 	clear(second)
 	for range 2 {
-		cache, err := newGoldenVerifier(GoldenMeasurementsOptions{Catalog: catalog})
+		cache := testGoldenVerifier(t, GoldenMeasurementsOptions{Catalog: catalog})
+		for _, tc := range []struct{ hash, name string }{
+			{firstKey, "first"}, {secondKey, "second"},
+		} {
+			got, err := cache.compose(t.Context(), t.Context(), tc.hash, goldenFile{})
+			if _, ok := got[goldenImage{tc.name, digest}]; err != nil || !ok || len(got) != 1 {
+				t.Fatalf("expected %s, got %v, %v", tc.name, got, err)
+			}
+		}
+		_, err := cache.compose(t.Context(), t.Context(), strings.Repeat("00", 32), goldenFile{})
+		requireGoldenReason(t, err, "missing_compose_file")
+	}
+}
+
+func TestGoldenCachedComposeRechecksImagePolicy(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	file := []byte("image: demo@" + digest)
+	sum := sha256.Sum256(file)
+	hash := hex.EncodeToString(sum[:])
+	end := time.Now()
+	catalog := newGoldenCatalog(goldenSnapshot{Images: map[string]map[string]goldenWindow{
+		"demo": {digest: {From: end.Add(-time.Hour), Revoked: &end}},
+	}}, nil, [][]byte{file})
+	verifier := testGoldenVerifier(t, GoldenMeasurementsOptions{Catalog: catalog})
+	check := func(now time.Time) error {
+		images, err := verifier.compose(t.Context(), t.Context(), hash, goldenFile{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, tc := range []struct{ digest, text string }{
-			{firstKey, "image: first"}, {secondKey, "image: second"},
-		} {
-			got, err := cache.compose(t.Context(), t.Context(), tc.digest, goldenFile{})
-			if err != nil || got != tc.text {
-				t.Fatalf("expected %q, got %q, %v", tc.text, got, err)
-			}
-		}
-		_, err = cache.compose(t.Context(), t.Context(), strings.Repeat("00", 32), goldenFile{})
-		requireGoldenReason(t, err, "missing_compose_file")
+		return catalog.checkImages(images, &goldenDecision{now: now})
 	}
+	before := end.Add(-time.Second)
+	if err := check(before); err != nil {
+		t.Fatal(err)
+	}
+	requireGoldenReason(t, check(end), "image")
+	delete(catalog.snapshot.Images, "demo")
+	requireGoldenReason(t, check(before), "image")
 }
 
 func goldenBootMeasurements() TDXBootMeasurements {
@@ -434,7 +450,10 @@ func TestVerifyGoldenMeasurements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file := []byte("image: demo@sha256:" + strings.Repeat("ab", 32) + "\n")
+	file, err := os.ReadFile("../test-fixtures/golden-managed-build.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
 	catalog, err := goldenCatalogFromVerified(raw, [][]byte{file}, goldenSigner)
 	if err != nil {
 		t.Fatal(err)
@@ -533,6 +552,17 @@ func TestVerifyGoldenMeasurements(t *testing.T) {
 		missing := newGoldenCatalog(catalog.snapshot, raw, nil)
 		_, err = VerifyGoldenMeasurements(t.Context(), gateway, models, missing)
 		requireGoldenReason(t, err, "missing_compose_file")
+
+		mixed, err := os.ReadFile("../test-fixtures/golden-mixed-images.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum = sha256.Sum256(mixed)
+		digest := hex.EncodeToString(sum[:])
+		catalog.snapshot.Files[digest] = catalog.snapshot.Files[hash]
+		managed.Deployment.ComposeManager.Actions[0]["file_sha256"] = digest
+		_, err = VerifyGoldenMeasurements(t.Context(), gateway, models, newGoldenCatalog(catalog.snapshot, raw, [][]byte{mixed}))
+		requireGoldenReason(t, err, "image")
 	})
 }
 

@@ -103,16 +103,52 @@ function parseObject(text: unknown) {
   return parsed.success ? parsed.output : undefined;
 }
 
-function checkBootImages(text: string, check: (image: string) => void) {
+type ImageRef = [name: string, digest: string];
+type ManagedCompose = { text: string; images?: ImageRef[] };
+
+function imageRefs(text: string, managed = false): ImageRef[] {
+  const refs: ImageRef[] = [];
+  for (const [, ref, digest] of text
+    .toLowerCase()
+    .matchAll(
+      /(?:\$\{[a-z_][a-z0-9_]*:?-)?([a-z0-9][a-z0-9._:/-]*)@(sha256:[0-9a-f]{64})\b/g,
+    )) {
+    const name = ref
+      .replace(/^(?:index\.|registry-1\.)?docker\.io\/(?:library\/)?/, '')
+      .replace(/:[^/]*$/, '');
+    refs.push([name, digest]);
+  }
+  // Signed files can contain shell patterns that only mention the digest prefix.
+  const marker = managed ? /@sha256:[0-9a-f]{64}/i : /@sha256:/i;
+  if (
+    (!refs.length && !managed) ||
+    refs.length !== text.split(marker).length - 1
+  )
+    fail('image');
+  return refs;
+}
+
+function composeImages(text: string, managed = false): ImageRef[] {
+  const refs = imageRefs(managed ? stripComposeComments(text) : text, managed);
   let compose: { services?: Record<string, unknown> };
   try {
-    compose = parse(text, { merge: true, maxAliasCount: 100 });
+    compose = parse(text, { merge: true, maxAliasCount: managed ? 512 : 100 });
   } catch {
     fail('image');
   }
   for (const service of Object.values(compose?.services ?? { main: compose })) {
-    const image = (service as { image?: unknown } | null)?.image;
+    const { image, build } = (service ?? {}) as {
+      image?: unknown;
+      build?: unknown;
+    };
     if (image === undefined) continue;
+    if (
+      managed &&
+      build != null &&
+      typeof image === 'string' &&
+      !image.includes('@')
+    )
+      continue;
     if (
       typeof image !== 'string' ||
       !/^(?:\$\{[a-z_][a-z0-9_]*:?-)?[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}\}?$/i.test(
@@ -120,8 +156,9 @@ function checkBootImages(text: string, check: (image: string) => void) {
       )
     )
       fail('image');
-    check(image);
+    refs.push(...imageRefs(image));
   }
+  return refs;
 }
 
 function actionTime(timestamp: string) {
@@ -162,7 +199,7 @@ export class GoldenCatalog {
   private constructor(
     private data: v.InferOutput<typeof snapshot>,
     readonly digest: string,
-    private files: Map<string, string>,
+    private files: Map<string, ManagedCompose>,
   ) {}
 
   static async fromSigned(
@@ -268,31 +305,22 @@ export class GoldenCatalog {
       fail('shape');
     const text = parseObject(deployment.appCompose)?.docker_compose_file;
     if (typeof text !== 'string') fail('image');
-    checkBootImages(text, (image) => this.images(image, now));
-    this.images(text, now);
+    this.checkImages(composeImages(text), now);
   }
-  private images(text: string, now: number, allowEmpty = false) {
-    const refs = text
-      .toLowerCase()
-      .matchAll(
-        /(?:\$\{[a-z_][a-z0-9_]*:?-)?([a-z0-9][a-z0-9._:/-]*)@(sha256:[0-9a-f]{64})\b/g,
-      );
-    let count = 0;
-    for (const [, ref, digest] of refs) {
-      const name = ref
-        .replace(/^(?:index\.|registry-1\.)?docker\.io\/(?:library\/)?/, '')
-        .replace(/:[^/]*$/, '');
+
+  private checkImages(refs: ImageRef[], now: number) {
+    for (const [name, digest] of refs)
       if (!active(this.data.images[name]?.[digest], now)) fail('image');
-      count++;
-    }
-    if ((!count && !allowEmpty) || count !== text.split(/@sha256:/i).length - 1)
-      fail('image');
   }
+
   async [matchGolden](
     result: GoldenEvidence,
-    loadCompose?: (digest: string, entry: ComposeFile) => Promise<string>,
+    loadCompose?: (
+      digest: string,
+      entry: ComposeFile,
+    ) => Promise<ManagedCompose>,
   ) {
-    const images: [string, boolean][] = [];
+    const images: ImageRef[][] = [];
     const files: { valid_from: string; revoked_at?: string }[] = [];
     const check = async (
       report: VerifiedModelAttestation | VerifiedGatewayAttestation,
@@ -329,7 +357,7 @@ export class GoldenCatalog {
       for (const a of manager.actions) {
         const when = actionTime(a.timestamp);
         if (a.action === 'compose_manager_started')
-          images.push([a.image ?? '', false]);
+          images.push(imageRefs(a.image ?? ''));
         if (a.action === 'compose_up' || a.action === 'compose_down') {
           if (!a.file) fail('invalid_evidence');
           const last = current.get(a.file);
@@ -344,13 +372,14 @@ export class GoldenCatalog {
         const entry = this.data.compose_files[digest];
         if (!entry || entry.path !== path || !active(entry, Date.now()))
           fail('compose_file');
-        let text = this.files.get(digest);
-        if (text === undefined) {
+        let file = this.files.get(digest);
+        if (file === undefined) {
           if (!loadCompose) fail('missing_compose_file');
-          text = await loadCompose(digest, entry);
+          file = await loadCompose(digest, entry);
         }
         files.push(entry);
-        images.push([text, true]);
+        file.images ??= composeImages(file.text, true);
+        images.push(file.images);
         hashes.push(digest);
       }
       if (!hashes.length) fail('compose_file');
@@ -368,7 +397,7 @@ export class GoldenCatalog {
     // Evaluate the entire deployment after the last download.
     const now = Date.now();
     for (const entry of files) if (!active(entry, now)) fail('compose_file');
-    for (const [text, allowEmpty] of images) this.images(text, now, allowEmpty);
+    for (const refs of images) this.checkImages(refs, now);
     const boot = (
       r: VerifiedModelAttestation | VerifiedGatewayAttestation,
       role: 'cloud_api' | 'inference',
@@ -439,7 +468,11 @@ async function download(url: string) {
 export async function indexComposeFile(bytes: Uint8Array) {
   const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
   const digest = (await sha256(bytes)).toString('hex');
-  return [digest, text.replace(/(?:^|[ \t\r\n])#[^\r\n]*/g, ' ')] as const;
+  return [digest, { text }] as const;
+}
+
+export function stripComposeComments(text: string) {
+  return text.replace(/(?:^|[ \t\r\n])#[^\r\n]*/g, ' ');
 }
 
 type ComposeFile = { repo: string; commit: string; path: string };
@@ -462,9 +495,9 @@ export function composeFileUrl(entry: ComposeFile) {
 
 async function downloadComposeFile(digest: string, entry: ComposeFile) {
   const bytes = await download(composeFileUrl(entry));
-  const [actual, text] = await indexComposeFile(bytes);
+  const [actual, file] = await indexComposeFile(bytes);
   if (actual !== digest) fail('compose_digest');
-  return text;
+  return file;
 }
 
 export class DefaultGoldenMeasurementsVerifier {
@@ -474,7 +507,7 @@ export class DefaultGoldenMeasurementsVerifier {
   private cachedCatalog?: GoldenCatalog;
   private catalogExpiresAt = 0;
   private pendingCatalog?: Promise<GoldenCatalog>;
-  private composeFiles = new Map<string, Promise<string>>();
+  private composeFiles = new Map<string, Promise<ManagedCompose>>();
 
   constructor({
     catalog,
