@@ -8,12 +8,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,13 +24,16 @@ import (
 func TestPQClientCacheLifetime(t *testing.T) {
 	c := &inferenceClient{
 		pqClients:      make(map[pqClientKey]*pqClient),
+		pqPending:      make(map[pqClientKey]*pqClient),
 		attestationTTL: time.Hour,
 	}
 	now := time.Now()
 	insert := func(i int) *pqClient {
 		client := &pqClient{}
 		client.evidence.Store(&pqEvidence{started: now.Add(time.Duration(i-maxPQClients) * time.Second)})
-		c.cachePQClient(pqClientKey{"ml-dsa-65", strconv.Itoa(i)}, client)
+		key := pqClientKey{"ml-dsa-65", strconv.Itoa(i)}
+		c.pqPending[key] = client
+		c.cachePQClient(key, client)
 		return client
 	}
 	first := insert(0)
@@ -607,5 +612,101 @@ func TestPQBoundedRead(t *testing.T) {
 	}
 	if data, err := pqRead(bytes.NewReader([]byte("1234")), 4); err != nil || string(data) != "1234" {
 		t.Fatal(err)
+	}
+}
+
+func TestRetireConcurrentModelKeys(t *testing.T) {
+	client := &pqClient{}
+	current := &pqEvidence{pin: []byte{1}, signing: []byte{1}, encryption: []byte{2}}
+	client.evidence.Store(current)
+
+	var wg sync.WaitGroup
+	for i := 3; i < 40; i++ {
+		wg.Go(func() { client.retire([]byte{2}, []byte{byte(i)}) })
+	}
+	wg.Wait()
+
+	next := client.evidence.Load()
+	if len(next.retired) != 37 || next.pin == nil {
+		t.Fatal("lost a rejection or removed an unrelated selection")
+	}
+	client.retire([]byte{2}, []byte{1})
+	if client.evidence.Load().pin != nil || !client.retired([]byte{2}, []byte{1}) {
+		t.Fatal("retired key still selected")
+	}
+}
+
+func TestPendingResponseID(t *testing.T) {
+	c := &inferenceClient{responseTTL: time.Hour, responses: make(map[string]*responseRecord)}
+	release, err := c.reserveID("a", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.reserveID("a", 0)
+	requireCode(t, err, "api.duplicate_completion_id")
+	release()
+
+	if err = c.storeResponse("a", 0, responseRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.reserveID("a", 0)
+	requireCode(t, err, "api.duplicate_completion_id")
+	c.ClearResponseCache()
+	release, err = c.reserveID("a", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+}
+
+func TestModelHeadersAndReceiptStatus(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method == "POST" {
+			if r.Header.Get("Idempotency-Key") != "once" ||
+				r.Header.Get("X-Signing-Algo") != "ml-dsa-65" ||
+				r.Header.Get("Authorization") != "" ||
+				r.Header.Get("X-Client-Pub-Key") != "" {
+				t.Error("incorrect request headers")
+			}
+		} else if r.Header.Get("Idempotency-Key") != "" {
+			t.Error("request header on lookup")
+		}
+		w.WriteHeader(403)
+	}))
+	defer server.Close()
+	c := &pqClient{BaseURL: server.URL, HTTP: server.Client(), Algorithm: "ml-dsa-65"}
+	headers := http.Header{
+		"Idempotency-Key":  {"once"},
+		"Authorization":    {"ignored"},
+		"X-Client-Pub-Key": {"ignored"},
+		"X-Signing-Algo":   {"ignored"},
+	}
+	_, err := c.send(t.Context(), "/v1/embeddings", []byte("{}"), "pin", headers)
+	requireCode(t, err, "api.http_status")
+
+	_, err = c.lookupReceipt(t.Context(), &pqRecord{ID: "a"}, VerifiedAttestation{})
+	var failure *Error
+	if !errors.As(err, &failure) || failure.Code != "api.http_status" ||
+		failure.Retryable || failure.Details["status"] != 403 ||
+		failure.Details["resource"] != "completion_signature" || calls.Load() != 2 {
+		t.Fatalf("unexpected receipt result: %v", err)
+	}
+}
+
+func TestModelBodyConcurrentClose(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	var calls atomic.Int32
+	closeWire := sync.OnceValue(func() error { calls.Add(1); return nil })
+	body := pqBody{reader, closeWire}
+	var wg sync.WaitGroup
+	wg.Go(func() { _ = closeWire() })
+	wg.Go(func() { _ = body.Close() })
+	wg.Go(func() { _ = body.Close() })
+	wg.Wait()
+	if calls.Load() != 1 {
+		t.Fatal("wire closed more than once")
 	}
 }

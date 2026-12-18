@@ -49,6 +49,8 @@ export type PQRequestOptions = {
   verifiers?: ModelAttestationVerifiers;
   forceRefresh?: boolean;
   preflight?: boolean;
+  requestHeaders?: Headers;
+  reserve?: (id: string) => () => void;
   register?: (
     record: PQRecord,
     attestation: VerifiedModelAttestation,
@@ -342,6 +344,10 @@ export async function exchange(
 
   const send = async (route: string, init: RequestInit = {}) => {
     const headers = new Headers(options.headers);
+    if (init.method === 'POST')
+      options.requestHeaders?.forEach((value, name) => {
+        headers.set(name, value);
+      });
     new Headers(init.headers).forEach((v, k) => {
       headers.set(k, v);
     });
@@ -363,10 +369,18 @@ export async function exchange(
         stale = response.status === 409 && code === 'stale_model_key';
         const unavailable =
           response.status !== 409 && code === 'ephemeral_replica_unavailable';
-        if ((stale || unavailable) && entry && cache.get(scope) === entry) {
-          const retired = new Set(entry.retired);
-          retired.add(digest(concatBytes(encryption, signing)));
-          cache.set(scope, { ...entry, retired, verified: undefined });
+        const current = cache.get(scope);
+        if ((stale || unavailable) && current) {
+          const failed = digest(concatBytes(encryption, signing));
+          const active = current.verified;
+          const retired = new Set(current.retired);
+          retired.add(failed);
+          const verified =
+            active &&
+            digest(concatBytes(active.encryption, active.signing)) !== failed
+              ? active
+              : undefined;
+          cache.set(scope, { ...current, retired, verified });
         }
       }
       await response.body?.cancel().catch(() => {});
@@ -436,6 +450,12 @@ export async function exchange(
     if (!keys) throw bindingError();
   }
 
+  const retiredWhileVerifying = () =>
+    cache
+      .get(scope)
+      ?.retired?.has(digest(concatBytes(keys.encryption, keys.signing)));
+  if (cache.get(scope) !== cached && retiredWhileVerifying())
+    throw bindingError();
   if (ttl > 0 && cache.get(scope) === cached) {
     if (!verifyQuote && !entry.verified) entry = { ...entry, verified: keys };
     if (!cached && cache.size >= 32)
@@ -478,6 +498,8 @@ export async function exchange(
     encrypted_request: bytesToHex(concatBytes(encapsulatedSecret, sealed)),
     ...(streamingPath ? { stream } : {}),
   });
+  if (cache.get(scope) !== entry && retiredWhileVerifying())
+    throw bindingError();
   const result = await send(path, {
     method: 'POST',
     body,
@@ -545,11 +567,18 @@ export async function exchange(
       JSON.parse(decoder.decode(decodeE2eeV4ResponseFrame(plain, field))),
     );
     if (stream) {
-      streamId = checkPQStreamId(streamId, value, outer, kind === 2);
+      const id = checkPQStreamId(streamId, value, outer, kind === 2);
+      if (id && !streamId) {
+        if (!/^[-a-zA-Z0-9_.:]{1,255}$/.test(id) || id === '.' || id === '..')
+          return invalid();
+        release = options.reserve?.(id);
+      }
+      streamId = id;
     }
     return value;
   };
 
+  let release: (() => void) | undefined;
   const reader = result.body?.getReader();
   if (!reader) return invalid();
   async function* read(reader: ReadableStreamDefaultReader<Uint8Array>) {
@@ -624,6 +653,7 @@ export async function exchange(
         { cause: error },
       );
     } finally {
+      release?.();
       reader.releaseLock();
     }
     const lookup = stream ? streamId : value?.id;
@@ -708,7 +738,7 @@ export async function lookupPQReceipt(
           error.failure.details.status,
         )
       )
-        break;
+        throw error;
       continue;
     }
 

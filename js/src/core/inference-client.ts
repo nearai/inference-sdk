@@ -27,7 +27,6 @@ import type {
   InferenceMessages,
   InferenceResponses,
   NodeInferenceClientOptions,
-  SecureChatJsonObject,
   VerifiedCompletionResult,
   VerifyOptions,
 } from '../types/inference-client';
@@ -237,6 +236,7 @@ export abstract class VerifiedInferenceClientBase<
   protected readonly modelKeyMode?: 'ephemeral';
   private readonly responseCacheTimeToLiveMs: number;
   protected responseCacheGeneration = 0;
+  private readonly pendingResponseIds = new Set<string>();
   private readonly responseRecords = new Map<
     string,
     ResponseRecord<VerificationResult>
@@ -529,6 +529,7 @@ export abstract class VerifiedInferenceClientBase<
       clearTimeout(record.expiry);
     }
     this.responseRecords.clear();
+    this.pendingResponseIds.clear();
   }
 
   /** All supported endpoints share byte retention, expiry, and verification retries. */
@@ -544,6 +545,21 @@ export abstract class VerifiedInferenceClientBase<
     );
   }
 
+  protected reserveResponseId(id: string, generation: number): () => void {
+    if (
+      generation !== this.responseCacheGeneration ||
+      !this.responseCacheTimeToLiveMs
+    )
+      return () => {};
+    if (this.getResponseRecord(id) || this.pendingResponseIds.has(id))
+      throw new ApiError({ code: 'api.duplicate_completion_id' });
+    this.pendingResponseIds.add(id);
+    return () => {
+      if (generation === this.responseCacheGeneration)
+        this.pendingResponseIds.delete(id);
+    };
+  }
+
   protected retainVerification(
     id: string,
     generation: number,
@@ -552,7 +568,10 @@ export abstract class VerifiedInferenceClientBase<
   ): void {
     if (generation !== this.responseCacheGeneration) return;
     if (this.responseCacheTimeToLiveMs === 0) return;
-    if (this.getResponseRecord(id) !== undefined) {
+    if (
+      this.pendingResponseIds.has(id) ||
+      this.getResponseRecord(id) !== undefined
+    ) {
       throw new ApiError({ code: 'api.duplicate_completion_id' });
     }
     const record: ResponseRecord<VerificationResult> = { captured: verify };
@@ -1006,12 +1025,21 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
         expected: 'an E2EE v4 model request',
       });
     }
-    const payload: SecureChatJsonObject = await request.json();
-    if (typeof payload?.model !== 'string' || !payload.model)
-      throw new VerificationError({
-        code: 'e2ee.decryption_failed',
-        details: { field: 'response' },
-      });
+    const { body: payload } = await decodeChatRequest({ request }, true);
+    const headers = new Headers(request.headers);
+    for (const name of [
+      'authorization',
+      'proxy-authorization',
+      'api-key',
+      'x-api-key',
+      'cookie',
+      'host',
+      'transfer-encoding',
+      'trailer',
+    ])
+      headers.delete(name);
+    removeE2eeHeaders(headers);
+    removeTransformedBodyHeaders(headers);
     const model = payload.model;
     const result = await retryInference(count, request.signal, async () => {
       const { options } = await this.modelTransport(model, algorithm);
@@ -1019,6 +1047,8 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
         {
           ...options,
           signal: request.signal,
+          requestHeaders: headers,
+          reserve: (id) => this.reserveResponseId(id, generation),
           register: (record, attestation, lookup) => {
             this.retainVerification(
               record.id,

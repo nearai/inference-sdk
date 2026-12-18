@@ -303,6 +303,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         self._http_clients: dict[str | tuple[str, ...] | None, httpx.AsyncClient] = {}
         self._responses: dict[str, _ResponseRecord[Result, AttestationResult]] = {}
         self._response_generation = 0
+        self._pending_ids: dict[str, object] = {}
         self._chat_client = httpx.AsyncClient(
             transport=_InferenceTransport(self), timeout=None
         )
@@ -371,6 +372,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
     def clear_response_cache(self) -> None:
         """Clear captured response verification records."""
         self._response_generation += 1
+        self._pending_ids.clear()
         for record in self._responses.values():
             if record.expiry is not None:
                 record.expiry.cancel()
@@ -799,6 +801,20 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             forwarded_headers=tuple(self._headers),
         )
 
+    def _reserve_response_id(self, id: str, generation: int) -> Callable[[], None]:
+        if generation != self._response_generation or self._response_ttl == 0:
+            return lambda: None
+        if id in self._pending_ids or self._get_response_record(id) is not None:
+            raise api_failure('api.duplicate_completion_id')
+        token = object()
+        self._pending_ids[id] = token
+
+        def release() -> None:
+            if self._pending_ids.get(id) is token:
+                del self._pending_ids[id]
+
+        return release
+
     def _register_response(
         self,
         id: str,
@@ -818,7 +834,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             return
         if self._response_ttl == 0:
             return
-        if self._get_response_record(id) is not None:
+        if id in self._pending_ids or self._get_response_record(id) is not None:
             raise api_failure('api.duplicate_completion_id')
         record = _ResponseRecord(
             request_body,
@@ -1014,6 +1030,19 @@ class InferenceClient(
                     },
                 )
             payload = await decode_chat_request(request)
+            headers = transformed_body_headers(request.headers)
+            remove_e2ee_headers(headers)
+            for name in (
+                'authorization',
+                'api-key',
+                'x-api-key',
+                'proxy-authorization',
+                'cookie',
+                'host',
+                'transfer-encoding',
+                'trailer',
+            ):
+                headers.pop(name, None)
             generation = self._response_generation
 
             async def send():
@@ -1052,6 +1081,8 @@ class InferenceClient(
                     payload,
                     algorithm=self._pq_algorithm,
                     register=register,
+                    reserve=lambda id: self._reserve_response_id(id, generation),
+                    request_headers=headers,
                     policy=self._model_options.policy,
                     verifiers=self._get_model_verifiers(payload['model']),
                     attestation_cache_ttl=self._attestation_ttl,

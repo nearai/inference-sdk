@@ -292,6 +292,7 @@ struct State {
     sessions: HashMap<String, (Instant, Arc<Session>)>,
     pending: HashMap<String, PendingSession>,
     responses: HashMap<String, Arc<Record>>,
+    pending_ids: HashMap<String, std::sync::Weak<()>>,
     response_generation: u64,
 }
 struct Inner {
@@ -534,6 +535,7 @@ impl InferenceClient {
         path: &str,
         payload: Value,
         profile: pq_v4::Profile,
+        request_headers: &HeaderMap,
     ) -> Result<(StatusCode, HeaderMap, ChatCompletionsStream), InferenceError> {
         if !matches!(
             path,
@@ -555,7 +557,14 @@ impl InferenceClient {
             let evidence = selection.model.clone().ok_or_else(invalid_response)?;
             let mut attempt = crate::retry::Attempt::default();
             let result = client
-                .start(path, &payload, &gateway.client, selection, &mut attempt)
+                .start(
+                    path,
+                    &payload,
+                    request_headers,
+                    &gateway.client,
+                    selection,
+                    &mut attempt,
+                )
                 .await;
 
             if !attempt.wait_for_retry(retries, self.max_retries).await {
@@ -575,6 +584,7 @@ impl InferenceClient {
         let streaming = payload["stream"] == true;
         let values = async_stream::try_stream! {
             let mut id = String::new();
+            let mut reservation = None;
             let (value, check) = if streaming {
                 let mut decoder = pending.into_stream()?;
                 let mut size = 0;
@@ -590,7 +600,11 @@ impl InferenceClient {
                         })?;
                     }
                     for event in decoder.push(&chunk)? {
+                        let awaiting_id = id.is_empty();
                         bind_response_id(&mut id, &event)?;
+                        if awaiting_id && !id.is_empty() {
+                            reservation = owner.reserve_response_id(&id, generation).await?;
+                        }
                         yield event;
                     }
                 }
@@ -610,9 +624,10 @@ impl InferenceClient {
                     model: evidence,
                 };
                 owner
-                    .store_response(
+                    .store_reserved_response(
                         id,
                         generation,
+                        reservation,
                         RecordState {
                             pq: Some(Arc::new(receipt)),
                             captured: None,
@@ -645,7 +660,9 @@ impl InferenceClient {
         }
         let payload = decode_request(&request)?;
         let stream = payload["stream"] == true;
-        let (status, mut headers, mut values) = self.model_values(path, payload, profile).await?;
+        let (status, mut headers, mut values) = self
+            .model_values(path, payload, profile, request.headers())
+            .await?;
         headers.insert(
             "content-type",
             HeaderValue::from_static(if stream {
@@ -689,6 +706,7 @@ impl InferenceClient {
         let mut state = self.inner.state.lock().await;
         state.response_generation = state.response_generation.wrapping_add(1);
         state.responses.clear();
+        state.pending_ids.clear();
     }
     /// Verify the required deployment attestations before sending a prompt.
     pub async fn verify(
@@ -1069,7 +1087,7 @@ impl InferenceClient {
         }
         if let Some(profile) = self.inner.model_profile {
             let (_, _, mut values) = self
-                .model_values(&format!("/v1/{path}"), body, profile)
+                .model_values(&format!("/v1/{path}"), body, profile, &HeaderMap::new())
                 .await?;
             return values.next().await.ok_or_else(invalid_response)?;
         }
@@ -1091,7 +1109,7 @@ impl InferenceClient {
             .insert("stream".into(), Value::Bool(true));
         if let Some(profile) = self.inner.model_profile {
             let (_, _, values) = self
-                .model_values(&format!("/v1/{path}"), body, profile)
+                .model_values(&format!("/v1/{path}"), body, profile, &HeaderMap::new())
                 .await?;
             return Ok(values);
         }
@@ -1477,10 +1495,53 @@ impl InferenceClient {
         .await
     }
 
+    // The stream owns the strong reference. Dropping the stream releases
+    // its ID without requiring async work in Drop.
+    async fn reserve_response_id(
+        &self,
+        id: &str,
+        generation: u64,
+    ) -> Result<Option<Arc<()>>, InferenceError> {
+        let ttl = self.inner.options.response_cache_ttl;
+        let mut state = self.inner.state.lock().await;
+        if generation != state.response_generation || ttl.is_zero() {
+            return Ok(None);
+        }
+
+        state
+            .pending_ids
+            .retain(|_, owner| owner.strong_count() > 0);
+        if state.pending_ids.contains_key(id)
+            || state
+                .responses
+                .get(id)
+                .is_some_and(|record| record.finished.elapsed() < ttl)
+        {
+            return Err(ApiError::DuplicateCompletionId.into());
+        }
+
+        let owner = Arc::new(());
+        state
+            .pending_ids
+            .insert(id.to_owned(), Arc::downgrade(&owner));
+        Ok(Some(owner))
+    }
+
     async fn store_response(
         &self,
         id: String,
         generation: u64,
+        record: RecordState,
+    ) -> Result<(), InferenceError> {
+        self.store_reserved_response(id, generation, None, record)
+            .await
+    }
+
+    async fn store_reserved_response(
+        &self,
+        id: String,
+        generation: u64,
+        reservation: Option<Arc<()>>,
         record: RecordState,
     ) -> Result<(), InferenceError> {
         let options = &self.inner.options;
@@ -1495,6 +1556,19 @@ impl InferenceClient {
             return Ok(());
         }
         // Never let a repeated ID replace the evidence/bytes of another completion.
+        if let Some(owner) = state
+            .pending_ids
+            .get(&id)
+            .and_then(std::sync::Weak::upgrade)
+        {
+            if !reservation
+                .as_ref()
+                .is_some_and(|token| Arc::ptr_eq(&owner, token))
+            {
+                return Err(ApiError::DuplicateCompletionId.into());
+            }
+        }
+        state.pending_ids.remove(&id);
         if state.responses.contains_key(&id) {
             return Err(ApiError::DuplicateCompletionId.into());
         }
@@ -2093,6 +2167,38 @@ mod cache_tests {
             select_model_index(&models[..1], SigningAlgo::Ed25519, true, no_random),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn reserve_stream_ids_until_drop_or_cache_reset() {
+        let (client, _record) = captured_client().await;
+        let duplicate = client.reserve_response_id("receipt", 0).await.unwrap_err();
+        assert_eq!(duplicate.code(), "api.duplicate_completion_id");
+
+        let first = client
+            .reserve_response_id("stream", 0)
+            .await
+            .unwrap()
+            .unwrap();
+        let duplicate = client.reserve_response_id("stream", 0).await.unwrap_err();
+        assert_eq!(duplicate.code(), "api.duplicate_completion_id");
+
+        drop(first);
+        let next = client
+            .reserve_response_id("stream", 0)
+            .await
+            .unwrap()
+            .unwrap();
+        client.clear_response_cache().await;
+
+        let current = client
+            .reserve_response_id("stream", 1)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(next);
+        assert!(client.reserve_response_id("stream", 1).await.is_err());
+        drop(current);
     }
 
     async fn captured_client() -> (InferenceClient, Arc<Record>) {

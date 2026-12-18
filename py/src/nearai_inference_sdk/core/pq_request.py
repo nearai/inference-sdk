@@ -219,7 +219,13 @@ async def _lookup(client, record):
                 if response.status_code in (404, 408, 429, 500, 502, 503, 504):
                     continue
                 if not response.is_success:
-                    break
+                    raise api_failure(
+                        'api.http_status',
+                        {
+                            'resource': 'completion_signature',
+                            'status': response.status_code,
+                        },
+                    )
                 body = await _read_metadata(response)
         except httpx.TransportError:
             continue
@@ -330,6 +336,8 @@ async def _exchange(
     policy=None,
     verifiers=None,
     register=None,
+    reserve=None,
+    request_headers=None,
     preflight=False,
     force_refresh=False,
     tls: bytes | None = None,
@@ -409,7 +417,14 @@ async def _exchange(
         )
         selected = await _select(entry, verifier, policy, verifiers)
 
-    if attestation_cache_ttl > 0 and cache.get(cache_key) is cached:
+    current = cache.get(cache_key)
+    if (
+        current is not None
+        and current is not cached
+        and selected[:2] in current.retired
+    ):
+        raise verification_failure('binding.model_public_key_mismatch')
+    if attestation_cache_ttl > 0 and current is cached:
         if cached is None and len(cache) >= 32:
             cache.pop(next(iter(cache)))
         if verifier is None and entry.verified is None:
@@ -440,25 +455,25 @@ async def _exchange(
     if path in _STREAM_ENDPOINTS:
         envelope['stream'] = stream
     body = _compact(envelope)
-    request = client.build_request(
-        'POST',
-        path,
-        content=body,
-        headers={
+    headers = httpx.Headers(request_headers)
+    headers.update(
+        {
             'Content-Type': 'application/json',
             'X-Encryption-Version': '4',
             'X-Key-Mode': 'ephemeral',
             'X-No-Aliasing': 'true',
             'X-Model-Pub-Key': pin,
             'X-Signing-Algo': algorithm,
-        },
+        }
     )
+    request = client.build_request('POST', path, content=body, headers=headers)
     salt = None
 
     stream_id = None
+    release = None
 
     def open_frame(outer: dict[str, Any], kind: int, seq: int) -> dict[str, Any]:
-        nonlocal salt, stream_id
+        nonlocal salt, stream_id, release
         field = {
             1: 'encrypted_response',
             2: 'encrypted_event',
@@ -496,7 +511,14 @@ async def _exchange(
         if not isinstance(value, dict):
             raise TypeError('Invalid v4 result')
         if stream:
-            stream_id = _check_stream_id(stream_id, value, outer, event=kind == 2)
+            identifier = _check_stream_id(stream_id, value, outer, event=kind == 2)
+            if identifier and stream_id is None and reserve is not None:
+                if identifier in ('.', '..') or not re.fullmatch(
+                    r'[a-zA-Z0-9_.:-]{1,255}', identifier
+                ):
+                    raise ValueError('Invalid response ID')
+                release = reserve(identifier)
+            stream_id = identifier
         return value
 
     digest = sha512()
@@ -517,11 +539,14 @@ async def _exchange(
                 result.status_code in (429, 503)
                 and code == 'ephemeral_replica_unavailable'
             )
-            if (stale or unavailable) and cache.get(cache_key) is entry:
+            current = cache.get(cache_key)
+            if (stale or unavailable) and current is not None:
+                failed = (encryption, signing)
+                active = current.verified
                 cache[cache_key] = replace(
-                    entry,
-                    verified=None,
-                    retired=entry.retired | {(encryption, signing)},
+                    current,
+                    verified=None if active and active[:2] == failed else active,
+                    retired=current.retired | {failed},
                 )
             raise api_failure(
                 'api.http_status',
@@ -618,7 +643,11 @@ async def _exchange(
                 'e2ee.decryption_failed', {'field': 'response'}
             ) from exc
         finally:
-            await result.aclose()
+            try:
+                await result.aclose()
+            finally:
+                if release is not None:
+                    release()
 
         lookup = stream_id if stream else value.get('id')
         if lookup is not None and (
@@ -658,6 +687,8 @@ async def _exchange(
             return read()
 
         async def aclose(self):
+            if release is not None:
+                release()
             await result.aclose()
 
     headers = {'content-type': 'text/event-stream' if stream else 'application/json'}

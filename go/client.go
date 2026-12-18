@@ -60,6 +60,8 @@ type inferenceClient struct {
 	cancel                      context.CancelFunc
 	mu                          sync.Mutex
 	pqClients                   map[pqClientKey]*pqClient
+	pqPending                   map[pqClientKey]*pqClient
+	pendingIDs                  map[string]uint64
 	sessions                    map[string]*session
 	pending                     map[string]*pendingSession
 	responses                   map[string]*responseRecord
@@ -187,6 +189,7 @@ func (c *inferenceClient) ClearResponseCache() {
 	defer c.mu.Unlock()
 	c.responseGeneration++
 	clear(c.responses)
+	clear(c.pendingIDs)
 }
 
 func (c *inferenceClient) responseCacheGeneration() uint64 {
@@ -203,6 +206,7 @@ func (c *inferenceClient) Close() error {
 	}
 	c.closed = true
 	clear(c.pqClients)
+	clear(c.pqPending)
 	c.cancel()
 	c.sessions = map[string]*session{}
 	c.responses = map[string]*responseRecord{}
@@ -583,7 +587,7 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	return c.retryInference(req.Context(), func() (*http.Response, error) {
 		if c.modelProfile != "" {
-			return c.sendPQ(req.Context(), u.Path, model, body, generation)
+			return c.sendPQ(req, u.Path, model, body, generation)
 		}
 		return c.sendCompletion(req, model, body, messages, responses, generation)
 	})
@@ -880,6 +884,35 @@ func (c *inferenceClient) register(id string, request, response []byte, s *sessi
 	return c.storeResponse(id, generation, responseRecord{
 		request: request, response: response, session: s, gatewayOnly: gatewayOnly,
 	})
+}
+
+// Reserve before delivering the first identified event. A pending stream
+// has no receipt to verify until its final authenticated frame arrives.
+func (c *inferenceClient) reserveID(id string, generation uint64) (func(), error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, failure("api.client_closed", nil)
+	}
+	if c.responseTTL == 0 || c.responseGeneration != generation {
+		return func() {}, nil
+	}
+	if c.pendingIDs == nil {
+		c.pendingIDs = make(map[string]uint64)
+	}
+	_, pending := c.pendingIDs[id]
+	current := c.responses[id]
+	if pending || current != nil && time.Now().Before(current.expires) {
+		return nil, failure("api.duplicate_completion_id", nil)
+	}
+	c.pendingIDs[id] = generation
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if generation == c.responseGeneration {
+			delete(c.pendingIDs, id)
+		}
+	}, nil
 }
 
 func (c *inferenceClient) storeResponse(id string, generation uint64, record responseRecord) error {

@@ -20,10 +20,22 @@ struct Evidence {
     retired: std::collections::HashSet<[u8; 64]>,
 }
 
+impl Evidence {
+    fn retire(&mut self, selected: [u8; 64]) {
+        self.retired.insert(selected);
+        if self
+            .verified
+            .as_ref()
+            .is_some_and(|active| key_id(&active.keys.encryption, &active.keys.signing) == selected)
+        {
+            self.verified = None;
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Selection {
     keys: super::ModelKeys,
-    nonce: [u8; 32],
     pub(crate) model: Option<crate::VerifiedModelAttestation>,
 }
 
@@ -76,7 +88,7 @@ impl Client {
         path: &str,
         query: &[(&str, &str)],
         resource: ApiResource,
-    ) -> Result<Value, InferenceError> {
+    ) -> Result<(Value, bool), InferenceError> {
         let request = self
             .http
             .get(self.base.join(path).map_err(|_| invalid())?)
@@ -99,8 +111,14 @@ impl Client {
             }
             .into());
         }
+        let allow_retry = response
+            .headers()
+            .get("x-should-retry")
+            .is_none_or(|hint| hint != "false");
         let body = bounded(response, resource, 8 << 20).await?;
-        serde_json::from_slice(&body).map_err(|_| ApiError::InvalidJson { resource }.into())
+        let value =
+            serde_json::from_slice(&body).map_err(|_| ApiError::InvalidJson { resource })?;
+        Ok((value, allow_retry))
     }
 
     pub(crate) async fn attest<F, Fut>(
@@ -126,31 +144,30 @@ impl Client {
             .transpose()?;
         let http = pinned.as_ref().or(gateway).unwrap_or(&self.http);
         let algorithm = self.profile.name();
-        let cached = self
-            .evidence
-            .lock()
-            .map_err(|_| invalid())?
-            .as_ref()
-            .filter(|entry| {
-                !refresh
-                    && entry.model == model
-                    && entry.tls.as_ref() == tls
-                    && entry.started.elapsed() < self.attestation_cache_ttl
-            })
-            .cloned();
+        let snapshot = self.evidence.lock().map_err(|_| invalid())?.clone();
+        let cached = snapshot.as_ref().filter(|entry| {
+            !refresh
+                && entry.model == model
+                && entry.tls.as_ref() == tls
+                && entry.started.elapsed() < self.attestation_cache_ttl
+        });
 
-        if let Some(entry) = cached.as_ref() {
+        if let Some(entry) = cached {
             if let Some(keys) = entry.verified.as_ref().filter(|_| builtin) {
                 return Ok(keys.clone());
             }
 
             match self.select(entry, &verify_quote).await {
                 Ok(keys) => {
-                    if builtin {
-                        let mut cache = self.evidence.lock().map_err(|_| invalid())?;
-                        if let Some(current) = cache.as_mut().filter(|current| {
-                            current.nonce == entry.nonce && current.retired == entry.retired
-                        }) {
+                    let mut cache = self.evidence.lock().map_err(|_| invalid())?;
+                    if let Some(current) = cache.as_mut() {
+                        if current
+                            .retired
+                            .contains(&key_id(&keys.keys.encryption, &keys.keys.signing))
+                        {
+                            return Err(ApiError::StaleModelKey.into());
+                        }
+                        if builtin && current.nonce == entry.nonce && current.verified.is_none() {
                             current.verified = Some(keys.clone());
                         }
                     }
@@ -177,7 +194,7 @@ impl Client {
             query.push(("include_tls_fingerprint", "true"));
         }
 
-        let evidence = self
+        let (evidence, _) = self
             .get(
                 http,
                 "/v1/attestation/report",
@@ -202,10 +219,23 @@ impl Client {
                 entry.verified = Some(keys.clone());
             }
             let mut cache = self.evidence.lock().map_err(|_| invalid())?;
-            if cache
-                .as_ref()
-                .is_none_or(|current| current.started <= started)
-            {
+            if let Some(current) = cache.as_ref() {
+                let selected = key_id(&keys.keys.encryption, &keys.keys.signing);
+                if current.retired.contains(&selected)
+                    && !snapshot
+                        .as_ref()
+                        .is_some_and(|prior| prior.retired.contains(&selected))
+                {
+                    return Err(ApiError::StaleModelKey.into());
+                }
+            }
+
+            if cache.as_ref().is_none_or(|current| {
+                current.started <= started
+                    && snapshot.as_ref().is_some_and(|old| {
+                        old.nonce == current.nonce && old.retired == current.retired
+                    })
+            }) {
                 *cache = Some(entry);
             }
         }
@@ -281,7 +311,6 @@ impl Client {
                 Ok(Selection {
                     keys,
                     model: verified,
-                    nonce: entry.nonce,
                 })
             }
             .await;
@@ -296,20 +325,44 @@ impl Client {
         &self,
         path: &str,
         payload: &Value,
+        request_headers: &reqwest::header::HeaderMap,
         http: &reqwest::Client,
         selection: Selection,
         attempt: &mut crate::retry::Attempt,
     ) -> Result<(reqwest::Response, super::Pending), InferenceError> {
-        let nonce = selection.nonce;
         let keys = selection.keys;
+        let mut headers = request_headers.clone();
+        for name in [
+            "authorization",
+            "proxy-authorization",
+            "api-key",
+            "x-api-key",
+            "cookie",
+            "host",
+            "content-type",
+        ] {
+            headers.remove(name);
+        }
+
         let request = self
             .http
             .post(self.base.join(path).map_err(|_| invalid())?)
             .headers(self.headers.clone())
+            .headers(headers)
             .json(payload)
             .build()
             .map_err(|_| invalid())?;
         let (request, pending) = keys.prepare(request)?;
+        let selected = key_id(&keys.encryption, &keys.signing);
+        if self
+            .evidence
+            .lock()
+            .map_err(|_| invalid())?
+            .as_ref()
+            .is_some_and(|entry| entry.retired.contains(&selected))
+        {
+            return Err(ApiError::StaleModelKey.into());
+        }
 
         let resource = ApiResource::Completion;
         let response = http
@@ -329,13 +382,8 @@ impl Client {
                     status.as_u16() != 409 && code == Some("ephemeral_replica_unavailable");
                 if stale || unavailable {
                     let mut cache = self.evidence.lock().map_err(|_| invalid())?;
-                    if let Some(entry) = cache.as_mut().filter(|e| e.nonce == nonce) {
-                        if entry
-                            .retired
-                            .insert(key_id(&keys.encryption, &keys.signing))
-                        {
-                            entry.verified = None;
-                        }
+                    if let Some(entry) = cache.as_mut() {
+                        entry.retire(selected);
                     }
 
                     // A caller must initiate the next request after a key rejection.
@@ -394,10 +442,16 @@ impl Client {
                 })
                 .await?;
             let mut attempt = crate::retry::Attempt::default();
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert("idempotency-key", "once".parse().unwrap());
+            headers.insert("authorization", "ignored".parse().unwrap());
+            headers.insert("x-client-pub-key", "ignored".parse().unwrap());
+
             let result = self
                 .start(
                     "/v1/chat/completions",
                     &serde_json::json!({"model": model}),
+                    &headers,
                     &self.http,
                     selection,
                     &mut attempt,
@@ -412,18 +466,20 @@ impl Client {
     }
 }
 
-impl Receipt {
-    pub(crate) async fn verify(&self) -> Result<crate::VerifiedCompletionResult, InferenceError> {
-        let id = &self.record.id;
-        let algorithm = self.record.algorithm.as_str();
+impl Client {
+    async fn lookup_receipt(
+        &self,
+        http: &reqwest::Client,
+        id: &str,
+        algorithm: &str,
+    ) -> Result<Value, InferenceError> {
         for attempt in 0..3 {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_millis(50 * attempt)).await;
             }
-            let receipt = match self
-                .client
+            match self
                 .get(
-                    &self.http,
+                    http,
                     &format!("/v1/signature/{id}"),
                     &[("signing_algo", algorithm)],
                     ApiResource::CompletionSignature,
@@ -431,9 +487,8 @@ impl Receipt {
                 .await
             {
                 Err(e) if e.retryable() => continue,
-                Err(InferenceError::Api(ApiError::HttpStatus { .. })) => break,
                 Err(e) => return Err(e),
-                Ok(v)
+                Ok((v, allow_retry))
                     if (v["status"] == "unavailable"
                         || (v["error_code"].is_string() && v["message"].is_string()))
                         && [
@@ -446,50 +501,65 @@ impl Receipt {
                         .iter()
                         .all(|key| v.get(key).is_none()) =>
                 {
-                    continue
+                    if !allow_retry {
+                        break;
+                    }
+                    continue;
                 }
-                Ok(v) => v,
+                Ok((v, _)) => return Ok(v),
             };
-            if receipt["signature_kind"] != "provider_tee"
-                || self
-                    .record
-                    .verify(
-                        receipt["signing_algo"].as_str().unwrap_or_default(),
-                        receipt["signing_address"].as_str().unwrap_or_default(),
-                        receipt["text"].as_str().unwrap_or_default(),
-                        &decode(&receipt, "signature").unwrap_or_default(),
-                    )
-                    .is_err()
-            {
-                return Err(VerificationError::SignatureInvalid {
-                    signing_algo: self.model.evidence.signer.signing_algo,
-                }
-                .into());
-            }
-
-            let signature = crate::CompletionSignature {
-                kind: crate::CompletionSignatureKind::ProviderTee,
-                signed_text: self.record.text.clone(),
-                signature: receipt["signature"]
-                    .as_str()
-                    .ok_or_else(invalid)?
-                    .to_owned(),
-                signer: self.model.evidence.signer.clone(),
-            };
-            #[allow(deprecated)]
-            let attestation = crate::VerifiedCompletionAttestation::Model(self.model.clone());
-            return Ok(crate::VerifiedCompletionResult {
-                id: id.clone(),
-                signature,
-                attestation,
-                attestations: vec![self.model.clone()],
-            });
         }
         Err(ApiError::CompletionSignatureUnavailable {
             provider_error_code: "receipt_unavailable".into(),
             provider_message: "Model receipt unavailable".into(),
         }
         .into())
+    }
+}
+
+impl Receipt {
+    pub(crate) async fn verify(&self) -> Result<crate::VerifiedCompletionResult, InferenceError> {
+        let id = &self.record.id;
+        let algorithm = self.record.algorithm.as_str();
+        let receipt = self
+            .client
+            .lookup_receipt(&self.http, id, algorithm)
+            .await?;
+
+        if receipt["signature_kind"] != "provider_tee"
+            || self
+                .record
+                .verify(
+                    receipt["signing_algo"].as_str().unwrap_or_default(),
+                    receipt["signing_address"].as_str().unwrap_or_default(),
+                    receipt["text"].as_str().unwrap_or_default(),
+                    &decode(&receipt, "signature").unwrap_or_default(),
+                )
+                .is_err()
+        {
+            return Err(VerificationError::SignatureInvalid {
+                signing_algo: self.model.evidence.signer.signing_algo,
+            }
+            .into());
+        }
+
+        let signature = crate::CompletionSignature {
+            kind: crate::CompletionSignatureKind::ProviderTee,
+            signed_text: self.record.text.clone(),
+            signature: receipt["signature"]
+                .as_str()
+                .ok_or_else(invalid)?
+                .to_owned(),
+            signer: self.model.evidence.signer.clone(),
+        };
+        #[allow(deprecated)]
+        let attestation = crate::VerifiedCompletionAttestation::Model(self.model.clone());
+        Ok(crate::VerifiedCompletionResult {
+            id: id.clone(),
+            signature,
+            attestation,
+            attestations: vec![self.model.clone()],
+        })
     }
 }
 
@@ -559,6 +629,62 @@ mod tests {
     use super::*;
     use serde_json::json;
     use wiremock::{matchers, Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn retire_only_the_rejected_pair_on_current_evidence() {
+        let keys = super::super::ModelKeys {
+            profile: Profile::MlDsa65,
+            model: "m".to_owned(),
+            digest: [0; 64],
+            encryption: vec![1],
+            signing: vec![2],
+        };
+        let active = key_id(&keys.encryption, &keys.signing);
+        let stale = key_id(&keys.encryption, &[3]);
+        let mut entry = Evidence {
+            model: keys.model.clone(),
+            tls: None,
+            started: Instant::now(),
+            nonce: [1; 32],
+            report: Value::Null,
+            verified: Some(Selection { keys, model: None }),
+            retired: Default::default(),
+        };
+
+        entry.retire(stale);
+        assert!(entry.verified.is_some());
+
+        entry.retire(active);
+        assert!(entry.verified.is_none());
+        assert_eq!(entry.retired, [active, stale].into());
+    }
+
+    #[tokio::test]
+    async fn receipt_polling_stops_on_denial_or_explicit_hint() {
+        for (status, code) in [
+            (403, "api.http_status"),
+            (200, "api.completion_signature_unavailable"),
+        ] {
+            let server = MockServer::start().await;
+            let client = Client::new(server.uri().parse().unwrap(), Profile::MlDsa65).unwrap();
+            Mock::given(matchers::method("GET"))
+                .respond_with(
+                    ResponseTemplate::new(status)
+                        .insert_header("x-should-retry", "false")
+                        .set_body_json(json!({"status":"unavailable"})),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            let error = client
+                .lookup_receipt(&client.http, "receipt", client.profile.name())
+                .await
+                .unwrap_err();
+
+            assert_eq!(error.code(), code);
+        }
+    }
 
     #[tokio::test]
     async fn pq_snp_model_policy() {
@@ -692,6 +818,16 @@ mod tests {
             }
 
             let requests = server.received_requests().await.unwrap();
+            for request in &requests {
+                if request.method == "POST" {
+                    assert_eq!(request.headers["idempotency-key"], "once");
+                    assert!(!request.headers.contains_key("authorization"));
+                    assert!(!request.headers.contains_key("x-client-pub-key"));
+                } else {
+                    assert!(!request.headers.contains_key("idempotency-key"));
+                }
+            }
+
             let pins: Vec<_> = requests
                 .iter()
                 .filter_map(|r| r.headers.get("x-model-pub-key"))

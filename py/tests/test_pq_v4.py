@@ -1,3 +1,4 @@
+import asyncio
 import json
 from dataclasses import replace
 from hashlib import sha512
@@ -283,7 +284,7 @@ async def test_lookup_retries_only_transient_errors_and_preserves_record():
         'address': receipt['signing_address'],
         'public_key': case['signing_key'],
     }
-    statuses = iter([503, 404, 200, 503, 503, 503])
+    statuses = iter([503, 404, 200, 503, 503, 503, 403])
 
     async def respond(request):
         assert request.method == 'GET' and request.url.path == '/v1/signature/r.1'
@@ -300,6 +301,11 @@ async def test_lookup_retries_only_transient_errors_and_preserves_record():
         await _lookup(client, record)
         with pytest.raises(ApiError, match='receipt_unavailable') as caught:
             await _lookup(client, record)
+
+        with pytest.raises(ApiError, match='api.http_status') as denied:
+            await _lookup(client, record)
+        assert denied.value.failure.details['status'] == 403
+        assert not denied.value.retryable
 
     assert caught.value.failure.code == 'api.completion_signature_unavailable'
     _verify_receipt(record, receipt)
@@ -655,6 +661,36 @@ async def test_replica_recovery(case):
     assert pins == [first, first, first, second, first, second]
     assert len(set(challenges)) == 2
 
+    pins.clear()
+    failures[:] = [(503, ''), (409, 'stale_model_key'), (503, '')]
+
+    async def concurrent(request):
+        if request.method == 'GET':
+            assert 'idempotency-key' not in request.headers
+            await asyncio.sleep(0)
+        else:
+            assert request.headers['Idempotency-Key'] == 'per-request'
+        return await respond(request)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(concurrent), base_url='https://example.test'
+    ) as client:
+
+        async def send():
+            with pytest.raises(ApiError, match='api.http_status'):
+                await _exchange(
+                    client,
+                    '/v1/embeddings',
+                    {'model': 'm'},
+                    algorithm=algorithm,
+                    request_headers={'Idempotency-Key': 'per-request'},
+                    verify_quote_with_challenge=verify,
+                )
+
+        await asyncio.gather(send(), send())
+        await send()
+    assert pins == [first, first, second]
+
 
 @pytest.mark.parametrize(
     'case', json.loads(CASES.with_name('pq-interop.json').read_text())
@@ -814,3 +850,18 @@ async def test_plaintext_gateway_receipts(monkeypatch, algorithm):
         missing_header = True
         with pytest.raises(ApiError):
             await send('embeddings')
+
+
+async def test_duplicate_stream_id_reservations():
+    from .support.gateway import Gateway
+
+    async with Gateway().build_client(signing_algo='ml-dsa-65') as client:
+        release = client._reserve_response_id('id', 0)
+        with pytest.raises(ApiError, match='api.duplicate_completion_id'):
+            client._reserve_response_id('id', 0)
+        release()
+        current = client._reserve_response_id('id', 0)
+        release()
+        with pytest.raises(ApiError, match='api.duplicate_completion_id'):
+            client._reserve_response_id('id', 0)
+        current()

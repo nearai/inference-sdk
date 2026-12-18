@@ -5,6 +5,7 @@ import { sha512 } from '@noble/hashes/sha512';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import {
   InferenceClient,
+  ApiError,
   verifyModelResponse,
   verifyModelAttestation,
   verifyGatewayAttestation,
@@ -316,6 +317,9 @@ for (const v of JSON.parse(
     alternate[0] ^= 1;
     const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === 'POST') {
+        expect(new Headers(init.headers).get('Idempotency-Key')).toBe(
+          'per-request',
+        );
         const [status, code] = failures[pins.length];
         pins.push(new Headers(init.headers).get('X-Model-Pub-Key') ?? '');
         return Response.json({ error: { code } }, { status });
@@ -337,14 +341,15 @@ for (const v of JSON.parse(
         ),
       });
     };
-    const owner = {};
-    for (const [index, [status]] of failures.entries()) {
-      const request = exchange(
+    let override: typeof fetch | undefined;
+    const request = (owner: object) =>
+      exchange(
         {
           algorithm: v.algorithm,
           baseUrl: 'https://example.test',
           apiKey: '',
-          fetch,
+          fetch: override ?? fetch,
+          requestHeaders: new Headers({ 'Idempotency-Key': 'per-request' }),
           verifyQuote: async (report, nonce) =>
             sha512
               .create()
@@ -363,7 +368,9 @@ for (const v of JSON.parse(
         { model: 'm' },
         owner,
       );
-      await expect(request).rejects.toMatchObject({
+    const owner = {};
+    for (const [index, [status]] of failures.entries()) {
+      await expect(request(owner)).rejects.toMatchObject({
         failure: { code: 'api.http_status', details: { status } },
       });
       expect(pins).toHaveLength(index + 1);
@@ -374,6 +381,26 @@ for (const v of JSON.parse(
     expect(first).not.toBe(second);
     expect(pins).toEqual([first, first, first, second, first, second]);
     expect(challenges.size).toBe(2);
+
+    // Two cold lookups select the same key. Only the later POST rejects it.
+    const cold = {};
+    pins.length = 0;
+    const racing = async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method !== 'POST') return fetch(input, init);
+      pins.push(new Headers(init.headers).get('X-Model-Pub-Key') ?? '');
+      const stale = pins.length === 2;
+      return Response.json(
+        { error: { code: stale ? 'stale_model_key' : 'other' } },
+        { status: stale ? 409 : 503 },
+      );
+    };
+    override = racing;
+    const firstTwo = await Promise.allSettled([request(cold), request(cold)]);
+    expect(firstTwo.map((r) => r.status)).toEqual(['rejected', 'rejected']);
+    await expect(request(cold)).rejects.toMatchObject({
+      failure: { code: 'api.http_status' },
+    });
+    expect(pins).toEqual([first, first, second]);
   });
 
   test(`fresh and cached challenge ${v.algorithm}`, async () => {
@@ -484,6 +511,18 @@ for (const v of JSON.parse(
     await expect(lookupPQReceipt(recover, record)).resolves.toEqual(receipt);
     expect(recover).toHaveBeenCalledTimes(2);
 
+    const denied = jest.fn(async () => {
+      throw new ApiError({
+        code: 'api.http_status',
+        details: { resource: 'completion_signature', status: 403 },
+        retryable: false,
+      });
+    });
+    await expect(lookupPQReceipt(denied, record)).rejects.toMatchObject({
+      failure: { code: 'api.http_status', details: { status: 403 } },
+    });
+    expect(denied).toHaveBeenCalledTimes(1);
+
     const unavailable = jest.fn(interrupted);
     await expect(lookupPQReceipt(unavailable, record)).rejects.toMatchObject({
       failure: { code: 'api.completion_signature_unavailable' },
@@ -583,5 +622,42 @@ test.each(['ml-dsa-65', 'ml-dsa-87'] as const)(
     expect(
       () => new InferenceClient({ signingAlgo, e2ee: true, e2eeVersion: 3 }),
     ).toThrow();
+  },
+);
+
+test('reserves an ID across concurrent streams and rejects stale generations', () => {
+  class Client extends InferenceClient {
+    reserve() {
+      return this.reserveResponseId('id', this.responseCacheGeneration);
+    }
+  }
+  const client = new Client({ signingAlgo: 'ml-dsa-65', e2ee: true });
+  const duplicate = expect.objectContaining({
+    failure: expect.objectContaining({ code: 'api.duplicate_completion_id' }),
+  });
+  const release = client.reserve();
+  expect(() => client.reserve()).toThrow(duplicate);
+  client.clearResponseCache();
+  const next = client.reserve();
+  release();
+  expect(() => client.reserve()).toThrow(duplicate);
+  next();
+  client.reserve()();
+});
+
+test.each(['{', '{}', '{"model":""}'])(
+  'rejects malformed encrypted requests before attestation (%s)',
+  async (body) => {
+    const client = new InferenceClient({
+      baseUrl: 'https://example.test/v1',
+      signingAlgo: 'ml-dsa-65',
+      e2ee: true,
+    });
+    await expect(
+      client.fetch('https://example.test/v1/embeddings', {
+        method: 'POST',
+        body,
+      }),
+    ).rejects.toMatchObject({ failure: { code: 'api.invalid_input' } });
   },
 );
