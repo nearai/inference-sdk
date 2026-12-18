@@ -10,9 +10,6 @@ import type {
   FetchedGatewayAttestation,
   FetchedModelAttestations,
   FetchModelAttestationsParams,
-  ModelCatalog,
-  ModelCatalogParams,
-  ModelList,
   ModelMetadata,
 } from '../types/cloud-api';
 import type { E2eeModelKey, PreparedE2eeChatRequest } from '../types/e2ee';
@@ -62,6 +59,7 @@ import {
   CloudApiClient,
   createCloudApiRequestConfiguration,
   findModelAttestationsForSignature,
+  gatewayModels,
   mergeCloudApiRequestHeaders,
   NO_ALIASING_HEADER,
   resolveCloudApiBaseUrl,
@@ -849,11 +847,10 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   readonly responses: InferenceResponses;
   readonly messages: InferenceMessages;
   protected abstract readonly attestationClient: CloudApiClient;
-  readonly models = {
-    list: (): Promise<ModelList> => this.attestationClient.fetchModelList(),
-    listCatalog: (params?: ModelCatalogParams): Promise<ModelCatalog> =>
-      this.attestationClient.fetchModelCatalog(params),
-  };
+
+  get models() {
+    return this.attestationClient[gatewayModels];
+  }
 
   /** Send a TypeSafe decision request and verify its decisionId with verifyResponse(). */
   systemOne<const Q extends typesafe.Questions>(

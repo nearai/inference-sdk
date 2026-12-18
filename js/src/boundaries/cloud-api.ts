@@ -4,6 +4,7 @@ import {
   CloudApiGatewayAttestationResponseSchema,
   CloudApiModelAttestationResponseSchema,
   CloudApiModelMetadataResponseSchema,
+  ModelCatalogEntrySchema,
   ModelCatalogSchema,
   ModelListSchema,
 } from '../schemas';
@@ -18,6 +19,7 @@ import type {
   CloudApiModelAttestation,
   CloudApiCompletionSignatureResult,
   ModelCatalog,
+  ModelCatalogEntry,
   ModelList,
   ModelMetadata,
 } from '../types/cloud-api';
@@ -68,6 +70,17 @@ export function decodeModelCatalog(value: unknown): ModelCatalog {
     throw invalidCloudApiResponse({
       issue: parsed.issues[0],
       fallbackPath: 'model catalog',
+    });
+  }
+  return parsed.output;
+}
+
+export function decodeModelCatalogEntry(value: unknown): ModelCatalogEntry {
+  const parsed = v.safeParse(ModelCatalogEntrySchema, value);
+  if (!parsed.success) {
+    throw invalidCloudApiResponse({
+      issue: parsed.issues[0],
+      fallbackPath: 'model catalog entry',
     });
   }
   return parsed.output;

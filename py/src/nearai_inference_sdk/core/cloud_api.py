@@ -40,7 +40,7 @@ from ..types.cloud_api import (
     ModelMetadata,
 )
 from ..types.compose_manager import ComposeManagerAttestation
-from ..types.models import ModelCatalog, ModelList
+from ..types.models import ModelCatalog, ModelCatalogEntry, ModelList
 from ..types.ohttp import OhttpAttestation
 from ..types.verification import (
     GatewayClientBinding,
@@ -198,7 +198,7 @@ class _ApiClient:
 
 @dataclass(frozen=True, slots=True)
 class _Models:
-    _api: _ApiClient
+    _api: AttestationClient
 
     async def list_catalog(
         self, *, limit: int | None = None, offset: int | None = None
@@ -215,6 +215,15 @@ class _Models:
             return ModelCatalog.model_validate(response.json)
         except ValidationError as error:
             _raise_invalid_wire_response(error, root='model catalog')
+
+    async def retrieve(self, model: str) -> ModelCatalogEntry:
+        if not model:
+            raise _invalid_input('model', 'unsupported_value')
+        response = await self._api._get_model(model)
+        try:
+            return ModelCatalogEntry.model_validate(response.json)
+        except ValidationError as error:
+            _raise_invalid_wire_response(error, root='model catalog entry')
 
     async def list(self) -> ModelList:
         response = await self._api._get_json(
@@ -234,15 +243,18 @@ class AttestationClient(_ApiClient):
     Gateway evidence uses the default transport to capture its own TLS peer.
     """
 
-    async def fetch_model_metadata(self, model: str) -> ModelMetadata:
-        """Read catalog capabilities; metadata alone is not model verification."""
-
+    async def _get_model(self, model: str) -> _CloudApiJsonResponse:
         if model in {'.', '..'}:
             raise _invalid_input('model', 'unsupported_value')
-        response = await self._get_json(
+        return await self._get_json(
             _endpoint(self._base_url, f'model/{quote(model, safe="")}', {}),
             'model_metadata',
         )
+
+    async def fetch_model_metadata(self, model: str) -> ModelMetadata:
+        """Read catalog capabilities; metadata alone is not model verification."""
+
+        response = await self._get_model(model)
         try:
             raw = ModelMetadataResponseSchema.model_validate(response.json).metadata
         except ValidationError as error:

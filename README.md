@@ -37,19 +37,20 @@ the exact request and response bytes.
 
 See each language guide for runtime requirements and configuration.
 
-## List models
+## Find models
 
 Use the Gateway client to find models available to your API key or browse
 the public catalog for pricing and attestation support.
 
-| SDK | Available models | Public catalog |
-| --- | --- | --- |
-| JavaScript | `await client.models.list()` | `await client.models.listCatalog()` |
-| Python | `await client.models.list()` | `await client.models.list_catalog()` |
-| Go | `client.Models.List(ctx)` | `client.Models.ListCatalog(ctx, nearai.ModelCatalogParams{})` |
-| Rust | `client.list_models().await?` | `client.list_model_catalog(Default::default()).await?` |
+| SDK | Available models | Public catalog | Single model |
+| --- | --- | --- | --- |
+| JavaScript | `await client.models.list()` | `await client.models.listCatalog()` | `await client.models.retrieve(modelId)` |
+| Python | `await client.models.list()` | `await client.models.list_catalog()` | `await client.models.retrieve(model_id)` |
+| Go | `client.Models.List(ctx)` | `client.Models.ListCatalog(ctx, nearai.ModelCatalogParams{})` | `client.Models.Retrieve(ctx, modelID)` |
+| Rust | `client.list_models().await?` | `client.list_model_catalog(Default::default()).await?` | `client.retrieve_model(model_id).await?` |
 
-The catalog accepts `limit` and `offset` for pagination.
+The catalog accepts `limit` and `offset` for pagination. If you already know
+the model ID, retrieve its `ModelCatalogEntry` directly.
 
 ## How verification works
 

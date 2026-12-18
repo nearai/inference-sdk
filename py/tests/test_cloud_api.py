@@ -4,6 +4,7 @@ import json
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -20,6 +21,7 @@ from nearai_inference_sdk import (
     DirectInferenceClient,
     InferenceClient,
     MeasuredDeployment,
+    ModelCatalogEntry,
     ModelMetadata,
     OhttpAttestation,
     RuntimeMeasurements,
@@ -53,7 +55,7 @@ def cloud_client() -> AttestationClient:
     return AttestationClient(API_KEY, base_url=BASE_URL)
 
 
-async def test_list_models_and_catalog_page_without_preflight():
+async def test_list_and_retrieve_models_without_preflight():
     fixtures = Path(__file__).resolve().parents[2] / 'test-fixtures'
     models = json.loads((fixtures / 'model-list.json').read_bytes())
     catalog = json.loads((fixtures / 'model-catalog.json').read_bytes())
@@ -62,12 +64,16 @@ async def test_list_models_and_catalog_page_without_preflight():
         assert request.headers['Authorization'] == 'Bearer test'
         if request.path == '/v1/models':
             return web.json_response(models)
-        assert dict(request.query) == {'limit': '1', 'offset': '0'}
-        return web.json_response(catalog)
+        if request.path == '/v1/model/list':
+            assert dict(request.query) == {'limit': '1', 'offset': '0'}
+            return web.json_response(catalog)
+        assert request.raw_path == '/v1/model/example%2Fmodel'
+        return web.json_response(catalog['models'][0])
 
     app = web.Application()
     app.router.add_get('/v1/models', handle)
     app.router.add_get('/v1/model/list', handle)
+    app.router.add_get('/v1/model/{model}', handle)
     async with (
         TestServer(app) as server,
         InferenceClient(
@@ -78,9 +84,24 @@ async def test_list_models_and_catalog_page_without_preflight():
         assert result.model_dump(by_alias=True, exclude_none=True) == models
         page = await client.models.list_catalog(limit=1, offset=0)
         assert page.model_dump(by_alias=True, exclude_none=True) == catalog
+        entry = await client.models.retrieve(result.data[0].id)
+        assert isinstance(entry, ModelCatalogEntry)
+        assert entry == page.models[0]
 
 
-async def test_list_endpoints_reject_empty_model_ids():
+@pytest.mark.parametrize('model', ['', '.', '..'])
+async def test_retrieve_rejects_invalid_model_before_request(monkeypatch, model):
+    fetch = AsyncMock()
+    monkeypatch.setattr(cloud_api, 'default_fetch', fetch)
+    async with InferenceClient(base_url=BASE_URL) as client:
+        with pytest.raises(ApiError) as exc:
+            await client.models.retrieve(model)
+        assert exc.value.failure.code == 'api.invalid_input'
+        assert exc.value.failure.details['field'] == 'model'
+        fetch.assert_not_awaited()
+
+
+async def test_model_endpoints_reject_empty_model_ids():
     fixtures = Path(__file__).resolve().parents[2] / 'test-fixtures'
     models = json.loads((fixtures / 'model-list.json').read_bytes())
     catalog = json.loads((fixtures / 'model-catalog.json').read_bytes())
@@ -88,16 +109,23 @@ async def test_list_endpoints_reject_empty_model_ids():
     catalog['models'][0]['modelId'] = ''
 
     async def handle(request):
+        if request.path == '/v1/model/example/model':
+            return web.json_response(catalog['models'][0])
         return web.json_response(models if request.path == '/v1/models' else catalog)
 
     app = web.Application()
     app.router.add_get('/v1/models', handle)
     app.router.add_get('/v1/model/list', handle)
+    app.router.add_get('/v1/model/{model}', handle)
     async with (
         TestServer(app) as server,
         InferenceClient('test', base_url=str(server.make_url('/v1'))) as client,
     ):
-        for fetch in (client.models.list, client.models.list_catalog):
+        for fetch in (
+            client.models.list,
+            client.models.list_catalog,
+            lambda: client.models.retrieve('example/model'),
+        ):
             with pytest.raises(ApiError) as exc:
                 await fetch()
             assert exc.value.failure.code == 'api.invalid_response'

@@ -9,13 +9,30 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
 
-func TestListModelsAndCatalogPage(t *testing.T) {
+func modelCatalogFixture(t *testing.T) (page, entry []byte) {
+	t.Helper()
+	body, err := os.ReadFile("../test-fixtures/model-catalog.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalog struct {
+		Models []json.RawMessage `json:"models"`
+	}
+	if err := json.Unmarshal(body, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	return body, catalog.Models[0]
+}
+
+func TestListAndRetrieveModels(t *testing.T) {
+	catalog, detail := modelCatalogFixture(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer test" {
 			t.Error("expected an authenticated GET")
@@ -24,7 +41,9 @@ func TestListModelsAndCatalogPage(t *testing.T) {
 		case "/v1/models":
 			http.ServeFile(w, r, "../test-fixtures/model-list.json")
 		case "/v1/model/list?limit=1&offset=0":
-			http.ServeFile(w, r, "../test-fixtures/model-catalog.json")
+			w.Write(catalog)
+		case "/v1/model/example%2Fmodel":
+			w.Write(detail)
 		default:
 			http.NotFound(w, r)
 		}
@@ -53,18 +72,28 @@ func TestListModelsAndCatalogPage(t *testing.T) {
 	if page.Total != 2 || entry.ModelID != model.ID || !entry.Metadata.AttestationSupported || entry.InputCostPerToken.Amount != 1000 {
 		t.Fatal("unexpected catalog page")
 	}
+	got, err := client.Models.Retrieve(t.Context(), model.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, &entry) {
+		t.Fatal("retrieved model differs from catalog entry")
+	}
 }
 
-func TestListEndpointsRejectEmptyModelIDs(t *testing.T) {
+func TestModelEndpointsRejectEmptyModelIDs(t *testing.T) {
+	list, err := os.ReadFile("../test-fixtures/model-list.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, detail := modelCatalogFixture(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		file := "model-list.json"
-		if r.URL.Path == "/v1/model/list" {
-			file = "model-catalog.json"
-		}
-		body, err := os.ReadFile("../test-fixtures/" + file)
-		if err != nil {
-			t.Error(err)
-			return
+		body := list
+		switch r.URL.Path {
+		case "/v1/model/list":
+			body = catalog
+		case "/v1/model/example/model":
+			body = detail
 		}
 		io.WriteString(w, strings.ReplaceAll(string(body), "example/model", ""))
 	}))
@@ -80,6 +109,24 @@ func TestListEndpointsRejectEmptyModelIDs(t *testing.T) {
 	requireCode(t, err, "api.invalid_response")
 	_, err = client.Models.ListCatalog(t.Context(), ModelCatalogParams{})
 	requireCode(t, err, "api.invalid_response")
+	_, err = client.Models.Retrieve(t.Context(), "example/model")
+	requireCode(t, err, "api.invalid_response")
+}
+
+func TestRetrieveModelRejectsInvalidInputBeforeRequest(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("unexpected model request")
+	}))
+	defer server.Close()
+	client, err := NewInferenceClient(InferenceOptions{ClientOptions: ClientOptions{BaseURL: server.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	for _, id := range []string{"", ".", ".."} {
+		_, err := client.Models.Retrieve(t.Context(), id)
+		requireCode(t, err, "api.invalid_input")
+	}
 }
 
 func TestSignatureAPIErrorBoundaries(t *testing.T) {

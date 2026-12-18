@@ -452,6 +452,19 @@ impl InferenceClient {
             .await?)
     }
 
+    /// Retrieve the catalog entry for one model, including pricing and capabilities.
+    pub async fn retrieve_model(
+        &self,
+        model: &str,
+    ) -> Result<crate::ModelCatalogEntry, InferenceError> {
+        Ok(self
+            .inner
+            .options
+            .api_client()?
+            .fetch_model_catalog_entry(model)
+            .await?)
+    }
+
     /// Verify the required deployment attestations before sending a prompt.
     pub async fn verify(
         &self,

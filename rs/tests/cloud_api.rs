@@ -12,9 +12,14 @@ use wiremock::{
     Mock, MockServer, Request, Respond, ResponseTemplate,
 };
 
+fn model_catalog_fixture() -> serde_json::Value {
+    serde_json::from_str(include_str!("../../test-fixtures/model-catalog.json")).unwrap()
+}
+
 #[tokio::test]
-async fn list_models_and_catalog_page_without_preflight() {
+async fn list_and_retrieve_models_without_preflight() {
     let server = MockServer::start().await;
+    let catalog = model_catalog_fixture();
     Mock::given(method("GET"))
         .and(path("/v1/models"))
         .and(header("authorization", "Bearer test"))
@@ -30,10 +35,14 @@ async fn list_models_and_catalog_page_without_preflight() {
         .and(query_param("limit", "1"))
         .and(query_param("offset", "0"))
         .and(header("authorization", "Bearer test"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_string(include_str!("../../test-fixtures/model-catalog.json")),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(&catalog))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/model/example%2Fmodel"))
+        .and(header("authorization", "Bearer test"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&catalog["models"][0]))
         .expect(1)
         .mount(&server)
         .await;
@@ -64,11 +73,35 @@ async fn list_models_and_catalog_page_without_preflight() {
     assert_eq!(entry.model_id, model.id);
     assert!(entry.metadata.attestation_supported);
     assert_eq!(entry.pricing.input_cost_per_token.amount, 1000);
+
+    let retrieved = client.retrieve_model(&model.id).await.unwrap();
+    assert_eq!(retrieved.model_id, entry.model_id);
+    assert_eq!(retrieved.metadata.context_length, 8192);
+    assert_eq!(retrieved.pricing.output_cost_per_token.amount, 2000);
+    assert_eq!(server.received_requests().await.unwrap().len(), 3);
 }
 
 #[tokio::test]
-async fn list_endpoints_reject_empty_model_ids() {
+async fn retrieve_model_rejects_invalid_ids_before_dispatch() {
     let server = MockServer::start().await;
+    let client = InferenceClient::with_options(InferenceClientOptions {
+        base_url: base_url(&server),
+        ..Default::default()
+    })
+    .unwrap();
+    for id in ["", ".", ".."] {
+        assert_eq!(
+            client.retrieve_model(id).await.unwrap_err().code(),
+            "api.invalid_input"
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn model_endpoints_reject_empty_response_ids() {
+    let server = MockServer::start().await;
+    let entry = model_catalog_fixture()["models"][0].to_string();
     for (route, body) in [
         (
             "/v1/models",
@@ -78,6 +111,7 @@ async fn list_endpoints_reject_empty_model_ids() {
             "/v1/model/list",
             include_str!("../../test-fixtures/model-catalog.json"),
         ),
+        ("/v1/model/example%2Fmodel", entry.as_str()),
     ] {
         Mock::given(method("GET"))
             .and(path(route))
@@ -101,6 +135,14 @@ async fn list_endpoints_reject_empty_model_ids() {
     assert_eq!(
         client
             .list_model_catalog(Default::default())
+            .await
+            .unwrap_err()
+            .code(),
+        "api.invalid_response"
+    );
+    assert_eq!(
+        client
+            .retrieve_model("example/model")
             .await
             .unwrap_err()
             .code(),

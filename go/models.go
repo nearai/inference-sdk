@@ -192,3 +192,19 @@ func (s ModelsService) ListCatalog(ctx context.Context, params ModelCatalogParam
 	}
 	return &page, nil
 }
+
+// Retrieve returns the Gateway catalog entry for a model ID.
+func (s ModelsService) Retrieve(ctx context.Context, model string) (*ModelCatalogEntry, error) {
+	if s.client.ctx.Err() != nil {
+		return nil, failure("api.client_closed", nil)
+	}
+	b, err := s.client.api.getModel(ctx, model)
+	if err != nil {
+		return nil, err
+	}
+	var entry ModelCatalogEntry
+	if err := json.Unmarshal(b, &entry); err != nil || entry.ModelID == "" {
+		return nil, failure("api.invalid_response", err)
+	}
+	return &entry, nil
+}

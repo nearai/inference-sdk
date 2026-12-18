@@ -165,11 +165,18 @@ function requestNonce(request: Request): string {
   return value;
 }
 
-test('lists models and a catalog page without inference preflight', async () => {
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+test('lists and retrieves models without inference preflight', async () => {
   const requests: string[] = [];
   await using server = createServer((req, res) => {
     requests.push(`${req.method} ${req.url} ${req.headers.authorization}`);
-    res.end(JSON.stringify(req.url === '/v1/models' ? list : catalog));
+    const path = req.url?.split('?')[0];
+    if (path === '/v1/models') res.end(JSON.stringify(list));
+    else if (path === '/v1/model/list') res.end(JSON.stringify(catalog));
+    else res.end(JSON.stringify(catalog.models[0]));
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
@@ -182,20 +189,26 @@ test('lists models and a catalog page without inference preflight', async () => 
   expect(await client.models.listCatalog({ limit: 1, offset: 0 })).toEqual(
     catalog,
   );
+  expect(await client.models.retrieve('example/model')).toEqual(
+    catalog.models[0],
+  );
   expect(requests).toEqual([
     'GET /v1/models Bearer test',
     'GET /v1/model/list?limit=1&offset=0 Bearer test',
+    'GET /v1/model/example%2Fmodel Bearer test',
   ]);
 });
 
-test('rejects empty model IDs in both list endpoints', async () => {
+test('rejects empty model IDs returned by the model endpoints', async () => {
   const badList = { ...list, data: [{ ...list.data[0], id: '' }] };
   const badPage = {
     ...catalog,
     models: [{ ...catalog.models[0], modelId: '' }],
   };
   await using server = createServer((req, res) => {
-    res.end(JSON.stringify(req.url === '/v1/models' ? badList : badPage));
+    if (req.url === '/v1/models') res.end(JSON.stringify(badList));
+    else if (req.url === '/v1/model/list') res.end(JSON.stringify(badPage));
+    else res.end(JSON.stringify(badPage.models[0]));
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
@@ -206,7 +219,25 @@ test('rejects empty model IDs in both list endpoints', async () => {
   const invalid = { failure: { code: 'api.invalid_response' } };
   await expect(client.models.list()).rejects.toMatchObject(invalid);
   await expect(client.models.listCatalog()).rejects.toMatchObject(invalid);
+  await expect(client.models.retrieve('example/model')).rejects.toMatchObject(
+    invalid,
+  );
 });
+
+test.each(['', '.', '..'])(
+  'rejects invalid model path %j before retrieval',
+  async (model) => {
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error());
+    await expect(
+      new InferenceClient().models.retrieve(model),
+    ).rejects.toMatchObject({
+      failure: { code: 'api.invalid_input' },
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);
 
 describe('request authentication', () => {
   test.each<RequestAuthenticationCase>([
@@ -246,10 +277,6 @@ describe('request authentication', () => {
 });
 
 describe('AttestationClient', () => {
-  afterEach(() => {
-    jest.restoreAllMocks();
-  });
-
   test('constructs Gateway clients without options', () => {
     expect(() => new AttestationClient()).not.toThrow();
     expect(() => new NodeAttestationClient()).not.toThrow();
