@@ -271,8 +271,16 @@ func TestGoldenSNPBoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := RuntimeMeasurements{AppID: strings.Repeat("11", 20), SNPLaunchMeasurement: strings.Repeat("01", 48)}
-	vm := map[string]any{"os_image_hash": strings.Repeat("55", 32), "cpu_count": 4, "memory_size": 8589934592, "qemu_version": "9", "num_gpus": 1, "vcpu_type": "EPYC-v4", "guest_features": 1}
-	decision := &goldenDecision{now: time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)}
+	rawVM, err := os.ReadFile("../test-fixtures/golden-snp-vm.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vm map[string]any
+	if err := json.Unmarshal(rawVM, &vm); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
+	decision := &goldenDecision{now: now}
 	var manager *VerifiedComposeManagerAttestation
 	check := func(boot TDXBootMeasurements) error {
 		config, err := json.Marshal(vm)
@@ -308,14 +316,30 @@ func TestGoldenSNPBoot(t *testing.T) {
 	vm["os_image_hash"] = strings.Repeat("66", 32)
 	requireGoldenReason(t, check(none), "os_image")
 	vm["os_image_hash"] = strings.Repeat("55", 32)
-	vm["guest_features"] = true
-	requireGoldenReason(t, check(none), "shape")
-	vm["guest_features"] = 1
-	delete(vm, "vcpu_type")
-	requireGoldenReason(t, check(none), "shape")
-	vm["vcpu_type"] = "EPYC-v4"
 	decision.now = time.Date(2025, 1, 14, 23, 59, 59, 0, time.UTC)
 	requireGoldenReason(t, check(none), "shape")
+	decision.now = now
+	vm["vcpu_type"], vm["guest_features"] = "EPYC-v4", 1
+	for _, invalid := range []string{
+		`{`,
+		`{"guest_features":1}`,
+		`{"vcpu_type":"EPYC-v4"}`,
+		`{"vcpu_type":"EPYC-v4","guest_features":true}`,
+		`{"vcpu_type":"EPYC-v4","guest_features":2}`,
+		`{"vcpu_type":"EPYC-v3","guest_features":1}`,
+	} {
+		vm["sev_snp_measurement"] = invalid
+		requireGoldenReason(t, check(none), "shape")
+	}
+	delete(vm, "sev_snp_measurement")
+	requireGoldenReason(t, check(none), "shape")
+
+	cfg := catalog.snapshot.OS[strings.Repeat("55", 32)].Shapes[0].Config
+	delete(cfg, "vcpu_type")
+	delete(cfg, "guest_features")
+	if err := check(none); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestGoldenMismatchBlocksChat(t *testing.T) {

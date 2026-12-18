@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { SigstoreVerifier } from '@freedomofpress/sigstore-browser';
 import composeCases from '../../test-fixtures/golden-compose.json';
 import composeRepos from '../../test-fixtures/golden-compose-repos.json';
+import snpVm from '../../test-fixtures/golden-snp-vm.json';
 import {
   createDefaultGoldenMeasurementsVerifier,
   GoldenCatalog,
@@ -14,9 +15,9 @@ import {
   verifyGoldenMeasurements,
 } from '../src';
 import {
+  checkGoldenBoot,
   composeFileUrl,
   DefaultGoldenMeasurementsVerifier,
-  checkGoldenBoot,
   indexComposeFile,
 } from '../src/core/golden';
 import {
@@ -149,12 +150,6 @@ test('SNP matches one active launch digest and VM shape without TDX registers', 
     appId: runtimeMeasurements.appId,
     snpLaunchMeasurement: '01'.repeat(48),
   };
-  const config = {
-    ...JSON.parse(vm),
-    os_image_hash: runtimeMeasurements.osImageHash,
-    vcpu_type: 'EPYC-v4',
-    guest_features: 1,
-  };
   const deployment = {
     runtimeMeasurements: snp,
     appCompose: JSON.stringify({
@@ -166,7 +161,7 @@ test('SNP matches one active launch digest and VM shape without TDX registers', 
       'inference',
       undefined,
       { ...deployment, runtimeMeasurements: measurements },
-      JSON.stringify({ ...config, ...overrides }),
+      JSON.stringify({ ...snpVm, ...overrides }),
     );
   verify();
   const gateway = createTestGateway({ attestationSupported: true });
@@ -192,7 +187,7 @@ test('SNP matches one active launch digest and VM shape without TDX registers', 
     models: [
       {
         ...modelReport,
-        report: { ...modelReport.report, vmConfig: JSON.stringify(config) },
+        report: { ...modelReport.report, vmConfig: JSON.stringify(snpVm) },
         deployment,
       },
     ],
@@ -237,14 +232,29 @@ test('SNP matches one active launch digest and VM shape without TDX registers', 
   expect(() => verify(snp, { os_image_hash: '66'.repeat(32) })).toThrow(
     /os_image/,
   );
-  expect(() => verify(snp, { guest_features: true })).toThrow(/shape/);
-  expect(() => verify(snp, { vcpu_type: undefined })).toThrow(/shape/);
+  for (const sev_snp_measurement of [
+    undefined,
+    '{',
+    '{"guest_features":1}',
+    '{"vcpu_type":"EPYC-v4"}',
+    '{"vcpu_type":"EPYC-v4","guest_features":true}',
+    '{"vcpu_type":"EPYC-v4","guest_features":2}',
+    '{"vcpu_type":"EPYC-v3","guest_features":1}',
+  ]) {
+    expect(() =>
+      verify(snp, {
+        sev_snp_measurement,
+        vcpu_type: 'EPYC-v4',
+        guest_features: 1,
+      }),
+    ).toThrow(/shape/);
+  }
   expect(() =>
     catalog[checkGoldenBoot](
       'inference',
       bootMeasurements,
       deployment,
-      JSON.stringify(config),
+      JSON.stringify(snpVm),
     ),
   ).toThrow(/shape/);
   jest.mocked(Date.now).mockReturnValue(Date.parse('2025-01-14T23:59:59Z'));

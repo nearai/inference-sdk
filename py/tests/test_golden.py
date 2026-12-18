@@ -42,6 +42,12 @@ VM = '{"cpu_count":4,"memory_size":8589934592,"qemu_version":"9","num_gpus":1}'
 MEASURED = RuntimeMeasurements(
     app_id='11' * 20, mr_kms='33' * 32, os_image_hash='55' * 32
 )
+SNP_VM = (
+    Path(__file__).resolve().parents[2] / 'test-fixtures/golden-snp-vm.json'
+).read_text()
+SNP_MEASURED = RuntimeMeasurements(
+    app_id=MEASURED.app_id, snp_launch_measurement='01' * 48
+)
 
 
 def check(
@@ -116,30 +122,45 @@ def test_rejects_unapproved_measurements(change, reason):
 
 
 def test_snp_matches_one_active_launch_digest_and_vm_shape():
-    snp = RuntimeMeasurements(app_id=MEASURED.app_id, snp_launch_measurement='01' * 48)
-    config = dict(
-        json.loads(VM),
-        os_image_hash=MEASURED.os_image_hash,
-        vcpu_type='EPYC-v4',
-        guest_features=1,
-    )
-    valid = {'boot': None, 'measurements': snp, 'vm': json.dumps(config)}
+    valid = {'boot': None, 'measurements': SNP_MEASURED, 'vm': SNP_VM}
+    config = json.loads(SNP_VM)
     check(**valid)
     for change, reason in [
-        ({'measurements': replace(snp, app_id=None)}, 'keys'),
-        ({'measurements': replace(snp, snp_launch_measurement='02' * 48)}, 'shape'),
-        ({'vm': json.dumps(dict(config, os_image_hash='66' * 32))}, 'os_image'),
-        ({'vm': json.dumps(dict(config, guest_features=True))}, 'shape'),
+        ({'measurements': replace(SNP_MEASURED, app_id=None)}, 'keys'),
         (
-            {'vm': json.dumps({k: v for k, v in config.items() if k != 'vcpu_type'})},
+            {'measurements': replace(SNP_MEASURED, snp_launch_measurement='02' * 48)},
             'shape',
         ),
+        ({'vm': json.dumps(dict(config, os_image_hash='66' * 32))}, 'os_image'),
         ({'boot': BOOT_MEASUREMENTS}, 'shape'),
         ({'when': '2025-01-14T23:59:59Z'}, 'shape'),
     ]:
         with pytest.raises(VerificationError) as err:
             check(**(valid | change))
         assert err.value.failure.details['reason'] == reason
+
+
+@pytest.mark.parametrize(
+    'measurement',
+    [
+        '{"vcpu_type":"EPYC-v4","guest_features":true}',
+        '{"vcpu_type":"EPYC-v4","guest_features":2}',
+        '{"vcpu_type":"EPYC-v3","guest_features":1}',
+        '{"guest_features":1}',
+        '{"vcpu_type":"EPYC-v4"}',
+        '{',
+        None,
+    ],
+)
+def test_snp_ignores_top_level_launch_parameters(measurement):
+    vm = dict(json.loads(SNP_VM), vcpu_type='EPYC-v4', guest_features=1)
+    if measurement is None:
+        del vm['sev_snp_measurement']
+    else:
+        vm['sev_snp_measurement'] = measurement
+    with pytest.raises(VerificationError) as exc:
+        check(boot=None, measurements=SNP_MEASURED, vm=json.dumps(vm))
+    assert exc.value.failure.details['reason'] == 'shape'
 
 
 def test_invalid_signature_rejected_before_matching():
@@ -398,16 +419,10 @@ async def test_fixed_compose_files_are_selected_by_content(
             entries
         )
     manager.actions = actions
-    config = dict(
-        json.loads(VM),
-        os_image_hash=MEASURED.os_image_hash,
-        vcpu_type='EPYC-v4',
-        guest_features=1,
-    )
     snp = replace(
         model,
         boot_measurements=None,
-        report=replace(model.report, vm_config=json.dumps(config)),
+        report=replace(model.report, vm_config=SNP_VM),
         deployment=replace(
             deployment,
             runtime_measurements=replace(runtime, snp_launch_measurement='01' * 48),

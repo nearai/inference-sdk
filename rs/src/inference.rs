@@ -2076,13 +2076,8 @@ mod cache_tests {
             snp_launch_measurement: Some("01".repeat(48)),
             ..Default::default()
         };
-        Arc::make_mut(&mut model.report).evidence.vm_config = Some(
-            serde_json::json!({
-                "os_image_hash":"55".repeat(32), "cpu_count":4, "memory_size":8589934592u64,
-                "qemu_version":"9", "num_gpus":1, "vcpu_type":"EPYC-v4", "guest_features":1
-            })
-            .to_string(),
-        );
+        Arc::make_mut(&mut model.report).evidence.vm_config =
+            Some(include_str!("../../test-fixtures/golden-snp-vm.json").into());
         Arc::get_mut(&mut session).unwrap().models.push(model);
         let summary = cache
             .verify(session.verified_gateway().unwrap(), &session.models)

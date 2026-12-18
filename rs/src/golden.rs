@@ -239,7 +239,7 @@ impl GoldenCatalog {
         {
             return Err(error("keys"));
         }
-        let vm: Value =
+        let mut vm: Value =
             serde_json::from_str(config.unwrap_or_default()).map_err(|_| error("shape"))?;
         let (hash, expected) = match (boot, m.snp_launch_measurement.as_deref()) {
             (Some(tdx), None) => (
@@ -256,6 +256,18 @@ impl GoldenCatalog {
                     && digest.len() == 96
                     && digest.bytes().all(|b| b.is_ascii_hexdigit()) =>
             {
+                // dstack encodes the SNP launch inputs as a JSON string inside vm_config.
+                let mut inputs = vm["sev_snp_measurement"]
+                    .as_str()
+                    .and_then(|s| serde_json::from_str::<serde_json::Map<_, _>>(s).ok())
+                    .unwrap_or_default();
+                let fields = vm.as_object_mut().ok_or_else(|| error("shape"))?;
+                for key in ["vcpu_type", "guest_features"] {
+                    fields.remove(key);
+                    if let Some(value) = inputs.remove(key) {
+                        fields.insert(key.into(), value);
+                    }
+                }
                 // The reported hash selects a catalog entry. Only the signed launch digest proves a match.
                 (
                     vm["os_image_hash"].as_str(),
@@ -1044,7 +1056,8 @@ mod tests {
             compose_manager: None,
             app_compose: serde_json::json!({"docker_compose_file": format!("image: demo@sha256:{}", "ab".repeat(32))}).to_string(),
         };
-        let mut vm = serde_json::json!({"os_image_hash":"55".repeat(32), "cpu_count":4,"memory_size":8589934592u64,"qemu_version":"9","num_gpus":1,"vcpu_type":"EPYC-v4","guest_features":1});
+        let mut vm: Value =
+            serde_json::from_str(include_str!("../../test-fixtures/golden-snp-vm.json")).unwrap();
         let mut decision = Decision::new();
         let mut check = |d: &MeasuredDeployment, vm: &Value, boot: Option<&TdxBootMeasurements>| {
             catalog
@@ -1071,12 +1084,25 @@ mod tests {
         vm["os_image_hash"] = "66".repeat(32).into();
         assert_eq!(check(&deployment, &vm, None), Err("os_image"));
         vm["os_image_hash"] = "55".repeat(32).into();
-        vm["guest_features"] = true.into();
-        assert_eq!(check(&deployment, &vm, None), Err("shape"));
-        vm["guest_features"] = 1.into();
-        vm.as_object_mut().unwrap().remove("vcpu_type");
-        assert_eq!(check(&deployment, &vm, None), Err("shape"));
-        vm["vcpu_type"] = "EPYC-v4".into();
+        let mut invalid = vm.clone();
+        invalid["vcpu_type"] = "EPYC-v4".into();
+        invalid["guest_features"] = 1.into();
+        invalid
+            .as_object_mut()
+            .unwrap()
+            .remove("sev_snp_measurement");
+        assert_eq!(check(&deployment, &invalid, None), Err("shape"));
+        for input in [
+            "{",
+            r#"{"guest_features":1}"#,
+            r#"{"vcpu_type":"EPYC-v4"}"#,
+            r#"{"vcpu_type":"EPYC-v4","guest_features":true}"#,
+            r#"{"vcpu_type":"EPYC-v4","guest_features":2}"#,
+            r#"{"vcpu_type":"EPYC-v3","guest_features":1}"#,
+        ] {
+            invalid["sev_snp_measurement"] = input.into();
+            assert_eq!(check(&deployment, &invalid, None), Err("shape"), "{input}");
+        }
         decision.now = "2025-01-14T23:59:59Z".parse().unwrap();
         assert!(matches!(
             catalog.check(

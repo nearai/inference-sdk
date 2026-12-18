@@ -213,6 +213,14 @@ func (g *GoldenCatalog) check(kind string, boot TDXBootMeasurements, d MeasuredD
 			return goldenError("shape")
 		}
 		hash, _ = vm["os_image_hash"].(string)
+		// dstack encodes the SNP launch inputs as JSON inside vm_config.
+		raw, _ := vm["sev_snp_measurement"].(string)
+		var inputs map[string]any
+		if json.Unmarshal([]byte(raw), &inputs) != nil {
+			inputs = nil
+		}
+		vm["vcpu_type"] = inputs["vcpu_type"]
+		vm["guest_features"] = inputs["guest_features"]
 	}
 	os := s.OS[hash]
 	if hash == "" || os.Kind != kind || !decision.active(os.goldenWindow, "os_image") {

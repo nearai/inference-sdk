@@ -93,13 +93,14 @@ function active(
     (entry.revoked_at === undefined || now < Date.parse(entry.revoked_at))
   );
 }
-function object(text: string | undefined, reason: string) {
-  if (!text) fail(reason);
-  try {
-    return v.parse(v.record(v.string(), v.unknown()), JSON.parse(text));
-  } catch {
-    fail(reason);
-  }
+const jsonObject = v.pipe(
+  v.string(),
+  v.parseJson(),
+  v.record(v.string(), v.unknown()),
+);
+function parseObject(text: unknown) {
+  const parsed = v.safeParse(jsonObject, text);
+  return parsed.success ? parsed.output : undefined;
 }
 
 function checkBootImages(text: string, check: (image: string) => void) {
@@ -223,9 +224,13 @@ export class GoldenCatalog {
         (!mrKms || !this.data.keys.accepted_mr_kms.includes(mrKms)))
     )
       fail('keys');
-    const vm = object(vmConfig, 'shape');
-    if (snp !== undefined && (kind !== 'inference' || boot !== undefined))
-      fail('shape');
+    const vm = parseObject(vmConfig) ?? fail('shape');
+    if (snp !== undefined) {
+      if (kind !== 'inference' || boot !== undefined) fail('shape');
+      const inputs = parseObject(vm.sev_snp_measurement);
+      vm.vcpu_type = inputs?.vcpu_type;
+      vm.guest_features = inputs?.guest_features;
+    }
     const hash = snp === undefined ? osImageHash : vm.os_image_hash;
     const os = typeof hash === 'string' && this.data.os_images[hash];
     if (!os || os.kind !== kind || !active(os, now)) fail('os_image');
@@ -261,7 +266,7 @@ export class GoldenCatalog {
       })
     )
       fail('shape');
-    const text = object(deployment.appCompose, 'image').docker_compose_file;
+    const text = parseObject(deployment.appCompose)?.docker_compose_file;
     if (typeof text !== 'string') fail('image');
     checkBootImages(text, (image) => this.images(image, now));
     this.images(text, now);

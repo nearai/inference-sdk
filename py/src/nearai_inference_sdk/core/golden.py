@@ -142,6 +142,12 @@ def _check(data, kind, boot_measurements, deployment, vm_config, now):
             or not re.fullmatch('[0-9a-f]{96}', snp)
         ):
             raise _error('shape')
+        try:
+            launch = json.loads(vm.get('sev_snp_measurement', '{}'))
+        except (ValueError, TypeError):
+            launch = {}
+        for field in ('vcpu_type', 'guest_features'):
+            vm[field] = launch.get(field) if isinstance(launch, dict) else None
         os_hash = vm.get('os_image_hash')
         expected = {'measurement': snp}
     elif boot_measurements is not None:
