@@ -12,6 +12,7 @@ import {
   type GoldenMeasurementsReport,
   type GoldenMeasurementsResult,
   InferenceClient,
+  VerificationError,
   verifyGoldenMeasurements,
 } from '../src';
 import {
@@ -81,14 +82,47 @@ test('browser clients verify supplied catalog bytes without requesting a GitHub 
   }
 });
 
-test('rejects an invalid signature before reading the snapshot', async () => {
-  await expect(GoldenCatalog.fromSigned(snapshot, '{}')).rejects.toMatchObject({
+test('checks the signed schema before decoding v1 fields', async () => {
+  const newer = Buffer.from('{"schema_version":2,"published_at":{}}');
+  await expect(GoldenCatalog.fromSigned(newer, '{}')).rejects.toMatchObject({
     failure: {
       code: 'policy.golden_measurements',
       details: { reason: 'signature' },
     },
   });
+  const verify = jest
+    .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
+    .mockResolvedValue(true);
+  await expect(
+    GoldenCatalog.fromSigned(newer, '{"dsseEnvelope":{}}'),
+  ).rejects.toMatchObject({
+    failure: { details: { reason: 'signature' } },
+  });
+  expect(verify).not.toHaveBeenCalled();
+  await expect(GoldenCatalog.fromSigned(newer, '{}')).rejects.toMatchObject({
+    failure: {
+      code: 'policy.golden_measurements',
+      details: {
+        reason: 'unsupported_schema_version',
+        actual: 2,
+        supported: [1],
+      },
+    },
+  });
+  for (const doc of [
+    '{}',
+    '{"schema_version":"2"}',
+    '{"schema_version":0}',
+    '{"schema_version":1}',
+  ]) {
+    await expect(
+      GoldenCatalog.fromSigned(Buffer.from(doc), '{}'),
+    ).rejects.toMatchObject({
+      failure: { details: { reason: 'snapshot' } },
+    });
+  }
 });
+
 test('matches a signed boot policy and rejects revoked images or altered registers', async () => {
   jest
     .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
@@ -361,6 +395,19 @@ test('Compose files match the signed digest in fixed and online catalogs', async
     );
     return verifyGoldenMeasurements({ ...evidence, catalog });
   };
+  // A revoked gateway takes precedence over the model's missing Compose file.
+  jest
+    .mocked(GoldenCatalog.prototype[checkGoldenBoot])
+    .mockImplementationOnce((kind) => {
+      expect(kind).toBe('cloud_api');
+      throw new VerificationError({
+        code: 'policy.golden_measurements',
+        details: { reason: 'image' },
+      });
+    });
+  await expect(fixed([])).rejects.toMatchObject({
+    failure: { details: { reason: 'image' } },
+  });
   const correctId = composeManager.runtimeMeasurements.instanceId;
   for (const id of ['', '55'.repeat(20)]) {
     composeManager.runtimeMeasurements.instanceId = id;

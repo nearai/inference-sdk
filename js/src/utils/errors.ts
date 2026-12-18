@@ -144,7 +144,7 @@ export type VerificationFailure =
     }
   | {
       code: 'policy.golden_measurements';
-      details: { reason: string };
+      details: { reason: string; actual?: number; supported?: number[] };
     }
   | {
       code: 'policy.debug_enabled';

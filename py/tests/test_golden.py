@@ -72,7 +72,7 @@ def check(
         boot,
         deployment,
         vm,
-        datetime.fromisoformat(when).astimezone(UTC),
+        golden._Decision(datetime.fromisoformat(when).astimezone(UTC)),
     )
 
 
@@ -91,7 +91,7 @@ def test_rejects_tag_only_service_beside_approved_digest():
             BOOT_MEASUREMENTS,
             deployment,
             VM,
-            datetime(2025, 2, 1, tzinfo=UTC),
+            golden._Decision(datetime(2025, 2, 1, tzinfo=UTC)),
         )
     assert exc.value.failure.details['reason'] == 'image'
 
@@ -163,11 +163,27 @@ def test_snp_ignores_top_level_launch_parameters(measurement):
     assert exc.value.failure.details['reason'] == 'shape'
 
 
-def test_invalid_signature_rejected_before_matching():
+def test_checks_the_signed_schema_before_decoding_v1_fields():
+    newer = b'{"schema_version":2,"published_at":{}}'
     with pytest.raises(VerificationError) as exc:
-        GoldenCatalog(b'{}', b'{}')
-    assert exc.value.failure.code == 'policy.golden_measurements'
+        GoldenCatalog(newer, b'{}')
     assert exc.value.failure.details['reason'] == 'signature'
+    with pytest.raises(VerificationError) as exc:
+        _parse(newer)
+    assert exc.value.failure.code == 'policy.golden_measurements'
+    assert exc.value.failure.details == {
+        'reason': 'unsupported_schema_version',
+        'actual': 2,
+        'supported': [1],
+    }
+    for doc in [
+        b'{}',
+        b'{"schema_version":"2"}',
+        b'{"schema_version":0}',
+        b'{"schema_version":1}',
+    ]:
+        with pytest.raises(VerificationError, match='snapshot'):
+            _parse(doc)
 
 
 @pytest.fixture
@@ -432,6 +448,15 @@ async def test_fixed_compose_files_are_selected_by_content(
         catalog = GoldenCatalog(document, b'{}', compose_files=files)
         return await verify_golden_measurements(gateway, models, catalog)
 
+    revoked = replace(
+        gateway.deployment,
+        app_compose=gateway.deployment.app_compose.replace('ab' * 32, 'cd' * 32),
+    )
+    with pytest.raises(VerificationError, match='image'):
+        await verify_golden_measurements(
+            replace(gateway, deployment=revoked), models, GoldenCatalog(document, b'{}')
+        )
+
     for instance in (None, '55' * 20):
         manager.runtime_measurements = replace(MEASURED, instance_id=instance)
         with pytest.raises(VerificationError) as exc:
@@ -536,16 +561,16 @@ async def test_downloaded_compose_bytes_must_match_the_digest(monkeypatch):
 
 def test_catalog_compose_comments_and_image_names():
     ref = 'library/demo@sha256:' + 'ab' * 32
-    now = datetime.fromisoformat('2025-02-01T00:00:00Z')
+    decision = golden._Decision(datetime.fromisoformat('2025-02-01T00:00:00Z'))
     cases = Path(__file__).resolve().parents[2] / 'test-fixtures/golden-compose.json'
     for case in json.loads(cases.read_bytes()):
         text = case['prefix'] + '# ' + ref
         assert (ref not in golden._strip_compose_comments(text)) == case['comment'], (
             case['name']
         )
-    golden._check_images(golden._image_refs('docker.io/' + ref), SNAPSHOT, now)
+    golden._check_images(golden._image_refs('docker.io/' + ref), SNAPSHOT, decision)
     with pytest.raises(VerificationError):
-        golden._check_images(golden._image_refs(ref), SNAPSHOT, now)
+        golden._check_images(golden._image_refs(ref), SNAPSHOT, decision)
 
 
 async def test_cached_compose_rechecks_image_policy(latest):
@@ -554,12 +579,14 @@ async def test_cached_compose_rechecks_image_policy(latest):
     catalog = GoldenCatalog(json.dumps(SNAPSHOT).encode(), b'{}', compose_files=[raw])
     verifier = create_default_golden_measurements_verifier(catalog=catalog)
     images = await verifier._load_compose(digest, {})
-    golden._check_images(images, SNAPSHOT, datetime(2025, 1, 31, tzinfo=UTC))
+    golden._check_images(
+        images, SNAPSHOT, golden._Decision(datetime(2025, 1, 31, tzinfo=UTC))
+    )
     with pytest.raises(VerificationError, match='image'):
         golden._check_images(
             await verifier._load_compose(digest, {}),
             SNAPSHOT,
-            datetime(2025, 2, 1, tzinfo=UTC),
+            golden._Decision(datetime(2025, 2, 1, tzinfo=UTC)),
         )
     latest.assert_not_awaited()
 

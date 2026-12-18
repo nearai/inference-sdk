@@ -4,7 +4,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use futures_util::{
-    future::{BoxFuture, Shared},
+    future::{BoxFuture, WeakShared},
     FutureExt,
 };
 use std::time::{Duration, Instant};
@@ -28,6 +28,7 @@ use std::{
     time::SystemTime,
 };
 
+const SCHEMA_VERSION: u32 = 1;
 const SIGNER: &str =
     "https://github.com/nearai/golden-measurements/.github/workflows/publish.yml@refs/heads/main";
 const ISSUER: &str = "https://token.actions.githubusercontent.com";
@@ -132,7 +133,6 @@ struct Signing {
 struct Snapshot {
     published_at: DateTime<Utc>,
     compose_files: HashMap<String, ComposeFile>,
-    schema_version: u32,
     environment: String,
     signing: Signing,
     keys: Keys,
@@ -191,9 +191,23 @@ impl GoldenCatalog {
         compose_files: Vec<Vec<u8>>,
         certificate_identity: &str,
     ) -> Result<Self, VerificationError> {
+        #[derive(Deserialize)]
+        struct Header {
+            schema_version: u32,
+        }
+        let Header { schema_version } =
+            serde_json::from_slice(document).map_err(|_| error("snapshot"))?;
+        if schema_version == 0 {
+            return Err(error("snapshot"));
+        }
+        if schema_version != SCHEMA_VERSION {
+            return Err(VerificationError::UnsupportedGoldenSchemaVersion {
+                actual: schema_version,
+                supported: &[SCHEMA_VERSION],
+            });
+        }
         let s: Snapshot = serde_json::from_slice(document).map_err(|_| error("snapshot"))?;
-        if s.schema_version != 1
-            || s.environment != "prod"
+        if s.environment != "prod"
             || s.signing.certificate_identity != certificate_identity
             || s.signing.oidc_issuer != ISSUER
         {
@@ -580,11 +594,12 @@ async fn fetch_catalog(
         &certificate_identity,
     )
 }
-type Flight = Shared<BoxFuture<'static, Result<GoldenCatalog, VerificationError>>>;
+type CatalogDownload = BoxFuture<'static, Result<GoldenCatalog, VerificationError>>;
 #[derive(Default)]
 struct CacheState {
     cached: Option<(Instant, GoldenCatalog)>,
-    pending: Option<Flight>,
+    // The last waiter to cancel must also drop the unfinished download.
+    pending: Option<WeakShared<CatalogDownload>>,
 }
 /// Reusable verifier with a per-instance cache for the signed catalog and Compose files.
 pub struct DefaultGoldenMeasurementsVerifier {
@@ -697,18 +712,24 @@ impl DefaultGoldenMeasurementsVerifier {
                     return Ok((g.clone(), true));
                 }
             }
-            state
-                .pending
-                .get_or_insert_with(|| {
-                    fetch_catalog(url.clone(), certificate_identity.clone())
-                        .boxed()
-                        .shared()
-                })
-                .clone()
+            if let Some(download) = state.pending.as_ref().and_then(WeakShared::upgrade) {
+                download
+            } else {
+                let download = fetch_catalog(url.clone(), certificate_identity.clone())
+                    .boxed()
+                    .shared();
+                state.pending = download.downgrade();
+                download
+            }
         };
         let result = pending.clone().await;
         let mut state = self.state.lock().await;
-        if state.pending.as_ref().is_some_and(|p| p.ptr_eq(&pending)) {
+        if state
+            .pending
+            .as_ref()
+            .and_then(WeakShared::upgrade)
+            .is_some_and(|p| p.ptr_eq(&pending))
+        {
             state.pending = None;
             if !catalog_ttl.is_zero() {
                 if let Ok(g) = &result {
@@ -899,7 +920,7 @@ impl DefaultGoldenMeasurementsVerifier {
         }
         decision.finish(SystemTime::now().into())?;
         Ok(GoldenMeasurementsResult {
-            schema_version: 1,
+            schema_version: SCHEMA_VERSION,
             digest: g.digest().to_owned(),
             published_at: g.snapshot.published_at,
             gateway,
@@ -911,6 +932,7 @@ impl DefaultGoldenMeasurementsVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::future::Shared;
 
     #[test]
     fn rejects_invalid_catalog_urls_at_construction() {
@@ -940,6 +962,40 @@ mod tests {
             let download = cache.queue_catalog(GoldenCatalog::fixture()).await;
             assert!(!cache.get(false).await.unwrap().1);
             assert!(download.peek().is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_refreshes_share_a_new_download_after_cancellation() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let cache =
+            DefaultGoldenMeasurementsVerifier::from_url(server.uri(), Duration::ZERO).unwrap();
+        let first = Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(503).set_delay(Duration::from_secs(2)))
+            .expect(2)
+            .mount_as_scoped(&server)
+            .await;
+        // Drop the only waiter once both requests are in flight.
+        tokio::select! {
+            _ = first.wait_until_satisfied() => {}
+            result = cache.get(false) => panic!("download completed early: {result:?}"),
+        }
+        drop(first);
+
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let (forced, normal) = tokio::join!(cache.get(true), cache.get(false));
+        for result in [forced, normal] {
+            assert!(matches!(
+                result,
+                Err(VerificationError::GoldenMeasurements {
+                    reason: "signature"
+                })
+            ));
         }
     }
 
@@ -974,6 +1030,38 @@ mod tests {
         }
         paths.sort();
         assert_eq!(paths, ["/a%20b/catalog", "/a%20b/catalog.sigstore.json"]);
+    }
+
+    #[test]
+    fn checks_the_signed_schema_before_decoding_v1_fields() {
+        let newer = br#"{"schema_version":2,"published_at":{}}"#;
+        assert!(matches!(
+            GoldenCatalog::from_signed(newer, "{}", vec![]),
+            Err(VerificationError::GoldenMeasurements {
+                reason: "signature"
+            })
+        ));
+        let parse = |doc: &[u8]| GoldenCatalog::from_verified(doc, vec![], SIGNER).unwrap_err();
+        let err = parse(newer);
+        assert_eq!(err.code(), "policy.golden_measurements");
+        assert!(matches!(
+            err,
+            VerificationError::UnsupportedGoldenSchemaVersion {
+                actual: 2,
+                supported: &[1]
+            }
+        ));
+        for doc in [
+            r#"{}"#,
+            r#"{"schema_version":"2"}"#,
+            r#"{"schema_version":0}"#,
+            r#"{"schema_version":1}"#,
+        ] {
+            assert!(matches!(
+                parse(doc.as_bytes()),
+                VerificationError::GoldenMeasurements { reason: "snapshot" }
+            ));
+        }
     }
 
     #[test]
@@ -1300,9 +1388,12 @@ mod tests {
     }
 
     impl DefaultGoldenMeasurementsVerifier {
-        pub(crate) async fn queue_catalog(&self, catalog: GoldenCatalog) -> Flight {
+        pub(crate) async fn queue_catalog(
+            &self,
+            catalog: GoldenCatalog,
+        ) -> Shared<CatalogDownload> {
             let download = std::future::ready(Ok(catalog)).boxed().shared();
-            self.state.lock().await.pending = Some(download.clone());
+            self.state.lock().await.pending = download.downgrade();
             download
         }
     }

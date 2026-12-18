@@ -16,6 +16,7 @@ import { VerificationError } from '../utils/errors';
 // Keep the offline root aligned with sigstore-trust-root's production bundle.
 import trustedRoot from './golden-trusted-root.json';
 
+const schemaVersion = 1;
 const signer =
   'https://github.com/nearai/golden-measurements/.github/workflows/publish.yml@refs/heads/main';
 const issuer = 'https://token.actions.githubusercontent.com';
@@ -48,7 +49,7 @@ const shape = v.union([
   v.strictObject({ ...shapeFields, measurement }),
 ]);
 const snapshot = v.object({
-  schema_version: v.literal(1),
+  schema_version: v.literal(schemaVersion),
   published_at: v.pipe(
     v.string(),
     v.check((value) => Number.isFinite(Date.parse(value))),
@@ -83,16 +84,27 @@ function fail(reason: string): never {
     details: { reason },
   });
 }
-function active(
-  entry: { valid_from: string; revoked_at?: string } | undefined,
-  now: number,
-) {
-  return (
-    entry !== undefined &&
-    Date.parse(entry.valid_from) <= now &&
-    (entry.revoked_at === undefined || now < Date.parse(entry.revoked_at))
-  );
+// Track the earliest revocation while checking the reports and downloading files.
+class GoldenDecision {
+  readonly now = Date.now();
+  private first?: { at: number; reason: string };
+
+  check(
+    entry: { valid_from: string; revoked_at?: string } | undefined,
+    reason: string,
+  ) {
+    if (!entry || !(Date.parse(entry.valid_from) <= this.now)) fail(reason);
+    if (entry.revoked_at === undefined) return;
+    const at = Date.parse(entry.revoked_at);
+    if (!(this.now < at)) fail(reason);
+    if (!this.first || at < this.first.at) this.first = { at, reason };
+  }
+
+  finish() {
+    if (this.first && Date.now() >= this.first.at) fail(this.first.reason);
+  }
 }
+
 const jsonObject = v.pipe(
   v.string(),
   v.parseJson(),
@@ -210,13 +222,15 @@ export class GoldenCatalog {
   ): Promise<GoldenCatalog> {
     const raw = Uint8Array.from(document);
     try {
+      const signature = JSON.parse(bundle);
+      if ('dsseEnvelope' in signature) fail('signature');
       const verifier = new SigstoreVerifier({ bundleVersions: ['0.3'] });
       await verifier.loadSigstoreRoot(trustedRoot);
       if (
         !(await verifier.verifyArtifact(
           certificateIdentity,
           issuer,
-          JSON.parse(bundle),
+          signature,
           raw,
         ))
       )
@@ -224,21 +238,36 @@ export class GoldenCatalog {
     } catch {
       fail('signature');
     }
+    let value: unknown;
     try {
-      const data = v.parse(
-        snapshot,
-        JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)),
-      );
-      if (data.signing.certificate_identity !== certificateIdentity)
-        fail('snapshot');
-      return new GoldenCatalog(
-        data,
-        (await sha256(raw)).toString('hex'),
-        new Map(await Promise.all(composeFiles.map(indexComposeFile))),
-      );
+      value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw));
     } catch {
       fail('snapshot');
     }
+    const header = v.safeParse(v.object({ schema_version: v.number() }), value);
+    if (!header.success) fail('snapshot');
+    const actual = header.output.schema_version;
+    if (!Number.isSafeInteger(actual) || actual < 1) fail('snapshot');
+    if (actual !== schemaVersion)
+      throw new VerificationError({
+        code: 'policy.golden_measurements',
+        details: {
+          reason: 'unsupported_schema_version',
+          actual,
+          supported: [schemaVersion],
+        },
+      });
+    const parsed = v.safeParse(snapshot, value);
+    if (
+      !parsed.success ||
+      parsed.output.signing.certificate_identity !== certificateIdentity
+    )
+      fail('snapshot');
+    return new GoldenCatalog(
+      parsed.output,
+      (await sha256(raw)).toString('hex'),
+      new Map(await Promise.all(composeFiles.map(indexComposeFile))),
+    );
   }
 
   [checkGoldenBoot](
@@ -246,8 +275,8 @@ export class GoldenCatalog {
     boot: TdxBootMeasurements | undefined,
     deployment: MeasuredDeployment,
     vmConfig?: string,
+    decision = new GoldenDecision(),
   ): void {
-    const now = Date.now();
     const {
       osImageHash,
       appId,
@@ -270,7 +299,8 @@ export class GoldenCatalog {
     }
     const hash = snp === undefined ? osImageHash : vm.os_image_hash;
     const os = typeof hash === 'string' && this.data.os_images[hash];
-    if (!os || os.kind !== kind || !active(os, now)) fail('os_image');
+    if (!os || os.kind !== kind) fail('os_image');
+    decision.check(os, 'os_image');
     const registers =
       boot &&
       [boot.mrTd, boot.rtMr0, boot.rtMr1, boot.rtMr2].map((value) =>
@@ -295,7 +325,8 @@ export class GoldenCatalog {
           ['vcpus', 'memory_bytes', 'qemu', 'gpus'].every((k) =>
             Object.hasOwn(cfg, k),
           ) &&
-          (s.valid_from === undefined || Date.parse(s.valid_from) <= now) &&
+          (s.valid_from === undefined ||
+            Date.parse(s.valid_from) <= decision.now) &&
           Object.entries(cfg).every(
             ([key, value]) => vm[aliases[key] ?? key] === value,
           )
@@ -305,12 +336,12 @@ export class GoldenCatalog {
       fail('shape');
     const text = parseObject(deployment.appCompose)?.docker_compose_file;
     if (typeof text !== 'string') fail('image');
-    this.checkImages(composeImages(text), now);
+    this.checkImages(composeImages(text), decision);
   }
 
-  private checkImages(refs: ImageRef[], now: number) {
+  private checkImages(refs: ImageRef[], decision: GoldenDecision) {
     for (const [name, digest] of refs)
-      if (!active(this.data.images[name]?.[digest], now)) fail('image');
+      decision.check(this.data.images[name]?.[digest], 'image');
   }
 
   async [matchGolden](
@@ -320,12 +351,18 @@ export class GoldenCatalog {
       entry: ComposeFile,
     ) => Promise<ManagedCompose>,
   ) {
-    const images: ImageRef[][] = [];
-    const files: { valid_from: string; revoked_at?: string }[] = [];
+    const decision = new GoldenDecision();
     const check = async (
       report: VerifiedModelAttestation | VerifiedGatewayAttestation,
       role: 'cloud_api' | 'inference',
     ) => {
+      this[checkGoldenBoot](
+        role,
+        report.bootMeasurements,
+        report.deployment,
+        report.report.vmConfig,
+        decision,
+      );
       const mrKms =
         report.deployment.runtimeMeasurements.snpLaunchMeasurement === undefined
           ? ('verified' as const)
@@ -357,7 +394,7 @@ export class GoldenCatalog {
       for (const a of manager.actions) {
         const when = actionTime(a.timestamp);
         if (a.action === 'compose_manager_started')
-          images.push(imageRefs(a.image ?? ''));
+          this.checkImages(imageRefs(a.image ?? ''), decision);
         if (a.action === 'compose_up' || a.action === 'compose_down') {
           if (!a.file) fail('invalid_evidence');
           const last = current.get(a.file);
@@ -370,16 +407,15 @@ export class GoldenCatalog {
         if (action.action !== 'compose_up') continue;
         const digest = action.file_sha256 ?? '';
         const entry = this.data.compose_files[digest];
-        if (!entry || entry.path !== path || !active(entry, Date.now()))
-          fail('compose_file');
+        if (!entry || entry.path !== path) fail('compose_file');
+        decision.check(entry, 'compose_file');
         let file = this.files.get(digest);
         if (file === undefined) {
           if (!loadCompose) fail('missing_compose_file');
           file = await loadCompose(digest, entry);
         }
-        files.push(entry);
         file.images ??= composeImages(file.text, true);
-        images.push(file.images);
+        this.checkImages(file.images, decision);
         hashes.push(digest);
       }
       if (!hashes.length) fail('compose_file');
@@ -391,27 +427,12 @@ export class GoldenCatalog {
       };
     };
     const gateway = await check(result.gateway, 'cloud_api');
-    const models = await Promise.all(
-      result.models.map((m) => check(m, 'inference')),
-    );
-    // Evaluate the entire deployment after the last download.
-    const now = Date.now();
-    for (const entry of files) if (!active(entry, now)) fail('compose_file');
-    for (const refs of images) this.checkImages(refs, now);
-    const boot = (
-      r: VerifiedModelAttestation | VerifiedGatewayAttestation,
-      role: 'cloud_api' | 'inference',
-    ) =>
-      this[checkGoldenBoot](
-        role,
-        r.bootMeasurements,
-        r.deployment,
-        r.report.vmConfig,
-      );
-    boot(result.gateway, 'cloud_api');
-    for (const model of result.models) boot(model, 'inference');
+    const models = [];
+    for (const model of result.models)
+      models.push(await check(model, 'inference'));
+    decision.finish();
     return {
-      schemaVersion: 1 as const,
+      schemaVersion: this.data.schema_version,
       digest: this.digest,
       publishedAt: this.data.published_at,
       gateway,
