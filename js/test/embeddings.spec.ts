@@ -102,11 +102,11 @@ test('embeddings encrypt the full request, decode the default encoding and verif
     ...inferenceClientOptions(gateway),
     e2eeVersion: 4,
   });
-  const params: EmbeddingCreateParams = {
+  const params = {
     model,
     input: [[1, 2]],
     dimensions: 2,
-  };
+  } satisfies EmbeddingCreateParams;
   const result = (await client.embeddings.create(params, {
     maxRetries: 1,
   })) satisfies CreateEmbeddingResponse;
@@ -152,6 +152,50 @@ test('plaintext OpenAI lists can omit id and preserve explicit base64', async ()
   expect(result.usage.total_tokens).toBe(2);
   expect(result.id).toBeUndefined();
 });
+
+test.each([
+  [
+    false,
+    new Response(null, {
+      status: 204,
+      headers: { 'content-type': 'application/json' },
+    }),
+  ],
+  [false, jsonResponse({ data: [] })],
+  [false, new Response('{"data":[{}]}')],
+  [
+    true,
+    new Response('data: [DONE]\n\n', {
+      headers: { 'content-type': 'text/event-stream' },
+    }),
+  ],
+] as const)(
+  'rejects invalid embedding response %# (e2ee=%s)',
+  async (e2ee, response) => {
+    const gateway = createTestGateway({
+      providerType: 'vllm',
+      attestationSupported: true,
+    });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).pathname !== endpointPath)
+        return gateway.fetch(request);
+      return response;
+    });
+    const client = new InferenceClient({
+      ...inferenceClientOptions(gateway),
+      e2eeVersion: 4,
+      e2ee,
+    });
+    const result = client.fetch(new URL('embeddings', baseUrl), {
+      method: 'POST',
+      body: JSON.stringify({ model, input: 'hello' }),
+    });
+    await expect(result.then((res) => res.json())).rejects.toMatchObject({
+      failure: { code: 'api.invalid_response' },
+    });
+  },
+);
 
 test('unsupported embedding modes fail before preflight', async () => {
   const fetch = jest.spyOn(globalThis, 'fetch');

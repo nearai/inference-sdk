@@ -1,12 +1,14 @@
 import hashlib
 import json
 import secrets
+from typing import assert_type
 
 import httpx
 import pytest
 
 from nearai_inference_sdk import (
     ApiError,
+    Base64EmbeddingResponse,
     CreateEmbeddingResponse,
     E2eeModelKey,
     EmbeddingCreateParams,
@@ -109,6 +111,7 @@ async def test_embeddings_v4_and_wire_receipt(monkeypatch):
         }
         result = await client.embeddings.create(**params)
         assert isinstance(result, CreateEmbeddingResponse)
+        assert_type(result.data[0].embedding, list[float])
         assert result.data[0].embedding == [1.0, -2.0]
         assert result.usage.total_tokens == 2
         assert result.id == 'emb-test'
@@ -140,10 +143,51 @@ async def test_embeddings_without_receipt_id(monkeypatch):
         result = await client.with_options(max_retries=1).embeddings.create(
             model=MODEL, input=[[1, 2]], encoding_format='base64'
         )
+        assert_type(result, Base64EmbeddingResponse)
+        assert_type(result.data[0].embedding, str)
         assert result.data[0].embedding == 'AACAPwAAAMA='
+        raw = result.model_dump_json(warnings='error')
+        assert json.loads(raw)['data'][0]['embedding'] == 'AACAPwAAAMA='
         assert result.usage.total_tokens == 2
         assert result.id is None
         assert gateway.signature_requests == 0
+
+
+@pytest.mark.parametrize(
+    ('encrypted', 'response'),
+    [
+        (False, httpx.Response(204)),
+        (False, httpx.Response(200, json={'data': []})),
+        (False, httpx.Response(200, text='{"data":[{}]}')),
+        (
+            True,
+            httpx.Response(
+                200,
+                text='data: [DONE]\n\n',
+                headers={'content-type': 'text/event-stream'},
+            ),
+        ),
+    ],
+)
+async def test_embeddings_reject_invalid_responses(monkeypatch, encrypted, response):
+    class InvalidGateway(Gateway):
+        async def handle(self, request):
+            if request.url.path == PATH:
+                return response
+            return await super().handle(request)
+
+    gateway = InvalidGateway()
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=encrypted, e2ee_version=4) as client:
+        with pytest.raises(ApiError) as invalid:
+            await client.send(
+                httpx.Request(
+                    'POST',
+                    BASE_URL + 'embeddings',
+                    json={'model': MODEL, 'input': 'hello'},
+                )
+            )
+        assert invalid.value.failure.code == 'api.invalid_response'
 
 
 @pytest.mark.parametrize(

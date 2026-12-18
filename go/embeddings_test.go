@@ -14,6 +14,7 @@ import (
 
 func TestEmbeddings(t *testing.T) {
 	const path = "/v1/embeddings"
+	var restored CreateEmbeddingResponse
 	for _, encrypted := range []bool{true, false} {
 		cloud := newFakeCloud(t)
 		cloud.tee = true
@@ -82,6 +83,12 @@ func TestEmbeddings(t *testing.T) {
 		if len(result.Data) != 1 || len(result.Data[0].Embedding) != 2 || result.Data[0].Embedding[0] != 1 || result.Data[0].Embedding[1] != -2 || result.Usage.TotalTokens != 2 {
 			t.Fatal("incorrect embedding")
 		}
+		if err := json.Unmarshal([]byte(result.RawJSON()), &restored); err != nil {
+			t.Fatal(err)
+		}
+		if restored.ID != result.ID || restored.RawJSON() != result.RawJSON() || restored.Data[0].Embedding[1] != -2 {
+			t.Fatalf("unexpected restored embedding: %+v", restored)
+		}
 		if encrypted {
 			if result.ID != "emb-test" {
 				t.Fatalf("id = %q", result.ID)
@@ -93,6 +100,39 @@ func TestEmbeddings(t *testing.T) {
 		} else if result.ID != "" || cloud.signatureCalls.Load() != 0 {
 			t.Error("unexpected receipt for an embedding without an ID")
 		}
+	}
+}
+
+func TestEmbeddingsRejectInvalidResponses(t *testing.T) {
+	for _, tc := range []struct {
+		status          int
+		mediaType, body string
+		encrypted       bool
+	}{
+		{204, "application/json", "", false},
+		{200, "application/json", `{"data":[]}`, false},
+		{200, "text/plain", `{"data":[{}]}`, false},
+		{200, "text/event-stream", "data: [DONE]\n\n", true},
+	} {
+		cloud := newFakeCloud(t)
+		cloud.tee = true
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/embeddings" {
+				cloud.ServeHTTP(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", tc.mediaType)
+			w.WriteHeader(tc.status)
+			io.WriteString(w, tc.body)
+		})
+		c, _ := fakeClient(t, handler, func(o *InferenceOptions) {
+			o.E2EE, o.E2EEVersion = tc.encrypted, E2EEVersion4
+		})
+		_, err := c.Embeddings.New(t.Context(), EmbeddingNewParams{
+			Model: "canonical/model",
+			Input: openai.EmbeddingNewParamsInputUnion{OfString: openai.String("hello")},
+		})
+		requireCode(t, err, "api.invalid_response")
 	}
 }
 

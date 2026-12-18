@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, Protocol, Required, TypedDict, Unpack, overload
 
 import anthropic as ant
+import httpx
 import openai.types.chat
 import openai.types.responses
+from openai.types.create_embedding_response import Usage as EmbeddingUsage
 
 from .chat import CompletionSignature
 from .verification import (
@@ -38,6 +40,56 @@ MessagesStream = ant.AsyncStream[RawMessageStreamEvent]
 
 class CreateEmbeddingResponse(openai.types.CreateEmbeddingResponse):
     id: str | None = None
+
+
+class Base64Embedding(openai.BaseModel):
+    embedding: str
+    index: int
+    object: Literal['embedding']
+
+
+class Base64EmbeddingResponse(openai.BaseModel):
+    data: list[Base64Embedding]
+    model: str
+    object: Literal['list']
+    usage: EmbeddingUsage
+    id: str | None = None
+
+
+class _EmbeddingOptions(TypedDict, total=False):
+    model: Required[str]
+    input: Required[str | Sequence[str] | Iterable[int] | Iterable[Iterable[int]]]
+    dimensions: int | openai.Omit
+    user: str | openai.Omit
+    extra_headers: Mapping[str, str | openai.Omit] | None
+    extra_query: Mapping[str, object] | None
+    extra_body: object
+    timeout: float | httpx.Timeout | None | openai.NotGiven
+
+
+class EmbeddingCreate[**P](Protocol):
+    """Specialize known encodings and keep OpenAI's signature for dynamic calls."""
+
+    @overload
+    async def __call__(
+        self,
+        *,
+        encoding_format: Literal['base64'],
+        **options: Unpack[_EmbeddingOptions],
+    ) -> Base64EmbeddingResponse: ...
+
+    @overload
+    async def __call__(
+        self,
+        *,
+        encoding_format: Literal['float'] | openai.Omit = ...,
+        **options: Unpack[_EmbeddingOptions],
+    ) -> CreateEmbeddingResponse: ...
+
+    @overload
+    async def __call__(
+        self, *args: P.args, **kwargs: P.kwargs
+    ) -> CreateEmbeddingResponse | Base64EmbeddingResponse: ...
 
 
 type DeploymentPolicy = Callable[[str, MeasuredDeployment], Awaitable[None] | None]

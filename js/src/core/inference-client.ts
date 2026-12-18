@@ -68,6 +68,7 @@ import {
 } from './cloud-api';
 import {
   decodeChatRequest,
+  isJsonContentType,
   isServerSentEventResponse,
   prepareDecodedRequest,
   removeE2eeHeaders,
@@ -430,13 +431,6 @@ export abstract class VerifiedInferenceClientBase<
         },
         generation,
       );
-    if (
-      completion.protocol === 'embeddings' &&
-      isServerSentEventResponse(completion.response)
-    ) {
-      await completion.response.body?.cancel();
-      throw invalidEmbeddingResponse();
-    }
     const decryptJson = completion.decryptJsonResponse;
     if (!decryptJson) {
       return captureCompletionResponse(
@@ -640,6 +634,15 @@ export abstract class VerifiedInferenceClientBase<
       }
     }
 
+    if (
+      parsed.protocol === 'embeddings' &&
+      response.ok &&
+      (!response.body ||
+        !isJsonContentType(response.headers.get('content-type')))
+    ) {
+      await response.body?.cancel();
+      throw invalidEmbeddingResponse();
+    }
     let wire: Uint8Array[] | undefined;
     if (decryptResponse && response.ok && isServerSentEventResponse(response)) {
       const chunks: Uint8Array[] = [];
@@ -1674,7 +1677,7 @@ function invalidEmbeddingResponse(): ApiError {
     code: 'api.invalid_response',
     details: {
       path: 'embeddings',
-      expected: 'a JSON embedding list with an optional non-empty ID',
+      expected: 'a non-empty JSON embedding list with an optional non-empty ID',
       actual: 'invalid response',
     },
   });
@@ -1688,7 +1691,7 @@ function receiptId(
   // OpenAI embedding lists can omit the receipt ID.
   const parsed = v.safeParse(
     v.object({
-      data: v.custom<unknown[]>(Array.isArray),
+      data: v.pipe(v.custom<unknown[]>(Array.isArray), v.minLength(1)),
       id: v.optional(v.pipe(v.string(), v.minLength(1))),
     }),
     value,

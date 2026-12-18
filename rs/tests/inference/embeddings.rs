@@ -2,6 +2,42 @@ use super::fixture::{setup, Fixture};
 use nearai_inference_sdk::*;
 use serde_json::json;
 use std::sync::atomic::Ordering;
+use wiremock::{matchers::path, Mock, ResponseTemplate};
+
+#[tokio::test]
+async fn embeddings_reject_invalid_responses() {
+    for (encrypted, response) in [
+        (false, ResponseTemplate::new(204)),
+        (
+            false,
+            ResponseTemplate::new(200).set_body_json(json!({"data":[]})),
+        ),
+        (
+            false,
+            ResponseTemplate::new(200).set_body_string(r#"{"data":[{}]}"#),
+        ),
+        (
+            true,
+            ResponseTemplate::new(200).set_body_raw("data: [DONE]\n\n", "text/event-stream"),
+        ),
+    ] {
+        let (server, _, mut options) = setup(Fixture::default()).await;
+        options.e2ee = encrypted;
+        options.e2ee_version = E2eeVersion::V4;
+        Mock::given(path("/v1/embeddings"))
+            .respond_with(response)
+            .with_priority(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = InferenceClient::with_options(options).unwrap();
+        let err = client
+            .create_embedding(json!({"model":"vendor/model","input":"hello"}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "api.invalid_response");
+    }
+}
 
 #[tokio::test]
 async fn embeddings_support_plain_lists_and_v4_model_receipts() {

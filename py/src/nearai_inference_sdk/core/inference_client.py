@@ -34,8 +34,10 @@ from ..types.cloud_api import (
 from ..types.e2ee import E2eeModelKey, E2eeVersion
 from ..types.inference_client import (
     AttestationVerificationResult,
+    Base64EmbeddingResponse,
     CreateEmbeddingResponse,
     DeploymentPolicy,
+    EmbeddingCreate,
     GatewayVerificationOptions,
     ModelVerificationOptions,
     VerifiedCompletionResult,
@@ -74,6 +76,7 @@ from .cloud_api import (
 )
 from .e2ee_request import (
     decode_chat_request,
+    is_json_response,
     is_server_sent_event_response,
     prepare_decoded_request,
     remove_e2ee_headers,
@@ -99,13 +102,17 @@ class _Chat[Create]:
 
 def _embedding_resource[**P](
     create: Callable[P, Awaitable[Any]],
-) -> _CreateResource[Callable[P, Awaitable[CreateEmbeddingResponse]]]:
+) -> _CreateResource[EmbeddingCreate[P]]:
     @wraps(create)
-    async def embed(*args: P.args, **kwargs: P.kwargs) -> CreateEmbeddingResponse:
+    async def embed(
+        *args: P.args, **kwargs: P.kwargs
+    ) -> CreateEmbeddingResponse | Base64EmbeddingResponse:
         response = await create(*args, **kwargs)
+        if kwargs.get('encoding_format') == 'base64':
+            return response.parse(to=Base64EmbeddingResponse)
         return response.parse(to=CreateEmbeddingResponse)
 
-    return _CreateResource(embed)
+    return _CreateResource(cast(EmbeddingCreate[P], embed))
 
 
 class _ChatCalls:
@@ -525,7 +532,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             )
 
         if embeddings:
-            if is_server_sent_event_response(response):
+            if not is_json_response(response):
                 await response.aclose()
                 raise _invalid_embedding_response()
             if prepared is not None:
@@ -540,9 +547,8 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                 )
             try:
                 result = visible.json()
-                if not isinstance(result, dict) or not isinstance(
-                    result.get('data'), list
-                ):
+                data = result.get('data') if isinstance(result, dict) else None
+                if not isinstance(data, list) or not data:
                     raise _invalid_embedding_response()
                 # OpenAI embedding lists can omit the receipt ID.
                 if 'id' in result:
@@ -1366,7 +1372,7 @@ def _invalid_embedding_response() -> ApiError:
         'api.invalid_response',
         {
             'path': 'embeddings',
-            'expected': 'a JSON embedding list with an optional non-empty ID',
+            'expected': 'a non-empty JSON embedding list with an optional non-empty ID',
             'actual': 'invalid response',
         },
     )

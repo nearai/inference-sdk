@@ -101,6 +101,7 @@ from .types.e2ee import (
 )
 from .types.inference_client import (
     AttestationVerificationResult,
+    Base64EmbeddingResponse,
     ChatCompletion,
     ChatCompletionChunk,
     ChatCompletionsCreateParams,
@@ -191,6 +192,7 @@ __all__ = [
     'AttestationPolicy',
     'AttestationVerificationResult',
     'AttestationVerifiers',
+    'Base64EmbeddingResponse',
     'ChatCompletion',
     'ChatCompletionChunk',
     'ChatCompletionsCreateParams',

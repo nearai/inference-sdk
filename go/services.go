@@ -27,6 +27,25 @@ type CreateEmbeddingResponse struct {
 	ID string `json:"id,omitempty"`
 }
 
+func (r *CreateEmbeddingResponse) UnmarshalJSON(data []byte) error {
+	var result openai.CreateEmbeddingResponse
+	if err := json.Unmarshal(data, &result); err != nil {
+		return err
+	}
+	return r.setResult(&result)
+}
+
+func (r *CreateEmbeddingResponse) setResult(result *openai.CreateEmbeddingResponse) error {
+	var id string
+	if field, ok := result.JSON.ExtraFields["id"]; ok {
+		if err := json.Unmarshal([]byte(field.Raw()), &id); err != nil {
+			return err
+		}
+	}
+	*r = CreateEmbeddingResponse{CreateEmbeddingResponse: result, ID: id}
+	return nil
+}
+
 type EmbeddingsService struct {
 	api     openai.EmbeddingService
 	options func(context.Context, []option.RequestOption) []option.RequestOption
@@ -40,13 +59,11 @@ func (s EmbeddingsService) New(ctx context.Context, params EmbeddingNewParams, o
 	if result == nil {
 		return nil, failure("api.invalid_response", nil)
 	}
-	response := &CreateEmbeddingResponse{CreateEmbeddingResponse: result}
-	if field, ok := result.JSON.ExtraFields["id"]; ok {
-		if err := json.Unmarshal([]byte(field.Raw()), &response.ID); err != nil {
-			return nil, err
-		}
+	var response CreateEmbeddingResponse
+	if err := response.setResult(result); err != nil {
+		return nil, err
 	}
-	return response, nil
+	return &response, nil
 }
 
 type ResponsesNewParams = responses.ResponseNewParams

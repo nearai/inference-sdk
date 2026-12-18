@@ -641,6 +641,10 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 	}
 	mediaType := mediaTypeEssence(response.Header.Get("Content-Type"))
 	streaming := mediaType == "text/event-stream"
+	if embeddings && mediaType != "application/json" {
+		source.Close()
+		return nil, failure("api.invalid_response", nil)
+	}
 	if prepared != nil && prepared.version == E2EEVersion4 {
 		if prepared.v4OuterStream && !streaming {
 			source.Close()
@@ -650,10 +654,6 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 			source.Close()
 			return nil, failure("e2ee.decryption_failed", nil)
 		}
-	}
-	if embeddings && streaming {
-		source.Close()
-		return nil, failure("api.invalid_response", nil)
 	}
 	if !streaming {
 		defer source.Close()
@@ -673,7 +673,7 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 			return nil, e
 		}
 		if embeddings {
-			if _, ok := obj["data"].([]any); !ok {
+			if data, ok := obj["data"].([]any); !ok || len(data) == 0 {
 				return nil, failure("api.invalid_response", nil)
 			}
 		}

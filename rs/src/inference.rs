@@ -406,7 +406,7 @@ impl ResponseCapture {
         }
         let wire = bytes::Bytes::from(wire);
         if self.embeddings {
-            if !value["data"].is_array() {
+            if value["data"].as_array().is_none_or(Vec::is_empty) {
                 return Err(invalid_response().into());
             }
             if value.get("id").is_none() {
@@ -1190,7 +1190,7 @@ impl InferenceClient {
             generation,
         };
         if response.status.is_success() {
-            if embeddings && response.has_media_type("text/event-stream") {
+            if embeddings && !response.has_media_type("application/json") {
                 return Err(invalid_response().into());
             }
             if let Some(v4_ctx) = capture.enc_ctx.as_ref().and_then(|c| c.v4.as_ref()) {
