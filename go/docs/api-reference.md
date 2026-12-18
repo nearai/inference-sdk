@@ -166,7 +166,9 @@ and signed bytes yourself. Use the same signing algorithm for evidence and signa
 
 The last argument to `VerifyGoldenMeasurements` selects the verifier. Pass `nil` for
 the latest signed catalog or a `*nearai.GoldenMeasurementsCatalog` from
-`nearai.NewGoldenMeasurementsCatalog(document, bundle, files)` for offline verification.
+`nearai.NewGoldenMeasurementsCatalogFromSigned(catalogJSON, signatureBundle, composeFiles)`
+for offline verification. Supply the original bytes of the catalog, Sigstore bundle
+and required Compose files.
 To reuse the cache, create a verifier once with `nearai.CreateDefaultGoldenMeasurementsVerifier()`.
 Its optional `nearai.GoldenMeasurementsOptions` accepts `URL`, `CertificateIdentity`
 and `CatalogTTL` for online checks, or `Catalog` for offline checks.

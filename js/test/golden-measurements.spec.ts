@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { SigstoreVerifier } from '@freedomofpress/sigstore-browser';
 import composeCases from '../../test-fixtures/golden-compose.json';
 import composeRepos from '../../test-fixtures/golden-compose-repos.json';
+import managedPullCases from '../../test-fixtures/golden-managed-pull.json';
 import refreshSteps from '../../test-fixtures/golden-refresh.json';
 import snpVm from '../../test-fixtures/golden-snp-vm.json';
 import {
@@ -26,7 +27,7 @@ import {
   DefaultGoldenMeasurementsVerifier,
   indexComposeFile,
   stripComposeComments,
-} from '../src/core/golden';
+} from '../src/core/golden-measurements';
 import { createModelAttestation } from './fixtures';
 import {
   createSignatureFetch,
@@ -80,13 +81,16 @@ function goldenFailure(reason: string) {
   };
 }
 
-function fixtureCatalog(files: Uint8Array[] = [], document = snapshot) {
+function fixtureCatalog(
+  composeFiles: Uint8Array[] = [],
+  catalogJson = snapshot,
+) {
   mockSignature();
-  return GoldenMeasurementsCatalog.fromSigned(document, '{}', files);
+  return GoldenMeasurementsCatalog.fromSigned(catalogJson, '{}', composeFiles);
 }
 
 function onlineVerifier(
-  document = snapshot,
+  catalogJson = snapshot,
   download?: (url: string) => Response,
 ) {
   const signature = mockSignature();
@@ -94,7 +98,7 @@ function onlineVerifier(
     .spyOn(globalThis, 'fetch')
     .mockImplementation(async (input) => {
       if (input === customCatalog)
-        return new Response(new Uint8Array(document));
+        return new Response(new Uint8Array(catalogJson));
       if (input === `${customCatalog}.sigstore.json`) return new Response('{}');
       if (download) return download(String(input));
       throw new Error('unexpected HTTP');
@@ -194,14 +198,14 @@ describe('Golden Measurements catalog', () => {
         },
       },
     });
-    for (const doc of [
+    for (const catalogJson of [
       '{}',
       '{"schema_version":"2"}',
       '{"schema_version":0}',
       '{"schema_version":1}',
     ]) {
       await expect(
-        GoldenMeasurementsCatalog.fromSigned(Buffer.from(doc), '{}'),
+        GoldenMeasurementsCatalog.fromSigned(Buffer.from(catalogJson), '{}'),
       ).rejects.toMatchObject(goldenFailure('snapshot'));
     }
   });
@@ -248,14 +252,14 @@ describe('Golden Measurements catalog', () => {
     const data = JSON.parse(snapshot.toString());
     const { oidc_issuer: issuer } = data.signing;
     data.signing.certificate_identity = identity;
-    const document = Buffer.from(JSON.stringify(data));
+    const catalogJson = Buffer.from(JSON.stringify(data));
     const verify = mockSignature();
     jest
       .spyOn(globalThis, 'fetch')
       .mockImplementation(
         async (input) =>
           new Response(
-            input === customCatalog ? new Uint8Array(document) : '{}',
+            input === customCatalog ? new Uint8Array(catalogJson) : '{}',
           ),
       );
     const cache = new DefaultGoldenMeasurementsVerifier({
@@ -274,7 +278,7 @@ describe('Golden Measurements catalog', () => {
     }
     expect(verify).toHaveBeenCalledTimes(2);
     const fixed = await GoldenMeasurementsCatalog.fromSigned(
-      document,
+      catalogJson,
       '{}',
       [],
       identity,
@@ -289,7 +293,7 @@ describe('Golden Measurements catalog', () => {
       ).toThrow(TypeError);
     }
     await expect(
-      GoldenMeasurementsCatalog.fromSigned(document, '{}'),
+      GoldenMeasurementsCatalog.fromSigned(catalogJson, '{}'),
     ).rejects.toMatchObject(goldenFailure('snapshot'));
   });
 
@@ -606,8 +610,7 @@ describe('Golden Measurements Compose Manager', () => {
     );
   });
 
-  test('rechecks image revocation when reusing a parsed fixed file', async () => {
-    const file = Buffer.from(`image: demo@sha256:${'cd'.repeat(32)}`);
+  async function prepareManagedCheck(file: Uint8Array) {
     const action = composeUp(firstUp.file, file);
     const data = JSON.parse(snapshot.toString());
     data.compose_files[action.file_sha256] =
@@ -617,7 +620,25 @@ describe('Golden Measurements Compose Manager', () => {
       Buffer.from(JSON.stringify(data)),
     );
     const evidence = managedEvidence({ actions: [action, secondUp] });
-    const recheck = () => verifyGoldenMeasurements({ ...evidence, catalog });
+    return () => verifyGoldenMeasurements({ ...evidence, catalog });
+  }
+
+  test.each(managedPullCases)(
+    'managed image policy: $name',
+    async ({ compose, accepted }) => {
+      const check = await prepareManagedCheck(Buffer.from(compose));
+      if (accepted) {
+        const summary = await check();
+        expect(summary.models[0].composeManager).toBe('verified');
+      } else {
+        await expect(check()).rejects.toMatchObject(goldenFailure('image'));
+      }
+    },
+  );
+
+  test('rechecks image revocation when reusing a parsed fixed file', async () => {
+    const file = Buffer.from(`image: demo@sha256:${'cd'.repeat(32)}`);
+    const recheck = await prepareManagedCheck(file);
     const at = Date.parse('2025-02-01T00:00:00Z');
     jest.mocked(Date.now).mockReturnValue(at - 1);
     await expect(recheck()).resolves.toBeDefined();

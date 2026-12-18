@@ -14,10 +14,10 @@ import type {
 import { sha256 } from '../utils/common';
 import { VerificationError } from '../utils/errors';
 // Keep the offline root aligned with sigstore-trust-root's production bundle.
-import trustedRoot from './golden-trusted-root.json';
+import sigstoreTrustedRoot from './sigstore-trusted-root.json';
 
 const schemaVersion = 1;
-const signer =
+const productionCertificateIdentity =
   'https://github.com/nearai/golden-measurements/.github/workflows/publish.yml@refs/heads/main';
 const issuer = 'https://token.actions.githubusercontent.com';
 const aliases: Record<string, string> = {
@@ -149,14 +149,16 @@ function composeImages(text: string, managed = false): ImageRef[] {
     fail('image');
   }
   for (const service of Object.values(compose?.services ?? { main: compose })) {
-    const { image, build } = (service ?? {}) as {
+    const { image, build, pull_policy } = (service ?? {}) as {
       image?: unknown;
       build?: unknown;
+      pull_policy?: unknown;
     };
     if (image === undefined) continue;
     if (
       managed &&
       build != null &&
+      pull_policy === 'build' &&
       typeof image === 'string' &&
       !image.includes('@')
     )
@@ -211,27 +213,27 @@ export class GoldenMeasurementsCatalog {
   private constructor(
     private data: v.InferOutput<typeof snapshot>,
     readonly digest: string,
-    private files: Map<string, ManagedCompose>,
+    private composeFiles: Map<string, ManagedCompose>,
   ) {}
 
   static async fromSigned(
-    document: Uint8Array,
-    bundle: string,
+    catalogJson: Uint8Array,
+    signatureBundle: string,
     composeFiles: Uint8Array[] = [],
-    certificateIdentity = signer,
+    certificateIdentity = productionCertificateIdentity,
   ): Promise<GoldenMeasurementsCatalog> {
-    const raw = Uint8Array.from(document);
+    const catalogBytes = Uint8Array.from(catalogJson);
     try {
-      const signature = JSON.parse(bundle);
+      const signature = JSON.parse(signatureBundle);
       if ('dsseEnvelope' in signature) fail('signature');
       const verifier = new SigstoreVerifier({ bundleVersions: ['0.3'] });
-      await verifier.loadSigstoreRoot(trustedRoot);
+      await verifier.loadSigstoreRoot(sigstoreTrustedRoot);
       if (
         !(await verifier.verifyArtifact(
           certificateIdentity,
           issuer,
           signature,
-          raw,
+          catalogBytes,
         ))
       )
         fail('signature');
@@ -240,7 +242,9 @@ export class GoldenMeasurementsCatalog {
     }
     let value: unknown;
     try {
-      value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw));
+      value = JSON.parse(
+        new TextDecoder('utf-8', { fatal: true }).decode(catalogBytes),
+      );
     } catch {
       fail('snapshot');
     }
@@ -265,7 +269,7 @@ export class GoldenMeasurementsCatalog {
       fail('snapshot');
     return new GoldenMeasurementsCatalog(
       parsed.output,
-      (await sha256(raw)).toString('hex'),
+      (await sha256(catalogBytes)).toString('hex'),
       new Map(await Promise.all(composeFiles.map(indexComposeFile))),
     );
   }
@@ -409,7 +413,7 @@ export class GoldenMeasurementsCatalog {
         const entry = this.data.compose_files[digest];
         if (!entry || entry.path !== path) fail('compose_file');
         decision.check(entry, 'compose_file');
-        let file = this.files.get(digest);
+        let file = this.composeFiles.get(digest);
         if (file === undefined) {
           if (!loadCompose) fail('missing_compose_file');
           file = await loadCompose(digest, entry);
@@ -565,25 +569,25 @@ export class DefaultGoldenMeasurementsVerifier {
     this.certificateIdentity = certificateIdentity;
   }
   private async load(source: URL) {
-    const documentUrl = new URL(source);
-    if (documentUrl.href === productionCatalogUrl) {
+    const catalogUrl = new URL(source);
+    if (catalogUrl.href === productionCatalogUrl) {
       if (typeof window !== 'undefined' || typeof self !== 'undefined')
         fail('browser_requires_fixed_catalog');
       const tag = await latestProductionTag();
-      documentUrl.pathname = documentUrl.pathname.replace(
+      catalogUrl.pathname = catalogUrl.pathname.replace(
         '/latest/download/',
         `/download/${tag}/`,
       );
     }
-    const bundleUrl = new URL(documentUrl);
+    const bundleUrl = new URL(catalogUrl);
     bundleUrl.pathname += '.sigstore.json';
-    const [doc, bundle] = await Promise.all([
-      download(documentUrl.href),
+    const [catalogJson, signatureBundle] = await Promise.all([
+      download(catalogUrl.href),
       download(bundleUrl.href),
     ]);
     return GoldenMeasurementsCatalog.fromSigned(
-      doc,
-      new TextDecoder().decode(bundle),
+      catalogJson,
+      new TextDecoder().decode(signatureBundle),
       [],
       this.certificateIdentity,
     );

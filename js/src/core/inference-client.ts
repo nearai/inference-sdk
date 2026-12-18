@@ -72,7 +72,10 @@ import {
   removeE2eeHeaders,
   removeTransformedBodyHeaders,
 } from './e2ee-request';
-import { type GoldenMeasurementsVerifier, runGoldenPreflight } from './golden';
+import {
+  type GoldenMeasurementsVerifier,
+  runGoldenPreflight,
+} from './golden-measurements';
 import { verifyOhttpKeyConfig } from './ohttp-attestation';
 import { createOhttpFetch } from './ohttp-fetch';
 import {

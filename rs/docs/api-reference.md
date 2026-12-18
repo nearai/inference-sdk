@@ -156,10 +156,13 @@ For `verify_gateway_attestation` and `verify_model_attestation`, pass `None` for
 the default policy or `Some(policy.as_ref())` for a policy held in an `Arc`.
 
 The third argument to `verify_golden_measurements` accepts a `GoldenMeasurementsVerifier`.
-Use `Some(&catalog)` with a `GoldenMeasurementsCatalog` built by `GoldenMeasurementsCatalog::from_signed` to
-check offline, or pass `Some(Arc::new(catalog))` to the client for the same fixed
-catalog. Missing Compose files fail verification. For a reusable verifier,
-use `DefaultGoldenMeasurementsVerifier::from_catalog(catalog)`, `from_url(url, catalog_ttl)?`,
+For offline checks, call
+`GoldenMeasurementsCatalog::from_signed(&catalog_json, &signature_bundle, compose_files)?`
+with the original catalog bytes, the Sigstore bundle as JSON text and the original
+Compose file bytes. Pass `Some(&catalog)` to the function or
+`Some(Arc::new(catalog))` to the client. Missing Compose files fail verification.
+
+For a reusable verifier, use `DefaultGoldenMeasurementsVerifier::from_catalog(catalog)`, `from_url(url, catalog_ttl)?`,
 or `from_url_with_identity(url, catalog_ttl, certificate_identity)?`. Pass `Some(&verifier)`
 to the function or `Some(Arc::new(verifier))` to the client. The `catalog_ttl` applies
 only to the signed catalog. The built-in verifier checks validity and revocation

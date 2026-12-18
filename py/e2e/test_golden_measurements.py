@@ -3,7 +3,7 @@ import re
 
 import pytest
 
-from e2e.helpers import CASES, required_env, selected_models
+from e2e.helpers import CASES, required_env
 from nearai_inference_sdk import (
     InferenceClient,
     create_default_golden_measurements_verifier,
@@ -15,7 +15,7 @@ async def test_golden_measurements() -> None:
     base_url = required_env('NEARAI_BASE_URL').rstrip('/')
     if base_url != CASES['golden_base_url']:
         pytest.skip('The default Golden Measurements catalog covers production')
-    model = selected_models('chat', 'near')[0]
+    model = CASES['golden_model']
     async with (
         asyncio.timeout(180),
         InferenceClient(

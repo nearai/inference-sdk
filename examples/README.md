@@ -13,9 +13,17 @@ The JavaScript example also verifies `deepseek-ai/DeepSeek-V4.1-Flash-1214`
 with the default AMD verifier. Set `NEARAI_MODEL` to run a single model.
 No API key is needed.
 
+The Golden Measurements and Gateway bare Chat examples use `deepseek-ai/DeepSeek-V4.1-Flash-1017`.
 The Golden Measurements example calls `InferenceClient.verify` to check the Gateway
-and model against the latest signed catalog. It prints the verification result
-without sending a prompt or using an API key.
+and model against the latest signed catalog without an API key. To send one Chat
+request with the same client, set `NEARAI_API_KEY` and append `--chat` to the
+command below (`-- --chat` for Cargo). The client checks Golden Measurements
+before sending the prompt even if you omit the explicit `verify` call. A mismatch
+stops the request.
+
+For offline verification, pass the original catalog JSON bytes to the
+[offline constructor](../GOLDEN_MEASUREMENTS.md#choose-a-catalog-source).
+Reserializing the JSON can change the signed bytes.
 
 For Gateway inference examples, use your NEAR AI Cloud API key. For Direct examples,
 use an API key accepted by the model endpoint.

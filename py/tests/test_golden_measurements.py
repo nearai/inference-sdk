@@ -25,8 +25,14 @@ from nearai_inference_sdk import (
     create_default_golden_measurements_verifier,
     verify_golden_measurements,
 )
-from nearai_inference_sdk.core import golden, inference_client
-from nearai_inference_sdk.core.golden import _check, _compose, _compose_url, _parse
+from nearai_inference_sdk.core import golden_measurements as golden
+from nearai_inference_sdk.core import inference_client
+from nearai_inference_sdk.core.golden_measurements import (
+    _check,
+    _compose,
+    _compose_url,
+    _parse,
+)
 
 from .support.attestation import (
     BOOT_MEASUREMENTS,
@@ -162,7 +168,9 @@ def make_catalog(monkeypatch):
     monkeypatch.setattr(golden.Bundle, 'from_json', Mock())
 
     def make(files=None, *, document=DOCUMENT):
-        return GoldenMeasurementsCatalog(document, b'{}', compose_files=files)
+        return GoldenMeasurementsCatalog.from_signed(
+            catalog_json=document, signature_bundle=b'{}', compose_files=files
+        )
 
     return make
 
@@ -234,7 +242,7 @@ def install_gateway(monkeypatch, *, kind='provider_tee', digest='ab'):
 
 def test_rejects_invalid_signatures_before_reading_the_schema_version():
     with pytest.raises(VerificationError) as exc:
-        GoldenMeasurementsCatalog(b'{"schema_version":2}', b'{}')
+        GoldenMeasurementsCatalog.from_signed(b'{"schema_version":2}', b'{}')
     assert exc.value.failure.details['reason'] == 'signature'
 
 
@@ -301,7 +309,9 @@ async def test_custom_catalog_url_uses_same_query_and_verification_on_refresh(
     base = 'http://127.0.0.1:8080/a%2Fb/catalog.json'
     query = '?channel=one%2Btwo&revision=42'
     identity = 'https://example.org/publish'
-    document = DOCUMENT.replace(golden._SIGNER.encode(), identity.encode())
+    document = DOCUMENT.replace(
+        golden._PRODUCTION_CERTIFICATE_IDENTITY.encode(), identity.encode()
+    )
     requests = []
 
     async def send(_transport, request):
@@ -344,8 +354,12 @@ async def test_custom_catalog_url_uses_same_query_and_verification_on_refresh(
 
 def test_fixed_catalog_requires_the_configured_signing_identity(make_catalog):
     identity = 'https://example.org/publish'
-    document = DOCUMENT.replace(golden._SIGNER.encode(), identity.encode())
-    fixed = GoldenMeasurementsCatalog(document, b'{}', certificate_identity=identity)
+    document = DOCUMENT.replace(
+        golden._PRODUCTION_CERTIFICATE_IDENTITY.encode(), identity.encode()
+    )
+    fixed = GoldenMeasurementsCatalog.from_signed(
+        document, b'{}', certificate_identity=identity
+    )
     assert fixed.digest == hashlib.sha256(document).hexdigest()
     with pytest.raises(VerificationError) as exc:
         make_catalog(document=document)
@@ -505,6 +519,25 @@ async def test_managed_compose_rejects_tag_only_service(
     assert err.value.failure.details['reason'] == 'image'
 
 
+@pytest.mark.parametrize(
+    'case',
+    json.loads((SHARED_FIXTURES / 'golden-managed-pull.json').read_bytes()),
+    ids=lambda case: case['name'],
+)
+def test_managed_compose_image_policy(case):
+    def verify():
+        images = golden._compose_images(case['compose'], managed=True)
+        decision = golden._Decision(datetime.fromisoformat('2025-02-01T00:00:00Z'))
+        golden._check_images(images, SNAPSHOT, decision)
+
+    if case['accepted']:
+        verify()
+    else:
+        with pytest.raises(VerificationError) as err:
+            verify()
+        assert err.value.failure.details['reason'] == 'image'
+
+
 async def test_revoked_gateway_image_precedes_missing_model_file(
     verified_attestations, offline_catalog
 ):
@@ -633,7 +666,9 @@ async def test_standalone_online_and_fixed_reports_agree(
     gateway, model = verified_attestations
     result = await verify_golden_measurements(gateway, [model])
     latest.assert_awaited_once_with(
-        golden._RELEASE, golden._RELEASE + '.sigstore.json', golden._SIGNER
+        golden._PRODUCTION_CATALOG_URL,
+        golden._PRODUCTION_CATALOG_URL + '.sigstore.json',
+        golden._PRODUCTION_CERTIFICATE_IDENTITY,
     )
     report = {'boot': 'verified', 'mr_kms': 'verified'}
     assert catalog.digest == hashlib.sha256(DOCUMENT).hexdigest()
@@ -897,7 +932,9 @@ async def test_online_force_refresh_updates_attestations_and_catalog(
             assert summary['digest'] == catalog.digest
             assert report['boot'] == 'verified'
             latest.assert_awaited_with(
-                golden._RELEASE, golden._RELEASE + '.sigstore.json', golden._SIGNER
+                golden._PRODUCTION_CATALOG_URL,
+                golden._PRODUCTION_CATALOG_URL + '.sigstore.json',
+                golden._PRODUCTION_CERTIFICATE_IDENTITY,
             )
             assert latest.await_count == step['catalogs']
             assert gw.gateway_requests == step['attestations']

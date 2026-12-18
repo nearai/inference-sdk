@@ -1,5 +1,6 @@
 import asyncio
 import os
+import sys
 
 from nearai_inference_sdk import (
     InferenceClient,
@@ -7,16 +8,30 @@ from nearai_inference_sdk import (
 )
 
 BASE_URL = os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/')
-MODEL = os.environ.get('NEARAI_MODEL', 'z-ai/glm-5.3-flash')
+MODEL = os.environ.get('NEARAI_MODEL', 'deepseek-ai/DeepSeek-V4.1-Flash-1017')
 
 
 async def main() -> None:
+    chat = '--chat' in sys.argv[1:]
     async with InferenceClient(
+        api_key=os.environ['NEARAI_API_KEY'] if chat else None,
         base_url=BASE_URL,
         golden_measurements=create_default_golden_measurements_verifier(),
     ) as client:
         result = await client.verify(MODEL)
+        if not result.models:
+            print('Gateway only')
         print(result.golden_measurements)
+        if not chat:
+            return
+
+        completion = await client.chat.completions.create(
+            model=MODEL,
+            messages=[{'role': 'user', 'content': 'Reply with the word ok.'}],
+            max_completion_tokens=1024,
+        )
+        await client.verify_response(completion.id)
+        print(completion.choices[0].message.content or '')
 
 
 if __name__ == '__main__':

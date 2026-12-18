@@ -14,10 +14,10 @@ import (
 
 func TestGoldenMeasurements(t *testing.T) {
 	baseURL := strings.TrimRight(required(t, "NEARAI_BASE_URL"), "/")
-	if baseURL != readCases(t).GoldenBaseURL {
+	cases := readCases(t)
+	if baseURL != cases.GoldenBaseURL {
 		t.Skip("The default Golden Measurements catalog covers production")
 	}
-	model := models(t, true)[0]
 	verifier, err := nearai.CreateDefaultGoldenMeasurementsVerifier()
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +32,7 @@ func TestGoldenMeasurements(t *testing.T) {
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 	defer cancel()
-	result, err := client.Verify(ctx, model.ID)
+	result, err := client.Verify(ctx, cases.GoldenModel)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -91,7 +91,7 @@ func goldenFixture(t *testing.T, name string) []byte {
 
 func goldenCatalog(t *testing.T, files ...[]byte) *GoldenMeasurementsCatalog {
 	t.Helper()
-	catalog, err := goldenMeasurementsCatalogFromVerified(goldenFixture(t, "boot.json"), files, goldenSigner)
+	catalog, err := goldenMeasurementsCatalogFromVerified(goldenFixture(t, "boot.json"), files, productionGoldenCertificateIdentity)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,20 +185,20 @@ func blockGoldenDownloads(t *testing.T) {
 }
 
 func TestGoldenInvalidSignatureBeforeSchemaVersion(t *testing.T) {
-	_, err := NewGoldenMeasurementsCatalog([]byte(`{"schema_version":2}`), []byte("{}"), nil)
+	_, err := NewGoldenMeasurementsCatalogFromSigned([]byte(`{"schema_version":2}`), []byte("{}"), nil)
 	requireGoldenReason(t, err, "signature")
 }
 
 func TestGoldenSchemaVersion(t *testing.T) {
 	newer := []byte(`{"schema_version":2,"published_at":{}}`)
-	_, err := goldenMeasurementsCatalogFromVerified(newer, nil, goldenSigner)
+	_, err := goldenMeasurementsCatalogFromVerified(newer, nil, productionGoldenCertificateIdentity)
 	requireGoldenReason(t, err, "unsupported_schema_version")
 	details := err.(*Error).Details
 	if details["actual"] != 2 || !reflect.DeepEqual(details["supported"], []int{1}) {
 		t.Fatalf("unexpected schema details: %v", details)
 	}
 	for _, doc := range []string{`{}`, `{"schema_version":"2"}`, `{"schema_version":0}`, `{"schema_version":1}`} {
-		_, err = goldenMeasurementsCatalogFromVerified([]byte(doc), nil, goldenSigner)
+		_, err = goldenMeasurementsCatalogFromVerified([]byte(doc), nil, productionGoldenCertificateIdentity)
 		requireGoldenReason(t, err, "snapshot")
 	}
 }
@@ -206,11 +206,11 @@ func TestGoldenSchemaVersion(t *testing.T) {
 func TestGoldenCertificateIdentity(t *testing.T) {
 	raw := goldenFixture(t, "boot.json")
 	const other = "https://example.org/publish"
-	doc := bytes.Replace(raw, []byte(goldenSigner), []byte(other), 1)
+	doc := bytes.Replace(raw, []byte(productionGoldenCertificateIdentity), []byte(other), 1)
 	if _, err := goldenMeasurementsCatalogFromVerified(doc, nil, other); err != nil {
 		t.Fatal(err)
 	}
-	_, err := goldenMeasurementsCatalogFromVerified(doc, nil, goldenSigner)
+	_, err := goldenMeasurementsCatalogFromVerified(doc, nil, productionGoldenCertificateIdentity)
 	requireGoldenReason(t, err, "snapshot")
 }
 
@@ -219,9 +219,9 @@ func TestGoldenURLModes(t *testing.T) {
 	if disabled.options.GoldenMeasurements != nil {
 		t.Fatal("unexpected Golden verification without options")
 	}
-	for _, source := range []string{"", defaultGoldenURL + "#ignored"} {
+	for _, source := range []string{"", productionGoldenCatalogURL + "#ignored"} {
 		doc, bundle, err := goldenURLs(source)
-		if err != nil || doc != defaultGoldenURL || bundle != defaultGoldenURL+".sigstore.json" {
+		if err != nil || doc != productionGoldenCatalogURL || bundle != productionGoldenCatalogURL+".sigstore.json" {
 			t.Fatalf("default Golden endpoints: %s %s %v", doc, bundle, err)
 		}
 	}
@@ -441,6 +441,27 @@ func TestGoldenFixedComposeFiles(t *testing.T) {
 		}
 		_, err := cache.compose(t.Context(), t.Context(), strings.Repeat("00", 32), goldenFile{})
 		requireGoldenReason(t, err, "missing_compose_file")
+	}
+}
+
+func TestGoldenManagedComposePullPolicy(t *testing.T) {
+	var cases []struct {
+		Name, Compose string
+		Accepted      bool
+	}
+	if err := json.Unmarshal(goldenFixture(t, "managed-pull.json"), &cases); err != nil {
+		t.Fatal(err)
+	}
+	catalog := goldenCatalog(t)
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			err := catalog.checkImages(composeImages(tc.Compose, true), &goldenDecision{now: time.Now()})
+			if !tc.Accepted {
+				requireGoldenReason(t, err, "image")
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

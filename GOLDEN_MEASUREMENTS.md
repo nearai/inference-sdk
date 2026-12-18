@@ -102,9 +102,10 @@ It lists the Gateway and each verified model deployment. An empty model list
 means only the Gateway was checked.
 
 The SDK checks the application ID, VM configuration and container images.
-External images in the boot and managed Compose files must include a SHA-256
-digest. For images built inside the VM, Golden checks the hash of the Compose
-file containing the build instructions.
+External images must include an approved SHA-256 digest. When a managed
+service declares both `build` and `image`, only `pull_policy: build` permits
+an image without a digest. For local builds, the Compose file hash covers the
+build instructions. It does not attest to the resulting image.
 
 - **Intel TDX** checks the measured OS image hash, MRTD, RTMR0–2 and the
   `mr-kms` event against the catalog.
@@ -164,16 +165,17 @@ signer. The default is the production repository's `publish.yml` workflow on
 | Go | `nearai.CreateDefaultGoldenMeasurementsVerifier(nearai.GoldenMeasurementsOptions{URL: url})` |
 | Rust | `DefaultGoldenMeasurementsVerifier::from_url(url, catalog_ttl)?` |
 
-To pin a local catalog, supply the original JSON and signature bundle from the
-same release. For Compose Manager, pass the original file contents, one byte
-array per file. The SDK matches them by SHA-256.
+To pin a local catalog, use the original bytes of `golden-measurements.json` and
+the complete `golden-measurements.json.sigstore.json` bundle from the same release.
+Reserializing the JSON can change the signed bytes. For Compose Manager, pass
+each required file as a byte array. The SDK matches the files by SHA-256.
 
 | SDK | Build the catalog | Create a verifier for the client |
 | --- | --- | --- |
-| JavaScript | `await GoldenMeasurementsCatalog.fromSigned(document, bundle, files)` | `createDefaultGoldenMeasurementsVerifier({ catalog })` |
-| Python | `GoldenMeasurementsCatalog(document, bundle, compose_files=files)` | `create_default_golden_measurements_verifier(catalog=catalog)` |
-| Go | `nearai.NewGoldenMeasurementsCatalog(document, bundle, files)` | `nearai.CreateDefaultGoldenMeasurementsVerifier(nearai.GoldenMeasurementsOptions{Catalog: catalog})` |
-| Rust | `GoldenMeasurementsCatalog::from_signed(&document, &bundle, files)?` | `DefaultGoldenMeasurementsVerifier::from_catalog(catalog)` |
+| JavaScript | `await GoldenMeasurementsCatalog.fromSigned(catalogJson, signatureBundle, composeFiles)` | `createDefaultGoldenMeasurementsVerifier({ catalog })` |
+| Python | `GoldenMeasurementsCatalog.from_signed(catalog_json, signature_bundle, compose_files=compose_files)` | `create_default_golden_measurements_verifier(catalog=catalog)` |
+| Go | `nearai.NewGoldenMeasurementsCatalogFromSigned(catalogJSON, signatureBundle, composeFiles)` | `nearai.CreateDefaultGoldenMeasurementsVerifier(nearai.GoldenMeasurementsOptions{Catalog: catalog})` |
+| Rust | `GoldenMeasurementsCatalog::from_signed(&catalog_json, &signature_bundle, compose_files)?` | `DefaultGoldenMeasurementsVerifier::from_catalog(catalog)` |
 
 The client still fetches attestations. It never updates a fixed catalog or
 downloads missing Compose files. Supply a new catalog to pick up revocations.
@@ -187,7 +189,7 @@ If the signed catalog uses another schema, verification stops with
 
 | SDK | Online verifier option | Fixed catalog |
 | --- | --- | --- |
-| JavaScript | `certificateIdentity: identity` | `await GoldenMeasurementsCatalog.fromSigned(document, bundle, files, identity)` |
-| Python | `certificate_identity=identity` | `GoldenMeasurementsCatalog(document, bundle, compose_files=files, certificate_identity=identity)` |
-| Go | `nearai.GoldenMeasurementsOptions{URL: url, CertificateIdentity: identity}` | `nearai.NewGoldenMeasurementsCatalogWithIdentity(document, bundle, files, identity)` |
-| Rust | `DefaultGoldenMeasurementsVerifier::from_url_with_identity(url, catalog_ttl, identity)?` | `GoldenMeasurementsCatalog::from_signed_with_identity(&document, &bundle, files, identity)?` |
+| JavaScript | `certificateIdentity: identity` | `await GoldenMeasurementsCatalog.fromSigned(catalogJson, signatureBundle, composeFiles, identity)` |
+| Python | `certificate_identity=identity` | `GoldenMeasurementsCatalog.from_signed(catalog_json, signature_bundle, compose_files=compose_files, certificate_identity=identity)` |
+| Go | `nearai.GoldenMeasurementsOptions{URL: url, CertificateIdentity: identity}` | `nearai.NewGoldenMeasurementsCatalogFromSignedWithIdentity(catalogJSON, signatureBundle, composeFiles, identity)` |
+| Rust | `DefaultGoldenMeasurementsVerifier::from_url_with_identity(url, catalog_ttl, identity)?` | `GoldenMeasurementsCatalog::from_signed_with_identity(&catalog_json, &signature_bundle, compose_files, identity)?` |

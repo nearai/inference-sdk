@@ -11,7 +11,7 @@ import openai.types.chat
 import openai.types.responses
 
 from .chat import CompletionSignature
-from .golden import GoldenMeasurementsResult
+from .golden_measurements import GoldenMeasurementsResult
 from .verification import (
     AttestationPolicy,
     AttestationVerifiers,

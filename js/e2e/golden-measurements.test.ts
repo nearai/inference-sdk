@@ -4,13 +4,12 @@ import {
   createDefaultGoldenMeasurementsVerifier,
   InferenceClient,
 } from '../dist/node.js';
-import { cases, requiredEnv, selectedModels } from './helpers.ts';
+import { cases, requiredEnv } from './helpers.ts';
 
 const baseUrl = requiredEnv('NEARAI_BASE_URL').replace(/\/+$/, '');
-const model = selectedModels('chat').find((m) => m.provider === 'near');
-assert.ok(model, 'Expected a NEAR Chat model for Golden Measurements');
+const model = cases.golden_model;
 
-test(`golden/${model.id}`, {
+test(`golden/${model}`, {
   skip: baseUrl !== cases.golden_base_url,
   timeout: 180_000,
 }, async () => {
@@ -18,7 +17,7 @@ test(`golden/${model.id}`, {
     baseUrl,
     goldenMeasurements: createDefaultGoldenMeasurementsVerifier(),
   });
-  const result = await client.verify(model.id);
+  const result = await client.verify(model);
   const golden = result.goldenMeasurements;
   assert.ok(golden);
   assert.equal(golden.schemaVersion, 1);

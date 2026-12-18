@@ -220,6 +220,7 @@ type chatMode struct {
 }
 type liveCases struct {
 	GoldenBaseURL string `json:"golden_base_url"`
+	GoldenModel   string `json:"golden_model"`
 	Chat          []chatMode
 	Receipts      []receiptMode
 	SystemOne     []nearai.SigningAlgo

@@ -2,30 +2,41 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"log"
 	"os"
 
 	nearai "github.com/nearai/inference-sdk/go"
+	"github.com/openai/openai-go/v3"
 )
 
 func main() {
-	if err := run(context.Background()); err != nil {
+	chat := flag.Bool("chat", false, "send a Chat request after verification")
+	flag.Parse()
+	if err := run(context.Background(), *chat); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context) error {
+func run(ctx context.Context, chat bool) error {
+	var apiKey string
+	if chat {
+		apiKey = os.Getenv("NEARAI_API_KEY")
+		if apiKey == "" {
+			return fmt.Errorf("NEARAI_API_KEY is required for Chat")
+		}
+	}
 	model := os.Getenv("NEARAI_MODEL")
 	if model == "" {
-		model = "z-ai/glm-5.3-flash"
+		model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
 	}
 	verifier, err := nearai.CreateDefaultGoldenMeasurementsVerifier()
 	if err != nil {
 		return err
 	}
 	client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
-		ClientOptions:      nearai.ClientOptions{BaseURL: os.Getenv("NEARAI_BASE_URL")},
+		ClientOptions:      nearai.ClientOptions{APIKey: apiKey, BaseURL: os.Getenv("NEARAI_BASE_URL")},
 		GoldenMeasurements: verifier,
 	})
 	if err != nil {
@@ -37,6 +48,27 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if len(result.Models) == 0 {
+		fmt.Println("Gateway only")
+	}
 	fmt.Printf("%+v\n", result.GoldenMeasurements)
+	if !chat {
+		return nil
+	}
+
+	completion, err := client.Chat.Completions.New(ctx, nearai.ChatCompletionsNewParams{
+		Model:               model,
+		Messages:            []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Reply with the word ok.")},
+		MaxCompletionTokens: openai.Int(1024),
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := client.VerifyResponse(ctx, completion.ID); err != nil {
+		return err
+	}
+	if len(completion.Choices) > 0 {
+		fmt.Println(completion.Choices[0].Message.Content)
+	}
 	return nil
 }

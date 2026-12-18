@@ -10,14 +10,14 @@ export {
   createDefaultGoldenMeasurementsVerifier,
   GoldenMeasurementsCatalog,
   verifyGoldenMeasurements,
-} from './core/golden';
+} from './core/golden-measurements';
 export type {
   CreateDefaultGoldenMeasurementsVerifierParams,
   GoldenMeasurementsReport,
   GoldenMeasurementsResult,
   GoldenMeasurementsVerifier,
   VerifyGoldenMeasurementsParams,
-} from './core/golden';
+} from './core/golden-measurements';
 export {
   modelIntelQuote,
   parseModelCollateralParams,
