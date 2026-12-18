@@ -299,25 +299,13 @@ __all__ = [
 def __getattr__(name: str):
     """Load optional post-quantum dependencies only on first use."""
     if name not in {
-        'PQGatewayKey',
-        'verify_pq_gateway_attestation',
-        'verify_pq_gateway_binding',
         'PQError',
         'verify_pq_receipt',
     }:
         raise AttributeError(name)
     from importlib import import_module
 
-    module = (
-        'pq_gateway'
-        if name
-        in {
-            'PQGatewayKey',
-            'verify_pq_gateway_attestation',
-            'verify_pq_gateway_binding',
-        }
-        else 'pq_request'
-    )
+    module = 'pq_request'
     try:
         return getattr(import_module(f'.core.{module}', __name__), name)
     except ImportError as exc:

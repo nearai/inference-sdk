@@ -18,6 +18,11 @@ const TcbStatusValues = [
 ] as const;
 
 export const SigningAlgoSchema = v.picklist(SigningAlgoValues);
+const GatewaySigningAlgoSchema = v.picklist([
+  ...SigningAlgoValues,
+  'ml-dsa-65',
+  'ml-dsa-87',
+]);
 
 export const TcbStatusSchema = v.picklist(TcbStatusValues);
 
@@ -308,12 +313,6 @@ const PQReportEntries = {
 
 export const PQModelReportSchema = objectSchema(PQReportEntries);
 
-export const PQReportSchema = objectSchema({
-  ...PQReportEntries,
-  intel_quote: v.string(),
-  event_log: AttestationEventLogSchema,
-});
-
 export const CloudApiModelAttestationSchema = objectSchema({
   ...CloudApiModelAttestationEntries,
   compose_manager_attestation: OptionalComposeManagerAttestationSchema,
@@ -344,6 +343,8 @@ export const DirectApiAttestationReportSchema = objectSchema({
 
 export const CloudApiGatewayAttestationSchema = objectSchema({
   ...CloudApiAttestationEntries,
+  signing_algo: GatewaySigningAlgoSchema,
+  signing_public_key: OptionalCloudApiStringSchema,
   report_data: v.string(),
 });
 
@@ -407,7 +408,7 @@ export const CloudApiCompletionSignatureResponseSchema = objectSchema({
   text: v.string(),
   signature: v.string(),
   signing_address: v.string(),
-  signing_algo: SigningAlgoSchema,
+  signing_algo: GatewaySigningAlgoSchema,
   signature_kind: v.picklist(CompletionSignatureKindValues),
 });
 

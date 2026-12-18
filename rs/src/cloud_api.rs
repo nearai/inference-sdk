@@ -772,6 +772,7 @@ fn map_gateway_attestation(
     value: WireAttestation,
     path: &str,
 ) -> Result<GatewayAttestation, ApiError> {
+    let signing_public_key = value.signing_public_key.clone();
     let spki_fingerprint = value.tls_cert_fingerprint.clone();
     let (evidence, reported_quote_data) = map_evidence(value, path, false)?;
     let reported_quote_data = reported_quote_data.ok_or_else(|| ApiError::InvalidResponse {
@@ -780,6 +781,7 @@ fn map_gateway_attestation(
         actual: "missing".to_owned(),
     })?;
     Ok(GatewayAttestation {
+        signing_public_key,
         evidence,
         spki_fingerprint,
         reported_quote_data,
@@ -914,6 +916,7 @@ struct WireModelAttestation {
 
 #[derive(Deserialize)]
 struct WireAttestation {
+    signing_public_key: Option<String>,
     request_nonce: String,
     signing_algo: SigningAlgo,
     signing_address: String,

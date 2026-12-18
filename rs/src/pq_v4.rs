@@ -1,9 +1,8 @@
 //! Post-quantum v4 requests. InferenceClient uses the configured model policy.
 mod client;
 pub(crate) use client::{authenticate, read_json};
-mod gateway;
+pub(crate) mod gateway;
 pub(crate) use client::{Client, Receipt, Selection};
-pub use gateway::GatewayKey;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -44,7 +43,7 @@ pub enum Profile {
 }
 
 impl crate::SigningAlgo {
-    pub(crate) fn model_profile(self) -> Option<Profile> {
+    pub(crate) fn pq_profile(self) -> Option<Profile> {
         match self {
             Self::MlDsa65 => Some(Profile::MlDsa65),
             Self::MlDsa87 => Some(Profile::MlDsa87),

@@ -259,6 +259,7 @@ pub struct InferenceClient {
     inner: Arc<Inner>,
 }
 struct ResponseCapture {
+    inference_id: Option<String>,
     owner: InferenceClient,
     mode: crate::sse::SseMode,
     session: Arc<Session>,
@@ -269,13 +270,16 @@ struct ResponseCapture {
 
 impl ResponseCapture {
     async fn register(self, id: String, wire: bytes::Bytes) -> Result<(), InferenceError> {
+        let gateway_only = self.mode != crate::sse::SseMode::Chat
+            || self.owner.inner.options.signing_algo.pq_profile().is_some();
+
         self.owner
             .register(
                 id,
                 self.request_body,
                 wire,
                 self.session,
-                self.mode != crate::sse::SseMode::Chat,
+                gateway_only,
                 self.generation,
             )
             .await
@@ -359,10 +363,11 @@ impl ResponseCapture {
         if let Some(ctx) = self.enc_ctx.as_ref() {
             decrypt_response_ctx(&mut value, ctx, false)?;
         }
-        let id = value
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
+        let id = self
+            .inference_id
+            .as_deref()
+            .or_else(|| value.get("id").and_then(Value::as_str))
+            .filter(|s| !s.trim().is_empty())
             .ok_or_else(invalid_response)?
             .to_owned();
         let wire = bytes::Bytes::from(wire);
@@ -386,17 +391,20 @@ impl InferenceClient {
         direct: bool,
     ) -> Result<Self, InferenceError> {
         options.base_url = crate::cloud_api::parse_base_url(&options.base_url)?.to_string();
-        let model_profile = options.signing_algo.model_profile();
-        if model_profile.is_some() {
-            if direct || options.ohttp || !options.e2ee || options.e2ee_version != E2eeVersion::V4 {
+        let profile = options.signing_algo.pq_profile();
+        let model_profile = profile.filter(|_| options.e2ee);
+        if profile.is_some() {
+            if direct || options.ohttp || options.e2ee_version != E2eeVersion::V4 {
                 return Err(input(
                     "signing_algo",
-                    "ML-DSA requires Gateway E2EE v4 without OHTTP",
+                    "ML-DSA requires a Gateway client without OHTTP or E2EE v3",
                 )
                 .into());
             }
             // Authenticate the Gateway independently of the model receipt.
-            options.signing_algo = SigningAlgo::Ed25519;
+            if options.e2ee {
+                options.signing_algo = SigningAlgo::Ed25519;
+            }
         }
         if options.uses_ephemeral_model_key()
             && (direct || !options.e2ee || options.e2ee_version != E2eeVersion::V4)
@@ -1158,7 +1166,19 @@ impl InferenceClient {
             == crate::cloud_api::parse_base_url(self.base_url())?
                 .join("messages")
                 .map_err(|_| input("base_url", "invalid URL"))?;
-        let gateway_only = responses || messages;
+        let mut header_id = false;
+        let mut text_completion = false;
+        if self.inner.options.signing_algo.pq_profile().is_some() {
+            let base = crate::cloud_api::parse_base_url(self.base_url())?;
+            if request.url().query().is_some() {
+                return Err(input("request.url", "unexpected query").into());
+            }
+            header_id = ["embeddings", "rerank", "score", "images/generations"]
+                .iter()
+                .any(|path| base.join(path).as_ref() == Ok(&actual));
+            text_completion = base.join("completions").as_ref() == Ok(&actual);
+        }
+        let gateway_only = responses || messages || header_id || text_completion;
         if actual != expected && !gateway_only {
             return Err(input(
                 "request.url",
@@ -1221,6 +1241,11 @@ impl InferenceClient {
             Some(prepared.ctx)
         } else {
             remove_e2ee_headers(request.headers_mut());
+            if let Some(profile) = options.signing_algo.pq_profile() {
+                request
+                    .headers_mut()
+                    .insert("x-signing-algo", HeaderValue::from_static(profile.name()));
+            }
             request
                 .headers_mut()
                 .insert(NO_ALIASING_HEADER, HeaderValue::from_static("true"));
@@ -1325,7 +1350,22 @@ impl InferenceClient {
         } else {
             crate::sse::SseMode::Chat
         };
+        let inference_id = if header_id && response.status.is_success() {
+            if response.has_media_type("text/event-stream") {
+                return Err(invalid_response().into());
+            }
+            let id = response
+                .headers
+                .get("inference-id")
+                .and_then(|h| h.to_str().ok())
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(invalid_response)?;
+            Some(id.to_owned())
+        } else {
+            None
+        };
         let capture = ResponseCapture {
+            inference_id,
             owner: self.clone(),
             mode,
             session,
@@ -1485,7 +1525,7 @@ impl InferenceClient {
                                 verify_gateway_response(
                                     &captured.request,
                                     &captured.response,
-                                    &signature,
+                                    (&signature, id.as_str()),
                                     gateway,
                                 )?;
                                 VerifiedCompletionAttestation::Gateway(gateway.clone())
@@ -1730,9 +1770,10 @@ async fn create_session(
         ohttp,
     } = verified_gateway(&options).await?;
     let model_attestations = async {
-        let metadata = api.fetch_model_metadata(model).await?;
         let o = &options.model_verification;
-        if !supports_near_model_attestation(&metadata) {
+        if options.signing_algo.pq_profile().is_some()
+            || !supports_near_model_attestation(&api.fetch_model_metadata(model).await?)
+        {
             if options.e2ee
                 || o.policy.is_some()
                 || o.deployment.is_some()

@@ -178,6 +178,8 @@ impl ModelAttestation {
 /// Raw NEAR AI Cloud Gateway evidence.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GatewayAttestation {
+    /// The ML-DSA verification key authenticated by the Gateway quote.
+    pub signing_public_key: Option<String>,
     pub evidence: AttestationEvidence,
     /// SPKI fingerprint reported by the Gateway when evidence was fetched with
     /// `include_spki_fingerprint`. The quote authenticates this value only in

@@ -1364,13 +1364,13 @@ async fn ephemeral_recovery_reuses_candidates_and_preserves_gateway_limits() {
 }
 
 #[test]
-fn ml_dsa_requires_gateway_e2ee_v4() {
+fn ml_dsa_allows_plaintext_and_rejects_v3() {
     for signing_algo in [SigningAlgo::MlDsa65, SigningAlgo::MlDsa87] {
         let options = InferenceClientOptions {
             signing_algo,
             ..Default::default()
         };
-        assert!(InferenceClient::with_options(options).is_err());
+        assert!(InferenceClient::with_options(options).is_ok());
 
         let options = InferenceClientOptions {
             signing_algo,

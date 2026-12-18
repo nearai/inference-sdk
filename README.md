@@ -37,8 +37,9 @@ the exact request and response bytes.
 
 See each language guide for runtime requirements and configuration.
 
-[Post-quantum inference (unreleased)](./docs/post-quantum.md) uses X-Wing
-encryption. Select `ml-dsa-65` or `ml-dsa-87` when creating the client.
+[Post-quantum inference (unreleased)](./docs/post-quantum.md) supports
+`ml-dsa-65` and `ml-dsa-87`. Plaintext requests get a Gateway signature.
+Enable E2EE v4 for X-Wing encryption and a model signature.
 Read the complete response or stream, then call `verifyResponse(id)` or its
 language equivalent before trusting the output.
 

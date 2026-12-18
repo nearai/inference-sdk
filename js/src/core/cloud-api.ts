@@ -4,7 +4,7 @@ import {
   decodeModelAttestationReport,
   decodeModelMetadata,
 } from '../boundaries/cloud-api';
-import type { SigningAlgo, SigningIdentity } from '../types/attestation-common';
+import type { SigningIdentity } from '../types/attestation-common';
 import type {
   CompletionSignature,
   CompletionSignatureReference,
@@ -49,7 +49,7 @@ type GetGatewayAttestationJsonParams = {
   readonly capturePeerSpkiFingerprint: boolean;
 };
 type FetchGatewayAttestationRequestParams = {
-  readonly signingAlgo?: SigningAlgo;
+  readonly signingAlgo?: SigningIdentity['signingAlgo'];
   readonly includeSpkiFingerprint: boolean;
 };
 type GatewayAttestationJson = {

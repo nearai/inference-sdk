@@ -11,8 +11,8 @@ import { requireByteLength } from '../utils/common';
 import { VerificationError, wrapVerificationError } from '../utils/errors';
 import { verifyDcapQuote } from '../utils/intel';
 import {
-  verifyReportDataClaim,
   verifyAppComposeMrConfigBinding,
+  verifyReportDataClaim,
   verifyReportedNonce,
 } from './attestation-common';
 import { verifyAndReplayRtmr3 } from './event-log';
@@ -159,7 +159,8 @@ export function verifySigningAddressLength(
 ): VerifiedDstackQuote['signer'] {
   requireByteLength({
     value: signingAddress,
-    byteLength: signingAlgo === 'ecdsa' ? 20 : 32,
+    byteLength:
+      signingAlgo === 'ecdsa' ? 20 : signingAlgo === 'ed25519' ? 32 : 64,
     label: 'attestation.signer.signingAddress',
   });
   return {

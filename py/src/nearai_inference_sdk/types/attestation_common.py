@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Literal, get_args
 
 SigningAlgo = Literal['ecdsa', 'ed25519']
+GatewaySigningAlgo = SigningAlgo | Literal['ml-dsa-65', 'ml-dsa-87']
 TcbStatus = Literal[
     'UpToDate',
     'SWHardeningNeeded',
@@ -26,7 +27,7 @@ AttestationEventLog = str | list[object]
 class SigningIdentity:
     """The public key identity advertised by evidence or a signature."""
 
-    signing_algo: SigningAlgo | Literal['ml-dsa-65', 'ml-dsa-87']
+    signing_algo: GatewaySigningAlgo
     signing_address: str
 
 

@@ -25,7 +25,7 @@ from ..schemas import (
     ModelMetadataResponseSchema,
     OhttpAttestationSchema,
 )
-from ..types.attestation_common import SigningAlgo, SigningIdentity
+from ..types.attestation_common import GatewaySigningAlgo, SigningAlgo, SigningIdentity
 from ..types.attestation_gateway import GatewayAttestation
 from ..types.attestation_model import ModelAttestation
 from ..types.chat import (
@@ -103,7 +103,7 @@ class _ApiClient:
         self,
         completion_id: str,
         *,
-        signing_algo: SigningAlgo | None = None,
+        signing_algo: GatewaySigningAlgo | None = None,
     ) -> CompletionSignature:
         """Fetch a signature using this client's configured credentials.
 
@@ -285,7 +285,7 @@ class AttestationClient(_ApiClient):
     async def fetch_gateway_attestation(
         self,
         *,
-        signing_algo: SigningAlgo | None = None,
+        signing_algo: GatewaySigningAlgo | None = None,
         include_spki_fingerprint: bool = True,
     ) -> FetchedGatewayAttestation:
         """Fetch Gateway evidence, optionally including its TLS fingerprint."""
@@ -501,6 +501,7 @@ def _map_gateway_attestation(
     signer: SigningIdentity | None = None,
 ) -> GatewayAttestation:
     return GatewayAttestation(
+        signing_public_key=raw.signing_public_key,
         nonce=_validate_api_nonce(raw.request_nonce, f'{label}.request_nonce'),
         signer=signer or _api_signer(raw.signing_algo, raw.signing_address, label),
         intel_quote=raw.intel_quote,
@@ -607,7 +608,9 @@ def _format_api_path(location: tuple[object, ...]) -> str:
     return path
 
 
-def _api_signer(algorithm: SigningAlgo, address: str, label: str) -> SigningIdentity:
+def _api_signer(
+    algorithm: GatewaySigningAlgo, address: str, label: str
+) -> SigningIdentity:
     _validate_api_signing_address(address, algorithm, f'{label}.signing_address')
     return SigningIdentity(signing_algo=algorithm, signing_address=address)
 
@@ -684,9 +687,11 @@ def _input_hex_to_bytes(value: str, field: str) -> bytes:
 
 
 def _validate_api_signing_address(
-    address: str, algorithm: SigningAlgo, label: str
+    address: str, algorithm: GatewaySigningAlgo, label: str
 ) -> None:
-    expected_bytes = 20 if algorithm == 'ecdsa' else 32
+    expected_bytes = (
+        20 if algorithm == 'ecdsa' else 32 if algorithm == 'ed25519' else 64
+    )
     if len(_api_hex_to_bytes(address, label)) != expected_bytes:
         raise _invalid_response(
             label, f'{expected_bytes}-byte hexadecimal signing address', address

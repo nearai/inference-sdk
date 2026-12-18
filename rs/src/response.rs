@@ -27,14 +27,56 @@ pub fn verify_model_response(
     verify_signature_matches_attestation(signature, &attestation.evidence.signer)
 }
 
-/// Verify the exact request and response bytes against the attested Gateway signer.
-pub fn verify_gateway_response(
+/// The original response ID is required when verifying ML-DSA Gateway receipts.
+pub struct GatewayReceipt<'a> {
+    signature: &'a CompletionSignature,
+    id: Option<&'a str>,
+}
+
+impl<'a> From<&'a CompletionSignature> for GatewayReceipt<'a> {
+    fn from(signature: &'a CompletionSignature) -> Self {
+        Self {
+            signature,
+            id: None,
+        }
+    }
+}
+
+impl<'a> From<(&'a CompletionSignature, &'a str)> for GatewayReceipt<'a> {
+    fn from((signature, id): (&'a CompletionSignature, &'a str)) -> Self {
+        Self {
+            signature,
+            id: Some(id),
+        }
+    }
+}
+
+/// Verify exact response bytes. Pass `(&signature, response_id)` for ML-DSA.
+pub fn verify_gateway_response<'a>(
     request_body: &[u8],
     response_body: &[u8],
-    signature: &CompletionSignature,
+    receipt: impl Into<GatewayReceipt<'a>>,
     attestation: &VerifiedGatewayAttestation,
 ) -> Result<(), VerificationError> {
+    let GatewayReceipt { signature, id } = receipt.into();
     require_signature_kind(signature, CompletionSignatureKind::Gateway)?;
+    if let Some(profile) = attestation.evidence.signer.signing_algo.pq_profile() {
+        verify_signature_matches_attestation(signature, &attestation.evidence.signer)?;
+        let id = id.filter(|id| !id.trim().is_empty()).ok_or_else(|| {
+            VerificationError::InvalidInput {
+                field: "response_id".into(),
+                reason: "ML-DSA requires the original response ID".into(),
+            }
+        })?;
+        return crate::pq_v4::gateway::verify_receipt(
+            profile,
+            &attestation.report,
+            id,
+            request_body,
+            response_body,
+            signature,
+        );
+    }
     let expected = format!(
         "{}:{}",
         hex::encode(sha256(request_body)),

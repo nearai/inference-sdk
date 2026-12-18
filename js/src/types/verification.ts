@@ -1,11 +1,11 @@
-import type { ModelCollateral, GatewayCollateral } from './collateral';
 import type { Buffer } from 'buffer';
+import type { SigningIdentity } from './attestation-common';
 import type { GatewayAttestation } from './attestation-gateway';
 import type { ModelAttestation } from './attestation-model';
 import type { CompletionSignature } from './chat';
-import type { SigningIdentity } from './attestation-common';
-import type { Awaitable } from './shared';
+import type { GatewayCollateral, ModelCollateral } from './collateral';
 import type { VerifiedComposeManagerAttestation } from './compose-manager';
+import type { Awaitable } from './shared';
 
 export type TcbStatus =
   | 'UpToDate'
@@ -177,6 +177,8 @@ export type VerifyModelResponseParams = {
 };
 
 export type VerifyGatewayResponseParams = {
+  /** Original response ID, required for ML-DSA receipts. */
+  readonly responseId?: string;
   readonly requestBody: Uint8Array;
   readonly responseBody: Uint8Array;
   readonly signature: CompletionSignature;

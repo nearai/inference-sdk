@@ -7,8 +7,10 @@ import httpx
 import pytest
 
 from nearai_inference_sdk import (
+    GatewayClientBinding,
     InferenceClient,
-    verify_pq_gateway_binding,
+    verify_gateway_attestation,
+    verify_gateway_response,
     verify_pq_model_binding,
 )
 from nearai_inference_sdk.core.pq_request import _exchange
@@ -113,24 +115,53 @@ async def test_pq_rejects_an_unbound_quote_before_inference():
 @pytest.mark.parametrize(
     'case', json.loads(CASES.with_name('pq-gateway.json').read_text())
 )
-def test_gateway_receipt(case):
-    inputs = {
-        'algorithm': case['algorithm'],
-        'report': case['report'],
-        'nonce': bytes.fromhex(case['nonce']),
-        'report_data': bytes.fromhex(case['report_data']),
-        'tls': bytes.fromhex(case['tls']) if case['tls'] else None,
-    }
-    key = verify_pq_gateway_binding(**inputs)
-    with pytest.raises(ValueError):
-        verify_pq_gateway_binding(**(inputs | {'report_data': bytes(64)}))
-    receipt = case['receipt']
-    key.verify_receipt('id', b'\1', b'\2', receipt)
-    with pytest.raises(ValueError):
-        key.verify_receipt('id', b'\1', b'\3', receipt)
-    with pytest.raises(ValueError):
-        key.verify_receipt(
-            'id', b'\1', b'\2', receipt | {'signature_kind': 'provider_tee'}
+async def test_gateway_receipt(case):
+    from nearai_inference_sdk import AttestationVerifiers, VerificationError
+    from nearai_inference_sdk.core.cloud_api import (
+        _decode_completion_signature,
+        _decode_gateway_attestation_report,
+    )
+
+    from .support.attestation import (
+        APP_COMPOSE,
+        create_model_attestation,
+        create_model_quote,
+    )
+
+    report = _decode_gateway_attestation_report(
+        {
+            'gateway_attestation': {
+                **case['report'],
+                'report_data': case['report_data'],
+                'intel_quote': 'aa',
+                'event_log': create_model_attestation().event_log,
+                'info': {'tcb_info': {'app_compose': APP_COMPOSE}},
+            }
+        }
+    )
+    binding = GatewayClientBinding(nonce=case['nonce'], spki_fingerprint=case['tls'])
+    verifiers = AttestationVerifiers(
+        tdx_quote=lambda _: create_model_quote(
+            report_data=bytes.fromhex(case['report_data'])
+        )
+    )
+    verified = await verify_gateway_attestation(report, binding, verifiers=verifiers)
+    with pytest.raises(VerificationError):
+        await verify_gateway_attestation(
+            replace(report, signing_public_key='00'), binding, verifiers=verifiers
+        )
+    sig = _decode_completion_signature(case['receipt'])
+    verify_gateway_response(b'\1', b'\2', sig, verified, response_id='id')
+    for response_id in (None, 'other'):
+        with pytest.raises(VerificationError):
+            verify_gateway_response(
+                b'\1', b'\2', sig, verified, response_id=response_id
+            )
+    with pytest.raises(VerificationError):
+        verify_gateway_response(b'\1', b'\3', sig, verified, response_id='id')
+    with pytest.raises(VerificationError):
+        verify_gateway_response(
+            b'\1', b'\2', replace(sig, kind='provider_tee'), verified, response_id='id'
         )
 
 
@@ -239,7 +270,6 @@ async def test_builtin_quote_policy_and_gateway_binding():
         ModelAttestationPolicy,
         ModelAttestationVerifiers,
         VerificationError,
-        verify_pq_gateway_attestation,
     )
     from nearai_inference_sdk.core.pq_request import _authenticate
 
@@ -263,14 +293,18 @@ async def test_builtin_quote_policy_and_gateway_binding():
         tdx_quote=lambda _: create_model_quote(report_data=data),
         deployment=lambda deployment: calls.append(deployment.app_compose),
     )
+    from nearai_inference_sdk.core.cloud_api import _decode_gateway_attestation_report
+
     params = {
-        'report': report,
-        'algorithm': case['algorithm'],
-        'nonce': bytes.fromhex(case['nonce']),
-        'tls': bytes.fromhex(case['tls']) if case['tls'] else None,
+        'attestation': _decode_gateway_attestation_report(
+            {'gateway_attestation': report}
+        ),
+        'client_binding': GatewayClientBinding(
+            nonce=case['nonce'], spki_fingerprint=case['tls']
+        ),
     }
 
-    await verify_pq_gateway_attestation(**params, verifiers=verifiers)
+    await verify_gateway_attestation(**params, verifiers=verifiers)
     assert (await _authenticate(report, case['nonce'], None, verifiers))[0] == data
     assert calls == [APP_COMPOSE, APP_COMPOSE]
 
@@ -278,7 +312,7 @@ async def test_builtin_quote_policy_and_gateway_binding():
         tdx_quote=lambda _: create_model_quote(report_data=data, debug_enabled=True)
     )
     with pytest.raises(VerificationError):
-        await verify_pq_gateway_attestation(**params, verifiers=debug)
+        await verify_gateway_attestation(**params, verifiers=debug)
     with pytest.raises(VerificationError):
         await _authenticate(report, case['nonce'], None, debug)
     with pytest.raises(VerificationError):
@@ -575,3 +609,122 @@ async def test_pq_snp_model_policy(case):
     with pytest.raises(VerificationError) as exc:
         await _authenticate(report, report['request_nonce'], policy, verifiers)
     assert exc.value.failure.code == 'quote.verification_failed'
+
+
+@pytest.mark.parametrize('algorithm', ['ml-dsa-65', 'ml-dsa-87'])
+async def test_plaintext_gateway_receipts(monkeypatch, algorithm):
+    from hashlib import sha256
+
+    from cryptography.hazmat.primitives.asymmetric import mldsa
+
+    from nearai_inference_sdk import ApiError, VerificationError
+
+    from .support.gateway import BASE_URL, Gateway
+
+    gateway = Gateway()
+    gateway.peer_spki_fingerprint = None
+    key_type = (
+        mldsa.MLDSA65PrivateKey if algorithm == 'ml-dsa-65' else mldsa.MLDSA87PrivateKey
+    )
+    key = key_type.generate()
+    public = key.public_key().public_bytes_raw()
+    address = sha512(public).hexdigest()
+    receipts = {}
+    missing_header = False
+
+    async def handle(request):
+        if request.method == 'GET':
+            assert request.url.params['signing_algo'] == algorithm
+            if '/signature/' in request.url.path:
+                return httpx.Response(
+                    200, json=receipts[request.url.path.split('/')[-1]]
+                )
+            assert 'authorization' not in request.headers
+            assert 'model' not in request.url.params
+            nonce = request.url.params['nonce']
+            report = gateway.attestation(nonce)
+            digest = sha512(
+                b'nearai-gateway-key-v1\0'
+                + algorithm.encode()
+                + b'\0'
+                + public
+                + b'\0'
+                + bytes.fromhex(nonce)
+            ).digest()
+            quote = report['intel_quote']
+            gateway.quotes[quote] = replace(gateway.quotes[quote], report_data=digest)
+            report.update(
+                signing_algo=algorithm,
+                signing_public_key=public.hex(),
+                signing_address=address,
+                report_data=digest.hex(),
+            )
+            return httpx.Response(200, json={'gateway_attestation': report})
+
+        assert request.headers['x-signing-algo'] == algorithm
+        assert 'x-model-pub-key' not in request.headers
+        assert 'x-encryption-version' not in request.headers
+        route = request.url.path.removeprefix('/v1/')
+        receipt_id = f'item-{len(receipts)}'
+        if route in ('embeddings', 'score', 'rerank', 'images/generations'):
+            headers = {} if missing_header else {'Inference-Id': receipt_id}
+            response = httpx.Response(200, json={'id': 'unrelated'}, headers=headers)
+        else:
+            response = httpx.Response(200, json={'id': receipt_id})
+        text = json.dumps(
+            [
+                'nearai-gateway-receipt-v1',
+                algorithm,
+                address,
+                receipt_id,
+                sha256(request.content).hexdigest(),
+                sha256(response.content).hexdigest(),
+            ],
+            separators=(',', ':'),
+        )
+        receipts[receipt_id] = {
+            'signature_kind': 'gateway',
+            'signing_algo': algorithm,
+            'signing_address': address,
+            'text': text,
+            'signature': key.sign(text.encode()).hex(),
+        }
+        return response
+
+    monkeypatch.setattr(gateway, 'handle', handle)
+    gateway.install(monkeypatch)
+    async with gateway.build_client(e2ee=False, signing_algo=algorithm) as client:
+
+        async def send(path):
+            response = await client.send(
+                httpx.Request('POST', BASE_URL + path, json={'model': 'm'})
+            )
+            await response.aread()
+            return response
+
+        for route in (
+            'chat/completions',
+            'completions',
+            'responses',
+            'messages',
+            'embeddings',
+            'score',
+            'rerank',
+            'images/generations',
+        ):
+            response = await send(route)
+            receipt_id = response.headers.get('Inference-Id', response.json()['id'])
+            verified = await client.verify_response(receipt_id)
+            assert verified.signature_kind == 'gateway'
+            assert verified.signature.signer.signing_algo == algorithm
+
+        response = await send('responses')
+        receipt_id = response.json()['id']
+        receipts[receipt_id]['signature_kind'] = 'provider_tee'
+        with pytest.raises(VerificationError) as error:
+            await client.verify_response(receipt_id)
+        assert error.value.failure.code == 'signature.kind_mismatch'
+
+        missing_header = True
+        with pytest.raises(ApiError):
+            await send('embeddings')

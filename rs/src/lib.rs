@@ -70,7 +70,7 @@ pub use provenance::{
     verify_image_provenance_with_signer_identity, ImageProvenanceFetchOptions,
 };
 pub use quote::{verify_tdx_quote, DefaultTdxQuoteVerifier, DEFAULT_INTEL_PCCS_URL};
-pub use response::{verify_gateway_response, verify_model_response};
+pub use response::{verify_gateway_response, verify_model_response, GatewayReceipt};
 pub use snp::CollateralPaths as AmdSnpCollateralParams;
 pub use types::*;
 

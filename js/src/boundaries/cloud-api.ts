@@ -270,6 +270,9 @@ function mapGatewayAttestation(
   return {
     ...mapAttestationEvidence({ attestation, label }),
     reportedQuoteData: attestation.report_data,
+    ...(attestation.signing_public_key === undefined
+      ? {}
+      : { signingPublicKey: attestation.signing_public_key }),
     ...(attestation.tls_cert_fingerprint === undefined
       ? {}
       : { spkiFingerprint: attestation.tls_cert_fingerprint }),

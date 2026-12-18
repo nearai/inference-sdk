@@ -24,7 +24,7 @@ from typing_extensions import deprecated
 
 from ..integrations.httpx2 import _create_httpx2_client
 from ..schemas import CompletionResponseIdSchema
-from ..types.attestation_common import SigningAlgo
+from ..types.attestation_common import GatewaySigningAlgo, SigningAlgo
 from ..types.chat import CompletionSignature
 from ..types.cloud_api import (
     DEFAULT_NEAR_AI_CLOUD_BASE_URL,
@@ -201,7 +201,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         e2ee_version: E2eeVersion = 4,
         model_key_mode: Literal['ephemeral'] | None = None,
         ohttp: bool = False,
-        signing_algo: SigningAlgo = 'ed25519',
+        signing_algo: GatewaySigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         response_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         model_verification: ModelVerificationOptions | None = None,
@@ -222,7 +222,11 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                         'expected': 'a finite non-negative duration in milliseconds',
                     },
                 )
-        if signing_algo not in ('ed25519', 'ecdsa'):
+        self._gateway_receipt = self._supports_gateway_endpoints and signing_algo in (
+            'ml-dsa-65',
+            'ml-dsa-87',
+        )
+        if not self._gateway_receipt and signing_algo not in ('ed25519', 'ecdsa'):
             raise api_failure(
                 'api.invalid_input',
                 {
@@ -257,7 +261,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                     'actual': str(e2ee_version),
                 },
             )
-        self._signing_algo: SigningAlgo = signing_algo
+        self._signing_algo = signing_algo
         self._e2ee = e2ee
         self._e2ee_version: E2eeVersion = e2ee_version
         if model_key_mode is not None and (
@@ -391,9 +395,24 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         actual = request.url.copy_with(query=None)
         responses = actual == httpx.URL(self.base_url).join('responses')
         messages = actual == httpx.URL(self.base_url).join('messages')
-        if request.method != 'POST' or (
-            actual != expected
-            and not ((responses or messages) and self._supports_gateway_endpoints)
+        additional = self._gateway_receipt and actual in {
+            httpx.URL(self.base_url).join(path)
+            for path in (
+                'completions',
+                'embeddings',
+                'rerank',
+                'score',
+                'images/generations',
+            )
+        }
+        if (
+            request.method != 'POST'
+            or (self._gateway_receipt and request.url.query)
+            or (
+                actual != expected
+                and not additional
+                and not ((responses or messages) and self._supports_gateway_endpoints)
+            )
         ):
             raise api_failure(
                 'api.invalid_input',
@@ -456,6 +475,8 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                 prepared_request.headers['x-key-mode'] = 'ephemeral'
         else:
             remove_e2ee_headers(prepared_request.headers)
+            if self._gateway_receipt:
+                prepared_request.headers['x-signing-algo'] = self._signing_algo
             prepared_request.headers[NO_ALIASING_HEADER] = 'true'
             if session.model_key is not None and not messages:
                 prepared_request.headers['x-model-pub-key'] = (
@@ -499,8 +520,21 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                 response_body,
                 session,
                 generation=generation,
-                gateway_only=responses or messages,
+                gateway_only=responses or messages or self._gateway_receipt,
             )
+
+        if self._gateway_receipt and request.url in {
+            httpx.URL(self.base_url).join(path)
+            for path in ('embeddings', 'rerank', 'score', 'images/generations')
+        }:
+            receipt_id = response.headers.get('Inference-Id', '')
+            if not receipt_id.strip() or is_server_sent_event_response(response):
+                await response.aclose()
+                raise _invalid_completion_id()
+            wire_body = await response.aread()
+            register(receipt_id)
+            response_body.set_result(wire_body)
+            return response
 
         wire = None
         if prepared is not None:
@@ -839,28 +873,26 @@ class InferenceClient(
         model_verification: ModelVerificationOptions | None = None,
         deployment_policy: DeploymentPolicy | None = None,
     ) -> None:
-        self._pq_algorithm = (
-            signing_algo if signing_algo in ('ml-dsa-65', 'ml-dsa-87') else None
-        )
-        if self._pq_algorithm and (not e2ee or e2ee_version != 4 or ohttp):
+        pq = signing_algo in ('ml-dsa-65', 'ml-dsa-87')
+        self._pq_algorithm = signing_algo if pq and e2ee else None
+        if pq and (e2ee_version != 4 or ohttp):
             raise api_failure(
                 'api.invalid_input',
                 {
                     'field': 'signing_algo',
                     'reason': 'unsupported_value',
-                    'expected': 'ML-DSA with E2EE v4 through the Gateway without OHTTP',
+                    'expected': 'ML-DSA without OHTTP or E2EE v3',
                 },
             )
         # Model signing and Gateway authentication use separate identities.
-        gateway_algorithm = cast(SigningAlgo, signing_algo)
-        if self._pq_algorithm:
+        gateway_algorithm = 'ed25519' if self._pq_algorithm else signing_algo
+        if pq:
             try:
                 from . import pq_request  # noqa: F401
             except ImportError as exc:
                 raise ImportError(
                     'Install nearai-inference-sdk[pq] to use post-quantum profiles'
                 ) from exc
-            gateway_algorithm = 'ed25519'
 
         super().__init__(
             api_key,
@@ -1117,7 +1149,11 @@ class InferenceClient(
                         attestation=selected_model_attestation,
                     )
                 verify_gateway_response(
-                    request_body, response_body, signature, gateway_attestation
+                    request_body,
+                    response_body,
+                    signature,
+                    gateway_attestation,
+                    response_id=id,
                 )
                 return VerifiedGatewayCompletionResult(
                     id=id, signature=signature, attestation=gateway_attestation
@@ -1227,8 +1263,9 @@ class InferenceClient(
     async def _verify_model_attestations(
         self, model: str, client: AttestationClient
     ) -> tuple[VerifiedModelAttestation, ...]:
-        metadata = await client.fetch_model_metadata(model)
-        if not supports_near_model_attestation(metadata):
+        if self._gateway_receipt or not supports_near_model_attestation(
+            await client.fetch_model_metadata(model)
+        ):
             if (
                 self._e2ee
                 or self._deployment_policy is not None

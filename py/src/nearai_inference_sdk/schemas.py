@@ -181,6 +181,8 @@ class CloudModelAttestationSchema(ModelCpuSchema):
 
 
 class CloudGatewayAttestationSchema(CloudAttestationSchema):
+    signing_algo: Literal['ecdsa', 'ed25519', 'ml-dsa-65', 'ml-dsa-87']
+    signing_public_key: StrictStr | None = None
     info: CloudInfoSchema
     report_data: StrictStr
 
@@ -219,6 +221,7 @@ class CompletionSignatureFieldsSchema(ApiSchema):
 
 
 class CloudCompletionSignatureSchema(CompletionSignatureFieldsSchema):
+    signing_algo: Literal['ecdsa', 'ed25519', 'ml-dsa-65', 'ml-dsa-87']
     signature_kind: Literal['provider_tee', 'gateway']
 
 

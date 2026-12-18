@@ -1,10 +1,32 @@
 # Post-quantum inference
 
-**Unreleased.** Use a compatible model and a Gateway `InferenceClient` with
-E2EE v4 enabled. Set the signing algorithm to `ml-dsa-65` or `ml-dsa-87` on the
-client. Both use X-Wing (X25519 and ML-KEM-768) for encryption. Enabling E2EE
-alone keeps the classical default. These profiles do not support OHTTP.
+**Unreleased.** Set the Gateway `InferenceClient` signing algorithm to
+`ml-dsa-65` or `ml-dsa-87`. Both profiles use the usual request and
+response verification methods. Neither supports OHTTP.
 
+| Client setting | What the SDK verifies |
+| --- | --- |
+| E2EE disabled | The Gateway signed the plaintext exchange. The Gateway can read the input and output. |
+| E2EE v4 enabled | The attested model signed the encrypted exchange. The SDK uses X-Wing (X25519 and ML-KEM-768) for encryption. |
+
+## Plaintext Gateway receipts
+
+Use this setting when you trust the Gateway to sign the response. A Gateway
+receipt does not establish which model ran the request. A policy requiring
+model evidence will reject this mode.
+
+Read the complete response or finish the stream. Call `verifyResponse(id)`
+in JavaScript, `verify_response(id)` in Python or Rust, or
+`VerifyResponse(ctx, id)` in Go on the same client.
+
+- For Chat Completions, Text Completions, Responses and Messages, use the
+  completion, response or message ID.
+- For Embeddings, Rerank, Score and Image Generations, use the `Inference-Id`
+  response header even if the body includes an ID.
+
+## Encrypted model receipts
+
+Enable E2EE v4 explicitly. Enabling E2EE alone keeps the classical default.
 The client verifies Gateway and model evidence before sending the encrypted
 prompt. Both profiles support Intel TDX and AMD SEV-SNP model attestation.
 The SDK checks that the hardware report binds the X-Wing and ML-DSA public
@@ -18,7 +40,7 @@ and model derive the response key from that same context, so the client
 doesn't send a separate reply public key. The Gateway authenticates the
 account with the API key. HPKE Base doesn't identify the caller to the model.
 
-## Chat Completions
+### Chat Completions
 
 Start with your usual client settings and chat inputs. These examples assume
 a non-streaming request. The client selects an ephemeral model key automatically.
@@ -98,7 +120,7 @@ let id = completion["id"].as_str().ok_or("missing response ID")?;
 client.verify_response(id).await?;
 ```
 
-## Streaming and receipt recovery
+### Streaming and receipt recovery
 
 Use the usual chat streaming interface. Treat events as provisional until
 you finish reading the stream and verify the response. Keep the first
@@ -110,7 +132,7 @@ the same client with the same ID while the record is cached. The SDK can
 repeat the lookup without repeating inference. A signature mismatch is a
 verification failure. A plaintext Gateway receipt cannot replace a model receipt.
 
-## Other encrypted requests
+### Other encrypted requests
 
 For `/v1/embeddings`, `/v1/rerank`, `/v1/score` and `/v1/images/generations`,
 send the usual JSON POST with the exact model name and omit `stream`.

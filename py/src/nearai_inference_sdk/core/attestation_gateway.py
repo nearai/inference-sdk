@@ -50,7 +50,13 @@ async def verify_gateway_attestation(
         policy=policy,
         tdx_quote_verifier=None if verifiers is None else verifiers.tdx_quote,
     )
-    if attestation.spki_fingerprint is not None:
+    if verified_quote.signer.signing_algo in ('ml-dsa-65', 'ml-dsa-87'):
+        from .pq_gateway import verify_binding
+
+        tls_binding = verify_binding(
+            attestation, client_binding, verified_quote.quote.report_data
+        )
+    elif attestation.spki_fingerprint is not None:
         peer_spki_fingerprint = client_binding.spki_fingerprint
         if peer_spki_fingerprint is None:
             raise verification_failure('binding.spki_fingerprint_required')

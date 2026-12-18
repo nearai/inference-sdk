@@ -37,9 +37,11 @@ func TestSignaturesBindExactBytesAndKind(t *testing.T) {
 			request, response := []byte(vectors.Request), []byte(vectors.Response)
 
 			evidence := VerifiedAttestation{Signer: sig.Signer}
-			verify := VerifyGatewayResponse
-			if kind == "provider_tee" {
-				verify = VerifyModelResponse
+			verify := VerifyModelResponse
+			if kind == "gateway" {
+				verify = func(req, res []byte, s CompletionSignature, a VerifiedAttestation) error {
+					return VerifyGatewayResponse(req, res, s, a)
+				}
 			}
 			if e := verify(request, response, sig, evidence); e != nil {
 				t.Fatal(e)

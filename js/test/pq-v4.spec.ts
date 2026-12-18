@@ -5,15 +5,25 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import {
   InferenceClient,
   type PQModelBinding,
-  verifyPQGatewayBinding,
+  verifyGatewayAttestation,
+  verifyGatewayResponse,
   verifyPQModelBinding,
   verifyPQReceipt,
 } from '../src';
+import {
+  decodeCompletionSignature,
+  decodeGatewayAttestationReport,
+} from '../src/boundaries/cloud-api';
 import {
   checkPQStreamId,
   exchange,
   lookupPQReceipt,
 } from '../src/core/pq-request';
+import {
+  appCompose,
+  createModelAttestation,
+  createModelQuote,
+} from './fixtures';
 
 const cases = JSON.parse(
   readFileSync(resolve(__dirname, '../../test-fixtures/pq-v4.json'), 'utf8'),
@@ -118,34 +128,60 @@ for (const c of JSON.parse(
     'utf8',
   ),
 )) {
-  test('gateway receipt ' + c.algorithm, () => {
+  test(`gateway receipt ${c.algorithm}`, async () => {
+    const report = decodeGatewayAttestationReport({
+      gateway_attestation: {
+        ...c.report,
+        report_data: c.report_data,
+        intel_quote: 'aa',
+        event_log: createModelAttestation().eventLog,
+        info: { tcb_info: { app_compose: appCompose } },
+      },
+    });
     const input = {
-      algorithm: c.algorithm,
-      nonce: hexToBytes(c.nonce),
-      report: c.report,
-      tls: c.tls ? hexToBytes(c.tls) : undefined,
-      reportData: hexToBytes(c.report_data),
+      attestation: report,
+      clientBinding: { nonce: c.nonce, spkiFingerprint: c.tls ?? undefined },
+      verifiers: {
+        tdxQuote: async () => ({
+          ...createModelQuote(),
+          reportData: hexToBytes(c.report_data),
+        }),
+      },
     };
-    const key = verifyPQGatewayBinding(input);
+    const attestation = await verifyGatewayAttestation(input);
+    await expect(
+      verifyGatewayAttestation({
+        ...input,
+        attestation: { ...report, signingPublicKey: '00' },
+      }),
+    ).rejects.toThrow();
+    const signature = decodeCompletionSignature(c.receipt);
+    const params = {
+      responseId: 'id',
+      requestBody: Uint8Array.of(1),
+      responseBody: Uint8Array.of(2),
+      attestation,
+      signature,
+    };
+    verifyGatewayResponse(params);
+    for (const responseId of [undefined, 'other'])
+      expect(() => verifyGatewayResponse({ ...params, responseId })).toThrow();
     expect(() =>
-      verifyPQGatewayBinding({ ...input, reportData: new Uint8Array(64) }),
+      verifyGatewayResponse({ ...params, responseBody: Uint8Array.of(3) }),
     ).toThrow();
-    const request = Uint8Array.of(1);
-    const response = Uint8Array.of(2);
-    key.verifyReceipt('id', request, response, c.receipt);
     expect(() =>
-      key.verifyReceipt('id', response, request, c.receipt),
-    ).toThrow();
-    expect(() =>
-      key.verifyReceipt('id', request, response, {
-        ...c.receipt,
-        signature_kind: 'provider_tee',
+      verifyGatewayResponse({
+        ...params,
+        signature: { ...signature, kind: 'provider_tee' },
       }),
     ).toThrow();
     expect(() =>
-      key.verifyReceipt('id', request, response, {
-        ...c.receipt,
-        signature: '00'.repeat(c.receipt.signature.length / 2),
+      verifyGatewayResponse({
+        ...params,
+        signature: {
+          ...signature,
+          signature: '00'.repeat(signature.signature.length / 2),
+        },
       }),
     ).toThrow();
   });
@@ -451,9 +487,9 @@ test('oversized chunked attestation cancels the stream before verification', asy
 });
 
 test.each(['ml-dsa-65', 'ml-dsa-87'] as const)(
-  'requires Gateway E2EE v4 with %s',
+  'allows plaintext and rejects E2EE v3 with %s',
   (signingAlgo) => {
-    expect(() => new InferenceClient({ signingAlgo })).toThrow();
+    expect(() => new InferenceClient({ signingAlgo })).not.toThrow();
     expect(
       () => new InferenceClient({ signingAlgo, e2ee: true, e2eeVersion: 3 }),
     ).toThrow();

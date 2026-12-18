@@ -13,12 +13,6 @@ export {
   type ModelCollateralParams,
 } from './core/model-hardware';
 export {
-  type PQGatewayBinding,
-  type PQGatewayKey,
-  verifyPQGatewayAttestation,
-  verifyPQGatewayBinding,
-} from './core/pq-gateway';
-export {
   PQError,
   verifyPQReceipt,
   type PQRecord,

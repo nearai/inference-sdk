@@ -218,30 +218,49 @@ func TestPQGatewayReceipt(t *testing.T) {
 		t.Fatal("invalid fixtures")
 	}
 	for _, c := range cases {
-		var tls []byte
-		if c.TLS != "" {
-			tls = bytes.Repeat([]byte{3}, 32)
+		var report struct {
+			Public  string `json:"signing_public_key"`
+			Address string `json:"signing_address"`
+			Nonce   string `json:"request_nonce"`
 		}
-		nonce := bytes.Repeat([]byte{7}, 32)
-		digest, err := hex.DecodeString(c.Data)
+		var receipt struct{ Text, Signature string }
+		if json.Unmarshal(c.Report, &report) != nil || json.Unmarshal(c.Receipt, &receipt) != nil {
+			t.Fatal("invalid fixture")
+		}
+		a, q, _ := attestationFixture(t, Ed25519)
+		signer := SigningIdentity{SigningAlgo(c.Algorithm), report.Address}
+		a.Signer, a.SigningPublicKey = signer, report.Public
+		a.Nonce, a.SPKIFingerprint, a.ReportedQuoteData = report.Nonce, c.TLS, c.Data
+		q.ReportData, err = hex.DecodeString(c.Data)
 		if err != nil {
 			t.Fatal(err)
 		}
-		key, err := VerifyPQGatewayBinding(c.Algorithm, c.Report, nonce, tls, digest)
+
+		binding := ClientBinding{Nonce: report.Nonce, SPKIFingerprint: c.TLS}
+		opts := VerificationOptions{QuoteVerifier: fixedQuote(q)}
+		verified, err := VerifyGatewayAttestation(t.Context(), a, binding, opts)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := VerifyPQGatewayBinding(c.Algorithm, c.Report, nonce, tls, make([]byte, 64)); err == nil {
+
+		a.SigningPublicKey = "00"
+		if _, err = VerifyGatewayAttestation(t.Context(), a, binding, opts); err == nil {
 			t.Fatal("accepted wrong binding")
 		}
 
+		sig := CompletionSignature{"gateway", receipt.Text, receipt.Signature, signer}
 		req, res := []byte{1}, []byte{2}
-		if err = key.VerifyReceipt("id", req, res, c.Receipt); err != nil {
+		if err := VerifyGatewayResponse(req, res, sig, verified, "id"); err != nil {
 			t.Fatal(err)
 		}
-		wrongKind := bytes.Replace(c.Receipt, []byte("\"gateway\""), []byte("\"provider_tee\""), 1)
-		if key.VerifyReceipt("id", res, req, c.Receipt) == nil || key.VerifyReceipt("id", req, res, wrongKind) == nil {
+		if VerifyGatewayResponse(req, res, sig, verified) == nil ||
+			VerifyGatewayResponse(req, res, sig, verified, "other") == nil ||
+			VerifyGatewayResponse(res, req, sig, verified, "id") == nil {
 			t.Fatal("accepted a mismatched gateway receipt")
+		}
+		sig.Kind = "provider_tee"
+		if VerifyGatewayResponse(req, res, sig, verified, "id") == nil {
+			t.Fatal("accepted model signature")
 		}
 	}
 }

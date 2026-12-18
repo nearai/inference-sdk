@@ -1158,10 +1158,10 @@ func TestV4InvalidUTF8AfterAuthenticatedID(t *testing.T) {
 	}
 }
 
-func TestMLDSARequiresGatewayE2EEV4(t *testing.T) {
+func TestMLDSAGatewayOptions(t *testing.T) {
 	for _, algo := range []SigningAlgo{MLDSA65, MLDSA87} {
 		for _, o := range []InferenceOptions{
-			{SigningAlgo: algo},
+			{SigningAlgo: algo, OHTTP: true},
 			{SigningAlgo: algo, E2EE: true, E2EEVersion: E2EEVersion3},
 			{SigningAlgo: algo, E2EE: true, OHTTP: true},
 		} {

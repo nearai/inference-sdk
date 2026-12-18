@@ -1,139 +1,97 @@
-"""Verify opt-in gateway signatures independently of model receipts."""
+"""ML-DSA binding and signature checks for Gateway evidence."""
 
 import json
-from dataclasses import dataclass
 from hashlib import sha256, sha512
-from typing import Any
 
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric import mldsa
 
-
-@dataclass(frozen=True)
-class PQGatewayKey:
-    """Gateway identity returned by verify_pq_gateway_binding."""
-
-    _algorithm: str
-    _address: str
-    _key: mldsa.MLDSA65PublicKey | mldsa.MLDSA87PublicKey
-
-    def verify_receipt(
-        self, response_id: str, request: bytes, response: bytes, receipt: dict[str, Any]
-    ) -> None:
-        """Verify the original body bytes, including SSE framing when streaming."""
-        text = json.dumps(
-            [
-                'nearai-gateway-receipt-v1',
-                self._algorithm,
-                self._address,
-                response_id,
-                sha256(request).hexdigest(),
-                sha256(response).hexdigest(),
-            ],
-            separators=(',', ':'),
-            ensure_ascii=False,
-        )
-        if (
-            receipt.get('signature_kind') != 'gateway'
-            or receipt.get('signing_algo') != self._algorithm
-            or receipt.get('signing_address') != self._address
-            or receipt.get('text') != text
-        ):
-            raise ValueError('Invalid gateway receipt')
-        if not isinstance(receipt.get('signature'), str):
-            raise TypeError('Missing gateway signature')
-        self._key.verify(bytes.fromhex(receipt['signature']), text.encode())
+from ..types.attestation_gateway import GatewayAttestation
+from ..types.chat import CompletionSignature
+from ..types.verification import GatewayClientBinding, GatewayTlsBinding
+from ..utils.errors import verification_failure
 
 
-def verify_pq_gateway_binding(
-    *,
-    algorithm: str,
-    report: dict[str, Any],
-    nonce: bytes,
-    report_data: bytes,
-    tls: bytes | None = None,
-) -> PQGatewayKey:
-    """Use authenticated quote data and the caller's nonce and optional SPKI digest."""
-    if (
-        algorithm not in ('ml-dsa-65', 'ml-dsa-87')
-        or len(nonce) != 32
-        or (tls is not None and len(tls) != 32)
-    ):
-        raise ValueError('Invalid gateway binding parameters')
-    if not isinstance(report.get('signing_public_key'), str):
-        raise TypeError('Missing gateway signing public key')
-    public = bytes.fromhex(report['signing_public_key'])
-    address = sha512(public).hexdigest()
+def _key(report: GatewayAttestation):
+    algorithm = report.signer.signing_algo
+    try:
+        public = bytes.fromhex(report.signing_public_key or '')
+        if sha512(public).hexdigest() != report.signer.signing_address:
+            raise ValueError('Key mismatch')
+        if algorithm == 'ml-dsa-65':
+            return mldsa.MLDSA65PublicKey.from_public_bytes(public)
+        if algorithm == 'ml-dsa-87':
+            return mldsa.MLDSA87PublicKey.from_public_bytes(public)
+        raise ValueError('Unknown algorithm')
+    except ValueError as exc:
+        raise verification_failure('binding.report_data_mismatch') from exc
+
+
+def verify_binding(
+    report: GatewayAttestation, client: GatewayClientBinding, data: bytes
+) -> GatewayTlsBinding:
+    key = _key(report)
+    tls = b'\x00'
+    binding = GatewayTlsBinding(kind='none')
+    if report.spki_fingerprint is not None or client.spki_fingerprint is not None:
+        try:
+            digest = bytes.fromhex(report.spki_fingerprint or '')
+            if len(digest) != 32 or digest != bytes.fromhex(
+                client.spki_fingerprint or ''
+            ):
+                raise ValueError('Peer mismatch')
+        except ValueError as exc:
+            raise verification_failure('binding.spki_fingerprint_mismatch') from exc
+        tls = b'\x01' + digest
+        binding = GatewayTlsBinding(kind='attested', spki_fingerprint=digest.hex())
+    nonce = bytes.fromhex(client.nonce)
     expected = sha512(
         b'nearai-gateway-key-v1\0'
-        + algorithm.encode()
+        + report.signer.signing_algo.encode()
         + b'\0'
-        + public
-        + (b'\0' if tls is None else b'\1' + tls)
+        + key.public_bytes_raw()
+        + tls
         + nonce
     ).digest()
-    if (
-        report.get('signing_algo') != algorithm
-        or report.get('signing_address') != address
-        or report.get('request_nonce') != nonce.hex()
-        or report.get('tls_cert_fingerprint') != (None if tls is None else tls.hex())
-        or expected != report_data
-    ):
-        raise ValueError('Gateway quote binding mismatch')
-    key_type = (
-        mldsa.MLDSA65PublicKey if algorithm == 'ml-dsa-65' else mldsa.MLDSA87PublicKey
-    )
-    return PQGatewayKey(algorithm, address, key_type.from_public_bytes(public))
+    if len(nonce) != 32 or expected != data:
+        raise verification_failure('binding.report_data_mismatch')
+    return binding
 
 
-async def verify_pq_gateway_attestation(
-    *,
-    algorithm: str,
-    report: dict[str, Any],
-    nonce: bytes,
-    tls: bytes | None = None,
-    policy=None,
-    verifiers=None,
-) -> PQGatewayKey:
-    """Authenticate a Gateway quote before binding its receipt key."""
-    from typing import Literal
-
-    from ..schemas import CloudGatewayAttestationSchema
-    from ..types.attestation_common import SigningIdentity
-    from .attestation_common import verify_report_data_claim
-    from .cloud_api import _map_gateway_attestation
-    from .deployment_verifier import run_deployment_verifier
-    from .dstack_attestation import (
-        VerifiedDstackQuote,
-        verify_dstack_deployment,
-        verify_tdx_quote,
+def verify_receipt(
+    report: GatewayAttestation,
+    response_id: str | None,
+    request: bytes,
+    response: bytes,
+    signature: CompletionSignature,
+) -> None:
+    if not response_id or not response_id.strip():
+        raise verification_failure(
+            'input.invalid', {'field': 'response_id', 'reason': 'required'}
+        )
+    if signature.signer != report.signer:
+        raise verification_failure('signature.signer_mismatch')
+    text = json.dumps(
+        [
+            'nearai-gateway-receipt-v1',
+            report.signer.signing_algo,
+            report.signer.signing_address,
+            response_id,
+            sha256(request).hexdigest(),
+            sha256(response).hexdigest(),
+        ],
+        separators=(',', ':'),
+        ensure_ascii=False,
     )
-
-    class Report(CloudGatewayAttestationSchema):
-        signing_algo: Literal['ml-dsa-65', 'ml-dsa-87']
-
-    raw = Report.model_validate(report)
-    evidence = _map_gateway_attestation(
-        raw,
-        'gateway',
-        signer=SigningIdentity(
-            signing_algo=raw.signing_algo, signing_address=raw.signing_address
-        ),
-    )
-    quote = await verify_tdx_quote(
-        raw.intel_quote, policy, verifiers.tdx_quote if verifiers else None
-    )
-    verify_report_data_claim(raw.report_data, quote.report_data)
-    key = verify_pq_gateway_binding(
-        algorithm=algorithm,
-        report=report,
-        nonce=nonce,
-        tls=tls,
-        report_data=quote.report_data,
-    )
-    deployment = await verify_dstack_deployment(
-        VerifiedDstackQuote(attestation=evidence, signer=evidence.signer, quote=quote)
-    )
-    await run_deployment_verifier(
-        deployment, verifiers.deployment if verifiers else None
-    )
-    return key
+    if signature.signed_text != text:
+        raise verification_failure(
+            'signature.payload_mismatch',
+            {'source': 'signed_payload', 'reason': 'text_mismatch'},
+        )
+    key = _key(report)
+    try:
+        key.verify(bytes.fromhex(signature.signature), text.encode())
+    except (InvalidSignature, ValueError) as exc:
+        raise verification_failure(
+            'signature.invalid', {'signingAlgo': report.signer.signing_algo}
+        ) from exc

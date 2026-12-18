@@ -41,10 +41,19 @@ def verify_gateway_response(
     response_body: bytes,
     signature: CompletionSignature,
     attestation: VerifiedGatewayAttestation,
+    *,
+    response_id: str | None = None,
 ) -> None:
     """Verify a Gateway signature over exact client-visible request/response bytes."""
 
     _require_kind(signature, 'gateway')
+    if attestation.signer.signing_algo in ('ml-dsa-65', 'ml-dsa-87'):
+        from .pq_gateway import verify_receipt
+
+        _verify_signature_matches_attestation(signature, attestation.signer)
+        return verify_receipt(
+            attestation.report, response_id, request_body, response_body, signature
+        )
     expected = _gateway_signature_text(request_body, response_body)
     _verify_signature_text_and_bytes(signature, expected)
     _verify_signature_matches_attestation(signature, attestation.signer)

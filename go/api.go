@@ -168,7 +168,7 @@ func (c *AttestationClient) get(ctx context.Context, path string, q url.Values) 
 func optionsQuery(o FetchOptions) (url.Values, error) {
 	q := url.Values{}
 	if o.SigningAlgo != "" {
-		if o.SigningAlgo != Ed25519 && o.SigningAlgo != ECDSA {
+		if o.SigningAlgo != Ed25519 && o.SigningAlgo != ECDSA && !o.SigningAlgo.isMLDSA() {
 			return nil, failure("api.invalid_input", nil)
 		}
 		q.Set("signing_algo", string(o.SigningAlgo))
@@ -249,6 +249,12 @@ func (c *AttestationClient) FetchGatewayAttestation(ctx context.Context, o Fetch
 	}
 	if !o.DisableTLSBinding && fp == "" {
 		return out, failure("binding.spki_fingerprint_required", nil)
+	}
+	if o.SigningAlgo.isMLDSA() && a.Signer.SigningAlgo != o.SigningAlgo {
+		return out, failure("signature.signer_mismatch", nil)
+	}
+	if o.DisableTLSBinding {
+		fp = ""
 	}
 	return FetchedGatewayAttestation{a, ClientBinding{Nonce: n, SPKIFingerprint: fp}, raw.OHTTP}, nil
 }
@@ -415,6 +421,12 @@ func (c *AttestationClient) FetchCompletionSignature(ctx context.Context, id str
 		return sig, failure("api.invalid_response", nil)
 	}
 	sig = CompletionSignature{raw.Kind, *raw.Text, *raw.Signature, SigningIdentity{raw.Algo, raw.Address}}
+	if algo.isMLDSA() && sig.Signer.SigningAlgo == algo && sig.Kind == "gateway" {
+		if _, e = hexSize(sig.Signer.SigningAddress, 64); e != nil {
+			return sig, failure("api.invalid_response", e)
+		}
+		return sig, nil
+	}
 	if _, e = signingBytes(sig.Signer); e != nil {
 		return sig, failure("api.invalid_response", e)
 	}
@@ -425,6 +437,12 @@ func decodeAttestation(data []byte, model bool) (Attestation, error) {
 	a, e := decodeEvidence(data, model)
 	if e != nil {
 		return a, e
+	}
+	if !model && a.Signer.SigningAlgo.isMLDSA() {
+		if _, e = hexSize(a.Signer.SigningAddress, 64); e != nil {
+			return a, failure("api.invalid_response", e)
+		}
+		return a, nil
 	}
 	if _, e = signingBytes(a.Signer); e != nil {
 		return a, failure("api.invalid_response", e)

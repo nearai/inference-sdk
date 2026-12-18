@@ -286,3 +286,64 @@ async fn local_gateway_checks_pck_tcb_before_verifying_the_quote() {
         );
     }
 }
+
+#[tokio::test]
+async fn verifies_mldsa_gateway_receipts_with_original_id_and_bytes() {
+    use nearai_inference_sdk::{
+        verify_gateway_response, CompletionSignature, CompletionSignatureKind, SigningIdentity,
+    };
+
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../../test-fixtures/pq-gateway.json")).unwrap();
+
+    for case in cases {
+        let mut report = gateway_attestation_without_tls_binding();
+        let mut quote = model_quote(TcbStatus::UpToDate);
+        let data = case["report_data"].as_str().unwrap();
+        quote.report_data = hex::decode(data).unwrap();
+        report.reported_quote_data = data.into();
+        report.evidence.nonce = case["nonce"].as_str().unwrap().into();
+        report.evidence.signer = SigningIdentity {
+            signing_algo: serde_json::from_value(case["algorithm"].clone()).unwrap(),
+            signing_address: case["report"]["signing_address"].as_str().unwrap().into(),
+        };
+        report.signing_public_key = case["report"]["signing_public_key"]
+            .as_str()
+            .map(str::to_owned);
+        report.spki_fingerprint = case["tls"].as_str().map(str::to_owned);
+
+        let binding = GatewayClientBinding {
+            nonce: report.evidence.nonce.clone(),
+            spki_fingerprint: report.spki_fingerprint.clone(),
+        };
+        let verifier = FixtureTdxQuoteVerifier(quote);
+        let verifiers = || AttestationVerifiers {
+            tdx_quote: Some(&verifier),
+            ..Default::default()
+        };
+        let verified = verify_gateway_attestation(&report, &binding, None, verifiers())
+            .await
+            .unwrap();
+
+        report.signing_public_key = Some("00".into());
+        assert!(
+            verify_gateway_attestation(&report, &binding, None, verifiers())
+                .await
+                .is_err()
+        );
+
+        let mut receipt = CompletionSignature {
+            signer: report.evidence.signer,
+            kind: CompletionSignatureKind::Gateway,
+            signed_text: case["receipt"]["text"].as_str().unwrap().into(),
+            signature: case["receipt"]["signature"].as_str().unwrap().into(),
+        };
+        verify_gateway_response(&[1], &[2], (&receipt, "id"), &verified).unwrap();
+        assert!(verify_gateway_response(&[1], &[2], &receipt, &verified).is_err());
+        assert!(verify_gateway_response(&[1], &[2], (&receipt, "other"), &verified).is_err());
+        assert!(verify_gateway_response(&[1], &[3], (&receipt, "id"), &verified).is_err());
+
+        receipt.kind = CompletionSignatureKind::ProviderTee;
+        assert!(verify_gateway_response(&[1], &[2], (&receipt, "id"), &verified).is_err());
+    }
+}

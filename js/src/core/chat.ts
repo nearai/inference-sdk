@@ -11,6 +11,7 @@ import type {
 } from '../types/verification';
 import { hexToBuffer } from '../utils/common';
 import { VerificationError } from '../utils/errors';
+import { verifyGatewayReceipt } from './pq-gateway';
 
 /**
  * Verify a model-serving signature over the exact completion bytes against the
@@ -37,12 +38,27 @@ export function verifyModelResponse({
  * Verify the exact request and response bytes against the attested Gateway signer.
  */
 export function verifyGatewayResponse({
+  responseId,
   requestBody,
   responseBody,
   signature,
   attestation,
 }: VerifyGatewayResponseParams): void {
   assertSignatureKind(signature, 'gateway');
+  if (
+    attestation.signer.signingAlgo === 'ml-dsa-65' ||
+    attestation.signer.signingAlgo === 'ml-dsa-87'
+  ) {
+    verifySignatureMatchesAttestation(signature, attestation);
+    verifyGatewayReceipt({
+      requestBody,
+      responseBody,
+      responseId,
+      signature,
+      attestation,
+    });
+    return;
+  }
   const expectedText = gatewaySignatureText(requestBody, responseBody);
   verifySignatureTextAndBytes(signature, expectedText);
   verifySignatureMatchesAttestation(signature, attestation);

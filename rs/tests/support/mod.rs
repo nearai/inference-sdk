@@ -70,6 +70,7 @@ pub fn gateway_attestation() -> GatewayAttestation {
     let quote = gateway_tls_quote(TcbStatus::UpToDate);
     let reported_quote_data = hex::encode(&quote.report_data);
     GatewayAttestation {
+        signing_public_key: None,
         evidence: AttestationEvidence {
             nonce: NONCE.to_owned(),
             signer: SigningIdentity {
@@ -92,6 +93,7 @@ pub fn gateway_attestation_without_tls_binding() -> GatewayAttestation {
     let quote = model_quote(TcbStatus::UpToDate);
     let reported_quote_data = hex::encode(&quote.report_data);
     GatewayAttestation {
+        signing_public_key: None,
         evidence: AttestationEvidence {
             nonce: NONCE.to_owned(),
             signer: SigningIdentity {

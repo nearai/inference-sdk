@@ -2,18 +2,19 @@ import type {
   VerifiedGatewayAttestation,
   VerifyGatewayAttestationParams,
 } from '../types/verification';
-import { localQuoteVerifier } from '../utils/intel';
 import { inputError, VerificationError } from '../utils/errors';
+import { localQuoteVerifier } from '../utils/intel';
 import {
   verifyPeerSpkiFingerprint,
   verifyReportDataBinding,
   verifyReportDataBindingWithTlsFingerprint,
 } from './attestation-common';
+import { runDeploymentVerifier } from './deployment-verifier';
 import {
   verifyDstackDeployment,
   verifyDstackQuote,
 } from './dstack-attestation';
-import { runDeploymentVerifier } from './deployment-verifier';
+import { verifyGatewayBinding } from './pq-gateway';
 
 /** Verify Gateway evidence using the report-data layout returned by Cloud API. */
 export async function verifyGatewayAttestation({
@@ -36,7 +37,16 @@ export async function verifyGatewayAttestation({
     reportedQuoteData: attestation.reportedQuoteData,
   });
   let tlsBinding: VerifiedGatewayAttestation['tlsBinding'];
-  if (attestation.spkiFingerprint !== undefined) {
+  if (
+    verifiedQuote.signer.signingAlgo === 'ml-dsa-65' ||
+    verifiedQuote.signer.signingAlgo === 'ml-dsa-87'
+  ) {
+    tlsBinding = verifyGatewayBinding(
+      attestation,
+      clientBinding,
+      verifiedQuote.quote.reportData,
+    );
+  } else if (attestation.spkiFingerprint !== undefined) {
     const peerSpkiFingerprint = clientBinding.spkiFingerprint;
     if (peerSpkiFingerprint === undefined) {
       throw new VerificationError({

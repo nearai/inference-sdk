@@ -7,126 +7,118 @@ import {
   utf8ToBytes,
 } from '@noble/hashes/utils';
 import { ml_dsa65, ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
-import * as v from 'valibot';
-import { PQReportSchema } from '../schemas';
+import type { GatewayAttestation } from '../types/attestation-gateway';
 import type {
-  AttestationPolicy,
-  AttestationVerifiers,
+  GatewayClientBinding,
+  GatewayTlsBinding,
+  VerifyGatewayResponseParams,
 } from '../types/verification';
 import { VerificationError } from '../utils/errors';
-import { verifyReportDataClaim } from './attestation-common';
-import { runDeploymentVerifier } from './deployment-verifier';
-import { verifyDstackDeployment, verifyTdxQuote } from './dstack-attestation';
-import type { PQModelBinding } from './pq-v4';
-
-export type PQGatewayBinding = Pick<
-  PQModelBinding,
-  'algorithm' | 'tls' | 'nonce' | 'reportData'
-> & {
-  report: Record<string, unknown>;
-};
-
-export type PQGatewayKey = {
-  verifyReceipt(
-    id: string,
-    request: Uint8Array,
-    response: Uint8Array,
-    receipt: Record<string, unknown>,
-  ): void;
-};
 
 function invalid(): never {
   throw new VerificationError({
-    code: 'e2ee.decryption_failed',
-    details: { field: 'pq_gateway' },
+    code: 'binding.report_data_mismatch',
+    details: { source: 'signerBinding' },
   });
 }
 
-/** Pass authenticated quote data and the caller's nonce and optional SPKI digest. */
-export function verifyPQGatewayBinding(input: PQGatewayBinding): PQGatewayKey {
-  const { algorithm, report, nonce, reportData, tls } = input;
+function gatewayKey(report: GatewayAttestation) {
+  const { signingAlgo, signingAddress } = report.signer;
   if (
-    (algorithm !== 'ml-dsa-65' && algorithm !== 'ml-dsa-87') ||
-    nonce.length !== 32 ||
-    (tls !== undefined && tls.length !== 32) ||
-    report.signing_algo !== algorithm ||
-    report.request_nonce !== bytesToHex(nonce) ||
-    (report.tls_cert_fingerprint ?? null) !== (tls ? bytesToHex(tls) : null) ||
-    typeof report.signing_public_key !== 'string'
+    !report.signingPublicKey ||
+    (signingAlgo !== 'ml-dsa-65' && signingAlgo !== 'ml-dsa-87')
   )
     return invalid();
+  if (
+    !/^[0-9a-fA-F]+$/.test(report.signingPublicKey) ||
+    report.signingPublicKey.length % 2 !== 0
+  )
+    return invalid();
+  const key = hexToBytes(report.signingPublicKey);
+  if (
+    key.length !== (signingAlgo === 'ml-dsa-65' ? 1952 : 2592) ||
+    bytesToHex(sha512(key)) !== signingAddress
+  )
+    return invalid();
+  return key;
+}
 
-  const publicKey = hexToBytes(report.signing_public_key);
-  const address = bytesToHex(sha512(publicKey));
-  const data = concatBytes(
+export function verifyGatewayBinding(
+  report: GatewayAttestation,
+  client: GatewayClientBinding,
+  data: Uint8Array,
+): GatewayTlsBinding {
+  const key = gatewayKey(report);
+  const nonce = hexToBytes(client.nonce);
+  const tls =
+    client.spkiFingerprint === undefined
+      ? undefined
+      : hexToBytes(client.spkiFingerprint);
+  if (
+    nonce.length !== 32 ||
+    (tls && tls.length !== 32) ||
+    report.spkiFingerprint !== client.spkiFingerprint
+  )
+    return invalid();
+  const binding = concatBytes(
     utf8ToBytes('nearai-gateway-key-v1\0'),
-    utf8ToBytes(algorithm),
+    utf8ToBytes(report.signer.signingAlgo),
     Uint8Array.of(0),
-    publicKey,
+    key,
     tls ? concatBytes(Uint8Array.of(1), tls) : Uint8Array.of(0),
     nonce,
   );
-  if (
-    publicKey.length !== (algorithm === 'ml-dsa-65' ? 1952 : 2592) ||
-    report.signing_address !== address ||
-    bytesToHex(sha512(data)) !== bytesToHex(reportData)
-  )
-    return invalid();
-
-  const signer = algorithm === 'ml-dsa-65' ? ml_dsa65 : ml_dsa87;
-  return {
-    verifyReceipt(id, request, response, receipt) {
-      const text = JSON.stringify([
-        'nearai-gateway-receipt-v1',
-        algorithm,
-        address,
-        id,
-        bytesToHex(sha256(request)),
-        bytesToHex(sha256(response)),
-      ]);
-      if (
-        receipt.signature_kind !== 'gateway' ||
-        receipt.signing_algo !== algorithm ||
-        receipt.signing_address !== address ||
-        receipt.text !== text ||
-        typeof receipt.signature !== 'string' ||
-        !signer.verify(
-          hexToBytes(receipt.signature),
-          utf8ToBytes(text),
-          publicKey,
-        )
-      )
-        invalid();
-    },
-  };
+  if (bytesToHex(sha512(binding)) !== bytesToHex(data)) return invalid();
+  return tls
+    ? { kind: 'attested', spkiFingerprint: bytesToHex(tls) }
+    : { kind: 'none' };
 }
 
-/** Verify the full Gateway quote and deployment policy before using its receipt key. */
-export async function verifyPQGatewayAttestation(
-  input: Omit<PQGatewayBinding, 'reportData'> & {
-    policy?: AttestationPolicy;
-    verifiers?: AttestationVerifiers;
-  },
-): Promise<PQGatewayKey> {
-  const raw = v.parse(PQReportSchema, input.report);
-  if (!raw.report_data) return invalid();
-  const quote = await verifyTdxQuote({
-    intelQuote: raw.intel_quote,
-    policy: input.policy,
-    verifier: input.verifiers?.tdxQuote,
-  });
-  verifyReportDataClaim(raw.report_data, quote.reportData);
-  const key = verifyPQGatewayBinding({
-    ...input,
-    reportData: quote.reportData,
-  });
-  const deployment = await verifyDstackDeployment({
-    attestation: {
-      appCompose: raw.info.tcb_info.app_compose,
-      eventLog: raw.event_log,
-    },
-    quote,
-  });
-  await runDeploymentVerifier(deployment, input.verifiers?.deployment);
-  return key;
+export function verifyGatewayReceipt({
+  attestation,
+  responseId,
+  requestBody,
+  responseBody,
+  signature,
+}: VerifyGatewayResponseParams) {
+  if (!responseId?.trim())
+    throw new VerificationError({
+      code: 'input.invalid',
+      details: {
+        field: 'responseId',
+        reason: 'wrong_length',
+        expected: 'a nonempty response ID',
+      },
+    });
+  const key = gatewayKey(attestation.report);
+  const { signingAlgo, signingAddress } = attestation.report.signer;
+  if (
+    signingAlgo !== signature.signer.signingAlgo ||
+    signingAddress !== signature.signer.signingAddress
+  )
+    throw new VerificationError({ code: 'signature.signer_mismatch' });
+  const text = JSON.stringify([
+    'nearai-gateway-receipt-v1',
+    signingAlgo,
+    signingAddress,
+    responseId,
+    bytesToHex(sha256(requestBody)),
+    bytesToHex(sha256(responseBody)),
+  ]);
+  if (signature.signedText !== text)
+    throw new VerificationError({
+      code: 'signature.payload_mismatch',
+      details: { source: 'signed_payload', reason: 'text_mismatch' },
+    });
+  const scheme = signingAlgo === 'ml-dsa-65' ? ml_dsa65 : ml_dsa87;
+  if (
+    !/^[0-9a-fA-F]+$/.test(signature.signature) ||
+    signature.signature.length !==
+      (signingAlgo === 'ml-dsa-65' ? 3309 : 4627) * 2 ||
+    !scheme.verify(hexToBytes(signature.signature), utf8ToBytes(text), key)
+  )
+    throw new VerificationError({
+      code: 'signature.invalid',
+      details: { signingAlgo },
+    });
 }
