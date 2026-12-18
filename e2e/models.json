@@ -6,6 +6,7 @@
   },
   {
     "id": "Qwen/Qwen3.8-27B",
+    "ephemeral": true,
     "provider": "near",
     "endpoints": ["chat"]
   },

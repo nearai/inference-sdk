@@ -18,7 +18,10 @@ import (
 	openai "github.com/openai/openai-go/v3"
 )
 
-type liveModel struct{ ID, Provider, Endpoint string }
+type liveModel struct {
+	ID, Provider, Endpoint string
+	Ephemeral              bool
+}
 
 func sameSigner(left, right nearai.SigningIdentity) bool {
 	return left.SigningAlgo == right.SigningAlgo &&
@@ -55,19 +58,20 @@ func selectedModels(t *testing.T, endpoint string) []liveModel {
 	}
 	return selected
 }
-func models(t *testing.T, encryption bool) []liveModel {
+
+func models(t *testing.T, mode chatMode) []liveModel {
 	t.Helper()
 	all := selectedModels(t, "chat")
 
-	if encryption {
+	if mode.E2EE || mode.OHTTP {
 		var selected []liveModel
 		for _, m := range all {
-			if m.Provider == "near" {
+			if m.Provider == "near" && (mode.ModelKeyMode == "" || m.Ephemeral) {
 				selected = append(selected, m)
 			}
 		}
 		if len(selected) == 0 {
-			t.Fatal("expected a NEAR model for encryption coverage")
+			t.Fatalf("expected a NEAR model for %s", mode.ID)
 		}
 		return selected
 	}
@@ -189,7 +193,7 @@ func TestReceiptRetry(t *testing.T) {
 	}
 }
 
-func assertEvidence(t *testing.T, m liveModel, reports []nearai.VerifiedAttestation) {
+func assertEvidence(t *testing.T, m liveModel, mode chatMode, reports []nearai.VerifiedAttestation) {
 	t.Helper()
 	if m.Provider != "near" {
 		if len(reports) != 0 {
@@ -204,6 +208,12 @@ func assertEvidence(t *testing.T, m liveModel, reports []nearai.VerifiedAttestat
 		if a.GPUEvidence != "verified" {
 			t.Fatal("expected verified GPU evidence")
 		}
+		if mode.ModelKeyMode == "ephemeral" {
+			if a.Report.KeyMode != "ephemeral" || a.Report.ModelName != m.ID ||
+				a.SigningPublicKey == "" || a.Signer.SigningAlgo != mode.Algo {
+				t.Fatal("expected a verified ephemeral key for the requested model and algorithm")
+			}
+		}
 	}
 }
 
@@ -214,9 +224,10 @@ type receiptMode struct {
 }
 type chatMode struct {
 	receiptMode
-	E2EE        bool
-	Version     nearai.E2EEVersion
-	VerifyFirst bool `json:"verify_first"`
+	E2EE         bool
+	Version      nearai.E2EEVersion
+	ModelKeyMode string `json:"model_key_mode"`
+	VerifyFirst  bool   `json:"verify_first"`
 }
 type liveCases struct {
 	Chat      []chatMode
@@ -249,7 +260,7 @@ func TestChat(t *testing.T) {
 func integrated(t *testing.T, mode chatMode) {
 	e2ee, algo, ohttp, version := mode.E2EE, mode.Algo, mode.OHTTP, mode.Version
 	base, key := required(t, "NEARAI_BASE_URL"), required(t, "NEARAI_API_KEY")
-	for index, m := range models(t, e2ee || ohttp) {
+	for index, m := range models(t, mode) {
 		t.Run(m.ID, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 			defer cancel()
@@ -259,6 +270,7 @@ func integrated(t *testing.T, mode chatMode) {
 				SigningAlgo:   algo,
 				E2EE:          e2ee,
 				E2EEVersion:   version,
+				ModelKeyMode:  mode.ModelKeyMode,
 				OHTTP:         ohttp,
 			})
 			if err != nil {
@@ -291,7 +303,7 @@ func integrated(t *testing.T, mode chatMode) {
 					if verified.Gateway == nil || verified.Gateway.SPKIFingerprint == "" {
 						t.Fatal("missing attested Gateway TLS binding")
 					}
-					assertEvidence(t, m, verified.Models)
+					assertEvidence(t, m, mode, verified.Models)
 					again, err := client.Verify(ctx, m.ID)
 					if err != nil || !again.VerifiedAt.Equal(verified.VerifiedAt) || !reflect.DeepEqual(again.Models, verified.Models) || !reflect.DeepEqual(again.Gateway, verified.Gateway) {
 						t.Fatalf("cached attestation changed: %v", err)
@@ -313,10 +325,15 @@ func integrated(t *testing.T, mode chatMode) {
 				if receipt.SignatureKind == "provider_tee" {
 					var selected *nearai.VerifiedAttestation
 					for i := range verified.Models {
-						if verified.Models[i].Signer.SigningAlgo == algo && verified.Models[i].SigningPublicKey != "" {
-							selected = &verified.Models[i]
-							break
+						report := &verified.Models[i]
+						if report.Signer.SigningAlgo != algo || report.SigningPublicKey == "" {
+							continue
 						}
+						if mode.ModelKeyMode == "ephemeral" && !sameSigner(receipt.Signature.Signer, report.Signer) {
+							continue
+						}
+						selected = report
+						break
 					}
 					if selected == nil || !sameSigner(receipt.Signature.Signer, selected.Signer) {
 						t.Fatal("receipt did not use the selected model key")
