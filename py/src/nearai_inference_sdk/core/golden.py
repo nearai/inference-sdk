@@ -8,6 +8,7 @@ import json
 import math
 import re
 from collections.abc import Awaitable, Callable, Sequence
+from copy import deepcopy
 from datetime import UTC, datetime
 from time import monotonic
 from urllib.parse import urlsplit
@@ -419,7 +420,7 @@ async def run_golden_preflight(verifier: GoldenMeasurementsVerifier, load, force
     if isinstance(verifier, _DefaultGoldenMeasurementsVerifier):
         return await verifier.preflight(load, force)
     session, _ = await load(force)
-    result = session.attestation_result
+    result = deepcopy(session.attestation_result)
     return session, await verify_golden_measurements(
         result.gateway, result.models, verifier=verifier
     )

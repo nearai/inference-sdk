@@ -71,6 +71,18 @@ export async function verifyAndReplayRtmr3(
     if (entry.event_type === DSTACK_RUNTIME_EVENT_TYPE) {
       if (entry.event === 'system-ready') boot = false;
       if (!boot) continue;
+      if (
+        (entry.event === 'app-id' && appId !== undefined) ||
+        (entry.event === 'mr-kms' && mrKms !== undefined)
+      ) {
+        throw new VerificationError({
+          code: 'measurement.event_log_invalid',
+          details: {
+            path: `${entry.path}.event`,
+            reason: 'duplicate_boot_measurement',
+          },
+        });
+      }
       if (entry.event === 'instance-id') {
         instanceId = instanceId === undefined ? entry.event_payload : '';
       } else if (entry.event === 'os-image-hash') {

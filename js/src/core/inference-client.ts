@@ -482,7 +482,8 @@ export abstract class VerifiedInferenceClientBase<
     record.verification = this.verifyCapturedResponse(record.captured).then(
       (result) => {
         record.captured = undefined;
-        return result;
+        // Later Golden checks reuse the session's reports. Detach the receipt once.
+        return this.golden ? structuredClone(result) : result;
       },
       (cause: unknown) => {
         // Keep the captured bytes so a later call can retry a transient lookup.

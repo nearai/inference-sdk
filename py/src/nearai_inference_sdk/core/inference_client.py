@@ -637,9 +637,11 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                     'signature.kind_mismatch',
                     {'expected': 'gateway', 'actual': signature.kind},
                 )
-            return record.session.verify_response(
+            result = record.session.verify_response(
                 id, record.request_body, body, signature
             )
+            # Later Golden checks reuse the session's reports. Detach the receipt once.
+            return deepcopy(result) if self._golden is not None else result
         except ApiError as error:
             # Reset shared retry state even when every waiter has been cancelled.
             if (

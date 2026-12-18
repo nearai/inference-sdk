@@ -218,6 +218,7 @@ export type VerificationFailure =
           | 'invalid_json'
           | 'invalid_type'
           | 'invalid_hex'
+          | 'duplicate_boot_measurement'
           | 'wrong_length'
           | 'digest_mismatch';
         expected?: string;

@@ -52,6 +52,10 @@ def verify_and_replay_rtmr3(
                 boot = False
             if not boot:
                 continue
+            if (entry.event == 'app-id' and app_id is not None) or (
+                entry.event == 'mr-kms' and mr_kms is not None
+            ):
+                raise _invalid_event(f'{path}.event', 'duplicate_boot_measurement')
             if entry.event == 'instance-id':
                 instance_id = entry.event_payload if instance_id is None else ''
             elif entry.event == 'os-image-hash':

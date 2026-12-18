@@ -348,15 +348,46 @@ async def test_client_custom_verifier_rejects_cached_attestations_without_retry(
         result = await client.verify(MODEL)
         assert result.golden_measurements == expected
         verifier.assert_awaited_once_with(result.gateway, result.models)
+        gateway_arg, models_arg = verifier.await_args.args
+        gateway_arg.report.event_log.clear()
+        models_arg[0].report.event_log.clear()
         verifier.side_effect = golden._error('image')
         with pytest.raises(openai.APIConnectionError) as exc:
             await client.chat.completions.create(model=MODEL, messages=MESSAGES)
         assert exc.value.__cause__ is verifier.side_effect
         assert verifier.await_count == 2
-        assert verifier.await_args_list[0] == verifier.await_args_list[1]
+        verifier.assert_awaited_with(result.gateway, result.models)
         assert gw.gateway_requests == 1
         assert not gw.completion_requests
     latest.assert_not_called()
+
+
+@pytest.mark.parametrize('kind', ['provider_tee', 'gateway'])
+async def test_receipt_cannot_change_cached_golden_evidence(monkeypatch, catalog, kind):
+    from .support.gateway import MESSAGES, MODEL, Gateway
+
+    gw = Gateway(kind=kind)
+    gw.model_report_count = 2
+    gw.install(monkeypatch)
+    monkeypatch.setattr(golden, '_check', Mock())
+    verifier = create_default_golden_measurements_verifier(catalog=catalog)
+    async with gw.client(golden_measurements=verifier) as client:
+        completion = await client.chat.completions.create(
+            model=MODEL, messages=MESSAGES
+        )
+        receipt = await client.verify_response(completion.id)
+        assert receipt.signature_kind == kind
+        assert await client.verify_response(completion.id) is receipt
+        receipt.attestation.report.event_log.clear()
+        if kind == 'provider_tee':
+            assert receipt.attestations[0] is receipt.attestation
+            receipt.attestations[1].report.event_log.clear()
+
+        result = await client.verify(MODEL)
+        assert result.gateway.report.event_log
+        assert all(model.report.event_log for model in result.models)
+        assert gw.gateway_requests == 1
+        assert gw.model_requests == [MODEL]
 
 
 async def test_fixed_compose_files_are_selected_by_content(

@@ -1,0 +1,46 @@
+[
+  {
+    "name": "conflicting app-id",
+    "duplicate": true,
+    "rtmr3": "3770c57ad306d278d87a28c2ff0535593963facfb4cbdcf3aa1d351534297a1775a8f52baa5ac4d0b062624373f2b08a",
+    "events": [
+      {"imr": 3, "event_type": 134217729, "event": "app-id", "event_payload": "1111111111111111111111111111111111111111", "digest": ""},
+      {"imr": 3, "event_type": 134217729, "event": "mr-kms", "event_payload": "2222222222222222222222222222222222222222222222222222222222222222", "digest": ""},
+      {"imr": 3, "event_type": 134217729, "event": "app-id", "event_payload": "3333333333333333333333333333333333333333", "digest": ""},
+      {"imr": 3, "event_type": 134217729, "event": "system-ready", "event_payload": "", "digest": ""}
+    ]
+  },
+  {
+    "name": "identical mr-kms",
+    "duplicate": true,
+    "rtmr3": "1b9e9e78e296487f89aa9163bdfe6bd24a993f259ca5012ec32fdc25ff1fed5def9030ed7358cb8c344bd5f4e2643bfd",
+    "events": [
+      {"imr": 3, "event_type": 134217729, "event": "mr-kms", "event_payload": "2222222222222222222222222222222222222222222222222222222222222222", "digest": ""},
+      {"imr": 3, "event_type": 134217729, "event": "app-id", "event_payload": "1111111111111111111111111111111111111111", "digest": ""},
+      {"imr": 3, "event_type": 134217729, "event": "mr-kms", "event_payload": "2222222222222222222222222222222222222222222222222222222222222222", "digest": ""},
+      {"imr": 3, "event_type": 134217729, "event": "system-ready", "event_payload": "", "digest": ""}
+    ]
+  },
+  {
+    "name": "empty first mr-kms",
+    "duplicate": true,
+    "rtmr3": "cc20144111869541803c5ffc5a90a2d17474fcaf10168073e4c5ffb57bd3d2750403e29defb14c2841e995dd9e980d5b",
+    "events": [
+      {"imr": 3, "event_type": 134217729, "event": "mr-kms", "event_payload": "", "digest": ""},
+      {"imr": 3, "event_type": 134217729, "event": "mr-kms", "event_payload": "2222222222222222222222222222222222222222222222222222222222222222", "digest": ""},
+      {"imr": 3, "event_type": 134217729, "event": "system-ready", "event_payload": "", "digest": ""}
+    ]
+  },
+  {
+    "name": "post-boot events",
+    "duplicate": false,
+    "rtmr3": "6cb0def939b284c15dffe91e52aec6d179d41785434d15a44ccce7380e98d5394cea305533b669f5a012fa4ee35c9231",
+    "events": [
+      {"imr": 3, "event_type": 134217729, "event": "app-id", "event_payload": "1111111111111111111111111111111111111111", "digest": ""},
+      {"imr": 3, "event_type": 134217729, "event": "mr-kms", "event_payload": "2222222222222222222222222222222222222222222222222222222222222222", "digest": ""},
+      {"imr": 3, "event_type": 134217729, "event": "system-ready", "event_payload": "", "digest": ""},
+      {"imr": 3, "event_type": 134217729, "event": "app-id", "event_payload": "3333333333333333333333333333333333333333", "digest": ""},
+      {"imr": 3, "event_type": 134217729, "event": "mr-kms", "event_payload": "4444444444444444444444444444444444444444444444444444444444444444", "digest": ""}
+    ]
+  }
+]

@@ -645,8 +645,7 @@ export async function runGoldenPreflight<T>(
       evidence: { gateway, models },
     } = await load(force);
     const summary = await verifyGoldenMeasurements({
-      gateway,
-      models,
+      ...structuredClone({ gateway, models }),
       verifier,
     });
     return { session, summary };

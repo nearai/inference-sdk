@@ -54,8 +54,20 @@ pub fn verify_and_replay_rtmr3(
                         String::new()
                     });
                 }
-                "app-id" if boot => measurements.app_id = Some(event.event_payload),
-                "mr-kms" if boot => measurements.mr_kms = Some(event.event_payload),
+                "app-id" | "mr-kms" if boot => {
+                    let field = if event.event == "app-id" {
+                        &mut measurements.app_id
+                    } else {
+                        &mut measurements.mr_kms
+                    };
+                    if field.is_some() {
+                        return Err(VerificationError::EventLogInvalid {
+                            path: format!("{}.event", event.path),
+                            reason: "duplicate_boot_measurement",
+                        });
+                    }
+                    *field = Some(event.event_payload);
+                }
                 "os-image-hash" if boot => measurements.os_image_hash = Some(event.event_payload),
                 "compose-hash" if boot => measurements.compose_hash = Some(event.event_payload),
                 _ => {}

@@ -82,11 +82,11 @@ func sendSystemOne[T any](c *InferenceClient, ctx context.Context, request any, 
 			}
 		}
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	transportCtx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(c.ctx, cancel)
 	defer cancel()
 	defer stop()
-	req, err := http.NewRequestWithContext(ctx, "POST", c.api.endpoint("systemone", nil), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(transportCtx, "POST", c.api.endpoint("systemone", nil), bytes.NewReader(body))
 	if err != nil {
 		return zero, "", err
 	}
@@ -113,7 +113,7 @@ func sendSystemOne[T any](c *InferenceClient, ctx context.Context, request any, 
 		if err != nil {
 			return nil, err
 		}
-		attempt := req.Clone(ctx)
+		attempt := req.Clone(transportCtx)
 		attempt.Body = io.NopCloser(bytes.NewReader(body))
 		if current.selected != nil {
 			attempt.Header.Set("X-Model-Pub-Key", current.selected.SigningPublicKey)
