@@ -24,8 +24,13 @@ const BASE_URL = `${(
   process.env.NEARAI_BASE_URL ?? 'https://cloud-api.near.ai/v1/'
 ).replace(/\/+$/, '')}/`;
 const MODEL = process.env.NEARAI_MODEL ?? 'z-ai/glm-5.3-flash';
-const SIGNING_ALGO = (process.env.NEARAI_SIGNING_ALGO ??
-  'ed25519') as SigningAlgo;
+const SIGNING_ALGO = readSigningAlgo();
+
+function readSigningAlgo(): SigningAlgo {
+  const algorithm = process.env.NEARAI_SIGNING_ALGO ?? 'ed25519';
+  if (algorithm === 'ed25519' || algorithm === 'ecdsa') return algorithm;
+  throw new Error('This example requires ed25519 or ecdsa');
+}
 
 await main();
 
@@ -56,7 +61,7 @@ async function main(): Promise<void> {
   const selectedModelAttestation =
     findModelAttestationForEncryption(modelAttestations);
   const modelKey: E2eeModelKey = {
-    signingAlgo: selectedModelAttestation.signer.signingAlgo,
+    signingAlgo: SIGNING_ALGO,
     publicKey: selectedModelAttestation.signingPublicKey,
   };
 
