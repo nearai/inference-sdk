@@ -24,7 +24,7 @@ func CreateDefaultAMDCPUVerifier(url ...string) AMDCPUVerifier {
 	}
 	kdsURL = strings.TrimRight(kdsURL, "/")
 	return func(ctx context.Context, evidence SNPReportEvidence) (SNPReportVerificationResult, error) {
-		if err := validateVerifierURL(kdsURL, "kdsURL"); err != nil {
+		if err := validateVerifierURL(kdsURL, "kdsURL", false); err != nil {
 			return SNPReportVerificationResult{}, err
 		}
 		report := snptdxverifier.SNPReport(evidence)

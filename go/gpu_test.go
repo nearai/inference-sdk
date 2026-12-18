@@ -23,6 +23,8 @@ import (
 )
 
 func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
+	const jwksURI = "/keys?route=keys"
+	const nrasURI = "/proxy/nras/v3/attest/gpu?route=gpu%2Fv3"
 	key, e := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if e != nil {
 		t.Fatal(e)
@@ -96,15 +98,15 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 			firstKeys := make(chan struct{})
 			var posts, gets atomic.Int32
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				expectedPath := "/keys"
+				expectedURI := jwksURI
 				if r.Method == "POST" {
 					posts.Add(1)
-					expectedPath = "/proxy/nras/v3/attest/gpu"
+					expectedURI = nrasURI
 				} else {
 					gets.Add(1)
 				}
-				if r.URL.Path != expectedPath {
-					t.Errorf("request path = %s, want %s", r.URL.Path, expectedPath)
+				if r.URL.RequestURI() != expectedURI {
+					t.Errorf("request URI = %s, want %s", r.URL.RequestURI(), expectedURI)
 				}
 				if (variant == "verdict timeout" && r.Method == "POST") || (variant == "jwks timeout" && r.Method == "GET") {
 					w.WriteHeader(http.StatusRequestTimeout)
@@ -151,8 +153,8 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 					return w.Result(), nil
 				})
 				verify := CreateDefaultNVIDIAGPUVerifier(DefaultNVIDIAGPUVerifierOptions{
-					NRASURL:    "https://example.com/proxy/nras/v3/attest/gpu",
-					JWKSURL:    "https://example.com/keys",
+					NRASURL:    "https://example.com" + nrasURI,
+					JWKSURL:    "https://example.com" + jwksURI,
 					HTTPClient: &http.Client{Transport: transport},
 				})
 				for i, count := range []int32{1, 1, 2} {
@@ -171,8 +173,8 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 			server := httptest.NewServer(handler)
 			defer server.Close()
 			verifier := CreateDefaultNVIDIAGPUVerifier(DefaultNVIDIAGPUVerifierOptions{
-				NRASURL: server.URL + "/proxy/nras/v3/attest/gpu",
-				JWKSURL: server.URL + "/keys",
+				NRASURL: server.URL + nrasURI,
+				JWKSURL: server.URL + jwksURI,
 			})
 			e = verifier(context.Background(), `{"nonce":"`+n+`"}`)
 			code := "gpu.jwt_verification_failed"

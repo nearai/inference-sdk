@@ -170,7 +170,7 @@ async def test_nras_factories_route_evidence_and_jwks_independently(
             in (
                 nvidia.NVIDIA_JWKS_URL,
                 'https://first.example/keys',
-                'https://second.example/keys',
+                'https://second.example/keys?route=keys',
             )
             else [['JWT', token]]
         )
@@ -182,8 +182,8 @@ async def test_nras_factories_route_evidence_and_jwks_independently(
         jwks_url='https://first.example/keys',
     )
     second = create_default_nvidia_gpu_verifier(
-        nras_url='https://second.example/attest',
-        jwks_url='https://second.example/keys',
+        nras_url='https://second.example/attest?route=gpu%2Fv3',
+        jwks_url='https://second.example/keys?route=keys',
     )
     default = create_default_nvidia_gpu_verifier()
     nras_only = create_default_nvidia_gpu_verifier(
@@ -198,7 +198,10 @@ async def test_nras_factories_route_evidence_and_jwks_independently(
     expected_calls = []
     for url, jwks_url in (
         ('https://first.example/nras/v3/attest/gpu', 'https://first.example/keys'),
-        ('https://second.example/attest', 'https://second.example/keys'),
+        (
+            'https://second.example/attest?route=gpu%2Fv3',
+            'https://second.example/keys?route=keys',
+        ),
         ('https://first.example/nras/v3/attest/gpu', 'https://first.example/keys'),
         (
             'https://nras.attestation.nvidia.com/v3/attest/gpu',

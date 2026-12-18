@@ -13,14 +13,18 @@ from typing import Any
 from .errors import verification_failure
 
 
-def validate_verifier_url(url: str, field: str) -> None:
-    if '?' in url or '#' in url:
+def validate_verifier_url(url: str, field: str, *, allow_query: bool = False) -> None:
+    if '#' in url or (not allow_query and '?' in url):
         raise verification_failure(
             'input.invalid',
             {
                 'field': field,
                 'reason': 'invalid_url',
-                'expected': 'a URL without a query or fragment',
+                'expected': (
+                    'a URL without a fragment'
+                    if allow_query
+                    else 'a URL without a query or fragment'
+                ),
             },
         )
 

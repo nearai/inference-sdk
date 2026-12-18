@@ -50,8 +50,8 @@ def create_default_nvidia_gpu_verifier(
     """
 
     async def verify_evidence(payload: str) -> None:
-        validate_verifier_url(nras_url, 'nras_url')
-        validate_verifier_url(jwks_url, 'jwks_url')
+        validate_verifier_url(nras_url, 'nras_url', allow_query=True)
+        validate_verifier_url(jwks_url, 'jwks_url', allow_query=True)
         nonce = decode_nvidia_payload_nonce(payload)
         await verify_nvidia_nras(payload, nonce, nras_url, jwks_url)
 

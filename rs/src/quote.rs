@@ -49,7 +49,7 @@ pub async fn verify_tdx_quote(
     pccs_url: &str,
     intel_quote: &str,
 ) -> Result<TdxQuoteVerificationResult, VerificationError> {
-    validate_verifier_url(pccs_url, "pccs_url")?;
+    validate_verifier_url(pccs_url, "pccs_url", false)?;
     let (quote_bytes, quote) = parse_quote(intel_quote)?;
     // DCAP includes the platform's PCK chain in the returned collateral.
     // Without an embedded chain, only reuse it for the exact same quote.

@@ -7,12 +7,21 @@ type RequireByteLengthParams = {
   label: string;
 };
 
-export function validateVerifierUrl(url: string, field: string): void {
-  if (url.includes('?') || url.includes('#')) {
+export function validateVerifierUrl(
+  url: string,
+  field: string,
+  kind: 'base' | 'endpoint' = 'base',
+): void {
+  if (url.includes('#') || (kind === 'base' && url.includes('?'))) {
     throw inputError({
       field,
       reason: 'invalid_url',
-      details: { expected: 'a URL without a query or fragment' },
+      details: {
+        expected:
+          kind === 'base'
+            ? 'a URL without a query or fragment'
+            : 'a URL without a fragment',
+      },
     });
   }
 }

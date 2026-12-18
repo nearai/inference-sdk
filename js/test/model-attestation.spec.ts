@@ -652,6 +652,10 @@ describe('model attestation verification', () => {
       nrasUrl: '/api/attestation/nvidia',
       jwksUrl: '/api/keys/.well-known/jwks.json',
     },
+    {
+      nrasUrl: '/api/attestation/nvidia?route=gpu%2Fv3',
+      jwksUrl: '/api/keys/.well-known/jwks.json?route=keys',
+    },
   ])(
     'verifies NVIDIA evidence at $nrasUrl with independent JWKS',
     async (params) => {
@@ -684,19 +688,23 @@ describe('model attestation verification', () => {
   );
 
   test.each(['nrasUrl', 'jwksUrl'])(
-    'rejects a query or fragment in %s before either NVIDIA request',
+    'rejects a fragment in %s before either NVIDIA request',
     async (field) => {
       const fetch = jest
         .spyOn(globalThis, 'fetch')
         .mockResolvedValue(new Response(null, { status: 400 }));
-      for (const suffix of ['?route=one', '#section', '?', '#']) {
+      for (const suffix of ['#section', '#', '?route=one#section']) {
         const verify = createDefaultNvidiaGpuVerifier({
-          [field]: 'https://proxy.example/nvidia' + suffix,
+          [field]: `https://proxy.example/nvidia${suffix}`,
         });
         await expect(verify(JSON.stringify({ nonce }))).rejects.toMatchObject({
           failure: {
             code: 'input.invalid',
-            details: { field, reason: 'invalid_url' },
+            details: {
+              field,
+              reason: 'invalid_url',
+              expected: 'a URL without a fragment',
+            },
           },
         });
       }
@@ -1131,9 +1139,9 @@ function mockNrasResponse(body: unknown): void {
   jest
     .spyOn(globalThis, 'fetch')
     .mockImplementation(
-      async (url) =>
+      async (_, init) =>
         new Response(
-          JSON.stringify(String(url).endsWith('/jwks.json') ? NRAS_JWKS : body),
+          JSON.stringify(init?.method === 'POST' ? body : NRAS_JWKS),
           { status: 200 },
         ),
     );

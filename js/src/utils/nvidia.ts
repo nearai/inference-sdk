@@ -46,8 +46,8 @@ export function createDefaultNvidiaGpuVerifier({
   jwksUrl = NVIDIA_JWKS_URL,
 }: CreateDefaultNvidiaGpuVerifierParams = {}): NvidiaGpuVerifier {
   return async (nvidiaPayload) => {
-    validateVerifierUrl(nrasUrl, 'nrasUrl');
-    validateVerifierUrl(jwksUrl, 'jwksUrl');
+    validateVerifierUrl(nrasUrl, 'nrasUrl', 'endpoint');
+    validateVerifierUrl(jwksUrl, 'jwksUrl', 'endpoint');
     return nvidiaNrasVerifier({
       nvidiaPayload,
       nonce: decodeNvidiaPayloadNonce(nvidiaPayload),

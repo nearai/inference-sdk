@@ -656,12 +656,13 @@ the signing keys expire while waiting for the verdict or lack its key ID, the
 SDK refreshes them once without resubmitting the payload. Caller-supplied
 collateral bypasses these downloads and caches.
 
-Use service URLs without query strings or fragments. For Intel PCCS and AMD
-KDS, include any proxy path prefix in the base URL. The SDK appends the
-collateral paths and derives the VCEK query parameters from the AMD report.
+For Intel PCCS and AMD KDS, include any proxy path prefix in the base URL
+and omit query strings and fragments. The SDK appends the collateral paths
+and derives the VCEK query parameters from the AMD report.
 
 Set `nras_url` to the full NRAS POST URL. The SDK still fetches signing keys
 from NVIDIA unless you set `jwks_url` to a trusted key endpoint.
+NRAS and JWKS URLs can include query strings. The SDK rejects fragments.
 
 ```python
 from nearai_inference_sdk import (

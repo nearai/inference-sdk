@@ -133,8 +133,8 @@ impl DefaultNvidiaGpuVerifier {
 #[async_trait]
 impl NvidiaGpuVerifier for DefaultNvidiaGpuVerifier {
     async fn verify(&self, nvidia_payload: &str) -> Result<(), VerificationError> {
-        validate_verifier_url(&self.url, "nras_url")?;
-        validate_verifier_url(&self.jwks_url, "jwks_url")?;
+        validate_verifier_url(&self.url, "nras_url", true)?;
+        validate_verifier_url(&self.jwks_url, "jwks_url", true)?;
         let raw: Value = serde_json::from_str(nvidia_payload).map_err(|_| {
             VerificationError::GpuPayloadInvalid {
                 reason: "invalid_json",
@@ -301,7 +301,7 @@ pub(crate) mod tests {
     use jsonwebtoken::{encode, EncodingKey, Header};
     use serde_json::json;
     use wiremock::{
-        matchers::{body_string, header, method, path},
+        matchers::{body_string, header, method, path, query_param},
         Mock, MockServer, ResponseTemplate,
     };
 
@@ -564,6 +564,7 @@ pub(crate) mod tests {
             let jwt = sign_claims(&claims, "test-nras");
             Mock::given(method("POST"))
                 .and(path("/proxy/attest"))
+                .and(query_param("route", "gpu/v3"))
                 .and(body_string(&payload))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!([["JWT", jwt]])))
                 .expect(2)
@@ -571,6 +572,7 @@ pub(crate) mod tests {
                 .await;
             Mock::given(method("GET"))
                 .and(path("/proxy/jwks"))
+                .and(query_param("route", "keys"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(test_jwks()))
                 .expect(if issuer == NVIDIA_ISSUER { 1 } else { 2 })
                 .mount(&server)
@@ -578,9 +580,9 @@ pub(crate) mod tests {
 
             let verifier = DefaultNvidiaGpuVerifier::with_client(
                 Client::builder().no_proxy().build().unwrap(),
-                format!("{}/proxy/attest", server.uri()),
+                format!("{}/proxy/attest?route=gpu%2Fv3", server.uri()),
             )
-            .with_jwks_url(format!("{}/proxy/jwks", server.uri()));
+            .with_jwks_url(format!("{}/proxy/jwks?route=keys", server.uri()));
             for _ in 0..2 {
                 let result = verifier.verify(&payload).await;
                 if issuer == NVIDIA_ISSUER {

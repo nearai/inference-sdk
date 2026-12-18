@@ -42,7 +42,7 @@ impl DefaultAmdCpuVerifier {
         evidence: &SnpReportEvidence,
         now: impl FnOnce() -> SystemTime,
     ) -> Result<SnpReportVerificationResult, VerificationError> {
-        validate_verifier_url(&self.kds_url, "kds_url")?;
+        validate_verifier_url(&self.kds_url, "kds_url", false)?;
         let paths = evidence.collateral_paths().map_err(invalid_report)?;
         let (crl, vcek, chain) = fetch(&self.kds_url, paths).await?;
         let collateral = Collateral {

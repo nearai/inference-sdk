@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"sync/atomic"
 
 	"context"
@@ -29,8 +30,8 @@ func TestDefaultVerifiersRejectMultipleConfigurations(t *testing.T) {
 	requireCode(t, err, "api.invalid_input")
 }
 
-func TestDefaultVerifiersRejectURLQueriesAndFragments(t *testing.T) {
-	for _, suffix := range []string{"?route=one", "#section", "?", "#"} {
+func TestDefaultVerifiersRejectBaseURLQueriesAndAllFragments(t *testing.T) {
+	for _, suffix := range []string{"?route=one", "#section", "?", "#", "?route=one#section"} {
 		target := "https://example.com/proxy/attest" + suffix
 		check := func(field string, err error) {
 			t.Helper()
@@ -43,8 +44,10 @@ func TestDefaultVerifiersRejectURLQueriesAndFragments(t *testing.T) {
 		check("pccsURL", err)
 		_, err = CreateDefaultAMDCPUVerifier(target)(t.Context(), SNPReportEvidence{})
 		check("kdsURL", err)
-		check("NRASURL", CreateDefaultNVIDIAGPUVerifier(DefaultNVIDIAGPUVerifierOptions{NRASURL: target})(t.Context(), ""))
-		check("JWKSURL", CreateDefaultNVIDIAGPUVerifier(DefaultNVIDIAGPUVerifierOptions{JWKSURL: target})(t.Context(), ""))
+		if strings.Contains(suffix, "#") {
+			check("NRASURL", CreateDefaultNVIDIAGPUVerifier(DefaultNVIDIAGPUVerifierOptions{NRASURL: target})(t.Context(), ""))
+			check("JWKSURL", CreateDefaultNVIDIAGPUVerifier(DefaultNVIDIAGPUVerifierOptions{JWKSURL: target})(t.Context(), ""))
+		}
 	}
 }
 

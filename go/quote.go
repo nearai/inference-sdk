@@ -43,7 +43,7 @@ func CreateDefaultIntelCPUVerifier(url ...string) IntelCPUVerifier {
 	}
 	return func(ctx context.Context, encoded string) (QuoteVerificationResult, error) {
 		var result QuoteVerificationResult
-		if err := validateVerifierURL(pccsURL, "pccsURL"); err != nil {
+		if err := validateVerifierURL(pccsURL, "pccsURL", false); err != nil {
 			return result, err
 		}
 		raw, q, e := parseQuote(ctx, encoded)

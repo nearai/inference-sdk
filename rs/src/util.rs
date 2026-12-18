@@ -26,8 +26,12 @@ pub fn require_hex_length(value: &str, length: usize) -> Result<Vec<u8>, ()> {
     Ok(bytes)
 }
 
-pub(crate) fn validate_verifier_url(url: &str, field: &str) -> Result<(), VerificationError> {
-    if url.contains(['?', '#']) {
+pub(crate) fn validate_verifier_url(
+    url: &str,
+    field: &str,
+    allow_query: bool,
+) -> Result<(), VerificationError> {
+    if url.contains('#') || (!allow_query && url.contains('?')) {
         return Err(VerificationError::InvalidInput {
             field: field.into(),
             reason: "invalid_url".into(),

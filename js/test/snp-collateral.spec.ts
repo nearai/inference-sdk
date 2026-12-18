@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import {
   type AmdSnpCollateral,
   type SnpReportEvidence,
+  type SnpReportVerificationResult,
   createDefaultAmdCpuVerifier,
   parseModelCpuCollateralParams,
   verifyDirectModelAttestation,
@@ -365,6 +366,57 @@ const customClaims = {
   ),
   measurement: Buffer.alloc(48, 0x42),
 };
+
+test('a custom AMD callback authenticates both certificate forms before deployment checks', async () => {
+  jest.spyOn(Date, 'now').mockReturnValue(1797292800000);
+  jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (url) => collateralResponse(String(url)));
+  const verifyAmd = createDefaultAmdCpuVerifier({
+    kdsUrl: 'https://kds.example/callback',
+  });
+  const authenticated: SnpReportVerificationResult[] = [];
+  const amd = jest.fn(async (evidence: SnpReportEvidence) => {
+    const claims = await verifyAmd(evidence);
+    authenticated.push(claims);
+    return claims;
+  });
+  const verify = (raw: Buffer) =>
+    verifyModelAttestation({
+      attestation: createModelAttestation({
+        dstackAttestation: raw.toString('hex'),
+      }),
+      clientBinding: { nonce },
+      verifiers: { cpu: { amd } },
+    });
+
+  const detached = fixture('turin.scale');
+  const embedded = readFileSync(
+    resolve(__dirname, '../../test-fixtures/turin-with-chain.scale'),
+  );
+  for (const report of [detached, embedded]) {
+    // The signed reports pass SNP authentication but lack a KMS deployment.
+    await expect(verify(report)).rejects.toMatchObject({
+      cause: expect.objectContaining({
+        message: expect.stringContaining('expected dstack KMS key provider'),
+      }),
+    });
+  }
+  expect(amd.mock.calls[0][0].certChain).toHaveLength(0);
+  expect(amd.mock.calls[1][0].certChain.length).toBeGreaterThan(0);
+  expect(authenticated).toHaveLength(2);
+  expect(authenticated[1]).toEqual(authenticated[0]);
+
+  const damaged = Buffer.from(detached);
+  damaged[4 + 0x2a0] ^= 1;
+  await expect(verify(damaged)).rejects.toMatchObject({
+    cause: expect.objectContaining({
+      message: expect.stringContaining('invalid SNP report signature'),
+    }),
+  });
+  expect(amd).toHaveBeenCalledTimes(3);
+  expect(authenticated).toHaveLength(2);
+});
 
 test('a custom AMD verifier receives the evidence on every call, independently of Intel', async () => {
   const get = jest.spyOn(kds, 'fetchSnpCollateral');
