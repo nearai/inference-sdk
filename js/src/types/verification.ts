@@ -1,11 +1,11 @@
-import type { ModelCollateral, GatewayCollateral } from './collateral';
 import type { Buffer } from 'buffer';
+import type { SigningIdentity } from './attestation-common';
 import type { GatewayAttestation } from './attestation-gateway';
 import type { ModelAttestation } from './attestation-model';
 import type { CompletionSignature } from './chat';
-import type { SigningIdentity } from './attestation-common';
-import type { Awaitable } from './shared';
+import type { GatewayCollateral, ModelCollateral } from './collateral';
 import type { VerifiedComposeManagerAttestation } from './compose-manager';
+import type { Awaitable } from './shared';
 
 export type TcbStatus =
   | 'UpToDate'
@@ -144,7 +144,7 @@ export type ModelAttestationVerifiers = AttestationVerifiers & {
 export type ModelClientBinding = {
   /** The caller's expected canonical model when it requests ephemeral keys. */
   readonly ephemeralModel?: string;
-  readonly ephemeralSigningAlgo?: 'ed25519' | 'ecdsa';
+  readonly ephemeralSigningAlgo?: SigningIdentity['signingAlgo'];
   /** Fresh nonce sent in the model-attestation request. */
   readonly nonce: string;
 };
@@ -218,6 +218,8 @@ export type VerifiedModelAttestation = VerifiedAttestationEvidence & {
   readonly gpuEvidence: GpuEvidenceStatus;
   /** Quote-bound model public key available for the selected E2EE protocol. */
   readonly signingPublicKey?: string;
+  /** Quote-bound key identifier for encrypted model receipts. */
+  readonly modelKeyId?: string;
 };
 
 /** Result returned by a successful `verifyGatewayAttestation` call. */
@@ -229,6 +231,9 @@ export type VerifiedGatewayAttestation = VerifiedAttestationEvidence & {
 };
 
 export type VerifyModelResponseParams = {
+  /** Original endpoint and 16-byte request nonce for encrypted ML-DSA receipts. */
+  readonly endpointPath?: import('./e2ee').E2eeV4EndpointPath;
+  readonly requestNonce?: Uint8Array;
   readonly requestBody: Uint8Array;
   readonly responseBody: Uint8Array;
   readonly signature: CompletionSignature;
@@ -237,6 +242,8 @@ export type VerifyModelResponseParams = {
 };
 
 export type VerifyGatewayResponseParams = {
+  /** Original response ID, required for ML-DSA receipts. */
+  readonly responseId?: string;
   readonly requestBody: Uint8Array;
   readonly responseBody: Uint8Array;
   readonly signature: CompletionSignature;

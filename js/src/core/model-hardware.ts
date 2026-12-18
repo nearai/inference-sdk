@@ -158,7 +158,6 @@ export async function verifyModelHardware(
     const deployment = await verifyDstackDeployment({
       quote,
       attestation: model,
-      signer: model.signer,
     });
     return {
       bootMeasurements: quote.bootMeasurements,

@@ -89,6 +89,10 @@ pub enum DeploymentImagesFailureReason {
 pub enum SigningAlgo {
     Ecdsa,
     Ed25519,
+    #[serde(rename = "ml-dsa-65")]
+    MlDsa65,
+    #[serde(rename = "ml-dsa-87")]
+    MlDsa87,
 }
 
 impl std::fmt::Display for SigningAlgo {
@@ -96,6 +100,8 @@ impl std::fmt::Display for SigningAlgo {
         match self {
             Self::Ecdsa => formatter.write_str("ecdsa"),
             Self::Ed25519 => formatter.write_str("ed25519"),
+            Self::MlDsa65 => formatter.write_str("ml-dsa-65"),
+            Self::MlDsa87 => formatter.write_str("ml-dsa-87"),
         }
     }
 }
@@ -132,7 +138,9 @@ pub struct ModelAttestation {
     pub dstack_attestation: Option<String>,
     pub key_mode: Option<String>,
     pub model_name: Option<String>,
-    /// Optional encryption key; authenticated against the signer during verification.
+    /// Separate encryption key when the signing key cannot encrypt.
+    pub encryption_public_key: Option<String>,
+    /// Public key authenticated against the signer during verification.
     pub signing_public_key: Option<String>,
     pub compose_manager_attestation: Option<crate::ComposeManagerAttestation>,
     pub evidence: AttestationEvidence,
@@ -165,6 +173,7 @@ impl ModelAttestation {
             key_mode: None,
             model_name: None,
             signing_public_key: None,
+            encryption_public_key: None,
             compose_manager_attestation: None,
             reported_quote_data: None,
             nvidia_payload: None,
@@ -175,6 +184,8 @@ impl ModelAttestation {
 /// Raw NEAR AI Cloud Gateway evidence.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GatewayAttestation {
+    /// The ML-DSA verification key authenticated by the Gateway quote.
+    pub signing_public_key: Option<String>,
     pub evidence: AttestationEvidence,
     /// SPKI fingerprint reported by the Gateway when evidence was fetched with
     /// `include_spki_fingerprint`. The quote authenticates this value only in
@@ -404,6 +415,8 @@ pub enum GpuEvidenceStatus {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VerifiedModelAttestation {
+    /// Quote-bound key identifier for encrypted model receipts.
+    pub model_key_id: Option<String>,
     pub report: std::sync::Arc<ModelAttestation>,
     pub signing_public_key: Option<String>,
     pub evidence: VerifiedAttestationEvidence,

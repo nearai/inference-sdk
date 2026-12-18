@@ -635,6 +635,10 @@ pub(crate) fn validate_input_signing_address(
             signing_address.len() == 32,
             "32-byte hexadecimal signing address",
         ),
+        Some(SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87) => (
+            signing_address.len() == 64,
+            "64-byte hexadecimal signing address",
+        ),
         None => (
             matches!(signing_address.len(), 20 | 32),
             "a 20- or 32-byte hexadecimal signing address",
@@ -757,6 +761,7 @@ fn map_model_attestation(
         key_mode: value.key_mode,
         model_name: value.model_name,
         signing_public_key: value.signing_public_key,
+        encryption_public_key: value.encryption_public_key,
         compose_manager_attestation: value.compose_manager_attestation,
         evidence,
         reported_quote_data,
@@ -768,6 +773,7 @@ fn map_gateway_attestation(
     value: WireAttestation,
     path: &str,
 ) -> Result<GatewayAttestation, ApiError> {
+    let signing_public_key = value.signing_public_key.clone();
     let spki_fingerprint = value.tls_cert_fingerprint.clone();
     let (evidence, reported_quote_data) = map_evidence(value, path, false)?;
     let reported_quote_data = reported_quote_data.ok_or_else(|| ApiError::InvalidResponse {
@@ -776,6 +782,7 @@ fn map_gateway_attestation(
         actual: "missing".to_owned(),
     })?;
     Ok(GatewayAttestation {
+        signing_public_key,
         evidence,
         spki_fingerprint,
         reported_quote_data,
@@ -843,6 +850,7 @@ fn validate_api_signing_identity(
     let expected = match signing_algo {
         SigningAlgo::Ecdsa => 20,
         SigningAlgo::Ed25519 => 32,
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => 64,
     };
     require_hex_length(signing_address, expected).map_err(|_| ApiError::InvalidResponse {
         path: path.to_owned(),
@@ -905,6 +913,7 @@ struct WireModelAttestation {
     key_mode: Option<String>,
     model_name: Option<String>,
     signing_public_key: Option<String>,
+    encryption_public_key: Option<String>,
     compose_manager_attestation: Option<crate::ComposeManagerAttestation>,
     #[serde(flatten)]
     attestation: WireAttestation,
@@ -913,6 +922,7 @@ struct WireModelAttestation {
 
 #[derive(Deserialize)]
 struct WireAttestation {
+    signing_public_key: Option<String>,
     request_nonce: String,
     signing_algo: SigningAlgo,
     signing_address: String,
@@ -924,13 +934,13 @@ struct WireAttestation {
 }
 
 #[derive(Deserialize)]
-struct WireInfo {
+pub(crate) struct WireInfo {
     vm_config: Option<serde_json::Value>,
-    tcb_info: WireTcbInfo,
+    pub(crate) tcb_info: WireTcbInfo,
 }
 
-struct WireTcbInfo {
-    app_compose: String,
+pub(crate) struct WireTcbInfo {
+    pub(crate) app_compose: String,
 }
 
 #[derive(Deserialize)]

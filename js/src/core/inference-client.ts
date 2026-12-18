@@ -3,7 +3,10 @@ import * as typesafe from '@typesafe-ai/sdk';
 import * as openai from 'openai';
 import * as v from 'valibot';
 import { CompletionResponseIdSchema } from '../schemas';
-import type { SigningAlgo, SigningIdentity } from '../types/attestation-common';
+import type {
+  ClassicalSigningAlgo,
+  SigningIdentity,
+} from '../types/attestation-common';
 import type { CompletionSignature } from '../types/chat';
 import type {
   FetchCompletionSignatureParams,
@@ -12,7 +15,11 @@ import type {
   FetchModelAttestationsParams,
   ModelMetadata,
 } from '../types/cloud-api';
-import type { E2eeModelKey, PreparedE2eeChatRequest } from '../types/e2ee';
+import type {
+  E2eeModelKey,
+  E2eeV4EndpointPath,
+  PreparedE2eeChatRequest,
+} from '../types/e2ee';
 import type {
   AttestationVerificationResult,
   InferenceChat,
@@ -26,12 +33,12 @@ import type {
   VerifiedCompletionResult,
   VerifyOptions,
 } from '../types/inference-client';
+import type { InferenceSystemOne } from '../types/legacy-systemone';
 import type { OhttpAttestation } from '../types/ohttp';
 import type { Awaitable } from '../types/shared';
-import type { InferenceSystemOne } from '../types/legacy-systemone';
 import type {
-  SystemOneParams,
   SystemOneDecision,
+  SystemOneParams,
   SystemOneRequestOptions,
 } from '../types/systemone';
 import type {
@@ -72,12 +79,14 @@ import {
   removeE2eeHeaders,
   removeTransformedBodyHeaders,
 } from './e2ee-request';
+import { createSystemOne } from './legacy-systemone';
 import {
   type GoldenMeasurementsVerifier,
   runGoldenPreflight,
 } from './golden-measurements';
 import { verifyOhttpKeyConfig } from './ohttp-attestation';
 import { createOhttpFetch } from './ohttp-fetch';
+import { exchange, type PQRequestOptions } from './pq-e2ee-v4';
 import {
   dispatch,
   type NativeAttempt,
@@ -86,7 +95,6 @@ import {
   retryInference,
 } from './retry';
 import { captureSystemOne } from './systemone';
-import { createSystemOne } from './legacy-systemone';
 
 // OpenAI's client requires an API key even when a compatible aggregator uses
 // another authentication header. `createOpenAiDefaultHeaders` removes this
@@ -137,10 +145,10 @@ type CachedVerification<VerificationResult, AttestationResult> = {
   readonly session: InferenceSession<VerificationResult, AttestationResult>;
 };
 
-type CompletionProtocol = 'chat' | 'responses' | 'messages';
+type CompletionProtocol = 'chat' | 'responses' | 'messages' | 'inference-id';
 
 type ResponseRecord<VerificationResult> = {
-  captured?: VerifyCapturedResponseParams<VerificationResult>;
+  captured?: () => Promise<VerificationResult>;
   verification?: Promise<VerificationResult>;
   expiresAt?: number;
   expiry?: ReturnType<typeof setTimeout>;
@@ -229,13 +237,14 @@ export abstract class VerifiedInferenceClientBase<
   AttestationResult,
 > {
   protected readonly maxRetries: number;
-  private readonly baseUrl: string;
-  private readonly attestationCacheTimeToLiveMs: number;
+  protected readonly baseUrl: string;
+  protected readonly attestationCacheTimeToLiveMs: number;
   protected readonly e2eeEnabled: boolean;
   protected readonly e2eeVersion: 3 | 4;
   protected readonly modelKeyMode?: 'ephemeral';
   private readonly responseCacheTimeToLiveMs: number;
   protected responseCacheGeneration = 0;
+  private readonly pendingResponseIds = new Set<string>();
   private readonly responseRecords = new Map<
     string,
     ResponseRecord<VerificationResult>
@@ -243,11 +252,24 @@ export abstract class VerifiedInferenceClientBase<
   readonly chat: InferenceChat;
   protected readonly openai: openai.OpenAI;
   protected readonly supportsGatewayEndpoints: boolean = false;
-  protected readonly signingAlgo: SigningAlgo;
+  protected readonly signingAlgo: ClassicalSigningAlgo;
+  protected gatewayAlgorithm?: 'ml-dsa-65' | 'ml-dsa-87';
+  protected get receiptAlgorithm() {
+    return this.gatewayAlgorithm ?? this.signingAlgo;
+  }
   protected readonly ohttpEnabled: boolean;
-  private readonly golden?: GoldenMeasurementsVerifier;
+  protected readonly golden?: GoldenMeasurementsVerifier;
   private readonly options: InferenceTransportOptions;
-  private readonly requestConfiguration: CloudApiRequestConfiguration;
+  protected readonly requestConfiguration: CloudApiRequestConfiguration;
+  // PQ evidence is scoped to verifier identity. Keep each policy wrapper stable.
+  private readonly modelVerifiers = new Map<
+    string,
+    {
+      base: ModelAttestationVerifiers | undefined;
+      policy: InferenceTransportOptions['deploymentPolicy'];
+      wrapped: ModelAttestationVerifiers;
+    }
+  >();
   private readonly cachedVerifications = new Map<
     string,
     CachedVerification<VerificationResult, AttestationResult>
@@ -277,6 +299,13 @@ export abstract class VerifiedInferenceClientBase<
     }
     this.e2eeVersion = e2eeVersion;
     this.signingAlgo = options.signingAlgo ?? 'ed25519';
+    if (this.signingAlgo !== 'ecdsa' && this.signingAlgo !== 'ed25519') {
+      throw invalidInput({
+        field: 'signingAlgo',
+        reason: 'unsupported_value',
+        expected: 'ed25519 or ecdsa',
+      });
+    }
     this.modelKeyMode = options.modelKeyMode;
     if (
       this.modelKeyMode !== undefined &&
@@ -395,10 +424,13 @@ export abstract class VerifiedInferenceClientBase<
       : send(request);
   }
 
-  /**
-   * Send one verified Chat Completions, Responses, Messages, or System One request.
-   * Only POST requests to the configured creation endpoints are accepted.
-   */
+  protected encryptedFetch?: (
+    request: Request,
+    generation: number,
+    count: number,
+  ) => Promise<Response>;
+
+  /** Send a POST to a supported endpoint on the configured API. */
   readonly fetch = async (
     input: RequestInfo | URL,
     init?: RequestInit & { maxRetries?: number },
@@ -409,6 +441,8 @@ export abstract class VerifiedInferenceClientBase<
     const generation =
       attempt?.generation(this.responseCacheGeneration) ??
       this.responseCacheGeneration;
+    if (this.encryptedFetch)
+      return this.encryptedFetch(request, generation, count);
     const url = new URL(request.url);
     const systemOneUrl = new URL('systemone', this.baseUrl);
     if (
@@ -437,7 +471,8 @@ export abstract class VerifiedInferenceClientBase<
           requestBody,
           responseBody,
           session: completion.session,
-          gatewayOnly: completion.protocol !== 'chat',
+          gatewayOnly:
+            !!this.gatewayAlgorithm || completion.protocol !== 'chat',
         },
         generation,
       );
@@ -482,7 +517,7 @@ export abstract class VerifiedInferenceClientBase<
     if (record?.captured === undefined) {
       return Promise.reject(new ApiError({ code: 'api.completion_not_found' }));
     }
-    record.verification = this.verifyCapturedResponse(record.captured).then(
+    record.verification = record.captured().then(
       (result) => {
         record.captured = undefined;
         // Later Golden checks reuse the session's reports. Detach the receipt once.
@@ -512,6 +547,7 @@ export abstract class VerifiedInferenceClientBase<
       clearTimeout(record.expiry);
     }
     this.responseRecords.clear();
+    this.pendingResponseIds.clear();
   }
 
   /** All supported endpoints share byte retention, expiry, and verification retries. */
@@ -519,13 +555,44 @@ export abstract class VerifiedInferenceClientBase<
     captured: VerifyCapturedResponseParams<VerificationResult>,
     generation: number,
   ): void {
+    this.retainVerification(
+      captured.id,
+      generation,
+      captured.responseBody,
+      () => this.verifyCapturedResponse(captured),
+    );
+  }
+
+  protected reserveResponseId(id: string, generation: number): () => void {
+    if (
+      generation !== this.responseCacheGeneration ||
+      !this.responseCacheTimeToLiveMs
+    )
+      return () => {};
+    if (this.getResponseRecord(id) || this.pendingResponseIds.has(id))
+      throw new ApiError({ code: 'api.duplicate_completion_id' });
+    this.pendingResponseIds.add(id);
+    return () => {
+      if (generation === this.responseCacheGeneration)
+        this.pendingResponseIds.delete(id);
+    };
+  }
+
+  protected retainVerification(
+    id: string,
+    generation: number,
+    settled: Promise<unknown>,
+    verify: () => Promise<VerificationResult>,
+  ): void {
     if (generation !== this.responseCacheGeneration) return;
     if (this.responseCacheTimeToLiveMs === 0) return;
-    const id = captured.id;
-    if (this.getResponseRecord(id) !== undefined) {
+    if (
+      this.pendingResponseIds.has(id) ||
+      this.getResponseRecord(id) !== undefined
+    ) {
       throw new ApiError({ code: 'api.duplicate_completion_id' });
     }
-    const record: ResponseRecord<VerificationResult> = { captured };
+    const record: ResponseRecord<VerificationResult> = { captured: verify };
     this.responseRecords.set(id, record);
     const expire = (): void => {
       if (this.responseRecords.get(id) !== record) return;
@@ -544,7 +611,7 @@ export abstract class VerifiedInferenceClientBase<
       };
       release();
     };
-    void captured.responseBody.then(expire, expire);
+    void settled.then(expire, expire);
   }
 
   private getResponseRecord(
@@ -677,10 +744,10 @@ export abstract class VerifiedInferenceClientBase<
     const bytes = await responseBody;
     const signature = await session.transport.fetchCompletionSignature({
       completionId: id,
-      signingAlgo: this.signingAlgo,
+      signingAlgo: this.receiptAlgorithm,
     });
 
-    if (signature.signer.signingAlgo !== this.signingAlgo) {
+    if (signature.signer.signingAlgo !== this.receiptAlgorithm) {
       throw new VerificationError({ code: 'signature.signer_mismatch' });
     }
     if (gatewayOnly && signature.kind !== 'gateway') {
@@ -787,7 +854,15 @@ export abstract class VerifiedInferenceClientBase<
     if (deploymentPolicy === undefined) {
       return verifiers;
     }
-    return {
+    const cached = this.modelVerifiers.get(model);
+    if (
+      cached &&
+      cached.base === verifiers &&
+      cached.policy === deploymentPolicy
+    ) {
+      return cached.wrapped;
+    }
+    const wrapped: ModelAttestationVerifiers = {
       cpu: verifiers?.cpu,
       gpu: verifiers?.gpu,
       get tdxQuote() {
@@ -801,6 +876,15 @@ export abstract class VerifiedInferenceClientBase<
         await deploymentPolicy({ model, deployment });
       },
     };
+    if (!cached && this.modelVerifiers.size >= 32) {
+      this.modelVerifiers.delete(this.modelVerifiers.keys().next().value ?? '');
+    }
+    this.modelVerifiers.set(model, {
+      base: verifiers,
+      policy: deploymentPolicy,
+      wrapped,
+    });
+    return wrapped;
   }
 
   private async parseSecureRequest(
@@ -817,6 +901,26 @@ export abstract class VerifiedInferenceClientBase<
   private requireSupportedEndpoint(request: Request): CompletionProtocol {
     const url = new URL(request.url);
     const baseUrl = new URL(this.baseUrl);
+    if (this.gatewayAlgorithm && url.search)
+      throw invalidInput({
+        field: 'request',
+        reason: 'unsupported_value',
+        expected: 'an inference URL without query parameters',
+      });
+    if (
+      this.gatewayAlgorithm &&
+      request.method === 'POST' &&
+      url.origin === baseUrl.origin
+    ) {
+      if (
+        ['embeddings', 'rerank', 'score', 'images/generations'].some(
+          (path) => url.pathname === new URL(path, baseUrl).pathname,
+        )
+      )
+        return 'inference-id';
+      if (url.pathname === new URL('completions', baseUrl).pathname)
+        return 'chat';
+    }
     const chatPath = new URL('chat/completions', this.baseUrl).pathname;
     const responses =
       url.pathname === new URL('responses', this.baseUrl).pathname;
@@ -863,10 +967,10 @@ export abstract class VerifiedInferenceClientBase<
         headers.set('anthropic-version', '2023-06-01');
       }
     }
-    // Cloud API uses this routing-only header to select the verified NEAR
-    // backend. It is deliberately not forwarded to the model request body.
-    // X-Signing-Algo is an encryption header and requires a client key.
-    if (modelKey !== undefined) {
+    if (this.gatewayAlgorithm) {
+      headers.set('x-signing-algo', this.gatewayAlgorithm);
+    } else if (modelKey !== undefined) {
+      // Route to the verified model without changing the request body.
       headers.set('x-model-pub-key', modelKey.publicKey);
     }
     return new Request(request, { headers });
@@ -885,6 +989,176 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   VerifiedCompletionResult,
   AttestationVerificationResult
 > {
+  private readonly encryptedSigningAlgorithm?: PQRequestOptions['algorithm'];
+
+  private async checkModelMeasurements(
+    gateway: AttestationVerificationResult['gateway'],
+    model: AttestationVerificationResult['models'][number],
+    force: boolean,
+  ) {
+    if (!this.golden) return;
+    const { summary } = await runGoldenPreflight(
+      this.golden,
+      async () => ({
+        evidence: { gateway, models: [model] },
+        session: undefined,
+        cached: false,
+      }),
+      force,
+    );
+    return summary;
+  }
+
+  private async modelTransport(
+    model: string,
+    algorithm: PQRequestOptions['algorithm'],
+  ) {
+    const { gateway, gatewayAttestation } = await this.verifiedGateway();
+    const options: PQRequestOptions = {
+      algorithm,
+      baseUrl: this.baseUrl,
+      apiKey: this.requestConfiguration.apiKey ?? '',
+      headers: this.requestConfiguration.defaultHeaders,
+      attestationCacheTtlMs: this.attestationCacheTimeToLiveMs,
+      policy: this.gatewayOptions.modelVerification?.policy,
+      verifiers: this.getModelVerifiers(model),
+      fetch: this.createGatewayFetch(gateway.clientBinding.spkiFingerprint),
+      checkMeasurements: this.golden
+        ? async (evidence) => {
+            await this.checkModelMeasurements(
+              gatewayAttestation,
+              evidence,
+              false,
+            );
+          }
+        : undefined,
+    };
+    return { options, gatewayAttestation };
+  }
+
+  override async verify(
+    model: string,
+    options: VerifyOptions = {},
+  ): Promise<AttestationVerificationResult> {
+    if (!this.encryptedSigningAlgorithm) return super.verify(model, options);
+    const session = await this.modelTransport(
+      model,
+      this.encryptedSigningAlgorithm,
+    );
+    const evidence = await exchange(
+      {
+        ...session.options,
+        preflight: true,
+        forceRefresh: options.forceRefresh,
+      },
+      '/v1/chat/completions',
+      { model },
+      this,
+    );
+    if (evidence instanceof Response)
+      throw new VerificationError({
+        code: 'binding.model_public_key_mismatch',
+      });
+    return {
+      goldenMeasurements: await this.checkModelMeasurements(
+        session.gatewayAttestation,
+        evidence,
+        options.forceRefresh ?? false,
+      ),
+      gateway: session.gatewayAttestation,
+      models: [evidence],
+      verifiedAt: Date.now(),
+    };
+  }
+
+  private async sendModelRequest(
+    request: Request,
+    generation: number,
+    count: number,
+    algorithm: PQRequestOptions['algorithm'],
+  ) {
+    const url = new URL(request.url);
+    const path = url.pathname as E2eeV4EndpointPath;
+    if (
+      request.method !== 'POST' ||
+      !path.startsWith('/v1/') ||
+      url.href !== new URL(path.slice(4), this.baseUrl).href ||
+      ![
+        '/v1/chat/completions',
+        '/v1/embeddings',
+        '/v1/rerank',
+        '/v1/score',
+        '/v1/images/generations',
+      ].includes(path)
+    ) {
+      throw invalidInput({
+        field: 'request',
+        reason: 'unsupported_value',
+        expected: 'an E2EE v4 model request',
+      });
+    }
+    const { body: payload } = await decodeChatRequest({ request }, true);
+    const headers = new Headers(request.headers);
+    for (const name of [
+      'authorization',
+      'proxy-authorization',
+      'api-key',
+      'x-api-key',
+      'cookie',
+      'host',
+      'transfer-encoding',
+      'trailer',
+    ])
+      headers.delete(name);
+    removeE2eeHeaders(headers);
+    removeTransformedBodyHeaders(headers);
+    const model = payload.model;
+    const result = await retryInference(count, request.signal, async () => {
+      const { options } = await this.modelTransport(model, algorithm);
+      const response = await exchange(
+        {
+          ...options,
+          signal: request.signal,
+          requestHeaders: headers,
+          reserve: (id) => this.reserveResponseId(id, generation),
+          register: (record, attestation, lookup) => {
+            this.retainVerification(
+              record.id,
+              generation,
+              Promise.resolve(),
+              async () => {
+                const receipt = await lookup();
+                return {
+                  id: record.id,
+                  completionId: record.id,
+                  signatureKind: 'provider_tee',
+                  signature: {
+                    kind: 'provider_tee',
+                    signer: attestation.signer,
+                    signedText: record.text,
+                    signature: String(receipt.signature),
+                  },
+                  attestation,
+                  attestations: [attestation],
+                };
+              },
+            );
+          },
+        },
+        path,
+        payload,
+        this,
+      );
+      if (!(response instanceof Response))
+        throw new VerificationError({
+          code: 'e2ee.decryption_failed',
+          details: { field: 'response' },
+        });
+      return { response };
+    });
+    return result.response;
+  }
+
   private readonly gatewayOptions: NodeInferenceClientOptions;
   protected override readonly supportsGatewayEndpoints = true;
   readonly responses: InferenceResponses;
@@ -925,9 +1199,19 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     });
   }
 
+  private checkSystemOneSigning(): void {
+    if (this.gatewayAlgorithm)
+      throw invalidInput({
+        field: 'signingAlgo',
+        reason: 'unsupported_value',
+        expected: 'Ed25519 or ECDSA for System One',
+      });
+  }
+
   /** @deprecated Use systemOne() instead. */
   readonly systemone: InferenceSystemOne = {
     create: async (request, options) => {
+      this.checkSystemOneSigning();
       const generation = this.responseCacheGeneration;
       return createSystemOne({
         request,
@@ -948,7 +1232,29 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   };
 
   protected constructor(options: NodeInferenceClientOptions) {
-    super(options);
+    const algorithm = options.signingAlgo;
+    const pq = algorithm === 'ml-dsa-65' || algorithm === 'ml-dsa-87';
+    super(
+      pq
+        ? { ...options, signingAlgo: 'ed25519', ohttp: false }
+        : (options as InferenceTransportOptions),
+    );
+    if (pq) {
+      if (this.e2eeVersion !== 4 || options.ohttp) {
+        throw invalidInput({
+          field: 'signingAlgo',
+          reason: 'unsupported_value',
+          expected: 'ML-DSA without OHTTP or E2EE v3',
+        });
+      }
+      if (this.e2eeEnabled) {
+        this.encryptedSigningAlgorithm = algorithm;
+        this.encryptedFetch = (request, generation, count) =>
+          this.sendModelRequest(request, generation, count, algorithm);
+      } else {
+        this.gatewayAlgorithm = algorithm;
+      }
+    }
     this.gatewayOptions = options;
     this.responses = createOnly(
       this.openai.responses,
@@ -1023,6 +1329,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     const generation =
       attempt?.generation(this.responseCacheGeneration) ??
       this.responseCacheGeneration;
+    this.checkSystemOneSigning();
     const captured = await captureSystemOne({
       request,
       maxRetries,
@@ -1047,11 +1354,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     peerSpkiFingerprint?: string,
   ): typeof globalThis.fetch;
 
-  protected override async createVerificationState(
-    model: string,
-  ): Promise<
-    InferenceSession<VerifiedCompletionResult, AttestationVerificationResult>
-  > {
+  private async verifiedGateway() {
     const gateway = await this.fetchGatewayAttestation();
     // Authenticate the Gateway before sending configured credentials to it.
     const gatewayAttestation = await verifyGatewayAttestation({
@@ -1060,9 +1363,18 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       policy: this.gatewayOptions.gatewayVerification?.policy,
       verifiers: this.gatewayOptions.gatewayVerification?.verifiers,
     });
-    if (gatewayAttestation.signer.signingAlgo !== this.signingAlgo) {
+    if (gatewayAttestation.signer.signingAlgo !== this.receiptAlgorithm) {
       throw new VerificationError({ code: 'signature.signer_mismatch' });
     }
+    return { gateway, gatewayAttestation };
+  }
+
+  protected override async createVerificationState(
+    model: string,
+  ): Promise<
+    InferenceSession<VerifiedCompletionResult, AttestationVerificationResult>
+  > {
+    const { gateway, gatewayAttestation } = await this.verifiedGateway();
     const ohttpKeyConfig = this.getOhttpKeyConfig(
       gateway.attestation.ohttpAttestation,
       gatewayAttestation.signer,
@@ -1193,6 +1505,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
             };
           }
           verifyGatewayResponse({
+            responseId: id,
             requestBody,
             responseBody,
             signature,
@@ -1217,9 +1530,11 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     transport,
     signal,
   }: VerifyModelAttestationsParams): Promise<VerifiedModelAttestation[]> {
-    const metadata = await transport.fetchModelMetadata(model);
+    const metadata = this.gatewayAlgorithm
+      ? undefined
+      : await transport.fetchModelMetadata(model);
     signal.throwIfAborted();
-    if (!supportsNearModelAttestation(metadata)) {
+    if (!metadata || !supportsNearModelAttestation(metadata)) {
       const { deploymentPolicy, modelVerification } = this.gatewayOptions;
       if (
         this.e2eeEnabled ||
@@ -1283,7 +1598,7 @@ export class InferenceClient extends InferenceClientBase {
 
   protected override fetchGatewayAttestation(): Promise<FetchedGatewayAttestation> {
     return this.attestationClient.fetchGatewayAttestation({
-      signingAlgo: this.signingAlgo,
+      signingAlgo: this.receiptAlgorithm,
       includeSpkiFingerprint: false,
     });
   }
@@ -1486,6 +1801,12 @@ function captureCompletionResponse(
 
   const chunks = wire ?? [];
   const streaming = isServerSentEventResponse(response);
+  const headerId =
+    protocol === 'inference-id'
+      ? response.headers.get('Inference-Id')
+      : undefined;
+  if (protocol === 'inference-id' && (!headerId?.trim() || streaming))
+    throw invalidCompletionId();
   const framing = new TextDecoder('latin1');
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let pending: Uint8Array = new Uint8Array();
@@ -1565,7 +1886,8 @@ function captureCompletionResponse(
       } else {
         let jsonId: string;
         try {
-          jsonId = parseCompletionId(JSON.parse(decoder.decode(bytes)));
+          jsonId =
+            headerId ?? parseCompletionId(JSON.parse(decoder.decode(bytes)));
         } catch (cause) {
           throw invalidCompletionId(cause);
         }

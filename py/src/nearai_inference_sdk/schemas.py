@@ -172,6 +172,8 @@ class ModelCpuSchema(CloudAttestationSchema):
 
 
 class CloudModelAttestationSchema(ModelCpuSchema):
+    signing_algo: Literal['ecdsa', 'ed25519', 'ml-dsa-65', 'ml-dsa-87']
+    encryption_public_key: StrictStr | None = None
     model_name: str | None = None
     key_mode: str | None = None
     info: CloudInfoSchema
@@ -182,6 +184,8 @@ class CloudModelAttestationSchema(ModelCpuSchema):
 
 
 class CloudGatewayAttestationSchema(CloudAttestationSchema):
+    signing_algo: Literal['ecdsa', 'ed25519', 'ml-dsa-65', 'ml-dsa-87']
+    signing_public_key: StrictStr | None = None
     info: CloudInfoSchema
     report_data: StrictStr
 
@@ -220,6 +224,7 @@ class CompletionSignatureFieldsSchema(ApiSchema):
 
 
 class CloudCompletionSignatureSchema(CompletionSignatureFieldsSchema):
+    signing_algo: Literal['ecdsa', 'ed25519', 'ml-dsa-65', 'ml-dsa-87']
     signature_kind: Literal['provider_tee', 'gateway']
 
 

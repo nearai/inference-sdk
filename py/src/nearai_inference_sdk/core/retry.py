@@ -51,6 +51,12 @@ def response_delay(response: httpx.Response) -> float | None:
     return BACKOFF
 
 
+class InferenceStatusError(ApiError):
+    def __init__(self, error: ApiError, response: httpx.Response):
+        super().__init__(error.failure)
+        self.delay = response_delay(response)
+
+
 class RelayStatusError(ApiError):
     """Retain only the retry decision when the relay rejects an envelope."""
 
@@ -119,6 +125,10 @@ async def retry_inference(
     for attempt in range(max_retries + 1):
         try:
             response = await send()
+        except InferenceStatusError as error:
+            if attempt == max_retries or error.delay is None:
+                raise
+            delay = error.delay
         except _RetrySend as failure:
             if attempt == max_retries:
                 raise failure.error from failure.error.cause

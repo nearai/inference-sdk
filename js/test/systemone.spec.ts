@@ -197,6 +197,35 @@ describe('systemone decisions', () => {
     }
   });
 
+  test.each(['ml-dsa-65', 'ml-dsa-87'] as const)(
+    'rejects %s before sending System One requests',
+    async (signingAlgo) => {
+      const fetch = jest
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(new Error());
+      const client = new InferenceClient({ baseUrl, signingAlgo, e2ee: false });
+      const failure = { failure: { code: 'api.invalid_input' } };
+
+      await expect(client.systemOne(officialRequest)).rejects.toMatchObject(
+        failure,
+      );
+      await expect(
+        client.systemone.create({
+          ...officialRequest,
+          questions: { q: { type: 'noul', instructions: 'Choose' } },
+        }),
+      ).rejects.toMatchObject(failure);
+      await expect(
+        client.fetch(new URL('systemone', baseUrl), {
+          method: 'POST',
+          body: JSON.stringify(officialRequest),
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      ).rejects.toMatchObject(failure);
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
   test('requires a model before sending a System One request', async () => {
     const fetch = jest
       .spyOn(globalThis, 'fetch')

@@ -288,6 +288,7 @@ struct Record {
     state: StdMutex<RecordState>,
 }
 struct RecordState {
+    pq: Option<Arc<pq::e2ee_v4::Receipt>>,
     captured: Option<Arc<CapturedResponse>>,
     verification: Option<ReceiptFuture>,
 }
@@ -299,12 +300,15 @@ struct CapturedResponse {
 }
 #[derive(Default)]
 struct State {
+    pq_clients: HashMap<(String, &'static str), Arc<pq::e2ee_v4::Client>>,
     sessions: HashMap<String, (Instant, Arc<Session>)>,
     pending: HashMap<String, PendingSession>,
     responses: HashMap<String, Arc<Record>>,
+    pending_ids: HashMap<String, std::sync::Weak<()>>,
     response_generation: u64,
 }
 struct Inner {
+    model_profile: Option<pq::Profile>,
     options: InferenceClientOptions,
     direct: bool,
     state: Mutex<State>,
@@ -315,6 +319,7 @@ pub struct InferenceClient {
     inner: Arc<Inner>,
 }
 struct ResponseCapture {
+    inference_id: Option<String>,
     owner: InferenceClient,
     mode: crate::sse::SseMode,
     session: Arc<Session>,
@@ -325,13 +330,16 @@ struct ResponseCapture {
 
 impl ResponseCapture {
     async fn register(self, id: String, wire: bytes::Bytes) -> Result<(), InferenceError> {
+        let gateway_only = self.mode != crate::sse::SseMode::Chat
+            || self.owner.inner.options.signing_algo.pq_profile().is_some();
+
         self.owner
             .register(
                 id,
                 self.request_body,
                 wire,
                 self.session,
-                self.mode != crate::sse::SseMode::Chat,
+                gateway_only,
                 self.generation,
             )
             .await
@@ -345,6 +353,7 @@ impl ResponseCapture {
         if error.code() == "api.invalid_response" {
             if let Some(id) = events.receipt_id() {
                 let state = RecordState {
+                    pq: None,
                     captured: None,
                     verification: Some(
                         futures_util::future::ready(Err(error.clone()))
@@ -414,10 +423,11 @@ impl ResponseCapture {
         if let Some(ctx) = self.enc_ctx.as_ref() {
             decrypt_response_ctx(&mut value, ctx, false)?;
         }
-        let id = value
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
+        let id = self
+            .inference_id
+            .as_deref()
+            .or_else(|| value.get("id").and_then(Value::as_str))
+            .filter(|s| !s.trim().is_empty())
             .ok_or_else(invalid_response)?
             .to_owned();
         let wire = bytes::Bytes::from(wire);
@@ -441,6 +451,21 @@ impl InferenceClient {
         direct: bool,
     ) -> Result<Self, InferenceError> {
         options.base_url = crate::cloud_api::parse_base_url(&options.base_url)?.to_string();
+        let profile = options.signing_algo.pq_profile();
+        let model_profile = profile.filter(|_| options.e2ee);
+        if profile.is_some() {
+            if direct || options.ohttp || options.e2ee_version != E2eeVersion::V4 {
+                return Err(input(
+                    "signing_algo",
+                    "ML-DSA requires a Gateway client without OHTTP or E2EE v3",
+                )
+                .into());
+            }
+            // Authenticate the Gateway independently of the model receipt.
+            if options.e2ee {
+                options.signing_algo = SigningAlgo::Ed25519;
+            }
+        }
         options.golden_measurements = options
             .golden_measurements
             .map(|v| v.into_client_verifier());
@@ -467,12 +492,247 @@ impl InferenceClient {
         Ok(Self {
             max_retries: options.max_retries,
             inner: Arc::new(Inner {
+                model_profile,
                 options,
                 direct,
                 state: Mutex::new(State::default()),
             }),
         })
     }
+    async fn model_transport(
+        &self,
+        model: &str,
+        profile: pq::Profile,
+        refresh: bool,
+    ) -> Result<
+        (
+            GatewaySession,
+            Arc<pq::e2ee_v4::Client>,
+            pq::e2ee_v4::Selection,
+            Option<GoldenMeasurementsResult>,
+        ),
+        InferenceError,
+    > {
+        if model.is_empty() {
+            return Err(input("model", "missing model").into());
+        }
+        let options = &self.inner.options;
+        let gateway = verified_gateway(options).await?;
+        let client = {
+            let mut state = self.inner.state.lock().await;
+            let key = (model.to_owned(), profile.name());
+            if let Some(client) = state.pq_clients.get(&key) {
+                client.clone()
+            } else {
+                let mut client = pq::e2ee_v4::Client::new(
+                    options
+                        .base_url
+                        .parse()
+                        .map_err(|_| protocol("input.invalid", "invalid base URL"))?,
+                    profile,
+                )?;
+                client.attestation_cache_ttl = options.attestation_cache_ttl;
+                client.headers = options.headers.clone();
+                let client = Arc::new(client);
+                if state.pq_clients.len() >= 32 {
+                    state.pq_clients.clear();
+                }
+                state.pq_clients.insert(key, client.clone());
+                client
+            }
+        };
+        let selection = client
+            .attest(
+                model,
+                None,
+                Some(&gateway.client),
+                refresh,
+                |report, challenge| pq::e2ee_v4::authenticate(report, challenge, model, options),
+            )
+            .await?;
+
+        let golden = if let Some(verifier) = &options.golden_measurements {
+            let selected = selection.model.as_ref().ok_or_else(invalid_response)?;
+            let models = std::slice::from_ref(selected);
+            let summary = match verifier.built_in() {
+                Some(cache) if refresh => {
+                    let (catalog, _) = cache.get(true).await?;
+                    cache
+                        .verify_attestations(&gateway.gateway, models, &catalog)
+                        .await?
+                }
+                _ => verifier.verify(&gateway.gateway, models).await?,
+            };
+            Some(summary)
+        } else {
+            None
+        };
+
+        Ok((gateway, client, selection, golden))
+    }
+
+    async fn model_values(
+        &self,
+        path: &str,
+        payload: Value,
+        profile: pq::Profile,
+        request_headers: &HeaderMap,
+    ) -> Result<(StatusCode, HeaderMap, ChatCompletionsStream), InferenceError> {
+        if !matches!(
+            path,
+            "/v1/chat/completions"
+                | "/v1/embeddings"
+                | "/v1/rerank"
+                | "/v1/score"
+                | "/v1/images/generations"
+        ) {
+            return Err(input("path", "expected an E2EE v4 model endpoint").into());
+        }
+        let generation = self.inner.state.lock().await.response_generation;
+        let model = payload["model"]
+            .as_str()
+            .ok_or_else(|| input("model", "missing model"))?;
+        let mut retries = 0;
+        let (mut response, pending, client, http, evidence) = loop {
+            let (gateway, client, selection, _) =
+                self.model_transport(model, profile, false).await?;
+            let evidence = selection.model.clone().ok_or_else(invalid_response)?;
+            let mut attempt = crate::retry::Attempt::default();
+            let result = client
+                .start(
+                    path,
+                    &payload,
+                    request_headers,
+                    &gateway.client,
+                    selection,
+                    &mut attempt,
+                )
+                .await;
+
+            if !attempt.wait_for_retry(retries, self.max_retries).await {
+                let (response, pending) = result?;
+                break (response, pending, client, gateway.client, evidence);
+            }
+            retries += 1;
+        };
+
+        let status = response.status();
+        let mut headers = HeaderMap::new();
+        if let Some(value) = response.headers().get("x-receipt-status") {
+            headers.insert("x-receipt-status", value.clone());
+        }
+
+        let owner = self.clone();
+        let streaming = payload["stream"] == true;
+        let values = async_stream::try_stream! {
+            let mut id = String::new();
+            let mut reservation = None;
+            let (value, check) = if streaming {
+                let mut decoder = pending.into_stream()?;
+                let mut size = 0;
+                while let Some(chunk) = response
+                    .chunk()
+                    .await
+                    .map_err(|_| transport(ApiTransportReason::ResponseBody))?
+                {
+                    size += chunk.len();
+                    if size > 64 << 20 {
+                        Err(ApiError::BodyTooLarge {
+                            resource: ApiResource::Completion,
+                        })?;
+                    }
+                    for event in decoder.push(&chunk)? {
+                        let awaiting_id = id.is_empty();
+                        bind_response_id(&mut id, &event)?;
+                        if awaiting_id && !id.is_empty() {
+                            reservation = owner.reserve_response_id(&id, generation).await?;
+                        }
+                        yield event;
+                    }
+                }
+                (None, decoder.finish()?)
+            } else {
+                let wire = pq::e2ee_v4::read_json(response).await?;
+                let (value, check) = pending.open_json(&wire)?;
+                bind_response_id(&mut id, &value)?;
+                (Some(value), check)
+            };
+
+            if !id.is_empty() {
+                let receipt = pq::e2ee_v4::Receipt {
+                    client,
+                    http,
+                    record: check.record(id.clone()),
+                    model: evidence,
+                };
+                owner
+                    .store_reserved_response(
+                        id,
+                        generation,
+                        reservation,
+                        RecordState {
+                            pq: Some(Arc::new(receipt)),
+                            captured: None,
+                            verification: None,
+                        },
+                    )
+                    .await?;
+            }
+            if let Some(value) = value {
+                yield value;
+            }
+        };
+        Ok((status, headers, Box::pin(values)))
+    }
+
+    async fn send_model(
+        &self,
+        request: reqwest::Request,
+        profile: pq::Profile,
+    ) -> Result<InferenceResponse, InferenceError> {
+        let path = request.url().path();
+        let endpoint = path
+            .strip_prefix("/v1/")
+            .ok_or_else(|| input("path", "expected v4 endpoint"))?;
+        let expected = crate::cloud_api::parse_base_url(self.base_url())?
+            .join(endpoint)
+            .map_err(|_| input("path", "invalid endpoint"))?;
+        if request.method() != reqwest::Method::POST || request.url() != &expected {
+            return Err(input("request", "expected a POST to the configured endpoint").into());
+        }
+        let payload = decode_request(&request)?;
+        let stream = payload["stream"] == true;
+        let (status, mut headers, mut values) = self
+            .model_values(path, payload, profile, request.headers())
+            .await?;
+        headers.insert(
+            "content-type",
+            HeaderValue::from_static(if stream {
+                "text/event-stream"
+            } else {
+                "application/json"
+            }),
+        );
+        let body = async_stream::try_stream! {
+            while let Some(value) = values.next().await {
+                let value = value?;
+                if stream {
+                    yield bytes::Bytes::from(format!("data: {value}\n\n"));
+                } else {
+                    yield bytes::Bytes::from(value.to_string());
+                }
+            }
+            if stream {
+                yield bytes::Bytes::from_static(b"data: [DONE]\n\n");
+            }
+        };
+        Ok(InferenceResponse {
+            status,
+            headers,
+            body: Box::pin(body),
+        })
+    }
+
     /// Return a client with this retry limit, sharing verified sessions and receipts.
     pub fn with_max_retries(&self, count: u32) -> Self {
         Self {
@@ -488,6 +748,7 @@ impl InferenceClient {
         let mut state = self.inner.state.lock().await;
         state.response_generation = state.response_generation.wrapping_add(1);
         state.responses.clear();
+        state.pending_ids.clear();
     }
     /// Verify the required deployment attestations before sending a prompt.
     pub async fn verify(
@@ -504,6 +765,17 @@ impl InferenceClient {
         model: &str,
         options: VerifyOptions,
     ) -> Result<AttestationVerificationResult, InferenceError> {
+        if let Some(profile) = self.inner.model_profile {
+            let (gateway, _, selection, golden_measurements) = self
+                .model_transport(model, profile, options.force_refresh)
+                .await?;
+            return Ok(AttestationVerificationResult {
+                golden_measurements,
+                gateway: gateway.gateway,
+                models: vec![selection.model.ok_or_else(invalid_response)?],
+                verified_at: verified_at(),
+            });
+        }
         let (session, golden_measurements) = self.preflight(model, options).await?;
         Ok(AttestationVerificationResult {
             golden_measurements,
@@ -736,6 +1008,9 @@ impl InferenceClient {
 
     fn system_one_body(&self, request: &impl serde::Serialize) -> Result<Vec<u8>, ApiError> {
         let options = &self.inner.options;
+        if options.signing_algo.pq_profile().is_some() {
+            return Err(input("systemone", "requires Ed25519 or ECDSA"));
+        }
         if self.inner.direct || options.e2ee || options.ohttp {
             return Err(input("systemone", "requires a plaintext Gateway client"));
         }
@@ -926,6 +1201,12 @@ impl InferenceClient {
         if body.get("stream") == Some(&Value::Bool(true)) {
             return Err(input("stream", "use the streaming creation method").into());
         }
+        if let Some(profile) = self.inner.model_profile {
+            let (_, _, mut values) = self
+                .model_values(&format!("/v1/{path}"), body, profile, &HeaderMap::new())
+                .await?;
+            return values.next().await.ok_or_else(invalid_response)?;
+        }
         let (response, capture) = self.send_creation(path, body).await?;
         if response.has_media_type("text/event-stream") {
             return Err(invalid_response().into());
@@ -942,6 +1223,12 @@ impl InferenceClient {
         body.as_object_mut()
             .ok_or_else(|| input("body", "expected a JSON object"))?
             .insert("stream".into(), Value::Bool(true));
+        if let Some(profile) = self.inner.model_profile {
+            let (_, _, values) = self
+                .model_values(&format!("/v1/{path}"), body, profile, &HeaderMap::new())
+                .await?;
+            return Ok(values);
+        }
         let (response, capture) = self.send_creation(path, body).await?;
         if !response.has_media_type("text/event-stream") {
             return Err(invalid_response().into());
@@ -984,12 +1271,15 @@ impl InferenceClient {
             .insert("content-type", HeaderValue::from_static("application/json"));
         Ok(request)
     }
-    /// Transport adapter for Chat, Responses, and Messages requests. Authentication
+    /// Transport adapter for supported inference endpoints. Authentication
     /// is always supplied by this client, including evidence and signature calls.
     pub async fn send(
         &self,
         request: reqwest::Request,
     ) -> Result<InferenceResponse, InferenceError> {
+        if let Some(profile) = self.inner.model_profile {
+            return self.send_model(request, profile).await;
+        }
         let (mut response, capture) = self.exchange(request).await?;
         if response.status.is_success() {
             response.body = if response.has_media_type("text/event-stream") {
@@ -1057,7 +1347,19 @@ impl InferenceClient {
             == crate::cloud_api::parse_base_url(self.base_url())?
                 .join("messages")
                 .map_err(|_| input("base_url", "invalid URL"))?;
-        let gateway_only = responses || messages;
+        let mut header_id = false;
+        let mut text_completion = false;
+        if self.inner.options.signing_algo.pq_profile().is_some() {
+            let base = crate::cloud_api::parse_base_url(self.base_url())?;
+            if request.url().query().is_some() {
+                return Err(input("request.url", "unexpected query").into());
+            }
+            header_id = ["embeddings", "rerank", "score", "images/generations"]
+                .iter()
+                .any(|path| base.join(path).as_ref() == Ok(&actual));
+            text_completion = base.join("completions").as_ref() == Ok(&actual);
+        }
+        let gateway_only = responses || messages || header_id || text_completion;
         if actual != expected && !gateway_only {
             return Err(input(
                 "request.url",
@@ -1120,6 +1422,11 @@ impl InferenceClient {
             Some(prepared.ctx)
         } else {
             remove_e2ee_headers(request.headers_mut());
+            if let Some(profile) = options.signing_algo.pq_profile() {
+                request
+                    .headers_mut()
+                    .insert("x-signing-algo", HeaderValue::from_static(profile.name()));
+            }
             request
                 .headers_mut()
                 .insert(NO_ALIASING_HEADER, HeaderValue::from_static("true"));
@@ -1224,7 +1531,22 @@ impl InferenceClient {
         } else {
             crate::sse::SseMode::Chat
         };
+        let inference_id = if header_id && response.status.is_success() {
+            if response.has_media_type("text/event-stream") {
+                return Err(invalid_response().into());
+            }
+            let id = response
+                .headers
+                .get("inference-id")
+                .and_then(|h| h.to_str().ok())
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(invalid_response)?;
+            Some(id.to_owned())
+        } else {
+            None
+        };
         let capture = ResponseCapture {
+            inference_id,
             owner: self.clone(),
             mode,
             session,
@@ -1276,6 +1598,7 @@ impl InferenceClient {
             id,
             generation,
             RecordState {
+                pq: None,
                 captured: Some(Arc::new(CapturedResponse {
                     request,
                     response,
@@ -1288,10 +1611,53 @@ impl InferenceClient {
         .await
     }
 
+    // The stream owns the strong reference. Dropping the stream releases
+    // its ID without requiring async work in Drop.
+    async fn reserve_response_id(
+        &self,
+        id: &str,
+        generation: u64,
+    ) -> Result<Option<Arc<()>>, InferenceError> {
+        let ttl = self.inner.options.response_cache_ttl;
+        let mut state = self.inner.state.lock().await;
+        if generation != state.response_generation || ttl.is_zero() {
+            return Ok(None);
+        }
+
+        state
+            .pending_ids
+            .retain(|_, owner| owner.strong_count() > 0);
+        if state.pending_ids.contains_key(id)
+            || state
+                .responses
+                .get(id)
+                .is_some_and(|record| record.finished.elapsed() < ttl)
+        {
+            return Err(ApiError::DuplicateCompletionId.into());
+        }
+
+        let owner = Arc::new(());
+        state
+            .pending_ids
+            .insert(id.to_owned(), Arc::downgrade(&owner));
+        Ok(Some(owner))
+    }
+
     async fn store_response(
         &self,
         id: String,
         generation: u64,
+        record: RecordState,
+    ) -> Result<(), InferenceError> {
+        self.store_reserved_response(id, generation, None, record)
+            .await
+    }
+
+    async fn store_reserved_response(
+        &self,
+        id: String,
+        generation: u64,
+        reservation: Option<Arc<()>>,
         record: RecordState,
     ) -> Result<(), InferenceError> {
         let options = &self.inner.options;
@@ -1306,6 +1672,19 @@ impl InferenceClient {
             return Ok(());
         }
         // Never let a repeated ID replace the evidence/bytes of another completion.
+        if let Some(owner) = state
+            .pending_ids
+            .get(&id)
+            .and_then(std::sync::Weak::upgrade)
+        {
+            if !reservation
+                .as_ref()
+                .is_some_and(|token| Arc::ptr_eq(&owner, token))
+            {
+                return Err(ApiError::DuplicateCompletionId.into());
+            }
+        }
+        state.pending_ids.remove(&id);
         if state.responses.contains_key(&id) {
             return Err(ApiError::DuplicateCompletionId.into());
         }
@@ -1335,6 +1714,12 @@ impl InferenceClient {
         };
         let future = {
             let mut state = record.state.lock().expect("response record mutex poisoned");
+            if state.verification.is_none() {
+                if let Some(receipt) = state.pq.clone() {
+                    state.verification =
+                        Some(async move { receipt.verify().await }.boxed().shared());
+                }
+            }
             if state.verification.is_none() {
                 // Capture only the evidence to avoid a cycle with the cached future.
                 let captured =
@@ -1377,7 +1762,7 @@ impl InferenceClient {
                                 verify_gateway_response(
                                     &captured.request,
                                     &captured.response,
-                                    &signature,
+                                    (&signature, id.as_str()),
                                     gateway,
                                 )?;
                                 VerifiedCompletionAttestation::Gateway(gateway.clone())
@@ -1458,11 +1843,36 @@ impl InferenceClient {
             } else {
                 // Cached terminal results no longer need the original wire bytes.
                 state.captured = None;
+                state.pq = None;
             }
         }
         result
     }
 }
+
+fn bind_response_id(id: &mut String, value: &Value) -> Result<(), InferenceError> {
+    if value["id"].is_null() {
+        return Ok(());
+    }
+    let next = value["id"].as_str().ok_or_else(invalid_response)?;
+    if next.trim().is_empty() {
+        return Ok(());
+    }
+    if matches!(next, "." | "..")
+        || next.len() > 255
+        || (!id.is_empty() && next != id)
+        || !next
+            .bytes()
+            .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'-' | b'_' | b'.' | b':'))
+    {
+        return Err(invalid_response().into());
+    }
+    if id.is_empty() {
+        id.push_str(next);
+    }
+    Ok(())
+}
+
 pub(crate) fn input(field: &str, reason: &str) -> ApiError {
     ApiError::InvalidInput {
         field: field.into(),
@@ -1516,10 +1926,16 @@ impl DeploymentVerifier for PolicyVerifier<'_> {
         Ok(())
     }
 }
-async fn create_session(
-    model: &str,
-    options: InferenceClientOptions,
-) -> Result<Arc<Session>, InferenceError> {
+struct GatewaySession {
+    api: AttestationClient,
+    client: reqwest::Client,
+    gateway: VerifiedGatewayAttestation,
+    ohttp: Option<crate::OhttpClient>,
+}
+
+async fn verified_gateway(
+    options: &InferenceClientOptions,
+) -> Result<GatewaySession, InferenceError> {
     let api = AttestationClient::with_base_url(options.api_key.clone(), &options.base_url)?
         .with_headers(options.headers.clone());
     let fetched = api
@@ -1539,43 +1955,59 @@ async fn create_session(
         ordinary_client()?
     };
     let api = api.with_http_client(client.clone());
-    let gateway = async {
-        let o = &options.gateway_verification;
-        let result = verify_gateway_attestation(
-            &fetched.attestation,
-            &fetched.client_binding,
-            o.policy.as_ref(),
-            o.verifiers(),
-        )
-        .await?;
-        if result.evidence.signer.signing_algo != options.signing_algo {
-            return Err(InferenceError::from(
-                VerificationError::SignatureSignerMismatch,
-            ));
-        }
-        let ohttp = if options.ohttp {
-            let raw = fetched.ohttp_attestation.as_ref().ok_or_else(|| {
-                protocol(
-                    "ohttp.attestation_required",
-                    "Gateway omitted OHTTP evidence",
-                )
-            })?;
-            let config = verify_ohttp_key_config(raw, &result.evidence.signer)?;
-            Some(create_ohttp_client(
-                &config,
-                &options.base_url,
-                client.clone(),
-                options.headers.keys().map(|k| k.to_string()).collect(),
-            )?)
-        } else {
-            None
-        };
-        Ok((result, ohttp))
+    let o = &options.gateway_verification;
+    let result = verify_gateway_attestation(
+        &fetched.attestation,
+        &fetched.client_binding,
+        o.policy.as_ref(),
+        o.verifiers(),
+    )
+    .await?;
+    if result.evidence.signer.signing_algo != options.signing_algo {
+        return Err(InferenceError::from(
+            VerificationError::SignatureSignerMismatch,
+        ));
+    }
+    let ohttp = if options.ohttp {
+        let raw = fetched.ohttp_attestation.as_ref().ok_or_else(|| {
+            protocol(
+                "ohttp.attestation_required",
+                "Gateway omitted OHTTP evidence",
+            )
+        })?;
+        let config = verify_ohttp_key_config(raw, &result.evidence.signer)?;
+        Some(create_ohttp_client(
+            &config,
+            &options.base_url,
+            client.clone(),
+            options.headers.keys().map(|k| k.to_string()).collect(),
+        )?)
+    } else {
+        None
     };
+    Ok(GatewaySession {
+        api,
+        client,
+        gateway: result,
+        ohttp,
+    })
+}
+
+async fn create_session(
+    model: &str,
+    options: InferenceClientOptions,
+) -> Result<Arc<Session>, InferenceError> {
+    let GatewaySession {
+        api,
+        client,
+        gateway,
+        ohttp,
+    } = verified_gateway(&options).await?;
     let model_attestations = async {
-        let metadata = api.fetch_model_metadata(model).await?;
         let o = &options.model_verification;
-        if !supports_near_model_attestation(&metadata) {
+        if options.signing_algo.pq_profile().is_some()
+            || !supports_near_model_attestation(&api.fetch_model_metadata(model).await?)
+        {
             if options.e2ee
                 || o.policy.is_some()
                 || o.deployment.is_some()
@@ -1648,8 +2080,6 @@ async fn create_session(
         }
         Ok::<_, InferenceError>(verified)
     };
-    // Authenticate the Gateway before sending configured credentials to it.
-    let (gateway, ohttp) = gateway.await?;
     let model_attestations = model_attestations.await?;
     let selected_index = select_model_index(
         &model_attestations,
@@ -1741,6 +2171,7 @@ mod cache_tests {
                 key_mode: None,
                 model_name: None,
                 signing_public_key: Some(public_key.clone()),
+                encryption_public_key: None,
                 compose_manager_attestation: None,
                 evidence: AttestationEvidence {
                     vm_config: None,
@@ -1754,6 +2185,7 @@ mod cache_tests {
                 nvidia_payload: None,
             }),
             signing_public_key: Some(public_key),
+            model_key_id: None,
             evidence: VerifiedAttestationEvidence {
                 boot_measurements: None,
                 signer,
@@ -1854,6 +2286,38 @@ mod cache_tests {
             select_model_index(&models[..1], SigningAlgo::Ed25519, true, no_random),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn reserve_stream_ids_until_drop_or_cache_reset() {
+        let (client, _record) = captured_client().await;
+        let duplicate = client.reserve_response_id("receipt", 0).await.unwrap_err();
+        assert_eq!(duplicate.code(), "api.duplicate_completion_id");
+
+        let first = client
+            .reserve_response_id("stream", 0)
+            .await
+            .unwrap()
+            .unwrap();
+        let duplicate = client.reserve_response_id("stream", 0).await.unwrap_err();
+        assert_eq!(duplicate.code(), "api.duplicate_completion_id");
+
+        drop(first);
+        let next = client
+            .reserve_response_id("stream", 0)
+            .await
+            .unwrap()
+            .unwrap();
+        client.clear_response_cache().await;
+
+        let current = client
+            .reserve_response_id("stream", 1)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(next);
+        assert!(client.reserve_response_id("stream", 1).await.is_err());
+        drop(current);
     }
 
     fn empty_session() -> Session {

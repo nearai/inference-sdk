@@ -8,7 +8,7 @@ from typing import Literal
 
 import httpx
 
-from .attestation_common import SigningAlgo
+from .attestation_common import ClassicalSigningAlgo
 
 type E2eeVersion = Literal[3, 4]
 type E2eeV4EndpointPath = Literal[
@@ -25,7 +25,7 @@ type E2eeV4EndpointPath = Literal[
 class E2eeModelKey:
     """A model public key obtained from verified attestation evidence."""
 
-    signing_algo: SigningAlgo
+    signing_algo: ClassicalSigningAlgo
     public_key: str
 
 

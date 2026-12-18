@@ -5,7 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal, get_args
 
-SigningAlgo = Literal['ecdsa', 'ed25519']
+ClassicalSigningAlgo = Literal['ecdsa', 'ed25519']
+SigningAlgo = Literal['ecdsa', 'ed25519', 'ml-dsa-65', 'ml-dsa-87']
+GatewaySigningAlgo = SigningAlgo
 TcbStatus = Literal[
     'UpToDate',
     'SWHardeningNeeded',
@@ -26,7 +28,7 @@ AttestationEventLog = str | list[object]
 class SigningIdentity:
     """The public key identity advertised by evidence or a signature."""
 
-    signing_algo: SigningAlgo
+    signing_algo: GatewaySigningAlgo
     signing_address: str
 
 

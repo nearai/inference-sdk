@@ -1,9 +1,9 @@
-import type { TcbStatus } from '../types/verification';
 import type { ComposeManagerDeploymentFailureReason } from '../types/compose-manager';
 import type {
   DeploymentImagesFailureReason,
   ImageProvenanceFailureReason,
 } from '../types/provenance';
+import type { TcbStatus } from '../types/verification';
 
 type ApiResource =
   | 'completion'
@@ -371,7 +371,7 @@ export type VerificationFailure =
     }
   | {
       code: 'signature.invalid';
-      details: { signingAlgo: 'ecdsa' | 'ed25519' };
+      details: { signingAlgo: 'ecdsa' | 'ed25519' | 'ml-dsa-65' | 'ml-dsa-87' };
     }
   | {
       code: 'signature.signer_mismatch';

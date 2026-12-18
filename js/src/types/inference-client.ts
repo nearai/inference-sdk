@@ -2,7 +2,10 @@ import type * as ant from '@anthropic-ai/sdk';
 import type * as openai from 'openai';
 import type * as v from 'valibot';
 import type { ChatCompletionRequestSchema } from '../schemas';
-import type { SigningAlgo } from './attestation-common';
+import type {
+  ClassicalSigningAlgo,
+  SigningIdentity,
+} from './attestation-common';
 import type { CompletionSignature } from './chat';
 import type { AttestationClientOptions } from './cloud-api';
 import type { E2eeVersion } from './e2ee';
@@ -128,12 +131,14 @@ export type InferenceClientCommonOptions = {
 };
 
 /** OHTTP key attestations are signed with Ed25519 on both endpoint types. */
-export type InferenceEncryptionOptions =
+export type InferenceEncryptionOptions<
+  Algorithm extends SigningIdentity['signingAlgo'] = ClassicalSigningAlgo,
+> =
   | {
       /** Encapsulate Chat requests with OHTTP. Defaults to false. Independent of Chat E2EE. */
       readonly ohttp?: false;
-      /** Signing and field-encryption algorithm. Defaults to ed25519. */
-      readonly signingAlgo?: SigningAlgo;
+      /** Defaults to ed25519. ML-DSA selects Gateway receipts for plaintext or X-Wing model receipts with E2EE v4. */
+      readonly signingAlgo?: Algorithm;
     }
   | {
       readonly ohttp: true;
@@ -147,7 +152,7 @@ export type InferenceClientOptions = Omit<AttestationClientOptions, 'fetch'> &
     /** Verify the Gateway and model deployments before inference. Omit to disable. */
     goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsVerifier;
     readonly gatewayVerification?: GatewayVerificationOptions;
-  } & InferenceEncryptionOptions;
+  } & InferenceEncryptionOptions<SigningIdentity['signingAlgo']>;
 
 /** Options accepted by the Node-specific `InferenceClient`. */
 export type NodeInferenceClientOptions = Omit<
@@ -158,7 +163,7 @@ export type NodeInferenceClientOptions = Omit<
     /** Verify the Gateway and model deployments before inference. Omit to disable. */
     goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsVerifier;
     readonly gatewayVerification?: NodeGatewayVerificationOptions;
-  } & InferenceEncryptionOptions;
+  } & InferenceEncryptionOptions<SigningIdentity['signingAlgo']>;
 
 export type VerifyOptions = {
   /** Refresh this model's attestation and the online Golden catalog when enabled. */

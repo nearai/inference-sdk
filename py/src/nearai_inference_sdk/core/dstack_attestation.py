@@ -55,7 +55,11 @@ async def verify_dstack_quote(
     signer = attestation.signer
     require_byte_length(
         signer.signing_address,
-        20 if signer.signing_algo == 'ecdsa' else 32,
+        20
+        if signer.signing_algo == 'ecdsa'
+        else 32
+        if signer.signing_algo == 'ed25519'
+        else 64,
         'attestation.signer.signing_address',
     )
 

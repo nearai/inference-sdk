@@ -1,0 +1,725 @@
+package nearai
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestPQClientCacheLifetime(t *testing.T) {
+	c := &inferenceClient{
+		pqClients:      make(map[pqClientKey]*pqClient),
+		pqPending:      make(map[pqClientKey]*pqClient),
+		attestationTTL: time.Hour,
+	}
+	now := time.Now()
+	insert := func(i int) *pqClient {
+		client := &pqClient{}
+		client.evidence.Store(&pqEvidence{started: now.Add(time.Duration(i-maxPQClients) * time.Second)})
+		key := pqClientKey{"ml-dsa-65", strconv.Itoa(i)}
+		c.pqPending[key] = client
+		c.cachePQClient(key, client)
+		return client
+	}
+	first := insert(0)
+	for i := 1; i <= maxPQClients; i++ {
+		insert(i)
+	}
+
+	if len(c.pqClients) != maxPQClients || c.pqClients[pqClientKey{"ml-dsa-65", "0"}] != nil {
+		t.Fatal("expected the oldest verified client to be evicted")
+	}
+	if first.evidence.Load() == nil {
+		t.Fatal("eviction modified an in-flight client")
+	}
+
+	c.cachePQClient(pqClientKey{"ml-dsa-87", "other"}, &pqClient{})
+	if len(c.pqClients) != maxPQClients || c.pqClients[pqClientKey{"ml-dsa-65", "1"}] == nil {
+		t.Fatal("a failed attestation displaced a verified client")
+	}
+
+	c.prune(now.Add(time.Hour))
+	if len(c.pqClients) != 0 {
+		t.Fatal("expired evidence retained")
+	}
+	c.attestationTTL = 0
+	insert(1)
+	if len(c.pqClients) != 0 {
+		t.Fatal("zero TTL must disable reuse")
+	}
+}
+
+func TestPQModelBinding(t *testing.T) {
+	raw, err := os.ReadFile("../test-fixtures/pq-v4.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Algorithm, Model, Pin string
+		SigningSize           int    `json:"signing_size"`
+		ReportData            string `json:"report_data"`
+		TLS                   bool
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		report, err := hex.DecodeString(c.ReportData)
+		if err != nil {
+			t.Fatal(err)
+		}
+		enc := bytes.Repeat([]byte{0x11}, 1216)
+		sig := bytes.Repeat([]byte{0x22}, c.SigningSize)
+		nonce := bytes.Repeat([]byte{0x33}, 32)
+		var tls []byte
+		if c.TLS {
+			tls = bytes.Repeat([]byte{0x44}, 32)
+		}
+
+		verify := func() (string, error) {
+			return verifyPQModelBinding(c.Algorithm, c.Model, enc, sig, nonce, tls, report)
+		}
+		if pin, err := verify(); err != nil || pin != c.Pin {
+			t.Fatalf("pin %s: %v", pin, err)
+		}
+		if !c.TLS {
+			a, claims := customSNPFixture(t)
+			a.KeyMode, a.ModelName, a.Nonce = "ephemeral", c.Model, hex.EncodeToString(nonce)
+			a.Signer = SigningIdentity{SigningAlgo(c.Algorithm), pqDigest(sig)}
+			a.SigningPublicKey = hex.EncodeToString(sig)
+			a.EncryptionPublicKey = hex.EncodeToString(enc)
+			// Match the synthetic envelope to the authenticated report data.
+			a.DstackAttestation = strings.Replace(a.DstackAttestation, hex.EncodeToString(claims.ReportData), c.ReportData, 1)
+			claims.ReportData = report
+			var opts VerificationOptions
+			opts.CPU.AMD = func(context.Context, SNPReportEvidence) (SNPReportVerificationResult, error) { return claims, nil }
+			binding := ClientBinding{Nonce: a.Nonce, ModelName: c.Model, KeyMode: a.KeyMode, SigningAlgo: a.Signer.SigningAlgo}
+
+			verified, err := VerifyModelAttestation(t.Context(), a, binding, opts)
+			if err != nil || verified.ModelKeyID != c.Pin {
+				t.Fatalf("custom AMD verification: %v", err)
+			}
+
+			a.EncryptionPublicKey = hex.EncodeToString(make([]byte, 1216))
+			_, err = VerifyModelAttestation(t.Context(), a, binding, opts)
+			requireCode(t, err, "binding.model_public_key_mismatch")
+		}
+
+		for _, field := range [][]byte{enc, sig, nonce, report} {
+			field[0] ^= 1
+			if _, err := verify(); err == nil {
+				t.Fatal("accepted modified binding")
+			}
+			field[0] ^= 1
+		}
+		sig = sig[1:]
+		if _, err := verify(); err == nil {
+			t.Fatal("accepted truncated signing key")
+		}
+	}
+}
+
+func TestPQClientStopsAtUnboundQuote(t *testing.T) {
+	signing := make([]byte, 2592)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/attestation/report" {
+			t.Error("unexpected inference request")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"model_name":            r.URL.Query().Get("model"),
+			"request_nonce":         r.URL.Query().Get("nonce"),
+			"signing_algo":          "ml-dsa-87",
+			"key_mode":              "ephemeral",
+			"signing_address":       pqDigest(signing),
+			"signing_public_key":    hex.EncodeToString(signing),
+			"encryption_public_key": hex.EncodeToString(make([]byte, 1216)),
+		})
+	}))
+	defer server.Close()
+	verified := false
+	client := pqClient{
+		TLSFingerprint: make([]byte, 32),
+		HTTP:           server.Client(),
+		BaseURL:        server.URL,
+		Algorithm:      "ml-dsa-87",
+		VerifyQuote: func(context.Context, json.RawMessage) ([]byte, error) {
+			verified = true
+			return make([]byte, 64), nil
+		},
+	}
+
+	raw, _ := json.Marshal(map[string]string{"model": t.Name()})
+	if _, err := client.exchange(t.Context(), "/v1/embeddings", raw, client.HTTP, nil); err == nil || verified {
+		t.Fatal("a pinned client must reject plaintext before fetching evidence")
+	}
+
+	client.TLSFingerprint = nil
+	result, err := client.exchange(t.Context(), "/v1/embeddings", raw, client.HTTP, nil)
+
+	if !verified || err == nil || result != nil {
+		t.Fatal("expected report data rejection before inference")
+	}
+}
+
+func TestPQDelayedStreamID(t *testing.T) {
+	for _, first := range []string{`{}`, `{"id":""}`, `{"id":"  "}`} {
+		var x pqExchange
+		if err := x.checkStreamID([]byte(first), nil, 2); err != nil || x.streamID != "" {
+			t.Fatal("an empty ID must leave the stream unbound")
+		}
+
+		outer := map[string]any{"id": "a"}
+		if err := x.checkStreamID([]byte(`{"id":"a"}`), outer, 2); err != nil || x.streamID != "a" {
+			t.Fatal("expected the first usable stream ID")
+		}
+		if err := x.checkStreamID(nil, outer, 3); err != nil {
+			t.Fatal(err)
+		}
+		if x.checkStreamID([]byte(`{"id":"b"}`), nil, 2) == nil || x.checkStreamID(nil, map[string]any{"id": "b"}, 3) == nil {
+			t.Fatal("accepted a conflicting stream ID")
+		}
+	}
+}
+
+func TestPQClientBindsDirectAttestationToPinnedPeer(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		query := r.URL.Query()
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/attestation/report" ||
+			query.Get("key_mode") != "ephemeral" || query.Get("include_tls_fingerprint") != "true" {
+			t.Error("expected a TLS-bound direct model attestation request")
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+
+	client := pqClient{
+		HTTP:           server.Client(),
+		BaseURL:        server.URL,
+		Algorithm:      "ml-dsa-65",
+		TLSFingerprint: make([]byte, 32),
+	}
+	body, err := json.Marshal(map[string]string{"model": t.Name()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.exchange(t.Context(), "/v1/embeddings", body, client.HTTP, nil); err == nil || requests.Load() != 0 {
+		t.Fatal("mismatched pin allowed a request")
+	}
+
+	pin := sha256.Sum256(server.Certificate().RawSubjectPublicKeyInfo)
+	client.TLSFingerprint = pin[:]
+	if _, err := client.exchange(t.Context(), "/v1/embeddings", body, client.HTTP, nil); err == nil || requests.Load() != 1 {
+		t.Fatal("expected one direct attestation request followed by a service error")
+	}
+}
+
+func TestPQGatewayReceipt(t *testing.T) {
+	data, err := os.ReadFile("../test-fixtures/pq-gateway.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Algorithm       string
+		Report, Receipt json.RawMessage
+		TLS             string
+		Data            string `json:"report_data"`
+	}
+	if err = json.Unmarshal(data, &cases); err != nil || len(cases) != 2 {
+		t.Fatal("invalid fixtures")
+	}
+	for _, c := range cases {
+		var report struct {
+			Public  string `json:"signing_public_key"`
+			Address string `json:"signing_address"`
+			Nonce   string `json:"request_nonce"`
+		}
+		var receipt struct{ Text, Signature string }
+		if json.Unmarshal(c.Report, &report) != nil || json.Unmarshal(c.Receipt, &receipt) != nil {
+			t.Fatal("invalid fixture")
+		}
+		a, q, _ := attestationFixture(t, Ed25519)
+		signer := SigningIdentity{SigningAlgo(c.Algorithm), report.Address}
+		a.Signer, a.SigningPublicKey = signer, report.Public
+		a.Nonce, a.SPKIFingerprint, a.ReportedQuoteData = report.Nonce, c.TLS, c.Data
+		q.ReportData, err = hex.DecodeString(c.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		binding := ClientBinding{Nonce: report.Nonce, SPKIFingerprint: c.TLS}
+		opts := VerificationOptions{CPU: CPUVerifiers{Intel: fixedQuote(q)}}
+		verified, err := VerifyGatewayAttestation(t.Context(), a, binding, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		a.SigningPublicKey = "00"
+		if _, err = VerifyGatewayAttestation(t.Context(), a, binding, opts); err == nil {
+			t.Fatal("accepted wrong binding")
+		}
+
+		sig := CompletionSignature{"gateway", receipt.Text, receipt.Signature, signer}
+		req, res := []byte{1}, []byte{2}
+		if err := VerifyGatewayResponse(req, res, sig, verified, "id"); err != nil {
+			t.Fatal(err)
+		}
+		if VerifyGatewayResponse(req, res, sig, verified) == nil ||
+			VerifyGatewayResponse(req, res, sig, verified, "other") == nil ||
+			VerifyGatewayResponse(res, req, sig, verified, "id") == nil {
+			t.Fatal("accepted a mismatched gateway receipt")
+		}
+		sig.Kind = "provider_tee"
+		if VerifyGatewayResponse(req, res, sig, verified, "id") == nil {
+			t.Fatal("accepted model signature")
+		}
+	}
+}
+
+func TestPQReceiptUnavailable(t *testing.T) {
+	for _, tc := range []struct {
+		input    string
+		expected bool
+	}{
+		{`{"error_code":"unavailable","message":"pending"}`, true},
+		{`{"error_code":"unavailable","message":"pending","text":"invalid"}`, false},
+		{`{"status":"unavailable","signature":"invalid"}`, false},
+	} {
+		if unavailableReceipt([]byte(tc.input)) != tc.expected {
+			t.Fatal(tc.input)
+		}
+	}
+}
+
+func TestPQInterop(t *testing.T) {
+	data, err := os.ReadFile("../test-fixtures/pq-interop.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Algorithm                           string
+		PublicKey                           string `json:"signing_key"`
+		RequestFrame                        string `json:"request_frame"`
+		Model, Path, Pin, Request, Response string
+		Receipt                             json.RawMessage
+	}
+	if err = json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range cases {
+		var receipt struct {
+			Address         string `json:"signing_address"`
+			Text, Signature string
+		}
+		if err = json.Unmarshal(v.Receipt, &receipt); err != nil {
+			t.Fatal(err)
+		}
+		record := pqRecord{ID: "r.1", Algorithm: v.Algorithm, Address: receipt.Address, Text: receipt.Text, PublicKey: v.PublicKey}
+		if err = record.Verify(v.Receipt); err != nil {
+			t.Fatal(err)
+		}
+
+		signer := SigningIdentity{SigningAlgo(v.Algorithm), receipt.Address}
+		attestation := VerifiedAttestation{Signer: signer, ModelName: v.Model, ModelKeyID: v.Pin, SigningPublicKey: v.PublicKey}
+		sig := CompletionSignature{"provider_tee", receipt.Text, receipt.Signature, signer}
+		frame, err := hex.DecodeString(v.RequestFrame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		original := ModelResponseContext{v.Path, frame[9:25]}
+		verify := func(opts ...ModelResponseContext) error {
+			return VerifyModelResponse([]byte(v.Request), []byte(v.Response), sig, attestation, opts...)
+		}
+		if err := verify(original); err != nil {
+			t.Fatal(err)
+		}
+		if verify() == nil || verify(ModelResponseContext{v.Path, make([]byte, 16)}) == nil || verify(ModelResponseContext{"/v1/embeddings", original.RequestNonce}) == nil {
+			t.Fatal("accepted incorrect receipt context")
+		}
+
+		var fields []any
+		if err = json.Unmarshal([]byte(receipt.Text), &fields); err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := pqJSON(fields)
+		if err != nil || string(encoded) != receipt.Text {
+			t.Fatal("noncanonical UTF-8 transcript")
+		}
+		record.Text += " "
+		if record.Verify(v.Receipt) == nil {
+			t.Fatal("accepted modified receipt")
+		}
+	}
+}
+
+type pqKeyCase struct {
+	Algorithm  string
+	PublicKey  string `json:"public_key"`
+	SigningKey string `json:"signing_key"`
+}
+
+func pqKeyCases(t *testing.T) []pqKeyCase {
+	t.Helper()
+	raw, err := os.ReadFile("../test-fixtures/pq-interop.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []pqKeyCase
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	return cases
+}
+
+func TestPQSNPModelPolicy(t *testing.T) {
+	proof, err := os.ReadFile("../test-fixtures/turin-with-chain.scale")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range pqKeyCases(t) {
+		t.Run(tc.Algorithm, func(t *testing.T) {
+			verifier := func(context.Context, string) (QuoteVerificationResult, error) {
+				t.Fatal("unexpected Intel verification")
+				return QuoteVerificationResult{}, nil
+			}
+			c := pqClient{Algorithm: tc.Algorithm}
+			c.options.ModelVerification = VerificationOptions{
+				Policy: AttestationPolicy{AcceptedTCBStatuses: []string{}},
+				CPU:    CPUVerifiers{Intel: verifier},
+			}
+			signing, err := hex.DecodeString(tc.SigningKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			nonce := make([]byte, 32)
+			x := pqExchange{model: "m"}
+			report := map[string]any{
+				"model_name":            x.model,
+				"key_mode":              "ephemeral",
+				"signing_algo":          tc.Algorithm,
+				"signing_address":       pqDigest(signing),
+				"signing_public_key":    tc.SigningKey,
+				"encryption_public_key": tc.PublicKey,
+				"request_nonce":         hex.EncodeToString(nonce),
+				"intel_quote":           "",
+				"event_log":             []string{},
+				"info":                  map[string]any{"tcb_info": map[string]string{"app_compose": "{}"}},
+				"dstack_attestation":    hex.EncodeToString(proof),
+			}
+			check := func(code string) {
+				t.Helper()
+				raw, err := json.Marshal(report)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = c.authenticate(t.Context(), raw, &x, nonce)
+				requireCode(t, err, code)
+			}
+
+			// Stop before collateral lookup, then reject truncated evidence even with a quote.
+			check("policy.tcb_status_not_allowed")
+			report["dstack_attestation"] = hex.EncodeToString(proof[:4])
+			report["intel_quote"] = "aa"
+			check("quote.verification_failed")
+		})
+	}
+}
+
+func TestPQReplicaRecovery(t *testing.T) {
+	failures := []struct {
+		status int
+		code   string
+	}{
+		{429, "rate_limit_exceeded"},
+		{503, ""},
+		{429, "ephemeral_replica_unavailable"},
+		{503, "ephemeral_replica_unavailable"},
+		{409, "stale_model_key"},
+		{503, ""},
+	}
+	for _, tc := range pqKeyCases(t) {
+		t.Run(tc.Algorithm, func(t *testing.T) {
+			enc, _ := hex.DecodeString(tc.PublicKey)
+			signing, _ := hex.DecodeString(tc.SigningKey)
+			alternate := bytes.Clone(signing)
+			alternate[0] ^= 1
+
+			var gets, posts atomic.Int32
+			pins := make(chan string, len(failures))
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					i := int(posts.Add(1)) - 1
+					if i >= len(failures) {
+						t.Error("unexpected replay")
+						w.WriteHeader(400)
+						return
+					}
+					pins <- r.Header.Get("X-Model-Pub-Key")
+					w.Header().Set("Retry-After-Ms", "0")
+					w.WriteHeader(failures[i].status)
+					json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": failures[i].code}})
+					return
+				}
+				gets.Add(1)
+				var reports []map[string]string
+				for _, key := range [][]byte{signing, alternate} {
+					reports = append(reports, map[string]string{
+						"model_name": "m", "key_mode": "ephemeral", "request_nonce": r.URL.Query().Get("nonce"),
+						"signing_algo": tc.Algorithm, "signing_address": pqDigest(key),
+						"signing_public_key": hex.EncodeToString(key), "encryption_public_key": tc.PublicKey,
+					})
+				}
+				json.NewEncoder(w).Encode(map[string]any{"model_attestations": reports})
+			}))
+			defer server.Close()
+
+			verify := func(_ context.Context, report json.RawMessage, nonce []byte) ([]byte, error) {
+				var fields map[string]string
+				if err := json.Unmarshal(report, &fields); err != nil {
+					return nil, err
+				}
+				key, _ := hex.DecodeString(fields["signing_public_key"])
+				h := sha512.New()
+				h.Write([]byte("nearai-ephemeral-xwing-" + tc.Algorithm + "-model-key-v1\x00"))
+				h.Write(enc)
+				h.Write(key)
+				h.Write([]byte{0, 0, 0, 1, 'm', 0})
+				h.Write(nonce)
+				return h.Sum(nil), nil
+			}
+			client := pqClient{
+				BaseURL: server.URL, HTTP: server.Client(), Algorithm: tc.Algorithm,
+				VerifyQuoteWithChallenge: verify,
+			}
+			var got []string
+			for i, failure := range failures {
+				_, err := client.exchange(t.Context(), "/v1/embeddings", json.RawMessage(`{"model":"m"}`), client.HTTP, nil)
+				var pq *Error
+				if !errors.As(err, &pq) || pq.Details["status"] != failure.status || int(posts.Load()) != i+1 {
+					t.Fatalf("call %d: %v, %d POSTs", i, err, posts.Load())
+				}
+				got = append(got, <-pins)
+			}
+
+			first, second := got[0], got[3]
+			if first == second || !slices.Equal(got, []string{first, first, first, second, first, second}) || gets.Load() != 2 {
+				t.Fatalf("unexpected pin sequence after %d reports", gets.Load())
+			}
+
+			posts.Store(0)
+			owner := &inferenceClient{ctx: t.Context()}
+			ctx := WithMaxRetries(t.Context(), 4)
+			_, err := owner.retryInference(ctx, func() (*http.Response, error) {
+				return client.exchange(ctx, "/v1/embeddings", json.RawMessage(`{"model":"m"}`), client.HTTP, nil)
+			})
+
+			requireCode(t, err, "api.http_status")
+			if posts.Load() != 3 {
+				t.Fatalf("expected two retries then a key rejection, got %d POSTs", posts.Load())
+			}
+		})
+	}
+}
+
+func TestPQFreshAndCachedChallenge(t *testing.T) {
+	for _, tc := range pqKeyCases(t) {
+		t.Run(tc.Algorithm, func(t *testing.T) {
+			enc, err := hex.DecodeString(tc.PublicKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			signing, err := hex.DecodeString(tc.SigningKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var gets, posts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					posts.Add(1)
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+
+				nonce := r.URL.Query().Get("nonce")
+				if gets.Add(1) == 1 {
+					nonce = hex.EncodeToString(make([]byte, 32))
+				}
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"model_name":            "m",
+					"key_mode":              "ephemeral",
+					"request_nonce":         nonce,
+					"signing_algo":          tc.Algorithm,
+					"signing_address":       pqDigest(signing),
+					"signing_public_key":    tc.SigningKey,
+					"encryption_public_key": tc.PublicKey,
+				})
+			}))
+			defer server.Close()
+
+			var expected []byte
+			mismatch := errors.New("GPU challenge mismatch")
+			verify := func(_ context.Context, report json.RawMessage, nonce []byte) ([]byte, error) {
+				if expected != nil {
+					if !bytes.Equal(expected, nonce) {
+						t.Fatal("cache changed original challenge")
+					}
+					return nil, mismatch
+				}
+
+				expected = bytes.Clone(nonce)
+				h := sha512.New()
+				h.Write([]byte("nearai-ephemeral-xwing-" + tc.Algorithm + "-model-key-v1\x00"))
+				h.Write(enc)
+				h.Write(signing)
+				h.Write([]byte{0, 0, 0, 1, 'm', 0})
+				h.Write(nonce)
+				clear(nonce)
+				clear(report)
+				return h.Sum(nil), nil
+			}
+			client := pqClient{
+				BaseURL:                  server.URL,
+				HTTP:                     server.Client(),
+				Algorithm:                tc.Algorithm,
+				VerifyQuoteWithChallenge: verify,
+			}
+			request := func() error {
+				_, err := client.exchange(t.Context(), "/v1/embeddings", json.RawMessage(`{"model":"m"}`), client.HTTP, nil)
+				return err
+			}
+			if err := request(); err == nil || expected != nil || posts.Load() != 0 {
+				t.Fatal("accepted mismatched nonce")
+			}
+			var replica *Error
+			if err := request(); !errors.As(err, &replica) || replica.Details["status"] != 503 {
+				t.Fatalf("expected one POST: %v", err)
+			}
+			if err := request(); !errors.Is(err, mismatch) || gets.Load() != 2 || posts.Load() != 1 {
+				t.Fatalf("cached challenge verification failed: %v", err)
+			}
+		})
+	}
+}
+
+func TestPQBoundedRead(t *testing.T) {
+	if _, err := pqRead(bytes.NewReader([]byte("12345")), 4); err == nil {
+		t.Fatal("accepted oversized response")
+	}
+	if data, err := pqRead(bytes.NewReader([]byte("1234")), 4); err != nil || string(data) != "1234" {
+		t.Fatal(err)
+	}
+}
+
+func TestRetireConcurrentModelKeys(t *testing.T) {
+	client := &pqClient{}
+	current := &pqEvidence{pin: []byte{1}, signing: []byte{1}, encryption: []byte{2}}
+	client.evidence.Store(current)
+
+	var wg sync.WaitGroup
+	for i := 3; i < 40; i++ {
+		wg.Go(func() { client.retire([]byte{2}, []byte{byte(i)}) })
+	}
+	wg.Wait()
+
+	next := client.evidence.Load()
+	if len(next.retired) != 37 || next.pin == nil {
+		t.Fatal("lost a rejection or removed an unrelated selection")
+	}
+	client.retire([]byte{2}, []byte{1})
+	if client.evidence.Load().pin != nil || !client.retired([]byte{2}, []byte{1}) {
+		t.Fatal("retired key still selected")
+	}
+}
+
+func TestPendingResponseID(t *testing.T) {
+	c := &inferenceClient{responseTTL: time.Hour, responses: make(map[string]*responseRecord)}
+	release, err := c.reserveID("a", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.reserveID("a", 0)
+	requireCode(t, err, "api.duplicate_completion_id")
+	release()
+
+	if err = c.storeResponse("a", 0, responseRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.reserveID("a", 0)
+	requireCode(t, err, "api.duplicate_completion_id")
+	c.ClearResponseCache()
+	release, err = c.reserveID("a", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+}
+
+func TestModelHeadersAndReceiptStatus(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method == "POST" {
+			if r.Header.Get("Idempotency-Key") != "once" ||
+				r.Header.Get("X-Signing-Algo") != "ml-dsa-65" ||
+				r.Header.Get("Authorization") != "" ||
+				r.Header.Get("X-Client-Pub-Key") != "" {
+				t.Error("incorrect request headers")
+			}
+		} else if r.Header.Get("Idempotency-Key") != "" {
+			t.Error("request header on lookup")
+		}
+		w.WriteHeader(403)
+	}))
+	defer server.Close()
+	c := &pqClient{BaseURL: server.URL, HTTP: server.Client(), Algorithm: "ml-dsa-65"}
+	headers := http.Header{
+		"Idempotency-Key":  {"once"},
+		"Authorization":    {"ignored"},
+		"X-Client-Pub-Key": {"ignored"},
+		"X-Signing-Algo":   {"ignored"},
+	}
+	_, err := c.send(t.Context(), "/v1/embeddings", []byte("{}"), "pin", headers)
+	requireCode(t, err, "api.http_status")
+
+	_, err = c.lookupReceipt(t.Context(), &pqRecord{ID: "a"}, VerifiedAttestation{})
+	var failure *Error
+	if !errors.As(err, &failure) || failure.Code != "api.http_status" ||
+		failure.Retryable || failure.Details["status"] != 403 ||
+		failure.Details["resource"] != "completion_signature" || calls.Load() != 2 {
+		t.Fatalf("unexpected receipt result: %v", err)
+	}
+}
+
+func TestModelBodyConcurrentClose(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	var calls atomic.Int32
+	closeWire := sync.OnceValue(func() error { calls.Add(1); return nil })
+	body := pqBody{reader, closeWire}
+	var wg sync.WaitGroup
+	wg.Go(func() { _ = closeWire() })
+	wg.Go(func() { _ = body.Close() })
+	wg.Go(func() { _ = body.Close() })
+	wg.Wait()
+	if calls.Load() != 1 {
+		t.Fatal("wire closed more than once")
+	}
+}

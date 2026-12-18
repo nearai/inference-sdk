@@ -87,7 +87,14 @@ func keccak(b []byte) []byte { h := sha3.NewLegacyKeccak256(); h.Write(b); retur
 
 func hashText(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
-func VerifyModelResponse(request, response []byte, signature CompletionSignature, attestation VerifiedAttestation) error {
+// ModelResponseContext contains the original route and 16-byte nonce
+// retained when sealing an encrypted request.
+type ModelResponseContext struct {
+	EndpointPath string
+	RequestNonce []byte
+}
+
+func VerifyModelResponse(request, response []byte, signature CompletionSignature, attestation VerifiedAttestation, original ...ModelResponseContext) error {
 	var body map[string]json.RawMessage
 	err := json.Unmarshal(request, &body)
 	var model string
@@ -103,10 +110,48 @@ func VerifyModelResponse(request, response []byte, signature CompletionSignature
 			Cause:   err,
 		}
 	}
+	if attestation.Signer.SigningAlgo.isMLDSA() {
+		if len(original) != 1 || len(original[0].RequestNonce) != 16 {
+			return detail("input.invalid", "field", "requestNonce")
+		}
+		path, err := resolveV4EndpointPath(original[0].EndpointPath)
+		if err != nil || path != original[0].EndpointPath {
+			return detail("input.invalid", "field", "endpointPath")
+		}
+		var ciphertext string
+		if model != attestation.ModelName || len(attestation.ModelKeyID) != 130 || json.Unmarshal(body["encrypted_request"], &ciphertext) != nil || ciphertext == "" {
+			return failure("signature.payload_mismatch", nil)
+		}
+		var stream bool
+		if raw, ok := body["stream"]; ok && (bytes.Equal(raw, []byte("null")) || json.Unmarshal(raw, &stream) != nil) {
+			return failure("signature.payload_mismatch", nil)
+		}
+		if signature.Kind != "provider_tee" {
+			return failure("signature.kind_mismatch", nil)
+		}
+		if signature.Signer != attestation.Signer {
+			return failure("signature.signer_mismatch", nil)
+		}
+		record := pqRecord{Algorithm: string(attestation.Signer.SigningAlgo), Address: attestation.Signer.SigningAddress, PublicKey: attestation.SigningPublicKey}
+		if err := record.setTranscript(attestation.ModelKeyID, original[0].RequestNonce, path, model, stream, request, pqDigest(response)); err != nil {
+			return err
+		}
+		if record.Text != signature.SignedText {
+			return failure("signature.payload_mismatch", nil)
+		}
+		return record.verifySignature(signature.Signature)
+	}
 	return verifyResponse(signature, "provider_tee", model+":"+hashText(request)+":"+hashText(response), attestation.Signer)
 }
 
-func VerifyGatewayResponse(request, response []byte, signature CompletionSignature, attestation VerifiedAttestation) error {
+// VerifyGatewayResponse requires the original response ID for ML-DSA receipts.
+func VerifyGatewayResponse(request, response []byte, signature CompletionSignature, attestation VerifiedAttestation, responseID ...string) error {
+	if attestation.Signer.SigningAlgo.isMLDSA() {
+		if len(responseID) != 1 || strings.TrimSpace(responseID[0]) == "" {
+			return detail("input.invalid", "field", "responseID")
+		}
+		return verifyGatewayReceipt(responseID[0], request, response, signature, attestation)
+	}
 	return verifyResponse(signature, "gateway", hashText(request)+":"+hashText(response), attestation.Signer)
 }
 
@@ -181,7 +226,7 @@ func VerifyGatewayAttestation(ctx context.Context, a Attestation, b ClientBindin
 	if e != nil {
 		return v, e
 	}
-	if a.SPKIFingerprint != "" && !sameHex(a.SPKIFingerprint, b.SPKIFingerprint) {
+	if (a.SPKIFingerprint != "" || (a.Signer.SigningAlgo.isMLDSA() && b.SPKIFingerprint != "")) && !sameHex(a.SPKIFingerprint, b.SPKIFingerprint) {
 		return VerifiedAttestation{}, failure("binding.spki_fingerprint_mismatch", nil)
 	}
 	return v, nil
@@ -201,6 +246,9 @@ func VerifyModelAttestation(ctx context.Context, a Attestation, b ClientBinding,
 			return VerifiedAttestation{}, failure("binding.model_public_key_mismatch", nil)
 		}
 		return verifyAttestationWithModel(ctx, a, b, o, false, b.ModelName)
+	}
+	if b.SigningAlgo.isMLDSA() || a.Signer.SigningAlgo.isMLDSA() {
+		return VerifiedAttestation{}, failure("input.invalid", nil)
 	}
 	return verifyAttestation(ctx, a, b, o, false)
 }
@@ -242,9 +290,21 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 	if !sameHex(a.Nonce, b.Nonce) {
 		return v, failure("binding.nonce_mismatch", nil)
 	}
-	signer, e := signingBytes(a.Signer)
-	if e != nil {
-		return v, e
+	pqGateway := gateway && a.Signer.SigningAlgo.isMLDSA()
+	pqModel := !gateway && ephemeralModel != "" && a.Signer.SigningAlgo.isMLDSA()
+	var signer []byte
+	if pqGateway {
+		if a.ReportedQuoteData == "" {
+			return v, failure("binding.report_data_mismatch", nil)
+		}
+		if b.SigningAlgo != "" && b.SigningAlgo != a.Signer.SigningAlgo {
+			return v, failure("signature.signer_mismatch", nil)
+		}
+	} else if !pqModel {
+		signer, e = signingBytes(a.Signer)
+		if e != nil {
+			return v, e
+		}
 	}
 	o.applyLegacyVerifiers()
 	var managerOptions *VerificationOptions
@@ -268,7 +328,7 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 	if e != nil {
 		return v, e
 	}
-	if !bytes.Equal(nonce, q.ReportData[32:]) {
+	if !pqGateway && !pqModel && !bytes.Equal(nonce, q.ReportData[32:]) {
 		return v, failure("binding.nonce_mismatch", nil)
 	}
 	if err := verifyReportDataClaim(a.ReportedQuoteData, q.ReportData); err != nil {
@@ -277,7 +337,36 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 	binding := make([]byte, 32)
 	copy(binding, signer)
 	var publicKey []byte
-	if ephemeralModel != "" {
+	var modelKeyID string
+	if pqModel {
+		publicKey, e = hex.DecodeString(a.SigningPublicKey)
+		if e != nil || pqDigest(publicKey) != a.Signer.SigningAddress {
+			return v, failure("binding.model_public_key_mismatch", e)
+		}
+		encryption, err := hex.DecodeString(a.EncryptionPublicKey)
+		if err != nil {
+			return v, failure("binding.model_public_key_mismatch", err)
+		}
+		var tls []byte
+		if b.SPKIFingerprint != "" {
+			tls, err = hexSize(b.SPKIFingerprint, 32)
+			if err != nil {
+				return v, err
+			}
+		}
+		modelKeyID, e = verifyPQModelBinding(string(a.Signer.SigningAlgo), ephemeralModel, encryption, publicKey, nonce, tls, q.ReportData)
+		if e != nil {
+			return v, failure("binding.model_public_key_mismatch", e)
+		}
+	} else if pqGateway {
+		publicKey, e = hex.DecodeString(a.SigningPublicKey)
+		if e != nil {
+			return v, failure("binding.report_data_mismatch", e)
+		}
+		if err := verifyGatewayKeyBinding(a, publicKey, nonce, q.ReportData); err != nil {
+			return v, err
+		}
+	} else if ephemeralModel != "" {
 		publicKey, e = verifyAttestedPublicKey(a, signer)
 		if e != nil {
 			return v, e
@@ -292,7 +381,7 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 		h := sha256.Sum256(append(signer, fp...))
 		binding = h[:]
 	}
-	if !bytes.Equal(binding, q.ReportData[:32]) {
+	if !pqGateway && !pqModel && !bytes.Equal(binding, q.ReportData[:32]) {
 		return v, failure("binding.report_data_mismatch", nil)
 	}
 	if !envelope {
@@ -313,6 +402,7 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 		ModelName:            a.ModelName,
 		InstanceID:           a.InstanceID,
 		SigningPublicKey:     hex.EncodeToString(publicKey),
+		ModelKeyID:           modelKeyID,
 	}
 	if managerOptions != nil && a.ComposeManagerAttestation != nil {
 		v.Deployment.ComposeManager, e = verifyComposeManager(ctx, *a.ComposeManagerAttestation, a.AppCompose, b.Nonce, *managerOptions)

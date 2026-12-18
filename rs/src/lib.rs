@@ -75,7 +75,7 @@ pub use provenance::{
     verify_image_provenance_with_signer_identity, ImageProvenanceFetchOptions,
 };
 pub use quote::{verify_tdx_quote, DefaultIntelCpuVerifier, DEFAULT_INTEL_PCCS_URL};
-pub use response::{verify_gateway_response, verify_model_response};
+pub use response::{verify_gateway_response, verify_model_response, GatewayReceipt, ModelReceipt};
 pub use snp::{
     Claims as SnpReportVerificationResult, CollateralPaths as AmdSnpCollateralParams,
     SnpReportEvidence,
@@ -97,6 +97,7 @@ pub use types::*;
 
 mod e2ee;
 mod pinned_tls;
+mod pq;
 pub use e2ee::{
     prepare_e2ee_chat_request, prepare_e2ee_chat_request_with_key_mode,
     prepare_e2ee_chat_request_with_version, prepare_e2ee_v4_request,

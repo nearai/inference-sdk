@@ -1,6 +1,6 @@
-import streamCases from '../../test-fixtures/stream-receipts.json';
 import { Buffer } from 'node:buffer';
 import nacl from 'tweetnacl';
+import streamCases from '../../test-fixtures/stream-receipts.json';
 import {
   type AttestationVerificationResult,
   InferenceClient,
@@ -2983,8 +2983,26 @@ describe('inference client', () => {
           runtime === 'Node'
             ? new TestNodeInferenceClient(options, providerFetch)
             : new InferenceClient(options);
+        const pqOptions = {
+          ...options,
+          e2ee: true,
+          e2eeVersion: 4,
+          ohttp: false,
+          signingAlgo: 'ml-dsa-65',
+        } as const;
+        const pq =
+          runtime === 'Node'
+            ? new TestNodeInferenceClient(pqOptions, providerFetch)
+            : new InferenceClient(pqOptions);
         for (let attempt = 0; attempt < 2; attempt += 1) {
-          await expect(client.verify(model)).rejects.toBe(failure);
+          const request =
+            attempt === 0
+              ? client.verify(model)
+              : pq.fetch(baseUrl + 'embeddings', {
+                  method: 'POST',
+                  body: JSON.stringify({ model }),
+                });
+          await expect(request).rejects.toBe(failure);
           expect(gateway.state.metadataModels).toEqual([]);
           expect(gateway.state.modelAttestationRequests).toBe(0);
           expect(gateway.state.completionRequests).toBe(0);
@@ -3003,6 +3021,41 @@ describe('inference client', () => {
   );
 
   describe('Node inference client', () => {
+    test('pins the PQ Gateway without binding its TLS peer to the model', async () => {
+      const gateway = createTestGateway();
+      mockNodeGatewayAttestation({ gateway });
+      const requests: URL[] = [];
+      const client = new TestNodeInferenceClient(
+        {
+          ...inferenceClientOptions(gateway),
+          e2ee: true,
+          e2eeVersion: 4,
+          ohttp: false,
+          signingAlgo: 'ml-dsa-65',
+        },
+        async (input, init) => {
+          requests.push(new URL(new Request(input, init).url));
+          return new Response(null, { status: 503 });
+        },
+      );
+
+      await expect(
+        client.fetch(baseUrl + 'embeddings', {
+          method: 'POST',
+          body: JSON.stringify({ model }),
+        }),
+      ).rejects.toMatchObject({
+        failure: { code: 'api.http_status', details: { status: 503 } },
+      });
+      expect(client.pinnedSpkiFingerprints).toContain(tlsFingerprint);
+      expect(requests).toHaveLength(1);
+      expect(requests[0].pathname).toBe('/v1/attestation/report');
+      expect(requests[0].searchParams.get('key_mode')).toBe('ephemeral');
+      expect(requests[0].searchParams.has('include_tls_fingerprint')).toBe(
+        false,
+      );
+    });
+
     test('uses E2EE v4 on the first Chat when no version is specified', async () => {
       const gateway = createTestGateway();
       mockNodeGatewayAttestation({ gateway });

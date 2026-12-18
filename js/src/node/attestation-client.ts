@@ -13,6 +13,7 @@ import {
   CloudApiClient,
   type GatewayAttestationHttpResponse,
 } from '../core/cloud-api';
+import { pinnedFetchDigest } from '../core/pinned-fetch';
 import type {
   FetchedGatewayAttestation,
   NodeFetchGatewayAttestationParams,
@@ -89,13 +90,17 @@ export function createPinnedTlsFetch(
     requireByteLength({ value, byteLength: 32, label: 'spkiFingerprint' }),
   );
 
-  return async (input, init) => {
+  const pinned: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     if (new URL(request.url).protocol !== 'https:') {
       throw new TypeError('TLS-pinned fetch requires an HTTPS URL');
     }
     return (await requestHttps({ request, expectedSpkiFingerprints })).response;
   };
+  if (fingerprints.length === 1) {
+    pinnedFetchDigest.set(pinned, fingerprints[0].toLowerCase());
+  }
+  return pinned;
 }
 
 export function requestHttps({

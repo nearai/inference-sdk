@@ -1,7 +1,6 @@
 import type {
   E2eeModelKey,
   GatewayTlsBinding,
-  SigningAlgo,
   VerifiedGatewayAttestation,
   VerifiedModelAttestation,
 } from '@nearai/inference-sdk/node';
@@ -18,6 +17,8 @@ import {
 } from '@nearai/inference-sdk/node';
 import { readChatOutput } from '../utils/chat-output.ts';
 
+import { readSigningAlgo } from '../utils/transport-options.ts';
+
 // This example composes the SDK's standalone APIs: verify attestations, encrypt
 // and send Chat requests, decrypt responses, then verify their signatures.
 const API_KEY = process.env.NEARAI_API_KEY;
@@ -26,8 +27,7 @@ const BASE_URL = `${(
 ).replace(/\/+$/, '')}/`;
 const MODEL =
   process.env.NEARAI_MODEL ?? 'deepseek-ai/DeepSeek-V4.1-Flash-1017';
-const SIGNING_ALGO = (process.env.NEARAI_SIGNING_ALGO ??
-  'ed25519') as SigningAlgo;
+const SIGNING_ALGO = readSigningAlgo();
 
 await main();
 
@@ -61,7 +61,7 @@ async function main(): Promise<void> {
   const selectedModelAttestation =
     findModelAttestationForEncryption(modelAttestations);
   const modelKey: E2eeModelKey = {
-    signingAlgo: selectedModelAttestation.signer.signingAlgo,
+    signingAlgo: SIGNING_ALGO,
     publicKey: selectedModelAttestation.signingPublicKey,
   };
 

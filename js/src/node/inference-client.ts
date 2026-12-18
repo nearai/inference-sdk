@@ -18,7 +18,7 @@ export class NodeInferenceClient extends InferenceClientBase {
 
   protected override fetchGatewayAttestation(): Promise<FetchedGatewayAttestation> {
     return this.attestationClient.fetchGatewayAttestation({
-      signingAlgo: this.signingAlgo,
+      signingAlgo: this.receiptAlgorithm,
       includeSpkiFingerprint: this.includeSpkiFingerprint,
     });
   }

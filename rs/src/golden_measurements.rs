@@ -997,6 +997,7 @@ pub(crate) mod tests {
         .to_string();
         VerifiedGatewayAttestation {
             report: Arc::new(GatewayAttestation {
+                signing_public_key: None,
                 evidence: AttestationEvidence {
                     vm_config: Some(TDX_VM.into()),
                     nonce: String::new(),
@@ -1045,7 +1046,9 @@ pub(crate) mod tests {
         runtime.os_image_hash = Some("55".repeat(32));
         runtime.instance_id = Some("44".repeat(20));
         VerifiedModelAttestation {
+            model_key_id: None,
             report: Arc::new(ModelAttestation {
+                encryption_public_key: None,
                 evidence: report.evidence.clone(),
                 signing_public_key: None,
                 compose_manager_attestation: None,

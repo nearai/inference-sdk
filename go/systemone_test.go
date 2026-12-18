@@ -569,3 +569,20 @@ func TestSystemOnePreservesStructuredLegendNumbers(t *testing.T) {
 		})
 	}
 }
+
+func TestSystemOneRejectsMLDSABeforeInference(t *testing.T) {
+	for _, algorithm := range []SigningAlgo{MLDSA65, MLDSA87} {
+		t.Run(string(algorithm), func(t *testing.T) {
+			client, fixture := systemOneClient(t, true, algorithm, func(_ *systemOneCloud, options *InferenceOptions) {
+				options.E2EEVersion = E2EEVersion4
+			})
+
+			_, err := client.SystemOne(context.Background(), systemOneRequest())
+
+			requireCode(t, err, "api.invalid_input")
+			if fixture.calls.Load() != 0 {
+				t.Fatal("unexpected System One request")
+			}
+		})
+	}
+}
