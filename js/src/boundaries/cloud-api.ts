@@ -226,6 +226,9 @@ export function mapModelAttestation(
     ...(attestation.dstack_attestation === undefined
       ? {}
       : { dstackAttestation: attestation.dstack_attestation }),
+    ...(attestation.encryption_public_key === undefined
+      ? {}
+      : { encryptionPublicKey: attestation.encryption_public_key }),
     ...(attestation.model_name === undefined
       ? {}
       : { modelName: attestation.model_name }),

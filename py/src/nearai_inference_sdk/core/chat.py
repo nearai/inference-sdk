@@ -26,10 +26,68 @@ def verify_model_response(
     response_body: bytes,
     signature: CompletionSignature,
     attestation: VerifiedModelAttestation,
+    *,
+    endpoint_path: str | None = None,
+    request_nonce: bytes | None = None,
 ) -> None:
     """Verify a provider TEE signature over exact request and response bytes."""
 
     _require_kind(signature, 'provider_tee')
+    signer = attestation.signer
+    if signer.signing_algo in ('ml-dsa-65', 'ml-dsa-87'):
+        from .e2ee_v4 import E2EE_V4_SUPPORTED_ENDPOINTS, _strict_json_loads
+        from .pq_request import _model_receipt_text, _verify_receipt
+
+        _verify_signature_matches_attestation(signature, signer)
+        try:
+            envelope = _strict_json_loads(request_body.decode())
+        except ValueError as exc:
+            raise verification_failure(
+                'signature.payload_mismatch',
+                {'source': 'request_model', 'reason': 'invalid_json'},
+            ) from exc
+        if (
+            endpoint_path not in E2EE_V4_SUPPORTED_ENDPOINTS
+            or not isinstance(request_nonce, bytes)
+            or len(request_nonce) != 16
+            or not attestation.model_key_id
+            or not attestation.signing_public_key
+            or not isinstance(envelope, dict)
+            or not isinstance(envelope.get('encrypted_request'), str)
+            or not isinstance(envelope.get('model'), str)
+            or envelope['model'] != attestation.report.reported_model_name
+            or not isinstance(envelope.get('stream', False), bool)
+        ):
+            raise verification_failure(
+                'signature.payload_mismatch',
+                {'source': 'signed_payload', 'reason': 'text_mismatch'},
+            )
+        text = _model_receipt_text(
+            signer.signing_algo,
+            signer.signing_address,
+            attestation.model_key_id,
+            request_nonce,
+            endpoint_path,
+            envelope['model'],
+            envelope.get('stream', False),
+            request_body,
+            hashlib.sha512(response_body).hexdigest(),
+        )
+        return _verify_receipt(
+            {
+                'algorithm': signer.signing_algo,
+                'address': signer.signing_address,
+                'public_key': attestation.signing_public_key,
+                'text': text,
+            },
+            {
+                'signing_algo': signature.signer.signing_algo,
+                'signing_address': signature.signer.signing_address,
+                'signature_kind': signature.kind,
+                'signature': signature.signature,
+                'text': signature.signed_text,
+            },
+        )
     model = _model_from_request(request_body)
     expected = _model_signature_text(model, request_body, response_body)
     _verify_signature_text_and_bytes(signature, expected)

@@ -36,6 +36,7 @@ type Attestation struct {
 	AppCompose                string
 	ReportedQuoteData         string
 	SigningPublicKey          string
+	EncryptionPublicKey       string
 	NvidiaPayload             *string
 	SPKIFingerprint           string
 	ModelName                 string
@@ -117,6 +118,7 @@ type VerifiedAttestation struct {
 	DeploymentProvenance  string
 	GPUEvidence           string
 	SigningPublicKey      string
+	ModelKeyID            string
 	SPKIFingerprint       string
 	ModelName, InstanceID string
 }

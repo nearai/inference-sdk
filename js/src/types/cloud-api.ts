@@ -5,7 +5,7 @@ import type {
   CloudApiModelAttestationSchema,
   CloudApiModelMetadataResponseSchema,
 } from '../schemas';
-import type { SigningAlgo, SigningIdentity } from './attestation-common';
+import type { SigningIdentity } from './attestation-common';
 import type { GatewayAttestation } from './attestation-gateway';
 import type { ModelAttestation } from './attestation-model';
 import type { CompletionSignatureReference } from './chat';
@@ -41,7 +41,7 @@ export type ModelMetadata = v.InferOutput<
 export type FetchModelAttestationsParams = {
   readonly keyMode?: 'ephemeral';
   readonly model: string;
-  readonly signingAlgo?: SigningAlgo;
+  readonly signingAlgo?: SigningIdentity['signingAlgo'];
   readonly signingAddress?: string;
 };
 

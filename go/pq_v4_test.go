@@ -86,7 +86,7 @@ func TestPQModelBinding(t *testing.T) {
 		}
 
 		verify := func() (string, error) {
-			return VerifyPQModelBinding(c.Algorithm, c.Model, enc, sig, nonce, tls, report)
+			return verifyPQModelBinding(c.Algorithm, c.Model, enc, sig, nonce, tls, report)
 		}
 		if pin, err := verify(); err != nil || pin != c.Pin {
 			t.Fatalf("pin %s: %v", pin, err)
@@ -286,24 +286,44 @@ func TestPQInterop(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cases []struct {
-		Algorithm string
-		PublicKey string `json:"signing_key"`
-		Receipt   json.RawMessage
+		Algorithm                           string
+		PublicKey                           string `json:"signing_key"`
+		RequestFrame                        string `json:"request_frame"`
+		Model, Path, Pin, Request, Response string
+		Receipt                             json.RawMessage
 	}
 	if err = json.Unmarshal(data, &cases); err != nil {
 		t.Fatal(err)
 	}
 	for _, v := range cases {
 		var receipt struct {
-			Address string `json:"signing_address"`
-			Text    string
+			Address         string `json:"signing_address"`
+			Text, Signature string
 		}
 		if err = json.Unmarshal(v.Receipt, &receipt); err != nil {
 			t.Fatal(err)
 		}
-		record := PQRecord{ID: "r.1", Algorithm: v.Algorithm, Address: receipt.Address, Text: receipt.Text, PublicKey: v.PublicKey}
+		record := pqRecord{ID: "r.1", Algorithm: v.Algorithm, Address: receipt.Address, Text: receipt.Text, PublicKey: v.PublicKey}
 		if err = record.Verify(v.Receipt); err != nil {
 			t.Fatal(err)
+		}
+
+		signer := SigningIdentity{SigningAlgo(v.Algorithm), receipt.Address}
+		attestation := VerifiedAttestation{Signer: signer, ModelName: v.Model, ModelKeyID: v.Pin, SigningPublicKey: v.PublicKey}
+		sig := CompletionSignature{"provider_tee", receipt.Text, receipt.Signature, signer}
+		frame, err := hex.DecodeString(v.RequestFrame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		original := ModelResponseContext{v.Path, frame[9:25]}
+		verify := func(opts ...ModelResponseContext) error {
+			return VerifyModelResponse([]byte(v.Request), []byte(v.Response), sig, attestation, opts...)
+		}
+		if err := verify(original); err != nil {
+			t.Fatal(err)
+		}
+		if verify() == nil || verify(ModelResponseContext{v.Path, make([]byte, 16)}) == nil || verify(ModelResponseContext{"/v1/embeddings", original.RequestNonce}) == nil {
+			t.Fatal("accepted incorrect receipt context")
 		}
 
 		var fields []any
@@ -462,8 +482,8 @@ func TestPQReplicaRecovery(t *testing.T) {
 			var got []string
 			for i, failure := range failures {
 				_, err := client.exchange(t.Context(), "/v1/embeddings", json.RawMessage(`{"model":"m"}`), client.HTTP, nil)
-				var pq *PQError
-				if !errors.As(err, &pq) || pq.Status != failure.status || int(posts.Load()) != i+1 {
+				var pq *Error
+				if !errors.As(err, &pq) || pq.Details["status"] != failure.status || int(posts.Load()) != i+1 {
 					t.Fatalf("call %d: %v, %d POSTs", i, err, posts.Load())
 				}
 				got = append(got, <-pins)
@@ -546,8 +566,8 @@ func TestPQFreshAndCachedChallenge(t *testing.T) {
 			if err := request(); err == nil || expected != nil || posts.Load() != 0 {
 				t.Fatal("accepted mismatched nonce")
 			}
-			var replica *PQError
-			if err := request(); !errors.As(err, &replica) || replica.Status != 503 {
+			var replica *Error
+			if err := request(); !errors.As(err, &replica) || replica.Details["status"] != 503 {
 				t.Fatalf("expected one POST: %v", err)
 			}
 			if err := request(); !errors.Is(err, mismatch) || gets.Load() != 2 || posts.Load() != 1 {

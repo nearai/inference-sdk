@@ -10,9 +10,9 @@ import (
 	"unicode/utf8"
 )
 
-// VerifyPQModelBinding returns the v4 routing pin only if both model keys
+// verifyPQModelBinding returns the v4 routing pin only if both model keys
 // match reportData from an independently authenticated quote.
-func VerifyPQModelBinding(algorithm, model string, encryption, signing, nonce, tls, reportData []byte) (string, error) {
+func verifyPQModelBinding(algorithm, model string, encryption, signing, nonce, tls, reportData []byte) (string, error) {
 	var suite byte
 	var size int
 	switch algorithm {

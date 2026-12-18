@@ -9,25 +9,25 @@ import (
 
 func (a SigningAlgo) isMLDSA() bool { return a == MLDSA65 || a == MLDSA87 }
 
-func gatewayPublicKey(signer SigningIdentity, key []byte) (*mldsa.PublicKey, error) {
+func signingPublicKey(signer SigningIdentity, key []byte) (*mldsa.PublicKey, error) {
 	params := mldsa.MLDSA65()
 	if signer.SigningAlgo == MLDSA87 {
 		params = mldsa.MLDSA87()
 	} else if signer.SigningAlgo != MLDSA65 {
-		return nil, errPQ
+		return nil, failure("binding.model_public_key_mismatch", nil)
 	}
 	if pqDigest(key) != signer.SigningAddress {
-		return nil, errPQ
+		return nil, failure("binding.model_public_key_mismatch", nil)
 	}
 	public, err := mldsa.NewPublicKey(params, key)
 	if err != nil {
-		return nil, errPQ
+		return nil, failure("binding.model_public_key_mismatch", nil)
 	}
 	return public, nil
 }
 
 func verifyGatewayKeyBinding(a Attestation, key, nonce, data []byte) error {
-	if _, err := gatewayPublicKey(a.Signer, key); err != nil {
+	if _, err := signingPublicKey(a.Signer, key); err != nil {
 		return failure("binding.report_data_mismatch", err)
 	}
 	hash := sha512.New()
@@ -61,7 +61,7 @@ func verifyGatewayReceipt(id string, request, response []byte, sig CompletionSig
 	if err != nil {
 		return failure("signature.signer_mismatch", err)
 	}
-	key, err := gatewayPublicKey(a.Signer, raw)
+	key, err := signingPublicKey(a.Signer, raw)
 	if err != nil {
 		return err
 	}

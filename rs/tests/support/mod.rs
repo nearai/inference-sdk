@@ -47,6 +47,7 @@ pub fn model_attestation(nvidia_payload: Option<&str>) -> ModelAttestation {
         key_mode: None,
         model_name: None,
         signing_public_key: None,
+        encryption_public_key: None,
         compose_manager_attestation: None,
         evidence: AttestationEvidence {
             nonce: NONCE.to_owned(),
@@ -169,6 +170,7 @@ pub fn verified_model_attestation(signer: SigningIdentity) -> VerifiedModelAttes
     let mut report = model_attestation(None);
     report.evidence.signer = signer.clone();
     VerifiedModelAttestation {
+        model_key_id: None,
         report: report.into(),
         signing_public_key: None,
         evidence: verified_evidence(signer),

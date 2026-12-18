@@ -171,6 +171,8 @@ class ModelCpuSchema(CloudAttestationSchema):
 
 
 class CloudModelAttestationSchema(ModelCpuSchema):
+    signing_algo: Literal['ecdsa', 'ed25519', 'ml-dsa-65', 'ml-dsa-87']
+    encryption_public_key: StrictStr | None = None
     model_name: str | None = None
     key_mode: str | None = None
     info: CloudInfoSchema

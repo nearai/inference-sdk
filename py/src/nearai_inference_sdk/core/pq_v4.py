@@ -3,7 +3,7 @@
 from hashlib import sha512
 
 
-def verify_pq_model_binding(
+def _verify_model_binding(
     *,
     algorithm: str,
     model: str,

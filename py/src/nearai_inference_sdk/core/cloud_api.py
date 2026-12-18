@@ -25,7 +25,7 @@ from ..schemas import (
     ModelMetadataResponseSchema,
     OhttpAttestationSchema,
 )
-from ..types.attestation_common import GatewaySigningAlgo, SigningAlgo, SigningIdentity
+from ..types.attestation_common import GatewaySigningAlgo, SigningIdentity
 from ..types.attestation_gateway import GatewayAttestation
 from ..types.attestation_model import ModelAttestation
 from ..types.chat import (
@@ -225,7 +225,7 @@ class AttestationClient(_ApiClient):
         self,
         model: str,
         *,
-        signing_algo: SigningAlgo | None = None,
+        signing_algo: GatewaySigningAlgo | None = None,
         signing_address: str | None = None,
         key_mode: Literal['ephemeral'] | None = None,
     ) -> FetchedModelAttestations:
@@ -476,6 +476,7 @@ def _map_model_attestation(
         reported_quote_data=raw.report_data,
         nvidia_payload=raw.nvidia_payload,
         signing_public_key=raw.signing_public_key,
+        encryption_public_key=getattr(raw, 'encryption_public_key', None),
         reported_model_name=raw.model_name,
         key_mode=raw.key_mode if isinstance(raw, CloudModelAttestationSchema) else None,
         compose_manager_attestation=(
@@ -658,7 +659,7 @@ def _validate_input_signer(signer: SigningIdentity, field: str) -> bytes:
 
 def _validate_input_signing_address(
     address: str,
-    algorithm: SigningAlgo | None,
+    algorithm: GatewaySigningAlgo | None,
     field: str,
 ) -> bytes:
     address_bytes = _input_hex_to_bytes(address, field)
@@ -666,7 +667,9 @@ def _validate_input_signing_address(
         valid_lengths = (20, 32)
         expected = 'a 20- or 32-byte hexadecimal signing address'
     else:
-        expected_length = 20 if algorithm == 'ecdsa' else 32
+        expected_length = (
+            20 if algorithm == 'ecdsa' else 32 if algorithm == 'ed25519' else 64
+        )
         valid_lengths = (expected_length,)
         expected = f'{expected_length}-byte hexadecimal signing address'
     if len(address_bytes) not in valid_lengths:

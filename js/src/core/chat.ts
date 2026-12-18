@@ -1,3 +1,6 @@
+import { sha512 } from '@noble/hashes/sha512';
+import { E2EE_V4_SUPPORTED_ENDPOINTS } from './e2ee-v4';
+import { modelReceiptText, verifyPQReceipt } from './pq-request';
 import { Buffer } from 'buffer';
 import { ethers } from 'ethers';
 import nacl from 'tweetnacl';
@@ -18,12 +21,70 @@ import { verifyGatewayReceipt } from './pq-gateway';
  * signer in a caller-supplied model-attestation result.
  */
 export function verifyModelResponse({
+  endpointPath,
+  requestNonce,
   requestBody,
   responseBody,
   signature,
   attestation,
 }: VerifyModelResponseParams): void {
   assertSignatureKind(signature, 'provider_tee');
+  const { signingAlgo: algorithm, signingAddress: address } =
+    attestation.signer;
+  if (algorithm === 'ml-dsa-65' || algorithm === 'ml-dsa-87') {
+    verifySignatureMatchesAttestation(signature, attestation);
+    const { modelKeyId, signingPublicKey } = attestation;
+    const invalid = () =>
+      new VerificationError({
+        code: 'signature.payload_mismatch',
+        details: { source: 'signed_payload', reason: 'text_mismatch' },
+      });
+    if (
+      !endpointPath ||
+      !E2EE_V4_SUPPORTED_ENDPOINTS.includes(endpointPath) ||
+      requestNonce?.length !== 16 ||
+      !modelKeyId ||
+      !signingPublicKey
+    )
+      throw invalid();
+    let envelope: Record<string, unknown>;
+    try {
+      envelope = JSON.parse(
+        new TextDecoder('utf-8', { fatal: true }).decode(requestBody),
+      );
+    } catch {
+      throw invalid();
+    }
+    if (
+      typeof envelope?.encrypted_request !== 'string' ||
+      typeof envelope.model !== 'string' ||
+      envelope.model !== attestation.report.modelName ||
+      (envelope.stream !== undefined && typeof envelope.stream !== 'boolean')
+    )
+      throw invalid();
+    const text = modelReceiptText(
+      algorithm,
+      address,
+      modelKeyId,
+      requestNonce,
+      endpointPath,
+      envelope.model,
+      envelope.stream ?? false,
+      requestBody,
+      sha512(responseBody),
+    );
+    verifyPQReceipt(
+      { algorithm, address, publicKey: signingPublicKey, text },
+      {
+        signature_kind: signature.kind,
+        signing_algo: algorithm,
+        signing_address: address,
+        text: signature.signedText,
+        signature: signature.signature,
+      },
+    );
+    return;
+  }
   const canonicalModelId = getCanonicalModelIdFromRequest(requestBody);
   const expectedText = modelSignatureText({
     canonicalModelId,

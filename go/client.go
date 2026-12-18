@@ -930,9 +930,8 @@ func (c *inferenceClient) VerifyResponse(ctx context.Context, id string) (Verifi
 			defer c.mu.Unlock()
 			p.value, p.err = value, e
 			var sdk *Error
-			var pq *PQError
 			if e != nil &&
-				((errors.As(e, &pq) && pq.Code == "receipt_unavailable") || errors.Is(e, context.Canceled) ||
+				(errors.Is(e, context.Canceled) ||
 					errors.Is(e, context.DeadlineExceeded) ||
 					(errors.As(e, &sdk) && (sdk.Retryable || sdk.Code == "api.completion_signature_unavailable"))) {
 				record.verifying = nil

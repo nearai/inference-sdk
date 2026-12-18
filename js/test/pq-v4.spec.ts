@@ -1,20 +1,20 @@
+import { type PQModelBinding, verifyPQModelBinding } from '../src/core/pq-v4';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { sha512 } from '@noble/hashes/sha512';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import {
   InferenceClient,
-  type PQModelBinding,
+  verifyModelResponse,
   verifyGatewayAttestation,
   verifyGatewayResponse,
-  verifyPQModelBinding,
-  verifyPQReceipt,
 } from '../src';
 import {
   decodeCompletionSignature,
   decodeGatewayAttestationReport,
 } from '../src/boundaries/cloud-api';
 import {
+  verifyPQReceipt,
   checkPQStreamId,
   exchange,
   lookupPQReceipt,
@@ -101,7 +101,9 @@ test('a rejected quote stops the request before inference', async () => {
       '/v1/embeddings',
       { model: cases[0].model },
     ),
-  ).rejects.toMatchObject({ code: 'binding_failed' });
+  ).rejects.toMatchObject({
+    failure: { code: 'binding.model_public_key_mismatch' },
+  });
   expect(fetch).not.toHaveBeenCalled();
 
   await expect(
@@ -116,7 +118,7 @@ test('a rejected quote stops the request before inference', async () => {
       '/v1/embeddings',
       { model: cases[0].model },
     ),
-  ).rejects.toThrow('quote policy rejected');
+  ).rejects.toMatchObject({ cause: { message: 'quote policy rejected' } });
 
   expect(verifyQuote).toHaveBeenCalledTimes(1);
   expect(fetch).toHaveBeenCalledTimes(1);
@@ -235,7 +237,7 @@ for (const v of JSON.parse(
       );
 
       await expect(request).rejects.toMatchObject({
-        code: 'binding_failed',
+        failure: { code: 'binding.model_public_key_mismatch' },
         cause: { failure: { code: expected } },
       });
       expect(tdxQuote).not.toHaveBeenCalled();
@@ -305,7 +307,9 @@ for (const v of JSON.parse(
         { model: 'm' },
         owner,
       );
-      await expect(request).rejects.toMatchObject({ status });
+      await expect(request).rejects.toMatchObject({
+        failure: { code: 'api.http_status', details: { status } },
+      });
       expect(pins).toHaveLength(index + 1);
     }
 
@@ -377,19 +381,22 @@ for (const v of JSON.parse(
       );
     expect(client.verifiers('m')).not.toBe(client.verifiers('other'));
 
-    await expect(request()).rejects.toMatchObject({ code: 'binding_failed' });
+    await expect(request()).rejects.toMatchObject({
+      failure: { code: 'binding.model_public_key_mismatch' },
+    });
     expect(verifyQuote).not.toHaveBeenCalled();
     expect(posts).toBe(0);
 
     await expect(request()).rejects.toMatchObject({
-      code: 'replica_error',
-      status: 503,
+      failure: { code: 'api.http_status', details: { status: 503 } },
     });
     verifyQuote.mockImplementationOnce(async (_report, nonce) => {
       expect(bytesToHex(nonce)).toBe(challenge);
       throw new Error('GPU challenge mismatch');
     });
-    await expect(request()).rejects.toThrow('GPU challenge mismatch');
+    await expect(request()).rejects.toMatchObject({
+      cause: { message: 'GPU challenge mismatch' },
+    });
     expect([gets, posts]).toEqual([2, 1]);
   });
 
@@ -413,7 +420,7 @@ for (const v of JSON.parse(
     const receipt = { ...v.receipt, signature_kind: 'provider_tee' };
     await expect(
       lookupPQReceipt(async () => Response.json(v.receipt), record),
-    ).rejects.toMatchObject({ code: 'invalid_receipt' });
+    ).rejects.toMatchObject({ failure: { code: 'signature.invalid' } });
     const recover = jest
       .fn(interrupted)
       .mockImplementationOnce(interrupted)
@@ -423,15 +430,14 @@ for (const v of JSON.parse(
 
     const unavailable = jest.fn(interrupted);
     await expect(lookupPQReceipt(unavailable, record)).rejects.toMatchObject({
-      code: 'receipt_unavailable',
-      record,
+      failure: { code: 'api.completion_signature_unavailable' },
     });
     expect(unavailable).toHaveBeenCalledTimes(3);
 
     for (const body of ['{', Uint8Array.of(255)]) {
       const malformed = jest.fn(async () => new Response(body));
       await expect(lookupPQReceipt(malformed, record)).rejects.toMatchObject({
-        code: 'invalid_receipt',
+        failure: { code: 'signature.invalid' },
       });
       expect(malformed).toHaveBeenCalledTimes(1);
     }
@@ -451,6 +457,34 @@ for (const v of JSON.parse(
       hash(v.request),
       hash(v.response),
     ]);
+    const signer = { signingAlgo: v.algorithm, signingAddress: record.address };
+    const params = {
+      endpointPath: v.path,
+      requestNonce: hexToBytes(v.request_frame).slice(9, 25),
+      requestBody: new TextEncoder().encode(v.request),
+      responseBody: new TextEncoder().encode(v.response),
+      signature: {
+        signer,
+        kind: 'provider_tee' as const,
+        signedText: record.text,
+        signature: v.receipt.signature,
+      },
+      attestation: {
+        signer,
+        modelKeyId: v.pin,
+        signingPublicKey: v.signing_key,
+        report: { modelName: v.model },
+      } as Parameters<typeof verifyModelResponse>[0]['attestation'],
+    };
+    verifyModelResponse(params);
+    for (const changed of [
+      { requestNonce: undefined },
+      { requestNonce: new Uint8Array(16) },
+      { endpointPath: '/v1/embeddings' as const },
+      { responseBody: new Uint8Array() },
+    ]) {
+      expect(() => verifyModelResponse({ ...params, ...changed })).toThrow();
+    }
     verifyPQReceipt(record, v.receipt);
     expect(() =>
       verifyPQReceipt(record, { ...v.receipt, signature_kind: 'gateway' }),
@@ -481,7 +515,7 @@ test('oversized chunked attestation cancels the stream before verification', asy
       '/v1/embeddings',
       { model: 'm' },
     ),
-  ).rejects.toMatchObject({ code: 'response_too_large' });
+  ).rejects.toMatchObject({ failure: { code: 'api.invalid_response' } });
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(cancel).toHaveBeenCalledTimes(1);
 });

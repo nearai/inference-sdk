@@ -179,6 +179,10 @@ func optionsQuery(o FetchOptions) (url.Values, error) {
 			if e != nil || (len(address) != 20 && len(address) != 32) {
 				return nil, failure("api.invalid_input", e)
 			}
+		} else if o.SigningAlgo.isMLDSA() {
+			if _, err := hexSize(o.SigningAddress, 64); err != nil {
+				return nil, failure("api.invalid_input", err)
+			}
 		} else if _, e := signingBytes(SigningIdentity{o.SigningAlgo, o.SigningAddress}); e != nil {
 			return nil, e
 		}
@@ -421,7 +425,7 @@ func (c *AttestationClient) FetchCompletionSignature(ctx context.Context, id str
 		return sig, failure("api.invalid_response", nil)
 	}
 	sig = CompletionSignature{raw.Kind, *raw.Text, *raw.Signature, SigningIdentity{raw.Algo, raw.Address}}
-	if algo.isMLDSA() && sig.Signer.SigningAlgo == algo && sig.Kind == "gateway" {
+	if algo.isMLDSA() && sig.Signer.SigningAlgo == algo {
 		if _, e = hexSize(sig.Signer.SigningAddress, 64); e != nil {
 			return sig, failure("api.invalid_response", e)
 		}
@@ -438,7 +442,7 @@ func decodeAttestation(data []byte, model bool) (Attestation, error) {
 	if e != nil {
 		return a, e
 	}
-	if !model && a.Signer.SigningAlgo.isMLDSA() {
+	if a.Signer.SigningAlgo.isMLDSA() {
 		if _, e = hexSize(a.Signer.SigningAddress, 64); e != nil {
 			return a, failure("api.invalid_response", e)
 		}
@@ -463,13 +467,14 @@ func decodeEvidence(data []byte, model bool) (Attestation, error) {
 			TCB        json.RawMessage `json:"tcb_info"`
 			InstanceID string          `json:"instance_id"`
 		} `json:"info"`
-		Manager   *ComposeManagerAttestation `json:"compose_manager_attestation"`
-		Report    string                     `json:"report_data"`
-		PublicKey string                     `json:"signing_public_key"`
-		GPU       *string                    `json:"nvidia_payload"`
-		FP        string                     `json:"tls_cert_fingerprint"`
-		Model     string                     `json:"model_name"`
-		KeyMode   string                     `json:"key_mode"`
+		Manager       *ComposeManagerAttestation `json:"compose_manager_attestation"`
+		Report        string                     `json:"report_data"`
+		PublicKey     string                     `json:"signing_public_key"`
+		EncryptionKey string                     `json:"encryption_public_key"`
+		GPU           *string                    `json:"nvidia_payload"`
+		FP            string                     `json:"tls_cert_fingerprint"`
+		Model         string                     `json:"model_name"`
+		KeyMode       string                     `json:"key_mode"`
 	}
 	if e := json.Unmarshal(data, &raw); e != nil {
 		return a, failure("api.invalid_response", e)
@@ -508,6 +513,7 @@ func decodeEvidence(data []byte, model bool) (Attestation, error) {
 		AppCompose:                *tcb.Compose,
 		ReportedQuoteData:         raw.Report,
 		SigningPublicKey:          raw.PublicKey,
+		EncryptionPublicKey:       raw.EncryptionKey,
 		NvidiaPayload:             raw.GPU,
 		SPKIFingerprint:           raw.FP,
 		ModelName:                 raw.Model,

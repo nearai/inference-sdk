@@ -3032,8 +3032,7 @@ describe('inference client', () => {
           body: JSON.stringify({ model }),
         }),
       ).rejects.toMatchObject({
-        code: 'replica_error',
-        status: 503,
+        failure: { code: 'api.http_status', details: { status: 503 } },
       });
       expect(client.pinnedSpkiFingerprints).toContain(tlsFingerprint);
       expect(requests).toHaveLength(1);

@@ -136,7 +136,9 @@ pub struct ModelAttestation {
     pub dstack_attestation: Option<String>,
     pub key_mode: Option<String>,
     pub model_name: Option<String>,
-    /// Optional encryption key; authenticated against the signer during verification.
+    /// Separate encryption key when the signing key cannot encrypt.
+    pub encryption_public_key: Option<String>,
+    /// Public key authenticated against the signer during verification.
     pub signing_public_key: Option<String>,
     pub compose_manager_attestation: Option<crate::ComposeManagerAttestation>,
     pub evidence: AttestationEvidence,
@@ -168,6 +170,7 @@ impl ModelAttestation {
             key_mode: None,
             model_name: None,
             signing_public_key: None,
+            encryption_public_key: None,
             compose_manager_attestation: None,
             reported_quote_data: None,
             nvidia_payload: None,
@@ -338,6 +341,8 @@ pub enum GpuEvidenceStatus {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VerifiedModelAttestation {
+    /// Quote-bound key identifier for encrypted model receipts.
+    pub model_key_id: Option<String>,
     pub report: std::sync::Arc<ModelAttestation>,
     pub signing_public_key: Option<String>,
     pub evidence: VerifiedAttestationEvidence,

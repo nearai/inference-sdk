@@ -45,7 +45,8 @@ type pqClient struct {
 	VerifyQuoteWithChallenge func(context.Context, json.RawMessage, []byte) ([]byte, error)
 }
 
-var errPQ = errors.New("invalid PQ v4 binding, response or receipt")
+func invalidCiphertext() error { return failure("e2ee.decryption_failed", nil) }
+
 var pqLookupID = regexp.MustCompile("^[-A-Za-z0-9_.:]{1,255}$")
 
 func pqDigest(b []byte) string {
@@ -53,19 +54,7 @@ func pqDigest(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// PQError includes a verification record when the receipt is unavailable.
-type PQError struct {
-	cause  error
-	Code   string
-	Status int
-	Record *PQRecord
-}
-
-func (e *PQError) Unwrap() error { return e.cause }
-
-func (e *PQError) Error() string { return fmt.Sprintf("PQ %s (HTTP %d)", e.Code, e.Status) }
-
-type PQRecord struct {
+type pqRecord struct {
 	ID, Algorithm, Address, PublicKey, Text string
 }
 
@@ -76,7 +65,7 @@ type pqClientKey struct{ algorithm, model string }
 func (c *inferenceClient) modelTransport(ctx context.Context, model string, refresh bool) (*session, *pqClient, pqClientKey, error) {
 	key := pqClientKey{string(c.modelProfile), model}
 	if model == "" {
-		return nil, nil, key, errPQ
+		return nil, nil, key, invalidCiphertext()
 	}
 	c.mu.Lock()
 	closed := c.closed
@@ -210,7 +199,7 @@ func (c *pqClient) send(ctx context.Context, path string, body []byte, pin strin
 				}
 			}
 		}
-		return nil, &PQError{Code: code, Status: resp.StatusCode}
+		return nil, &Error{Code: "api.http_status", Details: map[string]any{"status": resp.StatusCode, "providerErrorCode": code}, Retryable: transientReceiptStatus(resp.StatusCode) || code == staleModelKeyCode}
 	}
 	return resp, nil
 }
@@ -227,7 +216,7 @@ func (c *pqClient) get(ctx context.Context, url string) ([]byte, error) {
 func pqRead(r io.Reader, max int64) ([]byte, error) {
 	data, e := io.ReadAll(io.LimitReader(r, max+1))
 	if int64(len(data)) > max {
-		return nil, errPQ
+		return nil, invalidCiphertext()
 	}
 	return data, e
 }
@@ -304,13 +293,13 @@ func (c *pqClient) selectCandidate(ctx context.Context, x *pqExchange, entry, ca
 		All     []json.RawMessage `json:"all_attestations"`
 	}
 	if json.Unmarshal(entry.body, &wrapper) != nil {
-		return nil, nil, errPQ
+		return nil, nil, invalidCiphertext()
 	}
 	candidates := wrapper.Reports
 	if wrapper.All != nil {
 		var report map[string]any
 		if json.Unmarshal(entry.body, &report) != nil {
-			return nil, nil, errPQ
+			return nil, nil, invalidCiphertext()
 		}
 		for _, field := range []string{"all_attestations", "compose_manager_attestation", "ohttp_key_config", "ohttp_attestation"} {
 			delete(report, field)
@@ -324,13 +313,13 @@ func (c *pqClient) selectCandidate(ctx context.Context, x *pqExchange, entry, ca
 			}
 		}
 		if !found {
-			return nil, nil, errPQ
+			return nil, nil, invalidCiphertext()
 		}
 	}
 	if candidates == nil {
 		candidates = []json.RawMessage{entry.body}
 	}
-	var last error = errPQ
+	var last error = invalidCiphertext()
 	for _, report := range candidates {
 		encryption, signing, err := c.selectKeys(ctx, x, entry, report)
 		if err != nil {
@@ -349,7 +338,7 @@ func (c *pqClient) selectCandidate(ctx context.Context, x *pqExchange, entry, ca
 		}
 		return encryption, signing, nil
 	}
-	return nil, nil, &PQError{Code: "binding_failed", cause: last}
+	return nil, nil, failure("binding.model_public_key_mismatch", last)
 }
 
 func (c *pqClient) customVerifier() bool {
@@ -367,44 +356,12 @@ func (c *pqClient) authenticate(ctx context.Context, report json.RawMessage, x *
 	if err != nil {
 		return nil, err
 	}
-	o := c.options.modelOptions(x.model)
-	var q QuoteVerificationResult
-	var deployment MeasuredDeployment
-	if a.DstackAttestation != "" {
-		q, deployment.RuntimeMeasurements, err = verifyModelHardware(ctx, a, o)
-		deployment.AppCompose = a.AppCompose
-	} else {
-		q, err = verifyQuote(ctx, a.IntelQuote, o)
-		if err == nil {
-			deployment, err = verifyDstackDeployment(a, q)
-		}
-	}
+	binding := ClientBinding{Nonce: hex.EncodeToString(nonce), ModelName: x.model, KeyMode: "ephemeral", SigningAlgo: SigningAlgo(c.Algorithm), SPKIFingerprint: hex.EncodeToString(c.TLSFingerprint)}
+	x.verified, err = VerifyModelAttestation(ctx, a, binding, c.options.modelOptions(x.model))
 	if err != nil {
 		return nil, err
 	}
-	if err := verifyReportDataClaim(a.ReportedQuoteData, q.ReportData); err != nil {
-		return nil, err
-	}
-
-	v := VerifiedAttestation{
-		Report: a, Signer: a.Signer, TCBStatus: q.TCBStatus, AdvisoryIDs: q.AdvisoryIDs,
-		Deployment: deployment, SigningPublicKey: a.SigningPublicKey, ModelName: x.model, InstanceID: a.InstanceID,
-	}
-	if a.ComposeManagerAttestation != nil {
-		v.Deployment.ComposeManager, err = verifyComposeManager(ctx, *a.ComposeManagerAttestation, a.AppCompose, hex.EncodeToString(nonce), o)
-		if err != nil {
-			return nil, err
-		}
-	}
-	v.DeploymentProvenance, err = runDeploymentVerifier(ctx, v.Deployment, o.DeploymentVerifier)
-	if err != nil {
-		return nil, err
-	}
-	x.verified, err = verifyModelEvidence(ctx, a, ClientBinding{Nonce: hex.EncodeToString(nonce)}, o, v, nil)
-	if err != nil {
-		return nil, err
-	}
-	return q.ReportData, nil
+	return hex.DecodeString(x.verified.ModelKeyID)
 }
 
 func (c *pqClient) selectKeys(ctx context.Context, x *pqExchange, entry *pqEvidence, report json.RawMessage) ([]byte, []byte, error) {
@@ -418,24 +375,28 @@ func (c *pqClient) selectKeys(ctx context.Context, x *pqExchange, entry *pqEvide
 		Model      string `json:"model_name"`
 	}
 	if json.Unmarshal(report, &keys) != nil || keys.Profile != c.Algorithm || keys.Mode != "ephemeral" || keys.Model != x.model || keys.Nonce != hex.EncodeToString(entry.nonce) {
-		return nil, nil, errPQ
+		return nil, nil, invalidCiphertext()
 	}
 	encryption, err := hex.DecodeString(keys.Encryption)
 	if err != nil {
-		return nil, nil, errPQ
+		return nil, nil, invalidCiphertext()
 	}
 	signing, err := hex.DecodeString(keys.Signing)
 	if err != nil || pqDigest(signing) != keys.Address {
-		return nil, nil, errPQ
+		return nil, nil, invalidCiphertext()
 	}
 	if len(entry.retired) > 0 && slices.Contains(entry.retired, sha512.Sum512(bytes.Join([][]byte{encryption, signing}, nil))) {
-		return nil, nil, errPQ
+		return nil, nil, invalidCiphertext()
 	}
 	data, err := c.authenticate(ctx, report, x, entry.nonce)
 	if err != nil {
 		return nil, nil, err
 	}
-	pin, err := VerifyPQModelBinding(c.Algorithm, x.model, encryption, signing, entry.nonce, c.TLSFingerprint, data)
+	if !c.customVerifier() {
+		x.pin = data
+		return encryption, signing, nil
+	}
+	pin, err := verifyPQModelBinding(c.Algorithm, x.model, encryption, signing, entry.nonce, c.TLSFingerprint, data)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -485,21 +446,21 @@ func (x *pqExchange) open(raw []byte, kind byte, seq uint64) (json.RawMessage, e
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	if !json.Valid(raw) || decoder.Decode(&outer) != nil {
-		return nil, errPQ
+		return nil, invalidCiphertext()
 	}
 	if id, ok := outer["id"].(string); x.stream && ok && strings.TrimSpace(id) == "" {
 		delete(outer, "id")
 	}
 	if validateV4OuterEnvelope(outer, field) != nil {
-		return nil, errPQ
+		return nil, invalidCiphertext()
 	}
 	encoded, _ := outer[field].(string)
 	blob, err := hex.DecodeString(encoded)
 	if err != nil || len(blob) < 32 || seq >= 1<<32-1 {
-		return nil, errPQ
+		return nil, invalidCiphertext()
 	}
 	if x.salt != nil && !bytes.Equal(x.salt, blob[:16]) {
-		return nil, errPQ
+		return nil, invalidCiphertext()
 	}
 	x.salt = blob[:16]
 	suffix := string([]byte{0, x.pin[0]}) + string(x.id[:]) + string(x.salt)
@@ -524,11 +485,11 @@ func (x *pqExchange) open(raw []byte, kind byte, seq uint64) (json.RawMessage, e
 	aad := bytes.Join([][]byte{append([]byte(e2eeV4ResponseDomain), x.pin...), x.id[:], x.salt, []byte(x.path), {pqFlag(x.stream)}, {kind}, binary.BigEndian.AppendUint64(nil, seq)}, []byte{0})
 	frame, err := gcm.Open(nil, iv, blob[16:], append(aad, pqFlag(kind != 2)))
 	if err != nil {
-		return nil, errPQ
+		return nil, invalidCiphertext()
 	}
 	value, err := decodeV4ResponseFrame(frame)
 	if err != nil || !utf8.Valid(value) || !json.Valid(value) || !bytes.HasPrefix(bytes.TrimSpace(value), []byte("{")) {
-		return nil, errPQ
+		return nil, invalidCiphertext()
 	}
 	if x.stream {
 		if err := x.checkStreamID(value, outer, kind); err != nil {
@@ -543,18 +504,18 @@ func (x *pqExchange) checkStreamID(value []byte, outer map[string]any, kind byte
 	if kind == 2 {
 		var event struct{ ID string }
 		if json.Unmarshal(value, &event) != nil {
-			return errPQ
+			return invalidCiphertext()
 		}
 		expected = event.ID
 		if strings.TrimSpace(expected) != "" {
 			if x.streamID != "" && x.streamID != expected {
-				return errPQ
+				return invalidCiphertext()
 			}
 			x.streamID = expected
 		}
 	}
 	if id, ok := outer["id"].(string); ok && id != expected {
-		return errPQ
+		return invalidCiphertext()
 	}
 	return nil
 }
@@ -581,18 +542,18 @@ func (x *pqExchange) decode(wire io.Reader, onEvent func(json.RawMessage) error)
 			break
 		}
 		if err != nil || !completeSSERecord(record) {
-			return nil, errPQ
+			return nil, invalidCiphertext()
 		}
 		data, _ := sseData(record)
 		if !sseHasDataLine(record) {
 			continue
 		}
 		if done {
-			return nil, errPQ
+			return nil, invalidCiphertext()
 		}
 		if ended {
 			if data != "[DONE]" {
-				return nil, errPQ
+				return nil, invalidCiphertext()
 			}
 			done = true
 			continue
@@ -600,7 +561,7 @@ func (x *pqExchange) decode(wire io.Reader, onEvent func(json.RawMessage) error)
 
 		var envelope map[string]json.RawMessage
 		if json.Unmarshal([]byte(data), &envelope) != nil {
-			return nil, errPQ
+			return nil, invalidCiphertext()
 		}
 		if _, ok := envelope["encrypted_abort"]; ok {
 			terminal, e := x.open([]byte(data), 4, seq)
@@ -609,16 +570,16 @@ func (x *pqExchange) decode(wire io.Reader, onEvent func(json.RawMessage) error)
 				Error map[string]any
 			}
 			if e != nil || json.Unmarshal(terminal, &abort) != nil || abort.Count == nil || *abort.Count != seq || abort.Error == nil {
-				return nil, errPQ
+				return nil, invalidCiphertext()
 			}
-			return nil, &PQError{Code: "stream_aborted"}
+			return nil, failure("api.stream_aborted", nil)
 		}
 		if _, ok := envelope["encrypted_end"]; ok {
 			terminal, err := x.open([]byte(data), 3, seq)
 
 			var end map[string]*uint64
 			if err != nil || json.Unmarshal(terminal, &end) != nil || len(end) != 1 || end["chunk_count"] == nil || *end["chunk_count"] != seq {
-				return nil, errPQ
+				return nil, invalidCiphertext()
 			}
 			ended = true
 			continue
@@ -635,7 +596,7 @@ func (x *pqExchange) decode(wire io.Reader, onEvent func(json.RawMessage) error)
 		}
 	}
 	if !done || seq == 0 {
-		return nil, errPQ
+		return nil, invalidCiphertext()
 	}
 	return nil, nil
 }
@@ -646,25 +607,25 @@ func (c *pqClient) transport(httpClient *http.Client) *pqClient {
 
 func (c *pqClient) exchange(ctx context.Context, path string, raw json.RawMessage, httpClient *http.Client, register func(string, responseRecord) error) (*http.Response, error) {
 	if c.VerifyQuote != nil && c.VerifyQuoteWithChallenge != nil {
-		return nil, errPQ
+		return nil, invalidCiphertext()
 	}
 	endpoint, err := resolveV4EndpointPath(path)
 	if err != nil || endpoint != path || c.HTTP == nil || !utf8.Valid(raw) {
-		return nil, errPQ
+		return nil, invalidCiphertext()
 	}
 	if c.Algorithm != "ml-dsa-65" && c.Algorithm != "ml-dsa-87" {
-		return nil, errPQ
+		return nil, invalidCiphertext()
 	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil || string(fields["stream"]) == "null" {
-		return nil, errPQ
+		return nil, invalidCiphertext()
 	}
 	var input struct {
 		Model  string `json:"model"`
 		Stream *bool  `json:"stream"`
 	}
 	if json.Unmarshal(raw, &input) != nil || input.Model == "" || input.Stream != nil && !e2eeV4SupportsStream(path) {
-		return nil, errPQ
+		return nil, invalidCiphertext()
 	}
 
 	x := pqExchange{path: path, model: input.Model, stream: input.Stream != nil && *input.Stream}
@@ -672,7 +633,7 @@ func (c *pqClient) exchange(ctx context.Context, path string, raw json.RawMessag
 	if c.TLSFingerprint != nil {
 		base, ok := c.HTTP.Transport.(*http.Transport)
 		if !strings.HasPrefix(c.BaseURL, "https://") || (!ok && c.HTTP.Transport != nil) {
-			return nil, errPQ
+			return nil, invalidCiphertext()
 		}
 		pinned, e := NewPinnedTransport(base, hex.EncodeToString(c.TLSFingerprint))
 		if e != nil {
@@ -696,8 +657,8 @@ func (c *pqClient) exchange(ctx context.Context, path string, raw json.RawMessag
 
 	resp, err := c.send(ctx, path, body, hex.EncodeToString(x.pin))
 	if err != nil {
-		var pq *PQError
-		if errors.As(err, &pq) && (pq.Code == staleModelKeyCode || pq.Code == "ephemeral_replica_unavailable") {
+		var pq *Error
+		if errors.As(err, &pq) && (pq.Details["providerErrorCode"] == staleModelKeyCode || pq.Details["providerErrorCode"] == "ephemeral_replica_unavailable") {
 			next := *x.evidence
 			next.pin, next.encryption, next.signing = nil, nil, nil
 			next.verified = VerifiedAttestation{}
@@ -746,26 +707,24 @@ func (c *pqClient) decodeBody(wire io.Reader, out io.Writer, x *pqExchange, body
 		return err
 	}
 	if limited.N == 0 {
-		return errPQ
+		return invalidCiphertext()
 	}
 	id := x.streamID
 	if !x.stream {
 		var response struct{ ID string }
 		if json.Unmarshal(values[0], &response) != nil {
-			return errPQ
+			return invalidCiphertext()
 		}
 		id = response.ID
 	}
 	if id != "" && (!pqLookupID.MatchString(id) || id == "." || id == "..") {
-		return errPQ
+		return invalidCiphertext()
 	}
 	path := x.path
-	record := &PQRecord{ID: id, Algorithm: c.Algorithm, PublicKey: hex.EncodeToString(signing), Address: pqDigest(signing)}
-	text, err := pqJSON([]any{"nearai-e2ee-receipt-v1", c.Algorithm, record.Address, hex.EncodeToString(x.pin[1:]), hex.EncodeToString(x.id[:]), path, x.model, x.stream, "success", pqDigest(body), hex.EncodeToString(hash.Sum(nil))})
-	if err != nil {
+	record := &pqRecord{ID: id, Algorithm: c.Algorithm, PublicKey: hex.EncodeToString(signing), Address: pqDigest(signing)}
+	if err := record.setTranscript(hex.EncodeToString(x.pin), x.id[:], path, x.model, x.stream, body, hex.EncodeToString(hash.Sum(nil))); err != nil {
 		return err
 	}
-	record.Text = string(text)
 
 	if id != "" {
 		evidence := x.verified
@@ -784,7 +743,7 @@ func (c *pqClient) decodeBody(wire io.Reader, out io.Writer, x *pqExchange, body
 	return err
 }
 
-func (c *pqClient) lookupReceipt(ctx context.Context, record *PQRecord, evidence VerifiedAttestation) (VerifiedCompletionResult, error) {
+func (c *pqClient) lookupReceipt(ctx context.Context, record *pqRecord, evidence VerifiedAttestation) (VerifiedCompletionResult, error) {
 	id := record.ID
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
@@ -796,8 +755,8 @@ func (c *pqClient) lookupReceipt(ctx context.Context, record *PQRecord, evidence
 		}
 		data, e := c.get(ctx, "/v1/signature/"+id+"?signing_algo="+c.Algorithm)
 		if e != nil {
-			var pq *PQError
-			if errors.As(e, &pq) && !transientReceiptStatus(pq.Status) {
+			var pq *Error
+			if errors.As(e, &pq) && pq.Code == "api.http_status" && !pq.Retryable {
 				break
 			}
 			continue
@@ -806,14 +765,14 @@ func (c *pqClient) lookupReceipt(ctx context.Context, record *PQRecord, evidence
 			continue
 		}
 		if record.Verify(data) != nil {
-			return VerifiedCompletionResult{}, &PQError{Code: "invalid_receipt"}
+			return VerifiedCompletionResult{}, failure("signature.invalid", nil)
 		}
 		var receipt struct {
 			Signature string
 			Kind      string `json:"signature_kind"`
 		}
 		if json.Unmarshal(data, &receipt) != nil || receipt.Kind != "provider_tee" {
-			return VerifiedCompletionResult{}, &PQError{Code: "invalid_receipt"}
+			return VerifiedCompletionResult{}, failure("signature.invalid", nil)
 		}
 		return VerifiedCompletionResult{
 			ID: id, CompletionID: id, SignatureKind: "provider_tee",
@@ -821,8 +780,7 @@ func (c *pqClient) lookupReceipt(ctx context.Context, record *PQRecord, evidence
 			Attestation: &evidence, Attestations: []VerifiedAttestation{evidence},
 		}, nil
 	}
-	copyRecord := *record
-	return VerifiedCompletionResult{}, &PQError{Code: "receipt_unavailable", Record: &copyRecord}
+	return VerifiedCompletionResult{}, failure("api.completion_signature_unavailable", nil)
 }
 
 func pqJSON(value any) ([]byte, error) {
@@ -835,8 +793,17 @@ func pqJSON(value any) ([]byte, error) {
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
+func (r *pqRecord) setTranscript(pin string, id []byte, path, model string, stream bool, body []byte, responseHash string) error {
+	text, err := pqJSON([]any{"nearai-e2ee-receipt-v1", r.Algorithm, r.Address, pin[2:], hex.EncodeToString(id), path, model, stream, "success", pqDigest(body), responseHash})
+	if err != nil {
+		return err
+	}
+	r.Text = string(text)
+	return nil
+}
+
 // Verify checks a later receipt against the locally saved transcript.
-func (r *PQRecord) Verify(data json.RawMessage) error {
+func (r *pqRecord) Verify(data json.RawMessage) error {
 	var receipt struct {
 		Algorithm       string          `json:"signing_algo"`
 		Address         string          `json:"signing_address"`
@@ -845,25 +812,23 @@ func (r *PQRecord) Verify(data json.RawMessage) error {
 	}
 	if json.Unmarshal(data, &receipt) != nil || receipt.Algorithm != r.Algorithm || receipt.Address != r.Address || receipt.Text != r.Text ||
 		receipt.Kind != nil && string(receipt.Kind) != "\"provider_tee\"" {
-		return errPQ
+		return invalidCiphertext()
 	}
+	return r.verifySignature(receipt.Signature)
+}
+
+func (r *pqRecord) verifySignature(value string) error {
 	signing, err := hex.DecodeString(r.PublicKey)
-	if err != nil || pqDigest(signing) != r.Address {
-		return errPQ
-	}
-	params := mldsa.MLDSA65()
-	if r.Algorithm == "ml-dsa-87" {
-		params = mldsa.MLDSA87()
-	} else if r.Algorithm != "ml-dsa-65" {
-		return errPQ
-	}
-	public, err := mldsa.NewPublicKey(params, signing)
 	if err != nil {
-		return errPQ
+		return failure("signature.invalid", err)
 	}
-	signature, err := hex.DecodeString(receipt.Signature)
+	public, err := signingPublicKey(SigningIdentity{SigningAlgo(r.Algorithm), r.Address}, signing)
+	if err != nil {
+		return failure("signature.invalid", err)
+	}
+	signature, err := hex.DecodeString(value)
 	if err != nil || mldsa.Verify(public, []byte(r.Text), signature, nil) != nil {
-		return errPQ
+		return failure("signature.invalid", err)
 	}
 	return nil
 }

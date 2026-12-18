@@ -13,7 +13,7 @@ import * as v from 'valibot';
 import { mapModelAttestation } from '../boundaries/cloud-api';
 import {
   CloudApiUnavailableSignatureResponseSchema,
-  PQModelReportSchema,
+  CloudApiModelAttestationSchema,
 } from '../schemas';
 import type { E2eeV4EndpointPath } from '../types/e2ee';
 import type { SecureChatJsonObject } from '../types/inference-client';
@@ -23,10 +23,9 @@ import type {
   VerifiedModelAttestation,
 } from '../types/verification';
 import { serializeAttestation } from '../utils/direct-attestation';
-import { createGpuEvidenceVerifier } from '../utils/nvidia';
+import { ApiError, VerificationError } from '../utils/errors';
 import { getSseRecordData, takeCompleteSseRecords } from '../utils/sse';
-import { verifyReportDataClaim } from './attestation-common';
-import { verifyGpuEvidence, verifyMeasuredModel } from './attestation-model';
+import { verifyModelEvidence } from './attestation-model';
 import {
   decodeE2eeV4ResponseFrame,
   E2EE_V4_REQUEST_DOMAIN,
@@ -35,7 +34,7 @@ import {
   encodeE2eeV4RequestFrame,
   validateV4OuterEnvelope,
 } from './e2ee-v4';
-import { verifyModelHardware } from './model-hardware';
+
 import { pinnedFetchDigest } from './pinned-fetch';
 import { type PQModelBinding, verifyPQModelBinding } from './pq-v4';
 
@@ -89,27 +88,18 @@ export type PQRecord = {
   publicKey: string;
   text: string;
 };
-export class PQError extends Error {
-  constructor(
-    readonly code:
-      | 'binding_failed'
-      | 'stale_model_key'
-      | 'replica_error'
-      | 'stream_aborted'
-      | 'response_too_large'
-      | 'invalid_response'
-      | 'receipt_unavailable'
-      | 'invalid_receipt',
-    readonly status?: number,
-    readonly record?: PQRecord,
-    cause?: unknown,
-  ) {
-    super(cause instanceof Error ? cause.message : code, { cause });
-  }
+function bindingError(cause?: unknown) {
+  return new VerificationError(
+    { code: 'binding.model_public_key_mismatch' },
+    { cause },
+  );
 }
 
 function invalid(): never {
-  throw new PQError('invalid_response');
+  throw new VerificationError({
+    code: 'e2ee.decryption_failed',
+    details: { field: 'response' },
+  });
 }
 
 class MetadataReadError extends Error {}
@@ -131,7 +121,15 @@ async function readMetadata(
       });
       if (chunk.done) return text + decoder.decode();
       size += chunk.value.byteLength;
-      if (size > limit) throw new PQError('response_too_large');
+      if (size > limit)
+        throw new ApiError({
+          code: 'api.invalid_response',
+          details: {
+            path: 'body',
+            expected: 'bounded response',
+            actual: 'response too large',
+          },
+        });
       text += decoder.decode(chunk.value, { stream: true });
     }
   } catch (error) {
@@ -140,45 +138,6 @@ async function readMetadata(
   } finally {
     reader.releaseLock();
   }
-}
-
-async function authenticate(
-  report: SecureChatJsonObject,
-  nonce: string,
-  options: PQRequestOptions,
-) {
-  const raw = v.parse(PQModelReportSchema, report);
-  const attestation = mapModelAttestation(raw, 'model');
-  const { policy, verifiers } = options;
-  const hardware = await verifyModelHardware(
-    attestation,
-    policy,
-    verifiers?.tdxQuote,
-  );
-  verifyReportDataClaim(raw.report_data, hardware.reportData);
-  const measured = await verifyMeasuredModel({
-    attestation,
-    measurements: hardware.measurements,
-    nonce,
-    policy,
-    verifiers,
-  });
-  const gpuEvidence = await verifyGpuEvidence({
-    payload: raw.nvidia_payload,
-    nonce,
-    requirement: policy?.gpuEvidence ?? 'if-present',
-    verifier: verifiers?.gpuEvidence ?? createGpuEvidenceVerifier(),
-  });
-  const verified: VerifiedModelAttestation = {
-    signer: attestation.signer,
-    gpuEvidence,
-    ...measured,
-    tcbStatus: hardware.tcbStatus,
-    advisoryIds: hardware.advisoryIds,
-    signingPublicKey: raw.signing_public_key,
-    report: attestation,
-  };
-  return { reportData: hardware.reportData, verified };
 }
 
 async function select(
@@ -206,9 +165,9 @@ async function select(
         (v) => serializeAttestation(v) === identity,
       )
     )
-      throw new PQError('binding_failed');
+      throw bindingError();
   }
-  if (!Array.isArray(reports)) throw new PQError('binding_failed');
+  if (!Array.isArray(reports)) throw bindingError();
   let failure: unknown;
   for (const candidate of reports) {
     try {
@@ -226,35 +185,76 @@ async function select(
       if (report.signing_address !== digest(signing)) continue;
       if (entry.retired?.has(digest(concatBytes(encryption, signing))))
         continue;
-      const { reportData, verified } = verifyQuote
-        ? {
-            reportData: await verifyQuote(
-              structuredClone(report),
-              challenge.slice(),
-            ),
-            verified: undefined,
-          }
-        : await authenticate(report, bytesToHex(challenge), options);
-      const pin = verifyPQModelBinding({
-        model,
-        algorithm,
-        signing,
-        encryption,
-        nonce: challenge,
-        tls,
-        reportData,
-      });
-      return { pin, signing, encryption, attestation: verified };
+      if (verifyQuote) {
+        const reportData = await verifyQuote(
+          structuredClone(report),
+          challenge.slice(),
+        );
+        const pin = verifyPQModelBinding({
+          model,
+          algorithm,
+          signing,
+          encryption,
+          nonce: challenge,
+          tls,
+          reportData,
+        });
+        return { pin, signing, encryption, attestation: undefined };
+      }
+      const attestation = await verifyModelEvidence(
+        {
+          attestation: mapModelAttestation(
+            v.parse(CloudApiModelAttestationSchema, report),
+            'model',
+          ),
+          clientBinding: {
+            nonce: bytesToHex(challenge),
+            ephemeralModel: model,
+            ephemeralSigningAlgo: algorithm,
+          },
+          policy: options.policy,
+          verifiers: options.verifiers,
+        },
+        tls && bytesToHex(tls),
+      );
+      if (!attestation.modelKeyId) throw bindingError();
+      return { pin: attestation.modelKeyId, signing, encryption, attestation };
     } catch (error) {
       failure = error;
     }
   }
   if (entry.retired) return undefined;
-  throw new PQError('binding_failed', undefined, undefined, failure);
+  throw bindingError(failure);
+}
+
+export function modelReceiptText(
+  algorithm: PQRecord['algorithm'],
+  address: string,
+  pin: string,
+  id: Uint8Array,
+  path: E2eeV4EndpointPath,
+  model: string,
+  stream: boolean,
+  body: Uint8Array,
+  responseHash: Uint8Array,
+) {
+  return JSON.stringify([
+    'nearai-e2ee-receipt-v1',
+    algorithm,
+    address,
+    pin.slice(2),
+    bytesToHex(id),
+    path,
+    model,
+    stream,
+    'success',
+    digest(body),
+    bytesToHex(responseHash),
+  ]);
 }
 
 export function verifyPQReceipt(
-  record: PQRecord,
+  record: Omit<PQRecord, 'id'>,
   receipt: SecureChatJsonObject,
 ) {
   const { algorithm, address, publicKey, text } = record;
@@ -272,9 +272,15 @@ export function verifyPQReceipt(
     )
       return;
   } catch {
-    throw new PQError('invalid_receipt');
+    throw new VerificationError({
+      code: 'signature.invalid',
+      details: { signingAlgo: record.algorithm },
+    });
   }
-  throw new PQError('invalid_receipt');
+  throw new VerificationError({
+    code: 'signature.invalid',
+    details: { signingAlgo: record.algorithm },
+  });
 }
 
 /** Only an authenticated event can establish the stream ID. */
@@ -364,16 +370,25 @@ export async function exchange(
         }
       }
       await response.body?.cancel().catch(() => {});
-      throw new PQError(
-        stale ? 'stale_model_key' : 'replica_error',
-        response.status,
-      );
+      throw new ApiError({
+        code: 'api.http_status',
+        details: {
+          resource: route.startsWith('/v1/signature/')
+            ? 'completion_signature'
+            : init.method === 'POST'
+              ? 'completion'
+              : 'model_attestation',
+          status: response.status,
+        },
+        retryable:
+          stale || [408, 429, 500, 502, 503, 504].includes(response.status),
+      });
     }
     return response;
   };
   const tls = options.tls?.slice();
   if (tls && pinnedFetchDigest.get(transport) !== bytesToHex(tls))
-    throw new PQError('binding_failed');
+    throw bindingError();
   const cache = evidenceCache.get(owner) ?? new Map<string, Entry>();
   evidenceCache.set(owner, cache);
   const scope = JSON.stringify([
@@ -418,7 +433,7 @@ export async function exchange(
       verifiers: options.verifiers,
     };
     keys = await select(entry, model, options, tls);
-    if (!keys) throw new PQError('binding_failed');
+    if (!keys) throw bindingError();
   }
 
   if (ttl > 0 && cache.get(scope) === cached) {
@@ -575,7 +590,14 @@ export async function exchange(
               return invalid();
             if (abort) {
               object(end.error);
-              throw new PQError('stream_aborted');
+              throw new ApiError({
+                code: 'api.stream_aborted',
+                details: {
+                  providerErrorCode: 'encrypted_abort',
+                  providerMessage: 'Encrypted stream aborted',
+                  providerErrorType: 'stream_error',
+                },
+              });
             }
             ended = true;
           } else {
@@ -591,8 +613,16 @@ export async function exchange(
       } else value = await open(pending, 1, 0);
     } catch (error) {
       await reader.cancel().catch(() => {});
-      if (error instanceof PQError || signal?.aborted) throw error;
-      throw new PQError('invalid_response', undefined, undefined, error);
+      if (
+        error instanceof ApiError ||
+        error instanceof VerificationError ||
+        signal?.aborted
+      )
+        throw error;
+      throw new VerificationError(
+        { code: 'e2ee.decryption_failed', details: { field: 'response' } },
+        { cause: error },
+      );
     } finally {
       reader.releaseLock();
     }
@@ -607,19 +637,17 @@ export async function exchange(
       return invalid();
     if (lookup && options.register) {
       if (!attestation) return invalid();
-      const text = JSON.stringify([
-        'nearai-e2ee-receipt-v1',
+      const text = modelReceiptText(
         algorithm,
         address,
-        pin.slice(2),
-        bytesToHex(id),
+        pin,
+        id,
         path,
-        model,
-        stream,
-        'success',
-        digest(utf8ToBytes(body)),
-        bytesToHex(wire.digest()),
-      ]);
+        model as string,
+        stream as boolean,
+        utf8ToBytes(body),
+        wire.digest(),
+      );
       const record = {
         id: lookup,
         algorithm,
@@ -674,8 +702,11 @@ export async function lookupPQReceipt(
     } catch (error) {
       signal?.throwIfAborted();
       if (
-        error instanceof PQError &&
-        ![404, 408, 429, 500, 502, 503, 504].includes(error.status ?? 0)
+        error instanceof ApiError &&
+        error.failure.code === 'api.http_status' &&
+        ![404, 408, 429, 500, 502, 503, 504].includes(
+          error.failure.details.status,
+        )
       )
         break;
       continue;
@@ -687,7 +718,10 @@ export async function lookupPQReceipt(
     } catch (error) {
       signal?.throwIfAborted();
       if (error instanceof MetadataReadError) continue;
-      throw new PQError('invalid_receipt');
+      throw new VerificationError({
+        code: 'signature.invalid',
+        details: { signingAlgo: record.algorithm },
+      });
     }
     if (
       (receipt?.status === 'unavailable' &&
@@ -702,9 +736,18 @@ export async function lookupPQReceipt(
     )
       continue;
     if (receipt?.signature_kind !== 'provider_tee')
-      throw new PQError('invalid_receipt');
+      throw new VerificationError({
+        code: 'signature.invalid',
+        details: { signingAlgo: record.algorithm },
+      });
     verifyPQReceipt(record, receipt);
     return receipt;
   }
-  throw new PQError('receipt_unavailable', undefined, { ...record });
+  throw new ApiError({
+    code: 'api.completion_signature_unavailable',
+    details: {
+      providerErrorCode: 'receipt_unavailable',
+      providerMessage: 'Model receipt unavailable',
+    },
+  });
 }

@@ -669,12 +669,13 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         self, id: str, record: _ResponseRecord[Result, AttestationResult]
     ) -> Result:
         if record.verify_receipt is not None:
-            from .pq_request import PQError
-
             try:
                 return await record.verify_receipt()
-            except PQError as exc:
-                if exc.code == 'receipt_unavailable':
+            except ApiError as exc:
+                if (
+                    exc.retryable
+                    or exc.failure.code == 'api.completion_signature_unavailable'
+                ):
                     record.verification = None
                 raise
 

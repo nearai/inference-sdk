@@ -8,15 +8,60 @@ use ed25519_dalek::Verifier;
 use serde_json::Value;
 use sha3::Digest;
 
+/// The caller retains the endpoint and nonce when sealing an encrypted request.
+pub struct ModelReceipt<'a> {
+    signature: &'a CompletionSignature,
+    context: Option<(&'a str, &'a [u8; 16])>,
+}
+
+impl<'a> From<&'a CompletionSignature> for ModelReceipt<'a> {
+    fn from(signature: &'a CompletionSignature) -> Self {
+        Self {
+            signature,
+            context: None,
+        }
+    }
+}
+
+impl<'a> From<(&'a CompletionSignature, &'a str, &'a [u8; 16])> for ModelReceipt<'a> {
+    fn from((signature, path, nonce): (&'a CompletionSignature, &'a str, &'a [u8; 16])) -> Self {
+        Self {
+            signature,
+            context: Some((path, nonce)),
+        }
+    }
+}
+
+/// Pass `(&signature, endpoint_path, &request_nonce)` for encrypted ML-DSA receipts.
 /// Verify a model-serving signature over exact completion bytes against the
 /// signer established by verified model evidence.
-pub fn verify_model_response(
+pub fn verify_model_response<'a>(
     request_body: &[u8],
     response_body: &[u8],
-    signature: &CompletionSignature,
+    receipt: impl Into<ModelReceipt<'a>>,
     attestation: &VerifiedModelAttestation,
 ) -> Result<(), VerificationError> {
+    let ModelReceipt { signature, context } = receipt.into();
     require_signature_kind(signature, CompletionSignatureKind::ProviderTee)?;
+
+    if let Some(profile) = attestation.evidence.signer.signing_algo.pq_profile() {
+        verify_signature_matches_attestation(signature, &attestation.evidence.signer)?;
+        let (path, nonce) = context.ok_or_else(|| VerificationError::InvalidInput {
+            field: "request_nonce".into(),
+            reason: "ML-DSA requires the original endpoint and request nonce".into(),
+        })?;
+
+        return crate::pq_v4::verify_model_receipt(
+            profile,
+            attestation,
+            signature,
+            path,
+            nonce,
+            request_body,
+            response_body,
+        );
+    }
+
     let model = canonical_model_id(request_body)?;
     let expected = format!(
         "{model}:{}:{}",

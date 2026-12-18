@@ -31,7 +31,7 @@ use crate::{
 
 fn invalid() -> VerificationError {
     protocol(
-        "e2ee.pq_binding_failed",
+        "e2ee.decryption_failed",
         "invalid PQ v4 binding or ciphertext",
     )
 }
@@ -65,6 +65,35 @@ impl Profile {
             Self::MlDsa65 => 3,
             Self::MlDsa87 => 4,
         }
+    }
+
+    pub(crate) fn verify_model_keys(
+        self,
+        report: &crate::ModelAttestation,
+        model: &str,
+        nonce: &str,
+        tls: Option<&str>,
+        data: &[u8],
+    ) -> Result<ModelKeys, VerificationError> {
+        let mismatch = || VerificationError::ReportDataMismatch {
+            binding: "ephemeral_model",
+        };
+        let key = |value: Option<&str>| {
+            crate::util::decode_hex(value.ok_or_else(mismatch)?).map_err(|_| mismatch())
+        };
+        let fixed = |value: &str| -> Result<[u8; 32], VerificationError> {
+            key(Some(value))?.try_into().map_err(|_| mismatch())
+        };
+
+        self.verify_binding(
+            model,
+            &key(report.encryption_public_key.as_deref())?,
+            &key(report.signing_public_key.as_deref())?,
+            &fixed(nonce)?,
+            tls.map(fixed).transpose()?.as_ref(),
+            data,
+        )
+        .map_err(|_| mismatch())
     }
 
     /// Check a client-selected profile and challenge against the 64 bytes
@@ -369,45 +398,125 @@ pub struct ReceiptCheck {
 }
 
 impl ReceiptCheck {
-    /// Verify the exact receipt text and raw ML-DSA signature returned by lookup.
-    pub fn verify(
-        &self,
-        algorithm: &str,
-        address: &str,
-        text: &str,
-        signature: &[u8],
-    ) -> Result<(), VerificationError> {
-        self.record(String::new())
-            .verify(algorithm, address, text, signature)
-    }
-
     /// Retain only the transcript and signing identity for later verification.
     pub fn record(&self, id: String) -> Record {
         let ctx = &self.ctx;
         let keys = &ctx.keys;
-        let algorithm = keys.profile.name();
-        let address = hex::encode(Sha512::digest(&keys.signing));
-        let expected = json!([
+        let transcript = Transcript {
+            profile: keys.profile,
+            signing: &keys.signing,
+            bundle: &keys.digest,
+            nonce: &ctx.id,
+            path: ctx.path,
+            model: &keys.model,
+            stream: ctx.stream,
+        };
+        transcript.record(id, &ctx.request_hash, &self.response_hash)
+    }
+}
+
+struct Transcript<'a> {
+    profile: Profile,
+    signing: &'a [u8],
+    bundle: &'a [u8],
+    nonce: &'a [u8; 16],
+    path: &'a str,
+    model: &'a str,
+    stream: bool,
+}
+
+impl Transcript<'_> {
+    fn record(&self, id: String, request_hash: &str, response_hash: &str) -> Record {
+        let algorithm = self.profile.name();
+        let address = hex::encode(Sha512::digest(self.signing));
+        let text = json!([
             "nearai-e2ee-receipt-v1",
             algorithm,
             address,
-            hex::encode(keys.digest),
-            hex::encode(ctx.id),
-            ctx.path,
-            keys.model,
-            ctx.stream,
+            hex::encode(self.bundle),
+            hex::encode(self.nonce),
+            self.path,
+            self.model,
+            self.stream,
             "success",
-            ctx.request_hash,
-            self.response_hash
+            request_hash,
+            response_hash
         ])
         .to_string();
+
         Record {
             id,
             algorithm: algorithm.into(),
-            public_key: hex::encode(&keys.signing),
-            text: expected,
+            public_key: hex::encode(self.signing),
+            text,
         }
     }
+}
+
+pub(crate) fn verify_model_receipt(
+    profile: Profile,
+    attestation: &crate::VerifiedModelAttestation,
+    signature: &crate::CompletionSignature,
+    path: &str,
+    nonce: &[u8; 16],
+    request: &[u8],
+    response: &[u8],
+) -> Result<(), VerificationError> {
+    let mismatch = || VerificationError::SignaturePayloadMismatch {
+        reason: "text_mismatch",
+    };
+    let envelope: Value = serde_json::from_slice(request).map_err(|_| mismatch())?;
+    let model = envelope["model"].as_str().ok_or_else(mismatch)?;
+    let stream = match envelope.get("stream") {
+        Some(Value::Bool(flag)) => *flag,
+        None => false,
+        _ => return Err(mismatch()),
+    };
+    let pin = hex::decode(attestation.model_key_id.as_deref().ok_or_else(mismatch)?)
+        .map_err(|_| mismatch())?;
+    if pin.len() != 65
+        || pin[0] != profile.suite()
+        || attestation.report.model_name.as_deref() != Some(model)
+        || !envelope["encrypted_request"].is_string()
+        || v4::resolve_endpoint_path(path).ok() != Some(path)
+    {
+        return Err(mismatch());
+    }
+
+    let signing = hex::decode(
+        attestation
+            .signing_public_key
+            .as_deref()
+            .ok_or_else(mismatch)?,
+    )
+    .map_err(|_| mismatch())?;
+    let transcript = Transcript {
+        profile,
+        signing: &signing,
+        bundle: &pin[1..],
+        nonce,
+        path,
+        model,
+        stream,
+    };
+    let record = transcript.record(
+        String::new(),
+        &hex::encode(Sha512::digest(request)),
+        &hex::encode(Sha512::digest(response)),
+    );
+
+    let invalid_signature = || VerificationError::SignatureInvalid {
+        signing_algo: signature.signer.signing_algo,
+    };
+    let bytes = crate::util::decode_hex(&signature.signature).map_err(|_| invalid_signature())?;
+    record
+        .verify(
+            profile.name(),
+            &signature.signer.signing_address,
+            &signature.signed_text,
+            &bytes,
+        )
+        .map_err(|_| invalid_signature())
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

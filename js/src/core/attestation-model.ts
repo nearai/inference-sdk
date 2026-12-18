@@ -6,6 +6,9 @@ import type {
   VerifiedModelAttestation,
   VerifyModelAttestationParams,
 } from '../types/verification';
+import { sha512 } from '@noble/hashes/sha512';
+import { bytesToHex } from '@noble/hashes/utils';
+import { verifyPQModelBinding } from './pq-v4';
 import { Buffer } from 'buffer';
 import { computeAddress } from 'ethers';
 import { decodeNvidiaPayloadNonce } from '../boundaries/nvidia';
@@ -37,6 +40,13 @@ import { runDeploymentVerifier } from './deployment-verifier';
  */
 export async function verifyModelAttestation(
   params: VerifyModelAttestationParams,
+): Promise<VerifiedModelAttestation> {
+  return verifyModelEvidence(params);
+}
+
+export async function verifyModelEvidence(
+  params: VerifyModelAttestationParams,
+  fingerprint?: string,
 ): Promise<VerifiedModelAttestation> {
   const { collateral, verifiers } = params;
   let managerVerifier: TdxQuoteVerifier | null | undefined =
@@ -70,7 +80,7 @@ export async function verifyModelAttestation(
     };
   }
   const [deployment, gpuEvidence] = await Promise.all([
-    verifyModelCpuAttestation(params, undefined, managerVerifier),
+    verifyModelCpuAttestation(params, fingerprint, managerVerifier),
     verifyModelGpuEvidence(params),
   ]);
   return {
@@ -102,9 +112,6 @@ export async function verifyModelCpuAttestation(
     attestation.signer.signingAlgo,
     attestation.signer.signingAddress,
   );
-  if (signer.signingAlgo !== 'ed25519' && signer.signingAlgo !== 'ecdsa') {
-    throw new VerificationError({ code: 'binding.model_public_key_mismatch' });
-  }
   const hardware = await verifyModelHardware(
     attestation,
     policy,
@@ -117,36 +124,68 @@ export async function verifyModelCpuAttestation(
     nonce,
     signingAddress: signer.signingAddress,
   };
-  const signingPublicKey = verifySigningPublicKey({
-    attestation,
-    signingAlgo: signer.signingAlgo,
-    signingAddress: signer.signingAddress,
-  });
-  if (clientBinding.ephemeralModel !== undefined) {
+  let signingPublicKey = attestation.signingPublicKey;
+  let modelKeyId: string | undefined;
+  if (
+    signer.signingAlgo === 'ml-dsa-65' ||
+    signer.signingAlgo === 'ml-dsa-87'
+  ) {
+    const model = clientBinding.ephemeralModel;
     if (
+      !model ||
+      attestation.modelName !== model ||
       attestation.keyMode !== 'ephemeral' ||
-      attestation.modelName !== clientBinding.ephemeralModel ||
-      signer.signingAlgo !==
-        (clientBinding.ephemeralSigningAlgo ?? 'ed25519') ||
-      signingPublicKey === undefined
+      clientBinding.ephemeralSigningAlgo !== signer.signingAlgo ||
+      !signingPublicKey ||
+      !attestation.encryptionPublicKey
     )
       throw modelKeyBindingMismatch();
-    await verifyEphemeralModelReportData(
-      hardware.reportData,
-      nonce,
-      signingPublicKey,
-      clientBinding.ephemeralModel,
-      signer.signingAlgo,
-      fingerprint,
-    );
+    const signing = hexToBuffer(signingPublicKey);
+    if (bytesToHex(sha512(signing)) !== signer.signingAddress)
+      throw modelKeyBindingMismatch();
+    modelKeyId = verifyPQModelBinding({
+      algorithm: signer.signingAlgo,
+      signing,
+      model,
+      encryption: hexToBuffer(attestation.encryptionPublicKey),
+      nonce: hexToBuffer(nonce),
+      reportData: hardware.reportData,
+      tls: fingerprint === undefined ? undefined : hexToBuffer(fingerprint),
+    });
   } else {
-    if (attestation.keyMode !== undefined) throw modelKeyBindingMismatch();
-    if (fingerprint === undefined) verifyReportDataBinding(binding);
-    else
-      await verifyReportDataBindingWithTlsFingerprint({
-        ...binding,
-        reportedSpkiFingerprint: fingerprint,
-      });
+    if (clientBinding.ephemeralSigningAlgo?.startsWith('ml-dsa-'))
+      throw modelKeyBindingMismatch();
+    signingPublicKey = verifySigningPublicKey({
+      attestation,
+      signingAlgo: signer.signingAlgo,
+      signingAddress: signer.signingAddress,
+    });
+    if (clientBinding.ephemeralModel !== undefined) {
+      if (
+        attestation.keyMode !== 'ephemeral' ||
+        attestation.modelName !== clientBinding.ephemeralModel ||
+        signer.signingAlgo !==
+          (clientBinding.ephemeralSigningAlgo ?? 'ed25519') ||
+        signingPublicKey === undefined
+      )
+        throw modelKeyBindingMismatch();
+      await verifyEphemeralModelReportData(
+        hardware.reportData,
+        nonce,
+        signingPublicKey,
+        clientBinding.ephemeralModel,
+        signer.signingAlgo,
+        fingerprint,
+      );
+    } else {
+      if (attestation.keyMode !== undefined) throw modelKeyBindingMismatch();
+      if (fingerprint === undefined) verifyReportDataBinding(binding);
+      else
+        await verifyReportDataBindingWithTlsFingerprint({
+          ...binding,
+          reportedSpkiFingerprint: fingerprint,
+        });
+    }
   }
   const { deployment, deploymentProvenance } = await verifyMeasuredModel({
     attestation,
@@ -163,6 +202,7 @@ export async function verifyModelCpuAttestation(
     advisoryIds: hardware.advisoryIds,
     deployment,
     deploymentProvenance,
+    ...(modelKeyId === undefined ? {} : { modelKeyId }),
     ...(signingPublicKey === undefined ? {} : { signingPublicKey }),
   };
 }

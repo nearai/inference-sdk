@@ -7,13 +7,18 @@ import httpx
 import pytest
 
 from nearai_inference_sdk import (
+    ApiError,
+    CompletionSignature,
     GatewayClientBinding,
     InferenceClient,
+    SigningIdentity,
+    VerificationError,
     verify_gateway_attestation,
     verify_gateway_response,
-    verify_pq_model_binding,
+    verify_model_response,
 )
-from nearai_inference_sdk.core.pq_request import _exchange
+from nearai_inference_sdk.core.pq_request import _exchange, _verify_receipt
+from nearai_inference_sdk.core.pq_v4 import _verify_model_binding
 
 CASES = Path(__file__).resolve().parents[2] / 'test-fixtures' / 'pq-v4.json'
 
@@ -29,7 +34,7 @@ def test_pq_model_binding(case):
         'tls': b'\x44' * 32 if case['tls'] else None,
         'report_data': bytes.fromhex(case['report_data']),
     }
-    assert verify_pq_model_binding(**inputs) == case['pin']
+    assert _verify_model_binding(**inputs) == case['pin']
     for changed in (
         {'model': 'other'},
         {'algorithm': 'unknown'},
@@ -39,7 +44,7 @@ def test_pq_model_binding(case):
         {'tls': bytes(32)},
     ):
         with pytest.raises(ValueError):
-            verify_pq_model_binding(**(inputs | changed))
+            _verify_model_binding(**(inputs | changed))
 
 
 @pytest.mark.parametrize('first', [{}, {'id': ''}, {'id': '   '}])
@@ -86,9 +91,7 @@ async def test_pq_rejects_an_unbound_quote_before_inference():
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(respond), base_url='https://example.test'
     ) as client:
-        from nearai_inference_sdk import PQError
-
-        with pytest.raises(PQError):
+        with pytest.raises(VerificationError):
             await _exchange(
                 client,
                 '/v1/embeddings',
@@ -100,7 +103,9 @@ async def test_pq_rejects_an_unbound_quote_before_inference():
 
         assert requests == []
 
-        with pytest.raises(ValueError, match='PQ model binding mismatch'):
+        with pytest.raises(
+            VerificationError, match='binding.model_public_key_mismatch'
+        ):
             await _exchange(
                 client,
                 '/v1/embeddings',
@@ -174,7 +179,6 @@ def test_cross_language_transcript(case):
     from cryptography.hazmat.primitives.asymmetric import mlkem, x25519
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-    from nearai_inference_sdk import PQError, verify_pq_receipt
     from nearai_inference_sdk.core.pq_request import _XWing
 
     def raw(key):
@@ -223,14 +227,46 @@ def test_cross_language_transcript(case):
         'address': receipt['signing_address'],
         'public_key': case['signing_key'],
     }
-    verify_pq_receipt(record, receipt)
-    with pytest.raises(PQError, match='invalid_receipt'):
-        verify_pq_receipt(record, {**receipt, 'signature_kind': 'gateway'})
+    from types import SimpleNamespace
+
+    signer = SigningIdentity(
+        signing_algo=case['algorithm'], signing_address=record['address']
+    )
+    params = {
+        'request_body': case['request'].encode(),
+        'response_body': case['response'].encode(),
+        'signature': CompletionSignature(
+            signer=signer,
+            kind='provider_tee',
+            signed_text=record['text'],
+            signature=receipt['signature'],
+        ),
+        'attestation': SimpleNamespace(
+            signer=signer,
+            report=SimpleNamespace(reported_model_name=case['model']),
+            model_key_id=case['pin'],
+            signing_public_key=case['signing_key'],
+        ),
+        'endpoint_path': case['path'],
+        'request_nonce': raw('request_frame')[9:25],
+    }
+    verify_model_response(**params)
+    for changed in (
+        {'request_nonce': None},
+        {'request_nonce': bytes(16)},
+        {'endpoint_path': '/v1/embeddings'},
+        {'response_body': b''},
+    ):
+        with pytest.raises(VerificationError):
+            verify_model_response(**(params | changed))
+
+    _verify_receipt(record, receipt)
+    with pytest.raises(VerificationError, match='signature.invalid'):
+        _verify_receipt(record, {**receipt, 'signature_kind': 'gateway'})
 
 
 @pytest.mark.asyncio
 async def test_lookup_retries_only_transient_errors_and_preserves_record():
-    from nearai_inference_sdk import PQError, verify_pq_receipt
     from nearai_inference_sdk.core.pq_request import _lookup
 
     case = json.loads(CASES.with_name('pq-interop.json').read_text())[0]
@@ -257,11 +293,30 @@ async def test_lookup_retries_only_transient_errors_and_preserves_record():
         transport=httpx.MockTransport(respond), base_url='https://example.test'
     ) as client:
         await _lookup(client, record)
-        with pytest.raises(PQError, match='receipt_unavailable') as caught:
+        with pytest.raises(ApiError, match='receipt_unavailable') as caught:
             await _lookup(client, record)
 
-    assert caught.value.record is not record
-    verify_pq_receipt(json.loads(json.dumps(caught.value.record)), receipt)
+    assert caught.value.failure.code == 'api.completion_signature_unavailable'
+    _verify_receipt(record, receipt)
+
+
+async def _authenticate(report, nonce, policy, verifiers):
+    from nearai_inference_sdk import ModelClientBinding, verify_model_attestation
+    from nearai_inference_sdk.core.cloud_api import _map_model_attestation
+    from nearai_inference_sdk.schemas import CloudModelAttestationSchema
+
+    return await verify_model_attestation(
+        _map_model_attestation(
+            CloudModelAttestationSchema.model_validate(report), 'model'
+        ),
+        ModelClientBinding(
+            nonce=nonce,
+            ephemeral_model=report['model_name'],
+            ephemeral_signing_algo=report['signing_algo'],
+        ),
+        policy=policy,
+        verifiers=verifiers,
+    )
 
 
 @pytest.mark.asyncio
@@ -271,7 +326,6 @@ async def test_builtin_quote_policy_and_gateway_binding():
         ModelAttestationVerifiers,
         VerificationError,
     )
-    from nearai_inference_sdk.core.pq_request import _authenticate
 
     from .support.attestation import (
         APP_COMPOSE,
@@ -305,7 +359,21 @@ async def test_builtin_quote_policy_and_gateway_binding():
     }
 
     await verify_gateway_attestation(**params, verifiers=verifiers)
-    assert (await _authenticate(report, case['nonce'], None, verifiers))[0] == data
+    vector = next(v for v in json.loads(CASES.read_text()) if not v['tls'])
+    data = bytes.fromhex(vector['report_data'])
+    signing = bytes([0x22]) * vector['signing_size']
+    report.update(
+        model_name=vector['model'],
+        key_mode='ephemeral',
+        request_nonce='33' * 32,
+        signing_algo=vector['algorithm'],
+        signing_address=sha512(signing).hexdigest(),
+        signing_public_key=signing.hex(),
+        encryption_public_key='11' * 1216,
+        report_data=data.hex(),
+    )
+    verified = await _authenticate(report, report['request_nonce'], None, verifiers)
+    assert verified.model_key_id == vector['pin']
     assert calls == [APP_COMPOSE, APP_COMPOSE]
 
     debug = ModelAttestationVerifiers(
@@ -314,16 +382,18 @@ async def test_builtin_quote_policy_and_gateway_binding():
     with pytest.raises(VerificationError):
         await verify_gateway_attestation(**params, verifiers=debug)
     with pytest.raises(VerificationError):
-        await _authenticate(report, case['nonce'], None, debug)
+        await _authenticate(report, report['request_nonce'], None, debug)
     with pytest.raises(VerificationError):
         await _authenticate(
             report,
-            case['nonce'],
+            report['request_nonce'],
             ModelAttestationPolicy(gpu_evidence='required'),
             verifiers,
         )
     with pytest.raises(VerificationError):
-        await _authenticate({**report, 'event_log': []}, case['nonce'], None, verifiers)
+        await _authenticate(
+            {**report, 'event_log': []}, report['request_nonce'], None, verifiers
+        )
 
 
 @pytest.mark.asyncio
@@ -331,7 +401,6 @@ async def test_builtin_quote_policy_and_gateway_binding():
     'case', json.loads(CASES.with_name('pq-interop.json').read_text())
 )
 async def test_fresh_and_cached_challenge(case):
-    from nearai_inference_sdk import PQError
 
     algorithm = case['algorithm']
     challenges = []
@@ -391,14 +460,17 @@ async def test_fresh_and_cached_challenge(case):
                 verifiers=owner._get_model_verifiers('m'),
             )
 
-        with pytest.raises(PQError, match='binding_failed'):
+        with pytest.raises(
+            VerificationError, match='binding.model_public_key_mismatch'
+        ):
             await request()
         assert not verified and not posts
 
-        with pytest.raises(PQError, match='replica_error'):
+        with pytest.raises(ApiError, match='api.http_status'):
             await request()
-        with pytest.raises(PQError, match='GPU challenge mismatch'):
+        with pytest.raises(VerificationError) as failure:
             await request()
+        assert str(failure.value.__cause__) == 'GPU challenge mismatch'
         assert len(challenges) == 2
         assert verified == [challenges[1], challenges[1]]
         assert posts == ['POST']
@@ -406,7 +478,7 @@ async def test_fresh_and_cached_challenge(case):
 
 @pytest.mark.asyncio
 async def test_metadata_limit_stops_chunked_response():
-    from nearai_inference_sdk.core.pq_request import PQError, _read_metadata
+    from nearai_inference_sdk.core.pq_request import _read_metadata
 
     class Chunks(httpx.AsyncByteStream):
         async def __aiter__(self):
@@ -414,7 +486,7 @@ async def test_metadata_limit_stops_chunked_response():
             yield b'5'
             pytest.fail('read past limit')
 
-    with pytest.raises(PQError, match='response_too_large'):
+    with pytest.raises(ApiError, match='api.invalid_response'):
         await _read_metadata(httpx.Response(200, stream=Chunks()), 4)
     assert await _read_metadata(httpx.Response(200, content=b'1234'), 4) == b'1234'
 
@@ -425,7 +497,7 @@ async def test_metadata_limit_stops_chunked_response():
 )
 @pytest.mark.parametrize('snp', [False, True])
 async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp):
-    from nearai_inference_sdk.core import pq_request
+    from nearai_inference_sdk.core import attestation_model
     from nearai_inference_sdk.types.verification import RuntimeMeasurements
 
     from .support.gateway import Gateway
@@ -435,13 +507,13 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp)
     envelope = CASES.with_name('turin-with-chain.scale').read_bytes().hex()
     authenticated = {}
 
-    async def hardware(evidence, _policy, _verifier):
+    async def hardware(evidence, _policy, _verifier, *, cpu=None):
         assert evidence.dstack_attestation == envelope
         assert not evidence.intel_quote
         return authenticated[evidence.nonce], 'UpToDate', (), RuntimeMeasurements()
 
     if snp:
-        monkeypatch.setattr(pq_request, 'verify_model_hardware', hardware)
+        monkeypatch.setattr(attestation_model, 'verify_model_hardware', hardware)
 
     challenges = []
     algorithm = case['algorithm']
@@ -503,7 +575,6 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp)
     'case', json.loads(CASES.with_name('pq-interop.json').read_text())
 )
 async def test_replica_recovery(case):
-    from nearai_inference_sdk import PQError
 
     algorithm = case['algorithm']
     signing = bytes.fromhex(case['signing_key'])
@@ -552,7 +623,7 @@ async def test_replica_recovery(case):
         transport=httpx.MockTransport(respond), base_url='https://example.test'
     ) as client:
         for index, (status, _) in enumerate(failures):
-            with pytest.raises(PQError) as exc:
+            with pytest.raises(ApiError) as exc:
                 await _exchange(
                     client,
                     '/v1/embeddings',
@@ -560,7 +631,7 @@ async def test_replica_recovery(case):
                     algorithm=algorithm,
                     verify_quote_with_challenge=verify,
                 )
-            assert exc.value.status == status
+            assert exc.value.failure.details['status'] == status
             assert len(pins) == index + 1
 
     first, second = pins[0], pins[3]
@@ -578,7 +649,6 @@ async def test_pq_snp_model_policy(case):
         ModelAttestationVerifiers,
         VerificationError,
     )
-    from nearai_inference_sdk.core.pq_request import _authenticate
 
     def unexpected_tdx(_quote):
         pytest.fail('SNP evidence must not use the Intel verifier')

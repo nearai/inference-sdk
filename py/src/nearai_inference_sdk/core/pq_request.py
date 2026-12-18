@@ -11,7 +11,7 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from enum import IntEnum
 from hashlib import sha3_256, sha512
-from typing import Any, Literal
+from typing import Any
 from weakref import WeakKeyDictionary
 
 import httpx
@@ -23,11 +23,15 @@ from pyhpke.aead import AEAD
 from pyhpke.kdf import KDF
 
 from ..schemas import CloudModelAttestationSchema
-from ..types.attestation_common import SigningIdentity
-from ..types.verification import VerifiedModelAttestation
+from ..types.verification import ModelClientBinding, VerifiedModelAttestation
+from ..utils.errors import (
+    ApiError,
+    VerificationError,
+    api_failure,
+    verification_failure,
+)
 from ..utils.sse import get_sse_record_data, take_complete_sse_records
-from .attestation_common import verify_report_data_claim
-from .attestation_model import _verify_gpu_evidence, verify_model_deployment
+from .attestation_model import _verify_model_evidence
 from .cloud_api import _map_model_attestation
 from .e2ee_v4 import (
     _STREAM_ENDPOINTS,
@@ -37,8 +41,7 @@ from .e2ee_v4 import (
     decode_e2ee_v4_response_frame,
     encode_e2ee_v4_request_frame,
 )
-from .model_hardware import verify_model_hardware
-from .pq_v4 import verify_pq_model_binding
+from .pq_v4 import _verify_model_binding
 
 
 @dataclass(frozen=True)
@@ -59,57 +62,11 @@ _cache: WeakKeyDictionary[httpx.AsyncClient, dict[tuple, _Evidence]] = (
 )
 
 
-class PQError(ValueError):
-    """A missing receipt leaves the completed response unverified."""
-
-    def __init__(self, code: str, message: str = '', *, record=None, status=None):
-        self.code, self.record, self.status = code, record, status
-        super().__init__(message or code)
-
-
-class _Report(CloudModelAttestationSchema):
-    signing_algo: Literal['ml-dsa-65', 'ml-dsa-87']
-
-
-async def _authenticate(report, nonce, policy, verifiers):
-    raw = _Report.model_validate(report)
-    evidence = _map_model_attestation(
-        raw,
-        'model',
-        signer=SigningIdentity(
-            signing_algo=raw.signing_algo, signing_address=raw.signing_address
-        ),
-    )
-    data, status, advisories, measurements = await verify_model_hardware(
-        evidence, policy, verifiers.tdx_quote if verifiers else None
-    )
-    verify_report_data_claim(raw.report_data, data)
-    measured, provenance = await verify_model_deployment(
-        evidence, measurements, nonce, policy, verifiers
-    )
-    gpu = await _verify_gpu_evidence(
-        payload=evidence.nvidia_payload,
-        nonce=nonce,
-        policy=policy,
-        verifier=verifiers.gpu_evidence if verifiers else None,
-    )
-    return data, VerifiedModelAttestation(
-        report=evidence,
-        signer=evidence.signer,
-        tcb_status=status,
-        advisory_ids=advisories,
-        deployment=measured,
-        deployment_provenance=provenance,
-        gpu_evidence=gpu,
-        signing_public_key=raw.signing_public_key,
-    )
-
-
 async def _select(entry, verify_quote, policy, verifiers):
     _, model, algorithm, tls = entry.scope
     evidence = _strict_json_loads(entry.body.decode())
     if not isinstance(evidence, dict):
-        raise PQError('binding_failed')
+        raise verification_failure('binding.model_public_key_mismatch')
     reports = evidence.get('model_attestations', [evidence])
     if 'all_attestations' in evidence:
         serving = {
@@ -125,9 +82,9 @@ async def _select(entry, verify_quote, policy, verifiers):
         }
         all_reports = evidence['all_attestations']
         if not isinstance(all_reports, list) or serving not in all_reports:
-            raise PQError('binding_failed')
+            raise verification_failure('binding.model_public_key_mismatch')
     if not isinstance(reports, list):
-        raise PQError('binding_failed')
+        raise verification_failure('binding.model_public_key_mismatch')
     failure = None
     for report in reports:
         if not isinstance(report, dict) or (
@@ -148,10 +105,22 @@ async def _select(entry, verify_quote, policy, verifiers):
                 verified = None
                 data = await verify_quote(deepcopy(report), entry.nonce)
             else:
-                data, verified = await _authenticate(
-                    report, entry.nonce.hex(), policy, verifiers
+                evidence = _map_model_attestation(
+                    CloudModelAttestationSchema.model_validate(report), 'model'
                 )
-            pin = verify_pq_model_binding(
+                verified = await _verify_model_evidence(
+                    evidence,
+                    ModelClientBinding(
+                        nonce=entry.nonce.hex(),
+                        ephemeral_model=model,
+                        ephemeral_signing_algo=algorithm,
+                    ),
+                    policy,
+                    verifiers,
+                    fingerprint=tls.hex() if tls is not None else None,
+                )
+                return encryption, signing, verified.model_key_id, verified
+            pin = _verify_model_binding(
                 algorithm=algorithm,
                 model=model,
                 encryption=encryption,
@@ -165,12 +134,32 @@ async def _select(entry, verify_quote, policy, verifiers):
             failure = error
     if entry.retired:
         return None
-    raise PQError(
-        'binding_failed', str(failure) if isinstance(failure, ValueError) else ''
+    raise verification_failure(
+        'binding.model_public_key_mismatch', cause=failure
     ) from failure
 
 
-def verify_pq_receipt(record, receipt):
+def _model_receipt_text(
+    algorithm, address, pin, request_id, path, model, stream, body, response_hash
+):
+    return _compact(
+        [
+            'nearai-e2ee-receipt-v1',
+            algorithm,
+            address,
+            pin[2:],
+            request_id.hex(),
+            path,
+            model,
+            stream,
+            'success',
+            sha512(body).hexdigest(),
+            response_hash,
+        ]
+    ).decode()
+
+
+def _verify_receipt(record, receipt):
     """Verify a later lookup against a locally retained verification record."""
     try:
         algorithm = record['algorithm']
@@ -181,10 +170,14 @@ def verify_pq_receipt(record, receipt):
             or receipt.get('text') != record['text']
             or receipt.get('signing_address') != record['address']
         ):
-            raise PQError('invalid_receipt')
+            raise verification_failure(
+                'signature.invalid', {'signingAlgo': record.get('algorithm')}
+            )
         public = _decode(record['public_key'])
         if sha512(public).hexdigest() != record['address']:
-            raise PQError('invalid_receipt')
+            raise verification_failure(
+                'signature.invalid', {'signingAlgo': record.get('algorithm')}
+            )
         key_type = {
             'ml-dsa-65': mldsa.MLDSA65PublicKey,
             'ml-dsa-87': mldsa.MLDSA87PublicKey,
@@ -193,14 +186,23 @@ def verify_pq_receipt(record, receipt):
             _decode(receipt.get('signature')), record['text'].encode()
         )
     except (InvalidSignature, KeyError, ValueError, TypeError) as exc:
-        raise PQError('invalid_receipt') from exc
+        raise verification_failure(
+            'signature.invalid', {'signingAlgo': record.get('algorithm')}
+        ) from exc
 
 
 async def _read_metadata(response: httpx.Response, limit: int = 8 << 20) -> bytes:
     data = bytearray()
     async for chunk in response.aiter_bytes():
         if len(data) + len(chunk) > limit:
-            raise PQError('response_too_large')
+            raise api_failure(
+                'api.invalid_response',
+                {
+                    'path': 'body',
+                    'expected': 'bounded response',
+                    'actual': 'response too large',
+                },
+            )
         data.extend(chunk)
     return bytes(data)
 
@@ -226,7 +228,9 @@ async def _lookup(client, record):
         try:
             receipt = _strict_json_loads(body.decode())
         except ValueError as exc:
-            raise PQError('invalid_receipt') from exc
+            raise verification_failure(
+                'signature.invalid', {'signingAlgo': record.get('algorithm')}
+            ) from exc
         if (
             isinstance(receipt, dict)
             and (
@@ -249,10 +253,18 @@ async def _lookup(client, record):
             not isinstance(receipt, dict)
             or receipt.get('signature_kind') != 'provider_tee'
         ):
-            raise PQError('invalid_receipt')
-        verify_pq_receipt(record, receipt)
+            raise verification_failure(
+                'signature.invalid', {'signingAlgo': record.get('algorithm')}
+            )
+        _verify_receipt(record, receipt)
         return receipt
-    raise PQError('receipt_unavailable', record=record.copy())
+    raise api_failure(
+        'api.completion_signature_unavailable',
+        {
+            'providerErrorCode': 'receipt_unavailable',
+            'providerMessage': 'Model receipt unavailable',
+        },
+    )
 
 
 class _KemId(IntEnum):
@@ -333,7 +345,7 @@ async def _exchange(
         raise ValueError('Unsupported v4 request')
     model = payload.get('model')
     if not isinstance(model, str) or not model:
-        raise PQError('binding_failed')
+        raise verification_failure('binding.model_public_key_mismatch')
     stream = payload.get('stream', False)
     if not isinstance(stream, bool) or (
         'stream' in payload and path not in _STREAM_ENDPOINTS
@@ -352,9 +364,7 @@ async def _exchange(
         from .pinned_tls import requires_pin
 
         if not requires_pin(client, tls):
-            raise PQError(
-                'binding_failed', 'Use create_pinned_tls_client with this SPKI digest'
-            )
+            raise verification_failure('binding.spki_fingerprint_mismatch')
 
     scope = (str(client.base_url), model, algorithm, tls)
     started = time.monotonic()
@@ -510,9 +520,10 @@ async def _exchange(
                     verified=None,
                     retired=entry.retired | {(encryption, signing)},
                 )
-            raise PQError(
-                'stale_model_key' if stale else 'replica_error',
-                status=result.status_code,
+            raise api_failure(
+                'api.http_status',
+                {'resource': 'completion', 'status': result.status_code},
+                retryable=stale or result.status_code in (408, 429, 500, 502, 503, 504),
             )
     except BaseException:
         await result.aclose()
@@ -528,7 +539,14 @@ async def _exchange(
             async for chunk in result.aiter_bytes():
                 size += len(chunk)
                 if size > 64 * 1024 * 1024:
-                    raise PQError('response_too_large')
+                    raise api_failure(
+                        'api.invalid_response',
+                        {
+                            'path': 'body',
+                            'expected': 'bounded response',
+                            'actual': 'response too large',
+                        },
+                    )
                 digest.update(chunk)
                 pending += decoder.decode(chunk)
                 if not stream:
@@ -540,15 +558,21 @@ async def _exchange(
                     if data is None:
                         continue
                     if done:
-                        raise PQError('invalid_stream')
+                        raise verification_failure(
+                            'e2ee.decryption_failed', {'field': 'stream'}
+                        )
                     if ended and data == '[DONE]':
                         done = True
                         continue
                     if ended:
-                        raise PQError('invalid_stream')
+                        raise verification_failure(
+                            'e2ee.decryption_failed', {'field': 'stream'}
+                        )
                     outer = _strict_json_loads(data)
                     if not isinstance(outer, dict):
-                        raise PQError('invalid_stream')
+                        raise verification_failure(
+                            'e2ee.decryption_failed', {'field': 'stream'}
+                        )
                     if 'encrypted_abort' in outer or 'encrypted_end' in outer:
                         abort = 'encrypted_abort' in outer
                         end = open_frame(outer, 4 if abort else 3, count)
@@ -557,11 +581,22 @@ async def _exchange(
                             or end['chunk_count'] != count
                             or len(end) != 1 + int(abort)
                         ):
-                            raise PQError('invalid_stream')
+                            raise verification_failure(
+                                'e2ee.decryption_failed', {'field': 'stream'}
+                            )
                         if abort:
                             if not isinstance(end.get('error'), dict):
-                                raise PQError('invalid_stream')
-                            raise PQError('stream_aborted')
+                                raise verification_failure(
+                                    'e2ee.decryption_failed', {'field': 'stream'}
+                                )
+                            raise api_failure(
+                                'api.stream_aborted',
+                                {
+                                    'providerErrorCode': 'encrypted_abort',
+                                    'providerMessage': 'Encrypted stream aborted',
+                                    'providerErrorType': 'stream_error',
+                                },
+                            )
                         ended = True
                         continue
                     event = open_frame(outer, 2, count)
@@ -570,13 +605,17 @@ async def _exchange(
             pending += decoder.decode(b'', final=True)
             if stream:
                 if not done or pending or not count:
-                    raise PQError('invalid_stream')
+                    raise verification_failure(
+                        'e2ee.decryption_failed', {'field': 'stream'}
+                    )
             else:
                 value = open_frame(_strict_json_loads(pending), 1, 0)
         except (InvalidTag, ValueError, TypeError, KeyError) as exc:
-            if isinstance(exc, PQError):
+            if isinstance(exc, (ApiError, VerificationError)):
                 raise
-            raise PQError('invalid_response') from exc
+            raise verification_failure(
+                'e2ee.decryption_failed', {'field': 'response'}
+            ) from exc
         finally:
             await result.aclose()
 
@@ -586,27 +625,23 @@ async def _exchange(
             or lookup in ('.', '..')
             or not re.fullmatch(r'[a-zA-Z0-9_.:-]{1,255}', lookup)
         ):
-            raise PQError('invalid_response')
-        expected = _compact(
-            [
-                'nearai-e2ee-receipt-v1',
-                algorithm,
-                address,
-                pin[2:],
-                request_id.hex(),
-                path,
-                model,
-                stream,
-                'success',
-                sha512(body).hexdigest(),
-                digest.hexdigest(),
-            ]
+            raise verification_failure('e2ee.decryption_failed', {'field': 'response'})
+        expected = _model_receipt_text(
+            algorithm,
+            address,
+            pin,
+            request_id,
+            path,
+            model,
+            stream,
+            body,
+            digest.hexdigest(),
         )
         record = {
             'id': lookup,
             'algorithm': algorithm,
             'address': address,
-            'text': expected.decode(),
+            'text': expected,
             'public_key': signing.hex(),
         }
 

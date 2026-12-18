@@ -132,6 +132,28 @@ the same client with the same ID while the record is cached. The SDK can
 repeat the lookup without repeating inference. A signature mismatch is a
 verification failure. A plaintext Gateway receipt cannot replace a model receipt.
 
+### Standalone verification
+
+If you handle encryption yourself, use the existing model attestation
+verifier with the expected model, ephemeral key mode, signing algorithm and
+fresh attestation challenge. Pass the verified result, the `provider_tee`
+signature and the exact encrypted request and response bytes to the model
+response verifier. For streaming, retain the full wire response.
+
+Keep the endpoint path and 16-byte request nonce from the original encrypted
+request. This nonce is distinct from the attestation challenge. Never take
+either value from the receipt you are checking.
+
+| SDK | Model response verifier | Original request context |
+| --- | --- | --- |
+| JavaScript | `verifyModelResponse` | Include `endpointPath` and `requestNonce` in the parameter object. |
+| Python | `verify_model_response` | Pass `endpoint_path` and `request_nonce` as keyword arguments. |
+| Go | `VerifyModelResponse` | Append a `ModelResponseContext` with `EndpointPath` and `RequestNonce`. |
+| Rust | `verify_model_response` | Pass `(&signature, endpoint_path, &request_nonce)` in the signature position. |
+
+`InferenceClient` retains the required context for you. Use the same SDK
+API and verification errors as for classical signing algorithms.
+
 ### Other encrypted requests
 
 For `/v1/embeddings`, `/v1/rerank`, `/v1/score` and `/v1/images/generations`,

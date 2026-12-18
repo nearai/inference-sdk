@@ -761,6 +761,7 @@ fn map_model_attestation(
         key_mode: value.key_mode,
         model_name: value.model_name,
         signing_public_key: value.signing_public_key,
+        encryption_public_key: value.encryption_public_key,
         compose_manager_attestation: value.compose_manager_attestation,
         evidence,
         reported_quote_data,
@@ -908,6 +909,7 @@ struct WireModelAttestation {
     key_mode: Option<String>,
     model_name: Option<String>,
     signing_public_key: Option<String>,
+    encryption_public_key: Option<String>,
     compose_manager_attestation: Option<crate::ComposeManagerAttestation>,
     #[serde(flatten)]
     attestation: WireAttestation,

@@ -114,7 +114,10 @@ impl Client {
     where
         F: Fn(Value, [u8; 32]) -> Fut,
         Fut: Future<
-            Output = Result<([u8; 64], Option<crate::VerifiedModelAttestation>), VerificationError>,
+            Output = Result<
+                (super::ModelKeys, Option<crate::VerifiedModelAttestation>),
+                VerificationError,
+            >,
         >,
     {
         let builtin = gateway.is_some();
@@ -218,11 +221,13 @@ impl Client {
     where
         F: Fn(Value, [u8; 32]) -> Fut,
         Fut: Future<
-            Output = Result<([u8; 64], Option<crate::VerifiedModelAttestation>), VerificationError>,
+            Output = Result<
+                (super::ModelKeys, Option<crate::VerifiedModelAttestation>),
+                VerificationError,
+            >,
         >,
     {
         let model = entry.model.as_str();
-        let tls = entry.tls.as_ref();
         let algorithm = self.profile.name();
 
         if let Some(all) = entry.report.get("all_attestations") {
@@ -264,15 +269,15 @@ impl Client {
                 if report["signing_address"] != hex::encode(Sha512::digest(&signing)) {
                     return Err(invalid());
                 }
-                let (data, verified) = verify_quote(report.clone(), entry.nonce).await?;
-                let keys = self.profile.verify_binding(
-                    model,
-                    &encryption,
-                    &signing,
-                    &entry.nonce,
-                    tls,
-                    &data,
-                )?;
+                let (keys, verified) = verify_quote(report.clone(), entry.nonce).await?;
+                if keys.profile != self.profile
+                    || keys.model != model
+                    || keys.signing != signing
+                    || keys.encryption != encryption
+                {
+                    return Err(invalid());
+                }
+
                 Ok(Selection {
                     keys,
                     model: verified,
@@ -372,8 +377,20 @@ impl Client {
         loop {
             let selection = self
                 .attest(model, tls, None, false, |report, nonce| {
-                    let verified = verify(report, nonce);
-                    async move { Ok((verified.await?, None)) }
+                    let verified = verify(report.clone(), nonce);
+                    async move {
+                        let data = verified.await?;
+                        let keys = self.profile.verify_binding(
+                            model,
+                            &decode(&report, "encryption_public_key")?,
+                            &decode(&report, "signing_public_key")?,
+                            &nonce,
+                            tls,
+                            &data,
+                        )?;
+
+                        Ok((keys, None))
+                    }
                 })
                 .await?;
             let mut attempt = crate::retry::Attempt::default();
@@ -469,8 +486,9 @@ impl Receipt {
                 attestations: vec![self.model.clone()],
             });
         }
-        Err(ApiError::PQReceiptUnavailable {
-            record: Box::new(self.record.clone()),
+        Err(ApiError::CompletionSignatureUnavailable {
+            provider_error_code: "receipt_unavailable".into(),
+            provider_message: "Model receipt unavailable".into(),
         }
         .into())
     }
@@ -508,87 +526,37 @@ pub(crate) async fn authenticate(
     challenge: [u8; 32],
     model: &str,
     options: &crate::InferenceClientOptions,
-) -> Result<([u8; 64], Option<crate::VerifiedModelAttestation>), VerificationError> {
-    use crate::{
-        AttestationPolicy, DeploymentVerifier, GpuEvidenceRequirement, MeasuredDeployment,
-    };
+) -> Result<(super::ModelKeys, Option<crate::VerifiedModelAttestation>), VerificationError> {
     let report = crate::cloud_api::decode_model_value(&value).map_err(|_| invalid())?;
-    let nonce = hex::encode(challenge);
     let o = &options.model_verification;
-    let policy = o.policy.as_ref().map(|policy| AttestationPolicy {
-        accepted_tcb_statuses: policy.accepted_tcb_statuses.clone(),
-    });
-    let hardware = crate::model_hardware::verify_model_hardware(
-        &report,
-        policy.as_ref(),
-        o.tdx_quote.as_deref(),
-        None,
-    )
-    .await?;
-    crate::bindings::verify_report_data_claim(
-        report.reported_quote_data.as_deref(),
-        &hardware.report_data,
-    )?;
-
-    let app_compose = &report.evidence.app_compose;
-    let compose_manager = if let Some(manager) = &report.compose_manager_attestation {
-        Some(
-            crate::compose_manager::verify_compose_manager_attestation(
-                manager,
-                app_compose,
-                &nonce,
-                policy.as_ref(),
-                o.tdx_quote.as_deref(),
-            )
-            .await?,
-        )
-    } else {
-        None
-    };
-    let deployment = MeasuredDeployment {
-        app_compose: app_compose.clone(),
-        runtime_measurements: hardware.measurements,
-        compose_manager,
-    };
-    crate::inference::PolicyVerifier {
+    let policy = crate::inference::PolicyVerifier {
         model,
         original: o.deployment.as_deref(),
         policy: options.deployment_policy.as_deref(),
-    }
-    .verify(&deployment)
-    .await?;
-    let gpu_evidence = crate::model::verify_gpu_evidence(
-        report.nvidia_payload.as_deref(),
-        &nonce,
-        o.policy
-            .as_ref()
-            .map(|policy| policy.gpu_evidence)
-            .unwrap_or(GpuEvidenceRequirement::IfPresent),
-        o.gpu_evidence.as_deref(),
+    };
+    let binding = crate::ModelClientBinding {
+        nonce: hex::encode(challenge),
+        key_mode: Some(crate::ModelKeyMode::Ephemeral),
+        model_name: Some(model.into()),
+        signing_algo: Some(report.evidence.signer.signing_algo),
+    };
+    let verifiers = crate::ModelAttestationVerifiers {
+        tdx_quote: o.tdx_quote.as_deref(),
+        gpu_evidence: o.gpu_evidence.as_deref(),
+        deployment: Some(&policy),
+    };
+
+    let (verified, keys) = crate::model::verify_model(
+        &report,
+        &binding,
+        o.policy.as_ref(),
+        verifiers,
+        None,
+        None,
+        None,
     )
     .await?;
-    let signer = report.evidence.signer.clone();
-    let verified = crate::VerifiedModelAttestation {
-        signing_public_key: report.signing_public_key.clone(),
-        report: std::sync::Arc::new(report),
-        gpu_evidence,
-        evidence: crate::VerifiedAttestationEvidence {
-            signer,
-            tcb_status: hardware.tcb_status,
-            advisory_ids: hardware.advisory_ids,
-            deployment,
-            deployment_provenance: if o.deployment.is_some() || options.deployment_policy.is_some()
-            {
-                crate::DeploymentProvenanceStatus::Verified
-            } else {
-                crate::DeploymentProvenanceStatus::NotChecked
-            },
-        },
-    };
-    Ok((
-        hardware.report_data.try_into().map_err(|_| invalid())?,
-        Some(verified),
-    ))
+    Ok((keys.ok_or_else(invalid)?, Some(verified)))
 }
 
 #[cfg(test)]
@@ -812,7 +780,7 @@ mod tests {
 
             assert_eq!(
                 request().await.unwrap_err().code(),
-                "e2ee.pq_binding_failed"
+                "e2ee.decryption_failed"
             );
             assert!(verified.borrow().is_empty());
             assert_eq!(server.received_requests().await.unwrap().len(), 1);
@@ -821,7 +789,7 @@ mod tests {
             assert_eq!(verified.borrow().len(), 1);
             assert_eq!(
                 request().await.unwrap_err().code(),
-                "e2ee.pq_binding_failed"
+                "e2ee.decryption_failed"
             );
             assert_eq!(verified.borrow().len(), 2);
             assert_eq!(server.received_requests().await.unwrap().len(), 3);
@@ -875,7 +843,7 @@ mod tests {
             .test_exchange("model", None, 0, |_, _| async { Ok([0; 64]) })
             .await;
 
-        assert_eq!(result.unwrap_err().code(), "e2ee.pq_binding_failed");
+        assert_eq!(result.unwrap_err().code(), "e2ee.decryption_failed");
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 }

@@ -1940,6 +1940,7 @@ mod cache_tests {
                 key_mode: None,
                 model_name: None,
                 signing_public_key: Some(public_key.clone()),
+                encryption_public_key: None,
                 compose_manager_attestation: None,
                 evidence: AttestationEvidence {
                     nonce: String::new(),
@@ -1952,6 +1953,7 @@ mod cache_tests {
                 nvidia_payload: None,
             }),
             signing_public_key: Some(public_key),
+            model_key_id: None,
             evidence: VerifiedAttestationEvidence {
                 signer,
                 tcb_status: TcbStatus::UpToDate,

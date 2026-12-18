@@ -80,7 +80,7 @@ import {
 import { createSystemOne } from './legacy-systemone';
 import { verifyOhttpKeyConfig } from './ohttp-attestation';
 import { createOhttpFetch } from './ohttp-fetch';
-import { exchange, PQError, type PQRequestOptions } from './pq-request';
+import { exchange, type PQRequestOptions } from './pq-request';
 import {
   dispatch,
   type NativeAttempt,
@@ -245,7 +245,7 @@ export abstract class VerifiedInferenceClientBase<
   protected readonly openai: openai.OpenAI;
   protected readonly supportsGatewayEndpoints: boolean = false;
   protected readonly signingAlgo: SigningAlgo;
-  protected gatewayAlgorithm?: PQRequestOptions['algorithm'];
+  protected gatewayAlgorithm?: 'ml-dsa-65' | 'ml-dsa-87';
   protected get receiptAlgorithm() {
     return this.gatewayAlgorithm ?? this.signingAlgo;
   }
@@ -508,10 +508,9 @@ export abstract class VerifiedInferenceClientBase<
       (cause: unknown) => {
         // Keep the captured bytes so a later call can retry a transient lookup.
         if (
-          (cause instanceof PQError && cause.code === 'receipt_unavailable') ||
-          (isApiError(cause) &&
-            (cause.retryable ||
-              cause.failure.code === 'api.completion_signature_unavailable'))
+          isApiError(cause) &&
+          (cause.retryable ||
+            cause.failure.code === 'api.completion_signature_unavailable')
         ) {
           record.verification = undefined;
         } else {
@@ -924,7 +923,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   VerifiedCompletionResult,
   AttestationVerificationResult
 > {
-  private readonly pqAlgorithm?: PQRequestOptions['algorithm'];
+  private readonly encryptedSigningAlgorithm?: PQRequestOptions['algorithm'];
 
   private async modelTransport(
     model: string,
@@ -948,8 +947,11 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     model: string,
     options: VerifyOptions = {},
   ): Promise<AttestationVerificationResult> {
-    if (!this.pqAlgorithm) return super.verify(model, options);
-    const session = await this.modelTransport(model, this.pqAlgorithm);
+    if (!this.encryptedSigningAlgorithm) return super.verify(model, options);
+    const session = await this.modelTransport(
+      model,
+      this.encryptedSigningAlgorithm,
+    );
     const evidence = await exchange(
       {
         ...session.options,
@@ -960,7 +962,10 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       { model },
       this,
     );
-    if (evidence instanceof Response) throw new PQError('binding_failed');
+    if (evidence instanceof Response)
+      throw new VerificationError({
+        code: 'binding.model_public_key_mismatch',
+      });
     return {
       gateway: session.gatewayAttestation,
       models: [evidence],
@@ -996,7 +1001,10 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     }
     const payload: SecureChatJsonObject = await request.json();
     if (typeof payload?.model !== 'string' || !payload.model)
-      throw new PQError('invalid_response');
+      throw new VerificationError({
+        code: 'e2ee.decryption_failed',
+        details: { field: 'response' },
+      });
     const model = payload.model;
     const result = await retryInference(count, request.signal, async () => {
       const { options } = await this.modelTransport(model, algorithm);
@@ -1033,7 +1041,10 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
         this,
       );
       if (!(response instanceof Response))
-        throw new PQError('invalid_response');
+        throw new VerificationError({
+          code: 'e2ee.decryption_failed',
+          details: { field: 'response' },
+        });
       return { response };
     });
     return result.response;
@@ -1118,7 +1129,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
         });
       }
       if (this.e2eeEnabled) {
-        this.pqAlgorithm = algorithm;
+        this.encryptedSigningAlgorithm = algorithm;
         this.encryptedFetch = (request, generation, count) =>
           this.sendModelRequest(request, generation, count, algorithm);
       } else {
