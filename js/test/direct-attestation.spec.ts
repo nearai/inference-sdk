@@ -74,9 +74,11 @@ describe('direct model attestation verification', () => {
       clientBinding: { nonce },
       policy: { gpuEvidence: 'required' },
       verifiers: {
-        tdxQuote: () => quoteFor(attestation),
-        gpuEvidence: (payload) => {
-          gpuPayloads.push(payload);
+        cpu: { intel: () => quoteFor(attestation) },
+        gpu: {
+          nvidia: (payload) => {
+            gpuPayloads.push(payload);
+          },
         },
       },
     });
@@ -111,7 +113,7 @@ describe('direct model attestation verification', () => {
       verifyDirectModelAttestation({
         attestation,
         clientBinding: { nonce },
-        verifiers: { tdxQuote: () => quoteFor(attestation) },
+        verifiers: { cpu: { intel: () => quoteFor(attestation) } },
       }),
     ).rejects.toMatchObject({ failure: { code } });
   });
@@ -126,7 +128,7 @@ describe('direct model attestation verification', () => {
       verifyDirectModelAttestation({
         attestation,
         clientBinding: { nonce },
-        verifiers: { tdxQuote: () => quoteFor(original) },
+        verifiers: { cpu: { intel: () => quoteFor(original) } },
       }),
     ).rejects.toMatchObject({
       failure: {
@@ -147,7 +149,9 @@ describe('direct model attestation verification', () => {
           attestation: includeFingerprint ? withTls : plain,
           clientBinding: { nonce },
           verifiers: {
-            tdxQuote: () => quoteFor(includeFingerprint ? plain : withTls),
+            cpu: {
+              intel: () => quoteFor(includeFingerprint ? plain : withTls),
+            },
           },
         }),
       ).rejects.toMatchObject({
@@ -176,9 +180,11 @@ describe('direct model attestations verification', () => {
     const verified = await verifyDirectModelAttestations({
       ...fetched,
       verifiers: {
-        tdxQuote: (quote) => {
-          checkedQuotes.push(quote);
-          return quoteFor(quote === first.intelQuote ? first : serving);
+        cpu: {
+          intel: (quote) => {
+            checkedQuotes.push(quote);
+            return quoteFor(quote === first.intelQuote ? first : serving);
+          },
         },
       },
     });
@@ -211,11 +217,13 @@ describe('direct model attestations verification', () => {
       attestations: [first, second],
       clientBinding: { nonce, spkiFingerprint: tlsFingerprint },
       verifiers: {
-        tdxQuote: (quote) => {
-          startedQuotes.push(quote);
-          return quote === first.intelQuote
-            ? firstQuote.promise
-            : secondQuote.promise;
+        cpu: {
+          intel: (quote) => {
+            startedQuotes.push(quote);
+            return quote === first.intelQuote
+              ? firstQuote.promise
+              : secondQuote.promise;
+          },
         },
         deployment: (deployment) => {
           checkedDeployments.push(deployment);
@@ -268,8 +276,10 @@ describe('direct model attestations verification', () => {
         attestations: [first, tampered],
         clientBinding: { nonce },
         verifiers: {
-          tdxQuote: (quote) =>
-            quoteFor(quote === first.intelQuote ? first : second),
+          cpu: {
+            intel: (quote) =>
+              quoteFor(quote === first.intelQuote ? first : second),
+          },
         },
       }),
     ).rejects.toMatchObject({
@@ -292,7 +302,7 @@ describe('direct model attestations verification', () => {
           servingAttestation: attestation,
           attestations: [attestation],
           clientBinding: { nonce, spkiFingerprint },
-          verifiers: { tdxQuote: () => quoteFor(attestation) },
+          verifiers: { cpu: { intel: () => quoteFor(attestation) } },
         }),
       ).rejects.toMatchObject({ failure: { code } });
     },
@@ -304,7 +314,7 @@ describe('direct model attestations verification', () => {
       servingAttestation: attestation,
       attestations: [attestation],
       clientBinding: { nonce },
-      verifiers: { tdxQuote: () => quoteFor(attestation) },
+      verifiers: { cpu: { intel: () => quoteFor(attestation) } },
     });
 
     expect(verified.tlsBinding).toEqual({ kind: 'none' });
@@ -320,7 +330,7 @@ describe('direct model attestations verification', () => {
         servingAttestation: root,
         attestations: [instance],
         clientBinding: { nonce },
-        verifiers: { tdxQuote: () => quoteFor(instance) },
+        verifiers: { cpu: { intel: () => quoteFor(instance) } },
       }),
     ).rejects.toMatchObject({
       failure: {

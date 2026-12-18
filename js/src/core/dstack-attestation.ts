@@ -2,14 +2,14 @@ import type { AttestationEvidence } from '../types/attestation-common';
 import type {
   AttestationPolicy,
   MeasuredDeployment,
-  TdxQuoteVerifier,
+  IntelCpuVerifier,
   TcbStatus,
   VerifiedTdxQuote,
 } from '../types/verification';
 import { decodeTdxQuoteVerifierOutput } from '../boundaries/quote-verifier';
 import { requireByteLength } from '../utils/common';
 import { VerificationError, wrapVerificationError } from '../utils/errors';
-import { verifyDcapQuote } from '../utils/intel';
+import { createDefaultIntelCpuVerifier } from '../utils/intel';
 import {
   verifyReportDataClaim,
   verifyAppComposeMrConfigBinding,
@@ -34,7 +34,7 @@ type VerifyDstackQuoteParams = {
   attestation: AttestationEvidence;
   nonce: string;
   policy?: AttestationPolicy;
-  tdxQuoteVerifier?: TdxQuoteVerifier;
+  tdxQuoteVerifier?: IntelCpuVerifier;
   reportedQuoteData?: string;
 };
 
@@ -71,14 +71,14 @@ export async function verifyDstackQuote({
 type VerifyTdxQuoteParams = {
   intelQuote: string;
   policy?: AttestationPolicy;
-  verifier?: TdxQuoteVerifier;
+  verifier?: IntelCpuVerifier;
 };
 
 /** Shared CPU trust and TCB policy, independent of the report-data layout. */
 export async function verifyTdxQuote({
   intelQuote,
   policy,
-  verifier,
+  verifier = createDefaultIntelCpuVerifier(),
 }: VerifyTdxQuoteParams): Promise<VerifiedTdxQuote> {
   const acceptedTcbStatuses = getAcceptedTcbStatuses(policy);
   const quote = await verifyQuote(verifier, intelQuote);
@@ -119,13 +119,9 @@ export async function verifyDstackDeployment(
 }
 
 async function verifyQuote(
-  verifier: TdxQuoteVerifier | undefined,
+  verifier: IntelCpuVerifier,
   intelQuote: string,
 ): Promise<VerifiedTdxQuote> {
-  if (verifier === undefined) {
-    return verifyDcapQuote(intelQuote);
-  }
-
   let quote: unknown;
   try {
     quote = await verifier(intelQuote);

@@ -13,9 +13,11 @@ import {
   decodeNvidiaPayloadNonce,
 } from '../boundaries/nvidia';
 import type {
-  CreateGpuEvidenceVerifierParams,
-  GpuEvidenceVerifier,
+  ModelAttestationVerifiers,
+  CreateDefaultNvidiaGpuVerifierParams,
+  NvidiaGpuVerifier,
 } from '../types/verification';
+import { validateVerifierUrl } from './common';
 import { NVIDIA_GPU_VERIFIER_API_URL } from './consts';
 import { inputError, isVerificationError, VerificationError } from './errors';
 import type { VerificationFailure } from './errors';
@@ -39,17 +41,28 @@ const NVIDIA_JWKS_URL = `${NVIDIA_ISSUER}/.well-known/jwks.json`;
  * trusted source of NVIDIA's public keys; it does not change the expected issuer.
  * Model verification separately binds that payload nonce to the client nonce.
  */
-export function createGpuEvidenceVerifier({
+export function createDefaultNvidiaGpuVerifier({
   nrasUrl = NVIDIA_GPU_VERIFIER_API_URL,
   jwksUrl = NVIDIA_JWKS_URL,
-}: CreateGpuEvidenceVerifierParams = {}): GpuEvidenceVerifier {
-  return async (nvidiaPayload) =>
-    nvidiaNrasVerifier({
+}: CreateDefaultNvidiaGpuVerifierParams = {}): NvidiaGpuVerifier {
+  return async (nvidiaPayload) => {
+    validateVerifierUrl(nrasUrl, 'nrasUrl', 'endpoint');
+    validateVerifierUrl(jwksUrl, 'jwksUrl', 'endpoint');
+    return nvidiaNrasVerifier({
       nvidiaPayload,
       nonce: decodeNvidiaPayloadNonce(nvidiaPayload),
       nrasUrl,
       jwksUrl,
     });
+  };
+}
+
+/** @deprecated Use createDefaultNvidiaGpuVerifier. */
+export const createGpuEvidenceVerifier = createDefaultNvidiaGpuVerifier;
+
+export function getNvidiaGpuVerifier(verifiers?: ModelAttestationVerifiers) {
+  const gpu = verifiers?.gpu;
+  return gpu?.nvidia?.bind(gpu) ?? verifiers?.gpuEvidence?.bind(verifiers);
 }
 
 type NvidiaNrasVerifierParams = {
@@ -97,7 +110,7 @@ async function nvidiaNrasVerifier({
 
 export function localGpuVerifier(
   collateral?: GpuCollateral,
-): GpuEvidenceVerifier {
+): NvidiaGpuVerifier {
   return async (payload) => {
     if (collateral?.kind !== 'nvidia' || collateral.requestPayload !== payload)
       throw inputError({

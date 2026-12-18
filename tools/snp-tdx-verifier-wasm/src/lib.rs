@@ -10,20 +10,29 @@ static LICENSES: [u8; include_bytes!("../THIRD_PARTY_NOTICES").len()] =
     *include_bytes!("../THIRD_PARTY_NOTICES");
 
 use anyhow::Result;
-use dstack::{Evidence, HardwareClaims};
+use dstack::{Evidence, HardwareClaims, Prepared};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use snp::Collateral;
+use snp::{Collateral, SnpReportEvidence};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Operation {
-    Prepare,
+    Prepare {
+        attestation: String,
+    },
     VerifyDeployment {
+        attestation: String,
         claims: HardwareClaims,
         app_compose: String,
     },
+    SnpCollateralPaths {
+        report: String,
+        cert_chain: Vec<String>,
+    },
     VerifySnpReport {
+        report: String,
+        cert_chain: Vec<String>,
         crl: String,
         vcek: Option<String>,
         chain: Option<String>,
@@ -31,23 +40,39 @@ enum Operation {
     },
 }
 
-#[derive(Deserialize)]
-struct Request {
-    attestation: String,
-    #[serde(flatten)]
-    operation: Operation,
+fn snp_evidence(report: String, cert_chain: Vec<String>) -> Result<SnpReportEvidence> {
+    Ok(SnpReportEvidence {
+        report: hex::decode(report)?,
+        cert_chain: cert_chain
+            .into_iter()
+            .map(hex::decode)
+            .collect::<Result<_, _>>()?,
+    })
 }
 
 fn evaluate(input: &[u8]) -> Result<Value> {
-    let req: Request = serde_json::from_slice(input)?;
-    let evidence = Evidence::decode(&req.attestation)?;
-    Ok(match req.operation {
-        Operation::Prepare => serde_json::to_value(evidence.prepare()?)?,
+    Ok(match serde_json::from_slice(input)? {
+        Operation::Prepare { attestation } => match Evidence::decode(&attestation)?.prepare()? {
+            Prepared::Tdx { quote } => json!({ "kind": "tdx", "quote": quote }),
+            Prepared::SevSnp(snp) => json!({
+                "kind": "sev-snp",
+                "report": hex::encode(snp.report),
+                "cert_chain": snp.cert_chain.iter().map(hex::encode).collect::<Vec<_>>(),
+            }),
+        },
         Operation::VerifyDeployment {
+            attestation,
             claims,
             app_compose,
-        } => serde_json::to_value(evidence.verify_deployment(&claims, &app_compose)?)?,
+        } => serde_json::to_value(
+            Evidence::decode(&attestation)?.verify_deployment(&claims, &app_compose)?,
+        )?,
+        Operation::SnpCollateralPaths { report, cert_chain } => {
+            serde_json::to_value(snp_evidence(report, cert_chain)?.collateral_paths()?)?
+        }
         Operation::VerifySnpReport {
+            report,
+            cert_chain,
             crl,
             vcek,
             chain,
@@ -55,14 +80,15 @@ fn evaluate(input: &[u8]) -> Result<Value> {
         } => {
             let chain = chain.map(hex::decode).transpose()?;
             let vcek = vcek.map(hex::decode).transpose()?;
-            serde_json::to_value(evidence.verify_snp_report(
+            let claims = snp_evidence(report, cert_chain)?.verify_report(
                 Collateral {
                     crl: &hex::decode(crl)?,
                     chain: chain.as_deref(),
                     vcek: vcek.as_deref(),
                 },
                 now,
-            )?)?
+            )?;
+            serde_json::to_value(HardwareClaims::SevSnp(claims))?
         }
     })
 }

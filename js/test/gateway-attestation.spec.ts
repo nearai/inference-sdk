@@ -28,7 +28,7 @@ describe('gateway attestation verification', () => {
     const result = await verifyGatewayAttestation({
       attestation,
       clientBinding: { nonce, spkiFingerprint: tlsFingerprint },
-      verifiers: { tdxQuote: async () => createGatewayTlsQuote() },
+      verifiers: { cpu: { intel: async () => createGatewayTlsQuote() } },
     });
 
     expect(result).toMatchObject({
@@ -44,7 +44,7 @@ describe('gateway attestation verification', () => {
       verifyGatewayAttestation({
         attestation: createGatewayAttestation(),
         clientBinding: { nonce },
-        verifiers: { tdxQuote: async () => createGatewayTlsQuote() },
+        verifiers: { cpu: { intel: async () => createGatewayTlsQuote() } },
       }),
     ).rejects.toMatchObject({
       failure: { code: 'binding.spki_fingerprint_required' },
@@ -59,7 +59,7 @@ describe('gateway attestation verification', () => {
         reportedQuoteData: Buffer.from(quote.reportData).toString('hex'),
       },
       clientBinding: { nonce },
-      verifiers: { tdxQuote: async () => quote },
+      verifiers: { cpu: { intel: async () => quote } },
     });
 
     expect(result.tlsBinding).toEqual({ kind: 'none' });
@@ -70,7 +70,7 @@ describe('gateway attestation verification', () => {
       verifyGatewayAttestation({
         attestation: createGatewayAttestation(),
         clientBinding: { nonce, spkiFingerprint: '44'.repeat(32) },
-        verifiers: { tdxQuote: async () => createGatewayTlsQuote() },
+        verifiers: { cpu: { intel: async () => createGatewayTlsQuote() } },
       }),
     ).rejects.toMatchObject({
       failure: {
@@ -86,7 +86,7 @@ describe('gateway attestation verification', () => {
           reportedQuoteData: 'ff'.repeat(64),
         }),
         clientBinding: { nonce, spkiFingerprint: tlsFingerprint },
-        verifiers: { tdxQuote: async () => createGatewayTlsQuote() },
+        verifiers: { cpu: { intel: async () => createGatewayTlsQuote() } },
       }),
     ).rejects.toMatchObject({
       failure: {
@@ -102,7 +102,7 @@ describe('gateway attestation verification', () => {
         attestation: createGatewayAttestation(),
         clientBinding: { nonce, spkiFingerprint: tlsFingerprint },
         policy: { acceptedTcbStatuses: ['OutOfDate'] },
-        verifiers: { tdxQuote: async () => createGatewayTlsQuote() },
+        verifiers: { cpu: { intel: async () => createGatewayTlsQuote() } },
       }),
     ).rejects.toMatchObject({
       failure: {
@@ -118,7 +118,7 @@ describe('gateway attestation verification', () => {
       attestation: createGatewayAttestation(),
       clientBinding: { nonce, spkiFingerprint: tlsFingerprint },
       verifiers: {
-        tdxQuote: async () => createGatewayTlsQuote(),
+        cpu: { intel: async () => createGatewayTlsQuote() },
         deployment: async (deployment) => {
           verifiedDeployments.push(deployment);
         },

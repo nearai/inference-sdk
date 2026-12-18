@@ -5,7 +5,7 @@ import type {
 } from '../types/compose-manager';
 import type {
   AttestationPolicy,
-  TdxQuoteVerifier,
+  IntelCpuVerifier,
 } from '../types/verification';
 import { requireByteLength, sha256, utf8 } from '../utils/common';
 import { VerificationError } from '../utils/errors';
@@ -23,7 +23,7 @@ type VerifyComposeManagerAttestationParams = {
   appCompose: string;
   nonce: string;
   policy?: AttestationPolicy;
-  tdxQuoteVerifier?: TdxQuoteVerifier;
+  tdxQuoteVerifier?: IntelCpuVerifier;
 };
 
 /**

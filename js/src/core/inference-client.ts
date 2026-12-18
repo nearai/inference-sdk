@@ -752,7 +752,14 @@ export abstract class VerifiedInferenceClientBase<
       return verifiers;
     }
     return {
-      ...verifiers,
+      cpu: verifiers?.cpu,
+      gpu: verifiers?.gpu,
+      get tdxQuote() {
+        return verifiers?.tdxQuote?.bind(verifiers);
+      },
+      get gpuEvidence() {
+        return verifiers?.gpuEvidence?.bind(verifiers);
+      },
       deployment: async (deployment) => {
         await verifiers?.deployment?.(deployment);
         await deploymentPolicy({ model, deployment });
