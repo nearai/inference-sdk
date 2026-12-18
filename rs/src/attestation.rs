@@ -46,9 +46,10 @@ pub(crate) async fn verify_tdx_quote_policy(
     policy: Option<&AttestationPolicy>,
     tdx_quote_verifier: Option<&dyn IntelCpuVerifier>,
 ) -> Result<TdxQuoteVerificationResult, VerificationError> {
-    let default_verifier = DefaultIntelCpuVerifier::default();
-    let verifier = tdx_quote_verifier.unwrap_or(&default_verifier);
-    let quote = verifier.verify(intel_quote).await?;
+    let quote = match tdx_quote_verifier {
+        Some(verifier) => verifier.verify(intel_quote).await,
+        None => DefaultIntelCpuVerifier::default().verify(intel_quote).await,
+    }?;
     if quote.debug_enabled {
         return Err(VerificationError::DebugEnabled);
     }

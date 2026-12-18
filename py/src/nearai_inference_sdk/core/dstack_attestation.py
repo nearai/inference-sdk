@@ -21,7 +21,7 @@ from ..utils.errors import (
     VerificationError,
     verification_failure,
 )
-from ..utils.intel import verify_dcap_quote
+from ..utils.intel import create_intel_cpu_verifier
 from .attestation_common import (
     verify_app_compose_mrconfig_binding,
     verify_report_data_claim,
@@ -69,8 +69,10 @@ async def verify_tdx_quote(
     policy: AttestationPolicy | None,
     tdx_quote_verifier: IntelCpuVerifier | None,
 ) -> TdxQuoteVerificationResult:
-    verifier: IntelCpuVerifier = (
-        verify_dcap_quote if tdx_quote_verifier is None else tdx_quote_verifier
+    verifier = (
+        create_intel_cpu_verifier()
+        if tdx_quote_verifier is None
+        else tdx_quote_verifier
     )
     try:
         quote: TdxQuoteVerificationResult = await maybe_await(verifier(intel_quote))

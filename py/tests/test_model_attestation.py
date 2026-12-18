@@ -225,6 +225,17 @@ async def test_nras_factories_route_evidence_and_jwks_independently(
             expected_calls.append((jwks_url, {}))
     assert calls == expected_calls
 
+    # The implicit verifier shares trusted keys but still submits each payload.
+    calls.clear()
+    await verify_model_attestation(
+        create_model_attestation(nvidia_payload=payload),
+        MODEL_CLIENT_BINDING,
+        verifiers=ModelAttestationVerifiers(
+            cpu=CpuVerifiers(intel=lambda _: create_model_quote())
+        ),
+    )
+    assert [url for url, _ in calls] == [nvidia.NVIDIA_GPU_VERIFIER_API_URL]
+
 
 @pytest.mark.parametrize('mode', ['standalone', 'model'])
 @pytest.mark.parametrize(

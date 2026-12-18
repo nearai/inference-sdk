@@ -69,10 +69,18 @@ describe('Intel quote verifier configuration', () => {
     ).resolves.toMatchObject({ tcbStatus: status });
   });
 
-  test('fetches collateral from Intel by default in Node.js', async () => {
-    const verifyQuote = createIntelCpuVerifier();
-    const quote = await verifyQuote('01cd');
+  test('shares Intel collateral between implicit and explicit defaults in Node.js', async () => {
+    const quote = await verifyTdxQuote({ intelQuote: '01cd' });
+    await verifyTdxQuote({
+      intelQuote: '01ef',
+      verifier: createIntelCpuVerifier(),
+    });
 
+    const custom = jest.fn(() => createModelQuote());
+    await verifyTdxQuote({ intelQuote: '01cd', verifier: custom });
+    expect(custom).toHaveBeenCalledWith('01cd');
+    expect(verify).toHaveBeenCalledTimes(2);
+    expect(getCollateral).toHaveBeenCalledTimes(1);
     expect(getCollateral).toHaveBeenCalledWith(
       'https://api.trustedservices.intel.com',
       expect.any(Uint8Array),

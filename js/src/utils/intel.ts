@@ -14,7 +14,6 @@ import type {
   IntelCpuVerifier,
   VerifiedTdxQuote,
 } from '../types/verification';
-import { decodeTdxQuoteVerifierOutput } from '../boundaries/quote-verifier';
 import { hexToBuffer, sha256 } from './common';
 import { INTEL_PCCS_API_URL } from './consts';
 import { inputError, isVerificationError, VerificationError } from './errors';
@@ -71,9 +70,9 @@ export function getIntelCpuVerifier(verifiers?: AttestationVerifiers) {
  * Verify an Intel TDX quote using DCAP and expose only the measurements needed
  * by the provider-agnostic verification core.
  */
-export async function verifyDcapQuote(
+async function verifyDcapQuote(
   quote: string,
-  pccsUrl = INTEL_PCCS_API_URL,
+  pccsUrl: string,
 ): Promise<VerifiedTdxQuote> {
   const { bytes: quoteBytes, parsed } = parseQuote(quote);
   let collateral: Download<Collateral>;
@@ -174,60 +173,44 @@ function verifyWithCollateral(
   }
 
   if (download) collateralCache.remember(download);
-  let td10: unknown;
   try {
-    td10 = verifiedReport.report.asTd10();
-  } catch (cause) {
-    throw invalidDcapResult(cause);
-  }
-  if (!td10) {
-    throw new VerificationError({
-      code: 'quote.unsupported_report_type',
-      details: { expected: 'TD10' },
-    });
-  }
-
-  let result: unknown;
-  try {
-    result = {
+    const td10 = verifiedReport.report.asTd10();
+    if (!td10) {
+      throw new VerificationError({
+        code: 'quote.unsupported_report_type',
+        details: { expected: 'TD10' },
+      });
+    }
+    return {
       tcbStatus: verifiedReport.status,
       advisoryIds: verifiedReport.advisory_ids,
-      debugEnabled: getDebugEnabled(
-        (td10 as { tdAttributes: unknown }).tdAttributes,
-      ),
-      reportData: (td10 as { reportData: unknown }).reportData,
-      mrConfigId: (td10 as { mrConfigId: unknown }).mrConfigId,
-      rtMr3: (td10 as { rtMr3: unknown }).rtMr3,
+      debugEnabled: getDebugEnabled(td10.tdAttributes),
+      reportData: bufferView(td10.reportData),
+      mrConfigId: bufferView(td10.mrConfigId),
+      rtMr3: bufferView(td10.rtMr3),
     };
   } catch (cause) {
     throw invalidDcapResult(cause);
   }
-  return decodeTdxQuoteVerifierOutput(result);
 }
 
-function getDebugEnabled(value: unknown): boolean {
-  const attributes = requireBytes(value, 'tdAttributes');
-  if (attributes.length < 1) {
+// Keep the standalone verifier's Buffer results without copying DCAP's byte arrays.
+function bufferView(bytes: Uint8Array): Buffer {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+function getDebugEnabled(attributes: Uint8Array): boolean {
+  if (!(attributes instanceof Uint8Array) || attributes.length === 0) {
     throw new VerificationError({
       code: 'quote.invalid_result',
       details: {
         path: 'tdAttributes',
         expected: 'at least one byte',
-        actual: describeValue(value),
+        actual: attributes instanceof Uint8Array ? 'empty' : typeof attributes,
       },
     });
   }
   return (attributes[0] & 0x01) !== 0;
-}
-
-function requireBytes(value: unknown, path: string): Buffer {
-  if (value instanceof Uint8Array) {
-    return Buffer.from(value);
-  }
-  throw new VerificationError({
-    code: 'quote.invalid_result',
-    details: { path, expected: 'Uint8Array', actual: describeValue(value) },
-  });
 }
 
 function invalidDcapResult(cause: unknown): VerificationError {
@@ -245,14 +228,4 @@ function invalidDcapResult(cause: unknown): VerificationError {
     },
     { cause },
   );
-}
-
-function describeValue(value: unknown): string {
-  if (value === null) {
-    return 'null';
-  }
-  if (Array.isArray(value)) {
-    return 'array';
-  }
-  return typeof value;
 }

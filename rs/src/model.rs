@@ -198,26 +198,25 @@ async fn verify_model(
         }
         verify_signing_public_key(attestation)?
     };
-    let default = crate::DefaultIntelCpuVerifier::default();
     let local_manager = local
         .and_then(|c| c.compose_manager.as_ref())
         .map(crate::local_model::LocalQuoteVerifier);
-    let manager_verifier = match local {
-        Some(_) => local_manager
-            .as_ref()
-            .map(|v| v as &dyn crate::IntelCpuVerifier),
-        None => Some(verifiers.cpu.intel.unwrap_or(&default)),
-    };
-    let manager = if let (Some(manager), Some(verifier)) =
-        (&attestation.compose_manager_attestation, manager_verifier)
+    let manager = if let Some(manager) = attestation
+        .compose_manager_attestation
+        .as_ref()
+        .filter(|_| local.is_none() || local_manager.is_some())
     {
+        let verifier = local_manager
+            .as_ref()
+            .map(|v| v as &dyn crate::IntelCpuVerifier)
+            .or(verifiers.cpu.intel);
         Some(
             crate::compose_manager::verify_compose_manager_attestation(
                 manager,
                 &attestation.evidence.app_compose,
                 &client_binding.nonce,
                 common_policy.as_ref(),
-                Some(verifier),
+                verifier,
             )
             .await?,
         )

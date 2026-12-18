@@ -1,7 +1,6 @@
 import type {
   IntelCpuVerifier,
   GpuEvidenceStatus,
-  NvidiaGpuVerifier,
   VerifiedModelAttestation,
   VerifyModelAttestationParams,
 } from '../types/verification';
@@ -234,18 +233,42 @@ export async function verifyEphemeralModelReportData(
 }
 
 /** GPU verification is independent of the model's CPU quote and deployment. */
-export function verifyModelGpuEvidence({
-  attestation,
+export async function verifyModelGpuEvidence({
+  attestation: { nvidiaPayload: payload },
   clientBinding: { nonce },
   policy,
   verifiers,
 }: VerifyModelAttestationParams): Promise<GpuEvidenceStatus> {
-  return verifyGpuEvidence({
-    payload: attestation.nvidiaPayload,
+  if (payload === undefined) {
+    if (policy?.gpuEvidence === 'required') {
+      throw new VerificationError({
+        code: 'policy.gpu_evidence_required',
+      });
+    }
+    return 'not_provided';
+  }
+
+  // Bind the provider payload to the same nonce before handing it to either
+  // the default NRAS verifier or a caller-supplied GPU verifier.
+  verifyReportedNonce({
+    reportedNonce: decodeNvidiaPayloadNonce(payload),
     nonce,
-    requirement: policy?.gpuEvidence ?? 'if-present',
-    verifier: getNvidiaGpuVerifier(verifiers) ?? createNvidiaGpuVerifier(),
+    source: 'nvidiaPayload',
   });
+
+  const verifier = getNvidiaGpuVerifier(verifiers) ?? createNvidiaGpuVerifier();
+  try {
+    await verifier(payload);
+  } catch (cause) {
+    throw wrapVerificationError(
+      {
+        code: 'gpu.attestation_rejected',
+        details: { source: 'custom_verifier' },
+      },
+      cause,
+    );
+  }
+  return 'verified';
 }
 
 type VerifySigningPublicKeyParams = {
@@ -312,45 +335,4 @@ function ecdsaPublicKeyMatchesSigner(
   } catch {
     return false;
   }
-}
-
-type VerifyGpuEvidenceParams = {
-  payload?: string;
-  nonce: string;
-  requirement: 'if-present' | 'required';
-  verifier: NvidiaGpuVerifier;
-};
-
-async function verifyGpuEvidence(
-  input: VerifyGpuEvidenceParams,
-): Promise<GpuEvidenceStatus> {
-  if (input.payload === undefined) {
-    if (input.requirement === 'required') {
-      throw new VerificationError({
-        code: 'policy.gpu_evidence_required',
-      });
-    }
-    return 'not_provided';
-  }
-
-  // Bind the provider payload to the same nonce before handing it to either
-  // the default NRAS verifier or a caller-supplied GPU verifier.
-  verifyReportedNonce({
-    reportedNonce: decodeNvidiaPayloadNonce(input.payload),
-    nonce: input.nonce,
-    source: 'nvidiaPayload',
-  });
-
-  try {
-    await input.verifier(input.payload);
-  } catch (cause) {
-    throw wrapVerificationError(
-      {
-        code: 'gpu.attestation_rejected',
-        details: { source: 'custom_verifier' },
-      },
-      cause,
-    );
-  }
-  return 'verified';
 }

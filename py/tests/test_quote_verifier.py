@@ -63,10 +63,10 @@ async def test_quote_factories_route_collateral_and_keep_configuration_isolated(
     monkeypatch.setattr(
         'nearai_inference_sdk.utils.verified_cache.monotonic', lambda: now
     )
-    verifiers = (first, second, first, default, intel.verify_dcap_quote, first)
+    verifiers = (first, second, first, default, None, first)
     inputs = ['aabb', 'aabb', 'aa01', 'aabb', 'aabb', 'bb01']
     for verifier, raw in zip(verifiers, inputs, strict=True):
-        assert await verifier(raw) == quote
+        assert await verify_tdx_quote(raw, None, verifier) == quote
 
     assert requests == [
         ('https://first.example/pccs', bytes.fromhex('aabb')),

@@ -9,7 +9,7 @@ import type {
 import { decodeTdxQuoteVerifierOutput } from '../boundaries/quote-verifier';
 import { requireByteLength } from '../utils/common';
 import { VerificationError, wrapVerificationError } from '../utils/errors';
-import { verifyDcapQuote } from '../utils/intel';
+import { createIntelCpuVerifier } from '../utils/intel';
 import {
   verifyReportDataClaim,
   verifyAppComposeMrConfigBinding,
@@ -78,7 +78,7 @@ type VerifyTdxQuoteParams = {
 export async function verifyTdxQuote({
   intelQuote,
   policy,
-  verifier,
+  verifier = createIntelCpuVerifier(),
 }: VerifyTdxQuoteParams): Promise<VerifiedTdxQuote> {
   const acceptedTcbStatuses = getAcceptedTcbStatuses(policy);
   const quote = await verifyQuote(verifier, intelQuote);
@@ -119,13 +119,9 @@ export async function verifyDstackDeployment(
 }
 
 async function verifyQuote(
-  verifier: IntelCpuVerifier | undefined,
+  verifier: IntelCpuVerifier,
   intelQuote: string,
 ): Promise<VerifiedTdxQuote> {
-  if (verifier === undefined) {
-    return verifyDcapQuote(intelQuote);
-  }
-
   let quote: unknown;
   try {
     quote = await verifier(intelQuote);
