@@ -157,3 +157,28 @@ async fn legacy_systemone_invalid_request_before_preflight() {
         assert!(server.received_requests().await.unwrap().is_empty());
     }
 }
+
+#[tokio::test]
+#[allow(deprecated)]
+async fn legacy_client_verifiers_still_apply_to_gateway_and_model_reports() {
+    use crate::support::FixtureGpuVerifier;
+    use std::sync::Arc;
+
+    let (_server, _, mut options) = setup(Fixture {
+        nvidia: true,
+        ..Default::default()
+    })
+    .await;
+    options.gateway_verification.tdx_quote = options.gateway_verification.cpu.intel.take();
+    options.model_verification.tdx_quote = options.model_verification.cpu.intel.take();
+    options.model_verification.gpu_evidence = Some(Arc::new(FixtureGpuVerifier));
+    let verified = InferenceClient::with_options(options)
+        .unwrap()
+        .verify("vendor/model")
+        .await
+        .unwrap();
+    assert_eq!(
+        verified.models[0].gpu_evidence,
+        nearai_inference_sdk::GpuEvidenceStatus::Verified
+    );
+}

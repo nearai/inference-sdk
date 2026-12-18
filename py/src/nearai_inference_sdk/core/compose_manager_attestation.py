@@ -6,7 +6,7 @@ from ..types.compose_manager import (
     ComposeManagerAttestation,
     VerifiedComposeManagerAttestation,
 )
-from ..types.verification import AttestationPolicy, TdxQuoteVerifier
+from ..types.verification import AttestationPolicy, IntelCpuVerifier
 from ..utils.common import require_byte_length, sha256
 from ..utils.errors import verification_failure
 from .attestation_common import (
@@ -24,7 +24,7 @@ async def verify_compose_manager_attestation(
     app_compose: str,
     nonce: str,
     policy: AttestationPolicy | None = None,
-    tdx_quote_verifier: TdxQuoteVerifier | None = None,
+    tdx_quote_verifier: IntelCpuVerifier | None = None,
 ) -> VerifiedComposeManagerAttestation:
     verify_reported_nonce(attestation.nonce, nonce, 'composeManagerAttestation')
     quote = await verify_tdx_quote(attestation.intel_quote, policy, tdx_quote_verifier)

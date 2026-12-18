@@ -5,6 +5,7 @@ import pytest
 from openai import APIConnectionError
 
 from nearai_inference_sdk import (
+    CpuVerifiers,
     DirectAttestationVerificationResult,
     DirectInferenceClient,
     ModelAttestationVerifiers,
@@ -76,7 +77,9 @@ class DirectEndpoint(Gateway):
             BASE_URL,
             signing_algo=self.signing_algo,
             model_verification=ModelVerificationOptions(
-                verifiers=ModelAttestationVerifiers(tdx_quote=self.quotes.__getitem__)
+                verifiers=ModelAttestationVerifiers(
+                    cpu=CpuVerifiers(intel=self.quotes.__getitem__)
+                )
             ),
             **options,
         )
@@ -187,7 +190,7 @@ async def test_deployment_verifier_blocks_chat(monkeypatch):
         BASE_URL,
         model_verification=ModelVerificationOptions(
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=endpoint.quotes.__getitem__, deployment=reject
+                cpu=CpuVerifiers(intel=endpoint.quotes.__getitem__), deployment=reject
             ),
         ),
     ) as client:

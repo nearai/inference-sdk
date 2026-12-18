@@ -12,8 +12,8 @@ type Collateral[T any] struct {
 	CRL, VCEK, Chain T
 }
 
-func GetCollateral[T any](ctx context.Context, baseURL string, proof Prepared, fetch func(context.Context, string) (T, error)) (Collateral[T], error) {
-	if proof.CRLPath == "" || (proof.VCEKPath == "") != (proof.ChainPath == "") {
+func GetCollateral[T any](ctx context.Context, baseURL string, paths CollateralPaths, fetch func(context.Context, string) (T, error)) (Collateral[T], error) {
+	if paths.CRLPath == "" || (paths.VCEKPath == "") != (paths.ChainPath == "") {
 		return Collateral[T]{}, errors.New("invalid AMD KDS paths")
 	}
 	group, ctx := errgroup.WithContext(ctx)
@@ -25,10 +25,10 @@ func GetCollateral[T any](ctx context.Context, baseURL string, proof Prepared, f
 			return err
 		})
 	}
-	download(proof.CRLPath, &collateral.CRL)
-	if proof.VCEKPath != "" {
-		download(proof.VCEKPath, &collateral.VCEK)
-		download(proof.ChainPath, &collateral.Chain)
+	download(paths.CRLPath, &collateral.CRL)
+	if paths.VCEKPath != "" {
+		download(paths.VCEKPath, &collateral.VCEK)
+		download(paths.ChainPath, &collateral.Chain)
 	}
 	if err := group.Wait(); err != nil {
 		return Collateral[T]{}, err

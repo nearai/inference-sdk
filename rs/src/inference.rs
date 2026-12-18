@@ -61,14 +61,18 @@ impl InferenceResponse {
 pub struct GatewayVerificationOptions {
     pub include_spki_fingerprint: bool,
     pub policy: Option<AttestationPolicy>,
-    pub tdx_quote: Option<Arc<dyn TdxQuoteVerifier>>,
+    pub cpu: CpuVerifiers,
+    #[deprecated(note = "use cpu.intel")]
+    pub tdx_quote: Option<Arc<dyn IntelCpuVerifier>>,
     pub deployment: Option<Arc<dyn DeploymentVerifier>>,
 }
 impl Default for GatewayVerificationOptions {
+    #[allow(deprecated)]
     fn default() -> Self {
         Self {
             include_spki_fingerprint: true,
             policy: None,
+            cpu: CpuVerifiers::default(),
             tdx_quote: None,
             deployment: None,
         }
@@ -77,10 +81,53 @@ impl Default for GatewayVerificationOptions {
 #[derive(Clone, Default)]
 pub struct ModelVerificationOptions {
     pub policy: Option<ModelAttestationPolicy>,
-    pub tdx_quote: Option<Arc<dyn TdxQuoteVerifier>>,
-    pub gpu_evidence: Option<Arc<dyn GpuEvidenceVerifier>>,
+    pub cpu: CpuVerifiers,
+    pub gpu: GpuVerifiers,
+    #[deprecated(note = "use cpu.intel")]
+    pub tdx_quote: Option<Arc<dyn IntelCpuVerifier>>,
+    #[deprecated(note = "use gpu.nvidia")]
+    pub gpu_evidence: Option<Arc<dyn NvidiaGpuVerifier>>,
     pub deployment: Option<Arc<dyn DeploymentVerifier>>,
 }
+
+impl CpuVerifiers {
+    fn as_refs(&self) -> CpuVerifiers<&dyn IntelCpuVerifier, &dyn AmdCpuVerifier> {
+        CpuVerifiers {
+            intel: self.intel.as_deref(),
+            amd: self.amd.as_deref(),
+        }
+    }
+}
+
+impl GatewayVerificationOptions {
+    #[allow(deprecated)]
+    fn verifiers(&self) -> AttestationVerifiers<'_> {
+        AttestationVerifiers {
+            cpu: self.cpu.as_refs(),
+            tdx_quote: self.tdx_quote.as_deref(),
+            deployment: self.deployment.as_deref(),
+        }
+    }
+}
+
+impl ModelVerificationOptions {
+    #[allow(deprecated)]
+    pub(crate) fn verifiers<'a>(
+        &'a self,
+        deployment: Option<&'a dyn DeploymentVerifier>,
+    ) -> ModelAttestationVerifiers<'a> {
+        ModelAttestationVerifiers {
+            cpu: self.cpu.as_refs(),
+            gpu: GpuVerifiers {
+                nvidia: self.gpu.nvidia.as_deref(),
+            },
+            deployment,
+            tdx_quote: self.tdx_quote.as_deref(),
+            gpu_evidence: self.gpu_evidence.as_deref(),
+        }
+    }
+}
+
 #[async_trait::async_trait]
 pub trait DeploymentPolicy: Send + Sync {
     async fn verify(
@@ -1413,10 +1460,7 @@ async fn create_session(
             &fetched.attestation,
             &fetched.client_binding,
             o.policy.as_ref(),
-            AttestationVerifiers {
-                tdx_quote: o.tdx_quote.as_deref(),
-                deployment: o.deployment.as_deref(),
-            },
+            o.verifiers(),
         )
         .await?;
         if result.evidence.signer.signing_algo != options.signing_algo {
@@ -1490,11 +1534,7 @@ async fn create_session(
                 report,
                 &fetched.client_binding,
                 o.policy.as_ref(),
-                ModelAttestationVerifiers {
-                    tdx_quote: o.tdx_quote.as_deref(),
-                    gpu_evidence: o.gpu_evidence.as_deref(),
-                    deployment,
-                },
+                o.verifiers(deployment),
                 None,
                 options
                     .uses_ephemeral_model_key()

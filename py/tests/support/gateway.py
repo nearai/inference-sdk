@@ -17,6 +17,7 @@ from nacl.signing import SigningKey
 
 from nearai_inference_sdk import (
     AttestationVerifiers,
+    CpuVerifiers,
     E2eeModelKey,
     GatewayVerificationOptions,
     InferenceClient,
@@ -308,14 +309,18 @@ class Gateway:
         options.setdefault(
             'model_verification',
             ModelVerificationOptions(
-                verifiers=ModelAttestationVerifiers(tdx_quote=self.quotes.__getitem__),
+                verifiers=ModelAttestationVerifiers(
+                    cpu=CpuVerifiers(intel=self.quotes.__getitem__)
+                ),
             ),
         )
         options.setdefault(
             'gateway_verification',
             GatewayVerificationOptions(
                 include_spki_fingerprint=False,
-                verifiers=AttestationVerifiers(tdx_quote=self.quotes.__getitem__),
+                verifiers=AttestationVerifiers(
+                    cpu=CpuVerifiers(intel=self.quotes.__getitem__)
+                ),
             ),
         )
         return InferenceClient(

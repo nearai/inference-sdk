@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from nearai_inference_sdk import VerificationError, create_tdx_quote_verifier
+from nearai_inference_sdk import VerificationError, create_default_intel_cpu_verifier
 from nearai_inference_sdk.core.dstack_attestation import verify_tdx_quote
 from nearai_inference_sdk.types.attestation_common import TcbStatus
 from nearai_inference_sdk.types.verification import AttestationPolicy
@@ -56,17 +56,17 @@ async def test_quote_factories_route_collateral_and_keep_configuration_isolated(
     monkeypatch.setattr(intel, 'get_collateral', get_collateral)
     monkeypatch.setattr(intel, 'verify', verify)
     monkeypatch.setattr(intel, '_unix_time', lambda: 1800000000)
-    first = create_tdx_quote_verifier(pccs_url='https://first.example/pccs')
-    second = create_tdx_quote_verifier(pccs_url='https://second.example/pccs')
-    default = create_tdx_quote_verifier()
+    first = create_default_intel_cpu_verifier(pccs_url='https://first.example/pccs')
+    second = create_default_intel_cpu_verifier(pccs_url='https://second.example/pccs')
+    default = create_default_intel_cpu_verifier()
     now = 0
     monkeypatch.setattr(
         'nearai_inference_sdk.utils.verified_cache.monotonic', lambda: now
     )
-    verifiers = (first, second, first, default, intel.verify_dcap_quote, first)
+    verifiers = (first, second, first, default, None, first)
     inputs = ['aabb', 'aabb', 'aa01', 'aabb', 'aabb', 'bb01']
     for verifier, raw in zip(verifiers, inputs, strict=True):
-        assert await verifier(raw) == quote
+        assert await verify_tdx_quote(raw, None, verifier) == quote
 
     assert requests == [
         ('https://first.example/pccs', bytes.fromhex('aabb')),
@@ -170,7 +170,7 @@ async def test_quote_factory_propagates_collateral_and_verification_failures(
     )
     monkeypatch.setattr(intel, 'get_collateral', get_collateral)
     monkeypatch.setattr(intel, 'verify', verify)
-    verifier = create_tdx_quote_verifier(pccs_url='https://proxy.example/pccs')
+    verifier = create_default_intel_cpu_verifier(pccs_url='https://proxy.example/pccs')
     with pytest.raises(VerificationError) as raised:
         await verifier('aabb')
 
@@ -205,7 +205,7 @@ async def test_pck_crl_expiry_evicts_cached_collateral(monkeypatch):
     now = next_update - 1
     monkeypatch.setattr(intel, '_unix_time', lambda: now)
     monkeypatch.setattr(intel, 'get_collateral', load)
-    verify = create_tdx_quote_verifier('https://expiry.example')
+    verify = create_default_intel_cpu_verifier('https://expiry.example')
     await verify(quote)
     now = next_update + 1
     for expected in [1, 2]:

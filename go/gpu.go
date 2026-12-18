@@ -31,7 +31,8 @@ func (s nvidiaJWKS) hasKey(kid string) bool {
 
 var defaultSigningKeys verifiedCache[string, *nvidiaJWKS]
 
-type GPUVerifierOptions struct {
+// DefaultNVIDIAGPUVerifierOptions configures the NVIDIA attestation and signing-key requests.
+type DefaultNVIDIAGPUVerifierOptions struct {
 	// NRASURL is a complete GPU attestation POST URL.
 	// It defaults to https://nras.attestation.nvidia.com/v3/attest/gpu.
 	NRASURL string
@@ -40,9 +41,14 @@ type GPUVerifierOptions struct {
 	HTTPClient *http.Client
 }
 
-// CreateGPUEvidenceVerifier authenticates NVIDIA's ES384 overall verdict, issuer,
+// CreateDefaultNVIDIAGPUVerifier authenticates NVIDIA's ES384 overall verdict, issuer,
 // validity interval and nonce. A custom JWKS URL must be a trusted key source.
-func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
+// Omit the options to use NVIDIA's NRAS and JWKS endpoints.
+func CreateDefaultNVIDIAGPUVerifier(options ...DefaultNVIDIAGPUVerifierOptions) NVIDIAGPUVerifier {
+	o, err := verifierOption(options, "nvidia")
+	if err != nil {
+		return func(context.Context, string) error { return err }
+	}
 	if o.NRASURL == "" {
 		o.NRASURL = "https://nras.attestation.nvidia.com/v3/attest/gpu"
 	}
@@ -61,6 +67,12 @@ func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
 	clone.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	client = &clone
 	return func(ctx context.Context, payload string) error {
+		if err := validateVerifierURL(o.NRASURL, "NRASURL", true); err != nil {
+			return err
+		}
+		if err := validateVerifierURL(o.JWKSURL, "JWKSURL", true); err != nil {
+			return err
+		}
 		var input struct {
 			Nonce string `json:"nonce"`
 		}

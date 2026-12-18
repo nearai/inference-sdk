@@ -7,6 +7,7 @@ import json
 import aiohttp
 import jwt
 from pydantic import ValidationError
+from typing_extensions import deprecated
 
 from ..schemas import (
     NvidiaPayloadNonceSchema,
@@ -15,8 +16,8 @@ from ..schemas import (
     _NvidiaJwksSchema,
 )
 from ..types.collateral import GpuCollateral
-from ..types.verification import GpuEvidenceVerifier
-from .common import gather_cancel_on_error, require_byte_length
+from ..types.verification import NvidiaGpuVerifier
+from .common import gather_cancel_on_error, require_byte_length, validate_verifier_url
 from .consts import NVIDIA_GPU_VERIFIER_API_URL
 from .errors import verification_failure
 from .fetch import FetchResponse, fetch
@@ -28,10 +29,18 @@ NVIDIA_ISSUER = 'https://nras.attestation.nvidia.com'
 NVIDIA_JWKS_URL = f'{NVIDIA_ISSUER}/.well-known/jwks.json'
 
 
+@deprecated('Use create_default_nvidia_gpu_verifier instead.')
 def create_gpu_evidence_verifier(
     nras_url: str = NVIDIA_GPU_VERIFIER_API_URL,
     jwks_url: str = NVIDIA_JWKS_URL,
-) -> GpuEvidenceVerifier:
+) -> NvidiaGpuVerifier:
+    return create_default_nvidia_gpu_verifier(nras_url, jwks_url)
+
+
+def create_default_nvidia_gpu_verifier(
+    nras_url: str = NVIDIA_GPU_VERIFIER_API_URL,
+    jwks_url: str = NVIDIA_JWKS_URL,
+) -> NvidiaGpuVerifier:
     """Create the NVIDIA verifier with NRAS and signing-key URLs.
 
     The issuer remains NVIDIA. The JWKS endpoint supplies trusted signing keys;
@@ -41,6 +50,8 @@ def create_gpu_evidence_verifier(
     """
 
     async def verify_evidence(payload: str) -> None:
+        validate_verifier_url(nras_url, 'nras_url', allow_query=True)
+        validate_verifier_url(jwks_url, 'jwks_url', allow_query=True)
         nonce = decode_nvidia_payload_nonce(payload)
         await verify_nvidia_nras(payload, nonce, nras_url, jwks_url)
 
@@ -94,7 +105,7 @@ async def verify_nvidia_nras(
 
 def local_gpu_verifier(
     collateral: GpuCollateral | None,
-) -> GpuEvidenceVerifier:
+) -> NvidiaGpuVerifier:
     def verify_payload(payload: str) -> None:
         if (
             collateral is None

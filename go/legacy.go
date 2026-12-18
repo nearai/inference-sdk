@@ -102,3 +102,31 @@ func FindModelAttestationForSignature(items []VerifiedAttestation, sig Completio
 	}
 	return cloneAttestation(matches[0]), nil
 }
+
+// Deprecated: Use IntelCPUVerifier.
+type QuoteVerifier = IntelCPUVerifier
+
+// Deprecated: Use NVIDIAGPUVerifier.
+type GPUEvidenceVerifier = NVIDIAGPUVerifier
+
+// Deprecated: Use DefaultNVIDIAGPUVerifierOptions.
+type GPUVerifierOptions = DefaultNVIDIAGPUVerifierOptions
+
+// Deprecated: Use CreateDefaultIntelCPUVerifier.
+func CreateTDXQuoteVerifier(pccsURL string) QuoteVerifier {
+	return CreateDefaultIntelCPUVerifier(pccsURL)
+}
+
+// Deprecated: Use CreateDefaultNVIDIAGPUVerifier.
+func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
+	return CreateDefaultNVIDIAGPUVerifier(o)
+}
+
+func (o *VerificationOptions) applyLegacyVerifiers() {
+	if o.CPU.Intel == nil {
+		o.CPU.Intel = o.QuoteVerifier
+	}
+	if o.GPU.NVIDIA == nil {
+		o.GPU.NVIDIA = o.GPUVerifier
+	}
+}

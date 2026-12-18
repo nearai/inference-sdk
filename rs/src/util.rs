@@ -1,3 +1,4 @@
+use crate::errors::VerificationError;
 use rand::RngCore;
 use sha2::{Digest, Sha256, Sha384};
 
@@ -23,6 +24,20 @@ pub fn require_hex_length(value: &str, length: usize) -> Result<Vec<u8>, ()> {
         return Err(());
     }
     Ok(bytes)
+}
+
+pub(crate) fn validate_verifier_url(
+    url: &str,
+    field: &str,
+    allow_query: bool,
+) -> Result<(), VerificationError> {
+    if url.contains('#') || (!allow_query && url.contains('?')) {
+        return Err(VerificationError::InvalidInput {
+            field: field.into(),
+            reason: "invalid_url".into(),
+        });
+    }
+    Ok(())
 }
 
 pub fn sha256(value: impl AsRef<[u8]>) -> Vec<u8> {

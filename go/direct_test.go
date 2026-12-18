@@ -89,7 +89,7 @@ func testDirectRoute(t *testing.T, ohttp, sharedSigner bool) {
 		ClientOptions:     ClientOptions{BaseURL: server.URL + "/v1"},
 		E2EE:              true,
 		OHTTP:             ohttp,
-		ModelVerification: VerificationOptions{QuoteVerifier: fakeQuote, DeploymentVerifier: check},
+		ModelVerification: VerificationOptions{CPU: CPUVerifiers{Intel: fakeQuote}, DeploymentVerifier: check},
 	})
 	if e != nil {
 		t.Fatal(e)
@@ -150,7 +150,7 @@ func TestDirectClientE2EEIsOptIn(t *testing.T) {
 			defer server.Close()
 			opts := DirectInferenceOptions{
 				ClientOptions:     ClientOptions{APIKey: "test", BaseURL: server.URL + "/v1"},
-				ModelVerification: VerificationOptions{QuoteVerifier: fakeQuote},
+				ModelVerification: VerificationOptions{CPU: CPUVerifiers{Intel: fakeQuote}},
 			}
 			if e2ee {
 				opts.E2EE = true
@@ -184,7 +184,7 @@ func directChatClient(t *testing.T, invalid bool) (*DirectInferenceClient, *fake
 	t.Cleanup(server.Close)
 	client, err := NewDirectInferenceClient(DirectInferenceOptions{
 		ClientOptions:     ClientOptions{APIKey: "test", BaseURL: server.URL + "/v1"},
-		ModelVerification: VerificationOptions{QuoteVerifier: fakeQuote},
+		ModelVerification: VerificationOptions{CPU: CPUVerifiers{Intel: fakeQuote}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -217,5 +217,20 @@ func TestDirectRejectsInvalidAttestationBeforeChat(t *testing.T) {
 	requireCode(t, err, "policy.debug_enabled")
 	if f.chats.Load() != 0 {
 		t.Fatal("expected attestation rejection before Chat")
+	}
+}
+
+func TestDirectRejectsEphemeralKeyMode(t *testing.T) {
+	report, quote, _ := attestationFixture(t, Ed25519)
+	options := VerificationOptions{CPU: CPUVerifiers{Intel: fixedQuote(quote)}}
+	for _, modes := range [][2]string{{"ephemeral", ""}, {"", "ephemeral"}, {"ephemeral", "ephemeral"}} {
+		report.KeyMode = modes[0]
+		binding := ClientBinding{Nonce: report.Nonce, KeyMode: modes[1]}
+		_, err := VerifyDirectModelAttestation(t.Context(), report, binding, options)
+		requireCode(t, err, "input.invalid")
+		_, err = VerifyDirectModelAttestations(t.Context(), FetchedModelAttestations{
+			Attestations: []Attestation{report}, ServingAttestation: &report, ClientBinding: binding,
+		}, options)
+		requireCode(t, err, "input.invalid")
 	}
 }

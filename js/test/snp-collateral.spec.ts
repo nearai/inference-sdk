@@ -1,14 +1,25 @@
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { type AmdSnpCollateral, verifyModelAttestation } from '../src';
 import {
-  prepareModel,
-  verifySnpReport,
-  verifyModelHardware,
-} from '../src/core/model-hardware';
+  type AmdSnpCollateral,
+  type SnpReportEvidence,
+  type SnpReportVerificationResult,
+  createDefaultAmdCpuVerifier,
+  parseModelCpuCollateralParams,
+  verifyDirectModelAttestation,
+  verifyModelAttestation,
+} from '../src';
+import { localAmdCpuVerifier } from '../src/utils/amd';
+import { prepareModel, verifyModelHardware } from '../src/core/model-hardware';
 import * as kds from '../src/core/snp-collateral';
-import { createDeferred, createModelAttestation, nonce } from './fixtures';
+import {
+  createDeferred,
+  createModelAttestation,
+  createModelQuote,
+  nonce,
+  sha256,
+} from './fixtures';
 
 const path = '/vcek/v1/Turin/chip?fmcSPL=1';
 const throttled = (delay: string) =>
@@ -129,14 +140,19 @@ test('supplied SNP collateral verifies both certificate sources without KDS', as
   async function verify(raw: string, collateral: AmdSnpCollateral) {
     const proof = await prepareModel(raw);
     if (proof.kind !== 'sev-snp') throw new Error('expected SNP');
-    return verifySnpReport(raw, proof, { kind: 'amd', collateral });
+    return localAmdCpuVerifier({ kind: 'amd', collateral })({
+      report: Buffer.from(proof.report, 'hex'),
+      certChain: proof.cert_chain.map((cert) => Buffer.from(cert, 'hex')),
+    });
   }
   for (const [raw, collateral] of [
     [detached, { crl, vcek, chain }],
     [embedded, { crl }],
   ] as const) {
     const claims = await verify(raw, collateral);
-    expect(claims.report_data).toBe(detached.slice(2 * 0x54, 2 * 0x94));
+    expect(Buffer.from(claims.reportData).toString('hex')).toBe(
+      detached.slice(2 * 0x54, 2 * 0x94),
+    );
     // This signed hardware fixture lacks a KMS deployment.
     await expect(
       verifyModelAttestation({
@@ -227,9 +243,14 @@ test('reports sharing KDS downloads still authenticate each signature', async ()
       await ready.promise;
       return collateralResponse(String(url));
     });
-  const verify = (raw: Buffer) =>
+  const verify = (
+    raw: Buffer,
+    amd?: ReturnType<typeof createDefaultAmdCpuVerifier>,
+  ) =>
     verifyModelHardware(
       createModelAttestation({ dstackAttestation: raw.toString('hex') }),
+      undefined,
+      { amd },
     );
   await Promise.all([
     expect(verify(report)).rejects.toMatchObject({
@@ -237,7 +258,9 @@ test('reports sharing KDS downloads still authenticate each signature', async ()
         message: expect.stringContaining('expected dstack KMS key provider'),
       }),
     }),
-    expect(verify(damaged)).rejects.toMatchObject({
+    expect(
+      verify(damaged, createDefaultAmdCpuVerifier()),
+    ).rejects.toMatchObject({
       cause: expect.objectContaining({
         message: expect.stringContaining('invalid SNP report signature'),
       }),
@@ -273,4 +296,227 @@ test('refetches only the CRL after it crosses nextUpdate within the cache TTL', 
     expect(get).toHaveBeenCalledTimes(4);
     expect(String(get.mock.calls[3][0])).toMatch(/\/crl$/);
   });
+});
+
+test.each(['?route=one', '#section', '?', '#'])(
+  'rejects KDS base suffix %s before fetching collateral',
+  async (suffix) => {
+    const get = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 400 }));
+    const model = createModelAttestation({
+      dstackAttestation: fixture('turin.scale').toString('hex'),
+    });
+    const amd = createDefaultAmdCpuVerifier({
+      kdsUrl: 'https://proxy.example/amd' + suffix,
+    });
+    await expect(
+      verifyModelHardware(model, undefined, { amd }),
+    ).rejects.toMatchObject({
+      failure: {
+        code: 'input.invalid',
+        details: { field: 'kdsUrl', reason: 'invalid_url' },
+      },
+    });
+    expect(get).not.toHaveBeenCalled();
+  },
+);
+
+test('AMD KDS preserves proxy prefixes, VCEK query parameters and per-URL cache isolation', async () => {
+  jest.spyOn(Date, 'now').mockReturnValue(1797292800000);
+  const get = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (url) => collateralResponse(String(url)));
+  const model = createModelAttestation({
+    dstackAttestation: fixture('turin.scale').toString('hex'),
+  });
+  const paths = await parseModelCpuCollateralParams(model);
+  if (paths.kind !== 'amd') throw new Error('expected AMD');
+  const base = 'https://proxy.example/%3F%23/amd';
+  const amd = createDefaultAmdCpuVerifier({ kdsUrl: base + '/' });
+  const verify = (verifier: typeof amd) =>
+    expect(
+      verifyModelHardware(model, undefined, { amd: verifier }),
+    ).rejects.toMatchObject({
+      cause: { message: 'expected dstack KMS key provider' },
+    });
+  await verify(amd);
+  await verify(createDefaultAmdCpuVerifier({ kdsUrl: base }));
+  await verify(createDefaultAmdCpuVerifier({ kdsUrl: '/other/amd' }));
+  expect(get.mock.calls.map(([url]) => url)).toEqual(
+    [base, '/other/amd'].flatMap((prefix) =>
+      [paths.crlPath, paths.vcekPath, paths.chainPath].map(
+        (suffix) => prefix + suffix,
+      ),
+    ),
+  );
+});
+
+const customModel = createModelAttestation({
+  appCompose: '{}',
+  dstackAttestation: readFileSync(
+    resolve(__dirname, '../../test-fixtures/custom-snp.scale'),
+  ).toString('hex'),
+});
+const customClaims = {
+  reportData: createModelQuote().reportData,
+  hostData: Buffer.from(
+    '6d00cf01d35d97b0f842f5332daa76e58b4ecb353b85be06935ed204db5d9ad6',
+    'hex',
+  ),
+  measurement: Buffer.alloc(48, 0x42),
+};
+
+test('a custom AMD callback authenticates both certificate forms before deployment checks', async () => {
+  jest.spyOn(Date, 'now').mockReturnValue(1797292800000);
+  jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (url) => collateralResponse(String(url)));
+  const verifyAmd = createDefaultAmdCpuVerifier({
+    kdsUrl: 'https://kds.example/callback',
+  });
+  const authenticated: SnpReportVerificationResult[] = [];
+  const amd = jest.fn(async (evidence: SnpReportEvidence) => {
+    const claims = await verifyAmd(evidence);
+    authenticated.push(claims);
+    return claims;
+  });
+  const verify = (raw: Buffer) =>
+    verifyModelAttestation({
+      attestation: createModelAttestation({
+        dstackAttestation: raw.toString('hex'),
+      }),
+      clientBinding: { nonce },
+      verifiers: { cpu: { amd } },
+    });
+
+  const detached = fixture('turin.scale');
+  const embedded = readFileSync(
+    resolve(__dirname, '../../test-fixtures/turin-with-chain.scale'),
+  );
+  for (const report of [detached, embedded]) {
+    // The signed reports pass SNP authentication but lack a KMS deployment.
+    await expect(verify(report)).rejects.toMatchObject({
+      cause: expect.objectContaining({
+        message: expect.stringContaining('expected dstack KMS key provider'),
+      }),
+    });
+  }
+  expect(amd.mock.calls[0][0].certChain).toHaveLength(0);
+  expect(amd.mock.calls[1][0].certChain.length).toBeGreaterThan(0);
+  expect(authenticated).toHaveLength(2);
+  expect(authenticated[1]).toEqual(authenticated[0]);
+
+  const damaged = Buffer.from(detached);
+  damaged[4 + 0x2a0] ^= 1;
+  await expect(verify(damaged)).rejects.toMatchObject({
+    cause: expect.objectContaining({
+      message: expect.stringContaining('invalid SNP report signature'),
+    }),
+  });
+  expect(amd).toHaveBeenCalledTimes(3);
+  expect(authenticated).toHaveLength(2);
+});
+
+test('a custom AMD verifier receives the evidence on every call, independently of Intel', async () => {
+  const get = jest.spyOn(kds, 'fetchSnpCollateral');
+  const amd = jest.fn((evidence: SnpReportEvidence) => {
+    expect(evidence).toEqual({
+      report: Buffer.from([1, 2, 3]),
+      certChain: [Buffer.from([0xaa, 0xbb]), Buffer.from([0xcc])],
+    });
+    return customClaims;
+  });
+  const actionsHash = sha256('[]');
+  const intel = jest.fn(() =>
+    createModelQuote({
+      reportData: Buffer.concat([actionsHash, Buffer.from(nonce, 'hex')]),
+      mrConfigId: Buffer.concat([
+        Buffer.from([1]),
+        sha256('{}'),
+        Buffer.alloc(15),
+      ]),
+    }),
+  );
+  const options = {
+    clientBinding: { nonce },
+    verifiers: { cpu: { intel, amd } },
+  };
+  const result = await verifyModelAttestation({
+    ...options,
+    attestation: {
+      ...customModel,
+      composeManagerAttestation: {
+        intelQuote: 'bb',
+        nonce,
+        actions: [],
+        actionsHash: actionsHash.toString('hex'),
+        eventLog: customModel.eventLog,
+      },
+    },
+  });
+  expect(result.deployment.runtimeMeasurements.snpLaunchMeasurement).toBe(
+    '42'.repeat(48),
+  );
+  expect(result.deployment.composeManager).toBeDefined();
+  await verifyDirectModelAttestation({
+    ...options,
+    attestation: { ...customModel, modelName: 'model' },
+  });
+  expect(amd).toHaveBeenCalledTimes(2);
+  expect(intel).toHaveBeenCalledTimes(1);
+  expect(intel).toHaveBeenCalledWith('bb');
+  expect(get).not.toHaveBeenCalled();
+});
+
+test('AMD callback failures are final and returned claims must bind to the deployment', async () => {
+  const get = jest.spyOn(kds, 'fetchSnpCollateral');
+  const options = { attestation: customModel, clientBinding: { nonce } };
+  const amd = jest.fn(async () => customClaims);
+  const verifiers = { cpu: { amd } };
+  const rejected = new Error('SNP verification rejected');
+  amd.mockRejectedValueOnce(rejected);
+  await expect(
+    verifyModelAttestation({ ...options, verifiers }),
+  ).rejects.toMatchObject({
+    failure: {
+      code: 'quote.verification_failed',
+      details: { reason: 'verifier_error' },
+    },
+    cause: rejected,
+  });
+  amd.mockResolvedValueOnce({ ...customClaims, measurement: Buffer.alloc(47) });
+  await expect(
+    verifyModelAttestation({ ...options, verifiers }),
+  ).rejects.toMatchObject({
+    failure: { code: 'quote.invalid_result', details: { path: 'measurement' } },
+  });
+  amd.mockResolvedValueOnce({ ...customClaims, reportData: Buffer.alloc(64) });
+  await expect(
+    verifyModelAttestation({ ...options, verifiers }),
+  ).rejects.toMatchObject({
+    failure: { code: 'binding.report_data_mismatch' },
+  });
+  await expect(
+    verifyModelAttestation({
+      ...options,
+      verifiers,
+      attestation: { ...customModel, appCompose: '{ }' },
+    }),
+  ).rejects.toMatchObject({
+    cause: { message: 'compose does not match SNP HOST_DATA' },
+  });
+  await expect(
+    verifyModelAttestation({
+      ...options,
+      verifiers,
+      collateral: {
+        cpu: { kind: 'amd', collateral: { crl: Buffer.from([1]) } },
+      },
+    }),
+  ).rejects.toMatchObject({
+    failure: { code: 'input.invalid' },
+  });
+  expect(amd).toHaveBeenCalledTimes(4);
+  expect(get).not.toHaveBeenCalled();
 });

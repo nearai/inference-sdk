@@ -701,18 +701,22 @@ describe('systemone decisions', () => {
       e2ee: false,
       gatewayVerification: {
         verifiers: {
-          tdxQuote: async (quote) => {
-            gatewayStarted();
-            await gatewayPending;
-            return fixture.gateway.tdxQuoteVerifier(quote);
+          cpu: {
+            intel: async (quote) => {
+              gatewayStarted();
+              await gatewayPending;
+              return fixture.gateway.tdxQuoteVerifier(quote);
+            },
           },
         },
       },
       modelVerification: {
         verifiers: {
-          tdxQuote: async (quote) => {
-            const verified = await fixture.gateway.tdxQuoteVerifier(quote);
-            return verified;
+          cpu: {
+            intel: async (quote) => {
+              const verified = await fixture.gateway.tdxQuoteVerifier(quote);
+              return verified;
+            },
           },
         },
       },
@@ -942,8 +946,10 @@ describe('systemone decisions', () => {
       e2ee: false,
       gatewayVerification: {
         verifiers: {
-          tdxQuote: () => {
-            throw new Error('invalid quote');
+          cpu: {
+            intel: () => {
+              throw new Error('invalid quote');
+            },
           },
         },
       },
@@ -1192,10 +1198,10 @@ describe('ECDSA System One', () => {
         signingAlgo: 'ecdsa',
         e2ee: false,
         gatewayVerification: {
-          verifiers: { tdxQuote: gateway.tdxQuoteVerifier },
+          verifiers: { cpu: { intel: gateway.tdxQuoteVerifier } },
         },
         modelVerification: {
-          verifiers: { tdxQuote: gateway.tdxQuoteVerifier },
+          verifiers: { cpu: { intel: gateway.tdxQuoteVerifier } },
         },
       });
       const result = await client.systemOne({

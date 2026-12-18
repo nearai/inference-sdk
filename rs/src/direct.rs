@@ -236,20 +236,13 @@ pub async fn verify_direct_model_attestations(
         signing_algo: None,
         nonce: fetched.client_binding.nonce.clone(),
     };
-    let attestations =
-        futures_util::future::try_join_all(fetched.attestations.iter().map(|report| {
-            verify_direct_model_attestation(
-                report,
-                &binding,
-                policy,
-                ModelAttestationVerifiers {
-                    tdx_quote: verifiers.tdx_quote,
-                    deployment: verifiers.deployment,
-                    gpu_evidence: verifiers.gpu_evidence,
-                },
-            )
-        }))
-        .await?;
+    let attestations = futures_util::future::try_join_all(
+        fetched
+            .attestations
+            .iter()
+            .map(|report| verify_direct_model_attestation(report, &binding, policy, verifiers)),
+    )
+    .await?;
     let serving = attestations[index].clone();
     let tls_binding = if let Some(pin) = &serving.spki_fingerprint {
         let peer = fetched
@@ -490,16 +483,9 @@ pub(crate) async fn create_session(
     } else {
         None
     };
-    let verified = verify_direct_model_attestations(
-        &fetched,
-        o.policy.as_ref(),
-        ModelAttestationVerifiers {
-            tdx_quote: o.tdx_quote.as_deref(),
-            gpu_evidence: o.gpu_evidence.as_deref(),
-            deployment,
-        },
-    )
-    .await?;
+    let verified =
+        verify_direct_model_attestations(&fetched, o.policy.as_ref(), o.verifiers(deployment))
+            .await?;
     let serving = &verified.serving_attestation.attestation.evidence.signer;
     let selected_index = verified
         .attestations
