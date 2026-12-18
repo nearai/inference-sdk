@@ -13,6 +13,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -91,6 +92,29 @@ func TestPQModelBinding(t *testing.T) {
 		if pin, err := verify(); err != nil || pin != c.Pin {
 			t.Fatalf("pin %s: %v", pin, err)
 		}
+		if !c.TLS {
+			a, claims := customSNPFixture(t)
+			a.KeyMode, a.ModelName, a.Nonce = "ephemeral", c.Model, hex.EncodeToString(nonce)
+			a.Signer = SigningIdentity{SigningAlgo(c.Algorithm), pqDigest(sig)}
+			a.SigningPublicKey = hex.EncodeToString(sig)
+			a.EncryptionPublicKey = hex.EncodeToString(enc)
+			// Match the synthetic envelope to the authenticated report data.
+			a.DstackAttestation = strings.Replace(a.DstackAttestation, hex.EncodeToString(claims.ReportData), c.ReportData, 1)
+			claims.ReportData = report
+			var opts VerificationOptions
+			opts.CPU.AMD = func(context.Context, SNPReportEvidence) (SNPReportVerificationResult, error) { return claims, nil }
+			binding := ClientBinding{Nonce: a.Nonce, ModelName: c.Model, KeyMode: a.KeyMode, SigningAlgo: a.Signer.SigningAlgo}
+
+			verified, err := VerifyModelAttestation(t.Context(), a, binding, opts)
+			if err != nil || verified.ModelKeyID != c.Pin {
+				t.Fatalf("custom AMD verification: %v", err)
+			}
+
+			a.EncryptionPublicKey = hex.EncodeToString(make([]byte, 1216))
+			_, err = VerifyModelAttestation(t.Context(), a, binding, opts)
+			requireCode(t, err, "binding.model_public_key_mismatch")
+		}
+
 		for _, field := range [][]byte{enc, sig, nonce, report} {
 			field[0] ^= 1
 			if _, err := verify(); err == nil {
@@ -237,7 +261,7 @@ func TestPQGatewayReceipt(t *testing.T) {
 		}
 
 		binding := ClientBinding{Nonce: report.Nonce, SPKIFingerprint: c.TLS}
-		opts := VerificationOptions{QuoteVerifier: fixedQuote(q)}
+		opts := VerificationOptions{CPU: CPUVerifiers{Intel: fixedQuote(q)}}
 		verified, err := VerifyGatewayAttestation(t.Context(), a, binding, opts)
 		if err != nil {
 			t.Fatal(err)
@@ -373,8 +397,8 @@ func TestPQSNPModelPolicy(t *testing.T) {
 			}
 			c := pqClient{Algorithm: tc.Algorithm}
 			c.options.ModelVerification = VerificationOptions{
-				Policy:        AttestationPolicy{AcceptedTCBStatuses: []string{}},
-				QuoteVerifier: verifier,
+				Policy: AttestationPolicy{AcceptedTCBStatuses: []string{}},
+				CPU:    CPUVerifiers{Intel: verifier},
 			}
 			signing, err := hex.DecodeString(tc.SigningKey)
 			if err != nil {

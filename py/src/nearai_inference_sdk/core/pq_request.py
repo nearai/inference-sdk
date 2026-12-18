@@ -25,8 +25,6 @@ from pyhpke.kdf import KDF
 from ..schemas import CloudModelAttestationSchema
 from ..types.verification import ModelClientBinding, VerifiedModelAttestation
 from ..utils.errors import (
-    ApiError,
-    VerificationError,
     api_failure,
     verification_failure,
 )
@@ -399,7 +397,12 @@ async def _exchange(
             params=params,
             follow_redirects=False,
         ) as response:
-            response.raise_for_status()
+            if not response.is_success:
+                raise api_failure(
+                    'api.http_status',
+                    {'resource': 'model_attestation', 'status': response.status_code},
+                    retryable=response.status_code in (408, 429, 500, 502, 503, 504),
+                )
             body = await _read_metadata(response)
         entry = _Evidence(
             scope, started, nonce, body, policy=policy, verifiers=verifiers
@@ -611,8 +614,6 @@ async def _exchange(
             else:
                 value = open_frame(_strict_json_loads(pending), 1, 0)
         except (InvalidTag, ValueError, TypeError, KeyError) as exc:
-            if isinstance(exc, (ApiError, VerificationError)):
-                raise
             raise verification_failure(
                 'e2ee.decryption_failed', {'field': 'response'}
             ) from exc

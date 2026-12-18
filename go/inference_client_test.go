@@ -71,7 +71,7 @@ func TestRejectedGatewayDoesNotFetchModelReports(t *testing.T) {
 	fixture.tee = true
 	client, _ := fakeClient(t, fixture, func(options *InferenceOptions) {
 		options.E2EE, options.E2EEVersion, options.SigningAlgo = true, E2EEVersion4, MLDSA65
-		options.GatewayVerification.QuoteVerifier = func(context.Context, string) (QuoteVerificationResult, error) {
+		options.GatewayVerification.CPU.Intel = func(context.Context, string) (QuoteVerificationResult, error) {
 			return QuoteVerificationResult{}, failure("policy.debug_enabled", nil)
 		}
 	})
@@ -676,8 +676,8 @@ func TestRefreshCachedModelAttestation(t *testing.T) {
 		c, err := NewInferenceClient(InferenceOptions{
 			ClientOptions:       ClientOptions{BaseURL: "http://gateway.test/v1", APIKey: "test", HTTPClient: &http.Client{Transport: f}},
 			DisableTLSBinding:   true,
-			GatewayVerification: VerificationOptions{QuoteVerifier: fakeQuote},
-			ModelVerification:   VerificationOptions{QuoteVerifier: fakeQuote},
+			GatewayVerification: VerificationOptions{CPU: CPUVerifiers{Intel: fakeQuote}},
+			ModelVerification:   VerificationOptions{CPU: CPUVerifiers{Intel: fakeQuote}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -793,7 +793,7 @@ func TestDoneWithoutIDIsRejectedBeforeExposingIt(t *testing.T) {
 			client, err := NewInferenceClient(InferenceOptions{
 				ClientOptions:       ClientOptions{APIKey: "test", BaseURL: server.URL + "/v1"},
 				DisableTLSBinding:   true,
-				GatewayVerification: VerificationOptions{QuoteVerifier: fakeQuote},
+				GatewayVerification: VerificationOptions{CPU: CPUVerifiers{Intel: fakeQuote}},
 			})
 			if err != nil {
 				t.Fatal(err)

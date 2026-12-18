@@ -23,6 +23,8 @@ import (
 )
 
 func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
+	const jwksURI = "/keys?route=keys"
+	const nrasURI = "/proxy/nras/v3/attest/gpu?route=gpu%2Fv3"
 	key, e := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if e != nil {
 		t.Fatal(e)
@@ -96,15 +98,15 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 			firstKeys := make(chan struct{})
 			var posts, gets atomic.Int32
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				expectedPath := "/keys"
+				expectedURI := jwksURI
 				if r.Method == "POST" {
 					posts.Add(1)
-					expectedPath = "/proxy/nras/v3/attest/gpu"
+					expectedURI = nrasURI
 				} else {
 					gets.Add(1)
 				}
-				if r.URL.Path != expectedPath {
-					t.Errorf("request path = %s, want %s", r.URL.Path, expectedPath)
+				if r.URL.RequestURI() != expectedURI {
+					t.Errorf("request URI = %s, want %s", r.URL.RequestURI(), expectedURI)
 				}
 				if (variant == "verdict timeout" && r.Method == "POST") || (variant == "jwks timeout" && r.Method == "GET") {
 					w.WriteHeader(http.StatusRequestTimeout)
@@ -150,9 +152,9 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 					handler.ServeHTTP(w, r)
 					return w.Result(), nil
 				})
-				verify := CreateGPUEvidenceVerifier(GPUVerifierOptions{
-					NRASURL:    "https://example.com/proxy/nras/v3/attest/gpu",
-					JWKSURL:    "https://example.com/keys",
+				verify := CreateDefaultNVIDIAGPUVerifier(DefaultNVIDIAGPUVerifierOptions{
+					NRASURL:    "https://example.com" + nrasURI,
+					JWKSURL:    "https://example.com" + jwksURI,
 					HTTPClient: &http.Client{Transport: transport},
 				})
 				for i, count := range []int32{1, 1, 2} {
@@ -170,9 +172,9 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 			}
 			server := httptest.NewServer(handler)
 			defer server.Close()
-			verifier := CreateGPUEvidenceVerifier(GPUVerifierOptions{
-				NRASURL: server.URL + "/proxy/nras/v3/attest/gpu",
-				JWKSURL: server.URL + "/keys",
+			verifier := CreateDefaultNVIDIAGPUVerifier(DefaultNVIDIAGPUVerifierOptions{
+				NRASURL: server.URL + nrasURI,
+				JWKSURL: server.URL + jwksURI,
 			})
 			e = verifier(context.Background(), `{"nonce":"`+n+`"}`)
 			code := "gpu.jwt_verification_failed"
@@ -259,11 +261,17 @@ func TestGPUServiceURLs(t *testing.T) {
 				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
 			})}
-			verifier := CreateGPUEvidenceVerifier(GPUVerifierOptions{
+			verifier := CreateDefaultNVIDIAGPUVerifier(DefaultNVIDIAGPUVerifierOptions{
 				NRASURL:    tc.nrasURL,
 				HTTPClient: client,
 			})
-			err := verifier(context.Background(), `{"nonce":"`+strings.Repeat("11", 32)+`"}`)
+			a, q, _ := attestationFixture(t, Ed25519)
+			payload := `{"nonce":"` + a.Nonce + `"}`
+			a.NvidiaPayload = &payload
+			_, err := VerifyModelAttestation(t.Context(), a, ClientBinding{Nonce: a.Nonce}, VerificationOptions{
+				CPU: CPUVerifiers{Intel: fixedQuote(q)},
+				GPU: GPUVerifiers{NVIDIA: verifier},
+			})
 			var sdkErr *Error
 			if !errors.As(err, &sdkErr) || sdkErr.Code != "gpu.jwt_verification_failed" {
 				t.Fatalf("expected the fetched token to fail verification, got %v", err)

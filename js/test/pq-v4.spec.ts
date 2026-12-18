@@ -6,6 +6,7 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import {
   InferenceClient,
   verifyModelResponse,
+  verifyModelAttestation,
   verifyGatewayAttestation,
   verifyGatewayResponse,
 } from '../src';
@@ -30,6 +31,59 @@ const cases = JSON.parse(
 );
 
 for (const c of cases) {
+  if (!c.tls)
+    test(`model attestation binds both keys with custom AMD verification for ${c.algorithm}`, async () => {
+      const signing = Buffer.alloc(c.signing_size, 0x22);
+      const nonce = '33'.repeat(32);
+      // Match the synthetic envelope's report data to the authenticated claims.
+      const envelope = readFileSync(
+        resolve(__dirname, '../../test-fixtures/custom-snp.scale'),
+      );
+      envelope.set(hexToBytes(c.report_data), envelope.length - 65);
+      const attestation = createModelAttestation({
+        appCompose: '{}',
+        dstackAttestation: envelope.toString('hex'),
+        nonce,
+        modelName: c.model,
+        keyMode: 'ephemeral',
+        signer: {
+          signingAlgo: c.algorithm,
+          signingAddress: bytesToHex(sha512(signing)),
+        },
+        signingPublicKey: signing.toString('hex'),
+        encryptionPublicKey: '11'.repeat(1216),
+      });
+      const amd = jest.fn(async () => ({
+        reportData: hexToBytes(c.report_data),
+        hostData: hexToBytes(
+          '6d00cf01d35d97b0f842f5332daa76e58b4ecb353b85be06935ed204db5d9ad6',
+        ),
+        measurement: Buffer.alloc(48, 0x42),
+      }));
+      const input = {
+        attestation,
+        clientBinding: {
+          nonce,
+          ephemeralModel: c.model,
+          ephemeralSigningAlgo: c.algorithm,
+        },
+        verifiers: { cpu: { amd } },
+      };
+      expect((await verifyModelAttestation(input)).modelKeyId).toBe(c.pin);
+      await expect(
+        verifyModelAttestation({
+          ...input,
+          attestation: {
+            ...attestation,
+            encryptionPublicKey: '00'.repeat(1216),
+          },
+        }),
+      ).rejects.toMatchObject({
+        failure: { code: 'binding.model_public_key_mismatch' },
+      });
+      expect(amd).toHaveBeenCalledTimes(2);
+    });
+
   test(`PQ binding ${c.algorithm} TLS=${c.tls}`, () => {
     const input: PQModelBinding = {
       algorithm: c.algorithm,
@@ -144,10 +198,12 @@ for (const c of JSON.parse(
       attestation: report,
       clientBinding: { nonce: c.nonce, spkiFingerprint: c.tls ?? undefined },
       verifiers: {
-        tdxQuote: async () => ({
-          ...createModelQuote(),
-          reportData: hexToBytes(c.report_data),
-        }),
+        cpu: {
+          intel: async () => ({
+            ...createModelQuote(),
+            reportData: hexToBytes(c.report_data),
+          }),
+        },
       },
     };
     const attestation = await verifyGatewayAttestation(input);
@@ -230,7 +286,7 @@ for (const v of JSON.parse(
           apiKey: '',
           fetch,
           policy: { acceptedTcbStatuses: [] },
-          verifiers: { tdxQuote },
+          verifiers: { cpu: { intel: tdxQuote } },
         },
         '/v1/chat/completions',
         { model: v.model },

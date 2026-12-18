@@ -1,6 +1,7 @@
 package nearai
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"io"
@@ -15,26 +16,33 @@ import (
 	"github.com/nearai/inference-sdk/go/internal/snp_tdx_verifier"
 )
 
-func TestSuppliedSNPCollateralVerifiesBothCertificateSourcesWithoutKDS(t *testing.T) {
+func rejectKDSRequests(t *testing.T) {
+	t.Helper()
 	previous := amdKDS.client.Transport
 	t.Cleanup(func() { amdKDS.client.Transport = previous })
 	amdKDS.client.Transport = gpuTestTransport(func(*http.Request) (*http.Response, error) {
 		t.Error("unexpected KDS request")
 		return nil, context.Canceled
 	})
-	read := func(path string) []byte {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
+}
+
+func readSNPFixture(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return data
+}
+
+func TestSuppliedSNPCollateralVerifiesBothCertificateSourcesWithoutKDS(t *testing.T) {
+	rejectKDSRequests(t)
 	const dir = "../rs/src/dstack/fixtures/"
-	detached := read(dir + "turin.scale")
-	embedded := read("../test-fixtures/turin-with-chain.scale")
-	crl := read(dir + "turin.crl")
-	vcek := read(dir + "turin-vcek.pem")
-	chain := read("../rs/src/snp/turin-ask.der")
+	detached := readSNPFixture(t, dir+"turin.scale")
+	embedded := readSNPFixture(t, "../test-fixtures/turin-with-chain.scale")
+	crl := readSNPFixture(t, dir+"turin.crl")
+	vcek := readSNPFixture(t, dir+"turin-vcek.pem")
+	chain := readSNPFixture(t, "../rs/src/snp/turin-ask.der")
 	const valid = 1797292800
 	const expired = 1799456400
 	for _, tc := range []struct {
@@ -59,7 +67,11 @@ func TestSuppliedSNPCollateralVerifiesBothCertificateSourcesWithoutKDS(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			claims, err := verifySNPReport(t.Context(), raw, proof, &ModelCollateral{CPU: &tc.cpu}, func() time.Time { return time.Unix(tc.now, 0) })
+			var claims SNPReportVerificationResult
+			synctest.Test(t, func(t *testing.T) {
+				time.Sleep(time.Until(time.Unix(tc.now, 0)))
+				claims, err = tc.cpu.localSNPReport(t.Context(), SNPReportEvidence(proof.SNPReport))
+			})
 			if tc.want != "" {
 				requireCode(t, err, tc.want)
 				return
@@ -67,8 +79,10 @@ func TestSuppliedSNPCollateralVerifiesBothCertificateSourcesWithoutKDS(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			if claims["report_data"] != hex.EncodeToString(detached[0x54:0x94]) {
-				t.Fatal("unexpected report data")
+			if !bytes.Equal(claims.ReportData, detached[0x54:0x94]) ||
+				!bytes.Equal(claims.Measurement, detached[0x94:0xc4]) ||
+				!bytes.Equal(claims.HostData, detached[0xc4:0xe4]) {
+				t.Fatal("unexpected authenticated report fields")
 			}
 		})
 	}
@@ -175,13 +189,16 @@ func TestSNPCollateralRefetchesExpiredCRL(t *testing.T) {
 	}
 	const nextUpdate = 1799456400 // turin.crl
 	crl := newDownload(amdKDSAPIURL+"/vcek/v1/Turin/crl", fixture("turin.crl"))
-	attestation := fixture("turin.scale")
+	proof, err := snptdxverifier.Prepare(t.Context(), fixture("turin.scale"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	collateral := snptdxverifier.Collateral[string]{
 		CRL:   crl.value,
 		VCEK:  fixture("turin-vcek.pem"),
 		Chain: fixture("../../snp/turin-ask.der"),
 	}
-	if _, err := snptdxverifier.VerifySNPReport(t.Context(), attestation, collateral, nextUpdate-1); err != nil {
+	if _, err := snptdxverifier.VerifySNPReport(t.Context(), proof.SNPReport, collateral, nextUpdate-1); err != nil {
 		t.Fatal(err)
 	}
 	var kds snpCollateralClient
@@ -189,7 +206,7 @@ func TestSNPCollateralRefetchesExpiredCRL(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("new"))}, nil
 	})
 	kds.cacheVerified(crl)
-	_, err := snptdxverifier.VerifySNPReport(t.Context(), attestation, collateral, nextUpdate)
+	_, err = snptdxverifier.VerifySNPReport(t.Context(), proof.SNPReport, collateral, nextUpdate)
 	if err == nil {
 		t.Fatal("expired CRL accepted")
 	}

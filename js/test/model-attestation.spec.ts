@@ -7,11 +7,11 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { SigningKey, computeAddress } from 'ethers';
 import {
   ApiError,
-  createGpuEvidenceVerifier,
+  createDefaultNvidiaGpuVerifier,
   modelAttestationFromDstack,
   verifyModelAttestation,
 } from '../src';
-import type { MeasuredDeployment, TdxQuoteVerifier } from '../src';
+import type { MeasuredDeployment, IntelCpuVerifier } from '../src';
 import type { VerifiedTdxQuote } from '../src/types/verification';
 import {
   appCompose,
@@ -75,7 +75,7 @@ function createModelQuoteForSigner(signer: string) {
 }
 
 describe('model attestation verification', () => {
-  const tdxQuoteVerifier: TdxQuoteVerifier = async () => createModelQuote();
+  const tdxQuoteVerifier: IntelCpuVerifier = async () => createModelQuote();
 
   afterEach(() => {
     jest.restoreAllMocks();
@@ -86,7 +86,7 @@ describe('model attestation verification', () => {
     const result = await verifyModelAttestation({
       attestation,
       clientBinding: { nonce },
-      verifiers: { tdxQuote: tdxQuoteVerifier },
+      verifiers: { cpu: { intel: tdxQuoteVerifier } },
     });
 
     expect(result).toMatchObject({
@@ -128,7 +128,7 @@ describe('model attestation verification', () => {
       verifyModelAttestation({
         attestation: createModelAttestation({ dstackAttestation: 'ff' }),
         clientBinding: { nonce },
-        verifiers: { tdxQuote: tdxQuoteVerifier },
+        verifiers: { cpu: { intel: tdxQuoteVerifier } },
       }),
     ).rejects.toMatchObject({ failure: { code: 'quote.verification_failed' } });
   });
@@ -140,7 +140,7 @@ describe('model attestation verification', () => {
           nonce: '44'.repeat(32),
         }),
         clientBinding: { nonce },
-        verifiers: { tdxQuote: tdxQuoteVerifier },
+        verifiers: { cpu: { intel: tdxQuoteVerifier } },
       }),
     ).rejects.toMatchObject({
       failure: {
@@ -168,7 +168,7 @@ describe('model attestation verification', () => {
         eventLog: JSON.stringify(eventLog),
       }),
       clientBinding: { nonce },
-      verifiers: { tdxQuote: async () => quote },
+      verifiers: { cpu: { intel: async () => quote } },
     });
 
     expect(result).toMatchObject({
@@ -188,7 +188,9 @@ describe('model attestation verification', () => {
       }),
       clientBinding: { nonce },
       verifiers: {
-        tdxQuote: async () => createModelQuoteForSigner(ed25519SigningAddress),
+        cpu: {
+          intel: async () => createModelQuoteForSigner(ed25519SigningAddress),
+        },
       },
     });
 
@@ -208,7 +210,7 @@ describe('model attestation verification', () => {
       }),
       clientBinding: { nonce },
       verifiers: {
-        tdxQuote: async () => createModelQuoteForSigner(signingAddress),
+        cpu: { intel: async () => createModelQuoteForSigner(signingAddress) },
       },
     });
 
@@ -227,7 +229,7 @@ describe('model attestation verification', () => {
       }),
       clientBinding: { nonce },
       verifiers: {
-        tdxQuote: async () => createModelQuoteForSigner(signingAddress),
+        cpu: { intel: async () => createModelQuoteForSigner(signingAddress) },
       },
     });
 
@@ -251,7 +253,7 @@ describe('model attestation verification', () => {
         }),
         clientBinding: { nonce },
         verifiers: {
-          tdxQuote: async () => createModelQuoteForSigner(signingAddress),
+          cpu: { intel: async () => createModelQuoteForSigner(signingAddress) },
         },
       }),
     ).rejects.toMatchObject({
@@ -264,7 +266,7 @@ describe('model attestation verification', () => {
       verifyModelAttestation({
         attestation: createModelAttestation({ eventLog: '[{}]' }),
         clientBinding: { nonce },
-        verifiers: { tdxQuote: tdxQuoteVerifier },
+        verifiers: { cpu: { intel: tdxQuoteVerifier } },
       }),
     ).rejects.toMatchObject({
       failure: {
@@ -279,7 +281,7 @@ describe('model attestation verification', () => {
       verifyModelAttestation({
         attestation: createModelAttestation({ eventLog: '[' }),
         clientBinding: { nonce },
-        verifiers: { tdxQuote: tdxQuoteVerifier },
+        verifiers: { cpu: { intel: tdxQuoteVerifier } },
       }),
     ).rejects.toMatchObject({
       failure: {
@@ -301,7 +303,7 @@ describe('model attestation verification', () => {
       verifyModelAttestation({
         attestation: createModelAttestation(),
         clientBinding: { nonce },
-        verifiers: { tdxQuote: async () => quote },
+        verifiers: { cpu: { intel: async () => quote } },
       }),
     ).rejects.toMatchObject({
       failure: {
@@ -317,7 +319,7 @@ describe('model attestation verification', () => {
         attestation: createModelAttestation(),
         clientBinding: { nonce },
         verifiers: {
-          tdxQuote: async () => createModelQuote({ debugEnabled: true }),
+          cpu: { intel: async () => createModelQuote({ debugEnabled: true }) },
         },
       }),
     ).rejects.toMatchObject({
@@ -331,12 +333,14 @@ describe('model attestation verification', () => {
         attestation: createModelAttestation(),
         clientBinding: { nonce },
         verifiers: {
-          tdxQuote: async () => {
-            throw new ApiError({
-              code: 'api.transport_failed',
-              details: { resource: 'model_attestation', reason: 'request' },
-              retryable: true,
-            });
+          cpu: {
+            intel: async () => {
+              throw new ApiError({
+                code: 'api.transport_failed',
+                details: { resource: 'model_attestation', reason: 'request' },
+                retryable: true,
+              });
+            },
           },
         },
       }),
@@ -368,7 +372,9 @@ describe('model attestation verification', () => {
       attestation: createModelAttestation(),
       clientBinding: { nonce },
       verifiers: {
-        tdxQuote: async () => createModelQuote({ tcbStatus: 'OutOfDate' }),
+        cpu: {
+          intel: async () => createModelQuote({ tcbStatus: 'OutOfDate' }),
+        },
       },
     });
 
@@ -380,7 +386,9 @@ describe('model attestation verification', () => {
         clientBinding: { nonce },
         policy: { acceptedTcbStatuses: ['UpToDate'] },
         verifiers: {
-          tdxQuote: async () => createModelQuote({ tcbStatus: 'OutOfDate' }),
+          cpu: {
+            intel: async () => createModelQuote({ tcbStatus: 'OutOfDate' }),
+          },
         },
       }),
     ).rejects.toMatchObject({
@@ -397,8 +405,10 @@ describe('model attestation verification', () => {
         attestation: createModelAttestation(),
         clientBinding: { nonce },
         verifiers: {
-          tdxQuote: async () =>
-            createModelQuote({ reportData: Buffer.alloc(63) }),
+          cpu: {
+            intel: async () =>
+              createModelQuote({ reportData: Buffer.alloc(63) }),
+          },
         },
       }),
     ).rejects.toMatchObject({
@@ -429,7 +439,7 @@ describe('model attestation verification', () => {
           ],
         }),
         clientBinding: { nonce },
-        verifiers: { tdxQuote: tdxQuoteVerifier },
+        verifiers: { cpu: { intel: tdxQuoteVerifier } },
       }),
     ).rejects.toMatchObject({
       failure: {
@@ -446,7 +456,7 @@ describe('model attestation verification', () => {
           appCompose: '{"changed":true}',
         }),
         clientBinding: { nonce },
-        verifiers: { tdxQuote: tdxQuoteVerifier },
+        verifiers: { cpu: { intel: tdxQuoteVerifier } },
       }),
     ).rejects.toMatchObject({
       failure: {
@@ -456,14 +466,17 @@ describe('model attestation verification', () => {
   });
 
   test('rejects NVIDIA evidence with a different nonce', async () => {
-    const gpuEvidence = jest.fn(createGpuEvidenceVerifier());
+    const gpuEvidence = jest.fn(createDefaultNvidiaGpuVerifier());
     await expect(
       verifyModelAttestation({
         attestation: createModelAttestation({
           nvidiaPayload: JSON.stringify({ nonce: '55'.repeat(32) }),
         }),
         clientBinding: { nonce },
-        verifiers: { tdxQuote: tdxQuoteVerifier, gpuEvidence },
+        verifiers: {
+          cpu: { intel: tdxQuoteVerifier },
+          gpu: { nvidia: gpuEvidence },
+        },
       }),
     ).rejects.toMatchObject({
       failure: {
@@ -482,7 +495,7 @@ describe('model attestation verification', () => {
       verifyModelAttestation({
         attestation: createModelAttestation({ nvidiaPayload: '{}' }),
         clientBinding: { nonce },
-        verifiers: { tdxQuote: tdxQuoteVerifier },
+        verifiers: { cpu: { intel: tdxQuoteVerifier } },
       }),
     ).rejects.toMatchObject({
       failure: {
@@ -499,7 +512,7 @@ describe('model attestation verification', () => {
         attestation: createModelAttestation(),
         clientBinding: { nonce },
         policy: { gpuEvidence: 'required' },
-        verifiers: { tdxQuote: tdxQuoteVerifier },
+        verifiers: { cpu: { intel: tdxQuoteVerifier } },
       }),
     ).rejects.toMatchObject({
       failure: { code: 'policy.gpu_evidence_required' },
@@ -511,8 +524,8 @@ describe('model attestation verification', () => {
       }),
       clientBinding: { nonce },
       verifiers: {
-        tdxQuote: tdxQuoteVerifier,
-        gpuEvidence: async () => undefined,
+        cpu: { intel: tdxQuoteVerifier },
+        gpu: { nvidia: async () => undefined },
       },
     });
     expect(result.gpuEvidence).toBe('verified');
@@ -532,7 +545,11 @@ describe('model attestation verification', () => {
           nvidiaPayload: JSON.stringify({ nonce }),
         }),
         clientBinding: { nonce },
-        verifiers: { tdxQuote, deployment, gpuEvidence },
+        verifiers: {
+          cpu: { intel: tdxQuote },
+          deployment,
+          gpu: { nvidia: gpuEvidence },
+        },
       });
 
       expect(tdxQuote).toHaveBeenCalledTimes(1);
@@ -570,9 +587,11 @@ describe('model attestation verification', () => {
         }),
         clientBinding: { nonce },
         verifiers: {
-          tdxQuote: tdxQuoteVerifier,
-          gpuEvidence: async () => {
-            throw new Error('GPU evidence was rejected');
+          cpu: { intel: tdxQuoteVerifier },
+          gpu: {
+            nvidia: async () => {
+              throw new Error('GPU evidence was rejected');
+            },
           },
         },
       }),
@@ -601,10 +620,12 @@ describe('model attestation verification', () => {
       }),
       clientBinding: { nonce },
       verifiers: {
-        tdxQuote: tdxQuoteVerifier,
-        gpuEvidence: createGpuEvidenceVerifier({
-          jwksUrl: '/concurrent/.well-known/jwks.json',
-        }),
+        cpu: { intel: tdxQuoteVerifier },
+        gpu: {
+          nvidia: createDefaultNvidiaGpuVerifier({
+            jwksUrl: '/concurrent/.well-known/jwks.json',
+          }),
+        },
       },
     });
 
@@ -631,17 +652,24 @@ describe('model attestation verification', () => {
       nrasUrl: '/api/attestation/nvidia',
       jwksUrl: '/api/keys/.well-known/jwks.json',
     },
+    {
+      nrasUrl: '/api/attestation/nvidia?route=gpu%2Fv3',
+      jwksUrl: '/api/keys/.well-known/jwks.json?route=keys',
+    },
   ])(
     'verifies NVIDIA evidence at $nrasUrl with independent JWKS',
     async (params) => {
       mockNrasOverallResult(true);
       const nvidiaPayload = JSON.stringify({ nonce });
-      const gpuEvidence = createGpuEvidenceVerifier(params);
+      const gpuEvidence = createDefaultNvidiaGpuVerifier(params);
 
       const result = await verifyModelAttestation({
         attestation: createModelAttestation({ nvidiaPayload }),
         clientBinding: { nonce },
-        verifiers: { tdxQuote: tdxQuoteVerifier, gpuEvidence },
+        verifiers: {
+          cpu: { intel: tdxQuoteVerifier },
+          gpu: { nvidia: gpuEvidence },
+        },
       });
 
       expect(result.gpuEvidence).toBe('verified');
@@ -659,9 +687,34 @@ describe('model attestation verification', () => {
     },
   );
 
+  test.each(['nrasUrl', 'jwksUrl'])(
+    'rejects a fragment in %s before either NVIDIA request',
+    async (field) => {
+      const fetch = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 400 }));
+      for (const suffix of ['#section', '#', '?route=one#section']) {
+        const verify = createDefaultNvidiaGpuVerifier({
+          [field]: `https://proxy.example/nvidia${suffix}`,
+        });
+        await expect(verify(JSON.stringify({ nonce }))).rejects.toMatchObject({
+          failure: {
+            code: 'input.invalid',
+            details: {
+              field,
+              reason: 'invalid_url',
+              expected: 'a URL without a fragment',
+            },
+          },
+        });
+      }
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
   test('rejects a malformed payload nonce before contacting NRAS', async () => {
     const fetch = jest.spyOn(globalThis, 'fetch');
-    const verify = createGpuEvidenceVerifier();
+    const verify = createDefaultNvidiaGpuVerifier();
 
     // A helper can be used independently, outside verifyModelAttestation.
     const payload = JSON.stringify({ nonce: 'not-a-nonce' });
@@ -680,7 +733,7 @@ describe('model attestation verification', () => {
           nvidiaPayload: JSON.stringify({ nonce }),
         }),
         clientBinding: { nonce },
-        verifiers: { tdxQuote: tdxQuoteVerifier },
+        verifiers: { cpu: { intel: tdxQuoteVerifier } },
       }),
     ).rejects.toMatchObject({
       failure: {
@@ -699,7 +752,7 @@ describe('model attestation verification', () => {
           nvidiaPayload: JSON.stringify({ nonce }),
         }),
         clientBinding: { nonce },
-        verifiers: { tdxQuote: tdxQuoteVerifier },
+        verifiers: { cpu: { intel: tdxQuoteVerifier } },
       }),
     ).rejects.toMatchObject({
       failure: {
@@ -718,7 +771,7 @@ describe('model attestation verification', () => {
           nvidiaPayload: JSON.stringify({ nonce }),
         }),
         clientBinding: { nonce },
-        verifiers: { tdxQuote: tdxQuoteVerifier },
+        verifiers: { cpu: { intel: tdxQuoteVerifier } },
       }),
     ).rejects.toMatchObject({
       failure: {
@@ -737,7 +790,7 @@ describe('model attestation verification', () => {
           nvidiaPayload: JSON.stringify({ nonce }),
         }),
         clientBinding: { nonce },
-        verifiers: { tdxQuote: tdxQuoteVerifier },
+        verifiers: { cpu: { intel: tdxQuoteVerifier } },
       }),
     ).rejects.toMatchObject({
       failure: {
@@ -759,7 +812,7 @@ describe('model attestation verification', () => {
     ['wrong signed nonce', { eat_nonce: '44'.repeat(32) }, 'nonce_mismatch'],
   ])('rejects an NRAS token with %s', async (_, overrides, reason) => {
     mockNrasJwtPayload(nrasClaims(overrides));
-    const gpuEvidence = createGpuEvidenceVerifier({
+    const gpuEvidence = createDefaultNvidiaGpuVerifier({
       nrasUrl: '/api/attestation/nvidia',
     });
     await expect(
@@ -768,7 +821,10 @@ describe('model attestation verification', () => {
           nvidiaPayload: JSON.stringify({ nonce }),
         }),
         clientBinding: { nonce },
-        verifiers: { tdxQuote: tdxQuoteVerifier, gpuEvidence },
+        verifiers: {
+          cpu: { intel: tdxQuoteVerifier },
+          gpu: { nvidia: gpuEvidence },
+        },
       }),
     ).rejects.toMatchObject({
       failure: { code: 'gpu.jwt_verification_failed', details: { reason } },
@@ -779,7 +835,7 @@ describe('model attestation verification', () => {
     const clock = jest.spyOn(performance, 'now').mockReturnValue(0);
     const nrasUrl = '/expiry/gpu';
     const jwksUrl = '/expiry/jwks.json';
-    const verify = createGpuEvidenceVerifier({ nrasUrl, jwksUrl });
+    const verify = createDefaultNvidiaGpuVerifier({ nrasUrl, jwksUrl });
     const payload = JSON.stringify({ nonce });
     mockNrasOverallResult(true);
     await verify(payload);
@@ -805,7 +861,7 @@ describe('model attestation verification', () => {
     async ({ warm, rotate }) => {
       const jwksUrl = `/rotation/${warm}/${rotate}/jwks.json`;
       const firstKeys = createDeferred<void>();
-      const gpuEvidence = createGpuEvidenceVerifier({ jwksUrl });
+      const gpuEvidence = createDefaultNvidiaGpuVerifier({ jwksUrl });
       let gets = 0;
       let posts = 0;
       jest.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
@@ -852,7 +908,7 @@ describe('model attestation verification', () => {
       'base64url',
     );
     mockNrasResponse([['JWT', `${header}.${modifiedPayload}.${signature}`]]);
-    const gpuEvidence = createGpuEvidenceVerifier({
+    const gpuEvidence = createDefaultNvidiaGpuVerifier({
       nrasUrl: '/api/attestation/nvidia',
     });
     await expect(
@@ -861,7 +917,10 @@ describe('model attestation verification', () => {
           nvidiaPayload: JSON.stringify({ nonce }),
         }),
         clientBinding: { nonce },
-        verifiers: { tdxQuote: tdxQuoteVerifier, gpuEvidence },
+        verifiers: {
+          cpu: { intel: tdxQuoteVerifier },
+          gpu: { nvidia: gpuEvidence },
+        },
       }),
     ).rejects.toMatchObject({
       failure: {
@@ -884,7 +943,7 @@ describe('model attestation verification', () => {
             nvidiaPayload: JSON.stringify({ nonce }),
           }),
           clientBinding: { nonce },
-          verifiers: { tdxQuote: tdxQuoteVerifier },
+          verifiers: { cpu: { intel: tdxQuoteVerifier } },
         }),
       ).rejects.toMatchObject({
         failure: { code: 'gpu.jwt_verification_failed', details: { reason } },
@@ -899,7 +958,7 @@ describe('model attestation verification', () => {
           reportedQuoteData: 'ff'.repeat(64),
         }),
         clientBinding: { nonce },
-        verifiers: { tdxQuote: tdxQuoteVerifier },
+        verifiers: { cpu: { intel: tdxQuoteVerifier } },
       }),
     ).rejects.toMatchObject({
       failure: {
@@ -926,7 +985,10 @@ describe('model attestation verification', () => {
         eventLog: [osImageEvent, composeEvent],
       }),
       clientBinding: { nonce },
-      verifiers: { tdxQuote: async () => quote, deployment: verifyDeployment },
+      verifiers: {
+        cpu: { intel: async () => quote },
+        deployment: verifyDeployment,
+      },
     });
 
     expect(verifiedDeployments).toEqual([
@@ -947,7 +1009,7 @@ describe('model attestation verification', () => {
         attestation: createModelAttestation(),
         clientBinding: { nonce },
         verifiers: {
-          tdxQuote: tdxQuoteVerifier,
+          cpu: { intel: tdxQuoteVerifier },
           deployment: async () => {
             throw new Error('verifier implementation detail');
           },
@@ -1077,9 +1139,9 @@ function mockNrasResponse(body: unknown): void {
   jest
     .spyOn(globalThis, 'fetch')
     .mockImplementation(
-      async (url) =>
+      async (_, init) =>
         new Response(
-          JSON.stringify(String(url).endsWith('/jwks.json') ? NRAS_JWKS : body),
+          JSON.stringify(init?.method === 'POST' ? body : NRAS_JWKS),
           { status: 200 },
         ),
     );

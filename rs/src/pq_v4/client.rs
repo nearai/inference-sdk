@@ -461,10 +461,9 @@ impl Receipt {
                     )
                     .is_err()
             {
-                return Err(crate::errors::protocol(
-                    "e2ee.invalid_receipt",
-                    "model receipt did not match the transcript",
-                )
+                return Err(VerificationError::SignatureInvalid {
+                    signing_algo: self.model.evidence.signer.signing_algo,
+                }
                 .into());
             }
 
@@ -540,11 +539,7 @@ pub(crate) async fn authenticate(
         model_name: Some(model.into()),
         signing_algo: Some(report.evidence.signer.signing_algo),
     };
-    let verifiers = crate::ModelAttestationVerifiers {
-        tdx_quote: o.tdx_quote.as_deref(),
-        gpu_evidence: o.gpu_evidence.as_deref(),
-        deployment: Some(&policy),
-    };
+    let verifiers = o.verifiers(Some(&policy)).resolved();
 
     let (verified, keys) = crate::model::verify_model(
         &report,

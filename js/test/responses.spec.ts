@@ -148,10 +148,10 @@ describe('Responses API', () => {
             ohttp: false,
             signingAlgo: 'ecdsa',
             gatewayVerification: {
-              verifiers: { tdxQuote: ecdsa.tdxQuoteVerifier },
+              verifiers: { cpu: { intel: ecdsa.tdxQuoteVerifier } },
             },
             modelVerification: {
-              verifiers: { tdxQuote: ecdsa.tdxQuoteVerifier },
+              verifiers: { cpu: { intel: ecdsa.tdxQuoteVerifier } },
             },
           }
         : { ohttp, signingAlgo: 'ed25519' }),

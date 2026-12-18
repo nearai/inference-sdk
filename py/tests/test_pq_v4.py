@@ -9,9 +9,12 @@ import pytest
 from nearai_inference_sdk import (
     ApiError,
     CompletionSignature,
+    CpuVerifiers,
     GatewayClientBinding,
     InferenceClient,
+    ModelVerificationOptions,
     SigningIdentity,
+    SnpReportVerificationResult,
     VerificationError,
     verify_gateway_attestation,
     verify_gateway_response,
@@ -146,8 +149,10 @@ async def test_gateway_receipt(case):
     )
     binding = GatewayClientBinding(nonce=case['nonce'], spki_fingerprint=case['tls'])
     verifiers = AttestationVerifiers(
-        tdx_quote=lambda _: create_model_quote(
-            report_data=bytes.fromhex(case['report_data'])
+        cpu=CpuVerifiers(
+            intel=lambda _: create_model_quote(
+                report_data=bytes.fromhex(case['report_data'])
+            )
         )
     )
     verified = await verify_gateway_attestation(report, binding, verifiers=verifiers)
@@ -344,7 +349,7 @@ async def test_builtin_quote_policy_and_gateway_binding():
     data = bytes.fromhex(case['report_data'])
     calls = []
     verifiers = ModelAttestationVerifiers(
-        tdx_quote=lambda _: create_model_quote(report_data=data),
+        cpu=CpuVerifiers(intel=lambda _: create_model_quote(report_data=data)),
         deployment=lambda deployment: calls.append(deployment.app_compose),
     )
     from nearai_inference_sdk.core.cloud_api import _decode_gateway_attestation_report
@@ -377,7 +382,9 @@ async def test_builtin_quote_policy_and_gateway_binding():
     assert calls == [APP_COMPOSE, APP_COMPOSE]
 
     debug = ModelAttestationVerifiers(
-        tdx_quote=lambda _: create_model_quote(report_data=data, debug_enabled=True)
+        cpu=CpuVerifiers(
+            intel=lambda _: create_model_quote(report_data=data, debug_enabled=True)
+        )
     )
     with pytest.raises(VerificationError):
         await verify_gateway_attestation(**params, verifiers=debug)
@@ -497,23 +504,24 @@ async def test_metadata_limit_stops_chunked_response():
 )
 @pytest.mark.parametrize('snp', [False, True])
 async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp):
-    from nearai_inference_sdk.core import attestation_model
-    from nearai_inference_sdk.types.verification import RuntimeMeasurements
+    from nearai_inference_sdk import ModelAttestationVerifiers
 
     from .support.gateway import Gateway
 
     gateway = Gateway()
     handle = gateway.handle
-    envelope = CASES.with_name('turin-with-chain.scale').read_bytes().hex()
-    authenticated = {}
+    envelope = bytearray(CASES.with_name('custom-snp.scale').read_bytes())
+    authenticated = []
 
-    async def hardware(evidence, _policy, _verifier, *, cpu=None):
-        assert evidence.dstack_attestation == envelope
-        assert not evidence.intel_quote
-        return authenticated[evidence.nonce], 'UpToDate', (), RuntimeMeasurements()
-
-    if snp:
-        monkeypatch.setattr(attestation_model, 'verify_model_hardware', hardware)
+    async def amd(evidence):
+        assert evidence.report == bytes([1, 2, 3])
+        return SnpReportVerificationResult(
+            report_data=authenticated.pop(),
+            host_data=bytes.fromhex(
+                '6d00cf01d35d97b0f842f5332daa76e58b4ecb353b85be06935ed204db5d9ad6'
+            ),
+            measurement=bytes([0x42]) * 48,
+        )
 
     challenges = []
     algorithm = case['algorithm']
@@ -541,8 +549,11 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp)
         if snp:
             report.pop('intel_quote')
             report.pop('event_log')
-            report['dstack_attestation'] = envelope
-            authenticated[nonce] = data
+            # Match the synthetic envelope to the authenticated report data.
+            envelope[-65:-1] = data
+            report['dstack_attestation'] = envelope.hex()
+            report['info']['tcb_info']['app_compose'] = '{}'
+            authenticated.append(data)
         else:
             quote_id = report['intel_quote']
             gateway.quotes[quote_id] = replace(
@@ -561,14 +572,19 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp)
 
     monkeypatch.setattr(gateway, 'handle', respond)
     gateway.install(monkeypatch)
-    async with gateway.build_client(signing_algo=algorithm) as client:
+    cpu = CpuVerifiers(intel=gateway.quotes.__getitem__, amd=amd)
+    options = ModelVerificationOptions(verifiers=ModelAttestationVerifiers(cpu=cpu))
+    async with gateway.build_client(
+        signing_algo=algorithm, model_verification=options
+    ) as client:
         for refresh in (False, False, True):
             evidence = await client.verify(model, force_refresh=refresh)
             assert evidence.models[0].signer.signing_algo == algorithm
             if snp:
-                assert evidence.models[0].report.dstack_attestation == envelope
+                assert evidence.models[0].report.dstack_attestation == envelope.hex()
 
     assert len(set(challenges)) == len(challenges) == 2
+    assert not authenticated
 
 
 @pytest.mark.parametrize(
@@ -668,7 +684,7 @@ async def test_pq_snp_model_policy(case):
         'dstack_attestation': envelope,
     }
     policy = ModelAttestationPolicy(accepted_tcb_statuses=())
-    verifiers = ModelAttestationVerifiers(tdx_quote=unexpected_tdx)
+    verifiers = ModelAttestationVerifiers(cpu=CpuVerifiers(intel=unexpected_tdx))
 
     # Reject at the SNP policy check before fetching collateral.
     with pytest.raises(VerificationError) as exc:

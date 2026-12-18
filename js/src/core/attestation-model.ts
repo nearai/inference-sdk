@@ -1,8 +1,6 @@
 import type {
-  TdxQuoteVerifier,
+  IntelCpuVerifier,
   GpuEvidenceStatus,
-  RuntimeMeasurements,
-  GpuEvidenceVerifier,
   VerifiedModelAttestation,
   VerifyModelAttestationParams,
 } from '../types/verification';
@@ -13,14 +11,19 @@ import { Buffer } from 'buffer';
 import { computeAddress } from 'ethers';
 import { decodeNvidiaPayloadNonce } from '../boundaries/nvidia';
 import type { SigningAlgo } from '../types/attestation-common';
-import { localQuoteVerifier } from '../utils/intel';
+import { getIntelCpuVerifier, localQuoteVerifier } from '../utils/intel';
+import { localAmdCpuVerifier } from '../utils/amd';
 import { hexToBuffer, sha256, utf8 } from '../utils/common';
 import {
   inputError,
   VerificationError,
   wrapVerificationError,
 } from '../utils/errors';
-import { createGpuEvidenceVerifier, localGpuVerifier } from '../utils/nvidia';
+import {
+  createDefaultNvidiaGpuVerifier,
+  getNvidiaGpuVerifier,
+  localGpuVerifier,
+} from '../utils/nvidia';
 import {
   verifyQuoteReportDataNonce,
   verifyReportDataBinding,
@@ -49,10 +52,14 @@ export async function verifyModelEvidence(
   fingerprint?: string,
 ): Promise<VerifiedModelAttestation> {
   const { collateral, verifiers } = params;
-  let managerVerifier: TdxQuoteVerifier | null | undefined =
-    verifiers?.tdxQuote;
+  let managerVerifier: IntelCpuVerifier | null | undefined;
   if (collateral !== undefined) {
-    if (!collateral?.cpu || verifiers?.tdxQuote || verifiers?.gpuEvidence) {
+    if (
+      !collateral?.cpu ||
+      getIntelCpuVerifier(verifiers) ||
+      verifiers?.cpu?.amd ||
+      getNvidiaGpuVerifier(verifiers)
+    ) {
       throw inputError({ field: 'collateral', reason: 'invalid_collateral' });
     }
     if (
@@ -74,8 +81,11 @@ export async function verifyModelEvidence(
       collateral,
       verifiers: {
         deployment: verifiers?.deployment?.bind(verifiers),
-        tdxQuote: localQuoteVerifier(collateral.cpu),
-        gpuEvidence: localGpuVerifier(collateral.gpu),
+        cpu: {
+          intel: localQuoteVerifier(collateral.cpu),
+          amd: localAmdCpuVerifier(collateral.cpu),
+        },
+        gpu: { nvidia: localGpuVerifier(collateral.gpu) },
       },
     };
   }
@@ -99,12 +109,11 @@ export async function verifyModelCpuAttestation(
   {
     attestation,
     clientBinding,
-    collateral,
     policy,
     verifiers,
   }: VerifyModelAttestationParams,
   fingerprint?: string,
-  managerVerifier: TdxQuoteVerifier | null | undefined = verifiers?.tdxQuote,
+  managerVerifier?: IntelCpuVerifier | null,
 ): Promise<VerifiedModelDeployment> {
   const { nonce } = clientBinding;
   verifyReportedNonce({ reportedNonce: attestation.nonce, nonce });
@@ -112,12 +121,12 @@ export async function verifyModelCpuAttestation(
     attestation.signer.signingAlgo,
     attestation.signer.signingAddress,
   );
-  const hardware = await verifyModelHardware(
-    attestation,
-    policy,
-    verifiers?.tdxQuote,
-    collateral?.cpu,
-  );
+  const intel = getIntelCpuVerifier(verifiers);
+  const cpu = verifiers?.cpu;
+  const hardware = await verifyModelHardware(attestation, policy, {
+    intel,
+    amd: cpu?.amd?.bind(cpu),
+  });
   verifyReportDataClaim(attestation.reportedQuoteData, hardware.reportData);
   const binding = {
     reportData: hardware.reportData,
@@ -187,14 +196,29 @@ export async function verifyModelCpuAttestation(
         });
     }
   }
-  const { deployment, deploymentProvenance } = await verifyMeasuredModel({
-    attestation,
-    measurements: hardware.measurements,
-    nonce,
-    policy,
-    verifiers,
-    managerVerifier,
-  });
+  const composeManager =
+    attestation.composeManagerAttestation === undefined ||
+    managerVerifier === null
+      ? undefined
+      : await verifyComposeManagerAttestation({
+          attestation: attestation.composeManagerAttestation,
+          appCompose: attestation.appCompose,
+          nonce,
+          policy,
+          tdxQuoteVerifier: managerVerifier ?? intel,
+        });
+  const baseDeployment = {
+    appCompose: attestation.appCompose,
+    runtimeMeasurements: hardware.measurements,
+  };
+  const deployment =
+    composeManager === undefined
+      ? baseDeployment
+      : { ...baseDeployment, composeManager };
+  const deploymentProvenance = await runDeploymentVerifier(
+    deployment,
+    verifiers?.deployment?.bind(verifiers),
+  );
 
   return {
     signer,
@@ -255,18 +279,43 @@ export async function verifyEphemeralModelReportData(
 }
 
 /** GPU verification is independent of the model's CPU quote and deployment. */
-export function verifyModelGpuEvidence({
-  attestation,
+export async function verifyModelGpuEvidence({
+  attestation: { nvidiaPayload: payload },
   clientBinding: { nonce },
   policy,
   verifiers,
 }: VerifyModelAttestationParams): Promise<GpuEvidenceStatus> {
-  return verifyGpuEvidence({
-    payload: attestation.nvidiaPayload,
+  if (payload === undefined) {
+    if (policy?.gpuEvidence === 'required') {
+      throw new VerificationError({
+        code: 'policy.gpu_evidence_required',
+      });
+    }
+    return 'not_provided';
+  }
+
+  // Bind the provider payload to the same nonce before handing it to either
+  // the default NRAS verifier or a caller-supplied GPU verifier.
+  verifyReportedNonce({
+    reportedNonce: decodeNvidiaPayloadNonce(payload),
     nonce,
-    requirement: policy?.gpuEvidence ?? 'if-present',
-    verifier: verifiers?.gpuEvidence ?? createGpuEvidenceVerifier(),
+    source: 'nvidiaPayload',
   });
+
+  const verifier =
+    getNvidiaGpuVerifier(verifiers) ?? createDefaultNvidiaGpuVerifier();
+  try {
+    await verifier(payload);
+  } catch (cause) {
+    throw wrapVerificationError(
+      {
+        code: 'gpu.attestation_rejected',
+        details: { source: 'custom_verifier' },
+      },
+      cause,
+    );
+  }
+  return 'verified';
 }
 
 type VerifySigningPublicKeyParams = {
@@ -333,88 +382,4 @@ function ecdsaPublicKeyMatchesSigner(
   } catch {
     return false;
   }
-}
-
-type VerifyGpuEvidenceParams = {
-  payload?: string;
-  nonce: string;
-  requirement: 'if-present' | 'required';
-  verifier: GpuEvidenceVerifier;
-};
-
-export async function verifyGpuEvidence(
-  input: VerifyGpuEvidenceParams,
-): Promise<GpuEvidenceStatus> {
-  if (input.payload === undefined) {
-    if (input.requirement === 'required') {
-      throw new VerificationError({
-        code: 'policy.gpu_evidence_required',
-      });
-    }
-    return 'not_provided';
-  }
-
-  // Bind the provider payload to the same nonce before handing it to either
-  // the default NRAS verifier or a caller-supplied GPU verifier.
-  verifyReportedNonce({
-    reportedNonce: decodeNvidiaPayloadNonce(input.payload),
-    nonce: input.nonce,
-    source: 'nvidiaPayload',
-  });
-
-  try {
-    await input.verifier(input.payload);
-  } catch (cause) {
-    throw wrapVerificationError(
-      {
-        code: 'gpu.attestation_rejected',
-        details: { source: 'custom_verifier' },
-      },
-      cause,
-    );
-  }
-  return 'verified';
-}
-
-export async function verifyMeasuredModel({
-  attestation,
-  measurements,
-  nonce,
-  policy,
-  verifiers,
-  managerVerifier = verifiers?.tdxQuote,
-}: Pick<VerifyModelAttestationParams, 'policy' | 'verifiers'> & {
-  attestation: Pick<
-    VerifyModelAttestationParams['attestation'],
-    'appCompose' | 'composeManagerAttestation'
-  >;
-  measurements: RuntimeMeasurements;
-  managerVerifier?: TdxQuoteVerifier | null;
-  nonce: string;
-}) {
-  const composeManager =
-    attestation.composeManagerAttestation === undefined ||
-    managerVerifier === null
-      ? undefined
-      : await verifyComposeManagerAttestation({
-          attestation: attestation.composeManagerAttestation,
-          appCompose: attestation.appCompose,
-          nonce,
-          policy,
-          tdxQuoteVerifier: managerVerifier,
-        });
-  const baseDeployment = {
-    appCompose: attestation.appCompose,
-    runtimeMeasurements: measurements,
-  };
-  const deployment =
-    composeManager === undefined
-      ? baseDeployment
-      : { ...baseDeployment, composeManager };
-  const deploymentProvenance = await runDeploymentVerifier(
-    deployment,
-    verifiers?.deployment,
-  );
-
-  return { deployment, deploymentProvenance };
 }

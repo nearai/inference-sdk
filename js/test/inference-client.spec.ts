@@ -879,10 +879,10 @@ describe('inference client', () => {
         apiKey,
         baseUrl,
         gatewayVerification: {
-          verifiers: { tdxQuote: gateway.tdxQuoteVerifier },
+          verifiers: { cpu: { intel: gateway.tdxQuoteVerifier } },
         },
         modelVerification: {
-          verifiers: { tdxQuote: gateway.tdxQuoteVerifier },
+          verifiers: { cpu: { intel: gateway.tdxQuoteVerifier } },
         },
       });
 
@@ -991,7 +991,7 @@ describe('inference client', () => {
     const tdxQuote = jest.fn(gateway.tdxQuoteVerifier);
     const client = new InferenceClient({
       ...inferenceClientOptions(gateway),
-      gatewayVerification: { verifiers: { tdxQuote } },
+      gatewayVerification: { verifiers: { cpu: { intel: tdxQuote } } },
     });
     const original = await client.verify(model);
     tdxQuote.mockImplementationOnce(() => {
@@ -1091,7 +1091,7 @@ describe('inference client', () => {
     const client = new InferenceClient({
       ...inferenceClientOptions(gateway),
       modelVerification: {
-        verifiers: { tdxQuote: gateway.tdxQuoteVerifier, deployment },
+        verifiers: { cpu: { intel: gateway.tdxQuoteVerifier }, deployment },
       },
     });
 
@@ -1127,7 +1127,7 @@ describe('inference client', () => {
     const client = new InferenceClient({
       ...inferenceClientOptions(gateway),
       modelVerification: {
-        verifiers: { tdxQuote: gateway.tdxQuoteVerifier, deployment },
+        verifiers: { cpu: { intel: gateway.tdxQuoteVerifier }, deployment },
       },
       deploymentPolicy,
     });
@@ -1243,7 +1243,7 @@ describe('inference client', () => {
         });
       const client = new InferenceClient({
         ...inferenceClientOptions(gateway),
-        [verificationOptions]: { verifiers: { tdxQuote } },
+        [verificationOptions]: { verifiers: { cpu: { intel: tdxQuote } } },
       });
 
       await expect(client.verify(model)).rejects.toMatchObject({
@@ -1604,10 +1604,12 @@ describe('inference client', () => {
         ...inferenceClientOptions(gateway),
         modelVerification: {
           verifiers: {
-            tdxQuote: async (quote) => {
-              if (failure === 'quote' && quote.endsWith(':replica-2'))
-                throw new Error('second quote rejected');
-              return gateway.tdxQuoteVerifier(quote);
+            cpu: {
+              intel: async (quote) => {
+                if (failure === 'quote' && quote.endsWith(':replica-2'))
+                  throw new Error('second quote rejected');
+                return gateway.tdxQuoteVerifier(quote);
+              },
             },
           },
         },
@@ -1893,9 +1895,11 @@ describe('inference client', () => {
       e2ee: true,
       e2eeVersion: 3,
       gatewayVerification: {
-        verifiers: { tdxQuote: gateway.tdxQuoteVerifier },
+        verifiers: { cpu: { intel: gateway.tdxQuoteVerifier } },
       },
-      modelVerification: { verifiers: { tdxQuote: gateway.tdxQuoteVerifier } },
+      modelVerification: {
+        verifiers: { cpu: { intel: gateway.tdxQuoteVerifier } },
+      },
     });
 
     const completion = await client.chat.completions.create({
@@ -2479,7 +2483,7 @@ describe('inference client', () => {
       const client = new InferenceClient({
         ...inferenceClientOptions(gateway),
         modelVerification: {
-          verifiers: { tdxQuote: gateway.tdxQuoteVerifier, deployment },
+          verifiers: { cpu: { intel: gateway.tdxQuoteVerifier }, deployment },
         },
         deploymentPolicy,
       });
@@ -2510,8 +2514,10 @@ describe('inference client', () => {
       ...inferenceClientOptions(gateway),
       modelVerification: {
         verifiers: {
-          tdxQuote: () => {
-            throw new Error('model quote rejected');
+          cpu: {
+            intel: () => {
+              throw new Error('model quote rejected');
+            },
           },
         },
       },
@@ -2665,7 +2671,12 @@ describe('inference client', () => {
           modelVerification:
             configuration === 'empty'
               ? {}
-              : { verifiers: { tdxQuote, gpuEvidence } },
+              : {
+                  verifiers: {
+                    cpu: { intel: tdxQuote },
+                    gpu: { nvidia: gpuEvidence },
+                  },
+                },
           headers: {
             [aggregatorHeader.name]: aggregatorHeader.value,
             'x-model-pub-key': 'stale-default-key',
@@ -2957,10 +2968,12 @@ describe('inference client', () => {
           apiKey: 'configured-key',
           gatewayVerification: {
             verifiers: {
-              tdxQuote: async (quote) => {
-                await Promise.resolve();
-                if (rejectGateway) throw failure;
-                return gateway.tdxQuoteVerifier(quote);
+              cpu: {
+                intel: async (quote) => {
+                  await Promise.resolve();
+                  if (rejectGateway) throw failure;
+                  return gateway.tdxQuoteVerifier(quote);
+                },
               },
             },
           },
@@ -3096,16 +3109,18 @@ describe('inference client', () => {
           ...inferenceClientOptions(gateway),
           gatewayVerification: {
             verifiers: {
-              tdxQuote: async (quote) => {
-                notifyGatewayStarted();
-                await gatewayVerificationPending;
-                return gateway.tdxQuoteVerifier(quote);
+              cpu: {
+                intel: async (quote) => {
+                  notifyGatewayStarted();
+                  await gatewayVerificationPending;
+                  return gateway.tdxQuoteVerifier(quote);
+                },
               },
             },
           },
           modelVerification: {
             verifiers: {
-              tdxQuote: gateway.tdxQuoteVerifier,
+              cpu: { intel: gateway.tdxQuoteVerifier },
             },
           },
         },
@@ -3187,7 +3202,7 @@ describe('inference client', () => {
         ...inferenceClientOptions(gateway),
         gatewayVerification: {
           includeSpkiFingerprint: false,
-          verifiers: { tdxQuote: gateway.tdxQuoteVerifier },
+          verifiers: { cpu: { intel: gateway.tdxQuoteVerifier } },
         },
       });
 
@@ -3289,10 +3304,10 @@ describe('ECDSA Chat', () => {
         e2ee,
         e2eeVersion: 3,
         gatewayVerification: {
-          verifiers: { tdxQuote: gateway.tdxQuoteVerifier },
+          verifiers: { cpu: { intel: gateway.tdxQuoteVerifier } },
         },
         modelVerification: {
-          verifiers: { tdxQuote: gateway.tdxQuoteVerifier },
+          verifiers: { cpu: { intel: gateway.tdxQuoteVerifier } },
         },
       });
       const preflight = await client.verify(model);

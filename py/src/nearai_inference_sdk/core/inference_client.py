@@ -777,7 +777,8 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             await maybe_await(check_deployment(model, deployment))
 
         wrapped = replace(
-            verifiers or ModelAttestationVerifiers(), deployment=deployment_policy
+            verifiers if verifiers is not None else ModelAttestationVerifiers(),
+            deployment=deployment_policy,
         )
         if cached is None and len(self._model_verifiers) >= 32:
             self._model_verifiers.pop(next(iter(self._model_verifiers)))

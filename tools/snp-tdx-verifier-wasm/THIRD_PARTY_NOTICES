@@ -5,7 +5,7 @@ buffer 0.10.4, block-buffer 0.12.1, cfg-if 1.0.5, cmov 0.5.4, const-oid 0.10.3, 
 0.1.1, crypto-bigint 0.7.11, crypto-common 0.1.7, crypto-common 0.2.2, crypto-primes
 0.7.2, ctutils 0.4.8, der 0.8.3, digest 0.10.7, digest 0.11.3, ecdsa 0.17.1, elliptic-
 curve 0.14.3, ff 0.14.0, flagset 0.4.7, group 0.14.0, hex 0.4.3, hmac 0.13.0, hybrid-
-array 0.4.15, itoa 1.0.19, num-traits 0.2.19, p384 0.14.0, parity-scale-codec 3.7.5,
+array 0.4.15, itoa 1.0.19, num-traits 0.2.19, p384 0.14.0, parity-scale-codec 3.8.0,
 pem-rfc7468 1.0.0, pkcs1 0.8.0, pkcs8 0.11.0, primefield 0.14.0, primeorder 0.14.0,
 rand_core 0.10.1, rfc6979 0.6.0, rsa 0.10.0, sec1 0.8.1, serde 1.0.230, serde_bytes
 0.11.19, serde_core 1.0.230, serde_json 1.0.157, sha2 0.10.9, sha2 0.11.3, signature

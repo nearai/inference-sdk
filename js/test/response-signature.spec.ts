@@ -75,7 +75,7 @@ async function verifiedModelAttestation(
       signer: { signingAlgo, signingAddress },
     }),
     clientBinding: { nonce },
-    verifiers: { tdxQuote: async () => quote },
+    verifiers: { cpu: { intel: async () => quote } },
   });
 }
 
@@ -93,7 +93,7 @@ async function verifiedGatewayAttestation(
       reportedQuoteData: Buffer.from(quote.reportData).toString('hex'),
     },
     clientBinding: { nonce, spkiFingerprint: tlsFingerprint },
-    verifiers: { tdxQuote: async () => quote },
+    verifiers: { cpu: { intel: async () => quote } },
   });
 }
 

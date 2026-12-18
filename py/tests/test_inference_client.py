@@ -17,7 +17,9 @@ from nearai_inference_sdk import (
     ApiError,
     AttestationVerificationResult,
     AttestationVerifiers,
+    CpuVerifiers,
     GatewayVerificationOptions,
+    GpuVerifiers,
     ModelAttestationVerifiers,
     ModelVerificationOptions,
     VerificationError,
@@ -636,6 +638,38 @@ async def test_verify_rejects_an_empty_model_without_fetching_evidence(monkeypat
     assert gateway.gateway_requests == 0
 
 
+async def test_preflight_preserves_hardware_verifiers_with_deployment_policy(
+    monkeypatch,
+):
+    class FalsyVerifiers(ModelAttestationVerifiers):
+        def __bool__(self):
+            return False
+
+    gateway = Gateway()
+    gateway.install(monkeypatch)
+    attestation = gateway.attestation
+    checked = []
+    deployments = []
+
+    def report(nonce):
+        return {**attestation(nonce), 'nvidia_payload': json.dumps({'nonce': nonce})}
+
+    monkeypatch.setattr(gateway, 'attestation', report)
+    async with gateway.client(
+        model_verification=ModelVerificationOptions(
+            verifiers=FalsyVerifiers(
+                cpu=CpuVerifiers(intel=gateway.quotes.__getitem__),
+                gpu=GpuVerifiers(nvidia=checked.append),
+            )
+        ),
+        deployment_policy=lambda _, deployment: deployments.append(deployment),
+    ) as client:
+        result = await client.verify(MODEL)
+    assert checked == [result.models[0].report.nvidia_payload]
+    assert result.models[0].gpu_evidence == 'verified'
+    assert deployments == [result.models[0].deployment]
+
+
 async def test_preflight_awaits_gateway_then_model_verifier_then_policy(monkeypatch):
     gateway = Gateway()
     gateway.install(monkeypatch)
@@ -661,11 +695,11 @@ async def test_preflight_awaits_gateway_then_model_verifier_then_policy(monkeypa
 
     async with gateway.client(
         gateway_verification=GatewayVerificationOptions(
-            verifiers=AttestationVerifiers(tdx_quote=verify_gateway_quote)
+            verifiers=AttestationVerifiers(cpu=CpuVerifiers(intel=verify_gateway_quote))
         ),
         model_verification=ModelVerificationOptions(
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=gateway.quotes.__getitem__,
+                cpu=CpuVerifiers(intel=gateway.quotes.__getitem__),
                 deployment=verify_model_deployment,
             )
         ),
@@ -749,7 +783,9 @@ async def test_unverified_tls_peer_never_allows_chat(monkeypatch, peer_fingerpri
     gateway.install(monkeypatch)
     async with gateway.client(
         gateway_verification=GatewayVerificationOptions(
-            verifiers=AttestationVerifiers(tdx_quote=gateway.quotes.__getitem__)
+            verifiers=AttestationVerifiers(
+                cpu=CpuVerifiers(intel=gateway.quotes.__getitem__)
+            )
         )
     ) as client:
         with pytest.raises(VerificationError) as raised:
@@ -917,7 +953,7 @@ async def test_every_returned_model_report_must_pass_preflight(monkeypatch):
 
     async with gateway.client(
         model_verification=ModelVerificationOptions(
-            verifiers=ModelAttestationVerifiers(tdx_quote=verify_quote)
+            verifiers=ModelAttestationVerifiers(cpu=CpuVerifiers(intel=verify_quote))
         )
     ) as client:
         request = httpx.Request(
@@ -949,7 +985,7 @@ async def test_gateway_verification_precedes_authenticated_requests(
     async with gateway.client(
         gateway_verification=GatewayVerificationOptions(
             include_spki_fingerprint=False,
-            verifiers=AttestationVerifiers(tdx_quote=verify_quote),
+            verifiers=AttestationVerifiers(cpu=CpuVerifiers(intel=verify_quote)),
         )
     ) as client:
         if reject_gateway:
@@ -997,15 +1033,21 @@ async def test_pq_gateway_pin_is_not_a_model_tls_binding(monkeypatch):
         signing_algo='ml-dsa-87',
         gateway_verification=GatewayVerificationOptions(
             include_spki_fingerprint=True,
-            verifiers=AttestationVerifiers(tdx_quote=gateway.quotes.__getitem__),
+            verifiers=AttestationVerifiers(
+                cpu=CpuVerifiers(intel=gateway.quotes.__getitem__)
+            ),
         ),
     ) as client:
-        with pytest.raises(httpx.HTTPStatusError) as rejected:
+        with pytest.raises(ApiError, match='api.http_status') as rejected:
             await client.send(
                 httpx.Request('POST', BASE_URL + 'embeddings', json={'model': MODEL})
             )
 
-    assert rejected.value.response.status_code == 503
+    assert rejected.value.failure.details == {
+        'resource': 'model_attestation',
+        'status': 503,
+    }
+    assert rejected.value.retryable
     assert gateway.pins == [TLS_FINGERPRINT]
     [request] = requests
     assert request.url.path == '/v1/attestation/report'
