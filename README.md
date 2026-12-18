@@ -37,6 +37,10 @@ the exact request and response bytes.
 
 See each language guide for runtime requirements and configuration.
 
+[Post-quantum inference (unreleased)](./docs/post-quantum.md) uses X-Wing
+encryption and verifies an ML-DSA model receipt before returning the result.
+Select the signing algorithm explicitly on each request.
+
 ## How verification works
 
 1. **Check the deployment.** The Gateway client verifies Gateway evidence and
