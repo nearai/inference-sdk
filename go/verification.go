@@ -30,6 +30,13 @@ func verifierOption[T any](values []T, field string) (T, error) {
 	}
 }
 
+func validateVerifierURL(raw, field string) error {
+	if strings.ContainsAny(raw, "?#") {
+		return &Error{Code: "input.invalid", Details: map[string]any{"field": field, "reason": "invalid_url"}}
+	}
+	return nil
+}
+
 func verifyReportDataClaim(claimedReportData string, authenticatedReportData []byte) error {
 	if claimedReportData == "" {
 		return nil

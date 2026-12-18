@@ -12,7 +12,7 @@ from typing_extensions import deprecated
 from ..types.attestation_common import SUPPORTED_TCB_STATUSES, TcbStatus
 from ..types.collateral import CpuCollateral, IntelTdxCollateral
 from ..types.verification import IntelCpuVerifier, TdxQuoteVerificationResult
-from .common import hex_to_bytes
+from .common import hex_to_bytes, validate_verifier_url
 from .consts import INTEL_PCCS_API_URL
 from .errors import VerificationError, verification_failure
 from .intel_collateral import decode_intel_collateral
@@ -46,6 +46,7 @@ def create_default_intel_cpu_verifier(
     """Create the Intel DCAP verifier with a PCCS-compatible collateral URL."""
 
     async def verify_quote(quote: str) -> TdxQuoteVerificationResult:
+        validate_verifier_url(pccs_url, 'pccs_url')
         return await verify_dcap_quote(quote, pccs_url)
 
     return verify_quote

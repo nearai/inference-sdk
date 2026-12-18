@@ -380,8 +380,12 @@ the signing keys expire while waiting for the verdict or lack its key ID, the
 SDK refreshes them once without resubmitting the payload. Caller-supplied
 collateral bypasses these downloads and caches.
 
-To use your own services, configure the callbacks for the vendors you need.
-Omit a callback to use its built-in verifier with the default service URLs.
+Use service URLs without query strings or fragments. For Intel PCCS and AMD
+KDS, include any proxy path prefix in the base URL. The SDK appends the
+collateral paths and derives the VCEK query parameters from the AMD report.
+
+Set `NRASURL` to the full NRAS POST URL. The SDK still fetches signing keys
+from NVIDIA unless you set `JWKSURL` to a trusted key endpoint.
 
 ```go
 verifiers := nearai.VerificationOptions{
@@ -402,12 +406,6 @@ Set `ModelVerification` on either client or pass `verifiers` directly to
 `VerifyModelAttestation` or `VerifyDirectModelAttestation`. The model's
 `CPU.Intel` also verifies Compose Manager quotes. To configure the Gateway's
 own quote verification, set `GatewayVerification.CPU.Intel` separately.
-
-DCAP builds the SGX and TDX collateral paths beneath the PCCS base URL.
-The AMD verifier appends the KDS paths to its base URL, preserving any path prefix.
-`NRASURL` is the complete GPU evidence POST URL. Set `JWKSURL` only for a
-trusted key source. Omitting it keeps NVIDIA's signing-key endpoint even when
-you override `NRASURL`.
 
 ### AMD model reports
 

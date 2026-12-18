@@ -297,7 +297,31 @@ test('refetches only the CRL after it crosses nextUpdate within the cache TTL', 
   });
 });
 
-test('AMD KDS preserves proxy prefixes, query parameters and per-URL cache isolation', async () => {
+test.each(['?route=one', '#section', '?', '#'])(
+  'rejects KDS base suffix %s before fetching collateral',
+  async (suffix) => {
+    const get = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 400 }));
+    const model = createModelAttestation({
+      dstackAttestation: fixture('turin.scale').toString('hex'),
+    });
+    const amd = createDefaultAmdCpuVerifier({
+      kdsUrl: 'https://proxy.example/amd' + suffix,
+    });
+    await expect(
+      verifyModelHardware(model, undefined, { amd }),
+    ).rejects.toMatchObject({
+      failure: {
+        code: 'input.invalid',
+        details: { field: 'kdsUrl', reason: 'invalid_url' },
+      },
+    });
+    expect(get).not.toHaveBeenCalled();
+  },
+);
+
+test('AMD KDS preserves proxy prefixes, VCEK query parameters and per-URL cache isolation', async () => {
   jest.spyOn(Date, 'now').mockReturnValue(1797292800000);
   const get = jest
     .spyOn(globalThis, 'fetch')
@@ -307,7 +331,7 @@ test('AMD KDS preserves proxy prefixes, query parameters and per-URL cache isola
   });
   const paths = await parseModelCpuCollateralParams(model);
   if (paths.kind !== 'amd') throw new Error('expected AMD');
-  const base = 'https://proxy.example/amd';
+  const base = 'https://proxy.example/%3F%23/amd';
   const amd = createDefaultAmdCpuVerifier({ kdsUrl: base + '/' });
   const verify = (verifier: typeof amd) =>
     expect(

@@ -29,6 +29,25 @@ func TestDefaultVerifiersRejectMultipleConfigurations(t *testing.T) {
 	requireCode(t, err, "api.invalid_input")
 }
 
+func TestDefaultVerifiersRejectURLQueriesAndFragments(t *testing.T) {
+	for _, suffix := range []string{"?route=one", "#section", "?", "#"} {
+		target := "https://example.com/proxy/attest" + suffix
+		check := func(field string, err error) {
+			t.Helper()
+			e, ok := err.(*Error)
+			if !ok || e.Code != "input.invalid" || e.Retryable || e.Details["field"] != field || e.Details["reason"] != "invalid_url" {
+				t.Fatalf("%s with %q: got %#v", field, suffix, err)
+			}
+		}
+		_, err := CreateDefaultIntelCPUVerifier(target)(t.Context(), "")
+		check("pccsURL", err)
+		_, err = CreateDefaultAMDCPUVerifier(target)(t.Context(), SNPReportEvidence{})
+		check("kdsURL", err)
+		check("NRASURL", CreateDefaultNVIDIAGPUVerifier(DefaultNVIDIAGPUVerifierOptions{NRASURL: target})(t.Context(), ""))
+		check("JWKSURL", CreateDefaultNVIDIAGPUVerifier(DefaultNVIDIAGPUVerifierOptions{JWKSURL: target})(t.Context(), ""))
+	}
+}
+
 func TestIntelCPUVerifierPreservesSDKError(t *testing.T) {
 	a, _, _ := attestationFixture(t, Ed25519)
 	original := &Error{Code: "quote.collateral_unavailable", Retryable: true}

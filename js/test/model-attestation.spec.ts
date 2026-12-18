@@ -683,6 +683,27 @@ describe('model attestation verification', () => {
     },
   );
 
+  test.each(['nrasUrl', 'jwksUrl'])(
+    'rejects a query or fragment in %s before either NVIDIA request',
+    async (field) => {
+      const fetch = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 400 }));
+      for (const suffix of ['?route=one', '#section', '?', '#']) {
+        const verify = createDefaultNvidiaGpuVerifier({
+          [field]: 'https://proxy.example/nvidia' + suffix,
+        });
+        await expect(verify(JSON.stringify({ nonce }))).rejects.toMatchObject({
+          failure: {
+            code: 'input.invalid',
+            details: { field, reason: 'invalid_url' },
+          },
+        });
+      }
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
   test('rejects a malformed payload nonce before contacting NRAS', async () => {
     const fetch = jest.spyOn(globalThis, 'fetch');
     const verify = createDefaultNvidiaGpuVerifier();

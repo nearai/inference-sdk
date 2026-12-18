@@ -67,6 +67,12 @@ func CreateDefaultNVIDIAGPUVerifier(options ...DefaultNVIDIAGPUVerifierOptions) 
 	clone.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	client = &clone
 	return func(ctx context.Context, payload string) error {
+		if err := validateVerifierURL(o.NRASURL, "NRASURL"); err != nil {
+			return err
+		}
+		if err := validateVerifierURL(o.JWKSURL, "JWKSURL"); err != nil {
+			return err
+		}
 		var input struct {
 			Nonce string `json:"nonce"`
 		}

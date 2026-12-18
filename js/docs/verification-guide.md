@@ -269,7 +269,12 @@ the signing keys expire while waiting for the verdict or lack its key ID, the
 SDK refreshes them once without resubmitting the payload. Caller-supplied
 collateral bypasses these downloads and caches.
 
-To use your own services, pass verifier callbacks with custom URLs:
+Use service URLs without query strings or fragments. For Intel PCCS and AMD
+KDS, include any proxy path prefix in the base URL. The SDK appends the
+collateral paths and derives the VCEK query parameters from the AMD report.
+
+Set `nrasUrl` to the full NRAS POST URL. The SDK still fetches signing keys
+from NVIDIA unless you set `jwksUrl` to a trusted key endpoint.
 
 ```ts
 import {
@@ -303,11 +308,6 @@ To replace verification logic, supply an `IntelCpuVerifier`, `AmdCpuVerifier` or
 `NvidiaGpuVerifier` callback. The deprecated `tdxQuote` and `gpuEvidence`
 callbacks still apply when their corresponding vendor slots are unset.
 The policy and result fields named `gpuEvidence` are unchanged.
-
-DCAP builds collateral paths beneath `pccsUrl`. AMD KDS paths and patch-level
-query parameters are appended to `kdsUrl`, preserving the proxy path prefix.
-`nrasUrl` is the complete GPU evidence POST URL. Set `jwksUrl` separately
-to use a trusted alternative source for NVIDIA signing keys.
 
 ### AMD model reports
 

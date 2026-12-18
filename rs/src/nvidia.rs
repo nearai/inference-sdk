@@ -1,6 +1,6 @@
 use crate::errors::VerificationError;
 use crate::types::NvidiaGpuVerifier;
-use crate::util::{require_hex_length, NONCE_BYTES};
+use crate::util::{require_hex_length, validate_verifier_url, NONCE_BYTES};
 use crate::verified_cache::VerifiedCache;
 use async_trait::async_trait;
 use jsonwebtoken::errors::ErrorKind;
@@ -133,6 +133,8 @@ impl DefaultNvidiaGpuVerifier {
 #[async_trait]
 impl NvidiaGpuVerifier for DefaultNvidiaGpuVerifier {
     async fn verify(&self, nvidia_payload: &str) -> Result<(), VerificationError> {
+        validate_verifier_url(&self.url, "nras_url")?;
+        validate_verifier_url(&self.jwks_url, "jwks_url")?;
         let raw: Value = serde_json::from_str(nvidia_payload).map_err(|_| {
             VerificationError::GpuPayloadInvalid {
                 reason: "invalid_json",

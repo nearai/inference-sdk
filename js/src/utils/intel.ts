@@ -14,7 +14,7 @@ import type {
   IntelCpuVerifier,
   VerifiedTdxQuote,
 } from '../types/verification';
-import { hexToBuffer, sha256 } from './common';
+import { hexToBuffer, sha256, validateVerifierUrl } from './common';
 import { INTEL_PCCS_API_URL } from './consts';
 import { inputError, isVerificationError, VerificationError } from './errors';
 
@@ -74,6 +74,7 @@ async function verifyDcapQuote(
   quote: string,
   pccsUrl: string,
 ): Promise<VerifiedTdxQuote> {
+  validateVerifierUrl(pccsUrl, 'pccsUrl');
   const { bytes: quoteBytes, parsed } = parseQuote(quote);
   let collateral: Download<Collateral>;
   try {

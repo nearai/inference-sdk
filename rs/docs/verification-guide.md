@@ -312,8 +312,13 @@ the signing keys expire while waiting for the verdict or lack its key ID, the
 SDK refreshes them once without resubmitting the payload. Caller-supplied
 collateral bypasses these downloads and caches.
 
-Standalone verification borrows the configured verifiers. This example routes
-Intel, AMD and NVIDIA requests through trusted proxies.
+Use service URLs without query strings or fragments. For Intel PCCS and AMD
+KDS, include any proxy path prefix in the base URL. The SDK appends the
+collateral paths and derives the VCEK query parameters from the AMD report.
+
+Pass the full NRAS POST URL to `DefaultNvidiaGpuVerifier::new`. The SDK still
+fetches signing keys from NVIDIA unless you pass a trusted key endpoint to
+`with_jwks_url`.
 
 ```rust,no_run
 use nearai_inference_sdk::{
@@ -347,16 +352,10 @@ async fn verify_with_proxies(
 }
 ```
 
-DCAP builds the SGX and TDX collateral paths beneath the PCCS base URL.
-The AMD verifier appends the KDS paths and patch-level query parameters to
-the configured base URL, preserving its path prefix.
-`DefaultNvidiaGpuVerifier` accepts the complete GPU evidence POST URL.
-Only use `with_jwks_url` with a trusted signing key source. Omitting it keeps
-the official NVIDIA key source even with a custom NRAS URL.
-
-Inference clients share verifier instances using `Arc`. Both Gateway and
-Direct clients accept `model_verification`. To share a PCCS proxy across
-Gateway and model verification, configure both independently.
+Standalone verification borrows the verifiers. Inference clients share
+instances using `Arc`. Both Gateway and Direct clients accept `model_verification`.
+To share a PCCS proxy across Gateway and model verification, configure both
+independently.
 
 ```rust,no_run
 use nearai_inference_sdk::{

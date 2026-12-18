@@ -7,6 +7,16 @@ type RequireByteLengthParams = {
   label: string;
 };
 
+export function validateVerifierUrl(url: string, field: string): void {
+  if (url.includes('?') || url.includes('#')) {
+    throw inputError({
+      field,
+      reason: 'invalid_url',
+      details: { expected: 'a URL without a query or fragment' },
+    });
+  }
+}
+
 export function hexToBuffer(hex: string, field = 'hex'): Buffer {
   const normalized = trimHexPrefix(hex);
   if (

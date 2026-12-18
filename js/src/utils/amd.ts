@@ -11,6 +11,7 @@ import {
   evictSnpCrl,
   fetchSnpCollateral,
 } from '../core/snp-collateral';
+import { validateVerifierUrl } from './common';
 import { AMD_KDS_API_URL } from './consts';
 import { inputError, VerificationError } from './errors';
 import { evaluate } from './snp-tdx-verifier';
@@ -77,6 +78,7 @@ export function createDefaultAmdCpuVerifier({
 }: CreateDefaultAmdCpuVerifierParams = {}): AmdCpuVerifier {
   const base = kdsUrl.replace(/\/+$/, '');
   return async (evidence) => {
+    validateVerifierUrl(kdsUrl, 'kdsUrl');
     const encoded = encodeEvidence(evidence);
     const { crlPath, vcekPath, chainPath } =
       await parseSnpCollateralParams(encoded);

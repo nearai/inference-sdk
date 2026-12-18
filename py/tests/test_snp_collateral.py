@@ -193,7 +193,7 @@ async def test_kds_factory_preserves_path_and_shares_only_matching_urls(monkeypa
     model = create_model_attestation(dstack_attestation=raw.hex())
     paths = parse_model_cpu_collateral_params(model)
     assert '?' in paths.vcek_path
-    proxy = 'https://proxy.example/amd/kds'
+    proxy = 'https://proxy.example/amd/%3F%23/kds'
     default = create_default_amd_cpu_verifier()
 
     async def check_detached(evidence):

@@ -1,6 +1,7 @@
 use crate::errors::{protocol, VerificationError};
 use crate::retry::{Attempt, RetryDelay};
 use crate::snp::{Collateral, CollateralPaths};
+use crate::util::validate_verifier_url;
 use crate::verified_cache::{Download, VerifiedCache};
 use crate::{AmdCpuVerifier, SnpReportEvidence, SnpReportVerificationResult};
 use bytes::Bytes;
@@ -41,6 +42,7 @@ impl DefaultAmdCpuVerifier {
         evidence: &SnpReportEvidence,
         now: impl FnOnce() -> SystemTime,
     ) -> Result<SnpReportVerificationResult, VerificationError> {
+        validate_verifier_url(&self.kds_url, "kds_url")?;
         let paths = evidence.collateral_paths().map_err(invalid_report)?;
         let (crl, vcek, chain) = fetch(&self.kds_url, paths).await?;
         let collateral = Collateral {
@@ -173,7 +175,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn kds_preserves_proxy_prefix_and_query_and_caches_by_full_url() {
+    async fn kds_preserves_proxy_prefix_and_vcek_query_and_caches_by_full_url() {
         assert_eq!(
             DefaultAmdCpuVerifier::default().kds_url,
             "https://kdsintf.amd.com"
@@ -196,7 +198,7 @@ mod tests {
                 include_bytes!("snp/turin-ask.der").as_slice(),
             ),
         ] {
-            for prefix in ["/proxy/amd", "/other/amd"] {
+            for prefix in ["/proxy/amd", "/other%3F%23/amd"] {
                 let target = format!("{prefix}{path}");
                 Mock::given(method("GET"))
                     .and(move |req: &wiremock::Request| {
@@ -209,7 +211,7 @@ mod tests {
             }
         }
         let now = || UNIX_EPOCH + Duration::from_secs(1_797_292_800);
-        for prefix in ["/proxy/amd/", "/proxy/amd", "/other/amd"] {
+        for prefix in ["/proxy/amd/", "/proxy/amd", "/other%3F%23/amd"] {
             let verifier = DefaultAmdCpuVerifier::new(format!("{}{prefix}", server.uri()));
             let claims = verifier.verify_at(&evidence, now).await.unwrap();
             assert_eq!(claims.report_data, evidence.report[0x50..0x90]);

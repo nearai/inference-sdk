@@ -141,7 +141,7 @@ func TestAMDCPUVerifierKDSBaseURLAndCache(t *testing.T) {
 	}
 	detached := load(dir + "turin.scale")
 	embedded := load("../test-fixtures/turin-with-chain.scale")
-	const base = "https://kds.example/proxy/amd"
+	const base = "https://kds.example/proxy/%3F%23/amd"
 	const prefix = "/vcek/v1/Turin/"
 	chip := hex.EncodeToString(detached.Report[0x1a0:0x1a8])
 	crl := readSNPFixture(t, dir+"turin.crl")

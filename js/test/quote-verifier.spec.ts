@@ -88,6 +88,22 @@ describe('Intel quote verifier configuration', () => {
     expect(quote).toEqual(createModelQuote());
   });
 
+  test.each(['?route=one', '#section', '?', '#'])(
+    'rejects PCCS base suffix %s before fetching collateral',
+    async (suffix) => {
+      const verifyQuote = createDefaultIntelCpuVerifier({
+        pccsUrl: 'https://proxy.example/pccs' + suffix,
+      });
+      await expect(verifyQuote('abcd')).rejects.toMatchObject({
+        failure: {
+          code: 'input.invalid',
+          details: { field: 'pccsUrl', reason: 'invalid_url' },
+        },
+      });
+      expect(getCollateral).not.toHaveBeenCalled();
+    },
+  );
+
   test('verifies collateral fetched through a configured PCCS proxy', async () => {
     const verifyQuote = createDefaultIntelCpuVerifier({
       pccsUrl: 'https://app.example.com/api/attestation/intel',

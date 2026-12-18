@@ -9,7 +9,7 @@ from ..types.verification import (
     SnpReportEvidence,
     SnpReportVerificationResult,
 )
-from ..utils.common import gather_cancel_on_error
+from ..utils.common import gather_cancel_on_error, validate_verifier_url
 from ..utils.consts import AMD_KDS_API_URL
 from ..utils.errors import VerificationError, verification_failure
 from .dstack_wasm import evaluate
@@ -62,6 +62,7 @@ def create_default_amd_cpu_verifier(kds_url: str = AMD_KDS_API_URL) -> AmdCpuVer
     """Create the SEV-SNP verifier with a KDS-compatible collateral base URL."""
 
     async def verify(evidence: SnpReportEvidence) -> SnpReportVerificationResult:
+        validate_verifier_url(kds_url, 'kds_url')
         report = evidence.report.hex()
         cert_chain = [cert.hex() for cert in evidence.cert_chain]
         paths = snp_collateral_paths(report, cert_chain)

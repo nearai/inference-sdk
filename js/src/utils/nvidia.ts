@@ -17,6 +17,7 @@ import type {
   CreateDefaultNvidiaGpuVerifierParams,
   NvidiaGpuVerifier,
 } from '../types/verification';
+import { validateVerifierUrl } from './common';
 import { NVIDIA_GPU_VERIFIER_API_URL } from './consts';
 import { inputError, isVerificationError, VerificationError } from './errors';
 import type { VerificationFailure } from './errors';
@@ -44,13 +45,16 @@ export function createDefaultNvidiaGpuVerifier({
   nrasUrl = NVIDIA_GPU_VERIFIER_API_URL,
   jwksUrl = NVIDIA_JWKS_URL,
 }: CreateDefaultNvidiaGpuVerifierParams = {}): NvidiaGpuVerifier {
-  return async (nvidiaPayload) =>
-    nvidiaNrasVerifier({
+  return async (nvidiaPayload) => {
+    validateVerifierUrl(nrasUrl, 'nrasUrl');
+    validateVerifierUrl(jwksUrl, 'jwksUrl');
+    return nvidiaNrasVerifier({
       nvidiaPayload,
       nonce: decodeNvidiaPayloadNonce(nvidiaPayload),
       nrasUrl,
       jwksUrl,
     });
+  };
 }
 
 /** @deprecated Use createDefaultNvidiaGpuVerifier. */

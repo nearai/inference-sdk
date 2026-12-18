@@ -17,7 +17,7 @@ from ..schemas import (
 )
 from ..types.collateral import GpuCollateral
 from ..types.verification import NvidiaGpuVerifier
-from .common import gather_cancel_on_error, require_byte_length
+from .common import gather_cancel_on_error, require_byte_length, validate_verifier_url
 from .consts import NVIDIA_GPU_VERIFIER_API_URL
 from .errors import verification_failure
 from .fetch import FetchResponse, fetch
@@ -50,6 +50,8 @@ def create_default_nvidia_gpu_verifier(
     """
 
     async def verify_evidence(payload: str) -> None:
+        validate_verifier_url(nras_url, 'nras_url')
+        validate_verifier_url(jwks_url, 'jwks_url')
         nonce = decode_nvidia_payload_nonce(payload)
         await verify_nvidia_nras(payload, nonce, nras_url, jwks_url)
 

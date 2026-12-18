@@ -656,8 +656,12 @@ the signing keys expire while waiting for the verdict or lack its key ID, the
 SDK refreshes them once without resubmitting the payload. Caller-supplied
 collateral bypasses these downloads and caches.
 
-To use your own services, configure the relevant verifiers. Omitted settings
-keep their defaults.
+Use service URLs without query strings or fragments. For Intel PCCS and AMD
+KDS, include any proxy path prefix in the base URL. The SDK appends the
+collateral paths and derives the VCEK query parameters from the AMD report.
+
+Set `nras_url` to the full NRAS POST URL. The SDK still fetches signing keys
+from NVIDIA unless you set `jwks_url` to a trusted key endpoint.
 
 ```python
 from nearai_inference_sdk import (
@@ -693,12 +697,6 @@ or `ModelVerificationOptions`. The Intel callback also verifies any Compose
 Manager quote. Pass `gateway_verifiers` to `verify_gateway_attestation` or
 `GatewayVerificationOptions` as the `verifiers` argument. Gateway quotes use
 only the Intel CPU verifier.
-
-DCAP builds the SGX and TDX collateral paths beneath `pccs_url`. The built-in
-AMD verifier appends `/vcek/v1/...` to `kds_url`, preserving the base path.
-`nras_url` is the complete GPU evidence POST URL.
-Only set `jwks_url` to a trusted signing key source.
-Omit it to keep using NVIDIA's public keys even when proxying NRAS.
 
 The old `tdx_quote` and `gpu_evidence` verifier fields, `TdxQuoteVerifier` and
 `GpuEvidenceVerifier` types, and `create_tdx_quote_verifier` and
