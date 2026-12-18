@@ -934,6 +934,105 @@ mod tests {
     use super::*;
     use futures_util::future::Shared;
 
+    fn local_compose_entry() -> ComposeFile {
+        serde_json::from_value(serde_json::json!({
+            "valid_from":"2025-01-01T00:00:00Z", "repo":"", "path":"", "commit":""
+        }))
+        .unwrap()
+    }
+
+    impl GoldenMeasurementsCatalog {
+        pub(crate) fn fixture() -> Self {
+            Self::fixture_with_files(Vec::new())
+        }
+
+        fn fixture_with_files(files: Vec<Vec<u8>>) -> Self {
+            let bytes = include_bytes!("../../test-fixtures/golden-boot.json");
+            Self::new(serde_json::from_slice(bytes).unwrap(), bytes, files)
+        }
+
+        pub(crate) fn fixture_with_compose(path: &str, hash: &str, files: Vec<Vec<u8>>) -> Self {
+            let mut catalog = Self::fixture_with_files(files);
+            let mut entry = local_compose_entry();
+            entry.path = path.into();
+            Arc::get_mut(&mut catalog.snapshot)
+                .unwrap()
+                .compose_files
+                .insert(hash.into(), entry);
+            catalog
+        }
+    }
+
+    impl DefaultGoldenMeasurementsVerifier {
+        pub(crate) async fn queue_catalog(
+            &self,
+            catalog: GoldenMeasurementsCatalog,
+        ) -> Shared<CatalogDownload> {
+            let download = std::future::ready(Ok(catalog)).boxed().shared();
+            self.state.lock().await.pending = download.downgrade();
+            download
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_signature_before_reading_the_schema_version() {
+        assert!(matches!(
+            GoldenMeasurementsCatalog::from_signed(br#"{"schema_version":2}"#, "{}", vec![]),
+            Err(VerificationError::GoldenMeasurements {
+                reason: "signature"
+            })
+        ));
+    }
+
+    #[test]
+    fn checks_the_signed_schema_before_decoding_v1_fields() {
+        let newer = br#"{"schema_version":2,"published_at":{}}"#;
+        let parse =
+            |doc: &[u8]| GoldenMeasurementsCatalog::from_verified(doc, vec![], SIGNER).unwrap_err();
+        let err = parse(newer);
+        assert_eq!(err.code(), "policy.golden_measurements");
+        assert!(matches!(
+            err,
+            VerificationError::UnsupportedGoldenSchemaVersion {
+                actual: 2,
+                supported: &[1]
+            }
+        ));
+        for doc in [
+            r#"{}"#,
+            r#"{"schema_version":"2"}"#,
+            r#"{"schema_version":0}"#,
+            r#"{"schema_version":1}"#,
+        ] {
+            assert!(matches!(
+                parse(doc.as_bytes()),
+                VerificationError::GoldenMeasurements { reason: "snapshot" }
+            ));
+        }
+    }
+
+    #[test]
+    fn signed_metadata_must_match_the_configured_identity() {
+        let other = "https://example.org/publish";
+        let doc = include_str!("../../test-fixtures/golden-boot.json").replace(SIGNER, other);
+        let parse =
+            |identity| GoldenMeasurementsCatalog::from_verified(doc.as_bytes(), vec![], identity);
+        parse(other).unwrap();
+        assert!(matches!(
+            parse(SIGNER),
+            Err(VerificationError::GoldenMeasurements { reason: "snapshot" })
+        ));
+        let cache = DefaultGoldenMeasurementsVerifier::from_url_with_identity(
+            RELEASE,
+            Duration::ZERO,
+            other,
+        )
+        .unwrap();
+        assert!(
+            matches!(cache.source, CatalogSource::Online { certificate_identity, .. } if certificate_identity == other)
+        );
+    }
+
     #[test]
     fn rejects_invalid_catalog_urls_at_construction() {
         for url in [
@@ -1037,75 +1136,150 @@ mod tests {
     }
 
     #[test]
-    fn checks_the_signed_schema_before_decoding_v1_fields() {
-        let newer = br#"{"schema_version":2,"published_at":{}}"#;
-        assert!(matches!(
-            GoldenMeasurementsCatalog::from_signed(newer, "{}", vec![]),
-            Err(VerificationError::GoldenMeasurements {
-                reason: "signature"
-            })
-        ));
-        let parse =
-            |doc: &[u8]| GoldenMeasurementsCatalog::from_verified(doc, vec![], SIGNER).unwrap_err();
-        let err = parse(newer);
-        assert_eq!(err.code(), "policy.golden_measurements");
-        assert!(matches!(
-            err,
-            VerificationError::UnsupportedGoldenSchemaVersion {
-                actual: 2,
-                supported: &[1]
-            }
-        ));
-        for doc in [
-            r#"{}"#,
-            r#"{"schema_version":"2"}"#,
-            r#"{"schema_version":0}"#,
-            r#"{"schema_version":1}"#,
-        ] {
-            assert!(matches!(
-                parse(doc.as_bytes()),
-                VerificationError::GoldenMeasurements { reason: "snapshot" }
-            ));
-        }
-    }
-
-    #[test]
-    fn signed_metadata_must_match_the_configured_identity() {
-        let other = "https://example.org/publish";
-        let doc = include_str!("../../test-fixtures/golden-boot.json").replace(SIGNER, other);
-        let parse =
-            |identity| GoldenMeasurementsCatalog::from_verified(doc.as_bytes(), vec![], identity);
-        parse(other).unwrap();
-        assert!(matches!(
-            parse(SIGNER),
-            Err(VerificationError::GoldenMeasurements { reason: "snapshot" })
-        ));
-        let cache = DefaultGoldenMeasurementsVerifier::from_url_with_identity(
-            RELEASE,
-            Duration::ZERO,
-            other,
-        )
-        .unwrap();
-        assert!(
-            matches!(cache.source, CatalogSource::Online { certificate_identity, .. } if certificate_identity == other)
+    fn matches_boot_and_rejects_revoked_images_and_altered_registers() {
+        let snapshot =
+            serde_json::from_str(include_str!("../../test-fixtures/golden-boot.json")).unwrap();
+        let golden = GoldenMeasurementsCatalog::new(
+            snapshot,
+            include_bytes!("../../test-fixtures/golden-boot.json"),
+            Vec::new(),
         );
-    }
-
-    #[test]
-    fn rejects_invalid_signature_before_matching() {
+        let config =
+            Some(r#"{"cpu_count":4,"memory_size":8589934592,"qemu_version":"9","num_gpus":1}"#);
+        let mut boot = TdxBootMeasurements {
+            mr_td: [1; 48],
+            rt_mr0: [2; 48],
+            rt_mr1: [3; 48],
+            rt_mr2: [4; 48],
+        };
+        let deployment = |digest: &str| {
+            MeasuredDeployment {
+            app_compose: serde_json::json!({
+                "docker_compose_file": format!("image: ${{IMAGE:-docker.io/library/Demo:tag@sha256:{}}}",digest.repeat(32))
+            }).to_string(),
+            compose_manager: None,
+            runtime_measurements: crate::RuntimeMeasurements {
+                app_id: Some("11".repeat(20)),
+                mr_kms: Some("33".repeat(32)),
+                os_image_hash: Some("55".repeat(32)),
+                ..Default::default()
+            },
+        }
+        };
+        golden
+            .check(
+                &mut Decision::new(),
+                "inference",
+                Some(&boot),
+                &deployment("ab"),
+                config,
+            )
+            .unwrap();
         assert!(matches!(
-            GoldenMeasurementsCatalog::from_signed(b"{}", "{}", Vec::new()),
-            Err(VerificationError::GoldenMeasurements {
-                reason: "signature"
-            })
+            golden.check(
+                &mut Decision::new(),
+                "inference",
+                Some(&boot),
+                &deployment("cd"),
+                config
+            ),
+            Err(VerificationError::GoldenMeasurements { reason: "image" })
+        ));
+        let mut mixed = deployment("ab");
+        mixed.app_compose = serde_json::json!({"docker_compose_file":include_str!("../../test-fixtures/golden-mixed-images.yaml")}).to_string();
+        assert!(matches!(
+            golden.check(
+                &mut Decision::new(),
+                "inference",
+                Some(&boot),
+                &mixed,
+                config
+            ),
+            Err(VerificationError::GoldenMeasurements { reason: "image" })
+        ));
+        boot.rt_mr0[0] = 0;
+        assert!(matches!(
+            golden.check(
+                &mut Decision::new(),
+                "inference",
+                Some(&boot),
+                &deployment("ab"),
+                config
+            ),
+            Err(VerificationError::GoldenMeasurements { reason: "shape" })
         ));
     }
 
-    fn local_compose_entry() -> ComposeFile {
-        serde_json::from_value(serde_json::json!({
-            "valid_from":"2025-01-01T00:00:00Z", "repo":"", "path":"", "commit":""
-        }))
-        .unwrap()
+    #[test]
+    fn snp_matches_one_active_launch_digest_and_vm_shape() {
+        let catalog = GoldenMeasurementsCatalog::fixture();
+        let mut deployment = MeasuredDeployment {
+            runtime_measurements: crate::RuntimeMeasurements {
+                app_id: Some("11".repeat(20)),
+                snp_launch_measurement: Some("01".repeat(48)),
+                ..Default::default()
+            },
+            compose_manager: None,
+            app_compose: serde_json::json!({"docker_compose_file": format!("image: demo@sha256:{}", "ab".repeat(32))}).to_string(),
+        };
+        let mut vm: Value =
+            serde_json::from_str(include_str!("../../test-fixtures/golden-snp-vm.json")).unwrap();
+        let mut decision = Decision::new();
+        let mut check = |d: &MeasuredDeployment, vm: &Value, boot: Option<&TdxBootMeasurements>| {
+            catalog
+                .check(&mut decision, "inference", boot, d, Some(&vm.to_string()))
+                .map_err(|e| match e {
+                    VerificationError::GoldenMeasurements { reason } => reason,
+                    _ => panic!("{e}"),
+                })
+        };
+        check(&deployment, &vm, None).unwrap();
+        let tdx = TdxBootMeasurements {
+            mr_td: [1; 48],
+            rt_mr0: [2; 48],
+            rt_mr1: [3; 48],
+            rt_mr2: [4; 48],
+        };
+        assert_eq!(check(&deployment, &vm, Some(&tdx)), Err("shape"));
+        deployment.runtime_measurements.app_id = None;
+        assert_eq!(check(&deployment, &vm, None), Err("keys"));
+        deployment.runtime_measurements.app_id = Some("11".repeat(20));
+        deployment.runtime_measurements.snp_launch_measurement = Some("02".repeat(48));
+        assert_eq!(check(&deployment, &vm, None), Err("shape"));
+        deployment.runtime_measurements.snp_launch_measurement = Some("01".repeat(48));
+        vm["os_image_hash"] = "66".repeat(32).into();
+        assert_eq!(check(&deployment, &vm, None), Err("os_image"));
+        vm["os_image_hash"] = "55".repeat(32).into();
+        let mut invalid = vm.clone();
+        invalid["vcpu_type"] = "EPYC-v4".into();
+        invalid["guest_features"] = 1.into();
+        invalid
+            .as_object_mut()
+            .unwrap()
+            .remove("sev_snp_measurement");
+        assert_eq!(check(&deployment, &invalid, None), Err("shape"));
+        for input in [
+            "{",
+            r#"{"guest_features":1}"#,
+            r#"{"vcpu_type":"EPYC-v4"}"#,
+            r#"{"vcpu_type":"EPYC-v4","guest_features":true}"#,
+            r#"{"vcpu_type":"EPYC-v4","guest_features":2}"#,
+            r#"{"vcpu_type":"EPYC-v3","guest_features":1}"#,
+        ] {
+            invalid["sev_snp_measurement"] = input.into();
+            assert_eq!(check(&deployment, &invalid, None), Err("shape"), "{input}");
+        }
+        decision.now = "2025-01-14T23:59:59Z".parse().unwrap();
+        assert!(matches!(
+            catalog.check(
+                &mut decision,
+                "inference",
+                None,
+                &deployment,
+                Some(&vm.to_string())
+            ),
+            Err(VerificationError::GoldenMeasurements { reason: "shape" })
+        ));
     }
 
     #[test]
@@ -1221,186 +1395,6 @@ mod tests {
                     reason: "missing_compose_file"
                 })
             ));
-        }
-    }
-
-    #[test]
-    fn snp_matches_one_active_launch_digest_and_vm_shape() {
-        let catalog = GoldenMeasurementsCatalog::fixture();
-        let mut deployment = MeasuredDeployment {
-            runtime_measurements: crate::RuntimeMeasurements {
-                app_id: Some("11".repeat(20)),
-                snp_launch_measurement: Some("01".repeat(48)),
-                ..Default::default()
-            },
-            compose_manager: None,
-            app_compose: serde_json::json!({"docker_compose_file": format!("image: demo@sha256:{}", "ab".repeat(32))}).to_string(),
-        };
-        let mut vm: Value =
-            serde_json::from_str(include_str!("../../test-fixtures/golden-snp-vm.json")).unwrap();
-        let mut decision = Decision::new();
-        let mut check = |d: &MeasuredDeployment, vm: &Value, boot: Option<&TdxBootMeasurements>| {
-            catalog
-                .check(&mut decision, "inference", boot, d, Some(&vm.to_string()))
-                .map_err(|e| match e {
-                    VerificationError::GoldenMeasurements { reason } => reason,
-                    _ => panic!("{e}"),
-                })
-        };
-        check(&deployment, &vm, None).unwrap();
-        let tdx = TdxBootMeasurements {
-            mr_td: [1; 48],
-            rt_mr0: [2; 48],
-            rt_mr1: [3; 48],
-            rt_mr2: [4; 48],
-        };
-        assert_eq!(check(&deployment, &vm, Some(&tdx)), Err("shape"));
-        deployment.runtime_measurements.app_id = None;
-        assert_eq!(check(&deployment, &vm, None), Err("keys"));
-        deployment.runtime_measurements.app_id = Some("11".repeat(20));
-        deployment.runtime_measurements.snp_launch_measurement = Some("02".repeat(48));
-        assert_eq!(check(&deployment, &vm, None), Err("shape"));
-        deployment.runtime_measurements.snp_launch_measurement = Some("01".repeat(48));
-        vm["os_image_hash"] = "66".repeat(32).into();
-        assert_eq!(check(&deployment, &vm, None), Err("os_image"));
-        vm["os_image_hash"] = "55".repeat(32).into();
-        let mut invalid = vm.clone();
-        invalid["vcpu_type"] = "EPYC-v4".into();
-        invalid["guest_features"] = 1.into();
-        invalid
-            .as_object_mut()
-            .unwrap()
-            .remove("sev_snp_measurement");
-        assert_eq!(check(&deployment, &invalid, None), Err("shape"));
-        for input in [
-            "{",
-            r#"{"guest_features":1}"#,
-            r#"{"vcpu_type":"EPYC-v4"}"#,
-            r#"{"vcpu_type":"EPYC-v4","guest_features":true}"#,
-            r#"{"vcpu_type":"EPYC-v4","guest_features":2}"#,
-            r#"{"vcpu_type":"EPYC-v3","guest_features":1}"#,
-        ] {
-            invalid["sev_snp_measurement"] = input.into();
-            assert_eq!(check(&deployment, &invalid, None), Err("shape"), "{input}");
-        }
-        decision.now = "2025-01-14T23:59:59Z".parse().unwrap();
-        assert!(matches!(
-            catalog.check(
-                &mut decision,
-                "inference",
-                None,
-                &deployment,
-                Some(&vm.to_string())
-            ),
-            Err(VerificationError::GoldenMeasurements { reason: "shape" })
-        ));
-    }
-
-    #[test]
-    fn matches_boot_and_rejects_revoked_images_and_altered_registers() {
-        let snapshot =
-            serde_json::from_str(include_str!("../../test-fixtures/golden-boot.json")).unwrap();
-        let golden = GoldenMeasurementsCatalog::new(
-            snapshot,
-            include_bytes!("../../test-fixtures/golden-boot.json"),
-            Vec::new(),
-        );
-        let config =
-            Some(r#"{"cpu_count":4,"memory_size":8589934592,"qemu_version":"9","num_gpus":1}"#);
-        let mut boot = TdxBootMeasurements {
-            mr_td: [1; 48],
-            rt_mr0: [2; 48],
-            rt_mr1: [3; 48],
-            rt_mr2: [4; 48],
-        };
-        let deployment = |digest: &str| {
-            MeasuredDeployment {
-            app_compose: serde_json::json!({
-                "docker_compose_file": format!("image: ${{IMAGE:-docker.io/library/Demo:tag@sha256:{}}}",digest.repeat(32))
-            }).to_string(),
-            compose_manager: None,
-            runtime_measurements: crate::RuntimeMeasurements {
-                app_id: Some("11".repeat(20)),
-                mr_kms: Some("33".repeat(32)),
-                os_image_hash: Some("55".repeat(32)),
-                ..Default::default()
-            },
-        }
-        };
-        golden
-            .check(
-                &mut Decision::new(),
-                "inference",
-                Some(&boot),
-                &deployment("ab"),
-                config,
-            )
-            .unwrap();
-        assert!(matches!(
-            golden.check(
-                &mut Decision::new(),
-                "inference",
-                Some(&boot),
-                &deployment("cd"),
-                config
-            ),
-            Err(VerificationError::GoldenMeasurements { reason: "image" })
-        ));
-        let mut mixed = deployment("ab");
-        mixed.app_compose = serde_json::json!({"docker_compose_file":include_str!("../../test-fixtures/golden-mixed-images.yaml")}).to_string();
-        assert!(matches!(
-            golden.check(
-                &mut Decision::new(),
-                "inference",
-                Some(&boot),
-                &mixed,
-                config
-            ),
-            Err(VerificationError::GoldenMeasurements { reason: "image" })
-        ));
-        boot.rt_mr0[0] = 0;
-        assert!(matches!(
-            golden.check(
-                &mut Decision::new(),
-                "inference",
-                Some(&boot),
-                &deployment("ab"),
-                config
-            ),
-            Err(VerificationError::GoldenMeasurements { reason: "shape" })
-        ));
-    }
-
-    impl GoldenMeasurementsCatalog {
-        pub(crate) fn fixture() -> Self {
-            Self::fixture_with_files(Vec::new())
-        }
-
-        fn fixture_with_files(files: Vec<Vec<u8>>) -> Self {
-            let bytes = include_bytes!("../../test-fixtures/golden-boot.json");
-            Self::new(serde_json::from_slice(bytes).unwrap(), bytes, files)
-        }
-
-        pub(crate) fn fixture_with_compose(path: &str, hash: &str, files: Vec<Vec<u8>>) -> Self {
-            let mut catalog = Self::fixture_with_files(files);
-            let mut entry = local_compose_entry();
-            entry.path = path.into();
-            Arc::get_mut(&mut catalog.snapshot)
-                .unwrap()
-                .compose_files
-                .insert(hash.into(), entry);
-            catalog
-        }
-    }
-
-    impl DefaultGoldenMeasurementsVerifier {
-        pub(crate) async fn queue_catalog(
-            &self,
-            catalog: GoldenMeasurementsCatalog,
-        ) -> Shared<CatalogDownload> {
-            let download = std::future::ready(Ok(catalog)).boxed().shared();
-            self.state.lock().await.pending = download.downgrade();
-            download
         }
     }
 }

@@ -3,9 +3,10 @@ import hashlib
 import json
 from dataclasses import replace
 from datetime import UTC, datetime
-from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import openai
 import pytest
 
@@ -24,27 +25,23 @@ from nearai_inference_sdk import (
     create_default_golden_measurements_verifier,
     verify_golden_measurements,
 )
-from nearai_inference_sdk.core import golden
-from nearai_inference_sdk.core.golden import _check, _compose, _parse
+from nearai_inference_sdk.core import golden, inference_client
+from nearai_inference_sdk.core.golden import _check, _compose, _compose_url, _parse
 
 from .support.attestation import (
     BOOT_MEASUREMENTS,
     create_gateway_attestation,
     create_model_attestation,
 )
+from .support.gateway import MESSAGES, MODEL, Gateway
+from .support.paths import SHARED_FIXTURES
 
-SNAPSHOT = _parse(
-    (
-        Path(__file__).resolve().parents[2] / 'test-fixtures/golden-boot.json'
-    ).read_bytes()
-)
+SNAPSHOT = _parse((SHARED_FIXTURES / 'golden-boot.json').read_bytes())
 VM = '{"cpu_count":4,"memory_size":8589934592,"qemu_version":"9","num_gpus":1}'
 MEASURED = RuntimeMeasurements(
     app_id='11' * 20, mr_kms='33' * 32, os_image_hash='55' * 32
 )
-SNP_VM = (
-    Path(__file__).resolve().parents[2] / 'test-fixtures/golden-snp-vm.json'
-).read_text()
+SNP_VM = (SHARED_FIXTURES / 'golden-snp-vm.json').read_text()
 SNP_MEASURED = RuntimeMeasurements(
     app_id=MEASURED.app_id, snp_launch_measurement='01' * 48
 )
@@ -76,10 +73,168 @@ def check(
     )
 
 
+@pytest.fixture
+def verified_attestations():
+    compose = json.dumps({'docker_compose_file': 'image: demo@sha256:' + 'ab' * 32})
+    gateway = create_gateway_attestation(vm_config=VM, app_compose=compose)
+    model = create_model_attestation(vm_config=VM, app_compose=compose)
+    deployment = MeasuredDeployment(app_compose=compose, runtime_measurements=MEASURED)
+    common = {
+        'boot_measurements': BOOT_MEASUREMENTS,
+        'tcb_status': 'UpToDate',
+        'advisory_ids': (),
+        'deployment_provenance': 'not_checked',
+    }
+    return (
+        VerifiedGatewayAttestation(
+            report=gateway,
+            signer=gateway.signer,
+            tls_binding=GatewayTlsBinding(kind='none'),
+            deployment=replace(
+                deployment,
+                runtime_measurements=replace(
+                    MEASURED, app_id='22' * 20, os_image_hash='66' * 32
+                ),
+            ),
+            **common,
+        ),
+        VerifiedModelAttestation(
+            report=model,
+            signer=model.signer,
+            gpu_evidence='not_provided',
+            deployment=deployment,
+            **common,
+        ),
+    )
+
+
+@pytest.fixture
+def catalog(monkeypatch):
+    monkeypatch.setattr(golden.Verifier, 'production', Mock())
+    monkeypatch.setattr(golden.Bundle, 'from_json', Mock())
+    return GoldenMeasurementsCatalog(json.dumps(SNAPSHOT).encode(), b'{}')
+
+
+@pytest.fixture
+def latest(monkeypatch, catalog):
+    fetch = AsyncMock(return_value=catalog)
+    monkeypatch.setattr(golden, '_latest', fetch)
+    return fetch
+
+
+def test_rejects_invalid_signatures_before_reading_the_schema_version():
+    with pytest.raises(VerificationError) as exc:
+        GoldenMeasurementsCatalog(b'{"schema_version":2}', b'{}')
+    assert exc.value.failure.details['reason'] == 'signature'
+
+
+def test_checks_the_signed_schema_before_decoding_v1_fields():
+    newer = b'{"schema_version":2,"published_at":{}}'
+    with pytest.raises(VerificationError) as exc:
+        _parse(newer)
+    assert exc.value.failure.code == 'policy.golden_measurements'
+    assert exc.value.failure.details == {
+        'reason': 'unsupported_schema_version',
+        'actual': 2,
+        'supported': [1],
+    }
+    for doc in [
+        b'{}',
+        b'{"schema_version":"2"}',
+        b'{"schema_version":0}',
+        b'{"schema_version":1}',
+    ]:
+        with pytest.raises(VerificationError, match='snapshot'):
+            _parse(doc)
+
+
+def test_fixed_catalog_rejects_online_options(catalog):
+    for options in (
+        {'url': 'https://example.org/catalog.json'},
+        {'certificate_identity': 'custom'},
+        {'catalog_cache_time_to_live_ms': 0},
+    ):
+        with pytest.raises(ValueError, match='catalog or online'):
+            create_default_golden_measurements_verifier(catalog=catalog, **options)
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        '',
+        'golden.json',
+        'file:///golden.json',
+        'https:///golden.json',
+        'https://bad host/golden.json',
+        'https://example.org/%zz',
+        'https://example.org:invalid/golden.json',
+        'https://user:pass@example.org/golden.json',
+    ],
+)
+def test_rejects_invalid_golden_url(url):
+    with pytest.raises(ValueError, match='Golden Measurements URL'):
+        create_default_golden_measurements_verifier(url=url)
+
+
+async def test_custom_catalog_url_uses_same_query_and_verification_on_refresh(
+    monkeypatch,
+):
+    base = 'http://127.0.0.1:8080/a%2Fb/catalog.json'
+    query = '?channel=one%2Btwo&revision=42'
+    document = (SHARED_FIXTURES / 'golden-boot.json').read_bytes()
+    identity = 'https://example.org/publish'
+    document = document.replace(golden._SIGNER.encode(), identity.encode())
+    requests = []
+
+    async def send(_transport, request):
+        requests.append(str(request.url))
+        assert 'authorization' not in request.headers
+        assert 'x-client-header' not in request.headers
+        body = document if str(request.url) == base + query else b'{}'
+        return httpx.Response(200, request=request, content=body)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, 'handle_async_request', send)
+    verifier = Mock()
+    monkeypatch.setattr(golden.Verifier, 'production', Mock(return_value=verifier))
+    monkeypatch.setattr(golden.Bundle, 'from_json', Mock())
+    monkeypatch.setattr(golden, '_check', Mock())
+    gw = Gateway()
+    gw.install(monkeypatch)
+    policy = Mock(wraps=golden.Identity)
+    monkeypatch.setattr(golden, 'Identity', policy)
+    online = create_default_golden_measurements_verifier(
+        url=base + query + '#local', certificate_identity=identity
+    )
+    async with gw.client(
+        headers={'x-client-header': 'test'}, golden_measurements=online
+    ) as client:
+        for _ in range(2):
+            result = await client.verify(MODEL)
+            assert (
+                result.golden_measurements['digest']
+                == hashlib.sha256(document).hexdigest()
+            )
+        expected = [base + query, base + '.sigstore.json' + query]
+        assert sorted(requests) == sorted(expected)
+        verifier.verify_artifact.side_effect = ValueError
+        with pytest.raises(VerificationError) as exc:
+            await client.verify(MODEL, force_refresh=True)
+        assert exc.value.failure.details['reason'] == 'signature'
+        assert sorted(requests) == sorted(expected * 2)
+        assert policy.call_count == 2
+        for call in policy.call_args_list:
+            assert call.kwargs == {'identity': identity, 'issuer': golden._ISSUER}
+
+    verifier.verify_artifact.side_effect = None
+    fixed = GoldenMeasurementsCatalog(document, b'{}', certificate_identity=identity)
+    assert fixed.digest == hashlib.sha256(document).hexdigest()
+    with pytest.raises(VerificationError) as exc:
+        GoldenMeasurementsCatalog(document, b'{}')
+    assert exc.value.failure.details['reason'] == 'snapshot'
+
+
 def test_rejects_tag_only_service_beside_approved_digest():
-    text = (
-        Path(__file__).resolve().parents[2] / 'test-fixtures/golden-mixed-images.yaml'
-    ).read_text()
+    text = (SHARED_FIXTURES / 'golden-mixed-images.yaml').read_text()
     deployment = MeasuredDeployment(
         app_compose=json.dumps({'docker_compose_file': text}),
         runtime_measurements=MEASURED,
@@ -163,76 +318,186 @@ def test_snp_ignores_top_level_launch_parameters(measurement):
     assert exc.value.failure.details['reason'] == 'shape'
 
 
-def test_checks_the_signed_schema_before_decoding_v1_fields():
-    newer = b'{"schema_version":2,"published_at":{}}'
-    with pytest.raises(VerificationError) as exc:
-        GoldenMeasurementsCatalog(newer, b'{}')
-    assert exc.value.failure.details['reason'] == 'signature'
-    with pytest.raises(VerificationError) as exc:
-        _parse(newer)
-    assert exc.value.failure.code == 'policy.golden_measurements'
-    assert exc.value.failure.details == {
-        'reason': 'unsupported_schema_version',
-        'actual': 2,
-        'supported': [1],
+async def test_fixed_compose_files_are_selected_by_content(
+    monkeypatch, latest, verified_attestations
+):
+    gateway, model = verified_attestations
+    download = AsyncMock()
+    monkeypatch.setattr(golden, '_download', download)
+    first = (SHARED_FIXTURES / 'golden-managed-build.yaml').read_bytes()
+    second = b'services: {}\r\n'
+    entries = {
+        hashlib.sha256(raw).hexdigest(): {
+            'path': f'prod/{name}.yaml',
+            'valid_from': SNAPSHOT['published_at'],
+            'repo': 'https://github.com/Example-Org/compose_files.v2',
+            'commit': 'a' * 40,
+        }
+        for name, raw in [('first', first), ('second', second)]
     }
-    for doc in [
-        b'{}',
-        b'{"schema_version":"2"}',
-        b'{"schema_version":0}',
-        b'{"schema_version":1}',
-    ]:
-        with pytest.raises(VerificationError, match='snapshot'):
-            _parse(doc)
+    document = json.dumps({**SNAPSHOT, 'compose_files': entries}).encode()
+    actions = [
+        {
+            'action': 'compose_up',
+            'file': entry['path'],
+            'file_sha256': digest,
+            'timestamp': SNAPSHOT['published_at'],
+        }
+        for digest, entry in entries.items()
+    ]
 
+    runtime = replace(MEASURED, instance_id='44' * 20)
+    manager = SimpleNamespace(actions=actions, runtime_measurements=runtime)
+    deployment = replace(
+        model.deployment, runtime_measurements=runtime, compose_manager=manager
+    )
+    models = [replace(model, deployment=deployment)]
 
-@pytest.fixture
-def verified_attestations():
-    compose = json.dumps({'docker_compose_file': 'image: demo@sha256:' + 'ab' * 32})
-    gateway = create_gateway_attestation(vm_config=VM, app_compose=compose)
-    model = create_model_attestation(vm_config=VM, app_compose=compose)
-    deployment = MeasuredDeployment(app_compose=compose, runtime_measurements=MEASURED)
-    common = {
-        'boot_measurements': BOOT_MEASUREMENTS,
-        'tcb_status': 'UpToDate',
-        'advisory_ids': (),
-        'deployment_provenance': 'not_checked',
+    async def match(files):
+        catalog = GoldenMeasurementsCatalog(document, b'{}', compose_files=files)
+        return await verify_golden_measurements(gateway, models, catalog)
+
+    revoked = replace(
+        gateway.deployment,
+        app_compose=gateway.deployment.app_compose.replace('ab' * 32, 'cd' * 32),
+    )
+    with pytest.raises(VerificationError, match='image'):
+        await verify_golden_measurements(
+            replace(gateway, deployment=revoked),
+            models,
+            GoldenMeasurementsCatalog(document, b'{}'),
+        )
+
+    for instance in (None, '55' * 20):
+        manager.runtime_measurements = replace(MEASURED, instance_id=instance)
+        with pytest.raises(VerificationError) as exc:
+            await match([first, second])
+        assert exc.value.failure.details['reason'] == 'instance_binding'
+    manager.runtime_measurements = runtime
+    summary = await match([second, b'\xff', first, first])
+    assert summary['models'][0]['compose_files'] == sorted(entries)
+    up = {**actions[0], 'timestamp': '2025-01-31T00:00:00.000000900Z'}
+    down = {
+        **up,
+        'action': 'compose_down',
+        'timestamp': '2025-01-31T00:00:00.000000100Z',
     }
-    return (
-        VerifiedGatewayAttestation(
-            report=gateway,
-            signer=gateway.signer,
-            tls_binding=GatewayTlsBinding(kind='none'),
-            deployment=replace(
-                deployment,
-                runtime_measurements=replace(
-                    MEASURED, app_id='22' * 20, os_image_hash='66' * 32
-                ),
-            ),
-            **common,
-        ),
-        VerifiedModelAttestation(
-            report=model,
-            signer=model.signer,
-            gpu_evidence='not_provided',
-            deployment=deployment,
-            **common,
+    for pair in [(up, down), (down, up)]:
+        manager.actions = [*pair, actions[1]]
+        assert (await match([first, second]))['models'][0]['compose_files'] == sorted(
+            entries
+        )
+    manager.actions = actions
+    snp = replace(
+        model,
+        boot_measurements=None,
+        report=replace(model.report, vm_config=SNP_VM),
+        deployment=replace(
+            deployment,
+            runtime_measurements=replace(runtime, snp_launch_measurement='01' * 48),
         ),
     )
+    models.append(snp)
+    with pytest.raises(VerificationError) as exc:
+        await match([first, second])
+    assert exc.value.failure.details['reason'] == 'unsupported_snp_manager'
+    models[-1] = replace(snp, deployment=replace(snp.deployment, compose_manager=None))
+    summary = await match([first, second])
+    assert summary['gateway']['mr_kms'] == 'verified'
+    assert [r['mr_kms'] for r in summary['models']] == ['verified', 'unavailable']
+    for files in (None, [], [first, second.rstrip()]):
+        with pytest.raises(VerificationError) as err:
+            await match(files)
+        assert err.value.failure.details['reason'] == 'missing_compose_file'
+    download.assert_not_awaited()
+    latest.assert_not_awaited()
+
+    latest.return_value = GoldenMeasurementsCatalog(document, b'{}')
+    download.side_effect = [first, second]
+    verifier = create_default_golden_measurements_verifier()
+    for _ in range(2):
+        assert (
+            await verify_golden_measurements(gateway, models, verifier=verifier)
+            == summary
+        )
+    latest.assert_awaited_once()
+    assert download.await_count == 2
+
+    mixed = (SHARED_FIXTURES / 'golden-mixed-images.yaml').read_bytes()
+    digest = hashlib.sha256(mixed).hexdigest()
+    entries[digest] = entries[actions[0]['file_sha256']]
+    document = json.dumps({**SNAPSHOT, 'compose_files': entries}).encode()
+    manager.actions = [{**actions[0], 'file_sha256': digest}]
+    with pytest.raises(VerificationError) as exc:
+        await match([mixed])
+    assert exc.value.failure.details['reason'] == 'image'
 
 
-@pytest.fixture
-def catalog(monkeypatch):
-    monkeypatch.setattr(golden.Verifier, 'production', Mock())
-    monkeypatch.setattr(golden.Bundle, 'from_json', Mock())
-    return GoldenMeasurementsCatalog(json.dumps(SNAPSHOT).encode(), b'{}')
+def test_compose_url_uses_the_signed_github_repository():
+    cases = SHARED_FIXTURES / 'golden-compose-repos.json'
+    for case in json.loads(cases.read_bytes()):
+        entry = {'repo': case['repo'], 'commit': 'a' * 40, 'path': 'prod/test.yaml'}
+        if 'slug' in case:
+            assert (
+                _compose_url(entry)
+                == f'https://raw.githubusercontent.com/{case["slug"]}/{entry["commit"]}/prod/test.yaml'
+            )
+        else:
+            with pytest.raises(VerificationError) as err:
+                _compose_url(entry)
+            assert err.value.failure.details['reason'] == 'compose_file'
 
 
-@pytest.fixture
-def latest(monkeypatch, catalog):
-    fetch = AsyncMock(return_value=catalog)
-    monkeypatch.setattr(golden, '_latest', fetch)
-    return fetch
+async def test_downloaded_compose_bytes_must_match_the_digest(monkeypatch):
+    entry = {
+        'repo': 'https://github.com/Example-Org/compose_files.v2',
+        'commit': 'a' * 40,
+        'path': 'prod/test.yaml',
+    }
+    raw = b'image: demo@sha256:' + b'ab' * 32
+    monkeypatch.setattr(golden, '_download', AsyncMock(return_value=raw))
+    refs = await _compose(hashlib.sha256(raw).hexdigest(), entry, None)
+    assert refs == {('demo', 'sha256:' + 'ab' * 32)}
+    golden._download.assert_awaited_once_with(
+        f'https://raw.githubusercontent.com/Example-Org/compose_files.v2/{entry["commit"]}/prod/test.yaml'
+    )
+    with pytest.raises(VerificationError) as err:
+        await _compose('00' * 32, entry, None)
+    assert err.value.failure.details['reason'] == 'compose_digest'
+
+
+def test_catalog_compose_comments_and_image_names():
+    ref = 'library/demo@sha256:' + 'ab' * 32
+    decision = golden._Decision(datetime.fromisoformat('2025-02-01T00:00:00Z'))
+    cases = SHARED_FIXTURES / 'golden-compose.json'
+    for case in json.loads(cases.read_bytes()):
+        text = case['prefix'] + '# ' + ref
+        assert (ref not in golden._strip_compose_comments(text)) == case['comment'], (
+            case['name']
+        )
+    golden._check_images(golden._image_refs('docker.io/' + ref), SNAPSHOT, decision)
+    with pytest.raises(VerificationError):
+        golden._check_images(golden._image_refs(ref), SNAPSHOT, decision)
+
+
+async def test_cached_compose_rechecks_image_policy(latest):
+    raw = b'image: demo@sha256:' + b'cd' * 32
+    digest = hashlib.sha256(raw).hexdigest()
+    catalog = GoldenMeasurementsCatalog(
+        json.dumps(SNAPSHOT).encode(), b'{}', compose_files=[raw]
+    )
+    verifier = create_default_golden_measurements_verifier(catalog=catalog)
+    images = await verifier._load_compose(digest, {})
+    golden._check_images(
+        images, SNAPSHOT, golden._Decision(datetime(2025, 1, 31, tzinfo=UTC))
+    )
+    with pytest.raises(VerificationError, match='image'):
+        golden._check_images(
+            await verifier._load_compose(digest, {}),
+            SNAPSHOT,
+            golden._Decision(datetime(2025, 2, 1, tzinfo=UTC)),
+        )
+    latest.assert_not_awaited()
 
 
 async def test_standalone_verifies_gateway_and_every_model(
@@ -340,21 +605,9 @@ def test_client_requires_a_verifier(catalog):
             InferenceClient(golden_measurements=value)
 
 
-def test_fixed_catalog_rejects_online_options(catalog):
-    for options in (
-        {'url': 'https://example.org/catalog.json'},
-        {'certificate_identity': 'custom'},
-        {'catalog_cache_time_to_live_ms': 0},
-    ):
-        with pytest.raises(ValueError, match='catalog or online'):
-            create_default_golden_measurements_verifier(catalog=catalog, **options)
-
-
 async def test_client_custom_verifier_rejects_cached_attestations_without_retry(
     monkeypatch, latest, verified_attestations, catalog
 ):
-    from .support.gateway import MESSAGES, MODEL, Gateway
-
     gateway, model = verified_attestations
     expected = await verify_golden_measurements(gateway, [model], catalog)
     gw = Gateway()
@@ -380,8 +633,6 @@ async def test_client_custom_verifier_rejects_cached_attestations_without_retry(
 
 @pytest.mark.parametrize('kind', ['provider_tee', 'gateway'])
 async def test_receipt_cannot_change_cached_golden_evidence(monkeypatch, catalog, kind):
-    from .support.gateway import MESSAGES, MODEL, Gateway
-
     gw = Gateway(kind=kind)
     gw.model_report_count = 2
     gw.install(monkeypatch)
@@ -406,203 +657,8 @@ async def test_receipt_cannot_change_cached_golden_evidence(monkeypatch, catalog
         assert gw.model_requests == [MODEL]
 
 
-async def test_fixed_compose_files_are_selected_by_content(
-    monkeypatch, latest, verified_attestations
-):
-    from types import SimpleNamespace
-
-    gateway, model = verified_attestations
-    download = AsyncMock()
-    monkeypatch.setattr(golden, '_download', download)
-    fixtures = Path(__file__).resolve().parents[2] / 'test-fixtures'
-    first = (fixtures / 'golden-managed-build.yaml').read_bytes()
-    second = b'services: {}\r\n'
-    entries = {
-        hashlib.sha256(raw).hexdigest(): {
-            'path': f'prod/{name}.yaml',
-            'valid_from': SNAPSHOT['published_at'],
-            'repo': 'https://github.com/Example-Org/compose_files.v2',
-            'commit': 'a' * 40,
-        }
-        for name, raw in [('first', first), ('second', second)]
-    }
-    document = json.dumps({**SNAPSHOT, 'compose_files': entries}).encode()
-    actions = [
-        {
-            'action': 'compose_up',
-            'file': entry['path'],
-            'file_sha256': digest,
-            'timestamp': SNAPSHOT['published_at'],
-        }
-        for digest, entry in entries.items()
-    ]
-
-    runtime = replace(MEASURED, instance_id='44' * 20)
-    manager = SimpleNamespace(actions=actions, runtime_measurements=runtime)
-    deployment = replace(
-        model.deployment, runtime_measurements=runtime, compose_manager=manager
-    )
-    models = [replace(model, deployment=deployment)]
-
-    async def match(files):
-        catalog = GoldenMeasurementsCatalog(document, b'{}', compose_files=files)
-        return await verify_golden_measurements(gateway, models, catalog)
-
-    revoked = replace(
-        gateway.deployment,
-        app_compose=gateway.deployment.app_compose.replace('ab' * 32, 'cd' * 32),
-    )
-    with pytest.raises(VerificationError, match='image'):
-        await verify_golden_measurements(
-            replace(gateway, deployment=revoked),
-            models,
-            GoldenMeasurementsCatalog(document, b'{}'),
-        )
-
-    for instance in (None, '55' * 20):
-        manager.runtime_measurements = replace(MEASURED, instance_id=instance)
-        with pytest.raises(VerificationError) as exc:
-            await match([first, second])
-        assert exc.value.failure.details['reason'] == 'instance_binding'
-    manager.runtime_measurements = runtime
-    summary = await match([second, b'\xff', first, first])
-    assert summary['models'][0]['compose_files'] == sorted(entries)
-    up = {**actions[0], 'timestamp': '2025-01-31T00:00:00.000000900Z'}
-    down = {
-        **up,
-        'action': 'compose_down',
-        'timestamp': '2025-01-31T00:00:00.000000100Z',
-    }
-    for pair in [(up, down), (down, up)]:
-        manager.actions = [*pair, actions[1]]
-        assert (await match([first, second]))['models'][0]['compose_files'] == sorted(
-            entries
-        )
-    manager.actions = actions
-    snp = replace(
-        model,
-        boot_measurements=None,
-        report=replace(model.report, vm_config=SNP_VM),
-        deployment=replace(
-            deployment,
-            runtime_measurements=replace(runtime, snp_launch_measurement='01' * 48),
-        ),
-    )
-    models.append(snp)
-    with pytest.raises(VerificationError) as exc:
-        await match([first, second])
-    assert exc.value.failure.details['reason'] == 'unsupported_snp_manager'
-    models[-1] = replace(snp, deployment=replace(snp.deployment, compose_manager=None))
-    summary = await match([first, second])
-    assert summary['gateway']['mr_kms'] == 'verified'
-    assert [r['mr_kms'] for r in summary['models']] == ['verified', 'unavailable']
-    for files in (None, [], [first, second.rstrip()]):
-        with pytest.raises(VerificationError) as err:
-            await match(files)
-        assert err.value.failure.details['reason'] == 'missing_compose_file'
-    download.assert_not_awaited()
-    latest.assert_not_awaited()
-
-    latest.return_value = GoldenMeasurementsCatalog(document, b'{}')
-    download.side_effect = [first, second]
-    verifier = create_default_golden_measurements_verifier()
-    for _ in range(2):
-        assert (
-            await verify_golden_measurements(gateway, models, verifier=verifier)
-            == summary
-        )
-    latest.assert_awaited_once()
-    assert download.await_count == 2
-
-    mixed = (fixtures / 'golden-mixed-images.yaml').read_bytes()
-    digest = hashlib.sha256(mixed).hexdigest()
-    entries[digest] = entries[actions[0]['file_sha256']]
-    document = json.dumps({**SNAPSHOT, 'compose_files': entries}).encode()
-    manager.actions = [{**actions[0], 'file_sha256': digest}]
-    with pytest.raises(VerificationError) as exc:
-        await match([mixed])
-    assert exc.value.failure.details['reason'] == 'image'
-
-
-def test_compose_url_uses_the_signed_github_repository():
-    from nearai_inference_sdk.core.golden import _compose_url
-
-    cases = (
-        Path(__file__).resolve().parents[2] / 'test-fixtures/golden-compose-repos.json'
-    )
-    for case in json.loads(cases.read_bytes()):
-        entry = {'repo': case['repo'], 'commit': 'a' * 40, 'path': 'prod/test.yaml'}
-        if 'slug' in case:
-            assert (
-                _compose_url(entry)
-                == f'https://raw.githubusercontent.com/{case["slug"]}/{entry["commit"]}/prod/test.yaml'
-            )
-        else:
-            with pytest.raises(VerificationError) as err:
-                _compose_url(entry)
-            assert err.value.failure.details['reason'] == 'compose_file'
-
-
-async def test_downloaded_compose_bytes_must_match_the_digest(monkeypatch):
-    entry = {
-        'repo': 'https://github.com/Example-Org/compose_files.v2',
-        'commit': 'a' * 40,
-        'path': 'prod/test.yaml',
-    }
-    raw = b'image: demo@sha256:' + b'ab' * 32
-    monkeypatch.setattr(golden, '_download', AsyncMock(return_value=raw))
-    refs = await _compose(hashlib.sha256(raw).hexdigest(), entry, None)
-    assert refs == {('demo', 'sha256:' + 'ab' * 32)}
-    golden._download.assert_awaited_once_with(
-        f'https://raw.githubusercontent.com/Example-Org/compose_files.v2/{entry["commit"]}/prod/test.yaml'
-    )
-    with pytest.raises(VerificationError) as err:
-        await _compose('00' * 32, entry, None)
-    assert err.value.failure.details['reason'] == 'compose_digest'
-
-
-def test_catalog_compose_comments_and_image_names():
-    ref = 'library/demo@sha256:' + 'ab' * 32
-    decision = golden._Decision(datetime.fromisoformat('2025-02-01T00:00:00Z'))
-    cases = Path(__file__).resolve().parents[2] / 'test-fixtures/golden-compose.json'
-    for case in json.loads(cases.read_bytes()):
-        text = case['prefix'] + '# ' + ref
-        assert (ref not in golden._strip_compose_comments(text)) == case['comment'], (
-            case['name']
-        )
-    golden._check_images(golden._image_refs('docker.io/' + ref), SNAPSHOT, decision)
-    with pytest.raises(VerificationError):
-        golden._check_images(golden._image_refs(ref), SNAPSHOT, decision)
-
-
-async def test_cached_compose_rechecks_image_policy(latest):
-    raw = b'image: demo@sha256:' + b'cd' * 32
-    digest = hashlib.sha256(raw).hexdigest()
-    catalog = GoldenMeasurementsCatalog(
-        json.dumps(SNAPSHOT).encode(), b'{}', compose_files=[raw]
-    )
-    verifier = create_default_golden_measurements_verifier(catalog=catalog)
-    images = await verifier._load_compose(digest, {})
-    golden._check_images(
-        images, SNAPSHOT, golden._Decision(datetime(2025, 1, 31, tzinfo=UTC))
-    )
-    with pytest.raises(VerificationError, match='image'):
-        golden._check_images(
-            await verifier._load_compose(digest, {}),
-            SNAPSHOT,
-            golden._Decision(datetime(2025, 2, 1, tzinfo=UTC)),
-        )
-    latest.assert_not_awaited()
-
-
 async def test_revocation_invalidates_cached_session_before_chat(monkeypatch):
-    from nearai_inference_sdk.core import inference_client
-
-    from .support.gateway import MESSAGES, MODEL, Gateway
-
-    document = (
-        Path(__file__).resolve().parents[2] / 'test-fixtures/golden-boot.json'
-    ).read_bytes()
+    document = (SHARED_FIXTURES / 'golden-boot.json').read_bytes()
     monkeypatch.setattr(golden.Verifier, 'production', Mock())
     monkeypatch.setattr(golden.Bundle, 'from_json', Mock())
     g = GoldenMeasurementsCatalog(document, b'{}')
@@ -630,92 +686,9 @@ async def test_revocation_invalidates_cached_session_before_chat(monkeypatch):
         assert not gateway.completion_requests
 
 
-@pytest.mark.parametrize(
-    'url',
-    [
-        '',
-        'golden.json',
-        'file:///golden.json',
-        'https:///golden.json',
-        'https://bad host/golden.json',
-        'https://example.org/%zz',
-        'https://example.org:invalid/golden.json',
-        'https://user:pass@example.org/golden.json',
-    ],
-)
-def test_rejects_invalid_golden_url(url):
-    with pytest.raises(ValueError, match='Golden Measurements URL'):
-        create_default_golden_measurements_verifier(url=url)
-
-
-async def test_custom_catalog_url_uses_same_query_and_verification_on_refresh(
-    monkeypatch,
-):
-    import httpx
-
-    from .support.gateway import MODEL, Gateway
-
-    base = 'http://127.0.0.1:8080/a%2Fb/catalog.json'
-    query = '?channel=one%2Btwo&revision=42'
-    document = (
-        Path(__file__).resolve().parents[2] / 'test-fixtures/golden-boot.json'
-    ).read_bytes()
-    identity = 'https://example.org/publish'
-    document = document.replace(golden._SIGNER.encode(), identity.encode())
-    requests = []
-
-    async def send(_transport, request):
-        requests.append(str(request.url))
-        assert 'authorization' not in request.headers
-        assert 'x-client-header' not in request.headers
-        body = document if str(request.url) == base + query else b'{}'
-        return httpx.Response(200, request=request, content=body)
-
-    monkeypatch.setattr(httpx.AsyncHTTPTransport, 'handle_async_request', send)
-    verifier = Mock()
-    monkeypatch.setattr(golden.Verifier, 'production', Mock(return_value=verifier))
-    monkeypatch.setattr(golden.Bundle, 'from_json', Mock())
-    monkeypatch.setattr(golden, '_check', Mock())
-    gw = Gateway()
-    gw.install(monkeypatch)
-    policy = Mock(wraps=golden.Identity)
-    monkeypatch.setattr(golden, 'Identity', policy)
-    online = create_default_golden_measurements_verifier(
-        url=base + query + '#local', certificate_identity=identity
-    )
-    async with gw.client(
-        headers={'x-client-header': 'test'}, golden_measurements=online
-    ) as client:
-        for _ in range(2):
-            result = await client.verify(MODEL)
-            assert (
-                result.golden_measurements['digest']
-                == hashlib.sha256(document).hexdigest()
-            )
-        expected = [base + query, base + '.sigstore.json' + query]
-        assert sorted(requests) == sorted(expected)
-        verifier.verify_artifact.side_effect = ValueError
-        with pytest.raises(VerificationError) as exc:
-            await client.verify(MODEL, force_refresh=True)
-        assert exc.value.failure.details['reason'] == 'signature'
-        assert sorted(requests) == sorted(expected * 2)
-        assert policy.call_count == 2
-        for call in policy.call_args_list:
-            assert call.kwargs == {'identity': identity, 'issuer': golden._ISSUER}
-
-    verifier.verify_artifact.side_effect = None
-    fixed = GoldenMeasurementsCatalog(document, b'{}', certificate_identity=identity)
-    assert fixed.digest == hashlib.sha256(document).hexdigest()
-    with pytest.raises(VerificationError) as exc:
-        GoldenMeasurementsCatalog(document, b'{}')
-    assert exc.value.failure.details['reason'] == 'snapshot'
-
-
 async def test_client_refreshes_shared_online_verifier_in_parallel(
     monkeypatch, latest, verified_attestations
 ):
-    from .support.gateway import MODEL, Gateway
-
     gateway, model = verified_attestations
     verifier = create_default_golden_measurements_verifier()
     await verify_golden_measurements(gateway, [model], verifier=verifier)
@@ -748,16 +721,13 @@ async def test_client_refreshes_shared_online_verifier_in_parallel(
 async def test_refresh_both_and_retry_cached_mismatch_once(
     monkeypatch, catalog, latest
 ):
-    from .support.gateway import MODEL, Gateway
-
-    fixtures = Path(__file__).resolve().parents[2] / 'test-fixtures'
     check = Mock()
     monkeypatch.setattr(golden, '_check', check)
     gw = Gateway()
     gw.install(monkeypatch)
     online = create_default_golden_measurements_verifier()
     async with gw.client(golden_measurements=online) as client:
-        for step in json.loads((fixtures / 'golden-refresh.json').read_text()):
+        for step in json.loads((SHARED_FIXTURES / 'golden-refresh.json').read_text()):
             result = await client.verify(MODEL, force_refresh=step['force'])
             assert result.golden_measurements is not None
             summary: GoldenMeasurementsResult = result.golden_measurements
