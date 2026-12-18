@@ -332,10 +332,9 @@ untrusted reports. The SDK treats success as `UpToDate` and uses the returned
 `reportData` (64 bytes), `hostData` (32 bytes) and `measurement` (48 bytes)
 to check request and deployment bindings.
 
-The [AMD verifier example](../../examples/example-js/gateway/verify-amd-attestation.ts)
-wraps the default verifier and handles rejection from `verifyModelAttestation`.
-Run it with `--require-embedded-chain` to reject reports without certificates
-before contacting AMD KDS.
+The [model attestation example](../../examples/example-js/gateway/verify-model-attestation.ts)
+wraps the default AMD verifier for DeepSeek. Run it with `--require-embedded-chain`
+to reject reports without embedded certificates before contacting AMD KDS.
 
 ## E2EE scope and response handling
 
