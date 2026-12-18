@@ -1,13 +1,25 @@
 // Package snptdxverifier verifies dstack evidence with the shared SNP/TDX verifier.
 package snptdxverifier
 
-import "context"
+import (
+	"context"
+	"encoding/hex"
+)
 
 type Prepared struct {
 	Kind, Quote string
-	ChainPath   string `json:"chain_path"`
-	CRLPath     string `json:"crl_path"`
-	VCEKPath    string `json:"vcek_path"`
+	SNPReport
+}
+
+type SNPReport struct {
+	Report    []byte
+	CertChain [][]byte
+}
+
+type CollateralPaths struct {
+	CRLPath   string `json:"crl_path"`
+	VCEKPath  string `json:"vcek_path"`
+	ChainPath string `json:"chain_path"`
 }
 
 type Measurements struct {
@@ -20,17 +32,47 @@ type Measurements struct {
 }
 
 func Prepare(ctx context.Context, attestation string) (Prepared, error) {
-	var proof Prepared
-	err := run(ctx, map[string]string{"op": "prepare", "attestation": attestation}, &proof)
-	return proof, err
+	var raw struct {
+		Kind, Quote, Report string
+		CertChain           []string `json:"cert_chain"`
+	}
+	if err := run(ctx, map[string]string{"op": "prepare", "attestation": attestation}, &raw); err != nil {
+		return Prepared{}, err
+	}
+	proof := Prepared{Kind: raw.Kind, Quote: raw.Quote}
+	if proof.Kind == "sev-snp" {
+		var err error
+		if proof.Report, err = hex.DecodeString(raw.Report); err != nil {
+			return Prepared{}, err
+		}
+		proof.CertChain = make([][]byte, len(raw.CertChain))
+		for i, cert := range raw.CertChain {
+			if proof.CertChain[i], err = hex.DecodeString(cert); err != nil {
+				return Prepared{}, err
+			}
+		}
+	}
+	return proof, nil
 }
 
-func VerifySNPReport(ctx context.Context, attestation string, collateral Collateral[string], now int64) (map[string]string, error) {
-	var claims map[string]string
-	req := map[string]any{
-		"op": "verify_snp_report", "attestation": attestation, "now": now,
-		"crl": collateral.CRL,
+func (report SNPReport) request(op string) map[string]any {
+	chain := make([]string, len(report.CertChain))
+	for i, cert := range report.CertChain {
+		chain[i] = hex.EncodeToString(cert)
 	}
+	return map[string]any{"op": op, "report": hex.EncodeToString(report.Report), "cert_chain": chain}
+}
+
+func SNPCollateralPaths(ctx context.Context, report SNPReport) (CollateralPaths, error) {
+	var paths CollateralPaths
+	err := run(ctx, report.request("snp_collateral_paths"), &paths)
+	return paths, err
+}
+
+func VerifySNPReport(ctx context.Context, report SNPReport, collateral Collateral[string], now int64) (map[string]string, error) {
+	var claims map[string]string
+	req := report.request("verify_snp_report")
+	req["crl"], req["now"] = collateral.CRL, now
 	if collateral.VCEK != "" || collateral.Chain != "" {
 		req["vcek"], req["chain"] = collateral.VCEK, collateral.Chain
 	}

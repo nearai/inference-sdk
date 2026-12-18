@@ -28,15 +28,24 @@ func intelCollateralKey(url string, q *dcap.Quote, raw []byte) collateralKey {
 	return collateralKey{url, q.Header.TeeType, embedded, sha256.Sum256(raw)}
 }
 
-// CreateTDXQuoteVerifier uses DCAP QVL's Intel production root and PCCS
-// collateral. An empty base URL selects Intel's official PCS endpoint.
+// CreateDefaultIntelCPUVerifier uses DCAP QVL's Intel production root and PCCS
+// collateral. Omit the base URL to use Intel's official PCS endpoint.
 // Collateral requests honor context cancellation.
-func CreateTDXQuoteVerifier(pccsURL string) QuoteVerifier {
+func CreateDefaultIntelCPUVerifier(url ...string) IntelCPUVerifier {
+	pccsURL, err := verifierOption(url, "pccsURL")
+	if err != nil {
+		return func(context.Context, string) (QuoteVerificationResult, error) {
+			return QuoteVerificationResult{}, err
+		}
+	}
 	if pccsURL == "" {
 		pccsURL = dcap.IntelPCSURL
 	}
 	return func(ctx context.Context, encoded string) (QuoteVerificationResult, error) {
 		var result QuoteVerificationResult
+		if err := validateVerifierURL(pccsURL, "pccsURL", false); err != nil {
+			return result, err
+		}
 		raw, q, e := parseQuote(ctx, encoded)
 		if e != nil {
 			return result, e

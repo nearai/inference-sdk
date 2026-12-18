@@ -21,16 +21,18 @@ pub async fn verify_gateway_attestation<'a>(
 ) -> Result<VerifiedGatewayAttestation, VerificationError> {
     let crate::AttestationOptions { policy, collateral } = options.into();
     let local = collateral.map(|c| crate::local_model::LocalQuoteVerifier(&c.cpu));
-    if local.is_some() && verifiers.tdx_quote.is_some() {
+    #[allow(deprecated)]
+    let intel = verifiers.cpu.intel.or(verifiers.tdx_quote);
+    if local.is_some() && (intel.is_some() || verifiers.cpu.amd.is_some()) {
         return Err(crate::local_model::invalid(
             "collateral",
-            "conflicting quote verifier",
+            "conflicting CPU verifier",
         ));
     }
     let tdx_quote = local
         .as_ref()
-        .map(|v| v as &dyn crate::TdxQuoteVerifier)
-        .or(verifiers.tdx_quote);
+        .map(|v| v as &dyn crate::IntelCpuVerifier)
+        .or(intel);
     let verified_quote = verify_dstack_quote(
         &attestation.evidence,
         &client_binding.nonce,

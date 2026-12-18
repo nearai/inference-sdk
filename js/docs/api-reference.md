@@ -142,6 +142,11 @@ Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#verify-gateway-requests-manually) · [Verification types](../src/types/verification.ts)
 
+Use `createDefaultIntelCpuVerifier` for `verifiers.cpu.intel`,
+`createDefaultAmdCpuVerifier` for `verifiers.cpu.amd` and
+`createDefaultNvidiaGpuVerifier` for `verifiers.gpu.nvidia`.
+[Service configuration](./verification-guide.md#configure-attestation-service-urls)
+
 ### Golden Measurements
 
 By default, `verifyGoldenMeasurements` fetches the latest signed catalog.
@@ -164,7 +169,8 @@ By default, the SDK fetches the collateral it needs. To supply it yourself,
 pass `collateral: { cpu, gpu, composeManager }` for a model or `collateral: { cpu }` for the Gateway.
 When you supply collateral, verification fails if a required input is missing
 or incompatible. The SDK will not fetch a replacement.
-Omit `collateral` when using custom CPU or GPU verifiers.
+Omit `collateral` when using custom CPU or GPU verifiers. You can still supply
+a `deployment` callback with offline collateral.
 
 See the [model attestation example](../../examples/example-js/gateway/verify-model-attestation.ts).
 
@@ -189,9 +195,6 @@ For standalone verification, use `DirectAttestationClient`, `verifyDirectModelAt
 - `prepareE2eeV4Request` encrypts the full JSON payload for Chat, text completions, embeddings, rerank, score, and image generation.
 - `verifyOhttpKeyConfig` authenticates the Gateway key configuration. Pass the resulting bytes to `createOhttpFetch` to create an OHTTP transport.
 - `createPinnedTlsFetch` from the Node entry point creates an HTTPS transport pinned to one or more verified SPKI fingerprints.
-
-To customize quote or GPU verification, use `createTdxQuoteVerifier` or
-`createGpuEvidenceVerifier`. [Service configuration](./verification-guide.md#configure-attestation-service-urls)
 
 ## Image build provenance
 

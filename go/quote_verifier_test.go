@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"sync/atomic"
 
 	"context"
@@ -14,17 +15,49 @@ import (
 	"testing"
 )
 
-func TestDefaultQuoteVerifierRejectsMalformedQuote(t *testing.T) {
-	_, e := CreateTDXQuoteVerifier("")(context.Background(), "ff")
+func TestDefaultIntelCPUVerifierRejectsMalformedQuote(t *testing.T) {
+	_, e := CreateDefaultIntelCPUVerifier()(context.Background(), "ff")
 	requireCode(t, e, "quote.verification_failed")
 }
 
-func TestQuoteVerifierPreservesSDKError(t *testing.T) {
+func TestDefaultVerifiersRejectMultipleConfigurations(t *testing.T) {
+	_, err := CreateDefaultIntelCPUVerifier("one", "two")(t.Context(), "")
+	requireCode(t, err, "api.invalid_input")
+	_, err = CreateDefaultAMDCPUVerifier("one", "two")(t.Context(), SNPReportEvidence{})
+	requireCode(t, err, "api.invalid_input")
+	var options DefaultNVIDIAGPUVerifierOptions
+	err = CreateDefaultNVIDIAGPUVerifier(options, options)(t.Context(), "")
+	requireCode(t, err, "api.invalid_input")
+}
+
+func TestDefaultVerifiersRejectBaseURLQueriesAndAllFragments(t *testing.T) {
+	for _, suffix := range []string{"?route=one", "#section", "?", "#", "?route=one#section"} {
+		target := "https://example.com/proxy/attest" + suffix
+		check := func(field string, err error) {
+			t.Helper()
+			e, ok := err.(*Error)
+			if !ok || e.Code != "input.invalid" || e.Retryable || e.Details["field"] != field || e.Details["reason"] != "invalid_url" {
+				t.Fatalf("%s with %q: got %#v", field, suffix, err)
+			}
+		}
+		_, err := CreateDefaultIntelCPUVerifier(target)(t.Context(), "")
+		check("pccsURL", err)
+		_, err = CreateDefaultAMDCPUVerifier(target)(t.Context(), SNPReportEvidence{})
+		check("kdsURL", err)
+		if strings.Contains(suffix, "#") {
+			check("NRASURL", CreateDefaultNVIDIAGPUVerifier(DefaultNVIDIAGPUVerifierOptions{NRASURL: target})(t.Context(), ""))
+			check("JWKSURL", CreateDefaultNVIDIAGPUVerifier(DefaultNVIDIAGPUVerifierOptions{JWKSURL: target})(t.Context(), ""))
+		}
+	}
+}
+
+func TestIntelCPUVerifierPreservesSDKError(t *testing.T) {
 	a, _, _ := attestationFixture(t, Ed25519)
 	original := &Error{Code: "quote.collateral_unavailable", Retryable: true}
-	options := VerificationOptions{QuoteVerifier: func(context.Context, string) (QuoteVerificationResult, error) {
+	var options VerificationOptions
+	options.CPU.Intel = func(context.Context, string) (QuoteVerificationResult, error) {
 		return QuoteVerificationResult{}, original
-	}}
+	}
 
 	_, err := VerifyModelAttestation(context.Background(), a, ClientBinding{Nonce: a.Nonce}, options)
 	if err != original {

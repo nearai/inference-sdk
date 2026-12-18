@@ -1,4 +1,4 @@
-"""Small encoding and asynchronous helpers shared by verification modules."""
+"""Small helpers shared by verification modules."""
 
 from __future__ import annotations
 
@@ -11,6 +11,22 @@ from collections.abc import Awaitable, Coroutine
 from typing import Any
 
 from .errors import verification_failure
+
+
+def validate_verifier_url(url: str, field: str, *, allow_query: bool = False) -> None:
+    if '#' in url or (not allow_query and '?' in url):
+        raise verification_failure(
+            'input.invalid',
+            {
+                'field': field,
+                'reason': 'invalid_url',
+                'expected': (
+                    'a URL without a fragment'
+                    if allow_query
+                    else 'a URL without a query or fragment'
+                ),
+            },
+        )
 
 
 def hex_to_bytes(value: str, field: str = 'hex') -> bytes:

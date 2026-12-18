@@ -238,12 +238,14 @@ test.each(
       modelKeyMode: 'ephemeral',
       modelVerification: {
         verifiers: {
-          tdxQuote: (quote) => {
-            const original = gateway.tdxQuoteVerifier(quote);
-            const reportData = quotes.get(quote);
-            if (reportData === undefined)
-              throw new Error('missing ephemeral quote');
-            return { ...original, reportData };
+          cpu: {
+            intel: (quote) => {
+              const original = gateway.tdxQuoteVerifier(quote);
+              const reportData = quotes.get(quote);
+              if (reportData === undefined)
+                throw new Error('missing ephemeral quote');
+              return { ...original, reportData };
+            },
           },
         },
       },
@@ -342,12 +344,14 @@ test.each([0, 1])(
         modelKeyMode: 'ephemeral',
         modelVerification: {
           verifiers: {
-            tdxQuote: (quote) => {
-              const original = gateway.tdxQuoteVerifier(quote);
-              const reportData = quotes.get(quote);
-              if (reportData === undefined)
-                throw new Error('missing quote binding');
-              return { ...original, reportData };
+            cpu: {
+              intel: (quote) => {
+                const original = gateway.tdxQuoteVerifier(quote);
+                const reportData = quotes.get(quote);
+                if (reportData === undefined)
+                  throw new Error('missing quote binding');
+                return { ...original, reportData };
+              },
             },
           },
         },

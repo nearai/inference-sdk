@@ -1,23 +1,9 @@
-use super::{HardwareClaims, Measurements, Prepared, Snp};
-use crate::snp::{self, Collateral};
+use super::{Measurements, Snp};
 use anyhow::{ensure, Result};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 impl Snp {
-    pub(super) fn prepare(&self) -> Result<Prepared> {
-        snp::collateral_paths(&self.report, &self.cert_chain).map(Prepared::SevSnp)
-    }
-
-    pub(super) fn verify_report(
-        &self,
-        collateral: Collateral<'_>,
-        now: u64,
-    ) -> Result<HardwareClaims> {
-        snp::verify_report(&self.report, &self.cert_chain, collateral, now)
-            .map(HardwareClaims::SevSnp)
-    }
-
     pub(super) fn verify_snp_deployment(
         &self,
         host_data: &[u8; 32],

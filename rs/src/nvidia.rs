@@ -1,6 +1,6 @@
 use crate::errors::VerificationError;
-use crate::types::GpuEvidenceVerifier;
-use crate::util::{require_hex_length, NONCE_BYTES};
+use crate::types::NvidiaGpuVerifier;
+use crate::util::{require_hex_length, validate_verifier_url, NONCE_BYTES};
 use crate::verified_cache::VerifiedCache;
 use async_trait::async_trait;
 use jsonwebtoken::errors::ErrorKind;
@@ -24,20 +24,20 @@ const NVIDIA_ISSUER: &str = "https://nras.attestation.nvidia.com";
 /// Custom submission and JWKS URLs retain the required NVIDIA issuer. Use only
 /// a trusted JWKS proxy: its keys are used to authenticate the signed verdict.
 #[derive(Clone, Debug)]
-pub struct NrasGpuEvidenceVerifier {
+pub struct DefaultNvidiaGpuVerifier {
     client: Client,
     url: String,
     jwks_url: String,
     keys: Arc<VerifiedCache<String, JwkSet>>,
 }
 
-impl Default for NrasGpuEvidenceVerifier {
+impl Default for DefaultNvidiaGpuVerifier {
     fn default() -> Self {
         Self::new(DEFAULT_NVIDIA_NRAS_URL)
     }
 }
 
-impl NrasGpuEvidenceVerifier {
+impl DefaultNvidiaGpuVerifier {
     /// Submit evidence to a complete POST URL.
     /// Signing keys come from NVIDIA's official JWKS URL by default.
     pub fn new(url: impl Into<String>) -> Self {
@@ -131,8 +131,10 @@ impl NrasGpuEvidenceVerifier {
 }
 
 #[async_trait]
-impl GpuEvidenceVerifier for NrasGpuEvidenceVerifier {
+impl NvidiaGpuVerifier for DefaultNvidiaGpuVerifier {
     async fn verify(&self, nvidia_payload: &str) -> Result<(), VerificationError> {
+        validate_verifier_url(&self.url, "nras_url", true)?;
+        validate_verifier_url(&self.jwks_url, "jwks_url", true)?;
         let raw: Value = serde_json::from_str(nvidia_payload).map_err(|_| {
             VerificationError::GpuPayloadInvalid {
                 reason: "invalid_json",
@@ -299,7 +301,7 @@ pub(crate) mod tests {
     use jsonwebtoken::{encode, EncodingKey, Header};
     use serde_json::json;
     use wiremock::{
-        matchers::{body_string, header, method, path},
+        matchers::{body_string, header, method, path, query_param},
         Mock, MockServer, ResponseTemplate,
     };
 
@@ -447,7 +449,7 @@ pub(crate) mod tests {
 
     #[test]
     fn uses_the_official_nras_and_jwks_endpoints_by_default() {
-        let verifier = NrasGpuEvidenceVerifier::default();
+        let verifier = DefaultNvidiaGpuVerifier::default();
         assert_eq!(
             verifier.url,
             "https://nras.attestation.nvidia.com/v3/attest/gpu"
@@ -457,7 +459,7 @@ pub(crate) mod tests {
             "https://nras.attestation.nvidia.com/.well-known/jwks.json"
         );
         assert_eq!(
-            NrasGpuEvidenceVerifier::new("https://proxy.example/attest").jwks_url,
+            DefaultNvidiaGpuVerifier::new("https://proxy.example/attest").jwks_url,
             verifier.jwks_url
         );
     }
@@ -468,7 +470,7 @@ pub(crate) mod tests {
 
         let server = MockServer::start().await;
         let payload = json!({"nonce": "11".repeat(32)}).to_string();
-        let verifier = NrasGpuEvidenceVerifier::with_client(
+        let verifier = DefaultNvidiaGpuVerifier::with_client(
             Client::builder().no_proxy().build().unwrap(),
             format!("{}/gpu", server.uri()),
         )
@@ -504,7 +506,7 @@ pub(crate) mod tests {
         for (warm, rotate) in [(false, true), (false, false), (true, true), (true, false)] {
             let server = MockServer::start().await;
             let payload = json!({"nonce": "11".repeat(32)}).to_string();
-            let verifier = NrasGpuEvidenceVerifier::with_client(
+            let verifier = DefaultNvidiaGpuVerifier::with_client(
                 Client::builder().no_proxy().build().unwrap(),
                 format!("{}/gpu", server.uri()),
             )
@@ -562,6 +564,7 @@ pub(crate) mod tests {
             let jwt = sign_claims(&claims, "test-nras");
             Mock::given(method("POST"))
                 .and(path("/proxy/attest"))
+                .and(query_param("route", "gpu/v3"))
                 .and(body_string(&payload))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!([["JWT", jwt]])))
                 .expect(2)
@@ -569,16 +572,17 @@ pub(crate) mod tests {
                 .await;
             Mock::given(method("GET"))
                 .and(path("/proxy/jwks"))
+                .and(query_param("route", "keys"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(test_jwks()))
                 .expect(if issuer == NVIDIA_ISSUER { 1 } else { 2 })
                 .mount(&server)
                 .await;
 
-            let verifier = NrasGpuEvidenceVerifier::with_client(
+            let verifier = DefaultNvidiaGpuVerifier::with_client(
                 Client::builder().no_proxy().build().unwrap(),
-                format!("{}/proxy/attest", server.uri()),
+                format!("{}/proxy/attest?route=gpu%2Fv3", server.uri()),
             )
-            .with_jwks_url(format!("{}/proxy/jwks", server.uri()));
+            .with_jwks_url(format!("{}/proxy/jwks?route=keys", server.uri()));
             for _ in 0..2 {
                 let result = verifier.verify(&payload).await;
                 if issuer == NVIDIA_ISSUER {
@@ -616,7 +620,7 @@ pub(crate) mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(test_jwks()))
             .mount(&server)
             .await;
-        let verifier = NrasGpuEvidenceVerifier::new(format!("{}/proxy/nras", server.uri()))
+        let verifier = DefaultNvidiaGpuVerifier::new(format!("{}/proxy/nras", server.uri()))
             .with_jwks_url(format!("{}/keys", server.uri()));
         let error = verifier.verify(&payload).await.unwrap_err();
 
@@ -632,7 +636,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn rejects_invalid_payload_nonces_before_contacting_the_custom_endpoint() {
         let server = MockServer::start().await;
-        let verifier = NrasGpuEvidenceVerifier::new(server.uri());
+        let verifier = DefaultNvidiaGpuVerifier::new(server.uri());
         for nonce in [
             "".to_owned(),
             "11".repeat(31),

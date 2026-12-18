@@ -290,8 +290,11 @@ by default. Set `ModelAttestationPolicy { gpu_evidence:
 GpuEvidenceRequirement::Required, ..Default::default() }` when GPU evidence is
 mandatory.
 
-Use `AttestationVerifiers` and `ModelAttestationVerifiers` to configure quote,
-deployment, and GPU verification callbacks.
+Set `cpu.intel` for Intel TDX quotes, `cpu.amd` for AMD SEV-SNP reports and
+`gpu.nvidia` for NVIDIA evidence. The model's Intel verifier also checks the
+Compose Manager quote when present, including on AMD models. Gateway verification
+uses its own `cpu.intel` setting. When supplying offline collateral, leave all
+hardware verifiers unset. You can still provide a `deployment` verifier.
 
 ### Configure attestation service URLs
 
@@ -304,37 +307,47 @@ The built-in verifiers use these defaults:
 | NRAS evidence | `https://nras.attestation.nvidia.com/v3/attest/gpu` |
 | NVIDIA signing keys | `https://nras.attestation.nvidia.com/.well-known/jwks.json` |
 
-When fetching collateral online, the SDK reuses verified Intel DCAP collateral
+The built-in verifiers reuse verified Intel DCAP collateral, AMD KDS collateral
 and NVIDIA signing keys for up to 30 seconds per service URL, including custom
-URLs. It verifies every quote and submits each GPU payload to NRAS once. If
+URLs. They verify each CPU report and submit each GPU payload to NRAS once. If
 the signing keys expire while waiting for the verdict or lack its key ID, the
 SDK refreshes them once without resubmitting the payload. Caller-supplied
 collateral bypasses these downloads and caches.
 
-To use your own services, construct verifiers with custom URLs:
+For Intel PCCS and AMD KDS, include any proxy path prefix in the base URL
+and omit query strings and fragments. The SDK appends the collateral paths
+and derives the VCEK query parameters from the AMD report.
+
+Pass the full NRAS POST URL to `DefaultNvidiaGpuVerifier::new`. The SDK still
+fetches signing keys from NVIDIA unless you pass a trusted key endpoint to
+`with_jwks_url`.
+NRAS and JWKS URLs can include query strings. The SDK rejects fragments.
 
 ```rust,no_run
 use nearai_inference_sdk::{
-    verify_model_attestation, DefaultTdxQuoteVerifier, ModelAttestation,
-    ModelAttestationVerifiers, ModelClientBinding, NrasGpuEvidenceVerifier,
-    VerificationError, VerifiedModelAttestation,
+    verify_model_attestation, CpuVerifiers, DefaultAmdCpuVerifier,
+    DefaultIntelCpuVerifier, DefaultNvidiaGpuVerifier, GpuVerifiers, ModelAttestation,
+    ModelAttestationVerifiers, ModelClientBinding, VerificationError,
+    VerifiedModelAttestation,
 };
 
 async fn verify_with_proxies(
     attestation: &ModelAttestation,
     binding: &ModelClientBinding,
 ) -> Result<VerifiedModelAttestation, VerificationError> {
-    let tdx_quote = DefaultTdxQuoteVerifier::new("https://attestation.example.com/pccs");
-    let gpu_evidence = NrasGpuEvidenceVerifier::new(
+    let intel = DefaultIntelCpuVerifier::new("https://attestation.example.com/pccs");
+    let amd = DefaultAmdCpuVerifier::new("https://attestation.example.com/kds");
+    let nvidia = DefaultNvidiaGpuVerifier::new(
         "https://attestation.example.com/nras/v3/attest/gpu",
-    );
+    )
+    .with_jwks_url("https://attestation.example.com/nras/.well-known/jwks.json");
     verify_model_attestation(
         attestation,
         binding,
         None,
         ModelAttestationVerifiers {
-            tdx_quote: Some(&tdx_quote),
-            gpu_evidence: Some(&gpu_evidence),
+            cpu: CpuVerifiers { intel: Some(&intel), amd: Some(&amd) },
+            gpu: GpuVerifiers { nvidia: Some(&nvidia) },
             ..Default::default()
         },
     )
@@ -342,13 +355,30 @@ async fn verify_with_proxies(
 }
 ```
 
-Pass the same `tdx_quote` verifier as `AttestationVerifiers { tdx_quote: Some(&tdx_quote),
-..Default::default() }` for Gateway verification. Leave either verifier as
-`None` to use the defaults above.
+Standalone verification borrows the verifiers. Inference clients share
+instances using `Arc`. Both Gateway and Direct clients accept `model_verification`.
+To share a PCCS proxy across Gateway and model verification, configure both
+independently.
 
-DCAP builds the SGX and TDX collateral paths beneath the PCCS base URL.
-`NrasGpuEvidenceVerifier` accepts the complete GPU evidence POST URL. Signing
-keys come from NVIDIA; call `with_jwks_url` to use another trusted key source.
+```rust,no_run
+use nearai_inference_sdk::{
+    DefaultAmdCpuVerifier, DefaultIntelCpuVerifier, InferenceClientOptions,
+};
+use std::sync::Arc;
+
+let intel = Arc::new(DefaultIntelCpuVerifier::new("https://attestation.example.com/pccs"));
+let mut options = InferenceClientOptions::default();
+options.gateway_verification.cpu.intel = Some(intel.clone());
+options.model_verification.cpu.intel = Some(intel);
+options.model_verification.cpu.amd = Some(Arc::new(DefaultAmdCpuVerifier::new(
+    "https://attestation.example.com/kds",
+)));
+```
+
+With no verifier configured for a vendor, the SDK uses its default. To supply
+your own verification logic, implement `IntelCpuVerifier`, `AmdCpuVerifier`
+or `NvidiaGpuVerifier`. The SDK still enforces the configured TCB policy and
+checks the report and GPU nonce bindings.
 
 ### AMD model reports
 
@@ -356,12 +386,22 @@ keys come from NVIDIA; call `with_jwks_url` to use another trusted key source.
 For AMD, check `snp_launch_measurement` in your deployment policy.
 The SDK leaves the OS image hash unset.
 
-The SDK fetches the revocation list and any missing certificates from AMD KDS.
+`DefaultAmdCpuVerifier` checks Turin v5 reports against the SDK firmware baseline.
+It fetches the revocation list and any missing certificates from AMD KDS.
 Concurrent checks share downloads for the same URL. After SNP verification succeeds,
 the SDK can reuse those certificates and revocation lists for up to 30 seconds.
 It verifies each report separately. On HTTP 429, it waits for the delay in
 `Retry-After`, or 10 seconds if the header is unavailable. It retries once if
 the wait fits within the original 15-second timeout.
+
+A custom `AmdCpuVerifier` receives `&SnpReportEvidence` with the raw report and
+embedded certificates in wire order. An empty `cert_chain` means the certificates
+must be obtained separately. The custom verifier replaces the built-in report
+parser, KDS downloads, cache and hardware checks. It must authenticate the
+report and enforce its own guest policy and firmware baseline before returning
+`SnpReportVerificationResult`. The SDK treats success as `TcbStatus::UpToDate`
+and uses the authenticated `report_data`, `host_data` and `measurement` to verify
+client bindings and deployment measurements.
 
 ## Verify an image's build provenance
 

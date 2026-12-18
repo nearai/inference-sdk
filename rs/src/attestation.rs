@@ -4,10 +4,10 @@ use crate::bindings::{
 };
 use crate::errors::VerificationError;
 use crate::event_log::verify_and_replay_rtmr3;
-use crate::quote::DefaultTdxQuoteVerifier;
+use crate::quote::DefaultIntelCpuVerifier;
 use crate::types::{
-    AttestationEvidence, AttestationPolicy, MeasuredDeployment, SigningIdentity, TcbStatus,
-    TdxQuoteVerificationResult, TdxQuoteVerifier,
+    AttestationEvidence, AttestationPolicy, IntelCpuVerifier, MeasuredDeployment, SigningIdentity,
+    TcbStatus, TdxQuoteVerificationResult,
 };
 
 const DEFAULT_ACCEPTED_TCB_STATUSES: [TcbStatus; 3] = [
@@ -26,7 +26,7 @@ pub(crate) async fn verify_dstack_quote<'a>(
     attestation: &'a AttestationEvidence,
     nonce: &str,
     policy: Option<&AttestationPolicy>,
-    tdx_quote_verifier: Option<&dyn TdxQuoteVerifier>,
+    tdx_quote_verifier: Option<&dyn IntelCpuVerifier>,
     reported_quote_data: Option<&str>,
 ) -> Result<VerifiedDstackQuote<'a>, VerificationError> {
     verify_reported_nonce(&attestation.nonce, nonce, "attestation_nonce")?;
@@ -44,11 +44,12 @@ pub(crate) async fn verify_dstack_quote<'a>(
 pub(crate) async fn verify_tdx_quote_policy(
     intel_quote: &str,
     policy: Option<&AttestationPolicy>,
-    tdx_quote_verifier: Option<&dyn TdxQuoteVerifier>,
+    tdx_quote_verifier: Option<&dyn IntelCpuVerifier>,
 ) -> Result<TdxQuoteVerificationResult, VerificationError> {
-    let default_verifier = DefaultTdxQuoteVerifier::default();
-    let verifier = tdx_quote_verifier.unwrap_or(&default_verifier);
-    let quote = verifier.verify(intel_quote).await?;
+    let quote = match tdx_quote_verifier {
+        Some(verifier) => verifier.verify(intel_quote).await,
+        None => DefaultIntelCpuVerifier::default().verify(intel_quote).await,
+    }?;
     if quote.debug_enabled {
         return Err(VerificationError::DebugEnabled);
     }

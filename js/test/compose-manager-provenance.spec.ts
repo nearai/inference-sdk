@@ -70,8 +70,10 @@ async function verifyManagerFixture() {
     attestation: createModelAttestation({ composeManagerAttestation: report }),
     clientBinding: { nonce },
     verifiers: {
-      tdxQuote: (quote) =>
-        quote === 'bb' ? managerQuote(report) : createModelQuote(),
+      cpu: {
+        intel: (quote) =>
+          quote === 'bb' ? managerQuote(report) : createModelQuote(),
+      },
     },
   });
 }
@@ -206,8 +208,10 @@ describe('Compose Manager deployment image provenance', () => {
         attestation,
         clientBinding: { nonce },
         verifiers: {
-          tdxQuote: async (quote) =>
-            quote === 'bb' ? managerQuote(report) : createModelQuote(),
+          cpu: {
+            intel: async (quote) =>
+              quote === 'bb' ? managerQuote(report) : createModelQuote(),
+          },
           deployment: (deployment) =>
             verifyComposeManagerDeploymentImageProvenance({
               deployment,
@@ -289,10 +293,12 @@ describe('Compose Manager deployment image provenance', () => {
           attestation,
           clientBinding: { nonce },
           verifiers: {
-            tdxQuote: async (quote) =>
-              quote === 'bb'
-                ? { ...managerQuote(original), ...quoteOverride }
-                : createModelQuote(),
+            cpu: {
+              intel: async (quote) =>
+                quote === 'bb'
+                  ? { ...managerQuote(original), ...quoteOverride }
+                  : createModelQuote(),
+            },
             deployment,
           },
         }),
@@ -358,7 +364,7 @@ describe('Compose Manager deployment image provenance', () => {
         attestation: createModelAttestation(),
         clientBinding: { nonce },
         verifiers: {
-          tdxQuote: async () => createModelQuote(),
+          cpu: { intel: async () => createModelQuote() },
           deployment: (deployment) =>
             verifyComposeManagerDeploymentImageProvenance({
               deployment,
@@ -415,8 +421,10 @@ describe('Compose Manager deployment image provenance', () => {
         attestation,
         clientBinding: { nonce },
         verifiers: {
-          tdxQuote: (quote) =>
-            quote === 'bb' ? managerQuote(report) : createModelQuote(),
+          cpu: {
+            intel: (quote) =>
+              quote === 'bb' ? managerQuote(report) : createModelQuote(),
+          },
         },
       });
       expect(verified.deployment.composeManager?.actions).toEqual(
@@ -492,8 +500,10 @@ describe('Compose Manager deployment image provenance', () => {
           ],
           clientBinding: { nonce },
           verifiers: {
-            tdxQuote: (quote) =>
-              quote === 'bb' ? managerQuote(report) : createModelQuote(),
+            cpu: {
+              intel: (quote) =>
+                quote === 'bb' ? managerQuote(report) : createModelQuote(),
+            },
           },
         }),
       ).rejects.toMatchObject({
@@ -532,8 +542,10 @@ describe('Compose Manager deployment image provenance', () => {
       servingAttestation: serving,
       clientBinding: { nonce },
       verifiers: {
-        tdxQuote: (quote: string) =>
-          quote === 'bb' ? managerQuote(report) : createModelQuote(),
+        cpu: {
+          intel: (quote: string) =>
+            quote === 'bb' ? managerQuote(report) : createModelQuote(),
+        },
         deployment: (deployment: MeasuredDeployment) =>
           verifyComposeManagerDeploymentImageProvenance({
             deployment,

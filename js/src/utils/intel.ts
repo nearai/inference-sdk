@@ -5,17 +5,16 @@ import dcap, {
   Quote,
   getCollateral,
   type Collateral,
-  type TDReport10,
   type VerifiedReport,
   verify,
 } from '@phala/dcap-qvl';
 import type {
-  CreateTdxQuoteVerifierParams,
-  TdxQuoteVerifier,
+  AttestationVerifiers,
+  CreateDefaultIntelCpuVerifierParams,
+  IntelCpuVerifier,
   VerifiedTdxQuote,
 } from '../types/verification';
-import { decodeTdxQuoteVerifierOutput } from '../boundaries/quote-verifier';
-import { hexToBuffer, sha256 } from './common';
+import { hexToBuffer, sha256, validateVerifierUrl } from './common';
 import { INTEL_PCCS_API_URL } from './consts';
 import { inputError, isVerificationError, VerificationError } from './errors';
 
@@ -54,20 +53,29 @@ export function parseIntelCollateralParams(encoded: string): {
 }
 
 /** Use Intel DCAP verification with collateral fetched from the selected service. */
-export function createTdxQuoteVerifier({
+export function createDefaultIntelCpuVerifier({
   pccsUrl = INTEL_PCCS_API_URL,
-}: CreateTdxQuoteVerifierParams = {}): TdxQuoteVerifier {
+}: CreateDefaultIntelCpuVerifierParams = {}): IntelCpuVerifier {
   return (quote) => verifyDcapQuote(quote, pccsUrl);
+}
+
+/** @deprecated Use createDefaultIntelCpuVerifier. */
+export const createTdxQuoteVerifier = createDefaultIntelCpuVerifier;
+
+export function getIntelCpuVerifier(verifiers?: AttestationVerifiers) {
+  const cpu = verifiers?.cpu;
+  return cpu?.intel?.bind(cpu) ?? verifiers?.tdxQuote?.bind(verifiers);
 }
 
 /**
  * Verify an Intel TDX quote using DCAP and expose only the measurements needed
  * by the provider-agnostic verification core.
  */
-export async function verifyDcapQuote(
+async function verifyDcapQuote(
   quote: string,
-  pccsUrl = INTEL_PCCS_API_URL,
+  pccsUrl: string,
 ): Promise<VerifiedTdxQuote> {
+  validateVerifierUrl(pccsUrl, 'pccsUrl');
   const { bytes: quoteBytes, parsed } = parseQuote(quote);
   let collateral: Download<Collateral>;
   try {
@@ -115,7 +123,7 @@ function parseQuote(quote: string) {
   }
 }
 
-export function localQuoteVerifier(cpu: CpuCollateral): TdxQuoteVerifier {
+export function localQuoteVerifier(cpu: CpuCollateral): IntelCpuVerifier {
   return async (quote) => {
     if (cpu?.kind !== 'intel')
       throw inputError({
@@ -167,28 +175,21 @@ function verifyWithCollateral(
   }
 
   if (download) collateralCache.remember(download);
-  let td10: TDReport10 | null;
   try {
-    td10 = verifiedReport.report.asTd10();
-  } catch (cause) {
-    throw invalidDcapResult(cause);
-  }
-  if (!td10) {
-    throw new VerificationError({
-      code: 'quote.unsupported_report_type',
-      details: { expected: 'TD10' },
-    });
-  }
-
-  let result: unknown;
-  try {
-    result = {
+    const td10 = verifiedReport.report.asTd10();
+    if (!td10) {
+      throw new VerificationError({
+        code: 'quote.unsupported_report_type',
+        details: { expected: 'TD10' },
+      });
+    }
+    return {
       tcbStatus: verifiedReport.status,
       advisoryIds: verifiedReport.advisory_ids,
       debugEnabled: getDebugEnabled(td10.tdAttributes),
-      reportData: td10.reportData,
-      mrConfigId: td10.mrConfigId,
-      rtMr3: td10.rtMr3,
+      reportData: bufferView(td10.reportData),
+      mrConfigId: bufferView(td10.mrConfigId),
+      rtMr3: bufferView(td10.rtMr3),
       bootMeasurements: {
         mrTd: td10.mrTd,
         rtMr0: td10.rtMr0,
@@ -199,17 +200,21 @@ function verifyWithCollateral(
   } catch (cause) {
     throw invalidDcapResult(cause);
   }
-  return decodeTdxQuoteVerifierOutput(result);
+}
+
+// Keep the standalone verifier's Buffer results without copying DCAP's byte arrays.
+function bufferView(bytes: Uint8Array): Buffer {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
 function getDebugEnabled(attributes: Uint8Array): boolean {
-  if (attributes.length < 1) {
+  if (!(attributes instanceof Uint8Array) || attributes.length === 0) {
     throw new VerificationError({
       code: 'quote.invalid_result',
       details: {
         path: 'tdAttributes',
         expected: 'at least one byte',
-        actual: `${attributes.length} bytes`,
+        actual: attributes instanceof Uint8Array ? 'empty' : typeof attributes,
       },
     });
   }

@@ -728,7 +728,8 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             await maybe_await(check_deployment(model, deployment))
 
         return replace(
-            verifiers or ModelAttestationVerifiers(), deployment=deployment_policy
+            verifiers if verifiers is not None else ModelAttestationVerifiers(),
+            deployment=deployment_policy,
         )
 
     def _completion_client(

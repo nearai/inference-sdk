@@ -5,10 +5,10 @@ use async_trait::async_trait;
 use ed25519_dalek::Signer;
 use nearai_inference_sdk::{
     AttestationEventLog, AttestationEvidence, CompletionSignature, CompletionSignatureKind,
-    DeploymentProvenanceStatus, GatewayAttestation, GpuEvidenceStatus, GpuEvidenceVerifier,
-    ModelAttestation, SigningAlgo, SigningIdentity, TcbStatus, TdxBootMeasurements,
-    TdxQuoteVerificationResult, TdxQuoteVerifier, VerificationError, VerifiedAttestationEvidence,
-    VerifiedGatewayAttestation, VerifiedModelAttestation,
+    DeploymentProvenanceStatus, GatewayAttestation, GpuEvidenceStatus, IntelCpuVerifier,
+    ModelAttestation, NvidiaGpuVerifier, SigningAlgo, SigningIdentity, TcbStatus,
+    TdxBootMeasurements, TdxQuoteVerificationResult, VerificationError,
+    VerifiedAttestationEvidence, VerifiedGatewayAttestation, VerifiedModelAttestation,
 };
 use sha2::Digest;
 
@@ -26,10 +26,10 @@ pub const TLS_FINGERPRINT: &str =
 pub const APP_COMPOSE: &str = "{\"services\":{\"model\":\"example@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}";
 
 #[derive(Clone)]
-pub struct FixtureTdxQuoteVerifier(pub TdxQuoteVerificationResult);
+pub struct FixtureIntelCpuVerifier(pub TdxQuoteVerificationResult);
 
 #[async_trait]
-impl TdxQuoteVerifier for FixtureTdxQuoteVerifier {
+impl IntelCpuVerifier for FixtureIntelCpuVerifier {
     async fn verify(
         &self,
         _intel_quote: &str,
@@ -41,7 +41,7 @@ impl TdxQuoteVerifier for FixtureTdxQuoteVerifier {
 pub struct FixtureGpuVerifier;
 
 #[async_trait]
-impl GpuEvidenceVerifier for FixtureGpuVerifier {
+impl NvidiaGpuVerifier for FixtureGpuVerifier {
     async fn verify(&self, _payload: &str) -> Result<(), VerificationError> {
         Ok(())
     }

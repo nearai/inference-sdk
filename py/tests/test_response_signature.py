@@ -8,6 +8,7 @@ import pytest
 from nearai_inference_sdk import (
     AttestationVerifiers,
     CompletionSignature,
+    CpuVerifiers,
     GatewayClientBinding,
     ModelAttestationVerifiers,
     SigningIdentity,
@@ -49,7 +50,9 @@ async def signed_response(request):
         attestation = await verify_model_attestation(
             create_model_attestation(signer=signer),
             MODEL_CLIENT_BINDING,
-            verifiers=ModelAttestationVerifiers(tdx_quote=lambda _: quote),
+            verifiers=ModelAttestationVerifiers(
+                cpu=CpuVerifiers(intel=lambda _: quote)
+            ),
         )
         verify = verify_model_response
     else:
@@ -59,7 +62,7 @@ async def signed_response(request):
                 signer=signer, reported_quote_data=quote.report_data.hex()
             ),
             GatewayClientBinding(nonce=NONCE, spki_fingerprint=TLS_FINGERPRINT),
-            verifiers=AttestationVerifiers(tdx_quote=lambda _: quote),
+            verifiers=AttestationVerifiers(cpu=CpuVerifiers(intel=lambda _: quote)),
         )
         verify = verify_gateway_response
     signature = CompletionSignature(
@@ -170,8 +173,10 @@ async def test_model_response_requires_a_canonical_request_model(request_body, r
         create_model_attestation(signer=signer),
         MODEL_CLIENT_BINDING,
         verifiers=ModelAttestationVerifiers(
-            tdx_quote=lambda _: create_model_quote(
-                signing_address=signer.signing_address
+            cpu=CpuVerifiers(
+                intel=lambda _: create_model_quote(
+                    signing_address=signer.signing_address
+                )
             )
         ),
     )

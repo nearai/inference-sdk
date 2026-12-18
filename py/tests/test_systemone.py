@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from nearai_inference_sdk import (
     ApiError,
     AttestationVerifiers,
+    CpuVerifiers,
     GatewayVerificationOptions,
     ModelAttestationVerifiers,
     ModelVerificationOptions,
@@ -658,11 +659,11 @@ async def test_decision_model_requests_wait_for_gateway_verification(monkeypatch
     async with gateway.client(
         e2ee=False,
         gateway_verification=GatewayVerificationOptions(
-            verifiers=AttestationVerifiers(tdx_quote=verify_gateway_quote)
+            verifiers=AttestationVerifiers(cpu=CpuVerifiers(intel=verify_gateway_quote))
         ),
         model_verification=ModelVerificationOptions(
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=gateway.quotes.__getitem__,
+                cpu=CpuVerifiers(intel=gateway.quotes.__getitem__),
                 deployment=verify_model_deployment,
             )
         ),
