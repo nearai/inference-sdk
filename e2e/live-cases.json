@@ -1,4 +1,5 @@
 {
+  "golden_base_url": "https://cloud-api.near.ai/v1",
   "chat": [
     {
       "id": "plaintext",
