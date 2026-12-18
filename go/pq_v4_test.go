@@ -321,6 +321,60 @@ func pqKeyCases(t *testing.T) []pqKeyCase {
 	return cases
 }
 
+func TestPQSNPModelPolicy(t *testing.T) {
+	proof, err := os.ReadFile("../test-fixtures/turin-with-chain.scale")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range pqKeyCases(t) {
+		t.Run(tc.Algorithm, func(t *testing.T) {
+			verifier := func(context.Context, string) (QuoteVerificationResult, error) {
+				t.Fatal("unexpected Intel verification")
+				return QuoteVerificationResult{}, nil
+			}
+			c := pqClient{Algorithm: tc.Algorithm}
+			c.options.ModelVerification = VerificationOptions{
+				Policy:        AttestationPolicy{AcceptedTCBStatuses: []string{}},
+				QuoteVerifier: verifier,
+			}
+			signing, err := hex.DecodeString(tc.SigningKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			nonce := make([]byte, 32)
+			x := pqExchange{model: "m"}
+			report := map[string]any{
+				"model_name":            x.model,
+				"key_mode":              "ephemeral",
+				"signing_algo":          tc.Algorithm,
+				"signing_address":       pqDigest(signing),
+				"signing_public_key":    tc.SigningKey,
+				"encryption_public_key": tc.PublicKey,
+				"request_nonce":         hex.EncodeToString(nonce),
+				"intel_quote":           "",
+				"event_log":             []string{},
+				"info":                  map[string]any{"tcb_info": map[string]string{"app_compose": "{}"}},
+				"dstack_attestation":    hex.EncodeToString(proof),
+			}
+			check := func(code string) {
+				t.Helper()
+				raw, err := json.Marshal(report)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = c.authenticate(t.Context(), raw, &x, nonce)
+				requireCode(t, err, code)
+			}
+
+			// Stop before collateral lookup, then reject truncated evidence even with a quote.
+			check("policy.tcb_status_not_allowed")
+			report["dstack_attestation"] = hex.EncodeToString(proof[:4])
+			report["intel_quote"] = "aa"
+			check("quote.verification_failed")
+		})
+	}
+}
+
 func TestPQReplicaRecovery(t *testing.T) {
 	failures := []struct {
 		status int

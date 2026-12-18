@@ -29,11 +29,6 @@ from ..utils.sse import get_sse_record_data, take_complete_sse_records
 from .attestation_common import verify_report_data_claim
 from .attestation_model import _verify_gpu_evidence, verify_model_deployment
 from .cloud_api import _map_model_attestation
-from .dstack_attestation import (
-    VerifiedDstackQuote,
-    verify_dstack_deployment,
-    verify_tdx_quote,
-)
 from .e2ee_v4 import (
     _STREAM_ENDPOINTS,
     E2EE_V4_SUPPORTED_ENDPOINTS,
@@ -42,6 +37,7 @@ from .e2ee_v4 import (
     decode_e2ee_v4_response_frame,
     encode_e2ee_v4_request_frame,
 )
+from .model_hardware import verify_model_hardware
 from .pq_v4 import verify_pq_model_binding
 
 
@@ -72,8 +68,6 @@ class PQError(ValueError):
 
 
 class _Report(CloudModelAttestationSchema):
-    intel_quote: str
-    event_log: str | list[Any]
     signing_algo: Literal['ml-dsa-65', 'ml-dsa-87']
 
 
@@ -86,16 +80,12 @@ async def _authenticate(report, nonce, policy, verifiers):
             signing_algo=raw.signing_algo, signing_address=raw.signing_address
         ),
     )
-    quote = await verify_tdx_quote(
-        raw.intel_quote, policy, verifiers.tdx_quote if verifiers else None
+    data, status, advisories, measurements = await verify_model_hardware(
+        evidence, policy, verifiers.tdx_quote if verifiers else None
     )
-    verify_report_data_claim(raw.report_data, quote.report_data)
-    verified = VerifiedDstackQuote(
-        attestation=evidence, signer=evidence.signer, quote=quote
-    )
-    deployment = await verify_dstack_deployment(verified)
+    verify_report_data_claim(raw.report_data, data)
     measured, provenance = await verify_model_deployment(
-        evidence, deployment.runtime_measurements, nonce, policy, verifiers
+        evidence, measurements, nonce, policy, verifiers
     )
     gpu = await _verify_gpu_evidence(
         payload=evidence.nvidia_payload,
@@ -103,11 +93,11 @@ async def _authenticate(report, nonce, policy, verifiers):
         policy=policy,
         verifier=verifiers.gpu_evidence if verifiers else None,
     )
-    return quote.report_data, VerifiedModelAttestation(
+    return data, VerifiedModelAttestation(
         report=evidence,
         signer=evidence.signer,
-        tcb_status=quote.tcb_status,
-        advisory_ids=tuple(quote.advisory_ids),
+        tcb_status=status,
+        advisory_ids=advisories,
         deployment=measured,
         deployment_provenance=provenance,
         gpu_evidence=gpu,

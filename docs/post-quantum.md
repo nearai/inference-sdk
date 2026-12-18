@@ -6,9 +6,17 @@ client. Both use X-Wing (X25519 and ML-KEM-768) for encryption. Enabling E2EE
 alone keeps the classical default. These profiles do not support OHTTP.
 
 The client verifies Gateway and model evidence before sending the encrypted
-prompt. Use a deployment policy to restrict which workloads you trust.
+prompt. Both profiles support Intel TDX and AMD SEV-SNP model attestation.
+The SDK checks that the hardware report binds the X-Wing and ML-DSA public
+keys to the model and a fresh challenge. Gateway attestation uses Intel TDX.
+Use a deployment policy to restrict which workloads you trust.
 The model signs the encrypted exchange. **Call the usual response verification
 method with the response ID before trusting the result.**
+
+Each request establishes a fresh HPKE context with the model. The client
+and model derive the response key from that same context, so the client
+doesn't send a separate reply public key. The Gateway authenticates the
+account with the API key. HPKE Base doesn't identify the caller to the model.
 
 ## Chat Completions
 

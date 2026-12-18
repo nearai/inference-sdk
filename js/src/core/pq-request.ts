@@ -10,9 +10,10 @@ import { ml_dsa65, ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 import { KEM_MLKEM768_X25519 } from '@panva/hpke-noble';
 import { AEAD_AES_256_GCM, CipherSuite, KDF_HKDF_SHA256 } from 'hpke';
 import * as v from 'valibot';
+import { mapModelAttestation } from '../boundaries/cloud-api';
 import {
   CloudApiUnavailableSignatureResponseSchema,
-  PQReportSchema,
+  PQModelReportSchema,
 } from '../schemas';
 import type { E2eeV4EndpointPath } from '../types/e2ee';
 import type { SecureChatJsonObject } from '../types/inference-client';
@@ -26,7 +27,6 @@ import { createGpuEvidenceVerifier } from '../utils/nvidia';
 import { getSseRecordData, takeCompleteSseRecords } from '../utils/sse';
 import { verifyReportDataClaim } from './attestation-common';
 import { verifyGpuEvidence, verifyMeasuredModel } from './attestation-model';
-import { verifyDstackDeployment, verifyTdxQuote } from './dstack-attestation';
 import {
   decodeE2eeV4ResponseFrame,
   E2EE_V4_REQUEST_DOMAIN,
@@ -35,6 +35,7 @@ import {
   encodeE2eeV4RequestFrame,
   validateV4OuterEnvelope,
 } from './e2ee-v4';
+import { verifyModelHardware } from './model-hardware';
 import { pinnedFetchDigest } from './pinned-fetch';
 import { type PQModelBinding, verifyPQModelBinding } from './pq-v4';
 
@@ -146,34 +147,18 @@ async function authenticate(
   nonce: string,
   options: PQRequestOptions,
 ) {
-  const raw = v.parse(PQReportSchema, report);
+  const raw = v.parse(PQModelReportSchema, report);
+  const attestation = mapModelAttestation(raw, 'model');
   const { policy, verifiers } = options;
-  const quote = await verifyTdxQuote({
-    intelQuote: raw.intel_quote,
-    policy,
-    verifier: verifiers?.tdxQuote,
-  });
-  verifyReportDataClaim(raw.report_data, quote.reportData);
-  const manager = raw.compose_manager_attestation;
-  const attestation = {
-    appCompose: raw.info.tcb_info.app_compose,
-    eventLog: raw.event_log,
-    composeManagerAttestation: manager && {
-      actions: manager.actions,
-      actionsHash: manager.actions_hash,
-      nonce: manager.nonce,
-      intelQuote: manager.quote,
-      eventLog: manager.event_log,
-      reportedQuoteData: manager.report_data,
-    },
-  };
-  const { runtimeMeasurements } = await verifyDstackDeployment({
+  const hardware = await verifyModelHardware(
     attestation,
-    quote,
-  });
+    policy,
+    verifiers?.tdxQuote,
+  );
+  verifyReportDataClaim(raw.report_data, hardware.reportData);
   const measured = await verifyMeasuredModel({
     attestation,
-    measurements: runtimeMeasurements,
+    measurements: hardware.measurements,
     nonce,
     policy,
     verifiers,
@@ -184,30 +169,16 @@ async function authenticate(
     requirement: policy?.gpuEvidence ?? 'if-present',
     verifier: verifiers?.gpuEvidence ?? createGpuEvidenceVerifier(),
   });
-  const signer = {
-    signingAlgo: raw.signing_algo,
-    signingAddress: raw.signing_address,
-  };
   const verified: VerifiedModelAttestation = {
-    signer,
+    signer: attestation.signer,
     gpuEvidence,
     ...measured,
-    tcbStatus: quote.tcbStatus,
-    advisoryIds: quote.advisoryIds,
+    tcbStatus: hardware.tcbStatus,
+    advisoryIds: hardware.advisoryIds,
     signingPublicKey: raw.signing_public_key,
-    report: {
-      ...attestation,
-      signer,
-      nonce,
-      intelQuote: raw.intel_quote,
-      keyMode: raw.key_mode,
-      modelName: raw.model_name,
-      reportedQuoteData: raw.report_data,
-      signingPublicKey: raw.signing_public_key,
-      nvidiaPayload: raw.nvidia_payload,
-    },
+    report: attestation,
   };
-  return { reportData: quote.reportData, verified };
+  return { reportData: hardware.reportData, verified };
 }
 
 async function select(

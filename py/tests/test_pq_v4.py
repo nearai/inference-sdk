@@ -389,11 +389,26 @@ async def test_metadata_limit_stops_chunked_response():
 @pytest.mark.parametrize(
     'case', json.loads(CASES.with_name('pq-interop.json').read_text())
 )
-async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case):
+@pytest.mark.parametrize('snp', [False, True])
+async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp):
+    from nearai_inference_sdk.core import pq_request
+    from nearai_inference_sdk.types.verification import RuntimeMeasurements
+
     from .support.gateway import Gateway
 
     gateway = Gateway()
     handle = gateway.handle
+    envelope = CASES.with_name('turin-with-chain.scale').read_bytes().hex()
+    authenticated = {}
+
+    async def hardware(evidence, _policy, _verifier):
+        assert evidence.dstack_attestation == envelope
+        assert not evidence.intel_quote
+        return authenticated[evidence.nonce], 'UpToDate', (), RuntimeMeasurements()
+
+    if snp:
+        monkeypatch.setattr(pq_request, 'verify_model_hardware', hardware)
+
     challenges = []
     algorithm = case['algorithm']
     model = 'm'
@@ -417,8 +432,16 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case):
             + bytes(1)
             + bytes.fromhex(nonce)
         ).digest()
-        quote_id = report['intel_quote']
-        gateway.quotes[quote_id] = replace(gateway.quotes[quote_id], report_data=data)
+        if snp:
+            report.pop('intel_quote')
+            report.pop('event_log')
+            report['dstack_attestation'] = envelope
+            authenticated[nonce] = data
+        else:
+            quote_id = report['intel_quote']
+            gateway.quotes[quote_id] = replace(
+                gateway.quotes[quote_id], report_data=data
+            )
         report.update(
             report_data=data.hex(),
             model_name=model,
@@ -436,6 +459,8 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case):
         for refresh in (False, False, True):
             evidence = await client.verify(model, force_refresh=refresh)
             assert evidence.models[0].signer.signing_algo == algorithm
+            if snp:
+                assert evidence.models[0].report.dstack_attestation == envelope
 
     assert len(set(challenges)) == len(challenges) == 2
 
@@ -508,3 +533,45 @@ async def test_replica_recovery(case):
     assert first != second
     assert pins == [first, first, first, second, first, second]
     assert len(set(challenges)) == 2
+
+
+@pytest.mark.parametrize(
+    'case', json.loads(CASES.with_name('pq-interop.json').read_text())
+)
+async def test_pq_snp_model_policy(case):
+    from nearai_inference_sdk import (
+        ModelAttestationPolicy,
+        ModelAttestationVerifiers,
+        VerificationError,
+    )
+    from nearai_inference_sdk.core.pq_request import _authenticate
+
+    def unexpected_tdx(_quote):
+        pytest.fail('SNP evidence must not use the Intel verifier')
+
+    envelope = CASES.with_name('turin-with-chain.scale').read_bytes().hex()
+    report = {
+        'model_name': case['model'],
+        'key_mode': 'ephemeral',
+        'request_nonce': '11' * 32,
+        'signing_algo': case['algorithm'],
+        'signing_address': case['receipt']['signing_address'],
+        'signing_public_key': case['signing_key'],
+        'encryption_public_key': case['public_key'],
+        'info': {'tcb_info': {'app_compose': '{}'}},
+        'intel_quote': '',
+        'event_log': [],
+        'dstack_attestation': envelope,
+    }
+    policy = ModelAttestationPolicy(accepted_tcb_statuses=())
+    verifiers = ModelAttestationVerifiers(tdx_quote=unexpected_tdx)
+
+    # Reject at the SNP policy check before fetching collateral.
+    with pytest.raises(VerificationError) as exc:
+        await _authenticate(report, report['request_nonce'], policy, verifiers)
+    assert exc.value.failure.code == 'policy.tcb_status_not_allowed'
+
+    report.update(dstack_attestation=envelope[:8], intel_quote='aa')
+    with pytest.raises(VerificationError) as exc:
+        await _authenticate(report, report['request_nonce'], policy, verifiers)
+    assert exc.value.failure.code == 'quote.verification_failed'

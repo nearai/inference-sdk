@@ -2,6 +2,14 @@ use super::{invalid, verify_signature, MlDsa65, MlDsa87, Profile, VerificationEr
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256, Sha512};
 
+#[derive(serde::Deserialize)]
+struct QuoteEvidence {
+    intel_quote: String,
+    event_log: crate::AttestationEventLog,
+    info: crate::cloud_api::WireInfo,
+    report_data: Option<String>,
+}
+
 /// A gateway verification key bound to an authenticated quote.
 pub struct GatewayKey {
     profile: Profile,
@@ -18,7 +26,7 @@ impl Profile {
         tls: Option<&[u8; 32]>,
         options: &crate::GatewayVerificationOptions,
     ) -> Result<GatewayKey, VerificationError> {
-        let evidence: super::client::QuoteEvidence =
+        let evidence: QuoteEvidence =
             serde_json::from_value(report.clone()).map_err(|_| invalid())?;
         let quote = crate::attestation::verify_tdx_quote_policy(
             &evidence.intel_quote,

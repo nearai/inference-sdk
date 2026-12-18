@@ -503,16 +503,6 @@ fn decode(value: &Value, field: &str) -> Result<Vec<u8>, VerificationError> {
     hex::decode(text).map_err(|_| invalid())
 }
 
-#[derive(serde::Deserialize)]
-pub(super) struct QuoteEvidence {
-    pub(super) intel_quote: String,
-    pub(super) event_log: crate::AttestationEventLog,
-    pub(super) info: crate::cloud_api::WireInfo,
-    pub(super) report_data: Option<String>,
-    pub(super) compose_manager_attestation: Option<crate::ComposeManagerAttestation>,
-    pub(super) nvidia_payload: Option<String>,
-}
-
 pub(crate) async fn authenticate(
     value: Value,
     challenge: [u8; 32],
@@ -522,42 +512,30 @@ pub(crate) async fn authenticate(
     use crate::{
         AttestationPolicy, DeploymentVerifier, GpuEvidenceRequirement, MeasuredDeployment,
     };
-    let signer = crate::SigningIdentity {
-        signing_algo: serde_json::from_value(value["signing_algo"].clone())
-            .map_err(|_| invalid())?,
-        signing_address: value["signing_address"]
-            .as_str()
-            .ok_or_else(invalid)?
-            .to_owned(),
-    };
-    let public = Some(
-        value["signing_public_key"]
-            .as_str()
-            .ok_or_else(invalid)?
-            .to_owned(),
-    );
-    let evidence: QuoteEvidence = serde_json::from_value(value).map_err(|_| invalid())?;
+    let report = crate::cloud_api::decode_model_value(&value).map_err(|_| invalid())?;
     let nonce = hex::encode(challenge);
     let o = &options.model_verification;
     let policy = o.policy.as_ref().map(|policy| AttestationPolicy {
         accepted_tcb_statuses: policy.accepted_tcb_statuses.clone(),
     });
-    let quote = crate::attestation::verify_tdx_quote_policy(
-        &evidence.intel_quote,
+    let hardware = crate::model_hardware::verify_model_hardware(
+        &report,
         policy.as_ref(),
         o.tdx_quote.as_deref(),
+        None,
     )
     .await?;
-    crate::bindings::verify_report_data_claim(evidence.report_data.as_deref(), &quote.report_data)?;
-    let app_compose = evidence.info.tcb_info.app_compose;
-    crate::bindings::verify_app_compose_mrconfigid_binding(&app_compose, &quote.mr_config_id)?;
-    let runtime_measurements =
-        crate::event_log::verify_and_replay_rtmr3(&evidence.event_log, &quote.rt_mr3)?;
-    let compose_manager = if let Some(manager) = &evidence.compose_manager_attestation {
+    crate::bindings::verify_report_data_claim(
+        report.reported_quote_data.as_deref(),
+        &hardware.report_data,
+    )?;
+
+    let app_compose = &report.evidence.app_compose;
+    let compose_manager = if let Some(manager) = &report.compose_manager_attestation {
         Some(
             crate::compose_manager::verify_compose_manager_attestation(
                 manager,
-                &app_compose,
+                app_compose,
                 &nonce,
                 policy.as_ref(),
                 o.tdx_quote.as_deref(),
@@ -569,7 +547,7 @@ pub(crate) async fn authenticate(
     };
     let deployment = MeasuredDeployment {
         app_compose: app_compose.clone(),
-        runtime_measurements,
+        runtime_measurements: hardware.measurements,
         compose_manager,
     };
     crate::inference::PolicyVerifier {
@@ -580,7 +558,7 @@ pub(crate) async fn authenticate(
     .verify(&deployment)
     .await?;
     let gpu_evidence = crate::model::verify_gpu_evidence(
-        evidence.nvidia_payload.as_deref(),
+        report.nvidia_payload.as_deref(),
         &nonce,
         o.policy
             .as_ref()
@@ -589,30 +567,15 @@ pub(crate) async fn authenticate(
         o.gpu_evidence.as_deref(),
     )
     .await?;
-    let report = crate::ModelAttestation {
-        dstack_attestation: None,
-        key_mode: Some("ephemeral".into()),
-        model_name: Some(model.into()),
-        signing_public_key: public.clone(),
-        compose_manager_attestation: evidence.compose_manager_attestation,
-        evidence: crate::AttestationEvidence {
-            nonce,
-            signer: signer.clone(),
-            intel_quote: evidence.intel_quote,
-            event_log: evidence.event_log,
-            app_compose,
-        },
-        reported_quote_data: evidence.report_data,
-        nvidia_payload: evidence.nvidia_payload,
-    };
+    let signer = report.evidence.signer.clone();
     let verified = crate::VerifiedModelAttestation {
+        signing_public_key: report.signing_public_key.clone(),
         report: std::sync::Arc::new(report),
-        signing_public_key: public,
         gpu_evidence,
         evidence: crate::VerifiedAttestationEvidence {
             signer,
-            tcb_status: quote.tcb_status,
-            advisory_ids: quote.advisory_ids,
+            tcb_status: hardware.tcb_status,
+            advisory_ids: hardware.advisory_ids,
             deployment,
             deployment_provenance: if o.deployment.is_some() || options.deployment_policy.is_some()
             {
@@ -623,7 +586,7 @@ pub(crate) async fn authenticate(
         },
     };
     Ok((
-        quote.report_data.try_into().map_err(|_| invalid())?,
+        hardware.report_data.try_into().map_err(|_| invalid())?,
         Some(verified),
     ))
 }
@@ -633,6 +596,48 @@ mod tests {
     use super::*;
     use serde_json::json;
     use wiremock::{matchers, Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn pq_snp_model_policy() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../../test-fixtures/pq-interop.json")).unwrap();
+        let envelope = include_bytes!("../../../test-fixtures/turin-with-chain.scale");
+        let mut options = crate::InferenceClientOptions::default();
+        options.model_verification.policy = Some(crate::ModelAttestationPolicy {
+            accepted_tcb_statuses: Some(vec![]),
+            ..Default::default()
+        });
+
+        for case in cases {
+            let model = case["model"].as_str().unwrap();
+            let nonce = [1; 32];
+            let mut report = json!({
+                "model_name": model,
+                "key_mode": "ephemeral",
+                "request_nonce": hex::encode(nonce),
+                "signing_algo": case["algorithm"],
+                "signing_address": case["receipt"]["signing_address"],
+                "signing_public_key": case["signing_key"],
+                "encryption_public_key": case["public_key"],
+                "info": {"tcb_info": {"app_compose": "{}"}},
+                "intel_quote": "",
+                "event_log": [],
+                "dstack_attestation": hex::encode(envelope),
+            });
+
+            // An empty policy rejects the SNP report before collateral lookup.
+            let result = authenticate(report.clone(), nonce, model, &options).await;
+            assert!(matches!(
+                result,
+                Err(VerificationError::TcbStatusNotAllowed { .. })
+            ));
+
+            report["dstack_attestation"] = json!(hex::encode(&envelope[..4]));
+            report["intel_quote"] = json!("aa");
+            let result = authenticate(report, nonce, model, &options).await;
+            assert_eq!(result.err().unwrap().code(), "quote.verification_failed");
+        }
+    }
 
     #[tokio::test]
     async fn replica_recovery() {

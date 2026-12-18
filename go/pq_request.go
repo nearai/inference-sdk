@@ -363,22 +363,29 @@ func (c *pqClient) authenticate(ctx context.Context, report json.RawMessage, x *
 	if c.VerifyQuote != nil {
 		return c.VerifyQuote(ctx, bytes.Clone(report))
 	}
-	a, err := decodeEvidence(report, false)
+	a, err := decodeEvidence(report, true)
 	if err != nil {
 		return nil, err
 	}
 	o := c.options.modelOptions(x.model)
-	q, err := verifyQuote(ctx, a.IntelQuote, o)
+	var q QuoteVerificationResult
+	var deployment MeasuredDeployment
+	if a.DstackAttestation != "" {
+		q, deployment.RuntimeMeasurements, err = verifyModelHardware(ctx, a, o)
+		deployment.AppCompose = a.AppCompose
+	} else {
+		q, err = verifyQuote(ctx, a.IntelQuote, o)
+		if err == nil {
+			deployment, err = verifyDstackDeployment(a, q)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	if a.ReportedQuoteData != "" && !sameHex(a.ReportedQuoteData, hex.EncodeToString(q.ReportData)) {
-		return nil, errPQ
-	}
-	deployment, err := verifyDstackDeployment(a, q)
-	if err != nil {
+	if err := verifyReportDataClaim(a.ReportedQuoteData, q.ReportData); err != nil {
 		return nil, err
 	}
+
 	v := VerifiedAttestation{
 		Report: a, Signer: a.Signer, TCBStatus: q.TCBStatus, AdvisoryIDs: q.AdvisoryIDs,
 		Deployment: deployment, SigningPublicKey: a.SigningPublicKey, ModelName: x.model, InstanceID: a.InstanceID,

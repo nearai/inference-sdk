@@ -300,12 +300,18 @@ const CloudApiModelAttestationEntries = {
   signing_public_key: OptionalCloudApiStringSchema,
 };
 
-export const PQReportSchema = objectSchema({
+const PQReportEntries = {
   ...CloudApiModelAttestationEntries,
-  intel_quote: v.string(),
-  event_log: AttestationEventLogSchema,
   signing_algo: v.picklist(['ml-dsa-65', 'ml-dsa-87']),
   compose_manager_attestation: OptionalComposeManagerAttestationSchema,
+};
+
+export const PQModelReportSchema = objectSchema(PQReportEntries);
+
+export const PQReportSchema = objectSchema({
+  ...PQReportEntries,
+  intel_quote: v.string(),
+  event_log: AttestationEventLogSchema,
 });
 
 export const CloudApiModelAttestationSchema = objectSchema({

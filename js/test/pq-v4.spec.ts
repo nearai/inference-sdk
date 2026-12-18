@@ -157,6 +157,56 @@ for (const v of JSON.parse(
     'utf8',
   ),
 )) {
+  test(`SNP model policy for ${v.algorithm}`, async () => {
+    const envelope = readFileSync(
+      resolve(__dirname, '../../test-fixtures/turin-with-chain.scale'),
+    ).toString('hex');
+    const tdxQuote = jest.fn(async () => {
+      throw new Error('unexpected Intel verification');
+    });
+
+    for (const [proof, expected] of [
+      [envelope, 'policy.tcb_status_not_allowed'],
+      [envelope.slice(0, 8), 'quote.verification_failed'],
+    ]) {
+      const fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        return Response.json({
+          model_name: v.model,
+          key_mode: 'ephemeral',
+          request_nonce: url.searchParams.get('nonce'),
+          signing_algo: v.algorithm,
+          signing_address: v.receipt.signing_address,
+          signing_public_key: v.signing_key,
+          encryption_public_key: v.public_key,
+          info: { tcb_info: { app_compose: '{}' } },
+          intel_quote: proof === envelope ? '' : 'aa',
+          event_log: [],
+          dstack_attestation: proof,
+        });
+      });
+      const request = exchange(
+        {
+          algorithm: v.algorithm,
+          baseUrl: 'https://example.test',
+          apiKey: '',
+          fetch,
+          policy: { acceptedTcbStatuses: [] },
+          verifiers: { tdxQuote },
+        },
+        '/v1/chat/completions',
+        { model: v.model },
+      );
+
+      await expect(request).rejects.toMatchObject({
+        code: 'binding_failed',
+        cause: { failure: { code: expected } },
+      });
+      expect(tdxQuote).not.toHaveBeenCalled();
+      expect(fetch).toHaveBeenCalledTimes(1);
+    }
+  });
+
   test(`replica recovery ${v.algorithm}`, async () => {
     const failures = [
       [429, 'rate_limit_exceeded'],

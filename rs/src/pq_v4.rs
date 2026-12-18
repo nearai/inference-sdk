@@ -524,6 +524,53 @@ mod tests {
     }
 
     #[test]
+    fn response_key_is_bound_to_the_request_context() {
+        for profile in [Profile::MlDsa65, Profile::MlDsa87] {
+            let (secret, public) = XWing::gen_keypair();
+            let suite = profile.suite();
+            let aad = v4::request_aad(suite, &[0x55; 64], "/v1/chat/completions", "model", false);
+            let setup = || {
+                hpke::setup_sender::<AesGcm256, HkdfSha256, XWing>(&OpModeS::Base, &public, &aad)
+                    .unwrap()
+            };
+            let (enc, mut sender) = setup();
+            let (other_enc, other_sender) = setup();
+            let sealed = sender.seal(b"request", &aad).unwrap();
+
+            let receive = |enc| {
+                hpke::setup_receiver::<AesGcm256, HkdfSha256, XWing>(
+                    &hpke::OpModeR::Base,
+                    &secret,
+                    enc,
+                    &aad,
+                )
+                .unwrap()
+            };
+            assert!(receive(&other_enc).open(&sealed, &aad).is_err());
+            let mut receiver = receive(&enc);
+            assert_eq!(receiver.open(&sealed, &aad).unwrap(), b"request");
+
+            // Hold the request nonce and response salt constant across both contexts.
+            let info = [
+                b"nearai-e2ee-response-key-v4\0".as_slice(),
+                &[suite],
+                &[1; 16],
+                &[2; 16],
+            ]
+            .concat();
+            let mut response_key = [0; 32];
+            let mut client_key = [0; 32];
+            let mut other_key = [0; 32];
+            receiver.export(&info, &mut response_key).unwrap();
+            sender.export(&info, &mut client_key).unwrap();
+            other_sender.export(&info, &mut other_key).unwrap();
+
+            assert_eq!(client_key, response_key);
+            assert_ne!(other_key, response_key);
+        }
+    }
+
+    #[test]
     fn request_round_trip_and_truncated_response() {
         for profile in [Profile::MlDsa65, Profile::MlDsa87] {
             let (secret, public) = XWing::gen_keypair();
