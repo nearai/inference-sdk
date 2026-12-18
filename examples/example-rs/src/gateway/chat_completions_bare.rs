@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 #[tokio::main]
 async fn main() -> Result<()> {
     let key = api_key()?;
+    let model = golden_model();
     let signing_algo = algo()?;
     let api = AttestationClient::with_base_url(key.clone(), &gateway())?;
     let fetched = api
@@ -29,7 +30,7 @@ async fn main() -> Result<()> {
     let http = create_pinned_tls_client(std::slice::from_ref(pin))?;
     let api = api.with_http_client(http.clone());
     let fetched_model_attestations = api
-        .fetch_model_attestations(&model(), Some(signing_algo), None)
+        .fetch_model_attestations(&model, Some(signing_algo), None)
         .await?;
     if fetched_model_attestations.attestations.is_empty() {
         return Err("Gateway returned no model attestations".into());
@@ -47,6 +48,8 @@ async fn main() -> Result<()> {
         );
     }
     println!("Verified {} model attestations.", model_attestations.len());
+    verify_golden_measurements(&verified_gateway, &model_attestations, None).await?;
+    println!("Golden measurements verified.");
     let selected_model_attestation = model_attestations
         .iter()
         .find(|attestation| {
@@ -62,7 +65,8 @@ async fn main() -> Result<()> {
             .unwrap(),
     };
     for stream in [false, true] {
-        let prepared = prepare_e2ee_chat_request(request(&gateway(), &key, stream)?, &model_key)?;
+        let prepared =
+            prepare_e2ee_chat_request(request(&gateway(), &key, &model, stream)?, &model_key)?;
         let wire_request = prepared
             .request
             .body()

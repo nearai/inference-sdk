@@ -133,6 +133,7 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 		return quote, measurements, failure("quote.verification_failed", err)
 	}
 	return quote, RuntimeMeasurements{
+		AppID: measured.AppID, MRKMS: measured.MRKMS, InstanceID: measured.InstanceID,
 		SNPLaunchMeasurement: measured.SNPLaunchMeasurement,
 		OSImageHash:          measured.OSImageHash,
 		ComposeHash:          measured.ComposeHash,

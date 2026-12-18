@@ -104,6 +104,7 @@ class CloudTcbInfoSchema(ApiSchema):
 
 
 class CloudInfoSchema(ApiSchema):
+    vm_config: Any = None
     tcb_info: CloudTcbInfoSchema
 
     @field_validator('tcb_info', mode='before')

@@ -293,6 +293,9 @@ function mapAttestationEvidence({
     intelQuote: attestation.intel_quote ?? '',
     eventLog: attestation.event_log ?? [],
     appCompose: attestation.info.tcb_info.app_compose,
+    ...(typeof attestation.info.vm_config === 'string'
+      ? { vmConfig: attestation.info.vm_config }
+      : {}),
   };
 }
 

@@ -1,4 +1,8 @@
 {
+  "golden_measurements": {
+    "base_url": "https://cloud-api.near.ai/v1",
+    "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+  },
   "chat": [
     {
       "id": "plaintext",

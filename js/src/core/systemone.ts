@@ -109,27 +109,28 @@ export async function captureSystemOne({
       throw invalidInput('a state and named questions with instructions');
     questions = result.output.questions;
   }
-  const session = await getSession(result.output.model);
-  request.signal.throwIfAborted();
   removeE2eeHeaders(headers);
-  if (session.modelKey !== undefined)
-    headers.set('x-model-pub-key', session.modelKey.publicKey);
   for (const name of ['content-length', 'transfer-encoding', 'trailer'])
     headers.delete(name);
   headers.set(NO_ALIASING_HEADER, 'true');
   headers.set('accept', 'application/json');
   headers.set('accept-encoding', 'identity');
-  const { response } = await retryInference(
+  const { response, session } = await retryInference(
     maxRetries,
     request.signal,
     async () => {
+      const session = await getSession(result.output.model);
+      request.signal.throwIfAborted();
       const httpRequest = new Request(request.url, {
         method: 'POST',
         headers,
         body: requestBody,
         signal: request.signal,
       });
+      if (session.modelKey !== undefined)
+        httpRequest.headers.set('x-model-pub-key', session.modelKey.publicKey);
       return {
+        session,
         response: await dispatch(
           session.transport.fetch,
           httpRequest,

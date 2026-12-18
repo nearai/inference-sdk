@@ -362,6 +362,7 @@ impl From<DirectInferenceClientOptions> for InferenceClientOptions {
             model_verification: options.model_verification,
             deployment_policy: options.deployment_policy,
             gateway_verification: GatewayVerificationOptions::default(),
+            golden_measurements: None,
         }
     }
 }

@@ -9,7 +9,7 @@ import (
 )
 
 func main() {
-	c, err := demo.Configuration(false)
+	c, err := demo.ConfigurationForModel(false, "deepseek-ai/DeepSeek-V4.1-Flash-1017")
 	if err != nil {
 		log.Fatal(err)
 	}

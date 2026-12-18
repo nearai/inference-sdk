@@ -302,6 +302,7 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 		}
 	}
 	v = VerifiedAttestation{
+		BootMeasurements:     q.BootMeasurements,
 		Report:               a,
 		Signer:               a.Signer,
 		TCBStatus:            q.TCBStatus,
@@ -425,6 +426,8 @@ func replayEvents(raw json.RawMessage, expected []byte) (RuntimeMeasurements, er
 	}
 	replay := make([]byte, 48)
 	count := 0
+	boot := true
+	var seenInstance, seenMRKMS, seenAppID bool
 	for _, entry := range entries {
 		if entry.IMR == nil || entry.Digest == nil {
 			return result, failure("measurement.event_log_invalid", nil)
@@ -452,10 +455,35 @@ func replayEvents(raw json.RawMessage, expected []byte) (RuntimeMeasurements, er
 			if *entry.Digest != "" && !sameHex(*entry.Digest, hex.EncodeToString(digest)) {
 				return result, failure("measurement.event_log_invalid", nil)
 			}
-			if entry.Event == "os-image-hash" {
+			if entry.Event == "system-ready" {
+				boot = false
+			}
+			if boot && entry.Event == "instance-id" {
+				if !seenInstance && len(payload) == 20 {
+					result.InstanceID = hex.EncodeToString(payload)
+				} else {
+					result.InstanceID = ""
+				}
+				seenInstance = true
+			}
+			if boot && entry.Event == "mr-kms" {
+				if seenMRKMS {
+					return result, failure("measurement.event_log_invalid", nil)
+				}
+				seenMRKMS = true
+				result.MRKMS = entry.Payload
+			}
+			if boot && entry.Event == "app-id" {
+				if seenAppID {
+					return result, failure("measurement.event_log_invalid", nil)
+				}
+				seenAppID = true
+				result.AppID = entry.Payload
+			}
+			if boot && entry.Event == "os-image-hash" {
 				result.OSImageHash = entry.Payload
 			}
-			if entry.Event == "compose-hash" {
+			if boot && entry.Event == "compose-hash" {
 				result.ComposeHash = entry.Payload
 			}
 		} else {

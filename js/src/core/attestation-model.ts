@@ -180,6 +180,7 @@ export async function verifyModelCpuAttestation(
 
   return {
     signer,
+    bootMeasurements: hardware.bootMeasurements,
     tcbStatus: hardware.tcbStatus,
     advisoryIds: hardware.advisoryIds,
     deployment,

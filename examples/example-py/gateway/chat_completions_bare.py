@@ -14,6 +14,7 @@ from nearai_inference_sdk import (
     prepare_e2ee_chat_request,
     verify_gateway_attestation,
     verify_gateway_response,
+    verify_golden_measurements,
     verify_model_attestation,
     verify_model_response,
 )
@@ -23,7 +24,7 @@ from utils.chat_output import RecordingStream, read_stream
 BASE_URL = (
     os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/').rstrip('/') + '/'
 )
-MODEL = os.environ.get('NEARAI_MODEL', 'z-ai/glm-5.3-flash')
+MODEL = os.environ.get('NEARAI_MODEL', 'deepseek-ai/DeepSeek-V4.1-Flash-1017')
 SIGNING_ALGO = os.environ.get('NEARAI_SIGNING_ALGO', 'ed25519')
 
 
@@ -187,6 +188,9 @@ async def main() -> None:
         model_attestations = await fetch_and_verify_model_attestations(
             attestation_client
         )
+        await verify_golden_measurements(gateway, model_attestations)
+        print('Golden measurements verified.')
+
         selected_model_attestation = find_model_attestation_for_encryption(
             model_attestations
         )

@@ -73,6 +73,7 @@ async def verify_gateway_attestation(
     deployment = await verify_dstack_deployment(verified_quote)
     provenance = await run_deployment_verifier(deployment, verifiers.deployment)
     return VerifiedGatewayAttestation(
+        boot_measurements=verified_quote.quote.boot_measurements,
         report=attestation,
         signer=verified_quote.signer,
         tcb_status=verified_quote.quote.tcb_status,

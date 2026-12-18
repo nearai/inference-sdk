@@ -207,6 +207,9 @@ fn binds_snp_deployment_to_authenticated_fields() {
     snp.mr_config = serde_json::json!({
         "version": 3,
         "key_provider": "kms",
+        "app_id": "AA".repeat(20),
+        "instance_id": "bb".repeat(20),
+        "key_provider_id": "33".repeat(32),
         "compose_hash": hex::encode(Sha256::digest(b"{}")),
     })
     .to_string();
@@ -223,6 +226,10 @@ fn binds_snp_deployment_to_authenticated_fields() {
     let claims = serde_json::from_value(serde_json::to_value(claims).unwrap()).unwrap();
     let measured = evidence.verify_deployment(&claims, "{}").unwrap();
     assert_eq!(measured.snp_launch_measurement, Some("42".repeat(48)));
+    assert_eq!(measured.app_id, Some("aa".repeat(20)));
+    assert_eq!(measured.instance_id, Some("bb".repeat(20)));
+    assert_eq!(measured.mr_kms, None);
+    assert_eq!(measured.os_image_hash, None);
     assert!(evidence.verify_deployment(&claims, "{ }").is_err());
     let wrong_platform = HardwareClaims::Tdx {
         report_data: evidence.report_data.to_vec(),

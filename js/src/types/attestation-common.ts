@@ -17,4 +17,5 @@ export type AttestationEvidence = {
   intelQuote: string;
   eventLog: AttestationEventLog;
   appCompose: string;
+  vmConfig?: string;
 };

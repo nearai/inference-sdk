@@ -219,6 +219,10 @@ type chatMode struct {
 	VerifyFirst bool `json:"verify_first"`
 }
 type liveCases struct {
+	GoldenMeasurements struct {
+		BaseURL string `json:"base_url"`
+		Model   string `json:"model"`
+	} `json:"golden_measurements"`
 	Chat      []chatMode
 	Receipts  []receiptMode
 	SystemOne []nearai.SigningAlgo

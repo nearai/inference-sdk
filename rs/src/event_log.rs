@@ -32,6 +32,7 @@ pub fn verify_and_replay_rtmr3(
     let mut count = 0usize;
     let mut measurements = RuntimeMeasurements::default();
 
+    let mut boot = true;
     for event in events {
         if event.imr != 3 {
             continue;
@@ -45,8 +46,30 @@ pub fn verify_and_replay_rtmr3(
 
         if event.event_type == DSTACK_RUNTIME_EVENT_TYPE {
             match event.event.as_str() {
-                "os-image-hash" => measurements.os_image_hash = Some(event.event_payload),
-                "compose-hash" => measurements.compose_hash = Some(event.event_payload),
+                "system-ready" => boot = false,
+                "instance-id" if boot => {
+                    measurements.instance_id = Some(if measurements.instance_id.is_none() {
+                        event.event_payload
+                    } else {
+                        String::new()
+                    });
+                }
+                "app-id" | "mr-kms" if boot => {
+                    let field = if event.event == "app-id" {
+                        &mut measurements.app_id
+                    } else {
+                        &mut measurements.mr_kms
+                    };
+                    if field.is_some() {
+                        return Err(VerificationError::EventLogInvalid {
+                            path: format!("{}.event", event.path),
+                            reason: "duplicate_boot_measurement",
+                        });
+                    }
+                    *field = Some(event.event_payload);
+                }
+                "os-image-hash" if boot => measurements.os_image_hash = Some(event.event_payload),
+                "compose-hash" if boot => measurements.compose_hash = Some(event.event_payload),
                 _ => {}
             }
         }

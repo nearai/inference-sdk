@@ -18,6 +18,9 @@ pub fn api_key() -> Result<String> {
 pub fn model() -> String {
     std::env::var("NEARAI_MODEL").unwrap_or_else(|_| MODEL.into())
 }
+pub fn golden_model() -> String {
+    std::env::var("NEARAI_MODEL").unwrap_or_else(|_| "deepseek-ai/DeepSeek-V4.1-Flash-1017".into())
+}
 pub fn gateway() -> String {
     format!(
         "{}/",
@@ -50,10 +53,13 @@ pub fn ohttp() -> bool {
 }
 
 pub fn chat_params() -> Value {
-    json!({"model": model(), "messages": [{"role":"user", "content":"Reply with the word ok."}], "max_completion_tokens":1024})
+    chat_params_for(&model())
 }
-pub fn body(stream: bool) -> Value {
-    let mut params = chat_params();
+pub fn chat_params_for(model: &str) -> Value {
+    json!({"model": model, "messages": [{"role":"user", "content":"Reply with the word ok."}], "max_completion_tokens":1024})
+}
+fn body(model: &str, stream: bool) -> Value {
+    let mut params = chat_params_for(model);
     params["stream"] = json!(stream);
     params
 }
@@ -70,13 +76,13 @@ pub async fn display_chat_stream(mut stream: ChatCompletionsStream) -> Result<St
     println!();
     id.ok_or_else(|| io::Error::other("Missing completion ID").into())
 }
-pub fn request(base: &str, key: &str, stream: bool) -> Result<reqwest::Request> {
+pub fn request(base: &str, key: &str, model: &str, stream: bool) -> Result<reqwest::Request> {
     Ok(reqwest::Client::new()
         .post(format!("{}chat/completions", base))
         .bearer_auth(key)
         .header("accept-encoding", "identity")
         .header("x-no-aliasing", "true")
-        .json(&body(stream))
+        .json(&body(model, stream))
         .build()?)
 }
 // Called after EOF, so receipt verification covers the complete response.

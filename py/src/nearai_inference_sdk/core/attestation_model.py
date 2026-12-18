@@ -99,6 +99,7 @@ async def verify_model_attestation(
     )
     return VerifiedModelAttestation(
         report=attestation,
+        boot_measurements=evidence.boot_measurements,
         signer=evidence.signer,
         tcb_status=evidence.tcb_status,
         advisory_ids=evidence.advisory_ids,
@@ -126,7 +127,7 @@ async def verify_model_cpu_attestation(
         'attestation.signer.signing_address',
     )
     cpu = verifiers._cpu_verifiers()
-    data, status, advisories, measurements = await verify_model_hardware(
+    data, status, advisories, measurements, boot = await verify_model_hardware(
         attestation, policy, cpu
     )
     verify_report_data_claim(attestation.reported_quote_data, data)
@@ -182,6 +183,7 @@ async def verify_model_cpu_attestation(
     provenance = await run_deployment_verifier(deployment, verifiers.deployment)
     return VerifiedAttestationEvidence(
         signer=signer,
+        boot_measurements=boot,
         tcb_status=status,
         advisory_ids=advisories,
         deployment=deployment,

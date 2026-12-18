@@ -72,6 +72,10 @@ import {
   removeE2eeHeaders,
   removeTransformedBodyHeaders,
 } from './e2ee-request';
+import {
+  type GoldenMeasurementsVerifier,
+  runGoldenPreflight,
+} from './golden-measurements';
 import { verifyOhttpKeyConfig } from './ohttp-attestation';
 import { createOhttpFetch } from './ohttp-fetch';
 import {
@@ -122,6 +126,7 @@ export type InferenceSessionTransport = {
 
 export type InferenceTransportOptions = InferenceClientCommonOptions &
   InferenceEncryptionOptions & {
+    goldenMeasurements?: GoldenMeasurementsVerifier;
     readonly baseUrl?: string;
     readonly apiKey?: string;
     readonly headers?: HeadersInit;
@@ -240,6 +245,7 @@ export abstract class VerifiedInferenceClientBase<
   protected readonly supportsGatewayEndpoints: boolean = false;
   protected readonly signingAlgo: SigningAlgo;
   protected readonly ohttpEnabled: boolean;
+  private readonly golden?: GoldenMeasurementsVerifier;
   private readonly options: InferenceTransportOptions;
   private readonly requestConfiguration: CloudApiRequestConfiguration;
   private readonly cachedVerifications = new Map<
@@ -285,6 +291,7 @@ export abstract class VerifiedInferenceClientBase<
       });
     }
     this.ohttpEnabled = options.ohttp ?? false;
+    this.golden = options.goldenMeasurements;
     this.options = options;
     this.requestConfiguration = createCloudApiRequestConfiguration(options);
     this.responseCacheTimeToLiveMs =
@@ -332,6 +339,13 @@ export abstract class VerifiedInferenceClientBase<
     model: string,
     { forceRefresh = false }: VerifyOptions = {},
   ): Promise<AttestationResult> {
+    if (this.golden) {
+      const { session, summary } = await this.preflight(model, forceRefresh);
+      return {
+        ...structuredClone(session.attestationResult),
+        goldenMeasurements: summary,
+      };
+    }
     const session = await this.startVerification(model, forceRefresh);
     return session.attestationResult;
   }
@@ -471,7 +485,8 @@ export abstract class VerifiedInferenceClientBase<
     record.verification = this.verifyCapturedResponse(record.captured).then(
       (result) => {
         record.captured = undefined;
-        return result;
+        // Later Golden checks reuse the session's reports. Detach the receipt once.
+        return this.golden ? structuredClone(result) : result;
       },
       (cause: unknown) => {
         // Keep the captured bytes so a later call can retry a transient lookup.
@@ -683,7 +698,29 @@ export abstract class VerifiedInferenceClientBase<
     });
   }
 
-  protected startVerification(
+  private preflight(model: string, force: boolean) {
+    if (!this.golden) throw new Error('Golden verification is disabled');
+    return runGoldenPreflight(
+      this.golden,
+      async (refresh) => {
+        const cached = this.cachedVerifications.get(model);
+        const session = await this.attestation(model, refresh);
+        return {
+          session,
+          evidence: session.attestationResult as AttestationVerificationResult,
+          cached: !refresh && session === cached?.session,
+        };
+      },
+      force,
+    );
+  }
+
+  protected startVerification(model: string, forceRefresh = false) {
+    if (!this.golden) return this.attestation(model, forceRefresh);
+    return this.preflight(model, forceRefresh).then(({ session }) => session);
+  }
+
+  private attestation(
     model: string,
     forceRefresh = false,
   ): Promise<InferenceSession<VerificationResult, AttestationResult>> {
