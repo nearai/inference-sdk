@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 from nearai_inference_sdk import (
@@ -19,6 +22,33 @@ from .support.attestation import (
     create_gateway_tls_quote,
     create_model_quote,
 )
+
+
+@pytest.mark.parametrize(
+    'case',
+    json.loads(
+        (
+            Path(__file__).resolve().parents[2] / 'test-fixtures/boot-events.json'
+        ).read_text()
+    ),
+    ids=lambda case: case['name'],
+)
+async def test_gateway_boot_measurements(case) -> None:
+    quote = create_gateway_tls_quote(rt_mr3=bytes.fromhex(case['rtmr3']))
+    result = verify_gateway_attestation(
+        create_gateway_attestation(event_log=case['events']),
+        GatewayClientBinding(nonce=NONCE, spki_fingerprint=TLS_FINGERPRINT),
+        verifiers=AttestationVerifiers(tdx_quote=lambda _: quote),
+    )
+    if case['duplicate']:
+        with pytest.raises(VerificationError) as rejected:
+            await result
+        assert rejected.value.failure.code == 'measurement.event_log_invalid'
+        assert rejected.value.failure.details['reason'] == 'duplicate_boot_measurement'
+    else:
+        measured = (await result).deployment.runtime_measurements
+        assert measured.app_id == '11' * 20
+        assert measured.mr_kms == '22' * 32
 
 
 @pytest.mark.parametrize('boot', [BOOT_MEASUREMENTS, None])

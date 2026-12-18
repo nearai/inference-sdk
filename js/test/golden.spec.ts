@@ -22,6 +22,7 @@ import {
   stripComposeComments,
 } from '../src/core/golden';
 import {
+  createSignatureFetch,
   createTestGateway,
   inferenceClientOptions,
   model,
@@ -508,6 +509,51 @@ test('Golden uses the boot measurements on both verified reports after copying',
   ]);
 });
 
+test.each(['provider_tee', 'gateway'] as const)(
+  '%s receipts cannot change the evidence used by later Golden checks',
+  async (kind) => {
+    const gateway = createTestGateway({
+      includeSecondModelAttestation: true,
+      sharedModelSigner: true,
+    });
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(createSignatureFetch(gateway, kind));
+    jest
+      .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
+      .mockResolvedValue(true);
+    const catalog = await GoldenCatalog.fromSigned(snapshot, '{}');
+    const check = jest
+      .spyOn(catalog, checkGoldenBoot)
+      .mockImplementation(() => {});
+    const client = new InferenceClient({
+      ...inferenceClientOptions(gateway),
+      goldenMeasurements: createDefaultGoldenMeasurementsVerifier({ catalog }),
+    });
+    const completion = await client.chat.completions.create({
+      model,
+      messages: [{ role: 'user', content: 'test' }],
+    });
+    const receipt = await client.verifyResponse(completion.id);
+    expect(receipt.signatureKind).toBe(kind);
+    expect(await client.verifyResponse(completion.id)).toBe(receipt);
+    receipt.attestation.report.vmConfig = vm;
+    if (receipt.signatureKind === 'provider_tee') {
+      expect(receipt.attestations[0]).toBe(receipt.attestation);
+      receipt.attestations[1].report.vmConfig = vm;
+    }
+    check.mockClear();
+    await client.verify(model);
+    expect(check.mock.calls.map((args) => args[3])).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(gateway.state.gatewayAttestationRequests).toBe(1);
+    expect(gateway.state.modelAttestationRequests).toBe(1);
+  },
+);
+
 test('a cached allow decision cannot survive a revocation boundary', async () => {
   jest
     .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
@@ -645,9 +691,11 @@ test('a custom verifier replaces Golden checks and can stop inference without a 
   const evidence = { gateway: report, models };
   fetch.mockClear();
   const failure = new Error('custom policy rejected deployment');
-  const verifier = jest.fn((): GoldenMeasurementsResult => {
-    throw failure;
-  });
+  const verifier = jest.fn(
+    (_input: typeof evidence): GoldenMeasurementsResult => {
+      throw failure;
+    },
+  );
   await expect(
     verifyGoldenMeasurements({ ...evidence, verifier }),
   ).rejects.toBe(failure);
@@ -679,6 +727,9 @@ test('a custom verifier replaces Golden checks and can stop inference without a 
     models: models.map(() => passed),
   });
   await client.verify(model);
+  const [first] = verifier.mock.calls[1];
+  first.gateway.report.vmConfig = vm;
+  first.models[0].report.vmConfig = vm;
   const requests = gateway.state.gatewayAttestationRequests;
   await expect(
     client.chat.completions.create({
@@ -687,6 +738,9 @@ test('a custom verifier replaces Golden checks and can stop inference without a 
     }),
   ).rejects.toMatchObject({ cause: failure });
   expect(verifier).toHaveBeenCalledTimes(3);
+  const [second] = verifier.mock.calls[2];
+  expect(second.gateway.report.vmConfig).toBeUndefined();
+  expect(second.models[0].report.vmConfig).toBeUndefined();
   expect(gateway.state.gatewayAttestationRequests).toBe(requests);
   expect(gateway.state.completionRequests).toBe(0);
 });

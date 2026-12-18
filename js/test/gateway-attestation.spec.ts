@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import bootEvents from '../../test-fixtures/boot-events.json';
 import { verifyGatewayAttestation } from '../src';
 import type { GatewayAttestation, MeasuredDeployment } from '../src';
 import {
@@ -23,6 +24,30 @@ function createGatewayAttestation(
 }
 
 describe('gateway attestation verification', () => {
+  test.each(bootEvents)('boot measurements: $name', async (entry) => {
+    const quote = createGatewayTlsQuote({
+      rtMr3: Buffer.from(entry.rtmr3, 'hex'),
+    });
+    const result = verifyGatewayAttestation({
+      attestation: createGatewayAttestation({ eventLog: entry.events }),
+      clientBinding: { nonce, spkiFingerprint: tlsFingerprint },
+      verifiers: { tdxQuote: async () => quote },
+    });
+    if (entry.duplicate) {
+      await expect(result).rejects.toMatchObject({
+        failure: {
+          code: 'measurement.event_log_invalid',
+          details: { reason: 'duplicate_boot_measurement' },
+        },
+      });
+    } else {
+      expect((await result).deployment.runtimeMeasurements).toMatchObject({
+        appId: '11'.repeat(20),
+        mrKms: '22'.repeat(32),
+      });
+    }
+  });
+
   test('binds gateway evidence to the caller-observed peer SPKI', async () => {
     const attestation = createGatewayAttestation();
     const result = await verifyGatewayAttestation({

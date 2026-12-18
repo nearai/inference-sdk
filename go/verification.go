@@ -407,7 +407,7 @@ func replayEvents(raw json.RawMessage, expected []byte) (RuntimeMeasurements, er
 	replay := make([]byte, 48)
 	count := 0
 	boot := true
-	seenInstance := false
+	var seenInstance, seenMRKMS, seenAppID bool
 	for _, entry := range entries {
 		if entry.IMR == nil || entry.Digest == nil {
 			return result, failure("measurement.event_log_invalid", nil)
@@ -447,9 +447,17 @@ func replayEvents(raw json.RawMessage, expected []byte) (RuntimeMeasurements, er
 				seenInstance = true
 			}
 			if boot && entry.Event == "mr-kms" {
+				if seenMRKMS {
+					return result, failure("measurement.event_log_invalid", nil)
+				}
+				seenMRKMS = true
 				result.MRKMS = entry.Payload
 			}
 			if boot && entry.Event == "app-id" {
+				if seenAppID {
+					return result, failure("measurement.event_log_invalid", nil)
+				}
+				seenAppID = true
 				result.AppID = entry.Payload
 			}
 			if boot && entry.Event == "os-image-hash" {
