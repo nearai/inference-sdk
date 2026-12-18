@@ -14,8 +14,6 @@ Set `NEARAI_API_KEY` through your local secret manager or shell and set
 | Production | `https://cloud-api.near.ai/v1` |
 
 From the repository root, select the test models with Node.js 24.22.1+.
-To run one SDK, set `NEARAI_E2E_LANGUAGE` to `javascript`, `python`, `rust`
-or `go` before selecting models.
 
 ```sh
 export NEARAI_E2E_MODELS="$(node e2e/select-models.mjs)"

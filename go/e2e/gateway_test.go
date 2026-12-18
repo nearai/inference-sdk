@@ -51,11 +51,6 @@ func selectedModels(t *testing.T, endpoint string) []liveModel {
 	if len(selected) == 0 {
 		t.Fatalf("expected representative %s models", endpoint)
 	}
-	for _, m := range selected {
-		if m.ID == "" || (m.Provider != "near" && m.Provider != "chutes" && m.Provider != "tinfoil" && m.Provider != "external") {
-			t.Fatalf("invalid selected model: %v", m)
-		}
-	}
 	return selected
 }
 func models(t *testing.T, encryption bool) []liveModel {

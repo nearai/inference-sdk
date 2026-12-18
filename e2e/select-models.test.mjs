@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, copyFile, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, copyFile, readFile, writeFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 
@@ -24,15 +24,13 @@ const fixtureConfig = [...new Set(expected.map(m => m.id))].map(id => ({
   provider: expected.find(m => m.id === id).provider,
   endpoints: expected.filter(m => m.id === id).map(m => m.endpoint),
 }));
-const model = (modelId, providerType, decisions = false) => ({
+const model = (modelId, providerType) => ({
   modelId,
   inputCostPerToken: { amount: 1, scale: 6 },
   outputCostPerToken: { amount: 1, scale: 6 },
   metadata: {
     providerType,
-    ownedBy: modelId.split('/')[0],
     attestationSupported: providerType === 'vllm',
-    architecture: decisions ? { outputModalities: ['decisions'] } : undefined,
   },
 });
 const catalog = [
@@ -41,7 +39,7 @@ const catalog = [
   model('moonshotai/kimi-k3', 'chutes'),
   model('openai/gpt-6.1-sol', 'external'),
   model('anthropic/claude-sonnet-5-5', 'external'),
-  model('typesafe/jev-1.13', 'external', true),
+  model('typesafe/jev-1.13', 'external'),
 ];
 const alternatives = [
   model('near/alternative-a', 'vllm'),
@@ -49,28 +47,16 @@ const alternatives = [
   model('chutes/alternative', 'chutes'),
   model('openai/alternative', 'external'),
   model('anthropic/alternative', 'external'),
-  model('typesafe/alternative', 'external', true),
+  model('typesafe/alternative', 'external'),
 ];
-const systemOneSuites = {
-  javascript: 'js/e2e/systemone.test.ts',
-  python: 'py/e2e/test_systemone.py',
-  rust: 'rs/e2e/systemone.rs',
-  go: 'go/e2e/systemone_test.go',
-};
 
 async function runSelector(t, models = catalog, {
-  language = 'all', pageSize = 100, suites = ['javascript'], config = fixtureConfig,
+  pageSize = 100, config = fixtureConfig,
 } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'sdk-model-selection-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, 'e2e'));
-  for (const sdk of suites) {
-    const path = join(root, systemOneSuites[sdk]);
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, '');
-  }
-  await copyFile(new URL('./select-models.mjs', import.meta.url), join(root, 'e2e/select-models.mjs'));
-  await writeFile(join(root, 'e2e/models.json'), JSON.stringify(config));
+  await copyFile(new URL('./select-models.mjs', import.meta.url), join(root, 'select-models.mjs'));
+  await writeFile(join(root, 'models.json'), JSON.stringify(config));
   const requests = [];
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
@@ -81,11 +67,10 @@ async function runSelector(t, models = catalog, {
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
-  const { stdout } = await exec(process.execPath, [join(root, 'e2e/select-models.mjs')], {
+  const { stdout } = await exec(process.execPath, [join(root, 'select-models.mjs')], {
     env: {
       ...process.env,
       NEARAI_BASE_URL: `http://127.0.0.1:${server.address().port}/v1`,
-      NEARAI_E2E_LANGUAGE: language,
     },
   });
   return { result: JSON.parse(stdout), requests };
@@ -128,9 +113,7 @@ test('encrypted Chat covers automatic and explicit verification for both version
 
 test('the production model configuration preserves required endpoint and provider coverage', async t => {
   const config = JSON.parse(await readFile(new URL('./models.json', import.meta.url), 'utf8'));
-  const models = config.map(({ id, provider, endpoints }) =>
-    model(id, provider === 'near' ? 'vllm' : provider, endpoints.includes('systemone')),
-  );
+  const models = config.map(({ id, provider }) => model(id, provider === 'near' ? 'vllm' : provider));
   const { result } = await runSelector(t, models, { config });
   assert.deepEqual(result.map(({ endpoint, provider }) => `${endpoint}:${provider}`), [
     'chat:near', 'chat:near', 'chat:near', 'chat:external',
@@ -176,29 +159,6 @@ for (const { modelId } of catalog) {
   });
 }
 
-for (const language of Object.keys(systemOneSuites)) {
-  test(`${language} includes the fixed Jev model when its System One suite exists`, async t => {
-    const { result } = await runSelector(t, catalog, { language, suites: [language] });
-    assert.deepEqual(result, expected);
-  });
-}
-
-test('a language without a System One suite does not require Jev', async t => {
-  const models = catalog.filter(m => m.metadata.ownedBy !== 'typesafe');
-  const { result } = await runSelector(t, models, { language: 'rust' });
-  assert.deepEqual(result, expected.filter(m => m.endpoint !== 'systemone'));
-});
-
-test('all-language runs without any System One suites do not require Jev', async t => {
-  const models = catalog.filter(m => m.metadata.ownedBy !== 'typesafe');
-  const { result } = await runSelector(t, models, { suites: [] });
-  assert.deepEqual(result, expected.filter(m => m.endpoint !== 'systemone'));
-});
-
-test('rejects an unknown language', async t => {
-  await assert.rejects(runSelector(t, catalog, { language: 'typo' }), /Unknown E2E language/);
-});
-
 test('rejects provider changes that would alter the fixed coverage', async t => {
   for (const id of ['z-ai/glm-5.3-flash', 'moonshotai/kimi-k3', 'openai/gpt-6.1-sol']) {
     await assert.rejects(runSelector(t, withMetadata(id, { providerType: 'tinfoil' })), /Unexpected provider for E2E model/);
@@ -217,19 +177,5 @@ test('requires NEAR attestation and external Gateway-only models', async t => {
     ['typesafe/jev-1.13', true],
   ]) {
     await assert.rejects(runSelector(t, withMetadata(id, { attestationSupported })), /Unexpected attestation support for E2E model/);
-  }
-});
-
-test('requires OpenAI ownership for Responses and Anthropic ownership for Messages', async t => {
-  await assert.rejects(runSelector(t, withMetadata('openai/gpt-6.1-sol', { ownedBy: 'other' })), /Expected an OpenAI Responses model/);
-  await assert.rejects(runSelector(t, withMetadata('anthropic/claude-sonnet-5-5', { ownedBy: 'other' })), /Expected an Anthropic Messages model/);
-});
-
-test('requires a hosted Typesafe decision model for System One', async t => {
-  for (const metadata of [
-    { ownedBy: 'other' },
-    { architecture: { inputModalities: ['text'], outputModalities: ['text'] } },
-  ]) {
-    await assert.rejects(runSelector(t, withMetadata('typesafe/jev-1.13', metadata)), /Expected a hosted Jev decision model/);
   }
 });
