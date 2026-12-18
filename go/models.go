@@ -153,16 +153,9 @@ func (s ModelsService) List(ctx context.Context) (*ModelList, error) {
 	if err != nil {
 		return nil, err
 	}
-	var list ModelList
-	if err := json.Unmarshal(b, &list); err != nil || list.Object != "list" || list.Data == nil {
-		return nil, failure("api.invalid_response", err)
-	}
-	for _, model := range list.Data {
-		if model.Object != "model" || model.ID == "" {
-			return nil, failure("api.invalid_response", nil)
-		}
-	}
-	return &list, nil
+	return decodeModelResponse[ModelList](b, func(list modelFields) bool {
+		return list["object"] == "list" && list.all("data", validModel)
+	})
 }
 
 // ListCatalog returns one page of the public catalog with pricing and capabilities.
@@ -181,16 +174,9 @@ func (s ModelsService) ListCatalog(ctx context.Context, params ModelCatalogParam
 	if err != nil {
 		return nil, err
 	}
-	var page ModelCatalog
-	if err := json.Unmarshal(b, &page); err != nil || page.Models == nil {
-		return nil, failure("api.invalid_response", err)
-	}
-	for _, model := range page.Models {
-		if model.ModelID == "" {
-			return nil, failure("api.invalid_response", nil)
-		}
-	}
-	return &page, nil
+	return decodeModelResponse[ModelCatalog](b, func(page modelFields) bool {
+		return page.has("limit", "offset", "total") && page.all("models", validCatalogEntry)
+	})
 }
 
 // Retrieve returns the Gateway catalog entry for a model ID.
@@ -202,9 +188,87 @@ func (s ModelsService) Retrieve(ctx context.Context, model string) (*ModelCatalo
 	if err != nil {
 		return nil, err
 	}
-	var entry ModelCatalogEntry
-	if err := json.Unmarshal(b, &entry); err != nil || entry.ModelID == "" {
+	return decodeModelResponse[ModelCatalogEntry](b, validCatalogEntry)
+}
+
+// Check presence on the wire because encoding/json maps absent and null
+// fields to the same Go values as legitimate zero prices and false flags.
+type modelFields map[string]any
+
+func decodeModelResponse[T any](body []byte, valid func(modelFields) bool) (*T, error) {
+	var result T
+	if err := json.Unmarshal(body, &result); err != nil {
 		return nil, failure("api.invalid_response", err)
 	}
-	return &entry, nil
+	var fields modelFields
+	if err := json.Unmarshal(body, &fields); err != nil || !valid(fields) {
+		return nil, failure("api.invalid_response", err)
+	}
+	return &result, nil
+}
+
+func (m modelFields) has(keys ...string) bool {
+	for _, key := range keys {
+		if m[key] == nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (m modelFields) child(key string) modelFields {
+	child, _ := m[key].(map[string]any)
+	return child
+}
+
+func (m modelFields) all(key string, valid func(modelFields) bool) bool {
+	items, ok := m[key].([]any)
+	for _, item := range items {
+		fields, _ := item.(map[string]any)
+		if !valid(fields) {
+			return false
+		}
+	}
+	return ok
+}
+
+func validModel(m modelFields) bool {
+	if m["object"] != "model" || m["id"] == "" ||
+		!m.has("id", "created", "owned_by", "supported_sampling_parameters", "supported_features") {
+		return false
+	}
+	upcoming := m.child("upcoming_pricing")
+	if upcoming != nil && !upcoming.has("effective_at", "pricing") {
+		return false
+	}
+	for _, p := range []modelFields{m.child("pricing"), upcoming.child("pricing")} {
+		if p != nil && !p.has("input", "output", "prompt", "completion", "image", "request") {
+			return false
+		}
+	}
+	return (m["top_provider"] == nil || m.child("top_provider").has("is_moderated")) &&
+		(m["openrouter"] == nil || m.child("openrouter").has("slug")) && validModelMetadata(m)
+}
+
+func validModelMetadata(m modelFields) bool {
+	return (m["architecture"] == nil || m.child("architecture").has("inputModalities", "outputModalities")) &&
+		(m["datacenters"] == nil || m.all("datacenters", func(d modelFields) bool { return d.has("country_code") }))
+}
+
+func validCatalogEntry(m modelFields) bool {
+	if !m.has("modelId") || m["modelId"] == "" || !validCatalogPricing(m) {
+		return false
+	}
+	if p := m.child("upcomingPricing"); p != nil && (!p.has("effectiveAt") || !validCatalogPricing(p.child("pricing"))) {
+		return false
+	}
+	metadata := m.child("metadata")
+	return metadata.has("verifiable", "contextLength", "modelDisplayName", "modelDescription",
+		"ownedBy", "providerType", "attestationSupported") && validModelMetadata(metadata)
+}
+
+func validCatalogPricing(m modelFields) bool {
+	price := func(key string) bool { return m.child(key).has("amount", "scale", "currency") }
+	return price("inputCostPerToken") && price("outputCostPerToken") && price("costPerImage") &&
+		(m["cacheReadCostPerToken"] == nil || price("cacheReadCostPerToken"))
 }

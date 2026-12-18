@@ -81,35 +81,53 @@ func TestListAndRetrieveModels(t *testing.T) {
 	}
 }
 
-func TestModelEndpointsRejectEmptyModelIDs(t *testing.T) {
+func TestModelEndpointsRejectIncompleteResponses(t *testing.T) {
 	list, err := os.ReadFile("../test-fixtures/model-list.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	catalog, detail := modelCatalogFixture(t)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body := list
-		switch r.URL.Path {
-		case "/v1/model/list":
-			body = catalog
-		case "/v1/model/example/model":
-			body = detail
-		}
-		io.WriteString(w, strings.ReplaceAll(string(body), "example/model", ""))
-	}))
-	defer server.Close()
-	client, err := NewInferenceClient(InferenceOptions{
-		ClientOptions: ClientOptions{BaseURL: server.URL + "/v1", APIKey: "test"},
-	})
-	if err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct{ list, page, entry string }{
+		{"example/model", "example/model", "example/model"},
+		{"created", "total", "inputCostPerToken"},
+		{"supported_features", "amount", "attestationSupported"},
+		{"prompt", "metadata", "verifiable"},
+	} {
+		t.Run(tc.list+"_"+tc.page+"_"+tc.entry, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, field := list, tc.list
+				switch r.URL.Path {
+				case "/v1/model/list":
+					body, field = catalog, tc.page
+				case "/v1/model/example/model":
+					body, field = detail, tc.entry
+				}
+				io.WriteString(w, strings.ReplaceAll(string(body), field, ""))
+			}))
+			defer server.Close()
+			client, err := NewInferenceClient(InferenceOptions{ClientOptions: ClientOptions{BaseURL: server.URL + "/v1"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			_, err = client.Models.List(t.Context())
+			requireCode(t, err, "api.invalid_response")
+			_, err = client.Models.ListCatalog(t.Context(), ModelCatalogParams{})
+			requireCode(t, err, "api.invalid_response")
+			_, err = client.Models.Retrieve(t.Context(), "example/model")
+			requireCode(t, err, "api.invalid_response")
+		})
 	}
-	defer client.Close()
-	_, err = client.Models.List(t.Context())
-	requireCode(t, err, "api.invalid_response")
-	_, err = client.Models.ListCatalog(t.Context(), ModelCatalogParams{})
-	requireCode(t, err, "api.invalid_response")
-	_, err = client.Models.Retrieve(t.Context(), "example/model")
+}
+
+func TestCatalogEntryDistinguishesZeroFromMissing(t *testing.T) {
+	_, detail := modelCatalogFixture(t)
+	body := strings.ReplaceAll(string(detail), "true", "false")
+	entry, err := decodeModelResponse[ModelCatalogEntry]([]byte(body), validCatalogEntry)
+	if err != nil || entry.Metadata.AttestationSupported || entry.CostPerImage.Amount != 0 {
+		t.Fatalf("expected valid zero price and false flags, got %v, %v", entry, err)
+	}
+	_, err = decodeModelResponse[ModelCatalogEntry]([]byte(strings.ReplaceAll(body, "false", "null")), validCatalogEntry)
 	requireCode(t, err, "api.invalid_response")
 }
 

@@ -101,6 +101,25 @@ async def test_retrieve_rejects_invalid_model_before_request(monkeypatch, model)
         fetch.assert_not_awaited()
 
 
+async def test_model_endpoints_reject_closed_client_before_request(monkeypatch):
+    fetch = AsyncMock(
+        return_value=FetchResponse(status=200, body=b'{"object":"list","data":[]}')
+    )
+    monkeypatch.setattr(cloud_api, 'default_fetch', fetch)
+    client = InferenceClient(base_url=BASE_URL)
+    models = client.models
+    await client.aclose()
+
+    for query in (
+        models.list,
+        models.list_catalog,
+        lambda: models.retrieve('example/model'),
+    ):
+        with pytest.raises(RuntimeError, match='InferenceClient is closed'):
+            await query()
+    fetch.assert_not_awaited()
+
+
 async def test_model_endpoints_reject_empty_model_ids():
     fixtures = Path(__file__).resolve().parents[2] / 'test-fixtures'
     models = json.loads((fixtures / 'model-list.json').read_bytes())

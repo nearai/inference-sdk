@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal, NoReturn
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
@@ -199,10 +199,12 @@ class _ApiClient:
 @dataclass(frozen=True, slots=True)
 class _Models:
     _api: AttestationClient
+    _ensure_open: Callable[[], None]
 
     async def list_catalog(
         self, *, limit: int | None = None, offset: int | None = None
     ) -> ModelCatalog:
+        self._ensure_open()
         query = {}
         if limit is not None:
             query['limit'] = str(limit)
@@ -217,6 +219,7 @@ class _Models:
             _raise_invalid_wire_response(error, root='model catalog')
 
     async def retrieve(self, model: str) -> ModelCatalogEntry:
+        self._ensure_open()
         if not model:
             raise _invalid_input('model', 'unsupported_value')
         response = await self._api._get_model(model)
@@ -226,6 +229,7 @@ class _Models:
             _raise_invalid_wire_response(error, root='model catalog entry')
 
     async def list(self) -> ModelList:
+        self._ensure_open()
         response = await self._api._get_json(
             _endpoint(self._api._base_url, 'models', {}), 'model_metadata'
         )

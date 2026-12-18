@@ -329,6 +329,10 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         await self._chat_client.aclose()
         await self._close_sessions()
 
+    def _ensure_open(self) -> None:
+        if self._chat_client.is_closed:
+            raise RuntimeError('InferenceClient is closed')
+
     async def _close_sessions(self) -> None:
         pending = list(self._pending.values())
         pending.extend(
@@ -656,8 +660,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                     'expected': 'a non-empty model ID',
                 },
             )
-        if self._chat_client.is_closed:
-            raise RuntimeError('InferenceClient is closed')
+        self._ensure_open()
         cache_key = model
         now = monotonic()
         self._sessions = {
@@ -735,8 +738,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
     ) -> None:
         """Retain exact wire bytes for expiry and independent verification retries."""
 
-        if self._chat_client.is_closed:
-            raise RuntimeError('InferenceClient is closed')
+        self._ensure_open()
         if generation != self._response_generation:
             return
         if self._response_ttl == 0:
@@ -828,7 +830,7 @@ class InferenceClient(
         self._attestation_client = AttestationClient(
             api_key, base_url=self.base_url, headers=self._headers
         )
-        self.models = _Models(self._attestation_client)
+        self.models = _Models(self._attestation_client, self._ensure_open)
         self._legacy_systemone = InferenceSystemOne(self)
 
     def with_options(self, *, max_retries: int) -> _GatewayCalls:
