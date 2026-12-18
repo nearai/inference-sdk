@@ -1051,7 +1051,7 @@ class InferenceClient(
             raise ValueError('PQ requests require an open client without OHTTP')
         _, _, fingerprint = await self._verified_gateway()
         if tls is not None:
-            if fingerprint is not None and fingerprint != tls.hex():
+            if fingerprint is not None and fingerprint.lower() != tls.hex():
                 raise verification_failure('binding.spki_fingerprint_mismatch')
             fingerprint = tls.hex()
 
@@ -1066,7 +1066,7 @@ class InferenceClient(
             path,
             payload,
             algorithm=algorithm,
-            tls=tls,
+            # The Gateway transport owns the pin. The model has a separate quote.
             verify_quote=verify_quote,
             verify_quote_with_challenge=verify_quote_with_challenge,
             on_event=on_event,

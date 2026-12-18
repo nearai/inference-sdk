@@ -3,6 +3,7 @@ package nearai
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
@@ -102,6 +103,60 @@ func TestPQClientStopsAtUnboundQuote(t *testing.T) {
 
 	if !verified || err == nil || result != nil {
 		t.Fatal("expected report data rejection before inference")
+	}
+}
+
+func TestPQDelayedStreamID(t *testing.T) {
+	for _, first := range []string{`{}`, `{"id":""}`, `{"id":"  "}`} {
+		var x pqExchange
+		if err := x.checkStreamID([]byte(first), nil, 2); err != nil || x.streamID != "" {
+			t.Fatal("an empty ID must leave the stream unbound")
+		}
+
+		outer := map[string]any{"id": "a"}
+		if err := x.checkStreamID([]byte(`{"id":"a"}`), outer, 2); err != nil || x.streamID != "a" {
+			t.Fatal("expected the first usable stream ID")
+		}
+		if err := x.checkStreamID(nil, outer, 3); err != nil {
+			t.Fatal(err)
+		}
+		if x.checkStreamID([]byte(`{"id":"b"}`), nil, 2) == nil || x.checkStreamID(nil, map[string]any{"id": "b"}, 3) == nil {
+			t.Fatal("accepted a conflicting stream ID")
+		}
+	}
+}
+
+func TestPQClientBindsDirectAttestationToPinnedPeer(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		query := r.URL.Query()
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/attestation/report" ||
+			query.Get("key_mode") != "ephemeral" || query.Get("include_tls_fingerprint") != "true" {
+			t.Error("expected a TLS-bound direct model attestation request")
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+
+	client := PQClient{
+		HTTP:           server.Client(),
+		BaseURL:        server.URL,
+		Algorithm:      "ml-dsa-65",
+		TLSFingerprint: make([]byte, 32),
+	}
+	body, err := json.Marshal(map[string]string{"model": t.Name()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Request(t.Context(), "/v1/embeddings", body); err == nil || requests.Load() != 0 {
+		t.Fatal("mismatched pin allowed a request")
+	}
+
+	pin := sha256.Sum256(server.Certificate().RawSubjectPublicKeyInfo)
+	client.TLSFingerprint = pin[:]
+	if _, err := client.Request(t.Context(), "/v1/embeddings", body); err == nil || requests.Load() != 1 {
+		t.Fatal("expected one direct attestation request followed by a service error")
 	}
 }
 

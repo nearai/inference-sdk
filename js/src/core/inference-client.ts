@@ -865,7 +865,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     const tls = options.tls?.slice();
     const { gateway } = await this.verifiedGateway();
     const peer = gateway.clientBinding.spkiFingerprint;
-    if (tls && peer && bytesToHex(tls) !== peer) {
+    if (tls && peer && bytesToHex(tls) !== peer.toLowerCase()) {
       throw new VerificationError({
         code: 'binding.spki_fingerprint_mismatch',
       });
@@ -880,7 +880,9 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
         attestationCacheTtlMs: this.attestationCacheTimeToLiveMs,
         policy: this.gatewayOptions.modelVerification?.policy,
         verifiers: this.getModelVerifiers(String(payload.model)),
-        tls,
+        // This pin authenticates the Gateway. Only a direct model connection
+        // can bind its TLS peer into the model quote.
+        tls: undefined,
         fetch: tls ? this.pqTransport(tls) : gatewayFetch,
       },
       path,

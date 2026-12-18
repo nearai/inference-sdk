@@ -410,25 +410,32 @@ func (x *pqExchange) open(raw []byte, kind byte, seq uint64) (json.RawMessage, e
 		return nil, errPQ
 	}
 	if x.stream {
-		expected := x.streamID
-		if kind == 2 {
-			var event struct{ ID string }
-			if json.Unmarshal(value, &event) != nil {
-				return nil, errPQ
-			}
-			expected = event.ID
-			if strings.TrimSpace(expected) != "" {
-				if x.streamID != "" && x.streamID != expected {
-					return nil, errPQ
-				}
-				x.streamID = expected
-			}
-		}
-		if id, ok := outer["id"].(string); ok && id != expected {
-			return nil, errPQ
+		if err := x.checkStreamID(value, outer, kind); err != nil {
+			return nil, err
 		}
 	}
 	return value, nil
+}
+
+func (x *pqExchange) checkStreamID(value []byte, outer map[string]any, kind byte) error {
+	expected := x.streamID
+	if kind == 2 {
+		var event struct{ ID string }
+		if json.Unmarshal(value, &event) != nil {
+			return errPQ
+		}
+		expected = event.ID
+		if strings.TrimSpace(expected) != "" {
+			if x.streamID != "" && x.streamID != expected {
+				return errPQ
+			}
+			x.streamID = expected
+		}
+	}
+	if id, ok := outer["id"].(string); ok && id != expected {
+		return errPQ
+	}
+	return nil
 }
 
 func (x *pqExchange) decode(wire io.Reader, onEvent func(json.RawMessage) error) ([]json.RawMessage, error) {

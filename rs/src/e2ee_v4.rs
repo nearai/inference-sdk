@@ -1063,6 +1063,55 @@ mod tests {
         }
     }
 
+    #[test]
+    fn sse_waits_for_the_first_usable_id_and_rejects_changes() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../test-fixtures/e2ee-v4.json")).unwrap();
+        let suite = &fixture["suites"]["ed25519"];
+        let ctx = V4DecryptContext {
+            algo: SigningAlgo::Ed25519,
+            reply_public: suite["client_public_key_header_hex"]
+                .as_str()
+                .unwrap()
+                .into(),
+            request_nonce: [1; 16],
+            request_shared_secret: [2; 32],
+            endpoint_path: "/v1/chat/completions",
+            outer_stream: true,
+        };
+        let event = |payload: Value, seq| {
+            let ciphertext = encrypt_v4_blob(
+                &payload,
+                ctx.algo,
+                &ctx.reply_public,
+                &ctx.request_shared_secret,
+                &ctx.request_nonce,
+                &[3; 16],
+                ctx.endpoint_path,
+                true,
+                FRAME_KIND_STREAM_EVENT,
+                seq,
+                false,
+            );
+            let mut outer = payload;
+            outer["encrypted_event"] = Value::String(ciphertext);
+            outer
+        };
+
+        for first in [json!({}), json!({"id": ""}), json!({"id": "  "})] {
+            let mut state = V4SseState::default();
+            let mut leading = event(first, 0);
+            let mut identified = event(json!({"id": "a"}), 1);
+            let mut conflicting = event(json!({"id": "b"}), 2);
+
+            assert!(state.transform_event(&mut leading, &ctx).unwrap());
+            assert!(leading.get("id").is_none());
+            assert!(state.transform_event(&mut identified, &ctx).unwrap());
+            assert_eq!(identified["id"], "a");
+            assert!(state.transform_event(&mut conflicting, &ctx).is_err());
+        }
+    }
+
     #[tokio::test]
     async fn prepare_v4_round_trip_and_malicious_responses() {
         let fixture: Value =

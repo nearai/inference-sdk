@@ -2998,6 +2998,45 @@ describe('inference client', () => {
   );
 
   describe('Node inference client', () => {
+    test('pins the PQ Gateway without binding its TLS peer to the model', async () => {
+      const gateway = createTestGateway();
+      mockNodeGatewayAttestation({ gateway });
+      const requests: URL[] = [];
+      const client = new TestNodeInferenceClient(
+        inferenceClientOptions(gateway),
+        async (input, init) => {
+          requests.push(new URL(new Request(input, init).url));
+          return new Response(null, { status: 503 });
+        },
+      );
+
+      const request = (tls: Uint8Array) =>
+        client.pqRequest(
+          '/v1/embeddings',
+          { model },
+          { algorithm: 'ml-dsa-65', tls },
+        );
+
+      await expect(request(new Uint8Array(32))).rejects.toMatchObject({
+        failure: { code: 'binding.spki_fingerprint_mismatch' },
+      });
+      expect(requests).toHaveLength(0);
+
+      await expect(
+        request(Buffer.from(tlsFingerprint, 'hex')),
+      ).rejects.toMatchObject({
+        code: 'replica_error',
+        status: 503,
+      });
+      expect(client.pinnedSpkiFingerprints).toContain(tlsFingerprint);
+      expect(requests).toHaveLength(1);
+      expect(requests[0].pathname).toBe('/v1/attestation/report');
+      expect(requests[0].searchParams.get('key_mode')).toBe('ephemeral');
+      expect(requests[0].searchParams.has('include_tls_fingerprint')).toBe(
+        false,
+      );
+    });
+
     test('uses E2EE v4 on the first Chat when no version is specified', async () => {
       const gateway = createTestGateway();
       mockNodeGatewayAttestation({ gateway });

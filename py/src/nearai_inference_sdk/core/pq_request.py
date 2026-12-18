@@ -281,6 +281,23 @@ def _decode(text: str) -> bytes:
     return bytes.fromhex(text)
 
 
+def _check_stream_id(
+    stream_id: str | None, value: dict[str, Any], outer: dict[str, Any], *, event: bool
+) -> str | None:
+    if event:
+        identifier = value.get('id')
+        if isinstance(identifier, str) and not identifier.strip():
+            del value['id']
+        elif identifier is not None:
+            if not isinstance(identifier, str) or stream_id not in (None, identifier):
+                raise ValueError('Conflicting stream identifier')
+            stream_id = identifier
+    expected = value.get('id') if event else stream_id
+    if outer.get('id') is not None and outer['id'] != expected:
+        raise ValueError('Conflicting outer identifier')
+    return stream_id
+
+
 async def pq_request(
     client: httpx.AsyncClient,
     path: str,
@@ -459,20 +476,7 @@ async def pq_request(
         if not isinstance(value, dict):
             raise TypeError('Invalid v4 result')
         if stream:
-            if kind == 2:
-                identifier = value.get('id')
-                if isinstance(identifier, str) and not identifier.strip():
-                    del value['id']
-                elif identifier is not None:
-                    if not isinstance(identifier, str) or stream_id not in (
-                        None,
-                        identifier,
-                    ):
-                        raise ValueError('Conflicting stream identifier')
-                    stream_id = identifier
-            expected = value.get('id') if kind == 2 else stream_id
-            if outer.get('id') is not None and outer['id'] != expected:
-                raise ValueError('Conflicting outer identifier')
+            stream_id = _check_stream_id(stream_id, value, outer, event=kind == 2)
         return value
 
     digest = sha512()

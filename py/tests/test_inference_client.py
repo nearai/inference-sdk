@@ -24,7 +24,7 @@ from nearai_inference_sdk import (
 )
 from nearai_inference_sdk.core import inference_client
 
-from .support.attestation import APP_COMPOSE
+from .support.attestation import APP_COMPOSE, TLS_FINGERPRINT
 from .support.gateway import BASE_URL, MESSAGES, MODEL, ChunkStream, Gateway
 from .support.gateway_ohttp import ObliviousGateway
 from .support.stream_receipts import stream_receipt_cases
@@ -970,6 +970,48 @@ async def test_gateway_verification_precedes_authenticated_requests(
             await client.verify(MODEL)
             assert gateway.model_requests == [MODEL]
             assert all(h['authorization'] == 'Bearer test-key' for h in gateway.headers)
+
+
+async def test_pq_gateway_pin_is_not_a_model_tls_binding(monkeypatch):
+    gateway = Gateway()
+    handle = gateway.handle
+    requests = []
+
+    async def capture(request):
+        if 'model' not in request.url.params:
+            return await handle(request)
+        requests.append(request)
+        return httpx.Response(503)
+
+    monkeypatch.setattr(gateway, 'handle', capture)
+    gateway.install(monkeypatch)
+    async with gateway.client(
+        gateway_verification=GatewayVerificationOptions(
+            include_spki_fingerprint=True,
+            verifiers=AttestationVerifiers(tdx_quote=gateway.quotes.__getitem__),
+        )
+    ) as client:
+        with pytest.raises(VerificationError) as mismatch:
+            await client.pq_request(
+                '/v1/embeddings', {'model': MODEL}, algorithm='ml-dsa-87', tls=bytes(32)
+            )
+        assert mismatch.value.failure.code == 'binding.spki_fingerprint_mismatch'
+        assert requests == []
+
+        with pytest.raises(httpx.HTTPStatusError) as rejected:
+            await client.pq_request(
+                '/v1/embeddings',
+                {'model': MODEL},
+                algorithm='ml-dsa-87',
+                tls=bytes.fromhex(TLS_FINGERPRINT),
+            )
+
+    assert rejected.value.response.status_code == 503
+    assert gateway.pins == [TLS_FINGERPRINT]
+    [request] = requests
+    assert request.url.path == '/v1/attestation/report'
+    assert request.url.params['key_mode'] == 'ephemeral'
+    assert 'include_tls_fingerprint' not in request.url.params
 
 
 async def test_configured_authentication_is_omitted_only_from_gateway_attestation(

@@ -9,6 +9,7 @@ import {
   verifyPQModelBinding,
   verifyPQReceipt,
 } from '../src';
+import { checkPQStreamId } from '../src/core/pq-request';
 
 const cases = JSON.parse(
   readFileSync(resolve(__dirname, '../../test-fixtures/pq-v4.json'), 'utf8'),
@@ -39,6 +40,21 @@ for (const c of cases) {
     }
   });
 }
+
+test.each([{}, { id: '' }, { id: '  ' }])(
+  'waits for the first usable PQ stream ID after %j',
+  (first) => {
+    const pending = checkPQStreamId(undefined, first, {}, true);
+    expect(pending).toBeUndefined();
+    expect(first).not.toHaveProperty('id');
+
+    const current = checkPQStreamId(pending, { id: 'a' }, { id: 'a' }, true);
+    expect(current).toBe('a');
+    expect(checkPQStreamId(current, {}, { id: 'a' }, false)).toBe('a');
+    expect(() => checkPQStreamId(current, { id: 'b' }, {}, true)).toThrow();
+    expect(() => checkPQStreamId(current, {}, { id: 'b' }, false)).toThrow();
+  },
+);
 
 test('a rejected quote stops the request before inference', async () => {
   const signing = new Uint8Array(1952);

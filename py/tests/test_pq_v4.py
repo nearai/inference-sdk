@@ -38,6 +38,23 @@ def test_pq_model_binding(case):
             verify_pq_model_binding(**(inputs | changed))
 
 
+@pytest.mark.parametrize('first', [{}, {'id': ''}, {'id': '   '}])
+def test_delayed_pq_stream_id(first):
+    from nearai_inference_sdk.core.pq_request import _check_stream_id
+
+    pending = _check_stream_id(None, first, {}, event=True)
+    assert pending is None
+    assert 'id' not in first
+
+    current = _check_stream_id(pending, {'id': 'a'}, {'id': 'a'}, event=True)
+    assert current == 'a'
+    assert _check_stream_id(current, {}, {'id': 'a'}, event=False) == 'a'
+    with pytest.raises(ValueError, match='Conflicting stream identifier'):
+        _check_stream_id(current, {'id': 'b'}, {}, event=True)
+    with pytest.raises(ValueError, match='Conflicting outer identifier'):
+        _check_stream_id(current, {}, {'id': 'b'}, event=False)
+
+
 @pytest.mark.asyncio
 async def test_pq_rejects_an_unbound_quote_before_inference():
     case = json.loads(CASES.read_text())[0]

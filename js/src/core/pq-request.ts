@@ -258,6 +258,24 @@ export function verifyPQReceipt(
   throw new PQError('invalid_receipt');
 }
 
+/** Only an authenticated event can establish the stream ID. */
+export function checkPQStreamId(
+  current: string | undefined,
+  value: SecureChatJsonObject,
+  outer: SecureChatJsonObject,
+  event: boolean,
+): string | undefined {
+  if (event && value.id != null) {
+    if (typeof value.id !== 'string') return invalid();
+    if (!value.id.trim()) delete value.id;
+    else if (current !== undefined && current !== value.id) return invalid();
+    else current = value.id;
+  }
+  const expected = event ? value.id : current;
+  if (outer.id != null && outer.id !== expected) return invalid();
+  return current;
+}
+
 function object(value: unknown): SecureChatJsonObject {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     return invalid();
@@ -478,15 +496,7 @@ export async function pqRequest(
       JSON.parse(decoder.decode(decodeE2eeV4ResponseFrame(plain, field))),
     );
     if (stream) {
-      if (kind === 2 && value.id != null) {
-        if (typeof value.id !== 'string') return invalid();
-        if (!value.id.trim()) delete value.id;
-        else if (streamId !== undefined && streamId !== value.id)
-          return invalid();
-        else streamId = value.id;
-      }
-      const expected = kind === 2 ? value.id : streamId;
-      if (outer.id != null && outer.id !== expected) return invalid();
+      streamId = checkPQStreamId(streamId, value, outer, kind === 2);
     }
     return value;
   };
