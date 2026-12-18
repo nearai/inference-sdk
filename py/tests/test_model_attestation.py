@@ -23,7 +23,7 @@ from nearai_inference_sdk import (
     NvidiaGpuVerifier,
     SigningIdentity,
     VerificationError,
-    create_nvidia_gpu_verifier,
+    create_default_nvidia_gpu_verifier,
     verify_direct_model_attestation,
     verify_model_attestation,
 )
@@ -76,7 +76,7 @@ def use_fake_nras_response(monkeypatch: pytest.MonkeyPatch, body: object) -> Non
 
 @pytest.fixture
 def nras_verifier() -> NvidiaGpuVerifier:
-    return create_nvidia_gpu_verifier(
+    return create_default_nvidia_gpu_verifier(
         nras_url='https://nras.example/gpu', jwks_url=PROXY_JWKS_URL
     )
 
@@ -177,19 +177,21 @@ async def test_nras_factories_route_evidence_and_jwks_independently(
         return FetchResponse(status=200, body=json.dumps(body).encode())
 
     monkeypatch.setattr(nvidia, 'fetch', fake_fetch)
-    first = create_nvidia_gpu_verifier(
+    first = create_default_nvidia_gpu_verifier(
         nras_url='https://first.example/nras/v3/attest/gpu',
         jwks_url='https://first.example/keys',
     )
-    second = create_nvidia_gpu_verifier(
+    second = create_default_nvidia_gpu_verifier(
         nras_url='https://second.example/attest',
         jwks_url='https://second.example/keys',
     )
-    default = create_nvidia_gpu_verifier()
-    nras_only = create_nvidia_gpu_verifier(
+    default = create_default_nvidia_gpu_verifier()
+    nras_only = create_default_nvidia_gpu_verifier(
         nras_url='https://first.example/nras/v3/attest/gpu'
     )
-    jwks_only = create_nvidia_gpu_verifier(jwks_url='https://first.example/keys')
+    jwks_only = create_default_nvidia_gpu_verifier(
+        jwks_url='https://first.example/keys'
+    )
     for verifier in (first, second, first, default, nras_only, jwks_only):
         await verifier(payload)
 
@@ -265,7 +267,7 @@ async def test_nras_factory_rejects_invalid_payload_nonce_before_network(
         raise AssertionError('invalid evidence must not be sent')
 
     monkeypatch.setattr(nvidia, 'fetch', unexpected_fetch)
-    verifier = create_nvidia_gpu_verifier(nras_url='https://nras.example/gpu')
+    verifier = create_default_nvidia_gpu_verifier(nras_url='https://nras.example/gpu')
     with pytest.raises(VerificationError) as raised:
         if mode == 'standalone':
             await verifier(payload)
@@ -287,7 +289,7 @@ async def test_nras_factory_compares_payload_and_signed_nonce_as_bytes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     use_fake_nras_response(monkeypatch, [['JWT', nras_jwt({'eat_nonce': 'AB' * 32})]])
-    verifier = create_nvidia_gpu_verifier(nras_url='https://nras.example/gpu')
+    verifier = create_default_nvidia_gpu_verifier(nras_url='https://nras.example/gpu')
     await verifier(json.dumps({'nonce': '0X' + 'ab' * 32}))
 
 

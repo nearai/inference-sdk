@@ -273,21 +273,21 @@ To use your own services, pass verifier callbacks with custom URLs:
 
 ```ts
 import {
-  createIntelCpuVerifier,
-  createAmdCpuVerifier,
-  createNvidiaGpuVerifier,
+  createDefaultIntelCpuVerifier,
+  createDefaultAmdCpuVerifier,
+  createDefaultNvidiaGpuVerifier,
 } from '@nearai/inference-sdk';
 
 const cpu = {
-  intel: createIntelCpuVerifier({
+  intel: createDefaultIntelCpuVerifier({
     pccsUrl: 'https://attestation.example.com/pccs',
   }),
-  amd: createAmdCpuVerifier({
+  amd: createDefaultAmdCpuVerifier({
     kdsUrl: 'https://attestation.example.com/kds',
   }),
 };
 const gpu = {
-  nvidia: createNvidiaGpuVerifier({
+  nvidia: createDefaultNvidiaGpuVerifier({
     nrasUrl: 'https://attestation.example.com/nras/v3/attest/gpu',
     jwksUrl: 'https://attestation.example.com/nras/.well-known/jwks.json',
   }),

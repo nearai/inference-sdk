@@ -29,15 +29,15 @@ NVIDIA_ISSUER = 'https://nras.attestation.nvidia.com'
 NVIDIA_JWKS_URL = f'{NVIDIA_ISSUER}/.well-known/jwks.json'
 
 
-@deprecated('Use create_nvidia_gpu_verifier instead.')
+@deprecated('Use create_default_nvidia_gpu_verifier instead.')
 def create_gpu_evidence_verifier(
     nras_url: str = NVIDIA_GPU_VERIFIER_API_URL,
     jwks_url: str = NVIDIA_JWKS_URL,
 ) -> NvidiaGpuVerifier:
-    return create_nvidia_gpu_verifier(nras_url, jwks_url)
+    return create_default_nvidia_gpu_verifier(nras_url, jwks_url)
 
 
-def create_nvidia_gpu_verifier(
+def create_default_nvidia_gpu_verifier(
     nras_url: str = NVIDIA_GPU_VERIFIER_API_URL,
     jwks_url: str = NVIDIA_JWKS_URL,
 ) -> NvidiaGpuVerifier:

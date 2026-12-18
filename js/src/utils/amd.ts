@@ -2,7 +2,7 @@ import { Buffer } from 'buffer';
 import type { CpuCollateral } from '../types/collateral';
 import type {
   AmdCpuVerifier,
-  CreateAmdCpuVerifierParams,
+  CreateDefaultAmdCpuVerifierParams,
   SnpReportEvidence,
   SnpReportVerificationResult,
 } from '../types/verification';
@@ -72,9 +72,9 @@ async function verifyWithCollateral(
 }
 
 /** Verify AMD SEV-SNP reports using the selected KDS service. */
-export function createAmdCpuVerifier({
+export function createDefaultAmdCpuVerifier({
   kdsUrl = AMD_KDS_API_URL,
-}: CreateAmdCpuVerifierParams = {}): AmdCpuVerifier {
+}: CreateDefaultAmdCpuVerifierParams = {}): AmdCpuVerifier {
   const base = kdsUrl.replace(/\/+$/, '');
   return async (evidence) => {
     const encoded = encodeEvidence(evidence);

@@ -10,9 +10,9 @@ import (
 	"github.com/nearai/inference-sdk/go/internal/snp_tdx_verifier"
 )
 
-// CreateAMDCPUVerifier verifies AMD SEV-SNP reports using the trusted AMD roots.
+// CreateDefaultAMDCPUVerifier verifies AMD SEV-SNP reports using the trusted AMD roots.
 // An empty base URL selects AMD's KDS endpoint.
-func CreateAMDCPUVerifier(kdsURL string) AMDCPUVerifier {
+func CreateDefaultAMDCPUVerifier(kdsURL string) AMDCPUVerifier {
 	if kdsURL == "" {
 		kdsURL = amdKDSAPIURL
 	}

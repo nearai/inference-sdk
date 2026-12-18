@@ -107,7 +107,7 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 		}
 		verifier := options.CPU.AMD
 		if verifier == nil {
-			verifier = CreateAMDCPUVerifier("")
+			verifier = CreateDefaultAMDCPUVerifier("")
 		}
 		result, err := verifier(ctx, SNPReportEvidence(proof.SNPReport))
 		if err != nil {

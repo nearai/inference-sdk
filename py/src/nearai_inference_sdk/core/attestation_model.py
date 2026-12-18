@@ -34,7 +34,7 @@ from ..utils.errors import (
 )
 from ..utils.intel import local_quote_verifier
 from ..utils.nvidia import (
-    create_nvidia_gpu_verifier,
+    create_default_nvidia_gpu_verifier,
     decode_nvidia_payload_nonce,
     local_gpu_verifier,
 )
@@ -272,7 +272,7 @@ async def _verify_gpu_evidence(
     verify_reported_nonce(payload_nonce, nonce, 'nvidiaPayload')
 
     if verifier is None:
-        verifier = create_nvidia_gpu_verifier()
+        verifier = create_default_nvidia_gpu_verifier()
     try:
         await maybe_await(verifier(payload))
     except VerificationError:

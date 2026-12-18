@@ -170,9 +170,9 @@ while keeping the built-in checks and caches, use the corresponding factory.
 
 | Callback | Evidence | Factory |
 | --- | --- | --- |
-| `CPU.Intel` | Intel TDX quote | `CreateIntelCPUVerifier(pccsURL)` |
-| `CPU.AMD` | AMD SEV-SNP report and embedded certificates | `CreateAMDCPUVerifier(kdsURL)` |
-| `GPU.NVIDIA` | NVIDIA GPU evidence | `CreateNVIDIAGPUVerifier(options)` |
+| `CPU.Intel` | Intel TDX quote | `CreateDefaultIntelCPUVerifier(pccsURL)` |
+| `CPU.AMD` | AMD SEV-SNP report and embedded certificates | `CreateDefaultAMDCPUVerifier(kdsURL)` |
+| `GPU.NVIDIA` | NVIDIA GPU evidence | `CreateDefaultNVIDIAGPUVerifier(options)` |
 
 An `AMDCPUVerifier` receives a context and `SNPReportEvidence`. Its `CertChain`
 is empty for detached certificates. Return a `SNPReportVerificationResult`

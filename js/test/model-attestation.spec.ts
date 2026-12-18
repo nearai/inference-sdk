@@ -7,7 +7,7 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { SigningKey, computeAddress } from 'ethers';
 import {
   ApiError,
-  createNvidiaGpuVerifier,
+  createDefaultNvidiaGpuVerifier,
   modelAttestationFromDstack,
   verifyModelAttestation,
 } from '../src';
@@ -466,7 +466,7 @@ describe('model attestation verification', () => {
   });
 
   test('rejects NVIDIA evidence with a different nonce', async () => {
-    const gpuEvidence = jest.fn(createNvidiaGpuVerifier());
+    const gpuEvidence = jest.fn(createDefaultNvidiaGpuVerifier());
     await expect(
       verifyModelAttestation({
         attestation: createModelAttestation({
@@ -622,7 +622,7 @@ describe('model attestation verification', () => {
       verifiers: {
         cpu: { intel: tdxQuoteVerifier },
         gpu: {
-          nvidia: createNvidiaGpuVerifier({
+          nvidia: createDefaultNvidiaGpuVerifier({
             jwksUrl: '/concurrent/.well-known/jwks.json',
           }),
         },
@@ -657,7 +657,7 @@ describe('model attestation verification', () => {
     async (params) => {
       mockNrasOverallResult(true);
       const nvidiaPayload = JSON.stringify({ nonce });
-      const gpuEvidence = createNvidiaGpuVerifier(params);
+      const gpuEvidence = createDefaultNvidiaGpuVerifier(params);
 
       const result = await verifyModelAttestation({
         attestation: createModelAttestation({ nvidiaPayload }),
@@ -685,7 +685,7 @@ describe('model attestation verification', () => {
 
   test('rejects a malformed payload nonce before contacting NRAS', async () => {
     const fetch = jest.spyOn(globalThis, 'fetch');
-    const verify = createNvidiaGpuVerifier();
+    const verify = createDefaultNvidiaGpuVerifier();
 
     // A helper can be used independently, outside verifyModelAttestation.
     const payload = JSON.stringify({ nonce: 'not-a-nonce' });
@@ -783,7 +783,7 @@ describe('model attestation verification', () => {
     ['wrong signed nonce', { eat_nonce: '44'.repeat(32) }, 'nonce_mismatch'],
   ])('rejects an NRAS token with %s', async (_, overrides, reason) => {
     mockNrasJwtPayload(nrasClaims(overrides));
-    const gpuEvidence = createNvidiaGpuVerifier({
+    const gpuEvidence = createDefaultNvidiaGpuVerifier({
       nrasUrl: '/api/attestation/nvidia',
     });
     await expect(
@@ -806,7 +806,7 @@ describe('model attestation verification', () => {
     const clock = jest.spyOn(performance, 'now').mockReturnValue(0);
     const nrasUrl = '/expiry/gpu';
     const jwksUrl = '/expiry/jwks.json';
-    const verify = createNvidiaGpuVerifier({ nrasUrl, jwksUrl });
+    const verify = createDefaultNvidiaGpuVerifier({ nrasUrl, jwksUrl });
     const payload = JSON.stringify({ nonce });
     mockNrasOverallResult(true);
     await verify(payload);
@@ -832,7 +832,7 @@ describe('model attestation verification', () => {
     async ({ warm, rotate }) => {
       const jwksUrl = `/rotation/${warm}/${rotate}/jwks.json`;
       const firstKeys = createDeferred<void>();
-      const gpuEvidence = createNvidiaGpuVerifier({ jwksUrl });
+      const gpuEvidence = createDefaultNvidiaGpuVerifier({ jwksUrl });
       let gets = 0;
       let posts = 0;
       jest.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
@@ -879,7 +879,7 @@ describe('model attestation verification', () => {
       'base64url',
     );
     mockNrasResponse([['JWT', `${header}.${modifiedPayload}.${signature}`]]);
-    const gpuEvidence = createNvidiaGpuVerifier({
+    const gpuEvidence = createDefaultNvidiaGpuVerifier({
       nrasUrl: '/api/attestation/nvidia',
     });
     await expect(

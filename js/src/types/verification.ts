@@ -66,17 +66,17 @@ export type AmdCpuVerifier = (
 
 export type NvidiaGpuVerifier = (payload: string) => Awaitable<void>;
 
-export type CreateIntelCpuVerifierParams = {
+export type CreateDefaultIntelCpuVerifierParams = {
   /** Collateral base URL. Defaults to the NEAR AI proxy in browsers and Intel in Node.js. */
   pccsUrl?: string;
 };
 
-export type CreateAmdCpuVerifierParams = {
+export type CreateDefaultAmdCpuVerifierParams = {
   /** Base URL for AMD KDS, including any proxy path prefix. */
   kdsUrl?: string;
 };
 
-export type CreateNvidiaGpuVerifierParams = {
+export type CreateDefaultNvidiaGpuVerifierParams = {
   /** GPU attestation POST URL. Defaults to the NEAR AI proxy in browsers and NVIDIA NRAS in Node.js. */
   nrasUrl?: string;
   /** Public-key GET URL. Defaults to NVIDIA's JWKS. Use only a trusted proxy. */
@@ -87,10 +87,11 @@ export type CreateNvidiaGpuVerifierParams = {
 export type TdxQuoteVerifier = IntelCpuVerifier;
 /** @deprecated Use NvidiaGpuVerifier. */
 export type GpuEvidenceVerifier = NvidiaGpuVerifier;
-/** @deprecated Use CreateIntelCpuVerifierParams. */
-export type CreateTdxQuoteVerifierParams = CreateIntelCpuVerifierParams;
-/** @deprecated Use CreateNvidiaGpuVerifierParams. */
-export type CreateGpuEvidenceVerifierParams = CreateNvidiaGpuVerifierParams;
+/** @deprecated Use CreateDefaultIntelCpuVerifierParams. */
+export type CreateTdxQuoteVerifierParams = CreateDefaultIntelCpuVerifierParams;
+/** @deprecated Use CreateDefaultNvidiaGpuVerifierParams. */
+export type CreateGpuEvidenceVerifierParams =
+  CreateDefaultNvidiaGpuVerifierParams;
 
 export type DeploymentVerifier = (
   deployment: MeasuredDeployment,

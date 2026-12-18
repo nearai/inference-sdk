@@ -1,8 +1,8 @@
 import { Buffer } from 'node:buffer';
 import {
   createGpuEvidenceVerifier,
-  createIntelCpuVerifier,
-  createNvidiaGpuVerifier,
+  createDefaultIntelCpuVerifier,
+  createDefaultNvidiaGpuVerifier,
   createTdxQuoteVerifier,
   type GpuEvidenceVerifier,
   type TdxQuoteVerifier,
@@ -12,8 +12,8 @@ import {
 import { createModelAttestation, createModelQuote, nonce } from './fixtures';
 
 test('legacy verifier factories alias the vendor factories', () => {
-  expect(createTdxQuoteVerifier).toBe(createIntelCpuVerifier);
-  expect(createGpuEvidenceVerifier).toBe(createNvidiaGpuVerifier);
+  expect(createTdxQuoteVerifier).toBe(createDefaultIntelCpuVerifier);
+  expect(createGpuEvidenceVerifier).toBe(createDefaultNvidiaGpuVerifier);
 });
 
 test('Gateway falls back to tdxQuote when cpu.intel is unset', async () => {

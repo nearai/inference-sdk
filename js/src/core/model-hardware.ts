@@ -9,7 +9,7 @@ import type {
 } from '../types/verification';
 import { parseIntelCollateralParams } from '../utils/intel';
 import {
-  createAmdCpuVerifier,
+  createDefaultAmdCpuVerifier,
   parseSnpCollateralParams,
   type EncodedSnpEvidence,
 } from '../utils/amd';
@@ -92,7 +92,7 @@ export async function modelIntelQuote(
 
 async function verifySnpReport(
   proof: EncodedSnpEvidence,
-  verifier: AmdCpuVerifier = createAmdCpuVerifier(),
+  verifier: AmdCpuVerifier = createDefaultAmdCpuVerifier(),
 ): Promise<SnpClaims> {
   const evidence = {
     report: Buffer.from(proof.report, 'hex'),

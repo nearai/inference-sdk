@@ -109,17 +109,17 @@ type QuoteVerifier = IntelCPUVerifier
 // Deprecated: Use NVIDIAGPUVerifier.
 type GPUEvidenceVerifier = NVIDIAGPUVerifier
 
-// Deprecated: Use NVIDIAGPUVerifierOptions.
-type GPUVerifierOptions = NVIDIAGPUVerifierOptions
+// Deprecated: Use DefaultNVIDIAGPUVerifierOptions.
+type GPUVerifierOptions = DefaultNVIDIAGPUVerifierOptions
 
-// Deprecated: Use CreateIntelCPUVerifier.
+// Deprecated: Use CreateDefaultIntelCPUVerifier.
 func CreateTDXQuoteVerifier(pccsURL string) QuoteVerifier {
-	return CreateIntelCPUVerifier(pccsURL)
+	return CreateDefaultIntelCPUVerifier(pccsURL)
 }
 
-// Deprecated: Use CreateNVIDIAGPUVerifier.
+// Deprecated: Use CreateDefaultNVIDIAGPUVerifier.
 func CreateGPUEvidenceVerifier(o GPUVerifierOptions) GPUEvidenceVerifier {
-	return CreateNVIDIAGPUVerifier(o)
+	return CreateDefaultNVIDIAGPUVerifier(o)
 }
 
 func (o *VerificationOptions) applyLegacyVerifiers() {

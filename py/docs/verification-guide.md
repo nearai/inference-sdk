@@ -649,9 +649,9 @@ The built-in verifiers use these defaults:
 | NRAS evidence | `https://nras.attestation.nvidia.com/v3/attest/gpu` |
 | NVIDIA signing keys | `https://nras.attestation.nvidia.com/.well-known/jwks.json` |
 
-When fetching collateral online, the SDK reuses verified Intel DCAP collateral
+The built-in verifiers reuse verified Intel DCAP collateral, AMD KDS collateral
 and NVIDIA signing keys for up to 30 seconds per service URL, including custom
-URLs. It verifies every quote and submits each GPU payload to NRAS once. If
+URLs. They verify each CPU report and submit each GPU payload to NRAS once. If
 the signing keys expire while waiting for the verdict or lack its key ID, the
 SDK refreshes them once without resubmitting the payload. Caller-supplied
 collateral bypasses these downloads and caches.
@@ -665,21 +665,21 @@ from nearai_inference_sdk import (
     CpuVerifiers,
     GpuVerifiers,
     ModelAttestationVerifiers,
-    create_amd_cpu_verifier,
-    create_intel_cpu_verifier,
-    create_nvidia_gpu_verifier,
+    create_default_amd_cpu_verifier,
+    create_default_intel_cpu_verifier,
+    create_default_nvidia_gpu_verifier,
 )
 
 cpu = CpuVerifiers(
-    intel=create_intel_cpu_verifier(
+    intel=create_default_intel_cpu_verifier(
         pccs_url='https://attestation.example.com/pccs',
     ),
-    amd=create_amd_cpu_verifier(
+    amd=create_default_amd_cpu_verifier(
         kds_url='https://attestation.example.com/kds',
     ),
 )
 gpu = GpuVerifiers(
-    nvidia=create_nvidia_gpu_verifier(
+    nvidia=create_default_nvidia_gpu_verifier(
         nras_url='https://attestation.example.com/nras/v3/attest/gpu',
         jwks_url='https://attestation.example.com/nras/.well-known/jwks.json',
     ),

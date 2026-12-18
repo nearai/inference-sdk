@@ -325,7 +325,7 @@ func verifyModelEvidence(ctx context.Context, a Attestation, b ClientBinding, o 
 		}
 		gpu := o.GPU.NVIDIA
 		if gpu == nil {
-			gpu = CreateNVIDIAGPUVerifier(NVIDIAGPUVerifierOptions{})
+			gpu = CreateDefaultNVIDIAGPUVerifier(DefaultNVIDIAGPUVerifierOptions{})
 		}
 		if e := gpu(ctx, *a.NvidiaPayload); e != nil {
 			return VerifiedAttestation{}, e
@@ -485,7 +485,7 @@ func cpuVerificationError(err error) error {
 func verifyQuote(ctx context.Context, intelQuote string, o VerificationOptions) (QuoteVerificationResult, error) {
 	verifier := o.CPU.Intel
 	if verifier == nil {
-		verifier = CreateIntelCPUVerifier("")
+		verifier = CreateDefaultIntelCPUVerifier("")
 	}
 	q, e := verifier(ctx, intelQuote)
 	if e != nil {

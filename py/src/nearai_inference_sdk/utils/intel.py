@@ -33,14 +33,14 @@ def parse_intel_collateral_params(encoded: str) -> IntelCollateralParams:
     return IntelCollateralParams(quote.fmspc().lower(), quote.ca())
 
 
-@deprecated('Use create_intel_cpu_verifier instead.')
+@deprecated('Use create_default_intel_cpu_verifier instead.')
 def create_tdx_quote_verifier(
     pccs_url: str = INTEL_PCCS_API_URL,
 ) -> IntelCpuVerifier:
-    return create_intel_cpu_verifier(pccs_url)
+    return create_default_intel_cpu_verifier(pccs_url)
 
 
-def create_intel_cpu_verifier(
+def create_default_intel_cpu_verifier(
     pccs_url: str = INTEL_PCCS_API_URL,
 ) -> IntelCpuVerifier:
     """Create the Intel DCAP verifier with a PCCS-compatible collateral URL."""

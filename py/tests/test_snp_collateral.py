@@ -18,7 +18,7 @@ from nearai_inference_sdk import (
     SnpReportEvidence,
     SnpReportVerificationResult,
     VerificationError,
-    create_amd_cpu_verifier,
+    create_default_amd_cpu_verifier,
     parse_model_cpu_collateral_params,
     verify_model_attestation,
 )
@@ -194,7 +194,7 @@ async def test_kds_factory_preserves_path_and_shares_only_matching_urls(monkeypa
     paths = parse_model_cpu_collateral_params(model)
     assert '?' in paths.vcek_path
     proxy = 'https://proxy.example/amd/kds'
-    default = create_amd_cpu_verifier()
+    default = create_default_amd_cpu_verifier()
 
     async def check_detached(evidence):
         assert evidence.cert_chain == []
@@ -205,8 +205,8 @@ async def test_kds_factory_preserves_path_and_shares_only_matching_urls(monkeypa
     for verifier in (
         check_detached,
         None,
-        create_amd_cpu_verifier(kds_url=proxy + '/'),
-        create_amd_cpu_verifier(kds_url=proxy),
+        create_default_amd_cpu_verifier(kds_url=proxy + '/'),
+        create_default_amd_cpu_verifier(kds_url=proxy),
     ):
         with pytest.raises(VerificationError, match='expected dstack KMS key provider'):
             await verify_model_attestation(

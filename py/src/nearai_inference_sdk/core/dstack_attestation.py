@@ -21,7 +21,7 @@ from ..utils.errors import (
     VerificationError,
     verification_failure,
 )
-from ..utils.intel import create_intel_cpu_verifier
+from ..utils.intel import create_default_intel_cpu_verifier
 from .attestation_common import (
     verify_app_compose_mrconfig_binding,
     verify_report_data_claim,
@@ -70,7 +70,7 @@ async def verify_tdx_quote(
     tdx_quote_verifier: IntelCpuVerifier | None,
 ) -> TdxQuoteVerificationResult:
     verifier = (
-        create_intel_cpu_verifier()
+        create_default_intel_cpu_verifier()
         if tdx_quote_verifier is None
         else tdx_quote_verifier
     )

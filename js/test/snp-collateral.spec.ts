@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import {
   type AmdSnpCollateral,
   type SnpReportEvidence,
-  createAmdCpuVerifier,
+  createDefaultAmdCpuVerifier,
   parseModelCpuCollateralParams,
   verifyDirectModelAttestation,
   verifyModelAttestation,
@@ -301,7 +301,7 @@ test('AMD KDS preserves proxy prefixes, query parameters and per-URL cache isola
   const paths = await parseModelCpuCollateralParams(model);
   if (paths.kind !== 'amd') throw new Error('expected AMD');
   const base = 'https://proxy.example/amd';
-  const amd = createAmdCpuVerifier({ kdsUrl: base + '/' });
+  const amd = createDefaultAmdCpuVerifier({ kdsUrl: base + '/' });
   const verify = (verifier: typeof amd) =>
     expect(
       verifyModelHardware(model, undefined, { amd: verifier }),
@@ -309,8 +309,8 @@ test('AMD KDS preserves proxy prefixes, query parameters and per-URL cache isola
       cause: { message: 'expected dstack KMS key provider' },
     });
   await verify(amd);
-  await verify(createAmdCpuVerifier({ kdsUrl: base }));
-  await verify(createAmdCpuVerifier({ kdsUrl: '/other/amd' }));
+  await verify(createDefaultAmdCpuVerifier({ kdsUrl: base }));
+  await verify(createDefaultAmdCpuVerifier({ kdsUrl: '/other/amd' }));
   expect(get.mock.calls.map(([url]) => url)).toEqual(
     [base, '/other/amd'].flatMap((prefix) =>
       [paths.crlPath, paths.vcekPath, paths.chainPath].map(

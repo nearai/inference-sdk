@@ -42,9 +42,9 @@ async def test_legacy_factories_preserve_positional_urls(monkeypatch):
     pccs = 'https://proxy.example/pccs'
     gpu = 'https://proxy.example/gpu'
     keys = 'https://proxy.example/keys'
-    with pytest.warns(DeprecationWarning, match='create_intel_cpu_verifier'):
+    with pytest.warns(DeprecationWarning, match='create_default_intel_cpu_verifier'):
         quote: TdxQuoteVerifier = create_tdx_quote_verifier(pccs)
-    with pytest.warns(DeprecationWarning, match='create_nvidia_gpu_verifier'):
+    with pytest.warns(DeprecationWarning, match='create_default_nvidia_gpu_verifier'):
         evidence: GpuEvidenceVerifier = create_gpu_evidence_verifier(gpu, keys)
     payload = json.dumps({'nonce': NONCE})
     await verify_model_attestation(

@@ -14,7 +14,7 @@ import {
 } from '../boundaries/nvidia';
 import type {
   ModelAttestationVerifiers,
-  CreateNvidiaGpuVerifierParams,
+  CreateDefaultNvidiaGpuVerifierParams,
   NvidiaGpuVerifier,
 } from '../types/verification';
 import { NVIDIA_GPU_VERIFIER_API_URL } from './consts';
@@ -40,10 +40,10 @@ const NVIDIA_JWKS_URL = `${NVIDIA_ISSUER}/.well-known/jwks.json`;
  * trusted source of NVIDIA's public keys; it does not change the expected issuer.
  * Model verification separately binds that payload nonce to the client nonce.
  */
-export function createNvidiaGpuVerifier({
+export function createDefaultNvidiaGpuVerifier({
   nrasUrl = NVIDIA_GPU_VERIFIER_API_URL,
   jwksUrl = NVIDIA_JWKS_URL,
-}: CreateNvidiaGpuVerifierParams = {}): NvidiaGpuVerifier {
+}: CreateDefaultNvidiaGpuVerifierParams = {}): NvidiaGpuVerifier {
   return async (nvidiaPayload) =>
     nvidiaNrasVerifier({
       nvidiaPayload,
@@ -53,8 +53,8 @@ export function createNvidiaGpuVerifier({
     });
 }
 
-/** @deprecated Use createNvidiaGpuVerifier. */
-export const createGpuEvidenceVerifier = createNvidiaGpuVerifier;
+/** @deprecated Use createDefaultNvidiaGpuVerifier. */
+export const createGpuEvidenceVerifier = createDefaultNvidiaGpuVerifier;
 
 export function getNvidiaGpuVerifier(verifiers?: ModelAttestationVerifiers) {
   return verifiers?.gpu?.nvidia ?? verifiers?.gpuEvidence;

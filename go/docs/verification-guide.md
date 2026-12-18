@@ -386,11 +386,11 @@ Omit a callback to use its built-in verifier with the default service URLs.
 ```go
 verifiers := nearai.VerificationOptions{
     CPU: nearai.CPUVerifiers{
-        Intel: nearai.CreateIntelCPUVerifier("https://attestation.example.com/pccs"),
-        AMD:   nearai.CreateAMDCPUVerifier("https://attestation.example.com/kds"),
+        Intel: nearai.CreateDefaultIntelCPUVerifier("https://attestation.example.com/pccs"),
+        AMD:   nearai.CreateDefaultAMDCPUVerifier("https://attestation.example.com/kds"),
     },
     GPU: nearai.GPUVerifiers{
-        NVIDIA: nearai.CreateNVIDIAGPUVerifier(nearai.NVIDIAGPUVerifierOptions{
+        NVIDIA: nearai.CreateDefaultNVIDIAGPUVerifier(nearai.DefaultNVIDIAGPUVerifierOptions{
             NRASURL: "https://attestation.example.com/nras/v3/attest/gpu",
             JWKSURL: "https://attestation.example.com/nras/.well-known/jwks.json",
         }),

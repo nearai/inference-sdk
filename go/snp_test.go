@@ -173,16 +173,16 @@ func TestAMDCPUVerifierKDSBaseURLAndCache(t *testing.T) {
 			}
 		})
 		for _, url := range []string{base + "/", base} {
-			claims, err := CreateAMDCPUVerifier(url)(t.Context(), detached)
+			claims, err := CreateDefaultAMDCPUVerifier(url)(t.Context(), detached)
 			if err != nil || !bytes.Equal(claims.ReportData, detached.Report[0x50:0x90]) || calls.Load() != 3 {
 				t.Fatalf("KDS %s: %v, %d requests", url, err, calls.Load())
 			}
 		}
 		// Cached collateral must never substitute for authenticating each report.
 		detached.Report[0x50] ^= 1
-		_, err := CreateAMDCPUVerifier(base)(t.Context(), detached)
+		_, err := CreateDefaultAMDCPUVerifier(base)(t.Context(), detached)
 		requireCode(t, err, "quote.verification_failed")
-		if _, err := CreateAMDCPUVerifier("")(t.Context(), embedded); err != nil || calls.Load() != 4 {
+		if _, err := CreateDefaultAMDCPUVerifier("")(t.Context(), embedded); err != nil || calls.Load() != 4 {
 			t.Fatalf("default KDS: %v, %d requests", err, calls.Load())
 		}
 	})

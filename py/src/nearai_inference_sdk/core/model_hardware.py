@@ -14,7 +14,11 @@ from ..types.verification import (
 from ..utils.common import maybe_await
 from ..utils.errors import VerificationError, verification_failure
 from ..utils.intel import IntelCollateralParams, parse_intel_collateral_params
-from .amd import AmdSnpCollateralParams, create_amd_cpu_verifier, snp_collateral_paths
+from .amd import (
+    AmdSnpCollateralParams,
+    create_default_amd_cpu_verifier,
+    snp_collateral_paths,
+)
 from .dstack_attestation import (
     VerifiedDstackQuote,
     verify_dstack_deployment,
@@ -78,7 +82,7 @@ async def _verify_snp_report(
         cert_chain=[bytes.fromhex(cert) for cert in proof['cert_chain']],
     )
     if verifier is None:
-        verifier = create_amd_cpu_verifier()
+        verifier = create_default_amd_cpu_verifier()
     try:
         result = await maybe_await(verifier(evidence))
     except VerificationError:

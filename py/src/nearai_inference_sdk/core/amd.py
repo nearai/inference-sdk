@@ -58,7 +58,7 @@ def _verify(
     )
 
 
-def create_amd_cpu_verifier(kds_url: str = AMD_KDS_API_URL) -> AmdCpuVerifier:
+def create_default_amd_cpu_verifier(kds_url: str = AMD_KDS_API_URL) -> AmdCpuVerifier:
     """Create the SEV-SNP verifier with a KDS-compatible collateral base URL."""
 
     async def verify(evidence: SnpReportEvidence) -> SnpReportVerificationResult:

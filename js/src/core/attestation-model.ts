@@ -17,7 +17,7 @@ import {
   wrapVerificationError,
 } from '../utils/errors';
 import {
-  createNvidiaGpuVerifier,
+  createDefaultNvidiaGpuVerifier,
   getNvidiaGpuVerifier,
   localGpuVerifier,
 } from '../utils/nvidia';
@@ -258,7 +258,8 @@ export async function verifyModelGpuEvidence({
     source: 'nvidiaPayload',
   });
 
-  const verifier = getNvidiaGpuVerifier(verifiers) ?? createNvidiaGpuVerifier();
+  const verifier =
+    getNvidiaGpuVerifier(verifiers) ?? createDefaultNvidiaGpuVerifier();
   try {
     await verifier(payload);
   } catch (cause) {

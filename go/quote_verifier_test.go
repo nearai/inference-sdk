@@ -15,7 +15,7 @@ import (
 )
 
 func TestDefaultIntelCPUVerifierRejectsMalformedQuote(t *testing.T) {
-	_, e := CreateIntelCPUVerifier("")(context.Background(), "ff")
+	_, e := CreateDefaultIntelCPUVerifier("")(context.Background(), "ff")
 	requireCode(t, e, "quote.verification_failed")
 }
 

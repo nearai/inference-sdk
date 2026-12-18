@@ -150,7 +150,7 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 					handler.ServeHTTP(w, r)
 					return w.Result(), nil
 				})
-				verify := CreateNVIDIAGPUVerifier(NVIDIAGPUVerifierOptions{
+				verify := CreateDefaultNVIDIAGPUVerifier(DefaultNVIDIAGPUVerifierOptions{
 					NRASURL:    "https://example.com/proxy/nras/v3/attest/gpu",
 					JWKSURL:    "https://example.com/keys",
 					HTTPClient: &http.Client{Transport: transport},
@@ -170,7 +170,7 @@ func TestGPUVerifiesSignedVerdictAndNonce(t *testing.T) {
 			}
 			server := httptest.NewServer(handler)
 			defer server.Close()
-			verifier := CreateNVIDIAGPUVerifier(NVIDIAGPUVerifierOptions{
+			verifier := CreateDefaultNVIDIAGPUVerifier(DefaultNVIDIAGPUVerifierOptions{
 				NRASURL: server.URL + "/proxy/nras/v3/attest/gpu",
 				JWKSURL: server.URL + "/keys",
 			})
@@ -259,7 +259,7 @@ func TestGPUServiceURLs(t *testing.T) {
 				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
 			})}
-			verifier := CreateNVIDIAGPUVerifier(NVIDIAGPUVerifierOptions{
+			verifier := CreateDefaultNVIDIAGPUVerifier(DefaultNVIDIAGPUVerifierOptions{
 				NRASURL:    tc.nrasURL,
 				HTTPClient: client,
 			})
