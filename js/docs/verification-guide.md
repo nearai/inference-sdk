@@ -324,17 +324,34 @@ It verifies each report separately. On HTTP 429, it waits for the delay in
 `Retry-After`, or 10 seconds if the header is unavailable. It retries once if
 the wait fits within the original 15-second timeout.
 
-A custom `AmdCpuVerifier` receives the raw `report` and the embedded `certChain`
-in wire order. An empty chain means the verifier needs to obtain certificates
-separately. The callback takes over certificate, signature, guest policy and
-firmware checks, bypassing the built-in KDS client and cache. It must reject
-untrusted reports. The SDK treats success as `UpToDate` and uses the returned
-`reportData` (64 bytes), `hostData` (32 bytes) and `measurement` (48 bytes)
-to check request and deployment bindings.
-
 The [model attestation example](../../examples/example-js/gateway/verify-model-attestation.ts)
-wraps the default AMD verifier for DeepSeek. Run it with `--require-embedded-chain`
-to reject reports without embedded certificates before contacting AMD KDS.
+passes the default verifier as `verifiers.cpu.amd`. To require embedded
+certificates, wrap it and reject an empty chain before calling the verifier.
+
+```ts
+const verifyAmd = createDefaultAmdCpuVerifier();
+const amd: AmdCpuVerifier = (evidence) => {
+  if (evidence.certChain.length === 0)
+    throw new Error('Expected embedded AMD certificates');
+  return verifyAmd(evidence);
+};
+
+await verifyModelAttestation({
+  attestation,
+  clientBinding,
+  verifiers: { cpu: { amd } },
+});
+```
+
+If the callback throws, `verifyModelAttestation` rejects. Reports with embedded
+certificates still go through the default checks, including revocation.
+
+A custom `AmdCpuVerifier` receives the raw `report` and `certChain` in wire order.
+If you replace the default verifier entirely, your callback must authenticate
+the certificate chain and report signature and enforce guest policy and firmware
+checks. The SDK treats success as `UpToDate` and uses the returned `reportData`
+(64 bytes), `hostData` (32 bytes) and `measurement` (48 bytes) to check request
+and deployment bindings.
 
 ## E2EE scope and response handling
 

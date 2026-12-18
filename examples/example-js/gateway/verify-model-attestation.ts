@@ -22,13 +22,6 @@ const http: typeof fetch = (url, init) => {
 };
 
 const client = new AttestationClient({ baseUrl: BASE_URL, fetch: http });
-const verifyAmd = createDefaultAmdCpuVerifier();
-const requireEmbeddedChain = process.argv.includes('--require-embedded-chain');
-const customAmd: AmdCpuVerifier = (evidence) => {
-  if (requireEmbeddedChain && evidence.certChain.length === 0)
-    throw new Error('This application requires embedded AMD certificates');
-  return verifyAmd(evidence);
-};
 
 async function verifyModel(model: string, amd?: AmdCpuVerifier) {
   const { attestations, clientBinding } = await client.fetchModelAttestations({
@@ -162,13 +155,14 @@ async function nvidiaCollateral(payload: string): Promise<GpuCollateral> {
   };
 }
 
+const amd = createDefaultAmdCpuVerifier();
 const models = process.env.NEARAI_MODEL
   ? [process.env.NEARAI_MODEL]
   : ['z-ai/glm-5.3-flash', AMD_MODEL];
 
 for (const model of models) {
   try {
-    await verifyModel(model, model === AMD_MODEL ? customAmd : undefined);
+    await verifyModel(model, model === AMD_MODEL ? amd : undefined);
   } catch (error) {
     console.error(`Attestation rejected for ${model}`, error);
     process.exitCode = 1;
