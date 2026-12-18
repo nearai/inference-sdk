@@ -2,8 +2,8 @@ mod support;
 use nearai_inference_sdk::{
     find_model_attestations_for_signature, supports_near_model_attestation, ApiError, ApiResource,
     AttestationClient, CompletionSignature, CompletionSignatureKind,
-    GatewayAttestationFetchOptions, InferenceClient, InferenceClientOptions, ModelCatalogParams,
-    ModelMetadata, SigningAlgo, SigningIdentity,
+    GatewayAttestationFetchOptions, InferenceClient, InferenceClientOptions, ModelCatalogEntry,
+    ModelCatalogParams, ModelList, ModelMetadata, SigningAlgo, SigningIdentity,
 };
 use serde_json::json;
 use std::sync::Once;
@@ -79,6 +79,25 @@ async fn list_and_retrieve_models_without_preflight() {
     assert_eq!(retrieved.metadata.context_length, 8192);
     assert_eq!(retrieved.pricing.output_cost_per_token.amount, 2000);
     assert_eq!(server.received_requests().await.unwrap().len(), 3);
+}
+
+#[test]
+fn model_pricing_and_provider_config_require_objects() {
+    let mut list: serde_json::Value =
+        serde_json::from_str(include_str!("../../test-fixtures/model-list.json")).unwrap();
+    list["data"][0]["textPricing"] = json!([]);
+    assert!(serde_json::from_value::<ModelList>(list).is_err());
+
+    let mut entry = model_catalog_fixture()["models"][0].take();
+    entry["textPricing"] = json!(3);
+    assert!(serde_json::from_value::<ModelCatalogEntry>(entry.clone()).is_err());
+    entry["textPricing"] = json!({"tiers": []});
+    entry["metadata"]["providerConfig"] = json!([]);
+    assert!(serde_json::from_value::<ModelCatalogEntry>(entry.clone()).is_err());
+    entry["metadata"]["providerConfig"] = json!({"region": null});
+    let model = serde_json::from_value::<ModelCatalogEntry>(entry).unwrap();
+    assert_eq!(model.pricing.text_pricing.unwrap()["tiers"], json!([]));
+    assert!(model.metadata.provider_config.unwrap()["region"].is_null());
 }
 
 #[tokio::test]

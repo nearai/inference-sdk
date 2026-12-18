@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use serde_json::{Map, Value};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModelPricing {
@@ -16,7 +17,7 @@ pub struct UpcomingModelPricing {
     pub effective_at: String,
     pub pricing: ModelPricing,
     #[serde(rename = "textPricing")]
-    pub text_pricing: Option<serde_json::Value>,
+    pub text_pricing: Option<Map<String, Value>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -56,7 +57,7 @@ pub struct Model {
     pub pricing: Option<ModelPricing>,
     pub upcoming_pricing: Option<UpcomingModelPricing>,
     #[serde(rename = "textPricing")]
-    pub text_pricing: Option<serde_json::Value>,
+    pub text_pricing: Option<Map<String, Value>>,
     pub context_length: Option<i64>,
     pub max_output_length: Option<i64>,
     pub architecture: Option<ModelArchitecture>,
@@ -93,7 +94,7 @@ pub struct ModelCatalogPricing {
     pub output_cost_per_token: DecimalPrice,
     pub cost_per_image: DecimalPrice,
     pub cache_read_cost_per_token: Option<DecimalPrice>,
-    pub text_pricing: Option<serde_json::Value>,
+    pub text_pricing: Option<Map<String, Value>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -114,7 +115,7 @@ pub struct ModelCatalogMetadata {
     pub owned_by: String,
     pub aliases: Option<Vec<String>>,
     pub provider_type: String,
-    pub provider_config: Option<serde_json::Value>,
+    pub provider_config: Option<Map<String, Value>>,
     pub attestation_supported: bool,
     pub architecture: Option<ModelArchitecture>,
     pub inference_url: Option<String>,

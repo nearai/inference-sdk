@@ -37,6 +37,9 @@ func TestListAndRetrieveModels(t *testing.T) {
 		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer test" {
 			t.Error("expected an authenticated GET")
 		}
+		if r.Header.Get("Api-Key") != "" || r.Header.Get(NoAliasingHeader) != "" {
+			t.Error("unexpected API key or forced aliasing policy on a model request")
+		}
 		switch r.URL.RequestURI() {
 		case "/v1/models":
 			http.ServeFile(w, r, "../test-fixtures/model-list.json")
@@ -50,7 +53,11 @@ func TestListAndRetrieveModels(t *testing.T) {
 	}))
 	defer server.Close()
 	client, err := NewInferenceClient(InferenceOptions{
-		ClientOptions: ClientOptions{BaseURL: server.URL + "/v1", APIKey: "test"}, E2EE: true,
+		ClientOptions: ClientOptions{
+			BaseURL: server.URL + "/v1", APIKey: "test",
+			Headers: http.Header{"Api-Key": {"fallback"}},
+		},
+		E2EE: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -118,6 +125,22 @@ func TestModelEndpointsRejectIncompleteResponses(t *testing.T) {
 			requireCode(t, err, "api.invalid_response")
 		})
 	}
+}
+
+func TestModelFieldsUseExactNamesAndRejectNullStringElements(t *testing.T) {
+	body := `{"id":"example/model","ID":"other","object":"model","created":0,"owned_by":"example",
+		"name":null,"supported_sampling_parameters":[],"supported_features":["tools"]}`
+	model, err := decodeModelResponse[Model]([]byte(body), validModel)
+	if err != nil || model.ID != "example/model" || model.Name != nil {
+		t.Fatalf("expected the exact id and no name, got %v, %v", model, err)
+	}
+	_, err = decodeModelResponse[Model]([]byte(strings.Replace(body, `"tools"`, "null", 1)), validModel)
+	requireCode(t, err, "api.invalid_response")
+
+	_, detail := modelCatalogFixture(t)
+	withAlias := strings.Replace(string(detail), `"providerType"`, `"aliases":[null],"providerType"`, 1)
+	_, err = decodeModelResponse[ModelCatalogEntry]([]byte(withAlias), validCatalogEntry)
+	requireCode(t, err, "api.invalid_response")
 }
 
 func TestCatalogEntryDistinguishesZeroFromMissing(t *testing.T) {

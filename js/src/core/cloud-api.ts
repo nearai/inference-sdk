@@ -402,6 +402,12 @@ export class CloudApiClient {
       url,
       extraHeaders,
     });
+    if (
+      resource === 'model_metadata' &&
+      this.requestConfiguration.apiKey !== undefined
+    ) {
+      request.headers.delete('api-key');
+    }
     let response: Response;
     try {
       response = await this.requestCloudApi(request);

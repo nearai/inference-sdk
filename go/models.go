@@ -2,7 +2,9 @@ package nearai
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
 	"net/url"
 	"strconv"
 )
@@ -195,9 +197,18 @@ func (s ModelsService) Retrieve(ctx context.Context, model string) (*ModelCatalo
 // fields to the same Go values as legitimate zero prices and false flags.
 type modelFields map[string]any
 
+// A null string array element must not silently become "". Optional *string
+// fields still decode null as nil before the string decoder is reached.
+var modelStrings = json.WithUnmarshalers(json.UnmarshalFromFunc(func(d *jsontext.Decoder, _ *string) error {
+	if d.PeekKind() == jsontext.KindNull {
+		return errors.New("expected a string")
+	}
+	return errors.ErrUnsupported
+}))
+
 func decodeModelResponse[T any](body []byte, valid func(modelFields) bool) (*T, error) {
 	var result T
-	if err := json.Unmarshal(body, &result); err != nil {
+	if err := json.Unmarshal(body, &result, modelStrings); err != nil {
 		return nil, failure("api.invalid_response", err)
 	}
 	var fields modelFields

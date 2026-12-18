@@ -133,7 +133,9 @@ func (c *AttestationClient) get(ctx context.Context, path string, q url.Values) 
 			req.Header.Del(name)
 		}
 	}
-	req.Header.Set(NoAliasingHeader, "true")
+	if path != "models" && !strings.HasPrefix(path, "model/") {
+		req.Header.Set(NoAliasingHeader, "true")
+	}
 	res, e := c.http.Do(req)
 	if e != nil {
 		var sdk *Error

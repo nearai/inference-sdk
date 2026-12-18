@@ -47,7 +47,23 @@ function looseObjectSchema<TEntries extends v.ObjectEntries>(
 // External quote-verifier, Cloud API, and NRAS response shapes
 // ---------------------------------------------------------------------------
 
-export const ModelPricingSchema = objectSchema({
+// Treat null as absent on model records. Required fields still fail validation,
+// and unstructured objects such as providerConfig keep their original contents.
+function modelObjectSchema<TEntries extends v.ObjectEntries>(
+  entries: TEntries,
+) {
+  return v.pipe(
+    NonArrayObjectSchema,
+    v.transform((record) =>
+      Object.fromEntries(
+        Object.entries(record).filter(([, value]) => value !== null),
+      ),
+    ),
+    v.object(entries),
+  );
+}
+
+export const ModelPricingSchema = modelObjectSchema({
   input: v.number(),
   output: v.number(),
   prompt: v.string(),
@@ -57,7 +73,7 @@ export const ModelPricingSchema = objectSchema({
   input_cache_read: v.optional(v.string()),
 });
 
-export const UpcomingModelPricingSchema = objectSchema({
+export const UpcomingModelPricingSchema = modelObjectSchema({
   effective_at: v.string(),
   pricing: ModelPricingSchema,
   textPricing: v.optional(NonArrayObjectSchema),
@@ -68,7 +84,7 @@ export const ModelArchitectureSchema = objectSchema({
   outputModalities: v.array(v.string()),
 });
 
-export const ModelTopProviderSchema = objectSchema({
+export const ModelTopProviderSchema = modelObjectSchema({
   context_length: v.optional(v.pipe(v.number(), v.integer())),
   max_completion_tokens: v.optional(v.pipe(v.number(), v.integer())),
   is_moderated: v.boolean(),
@@ -82,7 +98,7 @@ export const ModelOpenRouterSchema = objectSchema({
   slug: v.string(),
 });
 
-export const ModelSchema = objectSchema({
+export const ModelSchema = modelObjectSchema({
   id: v.pipe(v.string(), v.minLength(1)),
   object: v.literal('model'),
   created: v.pipe(v.number(), v.integer()),
@@ -127,14 +143,14 @@ const catalogPricing = {
   cacheReadCostPerToken: v.optional(DecimalPriceSchema),
   textPricing: v.optional(NonArrayObjectSchema),
 };
-export const ModelCatalogPricingSchema = objectSchema(catalogPricing);
+export const ModelCatalogPricingSchema = modelObjectSchema(catalogPricing);
 
 export const UpcomingCatalogPricingSchema = objectSchema({
   effectiveAt: v.string(),
   pricing: ModelCatalogPricingSchema,
 });
 
-export const ModelCatalogMetadataSchema = objectSchema({
+export const ModelCatalogMetadataSchema = modelObjectSchema({
   verifiable: v.boolean(),
   contextLength: v.pipe(v.number(), v.integer()),
   modelDisplayName: v.string(),
@@ -160,7 +176,7 @@ export const ModelCatalogMetadataSchema = objectSchema({
   isListed: v.optional(v.boolean()),
 });
 
-export const ModelCatalogEntrySchema = objectSchema({
+export const ModelCatalogEntrySchema = modelObjectSchema({
   modelId: v.pipe(v.string(), v.minLength(1)),
   ...catalogPricing,
   upcomingPricing: v.optional(UpcomingCatalogPricingSchema),
