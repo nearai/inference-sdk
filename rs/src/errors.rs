@@ -1,7 +1,4 @@
-use crate::types::{
-    CompletionSignatureKind, DeploymentImagesFailureReason, ImageProvenanceFailureReason,
-    SigningAlgo, TcbStatus,
-};
+use crate::types::{CompletionSignatureKind, SigningAlgo, TcbStatus};
 use thiserror::Error;
 
 /// External resource involved in an API failure.
@@ -14,7 +11,6 @@ pub enum ApiResource {
     Ohttp,
     GatewayAttestation,
     CompletionSignature,
-    ImageProvenance,
 }
 
 /// The external request stage that failed.
@@ -43,7 +39,6 @@ impl std::fmt::Display for ApiResource {
             Self::ModelAttestation => "model attestation",
             Self::GatewayAttestation => "gateway attestation",
             Self::CompletionSignature => "completion signature",
-            Self::ImageProvenance => "image provenance",
         };
         formatter.write_str(value)
     }
@@ -262,46 +257,6 @@ pub enum VerificationError {
     #[error("Compose Manager actions do not match the quote-authenticated hash")]
     ComposeManagerActionsMismatch,
 
-    #[error("Compose Manager deployment cannot be verified: {reason}")]
-    ComposeManagerDeploymentInvalid { reason: &'static str },
-
-    #[error("compose file retrieval failed for {repository}@{commit}/{file} (HTTP {status:?})")]
-    ComposeFileRequestFailed {
-        repository: String,
-        commit: String,
-        file: String,
-        status: Option<u16>,
-        retryable: bool,
-    },
-
-    #[error("compose file does not match its recorded hash: {repository}@{commit}/{file}")]
-    ComposeFileHashMismatch {
-        repository: String,
-        commit: String,
-        file: String,
-    },
-
-    #[error("no trusted image provenance for {digest}: {reasons:?}")]
-    ImageProvenanceVerificationFailed {
-        digest: String,
-        reasons: Vec<ImageProvenanceFailureReason>,
-    },
-
-    #[error("deployment images cannot be verified: {reason:?}")]
-    DeploymentImagesInvalid {
-        reason: DeploymentImagesFailureReason,
-        image_repository: Option<String>,
-        service: Option<String>,
-    },
-
-    #[error("image provenance request failed for {image_repository}@{digest}")]
-    ImageProvenanceRequestFailed {
-        image_repository: String,
-        digest: String,
-        #[source]
-        source: Box<ApiError>,
-    },
-
     #[error("completion signature kind {actual:?} cannot be used here; expected {expected:?}")]
     SignatureKindMismatch {
         expected: CompletionSignatureKind,
@@ -357,16 +312,6 @@ impl VerificationError {
             Self::GpuAttestationRejected { .. } => "gpu.attestation_rejected",
             Self::DeploymentProvenanceRejected => "provenance.verification_failed",
             Self::ComposeManagerActionsMismatch => "binding.compose_manager_actions_mismatch",
-            Self::ComposeManagerDeploymentInvalid { .. } => {
-                "provenance.compose_manager_deployment_invalid"
-            }
-            Self::ComposeFileRequestFailed { .. } => "provenance.compose_file_request_failed",
-            Self::ComposeFileHashMismatch { .. } => "provenance.compose_file_hash_mismatch",
-            Self::ImageProvenanceVerificationFailed { .. } => {
-                "provenance.image_verification_failed"
-            }
-            Self::DeploymentImagesInvalid { .. } => "provenance.deployment_images_invalid",
-            Self::ImageProvenanceRequestFailed { .. } => "provenance.image_request_failed",
             Self::SignatureKindMismatch { .. } => "signature.kind_mismatch",
             Self::SignaturePayloadMismatch { .. } => "signature.payload_mismatch",
             Self::SignatureFormatInvalid { .. } => "signature.format_invalid",
@@ -379,10 +324,8 @@ impl VerificationError {
     pub const fn retryable(&self) -> bool {
         match self {
             Self::QuoteCollateralUnavailable => true,
-            Self::ComposeFileRequestFailed { retryable, .. } => *retryable,
             Self::NrasRequestFailed { retryable, .. } => *retryable,
             Self::NvidiaJwksRequestFailed { retryable, .. } => *retryable,
-            Self::ImageProvenanceRequestFailed { source, .. } => source.retryable(),
             _ => false,
         }
     }

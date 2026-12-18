@@ -53,8 +53,7 @@ Other requests can use the current session until it expires or a successful refr
 ### Verification policies and TLS
 
 Use `GatewayVerificationOptions` and `ModelVerificationOptions` for TCB policies
-and custom verifiers. Use `DeploymentPolicy` for model-aware deployment checks
-and image provenance policies to restrict accepted builds.
+and custom verifiers. Use `DeploymentPolicy` for model-aware deployment checks.
 
 Gateway requests use attested TLS pinning by default.
 
@@ -402,109 +401,6 @@ report and enforce its own guest policy and firmware baseline before returning
 `SnpReportVerificationResult`. The SDK treats success as `TcbStatus::UpToDate`
 and uses the authenticated `report_data`, `host_data` and `measurement` to verify
 client bindings and deployment measurements.
-
-## Verify an image's build provenance
-
-Use image provenance policies to require a GitHub repository, build workflow,
-and optional source version for a container image digest.
-
-```rust,no_run
-use nearai_inference_sdk::{
-    fetch_image_provenance, verify_image_provenance, ImageProvenancePolicy,
-    VerifiedImageProvenance,
-};
-
-async fn verify_image(
-    digest: &str,
-) -> Result<VerifiedImageProvenance, Box<dyn std::error::Error>> {
-    let mut policy = ImageProvenancePolicy::new(
-        "nearai/compose-manager".to_owned(),
-        ".github/workflows/build.yml".to_owned(),
-    );
-    policy.git_ref = Some("refs/heads/master".to_owned());
-    // Set policy.commit as well when your application approves one source commit.
-    let bundles = fetch_image_provenance(&policy.repository, digest, None).await?;
-    let provenance = verify_image_provenance(&bundles, digest, &policy).await?;
-    Ok(provenance)
-}
-```
-
-Use `git_ref` or `commit` to pin the source version. An optional GitHub token
-authenticates provenance retrieval.
-
-For a cross-repository reusable signing workflow, call
-`verify_image_provenance_with_signer_identity` instead and pass its exact
-certificate SAN URI, for example
-`https://github.com/example/build-workflows/.github/workflows/attest.yml@refs/tags/v1`.
-Keep `repository`, `workflow`, `git_ref` and `commit` in `policy` pointed at the
-caller/source build, not the reusable workflow. The signer URI may end in a
-branch/tag ref or commit SHA and is matched exactly. The verified result's
-`git_ref` and `commit` describe the source; `certificate_identity` describes
-the signer. Fetching still uses the source repository.
-
-To check required images from measured Compose, call
-`verify_deployment_image_provenance` in your `DeploymentVerifier`:
-
-```rust,no_run
-use std::collections::BTreeMap;
-use async_trait::async_trait;
-use nearai_inference_sdk::{
-    verify_deployment_image_provenance, DeploymentVerifier,
-    ImageProvenancePolicy, MeasuredDeployment, VerificationError,
-};
-
-struct ApprovedImages(BTreeMap<String, ImageProvenancePolicy>);
-
-#[async_trait]
-impl DeploymentVerifier for ApprovedImages {
-    async fn verify(&self, deployment: &MeasuredDeployment) -> Result<(), VerificationError> {
-        verify_deployment_image_provenance(&deployment.app_compose, &self.0, None).await
-    }
-}
-```
-
-Map required container image repositories to their GitHub build policies. Each
-matching Compose image must include a literal SHA-256 digest. Pass the callback
-through `AttestationVerifiers.deployment` or `ModelAttestationVerifiers.deployment`.
-
-### Model images deployed by Compose Manager
-
-Use a model deployment callback to require the model-serving images and
-manager startup image to come from approved builds:
-
-```rust,no_run
-use std::collections::BTreeMap;
-use async_trait::async_trait;
-use nearai_inference_sdk::{
-    verify_compose_manager_deployment_image_provenance, DeploymentVerifier,
-    ComposeManagerImagePolicy, ImageProvenancePolicy, MeasuredDeployment, VerificationError,
-};
-
-struct ModelImages {
-    images: BTreeMap<String, ImageProvenancePolicy>,
-    manager: ComposeManagerImagePolicy,
-}
-
-#[async_trait]
-impl DeploymentVerifier for ModelImages {
-    async fn verify(&self, deployment: &MeasuredDeployment) -> Result<(), VerificationError> {
-        verify_compose_manager_deployment_image_provenance(
-            deployment, &self.images, &self.manager, Default::default(),
-        ).await
-    }
-}
-```
-
-For example, require `nearaidev/vllm-proxy-rs` from `nearai/inference-proxy` and
-`nearaidev/compose-manager` from `nearai/compose-manager`, both using
-`.github/workflows/build.yml`. Pass the verifier as
-`ModelAttestationVerifiers.deployment`. Keep the manager repository and build
-identity in `ComposeManagerImagePolicy`, separate from the compose image map.
-
-On Gateway inference clients, set `model_verification.deployment`.
-The policy runs for every model report and requires Compose Manager evidence in
-each one. See the [API reference](./api-reference.md#image-build-provenance)
-for file selection, GitHub access, and standalone verification options.
 
 ## Experimental direct endpoints
 

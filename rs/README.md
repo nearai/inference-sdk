@@ -60,7 +60,7 @@ The [runnable project](../examples/example-rs) includes the Tokio setup.
 | OHTTP for Chat, Responses, and Messages | Disabled; enable with `ohttp: true`; requires Ed25519 |
 
 Call `client.verify(model).await?` to verify a deployment before sending a prompt.
-Use deployment and image provenance policies to restrict accepted deployments.
+Use [Golden Measurements](../GOLDEN_MEASUREMENTS.md) to check deployments against a signed catalog.
 For models without model attestation, use Gateway-only verification with E2EE
 disabled and no model attestation policy or deployment checks configured.
 
