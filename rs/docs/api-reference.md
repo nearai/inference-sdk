@@ -167,6 +167,20 @@ against the current time on every call, even with cached attestations and Compos
 files. The client also calls custom verifiers on every check. They manage their
 own downloads, cache and retries.
 
+| Evidence | Verifier field | Built-in verifier | Custom trait |
+| --- | --- | --- | --- |
+| Intel TDX quote | `cpu.intel` | `DefaultIntelCpuVerifier` | `IntelCpuVerifier` |
+| AMD SEV-SNP model report | `cpu.amd` | `DefaultAmdCpuVerifier` | `AmdCpuVerifier` |
+| NVIDIA GPU evidence | `gpu.nvidia` | `DefaultNvidiaGpuVerifier` | `NvidiaGpuVerifier` |
+
+[Service configuration](./verification-guide.md#configure-attestation-service-urls)
+covers both borrowed standalone verifiers and shared client instances.
+
+The deprecated verifier fields `tdx_quote` and `gpu_evidence` remain fallbacks
+for their respective slots. Use `..Default::default()` in verifier and client
+verification option literals to include the new fields when upgrading.
+`ModelAttestationPolicy.gpu_evidence` still controls whether evidence is required.
+
 ### Verify an attestation with caller-supplied collateral
 
 Pass the report and its matching client binding to `verify_model_attestation`
@@ -177,10 +191,12 @@ By default, the SDK fetches the collateral it needs. To supply it yourself,
 pass `AttestationOptions { policy: None, collateral: Some(&collateral) }` as the third argument with a `ModelCollateral` or `GatewayCollateral`.
 When you supply collateral, verification fails if a required input is missing
 or incompatible. The SDK will not fetch a replacement.
-Omit `collateral` when using custom CPU or GPU verifiers.
+Omit `collateral` when using custom CPU or GPU verifiers. You can still use
+`deployment` with caller-supplied collateral.
 
 See the [model attestation example](../../examples/example-rs/src/gateway/verify_model_attestation.rs).
 
+Use `verify_tdx_quote` to verify a single TDX quote.
 Use `parse_model_collateral_params(&report)?` to get separate lookup parameters for the model and any Compose Manager. Use `parse_model_cpu_collateral_params(&report)?` to skip the manager quote. Both helpers read unverified evidence without making network requests.
 
 - **Intel TDX** — For quotes with an embedded PCK chain, the helper returns the FMSPC and CA type. Keep the original PCS response bodies and issuer-chain headers. If the quote omits the chain, supply the PCK certificate separately.
@@ -202,10 +218,6 @@ For standalone verification, use `DirectAttestationClient`, `verify_direct_model
 - `prepare_e2ee_v4_request` encrypts the full JSON payload for Chat, text completions, embeddings, rerank, score, and image generation.
 - `verify_ohttp_key_config` authenticates the Gateway key configuration. Pass the resulting bytes to `create_ohttp_client` to create an OHTTP transport.
 - `create_pinned_tls_client` creates an HTTPS client pinned to one or more verified SPKI fingerprints.
-
-To customize quote or GPU verification, use `DefaultTdxQuoteVerifier` or
-`NrasGpuEvidenceVerifier`. Use `verify_tdx_quote` to verify a single TDX quote.
-[Service configuration](./verification-guide.md#configure-attestation-service-urls)
 
 ## Errors
 

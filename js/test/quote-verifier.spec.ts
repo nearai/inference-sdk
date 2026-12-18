@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Quote, getCollateral, verify } from '@phala/dcap-qvl';
-import { createTdxQuoteVerifier } from '../src';
+import { createDefaultIntelCpuVerifier } from '../src';
 import { verifyTdxQuote } from '../src/core/dstack-attestation';
 import { createModelQuote } from './fixtures';
 
@@ -57,7 +57,7 @@ describe('Intel quote verifier configuration', () => {
     jest.mocked(verify).mockReturnValue({ ...verifiedReport, status });
     const params = {
       intelQuote: 'abcd',
-      verifier: createTdxQuoteVerifier(),
+      verifier: createDefaultIntelCpuVerifier(),
     };
     if (acceptedByDefault) {
       await expect(verifyTdxQuote(params)).resolves.toMatchObject({
@@ -76,10 +76,18 @@ describe('Intel quote verifier configuration', () => {
     ).resolves.toMatchObject({ tcbStatus: status });
   });
 
-  test('fetches collateral from Intel by default in Node.js', async () => {
-    const verifyQuote = createTdxQuoteVerifier();
-    const quote = await verifyQuote('01cd');
+  test('shares Intel collateral between implicit and explicit defaults in Node.js', async () => {
+    const quote = await verifyTdxQuote({ intelQuote: '01cd' });
+    await verifyTdxQuote({
+      intelQuote: '01ef',
+      verifier: createDefaultIntelCpuVerifier(),
+    });
 
+    const custom = jest.fn(() => createModelQuote());
+    await verifyTdxQuote({ intelQuote: '01cd', verifier: custom });
+    expect(custom).toHaveBeenCalledWith('01cd');
+    expect(verify).toHaveBeenCalledTimes(2);
+    expect(getCollateral).toHaveBeenCalledTimes(1);
     expect(getCollateral).toHaveBeenCalledWith(
       'https://api.trustedservices.intel.com',
       expect.any(Uint8Array),
@@ -87,8 +95,24 @@ describe('Intel quote verifier configuration', () => {
     expect(quote).toEqual(createModelQuote({ bootMeasurements }));
   });
 
+  test.each(['?route=one', '#section', '?', '#'])(
+    'rejects PCCS base suffix %s before fetching collateral',
+    async (suffix) => {
+      const verifyQuote = createDefaultIntelCpuVerifier({
+        pccsUrl: 'https://proxy.example/pccs' + suffix,
+      });
+      await expect(verifyQuote('abcd')).rejects.toMatchObject({
+        failure: {
+          code: 'input.invalid',
+          details: { field: 'pccsUrl', reason: 'invalid_url' },
+        },
+      });
+      expect(getCollateral).not.toHaveBeenCalled();
+    },
+  );
+
   test('verifies collateral fetched through a configured PCCS proxy', async () => {
-    const verifyQuote = createTdxQuoteVerifier({
+    const verifyQuote = createDefaultIntelCpuVerifier({
       pccsUrl: 'https://app.example.com/api/attestation/intel',
     });
     const quote = await verifyQuote('abcd');
@@ -108,8 +132,8 @@ describe('Intel quote verifier configuration', () => {
   test('reuses verified collateral only for the same PCCS and PCK chain', async () => {
     jest.useFakeTimers();
     try {
-      const first = createTdxQuoteVerifier({ pccsUrl: '/first' });
-      const second = createTdxQuoteVerifier({ pccsUrl: '/second' });
+      const first = createDefaultIntelCpuVerifier({ pccsUrl: '/first' });
+      const second = createDefaultIntelCpuVerifier({ pccsUrl: '/second' });
       await Promise.all([first('aa01'), first('aa02')]);
       expect(getCollateral).toHaveBeenCalledTimes(1);
       await first('bb01');
@@ -140,7 +164,7 @@ describe('Intel quote verifier configuration', () => {
         JSON.parse(readFileSync(`${fixture}_collateral.json`, 'utf8')),
       );
     jest.mocked(verify).mockImplementation(actual.verify);
-    const check = createTdxQuoteVerifier({ pccsUrl: '/expiry' });
+    const check = createDefaultIntelCpuVerifier({ pccsUrl: '/expiry' });
     const nextUpdate = 1752919235;
     const now = jest
       .spyOn(Date, 'now')
@@ -163,7 +187,7 @@ describe('Intel quote verifier configuration', () => {
     jest.mocked(Quote.parse).mockImplementation(() => {
       throw new Error('Invalid quote');
     });
-    const verifyQuote = createTdxQuoteVerifier();
+    const verifyQuote = createDefaultIntelCpuVerifier();
 
     await expect(verifyQuote('abcd')).rejects.toMatchObject({
       failure: {
@@ -178,7 +202,7 @@ describe('Intel quote verifier configuration', () => {
     jest.mocked(verify).mockImplementationOnce(() => {
       throw new Error('Invalid collateral signature');
     });
-    const verifyQuote = createTdxQuoteVerifier({
+    const verifyQuote = createDefaultIntelCpuVerifier({
       pccsUrl: '/api/attestation/intel',
     });
 

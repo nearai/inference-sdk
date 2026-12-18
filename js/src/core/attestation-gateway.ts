@@ -2,7 +2,7 @@ import type {
   VerifiedGatewayAttestation,
   VerifyGatewayAttestationParams,
 } from '../types/verification';
-import { localQuoteVerifier } from '../utils/intel';
+import { getIntelCpuVerifier, localQuoteVerifier } from '../utils/intel';
 import { inputError, VerificationError } from '../utils/errors';
 import {
   verifyPeerSpkiFingerprint,
@@ -23,16 +23,18 @@ export async function verifyGatewayAttestation({
   verifiers,
   collateral,
 }: VerifyGatewayAttestationParams): Promise<VerifiedGatewayAttestation> {
-  if (collateral !== undefined && (!collateral?.cpu || verifiers?.tdxQuote)) {
+  const intel = getIntelCpuVerifier(verifiers);
+  if (
+    collateral !== undefined &&
+    (!collateral?.cpu || intel || verifiers?.cpu?.amd)
+  ) {
     throw inputError({ field: 'collateral', reason: 'invalid_collateral' });
   }
   const verifiedQuote = await verifyDstackQuote({
     attestation,
     nonce: clientBinding.nonce,
     policy,
-    tdxQuoteVerifier: collateral
-      ? localQuoteVerifier(collateral.cpu)
-      : verifiers?.tdxQuote,
+    tdxQuoteVerifier: collateral ? localQuoteVerifier(collateral.cpu) : intel,
     reportedQuoteData: attestation.reportedQuoteData,
   });
   let tlsBinding: VerifiedGatewayAttestation['tlsBinding'];
@@ -62,7 +64,7 @@ export async function verifyGatewayAttestation({
   const deployment = await verifyDstackDeployment(verifiedQuote);
   const deploymentProvenance = await runDeploymentVerifier(
     deployment,
-    verifiers?.deployment,
+    verifiers?.deployment?.bind(verifiers),
   );
 
   return {

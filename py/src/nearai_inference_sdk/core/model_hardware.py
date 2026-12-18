@@ -1,77 +1,36 @@
 """Verify model CPU evidence from the dstack Attest envelope."""
 
-import json
-import time
-from functools import cache
-from importlib.resources import files
 from typing import NamedTuple
 
-import wasmtime
-
 from ..types.attestation_model import ModelAttestation
-from ..types.collateral import AmdSnpCollateral, CpuCollateral
 from ..types.verification import (
+    AmdCpuVerifier,
+    CpuVerifiers,
     ModelAttestationPolicy,
     RuntimeMeasurements,
-    TdxQuoteVerifier,
+    SnpReportEvidence,
+    SnpReportVerificationResult,
 )
-from ..utils.common import gather_cancel_on_error
+from ..utils.common import maybe_await
 from ..utils.errors import VerificationError, verification_failure
 from ..utils.intel import IntelCollateralParams, parse_intel_collateral_params
+from .amd import (
+    AmdSnpCollateralParams,
+    create_default_amd_cpu_verifier,
+    snp_collateral_paths,
+)
 from .dstack_attestation import (
     VerifiedDstackQuote,
     verify_dstack_deployment,
     verify_tdx_quote,
 )
-from .snp_collateral import (
-    cache_verified_snp_collateral,
-    evict_snp_crl,
-    fetch_snp_collateral,
-)
-
-
-@cache
-def _module() -> tuple[wasmtime.Engine, wasmtime.Module]:
-    asset = files('nearai_inference_sdk').joinpath('wasm', 'snp-tdx-verifier.wasm')
-    engine = wasmtime.Engine()
-    return engine, wasmtime.Module(engine, asset.read_bytes())
-
-
-def _evaluate(request: dict) -> dict:
-    engine, module = _module()
-    with wasmtime.Store(engine) as store:
-        exports = wasmtime.Instance(store, module, []).exports(store)
-        memory = exports['memory']
-        data = json.dumps(request).encode()
-        offset = exports['alloc'](store, len(data))
-        memory.write(store, data, offset)
-        packed = exports['run'](store, offset, len(data))
-        start, size = packed >> 32, packed & 0xFFFFFFFF
-        result = json.loads(memory.read(store, start, start + size))
-    if check := result.get('check'):
-        details = (
-            {'source': 'dstackAttestation'}
-            if check['code'] == 'binding.report_data_mismatch'
-            else {'reason': check['reason']}
-        )
-        raise verification_failure(check['code'], details)
-    if 'error' in result:
-        raise verification_failure(
-            'quote.verification_failed', {'reason': result['error']}
-        )
-    return result['result']
+from .dstack_wasm import evaluate
 
 
 def _prepare(attestation: str | None) -> dict | None:
     if attestation is None:
         return None
-    return _evaluate({'op': 'prepare', 'attestation': attestation})
-
-
-class AmdSnpCollateralParams(NamedTuple):
-    crl_path: str
-    vcek_path: str | None
-    chain_path: str | None
+    return evaluate({'op': 'prepare', 'attestation': attestation})
 
 
 class ModelCollateralParams(NamedTuple):
@@ -85,9 +44,7 @@ def parse_model_cpu_collateral_params(
     """Read the model CPU lookup parameters without parsing the manager quote."""
     proof = _prepare(model.dstack_attestation)
     if proof is not None and proof['kind'] == 'sev-snp':
-        return AmdSnpCollateralParams(
-            proof['crl_path'], proof['vcek_path'], proof['chain_path']
-        )
+        return snp_collateral_paths(proof['report'], proof['cert_chain'])
     return parse_intel_collateral_params(
         model.intel_quote if proof is None else proof['quote']
     )
@@ -118,69 +75,59 @@ def model_intel_quote(model: ModelAttestation) -> str:
 
 
 async def _verify_snp_report(
-    attestation: str, proof: dict, cpu: CpuCollateral | None
-) -> dict:
-    def verify(crl, vcek, chain):
-        return _evaluate(
-            {
-                'op': 'verify_snp_report',
-                'attestation': attestation,
-                'crl': crl,
-                'vcek': vcek,
-                'chain': chain,
-                'now': int(time.time()),
-            }
-        )
-
-    if cpu is not None:
-        data = cpu.collateral
-        detached = proof['vcek_path'] is not None
-        if (
-            cpu.kind != 'amd'
-            or not isinstance(data, AmdSnpCollateral)
-            or not data.crl
-            or (detached and (not data.vcek or not data.chain))
-            or (not detached and (data.vcek is not None or data.chain is not None))
-        ):
-            raise verification_failure(
-                'input.invalid',
-                {'field': 'collateral.cpu', 'reason': 'invalid_collateral'},
-            )
-        return verify(
-            data.crl.hex(),
-            data.vcek.hex() if data.vcek else None,
-            data.chain.hex() if data.chain else None,
-        )
-
-    crl, vcek, chain = await gather_cancel_on_error(
-        fetch_snp_collateral(proof['crl_path']),
-        fetch_snp_collateral(proof['vcek_path']),
-        fetch_snp_collateral(proof['chain_path']),
+    proof: dict, verifier: AmdCpuVerifier | None
+) -> SnpReportVerificationResult:
+    evidence = SnpReportEvidence(
+        report=bytes.fromhex(proof['report']),
+        cert_chain=[bytes.fromhex(cert) for cert in proof['cert_chain']],
     )
+    if verifier is None:
+        verifier = create_default_amd_cpu_verifier()
     try:
-        claims = verify(
-            crl.value, vcek.value if vcek else None, chain.value if chain else None
-        )
-    except VerificationError as error:
-        reason = (error.failure.details or {}).get('reason')
-        if reason == 'AMD CRL outside validity period':
-            evict_snp_crl(crl)
+        result = await maybe_await(verifier(evidence))
+    except VerificationError:
         raise
-    cache_verified_snp_collateral(crl, vcek, chain)
-    return claims
+    except Exception as error:
+        raise verification_failure(
+            'quote.verification_failed', {'reason': 'verifier_error'}, cause=error
+        ) from error
+    if not isinstance(result, SnpReportVerificationResult):
+        raise verification_failure(
+            'quote.invalid_result',
+            {
+                'path': 'quote',
+                'expected': 'SnpReportVerificationResult',
+                'actual': type(result).__name__,
+            },
+        )
+    for name, value, length in (
+        ('report_data', result.report_data, 64),
+        ('host_data', result.host_data, 32),
+        ('measurement', result.measurement, 48),
+    ):
+        if not isinstance(value, bytes) or len(value) != length:
+            raise verification_failure(
+                'quote.invalid_result',
+                {
+                    'path': f'quote.{name}',
+                    'expected': f'{length} bytes',
+                    'actual': f'{len(value)} bytes'
+                    if isinstance(value, bytes)
+                    else type(value).__name__,
+                },
+            )
+    return result
 
 
 async def verify_model_hardware(
     model: ModelAttestation,
     policy: ModelAttestationPolicy | None,
-    verifier: TdxQuoteVerifier | None,
-    *,
-    cpu: CpuCollateral | None = None,
+    cpu: CpuVerifiers,
 ):
     attestation = model.dstack_attestation
     proof = _prepare(attestation)
     if proof is None:
-        quote = await verify_tdx_quote(model.intel_quote, policy, verifier)
+        quote = await verify_tdx_quote(model.intel_quote, policy, cpu.intel)
         deployment = await verify_dstack_deployment(
             VerifiedDstackQuote(attestation=model, quote=quote, signer=model.signer)
         )
@@ -194,7 +141,7 @@ async def verify_model_hardware(
 
     boot = None
     if proof['kind'] == 'tdx':
-        quote = await verify_tdx_quote(proof['quote'], policy, verifier)
+        quote = await verify_tdx_quote(proof['quote'], policy, cpu.intel)
         claims = {
             'kind': 'tdx',
             'report_data': quote.report_data.hex(),
@@ -214,8 +161,14 @@ async def verify_model_hardware(
                 'policy.tcb_status_not_allowed',
                 {'actual': status, 'accepted': list(policy.accepted_tcb_statuses)},
             )
-        claims = await _verify_snp_report(attestation, proof, cpu)
-    measured = _evaluate(
+        snp = await _verify_snp_report(proof, cpu.amd)
+        claims = {
+            'kind': 'sev-snp',
+            'report_data': snp.report_data.hex(),
+            'host_data': snp.host_data.hex(),
+            'measurement': snp.measurement.hex(),
+        }
+    measured = evaluate(
         {
             'op': 'verify_deployment',
             'attestation': attestation,

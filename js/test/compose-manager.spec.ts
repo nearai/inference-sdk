@@ -74,8 +74,10 @@ describe('Compose Manager attestation', () => {
       attestation,
       clientBinding: { nonce },
       verifiers: {
-        tdxQuote: async (quote) =>
-          quote === 'bb' ? managerQuote(report) : createModelQuote(),
+        cpu: {
+          intel: async (quote) =>
+            quote === 'bb' ? managerQuote(report) : createModelQuote(),
+        },
       },
     });
 
@@ -126,10 +128,12 @@ describe('Compose Manager attestation', () => {
           attestation,
           clientBinding: { nonce },
           verifiers: {
-            tdxQuote: async (quote) =>
-              quote === 'bb'
-                ? { ...managerQuote(original), ...quoteOverride }
-                : createModelQuote(),
+            cpu: {
+              intel: async (quote) =>
+                quote === 'bb'
+                  ? { ...managerQuote(original), ...quoteOverride }
+                  : createModelQuote(),
+            },
             deployment,
           },
         }),
@@ -178,8 +182,10 @@ describe('Compose Manager attestation', () => {
         attestation,
         clientBinding: { nonce },
         verifiers: {
-          tdxQuote: (quote) =>
-            quote === 'bb' ? managerQuote(report) : createModelQuote(),
+          cpu: {
+            intel: (quote) =>
+              quote === 'bb' ? managerQuote(report) : createModelQuote(),
+          },
         },
       });
       expect(verified.deployment.composeManager?.actions).toEqual(
@@ -211,8 +217,10 @@ describe('Compose Manager attestation', () => {
           ],
           clientBinding: { nonce },
           verifiers: {
-            tdxQuote: (quote) =>
-              quote === 'bb' ? managerQuote(report) : createModelQuote(),
+            cpu: {
+              intel: (quote) =>
+                quote === 'bb' ? managerQuote(report) : createModelQuote(),
+            },
           },
         }),
       ).rejects.toMatchObject({
@@ -241,8 +249,10 @@ describe('Compose Manager attestation', () => {
       servingAttestation: serving,
       clientBinding: { nonce },
       verifiers: {
-        tdxQuote: (quote: string) =>
-          quote === 'bb' ? managerQuote(report) : createModelQuote(),
+        cpu: {
+          intel: (quote: string) =>
+            quote === 'bb' ? managerQuote(report) : createModelQuote(),
+        },
         deployment: (deployment: MeasuredDeployment) => {
           if (!deployment.composeManager)
             throw new Error('Missing Compose Manager evidence');

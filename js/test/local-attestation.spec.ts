@@ -137,7 +137,7 @@ test('rejects conflicting or mismatched collateral without fetching', async () =
       attestation: createModelAttestation(),
       clientBinding: { nonce },
       collateral: { cpu },
-      verifiers: { tdxQuote: intel.localQuoteVerifier(cpu) },
+      verifiers: { cpu: { intel: intel.localQuoteVerifier(cpu) } },
     }),
   ).rejects.toMatchObject({ failure: { code: 'input.invalid' } });
   await expect(

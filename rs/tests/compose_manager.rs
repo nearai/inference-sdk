@@ -2,9 +2,9 @@ mod support;
 
 use async_trait::async_trait;
 use nearai_inference_sdk::{
-    verify_model_attestation, ComposeManagerAttestation, DeploymentProvenanceStatus,
-    DeploymentVerifier, MeasuredDeployment, ModelAttestationVerifiers, ModelClientBinding,
-    TcbStatus, TdxQuoteVerificationResult, TdxQuoteVerifier, VerificationError,
+    verify_model_attestation, ComposeManagerAttestation, CpuVerifiers, DeploymentProvenanceStatus,
+    DeploymentVerifier, IntelCpuVerifier, MeasuredDeployment, ModelAttestationVerifiers,
+    ModelClientBinding, TcbStatus, TdxQuoteVerificationResult, VerificationError,
 };
 use serde_json::{json, Value};
 use support::{model_attestation, model_quote, NONCE};
@@ -23,7 +23,7 @@ fn manager_report() -> ComposeManagerAttestation {
 struct QuoteVerifier;
 
 #[async_trait]
-impl TdxQuoteVerifier for QuoteVerifier {
+impl IntelCpuVerifier for QuoteVerifier {
     async fn verify(
         &self,
         intel_quote: &str,
@@ -67,7 +67,10 @@ async fn authenticates_the_shared_canonical_log_in_model_verification() {
         },
         None,
         ModelAttestationVerifiers {
-            tdx_quote: Some(&QuoteVerifier),
+            cpu: CpuVerifiers {
+                intel: Some(&QuoteVerifier),
+                ..Default::default()
+            },
             deployment: Some(&ManagerDeploymentVerifier),
             ..Default::default()
         },
@@ -105,7 +108,10 @@ async fn rejects_changed_actions_and_replayed_manager_evidence() {
             },
             None,
             ModelAttestationVerifiers {
-                tdx_quote: Some(&QuoteVerifier),
+                cpu: CpuVerifiers {
+                    intel: Some(&QuoteVerifier),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         )

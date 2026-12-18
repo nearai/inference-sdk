@@ -627,7 +627,7 @@ function formatInputFailure(
     case 'invalid_jwt':
       return `${subject} must be a valid JWT`;
     case 'invalid_url':
-      return `${subject} must be an absolute HTTP(S) URL`;
+      return `${subject} must be ${details.expected ?? 'an absolute HTTP(S) URL'}`;
     case 'invalid_collateral':
       return `${subject} is missing or invalid`;
     case 'not_in_attestation_set':

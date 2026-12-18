@@ -18,14 +18,14 @@ export type NodeDirectModelVerificationOptions = DirectModelVerificationOptions;
  * @experimental Direct clients are not recommended for production.
  */
 export type DirectInferenceClientOptions = DirectAttestationClientOptions &
-  Omit<InferenceClientCommonOptions, 'modelVerification'> &
+  Omit<InferenceClientCommonOptions, 'modelVerification' | 'modelKeyMode'> &
   InferenceEncryptionOptions & {
     readonly modelVerification?: DirectModelVerificationOptions;
   };
 
 /** @experimental Options for the Node direct client, which is not recommended for production. */
 export type NodeDirectInferenceClientOptions = DirectAttestationClientOptions &
-  Omit<InferenceClientCommonOptions, 'modelVerification'> &
+  Omit<InferenceClientCommonOptions, 'modelVerification' | 'modelKeyMode'> &
   InferenceEncryptionOptions & {
     readonly modelVerification?: NodeDirectModelVerificationOptions;
   };

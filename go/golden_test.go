@@ -225,7 +225,7 @@ func goldenBootMeasurements() TDXBootMeasurements {
 func TestAttestationBootMeasurements(t *testing.T) {
 	a, q, _ := attestationFixture(t, Ed25519)
 	q.BootMeasurements = goldenBootMeasurements()
-	options := VerificationOptions{QuoteVerifier: fixedQuote(q)}
+	options := VerificationOptions{CPU: CPUVerifiers{Intel: fixedQuote(q)}}
 	binding := ClientBinding{Nonce: a.Nonce}
 	gateway, err := VerifyGatewayAttestation(t.Context(), a, binding, options)
 	if err != nil {
@@ -459,12 +459,12 @@ func TestVerifyGoldenMeasurements(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := goldenGateway(t, "ab")
-	gateway, err := VerifyGatewayAttestation(t.Context(), g.a, ClientBinding{Nonce: g.a.Nonce}, VerificationOptions{QuoteVerifier: fixedQuote(g.q)})
+	gateway, err := VerifyGatewayAttestation(t.Context(), g.a, ClientBinding{Nonce: g.a.Nonce}, VerificationOptions{CPU: CPUVerifiers{Intel: fixedQuote(g.q)}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := goldenDeployment(t, "ab", "11", "55")
-	model, err := VerifyModelAttestation(t.Context(), m.a, ClientBinding{Nonce: m.a.Nonce}, VerificationOptions{QuoteVerifier: fixedQuote(m.q)})
+	model, err := VerifyModelAttestation(t.Context(), m.a, ClientBinding{Nonce: m.a.Nonce}, VerificationOptions{CPU: CPUVerifiers{Intel: fixedQuote(m.q)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +493,7 @@ func TestVerifyGoldenMeasurements(t *testing.T) {
 	t.Run("recheck at revocation with the same catalog and reports", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			fixture := goldenGateway(t, "cd")
-			report, err := VerifyGatewayAttestation(t.Context(), fixture.a, ClientBinding{Nonce: fixture.a.Nonce}, VerificationOptions{QuoteVerifier: fixedQuote(fixture.q)})
+			report, err := VerifyGatewayAttestation(t.Context(), fixture.a, ClientBinding{Nonce: fixture.a.Nonce}, VerificationOptions{CPU: CPUVerifiers{Intel: fixedQuote(fixture.q)}})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -7,6 +7,7 @@ import pytest
 
 from nearai_inference_sdk import (
     ComposeManagerAttestation,
+    CpuVerifiers,
     DirectAttestationClient,
     DirectClientBinding,
     DirectModelAttestation,
@@ -75,7 +76,7 @@ async def test_passes_authenticated_manager_evidence_to_deployment_verifier(dire
             client_binding=DirectClientBinding(nonce=NONCE),
         )
         verifiers = ModelAttestationVerifiers(
-            tdx_quote=quote_verifier, deployment=deployment_policy
+            cpu=CpuVerifiers(intel=quote_verifier), deployment=deployment_policy
         )
         result = await verify_direct_model_attestations(fetched, verifiers=verifiers)
         sibling = replace(serving, intel_quote='cc', compose_manager_attestation=None)
@@ -90,7 +91,7 @@ async def test_passes_authenticated_manager_evidence_to_deployment_verifier(dire
             attestation,
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=quote_verifier, deployment=deployment_policy
+                cpu=CpuVerifiers(intel=quote_verifier), deployment=deployment_policy
             ),
         )
 
@@ -118,7 +119,7 @@ async def test_rejects_tampered_or_replayed_manager_evidence_before_policy(
             create_model_attestation(compose_manager_attestation=report),
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=quote_verifier, deployment=policy
+                cpu=CpuVerifiers(intel=quote_verifier), deployment=policy
             ),
         )
     assert raised.value.failure.code == code

@@ -7,15 +7,16 @@ import json
 from typing import NamedTuple, cast
 
 from dcap_qvl import Quote, QuoteCollateralV3, get_collateral, verify
+from typing_extensions import deprecated
 
 from ..types.attestation_common import SUPPORTED_TCB_STATUSES, TcbStatus
 from ..types.collateral import CpuCollateral, IntelTdxCollateral
 from ..types.verification import (
+    IntelCpuVerifier,
     TdxBootMeasurements,
     TdxQuoteVerificationResult,
-    TdxQuoteVerifier,
 )
-from .common import hex_to_bytes
+from .common import hex_to_bytes, validate_verifier_url
 from .consts import INTEL_PCCS_API_URL
 from .errors import VerificationError, verification_failure
 from .intel_collateral import decode_intel_collateral
@@ -36,12 +37,20 @@ def parse_intel_collateral_params(encoded: str) -> IntelCollateralParams:
     return IntelCollateralParams(quote.fmspc().lower(), quote.ca())
 
 
+@deprecated('Use create_default_intel_cpu_verifier instead.')
 def create_tdx_quote_verifier(
     pccs_url: str = INTEL_PCCS_API_URL,
-) -> TdxQuoteVerifier:
+) -> IntelCpuVerifier:
+    return create_default_intel_cpu_verifier(pccs_url)
+
+
+def create_default_intel_cpu_verifier(
+    pccs_url: str = INTEL_PCCS_API_URL,
+) -> IntelCpuVerifier:
     """Create the Intel DCAP verifier with a PCCS-compatible collateral URL."""
 
     async def verify_quote(quote: str) -> TdxQuoteVerificationResult:
+        validate_verifier_url(pccs_url, 'pccs_url')
         return await verify_dcap_quote(quote, pccs_url)
 
     return verify_quote
@@ -93,7 +102,7 @@ def _parse_quote(quote: str) -> tuple[bytes, Quote]:
         ) from error
 
 
-def local_quote_verifier(cpu: CpuCollateral) -> TdxQuoteVerifier:
+def local_quote_verifier(cpu: CpuCollateral) -> IntelCpuVerifier:
     def verify_quote(quote: str) -> TdxQuoteVerificationResult:
         if cpu.kind != 'intel' or not isinstance(cpu.collateral, IntelTdxCollateral):
             raise verification_failure(

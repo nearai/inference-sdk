@@ -231,8 +231,8 @@ headers unchanged so decryption and signature verification work. Forward the
 Browser Fetch does not expose the TLS peer certificate, so the generic client
 does not verify Gateway TLS binding. Depending on the browser build, the default
 Intel verifier may need `crypto`, `buffer`, and `stream` polyfills. A custom
-quote verifier can be supplied through `gatewayVerification.verifiers.tdxQuote`
-and `modelVerification.verifiers.tdxQuote`.
+quote verifier can be supplied through `gatewayVerification.verifiers.cpu.intel`
+and `modelVerification.verifiers.cpu.intel`.
 
 For a Node client connecting through a proxy, disable Gateway TLS binding
 because the observed certificate belongs
@@ -263,36 +263,53 @@ Intel and NVIDIA directly. The built-in verifiers use these defaults:
 | NRAS evidence | `https://cloud.near.ai/api/proxy/nras/v3/attest/gpu` | `https://nras.attestation.nvidia.com/v3/attest/gpu` |
 | NVIDIA signing keys | `https://nras.attestation.nvidia.com/.well-known/jwks.json` | `https://nras.attestation.nvidia.com/.well-known/jwks.json` |
 
-When fetching collateral online, the SDK reuses verified Intel DCAP collateral
+The built-in verifiers reuse verified Intel DCAP collateral, AMD KDS collateral
 and NVIDIA signing keys for up to 30 seconds per service URL, including custom
-URLs. It verifies every quote and submits each GPU payload to NRAS once. If
+URLs. They verify each CPU report and submit each GPU payload to NRAS once. If
 the signing keys expire while waiting for the verdict or lack its key ID, the
 SDK refreshes them once without resubmitting the payload. Caller-supplied
 collateral bypasses these downloads and caches.
 
-To use your own services, pass verifier callbacks with custom URLs:
+For Intel PCCS and AMD KDS, include any proxy path prefix in the base URL
+and omit query strings and fragments. The SDK appends the collateral paths
+and derives the VCEK query parameters from the AMD report.
+
+Set `nrasUrl` to the full NRAS POST URL. The SDK still fetches signing keys
+from NVIDIA unless you set `jwksUrl` to a trusted key endpoint.
+NRAS and JWKS URLs can include query strings. The SDK rejects fragments.
 
 ```ts
 import {
-  createTdxQuoteVerifier,
-  createGpuEvidenceVerifier,
+  createDefaultIntelCpuVerifier,
+  createDefaultAmdCpuVerifier,
+  createDefaultNvidiaGpuVerifier,
 } from '@nearai/inference-sdk';
 
-const tdxQuote = createTdxQuoteVerifier({
-  pccsUrl: 'https://attestation.example.com/pccs',
-});
-const gpuEvidence = createGpuEvidenceVerifier({
-  nrasUrl: 'https://attestation.example.com/nras/v3/attest/gpu',
-});
+const cpu = {
+  intel: createDefaultIntelCpuVerifier({
+    pccsUrl: 'https://attestation.example.com/pccs',
+  }),
+  amd: createDefaultAmdCpuVerifier({
+    kdsUrl: 'https://attestation.example.com/kds',
+  }),
+};
+const gpu = {
+  nvidia: createDefaultNvidiaGpuVerifier({
+    nrasUrl: 'https://attestation.example.com/nras/v3/attest/gpu',
+    jwksUrl: 'https://attestation.example.com/nras/.well-known/jwks.json',
+  }),
+};
 ```
 
-Pass `{ tdxQuote }` to Gateway verification or `{ tdxQuote, gpuEvidence }` to
-model verification through `verifiers`. In `InferenceClient`, these are
-`gatewayVerification.verifiers` and `modelVerification.verifiers`.
+Pass `{ cpu, gpu }` through `verifiers` for model verification. The model's Intel
+verifier also checks the Compose Manager quote when the model runs on AMD.
+Gateway verification uses its own `cpu.intel`. In `InferenceClient`, configure
+`modelVerification.verifiers` and `gatewayVerification.verifiers` separately.
 
-DCAP builds the SGX and TDX collateral paths beneath `pccsUrl`. `nrasUrl` is the
-complete GPU evidence POST URL. Signing keys come from NVIDIA; set `jwksUrl`
-separately to use another trusted key source.
+To replace verification logic, supply an `IntelCpuVerifier`, `AmdCpuVerifier` or
+`NvidiaGpuVerifier` callback. The deprecated `tdxQuote` and `gpuEvidence`
+callbacks still apply when their corresponding vendor slots are unset.
+The policy and result fields named `gpuEvidence` are unchanged.
 
 ### AMD model reports
 
@@ -300,12 +317,42 @@ separately to use another trusted key source.
 For AMD, check `snpLaunchMeasurement` in your deployment policy.
 The SDK leaves the OS image hash unset.
 
-The SDK fetches the revocation list and any missing certificates from AMD KDS.
+The built-in AMD verifier checks Turin v5 reports against the SDK firmware
+baseline. It fetches the revocation list and any missing certificates from AMD KDS.
 Concurrent checks share downloads for the same URL. After SNP verification succeeds,
 the SDK can reuse those certificates and revocation lists for up to 30 seconds.
 It verifies each report separately. On HTTP 429, it waits for the delay in
 `Retry-After`, or 10 seconds if the header is unavailable. It retries once if
 the wait fits within the original 15-second timeout.
+
+The [model attestation example](../../examples/example-js/gateway/verify-model-attestation.ts)
+passes the default verifier as `verifiers.cpu.amd`. To require embedded
+certificates, wrap it and reject an empty chain before calling the verifier.
+
+```ts
+const verifyAmd = createDefaultAmdCpuVerifier();
+const amd: AmdCpuVerifier = (evidence) => {
+  if (evidence.certChain.length === 0)
+    throw new Error('Expected embedded AMD certificates');
+  return verifyAmd(evidence);
+};
+
+await verifyModelAttestation({
+  attestation,
+  clientBinding,
+  verifiers: { cpu: { amd } },
+});
+```
+
+If the callback throws, `verifyModelAttestation` rejects. Reports with embedded
+certificates still go through the default checks, including revocation.
+
+A custom `AmdCpuVerifier` receives the raw `report` and `certChain` in wire order.
+If you replace the default verifier entirely, your callback must authenticate
+the certificate chain and report signature and enforce guest policy and firmware
+checks. The SDK treats success as `UpToDate` and uses the returned `reportData`
+(64 bytes), `hostData` (32 bytes) and `measurement` (48 bytes) to check request
+and deployment bindings.
 
 ## E2EE scope and response handling
 

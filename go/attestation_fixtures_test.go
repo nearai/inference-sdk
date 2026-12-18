@@ -54,6 +54,6 @@ func attestationFixture(t *testing.T, algo SigningAlgo) (Attestation, QuoteVerif
 	}
 	return a, QuoteVerificationResult{TCBStatus: "UpToDate", ReportData: report, MRConfigID: mr, RTMR3: rtmr[:]}, priv
 }
-func fixedQuote(q QuoteVerificationResult) QuoteVerifier {
+func fixedQuote(q QuoteVerificationResult) IntelCPUVerifier {
 	return func(context.Context, string) (QuoteVerificationResult, error) { return q, nil }
 }

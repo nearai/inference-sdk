@@ -12,11 +12,13 @@ from ..types.attestation_common import SigningAlgo
 from ..types.attestation_model import ModelAttestation
 from ..types.collateral import ModelCollateral
 from ..types.verification import (
-    GpuEvidenceVerifier,
+    CpuVerifiers,
+    GpuVerifiers,
     MeasuredDeployment,
     ModelAttestationPolicy,
     ModelAttestationVerifiers,
     ModelClientBinding,
+    NvidiaGpuVerifier,
     VerifiedAttestationEvidence,
     VerifiedModelAttestation,
 )
@@ -32,10 +34,11 @@ from ..utils.errors import (
 )
 from ..utils.intel import local_quote_verifier
 from ..utils.nvidia import (
+    create_default_nvidia_gpu_verifier,
     decode_nvidia_payload_nonce,
     local_gpu_verifier,
-    verify_nvidia_nras,
 )
+from .amd import local_amd_cpu_verifier
 from .attestation_common import (
     _verify_quote_report_data_length_and_nonce,
     verify_report_data_binding,
@@ -57,11 +60,10 @@ async def verify_model_attestation(
     collateral: ModelCollateral | None = None,
 ) -> VerifiedModelAttestation:
     """Verify model evidence using supplied collateral or the default providers."""
+    if verifiers is None:
+        verifiers = ModelAttestationVerifiers()
     if collateral is not None:
-        if collateral.cpu is None or (
-            verifiers is not None
-            and (verifiers.tdx_quote is not None or verifiers.gpu_evidence is not None)
-        ):
+        if collateral.cpu is None or verifiers._has_hardware_verifiers():
             raise verification_failure(
                 'input.invalid', {'field': 'collateral', 'reason': 'invalid_collateral'}
             )
@@ -77,9 +79,12 @@ async def verify_model_attestation(
                 },
             )
         verifiers = ModelAttestationVerifiers(
-            tdx_quote=local_quote_verifier(collateral.cpu),
-            gpu_evidence=local_gpu_verifier(collateral.gpu),
-            deployment=verifiers.deployment if verifiers is not None else None,
+            cpu=CpuVerifiers(
+                intel=local_quote_verifier(collateral.cpu),
+                amd=local_amd_cpu_verifier(collateral.cpu),
+            ),
+            gpu=GpuVerifiers(nvidia=local_gpu_verifier(collateral.gpu)),
+            deployment=verifiers.deployment,
         )
     evidence, gpu_evidence = await gather_cancel_on_error(
         verify_model_cpu_attestation(
@@ -89,7 +94,7 @@ async def verify_model_attestation(
             payload=attestation.nvidia_payload,
             nonce=client_binding.nonce,
             policy=policy,
-            verifier=None if verifiers is None else verifiers.gpu_evidence,
+            verifier=verifiers._nvidia_verifier(),
         ),
     )
     return VerifiedModelAttestation(
@@ -109,7 +114,7 @@ async def verify_model_cpu_attestation(
     attestation: ModelAttestation,
     client_binding: ModelClientBinding,
     policy: ModelAttestationPolicy | None,
-    verifiers: ModelAttestationVerifiers | None,
+    verifiers: ModelAttestationVerifiers,
     fingerprint: str | None = None,
     local: ModelCollateral | None = None,
 ) -> VerifiedAttestationEvidence:
@@ -121,11 +126,9 @@ async def verify_model_cpu_attestation(
         20 if signer.signing_algo == 'ecdsa' else 32,
         'attestation.signer.signing_address',
     )
+    cpu = verifiers._cpu_verifiers()
     data, status, advisories, measurements, boot = await verify_model_hardware(
-        attestation,
-        policy,
-        None if verifiers is None else verifiers.tdx_quote,
-        cpu=local.cpu if local is not None else None,
+        attestation, policy, cpu
     )
     verify_report_data_claim(attestation.reported_quote_data, data)
     if client_binding.ephemeral_model is None:
@@ -170,16 +173,14 @@ async def verify_model_cpu_attestation(
             policy,
             local_quote_verifier(local.compose_manager)
             if local is not None and local.compose_manager is not None
-            else (None if verifiers is None else verifiers.tdx_quote),
+            else cpu.intel,
         )
     deployment = MeasuredDeployment(
         app_compose=attestation.app_compose,
         runtime_measurements=measurements,
         compose_manager=manager,
     )
-    provenance = await run_deployment_verifier(
-        deployment, None if verifiers is None else verifiers.deployment
-    )
+    provenance = await run_deployment_verifier(deployment, verifiers.deployment)
     return VerifiedAttestationEvidence(
         signer=signer,
         boot_measurements=boot,
@@ -261,7 +262,7 @@ async def _verify_gpu_evidence(
     payload: str | None,
     nonce: str,
     policy: ModelAttestationPolicy | None,
-    verifier: GpuEvidenceVerifier | None,
+    verifier: NvidiaGpuVerifier | None,
 ) -> Literal['not_provided', 'verified']:
     requirement = 'if-present' if policy is None else policy.gpu_evidence
     if payload is None:
@@ -272,11 +273,10 @@ async def _verify_gpu_evidence(
     payload_nonce = decode_nvidia_payload_nonce(payload)
     verify_reported_nonce(payload_nonce, nonce, 'nvidiaPayload')
 
+    if verifier is None:
+        verifier = create_default_nvidia_gpu_verifier()
     try:
-        if verifier is None:
-            await verify_nvidia_nras(payload, nonce)
-        else:
-            await maybe_await(verifier(payload))
+        await maybe_await(verifier(payload))
     except VerificationError:
         raise
     except Exception as error:

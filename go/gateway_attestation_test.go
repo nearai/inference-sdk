@@ -34,7 +34,7 @@ func TestGatewayBootMeasurements(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err := VerifyGatewayAttestation(t.Context(), a, ClientBinding{Nonce: a.Nonce}, VerificationOptions{QuoteVerifier: fixedQuote(q)})
+			result, err := VerifyGatewayAttestation(t.Context(), a, ClientBinding{Nonce: a.Nonce}, VerificationOptions{CPU: CPUVerifiers{Intel: fixedQuote(q)}})
 			if tc.Duplicate {
 				requireCode(t, err, "measurement.event_log_invalid")
 				return
@@ -58,7 +58,7 @@ func TestGatewayAttestationTLSBinding(t *testing.T) {
 	binding := sha256.Sum256(append(key, fp...))
 	copy(q.ReportData, binding[:])
 	a.SPKIFingerprint = hex.EncodeToString(fp)
-	o.QuoteVerifier = fixedQuote(q)
+	o.CPU.Intel = fixedQuote(q)
 	if _, e := VerifyGatewayAttestation(context.Background(), a, ClientBinding{Nonce: a.Nonce, SPKIFingerprint: a.SPKIFingerprint}, o); e != nil {
 		t.Fatal(e)
 	}

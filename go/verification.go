@@ -18,6 +18,25 @@ import (
 	"golang.org/x/crypto/sha3"
 )
 
+func verifierOption[T any](values []T, field string) (T, error) {
+	var zero T
+	switch len(values) {
+	case 0:
+		return zero, nil
+	case 1:
+		return values[0], nil
+	default:
+		return zero, detail("api.invalid_input", "field", field)
+	}
+}
+
+func validateVerifierURL(raw, field string, allowQuery bool) error {
+	if strings.Contains(raw, "#") || (!allowQuery && strings.Contains(raw, "?")) {
+		return &Error{Code: "input.invalid", Details: map[string]any{"field": field, "reason": "invalid_url"}}
+	}
+	return nil
+}
+
 func verifyReportDataClaim(claimedReportData string, authenticatedReportData []byte) error {
 	if claimedReportData == "" {
 		return nil
@@ -183,9 +202,6 @@ func VerifyModelAttestation(ctx context.Context, a Attestation, b ClientBinding,
 		}
 		return verifyAttestationWithModel(ctx, a, b, o, false, b.ModelName)
 	}
-	if b.KeyMode != "" || a.KeyMode != "" {
-		return VerifiedAttestation{}, failure("input.invalid", nil)
-	}
 	return verifyAttestation(ctx, a, b, o, false)
 }
 
@@ -196,6 +212,9 @@ func VerifyDirectModelAttestation(ctx context.Context, a Attestation, b ClientBi
 }
 
 func verifyAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, gateway bool) (VerifiedAttestation, error) {
+	if b.KeyMode != "" || a.KeyMode != "" {
+		return VerifiedAttestation{}, failure("input.invalid", nil)
+	}
 	return verifyAttestationWithModel(ctx, a, b, o, gateway, "")
 }
 
@@ -227,6 +246,7 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 	if e != nil {
 		return v, e
 	}
+	o.applyLegacyVerifiers()
 	var managerOptions *VerificationOptions
 	if o.Collateral != nil {
 		managerOptions, e = o.useCollateral(a, b.Nonce, gateway)
@@ -323,9 +343,9 @@ func verifyModelEvidence(ctx context.Context, a Attestation, b ClientBinding, o 
 		if json.Unmarshal([]byte(*a.NvidiaPayload), &p) != nil || !sameHex(p.Nonce, b.Nonce) {
 			return VerifiedAttestation{}, failure("binding.nonce_mismatch", nil)
 		}
-		gpu := o.GPUVerifier
+		gpu := o.GPU.NVIDIA
 		if gpu == nil {
-			gpu = CreateGPUEvidenceVerifier(GPUVerifierOptions{})
+			gpu = CreateDefaultNVIDIAGPUVerifier()
 		}
 		if e := gpu(ctx, *a.NvidiaPayload); e != nil {
 			return VerifiedAttestation{}, e
@@ -501,18 +521,22 @@ func VerifyOHTTPKeyConfig(a OHTTPAttestation, signer SigningIdentity) ([]byte, e
 	return config, nil
 }
 
+func cpuVerificationError(err error) error {
+	var sdk *Error
+	if errors.As(err, &sdk) {
+		return err
+	}
+	return failure("quote.verification_failed", err)
+}
+
 func verifyQuote(ctx context.Context, intelQuote string, o VerificationOptions) (QuoteVerificationResult, error) {
-	verifier := o.QuoteVerifier
+	verifier := o.CPU.Intel
 	if verifier == nil {
-		verifier = CreateTDXQuoteVerifier("")
+		verifier = CreateDefaultIntelCPUVerifier()
 	}
 	q, e := verifier(ctx, intelQuote)
 	if e != nil {
-		var sdk *Error
-		if errors.As(e, &sdk) {
-			return QuoteVerificationResult{}, e
-		}
-		return QuoteVerificationResult{}, failure("quote.verification_failed", e)
+		return QuoteVerificationResult{}, cpuVerificationError(e)
 	}
 	if len(q.ReportData) != 64 || len(q.MRConfigID) != 48 || len(q.RTMR3) != 48 {
 		return QuoteVerificationResult{}, failure("quote.invalid_result", nil)
