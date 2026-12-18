@@ -54,7 +54,8 @@ pub use deployment_provenance::{
 pub use errors::{ApiError, ApiResource, ApiTransportReason, InferenceError, VerificationError};
 pub use gateway::verify_gateway_attestation;
 pub use golden::{
-    GoldenCatalog, GoldenMeasurementsOptions, GoldenMeasurementsReport, GoldenMeasurementsResult,
+    verify_golden_measurements, DefaultGoldenMeasurementsVerifier, GoldenCatalog,
+    GoldenMeasurementsReport, GoldenMeasurementsResult, GoldenMeasurementsVerifier,
 };
 pub use intel_collateral::{
     parse_intel_collateral_params, IntelCollateralParams, IntelPcsResponse, IntelTdxCollateral,

@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import re
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from time import monotonic
-from typing import TYPE_CHECKING, TypedDict
 from urllib.parse import urlsplit
 
 import httpx
@@ -19,11 +20,11 @@ from sigstore.verify import Verifier
 from sigstore.verify.policy import Identity
 
 from ..types.golden import GoldenMeasurementsReport, GoldenMeasurementsResult
+from ..types.verification import VerifiedGatewayAttestation, VerifiedModelAttestation
+from ..utils.common import maybe_await
 from ..utils.errors import VerificationError, verification_failure
 
-if TYPE_CHECKING:
-    from ..types.verification import MeasuredDeployment, TdxBootMeasurements
-
+_DEFAULT_CATALOG_TTL_MS = 60 * 60 * 1000
 _SIGNER = 'https://github.com/nearai/golden-measurements/.github/workflows/publish.yml@refs/heads/main'
 _ISSUER = 'https://token.actions.githubusercontent.com'
 _FIELDS = {
@@ -84,32 +85,11 @@ class GoldenCatalog:
         """SHA-256 of the original signed bytes, in lowercase hex."""
         return self._digest
 
-    def check(
-        self,
-        kind: str,
-        boot_measurements: TdxBootMeasurements | None,
-        deployment: MeasuredDeployment,
-        vm_config: str | None,
-    ) -> None:
-        try:
-            _check(
-                self._snapshot,
-                kind,
-                boot_measurements,
-                deployment,
-                vm_config,
-                datetime.now(UTC),
-            )
-        except (ValueError, TypeError, KeyError, AttributeError) as exc:
-            raise _error('invalid_evidence') from exc
 
-
-class GoldenMeasurementsOptions(TypedDict, total=False):
-    """Keyword arguments for InferenceClient's Golden Measurements checks."""
-
-    golden_measurements: bool | str | GoldenCatalog
-    golden_certificate_identity: str
-    golden_cache_time_to_live_ms: float
+type GoldenMeasurementsVerifier = Callable[
+    [VerifiedGatewayAttestation, Sequence[VerifiedModelAttestation]],
+    GoldenMeasurementsResult | Awaitable[GoldenMeasurementsResult],
+]
 
 
 def _parse(document, certificate_identity=_SIGNER):
@@ -356,56 +336,133 @@ async def _compose(digest, entry, source):
     return re.sub(r'(?:^|[ \t\r\n])#[^\r\n]*', ' ', raw.decode())
 
 
-class GoldenCache:
-    """One catalog per client. Compose content is identified by its authenticated hash."""
-
-    def __init__(self, source, ttl, certificate_identity: str | None = None):
-        import math
-
-        if source is True:
-            source = _RELEASE
-        if (
-            not math.isfinite(ttl)
-            or ttl < 0
-            or not isinstance(source, (str, GoldenCatalog))
+def create_default_golden_measurements_verifier(
+    *,
+    url: str | None = None,
+    certificate_identity: str | None = None,
+    catalog_cache_time_to_live_ms: float | None = None,
+    catalog: GoldenCatalog | None = None,
+) -> GoldenMeasurementsVerifier:
+    """Create a reusable verifier for an online release or a fixed local catalog."""
+    if catalog is not None:
+        if not isinstance(catalog, GoldenCatalog):
+            raise TypeError('Expected a GoldenCatalog')
+        if any(
+            value is not None
+            for value in (url, certificate_identity, catalog_cache_time_to_live_ms)
         ):
-            raise ValueError('Invalid Golden Measurements configuration')
-        self.fixed = source if isinstance(source, GoldenCatalog) else None
-        if self.fixed is not None and certificate_identity is not None:
             raise ValueError(
-                'Set the certificate identity when constructing the Golden catalog'
+                'Pass either catalog or online Golden Measurements options'
             )
-        if isinstance(source, str):
-            self.urls = _catalog_urls(source)
-            self.certificate_identity = (
+    return _DefaultGoldenMeasurementsVerifier(
+        catalog=catalog,
+        url=url,
+        certificate_identity=certificate_identity,
+        catalog_cache_time_to_live_ms=catalog_cache_time_to_live_ms,
+    )
+
+
+async def verify_golden_measurements(
+    gateway: VerifiedGatewayAttestation,
+    models: Sequence[VerifiedModelAttestation],
+    catalog: GoldenCatalog | None = None,
+    *,
+    verifier: GoldenMeasurementsVerifier | None = None,
+) -> GoldenMeasurementsResult:
+    """Check verified attestations online, with a local catalog, or with a custom verifier."""
+    if verifier is None:
+        verifier = create_default_golden_measurements_verifier(catalog=catalog)
+    elif catalog is not None:
+        raise ValueError('Pass either catalog or verifier')
+    result = await maybe_await(verifier(gateway, models))
+    if not result:
+        raise _error('invalid_result')
+    return result
+
+
+async def run_golden_preflight(verifier: GoldenMeasurementsVerifier, load, force):
+    if isinstance(verifier, _DefaultGoldenMeasurementsVerifier):
+        return await verifier.preflight(load, force)
+    session, _ = await load(force)
+    result = session.attestation_result
+    return session, await verify_golden_measurements(
+        result.gateway, result.models, verifier=verifier
+    )
+
+
+def _can_refresh(error: VerificationError) -> bool:
+    return error.failure.details['reason'] not in (
+        'unavailable',
+        'missing_compose_file',
+        'compose_digest',
+    )
+
+
+class _DefaultGoldenMeasurementsVerifier:
+    """Share the signed catalog and authenticated Compose content across checks."""
+
+    def __init__(
+        self,
+        *,
+        catalog: GoldenCatalog | None,
+        url: str | None,
+        certificate_identity: str | None,
+        catalog_cache_time_to_live_ms: float | None,
+    ):
+        if catalog_cache_time_to_live_ms is None:
+            catalog_cache_time_to_live_ms = _DEFAULT_CATALOG_TTL_MS
+        self._catalog_ttl = catalog_cache_time_to_live_ms / 1000
+        if not math.isfinite(self._catalog_ttl) or self._catalog_ttl < 0:
+            raise ValueError('Invalid Golden Measurements catalog cache lifetime')
+        self._fixed_catalog = catalog
+        if catalog is None:
+            self._catalog_urls = _catalog_urls(_RELEASE if url is None else url)
+            self._certificate_identity = (
                 _SIGNER if certificate_identity is None else certificate_identity
             )
-        self.ttl = ttl
-        self.expires = 0
-        self.catalog = None
-        self.pending = None
-        self.files = {}
+        self._catalog_expires = 0
+        self._cached_catalog = None
+        self._pending_catalog = None
+        self._compose_tasks = {}
 
-    async def _refresh(self):
+    async def _refresh_catalog(self):
         try:
-            catalog = await _latest(*self.urls, self.certificate_identity)
-            if self.ttl:
-                self.catalog = catalog
-                self.expires = monotonic() + self.ttl
+            catalog = await _latest(*self._catalog_urls, self._certificate_identity)
+            if self._catalog_ttl:
+                self._cached_catalog = catalog
+                self._catalog_expires = monotonic() + self._catalog_ttl
             return catalog
         finally:
-            self.pending = None
+            self._pending_catalog = None
 
-    async def get(self, force):
-        if self.fixed is not None:
-            return self.fixed, False
-        if not force and self.catalog and monotonic() < self.expires:
-            return self.catalog, True
-        if self.pending is None:
-            self.pending = asyncio.create_task(self._refresh())
-        return await asyncio.shield(self.pending), False
+    async def _get_catalog(self, force):
+        if self._fixed_catalog is not None:
+            return self._fixed_catalog, False
+        if not force and self._cached_catalog and monotonic() < self._catalog_expires:
+            return self._cached_catalog, True
+        if self._pending_catalog is None:
+            self._pending_catalog = asyncio.create_task(self._refresh_catalog())
+        return await asyncio.shield(self._pending_catalog), False
 
-    async def _match(self, result, catalog: GoldenCatalog) -> GoldenMeasurementsResult:
+    async def _load_compose(self, digest, entry):
+        if digest not in self._compose_tasks:
+            source = (
+                self._fixed_catalog._files if self._fixed_catalog is not None else None
+            )
+            self._compose_tasks[digest] = asyncio.create_task(
+                _compose(digest, entry, source)
+            )
+        task = self._compose_tasks[digest]
+        try:
+            return await asyncio.shield(task)
+        except Exception:
+            if self._compose_tasks.get(digest) is task:
+                self._compose_tasks.pop(digest, None)
+            raise
+
+    async def _match(
+        self, gateway, models, catalog: GoldenCatalog
+    ) -> GoldenMeasurementsResult:
         data = catalog._snapshot
         downloaded = {}
         reports = []
@@ -441,36 +498,29 @@ class GoldenCache:
                     raise _error('instance_binding')
                 files = _deployment_files(manager.actions, data, datetime.now(UTC))
                 for digest, entry in files.items():
-                    if digest not in self.files:
-                        self.files[digest] = asyncio.create_task(
-                            _compose(
-                                digest, entry, catalog._files if self.fixed else None
-                            )
-                        )
-                    task = self.files[digest]
-                    try:
-                        text = await asyncio.shield(task)
-                    except Exception:
-                        if self.files.get(digest) is task:
-                            self.files.pop(digest, None)
-                        raise
-                    downloaded[digest] = text
+                    if digest not in downloaded:
+                        downloaded[digest] = await self._load_compose(digest, entry)
                 result['compose_manager'] = 'verified'
                 result['compose_files'] = sorted(files)
                 return result
             except (KeyError, TypeError, ValueError, AttributeError) as exc:
                 raise _error('invalid_evidence') from exc
 
-        gateway = await check(result.gateway, 'cloud_api')
-        models = [await check(model, 'inference') for model in result.models]
+        gateway_report = await check(gateway, 'cloud_api')
+        model_reports = [await check(model, 'inference') for model in models]
         now = datetime.now(UTC)
         for kind, report in reports:
-            catalog.check(
-                kind,
-                report.boot_measurements,
-                report.deployment,
-                report.report.vm_config,
-            )
+            try:
+                _check(
+                    data,
+                    kind,
+                    report.boot_measurements,
+                    report.deployment,
+                    report.report.vm_config,
+                    now,
+                )
+            except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                raise _error('invalid_evidence') from exc
             manager = report.deployment.compose_manager
             if manager is not None:
                 _deployment_files(manager.actions, data, now)
@@ -480,27 +530,43 @@ class GoldenCache:
             'schema_version': 1,
             'digest': catalog.digest,
             'published_at': data['published_at'],
-            'gateway': gateway,
-            'models': models,
+            'gateway': gateway_report,
+            'models': model_reports,
         }
 
-    async def preflight(self, load, force):
-        (session, a), (catalog, g) = await asyncio.gather(load(force), self.get(force))
+    async def __call__(
+        self,
+        gateway: VerifiedGatewayAttestation,
+        models: Sequence[VerifiedModelAttestation],
+    ) -> GoldenMeasurementsResult:
+        catalog, cached = await self._get_catalog(False)
         try:
-            return session, await self._match(session.attestation_result, catalog)
+            return await self._match(gateway, models, catalog)
         except VerificationError as exc:
-            if not (a or g) or exc.failure.details['reason'] in (
-                'unavailable',
-                'missing_compose_file',
-                'compose_digest',
-            ):
+            if not cached or not _can_refresh(exc):
+                raise
+        catalog, _ = await self._get_catalog(True)
+        return await self._match(gateway, models, catalog)
+
+    async def preflight(self, load, force):
+        async def match(session, catalog):
+            result = session.attestation_result
+            return session, await self._match(result.gateway, result.models, catalog)
+
+        (session, attestation_cached), (catalog, catalog_cached) = await asyncio.gather(
+            load(force), self._get_catalog(force)
+        )
+        try:
+            return await match(session, catalog)
+        except VerificationError as exc:
+            if not (attestation_cached or catalog_cached) or not _can_refresh(exc):
                 raise
 
         async def retry_attestation():
-            return (await load(True))[0] if a else session
+            return (await load(True))[0] if attestation_cached else session
 
         async def retry_catalog():
-            return (await self.get(True))[0] if g else catalog
+            return (await self._get_catalog(True))[0] if catalog_cached else catalog
 
         session, catalog = await asyncio.gather(retry_attestation(), retry_catalog())
-        return session, await self._match(session.attestation_result, catalog)
+        return await match(session, catalog)

@@ -3,10 +3,8 @@ import { Buffer } from 'buffer';
 import * as v from 'valibot';
 import { parse } from 'yaml';
 import type { ComposeManagerAction } from '../types/compose-manager';
-import type {
-  AttestationVerificationResult,
-  GoldenMeasurementsOptions,
-} from '../types/inference-client';
+import type { AttestationVerificationResult } from '../types/inference-client';
+import type { Awaitable } from '../types/shared';
 import type {
   MeasuredDeployment,
   TdxBootMeasurements,
@@ -135,6 +133,29 @@ function actionTime(timestamp: string) {
   );
 }
 
+type GoldenEvidence = Pick<AttestationVerificationResult, 'gateway' | 'models'>;
+
+export type GoldenMeasurementsVerifier = (
+  evidence: GoldenEvidence,
+) => Awaitable<GoldenMeasurementsResult>;
+
+export type VerifyGoldenMeasurementsParams = GoldenEvidence & {
+  catalog?: GoldenCatalog;
+  verifier?: GoldenMeasurementsVerifier;
+};
+
+export type CreateDefaultGoldenMeasurementsVerifierParams = {
+  catalog?: GoldenCatalog;
+  url?: string;
+  certificateIdentity?: string;
+  /** Lifetime of the online catalog. Deployments are matched on every call. */
+  catalogCacheTimeToLiveMs?: number;
+};
+
+// Keep partial policy checks out of the public catalog API.
+export const checkGoldenBoot = Symbol('checkGoldenBoot');
+const matchGolden = Symbol('matchGolden');
+
 /** A verified production snapshot shared by Gateway and model policies. */
 export class GoldenCatalog {
   private constructor(
@@ -142,6 +163,7 @@ export class GoldenCatalog {
     readonly digest: string,
     private files: Map<string, string>,
   ) {}
+
   static async fromSigned(
     document: Uint8Array,
     bundle: string,
@@ -181,7 +203,7 @@ export class GoldenCatalog {
     }
   }
 
-  check(
+  [checkGoldenBoot](
     kind: 'cloud_api' | 'inference',
     boot: TdxBootMeasurements | undefined,
     deployment: MeasuredDeployment,
@@ -261,10 +283,9 @@ export class GoldenCatalog {
     if ((!count && !allowEmpty) || count !== text.split(/@sha256:/i).length - 1)
       fail('image');
   }
-  async match(
-    result: AttestationVerificationResult,
-    fileCache: Map<string, Promise<string>>,
-    online: boolean,
+  async [matchGolden](
+    result: GoldenEvidence,
+    loadCompose?: (digest: string, entry: ComposeFile) => Promise<string>,
   ) {
     const images: [string, boolean][] = [];
     const files: { valid_from: string; revoked_at?: string }[] = [];
@@ -320,14 +341,8 @@ export class GoldenCatalog {
           fail('compose_file');
         let text = this.files.get(digest);
         if (text === undefined) {
-          if (!online) fail('missing_compose_file');
-          let promise = fileCache.get(digest);
-          if (!promise) {
-            promise = downloadComposeFile(digest, entry);
-            fileCache.set(digest, promise);
-            void promise.catch(() => fileCache.delete(digest));
-          }
-          text = await promise;
+          if (!loadCompose) fail('missing_compose_file');
+          text = await loadCompose(digest, entry);
         }
         files.push(entry);
         images.push([text, true]);
@@ -352,7 +367,13 @@ export class GoldenCatalog {
     const boot = (
       r: VerifiedModelAttestation | VerifiedGatewayAttestation,
       role: 'cloud_api' | 'inference',
-    ) => this.check(role, r.bootMeasurements, r.deployment, r.report.vmConfig);
+    ) =>
+      this[checkGoldenBoot](
+        role,
+        r.bootMeasurements,
+        r.deployment,
+        r.report.vmConfig,
+      );
     boot(result.gateway, 'cloud_api');
     for (const model of result.models) boot(model, 'inference');
     return {
@@ -366,7 +387,7 @@ export class GoldenCatalog {
 }
 
 export type GoldenMeasurementsResult = Awaited<
-  ReturnType<GoldenCatalog['match']>
+  ReturnType<GoldenCatalog[typeof matchGolden]>
 >;
 export type GoldenMeasurementsReport = GoldenMeasurementsResult['gateway'];
 
@@ -441,61 +462,58 @@ async function downloadComposeFile(digest: string, entry: ComposeFile) {
   return text;
 }
 
-type GoldenSource = Exclude<
-  GoldenMeasurementsOptions['goldenMeasurements'],
-  false | undefined
->;
+export class DefaultGoldenMeasurementsVerifier {
+  private source: URL | GoldenCatalog;
+  private catalogTtl: number;
+  private certificateIdentity?: string;
+  private cachedCatalog?: GoldenCatalog;
+  private catalogExpiresAt = 0;
+  private pendingCatalog?: Promise<GoldenCatalog>;
+  private composeFiles = new Map<string, Promise<string>>();
 
-export class GoldenCache {
-  private source: URL | Exclude<GoldenSource, true | string>;
-  private cached?: GoldenCatalog;
-  private expires = 0;
-  private pending?: Promise<GoldenCatalog>;
-  private files = new Map<string, Promise<string>>();
-  constructor(
-    source: GoldenSource,
-    private ttl: number,
-    private certificateIdentity?: string,
-  ) {
-    if (source instanceof GoldenCatalog && certificateIdentity !== undefined)
-      throw new TypeError(
-        'Set the certificate identity when constructing the Golden catalog',
-      );
-    if (!Number.isFinite(ttl) || ttl < 0)
-      throw new TypeError('Invalid Golden cache lifetime');
-    if (source === true || typeof source === 'string') {
-      const address = source === true ? productionCatalogUrl : source;
-      const url = URL.parse(address);
+  constructor({
+    catalog,
+    url,
+    certificateIdentity,
+    catalogCacheTimeToLiveMs,
+  }: CreateDefaultGoldenMeasurementsVerifierParams = {}) {
+    this.catalogTtl = catalogCacheTimeToLiveMs ?? 3_600_000;
+    if (catalog !== undefined) {
       if (
-        !url ||
-        !/^https?:\/\/[^/\\\s]/i.test(address) ||
-        url.username ||
-        url.password
+        url !== undefined ||
+        certificateIdentity !== undefined ||
+        catalogCacheTimeToLiveMs !== undefined
       )
-        throw new TypeError('Invalid Golden catalog URL');
-      url.hash = '';
-      this.source = url;
-    } else {
-      this.source = source;
+        throw new TypeError(
+          'Choose either a fixed Golden catalog or online options',
+        );
+      this.source = catalog;
+      return;
     }
+    if (!Number.isFinite(this.catalogTtl) || this.catalogTtl < 0)
+      throw new TypeError('Invalid Golden cache lifetime');
+    const address = url ?? productionCatalogUrl;
+    const parsed = URL.parse(address);
+    if (
+      !parsed ||
+      !/^https?:\/\/[^/\\\s]/i.test(address) ||
+      parsed.username ||
+      parsed.password
+    )
+      throw new TypeError('Invalid Golden catalog URL');
+    parsed.hash = '';
+    this.source = parsed;
+    this.certificateIdentity = certificateIdentity;
   }
-  private async load() {
-    if (this.source instanceof GoldenCatalog) return this.source;
-    if (!(this.source instanceof URL))
-      return GoldenCatalog.fromSigned(
-        this.source.document,
-        this.source.bundle,
-        this.source.composeFiles,
-        this.certificateIdentity,
-      );
-    const documentUrl = new URL(this.source);
+  private async load(source: URL) {
+    const documentUrl = new URL(source);
     if (documentUrl.href === productionCatalogUrl) {
       if (typeof window !== 'undefined' || typeof self !== 'undefined')
         fail('browser_requires_fixed_catalog');
       const tag = await latestProductionTag();
       documentUrl.pathname = documentUrl.pathname.replace(
         '/latest/download/',
-        '/download/' + tag + '/',
+        `/download/${tag}/`,
       );
     }
     const bundleUrl = new URL(documentUrl);
@@ -511,55 +529,139 @@ export class GoldenCache {
       this.certificateIdentity,
     );
   }
-  private get online() {
-    return this.source instanceof URL;
-  }
-  async get(force: boolean) {
-    if (this.cached && !this.online)
-      return { catalog: this.cached, cached: false };
-    if (!force && this.cached && Date.now() < this.expires)
-      return { catalog: this.cached, cached: true };
-    this.pending ??= this.load()
+  async getCatalog(force: boolean) {
+    if (this.source instanceof GoldenCatalog)
+      return { catalog: this.source, cached: false };
+    if (!force && this.cachedCatalog && Date.now() < this.catalogExpiresAt)
+      return { catalog: this.cachedCatalog, cached: true };
+    this.pendingCatalog ??= this.load(this.source)
       .then((g) => {
-        if (this.ttl || !this.online) this.cached = g;
-        this.expires = Date.now() + this.ttl;
+        if (this.catalogTtl) this.cachedCatalog = g;
+        this.catalogExpiresAt = Date.now() + this.catalogTtl;
         return g;
       })
       .finally(() => {
-        this.pending = undefined;
+        this.pendingCatalog = undefined;
       });
-    return { catalog: await this.pending, cached: false };
+    return { catalog: await this.pendingCatalog, cached: false };
   }
-  async preflight<T extends { attestationResult: unknown }>(
-    load: (force: boolean) => Promise<{ session: T; cached: boolean }>,
-    force: boolean,
-  ) {
-    const [a, g] = await Promise.all([load(force), this.get(force)]);
-    const match = async (session: T, catalog: GoldenCatalog) => ({
-      session,
-      summary: await catalog.match(
-        session.attestationResult as AttestationVerificationResult,
-        this.files,
-        this.online,
-      ),
-    });
-    try {
-      return await match(a.session, g.catalog);
-    } catch (err) {
-      if (
-        !(a.cached || g.cached) ||
-        !(err instanceof VerificationError) ||
-        err.failure.code !== 'policy.golden_measurements' ||
-        ['unavailable', 'compose_digest', 'missing_compose_file'].includes(
-          err.failure.details.reason,
-        )
-      )
-        throw err;
+  private loadCompose = (digest: string, entry: ComposeFile) => {
+    let promise = this.composeFiles.get(digest);
+    if (!promise) {
+      promise = downloadComposeFile(digest, entry);
+      this.composeFiles.set(digest, promise);
+      void promise.catch(() => this.composeFiles.delete(digest));
     }
-    const [nextA, nextG] = await Promise.all([
-      a.cached ? load(true) : a,
-      g.cached ? this.get(true) : g,
-    ]);
-    return match(nextA.session, nextG.catalog);
+    return promise;
+  };
+
+  verifyAttestations(evidence: GoldenEvidence, catalog: GoldenCatalog) {
+    return catalog[matchGolden](
+      evidence,
+      this.source instanceof URL ? this.loadCompose : undefined,
+    );
   }
+
+  async verify(evidence: GoldenEvidence) {
+    const { catalog, cached } = await this.getCatalog(false);
+    try {
+      return await this.verifyAttestations(evidence, catalog);
+    } catch (err) {
+      if (!cached || !shouldRefreshGolden(err)) throw err;
+      return this.verifyAttestations(
+        evidence,
+        (await this.getCatalog(true)).catalog,
+      );
+    }
+  }
+}
+
+function shouldRefreshGolden(err: unknown) {
+  return (
+    err instanceof VerificationError &&
+    err.failure.code === 'policy.golden_measurements' &&
+    !['unavailable', 'compose_digest', 'missing_compose_file'].includes(
+      err.failure.details.reason,
+    )
+  );
+}
+
+// The client can prefetch the catalog alongside attestations for SDK-created verifiers.
+const builtInVerifiers = new WeakMap<
+  GoldenMeasurementsVerifier,
+  DefaultGoldenMeasurementsVerifier
+>();
+
+/** Fetch independent inputs in parallel. Retry a mismatch once with refreshed cached inputs. */
+export async function runGoldenPreflight<T>(
+  verifier: GoldenMeasurementsVerifier,
+  load: (
+    force: boolean,
+  ) => Promise<{ session: T; evidence: GoldenEvidence; cached: boolean }>,
+  force: boolean,
+) {
+  const builtIn = builtInVerifiers.get(verifier);
+  if (!builtIn) {
+    const {
+      session,
+      evidence: { gateway, models },
+    } = await load(force);
+    const summary = await verifyGoldenMeasurements({
+      gateway,
+      models,
+      verifier,
+    });
+    return { session, summary };
+  }
+  const [attestation, source] = await Promise.all([
+    load(force),
+    builtIn.getCatalog(force),
+  ]);
+  const match = async (
+    { session, evidence }: typeof attestation,
+    { catalog }: typeof source,
+  ) => ({
+    session,
+    summary: await builtIn.verifyAttestations(evidence, catalog),
+  });
+  try {
+    return await match(attestation, source);
+  } catch (err) {
+    if (!(attestation.cached || source.cached) || !shouldRefreshGolden(err))
+      throw err;
+  }
+  const [freshAttestation, freshSource] = await Promise.all([
+    attestation.cached ? load(true) : attestation,
+    source.cached ? builtIn.getCatalog(true) : source,
+  ]);
+  return match(freshAttestation, freshSource);
+}
+
+/** Reuse a signed catalog and its Compose files across independent checks. */
+export function createDefaultGoldenMeasurementsVerifier(
+  options: CreateDefaultGoldenMeasurementsVerifierParams = {},
+): GoldenMeasurementsVerifier {
+  const verifier = new DefaultGoldenMeasurementsVerifier(options);
+  const verify = verifier.verify.bind(verifier);
+  builtInVerifiers.set(verify, verifier);
+  return verify;
+}
+
+/** Match authenticated reports online, against local files, or with a custom verifier. */
+export async function verifyGoldenMeasurements({
+  gateway,
+  models,
+  catalog,
+  verifier,
+}: VerifyGoldenMeasurementsParams): Promise<GoldenMeasurementsResult> {
+  const evidence = { gateway, models };
+  if (catalog !== undefined) {
+    if (verifier !== undefined)
+      throw new TypeError('Choose either a Golden catalog or a verifier');
+    return catalog[matchGolden](evidence);
+  }
+  const verify = verifier ?? createDefaultGoldenMeasurementsVerifier();
+  const result = await verify(evidence);
+  if (!result) fail('invalid_result');
+  return result;
 }

@@ -79,7 +79,7 @@ from .e2ee_request import (
     remove_e2ee_headers,
     transformed_body_headers,
 )
-from .golden import GoldenCache, GoldenCatalog
+from .golden import GoldenMeasurementsVerifier, run_golden_preflight
 from .legacy_systemone import InferenceSystemOne
 from .ohttp import create_ohttp_client
 from .ohttp_attestation import verify_ohttp_key_config
@@ -268,7 +268,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             )
         self._model_key_mode = model_key_mode
         self._ohttp = ohttp
-        self._golden: GoldenCache | None = None
+        self._golden: GoldenMeasurementsVerifier | None = None
         self._attestation_ttl = attestation_cache_time_to_live_ms / 1000
         self._response_ttl = response_cache_time_to_live_ms / 1000
         self._model_options = model_verification or ModelVerificationOptions()
@@ -658,7 +658,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             session = await self._attestation(model, force_refresh=force)
             return session, not force and cached is not None and cached[1] is session
 
-        return await self._golden.preflight(get_session, force_refresh)
+        return await run_golden_preflight(self._golden, get_session, force_refresh)
 
     async def _start_verification(self, model: str, *, force_refresh: bool = False):
         session, _ = await self._preflight(model, force_refresh)
@@ -810,13 +810,13 @@ class InferenceClient(
         signing_algo: SigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         response_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
-        golden_measurements: bool | str | GoldenCatalog = False,
-        golden_certificate_identity: str | None = None,
-        golden_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
+        golden_measurements: GoldenMeasurementsVerifier | None = None,
         gateway_verification: GatewayVerificationOptions | None = None,
         model_verification: ModelVerificationOptions | None = None,
         deployment_policy: DeploymentPolicy | None = None,
     ) -> None:
+        if golden_measurements is not None and not callable(golden_measurements):
+            raise TypeError('golden_measurements must be a GoldenMeasurementsVerifier')
         super().__init__(
             api_key,
             base_url=base_url,
@@ -832,12 +832,7 @@ class InferenceClient(
             model_verification=model_verification,
             deployment_policy=deployment_policy,
         )
-        if golden_measurements is not False:
-            self._golden = GoldenCache(
-                golden_measurements,
-                golden_cache_time_to_live_ms / 1000,
-                golden_certificate_identity,
-            )
+        self._golden = golden_measurements
         self._gateway_options = gateway_verification or GatewayVerificationOptions()
         self.responses = _CreateResource(self._openai.responses.create)
         self._anthropic = ant.AsyncAnthropic(

@@ -1,4 +1,3 @@
-import { GoldenCache } from './golden';
 import * as ant from '@anthropic-ai/sdk';
 import * as typesafe from '@typesafe-ai/sdk';
 import * as openai from 'openai';
@@ -73,6 +72,7 @@ import {
   removeE2eeHeaders,
   removeTransformedBodyHeaders,
 } from './e2ee-request';
+import { type GoldenMeasurementsVerifier, runGoldenPreflight } from './golden';
 import { verifyOhttpKeyConfig } from './ohttp-attestation';
 import { createOhttpFetch } from './ohttp-fetch';
 import {
@@ -122,8 +122,8 @@ export type InferenceSessionTransport = {
 };
 
 export type InferenceTransportOptions = InferenceClientCommonOptions &
-  import('../types/inference-client').GoldenMeasurementsOptions &
   InferenceEncryptionOptions & {
+    goldenMeasurements?: GoldenMeasurementsVerifier;
     readonly baseUrl?: string;
     readonly apiKey?: string;
     readonly headers?: HeadersInit;
@@ -242,7 +242,7 @@ export abstract class VerifiedInferenceClientBase<
   protected readonly supportsGatewayEndpoints: boolean = false;
   protected readonly signingAlgo: SigningAlgo;
   protected readonly ohttpEnabled: boolean;
-  private golden?: GoldenCache;
+  private readonly golden?: GoldenMeasurementsVerifier;
   private readonly options: InferenceTransportOptions;
   private readonly requestConfiguration: CloudApiRequestConfiguration;
   private readonly cachedVerifications = new Map<
@@ -288,13 +288,7 @@ export abstract class VerifiedInferenceClientBase<
       });
     }
     this.ohttpEnabled = options.ohttp ?? false;
-    const { goldenMeasurements = false } = options;
-    if (goldenMeasurements !== false)
-      this.golden = new GoldenCache(
-        goldenMeasurements,
-        options.goldenCacheTimeToLiveMs ?? DEFAULT_CACHE_TIME_TO_LIVE_MS,
-        options.goldenCertificateIdentity,
-      );
+    this.golden = options.goldenMeasurements;
     this.options = options;
     this.requestConfiguration = createCloudApiRequestConfiguration(options);
     this.responseCacheTimeToLiveMs =
@@ -701,13 +695,20 @@ export abstract class VerifiedInferenceClientBase<
   }
 
   private preflight(model: string, force: boolean) {
-    const golden = this.golden;
-    if (!golden) throw new Error('Golden verification is disabled');
-    return golden.preflight(async (refresh: boolean) => {
-      const cached = this.cachedVerifications.get(model);
-      const session = await this.attestation(model, refresh);
-      return { session, cached: !refresh && session === cached?.session };
-    }, force);
+    if (!this.golden) throw new Error('Golden verification is disabled');
+    return runGoldenPreflight(
+      this.golden,
+      async (refresh) => {
+        const cached = this.cachedVerifications.get(model);
+        const session = await this.attestation(model, refresh);
+        return {
+          session,
+          evidence: session.attestationResult as AttestationVerificationResult,
+          cached: !refresh && session === cached?.session,
+        };
+      },
+      force,
+    );
   }
 
   protected startVerification(model: string, forceRefresh = false) {

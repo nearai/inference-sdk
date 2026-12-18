@@ -47,6 +47,8 @@ async fn main() -> Result<()> {
         );
     }
     println!("Verified {} model attestations.", model_attestations.len());
+    verify_golden_measurements(&verified_gateway, &model_attestations, None).await?;
+    println!("Golden measurements verified.");
     let selected_model_attestation = model_attestations
         .iter()
         .find(|attestation| {

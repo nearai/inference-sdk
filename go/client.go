@@ -52,7 +52,6 @@ type InferenceClient struct {
 }
 
 type inferenceClient struct {
-	golden                      *goldenCache
 	options                     InferenceOptions
 	api                         *AttestationClient
 	ctx                         context.Context
@@ -109,20 +108,11 @@ func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, erro
 	if at < 0 || rt < 0 {
 		return nil, failure("api.invalid_input", nil)
 	}
-	var golden *goldenCache
-	if config := o.GoldenMeasurements; config != nil {
-		if direct || (config.TTL != nil && *config.TTL < 0) {
-			return nil, failure("api.invalid_input", nil)
-		}
-		golden, e = newGoldenCache(*config)
-		if e != nil {
-			return nil, e
-		}
-		o.GoldenMeasurements = nil // The cache has indexed the original Compose bytes.
+	if direct && o.GoldenMeasurements != nil {
+		return nil, failure("api.invalid_input", nil)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &inferenceClient{
-		golden:         golden,
 		options:        o,
 		api:            a,
 		ctx:            ctx,

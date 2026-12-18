@@ -183,7 +183,6 @@ const (
 // InferenceOptions configures the Gateway inference client. Nil TTLs
 // default to one hour; a pointer to zero disables the corresponding cache.
 type InferenceOptions struct {
-	GoldenMeasurements *GoldenMeasurementsOptions
 	ClientOptions
 	// MaxRetries is the number of extra inference attempts. The default is zero.
 	MaxRetries          int
@@ -197,7 +196,9 @@ type InferenceOptions struct {
 	ResponseTTL         *time.Duration
 	GatewayVerification VerificationOptions
 	ModelVerification   VerificationOptions
-	DeploymentPolicy    func(context.Context, string, MeasuredDeployment) error
+	// GoldenMeasurements checks all verified reports before inference. Nil disables this check.
+	GoldenMeasurements GoldenMeasurementsVerifier
+	DeploymentPolicy   func(context.Context, string, MeasuredDeployment) error
 }
 
 type VerifiedDirectModelAttestations struct {
