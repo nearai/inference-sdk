@@ -162,15 +162,13 @@ async function nvidiaCollateral(payload: string): Promise<GpuCollateral> {
   };
 }
 
-const model = process.env.NEARAI_MODEL;
-const useAmd = model === AMD_MODEL || requireEmbeddedChain;
-const examples = model
-  ? [{ model, amd: useAmd ? customAmd : undefined }]
-  : [{ model: 'z-ai/glm-5.3-flash' }, { model: AMD_MODEL, amd: customAmd }];
+const models = process.env.NEARAI_MODEL
+  ? [process.env.NEARAI_MODEL]
+  : ['z-ai/glm-5.3-flash', AMD_MODEL];
 
-for (const { model, amd } of examples) {
+for (const model of models) {
   try {
-    await verifyModel(model, amd);
+    await verifyModel(model, model === AMD_MODEL ? customAmd : undefined);
   } catch (error) {
     console.error(`Attestation rejected for ${model}`, error);
     process.exitCode = 1;
