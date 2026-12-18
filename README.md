@@ -38,8 +38,9 @@ the exact request and response bytes.
 See each language guide for runtime requirements and configuration.
 
 [Post-quantum inference (unreleased)](./docs/post-quantum.md) uses X-Wing
-encryption and verifies an ML-DSA model receipt before returning the result.
-Select the signing algorithm explicitly on each request.
+encryption. Select `ml-dsa-65` or `ml-dsa-87` when creating the client.
+Read the complete response or stream, then call `verifyResponse(id)` or its
+language equivalent before trusting the output.
 
 ## How verification works
 

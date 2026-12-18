@@ -229,8 +229,6 @@ __all__ = [
     'ModelMetadata',
     'ModelVerificationOptions',
     'OhttpAttestation',
-    'PQError',
-    'PQGatewayKey',
     'PreparedE2eeChatRequest',
     'RawMessageStreamEvent',
     'Response',
@@ -294,10 +292,7 @@ __all__ = [
     'verify_model_attestation',
     'verify_model_response',
     'verify_ohttp_key_config',
-    'verify_pq_gateway_attestation',
-    'verify_pq_gateway_binding',
     'verify_pq_model_binding',
-    'verify_pq_receipt',
 ]
 
 

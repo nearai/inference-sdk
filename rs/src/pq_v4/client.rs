@@ -17,6 +17,7 @@ struct Evidence {
     nonce: [u8; 32],
     report: Value,
     verified: Option<Selection>,
+    retired: std::collections::HashSet<[u8; 64]>,
 }
 
 #[derive(Clone)]
@@ -44,6 +45,13 @@ pub struct Client {
     pub attestation_cache_ttl: Duration,
 }
 
+fn key_id(encryption: &[u8], signing: &[u8]) -> [u8; 64] {
+    Sha512::new_with_prefix(encryption)
+        .chain_update(signing)
+        .finalize()
+        .into()
+}
+
 impl Client {
     pub fn new(base: reqwest::Url, profile: Profile) -> Result<Self, InferenceError> {
         let http = reqwest::Client::builder()
@@ -62,43 +70,6 @@ impl Client {
         })
     }
 
-    async fn send(
-        &self,
-        request: reqwest::Request,
-        http: &reqwest::Client,
-        resource: ApiResource,
-    ) -> Result<reqwest::Response, InferenceError> {
-        let response = http
-            .execute(request)
-            .await
-            .map_err(|_| ApiError::Transport {
-                resource,
-                reason: ApiTransportReason::Request,
-            })?;
-
-        if !response.status().is_success() {
-            if response.status().as_u16() == 409 && matches!(resource, ApiResource::Completion) {
-                let bytes = bounded(response, resource, 65536).await?;
-                if serde_json::from_slice::<Value>(&bytes)
-                    .is_ok_and(|v| v["error"]["code"] == "stale_model_key")
-                {
-                    return Err(ApiError::StaleModelKey.into());
-                }
-                return Err(ApiError::HttpStatus {
-                    resource,
-                    status: 409,
-                }
-                .into());
-            }
-            return Err(ApiError::HttpStatus {
-                resource,
-                status: response.status().as_u16(),
-            }
-            .into());
-        }
-        Ok(response)
-    }
-
     async fn get(
         &self,
         http: &reqwest::Client,
@@ -114,7 +85,20 @@ impl Client {
             .build()
             .map_err(|_| invalid())?;
 
-        let response = self.send(request, http, resource).await?;
+        let response = http
+            .execute(request)
+            .await
+            .map_err(|_| ApiError::Transport {
+                resource,
+                reason: ApiTransportReason::Request,
+            })?;
+        if !response.status().is_success() {
+            return Err(ApiError::HttpStatus {
+                resource,
+                status: response.status().as_u16(),
+            }
+            .into());
+        }
         let body = bounded(response, resource, 8 << 20).await?;
         serde_json::from_slice(&body).map_err(|_| ApiError::InvalidJson { resource }.into())
     }
@@ -152,108 +136,155 @@ impl Client {
             })
             .cloned();
 
-        let fresh = cached.is_none();
-        let mut entry = if let Some(entry) = cached {
-            entry
-        } else {
-            let started = Instant::now();
-            let mut nonce = [0; 32];
-            OsRng.fill_bytes(&mut nonce);
-            let challenge = hex::encode(nonce);
-            let mut query = vec![
-                ("key_mode", "ephemeral"),
-                ("signing_algo", algorithm),
-                ("model", model),
-                ("nonce", challenge.as_str()),
-            ];
-            if tls.is_some() {
-                query.push(("include_tls_fingerprint", "true"));
+        if let Some(entry) = cached.as_ref() {
+            if let Some(keys) = entry.verified.as_ref().filter(|_| builtin) {
+                return Ok(keys.clone());
             }
 
-            let evidence = self
-                .get(
-                    http,
-                    "/v1/attestation/report",
-                    &query,
-                    ApiResource::ModelAttestation,
-                )
-                .await?;
-
-            Evidence {
-                model: model.to_owned(),
-                tls: tls.copied(),
-                started,
-                nonce,
-                report: evidence,
-                verified: None,
-            }
-        };
-        let keys = if let Some(keys) = entry.verified.as_ref().filter(|_| builtin) {
-            keys.clone()
-        } else {
-            if let Some(all) = entry.report.get("all_attestations") {
-                let mut serving = entry.report.clone();
-                let object = serving.as_object_mut().ok_or_else(invalid)?;
-                for field in [
-                    "all_attestations",
-                    "compose_manager_attestation",
-                    "ohttp_key_config",
-                    "ohttp_attestation",
-                ] {
-                    object.remove(field);
-                }
-                if !all.as_array().is_some_and(|items| items.contains(&serving)) {
-                    return Err(invalid().into());
-                }
-            }
-            let candidates = match entry.report.get("model_attestations") {
-                Some(items) => items.as_array().ok_or_else(invalid)?.as_slice(),
-                None => std::slice::from_ref(&entry.report),
-            };
-            let mut selected = Err(invalid());
-            for report in candidates {
-                if report["signing_algo"] != algorithm
-                    || report["model_name"] != model
-                    || report["key_mode"] != "ephemeral"
-                    || report["request_nonce"] != hex::encode(entry.nonce)
-                {
-                    continue;
-                }
-                selected = async {
-                    let encryption = decode(report, "encryption_public_key")?;
-                    let signing = decode(report, "signing_public_key")?;
-                    if report["signing_address"] != hex::encode(Sha512::digest(&signing)) {
-                        return Err(invalid());
+            match self.select(entry, &verify_quote).await {
+                Ok(keys) => {
+                    if builtin {
+                        let mut cache = self.evidence.lock().map_err(|_| invalid())?;
+                        if let Some(current) = cache.as_mut().filter(|current| {
+                            current.nonce == entry.nonce && current.retired == entry.retired
+                        }) {
+                            current.verified = Some(keys.clone());
+                        }
                     }
-                    let (data, verified) = verify_quote(report.clone(), entry.nonce).await?;
-                    let keys = self.profile.verify_binding(
-                        model,
-                        &encryption,
-                        &signing,
-                        &entry.nonce,
-                        tls,
-                        &data,
-                    )?;
-                    Ok(Selection {
-                        keys,
-                        model: verified,
-                        nonce: entry.nonce,
-                    })
+
+                    return Ok(keys);
                 }
-                .await;
-                if selected.is_ok() {
-                    break;
-                }
+                Err(error) if entry.retired.is_empty() => return Err(error.into()),
+                // The cached report has no eligible candidates left.
+                Err(_) => {}
             }
-            selected?
+        }
+
+        let started = Instant::now();
+        let mut nonce = [0; 32];
+        OsRng.fill_bytes(&mut nonce);
+        let challenge = hex::encode(nonce);
+        let mut query = vec![
+            ("key_mode", "ephemeral"),
+            ("signing_algo", algorithm),
+            ("model", model),
+            ("nonce", challenge.as_str()),
+        ];
+        if tls.is_some() {
+            query.push(("include_tls_fingerprint", "true"));
+        }
+
+        let evidence = self
+            .get(
+                http,
+                "/v1/attestation/report",
+                &query,
+                ApiResource::ModelAttestation,
+            )
+            .await?;
+
+        let mut entry = Evidence {
+            model: model.to_owned(),
+            tls: tls.copied(),
+            started,
+            nonce,
+            report: evidence,
+            verified: None,
+            retired: Default::default(),
         };
-        if fresh && !self.attestation_cache_ttl.is_zero() {
+        let keys = self.select(&entry, &verify_quote).await?;
+
+        if !self.attestation_cache_ttl.is_zero() {
             if builtin {
                 entry.verified = Some(keys.clone());
             }
-            *self.evidence.lock().map_err(|_| invalid())? = Some(entry);
+            let mut cache = self.evidence.lock().map_err(|_| invalid())?;
+            if cache
+                .as_ref()
+                .is_none_or(|current| current.started <= started)
+            {
+                *cache = Some(entry);
+            }
         }
+
         Ok(keys)
+    }
+
+    async fn select<F, Fut>(
+        &self,
+        entry: &Evidence,
+        verify_quote: &F,
+    ) -> Result<Selection, VerificationError>
+    where
+        F: Fn(Value, [u8; 32]) -> Fut,
+        Fut: Future<
+            Output = Result<([u8; 64], Option<crate::VerifiedModelAttestation>), VerificationError>,
+        >,
+    {
+        let model = entry.model.as_str();
+        let tls = entry.tls.as_ref();
+        let algorithm = self.profile.name();
+
+        if let Some(all) = entry.report.get("all_attestations") {
+            let mut serving = entry.report.clone();
+            let object = serving.as_object_mut().ok_or_else(invalid)?;
+            for field in [
+                "all_attestations",
+                "compose_manager_attestation",
+                "ohttp_key_config",
+                "ohttp_attestation",
+            ] {
+                object.remove(field);
+            }
+            if !all.as_array().is_some_and(|items| items.contains(&serving)) {
+                return Err(invalid());
+            }
+        }
+        let candidates = match entry.report.get("model_attestations") {
+            Some(items) => items.as_array().ok_or_else(invalid)?.as_slice(),
+            None => std::slice::from_ref(&entry.report),
+        };
+        let mut selected = Err(invalid());
+        for report in candidates {
+            if report["signing_algo"] != algorithm
+                || report["model_name"] != model
+                || report["key_mode"] != "ephemeral"
+                || report["request_nonce"] != hex::encode(entry.nonce)
+            {
+                continue;
+            }
+            selected = async {
+                let encryption = decode(report, "encryption_public_key")?;
+                let signing = decode(report, "signing_public_key")?;
+                if !entry.retired.is_empty()
+                    && entry.retired.contains(&key_id(&encryption, &signing))
+                {
+                    return Err(invalid());
+                }
+                if report["signing_address"] != hex::encode(Sha512::digest(&signing)) {
+                    return Err(invalid());
+                }
+                let (data, verified) = verify_quote(report.clone(), entry.nonce).await?;
+                let keys = self.profile.verify_binding(
+                    model,
+                    &encryption,
+                    &signing,
+                    &entry.nonce,
+                    tls,
+                    &data,
+                )?;
+                Ok(Selection {
+                    keys,
+                    model: verified,
+                    nonce: entry.nonce,
+                })
+            }
+            .await;
+            if selected.is_ok() {
+                break;
+            }
+        }
+        selected
     }
 
     pub(crate) async fn start(
@@ -262,6 +293,7 @@ impl Client {
         payload: &Value,
         http: &reqwest::Client,
         selection: Selection,
+        attempt: &mut crate::retry::Attempt,
     ) -> Result<(reqwest::Response, super::Pending), InferenceError> {
         let nonce = selection.nonce;
         let keys = selection.keys;
@@ -273,18 +305,53 @@ impl Client {
             .build()
             .map_err(|_| invalid())?;
         let (request, pending) = keys.prepare(request)?;
-        let response = match self.send(request, http, ApiResource::Completion).await {
-            Ok(response) => response,
-            Err(error) => {
-                if matches!(error, InferenceError::Api(ApiError::StaleModelKey)) {
-                    self.evidence
-                        .lock()
-                        .map_err(|_| invalid())?
-                        .take_if(|e| e.nonce == nonce);
+
+        let resource = ApiResource::Completion;
+        let response = http
+            .execute(request)
+            .await
+            .map_err(|error| attempt.transport(error, resource))?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let headers = response.headers().clone();
+            if matches!(status.as_u16(), 409 | 429 | 503) {
+                let body = bounded(response, resource, 64 << 10).await?;
+                let error = serde_json::from_slice::<Value>(&body).ok();
+                let code = error.as_ref().and_then(|v| v["error"]["code"].as_str());
+                let stale = status.as_u16() == 409 && code == Some("stale_model_key");
+                let unavailable =
+                    status.as_u16() != 409 && code == Some("ephemeral_replica_unavailable");
+                if stale || unavailable {
+                    let mut cache = self.evidence.lock().map_err(|_| invalid())?;
+                    if let Some(entry) = cache.as_mut().filter(|e| e.nonce == nonce) {
+                        if entry
+                            .retired
+                            .insert(key_id(&keys.encryption, &keys.signing))
+                        {
+                            entry.verified = None;
+                        }
+                    }
+
+                    // A caller must initiate the next request after a key rejection.
+                    return Err(if stale {
+                        ApiError::StaleModelKey
+                    } else {
+                        ApiError::HttpStatus {
+                            resource,
+                            status: status.as_u16(),
+                        }
+                    }
+                    .into());
                 }
-                return Err(error);
             }
-        };
+            attempt.status(status, &headers);
+            return Err(ApiError::HttpStatus {
+                resource,
+                status: status.as_u16(),
+            }
+            .into());
+        }
 
         Ok((response, pending))
     }
@@ -294,27 +361,37 @@ impl Client {
         &self,
         model: &str,
         tls: Option<&[u8; 32]>,
+        max_retries: u32,
         verify: F,
     ) -> Result<(), InferenceError>
     where
         F: Fn(Value, [u8; 32]) -> Fut,
         Fut: Future<Output = Result<[u8; 64], VerificationError>>,
     {
-        let selection = self
-            .attest(model, tls, None, false, |report, nonce| {
-                let verified = verify(report, nonce);
-                async move { Ok((verified.await?, None)) }
-            })
-            .await?;
-        let _ = self
-            .start(
-                "/v1/embeddings",
-                &serde_json::json!({"model":model}),
-                &self.http,
-                selection,
-            )
-            .await?;
-        Ok(())
+        let mut retries = 0;
+        loop {
+            let selection = self
+                .attest(model, tls, None, false, |report, nonce| {
+                    let verified = verify(report, nonce);
+                    async move { Ok((verified.await?, None)) }
+                })
+                .await?;
+            let mut attempt = crate::retry::Attempt::default();
+            let result = self
+                .start(
+                    "/v1/chat/completions",
+                    &serde_json::json!({"model": model}),
+                    &self.http,
+                    selection,
+                    &mut attempt,
+                )
+                .await;
+
+            if !attempt.wait_for_retry(retries, max_retries).await {
+                return result.map(|_| ());
+            }
+            retries += 1;
+        }
     }
 }
 
@@ -558,6 +635,108 @@ mod tests {
     use wiremock::{matchers, Mock, MockServer, ResponseTemplate};
 
     #[tokio::test]
+    async fn replica_recovery() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../../test-fixtures/pq-interop.json")).unwrap();
+        for case in cases {
+            let profile = match case["algorithm"].as_str().unwrap() {
+                "ml-dsa-65" => Profile::MlDsa65,
+                "ml-dsa-87" => Profile::MlDsa87,
+                _ => panic!("unknown test profile"),
+            };
+            let mut alternate = decode(&case, "signing_key").unwrap();
+            alternate[0] ^= 1;
+            let server = MockServer::start().await;
+            Mock::given(matchers::method("GET"))
+                .respond_with(move |req: &wiremock::Request| {
+                    let (_, challenge) = req.url.query_pairs().find(|(k, _)| k == "nonce").unwrap();
+                    let reports =
+                        [decode(&case, "signing_key").unwrap(), alternate.clone()].map(|key| {
+                            json!({
+                                "model_name": "m",
+                                "key_mode": "ephemeral",
+                                "signing_algo": profile.name(),
+                                "signing_address": hex::encode(Sha512::digest(&key)),
+                                "signing_public_key": hex::encode(key),
+                                "encryption_public_key": case["public_key"],
+                                "request_nonce": challenge,
+                            })
+                        });
+                    ResponseTemplate::new(200).set_body_json(json!({"model_attestations": reports}))
+                })
+                .mount(&server)
+                .await;
+
+            // An ordinary retryable error permits one replay after the server delay.
+            Mock::given(matchers::method("POST"))
+                .respond_with(ResponseTemplate::new(503).insert_header("retry-after-ms", "1"))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+
+            let failures = [
+                (429, "rate_limit_exceeded"),
+                (503, ""),
+                (429, "ephemeral_replica_unavailable"),
+                (503, "ephemeral_replica_unavailable"),
+                (409, "stale_model_key"),
+                (503, ""),
+            ];
+            for (status, code) in failures {
+                Mock::given(matchers::method("POST"))
+                    .respond_with(
+                        ResponseTemplate::new(status)
+                            .insert_header(
+                                "x-should-retry",
+                                if status == 409 { "true" } else { "false" },
+                            )
+                            .set_body_json(json!({"error": {"code": code}})),
+                    )
+                    .up_to_n_times(1)
+                    .mount(&server)
+                    .await;
+            }
+
+            let client = Client::new(server.uri().parse().unwrap(), profile).unwrap();
+            for (_, code) in failures {
+                let error = client
+                    .test_exchange("m", None, 1, |report, nonce| async move {
+                        let digest = Sha512::new_with_prefix(format!(
+                            "nearai-ephemeral-xwing-{}-model-key-v1\0",
+                            profile.name()
+                        ))
+                        .chain_update(decode(&report, "encryption_public_key")?)
+                        .chain_update(decode(&report, "signing_public_key")?)
+                        .chain_update([0, 0, 0, 1, b'm', 0])
+                        .chain_update(nonce)
+                        .finalize();
+                        Ok(digest.into())
+                    })
+                    .await
+                    .unwrap_err();
+
+                let expected = if code == "stale_model_key" {
+                    "api.stale_model_key"
+                } else {
+                    "api.http_status"
+                };
+                assert_eq!(error.code(), expected);
+            }
+
+            let requests = server.received_requests().await.unwrap();
+            let pins: Vec<_> = requests
+                .iter()
+                .filter_map(|r| r.headers.get("x-model-pub-key"))
+                .collect();
+            assert_eq!(pins.len(), 7);
+            let (first, second) = (pins[0], pins[4]);
+            assert_ne!(first, second);
+            assert_eq!(pins, [first, first, first, first, second, first, second]);
+            assert_eq!(requests.len(), 9);
+        }
+    }
+
+    #[tokio::test]
     async fn fresh_and_cached_challenge() {
         let cases: Vec<Value> =
             serde_json::from_str(include_str!("../../../test-fixtures/pq-interop.json")).unwrap();
@@ -624,7 +803,7 @@ mod tests {
                 .finalize();
                 std::future::ready(Ok(digest.into()))
             };
-            let request = || client.test_exchange("m", None, verify);
+            let request = || client.test_exchange("m", None, 0, verify);
 
             assert_eq!(
                 request().await.unwrap_err().code(),
@@ -681,14 +860,14 @@ mod tests {
 
         let client = Client::new(server.uri().parse().unwrap(), Profile::MlDsa65).unwrap();
         let unpinned = client
-            .test_exchange("model", Some(&[0; 32]), |_, _| async { Ok([0; 64]) })
+            .test_exchange("model", Some(&[0; 32]), 0, |_, _| async { Ok([0; 64]) })
             .await;
 
         assert!(unpinned.is_err());
         assert!(server.received_requests().await.unwrap().is_empty());
 
         let result = client
-            .test_exchange("model", None, |_, _| async { Ok([0; 64]) })
+            .test_exchange("model", None, 0, |_, _| async { Ok([0; 64]) })
             .await;
 
         assert_eq!(result.unwrap_err().code(), "e2ee.pq_binding_failed");

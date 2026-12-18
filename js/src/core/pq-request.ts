@@ -75,6 +75,7 @@ type Entry = {
   started: number;
   challenge: Uint8Array;
   evidence: string;
+  retired?: ReadonlySet<string>;
   verified?: Selected;
   policy?: ModelAttestationPolicy;
   verifiers?: ModelAttestationVerifiers;
@@ -214,7 +215,7 @@ async function select(
   model: string,
   options: PQRequestOptions,
   tls?: Uint8Array,
-): Promise<Selected> {
+): Promise<Selected | undefined> {
   const { algorithm, verifyQuote } = options;
   const evidence = object(JSON.parse(entry.evidence));
   const reports = evidence.model_attestations ?? [evidence];
@@ -252,6 +253,8 @@ async function select(
       const encryption = decode(report.encryption_public_key);
       const signing = decode(report.signing_public_key);
       if (report.signing_address !== digest(signing)) continue;
+      if (entry.retired?.has(digest(concatBytes(encryption, signing))))
+        continue;
       const { reportData, verified } = verifyQuote
         ? {
             reportData: await verifyQuote(
@@ -275,6 +278,7 @@ async function select(
       failure = error;
     }
   }
+  if (entry.retired) return undefined;
   throw new PQError('binding_failed', undefined, undefined, failure);
 }
 
@@ -373,15 +377,21 @@ export async function exchange(
       redirect: 'error',
     });
     if (!response.ok) {
-      const stale =
-        init.method === 'POST' &&
-        response.status === 409 &&
-        (
-          await readMetadata(response, 64 << 10)
-            .then(JSON.parse)
-            .catch(() => null)
-        )?.error?.code === 'stale_model_key';
-      if (stale && cache.get(scope) === entry) cache.delete(scope);
+      let stale = false;
+      if (init.method === 'POST' && [409, 429, 503].includes(response.status)) {
+        const error = await readMetadata(response, 64 << 10)
+          .then(JSON.parse)
+          .catch(() => null);
+        const code = error?.error?.code;
+        stale = response.status === 409 && code === 'stale_model_key';
+        const unavailable =
+          response.status !== 409 && code === 'ephemeral_replica_unavailable';
+        if ((stale || unavailable) && entry && cache.get(scope) === entry) {
+          const retired = new Set(entry.retired);
+          retired.add(digest(concatBytes(encryption, signing)));
+          cache.set(scope, { ...entry, retired, verified: undefined });
+        }
+      }
       await response.body?.cancel().catch(() => {});
       throw new PQError(
         stale ? 'stale_model_key' : 'replica_error',
@@ -405,13 +415,19 @@ export async function exchange(
   const started = performance.now();
   const cached = cache.get(scope);
   let entry = cached;
+  let keys: Selected | undefined;
   if (
-    options.forceRefresh ||
-    !entry ||
-    entry.policy !== options.policy ||
-    entry.verifiers !== options.verifiers ||
-    !(started - entry.started < ttl)
+    !options.forceRefresh &&
+    entry &&
+    entry.policy === options.policy &&
+    entry.verifiers === options.verifiers &&
+    started - entry.started < ttl
   ) {
+    keys =
+      (!verifyQuote && entry.verified) ||
+      (await select(entry, model, options, tls));
+  }
+  if (!entry || !keys) {
     const challenge = globalThis.crypto.getRandomValues(new Uint8Array(32));
     const query = new URLSearchParams({
       model,
@@ -430,18 +446,18 @@ export async function exchange(
       policy: options.policy,
       verifiers: options.verifiers,
     };
+    keys = await select(entry, model, options, tls);
+    if (!keys) throw new PQError('binding_failed');
   }
 
-  const keys =
-    (!verifyQuote && entry.verified) ||
-    (await select(entry, model, options, tls));
-  if (!verifyQuote) entry.verified = keys;
-  if (ttl > 0 && entry !== cached) {
-    if (cache.size >= 32) cache.delete(cache.keys().next().value ?? '');
+  if (ttl > 0 && cache.get(scope) === cached) {
+    if (!verifyQuote && !entry.verified) entry = { ...entry, verified: keys };
+    if (!cached && cache.size >= 32)
+      cache.delete(cache.keys().next().value ?? '');
     cache.set(scope, entry);
   }
   if (options.preflight) return structuredClone(keys.attestation ?? invalid());
-  const { pin, signing, encryption } = keys;
+  const { pin, signing, encryption, attestation } = keys;
   const address = digest(signing);
   const bundle = hexToBytes(pin);
   const id = globalThis.crypto.getRandomValues(new Uint8Array(16));
@@ -619,7 +635,7 @@ export async function exchange(
     )
       return invalid();
     if (lookup && options.register) {
-      if (!keys.attestation) return invalid();
+      if (!attestation) return invalid();
       const text = JSON.stringify([
         'nearai-e2ee-receipt-v1',
         algorithm,
@@ -640,7 +656,7 @@ export async function exchange(
         publicKey: bytesToHex(signing),
         text,
       };
-      options.register(record, structuredClone(keys.attestation), () =>
+      options.register(record, structuredClone(attestation), () =>
         lookupPQReceipt(
           () => send('/v1/signature/' + lookup + '?signing_algo=' + algorithm),
           record,

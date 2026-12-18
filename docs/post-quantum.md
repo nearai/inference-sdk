@@ -15,6 +15,12 @@ method with the response ID before trusting the result.**
 Start with your usual client settings and chat inputs. These examples assume
 a non-streaming request. The client selects an ephemeral model key automatically.
 
+If the service returns HTTP 409 with `stale_model_key` or HTTP 429 or 503
+with `ephemeral_replica_unavailable`, the SDK retires the selected key.
+Your next call verifies another candidate from the cached report, or fetches
+fresh evidence if the cache has expired or no eligible candidate remains.
+An ordinary rate limit or an unclassified 503 leaves the key in place.
+
 ### JavaScript and TypeScript
 
 Use the [JavaScript setup](../js/README.md) for browser or Node.js. Use the

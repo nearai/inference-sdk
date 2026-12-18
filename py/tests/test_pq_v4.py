@@ -438,3 +438,73 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case):
             assert evidence.models[0].signer.signing_algo == algorithm
 
     assert len(set(challenges)) == len(challenges) == 2
+
+
+@pytest.mark.parametrize(
+    'case', json.loads(CASES.with_name('pq-interop.json').read_text())
+)
+async def test_replica_recovery(case):
+    from nearai_inference_sdk import PQError
+
+    algorithm = case['algorithm']
+    signing = bytes.fromhex(case['signing_key'])
+    alternate = bytes([signing[0] ^ 1]) + signing[1:]
+    failures = [
+        (429, 'rate_limit_exceeded'),
+        (503, ''),
+        (429, 'ephemeral_replica_unavailable'),
+        (503, 'ephemeral_replica_unavailable'),
+        (409, 'stale_model_key'),
+        (503, ''),
+    ]
+    pins = []
+    challenges = []
+
+    async def respond(request):
+        if request.method == 'POST':
+            status, code = failures[len(pins)]
+            pins.append(request.headers['X-Model-Pub-Key'])
+            return httpx.Response(status, json={'error': {'code': code}})
+        challenges.append(request.url.params['nonce'])
+        reports = [
+            {
+                'model_name': 'm',
+                'key_mode': 'ephemeral',
+                'signing_algo': algorithm,
+                'signing_address': sha512(key).hexdigest(),
+                'signing_public_key': key.hex(),
+                'encryption_public_key': case['public_key'],
+                'request_nonce': challenges[-1],
+            }
+            for key in (signing, alternate)
+        ]
+        return httpx.Response(200, json={'model_attestations': reports})
+
+    async def verify(report, challenge):
+        return sha512(
+            f'nearai-ephemeral-xwing-{algorithm}-model-key-v1\0'.encode()
+            + bytes.fromhex(case['public_key'])
+            + bytes.fromhex(report['signing_public_key'])
+            + b'\0\0\0\1m\0'
+            + challenge
+        ).digest()
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(respond), base_url='https://example.test'
+    ) as client:
+        for index, (status, _) in enumerate(failures):
+            with pytest.raises(PQError) as exc:
+                await _exchange(
+                    client,
+                    '/v1/embeddings',
+                    {'model': 'm'},
+                    algorithm=algorithm,
+                    verify_quote_with_challenge=verify,
+                )
+            assert exc.value.status == status
+            assert len(pins) == index + 1
+
+    first, second = pins[0], pins[3]
+    assert first != second
+    assert pins == [first, first, first, second, first, second]
+    assert len(set(challenges)) == 2

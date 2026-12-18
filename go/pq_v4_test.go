@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -301,21 +302,110 @@ func TestPQInterop(t *testing.T) {
 	}
 }
 
-func TestPQFreshAndCachedChallenge(t *testing.T) {
+type pqKeyCase struct {
+	Algorithm  string
+	PublicKey  string `json:"public_key"`
+	SigningKey string `json:"signing_key"`
+}
+
+func pqKeyCases(t *testing.T) []pqKeyCase {
+	t.Helper()
 	raw, err := os.ReadFile("../test-fixtures/pq-interop.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var cases []struct {
-		Algorithm  string
-		PublicKey  string `json:"public_key"`
-		SigningKey string `json:"signing_key"`
-	}
+	var cases []pqKeyCase
 	if err := json.Unmarshal(raw, &cases); err != nil {
 		t.Fatal(err)
 	}
+	return cases
+}
 
-	for _, tc := range cases {
+func TestPQReplicaRecovery(t *testing.T) {
+	failures := []struct {
+		status int
+		code   string
+	}{
+		{429, "rate_limit_exceeded"},
+		{503, ""},
+		{429, "ephemeral_replica_unavailable"},
+		{503, "ephemeral_replica_unavailable"},
+		{409, "stale_model_key"},
+		{503, ""},
+	}
+	for _, tc := range pqKeyCases(t) {
+		t.Run(tc.Algorithm, func(t *testing.T) {
+			enc, _ := hex.DecodeString(tc.PublicKey)
+			signing, _ := hex.DecodeString(tc.SigningKey)
+			alternate := bytes.Clone(signing)
+			alternate[0] ^= 1
+
+			var gets, posts atomic.Int32
+			pins := make(chan string, len(failures))
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					i := int(posts.Add(1)) - 1
+					if i >= len(failures) {
+						t.Error("unexpected replay")
+						w.WriteHeader(400)
+						return
+					}
+					pins <- r.Header.Get("X-Model-Pub-Key")
+					w.WriteHeader(failures[i].status)
+					json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": failures[i].code}})
+					return
+				}
+				gets.Add(1)
+				var reports []map[string]string
+				for _, key := range [][]byte{signing, alternate} {
+					reports = append(reports, map[string]string{
+						"model_name": "m", "key_mode": "ephemeral", "request_nonce": r.URL.Query().Get("nonce"),
+						"signing_algo": tc.Algorithm, "signing_address": pqDigest(key),
+						"signing_public_key": hex.EncodeToString(key), "encryption_public_key": tc.PublicKey,
+					})
+				}
+				json.NewEncoder(w).Encode(map[string]any{"model_attestations": reports})
+			}))
+			defer server.Close()
+
+			verify := func(_ context.Context, report json.RawMessage, nonce []byte) ([]byte, error) {
+				var fields map[string]string
+				if err := json.Unmarshal(report, &fields); err != nil {
+					return nil, err
+				}
+				key, _ := hex.DecodeString(fields["signing_public_key"])
+				h := sha512.New()
+				h.Write([]byte("nearai-ephemeral-xwing-" + tc.Algorithm + "-model-key-v1\x00"))
+				h.Write(enc)
+				h.Write(key)
+				h.Write([]byte{0, 0, 0, 1, 'm', 0})
+				h.Write(nonce)
+				return h.Sum(nil), nil
+			}
+			client := pqClient{
+				BaseURL: server.URL, HTTP: server.Client(), Algorithm: tc.Algorithm,
+				VerifyQuoteWithChallenge: verify,
+			}
+			var got []string
+			for i, failure := range failures {
+				_, err := client.exchange(t.Context(), "/v1/embeddings", json.RawMessage(`{"model":"m"}`), client.HTTP, nil)
+				var pq *PQError
+				if !errors.As(err, &pq) || pq.Status != failure.status || int(posts.Load()) != i+1 {
+					t.Fatalf("call %d: %v, %d POSTs", i, err, posts.Load())
+				}
+				got = append(got, <-pins)
+			}
+
+			first, second := got[0], got[3]
+			if first == second || !slices.Equal(got, []string{first, first, first, second, first, second}) || gets.Load() != 2 {
+				t.Fatalf("unexpected pin sequence after %d reports", gets.Load())
+			}
+		})
+	}
+}
+
+func TestPQFreshAndCachedChallenge(t *testing.T) {
+	for _, tc := range pqKeyCases(t) {
 		t.Run(tc.Algorithm, func(t *testing.T) {
 			enc, err := hex.DecodeString(tc.PublicKey)
 			if err != nil {

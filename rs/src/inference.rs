@@ -498,19 +498,16 @@ impl InferenceClient {
         let (mut response, pending, client, http, evidence) = loop {
             let (gateway, client, selection) = self.model_transport(model, profile, false).await?;
             let evidence = selection.model.clone().ok_or_else(invalid_response)?;
-            match client
-                .start(path, &payload, &gateway.client, selection)
-                .await
-            {
-                Ok((response, pending)) => {
-                    break (response, pending, client, gateway.client, evidence)
-                }
-                Err(error) if retries < self.max_retries && error.retryable() => {
-                    crate::retry::RetryDelay::Backoff.sleep(retries).await;
-                    retries += 1;
-                }
-                Err(error) => return Err(error),
+            let mut attempt = crate::retry::Attempt::default();
+            let result = client
+                .start(path, &payload, &gateway.client, selection, &mut attempt)
+                .await;
+
+            if !attempt.wait_for_retry(retries, self.max_retries).await {
+                let (response, pending) = result?;
+                break (response, pending, client, gateway.client, evidence);
             }
+            retries += 1;
         };
 
         let status = response.status();

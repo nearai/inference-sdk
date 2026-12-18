@@ -157,6 +157,79 @@ for (const v of JSON.parse(
     'utf8',
   ),
 )) {
+  test(`replica recovery ${v.algorithm}`, async () => {
+    const failures = [
+      [429, 'rate_limit_exceeded'],
+      [503, ''],
+      [429, 'ephemeral_replica_unavailable'],
+      [503, 'ephemeral_replica_unavailable'],
+      [409, 'stale_model_key'],
+      [503, ''],
+    ] as const;
+    const pins: string[] = [];
+    const challenges = new Set<string>();
+    const alternate = hexToBytes(v.signing_key);
+    alternate[0] ^= 1;
+    const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        const [status, code] = failures[pins.length];
+        pins.push(new Headers(init.headers).get('X-Model-Pub-Key') ?? '');
+        return Response.json({ error: { code } }, { status });
+      }
+      const url = new URL(input instanceof Request ? input.url : input);
+      const nonce = url.searchParams.get('nonce') ?? '';
+      challenges.add(nonce);
+      return Response.json({
+        model_attestations: [hexToBytes(v.signing_key), alternate].map(
+          (key) => ({
+            model_name: 'm',
+            key_mode: 'ephemeral',
+            signing_algo: v.algorithm,
+            signing_address: bytesToHex(sha512(key)),
+            signing_public_key: bytesToHex(key),
+            encryption_public_key: v.public_key,
+            request_nonce: nonce,
+          }),
+        ),
+      });
+    };
+    const owner = {};
+    for (const [index, [status]] of failures.entries()) {
+      const request = exchange(
+        {
+          algorithm: v.algorithm,
+          baseUrl: 'https://example.test',
+          apiKey: '',
+          fetch,
+          verifyQuote: async (report, nonce) =>
+            sha512
+              .create()
+              .update(
+                new TextEncoder().encode(
+                  `nearai-ephemeral-xwing-${v.algorithm}-model-key-v1\0`,
+                ),
+              )
+              .update(hexToBytes(v.public_key))
+              .update(hexToBytes(String(report.signing_public_key)))
+              .update(Uint8Array.of(0, 0, 0, 1, 109, 0))
+              .update(nonce)
+              .digest(),
+        },
+        '/v1/embeddings',
+        { model: 'm' },
+        owner,
+      );
+      await expect(request).rejects.toMatchObject({ status });
+      expect(pins).toHaveLength(index + 1);
+    }
+
+    const first = pins[0];
+    const second = pins[3];
+    expect(first).not.toBe(second);
+    expect(pins).toEqual([first, first, first, second, first, second]);
+    expect(challenges.size).toBe(2);
+  });
+
   test(`fresh and cached challenge ${v.algorithm}`, async () => {
     let challenge = '';
     let posts = 0;

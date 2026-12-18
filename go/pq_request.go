@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -198,10 +199,15 @@ func (c *pqClient) send(ctx context.Context, path string, body []byte, pin strin
 	if resp.StatusCode/100 != 2 {
 		defer resp.Body.Close()
 		code := "replica_error"
-		if body != nil && resp.StatusCode == 409 {
+		if body != nil && (resp.StatusCode == 409 || resp.StatusCode == 429 || resp.StatusCode == 503) {
 			raw, readErr := pqRead(resp.Body, 64<<10)
-			if readErr == nil && isStaleModelKey(raw) {
-				code = "stale_model_key"
+			if readErr == nil {
+				switch {
+				case resp.StatusCode == 409 && isStaleModelKey(raw):
+					code = staleModelKeyCode
+				case resp.StatusCode != 409 && isEphemeralReplicaUnavailable(raw):
+					code = "ephemeral_replica_unavailable"
+				}
 			}
 		}
 		return nil, &PQError{Code: code, Status: resp.StatusCode}
@@ -239,6 +245,7 @@ type pqExchange struct {
 }
 
 type pqEvidence struct {
+	retired                     [][64]byte
 	verified                    VerifiedAttestation
 	encryption, signing, pin    []byte
 	base, model, algorithm, tls string
@@ -252,31 +259,40 @@ func (c *pqClient) attest(ctx context.Context, x *pqExchange, transport *pqClien
 		ttl = *c.AttestationCacheTTL
 	}
 	cached := c.evidence.Load()
-	entry := cached
-	if entry == nil || entry.base != c.BaseURL || entry.model != x.model || entry.algorithm != c.Algorithm ||
-		entry.tls != string(c.TLSFingerprint) || time.Since(entry.started) >= ttl {
-		started := time.Now()
-		nonce := make([]byte, 32)
-		rand.Read(nonce)
-		query := url.Values{
-			"model":        {x.model},
-			"signing_algo": {c.Algorithm},
-			"key_mode":     {"ephemeral"},
-			"nonce":        {hex.EncodeToString(nonce)},
-		}
-		if c.TLSFingerprint != nil {
-			query.Set("include_tls_fingerprint", "true")
-		}
-
-		body, err := transport.get(ctx, "/v1/attestation/report?"+query.Encode())
-		if err != nil {
-			return nil, nil, err
-		}
-		entry = &pqEvidence{
-			base: c.BaseURL, model: x.model, algorithm: c.Algorithm, tls: string(c.TLSFingerprint),
-			started: started, nonce: nonce, body: body,
+	if cached != nil && cached.base == c.BaseURL && cached.model == x.model && cached.algorithm == c.Algorithm &&
+		cached.tls == string(c.TLSFingerprint) && time.Since(cached.started) < ttl {
+		encryption, signing, err := c.selectCandidate(ctx, x, cached, cached, ttl)
+		if err == nil || len(cached.retired) == 0 || ctx.Err() != nil {
+			return encryption, signing, err
 		}
 	}
+
+	// Start a new challenge when no eligible candidate remains.
+	started := time.Now()
+	nonce := make([]byte, 32)
+	rand.Read(nonce)
+	query := url.Values{
+		"model":        {x.model},
+		"signing_algo": {c.Algorithm},
+		"key_mode":     {"ephemeral"},
+		"nonce":        {hex.EncodeToString(nonce)},
+	}
+	if c.TLSFingerprint != nil {
+		query.Set("include_tls_fingerprint", "true")
+	}
+
+	body, err := transport.get(ctx, "/v1/attestation/report?"+query.Encode())
+	if err != nil {
+		return nil, nil, err
+	}
+	entry := &pqEvidence{
+		base: c.BaseURL, model: x.model, algorithm: c.Algorithm, tls: string(c.TLSFingerprint),
+		started: started, nonce: nonce, body: body,
+	}
+	return c.selectCandidate(ctx, x, entry, cached, ttl)
+}
+
+func (c *pqClient) selectCandidate(ctx context.Context, x *pqExchange, entry, cached *pqEvidence, ttl time.Duration) ([]byte, []byte, error) {
 	x.evidence = entry
 	if !c.customVerifier() && entry.pin != nil {
 		x.pin = entry.pin
@@ -321,12 +337,15 @@ func (c *pqClient) attest(ctx context.Context, x *pqExchange, transport *pqClien
 			last = err
 			continue
 		}
-		if ttl > 0 && entry != cached {
+		if ttl > 0 && (entry != cached || !c.customVerifier()) {
+			next := *entry
 			if !c.customVerifier() {
-				entry.verified = x.verified
-				entry.encryption, entry.signing, entry.pin = encryption, signing, x.pin
+				next.verified = x.verified
+				next.encryption, next.signing, next.pin = encryption, signing, x.pin
 			}
-			c.evidence.CompareAndSwap(cached, entry)
+			if c.evidence.CompareAndSwap(cached, &next) {
+				x.evidence = &next
+			}
 		}
 		return encryption, signing, nil
 	}
@@ -400,6 +419,9 @@ func (c *pqClient) selectKeys(ctx context.Context, x *pqExchange, entry *pqEvide
 	}
 	signing, err := hex.DecodeString(keys.Signing)
 	if err != nil || pqDigest(signing) != keys.Address {
+		return nil, nil, errPQ
+	}
+	if len(entry.retired) > 0 && slices.Contains(entry.retired, sha512.Sum512(bytes.Join([][]byte{encryption, signing}, nil))) {
 		return nil, nil, errPQ
 	}
 	data, err := c.authenticate(ctx, report, x, entry.nonce)
@@ -668,8 +690,13 @@ func (c *pqClient) exchange(ctx context.Context, path string, raw json.RawMessag
 	resp, err := c.send(ctx, path, body, hex.EncodeToString(x.pin))
 	if err != nil {
 		var pq *PQError
-		if errors.As(err, &pq) && pq.Code == "stale_model_key" {
-			owner.evidence.CompareAndSwap(x.evidence, nil)
+		if errors.As(err, &pq) && (pq.Code == staleModelKeyCode || pq.Code == "ephemeral_replica_unavailable") {
+			next := *x.evidence
+			next.pin, next.encryption, next.signing = nil, nil, nil
+			next.verified = VerifiedAttestation{}
+			key := sha512.Sum512(bytes.Join([][]byte{encryption, signing}, nil))
+			next.retired = append(slices.Clone(next.retired), key)
+			owner.evidence.CompareAndSwap(x.evidence, &next)
 		}
 		return nil, err
 	}

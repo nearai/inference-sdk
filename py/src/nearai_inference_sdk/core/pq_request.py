@@ -8,7 +8,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import IntEnum
 from hashlib import sha3_256, sha512
 from typing import Any, Literal
@@ -55,6 +55,7 @@ class _Evidence:
     verified: tuple[bytes, bytes, str, VerifiedModelAttestation | None] | None = None
     policy: Any = None
     verifiers: Any = None
+    retired: frozenset[tuple[bytes, bytes]] = frozenset()
 
 
 _cache: WeakKeyDictionary[httpx.AsyncClient, dict[tuple, _Evidence]] = (
@@ -149,6 +150,8 @@ async def _select(entry, verify_quote, policy, verifiers):
         try:
             encryption = _decode(report.get('encryption_public_key'))
             signing = _decode(report.get('signing_public_key'))
+            if (encryption, signing) in entry.retired:
+                continue
             if report.get('signing_address') != sha512(signing).hexdigest():
                 continue
             if verify_quote is not None:
@@ -170,6 +173,8 @@ async def _select(entry, verify_quote, policy, verifiers):
             return encryption, signing, pin, verified
         except Exception as error:  # noqa: BLE001 - try the next independent quote
             failure = error
+    if entry.retired:
+        return None
     raise PQError(
         'binding_failed', str(failure) if isinstance(failure, ValueError) else ''
     ) from failure
@@ -367,14 +372,18 @@ async def _exchange(
     cache_key = (*scope, verifier is not None)
     cached = cache.get(cache_key)
     entry = cached
+    selected = None
     if (
-        force_refresh
-        or entry is None
-        or entry.scope != scope
-        or entry.policy is not policy
-        or entry.verifiers is not verifiers
-        or not started - entry.started < attestation_cache_ttl
+        not force_refresh
+        and entry is not None
+        and entry.scope == scope
+        and entry.policy is policy
+        and entry.verifiers is verifiers
+        and started - entry.started < attestation_cache_ttl
     ):
+        selected = entry.verified or await _select(entry, verifier, policy, verifiers)
+
+    if selected is None:
         nonce = os.urandom(32)
         params = {
             'model': model,
@@ -392,27 +401,19 @@ async def _exchange(
         ) as response:
             response.raise_for_status()
             body = await _read_metadata(response)
-        entry = _Evidence(scope, started, nonce, body)
-
-    if entry.verified is None or verifier is not None:
-        encryption, signing, pin, verified = await _select(
-            entry, verifier, policy, verifiers
+        entry = _Evidence(
+            scope, started, nonce, body, policy=policy, verifiers=verifiers
         )
-        if attestation_cache_ttl > 0 and entry is not cached:
-            if len(cache) >= 32:
-                cache.pop(next(iter(cache)))
-            entry = _Evidence(
-                scope,
-                started,
-                entry.nonce,
-                entry.body,
-                None if verifier is not None else (encryption, signing, pin, verified),
-                policy,
-                verifiers,
-            )
-            cache[cache_key] = entry
-    else:
-        encryption, signing, pin, verified = entry.verified
+        selected = await _select(entry, verifier, policy, verifiers)
+
+    if attestation_cache_ttl > 0 and cache.get(cache_key) is cached:
+        if cached is None and len(cache) >= 32:
+            cache.pop(next(iter(cache)))
+        if verifier is None and entry.verified is None:
+            entry = replace(entry, verified=selected)
+        cache[cache_key] = entry
+
+    encryption, signing, pin, verified = selected
     if preflight:
         return deepcopy(verified)
     address = sha512(signing).hexdigest()
@@ -499,17 +500,26 @@ async def _exchange(
     result = await client.send(request, stream=True, follow_redirects=False)
     try:
         if not result.is_success:
-            stale = False
-            if result.status_code == 409:
+            code = None
+            if result.status_code in (409, 429, 503):
                 try:
                     error = _strict_json_loads(
                         (await _read_metadata(result, 64 << 10)).decode()
                     )
-                    stale = error.get('error', error).get('code') == 'stale_model_key'
+                    code = error.get('error', {}).get('code')
                 except (ValueError, AttributeError):
                     pass
-            if stale and cache.get(cache_key) is entry:
-                cache.pop(cache_key, None)
+            stale = result.status_code == 409 and code == 'stale_model_key'
+            unavailable = (
+                result.status_code in (429, 503)
+                and code == 'ephemeral_replica_unavailable'
+            )
+            if (stale or unavailable) and cache.get(cache_key) is entry:
+                cache[cache_key] = replace(
+                    entry,
+                    verified=None,
+                    retired=entry.retired | {(encryption, signing)},
+                )
             raise PQError(
                 'stale_model_key' if stale else 'replica_error',
                 status=result.status_code,
