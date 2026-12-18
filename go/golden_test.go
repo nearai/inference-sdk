@@ -31,9 +31,20 @@ func requireGoldenReason(t *testing.T, err error, reason string) {
 	}
 }
 
-func TestGoldenInvalidSignature(t *testing.T) {
-	_, err := NewGoldenCatalog([]byte("{}"), []byte("{}"), nil)
+func TestGoldenSchemaVersion(t *testing.T) {
+	newer := []byte(`{"schema_version":2,"published_at":{}}`)
+	_, err := NewGoldenCatalog(newer, []byte("{}"), nil)
 	requireGoldenReason(t, err, "signature")
+	_, err = goldenCatalogFromVerified(newer, nil, goldenSigner)
+	requireGoldenReason(t, err, "unsupported_schema_version")
+	details := err.(*Error).Details
+	if details["actual"] != 2 || !reflect.DeepEqual(details["supported"], []int{1}) {
+		t.Fatalf("unexpected schema details: %v", details)
+	}
+	for _, doc := range []string{`{}`, `{"schema_version":"2"}`, `{"schema_version":0}`, `{"schema_version":1}`} {
+		_, err = goldenCatalogFromVerified([]byte(doc), nil, goldenSigner)
+		requireGoldenReason(t, err, "snapshot")
+	}
 }
 
 func TestGoldenCertificateIdentity(t *testing.T) {

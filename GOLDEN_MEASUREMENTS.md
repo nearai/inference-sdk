@@ -181,7 +181,9 @@ downloads missing Compose files. Supply a new catalog to pick up revocations.
 To trust another GitHub Actions workflow, set `identity` to its exact certificate
 URI from a trusted source. Both the signing certificate and the signed JSON
 must match it. The OIDC issuer remains `https://token.actions.githubusercontent.com`.
-The SDK requires a v1 catalog with `environment: "prod"`.
+The SDK requires a v1 catalog with `environment: "prod"` and a direct Sigstore message signature.
+If the signed catalog uses another schema, verification stops with
+`unsupported_schema_version` and reports the received and supported versions.
 
 | SDK | Online verifier option | Fixed catalog |
 | --- | --- | --- |

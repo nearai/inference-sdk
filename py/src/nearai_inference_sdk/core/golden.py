@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from copy import deepcopy
 from datetime import UTC, datetime
 from time import monotonic
+from typing import Final
 from urllib.parse import urlsplit
 
 import httpx
@@ -25,6 +26,7 @@ from ..types.verification import VerifiedGatewayAttestation, VerifiedModelAttest
 from ..utils.common import maybe_await
 from ..utils.errors import VerificationError, verification_failure
 
+_SCHEMA_VERSION: Final = 1
 _DEFAULT_CATALOG_TTL_MS = 60 * 60 * 1000
 _SIGNER = 'https://github.com/nearai/golden-measurements/.github/workflows/publish.yml@refs/heads/main'
 _ISSUER = 'https://token.actions.githubusercontent.com'
@@ -45,15 +47,26 @@ def _error(reason: str):
     return verification_failure('policy.golden_measurements', {'reason': reason})
 
 
-def _active(entry, now):
-    return (
-        entry is not None
-        and datetime.fromisoformat(entry['valid_from']) <= now
-        and (
-            'revoked_at' not in entry
-            or now < datetime.fromisoformat(entry['revoked_at'])
-        )
-    )
+class _Decision:
+    """Track the earliest revocation across reports and downloaded files."""
+
+    def __init__(self, now: datetime):
+        self.now = now
+        self.first: tuple[datetime, str] | None = None
+
+    def check(self, entry, reason):
+        if entry is None or datetime.fromisoformat(entry['valid_from']) > self.now:
+            raise _error(reason)
+        if 'revoked_at' in entry:
+            at = datetime.fromisoformat(entry['revoked_at'])
+            if self.now >= at:
+                raise _error(reason)
+            if self.first is None or at < self.first[0]:
+                self.first = at, reason
+
+    def finish(self):
+        if self.first and datetime.now(UTC) >= self.first[0]:
+            raise _error(self.first[1])
 
 
 class GoldenCatalog:
@@ -96,10 +109,20 @@ type GoldenMeasurementsVerifier = Callable[
 def _parse(document, certificate_identity=_SIGNER):
     try:
         data = json.loads(document)
+        version = data['schema_version']
+        if type(version) is not int or version < 1:
+            raise _error('snapshot')
+        if version != _SCHEMA_VERSION:
+            raise verification_failure(
+                'policy.golden_measurements',
+                {
+                    'reason': 'unsupported_schema_version',
+                    'actual': version,
+                    'supported': [_SCHEMA_VERSION],
+                },
+            )
         if (
-            type(data['schema_version']) is not int
-            or data['schema_version'] != 1
-            or data['environment'] != 'prod'
+            data['environment'] != 'prod'
             or data['signing']['certificate_identity'] != certificate_identity
             or data['signing']['oidc_issuer'] != _ISSUER
         ):
@@ -116,7 +139,7 @@ def _parse(document, certificate_identity=_SIGNER):
         raise _error('snapshot') from exc
 
 
-def _check(data, kind, boot_measurements, deployment, vm_config, now):
+def _check(data, kind, boot_measurements, deployment, vm_config, decision):
     runtime = deployment.runtime_measurements
     keys = data['keys']
     if (
@@ -164,7 +187,8 @@ def _check(data, kind, boot_measurements, deployment, vm_config, now):
     else:
         raise _error('shape')
     os = data['os_images'].get(os_hash) if isinstance(os_hash, str) else None
-    if not _active(os, now) or os['kind'] != kind:
+    decision.check(os, 'os_image')
+    if os['kind'] != kind:
         raise _error('os_image')
 
     def matches(shape):
@@ -174,7 +198,7 @@ def _check(data, kind, boot_measurements, deployment, vm_config, now):
             and {'vcpus', 'memory_bytes', 'qemu', 'gpus'} <= cfg.keys()
             and (
                 'valid_from' not in shape
-                or datetime.fromisoformat(shape['valid_from']) <= now
+                or datetime.fromisoformat(shape['valid_from']) <= decision.now
             )
             and {
                 k: shape[k]
@@ -197,7 +221,7 @@ def _check(data, kind, boot_measurements, deployment, vm_config, now):
         raise _error('image') from exc
     if not isinstance(text, str):
         raise _error('image')
-    _check_images(_compose_images(text), data, now)
+    _check_images(_compose_images(text), data, decision)
 
 
 def _compose_images(text, *, managed=False):
@@ -246,10 +270,9 @@ def _image_refs(text, *, managed=False):
     return images
 
 
-def _check_images(images, data, now):
+def _check_images(images, data, decision):
     for name, digest in images:
-        if not _active(data['images'].get(name, {}).get(digest), now):
-            raise _error('image')
+        decision.check(data['images'].get(name, {}).get(digest), 'image')
 
 
 _RELEASE = 'https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json'
@@ -318,11 +341,11 @@ def _action_time(entry):
     return datetime.fromisoformat(timestamp), digits.ljust(9, '0')[6:]
 
 
-def _deployment_files(actions, data, now):
+def _deployment_files(actions, data, decision):
     current = {}
     for a in sorted(actions, key=_action_time):
         if a['action'] == 'compose_manager_started':
-            _check_images(_image_refs(a['image']), data, now)
+            _check_images(_image_refs(a['image']), data, decision)
         if a['action'] in ('compose_up', 'compose_down'):
             current[a['file']] = a
     result = {}
@@ -331,7 +354,8 @@ def _deployment_files(actions, data, now):
             continue
         digest = action['file_sha256']
         entry = data['compose_files'].get(digest)
-        if not _active(entry, now) or entry['path'] != path:
+        decision.check(entry, 'compose_file')
+        if entry['path'] != path:
             raise _error('compose_file')
         result[digest] = entry
     if not result:
@@ -500,12 +524,19 @@ class _DefaultGoldenMeasurementsVerifier:
         self, gateway, models, catalog: GoldenCatalog
     ) -> GoldenMeasurementsResult:
         data = catalog._snapshot
-        downloaded = {}
-        reports = []
+        decision = _Decision(datetime.now(UTC))
+        checked = set()
 
         async def check(report, kind) -> GoldenMeasurementsReport:
             try:
-                reports.append((kind, report))
+                _check(
+                    data,
+                    kind,
+                    report.boot_measurements,
+                    report.deployment,
+                    report.report.vm_config,
+                    decision,
+                )
                 runtime = report.deployment.runtime_measurements
                 result: GoldenMeasurementsReport = {
                     'boot': 'verified',
@@ -532,10 +563,12 @@ class _DefaultGoldenMeasurementsVerifier:
                     or instance.lower() != (other or '').lower()
                 ):
                     raise _error('instance_binding')
-                files = _deployment_files(manager.actions, data, datetime.now(UTC))
+                files = _deployment_files(manager.actions, data, decision)
                 for digest, entry in files.items():
-                    if digest not in downloaded:
-                        downloaded[digest] = await self._load_compose(digest, entry)
+                    if digest not in checked:
+                        images = await self._load_compose(digest, entry)
+                        _check_images(images, data, decision)
+                        checked.add(digest)
                 result['compose_manager'] = 'verified'
                 result['compose_files'] = sorted(files)
                 return result
@@ -544,26 +577,9 @@ class _DefaultGoldenMeasurementsVerifier:
 
         gateway_report = await check(gateway, 'cloud_api')
         model_reports = [await check(model, 'inference') for model in models]
-        now = datetime.now(UTC)
-        for kind, report in reports:
-            try:
-                _check(
-                    data,
-                    kind,
-                    report.boot_measurements,
-                    report.deployment,
-                    report.report.vm_config,
-                    now,
-                )
-            except (ValueError, TypeError, KeyError, AttributeError) as exc:
-                raise _error('invalid_evidence') from exc
-            manager = report.deployment.compose_manager
-            if manager is not None:
-                _deployment_files(manager.actions, data, now)
-        for images in downloaded.values():
-            _check_images(images, data, now)
+        decision.finish()
         return {
-            'schema_version': 1,
+            'schema_version': _SCHEMA_VERSION,
             'digest': catalog.digest,
             'published_at': data['published_at'],
             'gateway': gateway_report,

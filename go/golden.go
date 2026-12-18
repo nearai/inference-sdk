@@ -29,6 +29,7 @@ import (
 //go:embed golden-trusted-root.json
 var trustedGoldenRoot []byte
 
+const goldenSchemaVersion = 1
 const goldenSigner = "https://github.com/nearai/golden-measurements/.github/workflows/publish.yml@refs/heads/main"
 const goldenIssuer = "https://token.actions.githubusercontent.com"
 
@@ -75,7 +76,6 @@ type goldenFile struct {
 type goldenSnapshot struct {
 	Published   time.Time             `json:"published_at"`
 	Files       map[string]goldenFile `json:"compose_files"`
-	Version     int                   `json:"schema_version"`
 	Environment string
 	Signing     struct {
 		Signer string `json:"certificate_identity"`
@@ -109,7 +109,7 @@ func NewGoldenCatalog(document, signature []byte, composeFiles [][]byte) (*Golde
 // NewGoldenCatalogWithIdentity requires the given certificate identity in both the signature and the catalog.
 func NewGoldenCatalogWithIdentity(document, signature []byte, composeFiles [][]byte, certificateIdentity string) (*GoldenCatalog, error) {
 	var b bundle.Bundle
-	if json.Unmarshal(signature, &b) != nil {
+	if json.Unmarshal(signature, &b) != nil || b.GetMessageSignature() == nil {
 		return nil, goldenError("signature")
 	}
 	trusted, err := root.NewTrustedRootFromJSON(trustedGoldenRoot)
@@ -131,8 +131,19 @@ func NewGoldenCatalogWithIdentity(document, signature []byte, composeFiles [][]b
 }
 
 func goldenCatalogFromVerified(document []byte, composeFiles [][]byte, certificateIdentity string) (*GoldenCatalog, error) {
+	var header struct {
+		Version int `json:"schema_version"`
+	}
+	if json.Unmarshal(document, &header) != nil || header.Version < 1 {
+		return nil, goldenError("snapshot")
+	}
+	if header.Version != goldenSchemaVersion {
+		return nil, &Error{Code: "policy.golden_measurements", Details: map[string]any{
+			"reason": "unsupported_schema_version", "actual": header.Version, "supported": []int{goldenSchemaVersion},
+		}}
+	}
 	var s goldenSnapshot
-	if json.Unmarshal(document, &s) != nil || s.Published.IsZero() || s.Version != 1 || s.Environment != "prod" || s.Signing.Signer != certificateIdentity || s.Signing.Issuer != goldenIssuer || s.Files == nil || s.OS == nil || s.Images == nil || s.Keys.AppIDs == nil {
+	if json.Unmarshal(document, &s) != nil || s.Published.IsZero() || s.Environment != "prod" || s.Signing.Signer != certificateIdentity || s.Signing.Issuer != goldenIssuer || s.Files == nil || s.OS == nil || s.Images == nil || s.Keys.AppIDs == nil {
 		return nil, goldenError("snapshot")
 	}
 	return newGoldenCatalog(s, document, composeFiles), nil
@@ -725,7 +736,7 @@ func (g *goldenVerifier) verify(ctx, shared context.Context, gateway VerifiedAtt
 }
 
 func (g *goldenVerifier) match(ctx, client context.Context, catalog *GoldenCatalog, gateway VerifiedAttestation, models []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
-	out := &GoldenMeasurementsResult{SchemaVersion: 1, Digest: catalog.digest, PublishedAt: catalog.snapshot.Published}
+	out := &GoldenMeasurementsResult{SchemaVersion: goldenSchemaVersion, Digest: catalog.digest, PublishedAt: catalog.snapshot.Published}
 	var err error
 	decision := &goldenDecision{now: time.Now()}
 	out.Gateway, err = g.report(ctx, client, decision, catalog, gateway, "cloud_api")
