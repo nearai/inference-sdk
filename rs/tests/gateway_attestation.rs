@@ -2,9 +2,9 @@ mod support;
 
 use async_trait::async_trait;
 use nearai_inference_sdk::{
-    verify_gateway_attestation, AttestationPolicy, AttestationVerifiers, CpuVerifiers,
-    DeploymentProvenanceStatus, DeploymentVerifier, GatewayClientBinding, GatewayTlsBinding,
-    MeasuredDeployment, TcbStatus, VerificationError,
+    verify_gateway_attestation, AttestationEventLog, AttestationPolicy, AttestationVerifiers,
+    CpuVerifiers, DeploymentProvenanceStatus, DeploymentVerifier, GatewayClientBinding,
+    GatewayTlsBinding, MeasuredDeployment, TcbStatus, VerificationError,
 };
 use support::{
     gateway_attestation, gateway_attestation_without_tls_binding, gateway_tls_quote, model_quote,
@@ -41,6 +41,55 @@ impl DeploymentVerifier for RejectingDeploymentVerifier {
 }
 
 #[tokio::test]
+async fn gateway_boot_measurements() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        name: String,
+        duplicate: bool,
+        rtmr3: String,
+        events: Vec<serde_json::Value>,
+    }
+    let cases: Vec<Case> =
+        serde_json::from_str(include_str!("../../test-fixtures/boot-events.json")).unwrap();
+    for case in cases {
+        let mut attestation = gateway_attestation();
+        attestation.evidence.event_log = AttestationEventLog::Entries(case.events);
+        let mut quote = gateway_tls_quote(TcbStatus::UpToDate);
+        quote.rt_mr3 = hex::decode(case.rtmr3).unwrap();
+        let result = verify_gateway_attestation(
+            &attestation,
+            &client_binding(Some(TLS_FINGERPRINT.to_owned())),
+            None,
+            AttestationVerifiers {
+                cpu: CpuVerifiers {
+                    intel: Some(&FixtureIntelCpuVerifier(quote)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .await;
+        if case.duplicate {
+            assert!(
+                matches!(
+                    result,
+                    Err(VerificationError::EventLogInvalid {
+                        reason: "duplicate_boot_measurement",
+                        ..
+                    })
+                ),
+                "{}",
+                case.name
+            );
+        } else {
+            let measured = result.unwrap().evidence.deployment.runtime_measurements;
+            assert_eq!(measured.app_id, Some("11".repeat(20)));
+            assert_eq!(measured.mr_kms, Some("22".repeat(32)));
+        }
+    }
+}
+
+#[tokio::test]
 async fn binds_the_observed_tls_peer_when_gateway_attestation_reports_an_spki_fingerprint() {
     let tdx_quote = FixtureIntelCpuVerifier(gateway_tls_quote(TcbStatus::UpToDate));
     let attestation = gateway_attestation();
@@ -60,6 +109,10 @@ async fn binds_the_observed_tls_peer_when_gateway_attestation_reports_an_spki_fi
     .await
     .unwrap();
 
+    assert_eq!(
+        verified.evidence.boot_measurements,
+        Some(tdx_quote.0.boot_measurements)
+    );
     assert_eq!(
         verified.tls_binding,
         GatewayTlsBinding::Attested {

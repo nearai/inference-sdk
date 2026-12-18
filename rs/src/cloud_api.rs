@@ -802,6 +802,10 @@ fn map_evidence(
     )?;
     Ok((
         AttestationEvidence {
+            vm_config: value
+                .info
+                .vm_config
+                .and_then(|v| v.as_str().map(str::to_owned)),
             nonce: value.request_nonce,
             signer: SigningIdentity {
                 signing_algo: value.signing_algo,
@@ -931,6 +935,7 @@ struct WireAttestation {
 
 #[derive(Deserialize)]
 pub(crate) struct WireInfo {
+    vm_config: Option<serde_json::Value>,
     pub(crate) tcb_info: WireTcbInfo,
 }
 

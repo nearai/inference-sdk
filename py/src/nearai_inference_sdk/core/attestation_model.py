@@ -9,7 +9,7 @@ from typing import Literal
 from cryptography.hazmat.primitives.asymmetric import ec
 from eth_utils.crypto import keccak
 
-from ..types.attestation_common import SigningAlgo
+from ..types.attestation_common import ClassicalSigningAlgo
 from ..types.attestation_model import ModelAttestation
 from ..types.collateral import ModelCollateral
 from ..types.verification import (
@@ -118,6 +118,7 @@ async def _verify_model_evidence(
     )
     return VerifiedModelAttestation(
         report=attestation,
+        boot_measurements=evidence.boot_measurements,
         signer=evidence.signer,
         tcb_status=evidence.tcb_status,
         advisory_ids=evidence.advisory_ids,
@@ -154,7 +155,7 @@ async def verify_model_cpu_attestation(
         'attestation.signer.signing_address',
     )
     cpu = verifiers._cpu_verifiers()
-    data, status, advisories, measurements = await verify_model_hardware(
+    data, status, advisories, measurements, boot = await verify_model_hardware(
         attestation, policy, cpu
     )
     verify_report_data_claim(attestation.reported_quote_data, data)
@@ -252,6 +253,7 @@ async def verify_model_cpu_attestation(
     return _ModelEvidence(
         model_key_id=pin,
         signer=signer,
+        boot_measurements=boot,
         tcb_status=status,
         advisory_ids=advisories,
         deployment=deployment,
@@ -264,7 +266,7 @@ def verify_ephemeral_model_report_data(
     nonce: str,
     public_key: str,
     model: str,
-    signing_algo: SigningAlgo = 'ed25519',
+    signing_algo: ClassicalSigningAlgo = 'ed25519',
     tls_fingerprint: str | None = None,
 ) -> None:
     _verify_quote_report_data_length_and_nonce(report_data, nonce)

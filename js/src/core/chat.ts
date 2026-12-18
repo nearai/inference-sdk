@@ -6,7 +6,10 @@ import { ethers } from 'ethers';
 import nacl from 'tweetnacl';
 import * as v from 'valibot';
 import { CompletionRequestModelSchema } from '../schemas';
-import type { SigningAlgo, SigningIdentity } from '../types/attestation-common';
+import type {
+  ClassicalSigningAlgo,
+  SigningIdentity,
+} from '../types/attestation-common';
 import type { CompletionSignature } from '../types/chat';
 import type {
   VerifyGatewayResponseParams,
@@ -350,7 +353,7 @@ function invalidSignatureLength({
 }
 
 function invalidSignature(
-  signingAlgo: SigningAlgo,
+  signingAlgo: ClassicalSigningAlgo,
   cause: unknown,
 ): VerificationError {
   return new VerificationError(

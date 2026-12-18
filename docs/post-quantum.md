@@ -2,7 +2,8 @@
 
 **Unreleased.** Set the Gateway `InferenceClient` signing algorithm to
 `ml-dsa-65` or `ml-dsa-87`. Both profiles use the usual request and
-response verification methods. Neither supports OHTTP.
+response verification methods. The client rejects ML-DSA with System One
+or OHTTP before inference.
 
 | Client setting | What the SDK verifies |
 | --- | --- |
@@ -32,6 +33,13 @@ prompt. Both profiles support Intel TDX and AMD SEV-SNP model attestation.
 The SDK checks that the hardware report binds the X-Wing and ML-DSA public
 keys to the model and a fresh challenge. Gateway attestation uses Intel TDX.
 Use a deployment policy to restrict which workloads you trust.
+When configured, Golden Measurements checks the Gateway and the selected
+model before inference, including when the model evidence is cached.
+
+The attestation cache lifetime applies to model evidence. For each encrypted
+request attempt the SDK verifies the Gateway again to bind the connection
+to its current attestation. Explicit verification also refreshes Gateway evidence.
+
 The model signs the encrypted exchange. **Call the usual response verification
 method with the response ID before trusting the result.**
 
@@ -49,7 +57,8 @@ If the service returns HTTP 409 with `stale_model_key` or HTTP 429 or 503
 with `ephemeral_replica_unavailable`, the SDK retires the selected key.
 Your next call verifies another candidate from the cached report, or fetches
 fresh evidence if the cache has expired or no eligible candidate remains.
-An ordinary rate limit or an unclassified 503 leaves the key in place.
+Ordinary rate limits and unclassified 503 responses keep the key in place
+and follow the configured retry policy.
 
 ### JavaScript and TypeScript
 

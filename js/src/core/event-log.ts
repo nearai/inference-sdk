@@ -51,6 +51,10 @@ export async function verifyAndReplayRtmr3(
   let count = 0;
   let osImageHash: string | undefined;
   let composeHash: string | undefined;
+  let appId: string | undefined;
+  let mrKms: string | undefined;
+  let instanceId: string | undefined;
+  let boot = true;
 
   for (const entry of events) {
     if (entry.imr !== 3) {
@@ -65,8 +69,28 @@ export async function verifyAndReplayRtmr3(
     // other event type contributes to RTMR3 replay, but its JSON metadata is
     // not authenticated and must not be exposed as a measured value.
     if (entry.event_type === DSTACK_RUNTIME_EVENT_TYPE) {
-      if (entry.event === 'os-image-hash') {
+      if (entry.event === 'system-ready') boot = false;
+      if (!boot) continue;
+      if (
+        (entry.event === 'app-id' && appId !== undefined) ||
+        (entry.event === 'mr-kms' && mrKms !== undefined)
+      ) {
+        throw new VerificationError({
+          code: 'measurement.event_log_invalid',
+          details: {
+            path: `${entry.path}.event`,
+            reason: 'duplicate_boot_measurement',
+          },
+        });
+      }
+      if (entry.event === 'instance-id') {
+        instanceId = instanceId === undefined ? entry.event_payload : '';
+      } else if (entry.event === 'os-image-hash') {
         osImageHash = entry.event_payload;
+      } else if (entry.event === 'app-id') {
+        appId = entry.event_payload;
+      } else if (entry.event === 'mr-kms') {
+        mrKms = entry.event_payload;
       } else if (entry.event === 'compose-hash') {
         composeHash = entry.event_payload;
       }
@@ -86,7 +110,7 @@ export async function verifyAndReplayRtmr3(
     });
   }
 
-  return { osImageHash, composeHash };
+  return { osImageHash, composeHash, appId, mrKms, instanceId };
 }
 
 function parseEventLog(eventLog: AttestationEventLog): EventLogEntry[] {

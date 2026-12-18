@@ -13,6 +13,18 @@ The JavaScript example also verifies `deepseek-ai/DeepSeek-V4.1-Flash-1214`
 with the default AMD verifier. Set `NEARAI_MODEL` to run a single model.
 No API key is needed.
 
+The Golden Measurements and Gateway bare Chat examples use `deepseek-ai/DeepSeek-V4.1-Flash-1017`.
+The Golden Measurements example calls `InferenceClient.verify` to check the Gateway
+and model against the latest signed catalog without an API key. To send one Chat
+request with the same client, set `NEARAI_API_KEY` and append `--chat` to the
+command below (`-- --chat` for Cargo). The client checks Golden Measurements
+before sending the prompt even if you omit the explicit `verify` call. A mismatch
+stops the request.
+
+For offline verification, pass the original catalog JSON bytes to the
+[offline constructor](../GOLDEN_MEASUREMENTS.md#choose-a-catalog-source).
+Reserializing the JSON can change the signed bytes.
+
 For Gateway inference examples, use your NEAR AI Cloud API key. For Direct examples,
 use an API key accepted by the model endpoint.
 
@@ -37,6 +49,7 @@ underscores in place of hyphens.
 | Capability | JavaScript | Python | Rust | Go |
 | --- | --- | --- | --- | --- |
 | Fetch and verify model attestations | `node gateway/verify-model-attestation.ts` | `uv run python -m gateway.verify_model_attestation` | `cargo run --bin gateway-verify-model-attestation` | `go run ./gateway/verify-model-attestation` |
+| [Golden Measurements](../GOLDEN_MEASUREMENTS.md) with InferenceClient | `node gateway/verify-golden-measurements.ts` | `uv run python -m gateway.verify_golden_measurements` | `cargo run --bin gateway-verify-golden-measurements` | `go run ./gateway/verify-golden-measurements` |
 | Gateway Chat, native client | `node gateway/chat-completions.ts` | `uv run python -m gateway.chat_completions` | `cargo run --bin gateway-chat-completions` | `go run ./gateway/chat-completions` |
 | Gateway Chat, standalone verification | `node gateway/chat-completions-bare.ts` | `uv run python -m gateway.chat_completions_bare` | `cargo run --bin gateway-chat-completions-bare` | `go run ./gateway/chat-completions-bare` |
 | Gateway Chat, official OpenAI SDK | `node gateway/chat-completions-with-openai-sdk.ts` | `uv run python -m gateway.chat_completions_with_openai_sdk` | — | `go run ./gateway/chat-completions-with-openai-sdk` |
@@ -49,6 +62,10 @@ underscores in place of hyphens.
 | Direct Chat, native client | `node direct/chat-completions.ts` | `uv run python -m direct.chat_completions` | `cargo run --bin direct-chat-completions` | `go run ./direct/chat-completions` |
 | Direct Chat, standalone verification | `node direct/chat-completions-bare.ts` | `uv run python -m direct.chat_completions_bare` | `cargo run --bin direct-chat-completions-bare` | `go run ./direct/chat-completions-bare` |
 | Direct Chat, official OpenAI SDK | `node direct/chat-completions-with-openai-sdk.ts` | `uv run python -m direct.chat_completions_with_openai_sdk` | — | `go run ./direct/chat-completions-with-openai-sdk` |
+
+The Gateway Chat `-bare` examples check the verified Gateway and model reports
+against the [signed Golden Measurements catalog](../GOLDEN_MEASUREMENTS.md)
+before selecting an encryption key. A failed check stops the example before it sends a prompt.
 
 For System One, set `NEARAI_MODEL` to your System One model ID.
 

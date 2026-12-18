@@ -3,7 +3,10 @@ import * as typesafe from '@typesafe-ai/sdk';
 import * as openai from 'openai';
 import * as v from 'valibot';
 import { CompletionResponseIdSchema } from '../schemas';
-import type { SigningAlgo, SigningIdentity } from '../types/attestation-common';
+import type {
+  ClassicalSigningAlgo,
+  SigningIdentity,
+} from '../types/attestation-common';
 import type { CompletionSignature } from '../types/chat';
 import type {
   FetchCompletionSignatureParams,
@@ -77,6 +80,10 @@ import {
   removeTransformedBodyHeaders,
 } from './e2ee-request';
 import { createSystemOne } from './legacy-systemone';
+import {
+  type GoldenMeasurementsVerifier,
+  runGoldenPreflight,
+} from './golden-measurements';
 import { verifyOhttpKeyConfig } from './ohttp-attestation';
 import { createOhttpFetch } from './ohttp-fetch';
 import { exchange, type PQRequestOptions } from './pq-e2ee-v4';
@@ -127,6 +134,7 @@ export type InferenceSessionTransport = {
 
 export type InferenceTransportOptions = InferenceClientCommonOptions &
   InferenceEncryptionOptions & {
+    goldenMeasurements?: GoldenMeasurementsVerifier;
     readonly baseUrl?: string;
     readonly apiKey?: string;
     readonly headers?: HeadersInit;
@@ -244,12 +252,13 @@ export abstract class VerifiedInferenceClientBase<
   readonly chat: InferenceChat;
   protected readonly openai: openai.OpenAI;
   protected readonly supportsGatewayEndpoints: boolean = false;
-  protected readonly signingAlgo: SigningAlgo;
+  protected readonly signingAlgo: ClassicalSigningAlgo;
   protected gatewayAlgorithm?: 'ml-dsa-65' | 'ml-dsa-87';
   protected get receiptAlgorithm() {
     return this.gatewayAlgorithm ?? this.signingAlgo;
   }
   protected readonly ohttpEnabled: boolean;
+  protected readonly golden?: GoldenMeasurementsVerifier;
   private readonly options: InferenceTransportOptions;
   protected readonly requestConfiguration: CloudApiRequestConfiguration;
   // PQ evidence is scoped to verifier identity. Keep each policy wrapper stable.
@@ -311,6 +320,7 @@ export abstract class VerifiedInferenceClientBase<
       });
     }
     this.ohttpEnabled = options.ohttp ?? false;
+    this.golden = options.goldenMeasurements;
     this.options = options;
     this.requestConfiguration = createCloudApiRequestConfiguration(options);
     this.responseCacheTimeToLiveMs =
@@ -358,6 +368,13 @@ export abstract class VerifiedInferenceClientBase<
     model: string,
     { forceRefresh = false }: VerifyOptions = {},
   ): Promise<AttestationResult> {
+    if (this.golden) {
+      const { session, summary } = await this.preflight(model, forceRefresh);
+      return {
+        ...structuredClone(session.attestationResult),
+        goldenMeasurements: summary,
+      };
+    }
     const session = await this.startVerification(model, forceRefresh);
     return session.attestationResult;
   }
@@ -503,7 +520,8 @@ export abstract class VerifiedInferenceClientBase<
     record.verification = record.captured().then(
       (result) => {
         record.captured = undefined;
-        return result;
+        // Later Golden checks reuse the session's reports. Detach the receipt once.
+        return this.golden ? structuredClone(result) : result;
       },
       (cause: unknown) => {
         // Keep the captured bytes so a later call can retry a transient lookup.
@@ -747,7 +765,29 @@ export abstract class VerifiedInferenceClientBase<
     });
   }
 
-  protected startVerification(
+  private preflight(model: string, force: boolean) {
+    if (!this.golden) throw new Error('Golden verification is disabled');
+    return runGoldenPreflight(
+      this.golden,
+      async (refresh) => {
+        const cached = this.cachedVerifications.get(model);
+        const session = await this.attestation(model, refresh);
+        return {
+          session,
+          evidence: session.attestationResult as AttestationVerificationResult,
+          cached: !refresh && session === cached?.session,
+        };
+      },
+      force,
+    );
+  }
+
+  protected startVerification(model: string, forceRefresh = false) {
+    if (!this.golden) return this.attestation(model, forceRefresh);
+    return this.preflight(model, forceRefresh).then(({ session }) => session);
+  }
+
+  private attestation(
     model: string,
     forceRefresh = false,
   ): Promise<InferenceSession<VerificationResult, AttestationResult>> {
@@ -951,6 +991,24 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
 > {
   private readonly encryptedSigningAlgorithm?: PQRequestOptions['algorithm'];
 
+  private async checkModelMeasurements(
+    gateway: AttestationVerificationResult['gateway'],
+    model: AttestationVerificationResult['models'][number],
+    force: boolean,
+  ) {
+    if (!this.golden) return;
+    const { summary } = await runGoldenPreflight(
+      this.golden,
+      async () => ({
+        evidence: { gateway, models: [model] },
+        session: undefined,
+        cached: false,
+      }),
+      force,
+    );
+    return summary;
+  }
+
   private async modelTransport(
     model: string,
     algorithm: PQRequestOptions['algorithm'],
@@ -965,6 +1023,15 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       policy: this.gatewayOptions.modelVerification?.policy,
       verifiers: this.getModelVerifiers(model),
       fetch: this.createGatewayFetch(gateway.clientBinding.spkiFingerprint),
+      checkMeasurements: this.golden
+        ? async (evidence) => {
+            await this.checkModelMeasurements(
+              gatewayAttestation,
+              evidence,
+              false,
+            );
+          }
+        : undefined,
     };
     return { options, gatewayAttestation };
   }
@@ -993,6 +1060,11 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
         code: 'binding.model_public_key_mismatch',
       });
     return {
+      goldenMeasurements: await this.checkModelMeasurements(
+        session.gatewayAttestation,
+        evidence,
+        options.forceRefresh ?? false,
+      ),
       gateway: session.gatewayAttestation,
       models: [evidence],
       verifiedAt: Date.now(),
@@ -1127,9 +1199,19 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     });
   }
 
+  private checkSystemOneSigning(): void {
+    if (this.gatewayAlgorithm)
+      throw invalidInput({
+        field: 'signingAlgo',
+        reason: 'unsupported_value',
+        expected: 'Ed25519 or ECDSA for System One',
+      });
+  }
+
   /** @deprecated Use systemOne() instead. */
   readonly systemone: InferenceSystemOne = {
     create: async (request, options) => {
+      this.checkSystemOneSigning();
       const generation = this.responseCacheGeneration;
       return createSystemOne({
         request,
@@ -1247,6 +1329,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     const generation =
       attempt?.generation(this.responseCacheGeneration) ??
       this.responseCacheGeneration;
+    this.checkSystemOneSigning();
     const captured = await captureSystemOne({
       request,
       maxRetries,

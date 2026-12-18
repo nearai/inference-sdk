@@ -42,6 +42,10 @@ export function relayStatusError(response: Response): ApiError {
     details: { resource: 'ohttp', status: response.status },
     retryable: response.status === 429 || response.status >= 500,
   });
+  return withRetryDelay(error, response);
+}
+
+export function withRetryDelay(error: ApiError, response: Response): ApiError {
   const delay = responseDelay(response);
   if (delay !== undefined) sendDelays.set(error, delay);
   return error;

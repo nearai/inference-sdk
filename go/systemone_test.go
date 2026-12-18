@@ -357,6 +357,24 @@ func TestSystemOneSharesChatSession(t *testing.T) {
 	}
 }
 
+func TestSystemOneRechecksGoldenBeforeRetry(t *testing.T) {
+	client, cloud := systemOneClient(t, false, Ed25519, func(f *systemOneCloud, o *InferenceOptions) {
+		f.status = http.StatusServiceUnavailable
+		o.MaxRetries = 1
+		o.GoldenMeasurements = GoldenMeasurementsVerifierFunc(func(context.Context, VerifiedAttestation, []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
+			if f.calls.Load() > 0 {
+				return nil, goldenError("revoked")
+			}
+			return &GoldenMeasurementsResult{Digest: "custom"}, nil
+		})
+	})
+	_, err := client.SystemOne(t.Context(), systemOneRequest())
+	requireGoldenReason(t, err, "revoked")
+	if got := cloud.calls.Load(); got != 1 {
+		t.Fatalf("sent %d requests, want 1", got)
+	}
+}
+
 func TestSystemOneFailuresAndUnsupportedRequests(t *testing.T) {
 	for _, mode := range []string{"429", "503", "truncated", "invalid", "non-json", "probability", "missing-answer", "id", "tamper", "signer", "bad-model", "missing-key", "e2ee", "ohttp", "direct", "no-state", "no-questions", "missing-instructions"} {
 		t.Run(mode, func(t *testing.T) {
@@ -547,6 +565,23 @@ func TestSystemOnePreservesStructuredLegendNumbers(t *testing.T) {
 			}
 			if _, err := c.VerifyResponse(context.Background(), result.DecisionID); err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestSystemOneRejectsMLDSABeforeInference(t *testing.T) {
+	for _, algorithm := range []SigningAlgo{MLDSA65, MLDSA87} {
+		t.Run(string(algorithm), func(t *testing.T) {
+			client, fixture := systemOneClient(t, true, algorithm, func(_ *systemOneCloud, options *InferenceOptions) {
+				options.E2EEVersion = E2EEVersion4
+			})
+
+			_, err := client.SystemOne(context.Background(), systemOneRequest())
+
+			requireCode(t, err, "api.invalid_input")
+			if fixture.calls.Load() != 0 {
+				t.Fatal("unexpected System One request")
 			}
 		})
 	}

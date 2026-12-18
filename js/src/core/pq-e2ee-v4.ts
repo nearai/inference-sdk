@@ -37,6 +37,7 @@ import {
 
 import { pinnedFetchDigest } from './pinned-fetch';
 import { type PQModelBinding, verifyPQModelBinding } from './pq-model';
+import { withRetryDelay } from './retry';
 
 export type PQRequestOptions = {
   baseUrl: string;
@@ -49,6 +50,7 @@ export type PQRequestOptions = {
   verifiers?: ModelAttestationVerifiers;
   forceRefresh?: boolean;
   preflight?: boolean;
+  checkMeasurements?: (model: VerifiedModelAttestation) => Promise<void>;
   requestHeaders?: Headers;
   reserve?: (id: string) => () => void;
   register?: (
@@ -361,13 +363,14 @@ export async function exchange(
     });
     if (!response.ok) {
       let stale = false;
+      let unavailable = false;
       if (init.method === 'POST' && [409, 429, 503].includes(response.status)) {
         const error = await readMetadata(response, 64 << 10)
           .then(JSON.parse)
           .catch(() => null);
         const code = error?.error?.code;
         stale = response.status === 409 && code === 'stale_model_key';
-        const unavailable =
+        unavailable =
           response.status !== 409 && code === 'ephemeral_replica_unavailable';
         const current = cache.get(scope);
         if ((stale || unavailable) && current) {
@@ -384,7 +387,7 @@ export async function exchange(
         }
       }
       await response.body?.cancel().catch(() => {});
-      throw new ApiError({
+      const failure = new ApiError({
         code: 'api.http_status',
         details: {
           resource: route.startsWith('/v1/signature/')
@@ -397,6 +400,9 @@ export async function exchange(
         retryable:
           stale || [408, 429, 500, 502, 503, 504].includes(response.status),
       });
+      if (init.method === 'POST' && !stale && !unavailable)
+        throw withRetryDelay(failure, response);
+      throw failure;
     }
     return response;
   };
@@ -463,6 +469,8 @@ export async function exchange(
     cache.set(scope, entry);
   }
   if (options.preflight) return structuredClone(keys.attestation ?? invalid());
+  if (options.checkMeasurements)
+    await options.checkMeasurements(keys.attestation ?? invalid());
   const { pin, signing, encryption, attestation } = keys;
   const address = digest(signing);
   const bundle = hexToBytes(pin);
@@ -566,6 +574,7 @@ export async function exchange(
     const value = object(
       JSON.parse(decoder.decode(decodeE2eeV4ResponseFrame(plain, field))),
     );
+    if (!stream && outer.id != null && outer.id !== value.id) return invalid();
     if (stream) {
       const id = checkPQStreamId(streamId, value, outer, kind === 2);
       if (id && !streamId) {

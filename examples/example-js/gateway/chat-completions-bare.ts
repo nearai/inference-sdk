@@ -1,7 +1,6 @@
 import type {
   E2eeModelKey,
   GatewayTlsBinding,
-  SigningAlgo,
   VerifiedGatewayAttestation,
   VerifiedModelAttestation,
 } from '@nearai/inference-sdk/node';
@@ -12,10 +11,13 @@ import {
   prepareE2eeChatRequest,
   verifyGatewayAttestation,
   verifyGatewayResponse,
+  verifyGoldenMeasurements,
   verifyModelAttestation,
   verifyModelResponse,
 } from '@nearai/inference-sdk/node';
 import { readChatOutput } from '../utils/chat-output.ts';
+
+import { readSigningAlgo } from '../utils/transport-options.ts';
 
 // This example composes the SDK's standalone APIs: verify attestations, encrypt
 // and send Chat requests, decrypt responses, then verify their signatures.
@@ -23,14 +25,9 @@ const API_KEY = process.env.NEARAI_API_KEY;
 const BASE_URL = `${(
   process.env.NEARAI_BASE_URL ?? 'https://cloud-api.near.ai/v1/'
 ).replace(/\/+$/, '')}/`;
-const MODEL = process.env.NEARAI_MODEL ?? 'z-ai/glm-5.3-flash';
+const MODEL =
+  process.env.NEARAI_MODEL ?? 'deepseek-ai/DeepSeek-V4.1-Flash-1017';
 const SIGNING_ALGO = readSigningAlgo();
-
-function readSigningAlgo(): SigningAlgo {
-  const algorithm = process.env.NEARAI_SIGNING_ALGO ?? 'ed25519';
-  if (algorithm === 'ed25519' || algorithm === 'ecdsa') return algorithm;
-  throw new Error('This example requires ed25519 or ecdsa');
-}
 
 await main();
 
@@ -55,6 +52,9 @@ async function main(): Promise<void> {
   });
   const modelAttestations =
     await fetchAndVerifyModelAttestations(attestationClient);
+
+  await verifyGoldenMeasurements({ gateway, models: modelAttestations });
+  console.log('Golden measurements verified.');
 
   // Encryption needs only the verified public key and its algorithm. Keep the
   // full model verification result separately for the response signature check.

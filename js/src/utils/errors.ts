@@ -149,6 +149,10 @@ export type VerificationFailure =
       details: { expected: 'TD10' };
     }
   | {
+      code: 'policy.golden_measurements';
+      details: { reason: string; actual?: number; supported?: number[] };
+    }
+  | {
       code: 'policy.debug_enabled';
     }
   | {
@@ -214,6 +218,7 @@ export type VerificationFailure =
           | 'invalid_json'
           | 'invalid_type'
           | 'invalid_hex'
+          | 'duplicate_boot_measurement'
           | 'wrong_length'
           | 'digest_mismatch';
         expected?: string;
@@ -565,6 +570,8 @@ function formatFailureMessage(failure: SdkFailure): string {
       return `[${failure.code}] Quote verifier returned an invalid ${failure.details.path}: expected ${failure.details.expected}, received ${failure.details.actual}`;
     case 'quote.unsupported_report_type':
       return `[${failure.code}] Verified quote has an unsupported report type; expected ${failure.details.expected}`;
+    case 'policy.golden_measurements':
+      return `[${failure.code}] Golden measurements check failed (${failure.details.reason})`;
     case 'policy.debug_enabled':
       return `[${failure.code}] TDX debug mode is enabled`;
     case 'policy.tcb_status_not_allowed':

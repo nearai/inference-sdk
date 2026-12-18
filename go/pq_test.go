@@ -473,6 +473,7 @@ func TestPQReplicaRecovery(t *testing.T) {
 						return
 					}
 					pins <- r.Header.Get("X-Model-Pub-Key")
+					w.Header().Set("Retry-After-Ms", "0")
 					w.WriteHeader(failures[i].status)
 					json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": failures[i].code}})
 					return
@@ -521,6 +522,18 @@ func TestPQReplicaRecovery(t *testing.T) {
 			first, second := got[0], got[3]
 			if first == second || !slices.Equal(got, []string{first, first, first, second, first, second}) || gets.Load() != 2 {
 				t.Fatalf("unexpected pin sequence after %d reports", gets.Load())
+			}
+
+			posts.Store(0)
+			owner := &inferenceClient{ctx: t.Context()}
+			ctx := WithMaxRetries(t.Context(), 4)
+			_, err := owner.retryInference(ctx, func() (*http.Response, error) {
+				return client.exchange(ctx, "/v1/embeddings", json.RawMessage(`{"model":"m"}`), client.HTTP, nil)
+			})
+
+			requireCode(t, err, "api.http_status")
+			if posts.Load() != 3 {
+				t.Fatalf("expected two retries then a key rejection, got %d POSTs", posts.Load())
 			}
 		})
 	}

@@ -10,7 +10,7 @@ from ..schemas import (
     DirectCompletionSignatureSchema,
     DirectModelAttestationSchema,
 )
-from ..types.attestation_common import SigningAlgo
+from ..types.attestation_common import ClassicalSigningAlgo
 from ..types.chat import CompletionSignature
 from ..types.direct import (
     DirectClientBinding,
@@ -46,7 +46,7 @@ class DirectAttestationClient(_ApiClient):
     async def fetch_model_attestations(
         self,
         *,
-        signing_algo: SigningAlgo | None = None,
+        signing_algo: ClassicalSigningAlgo | None = None,
         signing_address: str | None = None,
     ) -> FetchedDirectModelAttestations:
         """Fetch the serving report and every supplied instance with a fresh nonce."""
@@ -132,6 +132,7 @@ def _map_direct_attestation(
         intel_quote=model.intel_quote,
         event_log=model.event_log,
         app_compose=model.app_compose,
+        vm_config=model.vm_config,
         reported_quote_data=model.reported_quote_data,
         nvidia_payload=model.nvidia_payload,
         signing_public_key=model.signing_public_key,

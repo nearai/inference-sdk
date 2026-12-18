@@ -1,4 +1,4 @@
-import type { SigningAlgo } from './attestation-common';
+import type { ClassicalSigningAlgo } from './attestation-common';
 
 /** Supported E2EE protocol versions. */
 export type E2eeVersion = 3 | 4;
@@ -14,7 +14,7 @@ export type E2eeV4EndpointPath =
 
 /** Model public key and signing algorithm used by the E2EE protocol. */
 export type E2eeModelKey = {
-  readonly signingAlgo: SigningAlgo;
+  readonly signingAlgo: ClassicalSigningAlgo;
   /** Hexadecimal model public key, obtained from verified attestation evidence. */
   readonly publicKey: string;
 };

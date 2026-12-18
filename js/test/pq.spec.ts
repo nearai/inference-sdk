@@ -24,6 +24,7 @@ import {
   exchange,
   lookupPQReceipt,
 } from '../src/core/pq-e2ee-v4';
+import { retryInference } from '../src/core/retry';
 import {
   appCompose,
   createModelAttestation,
@@ -325,7 +326,10 @@ for (const v of JSON.parse(
         );
         const [status, code] = failures[pins.length];
         pins.push(new Headers(init.headers).get('X-Model-Pub-Key') ?? '');
-        return Response.json({ error: { code } }, { status });
+        return Response.json(
+          { error: { code } },
+          { status, headers: { 'retry-after-ms': '0' } },
+        );
       }
       const url = new URL(input instanceof Request ? input.url : input);
       const nonce = url.searchParams.get('nonce') ?? '';
@@ -384,6 +388,17 @@ for (const v of JSON.parse(
     expect(first).not.toBe(second);
     expect(pins).toEqual([first, first, first, second, first, second]);
     expect(challenges.size).toBe(2);
+
+    pins.length = 0;
+    const retryOwner = {};
+    const attempt = async () => {
+      await request(retryOwner);
+      throw new Error('Expected a failed inference request');
+    };
+    await expect(
+      retryInference(4, new AbortController().signal, attempt),
+    ).rejects.toMatchObject({ failure: { details: { status: 429 } } });
+    expect(pins).toEqual([first, first, first]);
 
     // Two cold lookups select the same key. Only the later POST rejects it.
     const cold = {};

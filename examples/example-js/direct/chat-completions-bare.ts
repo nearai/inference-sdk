@@ -1,4 +1,3 @@
-import type { SigningAlgo } from '@nearai/inference-sdk/node';
 // Experimental direct-endpoint example. Use the Gateway examples for production.
 import {
   DirectAttestationClient,
@@ -8,6 +7,7 @@ import {
   verifyDirectModelResponse,
 } from '@nearai/inference-sdk/node';
 import { readChatOutput } from '../utils/chat-output.ts';
+import { readSigningAlgo } from '../utils/transport-options.ts';
 
 // Standalone verification of plaintext Chat bodies over HTTPS.
 // See chat-completions.ts for E2EE.
@@ -15,8 +15,7 @@ const BASE_URL = `${(
   process.env.NEARAI_BASE_URL ?? 'https://glm-5-3-flash.completions.near.ai/v1/'
 ).replace(/\/+$/, '')}/`;
 const MODEL = process.env.NEARAI_MODEL ?? 'z-ai/glm-5.3-flash';
-const SIGNING_ALGO = (process.env.NEARAI_SIGNING_ALGO ??
-  'ed25519') as SigningAlgo;
+const SIGNING_ALGO = readSigningAlgo();
 
 async function main(): Promise<void> {
   // Direct endpoint credentials may differ from Gateway API keys.

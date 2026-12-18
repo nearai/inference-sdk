@@ -40,6 +40,7 @@ from .e2ee_v4 import (
     encode_e2ee_v4_request_frame,
 )
 from .pq_model import _verify_model_binding
+from .retry import InferenceStatusError
 
 
 @dataclass(frozen=True)
@@ -339,6 +340,7 @@ async def _exchange(
     reserve=None,
     request_headers=None,
     preflight=False,
+    check_measurements=None,
     force_refresh=False,
     tls: bytes | None = None,
     attestation_cache_ttl: float = 3600,
@@ -434,6 +436,11 @@ async def _exchange(
     encryption, signing, pin, verified = selected
     if preflight:
         return deepcopy(verified)
+    if check_measurements is not None:
+        await check_measurements(verified)
+        current = cache.get(cache_key)
+        if current and selected[:2] in current.retired:
+            raise verification_failure('binding.model_public_key_mismatch')
     address = sha512(signing).hexdigest()
     bundle = bytes.fromhex(pin)
     request_id = os.urandom(16)
@@ -510,6 +517,8 @@ async def _exchange(
         value = _strict_json_loads(decode_e2ee_v4_response_frame(plain, field).decode())
         if not isinstance(value, dict):
             raise TypeError('Invalid v4 result')
+        if not stream and 'id' in outer and outer['id'] != value.get('id'):
+            raise ValueError('Conflicting outer identifier')
         if stream:
             identifier = _check_stream_id(stream_id, value, outer, event=kind == 2)
             if identifier and stream_id is None and reserve is not None:
@@ -548,11 +557,14 @@ async def _exchange(
                     verified=None if active and active[:2] == failed else active,
                     retired=current.retired | {failed},
                 )
-            raise api_failure(
+            failure = api_failure(
                 'api.http_status',
                 {'resource': 'completion', 'status': result.status_code},
                 retryable=stale or result.status_code in (408, 429, 500, 502, 503, 504),
             )
+            if stale or unavailable:
+                raise failure
+            raise InferenceStatusError(failure, result)
     except BaseException:
         await result.aclose()
         raise

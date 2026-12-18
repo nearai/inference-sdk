@@ -264,6 +264,7 @@ pub(crate) async fn verify_model(
     let deployment_provenance = run_deployment_verifier(&deployment, verifiers.deployment).await?;
     let evidence = VerifiedAttestationEvidence {
         signer,
+        boot_measurements: hardware.boot_measurements,
         tcb_status: hardware.tcb_status,
         advisory_ids: hardware.advisory_ids,
         deployment,

@@ -533,7 +533,12 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp)
     algorithm = case['algorithm']
     model = 'm'
 
+    posted = []
+
     async def respond(request):
+        if request.method == 'POST':
+            posted.append(request)
+            return httpx.Response(500)
         if 'model' not in request.url.params:
             return await handle(request)
 
@@ -592,6 +597,26 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp)
     assert len(set(challenges)) == len(challenges) == 2
     assert not authenticated
 
+    def reject(gateway_report, models):
+        assert gateway_report is not None
+        assert models[0].signer.signing_algo == algorithm
+        raise ValueError('Golden policy refused model')
+
+    async with gateway.build_client(
+        signing_algo=algorithm, model_verification=options, golden_measurements=reject
+    ) as client:
+        with pytest.raises(ValueError, match='Golden policy refused model'):
+            await client.verify(model)
+        with pytest.raises(ValueError, match='Golden policy refused model'):
+            await client.send(
+                httpx.Request(
+                    'POST',
+                    httpx.URL(client.base_url).join('embeddings'),
+                    json={'model': model},
+                )
+            )
+    assert not posted
+
 
 @pytest.mark.parametrize(
     'case', json.loads(CASES.with_name('pq-interop.json').read_text())
@@ -616,7 +641,9 @@ async def test_replica_recovery(case):
         if request.method == 'POST':
             status, code = failures[len(pins)]
             pins.append(request.headers['X-Model-Pub-Key'])
-            return httpx.Response(status, json={'error': {'code': code}})
+            return httpx.Response(
+                status, json={'error': {'code': code}}, headers={'retry-after-ms': '0'}
+            )
         challenges.append(request.url.params['nonce'])
         reports = [
             {
@@ -660,6 +687,27 @@ async def test_replica_recovery(case):
     assert first != second
     assert pins == [first, first, first, second, first, second]
     assert len(set(challenges)) == 2
+
+    from nearai_inference_sdk.core.retry import retry_inference
+
+    pins.clear()
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(respond), base_url='https://example.test'
+    ) as client:
+
+        async def attempt():
+            return await _exchange(
+                client,
+                '/v1/embeddings',
+                {'model': 'm'},
+                algorithm=algorithm,
+                verify_quote_with_challenge=verify,
+            )
+
+        with pytest.raises(ApiError) as failure:
+            await retry_inference(4, attempt)
+        assert failure.value.failure.details['status'] == 429
+        assert pins == [first, first, first]
 
     pins.clear()
     failures[:] = [(503, ''), (409, 'stale_model_key'), (503, '')]

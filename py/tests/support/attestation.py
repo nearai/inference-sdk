@@ -9,6 +9,7 @@ from nearai_inference_sdk import (
     ModelAttestation,
     ModelClientBinding,
     SigningIdentity,
+    TdxBootMeasurements,
     TdxQuoteVerificationResult,
 )
 from nearai_inference_sdk.utils.common import sha256, sha384
@@ -17,6 +18,12 @@ NONCE = '11' * 32
 MODEL_CLIENT_BINDING = ModelClientBinding(nonce=NONCE)
 SIGNING_ADDRESS = f'0x{"22" * 20}'
 TLS_FINGERPRINT = '33' * 32
+BOOT_MEASUREMENTS = TdxBootMeasurements(
+    mr_td=b'\x01' * 48,
+    rt_mr0=b'\x02' * 48,
+    rt_mr1=b'\x03' * 48,
+    rt_mr2=b'\x04' * 48,
+)
 APP_COMPOSE = (
     '{"services":{"model":"example@sha256:'
     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}'

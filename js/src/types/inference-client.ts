@@ -2,7 +2,10 @@ import type * as ant from '@anthropic-ai/sdk';
 import type * as openai from 'openai';
 import type * as v from 'valibot';
 import type { ChatCompletionRequestSchema } from '../schemas';
-import type { SigningAlgo, SigningIdentity } from './attestation-common';
+import type {
+  ClassicalSigningAlgo,
+  SigningIdentity,
+} from './attestation-common';
 import type { CompletionSignature } from './chat';
 import type { AttestationClientOptions } from './cloud-api';
 import type { E2eeVersion } from './e2ee';
@@ -129,7 +132,7 @@ export type InferenceClientCommonOptions = {
 
 /** OHTTP key attestations are signed with Ed25519 on both endpoint types. */
 export type InferenceEncryptionOptions<
-  Algorithm extends SigningIdentity['signingAlgo'] = SigningAlgo,
+  Algorithm extends SigningIdentity['signingAlgo'] = ClassicalSigningAlgo,
 > =
   | {
       /** Encapsulate Chat requests with OHTTP. Defaults to false. Independent of Chat E2EE. */
@@ -146,6 +149,8 @@ export type InferenceEncryptionOptions<
 /** Configuration for browser-compatible verified Chat Completions. */
 export type InferenceClientOptions = Omit<AttestationClientOptions, 'fetch'> &
   InferenceClientCommonOptions & {
+    /** Verify the Gateway and model deployments before inference. Omit to disable. */
+    goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsVerifier;
     readonly gatewayVerification?: GatewayVerificationOptions;
   } & InferenceEncryptionOptions<SigningIdentity['signingAlgo']>;
 
@@ -155,16 +160,19 @@ export type NodeInferenceClientOptions = Omit<
   'fetch'
 > &
   InferenceClientCommonOptions & {
+    /** Verify the Gateway and model deployments before inference. Omit to disable. */
+    goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsVerifier;
     readonly gatewayVerification?: NodeGatewayVerificationOptions;
   } & InferenceEncryptionOptions<SigningIdentity['signingAlgo']>;
 
 export type VerifyOptions = {
-  /** Refresh this model's attestation even while its cached session is valid. */
+  /** Refresh this model's attestation and the online Golden catalog when enabled. */
   readonly forceRefresh?: boolean;
 };
 
 /** Gateway and model attestation results, shared by verify() and Chat for this model. */
 export type AttestationVerificationResult = {
+  goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsResult;
   readonly gateway: VerifiedGatewayAttestation;
   /** Every returned model report. Empty for Gateway-only models. */
   readonly models: readonly VerifiedModelAttestation[];

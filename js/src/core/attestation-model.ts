@@ -10,7 +10,7 @@ import { verifyPQModelBinding } from './pq-model';
 import { Buffer } from 'buffer';
 import { computeAddress } from 'ethers';
 import { decodeNvidiaPayloadNonce } from '../boundaries/nvidia';
-import type { SigningAlgo } from '../types/attestation-common';
+import type { ClassicalSigningAlgo } from '../types/attestation-common';
 import { getIntelCpuVerifier, localQuoteVerifier } from '../utils/intel';
 import { localAmdCpuVerifier } from '../utils/amd';
 import { hexToBuffer, sha256, utf8 } from '../utils/common';
@@ -222,6 +222,7 @@ export async function verifyModelCpuAttestation(
 
   return {
     signer,
+    bootMeasurements: hardware.bootMeasurements,
     tcbStatus: hardware.tcbStatus,
     advisoryIds: hardware.advisoryIds,
     deployment,
@@ -320,7 +321,7 @@ export async function verifyModelGpuEvidence({
 
 type VerifySigningPublicKeyParams = {
   readonly attestation: VerifyModelAttestationParams['attestation'];
-  readonly signingAlgo: SigningAlgo;
+  readonly signingAlgo: ClassicalSigningAlgo;
   readonly signingAddress: string;
 };
 

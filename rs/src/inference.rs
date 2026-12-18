@@ -138,6 +138,8 @@ pub trait DeploymentPolicy: Send + Sync {
 }
 #[derive(Clone)]
 pub struct InferenceClientOptions {
+    /// Check every verified deployment before inference. Disabled by default.
+    pub golden_measurements: Option<Arc<dyn GoldenMeasurementsVerifier>>,
     pub api_key: Option<String>,
     pub base_url: String,
     pub headers: HeaderMap,
@@ -179,6 +181,7 @@ impl Default for InferenceClientOptions {
             attestation_cache_ttl: Duration::from_secs(3600),
             response_cache_ttl: Duration::from_secs(3600),
             gateway_verification: GatewayVerificationOptions::default(),
+            golden_measurements: None,
             model_verification: ModelVerificationOptions::default(),
             deployment_policy: None,
         }
@@ -186,11 +189,12 @@ impl Default for InferenceClientOptions {
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct VerifyOptions {
-    /// Start or join a fresh verification even when this model has an unexpired session.
+    /// Refresh this model's attestation and the online Golden catalog when enabled.
     pub force_refresh: bool,
 }
 #[derive(Clone, Debug)]
 pub struct AttestationVerificationResult {
+    pub golden_measurements: Option<GoldenMeasurementsResult>,
     pub gateway: VerifiedGatewayAttestation,
     pub models: Vec<VerifiedModelAttestation>,
     pub verified_at: u64,
@@ -251,6 +255,14 @@ pub(crate) struct Session {
     pub ohttp: Option<crate::OhttpClient>,
 }
 impl Session {
+    fn verified_gateway(&self) -> Result<&VerifiedGatewayAttestation, VerificationError> {
+        self.gateway
+            .as_ref()
+            .ok_or(VerificationError::GoldenMeasurements {
+                reason: "invalid_evidence",
+            })
+    }
+
     fn selected_model(&self) -> Option<&VerifiedModelAttestation> {
         let index = self.selected_index?;
         match &self.direct {
@@ -454,6 +466,9 @@ impl InferenceClient {
                 options.signing_algo = SigningAlgo::Ed25519;
             }
         }
+        options.golden_measurements = options
+            .golden_measurements
+            .map(|v| v.into_client_verifier());
         if options.uses_ephemeral_model_key()
             && (direct || !options.e2ee || options.e2ee_version != E2eeVersion::V4)
         {
@@ -494,6 +509,7 @@ impl InferenceClient {
             GatewaySession,
             Arc<pq::e2ee_v4::Client>,
             pq::e2ee_v4::Selection,
+            Option<GoldenMeasurementsResult>,
         ),
         InferenceError,
     > {
@@ -534,7 +550,25 @@ impl InferenceClient {
                 |report, challenge| pq::e2ee_v4::authenticate(report, challenge, model, options),
             )
             .await?;
-        Ok((gateway, client, selection))
+
+        let golden = if let Some(verifier) = &options.golden_measurements {
+            let selected = selection.model.as_ref().ok_or_else(invalid_response)?;
+            let models = std::slice::from_ref(selected);
+            let summary = match verifier.built_in() {
+                Some(cache) if refresh => {
+                    let (catalog, _) = cache.get(true).await?;
+                    cache
+                        .verify_attestations(&gateway.gateway, models, &catalog)
+                        .await?
+                }
+                _ => verifier.verify(&gateway.gateway, models).await?,
+            };
+            Some(summary)
+        } else {
+            None
+        };
+
+        Ok((gateway, client, selection, golden))
     }
 
     async fn model_values(
@@ -560,7 +594,8 @@ impl InferenceClient {
             .ok_or_else(|| input("model", "missing model"))?;
         let mut retries = 0;
         let (mut response, pending, client, http, evidence) = loop {
-            let (gateway, client, selection) = self.model_transport(model, profile, false).await?;
+            let (gateway, client, selection, _) =
+                self.model_transport(model, profile, false).await?;
             let evidence = selection.model.clone().ok_or_else(invalid_response)?;
             let mut attempt = crate::retry::Attempt::default();
             let result = client
@@ -731,17 +766,19 @@ impl InferenceClient {
         options: VerifyOptions,
     ) -> Result<AttestationVerificationResult, InferenceError> {
         if let Some(profile) = self.inner.model_profile {
-            let (gateway, _, selection) = self
+            let (gateway, _, selection, golden_measurements) = self
                 .model_transport(model, profile, options.force_refresh)
                 .await?;
             return Ok(AttestationVerificationResult {
+                golden_measurements,
                 gateway: gateway.gateway,
                 models: vec![selection.model.ok_or_else(invalid_response)?],
                 verified_at: verified_at(),
             });
         }
-        let session = self.session_with_options(model, options).await?;
+        let (session, golden_measurements) = self.preflight(model, options).await?;
         Ok(AttestationVerificationResult {
+            golden_measurements,
             gateway: session
                 .gateway
                 .clone()
@@ -751,8 +788,76 @@ impl InferenceClient {
         })
     }
     pub(crate) async fn session(&self, model: &str) -> Result<Arc<Session>, InferenceError> {
-        self.session_with_options(model, VerifyOptions::default())
+        Ok(self.preflight(model, VerifyOptions::default()).await?.0)
+    }
+
+    async fn preflight(
+        &self,
+        model: &str,
+        options: VerifyOptions,
+    ) -> Result<(Arc<Session>, Option<GoldenMeasurementsResult>), InferenceError> {
+        let Some(verifier) = self.inner.options.golden_measurements.as_deref() else {
+            return Ok((self.session_with_options(model, options).await?, None));
+        };
+        let Some(cache) = verifier.built_in() else {
+            let session = self.session_with_options(model, options).await?;
+            let summary = verifier
+                .verify(session.verified_gateway()?, &session.models)
+                .await?;
+            return Ok((session, Some(summary)));
+        };
+        let cached = self
+            .inner
+            .state
+            .lock()
             .await
+            .sessions
+            .get(model)
+            .map(|(_, s)| s.clone());
+        let (session, golden) = futures_util::future::join(
+            self.session_with_options(model, options),
+            cache.get(options.force_refresh),
+        )
+        .await;
+        let session = session?;
+        let (golden, hit) = golden?;
+        let refresh = !options.force_refresh && cached.is_some_and(|s| Arc::ptr_eq(&s, &session));
+        match cache
+            .verify_attestations(session.verified_gateway()?, &session.models, &golden)
+            .await
+        {
+            Ok(summary) => return Ok((session, Some(summary))),
+            Err(e) if (refresh || hit) && crate::golden_measurements::should_refresh(&e) => {}
+            Err(e) => return Err(e.into()),
+        }
+        let (session, golden) = futures_util::future::join(
+            async {
+                if refresh {
+                    self.session_with_options(
+                        model,
+                        VerifyOptions {
+                            force_refresh: true,
+                        },
+                    )
+                    .await
+                } else {
+                    Ok(session)
+                }
+            },
+            async {
+                if hit {
+                    cache.get(true).await.map(|v| v.0)
+                } else {
+                    Ok(golden)
+                }
+            },
+        )
+        .await;
+        let session = session?;
+        let summary = cache
+            .verify_attestations(session.verified_gateway()?, &session.models, &golden?)
+            .await?;
+        Ok((session, Some(summary)))
     }
     pub(crate) async fn session_with_options(
         &self,
@@ -903,6 +1008,9 @@ impl InferenceClient {
 
     fn system_one_body(&self, request: &impl serde::Serialize) -> Result<Vec<u8>, ApiError> {
         let options = &self.inner.options;
+        if options.signing_algo.pq_profile().is_some() {
+            return Err(input("systemone", "requires Ed25519 or ECDSA"));
+        }
         if self.inner.direct || options.e2ee || options.ohttp {
             return Err(input("systemone", "requires a plaintext Gateway client"));
         }
@@ -944,24 +1052,25 @@ impl InferenceClient {
         owned.insert("content-type", HeaderValue::from_static("application/json"));
         owned.insert("accept", HeaderValue::from_static("application/json"));
         owned.insert("accept-encoding", HeaderValue::from_static("identity"));
-        let session = self.session(model).await?;
-        if let Some(model_key) = session.model_key() {
-            owned.insert(
-                "x-model-pub-key",
-                HeaderValue::from_str(&model_key.public_key)
-                    .map_err(|_| input("model_key", "invalid header"))?,
-            );
-        }
         let url = crate::cloud_api::parse_base_url(self.base_url())?
             .join("systemone")
             .map_err(|_| input("base_url", "invalid URL"))?;
         let mut index = 0;
-        let mut response = loop {
+        let (mut response, session) = loop {
+            let session = self.session(model).await?;
+            let mut headers = owned.clone();
+            if let Some(model_key) = session.model_key() {
+                headers.insert(
+                    "x-model-pub-key",
+                    HeaderValue::from_str(&model_key.public_key)
+                        .map_err(|_| input("model_key", "invalid header"))?,
+                );
+            }
             let mut attempt = crate::retry::Attempt::default();
             let result = session
                 .client
                 .post(url.clone())
-                .headers(owned.clone())
+                .headers(headers)
                 .body(body.clone())
                 .send()
                 .await
@@ -975,7 +1084,7 @@ impl InferenceClient {
                     delay.sleep(index).await;
                     index += 1;
                 }
-                _ => break result?,
+                _ => break (result?, session),
             }
         };
         if !response.status().is_success() {
@@ -2024,6 +2133,7 @@ fn select_model_index(
 #[cfg(test)]
 mod cache_tests {
     use super::*;
+    use crate::golden_measurements::tests as golden_measurements;
     use std::future::{poll_fn, Future};
 
     #[test]
@@ -2064,6 +2174,7 @@ mod cache_tests {
                 encryption_public_key: None,
                 compose_manager_attestation: None,
                 evidence: AttestationEvidence {
+                    vm_config: None,
                     nonce: String::new(),
                     signer: signer.clone(),
                     intel_quote: String::new(),
@@ -2076,6 +2187,7 @@ mod cache_tests {
             signing_public_key: Some(public_key),
             model_key_id: None,
             evidence: VerifiedAttestationEvidence {
+                boot_measurements: None,
                 signer,
                 tcb_status: TcbStatus::UpToDate,
                 advisory_ids: Vec::new(),
@@ -2208,9 +2320,8 @@ mod cache_tests {
         drop(current);
     }
 
-    async fn captured_client() -> (InferenceClient, Arc<Record>) {
-        let client = InferenceClient::new(None).unwrap();
-        let session = Arc::new(Session {
+    fn empty_session() -> Session {
+        Session {
             retired_keys: Vec::new(),
             gateway: None,
             models: Vec::new(),
@@ -2220,7 +2331,272 @@ mod cache_tests {
             client: reqwest::Client::new(),
             api: EvidenceApi::Gateway(AttestationClient::new(None)),
             ohttp: None,
-        });
+        }
+    }
+
+    fn golden_session(image: &str) -> Arc<Session> {
+        Arc::new(Session {
+            gateway: Some(golden_measurements::gateway(image)),
+            ..empty_session()
+        })
+    }
+
+    async fn allow_golden_once(options: InferenceClientOptions) -> InferenceClient {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct AllowOnce(AtomicBool);
+
+        #[async_trait::async_trait]
+        impl GoldenMeasurementsVerifier for AllowOnce {
+            async fn verify(
+                &self,
+                gateway: &VerifiedGatewayAttestation,
+                models: &[VerifiedModelAttestation],
+            ) -> Result<GoldenMeasurementsResult, VerificationError> {
+                if self.0.swap(false, Ordering::Relaxed) {
+                    return GoldenMeasurementsCatalog::fixture()
+                        .verify(gateway, models)
+                        .await;
+                }
+                Err(VerificationError::GoldenMeasurements { reason: "revoked" })
+            }
+        }
+
+        let client = InferenceClient::with_options(InferenceClientOptions {
+            golden_measurements: Some(Arc::new(AllowOnce(AtomicBool::new(true)))),
+            ..options
+        })
+        .unwrap();
+        client
+            .inner
+            .state
+            .lock()
+            .await
+            .sessions
+            .insert("model".into(), (Instant::now(), golden_session("ab")));
+        client
+    }
+
+    #[tokio::test]
+    async fn system_one_rechecks_golden_before_retry() {
+        use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/systemone"))
+            .respond_with(ResponseTemplate::new(503).insert_header("retry-after-ms", "1"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = allow_golden_once(InferenceClientOptions {
+            base_url: format!("{}/v1", server.uri()),
+            max_retries: 1,
+            ..Default::default()
+        })
+        .await;
+        let request = serde_json::from_value(serde_json::json!({
+            "model": "model", "state": "Hello",
+            "questions": {"match": {"type": "noul", "instructions": "Greeting?"}}
+        }))
+        .unwrap();
+        assert!(matches!(
+            client.system_one(&request).await,
+            Err(InferenceError::Verification(
+                VerificationError::GoldenMeasurements { reason: "revoked" }
+            ))
+        ));
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn cached_evidence_does_not_reuse_a_golden_decision() {
+        let client = allow_golden_once(InferenceClientOptions::default()).await;
+        assert!(client
+            .verify("model")
+            .await
+            .unwrap()
+            .golden_measurements
+            .is_some());
+        assert!(matches!(
+            client.verify("model").await,
+            Err(InferenceError::Verification(
+                VerificationError::GoldenMeasurements { reason: "revoked" }
+            ))
+        ));
+    }
+
+    #[tokio::test]
+    async fn client_propagates_custom_golden_rejection_without_retry() {
+        let mut session = golden_session("ab");
+        Arc::make_mut(&mut session)
+            .models
+            .push(golden_measurements::model());
+        let client = InferenceClient::with_options(InferenceClientOptions {
+            golden_measurements: Some(Arc::new(golden_measurements::Reject)),
+            ..Default::default()
+        })
+        .unwrap();
+        let refresh = std::future::ready(Ok(session.clone())).boxed().shared();
+        {
+            let mut state = client.inner.state.lock().await;
+            state
+                .sessions
+                .insert("model".into(), (Instant::now(), session));
+            state
+                .pending
+                .insert("model".into(), refresh.downgrade().unwrap());
+        }
+        assert!(matches!(
+            client.verify("model").await,
+            Err(InferenceError::Verification(
+                VerificationError::GoldenMeasurements { reason: "custom" }
+            ))
+        ));
+        assert!(refresh.peek().is_none());
+    }
+
+    #[tokio::test]
+    async fn golden_refreshes_attestation_and_online_catalog_together() {
+        let steps: Vec<Value> =
+            serde_json::from_str(include_str!("../../test-fixtures/golden-refresh.json")).unwrap();
+        let catalog = GoldenMeasurementsCatalog::fixture();
+        for fixed in [false, true] {
+            let cache = Arc::new(if fixed {
+                DefaultGoldenMeasurementsVerifier::from_catalog(catalog.clone())
+            } else {
+                DefaultGoldenMeasurementsVerifier::default()
+            });
+            let client = InferenceClient::with_options(InferenceClientOptions {
+                golden_measurements: Some(cache.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+            let (mut attestations, mut catalogs) = (0usize, 0usize);
+            for step in &steps {
+                // Queue both inputs. Only a cache miss or a forced refresh should poll them.
+                let att = std::future::ready(Ok(golden_session("ab")))
+                    .boxed()
+                    .shared();
+                client
+                    .inner
+                    .state
+                    .lock()
+                    .await
+                    .pending
+                    .insert("model".into(), att.downgrade().unwrap());
+                let download = cache.queue_catalog(catalog.clone()).await;
+                let result = client
+                    .verify_with_options(
+                        "model",
+                        VerifyOptions {
+                            force_refresh: step["force"].as_bool().unwrap(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(result.golden_measurements.unwrap().digest, catalog.digest());
+                attestations += usize::from(att.peek().is_some());
+                catalogs += usize::from(download.peek().is_some());
+                assert_eq!(step["attestations"], attestations, "{step}");
+                assert_eq!(
+                    catalogs,
+                    if fixed {
+                        0
+                    } else {
+                        step["catalogs"].as_u64().unwrap() as usize
+                    },
+                    "{step}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn golden_mismatch_refreshes_cached_attestation_and_catalog_in_parallel() {
+        let cache = Arc::new(DefaultGoldenMeasurementsVerifier::default());
+        let client = InferenceClient::with_options(InferenceClientOptions {
+            golden_measurements: Some(cache.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+        let _initial = cache
+            .queue_catalog(GoldenMeasurementsCatalog::fixture())
+            .await;
+        cache.get(false).await.unwrap();
+        let download = cache
+            .queue_catalog(GoldenMeasurementsCatalog::fixture())
+            .await;
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let attestation = async move {
+            wait.await.unwrap();
+            Ok(golden_session("ab"))
+        }
+        .boxed()
+        .shared();
+        {
+            let mut state = client.inner.state.lock().await;
+            state
+                .sessions
+                .insert("model".into(), (Instant::now(), golden_session("cd")));
+            state
+                .pending
+                .insert("model".into(), attestation.downgrade().unwrap());
+        }
+        let check = client.verify("model");
+        tokio::pin!(check);
+        assert!(futures_util::poll!(&mut check).is_pending());
+        assert!(
+            download.peek().is_some(),
+            "catalog should refresh while waiting for the new attestation"
+        );
+        release.send(()).unwrap();
+        assert!(check.await.unwrap().golden_measurements.is_some());
+    }
+
+    #[tokio::test]
+    async fn direct_catalog_refreshes_cached_evidence_and_blocks_mismatched_chat() {
+        let server = wiremock::MockServer::start().await;
+        let client = InferenceClient::with_options(InferenceClientOptions {
+            base_url: format!("{}/v1", server.uri()),
+            golden_measurements: Some(Arc::new(GoldenMeasurementsCatalog::fixture())),
+            ..Default::default()
+        })
+        .unwrap();
+        client
+            .inner
+            .state
+            .lock()
+            .await
+            .sessions
+            .insert("model".into(), (Instant::now(), golden_session("cd")));
+        let pending = std::future::ready(Ok(golden_session("cd")))
+            .boxed()
+            .shared();
+        client
+            .inner
+            .state
+            .lock()
+            .await
+            .pending
+            .insert("model".into(), pending.downgrade().unwrap());
+        let error = client
+            .create_chat_completion(serde_json::json!({
+                "model":"model", "messages":[{"role":"user","content":"test"}]
+            }))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            InferenceError::Verification(VerificationError::GoldenMeasurements { reason: "image" })
+        ));
+        assert!(
+            pending.peek().is_some(),
+            "cached evidence must be refreshed once"
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    async fn captured_client() -> (InferenceClient, Arc<Record>) {
+        let client = InferenceClient::new(None).unwrap();
+        let session = Arc::new(empty_session());
         client
             .register(
                 "receipt".into(),

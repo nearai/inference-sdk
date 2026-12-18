@@ -27,6 +27,7 @@ type SigningIdentity struct {
 	SigningAddress string      `json:"signingAddress"`
 }
 type Attestation struct {
+	VMConfig                  string
 	ComposeManagerAttestation *ComposeManagerAttestation
 	Nonce                     string
 	Signer                    SigningIdentity
@@ -79,13 +80,20 @@ type CompletionSignature struct {
 	Signature  string          `json:"signature"`
 	Signer     SigningIdentity `json:"signer"`
 }
+
+// TDXBootMeasurements holds the boot registers matched against a Golden catalog.
+type TDXBootMeasurements struct {
+	MRTD, RTMR0, RTMR1, RTMR2 []byte
+}
+
 type QuoteVerificationResult struct {
+	BootMeasurements              TDXBootMeasurements
 	TCBStatus                     string
 	AdvisoryIDs                   []string
 	DebugEnabled                  bool
 	ReportData, MRConfigID, RTMR3 []byte
 }
-type RuntimeMeasurements struct{ OSImageHash, ComposeHash, SNPLaunchMeasurement string }
+type RuntimeMeasurements struct{ OSImageHash, ComposeHash, SNPLaunchMeasurement, AppID, MRKMS, InstanceID string }
 type MeasuredDeployment struct {
 	ComposeManager      *VerifiedComposeManagerAttestation
 	AppCompose          string
@@ -149,6 +157,7 @@ type VerificationOptions struct {
 	GPUVerifier GPUEvidenceVerifier
 }
 type VerifiedAttestation struct {
+	BootMeasurements TDXBootMeasurements
 	// Report is the original decoded attestation for read-only inspection.
 	Report                Attestation
 	Signer                SigningIdentity
@@ -163,15 +172,17 @@ type VerifiedAttestation struct {
 	ModelName, InstanceID string
 }
 
-// VerifyOptions controls how VerifyWithOptions uses the model's cached attestation.
+// VerifyOptions controls how VerifyWithOptions uses cached verification data.
 type VerifyOptions struct {
+	// Refresh this model's attestation and the online Golden catalog when enabled.
 	ForceRefresh bool
 }
 
 type AttestationVerificationResult struct {
-	Gateway    *VerifiedAttestation
-	Models     []VerifiedAttestation
-	VerifiedAt time.Time
+	GoldenMeasurements *GoldenMeasurementsResult
+	Gateway            *VerifiedAttestation
+	Models             []VerifiedAttestation
+	VerifiedAt         time.Time
 }
 type VerifiedCompletionResult struct {
 	ID string
@@ -229,7 +240,9 @@ type InferenceOptions struct {
 	ResponseTTL         *time.Duration
 	GatewayVerification VerificationOptions
 	ModelVerification   VerificationOptions
-	DeploymentPolicy    func(context.Context, string, MeasuredDeployment) error
+	// GoldenMeasurements checks all verified reports before inference. Nil disables this check.
+	GoldenMeasurements GoldenMeasurementsVerifier
+	DeploymentPolicy   func(context.Context, string, MeasuredDeployment) error
 }
 
 type VerifiedDirectModelAttestations struct {

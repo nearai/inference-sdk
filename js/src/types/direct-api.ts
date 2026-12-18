@@ -4,7 +4,7 @@ import type {
   DirectApiCompletionSignatureResultSchema,
   DirectApiModelAttestationSchema,
 } from '../schemas';
-import type { SigningAlgo } from './attestation-common';
+import type { ClassicalSigningAlgo } from './attestation-common';
 import type { ModelAttestation } from './attestation-model';
 import type { OhttpAttestation } from './ohttp';
 
@@ -43,7 +43,7 @@ export type DirectAttestationClientOptions = {
 };
 
 export type FetchDirectModelAttestationsParams = {
-  readonly signingAlgo?: SigningAlgo;
+  readonly signingAlgo?: ClassicalSigningAlgo;
   readonly signingAddress?: string;
 };
 

@@ -44,7 +44,7 @@ func decodeDecisionResponse(wire []byte, questions map[string]any) (SystemOneDec
 func sendSystemOne[T any](c *InferenceClient, ctx context.Context, request any, headers http.Header, validateQuestions bool, decode func([]byte, map[string]any) (T, error)) (T, string, error) {
 	var zero T
 	generation := c.responseCacheGeneration()
-	if c.api.direct || c.options.E2EE || c.options.OHTTP {
+	if c.api.direct || c.options.E2EE || c.options.OHTTP || c.options.SigningAlgo.isMLDSA() {
 		return zero, "", detail("api.invalid_input", "resource", "systemone")
 	}
 	body, err := json.Marshal(request)
@@ -82,15 +82,11 @@ func sendSystemOne[T any](c *InferenceClient, ctx context.Context, request any, 
 			}
 		}
 	}
-	s, err := c.getSession(ctx, model)
-	if err != nil {
-		return zero, "", err
-	}
-	ctx, cancel := context.WithCancel(ctx)
+	transportCtx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(c.ctx, cancel)
 	defer cancel()
 	defer stop()
-	req, err := http.NewRequestWithContext(ctx, "POST", c.api.endpoint("systemone", nil), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(transportCtx, "POST", c.api.endpoint("systemone", nil), bytes.NewReader(body))
 	if err != nil {
 		return zero, "", err
 	}
@@ -106,22 +102,35 @@ func sendSystemOne[T any](c *InferenceClient, ctx context.Context, request any, 
 		}
 	}
 	removeE2EEHeaders(req.Header)
-	if s.selected != nil {
-		req.Header.Set("X-Model-Pub-Key", s.selected.SigningPublicKey)
-	}
 	removeBodyHeaders(req.Header)
 	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set(NoAliasingHeader, "true")
+	var s *session
 	res, err := c.retryInference(ctx, func() (*http.Response, error) {
-		attempt := req.Clone(ctx)
+		current, err := c.getSession(ctx, model)
+		if err != nil {
+			return nil, err
+		}
+		attempt := req.Clone(transportCtx)
 		attempt.Body = io.NopCloser(bytes.NewReader(body))
-		response, err := s.transport.RoundTrip(attempt)
-		return response, classifySendError(err)
+		if current.selected != nil {
+			attempt.Header.Set("X-Model-Pub-Key", current.selected.SigningPublicKey)
+		}
+		response, err := current.transport.RoundTrip(attempt)
+		if err != nil {
+			failure := &Error{Code: "api.transport_failed", Details: map[string]any{"resource": "systemone", "reason": "request"}, Cause: err}
+			if _, ok := classifySendError(err).(transientSendError); ok {
+				return nil, transientSendError{failure}
+			}
+			return nil, failure
+		}
+		s = current
+		return response, nil
 	})
 	if err != nil {
-		return zero, "", &Error{Code: "api.transport_failed", Details: map[string]any{"resource": "systemone", "reason": "request"}, Cause: err}
+		return zero, "", err
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {

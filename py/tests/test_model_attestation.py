@@ -22,6 +22,7 @@ from nearai_inference_sdk import (
     ModelAttestationVerifiers,
     NvidiaGpuVerifier,
     SigningIdentity,
+    TdxBootMeasurements,
     VerificationError,
     create_default_nvidia_gpu_verifier,
     verify_direct_model_attestation,
@@ -33,6 +34,7 @@ from nearai_inference_sdk.utils.fetch import FetchResponse
 
 from .support.attestation import (
     APP_COMPOSE,
+    BOOT_MEASUREMENTS,
     MODEL_CLIENT_BINDING,
     NONCE,
     create_gateway_tls_quote,
@@ -327,15 +329,19 @@ async def test_invalid_dstack_evidence_cannot_use_a_valid_intel_quote() -> None:
     assert error.value.failure.code == 'quote.verification_failed'
 
 
-async def test_model_attestation_returns_verified_evidence() -> None:
+@pytest.mark.parametrize('boot', [BOOT_MEASUREMENTS, None])
+async def test_model_attestation_returns_verified_evidence(
+    boot: TdxBootMeasurements | None,
+) -> None:
     attestation = create_model_attestation()
     result = await verify_model_attestation(
         attestation,
         MODEL_CLIENT_BINDING,
         verifiers=ModelAttestationVerifiers(
-            cpu=CpuVerifiers(intel=lambda _: create_model_quote())
+            cpu=CpuVerifiers(intel=lambda _: create_model_quote(boot_measurements=boot))
         ),
     )
+    assert result.boot_measurements == boot
 
     assert result.tcb_status == 'UpToDate'
     assert result.report == attestation

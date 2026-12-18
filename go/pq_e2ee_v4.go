@@ -120,6 +120,24 @@ func (c *inferenceClient) releasePQClient(key pqClientKey, client *pqClient) {
 	}
 }
 
+func (c *inferenceClient) checkPQMeasurements(ctx context.Context, evidence AttestationVerificationResult, refresh bool) (*GoldenMeasurementsResult, error) {
+	verifier := c.options.GoldenMeasurements
+	if verifier == nil {
+		return nil, nil
+	}
+
+	selected := cloneResult(evidence)
+	if builtIn, ok := verifier.(*goldenVerifier); ok && refresh {
+		shared := context.WithoutCancel(ctx)
+		catalog, _, err := builtIn.get(ctx, shared, true)
+		if err != nil {
+			return nil, err
+		}
+		return builtIn.match(ctx, shared, catalog, *selected.Gateway, selected.Models)
+	}
+	return VerifyGoldenMeasurements(ctx, *selected.Gateway, selected.Models, verifier)
+}
+
 func (c *inferenceClient) verifyPQ(ctx context.Context, model string, refresh bool) (AttestationVerificationResult, error) {
 	gateway, client, key, err := c.modelTransport(ctx, model, refresh)
 	if err != nil {
@@ -134,6 +152,10 @@ func (c *inferenceClient) verifyPQ(ctx context.Context, model string, refresh bo
 	c.cachePQClient(key, client)
 	gateway.result.Models = []VerifiedAttestation{x.verified}
 	gateway.result.VerifiedAt = time.Now()
+	gateway.result.GoldenMeasurements, err = c.checkPQMeasurements(ctx, gateway.result, refresh)
+	if err != nil {
+		return AttestationVerificationResult{}, err
+	}
 	return cloneResult(gateway.result), nil
 }
 
@@ -149,6 +171,14 @@ func (c *inferenceClient) sendPQ(req *http.Request, path, model string, body []b
 		headers:  req.Header.Clone(),
 		reserve:  func(id string) (func(), error) { return c.reserveID(id, generation) },
 		register: func(id string, receipt responseRecord) error { return c.storeResponse(id, generation, receipt) },
+	}
+	if c.options.GoldenMeasurements != nil {
+		callbacks.checkMeasurements = func(model VerifiedAttestation) error {
+			evidence := gateway.result
+			evidence.Models = []VerifiedAttestation{model}
+			_, err := c.checkPQMeasurements(ctx, evidence, false)
+			return err
+		}
 	}
 	response, err := client.exchange(ctx, path, body, gateway.api.http, callbacks)
 	c.cachePQClient(key, client)
@@ -247,7 +277,15 @@ func (c *pqClient) send(ctx context.Context, path string, body []byte, pin strin
 				}
 			}
 		}
-		return nil, &Error{Code: "api.http_status", Details: map[string]any{"status": resp.StatusCode, "providerErrorCode": code}, Retryable: transientReceiptStatus(resp.StatusCode) || code == staleModelKeyCode}
+		statusErr := &Error{
+			Code:      "api.http_status",
+			Details:   map[string]any{"status": resp.StatusCode, "providerErrorCode": code},
+			Retryable: transientReceiptStatus(resp.StatusCode) || code == staleModelKeyCode,
+		}
+		if body != nil && code == "replica_error" {
+			statusErr.Cause = retryStatusCause(resp)
+		}
+		return nil, statusErr
 	}
 	return resp, nil
 }
@@ -541,6 +579,11 @@ func (x *pqExchange) open(raw []byte, kind byte, seq uint64) (json.RawMessage, e
 		if err := x.checkStreamID(value, outer, kind); err != nil {
 			return nil, err
 		}
+	} else if id, ok := outer["id"].(string); ok {
+		var inner struct{ ID *string }
+		if json.Unmarshal(value, &inner) != nil || inner.ID == nil || *inner.ID != id {
+			return nil, invalidCiphertext()
+		}
 	}
 	return value, nil
 }
@@ -652,9 +695,10 @@ func (c *pqClient) transport(httpClient *http.Client) *pqClient {
 }
 
 type pqCallbacks struct {
-	headers  http.Header
-	register func(string, responseRecord) error
-	reserve  func(string) (func(), error)
+	checkMeasurements func(VerifiedAttestation) error
+	headers           http.Header
+	register          func(string, responseRecord) error
+	reserve           func(string) (func(), error)
 }
 
 func (c *pqClient) retired(encryption, signing []byte) bool {
@@ -725,6 +769,11 @@ func (c *pqClient) exchange(ctx context.Context, path string, raw json.RawMessag
 	encryption, signing, err := owner.attest(ctx, &x, c)
 	if err != nil {
 		return nil, err
+	}
+	if callbacks != nil && callbacks.checkMeasurements != nil {
+		if err := callbacks.checkMeasurements(x.verified); err != nil {
+			return nil, err
+		}
 	}
 	body, err := x.seal(raw, encryption)
 	if err != nil {

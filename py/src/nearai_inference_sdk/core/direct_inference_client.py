@@ -5,7 +5,7 @@ from time import time
 
 import httpx
 
-from ..types.attestation_common import SigningAlgo
+from ..types.attestation_common import ClassicalSigningAlgo
 from ..types.chat import CompletionSignature
 from ..types.direct import (
     DirectAttestationVerificationResult,
@@ -61,7 +61,7 @@ class DirectInferenceClient(
         e2ee: bool = False,
         e2ee_version: E2eeVersion = 4,
         ohttp: bool = False,
-        signing_algo: SigningAlgo = 'ed25519',
+        signing_algo: ClassicalSigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         response_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         model_verification: ModelVerificationOptions | None = None,

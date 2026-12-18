@@ -205,6 +205,14 @@ export const TdxQuoteVerificationResultSchema = objectSchema({
   reportData: Uint8ArraySchema,
   mrConfigId: Uint8ArraySchema,
   rtMr3: Uint8ArraySchema,
+  bootMeasurements: v.optional(
+    objectSchema({
+      mrTd: Uint8ArraySchema,
+      rtMr0: Uint8ArraySchema,
+      rtMr1: Uint8ArraySchema,
+      rtMr2: Uint8ArraySchema,
+    }),
+  ),
 });
 
 export const CloudApiTcbInfoSchema = objectSchema({
@@ -220,6 +228,7 @@ const CloudApiTcbInfoJsonSchema = v.pipe(
 export const CloudApiInfoSchema = objectSchema({
   // Cloud API has returned this field both as an object and as a JSON string.
   // Decode either wire form into the same object before domain mapping.
+  vm_config: v.optional(v.unknown()),
   tcb_info: v.union([CloudApiTcbInfoSchema, CloudApiTcbInfoJsonSchema]),
 });
 
@@ -316,6 +325,7 @@ const DirectApiModelAttestationEntries = {
   ...CloudApiModelAttestationEntries,
   model_name: v.pipe(v.string(), v.minLength(1)),
   info: objectSchema({
+    vm_config: v.optional(v.unknown()),
     tcb_info: v.union([CloudApiTcbInfoSchema, CloudApiTcbInfoJsonSchema]),
     instance_id: OptionalCloudApiStringSchema,
   }),

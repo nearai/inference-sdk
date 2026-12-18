@@ -7,6 +7,18 @@ export {
   supportsNearModelAttestation,
 } from './core/cloud-api';
 export {
+  createDefaultGoldenMeasurementsVerifier,
+  GoldenMeasurementsCatalog,
+  verifyGoldenMeasurements,
+} from './core/golden-measurements';
+export type {
+  CreateDefaultGoldenMeasurementsVerifierParams,
+  GoldenMeasurementsReport,
+  GoldenMeasurementsResult,
+  GoldenMeasurementsVerifier,
+  VerifyGoldenMeasurementsParams,
+} from './core/golden-measurements';
+export {
   modelIntelQuote,
   parseModelCollateralParams,
   parseModelCpuCollateralParams,
@@ -177,6 +189,7 @@ export type {
   ModelAttestationPolicy,
   ModelAttestationVerifiers,
   TdxQuoteVerifier,
+  TdxBootMeasurements,
   TdxQuoteVerificationResult,
   SnpReportEvidence,
   SnpReportVerificationResult,
