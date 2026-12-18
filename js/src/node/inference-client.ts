@@ -16,9 +16,6 @@ export class NodeInferenceClient extends InferenceClientBase {
       options.gatewayVerification?.includeSpkiFingerprint ?? true;
   }
 
-  protected override pqTransport(tls: Uint8Array) {
-    return this.createPinnedTlsFetch(Buffer.from(tls).toString('hex'));
-  }
   protected override fetchGatewayAttestation(): Promise<FetchedGatewayAttestation> {
     return this.attestationClient.fetchGatewayAttestation({
       signingAlgo: this.signingAlgo,

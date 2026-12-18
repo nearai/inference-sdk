@@ -958,11 +958,19 @@ async def test_gateway_verification_precedes_authenticated_requests(
             assert raised.value.failure.code == 'policy.debug_enabled'
 
             if not isinstance(gateway, ObliviousGateway):
-                with pytest.raises(VerificationError) as rejected_pq:
-                    await client.pq_request(
-                        '/v1/embeddings', {'model': MODEL}, algorithm='ml-dsa-87'
-                    )
-
+                async with gateway.build_client(
+                    signing_algo='ml-dsa-87',
+                    gateway_verification=GatewayVerificationOptions(
+                        include_spki_fingerprint=False,
+                        verifiers=AttestationVerifiers(tdx_quote=verify_quote),
+                    ),
+                ) as pq:
+                    with pytest.raises(VerificationError) as rejected_pq:
+                        await pq.send(
+                            httpx.Request(
+                                'POST', BASE_URL + 'embeddings', json={'model': MODEL}
+                            )
+                        )
                 assert rejected_pq.value.failure.code == 'policy.debug_enabled'
             assert gateway.headers == []
             assert gateway.model_requests == []
@@ -985,25 +993,16 @@ async def test_pq_gateway_pin_is_not_a_model_tls_binding(monkeypatch):
 
     monkeypatch.setattr(gateway, 'handle', capture)
     gateway.install(monkeypatch)
-    async with gateway.client(
+    async with gateway.build_client(
+        signing_algo='ml-dsa-87',
         gateway_verification=GatewayVerificationOptions(
             include_spki_fingerprint=True,
             verifiers=AttestationVerifiers(tdx_quote=gateway.quotes.__getitem__),
-        )
+        ),
     ) as client:
-        with pytest.raises(VerificationError) as mismatch:
-            await client.pq_request(
-                '/v1/embeddings', {'model': MODEL}, algorithm='ml-dsa-87', tls=bytes(32)
-            )
-        assert mismatch.value.failure.code == 'binding.spki_fingerprint_mismatch'
-        assert requests == []
-
         with pytest.raises(httpx.HTTPStatusError) as rejected:
-            await client.pq_request(
-                '/v1/embeddings',
-                {'model': MODEL},
-                algorithm='ml-dsa-87',
-                tls=bytes.fromhex(TLS_FINGERPRINT),
+            await client.send(
+                httpx.Request('POST', BASE_URL + 'embeddings', json={'model': MODEL})
             )
 
     assert rejected.value.response.status_code == 503

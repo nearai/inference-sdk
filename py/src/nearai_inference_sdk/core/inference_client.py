@@ -157,6 +157,7 @@ class _ResponseRecord[Result, AttestationResult]:
     session: _VerifiedSession[Result, AttestationResult] | None
     gateway_only: bool = False
     verification: asyncio.Task[Result] | None = None
+    verify_receipt: Callable[[], Awaitable[Result]] | None = None
     expiry: asyncio.TimerHandle | None = None
     expires_at: float | None = None
 
@@ -221,6 +222,15 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                         'expected': 'a finite non-negative duration in milliseconds',
                     },
                 )
+        if signing_algo not in ('ed25519', 'ecdsa'):
+            raise api_failure(
+                'api.invalid_input',
+                {
+                    'field': 'signing_algo',
+                    'reason': 'unsupported_value',
+                    'expected': 'ed25519 or ecdsa',
+                },
+            )
         if ohttp and signing_algo != 'ed25519':
             raise api_failure(
                 'api.invalid_input',
@@ -582,6 +592,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         # Retryable failures reset the task and still need the captured bytes.
         if record.verification is not task:
             return
+        record.verify_receipt = None
         record.request_body = b''
         record.response_body = None
         record.session = None
@@ -623,6 +634,16 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
     async def _verify_record(
         self, id: str, record: _ResponseRecord[Result, AttestationResult]
     ) -> Result:
+        if record.verify_receipt is not None:
+            from .pq_request import PQError
+
+            try:
+                return await record.verify_receipt()
+            except PQError as exc:
+                if exc.code == 'receipt_unavailable':
+                    record.verification = None
+                raise
+
         # Only a record without a cached terminal task can start verification.
         assert record.response_body is not None and record.session is not None
         try:
@@ -747,10 +768,11 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         id: str,
         request_body: bytes,
         response_body: asyncio.Future[bytes],
-        session: _VerifiedSession[Result, AttestationResult],
+        session: _VerifiedSession[Result, AttestationResult] | None,
         *,
         generation: int,
         gateway_only: bool = False,
+        verify_receipt: Callable[[], Awaitable[Result]] | None = None,
     ) -> None:
         """Retain exact wire bytes for expiry and independent verification retries."""
 
@@ -763,7 +785,11 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         if self._get_response_record(id) is not None:
             raise api_failure('api.duplicate_completion_id')
         record = _ResponseRecord(
-            request_body, response_body, session, gateway_only=gateway_only
+            request_body,
+            response_body,
+            session,
+            gateway_only=gateway_only,
+            verify_receipt=verify_receipt,
         )
         self._responses[id] = record
 
@@ -806,13 +832,36 @@ class InferenceClient(
         e2ee_version: E2eeVersion = 4,
         model_key_mode: Literal['ephemeral'] | None = None,
         ohttp: bool = False,
-        signing_algo: SigningAlgo = 'ed25519',
+        signing_algo: SigningAlgo | Literal['ml-dsa-65', 'ml-dsa-87'] = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         response_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         gateway_verification: GatewayVerificationOptions | None = None,
         model_verification: ModelVerificationOptions | None = None,
         deployment_policy: DeploymentPolicy | None = None,
     ) -> None:
+        self._pq_algorithm = (
+            signing_algo if signing_algo in ('ml-dsa-65', 'ml-dsa-87') else None
+        )
+        if self._pq_algorithm and (not e2ee or e2ee_version != 4 or ohttp):
+            raise api_failure(
+                'api.invalid_input',
+                {
+                    'field': 'signing_algo',
+                    'reason': 'unsupported_value',
+                    'expected': 'ML-DSA with E2EE v4 through the Gateway without OHTTP',
+                },
+            )
+        # Model signing and Gateway authentication use separate identities.
+        gateway_algorithm = cast(SigningAlgo, signing_algo)
+        if self._pq_algorithm:
+            try:
+                from . import pq_request  # noqa: F401
+            except ImportError as exc:
+                raise ImportError(
+                    'Install nearai-inference-sdk[pq] to use post-quantum profiles'
+                ) from exc
+            gateway_algorithm = 'ed25519'
+
         super().__init__(
             api_key,
             base_url=base_url,
@@ -822,7 +871,7 @@ class InferenceClient(
             e2ee_version=e2ee_version,
             model_key_mode=model_key_mode,
             ohttp=ohttp,
-            signing_algo=signing_algo,
+            signing_algo=gateway_algorithm,
             attestation_cache_time_to_live_ms=attestation_cache_time_to_live_ms,
             response_cache_time_to_live_ms=response_cache_time_to_live_ms,
             model_verification=model_verification,
@@ -911,6 +960,71 @@ class InferenceClient(
 
     async def send(self, request: httpx.Request) -> httpx.Response:
         """Send verified Chat, Responses, Messages, or System One through the Gateway."""
+        if self._pq_algorithm:
+            from .e2ee_v4 import E2EE_V4_SUPPORTED_ENDPOINTS
+
+            base = httpx.URL(self.base_url)
+            path = request.url.path
+            if (
+                request.method != 'POST'
+                or path not in E2EE_V4_SUPPORTED_ENDPOINTS
+                or path == '/v1/completions'
+                or request.url != base.join(path[4:])
+            ):
+                raise api_failure(
+                    'api.invalid_input',
+                    {
+                        'field': 'request',
+                        'reason': 'unsupported_value',
+                        'expected': 'an E2EE v4 model request',
+                    },
+                )
+            payload = await decode_chat_request(request)
+            generation = self._response_generation
+
+            async def send():
+                _, client = await self._pq_transport()
+                from .pq_request import _exchange, _lookup
+
+                def register(record, evidence):
+                    async def verify():
+                        receipt = await _lookup(client, record)
+                        return VerifiedModelCompletionResult(
+                            id=record['id'],
+                            signature=CompletionSignature(
+                                kind='provider_tee',
+                                signer=evidence.signer,
+                                signed_text=receipt['text'],
+                                signature=receipt['signature'],
+                            ),
+                            attestation=evidence,
+                            attestations=(evidence,),
+                        )
+
+                    ready = asyncio.get_running_loop().create_future()
+                    ready.set_result(b'')
+                    self._register_response(
+                        record['id'],
+                        b'',
+                        ready,
+                        None,
+                        generation=generation,
+                        verify_receipt=verify,
+                    )
+
+                return await _exchange(
+                    client,
+                    path,
+                    payload,
+                    algorithm=self._pq_algorithm,
+                    register=register,
+                    policy=self._model_options.policy,
+                    verifiers=self._get_model_verifiers(payload['model']),
+                    attestation_cache_ttl=self._attestation_ttl,
+                )
+
+            return await retry_inference(self._max_retries.get(), send)
+
         if request.method == 'POST' and request.url.copy_with(query=None) == httpx.URL(
             self.base_url
         ).join('systemone'):
@@ -1054,47 +1168,41 @@ class InferenceClient(
             fingerprint = None
         return gateway_attestation, key_config, fingerprint
 
-    async def pq_request(
-        self,
-        path: str,
-        payload: dict[str, Any],
-        *,
-        algorithm: str,
-        tls: bytes | None = None,
-        on_event=None,
-        verify_quote=None,
-        verify_quote_with_challenge=None,
-    ):
-        """Use v4 with explicit ML-DSA signing and the configured model policy."""
-        from .pq_request import pq_request
+    async def verify(
+        self, model: str, *, force_refresh: bool = False
+    ) -> AttestationVerificationResult:
+        if not self._pq_algorithm:
+            return await super().verify(model, force_refresh=force_refresh)
 
-        if self._ohttp or self._chat_client.is_closed:
-            raise ValueError('PQ requests require an open client without OHTTP')
-        _, _, fingerprint = await self._verified_gateway()
-        if tls is not None:
-            if fingerprint is not None and fingerprint.lower() != tls.hex():
-                raise verification_failure('binding.spki_fingerprint_mismatch')
-            fingerprint = tls.hex()
+        from .pq_request import _exchange
 
+        gateway, client = await self._pq_transport()
+        evidence = await _exchange(
+            client,
+            '/v1/chat/completions',
+            {'model': model},
+            algorithm=self._pq_algorithm,
+            policy=self._model_options.policy,
+            verifiers=self._get_model_verifiers(model),
+            attestation_cache_ttl=self._attestation_ttl,
+            preflight=True,
+            force_refresh=force_refresh,
+        )
+        return AttestationVerificationResult(
+            gateway=gateway, models=(evidence,), verified_at=int(time() * 1000)
+        )
+
+    async def _pq_transport(self):
+        if self._chat_client.is_closed:
+            raise RuntimeError('InferenceClient is closed')
+        gateway, _, fingerprint = await self._verified_gateway()
         key = ('pq', fingerprint or '')
         if key not in self._http_clients:
             client = self._create_gateway_client(fingerprint)
             client.base_url = httpx.URL(self.base_url).copy_with(path='/')
             client.headers.update(self._headers)
             self._http_clients[key] = client
-        return await pq_request(
-            self._http_clients[key],
-            path,
-            payload,
-            algorithm=algorithm,
-            # The Gateway transport owns the pin. The model has a separate quote.
-            verify_quote=verify_quote,
-            verify_quote_with_challenge=verify_quote_with_challenge,
-            on_event=on_event,
-            policy=self._model_options.policy,
-            verifiers=self._get_model_verifiers(payload.get('model', '')),
-            attestation_cache_ttl=self._attestation_ttl,
-        )
+        return gateway, self._http_clients[key]
 
     async def _verify_gateway(
         self, fetched: FetchedGatewayAttestation

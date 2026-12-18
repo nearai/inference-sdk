@@ -24,7 +24,7 @@ from pyhpke.kdf import KDF
 
 from ..schemas import CloudModelAttestationSchema
 from ..types.attestation_common import SigningIdentity
-from ..utils.common import maybe_await
+from ..types.verification import VerifiedModelAttestation
 from ..utils.sse import get_sse_record_data, take_complete_sse_records
 from .attestation_common import verify_report_data_claim
 from .attestation_model import _verify_gpu_evidence, verify_model_deployment
@@ -52,7 +52,7 @@ class _Evidence:
     nonce: bytes
     body: bytes
 
-    verified: tuple[bytes, bytes, str] | None = None
+    verified: tuple[bytes, bytes, str, VerifiedModelAttestation | None] | None = None
     policy: Any = None
     verifiers: Any = None
 
@@ -63,12 +63,10 @@ _cache: WeakKeyDictionary[httpx.AsyncClient, dict[tuple, _Evidence]] = (
 
 
 class PQError(ValueError):
-    """Output on receipt_unavailable is pending verification."""
+    """A missing receipt leaves the completed response unverified."""
 
-    def __init__(
-        self, code: str, message: str = '', *, values=None, record=None, status=None
-    ):
-        self.code, self.values, self.record, self.status = code, values, record, status
+    def __init__(self, code: str, message: str = '', *, record=None, status=None):
+        self.code, self.record, self.status = code, record, status
         super().__init__(message or code)
 
 
@@ -95,16 +93,25 @@ async def _authenticate(report, nonce, policy, verifiers):
         attestation=evidence, signer=evidence.signer, quote=quote
     )
     deployment = await verify_dstack_deployment(verified)
-    await verify_model_deployment(
+    measured, provenance = await verify_model_deployment(
         evidence, deployment.runtime_measurements, nonce, policy, verifiers
     )
-    await _verify_gpu_evidence(
+    gpu = await _verify_gpu_evidence(
         payload=evidence.nvidia_payload,
         nonce=nonce,
         policy=policy,
         verifier=verifiers.gpu_evidence if verifiers else None,
     )
-    return quote.report_data
+    return quote.report_data, VerifiedModelAttestation(
+        report=evidence,
+        signer=evidence.signer,
+        tcb_status=quote.tcb_status,
+        advisory_ids=tuple(quote.advisory_ids),
+        deployment=measured,
+        deployment_provenance=provenance,
+        gpu_evidence=gpu,
+        signing_public_key=raw.signing_public_key,
+    )
 
 
 async def _select(entry, verify_quote, policy, verifiers):
@@ -145,9 +152,12 @@ async def _select(entry, verify_quote, policy, verifiers):
             if report.get('signing_address') != sha512(signing).hexdigest():
                 continue
             if verify_quote is not None:
+                verified = None
                 data = await verify_quote(deepcopy(report), entry.nonce)
             else:
-                data = await _authenticate(report, entry.nonce.hex(), policy, verifiers)
+                data, verified = await _authenticate(
+                    report, entry.nonce.hex(), policy, verifiers
+                )
             pin = verify_pq_model_binding(
                 algorithm=algorithm,
                 model=model,
@@ -157,7 +167,7 @@ async def _select(entry, verify_quote, policy, verifiers):
                 tls=tls,
                 report_data=data,
             )
-            return encryption, signing, pin
+            return encryption, signing, pin, verified
         except Exception as error:  # noqa: BLE001 - try the next independent quote
             failure = error
     raise PQError(
@@ -200,7 +210,7 @@ async def _read_metadata(response: httpx.Response, limit: int = 8 << 20) -> byte
     return bytes(data)
 
 
-async def _lookup(client, record, values):
+async def _lookup(client, record):
     for attempt in range(3):
         if attempt:
             await asyncio.sleep(0.05 * attempt)
@@ -240,9 +250,14 @@ async def _lookup(client, record, values):
             )
         ):
             continue
+        if (
+            not isinstance(receipt, dict)
+            or receipt.get('signature_kind') != 'provider_tee'
+        ):
+            raise PQError('invalid_receipt')
         verify_pq_receipt(record, receipt)
-        return
-    raise PQError('receipt_unavailable', values=values, record=record)
+        return receipt
+    raise PQError('receipt_unavailable', record=record.copy())
 
 
 class _KemId(IntEnum):
@@ -298,7 +313,7 @@ def _check_stream_id(
     return stream_id
 
 
-async def pq_request(
+async def _exchange(
     client: httpx.AsyncClient,
     path: str,
     payload: dict[str, Any],
@@ -309,17 +324,13 @@ async def pq_request(
     | None = None,
     policy=None,
     verifiers=None,
-    on_event=None,
+    register=None,
+    preflight=False,
+    force_refresh=False,
     tls: bytes | None = None,
     attestation_cache_ttl: float = 3600,
-) -> list[dict[str, Any]]:
-    """Use an authenticated client rooted at the service origin, without retries.
-
-    verify_quote_with_challenge receives the report and immutable original challenge.
-    Either verifier override must authenticate the quote, enforce the caller's TEE
-    policy and return its report data. Supply the expected SPKI digest for TLS
-    binding. Return one JSON result or the ordered SSE events after verification.
-    """
+):
+    """Verify the model before sending. Bind the receipt to the exact encrypted bytes."""
     if (
         algorithm not in ('ml-dsa-65', 'ml-dsa-87')
         or path not in E2EE_V4_SUPPORTED_ENDPOINTS
@@ -357,7 +368,8 @@ async def pq_request(
     cached = cache.get(cache_key)
     entry = cached
     if (
-        entry is None
+        force_refresh
+        or entry is None
         or entry.scope != scope
         or entry.policy is not policy
         or entry.verifiers is not verifiers
@@ -383,7 +395,9 @@ async def pq_request(
         entry = _Evidence(scope, started, nonce, body)
 
     if entry.verified is None or verifier is not None:
-        encryption, signing, pin = await _select(entry, verifier, policy, verifiers)
+        encryption, signing, pin, verified = await _select(
+            entry, verifier, policy, verifiers
+        )
         if attestation_cache_ttl > 0 and entry is not cached:
             if len(cache) >= 32:
                 cache.pop(next(iter(cache)))
@@ -392,13 +406,15 @@ async def pq_request(
                 started,
                 entry.nonce,
                 entry.body,
-                None if verifier is not None else (encryption, signing, pin),
+                None if verifier is not None else (encryption, signing, pin, verified),
                 policy,
                 verifiers,
             )
             cache[cache_key] = entry
     else:
-        encryption, signing, pin = entry.verified
+        encryption, signing, pin, verified = entry.verified
+    if preflight:
+        return deepcopy(verified)
     address = sha512(signing).hexdigest()
     bundle = bytes.fromhex(pin)
     request_id = os.urandom(16)
@@ -480,10 +496,6 @@ async def pq_request(
         return value
 
     digest = sha512()
-    values = []
-    ended = done = False
-    pending = ''
-    decoder = codecs.getincrementaldecoder('utf-8-sig')()
     result = await client.send(request, stream=True, follow_redirects=False)
     try:
         if not result.is_success:
@@ -502,99 +514,119 @@ async def pq_request(
                 'stale_model_key' if stale else 'replica_error',
                 status=result.status_code,
             )
-        size = 0
-        async for chunk in result.aiter_bytes():
-            size += len(chunk)
-            if size > 64 * 1024 * 1024:
-                raise PQError('response_too_large')
-            digest.update(chunk)
-            pending += decoder.decode(chunk)
-            if not stream:
-                continue
-            records = take_complete_sse_records(pending)
-            pending = records.pending
-            for record in records.records:
-                data = get_sse_record_data(record.value)
-                if data is None:
-                    continue
-                if done:
-                    raise PQError('invalid_stream')
-                if ended and data == '[DONE]':
-                    done = True
-                    continue
-                if ended:
-                    raise PQError('invalid_stream')
-                outer = _strict_json_loads(data)
-                if not isinstance(outer, dict):
-                    raise PQError('invalid_stream')
-                if 'encrypted_abort' in outer or 'encrypted_end' in outer:
-                    abort = 'encrypted_abort' in outer
-                    end = open_frame(outer, 4 if abort else 3, len(values))
-                    if (
-                        type(end.get('chunk_count')) is not int
-                        or end['chunk_count'] != len(values)
-                        or len(end) != 1 + int(abort)
-                    ):
-                        raise PQError('invalid_stream')
-                    if abort:
-                        if not isinstance(end.get('error'), dict):
-                            raise PQError('invalid_stream')
-                        raise PQError('stream_aborted')
-                    ended = True
-                    continue
-                event = open_frame(outer, 2, len(values))
-                values.append(event)
-                if on_event:
-                    await maybe_await(on_event(deepcopy(event)))
-        pending += decoder.decode(b'', final=True)
-        if stream:
-            if not done or pending or not values:
-                raise PQError('invalid_stream')
-        else:
-            values = [open_frame(_strict_json_loads(pending), 1, 0)]
-    except (InvalidTag, ValueError, TypeError, KeyError) as exc:
-        if isinstance(exc, PQError):
-            raise
-        raise PQError('invalid_response') from exc
-    finally:
+    except BaseException:
         await result.aclose()
+        raise
 
-    lookup = ''
-    for value in values:
-        identifier = value.get('id')
-        if identifier is None or isinstance(identifier, str) and not identifier.strip():
-            continue
-        if (
-            not isinstance(identifier, str)
-            or identifier in ('.', '..')
-            or not re.fullmatch(r'[a-zA-Z0-9_.:-]{1,255}', identifier)
-            or (lookup and identifier != lookup)
+    async def read():
+        count = 0
+        ended = done = False
+        pending = ''
+        decoder = codecs.getincrementaldecoder('utf-8-sig')()
+        try:
+            size = 0
+            async for chunk in result.aiter_bytes():
+                size += len(chunk)
+                if size > 64 * 1024 * 1024:
+                    raise PQError('response_too_large')
+                digest.update(chunk)
+                pending += decoder.decode(chunk)
+                if not stream:
+                    continue
+                records = take_complete_sse_records(pending)
+                pending = records.pending
+                for record in records.records:
+                    data = get_sse_record_data(record.value)
+                    if data is None:
+                        continue
+                    if done:
+                        raise PQError('invalid_stream')
+                    if ended and data == '[DONE]':
+                        done = True
+                        continue
+                    if ended:
+                        raise PQError('invalid_stream')
+                    outer = _strict_json_loads(data)
+                    if not isinstance(outer, dict):
+                        raise PQError('invalid_stream')
+                    if 'encrypted_abort' in outer or 'encrypted_end' in outer:
+                        abort = 'encrypted_abort' in outer
+                        end = open_frame(outer, 4 if abort else 3, count)
+                        if (
+                            type(end.get('chunk_count')) is not int
+                            or end['chunk_count'] != count
+                            or len(end) != 1 + int(abort)
+                        ):
+                            raise PQError('invalid_stream')
+                        if abort:
+                            if not isinstance(end.get('error'), dict):
+                                raise PQError('invalid_stream')
+                            raise PQError('stream_aborted')
+                        ended = True
+                        continue
+                    event = open_frame(outer, 2, count)
+                    count += 1
+                    yield b'data: ' + _compact(event) + b'\n\n'
+            pending += decoder.decode(b'', final=True)
+            if stream:
+                if not done or pending or not count:
+                    raise PQError('invalid_stream')
+            else:
+                value = open_frame(_strict_json_loads(pending), 1, 0)
+        except (InvalidTag, ValueError, TypeError, KeyError) as exc:
+            if isinstance(exc, PQError):
+                raise
+            raise PQError('invalid_response') from exc
+        finally:
+            await result.aclose()
+
+        lookup = stream_id if stream else value.get('id')
+        if lookup is not None and (
+            not isinstance(lookup, str)
+            or lookup in ('.', '..')
+            or not re.fullmatch(r'[a-zA-Z0-9_.:-]{1,255}', lookup)
         ):
             raise PQError('invalid_response')
-        lookup = identifier
-    expected = _compact(
-        [
-            'nearai-e2ee-receipt-v1',
-            algorithm,
-            address,
-            pin[2:],
-            request_id.hex(),
-            path,
-            model,
-            stream,
-            'success',
-            sha512(body).hexdigest(),
-            digest.hexdigest(),
-        ]
+        expected = _compact(
+            [
+                'nearai-e2ee-receipt-v1',
+                algorithm,
+                address,
+                pin[2:],
+                request_id.hex(),
+                path,
+                model,
+                stream,
+                'success',
+                sha512(body).hexdigest(),
+                digest.hexdigest(),
+            ]
+        )
+        record = {
+            'id': lookup,
+            'algorithm': algorithm,
+            'address': address,
+            'text': expected.decode(),
+            'public_key': signing.hex(),
+        }
+
+        if lookup and register is not None:
+            register(record, deepcopy(verified))
+        if stream:
+            yield b'data: [DONE]\n\n'
+        else:
+            yield _compact(value)
+
+    class Body(httpx.AsyncByteStream):
+        def __aiter__(self):
+            return read()
+
+        async def aclose(self):
+            await result.aclose()
+
+    headers = {'content-type': 'text/event-stream' if stream else 'application/json'}
+    if 'x-receipt-status' in result.headers:
+        headers['x-receipt-status'] = result.headers['x-receipt-status']
+    return httpx.Response(
+        result.status_code, headers=headers, stream=Body(), request=request
     )
-    record = {
-        'id': lookup,
-        'algorithm': algorithm,
-        'address': address,
-        'text': expected.decode(),
-        'public_key': signing.hex(),
-    }
-    if not lookup or result.headers.get('x-receipt-status') == 'unavailable':
-        raise PQError('receipt_unavailable', values=values, record=record)
-    await _lookup(client, record, values)
-    return values

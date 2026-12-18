@@ -421,7 +421,7 @@ pub fn prepare_e2ee_v4_request(
         false
     };
 
-    let (key, public) = ResponseKey::generate(model.signing_algo);
+    let (key, public) = ResponseKey::generate(model.signing_algo)?;
     let mut request_nonce = [0u8; 16];
     OsRng.fill_bytes(&mut request_nonce);
     let now_secs = SystemTime::now()
@@ -505,6 +505,9 @@ impl ResponseCipher for V4DecryptContext {
         is_final: bool,
     ) -> Result<Vec<u8>, VerificationError> {
         let nonce_len = match self.algo {
+            SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => {
+                return Err(decryption_failed("invalid classical cipher"))
+            }
             SigningAlgo::Ecdsa => 12,
             SigningAlgo::Ed25519 => 24,
         };
@@ -815,6 +818,7 @@ mod tests {
     fn response_key_from_secret(algo: SigningAlgo, secret_hex: &str) -> ResponseKey {
         let seed: [u8; 32] = hex::decode(secret_hex).unwrap().try_into().unwrap();
         match algo {
+            SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => unreachable!("classical fixture"),
             SigningAlgo::Ecdsa => ResponseKey::Ecdsa(k256::SecretKey::from_slice(&seed).unwrap()),
             SigningAlgo::Ed25519 => {
                 let hash = Sha512::digest(seed);

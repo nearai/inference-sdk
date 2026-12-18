@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from hashlib import sha512
 from pathlib import Path
 
@@ -7,10 +8,10 @@ import pytest
 
 from nearai_inference_sdk import (
     InferenceClient,
-    pq_request,
     verify_pq_gateway_binding,
     verify_pq_model_binding,
 )
+from nearai_inference_sdk.core.pq_request import _exchange
 
 CASES = Path(__file__).resolve().parents[2] / 'test-fixtures' / 'pq-v4.json'
 
@@ -86,7 +87,7 @@ async def test_pq_rejects_an_unbound_quote_before_inference():
         from nearai_inference_sdk import PQError
 
         with pytest.raises(PQError):
-            await pq_request(
+            await _exchange(
                 client,
                 '/v1/embeddings',
                 {'model': case['model']},
@@ -98,7 +99,7 @@ async def test_pq_rejects_an_unbound_quote_before_inference():
         assert requests == []
 
         with pytest.raises(ValueError, match='PQ model binding mismatch'):
-            await pq_request(
+            await _exchange(
                 client,
                 '/v1/embeddings',
                 {'model': case['model']},
@@ -197,12 +198,12 @@ def test_cross_language_transcript(case):
 
 
 @pytest.mark.asyncio
-async def test_lookup_retries_only_transient_errors_and_keeps_output():
+async def test_lookup_retries_only_transient_errors_and_preserves_record():
     from nearai_inference_sdk import PQError, verify_pq_receipt
     from nearai_inference_sdk.core.pq_request import _lookup
 
     case = json.loads(CASES.with_name('pq-interop.json').read_text())[0]
-    receipt = case['receipt']
+    receipt = dict(case['receipt'], signature_kind='provider_tee')
     record = {
         'id': 'r.1',
         'algorithm': case['algorithm'],
@@ -224,11 +225,11 @@ async def test_lookup_retries_only_transient_errors_and_keeps_output():
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(respond), base_url='https://example.test'
     ) as client:
-        await _lookup(client, record, [])
+        await _lookup(client, record)
         with pytest.raises(PQError, match='receipt_unavailable') as caught:
-            await _lookup(client, record, [{'id': 'r.1'}])
+            await _lookup(client, record)
 
-    assert caught.value.values == [{'id': 'r.1'}]
+    assert caught.value.record is not record
     verify_pq_receipt(json.loads(json.dumps(caught.value.record)), receipt)
 
 
@@ -270,7 +271,7 @@ async def test_builtin_quote_policy_and_gateway_binding():
     }
 
     await verify_pq_gateway_attestation(**params, verifiers=verifiers)
-    assert await _authenticate(report, case['nonce'], None, verifiers) == data
+    assert (await _authenticate(report, case['nonce'], None, verifiers))[0] == data
     assert calls == [APP_COMPOSE, APP_COMPOSE]
 
     debug = ModelAttestationVerifiers(
@@ -347,7 +348,7 @@ async def test_fresh_and_cached_challenge(case):
         )
 
         async def request():
-            await pq_request(
+            await _exchange(
                 client,
                 '/v1/embeddings',
                 {'model': 'm'},
@@ -382,3 +383,58 @@ async def test_metadata_limit_stops_chunked_response():
     with pytest.raises(PQError, match='response_too_large'):
         await _read_metadata(httpx.Response(200, stream=Chunks()), 4)
     assert await _read_metadata(httpx.Response(200, content=b'1234'), 4) == b'1234'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'case', json.loads(CASES.with_name('pq-interop.json').read_text())
+)
+async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case):
+    from .support.gateway import Gateway
+
+    gateway = Gateway()
+    handle = gateway.handle
+    challenges = []
+    algorithm = case['algorithm']
+    model = 'm'
+
+    async def respond(request):
+        if 'model' not in request.url.params:
+            return await handle(request)
+
+        assert request.method == 'GET'
+        assert request.url.params['signing_algo'] == algorithm
+        assert request.url.params['key_mode'] == 'ephemeral'
+        nonce = request.url.params['nonce']
+        challenges.append(nonce)
+        report = gateway.attestation(nonce)
+        data = sha512(
+            f'nearai-ephemeral-xwing-{algorithm}-model-key-v1\0'.encode()
+            + bytes.fromhex(case['public_key'])
+            + bytes.fromhex(case['signing_key'])
+            + len(model).to_bytes(4, 'big')
+            + model.encode()
+            + bytes(1)
+            + bytes.fromhex(nonce)
+        ).digest()
+        quote_id = report['intel_quote']
+        gateway.quotes[quote_id] = replace(gateway.quotes[quote_id], report_data=data)
+        report.update(
+            report_data=data.hex(),
+            model_name=model,
+            key_mode='ephemeral',
+            signing_algo=algorithm,
+            signing_address=case['receipt']['signing_address'],
+            signing_public_key=case['signing_key'],
+            encryption_public_key=case['public_key'],
+        )
+        return httpx.Response(200, json={'model_attestations': [report]})
+
+    monkeypatch.setattr(gateway, 'handle', respond)
+    gateway.install(monkeypatch)
+    async with gateway.build_client(signing_algo=algorithm) as client:
+        for refresh in (False, False, True):
+            evidence = await client.verify(model, force_refresh=refresh)
+            assert evidence.models[0].signer.signing_algo == algorithm
+
+    assert len(set(challenges)) == len(challenges) == 2

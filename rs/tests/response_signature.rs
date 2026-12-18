@@ -148,6 +148,7 @@ fn binds_both_signature_kinds_to_exact_bytes_and_the_attested_signer() {
 
         for case in &vectors.signer_cases {
             let replacement = match algo {
+                SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => unreachable!("classical fixture"),
                 SigningAlgo::Ed25519 => &case.ed25519,
                 SigningAlgo::Ecdsa => &case.ecdsa,
             };

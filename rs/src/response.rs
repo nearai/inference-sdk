@@ -104,6 +104,9 @@ fn verify_signature_matches_attestation(
 
 fn verify_signature_bytes(signature: &CompletionSignature) -> Result<(), VerificationError> {
     match signature.signer.signing_algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => {
+            Err(VerificationError::SignatureSignerMismatch)
+        }
         SigningAlgo::Ecdsa => verify_ecdsa_signature(signature),
         SigningAlgo::Ed25519 => verify_ed25519_signature(signature),
     }

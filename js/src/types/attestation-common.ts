@@ -3,7 +3,7 @@ export type SigningAlgo = 'ecdsa' | 'ed25519';
 
 /** Public identity of the key that signs a completion or attestation. */
 export type SigningIdentity = {
-  signingAlgo: SigningAlgo;
+  signingAlgo: SigningAlgo | 'ml-dsa-65' | 'ml-dsa-87';
   signingAddress: string;
 };
 

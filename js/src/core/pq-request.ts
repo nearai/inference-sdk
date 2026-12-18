@@ -19,6 +19,7 @@ import type { SecureChatJsonObject } from '../types/inference-client';
 import type {
   ModelAttestationPolicy,
   ModelAttestationVerifiers,
+  VerifiedModelAttestation,
 } from '../types/verification';
 import { serializeAttestation } from '../utils/direct-attestation';
 import { createGpuEvidenceVerifier } from '../utils/nvidia';
@@ -46,7 +47,13 @@ export type PQRequestOptions = {
   attestationCacheTtlMs?: number;
   policy?: ModelAttestationPolicy;
   verifiers?: ModelAttestationVerifiers;
-  onEvent?: (event: SecureChatJsonObject) => void | Promise<void>;
+  forceRefresh?: boolean;
+  preflight?: boolean;
+  register?: (
+    record: PQRecord,
+    attestation: VerifiedModelAttestation,
+    verify: () => Promise<SecureChatJsonObject>,
+  ) => void;
   headers?: Headers;
   /** Override the built-in verifier and return authenticated report data. */
   verifyQuote?: (
@@ -58,7 +65,12 @@ export type PQRequestOptions = {
   signal?: AbortSignal;
 };
 
-type Selected = { pin: string; signing: Uint8Array; encryption: Uint8Array };
+type Selected = {
+  attestation?: VerifiedModelAttestation;
+  pin: string;
+  signing: Uint8Array;
+  encryption: Uint8Array;
+};
 type Entry = {
   started: number;
   challenge: Uint8Array;
@@ -88,7 +100,6 @@ export class PQError extends Error {
       | 'invalid_receipt',
     readonly status?: number,
     readonly record?: PQRecord,
-    readonly values?: SecureChatJsonObject[],
     cause?: unknown,
   ) {
     super(cause instanceof Error ? cause.message : code, { cause });
@@ -159,20 +170,43 @@ async function authenticate(
     attestation,
     quote,
   });
-  await verifyMeasuredModel({
+  const measured = await verifyMeasuredModel({
     attestation,
     measurements: runtimeMeasurements,
     nonce,
     policy,
     verifiers,
   });
-  await verifyGpuEvidence({
+  const gpuEvidence = await verifyGpuEvidence({
     payload: raw.nvidia_payload,
     nonce,
     requirement: policy?.gpuEvidence ?? 'if-present',
     verifier: verifiers?.gpuEvidence ?? createGpuEvidenceVerifier(),
   });
-  return quote.reportData;
+  const signer = {
+    signingAlgo: raw.signing_algo,
+    signingAddress: raw.signing_address,
+  };
+  const verified: VerifiedModelAttestation = {
+    signer,
+    gpuEvidence,
+    ...measured,
+    tcbStatus: quote.tcbStatus,
+    advisoryIds: quote.advisoryIds,
+    signingPublicKey: raw.signing_public_key,
+    report: {
+      ...attestation,
+      signer,
+      nonce,
+      intelQuote: raw.intel_quote,
+      keyMode: raw.key_mode,
+      modelName: raw.model_name,
+      reportedQuoteData: raw.report_data,
+      signingPublicKey: raw.signing_public_key,
+      nvidiaPayload: raw.nvidia_payload,
+    },
+  };
+  return { reportData: quote.reportData, verified };
 }
 
 async function select(
@@ -218,8 +252,14 @@ async function select(
       const encryption = decode(report.encryption_public_key);
       const signing = decode(report.signing_public_key);
       if (report.signing_address !== digest(signing)) continue;
-      const reportData = verifyQuote
-        ? await verifyQuote(structuredClone(report), challenge.slice())
+      const { reportData, verified } = verifyQuote
+        ? {
+            reportData: await verifyQuote(
+              structuredClone(report),
+              challenge.slice(),
+            ),
+            verified: undefined,
+          }
         : await authenticate(report, bytesToHex(challenge), options);
       const pin = verifyPQModelBinding({
         model,
@@ -230,12 +270,12 @@ async function select(
         tls,
         reportData,
       });
-      return { pin, signing, encryption };
+      return { pin, signing, encryption, attestation: verified };
     } catch (error) {
       failure = error;
     }
   }
-  throw new PQError('binding_failed', undefined, undefined, undefined, failure);
+  throw new PQError('binding_failed', undefined, undefined, failure);
 }
 
 export function verifyPQReceipt(
@@ -295,13 +335,13 @@ function decode(value: unknown): Uint8Array {
 const zero = Uint8Array.of(0);
 const digest = (bytes: Uint8Array) => bytesToHex(sha512(bytes));
 
-/** Return one JSON object or the ordered SSE events after verifying the receipt. */
-export async function pqRequest(
+/** Register receipt verification only after consuming the complete encrypted response. */
+export async function exchange(
   options: PQRequestOptions,
   path: E2eeV4EndpointPath,
   payload: SecureChatJsonObject,
   owner: object = options,
-): Promise<SecureChatJsonObject[]> {
+): Promise<Response | VerifiedModelAttestation> {
   const { algorithm, apiKey, baseUrl, verifyQuote, signal } = options;
   const transport = options.fetch ?? globalThis.fetch.bind(globalThis);
   const raw = JSON.stringify(payload);
@@ -328,7 +368,8 @@ export async function pqRequest(
     const response = await transport(new URL(route, baseUrl), {
       ...init,
       headers,
-      signal,
+      // A later verification has an independent lifetime.
+      signal: route.startsWith('/v1/signature/') ? undefined : signal,
       redirect: 'error',
     });
     if (!response.ok) {
@@ -365,6 +406,7 @@ export async function pqRequest(
   const cached = cache.get(scope);
   let entry = cached;
   if (
+    options.forceRefresh ||
     !entry ||
     entry.policy !== options.policy ||
     entry.verifiers !== options.verifiers ||
@@ -398,6 +440,7 @@ export async function pqRequest(
     if (cache.size >= 32) cache.delete(cache.keys().next().value ?? '');
     cache.set(scope, entry);
   }
+  if (options.preflight) return structuredClone(keys.attestation ?? invalid());
   const { pin, signing, encryption } = keys;
   const address = digest(signing);
   const bundle = hexToBytes(pin);
@@ -505,122 +548,135 @@ export async function pqRequest(
     return value;
   };
 
-  const values: SecureChatJsonObject[] = [];
   const reader = result.body?.getReader();
   if (!reader) return invalid();
-  let pending = '',
-    ended = false,
-    done = false,
-    size = 0;
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      size += chunk.value.length;
-      if (size > 64 * 1024 * 1024) return invalid();
-      wire.update(chunk.value);
-      pending += decoder.decode(chunk.value, { stream: true });
-      if (!stream) continue;
-      const split = takeCompleteSseRecords(pending);
-      pending = split.pending;
-      for (const record of split.records) {
-        const data = getSseRecordData(record.value);
-        if (!data) continue;
-        if (done) return invalid();
-        if (ended) {
-          if (data !== '[DONE]') return invalid();
-          done = true;
-          continue;
-        }
-        const outer = object(JSON.parse(data));
-        const abort = 'encrypted_abort' in outer;
-        if (abort || 'encrypted_end' in outer) {
-          const end = await open(data, abort ? 4 : 3, values.length);
-          if (
-            end.chunk_count !== values.length ||
-            Object.keys(end).length !== 1 + Number(abort)
-          )
-            return invalid();
-          if (abort) {
-            object(end.error);
-            throw new PQError('stream_aborted');
+  async function* read(reader: ReadableStreamDefaultReader<Uint8Array>) {
+    let count = 0;
+    let value: SecureChatJsonObject | undefined;
+    let pending = '',
+      ended = false,
+      done = false,
+      size = 0;
+    try {
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        size += chunk.value.length;
+        if (size > 64 * 1024 * 1024) return invalid();
+        wire.update(chunk.value);
+        pending += decoder.decode(chunk.value, { stream: true });
+        if (!stream) continue;
+        const split = takeCompleteSseRecords(pending);
+        pending = split.pending;
+        for (const record of split.records) {
+          const data = getSseRecordData(record.value);
+          if (!data) continue;
+          if (done) return invalid();
+          if (ended) {
+            if (data !== '[DONE]') return invalid();
+            done = true;
+            continue;
           }
-          ended = true;
-        } else {
-          const event = await open(data, 2, values.length);
-          values.push(event);
-          await options.onEvent?.(structuredClone(event));
+          const outer = object(JSON.parse(data));
+          const abort = 'encrypted_abort' in outer;
+          if (abort || 'encrypted_end' in outer) {
+            const end = await open(data, abort ? 4 : 3, count);
+            if (
+              end.chunk_count !== count ||
+              Object.keys(end).length !== 1 + Number(abort)
+            )
+              return invalid();
+            if (abort) {
+              object(end.error);
+              throw new PQError('stream_aborted');
+            }
+            ended = true;
+          } else {
+            const event = await open(data, 2, count);
+            count++;
+            yield utf8ToBytes('data: ' + JSON.stringify(event) + '\n\n');
+          }
         }
       }
+      pending += decoder.decode();
+      if (stream) {
+        if (pending || !done || !count) return invalid();
+      } else value = await open(pending, 1, 0);
+    } catch (error) {
+      await reader.cancel().catch(() => {});
+      if (error instanceof PQError || signal?.aborted) throw error;
+      throw new PQError('invalid_response', undefined, undefined, error);
+    } finally {
+      reader.releaseLock();
     }
-    pending += decoder.decode();
-    if (stream) {
-      if (pending || !done || !values.length) return invalid();
-    } else values.push(await open(pending, 1, 0));
-  } catch (error) {
-    await reader.cancel().catch(() => {});
-    if (error instanceof PQError || signal?.aborted) throw error;
-    throw new PQError(
-      'invalid_response',
-      undefined,
-      undefined,
-      undefined,
-      error,
-    );
-  } finally {
-    reader.releaseLock();
-  }
-  let lookup = '';
-  for (const value of values) {
-    const cur = value.id;
-    if (cur == null || (typeof cur === 'string' && !cur.trim())) continue;
+    const lookup = stream ? streamId : value?.id;
     if (
-      typeof cur !== 'string' ||
-      !/^[-a-zA-Z0-9_.:]{1,255}$/.test(cur) ||
-      cur === '.' ||
-      cur === '..' ||
-      (lookup && lookup !== cur)
+      lookup != null &&
+      (typeof lookup !== 'string' ||
+        !/^[-a-zA-Z0-9_.:]{1,255}$/.test(lookup) ||
+        lookup === '.' ||
+        lookup === '..')
     )
       return invalid();
-    lookup = cur;
+    if (lookup && options.register) {
+      if (!keys.attestation) return invalid();
+      const text = JSON.stringify([
+        'nearai-e2ee-receipt-v1',
+        algorithm,
+        address,
+        pin.slice(2),
+        bytesToHex(id),
+        path,
+        model,
+        stream,
+        'success',
+        digest(utf8ToBytes(body)),
+        bytesToHex(wire.digest()),
+      ]);
+      const record = {
+        id: lookup,
+        algorithm,
+        address,
+        publicKey: bytesToHex(signing),
+        text,
+      };
+      options.register(record, structuredClone(keys.attestation), () =>
+        lookupPQReceipt(
+          () => send('/v1/signature/' + lookup + '?signing_algo=' + algorithm),
+          record,
+        ),
+      );
+    }
+    yield utf8ToBytes(stream ? 'data: [DONE]\n\n' : JSON.stringify(value));
   }
-  const text = JSON.stringify([
-    'nearai-e2ee-receipt-v1',
-    algorithm,
-    address,
-    pin.slice(2),
-    bytesToHex(id),
-    path,
-    model,
-    stream,
-    'success',
-    digest(utf8ToBytes(body)),
-    bytesToHex(wire.digest()),
-  ]);
-  const record = {
-    id: lookup,
-    algorithm,
-    address,
-    publicKey: bytesToHex(signing),
-    text,
-  };
-  if (!lookup || result.headers.get('x-receipt-status') === 'unavailable') {
-    throw new PQError('receipt_unavailable', undefined, record, values);
-  }
-  return lookupPQReceipt(
-    () => send(`/v1/signature/${lookup}?signing_algo=${algorithm}`),
-    record,
-    values,
-    signal,
+
+  const events = read(reader);
+  const headers = new Headers({
+    'content-type': stream ? 'text/event-stream' : 'application/json',
+  });
+  const status = result.headers.get('x-receipt-status');
+  if (status) headers.set('x-receipt-status', status);
+  return new Response(
+    new ReadableStream({
+      async pull(controller) {
+        const next = await events.next();
+        if (next.done) controller.close();
+        else controller.enqueue(next.value);
+      },
+      async cancel(reason) {
+        await reader.cancel(reason).catch(() => {});
+        await events.return(undefined);
+      },
+    }),
+    { headers, status: result.status },
   );
 }
 
 export async function lookupPQReceipt(
   get: () => Promise<Response>,
   record: PQRecord,
-  values: SecureChatJsonObject[],
   signal?: AbortSignal,
-): Promise<SecureChatJsonObject[]> {
+): Promise<SecureChatJsonObject> {
   for (let attempt = 0; attempt < 3; attempt++) {
     if (attempt)
       await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
@@ -655,11 +711,13 @@ export async function lookupPQReceipt(
           'signing_algo',
           'signature_kind',
         ].every((key) => !(key in receipt))) ||
-      v.is(CloudApiUnavailableSignatureResponseSchema, receipt)
+      v.is(CloudApiUnavailableSignatureResponseSchema, receipt as unknown)
     )
       continue;
+    if (receipt?.signature_kind !== 'provider_tee')
+      throw new PQError('invalid_receipt');
     verifyPQReceipt(record, receipt);
-    return values;
+    return receipt;
   }
-  throw new PQError('receipt_unavailable', undefined, record, values);
+  throw new PQError('receipt_unavailable', undefined, { ...record });
 }

@@ -19,12 +19,12 @@ import (
 
 func TestPQClientCacheLifetime(t *testing.T) {
 	c := &inferenceClient{
-		pqClients:      make(map[pqClientKey]*PQClient),
+		pqClients:      make(map[pqClientKey]*pqClient),
 		attestationTTL: time.Hour,
 	}
 	now := time.Now()
-	insert := func(i int) *PQClient {
-		client := &PQClient{}
+	insert := func(i int) *pqClient {
+		client := &pqClient{}
 		client.evidence.Store(&pqEvidence{started: now.Add(time.Duration(i-maxPQClients) * time.Second)})
 		c.cachePQClient(pqClientKey{"ml-dsa-65", strconv.Itoa(i)}, client)
 		return client
@@ -41,7 +41,7 @@ func TestPQClientCacheLifetime(t *testing.T) {
 		t.Fatal("eviction modified an in-flight client")
 	}
 
-	c.cachePQClient(pqClientKey{"ml-dsa-87", "other"}, &PQClient{})
+	c.cachePQClient(pqClientKey{"ml-dsa-87", "other"}, &pqClient{})
 	if len(c.pqClients) != maxPQClients || c.pqClients[pqClientKey{"ml-dsa-65", "1"}] == nil {
 		t.Fatal("a failed attestation displaced a verified client")
 	}
@@ -124,7 +124,7 @@ func TestPQClientStopsAtUnboundQuote(t *testing.T) {
 	}))
 	defer server.Close()
 	verified := false
-	client := PQClient{
+	client := pqClient{
 		TLSFingerprint: make([]byte, 32),
 		HTTP:           server.Client(),
 		BaseURL:        server.URL,
@@ -136,12 +136,12 @@ func TestPQClientStopsAtUnboundQuote(t *testing.T) {
 	}
 
 	raw, _ := json.Marshal(map[string]string{"model": t.Name()})
-	if _, err := client.Request(t.Context(), "/v1/embeddings", raw); err == nil || verified {
+	if _, err := client.exchange(t.Context(), "/v1/embeddings", raw, client.HTTP, nil); err == nil || verified {
 		t.Fatal("a pinned client must reject plaintext before fetching evidence")
 	}
 
 	client.TLSFingerprint = nil
-	result, err := client.Request(t.Context(), "/v1/embeddings", raw)
+	result, err := client.exchange(t.Context(), "/v1/embeddings", raw, client.HTTP, nil)
 
 	if !verified || err == nil || result != nil {
 		t.Fatal("expected report data rejection before inference")
@@ -181,7 +181,7 @@ func TestPQClientBindsDirectAttestationToPinnedPeer(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := PQClient{
+	client := pqClient{
 		HTTP:           server.Client(),
 		BaseURL:        server.URL,
 		Algorithm:      "ml-dsa-65",
@@ -191,13 +191,13 @@ func TestPQClientBindsDirectAttestationToPinnedPeer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Request(t.Context(), "/v1/embeddings", body); err == nil || requests.Load() != 0 {
+	if _, err := client.exchange(t.Context(), "/v1/embeddings", body, client.HTTP, nil); err == nil || requests.Load() != 0 {
 		t.Fatal("mismatched pin allowed a request")
 	}
 
 	pin := sha256.Sum256(server.Certificate().RawSubjectPublicKeyInfo)
 	client.TLSFingerprint = pin[:]
-	if _, err := client.Request(t.Context(), "/v1/embeddings", body); err == nil || requests.Load() != 1 {
+	if _, err := client.exchange(t.Context(), "/v1/embeddings", body, client.HTTP, nil); err == nil || requests.Load() != 1 {
 		t.Fatal("expected one direct attestation request followed by a service error")
 	}
 }
@@ -370,14 +370,14 @@ func TestPQFreshAndCachedChallenge(t *testing.T) {
 				clear(report)
 				return h.Sum(nil), nil
 			}
-			client := PQClient{
+			client := pqClient{
 				BaseURL:                  server.URL,
 				HTTP:                     server.Client(),
 				Algorithm:                tc.Algorithm,
 				VerifyQuoteWithChallenge: verify,
 			}
 			request := func() error {
-				_, err := client.Request(t.Context(), "/v1/embeddings", json.RawMessage(`{"model":"m"}`))
+				_, err := client.exchange(t.Context(), "/v1/embeddings", json.RawMessage(`{"model":"m"}`), client.HTTP, nil)
 				return err
 			}
 			if err := request(); err == nil || expected != nil || posts.Load() != 0 {

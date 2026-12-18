@@ -279,7 +279,6 @@ __all__ = [
     'parse_intel_collateral_params',
     'parse_model_collateral_params',
     'parse_model_cpu_collateral_params',
-    'pq_request',
     'prepare_e2ee_chat_request',
     'prepare_e2ee_v4_request',
     'supports_near_model_attestation',
@@ -308,7 +307,6 @@ def __getattr__(name: str):
         'PQGatewayKey',
         'verify_pq_gateway_attestation',
         'verify_pq_gateway_binding',
-        'pq_request',
         'PQError',
         'verify_pq_receipt',
     }:

@@ -5,12 +5,15 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import {
   InferenceClient,
   type PQModelBinding,
-  pqRequest,
   verifyPQGatewayBinding,
   verifyPQModelBinding,
   verifyPQReceipt,
 } from '../src';
-import { checkPQStreamId, lookupPQReceipt } from '../src/core/pq-request';
+import {
+  checkPQStreamId,
+  exchange,
+  lookupPQReceipt,
+} from '../src/core/pq-request';
 
 const cases = JSON.parse(
   readFileSync(resolve(__dirname, '../../test-fixtures/pq-v4.json'), 'utf8'),
@@ -76,7 +79,7 @@ test('a rejected quote stops the request before inference', async () => {
   });
 
   await expect(
-    pqRequest(
+    exchange(
       {
         baseUrl: 'https://example.test',
         apiKey: '',
@@ -92,7 +95,7 @@ test('a rejected quote stops the request before inference', async () => {
   expect(fetch).not.toHaveBeenCalled();
 
   await expect(
-    pqRequest(
+    exchange(
       {
         baseUrl: 'https://example.test',
         apiKey: '',
@@ -207,7 +210,7 @@ for (const v of JSON.parse(
     }
     const client = new PolicyClient({ deploymentPolicy: () => {} });
     const request = () =>
-      pqRequest(
+      exchange(
         { ...options, verifiers: client.verifiers('m') },
         '/v1/embeddings',
         { model: 'm' },
@@ -239,7 +242,6 @@ for (const v of JSON.parse(
       text: v.receipt.text,
       publicKey: v.signing_key,
     };
-    const values = [{ id: record.id }];
     const interrupted = async () =>
       new Response(
         new ReadableStream({
@@ -249,30 +251,27 @@ for (const v of JSON.parse(
         }),
       );
 
+    const receipt = { ...v.receipt, signature_kind: 'provider_tee' };
+    await expect(
+      lookupPQReceipt(async () => Response.json(v.receipt), record),
+    ).rejects.toMatchObject({ code: 'invalid_receipt' });
     const recover = jest
       .fn(interrupted)
       .mockImplementationOnce(interrupted)
-      .mockImplementationOnce(async () => Response.json(v.receipt));
-    await expect(lookupPQReceipt(recover, record, values)).resolves.toBe(
-      values,
-    );
+      .mockImplementationOnce(async () => Response.json(receipt));
+    await expect(lookupPQReceipt(recover, record)).resolves.toEqual(receipt);
     expect(recover).toHaveBeenCalledTimes(2);
 
     const unavailable = jest.fn(interrupted);
-    await expect(
-      lookupPQReceipt(unavailable, record, values),
-    ).rejects.toMatchObject({
+    await expect(lookupPQReceipt(unavailable, record)).rejects.toMatchObject({
       code: 'receipt_unavailable',
       record,
-      values,
     });
     expect(unavailable).toHaveBeenCalledTimes(3);
 
     for (const body of ['{', Uint8Array.of(255)]) {
       const malformed = jest.fn(async () => new Response(body));
-      await expect(
-        lookupPQReceipt(malformed, record, values),
-      ).rejects.toMatchObject({
+      await expect(lookupPQReceipt(malformed, record)).rejects.toMatchObject({
         code: 'invalid_receipt',
       });
       expect(malformed).toHaveBeenCalledTimes(1);
@@ -313,7 +312,7 @@ test('oversized chunked attestation cancels the stream before verification', asy
   });
   const fetch = jest.fn(async () => new Response(stream));
   await expect(
-    pqRequest(
+    exchange(
       {
         algorithm: 'ml-dsa-65',
         baseUrl: 'https://example.test',
@@ -327,3 +326,13 @@ test('oversized chunked attestation cancels the stream before verification', asy
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(cancel).toHaveBeenCalledTimes(1);
 });
+
+test.each(['ml-dsa-65', 'ml-dsa-87'] as const)(
+  'requires Gateway E2EE v4 with %s',
+  (signingAlgo) => {
+    expect(() => new InferenceClient({ signingAlgo })).toThrow();
+    expect(
+      () => new InferenceClient({ signingAlgo, e2ee: true, e2eeVersion: 3 }),
+    ).toThrow();
+  },
+);

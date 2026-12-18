@@ -29,6 +29,7 @@ type pendingSession struct {
 	err   error
 }
 type responseRecord struct {
+	verifyReceipt     func(context.Context) (VerifiedCompletionResult, error)
 	request, response []byte
 	session           *session
 	expires           time.Time
@@ -52,12 +53,13 @@ type InferenceClient struct {
 }
 
 type inferenceClient struct {
+	modelProfile                SigningAlgo
 	options                     InferenceOptions
 	api                         *AttestationClient
 	ctx                         context.Context
 	cancel                      context.CancelFunc
 	mu                          sync.Mutex
-	pqClients                   map[pqClientKey]*PQClient
+	pqClients                   map[pqClientKey]*pqClient
 	sessions                    map[string]*session
 	pending                     map[string]*pendingSession
 	responses                   map[string]*responseRecord
@@ -85,6 +87,14 @@ func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, erro
 	if o.SigningAlgo == "" {
 		o.SigningAlgo = Ed25519
 	}
+	var profile SigningAlgo
+	if o.SigningAlgo == MLDSA65 || o.SigningAlgo == MLDSA87 {
+		if direct || !o.E2EE || o.OHTTP || o.E2EEVersion == E2EEVersion3 {
+			return nil, detail("api.invalid_input", "field", "SigningAlgo")
+		}
+		// The Gateway authenticates the transport independently of the model receipt.
+		profile, o.SigningAlgo = o.SigningAlgo, Ed25519
+	}
 	if (o.SigningAlgo != Ed25519 && o.SigningAlgo != ECDSA) || (o.OHTTP && o.SigningAlgo != Ed25519) {
 		return nil, failure("api.invalid_input", nil)
 	}
@@ -111,11 +121,12 @@ func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, erro
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &inferenceClient{
+		modelProfile:   profile,
 		options:        o,
 		api:            a,
 		ctx:            ctx,
 		cancel:         cancel,
-		pqClients:      make(map[pqClientKey]*PQClient),
+		pqClients:      make(map[pqClientKey]*pqClient),
 		sessions:       map[string]*session{},
 		pending:        map[string]*pendingSession{},
 		responses:      map[string]*responseRecord{},
@@ -242,6 +253,9 @@ func (c *InferenceClient) Verify(ctx context.Context, model string) (Attestation
 
 // VerifyWithOptions verifies a model's deployment with the requested cache behavior.
 func (c *InferenceClient) VerifyWithOptions(ctx context.Context, model string, options VerifyOptions) (AttestationVerificationResult, error) {
+	if c.modelProfile != "" {
+		return c.verifyPQ(ctx, model, options.ForceRefresh)
+	}
 	s, e := c.getSessionWithOptions(ctx, model, options)
 	if e != nil {
 		return AttestationVerificationResult{}, e
@@ -511,6 +525,17 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	responses := u.String() == responsesURL.String()
 	messages := u.String() == messagesURL.String()
 	gatewayOnly := responses || messages
+	if c.modelProfile != "" {
+		if req.Method != http.MethodPost || req.Body == nil || req.URL.RawQuery != "" {
+			return nil, failure("api.invalid_input", nil)
+		}
+		switch u.Path {
+		case "/v1/chat/completions", "/v1/embeddings", "/v1/rerank", "/v1/score", "/v1/images/generations":
+			expected.Path = c.api.base.Path + strings.TrimPrefix(u.Path, "/v1/")
+		default:
+			return nil, failure("api.invalid_input", nil)
+		}
+	}
 	if req.Method != "POST" || (u.String() != expected.String() && !gatewayOnly) || req.Body == nil {
 		return nil, failure("api.invalid_input", nil)
 	}
@@ -531,6 +556,9 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, failure("api.invalid_input", nil)
 	}
 	return c.retryInference(req.Context(), func() (*http.Response, error) {
+		if c.modelProfile != "" {
+			return c.sendPQ(req.Context(), u.Path, model, body, generation)
+		}
 		return c.sendCompletion(req, model, body, messages, responses, generation)
 	})
 }
@@ -866,14 +894,16 @@ func (c *inferenceClient) VerifyResponse(ctx context.Context, id string) (Verifi
 			defer c.mu.Unlock()
 			p.value, p.err = value, e
 			var sdk *Error
+			var pq *PQError
 			if e != nil &&
-				(errors.Is(e, context.Canceled) ||
+				((errors.As(e, &pq) && pq.Code == "receipt_unavailable") || errors.Is(e, context.Canceled) ||
 					errors.Is(e, context.DeadlineExceeded) ||
 					(errors.As(e, &sdk) && (sdk.Retryable || sdk.Code == "api.completion_signature_unavailable"))) {
 				record.verifying = nil
 			} else {
 				// Cached outcomes no longer need the captured wire bytes.
 				record.request, record.response, record.session = nil, nil, nil
+				record.verifyReceipt = nil
 			}
 			close(p.done)
 		}()
@@ -896,6 +926,9 @@ func (c *inferenceClient) VerifyResponse(ctx context.Context, id string) (Verifi
 }
 
 func (c *inferenceClient) verifyRecord(ctx context.Context, id string, r *responseRecord) (VerifiedCompletionResult, error) {
+	if r.verifyReceipt != nil {
+		return r.verifyReceipt(ctx)
+	}
 	sig, e := r.session.api.FetchCompletionSignature(ctx, id, c.options.SigningAlgo)
 	if e != nil {
 		return VerifiedCompletionResult{}, e

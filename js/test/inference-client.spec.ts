@@ -2970,15 +2970,25 @@ describe('inference client', () => {
           runtime === 'Node'
             ? new TestNodeInferenceClient(options, providerFetch)
             : new InferenceClient(options);
+        const pqOptions = {
+          ...options,
+          e2ee: true,
+          e2eeVersion: 4,
+          ohttp: false,
+          signingAlgo: 'ml-dsa-65',
+        } as const;
+        const pq =
+          runtime === 'Node'
+            ? new TestNodeInferenceClient(pqOptions, providerFetch)
+            : new InferenceClient(pqOptions);
         for (let attempt = 0; attempt < 2; attempt += 1) {
           const request =
             attempt === 0
               ? client.verify(model)
-              : client.pqRequest(
-                  '/v1/embeddings',
-                  { model },
-                  { algorithm: 'ml-dsa-65' },
-                );
+              : pq.fetch(baseUrl + 'embeddings', {
+                  method: 'POST',
+                  body: JSON.stringify({ model }),
+                });
           await expect(request).rejects.toBe(failure);
           expect(gateway.state.metadataModels).toEqual([]);
           expect(gateway.state.modelAttestationRequests).toBe(0);
@@ -3003,27 +3013,24 @@ describe('inference client', () => {
       mockNodeGatewayAttestation({ gateway });
       const requests: URL[] = [];
       const client = new TestNodeInferenceClient(
-        inferenceClientOptions(gateway),
+        {
+          ...inferenceClientOptions(gateway),
+          e2ee: true,
+          e2eeVersion: 4,
+          ohttp: false,
+          signingAlgo: 'ml-dsa-65',
+        },
         async (input, init) => {
           requests.push(new URL(new Request(input, init).url));
           return new Response(null, { status: 503 });
         },
       );
 
-      const request = (tls: Uint8Array) =>
-        client.pqRequest(
-          '/v1/embeddings',
-          { model },
-          { algorithm: 'ml-dsa-65', tls },
-        );
-
-      await expect(request(new Uint8Array(32))).rejects.toMatchObject({
-        failure: { code: 'binding.spki_fingerprint_mismatch' },
-      });
-      expect(requests).toHaveLength(0);
-
       await expect(
-        request(Buffer.from(tlsFingerprint, 'hex')),
+        client.fetch(baseUrl + 'embeddings', {
+          method: 'POST',
+          body: JSON.stringify({ model }),
+        }),
       ).rejects.toMatchObject({
         code: 'replica_error',
         status: 503,

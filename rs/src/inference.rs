@@ -229,6 +229,7 @@ struct Record {
     state: StdMutex<RecordState>,
 }
 struct RecordState {
+    pq: Option<Arc<pq_v4::Receipt>>,
     captured: Option<Arc<CapturedResponse>>,
     verification: Option<ReceiptFuture>,
 }
@@ -247,6 +248,7 @@ struct State {
     response_generation: u64,
 }
 struct Inner {
+    model_profile: Option<pq_v4::Profile>,
     options: InferenceClientOptions,
     direct: bool,
     state: Mutex<State>,
@@ -287,6 +289,7 @@ impl ResponseCapture {
         if error.code() == "api.invalid_response" {
             if let Some(id) = events.receipt_id() {
                 let state = RecordState {
+                    pq: None,
                     captured: None,
                     verification: Some(
                         futures_util::future::ready(Err(error.clone()))
@@ -383,6 +386,18 @@ impl InferenceClient {
         direct: bool,
     ) -> Result<Self, InferenceError> {
         options.base_url = crate::cloud_api::parse_base_url(&options.base_url)?.to_string();
+        let model_profile = options.signing_algo.model_profile();
+        if model_profile.is_some() {
+            if direct || options.ohttp || !options.e2ee || options.e2ee_version != E2eeVersion::V4 {
+                return Err(input(
+                    "signing_algo",
+                    "ML-DSA requires Gateway E2EE v4 without OHTTP",
+                )
+                .into());
+            }
+            // Authenticate the Gateway independently of the model receipt.
+            options.signing_algo = SigningAlgo::Ed25519;
+        }
         if options.uses_ephemeral_model_key()
             && (direct || !options.e2ee || options.e2ee_version != E2eeVersion::V4)
         {
@@ -406,30 +421,23 @@ impl InferenceClient {
         Ok(Self {
             max_retries: options.max_retries,
             inner: Arc::new(Inner {
+                model_profile,
                 options,
                 direct,
                 state: Mutex::new(State::default()),
             }),
         })
     }
-    /// Run a PQ v4 request with the client's configured model verification policy.
-    /// Event callbacks are provisional until the receipt has been authenticated.
-    pub async fn pq_request(
+    async fn model_transport(
         &self,
-        path: &str,
-        payload: &Value,
+        model: &str,
         profile: pq_v4::Profile,
-        on_event: impl FnMut(&Value),
-    ) -> Result<Vec<Value>, InferenceError> {
-        let options = &self.inner.options;
-        if self.inner.direct || options.ohttp {
-            return Err(
-                protocol("input.invalid", "PQ requires a non-OHTTP inference client").into(),
-            );
+        refresh: bool,
+    ) -> Result<(GatewaySession, Arc<pq_v4::Client>, pq_v4::Selection), InferenceError> {
+        if model.is_empty() {
+            return Err(input("model", "missing model").into());
         }
-        let model = payload["model"]
-            .as_str()
-            .ok_or_else(|| protocol("input.invalid", "missing model"))?;
+        let options = &self.inner.options;
         let gateway = verified_gateway(options).await?;
         let client = {
             let mut state = self.inner.state.lock().await;
@@ -442,7 +450,6 @@ impl InferenceClient {
                         .base_url
                         .parse()
                         .map_err(|_| protocol("input.invalid", "invalid base URL"))?,
-                    options.api_key.clone().unwrap_or_default(),
                     profile,
                 )?;
                 client.attestation_cache_ttl = options.attestation_cache_ttl;
@@ -455,16 +462,164 @@ impl InferenceClient {
                 client
             }
         };
-        client
-            .exchange(
-                path,
-                payload,
+        let selection = client
+            .attest(
+                model,
                 None,
-                |report, challenge| pq_v4::authenticate(report, challenge, model, options),
-                on_event,
                 Some(&gateway.client),
+                refresh,
+                |report, challenge| pq_v4::authenticate(report, challenge, model, options),
             )
-            .await
+            .await?;
+        Ok((gateway, client, selection))
+    }
+
+    async fn model_values(
+        &self,
+        path: &str,
+        payload: Value,
+        profile: pq_v4::Profile,
+    ) -> Result<(StatusCode, HeaderMap, ChatCompletionsStream), InferenceError> {
+        if !matches!(
+            path,
+            "/v1/chat/completions"
+                | "/v1/embeddings"
+                | "/v1/rerank"
+                | "/v1/score"
+                | "/v1/images/generations"
+        ) {
+            return Err(input("path", "expected an E2EE v4 model endpoint").into());
+        }
+        let generation = self.inner.state.lock().await.response_generation;
+        let model = payload["model"]
+            .as_str()
+            .ok_or_else(|| input("model", "missing model"))?;
+        let mut retries = 0;
+        let (mut response, pending, client, http, evidence) = loop {
+            let (gateway, client, selection) = self.model_transport(model, profile, false).await?;
+            let evidence = selection.model.clone().ok_or_else(invalid_response)?;
+            match client
+                .start(path, &payload, &gateway.client, selection)
+                .await
+            {
+                Ok((response, pending)) => {
+                    break (response, pending, client, gateway.client, evidence)
+                }
+                Err(error) if retries < self.max_retries && error.retryable() => {
+                    crate::retry::RetryDelay::Backoff.sleep(retries).await;
+                    retries += 1;
+                }
+                Err(error) => return Err(error),
+            }
+        };
+
+        let status = response.status();
+        let mut headers = HeaderMap::new();
+        if let Some(value) = response.headers().get("x-receipt-status") {
+            headers.insert("x-receipt-status", value.clone());
+        }
+
+        let owner = self.clone();
+        let streaming = payload["stream"] == true;
+        let values = async_stream::try_stream! {
+            let mut id = String::new();
+            let (value, check) = if streaming {
+                let mut decoder = pending.into_stream()?;
+                let mut size = 0;
+                while let Some(chunk) = response
+                    .chunk()
+                    .await
+                    .map_err(|_| transport(ApiTransportReason::ResponseBody))?
+                {
+                    size += chunk.len();
+                    if size > 64 << 20 {
+                        Err(ApiError::BodyTooLarge {
+                            resource: ApiResource::Completion,
+                        })?;
+                    }
+                    for event in decoder.push(&chunk)? {
+                        bind_response_id(&mut id, &event)?;
+                        yield event;
+                    }
+                }
+                (None, decoder.finish()?)
+            } else {
+                let wire = pq_v4::read_json(response).await?;
+                let (value, check) = pending.open_json(&wire)?;
+                bind_response_id(&mut id, &value)?;
+                (Some(value), check)
+            };
+
+            if !id.is_empty() {
+                let receipt = pq_v4::Receipt {
+                    client,
+                    http,
+                    record: check.record(id.clone()),
+                    model: evidence,
+                };
+                owner
+                    .store_response(
+                        id,
+                        generation,
+                        RecordState {
+                            pq: Some(Arc::new(receipt)),
+                            captured: None,
+                            verification: None,
+                        },
+                    )
+                    .await?;
+            }
+            if let Some(value) = value {
+                yield value;
+            }
+        };
+        Ok((status, headers, Box::pin(values)))
+    }
+
+    async fn send_model(
+        &self,
+        request: reqwest::Request,
+        profile: pq_v4::Profile,
+    ) -> Result<InferenceResponse, InferenceError> {
+        let path = request.url().path();
+        let endpoint = path
+            .strip_prefix("/v1/")
+            .ok_or_else(|| input("path", "expected v4 endpoint"))?;
+        let expected = crate::cloud_api::parse_base_url(self.base_url())?
+            .join(endpoint)
+            .map_err(|_| input("path", "invalid endpoint"))?;
+        if request.method() != reqwest::Method::POST || request.url() != &expected {
+            return Err(input("request", "expected a POST to the configured endpoint").into());
+        }
+        let payload = decode_request(&request)?;
+        let stream = payload["stream"] == true;
+        let (status, mut headers, mut values) = self.model_values(path, payload, profile).await?;
+        headers.insert(
+            "content-type",
+            HeaderValue::from_static(if stream {
+                "text/event-stream"
+            } else {
+                "application/json"
+            }),
+        );
+        let body = async_stream::try_stream! {
+            while let Some(value) = values.next().await {
+                let value = value?;
+                if stream {
+                    yield bytes::Bytes::from(format!("data: {value}\n\n"));
+                } else {
+                    yield bytes::Bytes::from(value.to_string());
+                }
+            }
+            if stream {
+                yield bytes::Bytes::from_static(b"data: [DONE]\n\n");
+            }
+        };
+        Ok(InferenceResponse {
+            status,
+            headers,
+            body: Box::pin(body),
+        })
     }
 
     /// Return a client with this retry limit, sharing verified sessions and receipts.
@@ -498,6 +653,16 @@ impl InferenceClient {
         model: &str,
         options: VerifyOptions,
     ) -> Result<AttestationVerificationResult, InferenceError> {
+        if let Some(profile) = self.inner.model_profile {
+            let (gateway, _, selection) = self
+                .model_transport(model, profile, options.force_refresh)
+                .await?;
+            return Ok(AttestationVerificationResult {
+                gateway: gateway.gateway,
+                models: vec![selection.model.ok_or_else(invalid_response)?],
+                verified_at: verified_at(),
+            });
+        }
         let session = self.session_with_options(model, options).await?;
         Ok(AttestationVerificationResult {
             gateway: session
@@ -850,6 +1015,12 @@ impl InferenceClient {
         if body.get("stream") == Some(&Value::Bool(true)) {
             return Err(input("stream", "use the streaming creation method").into());
         }
+        if let Some(profile) = self.inner.model_profile {
+            let (_, _, mut values) = self
+                .model_values(&format!("/v1/{path}"), body, profile)
+                .await?;
+            return values.next().await.ok_or_else(invalid_response)?;
+        }
         let (response, capture) = self.send_creation(path, body).await?;
         if response.has_media_type("text/event-stream") {
             return Err(invalid_response().into());
@@ -866,6 +1037,12 @@ impl InferenceClient {
         body.as_object_mut()
             .ok_or_else(|| input("body", "expected a JSON object"))?
             .insert("stream".into(), Value::Bool(true));
+        if let Some(profile) = self.inner.model_profile {
+            let (_, _, values) = self
+                .model_values(&format!("/v1/{path}"), body, profile)
+                .await?;
+            return Ok(values);
+        }
         let (response, capture) = self.send_creation(path, body).await?;
         if !response.has_media_type("text/event-stream") {
             return Err(invalid_response().into());
@@ -908,12 +1085,15 @@ impl InferenceClient {
             .insert("content-type", HeaderValue::from_static("application/json"));
         Ok(request)
     }
-    /// Transport adapter for Chat, Responses, and Messages requests. Authentication
+    /// Transport adapter for supported inference endpoints. Authentication
     /// is always supplied by this client, including evidence and signature calls.
     pub async fn send(
         &self,
         request: reqwest::Request,
     ) -> Result<InferenceResponse, InferenceError> {
+        if let Some(profile) = self.inner.model_profile {
+            return self.send_model(request, profile).await;
+        }
         let (mut response, capture) = self.exchange(request).await?;
         if response.status.is_success() {
             response.body = if response.has_media_type("text/event-stream") {
@@ -1200,6 +1380,7 @@ impl InferenceClient {
             id,
             generation,
             RecordState {
+                pq: None,
                 captured: Some(Arc::new(CapturedResponse {
                     request,
                     response,
@@ -1259,6 +1440,12 @@ impl InferenceClient {
         };
         let future = {
             let mut state = record.state.lock().expect("response record mutex poisoned");
+            if state.verification.is_none() {
+                if let Some(receipt) = state.pq.clone() {
+                    state.verification =
+                        Some(async move { receipt.verify().await }.boxed().shared());
+                }
+            }
             if state.verification.is_none() {
                 // Capture only the evidence to avoid a cycle with the cached future.
                 let captured =
@@ -1382,11 +1569,36 @@ impl InferenceClient {
             } else {
                 // Cached terminal results no longer need the original wire bytes.
                 state.captured = None;
+                state.pq = None;
             }
         }
         result
     }
 }
+
+fn bind_response_id(id: &mut String, value: &Value) -> Result<(), InferenceError> {
+    if value["id"].is_null() {
+        return Ok(());
+    }
+    let next = value["id"].as_str().ok_or_else(invalid_response)?;
+    if next.trim().is_empty() {
+        return Ok(());
+    }
+    if matches!(next, "." | "..")
+        || next.len() > 255
+        || (!id.is_empty() && next != id)
+        || !next
+            .bytes()
+            .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'-' | b'_' | b'.' | b':'))
+    {
+        return Err(invalid_response().into());
+    }
+    if id.is_empty() {
+        id.push_str(next);
+    }
+    Ok(())
+}
+
 pub(crate) fn input(field: &str, reason: &str) -> ApiError {
     ApiError::InvalidInput {
         field: field.into(),

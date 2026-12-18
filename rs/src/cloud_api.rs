@@ -635,6 +635,10 @@ pub(crate) fn validate_input_signing_address(
             signing_address.len() == 32,
             "32-byte hexadecimal signing address",
         ),
+        Some(SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87) => (
+            signing_address.len() == 64,
+            "64-byte hexadecimal signing address",
+        ),
         None => (
             matches!(signing_address.len(), 20 | 32),
             "a 20- or 32-byte hexadecimal signing address",
@@ -839,6 +843,7 @@ fn validate_api_signing_identity(
     let expected = match signing_algo {
         SigningAlgo::Ecdsa => 20,
         SigningAlgo::Ed25519 => 32,
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => 64,
     };
     require_hex_length(signing_address, expected).map_err(|_| ApiError::InvalidResponse {
         path: path.to_owned(),

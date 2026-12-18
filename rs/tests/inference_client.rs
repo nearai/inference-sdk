@@ -416,15 +416,15 @@ async fn gateway_verification_precedes_authenticated_requests() {
             server: server.clone(),
             reject,
         }));
+        if pq {
+            options.e2ee = true;
+            options.e2ee_version = E2eeVersion::V4;
+            options.signing_algo = SigningAlgo::MlDsa65;
+        }
         let client = InferenceClient::with_options(options).unwrap();
         if pq {
             let result = client
-                .pq_request(
-                    "/v1/embeddings",
-                    &json!({"model": "vendor/model"}),
-                    pq_v4::Profile::MlDsa65,
-                    |_| {},
-                )
+                .create_chat_completion(json!({"model":"vendor/model"}))
                 .await;
 
             assert_eq!(result.unwrap_err().code(), "policy.debug_enabled");
@@ -1360,5 +1360,24 @@ async fn ephemeral_recovery_reuses_candidates_and_preserves_gateway_limits() {
             .collect();
         assert_eq!(pins.len(), 3);
         assert_eq!(pins[0] != pins[1], rotates);
+    }
+}
+
+#[test]
+fn ml_dsa_requires_gateway_e2ee_v4() {
+    for signing_algo in [SigningAlgo::MlDsa65, SigningAlgo::MlDsa87] {
+        let options = InferenceClientOptions {
+            signing_algo,
+            ..Default::default()
+        };
+        assert!(InferenceClient::with_options(options).is_err());
+
+        let options = InferenceClientOptions {
+            signing_algo,
+            e2ee: true,
+            e2ee_version: E2eeVersion::V3,
+            ..Default::default()
+        };
+        assert!(InferenceClient::with_options(options).is_err());
     }
 }

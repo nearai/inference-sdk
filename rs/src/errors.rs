@@ -53,10 +53,7 @@ impl std::fmt::Display for ApiResource {
 #[derive(Clone, Debug, Error)]
 pub enum ApiError {
     #[error("receipt unavailable after completion")]
-    PQReceiptUnavailable {
-        record: Box<crate::pq_v4::Record>,
-        values: Vec<serde_json::Value>,
-    },
+    PQReceiptUnavailable { record: Box<crate::pq_v4::Record> },
     #[error("completion not retained; consume the entire response before verification")]
     CompletionNotFound,
     #[error("a response with this ID is already retained by this client")]

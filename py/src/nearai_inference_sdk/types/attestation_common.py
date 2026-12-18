@@ -26,7 +26,7 @@ AttestationEventLog = str | list[object]
 class SigningIdentity:
     """The public key identity advertised by evidence or a signature."""
 
-    signing_algo: SigningAlgo
+    signing_algo: SigningAlgo | Literal['ml-dsa-65', 'ml-dsa-87']
     signing_address: str
 
 

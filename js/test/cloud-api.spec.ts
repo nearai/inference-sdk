@@ -39,7 +39,7 @@ type RequestAuthenticationCase = {
 
 function modelSignature(
   modelSigningAddress = signingAddress,
-): CompletionSignature {
+): CompletionSignature & { signer: { signingAlgo: 'ecdsa' } } {
   return {
     kind: 'provider_tee',
     signedText: 'canonical-model:request:response',

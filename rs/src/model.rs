@@ -298,6 +298,7 @@ fn verify_signing_public_key(
     let signer = &attestation.evidence.signer;
     let address = decode_hex(&signer.signing_address).map_err(|_| invalid())?;
     let matches = match signer.signing_algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => false,
         SigningAlgo::Ed25519 => key.len() == 32 && key == address,
         SigningAlgo::Ecdsa => {
             if key.len() == 65 && key[0] == 4 {

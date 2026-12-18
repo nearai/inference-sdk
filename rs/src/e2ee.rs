@@ -129,6 +129,7 @@ pub(crate) fn encrypt_symmetric(
     aad: &[u8],
 ) -> Result<(Vec<u8>, Vec<u8>), VerificationError> {
     let nonce_len = match algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => return Err(invalid()),
         SigningAlgo::Ecdsa => 12,
         SigningAlgo::Ed25519 => 24,
     };
@@ -146,6 +147,7 @@ pub(crate) fn encrypt_symmetric(
         }
     };
     let ct = match algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => return Err(invalid()),
         SigningAlgo::Ed25519 => XChaCha20Poly1305::new(key.into())
             .encrypt(
                 nonce_vec.as_slice().into(),
@@ -177,6 +179,7 @@ pub(crate) fn decrypt_symmetric(
 ) -> Result<Vec<u8>, VerificationError> {
     let failed = || protocol("e2ee.decryption_failed", "symmetric authentication failed");
     let expected_nonce_len = match algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => return Err(invalid()),
         SigningAlgo::Ecdsa => 12,
         SigningAlgo::Ed25519 => 24,
     };
@@ -184,6 +187,7 @@ pub(crate) fn decrypt_symmetric(
         return Err(failed());
     }
     match algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => Err(invalid()),
         SigningAlgo::Ed25519 => XChaCha20Poly1305::new(key.into())
             .decrypt(
                 nonce.into(),
@@ -210,14 +214,16 @@ fn derive(shared: &[u8], algo: SigningAlgo) -> Result<[u8; 32], VerificationErro
         return Err(invalid());
     }
     let label: &[u8] = match algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => return Err(invalid()),
         SigningAlgo::Ed25519 => b"ed25519_encryption",
         SigningAlgo::Ecdsa => b"ecdsa_encryption",
     };
     derive_hkdf_sha256(shared, None, label)
 }
 impl ResponseKey {
-    pub(crate) fn generate(algo: SigningAlgo) -> (Self, String) {
-        match algo {
+    pub(crate) fn generate(algo: SigningAlgo) -> Result<(Self, String), VerificationError> {
+        Ok(match algo {
+            SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => return Err(invalid()),
             SigningAlgo::Ed25519 => {
                 let mut seed = [0; 32];
                 OsRng.fill_bytes(&mut seed);
@@ -235,7 +241,7 @@ impl ResponseKey {
                 let public = hex::encode(&secret.public_key().to_sec1_point(false).as_bytes()[1..]);
                 (Self::Ecdsa(secret), public)
             }
-        }
+        })
     }
     fn decrypt(&self, value: &str) -> Result<String, VerificationError> {
         self.decrypt_with_aad(value, &[])
@@ -319,6 +325,7 @@ pub(crate) fn canonical_reply_key(
 ) -> Result<(u8, Vec<u8>), VerificationError> {
     let mut public = decode_hex(reply_public).map_err(|_| invalid())?;
     let suite = match algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => return Err(invalid()),
         SigningAlgo::Ecdsa => {
             if public.len() == 64 {
                 public.insert(0, 4);
@@ -371,6 +378,7 @@ pub(crate) fn encrypt_bytes_with_aad_and_shared_secret(
 ) -> Result<(String, [u8; 32]), VerificationError> {
     let public = decode_hex(&model.public_key).map_err(|_| invalid())?;
     let (mut data, key, shared_bytes, size) = match model.signing_algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => return Err(invalid()),
         SigningAlgo::Ed25519 => {
             let encoded: [u8; 32] = public.try_into().map_err(|_| invalid())?;
             let point = curve25519_dalek::edwards::CompressedEdwardsY(encoded)
@@ -740,7 +748,7 @@ fn prepare_e2ee_v3_chat_request(
     model: &E2eeModelKey,
 ) -> Result<PreparedE2eeChatRequest, InferenceError> {
     let mut value = decode_request(&request)?;
-    let (key, public) = ResponseKey::generate(model.signing_algo);
+    let (key, public) = ResponseKey::generate(model.signing_algo)?;
     let aad = request_aad(model.signing_algo, &public)?;
     encrypt_request(&mut value, model, &aad)?;
     let headers = request.headers_mut();
@@ -806,6 +814,7 @@ mod tests {
     fn fixed_key(algo: SigningAlgo) -> (ResponseKey, E2eeModelKey) {
         let seed = [7; 32];
         match algo {
+            SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => unreachable!("classical fixture"),
             SigningAlgo::Ed25519 => {
                 let hash = Sha512::digest(seed);
                 let scalar: [u8; 32] = hash[..32].try_into().unwrap();
@@ -1153,6 +1162,7 @@ mod tests {
             };
             let seed = hex::decode(vector["model_secret"].as_str().unwrap()).unwrap();
             let key = match algo {
+                SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => unreachable!("classical fixture"),
                 SigningAlgo::Ecdsa => {
                     ResponseKey::Ecdsa(k256::SecretKey::from_slice(&seed).unwrap())
                 }

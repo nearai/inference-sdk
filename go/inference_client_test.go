@@ -70,6 +70,7 @@ func TestRejectedGatewayDoesNotFetchModelReports(t *testing.T) {
 	fixture := newFakeCloud(t)
 	fixture.tee = true
 	client, _ := fakeClient(t, fixture, func(options *InferenceOptions) {
+		options.E2EE, options.E2EEVersion, options.SigningAlgo = true, E2EEVersion4, MLDSA65
 		options.GatewayVerification.QuoteVerifier = func(context.Context, string) (QuoteVerificationResult, error) {
 			return QuoteVerificationResult{}, failure("policy.debug_enabled", nil)
 		}
@@ -78,7 +79,7 @@ func TestRejectedGatewayDoesNotFetchModelReports(t *testing.T) {
 		t.Fatal("expected Gateway verification rejection")
 	}
 	raw, _ := json.Marshal(map[string]string{"model": "canonical/model"})
-	if _, err := client.PQRequest(t.Context(), "/v1/embeddings", raw, "ml-dsa-65", nil); err == nil {
+	if _, err := client.HTTPClient().Post(client.BaseURL()+"embeddings", "application/json", bytes.NewReader(raw)); err == nil {
 		t.Fatal("expected PQ Gateway verification rejection")
 	}
 
@@ -1154,5 +1155,18 @@ func TestV4InvalidUTF8AfterAuthenticatedID(t *testing.T) {
 	requireCode(t, err, "api.invalid_response")
 	if f.signatureCalls.Load() != 0 {
 		t.Fatal("invalid stream fetched a signature")
+	}
+}
+
+func TestMLDSARequiresGatewayE2EEV4(t *testing.T) {
+	for _, algo := range []SigningAlgo{MLDSA65, MLDSA87} {
+		for _, o := range []InferenceOptions{
+			{SigningAlgo: algo},
+			{SigningAlgo: algo, E2EE: true, E2EEVersion: E2EEVersion3},
+			{SigningAlgo: algo, E2EE: true, OHTTP: true},
+		} {
+			_, err := NewInferenceClient(o)
+			requireCode(t, err, "api.invalid_input")
+		}
 	}
 }

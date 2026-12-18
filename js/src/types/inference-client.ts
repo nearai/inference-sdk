@@ -2,7 +2,7 @@ import type * as ant from '@anthropic-ai/sdk';
 import type * as openai from 'openai';
 import type * as v from 'valibot';
 import type { ChatCompletionRequestSchema } from '../schemas';
-import type { SigningAlgo } from './attestation-common';
+import type { SigningAlgo, SigningIdentity } from './attestation-common';
 import type { CompletionSignature } from './chat';
 import type { AttestationClientOptions } from './cloud-api';
 import type { E2eeVersion } from './e2ee';
@@ -128,12 +128,14 @@ export type InferenceClientCommonOptions = {
 };
 
 /** OHTTP key attestations are signed with Ed25519 on both endpoint types. */
-export type InferenceEncryptionOptions =
+export type InferenceEncryptionOptions<
+  Algorithm extends SigningIdentity['signingAlgo'] = SigningAlgo,
+> =
   | {
       /** Encapsulate Chat requests with OHTTP. Defaults to false. Independent of Chat E2EE. */
       readonly ohttp?: false;
-      /** Signing and field-encryption algorithm. Defaults to ed25519. */
-      readonly signingAlgo?: SigningAlgo;
+      /** Defaults to ed25519. ML-DSA selects X-Wing with Gateway E2EE v4. */
+      readonly signingAlgo?: Algorithm;
     }
   | {
       readonly ohttp: true;
@@ -145,7 +147,7 @@ export type InferenceEncryptionOptions =
 export type InferenceClientOptions = Omit<AttestationClientOptions, 'fetch'> &
   InferenceClientCommonOptions & {
     readonly gatewayVerification?: GatewayVerificationOptions;
-  } & InferenceEncryptionOptions;
+  } & InferenceEncryptionOptions<SigningIdentity['signingAlgo']>;
 
 /** Options accepted by the Node-specific `InferenceClient`. */
 export type NodeInferenceClientOptions = Omit<
@@ -154,7 +156,7 @@ export type NodeInferenceClientOptions = Omit<
 > &
   InferenceClientCommonOptions & {
     readonly gatewayVerification?: NodeGatewayVerificationOptions;
-  } & InferenceEncryptionOptions;
+  } & InferenceEncryptionOptions<SigningIdentity['signingAlgo']>;
 
 export type VerifyOptions = {
   /** Refresh this model's attestation even while its cached session is valid. */

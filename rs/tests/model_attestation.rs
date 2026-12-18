@@ -698,6 +698,7 @@ async fn authenticates_runtime_metadata_by_recomputing_event_payload_hashes() {
 async fn binds_normalized_public_keys_to_both_attested_signing_algorithms() {
     for algo in [SigningAlgo::Ed25519, SigningAlgo::Ecdsa] {
         let (address, public_key) = match algo {
+            SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => unreachable!("classical fixture"),
             SigningAlgo::Ed25519 => {
                 let key = hex::encode(
                     ed25519_dalek::SigningKey::from_bytes(&[7; 32])

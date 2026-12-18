@@ -116,6 +116,8 @@ async def verify_model_cpu_attestation(
     nonce = client_binding.nonce
     verify_reported_nonce(attestation.nonce, nonce)
     signer = attestation.signer
+    if signer.signing_algo not in ('ecdsa', 'ed25519'):
+        raise verification_failure('binding.model_public_key_mismatch')
     require_byte_length(
         signer.signing_address,
         20 if signer.signing_algo == 'ecdsa' else 32,

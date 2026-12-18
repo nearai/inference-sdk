@@ -88,6 +88,10 @@ pub enum DeploymentImagesFailureReason {
 pub enum SigningAlgo {
     Ecdsa,
     Ed25519,
+    #[serde(rename = "ml-dsa-65")]
+    MlDsa65,
+    #[serde(rename = "ml-dsa-87")]
+    MlDsa87,
 }
 
 impl std::fmt::Display for SigningAlgo {
@@ -95,6 +99,8 @@ impl std::fmt::Display for SigningAlgo {
         match self {
             Self::Ecdsa => formatter.write_str("ecdsa"),
             Self::Ed25519 => formatter.write_str("ed25519"),
+            Self::MlDsa65 => formatter.write_str("ml-dsa-65"),
+            Self::MlDsa87 => formatter.write_str("ml-dsa-87"),
         }
     }
 }

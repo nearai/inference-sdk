@@ -19,11 +19,9 @@ export {
   verifyPQGatewayBinding,
 } from './core/pq-gateway';
 export {
-  pqRequest,
   PQError,
   verifyPQReceipt,
   type PQRecord,
-  type PQRequestOptions,
 } from './core/pq-request';
 export { type PQModelBinding, verifyPQModelBinding } from './core/pq-v4';
 export { InferenceClient } from './core/inference-client';

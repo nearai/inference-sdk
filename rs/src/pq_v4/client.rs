@@ -16,7 +16,21 @@ struct Evidence {
     started: Instant,
     nonce: [u8; 32],
     report: Value,
-    verified: Option<super::ModelKeys>,
+    verified: Option<Selection>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Selection {
+    keys: super::ModelKeys,
+    nonce: [u8; 32],
+    pub(crate) model: Option<crate::VerifiedModelAttestation>,
+}
+
+pub(crate) struct Receipt {
+    pub(crate) client: std::sync::Arc<Client>,
+    pub(crate) http: reqwest::Client,
+    pub(crate) record: super::Record,
+    pub(crate) model: crate::VerifiedModelAttestation,
 }
 
 /// Authenticated HTTP client for the receipt-verified v4 profiles.
@@ -24,7 +38,6 @@ pub struct Client {
     http: reqwest::Client,
     pub(crate) headers: reqwest::header::HeaderMap,
     base: reqwest::Url,
-    api_key: String,
     profile: Profile,
     evidence: Mutex<Option<Evidence>>,
     /// Evidence lifetime, one hour by default. Zero disables caching.
@@ -32,11 +45,7 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn new(
-        base: reqwest::Url,
-        api_key: String,
-        profile: Profile,
-    ) -> Result<Self, InferenceError> {
+    pub fn new(base: reqwest::Url, profile: Profile) -> Result<Self, InferenceError> {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
@@ -47,7 +56,6 @@ impl Client {
             http,
             headers: Default::default(),
             base,
-            api_key,
             profile,
             evidence: Mutex::new(None),
             attestation_cache_ttl: Duration::from_secs(3600),
@@ -102,7 +110,6 @@ impl Client {
             .http
             .get(self.base.join(path).map_err(|_| invalid())?)
             .headers(self.headers.clone())
-            .bearer_auth(&self.api_key)
             .query(query)
             .build()
             .map_err(|_| invalid())?;
@@ -112,82 +119,20 @@ impl Client {
         serde_json::from_slice(&body).map_err(|_| ApiError::InvalidJson { resource }.into())
     }
 
-    /// Return a single JSON result or ordered SSE events after verifying the receipt.
-    /// The verifier must authenticate the selected quote, enforce TEE policy and
-    /// return the report data. Supply the expected SPKI digest for TLS binding.
-    pub async fn request<F, Fut>(
+    pub(crate) async fn attest<F, Fut>(
         &self,
-        path: &str,
-        payload: &Value,
+        model: &str,
         tls: Option<&[u8; 32]>,
-        verify_quote: F,
-    ) -> Result<Vec<Value>, InferenceError>
-    where
-        F: Fn(Value) -> Fut,
-        Fut: Future<Output = Result<[u8; 64], VerificationError>>,
-    {
-        self.request_with_events(path, payload, tls, verify_quote, |_| {})
-            .await
-    }
-
-    /// Events remain provisional until this call succeeds.
-    pub async fn request_with_events<F, Fut>(
-        &self,
-        path: &str,
-        payload: &Value,
-        tls: Option<&[u8; 32]>,
-        verify_quote: F,
-        on_event: impl FnMut(&Value),
-    ) -> Result<Vec<Value>, InferenceError>
-    where
-        F: Fn(Value) -> Fut,
-        Fut: Future<Output = Result<[u8; 64], VerificationError>>,
-    {
-        self.request_with_challenge(
-            path,
-            payload,
-            tls,
-            |report, _| verify_quote(report),
-            on_event,
-        )
-        .await
-    }
-
-    /// Verify the report against a copy of the original attestation challenge.
-    /// Custom verifiers must use this challenge for all auxiliary evidence.
-    pub async fn request_with_challenge<F, Fut>(
-        &self,
-        path: &str,
-        payload: &Value,
-        tls: Option<&[u8; 32]>,
-        verify_quote: F,
-        on_event: impl FnMut(&Value),
-    ) -> Result<Vec<Value>, InferenceError>
-    where
-        F: Fn(Value, [u8; 32]) -> Fut,
-        Fut: Future<Output = Result<[u8; 64], VerificationError>>,
-    {
-        self.exchange(path, payload, tls, verify_quote, on_event, None)
-            .await
-    }
-
-    pub(crate) async fn exchange<F, Fut>(
-        &self,
-        path: &str,
-        payload: &Value,
-        tls: Option<&[u8; 32]>,
-        verify_quote: F,
-        mut on_event: impl FnMut(&Value),
         gateway: Option<&reqwest::Client>,
-    ) -> Result<Vec<Value>, InferenceError>
+        refresh: bool,
+        verify_quote: F,
+    ) -> Result<Selection, InferenceError>
     where
         F: Fn(Value, [u8; 32]) -> Fut,
-        Fut: Future<Output = Result<[u8; 64], VerificationError>>,
+        Fut: Future<
+            Output = Result<([u8; 64], Option<crate::VerifiedModelAttestation>), VerificationError>,
+        >,
     {
-        if crate::e2ee::v4::resolve_endpoint_path(path)? != path {
-            return Err(invalid().into());
-        }
-        let model = payload["model"].as_str().ok_or_else(invalid)?;
         let builtin = gateway.is_some();
         let pinned = tls
             .map(|pin| crate::create_pinned_tls_client(&[hex::encode(pin)]))
@@ -200,7 +145,8 @@ impl Client {
             .map_err(|_| invalid())?
             .as_ref()
             .filter(|entry| {
-                entry.model == model
+                !refresh
+                    && entry.model == model
                     && entry.tls.as_ref() == tls
                     && entry.started.elapsed() < self.attestation_cache_ttl
             })
@@ -279,15 +225,20 @@ impl Client {
                     if report["signing_address"] != hex::encode(Sha512::digest(&signing)) {
                         return Err(invalid());
                     }
-                    let data = verify_quote(report.clone(), entry.nonce).await?;
-                    self.profile.verify_binding(
+                    let (data, verified) = verify_quote(report.clone(), entry.nonce).await?;
+                    let keys = self.profile.verify_binding(
                         model,
                         &encryption,
                         &signing,
                         &entry.nonce,
                         tls,
                         &data,
-                    )
+                    )?;
+                    Ok(Selection {
+                        keys,
+                        model: verified,
+                        nonce: entry.nonce,
+                    })
                 }
                 .await;
                 if selected.is_ok() {
@@ -296,23 +247,33 @@ impl Client {
             }
             selected?
         };
-        let nonce = entry.nonce;
         if fresh && !self.attestation_cache_ttl.is_zero() {
             if builtin {
                 entry.verified = Some(keys.clone());
             }
             *self.evidence.lock().map_err(|_| invalid())? = Some(entry);
         }
+        Ok(keys)
+    }
+
+    pub(crate) async fn start(
+        &self,
+        path: &str,
+        payload: &Value,
+        http: &reqwest::Client,
+        selection: Selection,
+    ) -> Result<(reqwest::Response, super::Pending), InferenceError> {
+        let nonce = selection.nonce;
+        let keys = selection.keys;
         let request = self
             .http
             .post(self.base.join(path).map_err(|_| invalid())?)
             .headers(self.headers.clone())
-            .bearer_auth(&self.api_key)
             .json(payload)
             .build()
             .map_err(|_| invalid())?;
         let (request, pending) = keys.prepare(request)?;
-        let mut response = match self.send(request, http, ApiResource::Completion).await {
+        let response = match self.send(request, http, ApiResource::Completion).await {
             Ok(response) => response,
             Err(error) => {
                 if matches!(error, InferenceError::Api(ApiError::StaleModelKey)) {
@@ -325,120 +286,121 @@ impl Client {
             }
         };
 
-        let read_error = |_| ApiError::Transport {
-            resource: ApiResource::Completion,
-            reason: ApiTransportReason::ResponseBody,
-        };
+        Ok((response, pending))
+    }
 
-        let unavailable = response
-            .headers()
-            .get("x-receipt-status")
-            .is_some_and(|v| v == "unavailable");
-        let (values, check) = if payload["stream"] == true {
-            let mut stream = pending.into_stream()?;
-            let mut events = Vec::new();
-            let mut size = 0;
-            while let Some(chunk) = response.chunk().await.map_err(read_error)? {
-                size += chunk.len();
-                if size > 64 << 20 {
-                    return Err(ApiError::BodyTooLarge {
-                        resource: ApiResource::Completion,
-                    }
-                    .into());
-                }
-                for value in stream.push(&chunk)? {
-                    on_event(&value);
-                    events.push(value);
-                }
-            }
-            (events, stream.finish()?)
-        } else {
-            let bytes = bounded(response, ApiResource::Completion, 64 << 20).await?;
-            let (value, check) = pending.open_json(&bytes)?;
-            (vec![value], check)
-        };
+    #[cfg(test)]
+    async fn test_exchange<F, Fut>(
+        &self,
+        model: &str,
+        tls: Option<&[u8; 32]>,
+        verify: F,
+    ) -> Result<(), InferenceError>
+    where
+        F: Fn(Value, [u8; 32]) -> Fut,
+        Fut: Future<Output = Result<[u8; 64], VerificationError>>,
+    {
+        let selection = self
+            .attest(model, tls, None, false, |report, nonce| {
+                let verified = verify(report, nonce);
+                async move { Ok((verified.await?, None)) }
+            })
+            .await?;
+        let _ = self
+            .start(
+                "/v1/embeddings",
+                &serde_json::json!({"model":model}),
+                &self.http,
+                selection,
+            )
+            .await?;
+        Ok(())
+    }
+}
 
-        let mut id = "";
-        for value in &values {
-            if value["id"].is_null() {
-                continue;
+impl Receipt {
+    pub(crate) async fn verify(&self) -> Result<crate::VerifiedCompletionResult, InferenceError> {
+        let id = &self.record.id;
+        let algorithm = self.record.algorithm.as_str();
+        for attempt in 0..3 {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_millis(50 * attempt)).await;
             }
-            let next = value["id"].as_str().ok_or_else(invalid)?;
-            if next.trim().is_empty() {
-                continue;
-            }
-            if matches!(next, "." | "..")
-                || next.len() > 255
-                || (!id.is_empty() && next != id)
-                || !next
-                    .bytes()
-                    .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'-' | b'_' | b'.' | b':'))
+            let receipt = match self
+                .client
+                .get(
+                    &self.http,
+                    &format!("/v1/signature/{id}"),
+                    &[("signing_algo", algorithm)],
+                    ApiResource::CompletionSignature,
+                )
+                .await
             {
-                return Err(invalid().into());
-            }
-            id = next;
-        }
-        if !unavailable && !id.is_empty() {
-            for attempt in 0..3 {
-                if attempt > 0 {
-                    tokio::time::sleep(Duration::from_millis(50 * attempt)).await;
-                }
-                let receipt = match self
-                    .get(
-                        http,
-                        &format!("/v1/signature/{id}"),
-                        &[("signing_algo", algorithm)],
-                        ApiResource::CompletionSignature,
-                    )
-                    .await
+                Err(e) if e.retryable() => continue,
+                Err(InferenceError::Api(ApiError::HttpStatus { .. })) => break,
+                Err(e) => return Err(e),
+                Ok(v)
+                    if (v["status"] == "unavailable"
+                        || (v["error_code"].is_string() && v["message"].is_string()))
+                        && [
+                            "signature",
+                            "signature_kind",
+                            "text",
+                            "signing_address",
+                            "signing_algo",
+                        ]
+                        .iter()
+                        .all(|key| v.get(key).is_none()) =>
                 {
-                    Err(e) if e.retryable() => continue,
-                    Err(InferenceError::Api(ApiError::HttpStatus { .. })) => break,
-                    Err(e) => return Err(e),
-                    Ok(v)
-                        if (v["status"] == "unavailable"
-                            || (v["error_code"].is_string() && v["message"].is_string()))
-                            && [
-                                "signature",
-                                "signature_kind",
-                                "text",
-                                "signing_address",
-                                "signing_algo",
-                            ]
-                            .iter()
-                            .all(|key| v.get(key).is_none()) =>
-                    {
-                        continue
-                    }
-                    Ok(v) => v,
-                };
-                if receipt
-                    .get("signature_kind")
-                    .is_some_and(|v| v != "provider_tee")
-                    || check
-                        .verify(
-                            receipt["signing_algo"].as_str().unwrap_or_default(),
-                            receipt["signing_address"].as_str().unwrap_or_default(),
-                            receipt["text"].as_str().unwrap_or_default(),
-                            &decode(&receipt, "signature").unwrap_or_default(),
-                        )
-                        .is_err()
-                {
-                    return Err(crate::errors::protocol(
-                        "e2ee.invalid_receipt",
-                        "model receipt did not match the transcript",
-                    )
-                    .into());
+                    continue
                 }
-                return Ok(values);
+                Ok(v) => v,
+            };
+            if receipt["signature_kind"] != "provider_tee"
+                || self
+                    .record
+                    .verify(
+                        receipt["signing_algo"].as_str().unwrap_or_default(),
+                        receipt["signing_address"].as_str().unwrap_or_default(),
+                        receipt["text"].as_str().unwrap_or_default(),
+                        &decode(&receipt, "signature").unwrap_or_default(),
+                    )
+                    .is_err()
+            {
+                return Err(crate::errors::protocol(
+                    "e2ee.invalid_receipt",
+                    "model receipt did not match the transcript",
+                )
+                .into());
             }
+
+            let signature = crate::CompletionSignature {
+                kind: crate::CompletionSignatureKind::ProviderTee,
+                signed_text: self.record.text.clone(),
+                signature: receipt["signature"]
+                    .as_str()
+                    .ok_or_else(invalid)?
+                    .to_owned(),
+                signer: self.model.evidence.signer.clone(),
+            };
+            #[allow(deprecated)]
+            let attestation = crate::VerifiedCompletionAttestation::Model(self.model.clone());
+            return Ok(crate::VerifiedCompletionResult {
+                id: id.clone(),
+                signature,
+                attestation,
+                attestations: vec![self.model.clone()],
+            });
         }
         Err(ApiError::PQReceiptUnavailable {
-            record: Box::new(check.record(id.into())),
-            values,
+            record: Box::new(self.record.clone()),
         }
         .into())
     }
+}
+
+pub(crate) async fn read_json(response: reqwest::Response) -> Result<Vec<u8>, InferenceError> {
+    bounded(response, ApiResource::Completion, 64 << 20).await
 }
 
 async fn bounded(
@@ -479,10 +441,24 @@ pub(crate) async fn authenticate(
     challenge: [u8; 32],
     model: &str,
     options: &crate::InferenceClientOptions,
-) -> Result<[u8; 64], VerificationError> {
+) -> Result<([u8; 64], Option<crate::VerifiedModelAttestation>), VerificationError> {
     use crate::{
         AttestationPolicy, DeploymentVerifier, GpuEvidenceRequirement, MeasuredDeployment,
     };
+    let signer = crate::SigningIdentity {
+        signing_algo: serde_json::from_value(value["signing_algo"].clone())
+            .map_err(|_| invalid())?,
+        signing_address: value["signing_address"]
+            .as_str()
+            .ok_or_else(invalid)?
+            .to_owned(),
+    };
+    let public = Some(
+        value["signing_public_key"]
+            .as_str()
+            .ok_or_else(invalid)?
+            .to_owned(),
+    );
     let evidence: QuoteEvidence = serde_json::from_value(value).map_err(|_| invalid())?;
     let nonce = hex::encode(challenge);
     let o = &options.model_verification;
@@ -500,10 +476,10 @@ pub(crate) async fn authenticate(
     crate::bindings::verify_app_compose_mrconfigid_binding(&app_compose, &quote.mr_config_id)?;
     let runtime_measurements =
         crate::event_log::verify_and_replay_rtmr3(&evidence.event_log, &quote.rt_mr3)?;
-    let compose_manager = if let Some(manager) = evidence.compose_manager_attestation {
+    let compose_manager = if let Some(manager) = &evidence.compose_manager_attestation {
         Some(
             crate::compose_manager::verify_compose_manager_attestation(
-                &manager,
+                manager,
                 &app_compose,
                 &nonce,
                 policy.as_ref(),
@@ -514,18 +490,19 @@ pub(crate) async fn authenticate(
     } else {
         None
     };
+    let deployment = MeasuredDeployment {
+        app_compose: app_compose.clone(),
+        runtime_measurements,
+        compose_manager,
+    };
     crate::inference::PolicyVerifier {
         model,
         original: o.deployment.as_deref(),
         policy: options.deployment_policy.as_deref(),
     }
-    .verify(&MeasuredDeployment {
-        app_compose,
-        runtime_measurements,
-        compose_manager,
-    })
+    .verify(&deployment)
     .await?;
-    crate::model::verify_gpu_evidence(
+    let gpu_evidence = crate::model::verify_gpu_evidence(
         evidence.nvidia_payload.as_deref(),
         &nonce,
         o.policy
@@ -535,7 +512,43 @@ pub(crate) async fn authenticate(
         o.gpu_evidence.as_deref(),
     )
     .await?;
-    quote.report_data.try_into().map_err(|_| invalid())
+    let report = crate::ModelAttestation {
+        dstack_attestation: None,
+        key_mode: Some("ephemeral".into()),
+        model_name: Some(model.into()),
+        signing_public_key: public.clone(),
+        compose_manager_attestation: evidence.compose_manager_attestation,
+        evidence: crate::AttestationEvidence {
+            nonce,
+            signer: signer.clone(),
+            intel_quote: evidence.intel_quote,
+            event_log: evidence.event_log,
+            app_compose,
+        },
+        reported_quote_data: evidence.report_data,
+        nvidia_payload: evidence.nvidia_payload,
+    };
+    let verified = crate::VerifiedModelAttestation {
+        report: std::sync::Arc::new(report),
+        signing_public_key: public,
+        gpu_evidence,
+        evidence: crate::VerifiedAttestationEvidence {
+            signer,
+            tcb_status: quote.tcb_status,
+            advisory_ids: quote.advisory_ids,
+            deployment,
+            deployment_provenance: if o.deployment.is_some() || options.deployment_policy.is_some()
+            {
+                crate::DeploymentProvenanceStatus::Verified
+            } else {
+                crate::DeploymentProvenanceStatus::NotChecked
+            },
+        },
+    };
+    Ok((
+        quote.report_data.try_into().map_err(|_| invalid())?,
+        Some(verified),
+    ))
 }
 
 #[cfg(test)]
@@ -589,8 +602,7 @@ mod tests {
                 .mount(&server)
                 .await;
 
-            let client =
-                Client::new(server.uri().parse().unwrap(), String::new(), profile).unwrap();
+            let client = Client::new(server.uri().parse().unwrap(), profile).unwrap();
             let verified = std::cell::RefCell::new(Vec::new());
             let verify = |report: Value, nonce: [u8; 32]| {
                 assert_eq!(report["request_nonce"], hex::encode(nonce));
@@ -612,9 +624,7 @@ mod tests {
                 .finalize();
                 std::future::ready(Ok(digest.into()))
             };
-            let payload = json!({"model": "m"});
-            let request =
-                || client.request_with_challenge("/v1/embeddings", &payload, None, verify, |_| {});
+            let request = || client.test_exchange("m", None, verify);
 
             assert_eq!(
                 request().await.unwrap_err().code(),
@@ -669,31 +679,16 @@ mod tests {
             .mount(&server)
             .await;
 
-        let client = Client::new(
-            server.uri().parse().unwrap(),
-            String::new(),
-            Profile::MlDsa65,
-        )
-        .unwrap();
+        let client = Client::new(server.uri().parse().unwrap(), Profile::MlDsa65).unwrap();
         let unpinned = client
-            .request(
-                "/v1/embeddings",
-                &json!({"model": "model"}),
-                Some(&[0; 32]),
-                |_| async { Ok([0; 64]) },
-            )
+            .test_exchange("model", Some(&[0; 32]), |_, _| async { Ok([0; 64]) })
             .await;
 
         assert!(unpinned.is_err());
         assert!(server.received_requests().await.unwrap().is_empty());
 
         let result = client
-            .request(
-                "/v1/embeddings",
-                &json!({"model": "model"}),
-                None,
-                |_| async { Ok([0; 64]) },
-            )
+            .test_exchange("model", None, |_, _| async { Ok([0; 64]) })
             .await;
 
         assert_eq!(result.unwrap_err().code(), "e2ee.pq_binding_failed");

@@ -102,6 +102,9 @@ export async function verifyModelCpuAttestation(
     attestation.signer.signingAlgo,
     attestation.signer.signingAddress,
   );
+  if (signer.signingAlgo !== 'ed25519' && signer.signingAlgo !== 'ecdsa') {
+    throw new VerificationError({ code: 'binding.model_public_key_mismatch' });
+  }
   const hardware = await verifyModelHardware(
     attestation,
     policy,

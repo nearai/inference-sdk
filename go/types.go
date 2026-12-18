@@ -18,6 +18,8 @@ type SigningAlgo string
 const (
 	Ed25519 SigningAlgo = "ed25519"
 	ECDSA   SigningAlgo = "ecdsa"
+	MLDSA65 SigningAlgo = "ml-dsa-65"
+	MLDSA87 SigningAlgo = "ml-dsa-87"
 )
 
 type SigningIdentity struct {

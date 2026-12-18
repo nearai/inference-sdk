@@ -172,6 +172,9 @@ function verifySignatureBytes(signature: CompletionSignature): void {
     return;
   }
 
+  if (signature.signer.signingAlgo !== 'ed25519') {
+    throw new VerificationError({ code: 'signature.signer_mismatch' });
+  }
   const publicKey = parseSignatureHex(
     signature.signer.signingAddress,
     'signer.signingAddress',

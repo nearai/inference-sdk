@@ -1,96 +1,105 @@
 # Post-quantum inference
 
-**Unreleased.** Use an SDK build that includes the PQ methods and a compatible
-model. For Python, install the `pq` extra with `pip install -e './py[pq]'`
-from the repository root.
+**Unreleased.** Use a compatible model and a Gateway `InferenceClient` with
+E2EE v4 enabled. Set the signing algorithm to `ml-dsa-65` or `ml-dsa-87` on the
+client. Both use X-Wing (X25519 and ML-KEM-768) for encryption. Enabling E2EE
+alone keeps the classical default. These profiles do not support OHTTP.
 
-Use the Gateway `InferenceClient` when you want the model to sign the encrypted
-exchange. The client verifies Gateway and model evidence, encrypts the request
-with X-Wing (X25519 and ML-KEM-768) under E2EE v4, and verifies the model's
-ML-DSA receipt before returning. Configure a deployment policy to restrict
-which workloads you trust. Hardware attestation still has its own trust chain.
+The client verifies Gateway and model evidence before sending the encrypted
+prompt. Use a deployment policy to restrict which workloads you trust.
+The model signs the encrypted exchange. **Call the usual response verification
+method with the response ID before trusting the result.**
 
-Choose `ml-dsa-65` or `ml-dsa-87` for each call. Both use the same encryption.
-Setting the ordinary E2EE option alone keeps classical signing. OHTTP is
-unsupported for these calls.
+## Chat Completions
 
-## Make a request
-
-Start with the Gateway client from your language's setup guide. Pass a JSON
-object named `payload` with the exact model name and the endpoint's usual
-input fields. The examples use Chat Completions. You can also use
-`/v1/embeddings`, `/v1/rerank`, `/v1/score`, or `/v1/images/generations`.
-Omit the `stream` field for those four routes.
+Start with your usual client settings and chat inputs. These examples assume
+a non-streaming request. The client selects an ephemeral model key automatically.
 
 ### JavaScript and TypeScript
 
-Follow the [JavaScript setup](../js/README.md). Use the Node entry point for
-Gateway TLS pinning. Browser Fetch cannot inspect the peer certificate.
+Use the [JavaScript setup](../js/README.md) for browser or Node.js. Use the
+Node entry point for TLS pinning. Browsers cannot inspect the peer certificate.
 
 ```ts
-const results = await client.pqRequest('/v1/chat/completions', payload, {
-  algorithm: 'ml-dsa-65',
+const client = new InferenceClient({
+  ...options,
+  e2ee: true,
+  signingAlgo: 'ml-dsa-65',
 });
+
+const completion = await client.chat.completions.create({ model, messages });
+await client.verifyResponse(completion.id);
 ```
 
 ### Python
 
-Use the async client from the [Python setup](../py/README.md).
+Follow the [Python setup](../py/README.md) and install the optional `pq`
+extra with `pip install -e './py[pq]'` from the repository root.
 
 ```python
-results = await client.pq_request(
-    '/v1/chat/completions', payload, algorithm='ml-dsa-87'
-)
+async with InferenceClient(
+    api_key, e2ee=True, signing_algo='ml-dsa-87'
+) as client:
+    completion = await client.chat.completions.create(model=model, messages=messages)
+    await client.verify_response(completion.id)
 ```
 
 ### Go
 
-With the [Go client](../go/README.md), pass the request as `json.RawMessage`.
-The final argument is an optional event callback.
+Use [Go](../go/README.md) `nearai.InferenceOptions` and
+`nearai.ChatCompletionsNewParams`. The other algorithm is `nearai.MLDSA87`.
 
 ```go
-results, err := client.PQRequest(ctx, "/v1/chat/completions", payload, "ml-dsa-65", nil)
+options.E2EE = true
+options.SigningAlgo = nearai.MLDSA65
+client, err := nearai.NewInferenceClient(options)
 if err != nil {
+    return err
+}
+defer client.Close()
+
+completion, err := client.Chat.Completions.New(ctx, params)
+if err != nil {
+    return err
+}
+if _, err := client.VerifyResponse(ctx, completion.ID); err != nil {
     return err
 }
 ```
 
 ### Rust
 
-With the [Rust client](../rs/README.md), use a `serde_json::Value` and pass
-a closure for stream events.
+Use mutable [Rust](../rs/README.md) `InferenceClientOptions` and a
+`serde_json::Value` request. The other algorithm is `SigningAlgo::MlDsa65`.
 
 ```rust
-use nearai_inference_sdk::pq_v4::Profile;
+use nearai_inference_sdk::{InferenceClient, SigningAlgo};
 
-let results = client
-    .pq_request("/v1/chat/completions", &payload, Profile::MlDsa87, |_| {})
-    .await?;
+options.e2ee = true;
+options.signing_algo = SigningAlgo::MlDsa87;
+let client = InferenceClient::with_options(options)?;
+
+let completion = client.create_chat_completion(payload).await?;
+let id = completion["id"].as_str().ok_or("missing response ID")?;
+client.verify_response(id).await?;
 ```
 
-## Handle the result
+## Streaming and receipt recovery
 
-A successful call returns a list containing one JSON result or the ordered
-stream events. For streaming Chat Completions, set `stream` to true and use
-`onEvent` in JavaScript, `on_event` in Python, or the final callback in Go
-and Rust. Treat previews as provisional until the call succeeds. An abort,
-a missing end frame, or a signature mismatch fails verification.
+Use the usual chat streaming interface. Treat events as provisional until
+you finish reading the stream and verify the response. Keep the first
+nonempty response ID, which may arrive after the first event. An aborted
+or truncated stream fails. Without an ID the result remains unverified.
 
-If inference finishes but the receipt is unavailable, the SDK retains the
-output and a verification record. Keep both private. **Do not repeat the
-inference POST to recover a receipt.** If the record has an ID, retry
-`GET /v1/signature/{id}` with the saved algorithm as `signing_algo`. Verify
-the returned receipt against the original record before using the result.
-Without an ID the result remains unverified.
+If the receipt is temporarily unavailable, retry the verification method on
+the same client with the same ID while the record is cached. The SDK can
+repeat the lookup without repeating inference. A signature mismatch is a
+verification failure. A plaintext Gateway receipt cannot replace a model receipt.
 
-| SDK | Where to find the record and output | Verify a later receipt |
-| --- | --- | --- |
-| JavaScript | `PQError` with code `receipt_unavailable`, fields `record` and `values` | `verifyPQReceipt(record, receipt)` |
-| Python | `PQError` with code `receipt_unavailable`, fields `record` and `values` | `verify_pq_receipt(record, receipt)` |
-| Go | `*PQError` with code `receipt_unavailable`, fields `Record` and `Values` | `record.Verify(receiptJSON)` |
-| Rust | `ApiError::PQReceiptUnavailable { record, values }` | Check the signer kind, then call `record.verify` with the algorithm, address, signed text, and decoded signature bytes. |
+## Other encrypted requests
 
-For Gateway requests, require `signature_kind=provider_tee` when recovering a
-model receipt. A plaintext Gateway receipt authenticates the Gateway's own
-request and response bytes. It has a separate verification flow and cannot
-replace the model receipt.
+For `/v1/embeddings`, `/v1/rerank`, `/v1/score` and `/v1/images/generations`,
+send the usual JSON POST with the exact model name and omit `stream`.
+Use `client.fetch` in JavaScript, `client.send` in Python or Rust, or
+`client.HTTPClient()` in Go. Read the complete response and verify its
+`id` using the same method as for chat.

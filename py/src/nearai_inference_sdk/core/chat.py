@@ -139,6 +139,8 @@ def _verify_signature_bytes(signature: CompletionSignature) -> None:
             raise _invalid_signature('ecdsa')
         return
 
+    if signer.signing_algo != 'ed25519':
+        raise verification_failure('signature.signer_mismatch')
     public_key = _parse_signature_hex(signer.signing_address, 'signer.signing_address')
     signed = _parse_signature_hex(signature.signature, 'signature')
     _require_signature_length('signer.signing_address', public_key, 32)
