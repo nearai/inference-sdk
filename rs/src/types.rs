@@ -182,7 +182,7 @@ pub struct GatewayAttestation {
     pub reported_quote_data: String,
 }
 
-/// CPU TCB status. On AMD, `UpToDate` means the SDK firmware baseline was met.
+/// CPU TCB status. On AMD, `UpToDate` means the verifier's firmware baseline was met.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum TcbStatus {
     #[serde(rename = "UpToDate")]
@@ -229,6 +229,18 @@ pub trait IntelCpuVerifier: Send + Sync {
     ) -> Result<TdxQuoteVerificationResult, VerificationError>;
 }
 
+/// Verify an AMD SEV-SNP report, including its signature, certificate chain,
+/// revocation status, guest policy and firmware baseline. Success counts as
+/// [`TcbStatus::UpToDate`]. Return only authenticated report fields. The SDK
+/// checks dstack deployment measurements and client bindings separately.
+#[async_trait]
+pub trait AmdCpuVerifier: Send + Sync {
+    async fn verify(
+        &self,
+        evidence: &crate::SnpReportEvidence,
+    ) -> Result<crate::SnpReportVerificationResult, VerificationError>;
+}
+
 /// A caller-supplied NVIDIA evidence verifier. The default implementation
 /// delegates to NRAS over HTTPS.
 #[async_trait]
@@ -268,13 +280,17 @@ pub struct ModelAttestationPolicy {
 /// CPU verifiers by hardware vendor. Standalone calls borrow verifier instances
 /// and inference clients share them through `Arc`. Unset slots use SDK defaults.
 #[derive(Clone, Copy)]
-pub struct CpuVerifiers<I = Arc<dyn IntelCpuVerifier>> {
+pub struct CpuVerifiers<I = Arc<dyn IntelCpuVerifier>, A = Arc<dyn AmdCpuVerifier>> {
     pub intel: Option<I>,
+    pub amd: Option<A>,
 }
 
-impl<I> Default for CpuVerifiers<I> {
+impl<I, A> Default for CpuVerifiers<I, A> {
     fn default() -> Self {
-        Self { intel: None }
+        Self {
+            intel: None,
+            amd: None,
+        }
     }
 }
 
@@ -294,7 +310,7 @@ impl<N> Default for GpuVerifiers<N> {
 /// Gateway reports currently use Intel TDX.
 #[derive(Clone, Copy, Default)]
 pub struct AttestationVerifiers<'a> {
-    pub cpu: CpuVerifiers<&'a dyn IntelCpuVerifier>,
+    pub cpu: CpuVerifiers<&'a dyn IntelCpuVerifier, &'a dyn AmdCpuVerifier>,
     pub deployment: Option<&'a dyn DeploymentVerifier>,
     #[deprecated(note = "use cpu.intel")]
     pub tdx_quote: Option<&'a dyn IntelCpuVerifier>,
@@ -303,7 +319,7 @@ pub struct AttestationVerifiers<'a> {
 /// Optional verifier implementations used by a model verification call.
 #[derive(Clone, Copy, Default)]
 pub struct ModelAttestationVerifiers<'a> {
-    pub cpu: CpuVerifiers<&'a dyn IntelCpuVerifier>,
+    pub cpu: CpuVerifiers<&'a dyn IntelCpuVerifier, &'a dyn AmdCpuVerifier>,
     pub gpu: GpuVerifiers<&'a dyn NvidiaGpuVerifier>,
     pub deployment: Option<&'a dyn DeploymentVerifier>,
     #[deprecated(note = "use cpu.intel")]

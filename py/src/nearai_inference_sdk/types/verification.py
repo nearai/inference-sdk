@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from .attestation_common import SigningAlgo, SigningIdentity, TcbStatus
@@ -36,8 +36,29 @@ class TdxQuoteVerificationResult:
     rt_mr3: bytes
 
 
+@dataclass(frozen=True, kw_only=True)
+class SnpReportEvidence:
+    """Raw SEV-SNP report and any certificates included in the envelope."""
+
+    report: bytes
+    cert_chain: list[bytes] = field(default_factory=list)
+
+
+@dataclass(frozen=True, kw_only=True)
+class SnpReportVerificationResult:
+    """Authenticated SNP report data (64), host data (32) and measurement (48 bytes)."""
+
+    report_data: bytes
+    host_data: bytes
+    measurement: bytes
+
+
 type IntelCpuVerifier = Callable[
     [str], Awaitable[TdxQuoteVerificationResult] | TdxQuoteVerificationResult
+]
+type AmdCpuVerifier = Callable[
+    [SnpReportEvidence],
+    Awaitable[SnpReportVerificationResult] | SnpReportVerificationResult,
 ]
 type NvidiaGpuVerifier = Callable[[str], Awaitable[None] | None]
 type DeploymentVerifier = Callable[[MeasuredDeployment], Awaitable[None] | None]
@@ -51,6 +72,7 @@ type GpuEvidenceVerifier = NvidiaGpuVerifier
 @dataclass(frozen=True, kw_only=True)
 class CpuVerifiers:
     intel: IntelCpuVerifier | None = None
+    amd: AmdCpuVerifier | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -75,13 +97,15 @@ class AttestationVerifiers:
     #: Deprecated: use ``cpu.intel``.
     tdx_quote: IntelCpuVerifier | None = None
 
-    def _intel_verifier(self) -> IntelCpuVerifier | None:
-        if self.cpu is not None and self.cpu.intel is not None:
-            return self.cpu.intel
-        return self.tdx_quote
+    def _cpu_verifiers(self) -> CpuVerifiers:
+        cpu = self.cpu if self.cpu is not None else CpuVerifiers()
+        if cpu.intel is None and self.tdx_quote is not None:
+            return CpuVerifiers(intel=self.tdx_quote, amd=cpu.amd)
+        return cpu
 
     def _has_hardware_verifiers(self) -> bool:
-        return self._intel_verifier() is not None
+        cpu = self._cpu_verifiers()
+        return cpu.intel is not None or cpu.amd is not None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -145,6 +169,7 @@ class VerifiedGatewayAttestation(VerifiedAttestationEvidence):
 
 
 __all__ = [
+    'AmdCpuVerifier',
     'AttestationPolicy',
     'AttestationVerifiers',
     'CpuVerifiers',
@@ -160,6 +185,8 @@ __all__ = [
     'ModelClientBinding',
     'NvidiaGpuVerifier',
     'RuntimeMeasurements',
+    'SnpReportEvidence',
+    'SnpReportVerificationResult',
     'TdxQuoteVerificationResult',
     'TdxQuoteVerifier',
     'VerifiedAttestationEvidence',

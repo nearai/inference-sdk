@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"slices"
-	"time"
 
 	"github.com/nearai/inference-sdk/go/internal/snp_tdx_verifier"
 )
@@ -46,7 +45,11 @@ func ParseModelCPUCollateralParams(ctx context.Context, model Attestation) (CPUC
 	if proof.Kind == "tdx" {
 		return ParseIntelCollateralParams(proof.Quote)
 	}
-	return AMDSNPCollateralParams{CRLPath: proof.CRLPath, VCEKPath: proof.VCEKPath, ChainPath: proof.ChainPath}, nil
+	paths, err := snptdxverifier.SNPCollateralPaths(ctx, proof.SNPReport)
+	if err != nil {
+		return nil, failure("quote.verification_failed", err)
+	}
+	return AMDSNPCollateralParams(paths), nil
 }
 
 // ParseModelCollateralParams reads unverified lookup inputs without fetching collateral.
@@ -78,49 +81,6 @@ func ModelIntelQuote(ctx context.Context, model Attestation) (string, error) {
 	return proof.Quote, nil
 }
 
-func verifySNPReport(ctx context.Context, attestation string, proof snptdxverifier.Prepared, supplied VerificationCollateral, now func() time.Time) (map[string]string, error) {
-	var entries snptdxverifier.Collateral[kdsEntry]
-	var collateral snptdxverifier.Collateral[string]
-	if supplied != nil {
-		model, ok := supplied.(*ModelCollateral)
-		if !ok || model == nil {
-			return nil, failure("input.invalid", errors.New("expected model collateral"))
-		}
-		data, _ := model.CPU.(*AMDSNPCollateral)
-		detached := proof.VCEKPath != ""
-		if data == nil || len(data.CRL) == 0 ||
-			(detached && (len(data.VCEK) == 0 || len(data.Chain) == 0)) ||
-			(!detached && (data.VCEK != nil || data.Chain != nil)) {
-			return nil, failure("input.invalid", errors.New("invalid AMD SNP collateral"))
-		}
-		collateral = snptdxverifier.Collateral[string]{
-			CRL:   hex.EncodeToString(data.CRL),
-			VCEK:  hex.EncodeToString(data.VCEK),
-			Chain: hex.EncodeToString(data.Chain),
-		}
-	} else {
-		var err error
-		entries, err = snptdxverifier.GetCollateral(ctx, amdKDSAPIURL, proof, amdKDS.fetch)
-		if err != nil {
-			return nil, &Error{Code: "quote.collateral_unavailable", Retryable: true, Cause: err}
-		}
-		collateral = snptdxverifier.Collateral[string]{
-			CRL: entries.CRL.value, VCEK: entries.VCEK.value, Chain: entries.Chain.value,
-		}
-	}
-	claims, err := snptdxverifier.VerifySNPReport(ctx, attestation, collateral, now().Unix())
-	if err != nil {
-		if supplied == nil {
-			amdKDS.evictExpiredCRL(entries.CRL, err)
-		}
-		return nil, failure("quote.verification_failed", err)
-	}
-	if supplied == nil {
-		amdKDS.cacheVerified(entries.CRL, entries.VCEK, entries.Chain)
-	}
-	return claims, nil
-}
-
 func verifyModelHardware(ctx context.Context, model Attestation, options VerificationOptions) (QuoteVerificationResult, RuntimeMeasurements, error) {
 	var quote QuoteVerificationResult
 	var measurements RuntimeMeasurements
@@ -145,13 +105,23 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 		if accepted := options.Policy.AcceptedTCBStatuses; accepted != nil && !slices.Contains(accepted, quote.TCBStatus) {
 			return quote, measurements, detail("policy.tcb_status_not_allowed", "actual", quote.TCBStatus)
 		}
-		claims, err = verifySNPReport(ctx, model.DstackAttestation, proof, options.Collateral, time.Now)
-		if err != nil {
-			return quote, measurements, err
+		verifier := options.CPU.AMD
+		if verifier == nil {
+			verifier = CreateAMDCPUVerifier("")
 		}
-		quote.ReportData, err = hex.DecodeString(claims["report_data"])
+		result, err := verifier(ctx, SNPReportEvidence(proof.SNPReport))
 		if err != nil {
-			return quote, measurements, err
+			return quote, measurements, cpuVerificationError(err)
+		}
+		if len(result.ReportData) != 64 || len(result.HostData) != 32 || len(result.Measurement) != 48 {
+			return quote, measurements, failure("quote.invalid_result", nil)
+		}
+		quote.ReportData = result.ReportData
+		claims = map[string]string{
+			"kind":        "sev-snp",
+			"report_data": hex.EncodeToString(result.ReportData),
+			"host_data":   hex.EncodeToString(result.HostData),
+			"measurement": hex.EncodeToString(result.Measurement),
 		}
 	}
 	measured, err := snptdxverifier.VerifyDeployment(ctx, model.DstackAttestation, model.AppCompose, claims)

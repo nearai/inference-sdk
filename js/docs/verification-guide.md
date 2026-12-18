@@ -262,9 +262,9 @@ Intel and NVIDIA directly. The built-in verifiers use these defaults:
 | NRAS evidence | `https://cloud.near.ai/api/proxy/nras/v3/attest/gpu` | `https://nras.attestation.nvidia.com/v3/attest/gpu` |
 | NVIDIA signing keys | `https://nras.attestation.nvidia.com/.well-known/jwks.json` | `https://nras.attestation.nvidia.com/.well-known/jwks.json` |
 
-When fetching collateral online, the SDK reuses verified Intel DCAP collateral
+The built-in verifiers reuse verified Intel DCAP collateral, AMD KDS collateral
 and NVIDIA signing keys for up to 30 seconds per service URL, including custom
-URLs. It verifies every quote and submits each GPU payload to NRAS once. If
+URLs. They verify each CPU report and submit each GPU payload to NRAS once. If
 the signing keys expire while waiting for the verdict or lack its key ID, the
 SDK refreshes them once without resubmitting the payload. Caller-supplied
 collateral bypasses these downloads and caches.
@@ -274,12 +274,16 @@ To use your own services, pass verifier callbacks with custom URLs:
 ```ts
 import {
   createIntelCpuVerifier,
+  createAmdCpuVerifier,
   createNvidiaGpuVerifier,
 } from '@nearai/inference-sdk';
 
 const cpu = {
   intel: createIntelCpuVerifier({
     pccsUrl: 'https://attestation.example.com/pccs',
+  }),
+  amd: createAmdCpuVerifier({
+    kdsUrl: 'https://attestation.example.com/kds',
   }),
 };
 const gpu = {
@@ -290,20 +294,20 @@ const gpu = {
 };
 ```
 
-Pass `{ cpu }` to Gateway verification or `{ cpu, gpu }` to model verification
-through `verifiers`. In `InferenceClient`, use `gatewayVerification.verifiers`
-and `modelVerification.verifiers`, respectively. The model's Intel verifier also
-checks Compose Manager quotes.
+Pass `{ cpu, gpu }` through `verifiers` for model verification. The model's Intel
+verifier also checks the Compose Manager quote when the model runs on AMD.
+Gateway verification uses its own `cpu.intel`. In `InferenceClient`, configure
+`modelVerification.verifiers` and `gatewayVerification.verifiers` separately.
 
-To replace the verification logic, supply your own `IntelCpuVerifier` or
-`NvidiaGpuVerifier` callback. Each vendor uses the configured callback, then
-the deprecated `tdxQuote` or `gpuEvidence` field if the callback is absent,
-and otherwise the built-in verifier. The policy and result fields named
-`gpuEvidence` are unchanged.
+To replace verification logic, supply an `IntelCpuVerifier`, `AmdCpuVerifier` or
+`NvidiaGpuVerifier` callback. The deprecated `tdxQuote` and `gpuEvidence`
+callbacks still apply when their corresponding vendor slots are unset.
+The policy and result fields named `gpuEvidence` are unchanged.
 
-DCAP builds the SGX and TDX collateral paths beneath `pccsUrl`. `nrasUrl` is the
-complete GPU evidence POST URL. Signing keys come from NVIDIA; set `jwksUrl`
-separately to use another trusted key source.
+DCAP builds collateral paths beneath `pccsUrl`. AMD KDS paths and patch-level
+query parameters are appended to `kdsUrl`, preserving the proxy path prefix.
+`nrasUrl` is the complete GPU evidence POST URL. Set `jwksUrl` separately
+to use a trusted alternative source for NVIDIA signing keys.
 
 ### AMD model reports
 
@@ -311,12 +315,21 @@ separately to use another trusted key source.
 For AMD, check `snpLaunchMeasurement` in your deployment policy.
 The SDK leaves the OS image hash unset.
 
-The SDK fetches the revocation list and any missing certificates from AMD KDS.
+The built-in AMD verifier checks Turin v5 reports against the SDK firmware
+baseline. It fetches the revocation list and any missing certificates from AMD KDS.
 Concurrent checks share downloads for the same URL. After SNP verification succeeds,
 the SDK can reuse those certificates and revocation lists for up to 30 seconds.
 It verifies each report separately. On HTTP 429, it waits for the delay in
 `Retry-After`, or 10 seconds if the header is unavailable. It retries once if
 the wait fits within the original 15-second timeout.
+
+A custom `AmdCpuVerifier` receives the raw `report` and the embedded `certChain`
+in wire order. An empty chain means the verifier needs to obtain certificates
+separately. The callback takes over certificate, signature, guest policy and
+firmware checks, bypassing the built-in KDS client and cache. It must reject
+untrusted reports. The SDK treats success as `UpToDate` and uses the returned
+`reportData` (64 bytes), `hostData` (32 bytes) and `measurement` (48 bytes)
+to check request and deployment bindings.
 
 ## E2EE scope and response handling
 

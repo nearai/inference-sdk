@@ -1,33 +1,29 @@
 import { Buffer } from 'buffer';
-import type { CpuCollateral } from '../types/collateral';
 import type { ModelAttestation } from '../types/attestation-model';
 import type {
+  AmdCpuVerifier,
+  CpuVerifiers,
   ModelAttestationPolicy,
+  SnpReportVerificationResult,
   TcbStatus,
-  IntelCpuVerifier,
 } from '../types/verification';
 import { parseIntelCollateralParams } from '../utils/intel';
-import type { VerificationFailure } from '../utils/errors';
+import {
+  createAmdCpuVerifier,
+  parseSnpCollateralParams,
+  type EncodedSnpEvidence,
+} from '../utils/amd';
+import { evaluate } from '../utils/snp-tdx-verifier';
 import {
   inputError,
   VerificationError,
   wrapVerificationError,
 } from '../utils/errors';
 import { verifyDstackDeployment, verifyTdxQuote } from './dstack-attestation';
-import {
-  cacheVerifiedSnpCollateral,
-  evictSnpCrl,
-  fetchSnpCollateral,
-} from './snp-collateral';
 
 type Prepared =
   | { kind: 'tdx'; quote: string }
-  | {
-      kind: 'sev-snp';
-      crl_path: string;
-      vcek_path: string | null;
-      chain_path: string | null;
-    };
+  | ({ kind: 'sev-snp' } & EncodedSnpEvidence);
 type SnpClaims = {
   kind: 'sev-snp';
   report_data: string;
@@ -45,56 +41,6 @@ type Measurements = {
   os_image_hash: string | null;
   compose_hash: string | null;
 };
-
-let compiled: Promise<WebAssembly.Module> | undefined;
-async function evaluate<T>(request: object): Promise<T> {
-  try {
-    compiled ??= import('../wasm/snp-tdx-verifier.wasm').then(
-      ({ default: bytes }) => WebAssembly.compile(bytes),
-    );
-    const { exports } = await WebAssembly.instantiate(await compiled);
-    const { memory, alloc, run } = exports as {
-      memory: WebAssembly.Memory;
-      alloc: (size: number) => number;
-      run: (offset: number, size: number) => bigint;
-    };
-    const input = new TextEncoder().encode(JSON.stringify(request));
-    const offset = alloc(input.length);
-    new Uint8Array(memory.buffer, offset, input.length).set(input);
-    const output = run(offset, input.length);
-    const data = new Uint8Array(
-      memory.buffer,
-      Number(output >> 32n),
-      Number(output & 0xffffffffn),
-    );
-    const response = JSON.parse(new TextDecoder().decode(data)) as
-      | { result: T }
-      | { error: string; check?: { code: string; reason: string } };
-    if ('error' in response) {
-      const { check } = response;
-      if (check) {
-        const details =
-          check.code === 'binding.report_data_mismatch'
-            ? { source: 'dstackAttestation' }
-            : { reason: check.reason };
-        throw new VerificationError({
-          code: check.code,
-          details,
-        } as VerificationFailure);
-      }
-      throw new Error(response.error);
-    }
-    return response.result;
-  } catch (cause) {
-    throw wrapVerificationError(
-      {
-        code: 'quote.verification_failed',
-        details: { reason: 'invalid_quote' },
-      },
-      cause,
-    );
-  }
-}
 
 export function prepareModel(attestation: string) {
   return evaluate<Prepared>({ op: 'prepare', attestation });
@@ -119,13 +65,7 @@ export async function parseModelCpuCollateralParams(
       : await prepareModel(model.dstackAttestation);
   return proof.kind === 'tdx'
     ? { kind: 'intel', ...parseIntelCollateralParams(proof.quote) }
-    : {
-        kind: 'amd',
-        crlPath: proof.crl_path,
-        ...(proof.vcek_path && proof.chain_path
-          ? { vcekPath: proof.vcek_path, chainPath: proof.chain_path }
-          : {}),
-      };
+    : { kind: 'amd', ...(await parseSnpCollateralParams(proof)) };
 }
 
 /** Read unverified CPU and manager lookup parameters without fetching collateral. */
@@ -150,73 +90,66 @@ export async function modelIntelQuote(
   return proof.quote;
 }
 
-export async function verifySnpReport(
-  attestation: string,
-  proof: Extract<Prepared, { kind: 'sev-snp' }>,
-  cpu?: CpuCollateral,
-) {
-  const verify = (crl: string, vcek?: string, chain?: string) =>
-    evaluate<SnpClaims>({
-      op: 'verify_snp_report',
-      attestation,
-      crl,
-      vcek,
-      chain,
-      now: Math.floor(Date.now() / 1000),
-    });
-  if (cpu !== undefined) {
-    const data = cpu.kind === 'amd' ? cpu.collateral : undefined;
-    const detached = proof.vcek_path !== null;
-    if (
-      !data?.crl?.length ||
-      (detached
-        ? !data.vcek?.length || !data.chain?.length
-        : data.vcek !== undefined || data.chain !== undefined)
-    ) {
-      throw inputError({
-        field: 'collateral.cpu',
-        reason: 'invalid_collateral',
-      });
-    }
-    return verify(
-      Buffer.from(data.crl).toString('hex'),
-      data.vcek && Buffer.from(data.vcek).toString('hex'),
-      data.chain && Buffer.from(data.chain).toString('hex'),
+async function verifySnpReport(
+  proof: EncodedSnpEvidence,
+  verifier: AmdCpuVerifier = createAmdCpuVerifier(),
+): Promise<SnpClaims> {
+  const evidence = {
+    report: Buffer.from(proof.report, 'hex'),
+    certChain: proof.cert_chain.map((cert) => Buffer.from(cert, 'hex')),
+  };
+  try {
+    const result = await verifier(evidence);
+    return {
+      kind: 'sev-snp',
+      report_data: snpField(result, 'reportData', 64),
+      host_data: snpField(result, 'hostData', 32),
+      measurement: snpField(result, 'measurement', 48),
+    };
+  } catch (cause) {
+    throw wrapVerificationError(
+      {
+        code: 'quote.verification_failed',
+        details: { reason: 'verifier_error' },
+      },
+      cause,
     );
   }
-  const [crl, vcek, chain] = await Promise.all([
-    fetchSnpCollateral(proof.crl_path),
-    proof.vcek_path ? fetchSnpCollateral(proof.vcek_path) : undefined,
-    proof.chain_path ? fetchSnpCollateral(proof.chain_path) : undefined,
-  ]);
-  try {
-    const claims = await verify(crl.value, vcek?.value, chain?.value);
-    cacheVerifiedSnpCollateral(crl, vcek, chain);
-    return claims;
-  } catch (error) {
-    if (
-      error instanceof VerificationError &&
-      error.cause instanceof Error &&
-      error.cause.message === 'AMD CRL outside validity period'
-    ) {
-      evictSnpCrl(crl);
-    }
-    throw error;
+}
+
+function snpField(
+  result: SnpReportVerificationResult,
+  path: keyof SnpReportVerificationResult,
+  length: number,
+): string {
+  const bytes = result?.[path];
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength !== length) {
+    throw new VerificationError({
+      code: 'quote.invalid_result',
+      details: {
+        path,
+        expected: `${length} bytes`,
+        actual:
+          bytes instanceof Uint8Array
+            ? `${bytes.byteLength} bytes`
+            : typeof bytes,
+      },
+    });
   }
+  return Buffer.from(bytes.buffer, bytes.byteOffset, length).toString('hex');
 }
 
 export async function verifyModelHardware(
   model: ModelAttestation,
   policy?: ModelAttestationPolicy,
-  verifier?: IntelCpuVerifier,
-  cpu?: CpuCollateral,
+  cpu: CpuVerifiers = {},
 ) {
   const attestation = model.dstackAttestation;
   if (attestation === undefined) {
     const quote = await verifyTdxQuote({
       intelQuote: model.intelQuote,
       policy,
-      verifier,
+      verifier: cpu.intel,
     });
     const deployment = await verifyDstackDeployment({
       quote,
@@ -238,7 +171,7 @@ export async function verifyModelHardware(
     const quote = await verifyTdxQuote({
       intelQuote: proof.quote,
       policy,
-      verifier,
+      verifier: cpu.intel,
     });
     if (quote.reportData.length !== 64) {
       throw new VerificationError({
@@ -272,7 +205,7 @@ export async function verifyModelHardware(
         },
       });
     }
-    claims = await verifySnpReport(attestation, proof, cpu);
+    claims = await verifySnpReport(proof, cpu.amd);
   }
   const measured = await evaluate<Measurements>({
     op: 'verify_deployment',

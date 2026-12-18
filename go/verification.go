@@ -474,6 +474,14 @@ func VerifyOHTTPKeyConfig(a OHTTPAttestation, signer SigningIdentity) ([]byte, e
 	return config, nil
 }
 
+func cpuVerificationError(err error) error {
+	var sdk *Error
+	if errors.As(err, &sdk) {
+		return err
+	}
+	return failure("quote.verification_failed", err)
+}
+
 func verifyQuote(ctx context.Context, intelQuote string, o VerificationOptions) (QuoteVerificationResult, error) {
 	verifier := o.CPU.Intel
 	if verifier == nil {
@@ -481,11 +489,7 @@ func verifyQuote(ctx context.Context, intelQuote string, o VerificationOptions) 
 	}
 	q, e := verifier(ctx, intelQuote)
 	if e != nil {
-		var sdk *Error
-		if errors.As(e, &sdk) {
-			return QuoteVerificationResult{}, e
-		}
-		return QuoteVerificationResult{}, failure("quote.verification_failed", e)
+		return QuoteVerificationResult{}, cpuVerificationError(e)
 	}
 	if len(q.ReportData) != 64 || len(q.MRConfigID) != 48 || len(q.RTMR3) != 48 {
 		return QuoteVerificationResult{}, failure("quote.invalid_result", nil)

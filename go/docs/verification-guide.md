@@ -373,9 +373,9 @@ The built-in verifiers use these defaults:
 | NRAS evidence | `https://nras.attestation.nvidia.com/v3/attest/gpu` |
 | NVIDIA signing keys | `https://nras.attestation.nvidia.com/.well-known/jwks.json` |
 
-When fetching collateral online, the SDK reuses verified Intel DCAP collateral
+The built-in verifiers reuse verified Intel DCAP collateral, AMD KDS collateral
 and NVIDIA signing keys for up to 30 seconds per service URL, including custom
-URLs. It verifies every quote and submits each GPU payload to NRAS once. If
+URLs. They verify every report and submit each GPU payload to NRAS once. If
 the signing keys expire while waiting for the verdict or lack its key ID, the
 SDK refreshes them once without resubmitting the payload. Caller-supplied
 collateral bypasses these downloads and caches.
@@ -387,6 +387,7 @@ Omit a callback to use its built-in verifier with the default service URLs.
 verifiers := nearai.VerificationOptions{
     CPU: nearai.CPUVerifiers{
         Intel: nearai.CreateIntelCPUVerifier("https://attestation.example.com/pccs"),
+        AMD:   nearai.CreateAMDCPUVerifier("https://attestation.example.com/kds"),
     },
     GPU: nearai.GPUVerifiers{
         NVIDIA: nearai.CreateNVIDIAGPUVerifier(nearai.NVIDIAGPUVerifierOptions{
@@ -403,6 +404,7 @@ Set `ModelVerification` on either client or pass `verifiers` directly to
 own quote verification, set `GatewayVerification.CPU.Intel` separately.
 
 DCAP builds the SGX and TDX collateral paths beneath the PCCS base URL.
+The AMD verifier appends the KDS paths to its base URL, preserving any path prefix.
 `NRASURL` is the complete GPU evidence POST URL. Set `JWKSURL` only for a
 trusted key source. Omitting it keeps NVIDIA's signing-key endpoint even when
 you override `NRASURL`.
@@ -413,10 +415,16 @@ you override `NRASURL`.
 For AMD, check `SNPLaunchMeasurement` in your deployment policy.
 The SDK leaves the OS image hash unset.
 
-The SDK fetches the revocation list and any missing certificates from AMD KDS.
-Concurrent checks share downloads for the same URL. After SNP verification succeeds,
-the SDK can reuse those certificates and revocation lists for up to 30 seconds.
-It verifies each report separately. On HTTP 429, it waits for the delay in
+To supply your own SEV-SNP verifier, set `CPU.AMD` to an `AMDCPUVerifier`.
+It receives the raw report and any embedded certificates. It must verify
+the certificate chain, signature, guest policy and firmware baseline before
+returning the report data, host data and launch measurement. This bypasses
+the built-in KDS client and cache. The SDK treats success as `UpToDate`
+and checks the request and deployment bindings.
+
+The built-in verifier fetches the revocation list and any missing certificates
+from AMD KDS. Concurrent checks share downloads for the same URL.
+On HTTP 429, it waits for the delay in
 `Retry-After`, or 10 seconds if the header is unavailable. It retries once if
 the wait fits within the original 15-second timeout.
 

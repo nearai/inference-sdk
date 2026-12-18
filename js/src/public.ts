@@ -106,6 +106,7 @@ export type * from './types/collateral';
 export type { NvidiaJwks } from './types/nvidia';
 export { verifyModelAttestation } from './core/attestation-model';
 export { verifyGatewayAttestation } from './core/attestation-gateway';
+export { createAmdCpuVerifier } from './utils/amd';
 export {
   createIntelCpuVerifier,
   createTdxQuoteVerifier,
@@ -158,8 +159,10 @@ export type {
   CpuVerifiers,
   GpuVerifiers,
   IntelCpuVerifier,
+  AmdCpuVerifier,
   NvidiaGpuVerifier,
   CreateIntelCpuVerifierParams,
+  CreateAmdCpuVerifierParams,
   CreateNvidiaGpuVerifierParams,
   CreateTdxQuoteVerifierParams,
   CreateGpuEvidenceVerifierParams,
@@ -175,6 +178,8 @@ export type {
   ModelAttestationVerifiers,
   TdxQuoteVerifier,
   TdxQuoteVerificationResult,
+  SnpReportEvidence,
+  SnpReportVerificationResult,
   RuntimeMeasurements,
   TcbStatus,
   VerifiedAttestationEvidence,

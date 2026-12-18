@@ -38,6 +38,7 @@ from ..utils.nvidia import (
     decode_nvidia_payload_nonce,
     local_gpu_verifier,
 )
+from .amd import local_amd_cpu_verifier
 from .attestation_common import (
     _verify_quote_report_data_length_and_nonce,
     verify_report_data_binding,
@@ -78,7 +79,10 @@ async def verify_model_attestation(
                 },
             )
         verifiers = ModelAttestationVerifiers(
-            cpu=CpuVerifiers(intel=local_quote_verifier(collateral.cpu)),
+            cpu=CpuVerifiers(
+                intel=local_quote_verifier(collateral.cpu),
+                amd=local_amd_cpu_verifier(collateral.cpu),
+            ),
             gpu=GpuVerifiers(nvidia=local_gpu_verifier(collateral.gpu)),
             deployment=verifiers.deployment,
         )
@@ -121,12 +125,9 @@ async def verify_model_cpu_attestation(
         20 if signer.signing_algo == 'ecdsa' else 32,
         'attestation.signer.signing_address',
     )
-    intel = verifiers._intel_verifier()
+    cpu = verifiers._cpu_verifiers()
     data, status, advisories, measurements = await verify_model_hardware(
-        attestation,
-        policy,
-        intel,
-        cpu=local.cpu if local is not None else None,
+        attestation, policy, cpu
     )
     verify_report_data_claim(attestation.reported_quote_data, data)
     if client_binding.ephemeral_model is None:
@@ -171,7 +172,7 @@ async def verify_model_cpu_attestation(
             policy,
             local_quote_verifier(local.compose_manager)
             if local is not None and local.compose_manager is not None
-            else intel,
+            else cpu.intel,
         )
     deployment = MeasuredDeployment(
         app_compose=attestation.app_compose,

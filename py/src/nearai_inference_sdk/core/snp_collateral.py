@@ -24,10 +24,12 @@ def cache_verified_snp_collateral(*entries: _Collateral | None) -> None:
             _cache.remember(entry)
 
 
-async def fetch_snp_collateral(path: str | None) -> _Collateral | None:
+async def fetch_snp_collateral(
+    path: str | None, kds_url: str = AMD_KDS_API_URL
+) -> _Collateral | None:
     if path is None:
         return None
-    url = AMD_KDS_API_URL + path
+    url = kds_url.rstrip('/') + path
     return await _cache.get_entry(url, lambda: _download(url))
 
 

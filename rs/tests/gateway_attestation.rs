@@ -52,6 +52,7 @@ async fn binds_the_observed_tls_peer_when_gateway_attestation_reports_an_spki_fi
         AttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&tdx_quote),
+                ..Default::default()
             },
             ..Default::default()
         },
@@ -79,6 +80,7 @@ async fn requires_an_observed_spki_fingerprint_when_gateway_attestation_reports_
         AttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&tdx_quote),
+                ..Default::default()
             },
             ..Default::default()
         },
@@ -102,6 +104,7 @@ async fn rejects_another_tls_peer() {
         AttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&tdx_quote),
+                ..Default::default()
             },
             ..Default::default()
         },
@@ -124,6 +127,7 @@ async fn uses_signer_and_nonce_binding_when_gateway_attestation_has_no_spki_fing
         AttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&tdx_quote),
+                ..Default::default()
             },
             ..Default::default()
         },
@@ -147,6 +151,7 @@ async fn rejects_an_invalid_tls_fingerprint() {
         AttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&tdx_quote),
+                ..Default::default()
             },
             ..Default::default()
         },
@@ -174,6 +179,7 @@ async fn applies_an_explicit_gateway_tcb_policy() {
         AttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&tdx_quote),
+                ..Default::default()
             },
             ..Default::default()
         },
@@ -204,6 +210,7 @@ async fn runs_gateway_deployment_verifiers() {
         AttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&tdx_quote),
+                ..Default::default()
             },
             deployment: Some(&deployment),
             ..Default::default()
@@ -231,6 +238,7 @@ async fn propagates_a_rejected_gateway_deployment_verifier() {
         AttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&tdx_quote),
+                ..Default::default()
             },
             deployment: Some(&deployment),
             ..Default::default()

@@ -134,7 +134,8 @@ Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#standalone-workflow) · [Verification types](../src/nearai_inference_sdk/types/verification.py)
 
-Configure `verifiers.cpu.intel` with `create_intel_cpu_verifier(pccs_url=...)`
+Configure `verifiers.cpu.intel` with `create_intel_cpu_verifier(pccs_url=...)`,
+`verifiers.cpu.amd` with `create_amd_cpu_verifier(kds_url=...)`,
 and `verifiers.gpu.nvidia` with `create_nvidia_gpu_verifier(nras_url=..., jwks_url=...)`.
 Each omitted verifier uses the SDK default. See the
 [configuration and migration example](./verification-guide.md#configure-attestation-service-urls).

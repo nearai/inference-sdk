@@ -96,12 +96,30 @@ type AttestationPolicy struct {
 // IntelCPUVerifier authenticates a hex-encoded Intel TDX quote.
 type IntelCPUVerifier func(context.Context, string) (QuoteVerificationResult, error)
 
+// SNPReportEvidence contains an unverified AMD report and its embedded certificates.
+// CertChain is empty when certificates must be obtained separately.
+type SNPReportEvidence struct {
+	Report    []byte
+	CertChain [][]byte
+}
+
+// SNPReportVerificationResult holds authenticated fields from an AMD SEV-SNP report.
+type SNPReportVerificationResult struct {
+	ReportData  []byte // 64 bytes
+	HostData    []byte // 32 bytes
+	Measurement []byte // 48 bytes
+}
+
+// AMDCPUVerifier authenticates an AMD SEV-SNP report.
+type AMDCPUVerifier func(context.Context, SNPReportEvidence) (SNPReportVerificationResult, error)
+
 // NVIDIAGPUVerifier authenticates the NVIDIA evidence payload.
 type NVIDIAGPUVerifier func(context.Context, string) error
 
 // CPUVerifiers selects the callback for each CPU vendor.
 type CPUVerifiers struct {
 	Intel IntelCPUVerifier
+	AMD   AMDCPUVerifier
 }
 
 // GPUVerifiers selects the callback for each GPU vendor.

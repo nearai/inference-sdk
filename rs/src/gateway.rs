@@ -23,10 +23,10 @@ pub async fn verify_gateway_attestation<'a>(
     let local = collateral.map(|c| crate::local_model::LocalQuoteVerifier(&c.cpu));
     #[allow(deprecated)]
     let intel = verifiers.cpu.intel.or(verifiers.tdx_quote);
-    if local.is_some() && intel.is_some() {
+    if local.is_some() && (intel.is_some() || verifiers.cpu.amd.is_some()) {
         return Err(crate::local_model::invalid(
             "collateral",
-            "conflicting quote verifier",
+            "conflicting CPU verifier",
         ));
     }
     let tdx_quote = local

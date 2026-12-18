@@ -115,8 +115,14 @@ async fn model_collateral_rejects_platform_mismatch_conflicts_and_missing_manage
     .unwrap_err();
     assert!(matches!(err, VerificationError::InvalidInput {field,..} if field=="collateral.cpu"));
     let verifier = FixtureIntelCpuVerifier(model_quote(TcbStatus::UpToDate));
-    for (intel_verifier, nvidia_verifier) in [(false, false), (true, false), (false, true)] {
-        let conflict = intel_verifier || nvidia_verifier;
+    let amd = nearai_inference_sdk::DefaultAmdCpuVerifier::default();
+    for (intel_verifier, amd_verifier, nvidia_verifier) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let conflict = intel_verifier || amd_verifier || nvidia_verifier;
         let collateral = ModelCollateral {
             cpu: cpu.clone(),
             gpu: None,
@@ -132,6 +138,7 @@ async fn model_collateral_rejects_platform_mismatch_conflicts_and_missing_manage
             ModelAttestationVerifiers {
                 cpu: CpuVerifiers {
                     intel: intel_verifier.then_some(&verifier),
+                    amd: amd_verifier.then_some(&amd),
                 },
                 gpu: GpuVerifiers {
                     nvidia: nvidia_verifier.then_some(&FixtureGpuVerifier),
@@ -177,6 +184,7 @@ async fn accepts_missing_gpu_evidence() {
         ModelAttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&tdx_quote),
+                ..Default::default()
             },
             ..Default::default()
         },
@@ -207,6 +215,7 @@ async fn runs_a_model_deployment_verifier() {
         ModelAttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&tdx_quote),
+                ..Default::default()
             },
             deployment: Some(&deployment),
             ..Default::default()
@@ -248,6 +257,7 @@ async fn enforces_the_model_tcb_policy() {
                 ModelAttestationVerifiers {
                     cpu: CpuVerifiers {
                         intel: Some(&tdx_quote),
+                        ..Default::default()
                     },
                     ..Default::default()
                 },
@@ -280,6 +290,7 @@ async fn rejects_tls_bound_report_data_for_cloud_model_evidence() {
         ModelAttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&tdx_quote),
+                ..Default::default()
             },
             ..Default::default()
         },
@@ -308,6 +319,7 @@ async fn rejects_an_empty_gpu_payload() {
         ModelAttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&tdx_quote),
+                ..Default::default()
             },
             ..Default::default()
         },
@@ -321,6 +333,133 @@ async fn rejects_an_empty_gpu_payload() {
             reason: "invalid_json"
         }
     ));
+}
+
+#[tokio::test]
+async fn custom_amd_verifier_replaces_hardware_checks_and_preserves_sdk_bindings() {
+    use nearai_inference_sdk::{AmdCpuVerifier, SnpReportEvidence, SnpReportVerificationResult};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CustomAmd {
+        calls: AtomicUsize,
+        claims: SnpReportVerificationResult,
+    }
+
+    #[async_trait]
+    impl AmdCpuVerifier for CustomAmd {
+        async fn verify(
+            &self,
+            evidence: &SnpReportEvidence,
+        ) -> Result<SnpReportVerificationResult, VerificationError> {
+            assert_eq!(evidence.report, [1, 2, 3]);
+            assert_eq!(evidence.cert_chain, [vec![0xaa, 0xbb], vec![0xcc]]);
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self.claims.clone())
+        }
+    }
+
+    let mut model = ModelAttestation::from_dstack(
+        NONCE.into(),
+        model_attestation(None).evidence.signer,
+        "{}".into(),
+        hex::encode(include_bytes!("../../test-fixtures/custom-snp.scale")),
+    );
+    // The synthetic report has no KDS lookup parameters or built-in platform support.
+    assert!(nearai_inference_sdk::parse_model_cpu_collateral_params(&model).is_err());
+    let error = verify_model_attestation(&model, &client_binding(), None, Default::default())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "quote.verification_failed");
+
+    // Even for an AMD model, the manager has its own Intel quote.
+    let actions_hash = sha2::Sha256::digest(b"[]");
+    let mut quote = model_quote(TcbStatus::UpToDate);
+    quote.mr_config_id[1..33].copy_from_slice(&sha2::Sha256::digest(b"{}"));
+    quote.report_data[..32].copy_from_slice(&actions_hash);
+    let intel = FixtureIntelCpuVerifier(quote);
+    model.compose_manager_attestation = Some(nearai_inference_sdk::ComposeManagerAttestation {
+        actions: vec![],
+        actions_hash: hex::encode(actions_hash),
+        nonce: NONCE.into(),
+        intel_quote: "manager".into(),
+        event_log: model_attestation(None).evidence.event_log,
+        reported_quote_data: None,
+    });
+    let mut amd = CustomAmd {
+        calls: AtomicUsize::new(0),
+        claims: SnpReportVerificationResult {
+            report_data: model_quote(TcbStatus::UpToDate)
+                .report_data
+                .try_into()
+                .unwrap(),
+            host_data: hex::decode(
+                "6d00cf01d35d97b0f842f5332daa76e58b4ecb353b85be06935ed204db5d9ad6",
+            )
+            .unwrap()
+            .try_into()
+            .unwrap(),
+            measurement: [0x42; 48],
+        },
+    };
+    let verify = async |amd: &CustomAmd, policy: Option<&ModelAttestationPolicy>| {
+        let mut verifiers = ModelAttestationVerifiers::default();
+        verifiers.cpu.amd = Some(amd);
+        verifiers.cpu.intel = Some(&intel);
+        verify_model_attestation(&model, &client_binding(), policy, verifiers).await
+    };
+    let mut direct_verifiers = ModelAttestationVerifiers::default();
+    direct_verifiers.cpu.amd = Some(&amd);
+    direct_verifiers.cpu.intel = Some(&intel);
+    let direct = nearai_inference_sdk::DirectModelAttestation {
+        attestation: model.clone(),
+        model_name: "test".into(),
+        instance_id: None,
+        spki_fingerprint: None,
+    };
+    let direct = nearai_inference_sdk::verify_direct_model_attestation(
+        &direct,
+        &client_binding(),
+        None,
+        direct_verifiers,
+    )
+    .await
+    .unwrap();
+    for verified in [verify(&amd, None).await.unwrap(), direct.attestation] {
+        assert_eq!(verified.evidence.tcb_status, TcbStatus::UpToDate);
+        let deployment = verified.evidence.deployment;
+        assert!(deployment.compose_manager.is_some());
+        assert_eq!(
+            deployment.runtime_measurements.snp_launch_measurement,
+            Some("42".repeat(48))
+        );
+    }
+    assert_eq!(amd.calls.load(Ordering::SeqCst), 2);
+    let policy = ModelAttestationPolicy {
+        accepted_tcb_statuses: Some(vec![TcbStatus::OutOfDate]),
+        ..Default::default()
+    };
+    assert_eq!(
+        verify(&amd, Some(&policy)).await.unwrap_err().code(),
+        "policy.tcb_status_not_allowed"
+    );
+    assert_eq!(amd.calls.load(Ordering::SeqCst), 2);
+    amd.claims.report_data[0] ^= 1;
+    assert_eq!(
+        verify(&amd, None).await.unwrap_err().code(),
+        "binding.report_data_mismatch"
+    );
+    amd.claims.report_data[0] ^= 1;
+    amd.claims.host_data[0] ^= 1;
+    assert_eq!(
+        verify(&amd, None).await.unwrap_err().code(),
+        "quote.verification_failed"
+    );
+    amd.claims.host_data[0] ^= 1;
+    amd.claims.measurement = [0; 48];
+    assert_eq!(
+        verify(&amd, None).await.unwrap_err().code(),
+        "quote.verification_failed"
+    );
 }
 
 #[tokio::test]
@@ -354,6 +493,7 @@ async fn invalid_dstack_evidence_cannot_use_a_valid_intel_quote() {
         ModelAttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&verifier),
+                ..Default::default()
             },
             ..Default::default()
         },
@@ -414,6 +554,7 @@ async fn verifies_ephemeral_key_from_dstack_tdx_envelope() {
         ModelAttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&verifier),
+                ..Default::default()
             },
             ..Default::default()
         },
@@ -440,6 +581,7 @@ async fn enforces_required_gpu_policy() {
         ModelAttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&tdx_quote),
+                ..Default::default()
             },
             ..Default::default()
         },
@@ -465,6 +607,7 @@ async fn verifies_supplied_gpu_evidence_with_a_custom_verifier() {
         ModelAttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&tdx_quote),
+                ..Default::default()
             },
             gpu: GpuVerifiers {
                 nvidia: Some(&gpu_evidence),
@@ -499,6 +642,7 @@ async fn checks_the_client_nonce_before_calling_a_custom_gpu_verifier() {
             ModelAttestationVerifiers {
                 cpu: CpuVerifiers {
                     intel: Some(&tdx_quote),
+                    ..Default::default()
                 },
                 gpu: GpuVerifiers {
                     nvidia: Some(&UnreachableGpuVerifier),
@@ -640,6 +784,7 @@ async fn rejects_unbound_evidence_before_running_deployment_policy() {
             ModelAttestationVerifiers {
                 cpu: CpuVerifiers {
                     intel: Some(&tdx_quote),
+                    ..Default::default()
                 },
                 deployment: Some(&UnreachableDeploymentVerifier),
                 ..Default::default()
@@ -703,6 +848,7 @@ async fn authenticates_runtime_metadata_by_recomputing_event_payload_hashes() {
                 ModelAttestationVerifiers {
                     cpu: CpuVerifiers {
                         intel: Some(&tdx_quote),
+                        ..Default::default()
                     },
                     ..Default::default()
                 },
@@ -780,6 +926,7 @@ async fn binds_normalized_public_keys_to_both_attested_signing_algorithms() {
                 ModelAttestationVerifiers {
                     cpu: CpuVerifiers {
                         intel: Some(&tdx_quote),
+                        ..Default::default()
                     },
                     ..Default::default()
                 },

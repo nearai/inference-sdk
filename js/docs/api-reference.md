@@ -140,7 +140,8 @@ Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#verify-gateway-requests-manually) · [Verification types](../src/types/verification.ts)
 
-Use `createIntelCpuVerifier` for `verifiers.cpu.intel` and
+Use `createIntelCpuVerifier` for `verifiers.cpu.intel`,
+`createAmdCpuVerifier` for `verifiers.cpu.amd` and
 `createNvidiaGpuVerifier` for `verifiers.gpu.nvidia`.
 [Service configuration](./verification-guide.md#configure-attestation-service-urls)
 

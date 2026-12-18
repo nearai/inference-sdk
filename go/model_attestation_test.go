@@ -205,6 +205,7 @@ func TestCollateralRejectsHardwareVerifiersAndAllowsDeploymentPolicy(t *testing.
 	cpu := localFixtureQuote{q}
 	for name, opts := range map[string]VerificationOptions{
 		"Intel":  {CPU: CPUVerifiers{Intel: fixedQuote(q)}},
+		"AMD":    {CPU: CPUVerifiers{AMD: CreateAMDCPUVerifier("")}},
 		"NVIDIA": {GPU: GPUVerifiers{NVIDIA: func(context.Context, string) error { return nil }}},
 	} {
 		t.Run(name, func(t *testing.T) {

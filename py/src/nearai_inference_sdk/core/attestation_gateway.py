@@ -41,7 +41,7 @@ async def verify_gateway_attestation(
             )
         intel = local_quote_verifier(collateral.cpu)
     else:
-        intel = verifiers._intel_verifier()
+        intel = verifiers._cpu_verifiers().intel
     verified_quote = await verify_dstack_quote(
         attestation=attestation,
         reported_quote_data=attestation.reported_quote_data,

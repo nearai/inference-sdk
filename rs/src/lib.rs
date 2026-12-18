@@ -71,7 +71,11 @@ pub use provenance::{
 };
 pub use quote::{verify_tdx_quote, DefaultIntelCpuVerifier, DEFAULT_INTEL_PCCS_URL};
 pub use response::{verify_gateway_response, verify_model_response};
-pub use snp::CollateralPaths as AmdSnpCollateralParams;
+pub use snp::{
+    Claims as SnpReportVerificationResult, CollateralPaths as AmdSnpCollateralParams,
+    SnpReportEvidence,
+};
+pub use snp_collateral::{DefaultAmdCpuVerifier, DEFAULT_AMD_KDS_URL};
 
 #[deprecated(note = "use DefaultIntelCpuVerifier")]
 pub type DefaultTdxQuoteVerifier = DefaultIntelCpuVerifier;

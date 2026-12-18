@@ -91,9 +91,10 @@ pub struct ModelVerificationOptions {
 }
 
 impl CpuVerifiers {
-    fn as_refs(&self) -> CpuVerifiers<&dyn IntelCpuVerifier> {
+    fn as_refs(&self) -> CpuVerifiers<&dyn IntelCpuVerifier, &dyn AmdCpuVerifier> {
         CpuVerifiers {
             intel: self.intel.as_deref(),
+            amd: self.amd.as_deref(),
         }
     }
 }

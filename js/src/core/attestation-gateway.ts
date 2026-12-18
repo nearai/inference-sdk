@@ -24,7 +24,10 @@ export async function verifyGatewayAttestation({
   collateral,
 }: VerifyGatewayAttestationParams): Promise<VerifiedGatewayAttestation> {
   const intel = getIntelCpuVerifier(verifiers);
-  if (collateral !== undefined && (!collateral?.cpu || intel)) {
+  if (
+    collateral !== undefined &&
+    (!collateral?.cpu || intel || verifiers?.cpu?.amd)
+  ) {
     throw inputError({ field: 'collateral', reason: 'invalid_collateral' });
   }
   const verifiedQuote = await verifyDstackQuote({

@@ -31,6 +31,44 @@ use std::{
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]
+async fn clients_propagate_custom_amd_rejection_without_falling_back() {
+    struct RejectAmd;
+    #[async_trait]
+    impl AmdCpuVerifier for RejectAmd {
+        async fn verify(
+            &self,
+            evidence: &SnpReportEvidence,
+        ) -> Result<SnpReportVerificationResult, VerificationError> {
+            assert_eq!(evidence.report, [1, 2, 3]);
+            Err(VerificationError::DebugEnabled)
+        }
+    }
+    for direct in [false, true] {
+        let (_server, _, mut options) = setup(Fixture {
+            direct,
+            snp: true,
+            ..Default::default()
+        })
+        .await;
+        options.model_verification.cpu.amd = Some(Arc::new(RejectAmd));
+        let error = if direct {
+            DirectInferenceClient::with_options(options.into())
+                .unwrap()
+                .verify("vendor/model")
+                .await
+                .unwrap_err()
+        } else {
+            InferenceClient::with_options(options)
+                .unwrap()
+                .verify("vendor/model")
+                .await
+                .unwrap_err()
+        };
+        assert_eq!(error.code(), "policy.debug_enabled");
+    }
+}
+
+#[tokio::test]
 async fn clients_use_the_configured_nvidia_verifier_for_each_model_report() {
     for direct in [false, true] {
         let (_server, _, mut options) = setup(Fixture {
@@ -1243,6 +1281,7 @@ async fn public_ephemeral_fetch_and_verify_and_manual_headers() {
         ModelAttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&Quote),
+                ..Default::default()
             },
             ..Default::default()
         },

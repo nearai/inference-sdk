@@ -165,13 +165,24 @@ Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#manual-verification) · [Evidence and result types](../types.go)
 
-Use `VerificationOptions.CPU.Intel` for Intel TDX quotes and
-`VerificationOptions.GPU.NVIDIA` for NVIDIA evidence. To customize service
-URLs, use `CreateIntelCPUVerifier` and `CreateNVIDIAGPUVerifier`.
+Set hardware callbacks on `VerificationOptions`. To customize service URLs
+while keeping the built-in checks and caches, use the corresponding factory.
+
+| Callback | Evidence | Factory |
+| --- | --- | --- |
+| `CPU.Intel` | Intel TDX quote | `CreateIntelCPUVerifier(pccsURL)` |
+| `CPU.AMD` | AMD SEV-SNP report and embedded certificates | `CreateAMDCPUVerifier(kdsURL)` |
+| `GPU.NVIDIA` | NVIDIA GPU evidence | `CreateNVIDIAGPUVerifier(options)` |
+
+An `AMDCPUVerifier` receives a context and `SNPReportEvidence`. Its `CertChain`
+is empty for detached certificates. Return a `SNPReportVerificationResult`
+with authenticated `ReportData` (64 bytes), `HostData` (32 bytes) and
+`Measurement` (48 bytes), or an error to reject the report.
+
 [Service configuration](./verification-guide.md#configure-attestation-service-urls)
 
 The deprecated `QuoteVerifier` and `GPUVerifier` fields still work.
-Each vendor callback takes precedence over its corresponding deprecated field.
+`CPU.Intel` and `GPU.NVIDIA` take precedence over those fields, respectively.
 
 ### Verify an attestation with caller-supplied collateral
 

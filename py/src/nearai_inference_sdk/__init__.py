@@ -4,6 +4,7 @@ import anthropic as ant
 import openai
 import typesafe_sdk as typesafe
 
+from .core.amd import AmdSnpCollateralParams, create_amd_cpu_verifier
 from .core.attestation_direct import (
     verify_direct_model_attestation,
     verify_direct_model_attestations,
@@ -32,7 +33,6 @@ from .core.direct_inference_client import (
 from .core.e2ee_request import prepare_e2ee_chat_request, prepare_e2ee_v4_request
 from .core.inference_client import InferenceClient
 from .core.model_hardware import (
-    AmdSnpCollateralParams,
     ModelCollateralParams,
     model_intel_quote,
     parse_model_collateral_params,
@@ -133,6 +133,7 @@ from .types.ohttp import OhttpAttestation
 from .types.provenance import ImageProvenancePolicy, VerifiedImageProvenance
 from .types.systemone import SystemOneDecision, SystemOneParams
 from .types.verification import (
+    AmdCpuVerifier,
     AttestationPolicy,
     AttestationVerifiers,
     CpuVerifiers,
@@ -148,6 +149,8 @@ from .types.verification import (
     ModelClientBinding,
     NvidiaGpuVerifier,
     RuntimeMeasurements,
+    SnpReportEvidence,
+    SnpReportVerificationResult,
     TdxQuoteVerificationResult,
     TdxQuoteVerifier,
     VerifiedAttestationEvidence,
@@ -172,6 +175,7 @@ from .utils.nvidia import create_gpu_evidence_verifier, create_nvidia_gpu_verifi
 __all__ = [
     'DEFAULT_NEAR_AI_CLOUD_BASE_URL',
     'NO_ALIASING_HEADER',
+    'AmdCpuVerifier',
     'AmdSnpCollateral',
     'AmdSnpCollateralParams',
     'ApiError',
@@ -246,6 +250,8 @@ __all__ = [
     'RuntimeMeasurements',
     'SigningAlgo',
     'SigningIdentity',
+    'SnpReportEvidence',
+    'SnpReportVerificationResult',
     'SystemOneAnswer',
     'SystemOneBoxCoordinates',
     'SystemOneDecision',
@@ -272,6 +278,7 @@ __all__ = [
     'VerifiedModelAttestation',
     'VerifiedModelCompletionResult',
     'ant',
+    'create_amd_cpu_verifier',
     'create_gpu_evidence_verifier',
     'create_intel_cpu_verifier',
     'create_nvidia_gpu_verifier',

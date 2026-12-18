@@ -153,9 +153,12 @@ The default transport rejects redirects for metadata, attestation, and signature
 For both verification functions, pass `None` for the default policy or
 `Some(policy.as_ref())` for a policy held in an `Arc`.
 
-For Intel quotes, set `cpu.intel` to a `DefaultIntelCpuVerifier` or an
-`IntelCpuVerifier` implementation. For NVIDIA evidence, set `gpu.nvidia` to a
-`DefaultNvidiaGpuVerifier` or a `NvidiaGpuVerifier` implementation.
+| Evidence | Verifier field | Built-in verifier | Custom trait |
+| --- | --- | --- | --- |
+| Intel TDX quote | `cpu.intel` | `DefaultIntelCpuVerifier` | `IntelCpuVerifier` |
+| AMD SEV-SNP model report | `cpu.amd` | `DefaultAmdCpuVerifier` | `AmdCpuVerifier` |
+| NVIDIA GPU evidence | `gpu.nvidia` | `DefaultNvidiaGpuVerifier` | `NvidiaGpuVerifier` |
+
 [Service configuration](./verification-guide.md#configure-attestation-service-urls)
 covers both borrowed standalone verifiers and shared client instances.
 

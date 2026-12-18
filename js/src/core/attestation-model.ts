@@ -9,6 +9,7 @@ import { computeAddress } from 'ethers';
 import { decodeNvidiaPayloadNonce } from '../boundaries/nvidia';
 import type { SigningAlgo } from '../types/attestation-common';
 import { getIntelCpuVerifier, localQuoteVerifier } from '../utils/intel';
+import { localAmdCpuVerifier } from '../utils/amd';
 import { hexToBuffer, sha256, utf8 } from '../utils/common';
 import {
   inputError,
@@ -46,6 +47,7 @@ export async function verifyModelAttestation(
     if (
       !collateral?.cpu ||
       getIntelCpuVerifier(verifiers) ||
+      verifiers?.cpu?.amd ||
       getNvidiaGpuVerifier(verifiers)
     ) {
       throw inputError({ field: 'collateral', reason: 'invalid_collateral' });
@@ -69,7 +71,10 @@ export async function verifyModelAttestation(
       collateral,
       verifiers: {
         deployment: verifiers?.deployment?.bind(verifiers),
-        cpu: { intel: localQuoteVerifier(collateral.cpu) },
+        cpu: {
+          intel: localQuoteVerifier(collateral.cpu),
+          amd: localAmdCpuVerifier(collateral.cpu),
+        },
         gpu: { nvidia: localGpuVerifier(collateral.gpu) },
       },
     };
@@ -94,7 +99,6 @@ export async function verifyModelCpuAttestation(
   {
     attestation,
     clientBinding,
-    collateral,
     policy,
     verifiers,
   }: VerifyModelAttestationParams,
@@ -108,12 +112,10 @@ export async function verifyModelCpuAttestation(
     attestation.signer.signingAddress,
   );
   const intel = getIntelCpuVerifier(verifiers);
-  const hardware = await verifyModelHardware(
-    attestation,
-    policy,
+  const hardware = await verifyModelHardware(attestation, policy, {
     intel,
-    collateral?.cpu,
-  );
+    amd: verifiers?.cpu?.amd,
+  });
   verifyReportDataClaim(attestation.reportedQuoteData, hardware.reportData);
   const binding = {
     reportData: hardware.reportData,

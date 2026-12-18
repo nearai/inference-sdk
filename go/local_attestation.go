@@ -157,7 +157,7 @@ func (*GatewayCollateral) verificationCollateral() {}
 func (*ModelCollateral) verificationCollateral()   {}
 
 func (o *VerificationOptions) useCollateral(a Attestation, nonce string, gateway bool) (*VerificationOptions, error) {
-	if o.CPU.Intel != nil || o.GPU.NVIDIA != nil {
+	if o.CPU.Intel != nil || o.CPU.AMD != nil || o.GPU.NVIDIA != nil {
 		return nil, failure("input.invalid", errors.New("collateral conflicts with custom CPU or GPU verification"))
 	}
 	if gateway {
@@ -173,6 +173,8 @@ func (o *VerificationOptions) useCollateral(a Attestation, nonce string, gateway
 		return nil, failure("input.invalid", errors.New("missing model CPU collateral"))
 	}
 	o.CPU.Intel = c.CPU.localQuote
+	amd, _ := c.CPU.(*AMDSNPCollateral)
+	o.CPU.AMD = amd.localSNPReport
 	o.GPU.NVIDIA = func(_ context.Context, payload string) error {
 		if c.GPU == nil {
 			return failure("input.invalid", errors.New("missing GPU collateral"))

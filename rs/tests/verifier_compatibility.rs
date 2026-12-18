@@ -50,6 +50,7 @@ async fn grouped_verifiers_override_only_the_corresponding_legacy_field() {
             ModelAttestationVerifiers {
                 cpu: CpuVerifiers {
                     intel: new_intel.then_some(&intel),
+                    ..Default::default()
                 },
                 gpu: GpuVerifiers {
                     nvidia: new_nvidia.then_some(&FixtureGpuVerifier),
@@ -77,6 +78,7 @@ async fn grouped_verifiers_override_only_the_corresponding_legacy_field() {
         AttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&intel),
+                ..Default::default()
             },
             tdx_quote: Some(&Unused),
             ..Default::default()

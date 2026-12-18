@@ -46,11 +46,34 @@ export type IntelCpuVerifier = (
   quote: string,
 ) => Awaitable<TdxQuoteVerificationResult>;
 
+/** Raw SNP report and its embedded certificates in wire order. */
+export type SnpReportEvidence = {
+  report: Uint8Array;
+  /** Empty when the report carries no certificates. */
+  certChain: Uint8Array[];
+};
+
+/** Authenticated SNP fields used to bind the request and deployment. */
+export type SnpReportVerificationResult = {
+  reportData: Uint8Array;
+  hostData: Uint8Array;
+  measurement: Uint8Array;
+};
+
+export type AmdCpuVerifier = (
+  evidence: SnpReportEvidence,
+) => Awaitable<SnpReportVerificationResult>;
+
 export type NvidiaGpuVerifier = (payload: string) => Awaitable<void>;
 
 export type CreateIntelCpuVerifierParams = {
   /** Collateral base URL. Defaults to the NEAR AI proxy in browsers and Intel in Node.js. */
   pccsUrl?: string;
+};
+
+export type CreateAmdCpuVerifierParams = {
+  /** Base URL for AMD KDS, including any proxy path prefix. */
+  kdsUrl?: string;
 };
 
 export type CreateNvidiaGpuVerifierParams = {
@@ -83,6 +106,7 @@ export type ModelAttestationPolicy = AttestationPolicy & {
 
 export type CpuVerifiers = {
   intel?: IntelCpuVerifier;
+  amd?: AmdCpuVerifier;
 };
 
 export type GpuVerifiers = {

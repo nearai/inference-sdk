@@ -47,6 +47,7 @@ pub(super) struct Fixture {
     pub(super) first_model_key_missing: bool,
     pub(super) extra_model: bool,
     pub(super) nvidia: bool,
+    pub(super) snp: bool,
     pub(super) shared_model: bool,
     pub(super) gateway_chat_receipt: bool,
     pub(super) systemone_tamper: bool,
@@ -117,6 +118,11 @@ impl Fixture {
             value["signing_public_key"] = json!(public);
             value["report_data"] = json!(data);
             value["intel_quote"] = json!(data);
+        }
+        if self.snp && seed != 9 {
+            value["dstack_attestation"] = json!(hex::encode(include_bytes!(
+                "../../../test-fixtures/custom-snp.scale"
+            )));
         }
         if self.nvidia && seed != 9 {
             value["nvidia_payload"] = json!(json!({"nonce": nonce}).to_string());
@@ -653,12 +659,14 @@ pub(super) async fn setup_with_default_version(
             include_spki_fingerprint: false,
             cpu: CpuVerifiers {
                 intel: Some(Arc::new(Quote)),
+                ..Default::default()
             },
             ..Default::default()
         },
         model_verification: ModelVerificationOptions {
             cpu: CpuVerifiers {
                 intel: Some(Arc::new(Quote)),
+                ..Default::default()
             },
             ..Default::default()
         },

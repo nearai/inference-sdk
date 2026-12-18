@@ -71,6 +71,7 @@ async fn authenticates_the_shared_canonical_log_in_model_verification() {
         ModelAttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&QuoteVerifier),
+                ..Default::default()
             },
             deployment: Some(&ManagerDeploymentVerifier),
             ..Default::default()
@@ -111,6 +112,7 @@ async fn rejects_changed_actions_and_replayed_manager_evidence() {
             ModelAttestationVerifiers {
                 cpu: CpuVerifiers {
                     intel: Some(&QuoteVerifier),
+                    ..Default::default()
                 },
                 ..Default::default()
             },
@@ -136,6 +138,7 @@ async fn requires_manager_evidence_when_its_image_policy_is_selected() {
         ModelAttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&QuoteVerifier),
+                ..Default::default()
             },
             ..Default::default()
         },

@@ -1,5 +1,4 @@
 import { Buffer } from 'buffer';
-import { AMD_KDS_API_URL } from '../utils/consts';
 import { wrapVerificationError } from '../utils/errors';
 import { type Download, VerifiedCache } from '../utils/verified-cache';
 import { responseDelay, wait } from './retry';
@@ -7,8 +6,7 @@ import { responseDelay, wait } from './retry';
 const KDS_RETRY_DELAY_MS = 10_000;
 const cache = new VerifiedCache<string>();
 
-export function fetchSnpCollateral(path: string): Promise<Download<string>> {
-  const url = new URL(path, AMD_KDS_API_URL).href;
+export function fetchSnpCollateral(url: string): Promise<Download<string>> {
   return cache.getEntry(url, () => download(url));
 }
 

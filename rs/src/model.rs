@@ -33,8 +33,11 @@ pub async fn verify_model_attestation<'a>(
         .await;
     };
     let verifiers = verifiers.resolved();
-    if verifiers.cpu.intel.is_some() || verifiers.gpu.nvidia.is_some() {
-        return Err(invalid("collateral", "conflicting quote or GPU verifier"));
+    if verifiers.cpu.intel.is_some()
+        || verifiers.cpu.amd.is_some()
+        || verifiers.gpu.nvidia.is_some()
+    {
+        return Err(invalid("collateral", "conflicting CPU or GPU verifier"));
     }
     if c.compose_manager.is_some() && attestation.compose_manager_attestation.is_none() {
         return Err(invalid(
@@ -42,13 +45,15 @@ pub async fn verify_model_attestation<'a>(
             "missing Compose Manager report",
         ));
     }
+    let cpu = LocalQuoteVerifier(&c.cpu);
     verify_model(
         attestation,
         client_binding,
         policy,
         ModelAttestationVerifiers {
             cpu: crate::CpuVerifiers {
-                intel: Some(&LocalQuoteVerifier(&c.cpu)),
+                intel: Some(&cpu),
+                amd: Some(&cpu),
             },
             gpu: crate::GpuVerifiers {
                 nvidia: Some(&LocalGpuVerifier {
@@ -152,8 +157,7 @@ async fn verify_model(
     let hardware = crate::model_hardware::verify_model_hardware(
         attestation,
         common_policy.as_ref(),
-        verifiers.cpu.intel,
-        local.map(|c| &c.cpu),
+        verifiers.cpu,
     )
     .await?;
     crate::bindings::verify_report_data_claim(
