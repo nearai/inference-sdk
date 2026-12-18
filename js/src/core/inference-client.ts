@@ -79,7 +79,7 @@ import {
 import { createSystemOne } from './legacy-systemone';
 import { verifyOhttpKeyConfig } from './ohttp-attestation';
 import { createOhttpFetch } from './ohttp-fetch';
-import { exchange, type PQRequestOptions } from './pq-request';
+import { exchange, type PQRequestOptions } from './pq-e2ee-v4';
 import {
   dispatch,
   type NativeAttempt,

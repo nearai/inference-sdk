@@ -160,7 +160,7 @@ async def verify_model_cpu_attestation(
     verify_report_data_claim(attestation.reported_quote_data, data)
     pin = None
     if algorithm in ('ml-dsa-65', 'ml-dsa-87'):
-        from .pq_v4 import _verify_model_binding
+        from .pq_model import _verify_model_binding
 
         model = client_binding.ephemeral_model
         if (

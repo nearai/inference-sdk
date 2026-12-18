@@ -36,7 +36,7 @@ def verify_model_response(
     signer = attestation.signer
     if signer.signing_algo in ('ml-dsa-65', 'ml-dsa-87'):
         from .e2ee_v4 import E2EE_V4_SUPPORTED_ENDPOINTS, _strict_json_loads
-        from .pq_request import _model_receipt_text, _verify_receipt
+        from .pq_e2ee_v4 import _model_receipt_text, _verify_receipt
 
         _verify_signature_matches_attestation(signature, signer)
         try:

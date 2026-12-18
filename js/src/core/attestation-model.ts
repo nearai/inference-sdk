@@ -6,7 +6,7 @@ import type {
 } from '../types/verification';
 import { sha512 } from '@noble/hashes/sha512';
 import { bytesToHex } from '@noble/hashes/utils';
-import { verifyPQModelBinding } from './pq-v4';
+import { verifyPQModelBinding } from './pq-model';
 import { Buffer } from 'buffer';
 import { computeAddress } from 'ethers';
 import { decodeNvidiaPayloadNonce } from '../boundaries/nvidia';

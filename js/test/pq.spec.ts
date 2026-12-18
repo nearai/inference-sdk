@@ -1,4 +1,7 @@
-import { type PQModelBinding, verifyPQModelBinding } from '../src/core/pq-v4';
+import {
+  type PQModelBinding,
+  verifyPQModelBinding,
+} from '../src/core/pq-model';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { sha512 } from '@noble/hashes/sha512';
@@ -20,7 +23,7 @@ import {
   checkPQStreamId,
   exchange,
   lookupPQReceipt,
-} from '../src/core/pq-request';
+} from '../src/core/pq-e2ee-v4';
 import {
   appCompose,
   createModelAttestation,

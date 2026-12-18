@@ -21,8 +21,8 @@ from nearai_inference_sdk import (
     verify_gateway_response,
     verify_model_response,
 )
-from nearai_inference_sdk.core.pq_request import _exchange, _verify_receipt
-from nearai_inference_sdk.core.pq_v4 import _verify_model_binding
+from nearai_inference_sdk.core.pq_e2ee_v4 import _exchange, _verify_receipt
+from nearai_inference_sdk.core.pq_model import _verify_model_binding
 
 CASES = Path(__file__).resolve().parents[2] / 'test-fixtures' / 'pq-v4.json'
 
@@ -53,7 +53,7 @@ def test_pq_model_binding(case):
 
 @pytest.mark.parametrize('first', [{}, {'id': ''}, {'id': '   '}])
 def test_delayed_pq_stream_id(first):
-    from nearai_inference_sdk.core.pq_request import _check_stream_id
+    from nearai_inference_sdk.core.pq_e2ee_v4 import _check_stream_id
 
     pending = _check_stream_id(None, first, {}, event=True)
     assert pending is None
@@ -185,7 +185,7 @@ def test_cross_language_transcript(case):
     from cryptography.hazmat.primitives.asymmetric import mlkem, x25519
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-    from nearai_inference_sdk.core.pq_request import _XWing
+    from nearai_inference_sdk.core.pq_e2ee_v4 import _XWing
 
     def raw(key):
         return bytes.fromhex(case[key])
@@ -273,7 +273,7 @@ def test_cross_language_transcript(case):
 
 @pytest.mark.asyncio
 async def test_lookup_retries_only_transient_errors_and_preserves_record():
-    from nearai_inference_sdk.core.pq_request import _lookup
+    from nearai_inference_sdk.core.pq_e2ee_v4 import _lookup
 
     case = json.loads(CASES.with_name('pq-interop.json').read_text())[0]
     receipt = dict(case['receipt'], signature_kind='provider_tee')
@@ -491,7 +491,7 @@ async def test_fresh_and_cached_challenge(case):
 
 @pytest.mark.asyncio
 async def test_metadata_limit_stops_chunked_response():
-    from nearai_inference_sdk.core.pq_request import _read_metadata
+    from nearai_inference_sdk.core.pq_e2ee_v4 import _read_metadata
 
     class Chunks(httpx.AsyncByteStream):
         async def __aiter__(self):

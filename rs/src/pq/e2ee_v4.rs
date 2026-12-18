@@ -1,11 +1,11 @@
 //! Post-quantum v4 requests. InferenceClient uses the configured model policy.
 mod client;
 pub(crate) use client::{authenticate, read_json};
-pub(crate) mod gateway;
 pub(crate) use client::{Client, Receipt, Selection};
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::{verify_signature, MlDsa65, MlDsa87, Profile};
 use aes_gcm::{
     aead::{Aead, Payload},
     Aes256Gcm, KeyInit,
@@ -16,7 +16,6 @@ use hpke::{
     kem::XWing,
     Deserializable, Kem, OpModeS, Serializable,
 };
-use ml_dsa::{MlDsa65, MlDsa87, MlDsaParams, Signature, Verifier, VerifyingKey};
 use rand::{rngs::OsRng, RngCore};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha512};
@@ -36,30 +35,7 @@ fn invalid() -> VerificationError {
     )
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Profile {
-    MlDsa65,
-    MlDsa87,
-}
-
-impl crate::SigningAlgo {
-    pub(crate) fn pq_profile(self) -> Option<Profile> {
-        match self {
-            Self::MlDsa65 => Some(Profile::MlDsa65),
-            Self::MlDsa87 => Some(Profile::MlDsa87),
-            Self::Ed25519 | Self::Ecdsa => None,
-        }
-    }
-}
-
 impl Profile {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::MlDsa65 => "ml-dsa-65",
-            Self::MlDsa87 => "ml-dsa-87",
-        }
-    }
-
     fn suite(self) -> u8 {
         match self {
             Self::MlDsa65 => 3,
@@ -545,20 +521,10 @@ impl Record {
         match algorithm {
             "ml-dsa-65" => verify_signature::<MlDsa65>(&key, text, signature),
             "ml-dsa-87" => verify_signature::<MlDsa87>(&key, text, signature),
-            _ => Err(invalid()),
+            _ => return Err(invalid()),
         }
-    }
-}
-
-fn verify_signature<P: MlDsaParams>(
-    key: &[u8],
-    text: &str,
-    signature: &[u8],
-) -> Result<(), VerificationError> {
-    let key = VerifyingKey::<P>::decode(key.try_into().map_err(|_| invalid())?);
-    let signature = Signature::<P>::try_from(signature).map_err(|_| invalid())?;
-    key.verify(text.as_bytes(), &signature)
         .map_err(|_| invalid())
+    }
 }
 
 #[cfg(test)]
@@ -568,7 +534,7 @@ mod tests {
     #[test]
     fn shared_transcripts() {
         let cases: Vec<Value> =
-            serde_json::from_str(include_str!("../../test-fixtures/pq-interop.json")).unwrap();
+            serde_json::from_str(include_str!("../../../test-fixtures/pq-interop.json")).unwrap();
         for case in cases {
             let receipt = &case["receipt"];
             let record = Record {
@@ -605,7 +571,7 @@ mod tests {
     #[test]
     fn shared_report_and_pin_vectors() {
         let cases: Vec<Value> =
-            serde_json::from_str(include_str!("../../test-fixtures/pq-v4.json")).unwrap();
+            serde_json::from_str(include_str!("../../../test-fixtures/pq-v4.json")).unwrap();
 
         for case in cases {
             let profile = match case["algorithm"].as_str().unwrap() {

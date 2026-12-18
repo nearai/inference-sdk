@@ -41,7 +41,7 @@ pub async fn verify_gateway_attestation<'a>(
     )
     .await?;
     let tls_binding = if let Some(profile) = verified_quote.signer.signing_algo.pq_profile() {
-        crate::pq_v4::gateway::verify_binding(
+        crate::pq::gateway::verify_binding(
             profile,
             attestation,
             client_binding,

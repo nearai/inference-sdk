@@ -689,8 +689,9 @@ mod tests {
     #[tokio::test]
     async fn pq_snp_model_policy() {
         let cases: Vec<Value> =
-            serde_json::from_str(include_str!("../../../test-fixtures/pq-interop.json")).unwrap();
-        let envelope = include_bytes!("../../../test-fixtures/turin-with-chain.scale");
+            serde_json::from_str(include_str!("../../../../test-fixtures/pq-interop.json"))
+                .unwrap();
+        let envelope = include_bytes!("../../../../test-fixtures/turin-with-chain.scale");
         let mut options = crate::InferenceClientOptions::default();
         options.model_verification.policy = Some(crate::ModelAttestationPolicy {
             accepted_tcb_statuses: Some(vec![]),
@@ -731,7 +732,8 @@ mod tests {
     #[tokio::test]
     async fn replica_recovery() {
         let cases: Vec<Value> =
-            serde_json::from_str(include_str!("../../../test-fixtures/pq-interop.json")).unwrap();
+            serde_json::from_str(include_str!("../../../../test-fixtures/pq-interop.json"))
+                .unwrap();
         for case in cases {
             let profile = match case["algorithm"].as_str().unwrap() {
                 "ml-dsa-65" => Profile::MlDsa65,
@@ -843,7 +845,8 @@ mod tests {
     #[tokio::test]
     async fn fresh_and_cached_challenge() {
         let cases: Vec<Value> =
-            serde_json::from_str(include_str!("../../../test-fixtures/pq-interop.json")).unwrap();
+            serde_json::from_str(include_str!("../../../../test-fixtures/pq-interop.json"))
+                .unwrap();
         for case in cases {
             let profile = match case["algorithm"].as_str().unwrap() {
                 "ml-dsa-65" => Profile::MlDsa65,

@@ -1,6 +1,6 @@
 import { sha512 } from '@noble/hashes/sha512';
 import { E2EE_V4_SUPPORTED_ENDPOINTS } from './e2ee-v4';
-import { modelReceiptText, verifyPQReceipt } from './pq-request';
+import { modelReceiptText, verifyPQReceipt } from './pq-e2ee-v4';
 import { Buffer } from 'buffer';
 import { ethers } from 'ethers';
 import nacl from 'tweetnacl';

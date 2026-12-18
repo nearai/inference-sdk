@@ -39,7 +39,7 @@ from .e2ee_v4 import (
     decode_e2ee_v4_response_frame,
     encode_e2ee_v4_request_frame,
 )
-from .pq_v4 import _verify_model_binding
+from .pq_model import _verify_model_binding
 
 
 @dataclass(frozen=True)

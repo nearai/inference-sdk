@@ -906,7 +906,7 @@ class InferenceClient(
         gateway_algorithm = 'ed25519' if self._pq_algorithm else signing_algo
         if pq:
             try:
-                from . import pq_request  # noqa: F401
+                from . import pq_e2ee_v4  # noqa: F401
             except ImportError as exc:
                 raise ImportError(
                     'Install nearai-inference-sdk[pq] to use post-quantum profiles'
@@ -1047,7 +1047,7 @@ class InferenceClient(
 
             async def send():
                 _, client = await self._pq_transport()
-                from .pq_request import _exchange, _lookup
+                from .pq_e2ee_v4 import _exchange, _lookup
 
                 def register(record, evidence):
                     async def verify():
@@ -1243,7 +1243,7 @@ class InferenceClient(
         if not self._pq_algorithm:
             return await super().verify(model, force_refresh=force_refresh)
 
-        from .pq_request import _exchange
+        from .pq_e2ee_v4 import _exchange
 
         gateway, client = await self._pq_transport()
         evidence = await _exchange(

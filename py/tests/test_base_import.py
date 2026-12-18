@@ -9,7 +9,7 @@ def test_wildcard_import_without_pq():
 import sys
 from nearai_inference_sdk import *
 assert InferenceClient
-assert 'nearai_inference_sdk.core.pq_request' not in sys.modules
+assert 'nearai_inference_sdk.core.pq_e2ee_v4' not in sys.modules
 assert 'nearai_inference_sdk.core.pq_gateway' not in sys.modules
 """
     subprocess.run([sys.executable, '-c', probe], check=True)

@@ -119,7 +119,13 @@ pub(crate) async fn verify_model(
     fingerprint: Option<&str>,
     ephemeral_model: Option<(&str, crate::SigningAlgo)>,
     local: Option<&crate::ModelCollateral>,
-) -> Result<(VerifiedModelAttestation, Option<crate::pq_v4::ModelKeys>), VerificationError> {
+) -> Result<
+    (
+        VerifiedModelAttestation,
+        Option<crate::pq::e2ee_v4::ModelKeys>,
+    ),
+    VerificationError,
+> {
     let expected = if client_binding.key_mode == Some(crate::ModelKeyMode::Ephemeral) {
         Some((
             client_binding

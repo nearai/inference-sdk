@@ -51,7 +51,7 @@ pub fn verify_model_response<'a>(
             reason: "ML-DSA requires the original endpoint and request nonce".into(),
         })?;
 
-        return crate::pq_v4::verify_model_receipt(
+        return crate::pq::e2ee_v4::verify_model_receipt(
             profile,
             attestation,
             signature,
@@ -113,7 +113,7 @@ pub fn verify_gateway_response<'a>(
                 reason: "ML-DSA requires the original response ID".into(),
             }
         })?;
-        return crate::pq_v4::gateway::verify_receipt(
+        return crate::pq::gateway::verify_receipt(
             profile,
             &attestation.report,
             id,

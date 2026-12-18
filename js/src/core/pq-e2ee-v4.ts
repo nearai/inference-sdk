@@ -36,7 +36,7 @@ import {
 } from './e2ee-v4';
 
 import { pinnedFetchDigest } from './pinned-fetch';
-import { type PQModelBinding, verifyPQModelBinding } from './pq-v4';
+import { type PQModelBinding, verifyPQModelBinding } from './pq-model';
 
 export type PQRequestOptions = {
   baseUrl: string;

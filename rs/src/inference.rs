@@ -276,7 +276,7 @@ struct Record {
     state: StdMutex<RecordState>,
 }
 struct RecordState {
-    pq: Option<Arc<pq_v4::Receipt>>,
+    pq: Option<Arc<pq::e2ee_v4::Receipt>>,
     captured: Option<Arc<CapturedResponse>>,
     verification: Option<ReceiptFuture>,
 }
@@ -288,7 +288,7 @@ struct CapturedResponse {
 }
 #[derive(Default)]
 struct State {
-    pq_clients: HashMap<(String, &'static str), Arc<pq_v4::Client>>,
+    pq_clients: HashMap<(String, &'static str), Arc<pq::e2ee_v4::Client>>,
     sessions: HashMap<String, (Instant, Arc<Session>)>,
     pending: HashMap<String, PendingSession>,
     responses: HashMap<String, Arc<Record>>,
@@ -296,7 +296,7 @@ struct State {
     response_generation: u64,
 }
 struct Inner {
-    model_profile: Option<pq_v4::Profile>,
+    model_profile: Option<pq::Profile>,
     options: InferenceClientOptions,
     direct: bool,
     state: Mutex<State>,
@@ -487,9 +487,16 @@ impl InferenceClient {
     async fn model_transport(
         &self,
         model: &str,
-        profile: pq_v4::Profile,
+        profile: pq::Profile,
         refresh: bool,
-    ) -> Result<(GatewaySession, Arc<pq_v4::Client>, pq_v4::Selection), InferenceError> {
+    ) -> Result<
+        (
+            GatewaySession,
+            Arc<pq::e2ee_v4::Client>,
+            pq::e2ee_v4::Selection,
+        ),
+        InferenceError,
+    > {
         if model.is_empty() {
             return Err(input("model", "missing model").into());
         }
@@ -501,7 +508,7 @@ impl InferenceClient {
             if let Some(client) = state.pq_clients.get(&key) {
                 client.clone()
             } else {
-                let mut client = pq_v4::Client::new(
+                let mut client = pq::e2ee_v4::Client::new(
                     options
                         .base_url
                         .parse()
@@ -524,7 +531,7 @@ impl InferenceClient {
                 None,
                 Some(&gateway.client),
                 refresh,
-                |report, challenge| pq_v4::authenticate(report, challenge, model, options),
+                |report, challenge| pq::e2ee_v4::authenticate(report, challenge, model, options),
             )
             .await?;
         Ok((gateway, client, selection))
@@ -534,7 +541,7 @@ impl InferenceClient {
         &self,
         path: &str,
         payload: Value,
-        profile: pq_v4::Profile,
+        profile: pq::Profile,
         request_headers: &HeaderMap,
     ) -> Result<(StatusCode, HeaderMap, ChatCompletionsStream), InferenceError> {
         if !matches!(
@@ -610,14 +617,14 @@ impl InferenceClient {
                 }
                 (None, decoder.finish()?)
             } else {
-                let wire = pq_v4::read_json(response).await?;
+                let wire = pq::e2ee_v4::read_json(response).await?;
                 let (value, check) = pending.open_json(&wire)?;
                 bind_response_id(&mut id, &value)?;
                 (Some(value), check)
             };
 
             if !id.is_empty() {
-                let receipt = pq_v4::Receipt {
+                let receipt = pq::e2ee_v4::Receipt {
                     client,
                     http,
                     record: check.record(id.clone()),
@@ -646,7 +653,7 @@ impl InferenceClient {
     async fn send_model(
         &self,
         request: reqwest::Request,
-        profile: pq_v4::Profile,
+        profile: pq::Profile,
     ) -> Result<InferenceResponse, InferenceError> {
         let path = request.url().path();
         let endpoint = path
