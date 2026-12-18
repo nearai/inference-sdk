@@ -1,10 +1,11 @@
 use super::*;
+use crate::snp::{Collateral, CollateralPaths};
 
 const TURIN: &[u8] = include_bytes!("fixtures/turin.scale");
 const MILAN: &[u8] = include_bytes!("../../../test-fixtures/milan.scale");
 
 #[test]
-fn rejects_milan_v3_in_both_envelopes() {
+fn extracts_milan_v3_in_both_envelopes_before_builtin_verifier_rejects_it() {
     let scale = Evidence::decode_envelope(MILAN).unwrap();
     let Platform::Snp(raw) = &scale.platform else {
         panic!("expected SNP")
@@ -24,10 +25,15 @@ fn rejects_milan_v3_in_both_envelopes() {
     };
     let v1 = rmp_serde::to_vec_named(&v1).unwrap();
     for bytes in [MILAN, &v1] {
-        let error = Evidence::decode(&hex::encode(bytes)).err().unwrap();
+        let evidence = Evidence::decode(&hex::encode(bytes)).unwrap();
+        let Prepared::SevSnp(snp) = evidence.prepare().unwrap() else {
+            panic!("expected SNP")
+        };
+        assert_eq!(snp.report, raw.report);
+        assert_eq!(snp.cert_chain, raw.cert_chain);
         assert_eq!(
-            error.to_string(),
-            "unsupported dstack SNP report version 3: expected 5"
+            snp.collateral_paths().err().unwrap().to_string(),
+            "expected SNP report v5"
         );
     }
 }
@@ -36,7 +42,7 @@ fn rejects_milan_v3_in_both_envelopes() {
 fn verifies_turin_v5_with_embedded_and_detached_certificates() {
     const NOW: u64 = 1_797_292_800; // 2026-12-15
     let evidence = Evidence::decode(&hex::encode(TURIN)).unwrap();
-    let Platform::Snp(mut snp) = evidence.platform else {
+    let Prepared::SevSnp(mut snp) = evidence.prepare().unwrap() else {
         panic!("expected SNP")
     };
     let ask = include_bytes!("../snp/turin-ask.der");
@@ -49,7 +55,7 @@ fn verifies_turin_v5_with_embedded_and_detached_certificates() {
     };
     snp.cert_chain = vec![ask.to_vec(), vcek.to_vec()];
     let verified = snp.verify_report(supplied(), NOW).unwrap();
-    assert_eq!(verified.report_data(), evidence.report_data);
+    assert_eq!(verified.report_data, evidence.report_data);
     assert!(snp.verify_report(supplied(), NOW + 90 * 86400).is_err());
     let mut bad_crl = crl.to_vec();
     *bad_crl.last_mut().unwrap() ^= 1;
@@ -71,7 +77,7 @@ fn verifies_turin_v5_with_embedded_and_detached_certificates() {
         vcek: Some(&der),
     };
     assert_eq!(
-        snp.verify_report(detached(), NOW).unwrap().report_data(),
+        snp.verify_report(detached(), NOW).unwrap().report_data,
         evidence.report_data
     );
     snp.report[0x2a0] ^= 1;
@@ -141,17 +147,14 @@ fn verifies_messagepack_v2_runtime_events_against_the_signed_rtmr() {
 #[test]
 fn prepares_v5_turin_collateral_from_signed_field_layout() {
     let evidence = Evidence::decode(&hex::encode(TURIN)).unwrap();
-    let Platform::Snp(mut snp) = evidence.platform else {
+    let Prepared::SevSnp(mut snp) = evidence.prepare().unwrap() else {
         unreachable!()
     };
-    let Prepared::SevSnp(CollateralPaths {
+    let CollateralPaths {
         vcek_path,
         chain_path,
         crl_path,
-    }) = snp.prepare().unwrap()
-    else {
-        unreachable!()
-    };
+    } = snp.collateral_paths().unwrap();
     let vcek = vcek_path.unwrap();
     let chip = hex::encode(&snp.report[0x1a0..0x1a8]);
     assert_eq!(
@@ -165,7 +168,7 @@ fn prepares_v5_turin_collateral_from_signed_field_layout() {
         for component in [0, 1, 2, 3, 7] {
             snp.report[offset + component] -= 1;
             assert_eq!(
-                snp.prepare().err().unwrap().to_string(),
+                snp.collateral_paths().err().unwrap().to_string(),
                 "SNP firmware below minimum TCB"
             );
             snp.report[offset + component] += 1;
@@ -173,25 +176,26 @@ fn prepares_v5_turin_collateral_from_signed_field_layout() {
     }
     snp.report[0x18a] = 2;
     assert_eq!(
-        snp.prepare().err().unwrap().to_string(),
+        snp.collateral_paths().err().unwrap().to_string(),
         "unsupported SNP CPU stepping"
     );
 }
 
 #[test]
 fn admits_only_version_five_at_the_snp_header() {
-    let mut envelope = MILAN.to_vec();
-    // The SCALE envelope and compact report length occupy the first four bytes.
+    let evidence = Evidence::decode(&hex::encode(TURIN)).unwrap();
+    let Prepared::SevSnp(mut snp) = evidence.prepare().unwrap() else {
+        unreachable!()
+    };
     for version in [0u32, 1, 2, 3, 4, 6, 0x105, u32::MAX] {
-        envelope[4..8].copy_from_slice(&version.to_le_bytes());
-        let error = Evidence::decode(&hex::encode(&envelope)).err().unwrap();
+        snp.report[..4].copy_from_slice(&version.to_le_bytes());
         assert_eq!(
-            error.to_string(),
-            format!("unsupported dstack SNP report version {version}: expected 5")
+            snp.collateral_paths().err().unwrap().to_string(),
+            "expected SNP report v5"
         );
     }
-    envelope[4..8].copy_from_slice(&5u32.to_le_bytes());
-    assert!(Evidence::decode(&hex::encode(&envelope)).is_ok());
+    snp.report[..4].copy_from_slice(&5u32.to_le_bytes());
+    assert!(snp.collateral_paths().is_ok());
 }
 
 #[test]

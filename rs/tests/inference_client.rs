@@ -32,6 +32,84 @@ use std::{
 };
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+#[tokio::test]
+async fn clients_propagate_custom_amd_rejection_without_falling_back() {
+    struct RejectAmd;
+    #[async_trait]
+    impl AmdCpuVerifier for RejectAmd {
+        async fn verify(
+            &self,
+            evidence: &SnpReportEvidence,
+        ) -> Result<SnpReportVerificationResult, VerificationError> {
+            assert_eq!(evidence.report, [1, 2, 3]);
+            Err(VerificationError::DebugEnabled)
+        }
+    }
+    for direct in [false, true] {
+        let (_server, _, mut options) = setup(Fixture {
+            direct,
+            snp: true,
+            ..Default::default()
+        })
+        .await;
+        options.model_verification.cpu.amd = Some(Arc::new(RejectAmd));
+        let error = if direct {
+            DirectInferenceClient::with_options(options.into())
+                .unwrap()
+                .verify("vendor/model")
+                .await
+                .unwrap_err()
+        } else {
+            InferenceClient::with_options(options)
+                .unwrap()
+                .verify("vendor/model")
+                .await
+                .unwrap_err()
+        };
+        assert_eq!(error.code(), "policy.debug_enabled");
+    }
+}
+
+#[tokio::test]
+async fn clients_use_the_configured_nvidia_verifier_for_each_model_report() {
+    for direct in [false, true] {
+        let (_server, _, mut options) = setup(Fixture {
+            direct,
+            nvidia: true,
+            extra_model: true,
+            ..Default::default()
+        })
+        .await;
+        options.model_verification.gpu.nvidia = Some(Arc::new(support::FixtureGpuVerifier));
+        options.model_verification.policy = Some(ModelAttestationPolicy {
+            gpu_evidence: GpuEvidenceRequirement::Required,
+            ..Default::default()
+        });
+        let reports = if direct {
+            DirectInferenceClient::with_options(options.into())
+                .unwrap()
+                .verify("vendor/model")
+                .await
+                .unwrap()
+                .attestations
+                .into_iter()
+                .map(|report| report.attestation)
+                .collect()
+        } else {
+            InferenceClient::with_options(options)
+                .unwrap()
+                .verify("vendor/model")
+                .await
+                .unwrap()
+                .models
+        };
+        assert_eq!(reports.len(), 2);
+        assert!(reports
+            .iter()
+            .all(|report| report.gpu_evidence == GpuEvidenceStatus::Verified));
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct StreamReceiptCase {
     name: String,
@@ -391,7 +469,7 @@ async fn gateway_verification_precedes_authenticated_requests() {
         reject: bool,
     }
     #[async_trait]
-    impl TdxQuoteVerifier for CheckingGateway {
+    impl IntelCpuVerifier for CheckingGateway {
         async fn verify(
             &self,
             quote: &str,
@@ -414,7 +492,7 @@ async fn gateway_verification_precedes_authenticated_requests() {
     for reject in [false, true] {
         let (server, fixture, mut options) = setup(Fixture::default()).await;
         let server = Arc::new(server);
-        options.gateway_verification.tdx_quote = Some(Arc::new(CheckingGateway {
+        options.gateway_verification.cpu.intel = Some(Arc::new(CheckingGateway {
             server: server.clone(),
             reject,
         }));
@@ -1203,7 +1281,10 @@ async fn public_ephemeral_fetch_and_verify_and_manual_headers() {
         &fetched.client_binding,
         None,
         ModelAttestationVerifiers {
-            tdx_quote: Some(&Quote),
+            cpu: CpuVerifiers {
+                intel: Some(&Quote),
+                ..Default::default()
+            },
             ..Default::default()
         },
     )

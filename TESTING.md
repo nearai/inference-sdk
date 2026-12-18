@@ -14,7 +14,7 @@ For billable requests, follow the [live E2E guide](e2e/README.md).
 | Direct Chat | [Offline](js/test/direct-inference-client.spec.ts) | [Offline](py/tests/test_direct_inference_client.py) | [Offline](go/direct_test.go) | [Offline](rs/tests/inference/direct.rs) |
 | Receipt signer mismatch | [Offline](js/test/response-signature.spec.ts) | [Offline](py/tests/test_response_signature.py) | [Offline](go/response_signature_test.go) | [Offline](rs/tests/response_signature.rs) |
 | Inference retries | [Offline](js/test/inference-retry.spec.ts) | [Offline](py/tests/test_inference_retry.py) | [Offline](go/inference_retry_test.go) | [Offline](rs/tests/inference/retry.rs) |
-| Caller-supplied AMD SEV-SNP collateral | [Offline](js/test/snp-collateral.spec.ts) | [Offline](py/tests/test_snp_collateral.py) | [Offline](go/snp_collateral_test.go) | [Offline](rs/src/model_hardware.rs) |
+| Caller-supplied AMD SEV-SNP collateral | [Offline](js/test/snp-collateral.spec.ts) | [Offline](py/tests/test_snp_collateral.py) | [Offline](go/snp_collateral_test.go) | [Offline](rs/src/local_model.rs) |
 
 The [embedded-chain fixture](test-fixtures/turin-with-chain.scale) adds the Turin ASK and VCEK
 to the [original envelope](rs/src/dstack/fixtures/turin.scale). Both contain the same signed SNP report.

@@ -33,6 +33,8 @@ async def verify_direct_model_attestation(
 ) -> VerifiedDirectModelAttestation:
     """Verify one report, authenticating its optional SPKI without observing a peer."""
 
+    if verifiers is None:
+        verifiers = ModelAttestationVerifiers()
     evidence, gpu = await gather_cancel_on_error(
         verify_model_cpu_attestation(
             attestation, client_binding, policy, verifiers, attestation.spki_fingerprint
@@ -41,7 +43,7 @@ async def verify_direct_model_attestation(
             payload=attestation.nvidia_payload,
             nonce=client_binding.nonce,
             policy=policy,
-            verifier=None if verifiers is None else verifiers.gpu_evidence,
+            verifier=verifiers._nvidia_verifier(),
         ),
     )
     return VerifiedDirectModelAttestation(

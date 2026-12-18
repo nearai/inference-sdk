@@ -1,6 +1,6 @@
 use crate::errors::VerificationError;
-use crate::types::{TcbStatus, TdxQuoteVerificationResult, TdxQuoteVerifier};
-use crate::util::{decode_hex, sha256};
+use crate::types::{IntelCpuVerifier, TcbStatus, TdxQuoteVerificationResult};
+use crate::util::{decode_hex, sha256, validate_verifier_url};
 use crate::verified_cache::{Download, VerifiedCache};
 use async_trait::async_trait;
 use dcap_qvl::collateral::CollateralClient;
@@ -13,17 +13,17 @@ pub const DEFAULT_INTEL_PCCS_URL: &str = "https://api.trustedservices.intel.com"
 
 /// Built-in Intel TDX quote verifier, using Intel's official PCS endpoint by default.
 #[derive(Clone, Debug)]
-pub struct DefaultTdxQuoteVerifier {
+pub struct DefaultIntelCpuVerifier {
     pccs_url: String,
 }
 
-impl Default for DefaultTdxQuoteVerifier {
+impl Default for DefaultIntelCpuVerifier {
     fn default() -> Self {
         Self::new(DEFAULT_INTEL_PCCS_URL)
     }
 }
 
-impl DefaultTdxQuoteVerifier {
+impl DefaultIntelCpuVerifier {
     /// Retrieve collateral from a PCCS-compatible base URL. This changes the
     /// collateral source while retaining Intel's cryptographic trust roots.
     pub fn new(pccs_url: impl Into<String>) -> Self {
@@ -34,7 +34,7 @@ impl DefaultTdxQuoteVerifier {
 }
 
 #[async_trait]
-impl TdxQuoteVerifier for DefaultTdxQuoteVerifier {
+impl IntelCpuVerifier for DefaultIntelCpuVerifier {
     async fn verify(
         &self,
         intel_quote: &str,
@@ -49,6 +49,7 @@ pub async fn verify_tdx_quote(
     pccs_url: &str,
     intel_quote: &str,
 ) -> Result<TdxQuoteVerificationResult, VerificationError> {
+    validate_verifier_url(pccs_url, "pccs_url", false)?;
     let (quote_bytes, quote) = parse_quote(intel_quote)?;
     // DCAP includes the platform's PCK chain in the returned collateral.
     // Without an embedded chain, only reuse it for the exact same quote.
@@ -197,7 +198,7 @@ mod tests {
     #[test]
     fn uses_the_official_intel_endpoint_by_default() {
         assert_eq!(
-            DefaultTdxQuoteVerifier::default().pccs_url,
+            DefaultIntelCpuVerifier::default().pccs_url,
             "https://api.trustedservices.intel.com"
         );
     }
@@ -226,7 +227,7 @@ mod tests {
         let quote = hex::encode(quote);
 
         for suffix in ["/proxy", "/proxy/tdx/certification/v4/"] {
-            let verifier = DefaultTdxQuoteVerifier::new(format!("{}{suffix}", server.uri()));
+            let verifier = DefaultIntelCpuVerifier::new(format!("{}{suffix}", server.uri()));
             let error = verifier.verify(&quote).await.unwrap_err();
             assert!(matches!(
                 error,
@@ -238,7 +239,7 @@ mod tests {
     #[tokio::test]
     async fn rejects_invalid_quotes_before_contacting_the_custom_pccs() {
         let server = MockServer::start().await;
-        let verifier = DefaultTdxQuoteVerifier::new(server.uri());
+        let verifier = DefaultIntelCpuVerifier::new(server.uri());
         for (quote, expected) in [("zz", "invalid_encoding"), ("00", "invalid_quote")] {
             let error = verifier.verify(quote).await.unwrap_err();
             assert!(matches!(

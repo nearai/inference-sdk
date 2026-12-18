@@ -107,7 +107,7 @@ func testFetchAndVerifyEphemeralModelAttestation(t *testing.T, algo SigningAlgo)
 	}
 
 	report, binding := fetched.Attestations[0], fetched.ClientBinding
-	options := VerificationOptions{QuoteVerifier: fakeQuote}
+	options := VerificationOptions{CPU: CPUVerifiers{Intel: fakeQuote}}
 	if _, err := VerifyModelAttestation(ctx, report, binding, options); err != nil {
 		t.Fatal(err)
 	}

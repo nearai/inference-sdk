@@ -8,6 +8,8 @@ examples check the receipt before printing JSON or after the stream ends.
 
 The model attestation example fetches public reports for `z-ai/glm-5.3-flash`,
 downloads the collateral, then passes both to the SDK for verification.
+The JavaScript example also verifies `deepseek-ai/DeepSeek-V4.1-Flash-1214`
+with the default AMD verifier. Set `NEARAI_MODEL` to run a single model.
 No API key is needed.
 
 For Gateway inference examples, use your NEAR AI Cloud API key. For Direct examples,

@@ -31,6 +31,7 @@ const messages = [{ role: 'user' as const, content: prompt }];
 const spkiFingerprints = ['11'.repeat(32), '22'.repeat(32), '33'.repeat(32)];
 
 type CreateDirectEndpointParams = {
+  readonly gpu?: boolean;
   readonly invalidSecondQuote?: boolean;
   readonly alterResponseBytes?: boolean;
   readonly wrongSignatureKey?: boolean;
@@ -70,6 +71,7 @@ function chatRequest(): Request {
  * adapter is synthetic: the SDK still checks bindings, measurements and policy.
  */
 function createDirectEndpoint({
+  gpu = false,
   invalidSecondQuote = false,
   alterResponseBytes = false,
   wrongSignatureKey = false,
@@ -141,6 +143,7 @@ function createDirectEndpoint({
         ? { tls_cert_fingerprint: spkiFingerprints[index] }
         : {}),
       intel_quote: quoteId,
+      ...(gpu ? { nvidia_payload: JSON.stringify({ nonce }) } : {}),
       report_data: Buffer.from(quote.reportData).toString('hex'),
       event_log: createModelAttestation().eventLog,
       info: {
@@ -286,7 +289,7 @@ function createDirectEndpoint({
   const options: DirectInferenceClientOptions = {
     e2eeVersion: 3,
     baseUrl,
-    modelVerification: { verifiers: { tdxQuote: tdxQuoteVerifier } },
+    modelVerification: { verifiers: { cpu: { intel: tdxQuoteVerifier } } },
   };
   return { state, options, publicKey, fetch };
 }
@@ -501,6 +504,50 @@ describe('DirectInferenceClient', () => {
       failure: { code: 'ohttp.decryption_failed' },
     });
     expect(provider.state.signatureRequests).toBe(0);
+  });
+
+  test.each([DirectInferenceClient, NodeDirectInferenceClient])(
+    'rejects Gateway-only model key mode in %p',
+    (Client) => {
+      expect(
+        () =>
+          new Client({
+            baseUrl,
+            // @ts-expect-error Only Gateway clients support ephemeral keys.
+            modelKeyMode: 'ephemeral',
+          }),
+      ).toThrow(/modelKeyMode/);
+    },
+  );
+
+  test('keeps class-based CPU and GPU verifiers when applying a deployment policy', async () => {
+    const endpoint = createDirectEndpoint({ gpu: true });
+    const rejected = jest.fn(() => {
+      throw new Error('Rejected by caller');
+    });
+    class Verifiers {
+      #reject = rejected;
+      get cpu() {
+        return endpoint.options.modelVerification?.verifiers?.cpu;
+      }
+      get gpu() {
+        return this;
+      }
+      nvidia() {
+        this.#reject();
+      }
+    }
+    const client = new DirectInferenceClient({
+      ...endpoint.options,
+      modelVerification: { verifiers: new Verifiers() },
+      deploymentPolicy: () => {},
+    });
+    await expect(client.verify(model)).rejects.toMatchObject({
+      failure: { code: 'gpu.attestation_rejected' },
+    });
+    expect(rejected).toHaveBeenCalledTimes(composes.length);
+    expect(endpoint.state.verifiedQuotes).toHaveLength(composes.length);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
   });
 
   test('requires a direct base URL at runtime', () => {

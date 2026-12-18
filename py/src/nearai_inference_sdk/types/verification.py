@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from .attestation_common import SigningAlgo, SigningIdentity, TcbStatus
@@ -36,11 +36,48 @@ class TdxQuoteVerificationResult:
     rt_mr3: bytes
 
 
-type TdxQuoteVerifier = Callable[
+@dataclass(frozen=True, kw_only=True)
+class SnpReportEvidence:
+    """Raw SEV-SNP report and any certificates included in the envelope."""
+
+    report: bytes
+    cert_chain: list[bytes] = field(default_factory=list)
+
+
+@dataclass(frozen=True, kw_only=True)
+class SnpReportVerificationResult:
+    """Authenticated SNP report data (64), host data (32) and measurement (48 bytes)."""
+
+    report_data: bytes
+    host_data: bytes
+    measurement: bytes
+
+
+type IntelCpuVerifier = Callable[
     [str], Awaitable[TdxQuoteVerificationResult] | TdxQuoteVerificationResult
 ]
-type GpuEvidenceVerifier = Callable[[str], Awaitable[None] | None]
+type AmdCpuVerifier = Callable[
+    [SnpReportEvidence],
+    Awaitable[SnpReportVerificationResult] | SnpReportVerificationResult,
+]
+type NvidiaGpuVerifier = Callable[[str], Awaitable[None] | None]
 type DeploymentVerifier = Callable[[MeasuredDeployment], Awaitable[None] | None]
+
+#: Deprecated: use ``IntelCpuVerifier``.
+type TdxQuoteVerifier = IntelCpuVerifier
+#: Deprecated: use ``NvidiaGpuVerifier``.
+type GpuEvidenceVerifier = NvidiaGpuVerifier
+
+
+@dataclass(frozen=True, kw_only=True)
+class CpuVerifiers:
+    intel: IntelCpuVerifier | None = None
+    amd: AmdCpuVerifier | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class GpuVerifiers:
+    nvidia: NvidiaGpuVerifier | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -55,13 +92,35 @@ class ModelAttestationPolicy(AttestationPolicy):
 
 @dataclass(frozen=True, kw_only=True)
 class AttestationVerifiers:
-    tdx_quote: TdxQuoteVerifier | None = None
+    cpu: CpuVerifiers | None = None
     deployment: DeploymentVerifier | None = None
+    #: Deprecated: use ``cpu.intel``.
+    tdx_quote: IntelCpuVerifier | None = None
+
+    def _cpu_verifiers(self) -> CpuVerifiers:
+        cpu = self.cpu if self.cpu is not None else CpuVerifiers()
+        if cpu.intel is None and self.tdx_quote is not None:
+            return CpuVerifiers(intel=self.tdx_quote, amd=cpu.amd)
+        return cpu
+
+    def _has_hardware_verifiers(self) -> bool:
+        cpu = self._cpu_verifiers()
+        return cpu.intel is not None or cpu.amd is not None
 
 
 @dataclass(frozen=True, kw_only=True)
 class ModelAttestationVerifiers(AttestationVerifiers):
-    gpu_evidence: GpuEvidenceVerifier | None = None
+    gpu: GpuVerifiers | None = None
+    #: Deprecated: use ``gpu.nvidia``.
+    gpu_evidence: NvidiaGpuVerifier | None = None
+
+    def _nvidia_verifier(self) -> NvidiaGpuVerifier | None:
+        if self.gpu is not None and self.gpu.nvidia is not None:
+            return self.gpu.nvidia
+        return self.gpu_evidence
+
+    def _has_hardware_verifiers(self) -> bool:
+        return super()._has_hardware_verifiers() or self._nvidia_verifier() is not None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -110,17 +169,24 @@ class VerifiedGatewayAttestation(VerifiedAttestationEvidence):
 
 
 __all__ = [
+    'AmdCpuVerifier',
     'AttestationPolicy',
     'AttestationVerifiers',
+    'CpuVerifiers',
     'DeploymentVerifier',
     'GatewayClientBinding',
     'GatewayTlsBinding',
     'GpuEvidenceVerifier',
+    'GpuVerifiers',
+    'IntelCpuVerifier',
     'MeasuredDeployment',
     'ModelAttestationPolicy',
     'ModelAttestationVerifiers',
     'ModelClientBinding',
+    'NvidiaGpuVerifier',
     'RuntimeMeasurements',
+    'SnpReportEvidence',
+    'SnpReportVerificationResult',
     'TdxQuoteVerificationResult',
     'TdxQuoteVerifier',
     'VerifiedAttestationEvidence',
