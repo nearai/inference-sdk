@@ -10,8 +10,8 @@ import (
 )
 
 func TestSNPWithEmbeddedCertificatesFetchesOnlyCRL(t *testing.T) {
-	proof := Prepared{Kind: "sev-snp", CRLPath: "/crl"}
-	collateral, err := GetCollateral(t.Context(), "https://example.org", proof, func(_ context.Context, url string) (string, error) {
+	paths := CollateralPaths{CRLPath: "/crl"}
+	collateral, err := GetCollateral(t.Context(), "https://example.org", paths, func(_ context.Context, url string) (string, error) {
 		if url != "https://example.org/crl" {
 			return "", fmt.Errorf("unexpected request %s", url)
 		}
@@ -36,11 +36,15 @@ func TestSNPWithDetachedCertificates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	paths, err := SNPCollateralPaths(t.Context(), proof.SNPReport)
+	if err != nil {
+		t.Fatal(err)
+	}
 	crl := readHex(fixtures + "turin.crl")
 	vcek := readHex(fixtures + "turin-vcek.pem")
 	chain := readHex("../../../rs/src/snp/turin-ask.der")
 	const base = "https://example.org/vcek/v1/Turin/"
-	collateral, err := GetCollateral(t.Context(), "https://example.org", proof, func(_ context.Context, url string) (string, error) {
+	collateral, err := GetCollateral(t.Context(), "https://example.org", paths, func(_ context.Context, url string) (string, error) {
 		switch {
 		case url == base+"crl":
 			return crl, nil
@@ -56,7 +60,7 @@ func TestSNPWithDetachedCertificates(t *testing.T) {
 		t.Fatal(err)
 	}
 	const now = 1797292800 // Within the signed fixture's validity window.
-	claims, err := VerifySNPReport(t.Context(), attestation, collateral, now)
+	claims, err := VerifySNPReport(t.Context(), proof.SNPReport, collateral, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +68,7 @@ func TestSNPWithDetachedCertificates(t *testing.T) {
 		t.Fatal("missing verified SNP claims")
 	}
 	collateral.CRL = "00"
-	if _, err := VerifySNPReport(t.Context(), attestation, collateral, now); err == nil {
+	if _, err := VerifySNPReport(t.Context(), proof.SNPReport, collateral, now); err == nil {
 		t.Fatal("invalid CRL accepted")
 	}
 }

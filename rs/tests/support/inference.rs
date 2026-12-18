@@ -17,7 +17,7 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 pub(super) struct Quote;
 #[async_trait]
-impl TdxQuoteVerifier for Quote {
+impl IntelCpuVerifier for Quote {
     async fn verify(&self, quote: &str) -> Result<TdxQuoteVerificationResult, VerificationError> {
         let mut result = model_quote(TcbStatus::UpToDate);
         let quote = if let Some((label, quote)) = quote.split_once(':') {
@@ -46,6 +46,8 @@ pub(super) struct Fixture {
     pub(super) model_metadata_override: Option<(&'static str, Option<&'static str>)>,
     pub(super) first_model_key_missing: bool,
     pub(super) extra_model: bool,
+    pub(super) nvidia: bool,
+    pub(super) snp: bool,
     pub(super) shared_model: bool,
     pub(super) gateway_chat_receipt: bool,
     pub(super) systemone_tamper: bool,
@@ -116,6 +118,14 @@ impl Fixture {
             value["signing_public_key"] = json!(public);
             value["report_data"] = json!(data);
             value["intel_quote"] = json!(data);
+        }
+        if self.snp && seed != 9 {
+            value["dstack_attestation"] = json!(hex::encode(include_bytes!(
+                "../../../test-fixtures/custom-snp.scale"
+            )));
+        }
+        if self.nvidia && seed != 9 {
+            value["nvidia_payload"] = json!(json!({"nonce": nonce}).to_string());
         }
         if self.missing_model_key && seed != 9 {
             value.as_object_mut().unwrap().remove("signing_public_key");
@@ -647,11 +657,17 @@ pub(super) async fn setup_with_default_version(
         headers,
         gateway_verification: GatewayVerificationOptions {
             include_spki_fingerprint: false,
-            tdx_quote: Some(Arc::new(Quote)),
+            cpu: CpuVerifiers {
+                intel: Some(Arc::new(Quote)),
+                ..Default::default()
+            },
             ..Default::default()
         },
         model_verification: ModelVerificationOptions {
-            tdx_quote: Some(Arc::new(Quote)),
+            cpu: CpuVerifiers {
+                intel: Some(Arc::new(Quote)),
+                ..Default::default()
+            },
             ..Default::default()
         },
         ..Default::default()
