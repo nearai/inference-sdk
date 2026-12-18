@@ -64,7 +64,7 @@ export async function verifyGatewayAttestation({
   const deployment = await verifyDstackDeployment(verifiedQuote);
   const deploymentProvenance = await runDeploymentVerifier(
     deployment,
-    verifiers?.deployment,
+    verifiers?.deployment?.bind(verifiers),
   );
 
   return {

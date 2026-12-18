@@ -61,7 +61,8 @@ export function createDefaultNvidiaGpuVerifier({
 export const createGpuEvidenceVerifier = createDefaultNvidiaGpuVerifier;
 
 export function getNvidiaGpuVerifier(verifiers?: ModelAttestationVerifiers) {
-  return verifiers?.gpu?.nvidia ?? verifiers?.gpuEvidence;
+  const gpu = verifiers?.gpu;
+  return gpu?.nvidia?.bind(gpu) ?? verifiers?.gpuEvidence?.bind(verifiers);
 }
 
 type NvidiaNrasVerifierParams = {

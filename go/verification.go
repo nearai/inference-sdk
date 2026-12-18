@@ -202,9 +202,6 @@ func VerifyModelAttestation(ctx context.Context, a Attestation, b ClientBinding,
 		}
 		return verifyAttestationWithModel(ctx, a, b, o, false, b.ModelName)
 	}
-	if b.KeyMode != "" || a.KeyMode != "" {
-		return VerifiedAttestation{}, failure("input.invalid", nil)
-	}
 	return verifyAttestation(ctx, a, b, o, false)
 }
 
@@ -215,6 +212,9 @@ func VerifyDirectModelAttestation(ctx context.Context, a Attestation, b ClientBi
 }
 
 func verifyAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, gateway bool) (VerifiedAttestation, error) {
+	if b.KeyMode != "" || a.KeyMode != "" {
+		return VerifiedAttestation{}, failure("input.invalid", nil)
+	}
 	return verifyAttestationWithModel(ctx, a, b, o, gateway, "")
 }
 

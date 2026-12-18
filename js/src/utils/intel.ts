@@ -63,7 +63,8 @@ export function createDefaultIntelCpuVerifier({
 export const createTdxQuoteVerifier = createDefaultIntelCpuVerifier;
 
 export function getIntelCpuVerifier(verifiers?: AttestationVerifiers) {
-  return verifiers?.cpu?.intel ?? verifiers?.tdxQuote;
+  const cpu = verifiers?.cpu;
+  return cpu?.intel?.bind(cpu) ?? verifiers?.tdxQuote?.bind(verifiers);
 }
 
 /**

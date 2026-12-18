@@ -219,3 +219,18 @@ func TestDirectRejectsInvalidAttestationBeforeChat(t *testing.T) {
 		t.Fatal("expected attestation rejection before Chat")
 	}
 }
+
+func TestDirectRejectsEphemeralKeyMode(t *testing.T) {
+	report, quote, _ := attestationFixture(t, Ed25519)
+	options := VerificationOptions{CPU: CPUVerifiers{Intel: fixedQuote(quote)}}
+	for _, modes := range [][2]string{{"ephemeral", ""}, {"", "ephemeral"}, {"ephemeral", "ephemeral"}} {
+		report.KeyMode = modes[0]
+		binding := ClientBinding{Nonce: report.Nonce, KeyMode: modes[1]}
+		_, err := VerifyDirectModelAttestation(t.Context(), report, binding, options)
+		requireCode(t, err, "input.invalid")
+		_, err = VerifyDirectModelAttestations(t.Context(), FetchedModelAttestations{
+			Attestations: []Attestation{report}, ServingAttestation: &report, ClientBinding: binding,
+		}, options)
+		requireCode(t, err, "input.invalid")
+	}
+}

@@ -112,9 +112,10 @@ export async function verifyModelCpuAttestation(
     attestation.signer.signingAddress,
   );
   const intel = getIntelCpuVerifier(verifiers);
+  const cpu = verifiers?.cpu;
   const hardware = await verifyModelHardware(attestation, policy, {
     intel,
-    amd: verifiers?.cpu?.amd,
+    amd: cpu?.amd?.bind(cpu),
   });
   verifyReportDataClaim(attestation.reportedQuoteData, hardware.reportData);
   const binding = {
@@ -174,7 +175,7 @@ export async function verifyModelCpuAttestation(
       : { ...baseDeployment, composeManager };
   const deploymentProvenance = await runDeploymentVerifier(
     deployment,
-    verifiers?.deployment,
+    verifiers?.deployment?.bind(verifiers),
   );
 
   return {
