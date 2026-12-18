@@ -93,7 +93,7 @@ type goldenSnapshot struct {
 type GoldenCatalog struct {
 	snapshot goldenSnapshot
 	digest   string
-	files    map[string]string
+	files    map[string]func() goldenImages
 }
 
 // Digest returns the SHA-256 of the original signed bytes as lowercase hex.
@@ -139,10 +139,13 @@ func goldenCatalogFromVerified(document []byte, composeFiles [][]byte, certifica
 }
 
 func newGoldenCatalog(s goldenSnapshot, document []byte, composeFiles [][]byte) *GoldenCatalog {
-	files := make(map[string]string, len(composeFiles))
+	files := make(map[string]func() goldenImages, len(composeFiles))
 	for _, raw := range composeFiles {
 		hash := sha256.Sum256(raw)
-		files[hex.EncodeToString(hash[:])] = goldenComposeText(raw)
+		text := string(raw)
+		files[hex.EncodeToString(hash[:])] = sync.OnceValue(func() goldenImages {
+			return composeImages(text, true)
+		})
 	}
 	digest := sha256.Sum256(document)
 	return &GoldenCatalog{snapshot: s, digest: hex.EncodeToString(digest[:]), files: files}
@@ -189,6 +192,7 @@ func (s goldenShape) matches(vm map[string]any, boot TDXBootMeasurements, snp st
 	return true
 }
 
+var goldenDigest = regexp.MustCompile(`@sha256:[0-9a-f]{64}`)
 var goldenRef = regexp.MustCompile(`(?i)(?:\$\{[a-z_][a-z0-9_]*:?-)?([a-z0-9][a-z0-9._:/-]*)@(sha256:[0-9a-f]{64})\b`)
 var goldenHub = regexp.MustCompile(`^(?:index\.|registry-1\.)?docker\.io/(?:library/)?`)
 
@@ -213,6 +217,14 @@ func (g *GoldenCatalog) check(kind string, boot TDXBootMeasurements, d MeasuredD
 			return goldenError("shape")
 		}
 		hash, _ = vm["os_image_hash"].(string)
+		// dstack encodes the SNP launch inputs as JSON inside vm_config.
+		raw, _ := vm["sev_snp_measurement"].(string)
+		var inputs map[string]any
+		if json.Unmarshal([]byte(raw), &inputs) != nil {
+			inputs = nil
+		}
+		vm["vcpu_type"] = inputs["vcpu_type"]
+		vm["guest_features"] = inputs["guest_features"]
 	}
 	os := s.OS[hash]
 	if hash == "" || os.Kind != kind || !decision.active(os.goldenWindow, "os_image") {
@@ -227,51 +239,113 @@ func (g *GoldenCatalog) check(kind string, boot TDXBootMeasurements, d MeasuredD
 	if json.Unmarshal([]byte(d.AppCompose), &app) != nil {
 		return goldenError("image")
 	}
+	return g.checkImages(composeImages(app.Compose, false), decision)
+}
+
+// Compose bytes determine image references. Approval depends on the current
+// catalog and decision time, so cache only these references by file digest.
+type goldenImage struct{ name, digest string }
+type goldenImages map[goldenImage]struct{}
+
+func composeImages(text string, managed bool) goldenImages {
+	type service struct {
+		Image *string
+		Build any
+	}
 	var compose struct {
-		Image    *string
-		Services map[string]struct{ Image *string }
+		service  `yaml:",inline"`
+		Services map[string]service
 	}
-	if yaml.Unmarshal([]byte(app.Compose), &compose) != nil {
-		return goldenError("image")
+	if yaml.Unmarshal([]byte(text), &compose) != nil {
+		return nil
 	}
-	for _, service := range compose.Services {
-		if service.Image != nil && (!goldenPinnedImage.MatchString(*service.Image) || g.images(*service.Image, decision, false) != nil) {
-			return goldenError("image")
+	images := make(goldenImages)
+	if compose.Services == nil {
+		compose.Services = map[string]service{"main": compose.service}
+	}
+	for _, svc := range compose.Services {
+		if svc.Image == nil || (managed && svc.Build != nil && !strings.Contains(*svc.Image, "@")) {
+			continue
+		}
+		if !goldenPinnedImage.MatchString(*svc.Image) || !images.add(*svc.Image, false) {
+			return nil
 		}
 	}
-	if compose.Image != nil && !goldenPinnedImage.MatchString(*compose.Image) {
-		return goldenError("image")
+	if !images.add(text, managed) {
+		return nil
 	}
-	return g.images(app.Compose, decision, false)
+	return images
 }
 
 var goldenPinnedImage = regexp.MustCompile("(?i)^(?:\\$\\{[a-z_][a-z0-9_]*:?-)?[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}\\}?$")
 
-func (g *GoldenCatalog) images(input string, decision *goldenDecision, allowEmpty bool) error {
-	s := &g.snapshot
+func (images goldenImages) add(input string, managed bool) bool {
+	if managed {
+		input = goldenComment.ReplaceAllString(input, " ")
+	}
 	text := strings.ToLower(input)
 	refs := goldenRef.FindAllStringSubmatch(text, -1)
-	if (!allowEmpty && len(refs) == 0) || len(refs) != strings.Count(text, "@sha256:") {
-		return goldenError("image")
+	markers := strings.Count(text, "@sha256:")
+	if managed {
+		markers = len(goldenDigest.FindAllStringIndex(text, -1))
+	}
+	if (!managed && len(refs) == 0) || len(refs) != markers {
+		return false
 	}
 	for _, ref := range refs {
 		name := goldenHub.ReplaceAllString(ref[1], "")
 		if i := strings.LastIndex(name, ":"); i > strings.LastIndex(name, "/") {
 			name = name[:i]
 		}
-		if !decision.active(s.Images[name][ref[2]], "image") {
+		images[goldenImage{name, strings.Clone(ref[2])}] = struct{}{}
+	}
+	return true
+}
+
+func (g *GoldenCatalog) images(input string, decision *goldenDecision, managed bool) error {
+	images := make(goldenImages)
+	if !images.add(input, managed) {
+		return goldenError("image")
+	}
+	return g.checkImages(images, decision)
+}
+
+func (g *GoldenCatalog) checkImages(images goldenImages, decision *goldenDecision) error {
+	if images == nil {
+		return goldenError("image")
+	}
+	for image := range images {
+		if !decision.active(g.snapshot.Images[image.name][image.digest], "image") {
 			return goldenError("image")
 		}
 	}
 	return nil
 }
 
-// GoldenMeasurementsOptions configures verification against an online or fixed catalog.
+// GoldenMeasurementsVerifier checks authenticated Gateway and model evidence.
+// Return a non-nil result on success or an error to reject the deployment.
+type GoldenMeasurementsVerifier interface {
+	Verify(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*GoldenMeasurementsResult, error)
+}
+
+// GoldenMeasurementsVerifierFunc adapts a function to a GoldenMeasurementsVerifier.
+type GoldenMeasurementsVerifierFunc func(context.Context, VerifiedAttestation, []VerifiedAttestation) (*GoldenMeasurementsResult, error)
+
+func (f GoldenMeasurementsVerifierFunc) Verify(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
+	if f == nil {
+		return nil, detail("api.invalid_input", "field", "GoldenMeasurements")
+	}
+	return f(ctx, gateway, models)
+}
+
+// GoldenMeasurementsOptions configures the built-in verifier.
+// The zero value uses the latest production release.
 type GoldenMeasurementsOptions struct {
 	URL                 string
 	CertificateIdentity string
 	Catalog             *GoldenCatalog
-	TTL                 *time.Duration
+	// CatalogTTL controls how long the online catalog is cached. Nil means one hour.
+	CatalogTTL *time.Duration
 }
 
 // GoldenMeasurementsReport summarizes the checks for one deployment.
@@ -291,26 +365,76 @@ type GoldenMeasurementsResult struct {
 	Models        []GoldenMeasurementsReport
 }
 
-type goldenCache struct {
-	fixed    *GoldenCatalog
-	ttl      time.Duration
-	mu       sync.Mutex
-	current  *GoldenCatalog
-	expires  time.Time
-	files    sync.Map
-	requests singleflight.Group
-	load     func(context.Context) (*GoldenCatalog, error)
+// VerifyGoldenMeasurements checks the results of VerifyGatewayAttestation and
+// VerifyModelAttestation. Pass nil for the latest production catalog, a
+// *GoldenCatalog for offline matching or a reusable verifier.
+func VerifyGoldenMeasurements(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation, verifier GoldenMeasurementsVerifier) (*GoldenMeasurementsResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if verifier == nil {
+		v, err := newGoldenVerifier()
+		if err != nil {
+			return nil, err
+		}
+		return v.verify(ctx, ctx, gateway, models)
+	}
+	result, err := verifier.Verify(ctx, gateway, models)
+	if err != nil {
+		return nil, err
+	}
+	if result == nil {
+		return nil, goldenError("invalid_result")
+	}
+	return result, nil
 }
 
-func newGoldenCache(config GoldenMeasurementsOptions) (*goldenCache, error) {
+// Verify checks the supplied reports using only the signed catalog and local Compose files.
+func (g *GoldenCatalog) Verify(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
+	return (&goldenVerifier{fixed: g}).verify(ctx, ctx, gateway, models)
+}
+
+// CreateDefaultGoldenMeasurementsVerifier returns a reusable verifier for the
+// latest production release. Pass one options value to configure it.
+// Calls share the catalog cache and downloaded Compose files.
+func CreateDefaultGoldenMeasurementsVerifier(options ...GoldenMeasurementsOptions) (GoldenMeasurementsVerifier, error) {
+	v, err := newGoldenVerifier(options...)
+	if err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+type goldenVerifier struct {
+	fixed      *GoldenCatalog
+	catalogTTL time.Duration
+	mu         sync.Mutex
+	current    *GoldenCatalog
+	expires    time.Time
+	files      sync.Map
+	requests   singleflight.Group
+	load       func(context.Context) (*GoldenCatalog, error)
+}
+
+func newGoldenVerifier(options ...GoldenMeasurementsOptions) (*goldenVerifier, error) {
+	var config GoldenMeasurementsOptions
+	if len(options) > 1 {
+		return nil, detail("api.invalid_input", "field", "GoldenMeasurements")
+	}
+	if len(options) == 1 {
+		config = options[0]
+	}
 	if config.URL != "" && config.Catalog != nil {
 		return nil, detail("api.invalid_input", "field", "GoldenMeasurements.URL")
 	}
-	ttl := time.Hour
-	if config.TTL != nil {
-		ttl = *config.TTL
+	catalogTTL := time.Hour
+	if config.CatalogTTL != nil {
+		catalogTTL = *config.CatalogTTL
+		if config.Catalog != nil || catalogTTL < 0 {
+			return nil, detail("api.invalid_input", "field", "GoldenMeasurements.CatalogTTL")
+		}
 	}
-	g := &goldenCache{fixed: config.Catalog, ttl: ttl}
+	g := &goldenVerifier{fixed: config.Catalog, catalogTTL: catalogTTL}
 	if g.fixed != nil {
 		if config.CertificateIdentity != "" {
 			return nil, detail("api.invalid_input", "field", "GoldenMeasurements.CertificateIdentity")
@@ -358,6 +482,8 @@ func goldenURLs(document string) (string, string, error) {
 	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
 		return "", "", detail("api.invalid_input", "field", "GoldenMeasurements.URL")
 	}
+	u.Fragment, u.RawFragment = "", ""
+	document = u.String()
 	const suffix = ".sigstore.json"
 	u.RawPath = u.EscapedPath() + suffix
 	u.Path += suffix
@@ -381,9 +507,13 @@ func goldenDownload(ctx context.Context, url string) ([]byte, error) {
 	return raw, nil
 }
 
-func (g *goldenCache) get(ctx, client context.Context, force bool) (*GoldenCatalog, bool, error) {
+func (g *goldenVerifier) get(ctx, client context.Context, force bool) (*GoldenCatalog, bool, error) {
 	if g.fixed != nil {
 		return g.fixed, false, nil
+	}
+	if g.load == nil {
+		// A typed nil *GoldenCatalog must not trigger an online check.
+		return nil, false, detail("api.invalid_input", "field", "GoldenMeasurements.Catalog")
 	}
 	g.mu.Lock()
 	if !force && g.current != nil && time.Now().Before(g.expires) {
@@ -393,10 +523,10 @@ func (g *goldenCache) get(ctx, client context.Context, force bool) (*GoldenCatal
 	}
 	flight := g.requests.DoChan("catalog", func() (any, error) {
 		value, err := g.load(client)
-		if err == nil && g.ttl > 0 {
+		if err == nil && g.catalogTTL > 0 {
 			g.mu.Lock()
 			g.current = value
-			g.expires = time.Now().Add(g.ttl)
+			g.expires = time.Now().Add(g.catalogTTL)
 			g.mu.Unlock()
 		}
 		return value, err
@@ -440,10 +570,6 @@ var goldenPath = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
 var goldenCommit = regexp.MustCompile(`^[a-f0-9]{40}$`)
 var goldenComment = regexp.MustCompile(`(^|[ \t\r\n])#[^\r\n]*`)
 
-func goldenComposeText(raw []byte) string {
-	return goldenComment.ReplaceAllString(string(raw), " ")
-}
-
 func (entry goldenFile) downloadURL() (string, error) {
 	match := goldenRepo.FindStringSubmatch(entry.Repo)
 	if match == nil ||
@@ -455,20 +581,20 @@ func (entry goldenFile) downloadURL() (string, error) {
 	return "https://raw.githubusercontent.com/" + match[1] + "/" + entry.Commit + "/" + entry.Path, nil
 }
 
-func (g *goldenCache) compose(ctx, client context.Context, h string, entry goldenFile) (string, error) {
+func (g *goldenVerifier) compose(ctx, client context.Context, h string, entry goldenFile) (goldenImages, error) {
 	if g.fixed != nil {
-		text, ok := g.fixed.files[h]
+		parse, ok := g.fixed.files[h]
 		if !ok {
-			return "", goldenError("missing_compose_file")
+			return nil, goldenError("missing_compose_file")
 		}
-		return text, nil
+		return parse(), nil
 	}
-	if text, ok := g.files.Load(h); ok {
-		return text.(string), nil
+	if images, ok := g.files.Load(h); ok {
+		return images.(goldenImages), nil
 	}
 	flight := g.requests.DoChan("compose:"+h, func() (any, error) {
-		if text, ok := g.files.Load(h); ok {
-			return text, nil
+		if images, ok := g.files.Load(h); ok {
+			return images, nil
 		}
 		shared, cancel := context.WithTimeout(client, 20*time.Second)
 		defer cancel()
@@ -484,22 +610,22 @@ func (g *goldenCache) compose(ctx, client context.Context, h string, entry golde
 		if hex.EncodeToString(hash[:]) != h {
 			return nil, goldenError("compose_digest")
 		}
-		text := goldenComposeText(raw)
-		g.files.Store(h, text)
-		return text, nil
+		images := composeImages(string(raw), true)
+		g.files.Store(h, images)
+		return images, nil
 	})
 	select {
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return nil, ctx.Err()
 	case r := <-flight:
 		if r.Err != nil {
-			return "", r.Err
+			return nil, r.Err
 		}
-		return r.Val.(string), nil
+		return r.Val.(goldenImages), nil
 	}
 }
 
-func (g *goldenCache) report(ctx, client context.Context, decision *goldenDecision, catalog *GoldenCatalog, v VerifiedAttestation, kind string) (GoldenMeasurementsReport, error) {
+func (g *goldenVerifier) report(ctx, client context.Context, decision *goldenDecision, catalog *GoldenCatalog, v VerifiedAttestation, kind string) (GoldenMeasurementsReport, error) {
 	var out GoldenMeasurementsReport
 	if err := catalog.check(kind, v.BootMeasurements, v.Deployment, v.Report.VMConfig, decision); err != nil {
 		return out, err
@@ -560,11 +686,11 @@ func (g *goldenCache) report(ctx, client context.Context, decision *goldenDecisi
 		if entry.Path != path || !decision.active(entry.goldenWindow, "compose_file") {
 			return out, goldenError("compose_file")
 		}
-		text, err := g.compose(ctx, client, a.hash, entry)
+		images, err := g.compose(ctx, client, a.hash, entry)
 		if err != nil {
 			return out, err
 		}
-		if err := catalog.images(text, decision, true); err != nil {
+		if err := catalog.checkImages(images, decision); err != nil {
 			return out, err
 		}
 		out.ComposeFiles = append(out.ComposeFiles, a.hash)
@@ -576,18 +702,37 @@ func (g *goldenCache) report(ctx, client context.Context, decision *goldenDecisi
 	out.ComposeManager = "verified"
 	return out, nil
 }
-func (g *goldenCache) match(ctx, client context.Context, catalog *GoldenCatalog, s *session) (*GoldenMeasurementsResult, error) {
+
+func (g *goldenVerifier) Verify(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
+	// A canceled caller must not abort another caller's shared download.
+	return g.verify(ctx, context.WithoutCancel(ctx), gateway, models)
+}
+
+func (g *goldenVerifier) verify(ctx, shared context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	for force := false; ; force = true {
+		catalog, cached, err := g.get(ctx, shared, force)
+		if err != nil {
+			return nil, err
+		}
+		result, err := g.match(ctx, shared, catalog, gateway, models)
+		if !cached || !shouldRefreshGoldenInputs(err) {
+			return result, err
+		}
+	}
+}
+
+func (g *goldenVerifier) match(ctx, client context.Context, catalog *GoldenCatalog, gateway VerifiedAttestation, models []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
 	out := &GoldenMeasurementsResult{SchemaVersion: 1, Digest: catalog.digest, PublishedAt: catalog.snapshot.Published}
 	var err error
-	if s.result.Gateway == nil {
-		return nil, goldenError("invalid_evidence")
-	}
 	decision := &goldenDecision{now: time.Now()}
-	out.Gateway, err = g.report(ctx, client, decision, catalog, *s.result.Gateway, "cloud_api")
+	out.Gateway, err = g.report(ctx, client, decision, catalog, gateway, "cloud_api")
 	if err != nil {
 		return nil, err
 	}
-	for _, v := range s.result.Models {
+	for _, v := range models {
 		r, e := g.report(ctx, client, decision, catalog, v, "inference")
 		if e != nil {
 			return nil, e
@@ -599,11 +744,45 @@ func (g *goldenCache) match(ctx, client context.Context, catalog *GoldenCatalog,
 	}
 	return out, nil
 }
-func (c *inferenceClient) preflight(ctx context.Context, model string, o VerifyOptions) (*session, *GoldenMeasurementsResult, error) {
-	if c.golden == nil {
-		s, e := c.getSessionWithOptions(ctx, model, o)
-		return s, nil, e
+
+func shouldRefreshGoldenInputs(err error) bool {
+	e, ok := err.(*Error)
+	if !ok || e.Code != "policy.golden_measurements" {
+		return false
 	}
+	switch e.Details["reason"] {
+	case "unavailable", "missing_compose_file", "compose_digest":
+		return false
+	}
+	return true
+}
+
+func (c *inferenceClient) preflight(ctx context.Context, model string, o VerifyOptions) (*session, *GoldenMeasurementsResult, error) {
+	var builtIn *goldenVerifier
+	switch verifier := c.options.GoldenMeasurements.(type) {
+	case nil:
+		s, err := c.getSessionWithOptions(ctx, model, o)
+		return s, nil, err
+	case *goldenVerifier:
+		builtIn = verifier
+	case *GoldenCatalog:
+		builtIn = &goldenVerifier{fixed: verifier}
+	default:
+		s, err := c.getSessionWithOptions(ctx, model, o)
+		if err != nil {
+			return nil, nil, err
+		}
+		// Keep callback mutations out of cached attestations and request keys.
+		evidence := cloneResult(s.result)
+		result, err := VerifyGoldenMeasurements(ctx, *evidence.Gateway, evidence.Models, verifier)
+		return s, result, err
+	}
+	// Closing one client should stop its wait without canceling a shared download.
+	shared := context.WithoutCancel(ctx)
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(c.ctx, cancel)
+	defer stop()
+	defer cancel()
 	c.mu.Lock()
 	cached := c.sessions[model]
 	c.mu.Unlock()
@@ -617,7 +796,7 @@ func (c *inferenceClient) preflight(ctx context.Context, model string, o VerifyO
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				catalog, catalogHit, catErr = c.golden.get(ctx, c.ctx, o.ForceRefresh)
+				catalog, catalogHit, catErr = builtIn.get(ctx, shared, o.ForceRefresh)
 			}()
 		}
 		if attempt == 0 || attestationHit {
@@ -630,10 +809,12 @@ func (c *inferenceClient) preflight(ctx context.Context, model string, o VerifyO
 		if catErr != nil {
 			return nil, nil, catErr
 		}
-		result, err := c.golden.match(ctx, c.ctx, catalog, s)
+		if s.result.Gateway == nil {
+			return nil, nil, goldenError("invalid_evidence")
+		}
+		result, err := builtIn.match(ctx, shared, catalog, *s.result.Gateway, s.result.Models)
 		attestationHit = !o.ForceRefresh && s == cached
-		e, ok := err.(*Error)
-		if !ok || (!attestationHit && !catalogHit) || attempt != 0 || e.Code != "policy.golden_measurements" || e.Details["reason"] == "unavailable" || e.Details["reason"] == "missing_compose_file" || e.Details["reason"] == "compose_digest" {
+		if (!attestationHit && !catalogHit) || attempt != 0 || !shouldRefreshGoldenInputs(err) {
 			return s, result, err
 		}
 		o.ForceRefresh = true

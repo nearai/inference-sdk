@@ -141,33 +141,22 @@ export type InferenceEncryptionOptions =
       readonly signingAlgo?: 'ed25519';
     };
 
-/** Verify deployments against the online catalog or a fixed signed snapshot. */
-export type GoldenMeasurementsOptions = {
-  goldenMeasurements?:
-    | boolean
-    | string
-    | import('../core/golden').GoldenCatalog
-    | {
-        document: Uint8Array;
-        bundle: string;
-        composeFiles?: Uint8Array[];
-      };
-  /** Exact signing identity for a downloaded or raw signed catalog. */
-  goldenCertificateIdentity?: string;
-  goldenCacheTimeToLiveMs?: number;
-};
-
 /** Configuration for browser-compatible verified Chat Completions. */
-export type InferenceClientOptions = GoldenMeasurementsOptions &
-  Omit<AttestationClientOptions, 'fetch'> &
+export type InferenceClientOptions = Omit<AttestationClientOptions, 'fetch'> &
   InferenceClientCommonOptions & {
+    /** Verify the Gateway and model deployments before inference. Omit to disable. */
+    goldenMeasurements?: import('../core/golden').GoldenMeasurementsVerifier;
     readonly gatewayVerification?: GatewayVerificationOptions;
   } & InferenceEncryptionOptions;
 
 /** Options accepted by the Node-specific `InferenceClient`. */
-export type NodeInferenceClientOptions = GoldenMeasurementsOptions &
-  Omit<AttestationClientOptions, 'fetch'> &
+export type NodeInferenceClientOptions = Omit<
+  AttestationClientOptions,
+  'fetch'
+> &
   InferenceClientCommonOptions & {
+    /** Verify the Gateway and model deployments before inference. Omit to disable. */
+    goldenMeasurements?: import('../core/golden').GoldenMeasurementsVerifier;
     readonly gatewayVerification?: NodeGatewayVerificationOptions;
   } & InferenceEncryptionOptions;
 

@@ -120,6 +120,7 @@ For per-request retry limits, import `github.com/openai/openai-go/v3/option` as
 | `AttestationTTL` | How long verified deployments can be reused. Defaults to one hour. A pointer to zero verifies each request. |
 | `ResponseTTL` | How long a completed response can be verified. Defaults to one hour. A pointer to zero disables retention. |
 | `GatewayVerification`, `ModelVerification` | Set attestation policies and quote, deployment, or GPU verifiers. |
+| `GoldenMeasurements` | Pass a verifier from `nearai.CreateDefaultGoldenMeasurementsVerifier()` to check the [signed production catalog](../../GOLDEN_MEASUREMENTS.md). Omit to disable this check. |
 | `DeploymentPolicy` | Check the requested model and its measured deployment. Return an error to reject it. |
 
 Gateway TLS binding is enabled by default. For a proxy that terminates TLS or an
@@ -134,7 +135,8 @@ model attestation use Gateway-only verification. Model E2EE and model deployment
 policies require verified model evidence. The verified Gateway and model
 attestations expose their original decoded reports in `Report`.
 Call `VerifyWithOptions(ctx, model, nearai.VerifyOptions{ForceRefresh: true})`
-to refresh the model's cached reports and the online Golden catalog, if enabled.
+to refresh the model's cached reports and the built-in verifier's online Golden
+catalog. A custom verifier controls its own cache.
 
 **After inference.** `client.VerifyResponse(ctx, id)` verifies the signature
 over the original request and response bytes. Read JSON responses before verification.
@@ -158,8 +160,19 @@ and signed bytes yourself. Use the same signing algorithm for evidence and signa
 
 1. `FetchModelMetadata` reports attestation support. `FetchGatewayAttestation` returns `Attestation` and `ClientBinding`. `FetchModelAttestations` returns `Attestations` and `ClientBinding`. Set `SigningAlgo` and `SigningAddress` in `FetchOptions` to filter model reports.
 2. Pass each report and its matching `ClientBinding` to `VerifyGatewayAttestation` or `VerifyModelAttestation`. Verified evidence includes the signer, TCB status, and measured deployment.
-3. After inference, call `FetchCompletionSignature(ctx, id, algo)`. For `provider_tee`, `FindModelAttestationsForSignature` selects verified reports with the same signing algorithm and address. The deprecated `FindModelAttestationForSignature` returns the first match.
-4. Use `VerifyModelResponse` or `VerifyGatewayResponse` with the request bytes, response bytes, signature, and corresponding verified attestation. Each returns an error if verification fails. For E2EE, supply the encrypted wire bytes.
+3. To check Golden Measurements before inference, call `nearai.VerifyGoldenMeasurements(ctx, gateway, models, nil)` with the verified results. Pass `nil` for `models` to check only the Gateway.
+4. After inference, call `FetchCompletionSignature(ctx, id, algo)`. For `provider_tee`, `FindModelAttestationsForSignature` selects verified reports with the same signing algorithm and address. The deprecated `FindModelAttestationForSignature` returns the first match.
+5. Use `VerifyModelResponse` or `VerifyGatewayResponse` with the request bytes, response bytes, signature, and corresponding verified attestation. Each returns an error if verification fails. For E2EE, supply the encrypted wire bytes.
+
+The last argument to `VerifyGoldenMeasurements` selects the verifier. Pass `nil` for
+the latest signed catalog or a `*nearai.GoldenCatalog` from
+`nearai.NewGoldenCatalog(document, bundle, files)` for offline verification.
+To reuse the cache, create a verifier once with `nearai.CreateDefaultGoldenMeasurementsVerifier()`.
+Its optional `nearai.GoldenMeasurementsOptions` accepts `URL`, `CertificateIdentity`
+and `CatalogTTL` for online checks, or `Catalog` for offline checks.
+Every request checks the reports against the catalog again.
+A custom `nearai.GoldenMeasurementsVerifier`
+replaces the built-in downloads and checks.
 
 Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.

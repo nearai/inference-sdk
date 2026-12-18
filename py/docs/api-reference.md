@@ -92,6 +92,7 @@ subclass `SystemOneDecision`.
 | `attestation_cache_time_to_live_ms` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |
 | `response_cache_time_to_live_ms` | How long a completed response can be verified. Defaults to one hour. Set to `0` to disable retention. |
 | `gateway_verification`, `model_verification` | Set attestation policies and quote, deployment, or GPU verifiers. |
+| `golden_measurements` | Pass `create_default_golden_measurements_verifier()` or a custom [Golden Measurements](#golden-measurements) verifier. Defaults to `None`. |
 | `deployment_policy` | Check the requested model and its measured deployment. Raise an exception to reject it. |
 
 Gateway TLS binding is enabled by default. For a proxy that terminates TLS or
@@ -127,12 +128,32 @@ Create `evidence = AttestationClient(api_key=api_key)` to manage evidence and si
 
 1. `await evidence.fetch_model_metadata(model)` reports attestation support. Await `evidence.fetch_gateway_attestation()` for the Gateway report and `evidence.fetch_model_attestations(model)` for model reports. Each result includes its `client_binding`. Model lookups accept `signing_algo` and `signing_address` filters.
 2. Pass each report and its matching `client_binding` to `await verify_gateway_attestation(...)` or `await verify_model_attestation(...)`. Verified evidence includes the signer, TCB status, and measured deployment.
-3. After inference, call `await evidence.fetch_completion_signature(completion_id, signing_algo=algo)`. For `provider_tee`, `find_model_attestations_for_signature` selects verified reports with the same signing algorithm and address. The deprecated `find_model_attestation_for_signature` returns the first match.
-4. Use `verify_model_response` or `verify_gateway_response` with the request bytes, response bytes, signature, and corresponding verified attestation. These functions are synchronous and raise on verification failure. For E2EE, supply the encrypted wire bytes.
+3. Optionally, call `await verify_golden_measurements(gateway, models)` before inference. Pass the verified Gateway and every verified model, or an empty sequence for Gateway-only verification. The function returns a `GoldenMeasurementsResult`. [Gateway example](../../examples/example-py/gateway/chat_completions_bare.py)
+4. After inference, call `await evidence.fetch_completion_signature(completion_id, signing_algo=algo)`. For `provider_tee`, `find_model_attestations_for_signature` selects verified reports with the same signing algorithm and address. The deprecated `find_model_attestation_for_signature` returns the first match.
+5. Use `verify_model_response` or `verify_gateway_response` with the request bytes, response bytes, signature, and corresponding verified attestation. These functions are synchronous and raise on verification failure. For E2EE, supply the encrypted wire bytes.
 
 Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#standalone-workflow) · [Verification types](../src/nearai_inference_sdk/types/verification.py)
+
+### Golden Measurements
+
+By default, `verify_golden_measurements` fetches the [signed production catalog](../../GOLDEN_MEASUREMENTS.md).
+For offline checks, pass `catalog=GoldenCatalog(document, bundle, compose_files=files)`
+with the original file bytes. Missing Compose files fail verification.
+
+To reuse the online cache, create `verifier = create_default_golden_measurements_verifier()`
+once and pass it to `await verify_golden_measurements(gateway, models, verifier=verifier)`.
+Use the same verifier in `InferenceClient(golden_measurements=verifier)`. The factory
+accepts `url`, `certificate_identity`, and `catalog_cache_time_to_live_ms` for online
+checks, or `catalog` alone to keep the catalog fixed across refreshes. The online
+catalog is cached for one hour by default. Set the lifetime to `0` to disable
+catalog caching. Verification runs on every call, even with cached inputs.
+
+A custom `GoldenMeasurementsVerifier` replaces the built-in checks. It receives
+`(gateway, models)` and returns a `GoldenMeasurementsResult` synchronously or
+asynchronously. Errors propagate without retry or fallback. Choose either
+`catalog` or `verifier` when calling `verify_golden_measurements`.
 
 ### Verify an attestation with caller-supplied collateral
 

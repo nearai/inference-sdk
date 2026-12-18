@@ -104,6 +104,7 @@ object or array). Use `assets` for images and `system_one_with_headers` for per-
 | `attestation_cache_ttl` | How long verified deployments can be reused. Defaults to one hour. Use `Duration::ZERO` to verify each request. |
 | `response_cache_ttl` | How long a completed response can be verified. Defaults to one hour. Use `Duration::ZERO` to disable retention. |
 | `gateway_verification`, `model_verification` | Set attestation policies and quote, deployment, or GPU verifiers. |
+| `golden_measurements` | Off by default. Use `Some(Arc::new(DefaultGoldenMeasurementsVerifier::default()))` for the production catalog or `Some(Arc::new(verifier))` for your own verifier. |
 | `deployment_policy` | Check the requested model and its measured deployment. Return an error to reject it. |
 
 Gateway TLS binding is enabled by default. For a proxy that terminates TLS or
@@ -143,15 +144,28 @@ for evidence and signature lookups.
 
 1. `fetch_model_metadata` reports attestation support. `fetch_gateway_attestation` returns `attestation` and `client_binding`. `fetch_model_attestations` returns `attestations` and `client_binding` and accepts optional algorithm and signing-address filters.
 2. Pass each report and its matching `client_binding` to `verify_gateway_attestation` or `verify_model_attestation`. Verified evidence includes the signer, TCB status, and measured deployment.
-3. After inference, use `fetch_completion_signature` to retrieve the receipt. For `ProviderTee`, `find_model_attestations_for_signature` selects verified reports with the same signing algorithm and address. The deprecated `find_model_attestation_for_signature` returns the first match.
-4. Use `verify_model_response` or `verify_gateway_response` with the request bytes, response bytes, signature, and corresponding verified attestation. Both return `Result<(), VerificationError>`. For E2EE, supply the encrypted wire bytes.
+3. Optionally call `verify_golden_measurements(&gateway, &models, None).await?` before inference. It checks the verified Gateway and every verified model against the latest production catalog and returns a `GoldenMeasurementsResult`. Pass `&[]` for Gateway-only checks. [Gateway example](../../examples/example-rs/src/gateway/chat_completions_bare.rs)
+4. After inference, use `fetch_completion_signature` to retrieve the receipt. For `ProviderTee`, `find_model_attestations_for_signature` selects verified reports with the same signing algorithm and address. The deprecated `find_model_attestation_for_signature` returns the first match.
+5. Use `verify_model_response` or `verify_gateway_response` with the request bytes, response bytes, signature, and corresponding verified attestation. Both return `Result<(), VerificationError>`. For E2EE, supply the encrypted wire bytes.
 
 Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#recommended-flow) · [Evidence and result types](../src/types.rs)
 
-For both verification functions, pass `None` for the default policy or
-`Some(policy.as_ref())` for a policy held in an `Arc`.
+For `verify_gateway_attestation` and `verify_model_attestation`, pass `None` for
+the default policy or `Some(policy.as_ref())` for a policy held in an `Arc`.
+
+The third argument to `verify_golden_measurements` accepts a `GoldenMeasurementsVerifier`.
+Use `Some(&catalog)` with a `GoldenCatalog` built by `GoldenCatalog::from_signed` to
+check offline, or pass `Some(Arc::new(catalog))` to the client for the same fixed
+catalog. Missing Compose files fail verification. For a reusable verifier,
+use `DefaultGoldenMeasurementsVerifier::from_catalog(catalog)`, `from_url(url, catalog_ttl)?`,
+or `from_url_with_identity(url, catalog_ttl, certificate_identity)?`. Pass `Some(&verifier)`
+to the function or `Some(Arc::new(verifier))` to the client. The `catalog_ttl` applies
+only to the signed catalog. The built-in verifier checks validity and revocation
+against the current time on every call, even with cached attestations and Compose
+files. The client also calls custom verifiers on every check. They manage their
+own downloads, cache and retries.
 
 ### Verify an attestation with caller-supplied collateral
 

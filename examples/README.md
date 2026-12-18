@@ -48,6 +48,10 @@ underscores in place of hyphens.
 | Direct Chat, standalone verification | `node direct/chat-completions-bare.ts` | `uv run python -m direct.chat_completions_bare` | `cargo run --bin direct-chat-completions-bare` | `go run ./direct/chat-completions-bare` |
 | Direct Chat, official OpenAI SDK | `node direct/chat-completions-with-openai-sdk.ts` | `uv run python -m direct.chat_completions_with_openai_sdk` | — | `go run ./direct/chat-completions-with-openai-sdk` |
 
+The Gateway Chat `-bare` examples check the verified Gateway and model reports
+against the [signed Golden Measurements catalog](../GOLDEN_MEASUREMENTS.md)
+before selecting an encryption key. A failed check stops the example before it sends a prompt.
+
 For System One, set `NEARAI_MODEL` to your System One model ID.
 
 ### System One images

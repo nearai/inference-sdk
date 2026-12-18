@@ -1,13 +1,14 @@
 use crate::{
-    inference::{input, Session},
-    ApiError, VerifiedAttestationEvidence,
+    inference::input, ApiError, VerifiedAttestationEvidence, VerifiedGatewayAttestation,
+    VerifiedModelAttestation,
 };
+use async_trait::async_trait;
 use futures_util::{
     future::{BoxFuture, Shared},
     FutureExt,
 };
 use std::time::{Duration, Instant};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell};
 
 use crate::{MeasuredDeployment, TdxBootMeasurements, VerificationError};
 use chrono::{DateTime, Utc};
@@ -22,7 +23,7 @@ use sigstore_verify::{
     VerificationPolicy, Verifier,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, LazyLock},
     time::SystemTime,
 };
@@ -150,6 +151,7 @@ pub struct GoldenCatalog {
     digest: Arc<str>,
     files: Arc<HashMap<String, Vec<u8>>>,
 }
+
 impl GoldenCatalog {
     /// Verify the release and index the supplied Compose files by their original SHA-256.
     pub fn from_signed(
@@ -238,7 +240,7 @@ impl GoldenCatalog {
         {
             return Err(error("keys"));
         }
-        let vm: Value =
+        let mut vm: Value =
             serde_json::from_str(config.unwrap_or_default()).map_err(|_| error("shape"))?;
         let (hash, expected) = match (boot, m.snp_launch_measurement.as_deref()) {
             (Some(tdx), None) => (
@@ -255,6 +257,18 @@ impl GoldenCatalog {
                     && digest.len() == 96
                     && digest.bytes().all(|b| b.is_ascii_hexdigit()) =>
             {
+                // dstack encodes the SNP launch inputs as a JSON string inside vm_config.
+                let mut inputs = vm["sev_snp_measurement"]
+                    .as_str()
+                    .and_then(|s| serde_json::from_str::<serde_json::Map<_, _>>(s).ok())
+                    .unwrap_or_default();
+                let fields = vm.as_object_mut().ok_or_else(|| error("shape"))?;
+                for key in ["vcpu_type", "guest_features"] {
+                    fields.remove(key);
+                    if let Some(value) = inputs.remove(key) {
+                        fields.insert(key.into(), value);
+                    }
+                }
                 // The reported hash selects a catalog entry. Only the signed launch digest proves a match.
                 (
                     vm["os_image_hash"].as_str(),
@@ -276,77 +290,112 @@ impl GoldenCatalog {
         let text = app["docker_compose_file"]
             .as_str()
             .ok_or_else(|| error("image"))?;
-        let mut compose: yaml_serde::Value =
-            yaml_serde::from_str(text).map_err(|_| error("image"))?;
-        compose.apply_merge().map_err(|_| error("image"))?;
-        static PINNED: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(
-                r"(?i)^(?:\$\{[a-z_][a-z0-9_]*:?-)?[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}\}?$",
-            )
-            .unwrap()
-        });
-        let mut check_image = |service: &yaml_serde::Value| {
-            if let Some(image) = service.get("image") {
-                let image = image
-                    .as_str()
-                    .filter(|s| PINNED.is_match(s))
-                    .ok_or_else(|| error("image"))?;
-                self.images(decision, image, false)?;
-            }
-            Ok(())
-        };
-        if let Some(services) = compose.get("services") {
-            for service in services
-                .as_mapping()
-                .ok_or_else(|| error("image"))?
-                .values()
-            {
-                check_image(service)?;
-            }
-        } else {
-            check_image(&compose)?;
-        }
-        self.images(decision, text, false)
+        visit_compose_images(text, false, |name, digest| {
+            self.check_image(decision, name, digest)
+        })
     }
-    fn images(
+
+    fn check_image(
         &self,
         decision: &mut Decision,
-        text: &str,
-        allow_empty: bool,
+        name: &str,
+        digest: &str,
     ) -> Result<(), VerificationError> {
-        let s = &self.snapshot;
-        let text = text.to_ascii_lowercase();
-        static IMAGE: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(
-                r"(?:\$\{[a-z_][a-z0-9_]*:?-)?([a-z0-9][a-z0-9._:/-]*)@(sha256:[0-9a-f]{64})\b",
-            )
-            .unwrap()
-        });
-        static HUB: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"^(?:index\.|registry-1\.)?docker\.io/(?:library/)?").unwrap()
-        });
-        let mut count = 0;
-        for caps in IMAGE.captures_iter(&text) {
-            let name = HUB.replace(&caps[1], "");
-            let name = name
-                .rsplit_once(':')
-                .filter(|(_, tag)| !tag.contains('/'))
-                .map_or(name.as_ref(), |(n, _)| n);
-            if !s
-                .images
-                .get(name)
-                .and_then(|entries| entries.get(&caps[2]))
-                .is_some_and(|w| decision.active(w, "image"))
+        let window = self
+            .snapshot
+            .images
+            .get(name)
+            .and_then(|entries| entries.get(digest));
+        if window.is_some_and(|w| decision.active(w, "image")) {
+            Ok(())
+        } else {
+            Err(error("image"))
+        }
+    }
+}
+
+type ImageRefs = HashSet<(String, String)>;
+static COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(^|[ \t\r\n])#[^\r\n]*").unwrap());
+
+fn visit_compose_images(
+    text: &str,
+    managed: bool,
+    mut visit: impl FnMut(&str, &str) -> Result<(), VerificationError>,
+) -> Result<(), VerificationError> {
+    let mut compose: yaml_serde::Value = yaml_serde::from_str(text).map_err(|_| error("image"))?;
+    compose.apply_merge().map_err(|_| error("image"))?;
+    static PINNED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)^(?:\$\{[a-z_][a-z0-9_]*:?-)?[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}\}?$",
+        )
+        .unwrap()
+    });
+    let mut check_image = |service: &yaml_serde::Value| {
+        if let Some(image) = service.get("image") {
+            let image = image.as_str().ok_or_else(|| error("image"))?;
+            if managed && service.get("build").is_some_and(|v| !v.is_null()) && !image.contains('@')
             {
+                return Ok(());
+            }
+            if !PINNED.is_match(image) {
                 return Err(error("image"));
             }
-            count += 1;
-        }
-        if (!allow_empty && count == 0) || count != text.matches("@sha256:").count() {
-            return Err(error("image"));
+            visit_images(image, false, &mut visit)?;
         }
         Ok(())
+    };
+    if let Some(services) = compose.get("services") {
+        for service in services
+            .as_mapping()
+            .ok_or_else(|| error("image"))?
+            .values()
+        {
+            check_image(service)?;
+        }
+    } else {
+        check_image(&compose)?;
     }
+    if managed {
+        visit_images(&COMMENT.replace_all(text, " "), true, visit)
+    } else {
+        visit_images(text, false, visit)
+    }
+}
+
+fn visit_images(
+    text: &str,
+    managed: bool,
+    mut visit: impl FnMut(&str, &str) -> Result<(), VerificationError>,
+) -> Result<(), VerificationError> {
+    let text = text.to_ascii_lowercase();
+    static IMAGE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:\$\{[a-z_][a-z0-9_]*:?-)?([a-z0-9][a-z0-9._:/-]*)@(sha256:[0-9a-f]{64})\b")
+            .unwrap()
+    });
+    static HUB: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:index\.|registry-1\.)?docker\.io/(?:library/)?").unwrap()
+    });
+    let mut count = 0;
+    for caps in IMAGE.captures_iter(&text) {
+        let name = HUB.replace(&caps[1], "");
+        let name = name
+            .rsplit_once(':')
+            .filter(|(_, tag)| !tag.contains('/'))
+            .map_or(name.as_ref(), |(n, _)| n);
+        visit(name, &caps[2])?;
+        count += 1;
+    }
+    let markers = if managed {
+        static DIGEST: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"@sha256:[0-9a-f]{64}").unwrap());
+        DIGEST.find_iter(&text).count()
+    } else {
+        text.matches("@sha256:").count()
+    };
+    if (!managed && count == 0) || count != markers {
+        return Err(error("image"));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]
@@ -390,46 +439,13 @@ impl ComposeFile {
 }
 
 #[derive(Clone, Debug)]
-enum CatalogSource<U> {
+enum CatalogSource {
     Online {
-        url: U,
-        ttl: Duration,
+        url: Url,
+        catalog_ttl: Duration,
         certificate_identity: String,
     },
     Fixed(GoldenCatalog),
-}
-
-/// Use the latest production release, a custom catalog URL, or a fixed snapshot.
-#[derive(Clone, Debug)]
-pub struct GoldenMeasurementsOptions(CatalogSource<String>);
-
-impl GoldenMeasurementsOptions {
-    pub fn from_url(url: impl Into<String>, ttl: Duration) -> Self {
-        Self::from_url_with_identity(url, ttl, SIGNER)
-    }
-
-    /// Pin an alternate workflow identity for every download from this URL.
-    pub fn from_url_with_identity(
-        url: impl Into<String>,
-        ttl: Duration,
-        certificate_identity: impl Into<String>,
-    ) -> Self {
-        Self(CatalogSource::Online {
-            url: url.into(),
-            ttl,
-            certificate_identity: certificate_identity.into(),
-        })
-    }
-
-    pub fn from_catalog(catalog: GoldenCatalog) -> Self {
-        Self(CatalogSource::Fixed(catalog))
-    }
-}
-
-impl Default for GoldenMeasurementsOptions {
-    fn default() -> Self {
-        Self::from_url(RELEASE, Duration::from_secs(3600))
-    }
 }
 
 /// Checks for one deployment.
@@ -449,6 +465,63 @@ pub struct GoldenMeasurementsResult {
     pub published_at: DateTime<Utc>,
     pub gateway: GoldenMeasurementsReport,
     pub models: Vec<GoldenMeasurementsReport>,
+}
+
+/// Check authenticated Gateway and model attestations against a deployment policy.
+#[async_trait]
+pub trait GoldenMeasurementsVerifier: std::any::Any + Send + Sync {
+    async fn verify(
+        &self,
+        gateway: &VerifiedGatewayAttestation,
+        models: &[VerifiedModelAttestation],
+    ) -> Result<GoldenMeasurementsResult, VerificationError>;
+}
+
+impl dyn GoldenMeasurementsVerifier {
+    pub(crate) fn into_client_verifier(self: Arc<Self>) -> Arc<Self> {
+        match (self.as_ref() as &dyn std::any::Any).downcast_ref::<GoldenCatalog>() {
+            Some(catalog) => Arc::new(DefaultGoldenMeasurementsVerifier::from_catalog(
+                catalog.clone(),
+            )),
+            None => self,
+        }
+    }
+
+    // Only the built-in verifier can coordinate catalog and attestation refreshes.
+    pub(crate) fn built_in(&self) -> Option<&DefaultGoldenMeasurementsVerifier> {
+        (self as &dyn std::any::Any).downcast_ref()
+    }
+}
+
+/// Check a verified Gateway and every verified model. Pass an empty slice for Gateway only.
+/// `None` fetches the latest production catalog. Pass a [`GoldenCatalog`] for offline checks
+/// or a custom [`GoldenMeasurementsVerifier`] to replace the built-in check.
+pub async fn verify_golden_measurements(
+    gateway: &VerifiedGatewayAttestation,
+    models: &[VerifiedModelAttestation],
+    verifier: Option<&dyn GoldenMeasurementsVerifier>,
+) -> Result<GoldenMeasurementsResult, VerificationError> {
+    match verifier {
+        Some(verifier) => verifier.verify(gateway, models).await,
+        None => {
+            DefaultGoldenMeasurementsVerifier::default()
+                .verify(gateway, models)
+                .await
+        }
+    }
+}
+
+#[async_trait]
+impl GoldenMeasurementsVerifier for GoldenCatalog {
+    async fn verify(
+        &self,
+        gateway: &VerifiedGatewayAttestation,
+        models: &[VerifiedModelAttestation],
+    ) -> Result<GoldenMeasurementsResult, VerificationError> {
+        DefaultGoldenMeasurementsVerifier::from_catalog(self.clone())
+            .verify_attestations(gateway, models, self)
+            .await
+    }
 }
 
 const RELEASE: &str = "https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json";
@@ -513,10 +586,11 @@ struct CacheState {
     cached: Option<(Instant, GoldenCatalog)>,
     pending: Option<Flight>,
 }
-pub(crate) struct GoldenCache {
-    source: CatalogSource<Url>,
+/// Reusable verifier with a per-instance cache for the signed catalog and Compose files.
+pub struct DefaultGoldenMeasurementsVerifier {
+    source: CatalogSource,
     state: Mutex<CacheState>,
-    files: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<String>>>>,
+    files: Mutex<HashMap<String, Arc<OnceCell<ImageRefs>>>>,
 }
 fn catalog_url(endpoint: &str) -> Result<Url, ApiError> {
     let invalid_url = || {
@@ -540,42 +614,86 @@ fn catalog_url(endpoint: &str) -> Result<Url, ApiError> {
     Ok(url)
 }
 
-impl GoldenCache {
-    pub(crate) fn new(options: GoldenMeasurementsOptions) -> Result<Self, ApiError> {
-        let source = match options.0 {
-            CatalogSource::Online {
-                url,
-                ttl,
-                certificate_identity,
-            } => CatalogSource::Online {
-                url: catalog_url(&url)?,
-                ttl,
-                certificate_identity,
-            },
-            CatalogSource::Fixed(catalog) => CatalogSource::Fixed(catalog),
-        };
-        Ok(Self {
+impl Default for DefaultGoldenMeasurementsVerifier {
+    fn default() -> Self {
+        Self::from_url(RELEASE, Duration::from_secs(3600)).expect("valid production catalog URL")
+    }
+}
+
+#[async_trait]
+impl GoldenMeasurementsVerifier for DefaultGoldenMeasurementsVerifier {
+    async fn verify(
+        &self,
+        gateway: &VerifiedGatewayAttestation,
+        models: &[VerifiedModelAttestation],
+    ) -> Result<GoldenMeasurementsResult, VerificationError> {
+        let (catalog, cached) = self.get(false).await?;
+        match self.verify_attestations(gateway, models, &catalog).await {
+            Err(e) if cached && should_refresh(&e) => {
+                let (fresh, _) = self.get(true).await?;
+                self.verify_attestations(gateway, models, &fresh).await
+            }
+            result => result,
+        }
+    }
+}
+
+pub(crate) fn should_refresh(error: &VerificationError) -> bool {
+    matches!(error, VerificationError::GoldenMeasurements { reason }
+        if !matches!(*reason, "unavailable" | "missing_compose_file" | "compose_digest"))
+}
+
+impl DefaultGoldenMeasurementsVerifier {
+    /// Download the signed catalog from this URL and cache the verified snapshot for `catalog_ttl`.
+    pub fn from_url(url: impl AsRef<str>, catalog_ttl: Duration) -> Result<Self, ApiError> {
+        Self::from_url_with_identity(url, catalog_ttl, SIGNER)
+    }
+
+    /// Require this exact workflow identity on every catalog download.
+    pub fn from_url_with_identity(
+        url: impl AsRef<str>,
+        catalog_ttl: Duration,
+        certificate_identity: impl Into<String>,
+    ) -> Result<Self, ApiError> {
+        Ok(Self::from_source(CatalogSource::Online {
+            url: catalog_url(url.as_ref())?,
+            catalog_ttl,
+            certificate_identity: certificate_identity.into(),
+        }))
+    }
+
+    /// Verify against a fixed snapshot and its supplied Compose files without downloading anything.
+    pub fn from_catalog(catalog: GoldenCatalog) -> Self {
+        Self::from_source(CatalogSource::Fixed(catalog))
+    }
+
+    fn from_source(source: CatalogSource) -> Self {
+        Self {
             source,
             state: Mutex::default(),
             files: Mutex::default(),
-        })
+        }
     }
     pub(crate) async fn get(
         &self,
         force: bool,
     ) -> Result<(GoldenCatalog, bool), VerificationError> {
-        let (url, ttl, certificate_identity) = match &self.source {
+        let (url, catalog_ttl, certificate_identity) = match &self.source {
             CatalogSource::Fixed(catalog) => return Ok((catalog.clone(), false)),
             CatalogSource::Online {
                 url,
-                ttl,
+                catalog_ttl,
                 certificate_identity,
-            } => (url, *ttl, certificate_identity),
+            } => (url, *catalog_ttl, certificate_identity),
         };
         let pending = {
             let mut state = self.state.lock().await;
             if !force {
-                if let Some((_, g)) = state.cached.as_ref().filter(|(t, _)| t.elapsed() < ttl) {
+                if let Some((_, g)) = state
+                    .cached
+                    .as_ref()
+                    .filter(|(t, _)| t.elapsed() < catalog_ttl)
+                {
                     return Ok((g.clone(), true));
                 }
             }
@@ -592,7 +710,7 @@ impl GoldenCache {
         let mut state = self.state.lock().await;
         if state.pending.as_ref().is_some_and(|p| p.ptr_eq(&pending)) {
             state.pending = None;
-            if !ttl.is_zero() {
+            if !catalog_ttl.is_zero() {
                 if let Ok(g) = &result {
                     state.cached = Some((Instant::now(), g.clone()));
                 }
@@ -600,7 +718,32 @@ impl GoldenCache {
         }
         result.map(|g| (g, false))
     }
-    async fn compose(&self, digest: &str, file: &ComposeFile) -> Result<String, VerificationError> {
+    async fn check_compose(
+        &self,
+        catalog: &GoldenCatalog,
+        decision: &mut Decision,
+        digest: &str,
+        file: &ComposeFile,
+    ) -> Result<(), VerificationError> {
+        let slot = self
+            .files
+            .lock()
+            .await
+            .entry(digest.into())
+            .or_default()
+            .clone();
+        let refs = slot.get_or_try_init(|| self.compose(digest, file)).await?;
+        for (name, digest) in refs {
+            catalog.check_image(decision, name, digest)?;
+        }
+        Ok(())
+    }
+
+    async fn compose(
+        &self,
+        digest: &str,
+        file: &ComposeFile,
+    ) -> Result<ImageRefs, VerificationError> {
         let downloaded;
         let bytes: &[u8] = if let CatalogSource::Fixed(catalog) = &self.source {
             catalog
@@ -614,10 +757,13 @@ impl GoldenCache {
             }
             &downloaded
         };
-        static COMMENT: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"(^|[ \t\r\n])#[^\r\n]*").unwrap());
         let text = std::str::from_utf8(bytes).map_err(|_| error("invalid_evidence"))?;
-        Ok(COMMENT.replace_all(text, " ").into_owned())
+        let mut refs = ImageRefs::new();
+        visit_compose_images(text, true, |name, digest| {
+            refs.insert((name.to_owned(), digest.to_owned()));
+            Ok(())
+        })?;
+        Ok(refs)
     }
     async fn report(
         &self,
@@ -683,9 +829,11 @@ impl GoldenCache {
         for a in &manager.actions {
             let when: DateTime<Utc> = a.timestamp.parse().map_err(|_| error("invalid_evidence"))?;
             match a.action.as_str() {
-                "compose_manager_started" => {
-                    g.images(decision, a.image.as_deref().unwrap_or_default(), false)?
-                }
+                "compose_manager_started" => visit_images(
+                    a.image.as_deref().unwrap_or_default(),
+                    false,
+                    |name, digest| g.check_image(decision, name, digest),
+                )?,
                 "compose_up" | "compose_down" => {
                     let path = a.file.as_deref().ok_or_else(|| error("invalid_evidence"))?;
                     let existing = current.entry(path).or_insert((when, a));
@@ -710,15 +858,7 @@ impl GoldenCache {
                 .get(hash)
                 .filter(|f| f.path == path && decision.active(&f.window, "compose_file"))
                 .ok_or_else(|| error("compose_file"))?;
-            let slot = self
-                .files
-                .lock()
-                .await
-                .entry(hash.into())
-                .or_default()
-                .clone();
-            let text = slot.get_or_try_init(|| self.compose(hash, file)).await?;
-            g.images(decision, text, true)?;
+            self.check_compose(g, decision, hash, file).await?;
             result.compose_files.push(hash.into());
         }
         if result.compose_files.is_empty() {
@@ -728,28 +868,25 @@ impl GoldenCache {
         result.compose_manager = Some("verified");
         Ok(result)
     }
-    pub(crate) async fn verify(
+    pub(crate) async fn verify_attestations(
         &self,
-        session: &Session,
+        gateway: &VerifiedGatewayAttestation,
+        models: &[VerifiedModelAttestation],
         g: &GoldenCatalog,
     ) -> Result<GoldenMeasurementsResult, VerificationError> {
-        let v = session
-            .gateway
-            .as_ref()
-            .ok_or_else(|| error("invalid_evidence"))?;
         let mut decision = Decision::new();
         let gateway = self
             .report(
                 &mut decision,
                 g,
-                &v.evidence,
-                v.report.evidence.vm_config.as_deref(),
+                &gateway.evidence,
+                gateway.report.evidence.vm_config.as_deref(),
                 "cloud_api",
             )
             .await?;
-        let mut models = vec![];
-        for m in &session.models {
-            models.push(
+        let mut reports = Vec::with_capacity(models.len());
+        for m in models {
+            reports.push(
                 self.report(
                     &mut decision,
                     g,
@@ -766,7 +903,7 @@ impl GoldenCache {
             digest: g.digest().to_owned(),
             published_at: g.snapshot.published_at,
             gateway,
-            models,
+            models: reports,
         })
     }
 }
@@ -777,7 +914,6 @@ mod tests {
 
     #[test]
     fn rejects_invalid_catalog_urls_at_construction() {
-        use crate::{InferenceClient, InferenceClientOptions, InferenceError};
         for url in [
             "",
             "relative.json",
@@ -786,22 +922,19 @@ mod tests {
             "https://user:password@localhost/catalog",
         ] {
             assert!(matches!(
-                InferenceClient::with_options(InferenceClientOptions {
-                    golden_measurements: Some(GoldenMeasurementsOptions::from_url(url, Duration::ZERO)),
-                    ..Default::default()
-                }),
-                Err(InferenceError::Api(ApiError::InvalidInput { field, .. }))
+                DefaultGoldenMeasurementsVerifier::from_url(url, Duration::ZERO),
+                Err(ApiError::InvalidInput { field, .. })
                     if field == "golden_measurements.url"
             ));
         }
     }
 
     #[tokio::test]
-    async fn zero_ttl_fetches_the_custom_catalog_on_each_check() {
-        let cache = GoldenCache::new(GoldenMeasurementsOptions::from_url(
+    async fn zero_catalog_ttl_fetches_the_custom_catalog_on_each_check() {
+        let cache = DefaultGoldenMeasurementsVerifier::from_url(
             "https://example.org/catalog.json",
             Duration::ZERO,
-        ))
+        )
         .unwrap();
         for _ in 0..2 {
             let download = cache.queue_catalog(GoldenCatalog::fixture()).await;
@@ -821,11 +954,8 @@ mod tests {
             .await;
         let query = "v=42&part=a%2Fb&part=c+d";
         let url = format!("{}/a%20b/catalog?{query}#ignored", server.uri());
-        let cache = GoldenCache::new(GoldenMeasurementsOptions::from_url(
-            url,
-            Duration::from_secs(60),
-        ))
-        .unwrap();
+        let cache =
+            DefaultGoldenMeasurementsVerifier::from_url(url, Duration::from_secs(60)).unwrap();
         let _queued = cache.queue_catalog(GoldenCatalog::fixture()).await;
         assert!(!cache.get(false).await.unwrap().1);
         assert!(cache.get(false).await.unwrap().1);
@@ -856,11 +986,11 @@ mod tests {
             parse(SIGNER),
             Err(VerificationError::GoldenMeasurements { reason: "snapshot" })
         ));
-        let cache = GoldenCache::new(GoldenMeasurementsOptions::from_url_with_identity(
+        let cache = DefaultGoldenMeasurementsVerifier::from_url_with_identity(
             RELEASE,
             Duration::ZERO,
             other,
-        ))
+        )
         .unwrap();
         assert!(
             matches!(cache.source, CatalogSource::Online { certificate_identity, .. } if certificate_identity == other)
@@ -916,34 +1046,61 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn catalog_compose_comments_and_image_names() {
+    #[test]
+    fn catalog_compose_comments_and_image_names() {
         let cases: Vec<Value> =
             serde_json::from_str(include_str!("../../test-fixtures/golden-compose.json")).unwrap();
         let catalog = GoldenCatalog::fixture();
         let reference = format!("library/demo@sha256:{}", "ab".repeat(32));
-        catalog
-            .images(
-                &mut Decision::new(),
-                &format!("docker.io/{reference}"),
-                false,
-            )
-            .unwrap();
+        let check = |text: &str| {
+            visit_images(text, false, |name, digest| {
+                catalog.check_image(&mut Decision::new(), name, digest)
+            })
+        };
+        check(&format!("docker.io/{reference}")).unwrap();
         assert!(matches!(
-            catalog.images(&mut Decision::new(), &reference, false),
+            check(&reference),
             Err(VerificationError::GoldenMeasurements { reason: "image" })
         ));
-        let file = local_compose_entry();
         for case in cases {
-            let raw = format!("{}# {reference}", case["prefix"].as_str().unwrap()).into_bytes();
-            let hash = hex::encode(Sha256::digest(&raw));
-            let cache = GoldenCache::new(GoldenMeasurementsOptions::from_catalog(
-                GoldenCatalog::fixture_with_files(vec![raw]),
-            ))
-            .unwrap();
-            let text = cache.compose(&hash, &file).await.unwrap();
-            assert_eq!(!text.contains(&reference), case["comment"], "{case}");
+            let text = format!("{}# {reference}", case["prefix"].as_str().unwrap());
+            assert_eq!(
+                !COMMENT.replace_all(&text, " ").contains(&reference),
+                case["comment"],
+                "{case}"
+            );
         }
+    }
+
+    #[tokio::test]
+    async fn cached_compose_images_follow_current_catalog_and_revocations() {
+        let raw = format!("image: demo@sha256:{}", "cd".repeat(32)).into_bytes();
+        let hash = hex::encode(Sha256::digest(&raw));
+        let file = local_compose_entry();
+        let cache = DefaultGoldenMeasurementsVerifier::from_catalog(
+            GoldenCatalog::fixture_with_files(vec![raw]),
+        );
+        let catalog = GoldenCatalog::fixture();
+        let until = "2025-02-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let mut decision = Decision {
+            now: until - Duration::from_secs(1),
+            revoked: None,
+        };
+        cache
+            .check_compose(&catalog, &mut decision, &hash, &file)
+            .await
+            .unwrap();
+        let mut changed = GoldenCatalog::fixture();
+        Arc::get_mut(&mut changed.snapshot).unwrap().images.clear();
+        assert!(cache
+            .check_compose(&changed, &mut decision, &hash, &file)
+            .await
+            .is_err());
+        decision.now = until;
+        assert!(cache
+            .check_compose(&catalog, &mut decision, &hash, &file)
+            .await
+            .is_err());
     }
 
     #[tokio::test]
@@ -958,10 +1115,10 @@ mod tests {
         ]);
         let file = local_compose_entry();
         for catalog in [catalog.clone(), catalog] {
-            let cache = GoldenCache::new(GoldenMeasurementsOptions::from_catalog(catalog)).unwrap();
+            let cache = DefaultGoldenMeasurementsVerifier::from_catalog(catalog);
             for bytes in [first.as_slice(), second.as_slice()] {
                 let hash = hex::encode(Sha256::digest(bytes));
-                assert_eq!(cache.compose(&hash, &file).await.unwrap().as_bytes(), bytes);
+                assert!(cache.compose(&hash, &file).await.unwrap().is_empty());
             }
             let missing = hex::encode(Sha256::digest(b"services: {}"));
             assert!(matches!(
@@ -985,7 +1142,8 @@ mod tests {
             compose_manager: None,
             app_compose: serde_json::json!({"docker_compose_file": format!("image: demo@sha256:{}", "ab".repeat(32))}).to_string(),
         };
-        let mut vm = serde_json::json!({"os_image_hash":"55".repeat(32), "cpu_count":4,"memory_size":8589934592u64,"qemu_version":"9","num_gpus":1,"vcpu_type":"EPYC-v4","guest_features":1});
+        let mut vm: Value =
+            serde_json::from_str(include_str!("../../test-fixtures/golden-snp-vm.json")).unwrap();
         let mut decision = Decision::new();
         let mut check = |d: &MeasuredDeployment, vm: &Value, boot: Option<&TdxBootMeasurements>| {
             catalog
@@ -1012,12 +1170,25 @@ mod tests {
         vm["os_image_hash"] = "66".repeat(32).into();
         assert_eq!(check(&deployment, &vm, None), Err("os_image"));
         vm["os_image_hash"] = "55".repeat(32).into();
-        vm["guest_features"] = true.into();
-        assert_eq!(check(&deployment, &vm, None), Err("shape"));
-        vm["guest_features"] = 1.into();
-        vm.as_object_mut().unwrap().remove("vcpu_type");
-        assert_eq!(check(&deployment, &vm, None), Err("shape"));
-        vm["vcpu_type"] = "EPYC-v4".into();
+        let mut invalid = vm.clone();
+        invalid["vcpu_type"] = "EPYC-v4".into();
+        invalid["guest_features"] = 1.into();
+        invalid
+            .as_object_mut()
+            .unwrap()
+            .remove("sev_snp_measurement");
+        assert_eq!(check(&deployment, &invalid, None), Err("shape"));
+        for input in [
+            "{",
+            r#"{"guest_features":1}"#,
+            r#"{"vcpu_type":"EPYC-v4"}"#,
+            r#"{"vcpu_type":"EPYC-v4","guest_features":true}"#,
+            r#"{"vcpu_type":"EPYC-v4","guest_features":2}"#,
+            r#"{"vcpu_type":"EPYC-v3","guest_features":1}"#,
+        ] {
+            invalid["sev_snp_measurement"] = input.into();
+            assert_eq!(check(&deployment, &invalid, None), Err("shape"), "{input}");
+        }
         decision.now = "2025-01-14T23:59:59Z".parse().unwrap();
         assert!(matches!(
             catalog.check(
@@ -1115,9 +1286,20 @@ mod tests {
             let bytes = include_bytes!("../../test-fixtures/golden-boot.json");
             Self::new(serde_json::from_slice(bytes).unwrap(), bytes, files)
         }
+
+        pub(crate) fn fixture_with_compose(path: &str, hash: &str, files: Vec<Vec<u8>>) -> Self {
+            let mut catalog = Self::fixture_with_files(files);
+            let mut entry = local_compose_entry();
+            entry.path = path.into();
+            Arc::get_mut(&mut catalog.snapshot)
+                .unwrap()
+                .compose_files
+                .insert(hash.into(), entry);
+            catalog
+        }
     }
 
-    impl GoldenCache {
+    impl DefaultGoldenMeasurementsVerifier {
         pub(crate) async fn queue_catalog(&self, catalog: GoldenCatalog) -> Flight {
             let download = std::future::ready(Ok(catalog)).boxed().shared();
             self.state.lock().await.pending = Some(download.clone());

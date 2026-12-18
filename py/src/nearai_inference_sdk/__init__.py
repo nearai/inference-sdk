@@ -27,7 +27,12 @@ from .core.direct_inference_client import (
     verify_direct_model_response,
 )
 from .core.e2ee_request import prepare_e2ee_chat_request, prepare_e2ee_v4_request
-from .core.golden import GoldenCatalog, GoldenMeasurementsOptions
+from .core.golden import (
+    GoldenCatalog,
+    GoldenMeasurementsVerifier,
+    create_default_golden_measurements_verifier,
+    verify_golden_measurements,
+)
 from .core.inference_client import InferenceClient
 from .core.model_hardware import (
     AmdSnpCollateralParams,
@@ -201,9 +206,9 @@ __all__ = [
     'GatewayTlsBinding',
     'GatewayVerificationOptions',
     'GoldenCatalog',
-    'GoldenMeasurementsOptions',
     'GoldenMeasurementsReport',
     'GoldenMeasurementsResult',
+    'GoldenMeasurementsVerifier',
     'GpuCollateral',
     'GpuEvidenceVerifier',
     'InferenceClient',
@@ -258,6 +263,7 @@ __all__ = [
     'VerifiedModelAttestation',
     'VerifiedModelCompletionResult',
     'ant',
+    'create_default_golden_measurements_verifier',
     'create_gpu_evidence_verifier',
     'create_ohttp_client',
     'create_pinned_tls_client',
@@ -279,6 +285,7 @@ __all__ = [
     'verify_direct_model_response',
     'verify_gateway_attestation',
     'verify_gateway_response',
+    'verify_golden_measurements',
     'verify_model_attestation',
     'verify_model_response',
     'verify_ohttp_key_config',

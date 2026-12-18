@@ -3,20 +3,24 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { SigstoreVerifier } from '@freedomofpress/sigstore-browser';
+import composeCases from '../../test-fixtures/golden-compose.json';
+import composeRepos from '../../test-fixtures/golden-compose-repos.json';
+import snpVm from '../../test-fixtures/golden-snp-vm.json';
 import {
+  createDefaultGoldenMeasurementsVerifier,
   GoldenCatalog,
-  type GoldenMeasurementsOptions,
   type GoldenMeasurementsReport,
   type GoldenMeasurementsResult,
   InferenceClient,
+  verifyGoldenMeasurements,
 } from '../src';
 import {
+  checkGoldenBoot,
   composeFileUrl,
-  GoldenCache,
+  DefaultGoldenMeasurementsVerifier,
   indexComposeFile,
+  stripComposeComments,
 } from '../src/core/golden';
-import composeRepos from '../../test-fixtures/golden-compose-repos.json';
-import composeCases from '../../test-fixtures/golden-compose.json';
 import {
   createTestGateway,
   inferenceClientOptions,
@@ -54,16 +58,18 @@ test('browser clients verify supplied catalog bytes without requesting a GitHub 
     .spyOn(globalThis, 'fetch')
     .mockRejectedValue(new Error('unexpected HTTP'));
   try {
-    await expect(new GoldenCache(true, 0).get(false)).rejects.toMatchObject({
+    await expect(
+      new DefaultGoldenMeasurementsVerifier().getCatalog(false),
+    ).rejects.toMatchObject({
       failure: { details: { reason: 'browser_requires_fixed_catalog' } },
     });
     const verify = jest
       .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
       .mockResolvedValue(true);
-    const { catalog } = await new GoldenCache(
-      { document: snapshot, bundle: '{}' },
-      0,
-    ).get(false);
+    const fixed = await GoldenCatalog.fromSigned(snapshot, '{}');
+    const { catalog } = await new DefaultGoldenMeasurementsVerifier({
+      catalog: fixed,
+    }).getCatalog(false);
     expect(catalog.digest).toBe(
       createHash('sha256').update(snapshot).digest('hex'),
     );
@@ -98,16 +104,16 @@ test('matches a signed boot policy and rejects revoked images or altered registe
   });
   const bare = deployment('ab');
   bare.appCompose = bare.appCompose.replace('docker.io/', '');
-  expect(() => g.check('inference', bootMeasurements, bare, vm)).toThrow(
-    /image/,
-  );
-  g.check('inference', bootMeasurements, deployment('ab'), vm);
+  expect(() =>
+    g[checkGoldenBoot]('inference', bootMeasurements, bare, vm),
+  ).toThrow(/image/);
+  g[checkGoldenBoot]('inference', bootMeasurements, deployment('ab'), vm);
   const mixed = readFileSync(
     resolve(__dirname, '../../test-fixtures/golden-mixed-images.yaml'),
     'utf8',
   );
   expect(() =>
-    g.check(
+    g[checkGoldenBoot](
       'inference',
       bootMeasurements,
       {
@@ -117,14 +123,14 @@ test('matches a signed boot policy and rejects revoked images or altered registe
       vm,
     ),
   ).toThrow(/image/);
-  expect(() => g.check('inference', undefined, deployment('ab'), vm)).toThrow(
-    /shape/,
-  );
   expect(() =>
-    g.check('inference', bootMeasurements, deployment('cd'), vm),
+    g[checkGoldenBoot]('inference', undefined, deployment('ab'), vm),
+  ).toThrow(/shape/);
+  expect(() =>
+    g[checkGoldenBoot]('inference', bootMeasurements, deployment('cd'), vm),
   ).toThrow(/image/);
   expect(() =>
-    g.check(
+    g[checkGoldenBoot](
       'inference',
       { ...bootMeasurements, rtMr1: Buffer.alloc(48) },
       deployment('ab'),
@@ -132,7 +138,7 @@ test('matches a signed boot policy and rejects revoked images or altered registe
     ),
   ).toThrow(/shape/);
   expect(() =>
-    g.check('cloud_api', bootMeasurements, deployment('ab'), vm),
+    g[checkGoldenBoot]('cloud_api', bootMeasurements, deployment('ab'), vm),
   ).toThrow(/keys/);
 });
 
@@ -145,12 +151,6 @@ test('SNP matches one active launch digest and VM shape without TDX registers', 
     appId: runtimeMeasurements.appId,
     snpLaunchMeasurement: '01'.repeat(48),
   };
-  const config = {
-    ...JSON.parse(vm),
-    os_image_hash: runtimeMeasurements.osImageHash,
-    vcpu_type: 'EPYC-v4',
-    guest_features: 1,
-  };
   const deployment = {
     runtimeMeasurements: snp,
     appCompose: JSON.stringify({
@@ -158,11 +158,11 @@ test('SNP matches one active launch digest and VM shape without TDX registers', 
     }),
   };
   const verify = (measurements = snp, overrides = {}) =>
-    catalog.check(
+    catalog[checkGoldenBoot](
       'inference',
       undefined,
       { ...deployment, runtimeMeasurements: measurements },
-      JSON.stringify({ ...config, ...overrides }),
+      JSON.stringify({ ...snpVm, ...overrides }),
     );
   verify();
   const gateway = createTestGateway({ attestationSupported: true });
@@ -171,33 +171,59 @@ test('SNP matches one active launch digest and VM shape without TDX registers', 
     inferenceClientOptions(gateway),
   ).verify(model);
   const { bootMeasurements: _tdx, ...modelReport } = result.models[0];
-  const summary = await catalog.match(
-    {
-      ...result,
-      gateway: {
-        ...result.gateway,
-        bootMeasurements,
-        report: { ...result.gateway.report, vmConfig: vm },
-        deployment: {
-          ...deployment,
-          runtimeMeasurements: {
-            ...runtimeMeasurements,
-            appId: '22'.repeat(20),
-            osImageHash: '66'.repeat(32),
-          },
+  const evidence = {
+    gateway: {
+      ...result.gateway,
+      bootMeasurements,
+      report: { ...result.gateway.report, vmConfig: vm },
+      deployment: {
+        ...deployment,
+        runtimeMeasurements: {
+          ...runtimeMeasurements,
+          appId: '22'.repeat(20),
+          osImageHash: '66'.repeat(32),
         },
       },
-      models: [
-        {
-          ...modelReport,
-          report: { ...modelReport.report, vmConfig: JSON.stringify(config) },
-          deployment,
-        },
-      ],
     },
-    new Map(),
-    false,
-  );
+    models: [
+      {
+        ...modelReport,
+        report: { ...modelReport.report, vmConfig: JSON.stringify(snpVm) },
+        deployment,
+      },
+    ],
+  };
+  const summary = await verifyGoldenMeasurements({ ...evidence, catalog });
+  const fixed = createDefaultGoldenMeasurementsVerifier({ catalog });
+  expect(
+    await verifyGoldenMeasurements({ ...evidence, verifier: fixed }),
+  ).toEqual(summary);
+  await expect(
+    verifyGoldenMeasurements({ ...evidence, catalog, verifier: fixed }),
+  ).rejects.toThrow(TypeError);
+  const gatewayOnly = await verifyGoldenMeasurements({
+    ...evidence,
+    models: [],
+    catalog,
+  });
+  expect(gatewayOnly.gateway).toEqual(summary.gateway);
+  expect(gatewayOnly.models).toEqual([]);
+  const invalid = {
+    ...evidence.models[0],
+    deployment: {
+      ...deployment,
+      runtimeMeasurements: { ...snp, appId: '00'.repeat(20) },
+    },
+  };
+  await expect(
+    verifyGoldenMeasurements({
+      ...evidence,
+      models: [...evidence.models, invalid],
+      catalog,
+    }),
+  ).rejects.toMatchObject({
+    failure: { details: { reason: 'keys' } },
+  });
   expect(summary.gateway.mrKms).toBe('verified');
   expect(summary.models[0].mrKms).toBe('unavailable');
   expect(() => verify({ ...snp, appId: '00'.repeat(20) })).toThrow(/keys/);
@@ -207,14 +233,29 @@ test('SNP matches one active launch digest and VM shape without TDX registers', 
   expect(() => verify(snp, { os_image_hash: '66'.repeat(32) })).toThrow(
     /os_image/,
   );
-  expect(() => verify(snp, { guest_features: true })).toThrow(/shape/);
-  expect(() => verify(snp, { vcpu_type: undefined })).toThrow(/shape/);
+  for (const sev_snp_measurement of [
+    undefined,
+    '{',
+    '{"guest_features":1}',
+    '{"vcpu_type":"EPYC-v4"}',
+    '{"vcpu_type":"EPYC-v4","guest_features":true}',
+    '{"vcpu_type":"EPYC-v4","guest_features":2}',
+    '{"vcpu_type":"EPYC-v3","guest_features":1}',
+  ]) {
+    expect(() =>
+      verify(snp, {
+        sev_snp_measurement,
+        vcpu_type: 'EPYC-v4',
+        guest_features: 1,
+      }),
+    ).toThrow(/shape/);
+  }
   expect(() =>
-    catalog.check(
+    catalog[checkGoldenBoot](
       'inference',
       bootMeasurements,
       deployment,
-      JSON.stringify(config),
+      JSON.stringify(snpVm),
     ),
   ).toThrow(/shape/);
   jest.mocked(Date.now).mockReturnValue(Date.parse('2025-01-14T23:59:59Z'));
@@ -226,9 +267,9 @@ test.each(composeCases)(
   async ({ prefix, comment }) => {
     const ref = `library/demo@sha256:${'ab'.repeat(32)}`;
     const raw = Buffer.from(`${prefix}# ${ref}`);
-    const [digest, text] = await indexComposeFile(raw);
+    const [digest, { text }] = await indexComposeFile(raw);
     expect(digest).toBe(createHash('sha256').update(raw).digest('hex'));
-    expect(text.includes(ref)).toBe(!comment);
+    expect(stripComposeComments(text).includes(ref)).toBe(!comment);
   },
 );
 
@@ -259,7 +300,9 @@ test('Compose files match the signed digest in fixed and online catalogs', async
     inferenceClientOptions(gateway),
   ).verify(model);
   fetch.mockClear();
-  const first = Buffer.from(`image: demo@sha256:${'ab'.repeat(32)}\r\n`);
+  const first = readFileSync(
+    resolve(__dirname, '../../test-fixtures/golden-managed-build.yaml'),
+  );
   const second = Buffer.from('# another file\n');
   const actions = [first, second].map((file, i) => ({
     action: 'compose_up',
@@ -305,12 +348,17 @@ test('Compose files match the signed digest in fixed and online catalogs', async
   jest
     .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
     .mockResolvedValue(true);
-  jest.spyOn(GoldenCatalog.prototype, 'check').mockImplementation(() => {});
+  jest
+    .spyOn(GoldenCatalog.prototype, checkGoldenBoot)
+    .mockImplementation(() => {});
   const document = Buffer.from(JSON.stringify(data));
   const fixed = async (composeFiles: Uint8Array[]) => {
-    const cache = new GoldenCache({ document, bundle: '{}', composeFiles }, 0);
-    const { catalog } = await cache.get(false);
-    return catalog.match(evidence, new Map(), false);
+    const catalog = await GoldenCatalog.fromSigned(
+      document,
+      '{}',
+      composeFiles,
+    );
+    return verifyGoldenMeasurements({ ...evidence, catalog });
   };
   const correctId = composeManager.runtimeMeasurements.instanceId;
   for (const id of ['', '55'.repeat(20)]) {
@@ -351,8 +399,45 @@ test('Compose files match the signed digest in fixed and online catalogs', async
   });
   expect(fetch).not.toHaveBeenCalled();
 
+  const mixed = readFileSync(
+    resolve(__dirname, '../../test-fixtures/golden-mixed-images.yaml'),
+  );
+  const digest = createHash('sha256').update(mixed).digest('hex');
+  const catalog = await GoldenCatalog.fromSigned(
+    Buffer.from(
+      JSON.stringify({
+        ...data,
+        compose_files: { [digest]: data.compose_files[actions[0].file_sha256] },
+      }),
+    ),
+    '{}',
+    [mixed],
+  );
+  composeManager.actions = [{ ...actions[0], file_sha256: digest }];
+  await expect(
+    verifyGoldenMeasurements({ ...evidence, catalog }),
+  ).rejects.toMatchObject({
+    failure: { details: { reason: 'image' } },
+  });
+  composeManager.actions = actions;
+
   const online = await GoldenCatalog.fromSigned(document, '{}');
   const at = '2030-01-01T00:00:00Z';
+  const imagePolicy = JSON.parse(document.toString());
+  imagePolicy.images.demo[`sha256:${'ab'.repeat(32)}`].revoked_at = at;
+  const pinned = await GoldenCatalog.fromSigned(
+    Buffer.from(JSON.stringify(imagePolicy)),
+    '{}',
+    [first, second],
+  );
+  const recheck = () =>
+    verifyGoldenMeasurements({ ...evidence, catalog: pinned });
+  await expect(recheck()).resolves.toBeDefined();
+  jest.mocked(Date.now).mockReturnValue(Date.parse(at));
+  await expect(recheck()).rejects.toMatchObject({
+    failure: { details: { reason: 'image' } },
+  });
+
   data.compose_files[actions[0].file_sha256].revoked_at = at;
   const expiring = await GoldenCatalog.fromSigned(
     Buffer.from(JSON.stringify(data)),
@@ -365,12 +450,16 @@ test('Compose files match the signed digest in fixed and online catalogs', async
       clock.mockReturnValue(Date.parse(at));
       return new Response(second);
     });
-  await expect(expiring.match(evidence, new Map(), true)).rejects.toMatchObject(
-    { failure: { details: { reason: 'compose_file' } } },
-  );
+  jest
+    .spyOn(DefaultGoldenMeasurementsVerifier.prototype, 'getCatalog')
+    .mockResolvedValueOnce({ catalog: expiring, cached: false })
+    .mockResolvedValueOnce({ catalog: online, cached: false });
+  await expect(verifyGoldenMeasurements(evidence)).rejects.toMatchObject({
+    failure: { details: { reason: 'compose_file' } },
+  });
   clock.mockRestore();
   fetch.mockResolvedValueOnce(new Response('changed'));
-  await expect(online.match(evidence, new Map(), true)).rejects.toMatchObject({
+  await expect(verifyGoldenMeasurements(evidence)).rejects.toMatchObject({
     failure: { details: { reason: 'compose_digest' } },
   });
   expect(fetch).toHaveBeenCalledWith(
@@ -397,10 +486,12 @@ test('Golden uses the boot measurements on both verified reports after copying',
     .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
     .mockResolvedValue(true);
   const catalog = await GoldenCatalog.fromSigned(snapshot, '{}');
-  const check = jest.spyOn(catalog, 'check').mockImplementation(() => {});
+  const check = jest
+    .spyOn(catalog, checkGoldenBoot)
+    .mockImplementation(() => {});
   const client = new InferenceClient({
     ...options,
-    goldenMeasurements: catalog,
+    goldenMeasurements: createDefaultGoldenMeasurementsVerifier({ catalog }),
   });
   const exposed = await client.verify(model);
   exposed.models[0].bootMeasurements?.mrTd.fill(0);
@@ -427,8 +518,8 @@ test('a cached allow decision cannot survive a revocation boundary', async () =>
   jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
   const boundary = Date.parse('2025-02-01T00:00:00Z');
   const now = jest.spyOn(Date, 'now').mockReturnValue(boundary - 1);
-  const original = g.check.bind(g);
-  const check = jest.spyOn(g, 'check').mockImplementation(() =>
+  const original = g[checkGoldenBoot].bind(g);
+  const check = jest.spyOn(g, checkGoldenBoot).mockImplementation(() =>
     original(
       'inference',
       bootMeasurements,
@@ -444,7 +535,7 @@ test('a cached allow decision cannot survive a revocation boundary', async () =>
   const options = inferenceClientOptions(gateway);
   const client = new InferenceClient({
     ...options,
-    goldenMeasurements: g,
+    goldenMeasurements: createDefaultGoldenMeasurementsVerifier({ catalog: g }),
   });
   await client.verify(model);
   const fixed = await client.verify(model, { forceRefresh: true });
@@ -473,6 +564,133 @@ test('a cached allow decision cannot survive a revocation boundary', async () =>
 const customCatalog = 'http://localhost:8080/releases/a%20b/catalog.json';
 const query = '?version=one%2Btwo&channel=test';
 
+test('standalone verification reuses a configured verifier and refreshes a stale catalog once', async () => {
+  const gateway = createTestGateway({ attestationSupported: true });
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(gateway.fetch);
+  const evidence = await new InferenceClient(
+    inferenceClientOptions(gateway),
+  ).verify(model);
+  fetch
+    .mockClear()
+    .mockImplementation(
+      async (input) =>
+        new Response(input === customCatalog ? new Uint8Array(snapshot) : '{}'),
+    );
+  const signature = jest
+    .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
+    .mockResolvedValue(true);
+  const check = jest
+    .spyOn(GoldenCatalog.prototype, checkGoldenBoot)
+    .mockImplementation(() => {});
+  const verifier = createDefaultGoldenMeasurementsVerifier({
+    url: customCatalog,
+  });
+  const summary = await verifyGoldenMeasurements({ ...evidence, verifier });
+  expect(await verifyGoldenMeasurements({ ...evidence, verifier })).toEqual(
+    summary,
+  );
+  expect(signature).toHaveBeenCalledTimes(1);
+  check.mockRestore();
+  await expect(
+    verifyGoldenMeasurements({ ...evidence, verifier }),
+  ).rejects.toMatchObject({
+    failure: { code: 'policy.golden_measurements' },
+  });
+  expect(signature).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenCalledTimes(4);
+});
+
+test('standalone and client checks share the verifier cache and honor a forced refresh', async () => {
+  const gateway = createTestGateway({ attestationSupported: true });
+  const signature = jest
+    .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
+    .mockResolvedValue(true);
+  jest
+    .spyOn(GoldenCatalog.prototype, checkGoldenBoot)
+    .mockImplementation(() => {});
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    if (input === customCatalog) return new Response(new Uint8Array(snapshot));
+    if (input === `${customCatalog}.sigstore.json`) return new Response('{}');
+    return gateway.fetch(input, init);
+  });
+  const verifier = createDefaultGoldenMeasurementsVerifier({
+    url: customCatalog,
+  });
+  const options = {
+    ...inferenceClientOptions(gateway),
+    goldenMeasurements: verifier,
+  };
+  const result = await new InferenceClient(options).verify(model);
+  expect(await verifyGoldenMeasurements({ ...result, verifier })).toEqual(
+    result.goldenMeasurements,
+  );
+  const second = new InferenceClient(options);
+  await second.verify(model);
+  expect(signature).toHaveBeenCalledTimes(1);
+  await second.verify(model, { forceRefresh: true });
+  expect(signature).toHaveBeenCalledTimes(2);
+});
+
+test('a custom verifier replaces Golden checks and can stop inference without a retry', async () => {
+  const gateway = createTestGateway({ attestationSupported: true });
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(gateway.fetch);
+  const options = inferenceClientOptions(gateway);
+  const { gateway: report, models } = await new InferenceClient(options).verify(
+    model,
+  );
+  const evidence = { gateway: report, models };
+  fetch.mockClear();
+  const failure = new Error('custom policy rejected deployment');
+  const verifier = jest.fn((): GoldenMeasurementsResult => {
+    throw failure;
+  });
+  await expect(
+    verifyGoldenMeasurements({ ...evidence, verifier }),
+  ).rejects.toBe(failure);
+  expect(verifier).toHaveBeenCalledWith(evidence);
+  for (const rejected of [undefined, false]) {
+    await expect(
+      verifyGoldenMeasurements({
+        ...evidence,
+        verifier: () => rejected as never,
+      }),
+    ).rejects.toMatchObject({
+      failure: { details: { reason: 'invalid_result' } },
+    });
+  }
+  expect(fetch).not.toHaveBeenCalled();
+  const client = new InferenceClient({
+    ...options,
+    goldenMeasurements: verifier,
+  });
+  const passed: GoldenMeasurementsReport = {
+    boot: 'verified',
+    mrKms: 'verified',
+  };
+  verifier.mockReturnValueOnce({
+    schemaVersion: 1,
+    digest: 'ab'.repeat(32),
+    publishedAt: '2025-02-01T00:00:00Z',
+    gateway: passed,
+    models: models.map(() => passed),
+  });
+  await client.verify(model);
+  const requests = gateway.state.gatewayAttestationRequests;
+  await expect(
+    client.chat.completions.create({
+      model,
+      messages: [{ role: 'user', content: 'test' }],
+    }),
+  ).rejects.toMatchObject({ cause: failure });
+  expect(verifier).toHaveBeenCalledTimes(3);
+  expect(gateway.state.gatewayAttestationRequests).toBe(requests);
+  expect(gateway.state.completionRequests).toBe(0);
+});
+
 test.each([
   '',
   'catalog.json',
@@ -480,7 +698,7 @@ test.each([
   'file:///catalog.json',
   'https://user@example.com/catalog.json',
 ])('rejects invalid Golden source %s instead of disabling checks', (url) => {
-  expect(() => new InferenceClient({ goldenMeasurements: url })).toThrow(
+  expect(() => createDefaultGoldenMeasurementsVerifier({ url })).toThrow(
     TypeError,
   );
 });
@@ -500,9 +718,13 @@ test('pins the configured certificate identity on download and refresh', async (
       async (input) =>
         new Response(input === customCatalog ? new Uint8Array(document) : '{}'),
     );
-  const cache = new GoldenCache(customCatalog, 60_000, identity);
+  const cache = new DefaultGoldenMeasurementsVerifier({
+    url: customCatalog,
+    catalogCacheTimeToLiveMs: 60_000,
+    certificateIdentity: identity,
+  });
   for (const force of [false, true]) {
-    await cache.get(force);
+    await cache.getCatalog(force);
     expect(verify).toHaveBeenLastCalledWith(
       identity,
       issuer,
@@ -512,13 +734,15 @@ test('pins the configured certificate identity on download and refresh', async (
   }
   expect(verify).toHaveBeenCalledTimes(2);
   const fixed = await GoldenCatalog.fromSigned(document, '{}', [], identity);
-  expect(
-    () =>
-      new InferenceClient({
-        goldenMeasurements: fixed,
-        goldenCertificateIdentity: identity,
-      }),
-  ).toThrow(TypeError);
+  for (const option of [
+    { certificateIdentity: identity },
+    { url: customCatalog },
+    { catalogCacheTimeToLiveMs: 0 },
+  ]) {
+    expect(() =>
+      createDefaultGoldenMeasurementsVerifier({ catalog: fixed, ...option }),
+    ).toThrow(TypeError);
+  }
   await expect(GoldenCatalog.fromSigned(document, '{}')).rejects.toMatchObject({
     failure: { details: { reason: 'snapshot' } },
   });
@@ -528,8 +752,11 @@ test('a custom URL still requires a valid signature and never falls back to prod
   const fetch = jest
     .spyOn(globalThis, 'fetch')
     .mockImplementation(async () => new Response('{}'));
-  const cache = new GoldenCache(customCatalog + query, 0);
-  await expect(cache.get(false)).rejects.toMatchObject({
+  const cache = new DefaultGoldenMeasurementsVerifier({
+    url: customCatalog + query,
+    catalogCacheTimeToLiveMs: 0,
+  });
+  await expect(cache.getCatalog(false)).rejects.toMatchObject({
     failure: { details: { reason: 'signature' } },
   });
   expect(fetch.mock.calls.map(([input]) => input)).toEqual([
@@ -546,7 +773,9 @@ test('latest release rejects a redirect outside the production repository', asyn
         'https://github.com/other/golden-measurements/releases/tag/prod-2025-01-01',
       ),
     );
-  await expect(new GoldenCache(true, 0).get(false)).rejects.toMatchObject({
+  await expect(
+    new DefaultGoldenMeasurementsVerifier().getCatalog(false),
+  ).rejects.toMatchObject({
     failure: { details: { reason: 'unavailable' } },
   });
   expect(fetch).toHaveBeenCalledTimes(1);
@@ -554,7 +783,7 @@ test('latest release rejects a redirect outside the production repository', asyn
 
 test.each([
   {
-    source: true,
+    source: undefined,
     url: 'https://github.com/nearai/golden-measurements/releases/download/prod-2025-01-01.1/golden-measurements.json',
     query: '',
   },
@@ -566,7 +795,9 @@ test.each([
       .spyOn(SigstoreVerifier.prototype, 'verifyArtifact')
       .mockResolvedValue(true);
     const golden = await GoldenCatalog.fromSigned(snapshot, '{}');
-    const check = jest.spyOn(golden, 'check').mockImplementation(() => {});
+    const check = jest
+      .spyOn(golden, checkGoldenBoot)
+      .mockImplementation(() => {});
     const gateway = createTestGateway({ attestationSupported: true });
     let catalogs = 0;
     let bundles = 0;
@@ -584,14 +815,14 @@ test.each([
         );
       }
       const pinned =
-        source === true
+        source === undefined
           ? url.replace(
               'prod-2025-01-01.1',
               'prod-2025-01-01.' + (catalogs + 1),
             )
           : url;
       const pinnedBundle =
-        source === true
+        source === undefined
           ? url.replace('prod-2025-01-01.1', 'prod-2025-01-01.' + (bundles + 1))
           : url;
       if (
@@ -610,10 +841,13 @@ test.each([
       return gateway.fetch(input, init);
     });
     jest.spyOn(GoldenCatalog, 'fromSigned').mockResolvedValue(golden);
-    const options: GoldenMeasurementsOptions = { goldenMeasurements: source };
+    const verifier =
+      source === undefined
+        ? createDefaultGoldenMeasurementsVerifier()
+        : createDefaultGoldenMeasurementsVerifier({ url: source });
     const client = new InferenceClient({
       ...inferenceClientOptions(gateway),
-      ...options,
+      goldenMeasurements: verifier,
     });
     const steps = JSON.parse(
       readFileSync(
@@ -629,7 +863,7 @@ test.each([
       expect(report?.boot).toBe('verified');
       expect(catalogs).toBe(step.catalogs);
       expect(bundles).toBe(step.catalogs);
-      expect(releases).toBe(source === true ? step.catalogs : 0);
+      expect(releases).toBe(source === undefined ? step.catalogs : 0);
       expect(gateway.state.gatewayAttestationRequests).toBe(step.attestations);
     }
     check.mockRestore();

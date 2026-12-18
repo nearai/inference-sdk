@@ -6,10 +6,17 @@ export {
   NO_ALIASING_HEADER,
   supportsNearModelAttestation,
 } from './core/cloud-api';
-export { GoldenCatalog } from './core/golden';
+export {
+  createDefaultGoldenMeasurementsVerifier,
+  GoldenCatalog,
+  verifyGoldenMeasurements,
+} from './core/golden';
 export type {
+  CreateDefaultGoldenMeasurementsVerifierParams,
   GoldenMeasurementsReport,
   GoldenMeasurementsResult,
+  GoldenMeasurementsVerifier,
+  VerifyGoldenMeasurementsParams,
 } from './core/golden';
 export {
   modelIntelQuote,
@@ -88,7 +95,6 @@ export type {
   ResponseStreamEvent,
   DeploymentPolicy,
   DeploymentPolicyParams,
-  GoldenMeasurementsOptions,
   ModelVerificationOptions,
   InferenceChat,
   InferenceChatCompletions,
