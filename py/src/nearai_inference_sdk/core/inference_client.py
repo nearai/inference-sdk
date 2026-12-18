@@ -270,6 +270,14 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         self._response_ttl = response_cache_time_to_live_ms / 1000
         self._model_options = model_verification or ModelVerificationOptions()
         self._deployment_policy = deployment_policy
+        self._model_verifiers: dict[
+            str,
+            tuple[
+                ModelAttestationVerifiers | None,
+                DeploymentPolicy,
+                ModelAttestationVerifiers,
+            ],
+        ] = {}
         self._sessions: dict[
             str,
             tuple[float, _VerifiedSession[Result, AttestationResult]],
@@ -343,6 +351,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             *(client.aclose() for client in self._http_clients.values())
         )
         self._http_clients.clear()
+        self._model_verifiers.clear()
         self._sessions.clear()
 
     def clear_response_cache(self) -> None:
@@ -696,6 +705,14 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         check_deployment = self._deployment_policy
         if check_deployment is None:
             return verifiers
+        # PQ evidence is scoped to verifier identity, including the model policy.
+        cached = self._model_verifiers.get(model)
+        if (
+            cached is not None
+            and cached[0] is verifiers
+            and cached[1] is check_deployment
+        ):
+            return cached[2]
         original = None if verifiers is None else verifiers.deployment
 
         async def deployment_policy(deployment: MeasuredDeployment) -> None:
@@ -703,9 +720,13 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                 await maybe_await(original(deployment))
             await maybe_await(check_deployment(model, deployment))
 
-        return replace(
+        wrapped = replace(
             verifiers or ModelAttestationVerifiers(), deployment=deployment_policy
         )
+        if cached is None and len(self._model_verifiers) >= 32:
+            self._model_verifiers.pop(next(iter(self._model_verifiers)))
+        self._model_verifiers[model] = (verifiers, check_deployment, wrapped)
+        return wrapped
 
     def _completion_client(
         self, client: httpx.AsyncClient, key_config: bytes | None

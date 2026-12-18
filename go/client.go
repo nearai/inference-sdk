@@ -45,7 +45,6 @@ type pendingResponse struct {
 // InferenceClient provides verified Gateway inference. Close it when finished.
 // Call VerifyResponse after consuming the result or stream to verify its receipt.
 type InferenceClient struct {
-	pqClients sync.Map
 	*inferenceClient
 	Chat      ChatService
 	Responses ResponsesService
@@ -58,6 +57,7 @@ type inferenceClient struct {
 	ctx                         context.Context
 	cancel                      context.CancelFunc
 	mu                          sync.Mutex
+	pqClients                   map[pqClientKey]*PQClient
 	sessions                    map[string]*session
 	pending                     map[string]*pendingSession
 	responses                   map[string]*responseRecord
@@ -115,6 +115,7 @@ func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, erro
 		api:            a,
 		ctx:            ctx,
 		cancel:         cancel,
+		pqClients:      make(map[pqClientKey]*PQClient),
 		sessions:       map[string]*session{},
 		pending:        map[string]*pendingSession{},
 		responses:      map[string]*responseRecord{},
@@ -143,6 +144,11 @@ func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, erro
 }
 
 func (c *inferenceClient) prune(now time.Time) {
+	for key, client := range c.pqClients {
+		if e := client.evidence.Load(); e == nil || now.Sub(e.started) >= c.attestationTTL {
+			delete(c.pqClients, key)
+		}
+	}
 	for k, v := range c.sessions {
 		if !now.Before(v.expires) {
 			delete(c.sessions, k)
@@ -183,6 +189,7 @@ func (c *inferenceClient) Close() error {
 		return nil
 	}
 	c.closed = true
+	clear(c.pqClients)
 	c.cancel()
 	c.sessions = map[string]*session{}
 	c.responses = map[string]*responseRecord{}

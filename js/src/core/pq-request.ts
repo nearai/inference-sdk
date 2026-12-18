@@ -99,6 +99,8 @@ function invalid(): never {
   throw new PQError('invalid_response');
 }
 
+class MetadataReadError extends Error {}
+
 // Count actual decoded bytes, including chunked responses without Content-Length.
 async function readMetadata(
   response: Response,
@@ -111,7 +113,9 @@ async function readMetadata(
   let size = 0;
   try {
     for (;;) {
-      const chunk = await reader.read();
+      const chunk = await reader.read().catch((cause: unknown) => {
+        throw new MetadataReadError('Metadata read interrupted', { cause });
+      });
       if (chunk.done) return text + decoder.decode();
       size += chunk.value.byteLength;
       if (size > limit) throw new PQError('response_too_large');
@@ -600,42 +604,62 @@ export async function pqRequest(
     publicKey: bytesToHex(signing),
     text,
   };
-  if (lookup && result.headers.get('x-receipt-status') !== 'unavailable') {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      if (attempt)
-        await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
-      let response: Response;
-      try {
-        response = await send(
-          `/v1/signature/${lookup}?signing_algo=${algorithm}`,
-        );
-      } catch (error) {
-        signal?.throwIfAborted();
-        if (
-          error instanceof PQError &&
-          ![404, 408, 429, 500, 502, 503, 504].includes(error.status ?? 0)
-        )
-          break;
-        continue;
-      }
-      const receipt = await readMetadata(response)
-        .then(JSON.parse)
-        .catch(() => null);
+  if (!lookup || result.headers.get('x-receipt-status') === 'unavailable') {
+    throw new PQError('receipt_unavailable', undefined, record, values);
+  }
+  return lookupPQReceipt(
+    () => send(`/v1/signature/${lookup}?signing_algo=${algorithm}`),
+    record,
+    values,
+    signal,
+  );
+}
+
+export async function lookupPQReceipt(
+  get: () => Promise<Response>,
+  record: PQRecord,
+  values: SecureChatJsonObject[],
+  signal?: AbortSignal,
+): Promise<SecureChatJsonObject[]> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt)
+      await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
+    signal?.throwIfAborted();
+    let response: Response;
+    try {
+      response = await get();
+    } catch (error) {
+      signal?.throwIfAborted();
       if (
-        v.is(CloudApiUnavailableSignatureResponseSchema, receipt) ||
-        (receipt?.status === 'unavailable' &&
-          [
-            'signature',
-            'text',
-            'signing_address',
-            'signing_algo',
-            'signature_kind',
-          ].every((key) => !(key in receipt)))
+        error instanceof PQError &&
+        ![404, 408, 429, 500, 502, 503, 504].includes(error.status ?? 0)
       )
-        continue;
-      verifyPQReceipt(record, receipt);
-      return values;
+        break;
+      continue;
     }
+
+    let receipt: SecureChatJsonObject;
+    try {
+      receipt = JSON.parse(await readMetadata(response));
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof MetadataReadError) continue;
+      throw new PQError('invalid_receipt');
+    }
+    if (
+      (receipt?.status === 'unavailable' &&
+        [
+          'signature',
+          'text',
+          'signing_address',
+          'signing_algo',
+          'signature_kind',
+        ].every((key) => !(key in receipt))) ||
+      v.is(CloudApiUnavailableSignatureResponseSchema, receipt)
+    )
+      continue;
+    verifyPQReceipt(record, receipt);
+    return values;
   }
   throw new PQError('receipt_unavailable', undefined, record, values);
 }

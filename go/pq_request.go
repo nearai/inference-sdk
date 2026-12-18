@@ -69,6 +69,10 @@ type PQRecord struct {
 	ID, Algorithm, Address, PublicKey, Text string
 }
 
+const maxPQClients = 32
+
+type pqClientKey struct{ algorithm, model string }
+
 // PQRequest delivers provisional events before terminal and receipt verification.
 func (c *InferenceClient) PQRequest(ctx context.Context, path string, raw json.RawMessage, algorithm string, onEvent func(json.RawMessage) error) ([]json.RawMessage, error) {
 	var input struct{ Model string }
@@ -86,9 +90,56 @@ func (c *InferenceClient) PQRequest(ctx context.Context, path string, raw json.R
 		return nil, err
 	}
 
-	key := [2]string{algorithm, input.Model}
-	client, _ := c.pqClients.LoadOrStore(key, &PQClient{Algorithm: algorithm, AttestationCacheTTL: &c.attestationTTL, BaseURL: c.api.base.Scheme + "://" + c.api.base.Host, HTTP: c.api.http, headers: c.api.headers, options: c.options})
-	return client.(*PQClient).requestWithTransport(ctx, path, raw, onEvent, gateway.api.http)
+	key := pqClientKey{algorithm, input.Model}
+	c.mu.Lock()
+	client := c.pqClients[key]
+	c.mu.Unlock()
+	if client != nil {
+		return client.requestWithTransport(ctx, path, raw, onEvent, gateway.api.http)
+	}
+
+	client = &PQClient{
+		Algorithm:           algorithm,
+		AttestationCacheTTL: &c.attestationTTL,
+		BaseURL:             c.api.base.Scheme + "://" + c.api.base.Host,
+		HTTP:                c.api.http,
+		headers:             c.api.headers,
+		options:             c.options,
+	}
+	values, err := client.requestWithTransport(ctx, path, raw, onEvent, gateway.api.http)
+	c.cachePQClient(key, client)
+	return values, err
+}
+
+// Only verified evidence should take a cache slot. Evict the oldest
+// attestation first, leaving any in-flight request free to finish.
+func (c *inferenceClient) cachePQClient(key pqClientKey, client *PQClient) {
+	evidence := client.evidence.Load()
+	if evidence == nil || time.Since(evidence.started) >= c.attestationTTL {
+		return
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.pqClients[key] != nil {
+		return
+	}
+	if len(c.pqClients) >= maxPQClients {
+		var oldest pqClientKey
+		var started time.Time
+		for k, cached := range c.pqClients {
+			e := cached.evidence.Load()
+			if e == nil {
+				oldest = k
+				break
+			}
+			if started.IsZero() || e.started.Before(started) {
+				oldest, started = k, e.started
+			}
+		}
+		delete(c.pqClients, oldest)
+	}
+	c.pqClients[key] = client
 }
 
 func (c *PQClient) send(ctx context.Context, path string, body []byte, pin string) (*http.Response, error) {

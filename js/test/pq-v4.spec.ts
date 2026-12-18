@@ -3,13 +3,14 @@ import { resolve } from 'node:path';
 import { sha512 } from '@noble/hashes/sha512';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import {
+  InferenceClient,
   type PQModelBinding,
   pqRequest,
   verifyPQGatewayBinding,
   verifyPQModelBinding,
   verifyPQReceipt,
 } from '../src';
-import { checkPQStreamId } from '../src/core/pq-request';
+import { checkPQStreamId, lookupPQReceipt } from '../src/core/pq-request';
 
 const cases = JSON.parse(
   readFileSync(resolve(__dirname, '../../test-fixtures/pq-v4.json'), 'utf8'),
@@ -199,7 +200,20 @@ for (const v of JSON.parse(
       fetch,
       verifyQuote,
     };
-    const request = () => pqRequest(options, '/v1/embeddings', { model: 'm' });
+    class PolicyClient extends InferenceClient {
+      verifiers(model: string) {
+        return this.getModelVerifiers(model);
+      }
+    }
+    const client = new PolicyClient({ deploymentPolicy: () => {} });
+    const request = () =>
+      pqRequest(
+        { ...options, verifiers: client.verifiers('m') },
+        '/v1/embeddings',
+        { model: 'm' },
+        client,
+      );
+    expect(client.verifiers('m')).not.toBe(client.verifiers('other'));
 
     await expect(request()).rejects.toMatchObject({ code: 'binding_failed' });
     expect(verifyQuote).not.toHaveBeenCalled();
@@ -215,6 +229,54 @@ for (const v of JSON.parse(
     });
     await expect(request()).rejects.toThrow('GPU challenge mismatch');
     expect([gets, posts]).toEqual([2, 1]);
+  });
+
+  test(`receipt recovery after interrupted read ${v.algorithm}`, async () => {
+    const record = {
+      algorithm: v.algorithm,
+      id: 'r.1',
+      address: v.receipt.signing_address,
+      text: v.receipt.text,
+      publicKey: v.signing_key,
+    };
+    const values = [{ id: record.id }];
+    const interrupted = async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new TypeError('interrupted'));
+          },
+        }),
+      );
+
+    const recover = jest
+      .fn(interrupted)
+      .mockImplementationOnce(interrupted)
+      .mockImplementationOnce(async () => Response.json(v.receipt));
+    await expect(lookupPQReceipt(recover, record, values)).resolves.toBe(
+      values,
+    );
+    expect(recover).toHaveBeenCalledTimes(2);
+
+    const unavailable = jest.fn(interrupted);
+    await expect(
+      lookupPQReceipt(unavailable, record, values),
+    ).rejects.toMatchObject({
+      code: 'receipt_unavailable',
+      record,
+      values,
+    });
+    expect(unavailable).toHaveBeenCalledTimes(3);
+
+    for (const body of ['{', Uint8Array.of(255)]) {
+      const malformed = jest.fn(async () => new Response(body));
+      await expect(
+        lookupPQReceipt(malformed, record, values),
+      ).rejects.toMatchObject({
+        code: 'invalid_receipt',
+      });
+      expect(malformed).toHaveBeenCalledTimes(1);
+    }
   });
 
   test('exact ML-DSA transcript ' + v.algorithm, () => {

@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from nearai_inference_sdk import (
+    InferenceClient,
     pq_request,
     verify_pq_gateway_binding,
     verify_pq_model_binding,
@@ -335,9 +336,15 @@ async def test_fresh_and_cached_challenge(case):
             + challenge
         ).digest()
 
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(respond), base_url='https://example.test'
-    ) as client:
+    async with (
+        InferenceClient(deployment_policy=lambda model, deployment: None) as owner,
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(respond), base_url='https://example.test'
+        ) as client,
+    ):
+        assert owner._get_model_verifiers('m') is not owner._get_model_verifiers(
+            'other'
+        )
 
         async def request():
             await pq_request(
@@ -346,6 +353,7 @@ async def test_fresh_and_cached_challenge(case):
                 {'model': 'm'},
                 algorithm=algorithm,
                 verify_quote_with_challenge=verify,
+                verifiers=owner._get_model_verifiers('m'),
             )
 
         with pytest.raises(PQError, match='binding_failed'):

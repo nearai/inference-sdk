@@ -11,9 +11,51 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"sync/atomic"
 	"testing"
+	"time"
 )
+
+func TestPQClientCacheLifetime(t *testing.T) {
+	c := &inferenceClient{
+		pqClients:      make(map[pqClientKey]*PQClient),
+		attestationTTL: time.Hour,
+	}
+	now := time.Now()
+	insert := func(i int) *PQClient {
+		client := &PQClient{}
+		client.evidence.Store(&pqEvidence{started: now.Add(time.Duration(i-maxPQClients) * time.Second)})
+		c.cachePQClient(pqClientKey{"ml-dsa-65", strconv.Itoa(i)}, client)
+		return client
+	}
+	first := insert(0)
+	for i := 1; i <= maxPQClients; i++ {
+		insert(i)
+	}
+
+	if len(c.pqClients) != maxPQClients || c.pqClients[pqClientKey{"ml-dsa-65", "0"}] != nil {
+		t.Fatal("expected the oldest verified client to be evicted")
+	}
+	if first.evidence.Load() == nil {
+		t.Fatal("eviction modified an in-flight client")
+	}
+
+	c.cachePQClient(pqClientKey{"ml-dsa-87", "other"}, &PQClient{})
+	if len(c.pqClients) != maxPQClients || c.pqClients[pqClientKey{"ml-dsa-65", "1"}] == nil {
+		t.Fatal("a failed attestation displaced a verified client")
+	}
+
+	c.prune(now.Add(time.Hour))
+	if len(c.pqClients) != 0 {
+		t.Fatal("expired evidence retained")
+	}
+	c.attestationTTL = 0
+	insert(1)
+	if len(c.pqClients) != 0 {
+		t.Fatal("zero TTL must disable reuse")
+	}
+}
 
 func TestPQModelBinding(t *testing.T) {
 	raw, err := os.ReadFile("../test-fixtures/pq-v4.json")

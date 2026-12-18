@@ -249,6 +249,15 @@ export abstract class VerifiedInferenceClientBase<
   protected readonly ohttpEnabled: boolean;
   private readonly options: InferenceTransportOptions;
   protected readonly requestConfiguration: CloudApiRequestConfiguration;
+  // PQ evidence is scoped to verifier identity. Keep each policy wrapper stable.
+  private readonly modelVerifiers = new Map<
+    string,
+    {
+      base: ModelAttestationVerifiers | undefined;
+      policy: InferenceTransportOptions['deploymentPolicy'];
+      wrapped: ModelAttestationVerifiers;
+    }
+  >();
   private readonly cachedVerifications = new Map<
     string,
     CachedVerification<VerificationResult, AttestationResult>
@@ -757,13 +766,30 @@ export abstract class VerifiedInferenceClientBase<
     if (deploymentPolicy === undefined) {
       return verifiers;
     }
-    return {
+    const cached = this.modelVerifiers.get(model);
+    if (
+      cached &&
+      cached.base === verifiers &&
+      cached.policy === deploymentPolicy
+    ) {
+      return cached.wrapped;
+    }
+    const wrapped: ModelAttestationVerifiers = {
       ...verifiers,
       deployment: async (deployment) => {
         await verifiers?.deployment?.(deployment);
         await deploymentPolicy({ model, deployment });
       },
     };
+    if (!cached && this.modelVerifiers.size >= 32) {
+      this.modelVerifiers.delete(this.modelVerifiers.keys().next().value ?? '');
+    }
+    this.modelVerifiers.set(model, {
+      base: verifiers,
+      policy: deploymentPolicy,
+      wrapped,
+    });
+    return wrapped;
   }
 
   private async parseSecureRequest(
