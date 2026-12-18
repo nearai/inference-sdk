@@ -13,9 +13,10 @@ from nearai_inference_sdk import (
 @pytest.mark.asyncio
 async def test_golden_measurements() -> None:
     base_url = required_env('NEARAI_BASE_URL').rstrip('/')
-    if base_url != CASES['golden_base_url']:
+    case = CASES['golden_measurements']
+    if base_url != case['base_url']:
         pytest.skip('The default Golden Measurements catalog covers production')
-    model = CASES['golden_model']
+    model = case['model']
     async with (
         asyncio.timeout(180),
         InferenceClient(

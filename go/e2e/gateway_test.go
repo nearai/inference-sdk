@@ -219,11 +219,13 @@ type chatMode struct {
 	VerifyFirst bool `json:"verify_first"`
 }
 type liveCases struct {
-	GoldenBaseURL string `json:"golden_base_url"`
-	GoldenModel   string `json:"golden_model"`
-	Chat          []chatMode
-	Receipts      []receiptMode
-	SystemOne     []nearai.SigningAlgo
+	GoldenMeasurements struct {
+		BaseURL string `json:"base_url"`
+		Model   string `json:"model"`
+	} `json:"golden_measurements"`
+	Chat      []chatMode
+	Receipts  []receiptMode
+	SystemOne []nearai.SigningAlgo
 }
 
 func readCases(t *testing.T) liveCases {

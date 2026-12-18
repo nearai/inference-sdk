@@ -23,10 +23,16 @@ struct ChatMode {
     version: Option<u8>,
     verify_first: bool,
 }
+
+#[derive(Deserialize)]
+struct GoldenMeasurementsCase {
+    base_url: String,
+    model: String,
+}
+
 #[derive(Deserialize)]
 struct LiveCases {
-    golden_base_url: String,
-    golden_model: String,
+    golden_measurements: GoldenMeasurementsCase,
     chat: Vec<ChatMode>,
     receipts: Vec<ReceiptMode>,
     systemone: Vec<nearai_inference_sdk::SigningAlgo>,
@@ -196,15 +202,17 @@ fn main() -> io::Result<()> {
     };
     let cases = cases();
     let chat = select_models(&catalog, "chat")?;
+
+    let golden = cases.golden_measurements;
     if args.list
-        || env::var("NEARAI_BASE_URL")
-            .is_ok_and(|url| url.trim_end_matches('/') == cases.golden_base_url)
+        || env::var("NEARAI_BASE_URL").is_ok_and(|url| url.trim_end_matches('/') == golden.base_url)
     {
-        let model = cases.golden_model;
+        let model = golden.model;
         trials.push(live_test(format!("golden/{model}"), move || async move {
             golden_measurements::verify(&model).await
         }));
     }
+
     for mode in cases.chat {
         let version = match mode.version {
             Some(3) => E2eeVersion::V3,

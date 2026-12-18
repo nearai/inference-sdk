@@ -7,10 +7,10 @@ import {
 import { cases, requiredEnv } from './helpers.ts';
 
 const baseUrl = requiredEnv('NEARAI_BASE_URL').replace(/\/+$/, '');
-const model = cases.golden_model;
+const { base_url: goldenBaseUrl, model } = cases.golden_measurements;
 
 test(`golden/${model}`, {
-  skip: baseUrl !== cases.golden_base_url,
+  skip: baseUrl !== goldenBaseUrl,
   timeout: 180_000,
 }, async () => {
   const client = new InferenceClient({
