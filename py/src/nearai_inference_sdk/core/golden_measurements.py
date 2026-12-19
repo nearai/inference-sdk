@@ -455,13 +455,9 @@ def create_default_golden_measurements_verifier(
     )
 
 
-def _require_evidence(
-    gateway: VerifiedGatewayAttestation, models: Sequence[VerifiedModelAttestation]
-) -> None:
+def _require_models(models: Sequence[VerifiedModelAttestation]) -> None:
     if not models:
         raise verification_failure('policy.model_attestation_required')
-    if gateway is None:
-        raise _error('invalid_evidence')
 
 
 async def verify_golden_measurements(
@@ -472,7 +468,7 @@ async def verify_golden_measurements(
     verifier: GoldenMeasurementsVerifier | None = None,
 ) -> GoldenMeasurementsResult:
     """Check the verified Gateway and at least one verified model report."""
-    _require_evidence(gateway, models)
+    _require_models(models)
     if verifier is None:
         verifier = create_default_golden_measurements_verifier(catalog=catalog)
     elif catalog is not None:
@@ -632,7 +628,7 @@ class _DefaultGoldenMeasurementsVerifier:
         gateway: VerifiedGatewayAttestation,
         models: Sequence[VerifiedModelAttestation],
     ) -> GoldenMeasurementsResult:
-        _require_evidence(gateway, models)
+        _require_models(models)
         catalog, cached = await self._get_catalog(False)
         try:
             return await self._match(gateway, models, catalog)

@@ -875,20 +875,29 @@ func TestGoldenCustomVerifierFailure(t *testing.T) {
 }
 
 func TestGoldenClientRequiresModelAttestation(t *testing.T) {
-	custom := GoldenMeasurementsVerifierFunc(func(context.Context, VerifiedAttestation, []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
-		t.Fatal("custom verifier called for a model without attestation")
-		return nil, nil
-	})
-	for _, verifier := range []GoldenMeasurementsVerifier{goldenCatalog(t), custom} {
-		f := newFakeCloud(t)
-		client, _ := fakeClient(t, f, func(o *InferenceOptions) { o.GoldenMeasurements = verifier })
-		_, err := client.Verify(t.Context(), "canonical/model")
-		requireCode(t, err, "policy.model_attestation_required")
-		_, err = client.Chat.Completions.New(t.Context(), typedChatRequest())
-		requireCode(t, err, "policy.model_attestation_required")
-		if f.modelReports.Load() != 0 || f.chats.Load() != 0 {
-			t.Fatal("unsupported model reached model attestation or inference")
-		}
+	for _, metadata := range []ModelMetadata{
+		{ProviderType: "proxy", AttestationSupported: false},
+		{ProviderType: "vllm", AttestationSupported: false},
+		{ProviderType: "tinfoil", AttestationSupported: true},
+	} {
+		t.Run(metadata.ProviderType, func(t *testing.T) {
+			custom := GoldenMeasurementsVerifierFunc(func(context.Context, VerifiedAttestation, []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
+				t.Fatal("custom verifier called for a model without attestation")
+				return nil, nil
+			})
+			for _, verifier := range []GoldenMeasurementsVerifier{goldenCatalog(t), custom} {
+				f := newFakeCloud(t)
+				f.modelMetadata = &metadata
+				client, _ := fakeClient(t, f, func(o *InferenceOptions) { o.GoldenMeasurements = verifier })
+				_, err := client.Verify(t.Context(), "canonical/model")
+				requireCode(t, err, "policy.model_attestation_required")
+				_, err = client.Chat.Completions.New(t.Context(), typedChatRequest())
+				requireCode(t, err, "policy.model_attestation_required")
+				if f.modelReports.Load() != 0 || f.chats.Load() != 0 {
+					t.Fatal("unsupported model reached model attestation or inference")
+				}
+			}
+		})
 	}
 }
 

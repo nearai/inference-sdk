@@ -102,9 +102,9 @@ an HTTP endpoint, use `GatewayVerificationOptions(include_spki_fingerprint=False
 ## Deployments and receipts
 
 **Before inference.** `await client.verify(model)` returns `gateway`, `models`,
-and `verified_at`. Every returned model report must verify. Models without NEAR
-model attestation use Gateway-only verification by default. Model E2EE, Golden
-Measurements, and model deployment policies require verified model evidence.
+and `verified_at`. Models without NEAR model attestation use Gateway-only
+verification by default. Model E2EE, Golden Measurements, and model deployment
+policies require verified model evidence.
 The verified Gateway and model attestations expose their original decoded
 reports in `report`.
 Pass `force_refresh=True` to refresh the model's cached reports and the online Golden catalog, if enabled.

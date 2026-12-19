@@ -41,9 +41,10 @@ console.log(`Verified ${verified.signatureKind} response`);
 console.log(completion.choices[0]?.message.content ?? '');
 ```
 
-The client uses the NEAR AI Cloud Gateway by default. It verifies the Gateway and
-every returned model report before inference. Call `verifyResponse(id)` to verify
-the response signature. For streams, you can verify as soon as the terminal event arrives.
+The client uses the NEAR AI Cloud Gateway by default. Before inference, it
+verifies the Gateway and supported model deployments.
+Call `verifyResponse(id)` to verify the response signature.
+For streams, you can verify as soon as the terminal event arrives.
 
 In Node.js, import from `@nearai/inference-sdk/node` for attested Gateway TLS
 pinning. In browsers, import from `@nearai/inference-sdk`; browser Fetch does not

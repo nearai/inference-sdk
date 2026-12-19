@@ -4,10 +4,9 @@ Use `InferenceClient` for Chat Completions with deployment verification and opti
 Use `AttestationClient` and the standalone verification functions to manage
 the verification steps yourself.
 
-The Gateway client verifies Gateway evidence and every returned model report
-before inference. Models without NEAR model attestation use Gateway-only
-verification by default. E2EE, Golden Measurements, and model deployment policies
-require NEAR model attestation.
+The client verifies the Gateway before inference. For models that support NEAR
+attestation, it also verifies the model deployment. E2EE, Golden Measurements,
+and model deployment policies require NEAR model attestation.
 
 ## Send an E2EE chat completion
 
@@ -93,8 +92,8 @@ const completion = await client.chat.completions.create({
 });
 ```
 
-`verify(model)` returns the verified Gateway, all model reports, and the
-verification time. `models` is empty for Gateway-only verification.
+`verify(model)` returns the verified attestations and the verification time.
+`models` is empty for Gateway-only verification.
 
 Each verified attestation includes the original `report` alongside verified
 fields such as `signer`, `tcbStatus`, and `deployment`.

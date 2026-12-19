@@ -46,9 +46,10 @@ if __name__ == '__main__':
     asyncio.run(main())
 ```
 
-The client uses the NEAR AI Cloud Gateway by default. It verifies the Gateway and
-every returned model report before inference. Call `verify_response(id)` to verify
-the response signature. For streams, you can verify as soon as the terminal event arrives.
+The client uses the NEAR AI Cloud Gateway by default. Before inference, it
+verifies the Gateway and supported model deployments.
+Call `verify_response(id)` to verify the response signature.
+For streams, you can verify as soon as the terminal event arrives.
 
 Use the client as an asynchronous context manager, or close it with
 `await client.aclose()` when finished.

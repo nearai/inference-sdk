@@ -106,9 +106,9 @@ For a proxy that terminates TLS, or an HTTP endpoint, set
 ## Deployments and receipts
 
 **Before inference.** `await client.verify(model)` returns `gateway`, `models`,
-and `verifiedAt`. Every returned model report must verify. Models without NEAR
-model attestation use Gateway-only verification by default. Model E2EE, Golden
-Measurements, and model deployment policies require verified model evidence.
+and `verifiedAt`. Models without NEAR model attestation use Gateway-only
+verification by default. Model E2EE, Golden Measurements, and model deployment
+policies require verified model evidence.
 The verified Gateway and model attestations expose their original decoded
 reports in `report`.
 Pass `{ forceRefresh: true }` as the second argument to refresh the model's cached reports and the built-in verifier's online Golden catalog, if enabled.

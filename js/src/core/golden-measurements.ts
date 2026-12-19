@@ -194,10 +194,9 @@ function actionTime(timestamp: string) {
 
 type GoldenEvidence = Pick<AttestationVerificationResult, 'gateway' | 'models'>;
 
-function requireGoldenEvidence({ gateway, models }: GoldenEvidence) {
-  if (!models?.length)
+function requireModels(models: readonly VerifiedModelAttestation[]) {
+  if (models.length === 0)
     throw new VerificationError({ code: 'policy.model_attestation_required' });
-  if (!gateway) fail('invalid_evidence');
 }
 
 export type GoldenMeasurementsVerifier = (
@@ -636,7 +635,7 @@ export class DefaultGoldenMeasurementsVerifier {
   }
 
   async verify(evidence: GoldenEvidence) {
-    requireGoldenEvidence(evidence);
+    requireModels(evidence.models);
     const { catalog, cached } = await this.getCatalog(false);
     try {
       return await this.verifyAttestations(evidence, catalog);
@@ -727,8 +726,8 @@ export async function verifyGoldenMeasurements({
   catalog,
   verifier,
 }: VerifyGoldenMeasurementsParams): Promise<GoldenMeasurementsResult> {
+  requireModels(models);
   const evidence = { gateway, models };
-  requireGoldenEvidence(evidence);
   if (catalog !== undefined) {
     if (verifier !== undefined)
       throw new TypeError('Choose either a Golden catalog or a verifier');

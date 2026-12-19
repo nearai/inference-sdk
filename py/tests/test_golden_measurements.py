@@ -704,12 +704,10 @@ async def test_standalone_online_and_fixed_reports_agree(
     latest.assert_awaited_once()
 
 
-@pytest.mark.parametrize('missing', ['models', 'gateway'])
-async def test_standalone_requires_both_before_download_or_custom_verification(
-    verified_attestations, catalog, latest, missing
+async def test_standalone_rejects_empty_models_before_download_or_custom_verification(
+    verified_attestations, catalog, latest
 ):
-    gateway, model = verified_attestations
-    args = (gateway, []) if missing == 'models' else (None, [model])
+    gateway, _ = verified_attestations
     custom = Mock()
     for verify, options in (
         (verify_golden_measurements, {}),
@@ -719,12 +717,8 @@ async def test_standalone_requires_both_before_download_or_custom_verification(
         (create_default_golden_measurements_verifier(catalog=catalog), {}),
     ):
         with pytest.raises(VerificationError) as exc:
-            await verify(*args, **options)
-        if missing == 'models':
-            assert exc.value.failure.code == 'policy.model_attestation_required'
-        else:
-            assert exc.value.failure.code == 'policy.golden_measurements'
-            assert exc.value.failure.details == {'reason': 'invalid_evidence'}
+            await verify(gateway, [], **options)
+        assert exc.value.failure.code == 'policy.model_attestation_required'
     custom.assert_not_called()
     latest.assert_not_called()
 

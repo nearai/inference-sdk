@@ -168,7 +168,7 @@ export type VerifyOptions = {
 export type AttestationVerificationResult = {
   goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsResult;
   readonly gateway: VerifiedGatewayAttestation;
-  /** Every returned model report. Empty for Gateway-only models. */
+  /** Verified model reports. Empty for Gateway-only models. */
   readonly models: readonly VerifiedModelAttestation[];
   /** Unix time in milliseconds when verification completed. */
   readonly verifiedAt: number;

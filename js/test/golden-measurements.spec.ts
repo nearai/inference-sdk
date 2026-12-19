@@ -778,18 +778,6 @@ describe('Standalone Golden Measurements verification', () => {
     expect(verifier).not.toHaveBeenCalled();
   });
 
-  test('requires a Gateway even when models are present', async () => {
-    const verifier = jest.fn();
-    await expect(
-      verifyGoldenMeasurements({
-        gateway: undefined as never,
-        models: evidence.models,
-        verifier,
-      }),
-    ).rejects.toMatchObject(goldenFailure('invalid_evidence'));
-    expect(verifier).not.toHaveBeenCalled();
-  });
-
   test('checks boot measurements on the second model', async () => {
     const catalog = await fixtureCatalog();
     const intel = modelReport(runtimeMeasurements);
