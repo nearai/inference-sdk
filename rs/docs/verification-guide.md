@@ -13,7 +13,8 @@ configure the endpoint, credentials, encryption, and deployment policies.
 
 The Gateway client verifies Gateway evidence and every returned model report
 before inference. Models without NEAR model attestation use Gateway-only
-verification. E2EE and model deployment policies require model attestation.
+verification by default. E2EE, Golden Measurements, and model deployment policies
+require NEAR model attestation.
 
 ### Streaming
 

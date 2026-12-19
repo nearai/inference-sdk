@@ -25,7 +25,8 @@ async def chat(api_key: str) -> None:
 
 The Gateway client verifies Gateway evidence and every returned model report
 before inference. Models without NEAR model attestation use Gateway-only
-verification. E2EE and model deployment policies require model attestation.
+verification by default. E2EE, Golden Measurements, and model deployment policies
+require NEAR model attestation.
 
 `verified.attestations` contains all reports sharing the selected model signer.
 For a Gateway receipt, use `verified.attestation`.

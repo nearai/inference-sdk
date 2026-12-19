@@ -2879,6 +2879,10 @@ describe('inference client', () => {
     test.each([
       { name: 'field encryption', options: { e2ee: true } },
       {
+        name: 'Golden Measurements',
+        options: { goldenMeasurements: jest.fn() },
+      },
+      {
         name: 'deployment policy',
         options: { deploymentPolicy: () => undefined },
       },
@@ -2909,6 +2913,8 @@ describe('inference client', () => {
       ).rejects.toMatchObject({
         failure: { code: 'policy.model_attestation_required' },
       });
+      if (options.goldenMeasurements)
+        expect(options.goldenMeasurements).not.toHaveBeenCalled();
       expect(gateway.state).toMatchObject({
         metadataModels: [model],
         modelAttestationRequests: 0,

@@ -131,9 +131,10 @@ HTTP endpoint, set `DisableTLSBinding` to `true`.
 
 **Before inference.** `client.Verify(ctx, model)` returns `Gateway`, `Models`,
 and `VerifiedAt`. Every returned model report must verify. Models without NEAR
-model attestation use Gateway-only verification. Model E2EE and model deployment
-policies require verified model evidence. The verified Gateway and model
-attestations expose their original decoded reports in `Report`.
+model attestation use Gateway-only verification by default. Model E2EE, Golden
+Measurements, and model deployment policies require verified model evidence.
+The verified Gateway and model attestations expose their original decoded
+reports in `Report`.
 Call `VerifyWithOptions(ctx, model, nearai.VerifyOptions{ForceRefresh: true})`
 to refresh the model's cached reports and the built-in verifier's online Golden
 catalog. A custom verifier controls its own cache.
@@ -160,7 +161,7 @@ and signed bytes yourself. Use the same signing algorithm for evidence and signa
 
 1. `FetchModelMetadata` reports attestation support. `FetchGatewayAttestation` returns `Attestation` and `ClientBinding`. `FetchModelAttestations` returns `Attestations` and `ClientBinding`. Set `SigningAlgo` and `SigningAddress` in `FetchOptions` to filter model reports.
 2. Pass each report and its matching `ClientBinding` to `VerifyGatewayAttestation` or `VerifyModelAttestation`. Verified evidence includes the signer, TCB status, and measured deployment.
-3. To check Golden Measurements before inference, call `nearai.VerifyGoldenMeasurements(ctx, gateway, models, nil)` with the verified results. Pass `nil` for `models` to check only the Gateway.
+3. To check Golden Measurements, call `nearai.VerifyGoldenMeasurements(ctx, gateway, models, nil)` with the verified Gateway and at least one verified model report. An empty model list fails with `policy.model_attestation_required`.
 4. After inference, call `FetchCompletionSignature(ctx, id, algo)`. For `provider_tee`, `FindModelAttestationsForSignature` selects verified reports with the same signing algorithm and address. The deprecated `FindModelAttestationForSignature` returns the first match.
 5. Use `VerifyModelResponse` or `VerifyGatewayResponse` with the request bytes, response bytes, signature, and corresponding verified attestation. Each returns an error if verification fails. For E2EE, supply the encrypted wire bytes.
 

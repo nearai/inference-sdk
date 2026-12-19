@@ -103,9 +103,10 @@ an HTTP endpoint, use `GatewayVerificationOptions(include_spki_fingerprint=False
 
 **Before inference.** `await client.verify(model)` returns `gateway`, `models`,
 and `verified_at`. Every returned model report must verify. Models without NEAR
-model attestation use Gateway-only verification. Model E2EE and model deployment
-policies require verified model evidence. The verified Gateway and model
-attestations expose their original decoded reports in `report`.
+model attestation use Gateway-only verification by default. Model E2EE, Golden
+Measurements, and model deployment policies require verified model evidence.
+The verified Gateway and model attestations expose their original decoded
+reports in `report`.
 Pass `force_refresh=True` to refresh the model's cached reports and the online Golden catalog, if enabled.
 
 **After inference.** `await client.verify_response(id)` verifies the signature
@@ -128,7 +129,7 @@ Create `evidence = AttestationClient(api_key=api_key)` to manage evidence and si
 
 1. `await evidence.fetch_model_metadata(model)` reports attestation support. Await `evidence.fetch_gateway_attestation()` for the Gateway report and `evidence.fetch_model_attestations(model)` for model reports. Each result includes its `client_binding`. Model lookups accept `signing_algo` and `signing_address` filters.
 2. Pass each report and its matching `client_binding` to `await verify_gateway_attestation(...)` or `await verify_model_attestation(...)`. Verified evidence includes the signer, TCB status, and measured deployment.
-3. Optionally, call `await verify_golden_measurements(gateway, models)` before inference. Pass the verified Gateway and every verified model, or an empty sequence for Gateway-only verification. The function returns a `GoldenMeasurementsResult`. [Gateway example](../../examples/example-py/gateway/chat_completions_bare.py)
+3. To check Golden Measurements, call `await verify_golden_measurements(gateway, models)` with the verified Gateway and at least one verified model report. An empty model list fails with `policy.model_attestation_required`. [Gateway example](../../examples/example-py/gateway/chat_completions_bare.py)
 4. After inference, call `await evidence.fetch_completion_signature(completion_id, signing_algo=algo)`. For `provider_tee`, `find_model_attestations_for_signature` selects verified reports with the same signing algorithm and address. The deprecated `find_model_attestation_for_signature` returns the first match.
 5. Use `verify_model_response` or `verify_gateway_response` with the request bytes, response bytes, signature, and corresponding verified attestation. These functions are synchronous and raise on verification failure. For E2EE, supply the encrypted wire bytes.
 
@@ -157,7 +158,7 @@ checks, or `catalog` alone to keep the catalog fixed across refreshes. The onlin
 catalog is cached for one hour by default. Set the lifetime to `0` to disable
 catalog caching. Verification runs on every call, even with cached inputs.
 
-A custom `GoldenMeasurementsVerifier` replaces the built-in checks. It receives
+A custom `GoldenMeasurementsVerifier` replaces the built-in catalog checks. It receives
 `(gateway, models)` and returns a `GoldenMeasurementsResult` synchronously or
 asynchronously. Errors propagate without retry or fallback. Choose either
 `catalog` or `verifier` when calling `verify_golden_measurements`.

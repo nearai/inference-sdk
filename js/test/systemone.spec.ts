@@ -302,7 +302,7 @@ describe('systemone decisions', () => {
   });
 
   test('rechecks Golden before retrying a System One fetch', async () => {
-    const fixture = decisionGateway({ status: 503 });
+    const fixture = decisionGateway({ status: 503, tee: true });
     jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
     const revoked = new Error('revoked');
     const client = new InferenceClient({
@@ -316,7 +316,7 @@ describe('systemone decisions', () => {
           digest: 'ab'.repeat(32),
           publishedAt: '2025-02-01T00:00:00Z',
           gateway: { boot: 'verified', mrKms: 'verified' },
-          models: [],
+          models: [{ boot: 'verified', mrKms: 'verified' }],
         };
       },
     });

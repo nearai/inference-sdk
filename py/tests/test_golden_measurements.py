@@ -704,13 +704,29 @@ async def test_standalone_online_and_fixed_reports_agree(
     latest.assert_awaited_once()
 
 
-async def test_standalone_accepts_gateway_only(verified_attestations, offline_catalog):
+@pytest.mark.parametrize('missing', ['models', 'gateway'])
+async def test_standalone_requires_both_before_download_or_custom_verification(
+    verified_attestations, catalog, latest, missing
+):
     gateway, model = verified_attestations
-    catalog = offline_catalog()
-    result = await verify_golden_measurements(gateway, [model], catalog)
-    assert await verify_golden_measurements(gateway, [], catalog) == dict(
-        result, models=[]
-    )
+    args = (gateway, []) if missing == 'models' else (None, [model])
+    custom = Mock()
+    for verify, options in (
+        (verify_golden_measurements, {}),
+        (verify_golden_measurements, {'catalog': catalog}),
+        (verify_golden_measurements, {'verifier': custom}),
+        (create_default_golden_measurements_verifier(), {}),
+        (create_default_golden_measurements_verifier(catalog=catalog), {}),
+    ):
+        with pytest.raises(VerificationError) as exc:
+            await verify(*args, **options)
+        if missing == 'models':
+            assert exc.value.failure.code == 'policy.model_attestation_required'
+        else:
+            assert exc.value.failure.code == 'policy.golden_measurements'
+            assert exc.value.failure.details == {'reason': 'invalid_evidence'}
+    custom.assert_not_called()
+    latest.assert_not_called()
 
 
 async def test_standalone_reports_mr_kms_by_platform(
@@ -761,18 +777,18 @@ async def test_reusable_verifier_refreshes_only_a_cached_catalog(
     latest.assert_awaited_once_with(url, url + '.sigstore.json', identity)
     with pytest.raises(VerificationError, match='shape'):
         await verify_golden_measurements(
-            replace(gateway, boot_measurements=None), [], verifier=verifier
+            replace(gateway, boot_measurements=None), [model], verifier=verifier
         )
     assert latest.await_count == 2
 
 
 async def test_zero_ttl_fetches_a_catalog_per_call(latest, verified_attestations):
-    gateway, _ = verified_attestations
+    gateway, model = verified_attestations
     uncached = create_default_golden_measurements_verifier(
         catalog_cache_time_to_live_ms=0
     )
     for _ in range(2):
-        await verify_golden_measurements(gateway, [], verifier=uncached)
+        await verify_golden_measurements(gateway, [model], verifier=uncached)
     assert latest.await_count == 2
 
 
@@ -814,20 +830,20 @@ async def test_standalone_rejects_catalog_with_verifier(
 async def test_standalone_rejects_invalid_verifier_result(
     latest, verified_attestations, rejected
 ):
-    gateway, _ = verified_attestations
+    gateway, model = verified_attestations
     with pytest.raises(VerificationError, match='invalid_result'):
         await verify_golden_measurements(
-            gateway, [], verifier=AsyncMock(return_value=rejected)
+            gateway, [model], verifier=AsyncMock(return_value=rejected)
         )
     latest.assert_not_called()
 
 
 async def test_standalone_propagates_verifier_error(latest, verified_attestations):
-    gateway, _ = verified_attestations
+    gateway, model = verified_attestations
     failure = RuntimeError('rejected')
     with pytest.raises(RuntimeError) as exc:
         await verify_golden_measurements(
-            gateway, [], verifier=AsyncMock(side_effect=failure)
+            gateway, [model], verifier=AsyncMock(side_effect=failure)
         )
     assert exc.value is failure
     latest.assert_not_called()
@@ -837,6 +853,35 @@ def test_client_requires_a_verifier(catalog):
     for value in (True, False, 'https://example.org/catalog.json', catalog):
         with pytest.raises(TypeError, match='GoldenMeasurementsVerifier'):
             InferenceClient(golden_measurements=value)
+
+
+@pytest.mark.parametrize('provider, supported', [('vllm', False), ('chutes', True)])
+@pytest.mark.parametrize('custom', [False, True])
+async def test_client_rejects_gateway_only_before_chat(
+    monkeypatch, catalog, provider, supported, custom
+):
+    gw = Gateway(kind='gateway')
+    gw.metadata = {'providerType': provider, 'attestationSupported': supported}
+    gw.install(monkeypatch)
+    verifier = (
+        Mock()
+        if custom
+        else create_default_golden_measurements_verifier(catalog=catalog)
+    )
+    async with gw.client(e2ee=False, golden_measurements=verifier) as client:
+        with pytest.raises(VerificationError) as exc:
+            await client.send(
+                httpx.Request(
+                    'POST',
+                    client.base_url + 'chat/completions',
+                    json={'model': MODEL, 'messages': MESSAGES},
+                )
+            )
+    assert exc.value.failure.code == 'policy.model_attestation_required'
+    assert gw.gateway_requests == 1
+    assert not gw.model_requests and not gw.completion_requests
+    if custom:
+        verifier.assert_not_called()
 
 
 async def test_client_custom_verifier_rejects_cached_attestations_without_retry(

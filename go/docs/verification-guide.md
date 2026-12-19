@@ -100,8 +100,8 @@ for i, modelAttestation := range evidence.Models {
 ```
 
 `Verify` returns the verified Gateway, all model reports, and the verification
-time. Models without model attestation use Gateway-only verification.
-E2EE and model deployment policies require model attestation.
+time. Models without NEAR model attestation use Gateway-only verification by default.
+E2EE, Golden Measurements, and model deployment policies require model attestation.
 
 Use `client.VerifyWithOptions(ctx, model, nearai.VerifyOptions{ForceRefresh: true})` to refresh this model's attestations
 and the shared [Golden catalog](../../GOLDEN_MEASUREMENTS.md#refresh-cached-data), if enabled.
