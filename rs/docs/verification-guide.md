@@ -11,9 +11,9 @@ The [README example](../README.md#send-and-verify-a-chat-completion) sends
 encrypted Chat and verifies its response. Use `InferenceClientOptions` to
 configure the endpoint, credentials, encryption, and deployment policies.
 
-The Gateway client verifies Gateway evidence and every returned model report
-before inference. Models without NEAR model attestation use Gateway-only
-verification. E2EE and model deployment policies require model attestation.
+The client verifies the Gateway before inference. For models that support NEAR
+attestation, it also verifies the model deployment. E2EE, Golden Measurements,
+and model deployment policies require NEAR model attestation.
 
 ### Streaming
 

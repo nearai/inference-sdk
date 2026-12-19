@@ -355,7 +355,7 @@ func (g *GoldenMeasurementsCatalog) checkImages(images goldenImages, decision *g
 	return nil
 }
 
-// GoldenMeasurementsVerifier checks authenticated Gateway and model evidence.
+// GoldenMeasurementsVerifier checks a verified Gateway and one or more verified model reports.
 // Return a non-nil result on success or an error to reject the deployment.
 type GoldenMeasurementsVerifier interface {
 	Verify(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*GoldenMeasurementsResult, error)
@@ -367,6 +367,9 @@ type GoldenMeasurementsVerifierFunc func(context.Context, VerifiedAttestation, [
 func (f GoldenMeasurementsVerifierFunc) Verify(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
 	if f == nil {
 		return nil, detail("api.invalid_input", "field", "GoldenMeasurements")
+	}
+	if err := validateGoldenModels(ctx, models); err != nil {
+		return nil, err
 	}
 	return f(ctx, gateway, models)
 }
@@ -398,11 +401,21 @@ type GoldenMeasurementsResult struct {
 	Models        []GoldenMeasurementsReport
 }
 
-// VerifyGoldenMeasurements checks the results of VerifyGatewayAttestation and
-// VerifyModelAttestation. Pass nil for the latest production catalog, a
+func validateGoldenModels(ctx context.Context, models []VerifiedAttestation) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(models) == 0 {
+		return failure("policy.model_attestation_required", nil)
+	}
+	return nil
+}
+
+// VerifyGoldenMeasurements checks the result of VerifyGatewayAttestation and
+// at least one result of VerifyModelAttestation. Pass nil for the latest production catalog, a
 // *GoldenMeasurementsCatalog for offline matching or a reusable verifier.
 func VerifyGoldenMeasurements(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation, verifier GoldenMeasurementsVerifier) (*GoldenMeasurementsResult, error) {
-	if err := ctx.Err(); err != nil {
+	if err := validateGoldenModels(ctx, models); err != nil {
 		return nil, err
 	}
 	if verifier == nil {
@@ -737,7 +750,7 @@ func (g *goldenVerifier) Verify(ctx context.Context, gateway VerifiedAttestation
 }
 
 func (g *goldenVerifier) verify(ctx, shared context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
-	if err := ctx.Err(); err != nil {
+	if err := validateGoldenModels(ctx, models); err != nil {
 		return nil, err
 	}
 	for force := false; ; force = true {

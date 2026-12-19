@@ -194,6 +194,11 @@ function actionTime(timestamp: string) {
 
 type GoldenEvidence = Pick<AttestationVerificationResult, 'gateway' | 'models'>;
 
+function requireModels(models: readonly VerifiedModelAttestation[]) {
+  if (models.length === 0)
+    throw new VerificationError({ code: 'policy.model_attestation_required' });
+}
+
 export type GoldenMeasurementsVerifier = (
   evidence: GoldenEvidence,
 ) => Awaitable<GoldenMeasurementsResult>;
@@ -630,6 +635,7 @@ export class DefaultGoldenMeasurementsVerifier {
   }
 
   async verify(evidence: GoldenEvidence) {
+    requireModels(evidence.models);
     const { catalog, cached } = await this.getCatalog(false);
     try {
       return await this.verifyAttestations(evidence, catalog);
@@ -713,13 +719,14 @@ export function createDefaultGoldenMeasurementsVerifier(
   return verify;
 }
 
-/** Match authenticated reports online, against local files, or with a custom verifier. */
+/** Check the verified Gateway and a nonempty set of verified model reports. */
 export async function verifyGoldenMeasurements({
   gateway,
   models,
   catalog,
   verifier,
 }: VerifyGoldenMeasurementsParams): Promise<GoldenMeasurementsResult> {
+  requireModels(models);
   const evidence = { gateway, models };
   if (catalog !== undefined) {
     if (verifier !== undefined)
