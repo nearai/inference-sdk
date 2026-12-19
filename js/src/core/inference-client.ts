@@ -59,6 +59,7 @@ import {
   CloudApiClient,
   createCloudApiRequestConfiguration,
   findModelAttestationsForSignature,
+  gatewayModels,
   mergeCloudApiRequestHeaders,
   NO_ALIASING_HEADER,
   resolveCloudApiBaseUrl,
@@ -889,6 +890,11 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   protected override readonly supportsGatewayEndpoints = true;
   readonly responses: InferenceResponses;
   readonly messages: InferenceMessages;
+  protected abstract readonly attestationClient: CloudApiClient;
+
+  get models() {
+    return this.attestationClient[gatewayModels];
+  }
 
   /** Send a TypeSafe decision request and verify its decisionId with verifyResponse(). */
   systemOne<const Q extends typesafe.Questions>(
@@ -1274,7 +1280,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
 
 /** Browser-compatible verified Chat Completions transport. */
 export class InferenceClient extends InferenceClientBase {
-  private readonly attestationClient: AttestationClient;
+  protected readonly attestationClient: AttestationClient;
 
   constructor(options: InferenceClientOptions = {}) {
     super(options);

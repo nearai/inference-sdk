@@ -49,6 +49,7 @@ type InferenceClient struct {
 	Chat      ChatService
 	Responses ResponsesService
 	Messages  MessagesService
+	Models    ModelsService
 }
 
 type inferenceClient struct {
@@ -73,6 +74,7 @@ func NewInferenceClient(o InferenceOptions) (*InferenceClient, error) {
 		return nil, err
 	}
 	c := &InferenceClient{inferenceClient: core, Chat: core.chatService()}
+	c.Models = ModelsService{client: core}
 	c.initGatewayServices()
 	return c, nil
 }

@@ -96,10 +96,49 @@ impl AttestationClient {
         self
     }
 
-    pub async fn fetch_model_metadata(
+    pub(crate) async fn fetch_model_catalog(
         &self,
-        model: &str,
-    ) -> Result<crate::ModelMetadata, ApiError> {
+        params: crate::ModelCatalogParams,
+    ) -> Result<crate::ModelCatalog, ApiError> {
+        let mut url = self.endpoint("model/list")?;
+        if let Some(limit) = params.limit {
+            url.query_pairs_mut()
+                .append_pair("limit", &limit.to_string());
+        }
+        if let Some(offset) = params.offset {
+            url.query_pairs_mut()
+                .append_pair("offset", &offset.to_string());
+        }
+        let resource = ApiResource::ModelMetadata;
+        let response = get_cloud_api_response(self, url, resource, None, false, true).await?;
+        let page: crate::ModelCatalog =
+            decode_wire_response(&response.body, resource, "model catalog")?;
+        page.models.iter().try_for_each(validate_catalog_entry)?;
+        Ok(page)
+    }
+
+    pub(crate) async fn fetch_model_list(&self) -> Result<crate::ModelList, ApiError> {
+        let resource = ApiResource::ModelMetadata;
+        let response =
+            get_cloud_api_response(self, self.endpoint("models")?, resource, None, false, true)
+                .await?;
+        let list: crate::ModelList = decode_wire_response(&response.body, resource, "model list")?;
+        if list.object != "list"
+            || list
+                .data
+                .iter()
+                .any(|model| model.object != "model" || model.id.is_empty())
+        {
+            return Err(ApiError::InvalidResponse {
+                path: "model list".into(),
+                expected: "a list of models".into(),
+                actual: "invalid".into(),
+            });
+        }
+        Ok(list)
+    }
+
+    async fn fetch_model_response(&self, model: &str) -> Result<CloudApiResponse, ApiError> {
         if model.is_empty() || matches!(model, "." | "..") {
             return Err(invalid_api_input("model", "invalid_model", None, None));
         }
@@ -108,9 +147,28 @@ impl AttestationClient {
             .map_err(|_| invalid_base_url())?
             .pop_if_empty()
             .push(model);
-        let response =
-            get_cloud_api_response(self, url, ApiResource::ModelMetadata, None, false, true)
-                .await?;
+        get_cloud_api_response(self, url, ApiResource::ModelMetadata, None, false, true).await
+    }
+
+    pub(crate) async fn fetch_model_catalog_entry(
+        &self,
+        model: &str,
+    ) -> Result<crate::ModelCatalogEntry, ApiError> {
+        let response = self.fetch_model_response(model).await?;
+        let entry = decode_wire_response(
+            &response.body,
+            ApiResource::ModelMetadata,
+            "model catalog entry",
+        )?;
+        validate_catalog_entry(&entry)?;
+        Ok(entry)
+    }
+
+    pub async fn fetch_model_metadata(
+        &self,
+        model: &str,
+    ) -> Result<crate::ModelMetadata, ApiError> {
+        let response = self.fetch_model_response(model).await?;
         #[derive(Deserialize)]
         struct MetadataResponse {
             metadata: crate::ModelMetadata,
@@ -569,6 +627,17 @@ fn peer_spki_fingerprint(response: &reqwest::Response) -> Option<String> {
 struct CloudApiResponse {
     body: String,
     peer_spki_fingerprint: Option<String>,
+}
+
+fn validate_catalog_entry(entry: &crate::ModelCatalogEntry) -> Result<(), ApiError> {
+    if entry.model_id.is_empty() {
+        return Err(ApiError::InvalidResponse {
+            path: "model catalog".into(),
+            expected: "nonempty model IDs".into(),
+            actual: "empty model ID".into(),
+        });
+    }
+    Ok(())
 }
 
 pub(crate) fn parse_base_url(value: &str) -> Result<Url, ApiError> {

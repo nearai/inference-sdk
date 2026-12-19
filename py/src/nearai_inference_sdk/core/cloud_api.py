@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal, NoReturn
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
@@ -40,6 +40,7 @@ from ..types.cloud_api import (
     ModelMetadata,
 )
 from ..types.compose_manager import ComposeManagerAttestation
+from ..types.models import ModelCatalog, ModelCatalogEntry, ModelList
 from ..types.ohttp import OhttpAttestation
 from ..types.verification import (
     GatewayClientBinding,
@@ -195,6 +196,49 @@ class _ApiClient:
         return _decode_completion_signature(value)
 
 
+@dataclass(frozen=True, slots=True)
+class _Models:
+    _api: AttestationClient
+    _ensure_open: Callable[[], None]
+
+    async def list_catalog(
+        self, *, limit: int | None = None, offset: int | None = None
+    ) -> ModelCatalog:
+        self._ensure_open()
+        query = {}
+        if limit is not None:
+            query['limit'] = str(limit)
+        if offset is not None:
+            query['offset'] = str(offset)
+        response = await self._api._get_json(
+            _endpoint(self._api._base_url, 'model/list', query), 'model_metadata'
+        )
+        try:
+            return ModelCatalog.model_validate(response.json)
+        except ValidationError as error:
+            _raise_invalid_wire_response(error, root='model catalog')
+
+    async def retrieve(self, model: str) -> ModelCatalogEntry:
+        self._ensure_open()
+        if not model:
+            raise _invalid_input('model', 'unsupported_value')
+        response = await self._api._get_model(model)
+        try:
+            return ModelCatalogEntry.model_validate(response.json)
+        except ValidationError as error:
+            _raise_invalid_wire_response(error, root='model catalog entry')
+
+    async def list(self) -> ModelList:
+        self._ensure_open()
+        response = await self._api._get_json(
+            _endpoint(self._api._base_url, 'models', {}), 'model_metadata'
+        )
+        try:
+            return ModelList.model_validate(response.json)
+        except ValidationError as error:
+            _raise_invalid_wire_response(error, root='model list')
+
+
 class AttestationClient(_ApiClient):
     """Fetch Gateway evidence, model reports, metadata, and signatures.
 
@@ -203,15 +247,18 @@ class AttestationClient(_ApiClient):
     Gateway evidence uses the default transport to capture its own TLS peer.
     """
 
-    async def fetch_model_metadata(self, model: str) -> ModelMetadata:
-        """Read catalog capabilities; metadata alone is not model verification."""
-
+    async def _get_model(self, model: str) -> _CloudApiJsonResponse:
         if model in {'.', '..'}:
             raise _invalid_input('model', 'unsupported_value')
-        response = await self._get_json(
+        return await self._get_json(
             _endpoint(self._base_url, f'model/{quote(model, safe="")}', {}),
             'model_metadata',
         )
+
+    async def fetch_model_metadata(self, model: str) -> ModelMetadata:
+        """Read catalog capabilities; metadata alone is not model verification."""
+
+        response = await self._get_model(model)
         try:
             raw = ModelMetadataResponseSchema.model_validate(response.json).metadata
         except ValidationError as error:
