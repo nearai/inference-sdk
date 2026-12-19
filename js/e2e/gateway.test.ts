@@ -28,7 +28,7 @@ const CHAT_REQUEST = {
   max_completion_tokens: 1024,
 } satisfies openai.OpenAI.ChatCompletionCreateParamsNonStreaming;
 
-for (const { id: model, provider } of MODELS) {
+for (const { id: model, provider, amd } of MODELS) {
   for (const mode of cases.chat) {
     if (mode.e2ee && provider !== 'near') continue;
     test(`chat/${mode.id}/${model}`, { timeout: 180_000 }, async () => {
@@ -48,6 +48,7 @@ for (const { id: model, provider } of MODELS) {
         expectsModel: provider === 'near',
         tlsBinding: 'attested',
         model,
+        amd,
         signingAlgo: mode.signing_algo,
         streaming: provider !== 'chutes',
         expectedSignatureKind:
@@ -99,6 +100,7 @@ type VerifyClientCompletionsParams = {
   signingAlgo: SigningAlgo;
   streaming: boolean;
   model: string;
+  amd?: boolean;
   expectedSignatureKind?: 'gateway' | 'provider_tee';
 };
 
@@ -109,6 +111,7 @@ async function verifyClientCompletions({
   tlsBinding,
   signingAlgo,
   model,
+  amd,
   streaming,
   expectedSignatureKind,
 }: VerifyClientCompletionsParams): Promise<void> {
@@ -126,8 +129,15 @@ async function verifyClientCompletions({
   const preflight = explicit ?? (await inferenceClient.verify(model));
   assert.equal(preflight.gateway.tlsBinding.kind, tlsBinding);
   assert.equal(preflight.models.length > 0, expectsModel);
-  for (const report of preflight.models)
+  for (const report of preflight.models) {
     assert.equal(report.gpuEvidence, 'verified');
+    if (amd) {
+      assert.equal(
+        report.deployment.runtimeMeasurements.snpLaunchMeasurement?.length,
+        96,
+      );
+    }
+  }
   assert.deepEqual(await inferenceClient.verify(model), preflight);
   assert.deepEqual(
     await inferenceClient.verifyResponse(completion.id),

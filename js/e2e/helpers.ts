@@ -76,6 +76,7 @@ export function selectedModels(
 ): {
   id: string;
   provider: 'near' | 'chutes' | 'tinfoil' | 'external';
+  amd?: boolean;
   endpoint: 'chat' | 'systemone' | 'responses' | 'messages';
 }[] {
   const models = JSON.parse(requiredEnv('NEARAI_E2E_MODELS'));

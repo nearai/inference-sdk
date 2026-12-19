@@ -7,7 +7,7 @@ import pytest
 from e2e.helpers import (
     CASES,
     chat_model_verification,
-    endpoint_models,
+    live_models,
     required_env,
     retry_receipt,
     same_signer,
@@ -23,15 +23,16 @@ from nearai_inference_sdk import (
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'mode, model, provider',
+    'mode, entry',
     [
-        pytest.param(mode, model, provider, id=f'{mode["id"]}/{model}')
-        for model, provider in endpoint_models('chat')
+        pytest.param(mode, entry, id=f'{mode["id"]}/{entry["id"]}')
+        for entry in live_models('chat')
         for mode in CASES['chat']
-        if not mode['e2ee'] or provider == 'near'
+        if not mode['e2ee'] or entry['provider'] == 'near'
     ],
 )
-async def test_chat(mode, model, provider):
+async def test_chat(mode, entry):
+    model, provider = entry['id'], entry['provider']
     async with (
         asyncio.timeout(180),
         InferenceClient(
@@ -55,9 +56,11 @@ async def test_chat(mode, model, provider):
             if not stream:
                 assert preflight.gateway.tls_binding.kind == 'attested'
                 assert bool(preflight.models) == (provider == 'near')
-                assert all(
-                    report.gpu_evidence == 'verified' for report in preflight.models
-                )
+                for report in preflight.models:
+                    assert report.gpu_evidence == 'verified'
+                    if entry.get('amd'):
+                        measurements = report.deployment.runtime_measurements
+                        assert len(measurements.snp_launch_measurement or '') == 96
                 assert await client.verify(model) == preflight
             assert_receipt_evidence(receipt, preflight)
             if provider != 'near':

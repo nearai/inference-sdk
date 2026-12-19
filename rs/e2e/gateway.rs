@@ -46,6 +46,8 @@ struct LiveModel {
     id: String,
     provider: String,
     endpoint: String,
+    #[serde(default)]
+    amd: bool,
 }
 
 fn same_signer(left: &SigningIdentity, right: &SigningIdentity) -> bool {
@@ -193,7 +195,8 @@ fn main() -> io::Result<()> {
             for model in manifest {
                 for endpoint in model["endpoints"].as_array().unwrap() {
                     models.push(serde_json::json!({
-                        "id": model["id"], "provider": model["provider"], "endpoint": endpoint
+                        "id": model["id"], "provider": model["provider"], "endpoint": endpoint,
+                        "amd": model["amd"].as_bool().unwrap_or(false)
                     }));
                 }
             }

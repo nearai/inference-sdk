@@ -14,8 +14,6 @@ Set `NEARAI_API_KEY` through your local secret manager or shell and set
 | Production | `https://cloud-api.near.ai/v1` |
 
 From the repository root, select the test models with Node.js 24.22.1+.
-To run one SDK, set `NEARAI_E2E_LANGUAGE` to `javascript`, `python`, `rust`
-or `go` before selecting models.
 
 ```sh
 export NEARAI_E2E_MODELS="$(node e2e/select-models.mjs)"
@@ -77,7 +75,9 @@ A failed configuration or SDK job sends the failed job names and a workflow run 
 ## Change a test model
 
 To replace a model, change its `id` in [models.json](models.json) and keep its
-provider and endpoints. The first NEAR Chat model is the default for shared
+provider and endpoints. Chat entries with `"amd": true` require a verified
+SEV-SNP launch measurement on every model report.
+The first NEAR Chat model is the default for shared
 encryption and client tests. Live runs skip Chutes and Tinfoil. Validate the new ID in both environments.
 
 ```sh

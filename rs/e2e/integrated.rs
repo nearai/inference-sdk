@@ -70,6 +70,13 @@ pub(super) async fn verify_chat(
                 assert!(!verified.models.is_empty(), "Expected NEAR model evidence");
                 for report in &verified.models {
                     assert_eq!(report.gpu_evidence, GpuEvidenceStatus::Verified);
+                    if model.amd {
+                        let measurements = &report.evidence.deployment.runtime_measurements;
+                        assert_eq!(
+                            measurements.snp_launch_measurement.as_deref().map(str::len),
+                            Some(96)
+                        );
+                    }
                 }
             } else {
                 assert!(
