@@ -35,7 +35,10 @@ from ..types.cloud_api import (
 from ..types.e2ee import E2eeModelKey, E2eeVersion
 from ..types.inference_client import (
     AttestationVerificationResult,
+    Base64EmbeddingResponse,
+    CreateEmbeddingResponse,
     DeploymentPolicy,
+    EmbeddingCreate,
     GatewayVerificationOptions,
     ModelVerificationOptions,
     VerifiedCompletionResult,
@@ -74,8 +77,9 @@ from .cloud_api import (
 )
 from .e2ee_request import (
     decode_chat_request,
+    is_json_response,
     is_server_sent_event_response,
-    prepare_decoded_chat_request,
+    prepare_decoded_request,
     remove_e2ee_headers,
     transformed_body_headers,
 )
@@ -96,6 +100,21 @@ class _CreateResource[Create]:
 @dataclass(frozen=True, slots=True)
 class _Chat[Create]:
     completions: _CreateResource[Create]
+
+
+def _embedding_resource[**P](
+    create: Callable[P, Awaitable[Any]],
+) -> _CreateResource[EmbeddingCreate[P]]:
+    @wraps(create)
+    async def embed(
+        *args: P.args, **kwargs: P.kwargs
+    ) -> CreateEmbeddingResponse | Base64EmbeddingResponse:
+        response = await create(*args, **kwargs)
+        if kwargs.get('encoding_format') == 'base64':
+            return response.parse(to=Base64EmbeddingResponse)
+        return response.parse(to=CreateEmbeddingResponse)
+
+    return _CreateResource(cast(EmbeddingCreate[P], embed))
 
 
 class _ChatCalls:
@@ -123,6 +142,7 @@ class _ChatCalls:
 class _GatewayCalls(_ChatCalls):
     def __init__(self, owner: InferenceClient, max_retries: int):
         super().__init__(owner, max_retries)
+        self.embeddings = _CreateResource(self._bind(owner.embeddings.create))
         self.responses = _CreateResource(self._bind(owner.responses.create))
         self.messages = _CreateResource(self._bind(owner.messages.create))
         self.system_one = self._bind(owner.system_one)
@@ -368,7 +388,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         )
 
     async def send(self, request: httpx.Request) -> httpx.Response:
-        """Send a Chat or Gateway Responses request; read or stream the body.
+        """Send a verified inference request; read or stream the body.
 
         This is the low-level counterpart of ``http_client.send``. Consume or
         close its response, and finish a stream before calling verify_response.
@@ -377,11 +397,15 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         generation = self._response_generation
         expected = httpx.URL(self.base_url).join('chat/completions')
         actual = request.url.copy_with(query=None)
+        embeddings = actual == httpx.URL(self.base_url).join('embeddings')
         responses = actual == httpx.URL(self.base_url).join('responses')
         messages = actual == httpx.URL(self.base_url).join('messages')
         if request.method != 'POST' or (
             actual != expected
-            and not ((responses or messages) and self._supports_gateway_endpoints)
+            and not (
+                (embeddings or responses or messages)
+                and self._supports_gateway_endpoints
+            )
         ):
             raise api_failure(
                 'api.invalid_input',
@@ -402,7 +426,9 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             )
         return await retry_inference(
             self._max_retries.get(),
-            lambda: self._send_completion(request, messages, responses, generation),
+            lambda: self._send_completion(
+                request, messages, responses, embeddings, generation
+            ),
         )
 
     async def _send_completion(
@@ -410,12 +436,30 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         request: httpx.Request,
         messages: bool,
         responses: bool,
+        embeddings: bool,
         generation: int,
     ) -> httpx.Response:
         # E2EE v3 transforms the parsed fields in place. Start each attempt from the buffered plaintext.
         parsed = await decode_chat_request(request)
+        if embeddings and (
+            parsed.get('stream') is True
+            or (
+                self._e2ee
+                and (self._e2ee_version != 4 or self._model_key_mode is not None)
+            )
+        ):
+            raise api_failure(
+                'api.invalid_input',
+                {
+                    'field': 'request',
+                    'reason': 'unsupported_value',
+                    'expected': 'non-streaming embeddings with E2EE disabled or v4 with the default model key',
+                },
+            )
         body = request.content
         headers = self._request_headers(request.headers)
+        if embeddings:
+            headers.pop('x-stainless-raw-response', None)
         if messages:
             headers.pop('x-api-key', None)
             if 'x-api-key' in self._headers:
@@ -436,8 +480,12 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         if self._e2ee:
             if session.model_key is None:
                 raise verification_failure('policy.model_attestation_required')
-            prepared = prepare_decoded_chat_request(
-                prepared_request, session.model_key, parsed, self._e2ee_version
+            prepared = prepare_decoded_request(
+                prepared_request,
+                session.model_key,
+                parsed,
+                self._e2ee_version,
+                '/v1/embeddings' if embeddings else '/v1/chat/completions',
             )
             prepared_request = prepared.request
             if self._model_key_mode == 'ephemeral':
@@ -489,6 +537,33 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                 generation=generation,
                 gateway_only=responses or messages,
             )
+
+        if embeddings:
+            if not is_json_response(response):
+                await response.aclose()
+                raise _invalid_embedding_response()
+            if prepared is not None:
+                visible = await prepared.decrypt_response(response)
+            else:
+                visible = httpx.Response(
+                    response.status_code,
+                    headers=_decoded_headers(response.headers),
+                    content=await response.aread(),
+                    extensions=response.extensions,
+                    request=prepared_request,
+                )
+            try:
+                result = visible.json()
+                data = result.get('data') if isinstance(result, dict) else None
+                if not isinstance(data, list) or not data:
+                    raise _invalid_embedding_response()
+                # OpenAI embedding lists can omit the receipt ID.
+                if 'id' in result:
+                    register(CompletionResponseIdSchema.model_validate(result).id)
+                    response_body.set_result(response.content)
+            except ValueError as error:
+                raise _invalid_embedding_response() from error
+            return visible
 
         wire = None
         if prepared is not None:
@@ -837,6 +912,9 @@ class InferenceClient(
         )
         self._golden = golden_measurements
         self._gateway_options = gateway_verification or GatewayVerificationOptions()
+        self.embeddings = _embedding_resource(
+            self._openai.embeddings.with_raw_response.create
+        )
         self.responses = _CreateResource(self._openai.responses.create)
         self._anthropic = ant.AsyncAnthropic(
             api_key='@nearai/inference-sdk-internal',
@@ -918,7 +996,7 @@ class InferenceClient(
         await super().aclose()
 
     async def send(self, request: httpx.Request) -> httpx.Response:
-        """Send verified Chat, Responses, Messages, or System One through the Gateway."""
+        """Send verified Chat, Embeddings, Responses, Messages, or System One through the Gateway."""
         if request.method == 'POST' and request.url.copy_with(query=None) == httpx.URL(
             self.base_url
         ).join('systemone'):
@@ -1315,6 +1393,17 @@ def _json_completion_id(body: bytes) -> str:
         return CompletionResponseIdSchema.model_validate_json(body).id
     except ValidationError as error:
         raise _invalid_completion_id(error) from error
+
+
+def _invalid_embedding_response() -> ApiError:
+    return api_failure(
+        'api.invalid_response',
+        {
+            'path': 'embeddings',
+            'expected': 'a non-empty JSON embedding list with an optional non-empty ID',
+            'actual': 'invalid response',
+        },
+    )
 
 
 def _invalid_completion_id(cause: BaseException | None = None) -> ApiError:

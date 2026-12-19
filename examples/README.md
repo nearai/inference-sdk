@@ -1,9 +1,8 @@
 # NEAR AI Inference SDK examples
 
-These examples verify deployment evidence before inference and verify the exact
-request/response bytes against the response receipt. JSON answers are printed
-after verification. SSE text is printed as it arrives, then the receipt is verified
-after the stream finishes; verification failures exit with an error.
+The inference examples verify the deployment before sending a request.
+Embeddings examples use E2EE v4 and print the vector size. Other inference
+examples check the receipt before printing JSON or after the stream ends.
 
 ## Configuration
 
@@ -36,15 +35,9 @@ Set `NEARAI_MODEL` to override an example's default model.
 
 ## Entry points
 
-Each Chat, Responses, and Messages entry point runs JSON and SSE. Commands below
-run from `examples/example-js`, `examples/example-py`, `examples/example-rs`, or
-`examples/example-go`, respectively.
-
-Entry points are grouped under `gateway/` and `direct/` (`src/gateway/` and
-`src/direct/` in Rust). All languages share the entry-point names
-`chat-completions`, `systemone`, `messages`, and `responses`. Standalone verification
-adds `-bare`; official SDK integrations add `-with-<vendor>-sdk`. Python and Rust source filenames use
-underscores in place of hyphens.
+Run each command from its language directory under `examples/` —
+`example-js`, `example-py`, `example-rs` or `example-go`.
+Chat, Responses and Messages examples run both JSON and streaming requests.
 
 | Capability | JavaScript | Python | Rust | Go |
 | --- | --- | --- | --- | --- |
@@ -53,6 +46,8 @@ underscores in place of hyphens.
 | Gateway Chat, native client | `node gateway/chat-completions.ts` | `uv run python -m gateway.chat_completions` | `cargo run --bin gateway-chat-completions` | `go run ./gateway/chat-completions` |
 | Gateway Chat, standalone verification | `node gateway/chat-completions-bare.ts` | `uv run python -m gateway.chat_completions_bare` | `cargo run --bin gateway-chat-completions-bare` | `go run ./gateway/chat-completions-bare` |
 | Gateway Chat, official OpenAI SDK | `node gateway/chat-completions-with-openai-sdk.ts` | `uv run python -m gateway.chat_completions_with_openai_sdk` | — | `go run ./gateway/chat-completions-with-openai-sdk` |
+| Embeddings, native client | `node gateway/embeddings.ts` | `uv run python -m gateway.embeddings` | `cargo run --bin embeddings` | `go run ./gateway/embeddings` |
+| Embeddings, official OpenAI SDK | `node gateway/embeddings-with-openai-sdk.ts` | `uv run python -m gateway.embeddings_with_openai_sdk` | — | `go run ./gateway/embeddings-with-openai-sdk` |
 | Responses, native client | `node gateway/responses.ts` | `uv run python -m gateway.responses` | `cargo run --bin responses` | `go run ./gateway/responses` |
 | Responses, official OpenAI SDK | `node gateway/responses-with-openai-sdk.ts` | `uv run python -m gateway.responses_with_openai_sdk` | — | `go run ./gateway/responses-with-openai-sdk` |
 | Messages, native client | `node gateway/messages.ts` | `uv run python -m gateway.messages` | `cargo run --bin messages` | `go run ./gateway/messages` |

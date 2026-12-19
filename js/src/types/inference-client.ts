@@ -21,6 +21,10 @@ export type ChatCompletionsCreateParams =
   openai.OpenAI.ChatCompletionCreateParams;
 export type ChatCompletion = openai.OpenAI.ChatCompletion;
 export type ChatCompletionChunk = openai.OpenAI.ChatCompletionChunk;
+export type EmbeddingCreateParams = openai.OpenAI.EmbeddingCreateParams;
+type WithReceiptId<T> = T & { id?: string };
+export type CreateEmbeddingResponse =
+  WithReceiptId<openai.OpenAI.CreateEmbeddingResponse>;
 export type ResponsesCreateParams =
   openai.OpenAI.Responses.ResponseCreateParams;
 export type Response = openai.OpenAI.Responses.Response;
@@ -93,14 +97,14 @@ export type InferenceClientCommonOptions = {
   readonly maxRetries?: number;
   /**
    * How long to reuse a successfully verified Gateway/model session for the
-   * same model across verify(), Chat, Responses, Messages, and System One.
+   * same model across verify(), Chat, Embeddings, Responses, Messages, and System One.
    * Defaults to 60 minutes. Set `0` to verify every request.
    */
   readonly attestationCacheTimeToLiveMs?: number;
   /** Retain response verification records for this long after the body finishes. Defaults to 60 minutes. */
   readonly responseCacheTimeToLiveMs?: number;
   /**
-   * Encrypt Chat payloads directly to the verified model key.
+   * Encrypt Chat or Embeddings payloads to the verified model key. Embeddings require v4.
    * Defaults to `false` in both Gateway and direct clients.
    * Enabling E2EE requires verified NEAR model evidence. With E2EE disabled,
    * supported NEAR deployments still use model verification and key routing;
@@ -227,6 +231,23 @@ type InferenceResource<Create> = Create extends {
 export type InferenceChatCompletions = InferenceResource<
   openai.OpenAI.Chat.Completions['create']
 >;
+// OpenAI infers a different vector type for explicit base64 encoding.
+export type InferenceEmbeddings = openai.OpenAI.Embeddings['create'] extends {
+  (...args: infer Base64): openai.APIPromise<infer Encoded>;
+  (body: EmbeddingCreateParams, options?: infer Options): unknown;
+}
+  ? {
+      create(...args: Base64): openai.APIPromise<WithReceiptId<Encoded>>;
+      create(
+        body: EmbeddingCreateParams & { encoding_format?: 'float' },
+        options?: Options,
+      ): openai.APIPromise<CreateEmbeddingResponse>;
+      create(
+        body: EmbeddingCreateParams,
+        options?: Options,
+      ): openai.APIPromise<CreateEmbeddingResponse | WithReceiptId<Encoded>>;
+    }
+  : never;
 export type InferenceResponses = InferenceResource<
   openai.OpenAI.Responses['create']
 >;

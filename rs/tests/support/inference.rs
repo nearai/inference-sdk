@@ -362,6 +362,43 @@ impl Respond for Fixture {
                     wire,
                 )
             }
+            "/v1/embeddings" => {
+                assert!(self.model.load(Ordering::SeqCst) > 0);
+                let request: Value = serde_json::from_slice(&r.body).unwrap();
+                let mut result = json!({
+                    "model": "vendor/model",
+                    "object": "list",
+                    "data": [{"object": "embedding", "index": 0, "embedding": [1.0, -2.0]}],
+                    "usage": {"prompt_tokens": 2, "total_tokens": 2}
+                });
+                if let Some(public) = r.headers.get("x-client-pub-key") {
+                    assert_eq!(r.headers["x-encryption-version"], "4");
+                    assert_eq!(request.as_object().unwrap().len(), 2);
+                    assert_eq!(request["model"], "vendor/model");
+                    result["id"] = json!("emb-test");
+                    let encrypted = encryption::embedding_response(
+                        request["encrypted_request"].as_str().unwrap(),
+                        public.to_str().unwrap(),
+                        &serde_json::to_vec(&result).unwrap(),
+                    );
+                    let wire = serde_json::to_vec(&json!({
+                        "id": "emb-test",
+                        "usage": result["usage"],
+                        "encrypted_response": encrypted
+                    }))
+                    .unwrap();
+                    self.receipts.lock().unwrap().insert(
+                        "emb-test".into(),
+                        (r.body.clone(), wire.clone(), "provider_tee".into()),
+                    );
+                    ResponseTemplate::new(200)
+                        .insert_header("content-type", "application/json")
+                        .set_body_bytes(wire)
+                } else {
+                    assert_eq!(request["input"], json!([[1, 2]]));
+                    ResponseTemplate::new(200).set_body_json(result)
+                }
+            }
             "/v1/responses" => {
                 self.chat.fetch_add(1, Ordering::SeqCst);
                 assert!(self.gateway.load(Ordering::SeqCst) > 0);

@@ -94,17 +94,18 @@ async def prepare_e2ee_chat_request(
             },
         )
     body = await decode_chat_request(request)
-    return prepare_decoded_chat_request(request, model_key, body, version)
+    return prepare_decoded_request(request, model_key, body, version)
 
 
-def prepare_decoded_chat_request(
+def prepare_decoded_request(
     request: httpx.Request,
     model_key: E2eeModelKey,
     body: dict[str, Any],
     version: E2eeVersion,
+    endpoint_path: E2eeV4EndpointPath = '/v1/chat/completions',
 ) -> PreparedE2eeChatRequest:
     if version == 4:
-        return _prepare_v4_body(request, model_key, body, '/v1/chat/completions')
+        return _prepare_v4_body(request, model_key, body, endpoint_path)
     client_key_pair = create_e2ee_client_key_pair(model_key.signing_algo)
     aad = build_e2ee_request_aad(
         E2eeModelKey(
