@@ -833,8 +833,30 @@ async def test_standalone_propagates_verifier_error(latest, verified_attestation
     latest.assert_not_called()
 
 
-def test_client_requires_a_verifier(catalog):
-    for value in (True, False, 'https://example.org/catalog.json', catalog):
+@pytest.mark.parametrize('options', [{}, {'golden_measurements': False}])
+async def test_golden_disabled_without_catalog_requests(monkeypatch, latest, options):
+    gw = install_gateway(monkeypatch)
+    async with gw.client(**options) as client:
+        result = await client.verify(MODEL)
+        assert result.golden_measurements is None
+        assert result.models
+    latest.assert_not_called()
+
+
+async def test_default_golden_verifier_is_scoped_to_one_client(monkeypatch, latest):
+    gw = install_gateway(monkeypatch)
+    async with gw.client(golden_measurements=True) as first:
+        await first.verify(MODEL)
+        await first.verify('another-model')
+        latest.assert_awaited_once()
+
+    async with gw.client(golden_measurements=True) as second:
+        await second.verify(MODEL)
+        assert latest.await_count == 2
+
+
+def test_client_requires_a_boolean_or_verifier(catalog):
+    for value in (None, 0, 1, 'https://example.org/catalog.json', catalog):
         with pytest.raises(TypeError, match='GoldenMeasurementsVerifier'):
             InferenceClient(golden_measurements=value)
 
@@ -847,6 +869,7 @@ async def test_client_custom_verifier_rejects_cached_attestations_without_retry(
     gw = Gateway()
     gw.install(monkeypatch)
     verifier = AsyncMock(return_value=expected)
+    verifier.__bool__.return_value = False
     async with gw.client(golden_measurements=verifier) as client:
         result = await client.verify(MODEL)
         assert result.golden_measurements == expected
@@ -943,8 +966,7 @@ async def test_online_force_refresh_updates_attestations_and_catalog(
     monkeypatch, catalog, latest
 ):
     gw = install_gateway(monkeypatch)
-    online = create_default_golden_measurements_verifier()
-    async with gw.client(golden_measurements=online) as client:
+    async with gw.client(golden_measurements=True) as client:
         for step in json.loads((SHARED_FIXTURES / 'golden-refresh.json').read_text()):
             result = await client.verify(MODEL, force_refresh=step['force'])
             assert result.golden_measurements is not None
@@ -963,8 +985,7 @@ async def test_online_force_refresh_updates_attestations_and_catalog(
 
 async def test_cached_mismatch_refreshes_both_inputs_once(monkeypatch, latest, clock):
     gw = install_gateway(monkeypatch, digest='cd')
-    online = create_default_golden_measurements_verifier()
-    async with gw.client(golden_measurements=online) as client:
+    async with gw.client(golden_measurements=True) as client:
         await client.verify(MODEL)
         assert latest.await_count == gw.gateway_requests == 1
         clock.now.return_value = datetime.fromisoformat('2025-02-01T00:00:00Z')

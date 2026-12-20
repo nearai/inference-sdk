@@ -1,6 +1,10 @@
 import type * as ant from '@anthropic-ai/sdk';
 import type * as openai from 'openai';
 import type * as v from 'valibot';
+import type {
+  GoldenMeasurementsResult,
+  GoldenMeasurementsVerifier,
+} from '../core/golden-measurements';
 import type { ChatCompletionRequestSchema } from '../schemas';
 import type { SigningAlgo } from './attestation-common';
 import type { CompletionSignature } from './chat';
@@ -141,11 +145,15 @@ export type InferenceEncryptionOptions =
       readonly signingAlgo?: 'ed25519';
     };
 
+export type GoldenMeasurementsClientOptions = {
+  /** Check deployments with the default verifier (`true`) or a supplied verifier. Defaults to `false`. */
+  goldenMeasurements?: boolean | GoldenMeasurementsVerifier;
+};
+
 /** Configuration for browser-compatible verified Chat Completions. */
 export type InferenceClientOptions = Omit<AttestationClientOptions, 'fetch'> &
-  InferenceClientCommonOptions & {
-    /** Verify the Gateway and model deployments before inference. Omit to disable. */
-    goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsVerifier;
+  InferenceClientCommonOptions &
+  GoldenMeasurementsClientOptions & {
     readonly gatewayVerification?: GatewayVerificationOptions;
   } & InferenceEncryptionOptions;
 
@@ -154,9 +162,8 @@ export type NodeInferenceClientOptions = Omit<
   AttestationClientOptions,
   'fetch'
 > &
-  InferenceClientCommonOptions & {
-    /** Verify the Gateway and model deployments before inference. Omit to disable. */
-    goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsVerifier;
+  InferenceClientCommonOptions &
+  GoldenMeasurementsClientOptions & {
     readonly gatewayVerification?: NodeGatewayVerificationOptions;
   } & InferenceEncryptionOptions;
 
@@ -167,7 +174,7 @@ export type VerifyOptions = {
 
 /** Gateway and model attestation results, shared by verify() and Chat for this model. */
 export type AttestationVerificationResult = {
-  goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsResult;
+  goldenMeasurements?: GoldenMeasurementsResult;
   readonly gateway: VerifiedGatewayAttestation;
   /** Every returned model report. Empty for Gateway-only models. */
   readonly models: readonly VerifiedModelAttestation[];

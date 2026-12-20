@@ -92,7 +92,7 @@ subclass `SystemOneDecision`.
 | `attestation_cache_time_to_live_ms` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |
 | `response_cache_time_to_live_ms` | How long a completed response can be verified. Defaults to one hour. Set to `0` to disable retention. |
 | `gateway_verification`, `model_verification` | Set attestation policies and quote, deployment, or GPU verifiers. |
-| `golden_measurements` | Pass `create_default_golden_measurements_verifier()` or a custom [Golden Measurements](#golden-measurements) verifier. Defaults to `None`. |
+| `golden_measurements` | Set to `True` to check the [signed production catalog](../../GOLDEN_MEASUREMENTS.md) before inference, or pass a verifier. Defaults to `False`. |
 | `deployment_policy` | Check the requested model and its measured deployment. Raise an exception to reject it. |
 
 Gateway TLS binding is enabled by default. For a proxy that terminates TLS or
@@ -144,14 +144,17 @@ Each omitted verifier uses the SDK default. See the
 
 ### Golden Measurements
 
-By default, `verify_golden_measurements` fetches the [signed production catalog](../../GOLDEN_MEASUREMENTS.md).
+`InferenceClient(golden_measurements=True)` creates a default verifier for the
+client. It uses the same signed production catalog as the standalone
+`verify_golden_measurements` function.
 For offline checks, pass `catalog=GoldenMeasurementsCatalog.from_signed(catalog_json, signature_bundle, compose_files=compose_files)`.
 Use the original bytes of the catalog, Sigstore bundle, and required Compose files.
 Reserializing the JSON can change the signed bytes. Missing Compose files fail verification.
 
-To reuse the online cache, create `verifier = create_default_golden_measurements_verifier()`
-once and pass it to `await verify_golden_measurements(gateway, models, verifier=verifier)`.
-Use the same verifier in `InferenceClient(golden_measurements=verifier)`. The factory
+To share the online cache, pass the same verifier to
+`InferenceClient(golden_measurements=verifier)` and
+`await verify_golden_measurements(gateway, models, verifier=verifier)`.
+`create_default_golden_measurements_verifier()`
 accepts `url`, `certificate_identity`, and `catalog_cache_time_to_live_ms` for online
 checks, or `catalog` alone to keep the catalog fixed across refreshes. The online
 catalog is cached for one hour by default. Set the lifetime to `0` to disable

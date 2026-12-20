@@ -79,7 +79,11 @@ from .e2ee_request import (
     remove_e2ee_headers,
     transformed_body_headers,
 )
-from .golden_measurements import GoldenMeasurementsVerifier, run_golden_preflight
+from .golden_measurements import (
+    GoldenMeasurementsVerifier,
+    create_default_golden_measurements_verifier,
+    run_golden_preflight,
+)
 from .legacy_systemone import InferenceSystemOne
 from .ohttp import create_ohttp_client
 from .ohttp_attestation import verify_ohttp_key_config
@@ -813,13 +817,21 @@ class InferenceClient(
         signing_algo: SigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         response_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
-        golden_measurements: GoldenMeasurementsVerifier | None = None,
+        golden_measurements: bool | GoldenMeasurementsVerifier = False,
         gateway_verification: GatewayVerificationOptions | None = None,
         model_verification: ModelVerificationOptions | None = None,
         deployment_policy: DeploymentPolicy | None = None,
     ) -> None:
-        if golden_measurements is not None and not callable(golden_measurements):
-            raise TypeError('golden_measurements must be a GoldenMeasurementsVerifier')
+        if golden_measurements is True:
+            golden = create_default_golden_measurements_verifier()
+        elif golden_measurements is False:
+            golden = None
+        elif callable(golden_measurements):
+            golden = golden_measurements
+        else:
+            raise TypeError(
+                'golden_measurements must be a bool or GoldenMeasurementsVerifier'
+            )
         super().__init__(
             api_key,
             base_url=base_url,
@@ -835,7 +847,7 @@ class InferenceClient(
             model_verification=model_verification,
             deployment_policy=deployment_policy,
         )
-        self._golden = golden_measurements
+        self._golden = golden
         self._gateway_options = gateway_verification or GatewayVerificationOptions()
         self.responses = _CreateResource(self._openai.responses.create)
         self._anthropic = ant.AsyncAnthropic(

@@ -54,6 +54,7 @@ expose the TLS peer certificate.
 | Feature | Default |
 | --- | --- |
 | Gateway and supported model attestation | Enabled |
+| Golden Measurements | Disabled. Enable with `goldenMeasurements: true`. |
 | Signing algorithm | Ed25519; ECDSA also supported |
 | E2EE for supported Chat models | Disabled; enable with `e2ee: true` |
 | OHTTP for Chat, Responses, and Messages | Disabled; enable with `ohttp: true`; requires Ed25519 |

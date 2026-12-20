@@ -93,7 +93,7 @@ reads only `maxRetries` from the TypeSafe retry policy.
 | `attestationCacheTimeToLiveMs` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |
 | `responseCacheTimeToLiveMs` | How long a completed response can be verified. Defaults to one hour. Set to `0` to disable retention. |
 | `gatewayVerification`, `modelVerification` | Set attestation policies and quote, deployment, or GPU verifiers. |
-| `goldenMeasurements` | Pass `createDefaultGoldenMeasurementsVerifier()` to check the [signed production catalog](../../GOLDEN_MEASUREMENTS.md) before inference, or supply your own verifier. Omit to disable this check. |
+| `goldenMeasurements` | Set to `true` to check the [signed production catalog](../../GOLDEN_MEASUREMENTS.md) before inference, or pass a verifier. Defaults to `false`. |
 | `deploymentPolicy` | Check the requested model and its measured deployment. Throw to reject it. |
 
 `timeout` applies per attempt. Chat, Responses, and Messages retry timeouts only before
@@ -149,13 +149,17 @@ Use `createDefaultIntelCpuVerifier` for `verifiers.cpu.intel`,
 
 ### Golden Measurements
 
-By default, `verifyGoldenMeasurements` fetches the latest signed catalog.
+`new InferenceClient({ goldenMeasurements: true })` creates a default verifier
+for the client. It uses the same signed production catalog as the standalone
+`verifyGoldenMeasurements` function.
 For offline checks, pass a `catalog` created with
 `await GoldenMeasurementsCatalog.fromSigned(catalogJson, signatureBundle, composeFiles)`.
 Use the original catalog bytes (`Uint8Array`), the Sigstore bundle text (`string`)
 and the original Compose file bytes (`Uint8Array[]`).
 
-Pass `verifier` to reuse the client's verifier or supply your own.
+To share the online cache, pass the same verifier to
+`new InferenceClient({ goldenMeasurements: verifier })` and
+`await verifyGoldenMeasurements({ gateway, models, verifier })`.
 `createDefaultGoldenMeasurementsVerifier()` accepts `url`, `certificateIdentity`
 and `catalogCacheTimeToLiveMs` for online checks, or `catalog` for a fixed snapshot.
 A custom verifier receives `{ gateway, models }` and returns a `GoldenMeasurementsResult`

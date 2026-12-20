@@ -1086,11 +1086,37 @@ describe('Golden Measurements verifier and client', () => {
       ...inferenceClientOptions(gateway),
       goldenMeasurements:
         source === undefined
-          ? createDefaultGoldenMeasurementsVerifier()
+          ? true
           : createDefaultGoldenMeasurementsVerifier({ url: source }),
     });
     return { client, check, requests, gateway };
   }
+
+  test('an omitted or false Golden option skips the catalog', async () => {
+    const { gateway, requests } = refreshClient();
+    const options = inferenceClientOptions(gateway);
+    for (const config of [options, { ...options, goldenMeasurements: false }]) {
+      const result = await new InferenceClient(config).verify(model);
+      expect(result.goldenMeasurements).toBeUndefined();
+      expect(result.models).not.toHaveLength(0);
+    }
+    expect(requests).toEqual({ releases: 0, catalogs: 0, bundles: 0 });
+  });
+
+  test('true shares the default catalog across models within one client only', async () => {
+    const { client, gateway, requests } = refreshClient();
+    await client.verify(model);
+    await client.verify('another-model');
+    expect(requests.catalogs).toBe(1);
+
+    const other = new InferenceClient({
+      ...inferenceClientOptions(gateway),
+      goldenMeasurements: true,
+    });
+    const result = await other.verify(model);
+    expect(result.goldenMeasurements?.gateway.boot).toBe('verified');
+    expect(requests.catalogs).toBe(2);
+  });
 
   describe.each([
     { name: 'production', source: undefined },
