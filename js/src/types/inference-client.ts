@@ -146,7 +146,10 @@ export type InferenceEncryptionOptions =
     };
 
 export type GoldenMeasurementsClientOptions = {
-  /** Check deployments with the default verifier (`true`) or a supplied verifier. Defaults to `false`. */
+  /**
+   * Check Gateway and model attestations with the default verifier (`true`)
+   * or a custom {@link GoldenMeasurementsVerifier}. Defaults to `false`.
+   */
   goldenMeasurements?: boolean | GoldenMeasurementsVerifier;
 };
 

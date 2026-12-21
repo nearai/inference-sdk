@@ -92,7 +92,7 @@ subclass `SystemOneDecision`.
 | `attestation_cache_time_to_live_ms` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |
 | `response_cache_time_to_live_ms` | How long a completed response can be verified. Defaults to one hour. Set to `0` to disable retention. |
 | `gateway_verification`, `model_verification` | Set attestation policies and quote, deployment, or GPU verifiers. |
-| `golden_measurements` | Set to `True` to check the [signed production catalog](../../GOLDEN_MEASUREMENTS.md) before inference, or pass a verifier. Defaults to `False`. |
+| `golden_measurements` | Set to `True` to check the [signed production catalog](../../GOLDEN_MEASUREMENTS.md) before inference, or pass a verifier. To disable the check, omit the option or pass `False`. Passing `None` raises `TypeError`. |
 | `deployment_policy` | Check the requested model and its measured deployment. Raise an exception to reject it. |
 
 Gateway TLS binding is enabled by default. For a proxy that terminates TLS or
