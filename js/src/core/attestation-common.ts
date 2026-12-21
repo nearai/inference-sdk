@@ -1,5 +1,11 @@
 import { Buffer } from 'buffer';
-import { hexToBuffer, requireByteLength, sha256, utf8 } from '../utils/common';
+import {
+  hexToBuffer,
+  requireByteLength,
+  sha256,
+  trimHexPrefix,
+  utf8,
+} from '../utils/common';
 import { VerificationError } from '../utils/errors';
 
 type NonceSource =
@@ -194,6 +200,7 @@ export function verifyQuoteReportDataNonce({
 export async function verifyAppComposeMrConfigBinding(
   appCompose: string,
   mrConfigId: Uint8Array,
+  measuredComposeHash: string | undefined,
 ): Promise<void> {
   const mrConfig = Buffer.from(mrConfigId);
   if (mrConfig.length < 33) {
@@ -214,7 +221,12 @@ export async function verifyAppComposeMrConfigBinding(
   }
 
   const composeHash = await sha256(utf8(appCompose));
-  if (!mrConfig.subarray(1, 33).equals(composeHash)) {
+  if (
+    !mrConfig.subarray(1, 33).equals(composeHash) ||
+    (measuredComposeHash !== undefined &&
+      trimHexPrefix(measuredComposeHash).toLowerCase() !==
+        composeHash.toString('hex'))
+  ) {
     throw new VerificationError({
       code: 'measurement.app_compose_mrconfigid_mismatch',
     });

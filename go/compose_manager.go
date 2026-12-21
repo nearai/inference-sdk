@@ -179,7 +179,7 @@ func canonicalActions(actions []ComposeManagerAction) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-func verifyComposeManager(ctx context.Context, a ComposeManagerAttestation, appCompose, nonce string, o VerificationOptions) (*VerifiedComposeManagerAttestation, error) {
+func verifyComposeManager(ctx context.Context, a ComposeManagerAttestation, model *VerifiedAttestation, nonce string, o VerificationOptions) (*VerifiedComposeManagerAttestation, error) {
 	if !sameHex(a.Nonce, nonce) {
 		return nil, failure("binding.nonce_mismatch", nil)
 	}
@@ -203,17 +203,36 @@ func verifyComposeManager(ctx context.Context, a ComposeManagerAttestation, appC
 	if err != nil || !bytes.Equal(advertised, digest[:]) || !bytes.Equal(q.ReportData[:32], digest[:]) {
 		return nil, failure("binding.compose_manager_actions_mismatch", err)
 	}
-	compose := sha256.Sum256([]byte(appCompose))
-	if q.MRConfigID[0] != 1 || !bytes.Equal(q.MRConfigID[1:33], compose[:]) {
-		return nil, failure("measurement.app_compose_mrconfigid_mismatch", nil)
-	}
-	measurements, err := replayEvents(a.EventLog, q.RTMR3)
+	measurements, err := verifyDstackDeployment(model.Deployment.AppCompose, a.EventLog, q)
 	if err != nil {
 		return nil, err
+	}
+	runtime := model.Deployment.RuntimeMeasurements
+	if runtime.SNPLaunchMeasurement == "" && !sameManagerBoot(model.BootMeasurements, q.BootMeasurements, runtime, measurements) {
+		return nil, failure("binding.compose_manager_boot_mismatch", nil)
 	}
 	var actions []ComposeManagerAction
 	if err = json.Unmarshal(canonical, &actions); err != nil {
 		return nil, err
 	}
 	return &VerifiedComposeManagerAttestation{Actions: actions, TCBStatus: q.TCBStatus, AdvisoryIDs: append([]string(nil), q.AdvisoryIDs...), RuntimeMeasurements: measurements}, nil
+}
+
+func sameManagerBoot(model, manager TDXBootMeasurements, measured, reported RuntimeMeasurements) bool {
+	// Custom verifiers may omit the complete set of boot registers.
+	omitted := func(b TDXBootMeasurements) bool {
+		return b.MRTD == nil && b.RTMR0 == nil && b.RTMR1 == nil && b.RTMR2 == nil
+	}
+	if !omitted(model) || !omitted(manager) {
+		if len(model.MRTD) != 48 || len(model.RTMR0) != 48 || len(model.RTMR1) != 48 || len(model.RTMR2) != 48 {
+			return false
+		}
+	}
+	equal := func(left, right string) bool {
+		return left == "" && right == "" || sameHex(left, right)
+	}
+	return bytes.Equal(model.MRTD, manager.MRTD) && bytes.Equal(model.RTMR0, manager.RTMR0) &&
+		bytes.Equal(model.RTMR1, manager.RTMR1) && bytes.Equal(model.RTMR2, manager.RTMR2) &&
+		equal(measured.OSImageHash, reported.OSImageHash) &&
+		equal(measured.AppID, reported.AppID) && equal(measured.MRKMS, reported.MRKMS)
 }

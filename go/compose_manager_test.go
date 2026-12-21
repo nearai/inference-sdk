@@ -75,6 +75,7 @@ func TestManagerEvidenceAuthenticatesEverySignedField(t *testing.T) {
 		t.Fatalf("canonical log mismatch: %s %v", canonical, e)
 	}
 	a, q, _ := attestationFixture(t, Ed25519)
+	q.BootMeasurements = goldenBootMeasurements()
 	managerQuote := q
 	managerQuote.ReportData = bytes.Clone(q.ReportData)
 	h, _ := hex.DecodeString(f.ActionsHash)
@@ -94,6 +95,19 @@ func TestManagerEvidenceAuthenticatesEverySignedField(t *testing.T) {
 	if len(verified.Deployment.ComposeManager.Actions) != 2 {
 		t.Fatal("manager evidence missing")
 	}
+	managerQuote.BootMeasurements = goldenBootMeasurements()
+	for _, register := range [][]byte{managerQuote.BootMeasurements.MRTD, managerQuote.BootMeasurements.RTMR0, managerQuote.BootMeasurements.RTMR1, managerQuote.BootMeasurements.RTMR2} {
+		register[0] ^= 1
+		_, err := VerifyModelAttestation(t.Context(), a, ClientBinding{Nonce: a.Nonce}, o)
+		requireCode(t, err, "binding.compose_manager_boot_mismatch")
+		register[0] ^= 1
+	}
+	for _, name := range []string{"app-id", "mr-kms", "os-image-hash"} {
+		a.ComposeManagerAttestation.EventLog, managerQuote.RTMR3 = runtimeLog(t, runtimeEvent{name, "aa"}, runtimeEvent{"system-ready", ""})
+		_, err := VerifyModelAttestation(t.Context(), a, ClientBinding{Nonce: a.Nonce}, o)
+		requireCode(t, err, "binding.compose_manager_boot_mismatch")
+	}
+	a.ComposeManagerAttestation.EventLog, managerQuote.RTMR3 = a.EventLog, q.RTMR3
 	a.ComposeManagerAttestation.Actions[0]["tag"] = "altered"
 	_, e = VerifyModelAttestation(context.Background(), a, ClientBinding{Nonce: a.Nonce}, o)
 	requireCode(t, e, "binding.compose_manager_actions_mismatch")

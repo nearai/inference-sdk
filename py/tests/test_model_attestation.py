@@ -4,6 +4,7 @@ import asyncio
 import json
 import time
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 
 import jwt
@@ -14,6 +15,7 @@ from eth_utils import keccak
 from nacl.signing import SigningKey
 
 from nearai_inference_sdk import (
+    ComposeManagerAttestation,
     CpuVerifiers,
     DirectModelAttestation,
     GpuVerifiers,
@@ -40,6 +42,7 @@ from .support.attestation import (
     create_gateway_tls_quote,
     create_model_attestation,
     create_model_quote,
+    runtime_log,
 )
 
 NRAS_TEST_KEY = ec.generate_private_key(ec.SECP384R1())
@@ -620,6 +623,107 @@ async def test_gpu_evidence_requires_an_echoed_nonce() -> None:
 
     assert raised.value.failure.code == 'gpu.payload_invalid'
     assert raised.value.failure.details == {'reason': 'nonce_missing'}
+
+
+@pytest.mark.parametrize(
+    'change,reason',
+    [
+        ({'event_type': None}, 'invalid_event_type'),
+        ({'event_type': 0}, 'invalid_event_type'),
+        ({'event': 'test:name'}, 'invalid_event_name'),
+        ({'event': 'test'}, 'no_events'),
+    ],
+)
+async def test_runtime_event_validation(change, reason):
+    events, rtmr = runtime_log((change.get('event', 'system-ready'), ''))
+    if 'event_type' in change:
+        if change['event_type'] is None:
+            del events[0]['event_type']
+        else:
+            events[0].update(change)
+    with pytest.raises(VerificationError) as error:
+        await verify_model_attestation(
+            create_model_attestation(event_log=events),
+            MODEL_CLIENT_BINDING,
+            verifiers=ModelAttestationVerifiers(
+                cpu=CpuVerifiers(intel=lambda _: create_model_quote(rt_mr3=rtmr))
+            ),
+        )
+    assert error.value.failure.details['reason'] == reason
+
+
+@pytest.mark.parametrize(
+    'different',
+    [
+        None,
+        'model-compose',
+        'manager-compose',
+        'mr_td',
+        'rt_mr0',
+        'rt_mr1',
+        'rt_mr2',
+        'missing',
+        'app-id',
+        'mr-kms',
+        'os-image-hash',
+    ],
+)
+async def test_model_and_manager_boot_measurements(different):
+    def evidence(role):
+        digest = sha256(APP_COMPOSE.encode()).hexdigest()
+        if different == f'{role}-compose':
+            digest = '00' * 32
+        events = [('compose-hash', digest.upper())]
+        for name, size in [('app-id', 20), ('mr-kms', 32), ('os-image-hash', 32)]:
+            if role == 'model':
+                value = 'ab'
+            else:
+                value = '00' if name == different else 'AB'
+            events.append((name, value * size))
+        return runtime_log(*events, ('system-ready', ''))
+
+    model_events, model_rtmr = evidence('model')
+    manager_events, manager_rtmr = evidence('manager')
+    manager_boot = BOOT_MEASUREMENTS
+    if different in ('mr_td', 'rt_mr0', 'rt_mr1', 'rt_mr2'):
+        manager_boot = replace(manager_boot, **{different: bytes(48)})
+    elif different == 'missing':
+        manager_boot = None
+    actions_hash = sha256(b'[]').digest()
+    manager = ComposeManagerAttestation(
+        actions=(),
+        actions_hash=actions_hash.hex(),
+        nonce=NONCE,
+        intel_quote='bb',
+        event_log=manager_events,
+    )
+    quotes = {
+        'aa': create_model_quote(
+            rt_mr3=model_rtmr, boot_measurements=BOOT_MEASUREMENTS
+        ),
+        'bb': create_model_quote(
+            report_data=actions_hash + bytes.fromhex(NONCE),
+            rt_mr3=manager_rtmr,
+            boot_measurements=manager_boot,
+        ),
+    }
+    result = verify_model_attestation(
+        create_model_attestation(
+            event_log=model_events, compose_manager_attestation=manager
+        ),
+        MODEL_CLIENT_BINDING,
+        verifiers=ModelAttestationVerifiers(cpu=CpuVerifiers(intel=quotes.__getitem__)),
+    )
+    if different is None:
+        assert (await result).deployment.compose_manager is not None
+    else:
+        with pytest.raises(VerificationError) as error:
+            await result
+        assert error.value.failure.code == (
+            'measurement.app_compose_mrconfigid_mismatch'
+            if different.endswith('-compose')
+            else 'binding.compose_manager_boot_mismatch'
+        )
 
 
 async def test_model_attestation_rejects_an_invalid_event_log_entry() -> None:

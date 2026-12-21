@@ -23,7 +23,7 @@ from ..utils.errors import (
 )
 from ..utils.intel import create_default_intel_cpu_verifier
 from .attestation_common import (
-    verify_app_compose_mrconfig_binding,
+    verify_app_compose_binding,
     verify_report_data_claim,
     verify_reported_nonce,
 )
@@ -108,8 +108,10 @@ async def verify_dstack_deployment(
     runtime_measurements = verify_and_replay_rtmr3(
         verified_quote.attestation.event_log, verified_quote.quote.rt_mr3
     )
-    verify_app_compose_mrconfig_binding(
-        verified_quote.attestation.app_compose, verified_quote.quote.mr_config_id
+    verify_app_compose_binding(
+        verified_quote.attestation.app_compose,
+        verified_quote.quote.mr_config_id,
+        runtime_measurements.compose_hash,
     )
     return MeasuredDeployment(
         app_compose=verified_quote.attestation.app_compose,
