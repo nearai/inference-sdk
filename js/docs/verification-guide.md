@@ -253,9 +253,6 @@ const client = new InferenceClient({
 
 ## Configure attestation service URLs
 
-The built-in verifiers contact Intel, AMD, and NVIDIA directly in browsers
-and Node.js. Changing the inference `baseUrl` does not change these destinations.
-
 | Service | Default URL |
 | --- | --- |
 | Intel PCS | `https://api.trustedservices.intel.com` |
