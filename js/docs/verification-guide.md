@@ -256,6 +256,7 @@ const client = new InferenceClient({
 | Service | Default URL |
 | --- | --- |
 | Intel PCS | `https://api.trustedservices.intel.com` |
+| Intel SGX Root CA CRL | `https://certificates.trustedservices.intel.com/IntelSGXRootCA.der` |
 | AMD KDS | `https://kdsintf.amd.com` |
 | NVIDIA NRAS | `https://nras.attestation.nvidia.com/v3/attest/gpu` |
 | NVIDIA signing keys | `https://nras.attestation.nvidia.com/.well-known/jwks.json` |
@@ -297,6 +298,10 @@ For standalone model verification, pass `{ cpu, gpu }` as `verifiers`.
 Use a base URL for Intel `pccsUrl` and AMD `kdsUrl`, including any proxy path
 prefix and omitting query strings and fragments. The SDK appends the collateral
 paths and derives the VCEK query parameters from the AMD report.
+
+If a custom `pccsUrl` cannot serve the root CRL, the verifier can fetch it
+directly from Intel. To allow this fallback, include the root CRL origin in
+`connect-src`.
 
 Use the full POST URL for `nrasUrl`. Set `jwksUrl` only to a trusted source of
 NVIDIA signing keys. Both URLs can include query strings but not fragments.
