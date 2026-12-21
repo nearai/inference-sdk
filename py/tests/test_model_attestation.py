@@ -631,12 +631,16 @@ async def test_gpu_evidence_requires_an_echoed_nonce() -> None:
         ({'event_type': None}, 'invalid_event_type'),
         ({'event_type': 0}, 'invalid_event_type'),
         ({'event': 'test:name'}, 'invalid_event_name'),
-        ({'event': 'test'}, 'no_events'),
+        ({'imr': 2}, 'no_events'),
+        ({'event': 'test'}, 'missing_system_ready'),
     ],
 )
 async def test_runtime_event_validation(change, reason):
     events, rtmr = runtime_log((change.get('event', 'system-ready'), ''))
-    if 'event_type' in change:
+    if 'imr' in change:
+        events[0].update(change)
+        rtmr = bytes(48)
+    elif 'event_type' in change:
         if change['event_type'] is None:
             del events[0]['event_type']
         else:
@@ -649,6 +653,11 @@ async def test_runtime_event_validation(change, reason):
                 cpu=CpuVerifiers(intel=lambda _: create_model_quote(rt_mr3=rtmr))
             ),
         )
+    assert error.value.failure.code == (
+        'measurement.rtmr3_mismatch'
+        if reason in ('no_events', 'missing_system_ready')
+        else 'measurement.event_log_invalid'
+    )
     assert error.value.failure.details['reason'] == reason
 
 
@@ -666,6 +675,9 @@ async def test_runtime_event_validation(change, reason):
         'app-id',
         'mr-kms',
         'os-image-hash',
+        'empty-app-id',
+        'empty-mr-kms',
+        'empty-os-image-hash',
     ],
 )
 async def test_model_and_manager_boot_measurements(different):
@@ -675,6 +687,10 @@ async def test_model_and_manager_boot_measurements(different):
             digest = '00' * 32
         events = [('compose-hash', digest.upper())]
         for name, size in [('app-id', 20), ('mr-kms', 32), ('os-image-hash', 32)]:
+            if different == f'empty-{name}':
+                if role == 'manager':
+                    events.append((name, ''))
+                continue
             if role == 'model':
                 value = 'ab'
             else:

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strings"
 )
 
 // ComposeManagerAction retains every signed string or string-array field.
@@ -179,7 +180,13 @@ func canonicalActions(actions []ComposeManagerAction) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-func verifyComposeManager(ctx context.Context, a ComposeManagerAttestation, model *VerifiedAttestation, nonce string, o VerificationOptions) (*VerifiedComposeManagerAttestation, error) {
+type modelBoot struct {
+	appCompose string
+	registers  TDXBootMeasurements
+	events     runtimeEvidence
+}
+
+func verifyComposeManager(ctx context.Context, a ComposeManagerAttestation, model modelBoot, nonce string, o VerificationOptions) (*VerifiedComposeManagerAttestation, error) {
 	if !sameHex(a.Nonce, nonce) {
 		return nil, failure("binding.nonce_mismatch", nil)
 	}
@@ -203,36 +210,45 @@ func verifyComposeManager(ctx context.Context, a ComposeManagerAttestation, mode
 	if err != nil || !bytes.Equal(advertised, digest[:]) || !bytes.Equal(q.ReportData[:32], digest[:]) {
 		return nil, failure("binding.compose_manager_actions_mismatch", err)
 	}
-	measurements, err := verifyDstackDeployment(model.Deployment.AppCompose, a.EventLog, q)
+	events, err := verifyDstackDeployment(model.appCompose, a.EventLog, q)
 	if err != nil {
 		return nil, err
 	}
-	runtime := model.Deployment.RuntimeMeasurements
-	if runtime.SNPLaunchMeasurement == "" && !sameManagerBoot(model.BootMeasurements, q.BootMeasurements, runtime, measurements) {
+	if model.events.SNPLaunchMeasurement == "" && !model.matchesManager(q.BootMeasurements, events) {
 		return nil, failure("binding.compose_manager_boot_mismatch", nil)
 	}
 	var actions []ComposeManagerAction
 	if err = json.Unmarshal(canonical, &actions); err != nil {
 		return nil, err
 	}
-	return &VerifiedComposeManagerAttestation{Actions: actions, TCBStatus: q.TCBStatus, AdvisoryIDs: append([]string(nil), q.AdvisoryIDs...), RuntimeMeasurements: measurements}, nil
+	return &VerifiedComposeManagerAttestation{Actions: actions, TCBStatus: q.TCBStatus, AdvisoryIDs: append([]string(nil), q.AdvisoryIDs...), RuntimeMeasurements: events.measurements()}, nil
 }
 
-func sameManagerBoot(model, manager TDXBootMeasurements, measured, reported RuntimeMeasurements) bool {
+func (model modelBoot) matchesManager(registers TDXBootMeasurements, events runtimeEvidence) bool {
+	return sameBootRegisters(model.registers, registers) &&
+		sameBootValue(model.events.OSImageHash, events.OSImageHash) &&
+		sameBootValue(model.events.AppID, events.AppID) &&
+		sameBootValue(model.events.MRKMS, events.MRKMS)
+}
+
+func sameBootValue(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return strings.EqualFold(trimHexPrefix(*a), trimHexPrefix(*b))
+}
+
+func sameBootRegisters(model, manager TDXBootMeasurements) bool {
 	// Custom verifiers may omit the complete set of boot registers.
 	omitted := func(b TDXBootMeasurements) bool {
 		return b.MRTD == nil && b.RTMR0 == nil && b.RTMR1 == nil && b.RTMR2 == nil
 	}
-	if !omitted(model) || !omitted(manager) {
-		if len(model.MRTD) != 48 || len(model.RTMR0) != 48 || len(model.RTMR1) != 48 || len(model.RTMR2) != 48 {
-			return false
-		}
+	if omitted(model) && omitted(manager) {
+		return true
 	}
-	equal := func(left, right string) bool {
-		return left == "" && right == "" || sameHex(left, right)
+	match := func(left, right []byte) bool {
+		return len(left) == 48 && bytes.Equal(left, right)
 	}
-	return bytes.Equal(model.MRTD, manager.MRTD) && bytes.Equal(model.RTMR0, manager.RTMR0) &&
-		bytes.Equal(model.RTMR1, manager.RTMR1) && bytes.Equal(model.RTMR2, manager.RTMR2) &&
-		equal(measured.OSImageHash, reported.OSImageHash) &&
-		equal(measured.AppID, reported.AppID) && equal(measured.MRKMS, reported.MRKMS)
+	return match(model.MRTD, manager.MRTD) && match(model.RTMR0, manager.RTMR0) &&
+		match(model.RTMR1, manager.RTMR1) && match(model.RTMR2, manager.RTMR2)
 }

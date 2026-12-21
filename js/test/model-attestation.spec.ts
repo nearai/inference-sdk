@@ -413,22 +413,31 @@ describe('model attestation verification', () => {
     },
   );
 
-  test('requires system-ready', async () => {
-    const eventLog = [createRuntimeEvent('app-id', 'aa')];
+  test.each([
+    { events: [], reason: 'no_events' },
+    {
+      events: [createRuntimeEvent('app-id', 'aa')],
+      reason: 'missing_system_ready',
+    },
+  ])('requires system-ready in RTMR3 ($reason)', async ({ events, reason }) => {
+    const eventLog = [
+      ...events,
+      { ...createRuntimeEvent('system-ready'), imr: 2 },
+    ];
     await expect(
       verifyModelAttestation({
         attestation: createModelAttestation({ eventLog }),
         clientBinding: { nonce },
         verifiers: {
           cpu: {
-            intel: () => createModelQuote({ rtMr3: replayRtmr3(eventLog) }),
+            intel: () => createModelQuote({ rtMr3: replayRtmr3(events) }),
           },
         },
       }),
     ).rejects.toMatchObject({
       failure: {
         code: 'measurement.rtmr3_mismatch',
-        details: { reason: 'no_events' },
+        details: { reason },
       },
     });
   });

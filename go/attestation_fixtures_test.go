@@ -60,10 +60,10 @@ type runtimeEvent struct{ name, value string }
 
 func runtimeLog(t *testing.T, entries ...runtimeEvent) (json.RawMessage, []byte) {
 	t.Helper()
-	var events []map[string]any
+	events := make([]map[string]any, 0, len(entries))
 	replay := make([]byte, 48)
 	for _, e := range entries {
-		payload, err := hex.DecodeString(e.value)
+		payload, err := hex.DecodeString(strings.TrimPrefix(e.value, "0x"))
 		if err != nil {
 			t.Fatal(err)
 		}

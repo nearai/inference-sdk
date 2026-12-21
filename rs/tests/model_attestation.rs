@@ -366,14 +366,23 @@ async fn checks_manager_boot_measurements_against_the_tdx_model() {
             })
         }
     }
-    for field in ["rtmr2", "app-id", "os-image-hash", "mr-kms"] {
+    for (field, payload) in [
+        ("rtmr2", ""),
+        ("app-id", "ab"),
+        ("os-image-hash", "ab"),
+        ("mr-kms", "ab"),
+        ("app-id", ""),
+        ("os-image-hash", ""),
+        ("mr-kms", ""),
+    ] {
         let mut quote = model_quote(TcbStatus::UpToDate);
         quote.report_data[..32].copy_from_slice(&sha2::Sha256::digest(b"[]"));
         let mut manager = manager_report();
         if field == "rtmr2" {
             quote.boot_measurements.rt_mr2[0] ^= 1;
         } else {
-            let (events, replay) = support::runtime_events(&[(field, "ab"), ("system-ready", "")]);
+            let (events, replay) =
+                support::runtime_events(&[(field, payload), ("system-ready", "")]);
             manager.event_log = AttestationEventLog::Entries(events);
             quote.rt_mr3 = replay;
         }
@@ -388,7 +397,7 @@ async fn checks_manager_boot_measurements_against_the_tdx_model() {
         assert_eq!(
             error.code(),
             "binding.compose_manager_boot_mismatch",
-            "{field}"
+            "{field} {payload:?}"
         );
     }
 }
@@ -759,7 +768,11 @@ async fn rejects_unbound_evidence_before_running_deployment_policy() {
         ),
         ("short rtmr", "measurement.rtmr3_mismatch", "wrong_length"),
         ("no rtmr events", "measurement.rtmr3_mismatch", "no_events"),
-        ("no system-ready", "measurement.rtmr3_mismatch", "no_events"),
+        (
+            "no system-ready",
+            "measurement.rtmr3_mismatch",
+            "missing_system_ready",
+        ),
         (
             "absent type",
             "measurement.event_log_invalid",

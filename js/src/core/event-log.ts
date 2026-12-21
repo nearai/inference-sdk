@@ -52,9 +52,11 @@ export async function verifyAndReplayRtmr3(
   let replayed: Uint8Array = Buffer.alloc(48);
   const measurements: Partial<Record<keyof RuntimeMeasurements, string>> = {};
   let boot = true;
+  let hasRtmr3Events = false;
 
   for (const entry of events) {
     if (entry.imr !== 3) continue;
+    hasRtmr3Events = true;
     const digest = await eventDigest(entry);
     replayed = await sha384(Buffer.concat([replayed, digest]));
 
@@ -77,7 +79,9 @@ export async function verifyAndReplayRtmr3(
   if (boot) {
     throw new VerificationError({
       code: 'measurement.rtmr3_mismatch',
-      details: { reason: 'no_events' },
+      details: {
+        reason: hasRtmr3Events ? 'missing_system_ready' : 'no_events',
+      },
     });
   }
   if (!Buffer.from(replayed).equals(expected)) {

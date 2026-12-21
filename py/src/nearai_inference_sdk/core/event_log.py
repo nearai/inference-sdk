@@ -38,9 +38,11 @@ def verify_and_replay_rtmr3(
     replayed = bytes(48)
     measurements: dict[str, str] = {}
     boot = True
+    has_rtmr3_events = False
     for index, entry in enumerate(events):
         if entry.imr != 3:
             continue
+        has_rtmr3_events = True
         path = f'eventLog[{index}]'
         replayed = sha384(replayed + _event_digest(entry, path))
         if entry.event == 'system-ready':
@@ -58,7 +60,8 @@ def verify_and_replay_rtmr3(
 
     if boot:
         raise verification_failure(
-            'measurement.rtmr3_mismatch', {'reason': 'no_events'}
+            'measurement.rtmr3_mismatch',
+            {'reason': 'missing_system_ready' if has_rtmr3_events else 'no_events'},
         )
     if replayed != quoted_rtmr3:
         raise verification_failure(

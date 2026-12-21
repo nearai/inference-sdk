@@ -32,10 +32,12 @@ pub fn verify_and_replay_rtmr3(
     let mut measurements = RuntimeMeasurements::default();
 
     let mut boot = true;
+    let mut has_rtmr3_events = false;
     for event in events {
         if event.imr != 3 {
             continue;
         }
+        has_rtmr3_events = true;
         let digest = event_digest(&event)?;
         let mut input = Vec::with_capacity(replayed.len() + digest.len());
         input.extend_from_slice(&replayed);
@@ -67,7 +69,11 @@ pub fn verify_and_replay_rtmr3(
 
     if boot {
         return Err(VerificationError::Rtmr3Mismatch {
-            reason: "no_events",
+            reason: if has_rtmr3_events {
+                "missing_system_ready"
+            } else {
+                "no_events"
+            },
         });
     }
     if replayed != quoted_rtmr3 {

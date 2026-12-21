@@ -234,7 +234,11 @@ export type VerificationFailure =
   | {
       code: 'measurement.rtmr3_mismatch';
       details: {
-        reason: 'wrong_length' | 'no_events' | 'replay_mismatch';
+        reason:
+          | 'wrong_length'
+          | 'no_events'
+          | 'missing_system_ready'
+          | 'replay_mismatch';
         expectedBytes?: number;
         actualBytes?: number;
       };

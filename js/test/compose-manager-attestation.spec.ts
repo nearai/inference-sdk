@@ -72,12 +72,14 @@ test.each([
 );
 
 test.each(['os-image-hash', 'app-id', 'mr-kms'])(
-  'requires matching %s',
+  'rejects %s present only in the manager',
   async (field) => {
-    const event = createRuntimeEvent(field, 'aa'.repeat(32));
-    await expect(verifyManager(boot, boot, [event])).rejects.toMatchObject({
-      failure: { code: 'binding.compose_manager_boot_mismatch' },
-    });
+    for (const payload of ['aa'.repeat(32), '']) {
+      const event = createRuntimeEvent(field, payload);
+      await expect(verifyManager(boot, boot, [event])).rejects.toMatchObject({
+        failure: { code: 'binding.compose_manager_boot_mismatch' },
+      });
+    }
   },
 );
 

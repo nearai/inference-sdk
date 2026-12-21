@@ -63,8 +63,20 @@ func TestGatewayRuntimeLog(t *testing.T) {
 	if err := verify(); err != nil {
 		t.Fatal(err)
 	}
-	a.EventLog, q.RTMR3 = runtimeLog(t, compose)
-	requireCode(t, verify(), "measurement.rtmr3_mismatch")
+	for _, tc := range []struct {
+		events []runtimeEvent
+		reason string
+	}{
+		{nil, "no_events"},
+		{[]runtimeEvent{compose}, "missing_system_ready"},
+	} {
+		a.EventLog, q.RTMR3 = runtimeLog(t, tc.events...)
+		err := verify()
+		requireCode(t, err, "measurement.rtmr3_mismatch")
+		if got := err.(*Error).Details["reason"]; got != tc.reason {
+			t.Errorf("got reason %v, want %s", got, tc.reason)
+		}
+	}
 	a.EventLog, q.RTMR3 = runtimeLog(t, runtimeEvent{"compose-hash", strings.Repeat("11", 32)}, ready)
 	requireCode(t, verify(), "measurement.app_compose_mrconfigid_mismatch")
 	a.EventLog, q.RTMR3 = runtimeLog(t, runtimeEvent{"test:name", ""}, ready)
