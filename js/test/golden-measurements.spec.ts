@@ -759,24 +759,36 @@ describe('Standalone Golden Measurements verification', () => {
     ).rejects.toThrow(TypeError);
   });
 
-  test('rejects empty models before fetching a catalog or invoking a custom verifier', async () => {
-    const input = { gateway: evidence.gateway, models: [] };
-    const error = { failure: { code: 'policy.model_attestation_required' } };
-    const fetch = blockFetch();
-    const catalog = await fixtureCatalog();
-    const verifier = jest.fn();
-    await expect(
-      verifyGoldenMeasurements({ ...input, catalog }),
-    ).rejects.toMatchObject(error);
-    await expect(
-      verifyGoldenMeasurements({ ...input, verifier }),
-    ).rejects.toMatchObject(error);
-    await expect(
-      createDefaultGoldenMeasurementsVerifier()(input),
-    ).rejects.toMatchObject(error);
-    expect(fetch).not.toHaveBeenCalled();
-    expect(verifier).not.toHaveBeenCalled();
-  });
+  test.each([
+    { name: 'array', models: [] },
+    { name: 'iterator', models: [].values() },
+  ])(
+    'rejects an empty model $name before fetching a catalog or invoking a custom verifier',
+    async ({ models }) => {
+      const input = {
+        gateway: evidence.gateway,
+        models: models as VerifiedModelAttestation[],
+      };
+      const error = { failure: { code: 'policy.model_attestation_required' } };
+      const fetch = blockFetch();
+      const catalog = await fixtureCatalog();
+      const verifier = jest.fn();
+      await expect(
+        verifyGoldenMeasurements({ ...input, catalog }),
+      ).rejects.toMatchObject(error);
+      await expect(
+        verifyGoldenMeasurements({ ...input, verifier }),
+      ).rejects.toMatchObject(error);
+      await expect(
+        createDefaultGoldenMeasurementsVerifier({ catalog })(input),
+      ).rejects.toMatchObject(error);
+      await expect(
+        createDefaultGoldenMeasurementsVerifier()(input),
+      ).rejects.toMatchObject(error);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(verifier).not.toHaveBeenCalled();
+    },
+  );
 
   test('checks boot measurements on the second model', async () => {
     const catalog = await fixtureCatalog();

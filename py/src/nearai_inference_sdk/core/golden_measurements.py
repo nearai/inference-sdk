@@ -456,7 +456,7 @@ def create_default_golden_measurements_verifier(
 
 
 def _require_models(models: Sequence[VerifiedModelAttestation]) -> None:
-    if not models:
+    if not isinstance(models, Sequence) or len(models) == 0:
         raise verification_failure('policy.model_attestation_required')
 
 

@@ -195,10 +195,11 @@ function actionTime(timestamp: string) {
 type GoldenEvidence = Pick<AttestationVerificationResult, 'gateway' | 'models'>;
 
 function requireModels(models: readonly VerifiedModelAttestation[]) {
-  if (models.length === 0)
+  if (!Array.isArray(models) || models.length === 0)
     throw new VerificationError({ code: 'policy.model_attestation_required' });
 }
 
+/** Receives the verified Gateway and at least one verified NEAR model report. */
 export type GoldenMeasurementsVerifier = (
   evidence: GoldenEvidence,
 ) => Awaitable<GoldenMeasurementsResult>;

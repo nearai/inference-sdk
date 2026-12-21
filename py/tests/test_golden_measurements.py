@@ -704,20 +704,23 @@ async def test_standalone_online_and_fixed_reports_agree(
     latest.assert_awaited_once()
 
 
+@pytest.mark.parametrize(
+    'models', [[], (model for model in ())], ids=['list', 'generator']
+)
 async def test_standalone_rejects_empty_models_before_download_or_custom_verification(
-    verified_attestations, catalog, latest
+    verified_attestations, catalog, latest, models
 ):
     gateway, _ = verified_attestations
     custom = Mock()
     for verify, options in (
-        (verify_golden_measurements, {}),
         (verify_golden_measurements, {'catalog': catalog}),
+        (verify_golden_measurements, {}),
         (verify_golden_measurements, {'verifier': custom}),
-        (create_default_golden_measurements_verifier(), {}),
         (create_default_golden_measurements_verifier(catalog=catalog), {}),
+        (create_default_golden_measurements_verifier(), {}),
     ):
         with pytest.raises(VerificationError) as exc:
-            await verify(gateway, [], **options)
+            await verify(gateway, models, **options)
         assert exc.value.failure.code == 'policy.model_attestation_required'
     custom.assert_not_called()
     latest.assert_not_called()

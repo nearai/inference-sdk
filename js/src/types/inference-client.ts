@@ -143,7 +143,7 @@ export type InferenceEncryptionOptions =
 /** Configuration for browser-compatible verified Chat Completions. */
 export type InferenceClientOptions = Omit<AttestationClientOptions, 'fetch'> &
   InferenceClientCommonOptions & {
-    /** Require NEAR model attestation and check both the Gateway and model deployments. */
+    /** Verify the Gateway and model deployments before inference. Omit to disable. */
     goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsVerifier;
     readonly gatewayVerification?: GatewayVerificationOptions;
   } & InferenceEncryptionOptions;
@@ -154,7 +154,7 @@ export type NodeInferenceClientOptions = Omit<
   'fetch'
 > &
   InferenceClientCommonOptions & {
-    /** Require NEAR model attestation and check both the Gateway and model deployments. */
+    /** Verify the Gateway and model deployments before inference. Omit to disable. */
     goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsVerifier;
     readonly gatewayVerification?: NodeGatewayVerificationOptions;
   } & InferenceEncryptionOptions;
