@@ -5,6 +5,10 @@ against the [signed production catalog](https://github.com/nearai/golden-measure
 before sending a prompt. The Gateway uses Intel TDX. Models can use Intel TDX
 or AMD SEV-SNP. A mismatch stops the request.
 
+> [!WARNING]
+> Do not rely on Golden Measurements in production yet. Some deployed models
+> still fail verification against the signed catalog.
+
 ## Check a deployment
 
 Golden checks are off by default. These examples use the latest production
