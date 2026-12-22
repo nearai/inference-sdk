@@ -85,6 +85,26 @@ type Entry = {
   verifiers?: ModelAttestationVerifiers;
 };
 const evidenceCache = new WeakMap<object, Map<string, Entry>>();
+const pendingEvidence = new WeakMap<object, Map<string, Promise<void>>>();
+
+// Wait for an earlier cache fill, then recheck policy and retired keys locally.
+async function acquireEvidence(owner: object, scope: string) {
+  const pending =
+    pendingEvidence.get(owner) ?? new Map<string, Promise<void>>();
+  pendingEvidence.set(owner, pending);
+  const prior = pending.get(scope);
+  let release!: () => void;
+  const done = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  pending.set(scope, done);
+  if (prior) await prior;
+  return () => {
+    if (pending.get(scope) === done) pending.delete(scope);
+    release();
+  };
+}
+
 export type PQRecord = {
   id: string;
   algorithm: PQModelBinding['algorithm'];
@@ -418,55 +438,63 @@ export async function exchange(
     tls && bytesToHex(tls),
   ]);
   const ttl = options.attestationCacheTtlMs ?? 3_600_000;
-  const started = performance.now();
-  const cached = cache.get(scope);
-  let entry = cached;
+  let entry: Entry | undefined;
   let keys: Selected | undefined;
-  if (
-    !options.forceRefresh &&
-    entry &&
-    entry.policy === options.policy &&
-    entry.verifiers === options.verifiers &&
-    started - entry.started < ttl
-  ) {
-    keys =
-      (!verifyQuote && entry.verified) ||
-      (await select(entry, model, options, tls));
-  }
-  if (!entry || !keys) {
-    const challenge = globalThis.crypto.getRandomValues(new Uint8Array(32));
-    const query = new URLSearchParams({
-      model,
-      signing_algo: algorithm,
-      key_mode: 'ephemeral',
-      nonce: bytesToHex(challenge),
-    });
-    if (tls) query.set('include_tls_fingerprint', 'true');
-    const evidence = await readMetadata(
-      await send(`/v1/attestation/report?${query}`),
-    );
-    entry = {
-      started,
-      challenge,
-      evidence,
-      policy: options.policy,
-      verifiers: options.verifiers,
-    };
-    keys = await select(entry, model, options, tls);
-    if (!keys) throw bindingError();
-  }
-
-  const retiredWhileVerifying = () =>
+  const retiredWhileVerifying = (keys: Selected) =>
     cache
       .get(scope)
       ?.retired?.has(digest(concatBytes(keys.encryption, keys.signing)));
-  if (cache.get(scope) !== cached && retiredWhileVerifying())
-    throw bindingError();
-  if (ttl > 0 && cache.get(scope) === cached) {
-    if (!verifyQuote && !entry.verified) entry = { ...entry, verified: keys };
-    if (!cached && cache.size >= 32)
-      cache.delete(cache.keys().next().value ?? '');
-    cache.set(scope, entry);
+  const unlock = ttl > 0 ? await acquireEvidence(owner, scope) : undefined;
+  try {
+    signal?.throwIfAborted();
+    const started = performance.now();
+    const cached = cache.get(scope);
+    entry = cached;
+
+    if (
+      !options.forceRefresh &&
+      entry &&
+      entry.policy === options.policy &&
+      entry.verifiers === options.verifiers &&
+      started - entry.started < ttl
+    ) {
+      keys =
+        (!verifyQuote && entry.verified) ||
+        (await select(entry, model, options, tls));
+    }
+    if (!entry || !keys) {
+      const challenge = globalThis.crypto.getRandomValues(new Uint8Array(32));
+      const query = new URLSearchParams({
+        model,
+        signing_algo: algorithm,
+        key_mode: 'ephemeral',
+        nonce: bytesToHex(challenge),
+      });
+      if (tls) query.set('include_tls_fingerprint', 'true');
+      const evidence = await readMetadata(
+        await send(`/v1/attestation/report?${query}`),
+      );
+      entry = {
+        started,
+        challenge,
+        evidence,
+        policy: options.policy,
+        verifiers: options.verifiers,
+      };
+      keys = await select(entry, model, options, tls);
+      if (!keys) throw bindingError();
+    }
+
+    if (cache.get(scope) !== cached && retiredWhileVerifying(keys))
+      throw bindingError();
+    if (ttl > 0 && cache.get(scope) === cached) {
+      if (!verifyQuote && !entry.verified) entry = { ...entry, verified: keys };
+      if (!cached && cache.size >= 32)
+        cache.delete(cache.keys().next().value ?? '');
+      cache.set(scope, entry);
+    }
+  } finally {
+    unlock?.();
   }
   if (options.preflight) return structuredClone(keys.attestation ?? invalid());
   if (options.checkMeasurements)
@@ -506,7 +534,7 @@ export async function exchange(
     encrypted_request: bytesToHex(concatBytes(encapsulatedSecret, sealed)),
     ...(streamingPath ? { stream } : {}),
   });
-  if (cache.get(scope) !== entry && retiredWhileVerifying())
+  if (cache.get(scope) !== entry && retiredWhileVerifying(keys))
     throw bindingError();
   const result = await send(path, {
     method: 'POST',

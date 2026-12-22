@@ -3021,6 +3021,54 @@ describe('inference client', () => {
   );
 
   describe('Node inference client', () => {
+    test('shares the pinned PQ Gateway and refreshes it on expiry, request or pin failure', async () => {
+      const gateway = createTestGateway();
+      mockNodeGatewayAttestation({ gateway });
+      let mismatch = false;
+      const client = new TestNodeInferenceClient(
+        {
+          ...inferenceClientOptions(gateway),
+          e2ee: true,
+          e2eeVersion: 4,
+          ohttp: false,
+          signingAlgo: 'ml-dsa-65',
+          attestationCacheTimeToLiveMs: 10000,
+        },
+        async () => {
+          if (mismatch)
+            throw new VerificationError({
+              code: 'binding.spki_fingerprint_mismatch',
+            });
+          return new Response(null, { status: 503 });
+        },
+      );
+
+      // Only the Gateway succeeds. Unavailable model evidence must still be fetched.
+      const verify = (forceRefresh = false) =>
+        expect(client.verify(model, { forceRefresh })).rejects.toMatchObject({
+          failure: { code: 'api.http_status' },
+        });
+      await Promise.all([verify(), verify()]);
+      await verify();
+      expect(gateway.state.gatewayAttestationRequests).toBe(1);
+      await verify(true);
+      expect(gateway.state.gatewayAttestationRequests).toBe(2);
+
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 20000);
+      try {
+        await verify();
+        expect(gateway.state.gatewayAttestationRequests).toBe(3);
+      } finally {
+        clock.mockRestore();
+      }
+
+      mismatch = true;
+      await expect(client.verify(model)).rejects.toThrow();
+      mismatch = false;
+      await verify();
+      expect(gateway.state.gatewayAttestationRequests).toBe(4);
+    });
+
     test('pins the PQ Gateway without binding its TLS peer to the model', async () => {
       const gateway = createTestGateway();
       mockNodeGatewayAttestation({ gateway });

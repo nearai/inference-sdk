@@ -83,7 +83,7 @@ from .golden_measurements import GoldenMeasurementsVerifier, run_golden_prefligh
 from .legacy_systemone import InferenceSystemOne
 from .ohttp import create_ohttp_client
 from .ohttp_attestation import verify_ohttp_key_config
-from .pinned_tls import create_pinned_tls_client
+from .pinned_tls import create_pinned_tls_client, pin_failures
 from .retry import dispatch, retry_inference, validate_retries
 from .systemone import native_system_one_client, send_system_one
 
@@ -891,6 +891,14 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         response_body.add_done_callback(settled)
 
 
+@dataclass(frozen=True)
+class _GatewaySession:
+    gateway: VerifiedGatewayAttestation
+    client: httpx.AsyncClient
+    expires: float
+    failures: int
+
+
 class InferenceClient(
     _VerifiedInferenceClient[VerifiedCompletionResult, AttestationVerificationResult]
 ):
@@ -959,6 +967,8 @@ class InferenceClient(
             model_verification=model_verification,
             deployment_policy=deployment_policy,
         )
+        self._gateway_session: _GatewaySession | None = None
+        self._gateway_task: asyncio.Task[_GatewaySession] | None = None
         self._golden = golden_measurements
         self._gateway_options = gateway_verification or GatewayVerificationOptions()
         self.responses = _CreateResource(self._openai.responses.create)
@@ -1039,6 +1049,10 @@ class InferenceClient(
 
     async def aclose(self) -> None:
         await self._anthropic.close()
+        if self._gateway_task is not None:
+            self._gateway_task.cancel()
+            await asyncio.gather(self._gateway_task, return_exceptions=True)
+        self._gateway_session = None
         await super().aclose()
 
     async def send(self, request: httpx.Request) -> httpx.Response:
@@ -1282,7 +1296,7 @@ class InferenceClient(
 
         from .pq_e2ee_v4 import _exchange
 
-        gateway, client = await self._pq_transport()
+        gateway, client = await self._pq_transport(force_refresh)
         evidence = await _exchange(
             client,
             '/v1/chat/completions',
@@ -1309,7 +1323,35 @@ class InferenceClient(
         _, summary = await run_golden_preflight(self._golden, load, force_refresh)
         return replace(result, golden_measurements=summary)
 
-    async def _pq_transport(self):
+    async def _pq_transport(self, force_refresh: bool = False):
+        if self._chat_client.is_closed:
+            raise RuntimeError('InferenceClient is closed')
+        if (
+            not self._gateway_options.include_spki_fingerprint
+            or not self._attestation_ttl
+        ):
+            session = await self._open_gateway_session()
+            return session.gateway, session.client
+
+        session = self._gateway_session
+        if (
+            force_refresh
+            or session is None
+            or session.expires <= monotonic()
+            or session.failures != pin_failures(session.client)
+        ):
+            if self._gateway_task is None:
+                self._gateway_task = asyncio.create_task(self._open_gateway_session())
+                self._gateway_task.add_done_callback(self._gateway_ready)
+            session = await asyncio.shield(self._gateway_task)
+        return deepcopy(session.gateway), session.client
+
+    def _gateway_ready(self, task: asyncio.Task[_GatewaySession]) -> None:
+        self._gateway_task = None
+        if not task.cancelled() and task.exception() is None:
+            self._gateway_session = task.result()
+
+    async def _open_gateway_session(self) -> _GatewaySession:
         if self._chat_client.is_closed:
             raise RuntimeError('InferenceClient is closed')
         gateway, _, fingerprint = await self._verified_gateway()
@@ -1319,7 +1361,10 @@ class InferenceClient(
             client.base_url = httpx.URL(self.base_url).copy_with(path='/')
             client.headers.update(self._headers)
             self._http_clients[key] = client
-        return gateway, self._http_clients[key]
+        client = self._http_clients[key]
+        return _GatewaySession(
+            gateway, client, monotonic() + self._attestation_ttl, pin_failures(client)
+        )
 
     async def _verify_gateway(
         self, fetched: FetchedGatewayAttestation

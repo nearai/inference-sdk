@@ -984,6 +984,12 @@ export abstract class VerifiedInferenceClientBase<
   }
 }
 
+type ModelGatewaySession = {
+  gatewayAttestation: AttestationVerificationResult['gateway'];
+  fetch: typeof globalThis.fetch;
+  expiresAt: number;
+};
+
 /** Gateway-specific preflight layered over the shared Chat/E2EE transport. */
 export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   VerifiedCompletionResult,
@@ -1009,11 +1015,67 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     return summary;
   }
 
+  private modelGateway?: ModelGatewaySession;
+  private pendingGateway?: Promise<ModelGatewaySession>;
+
+  private async openModelGateway(): Promise<ModelGatewaySession> {
+    const { gateway, gatewayAttestation } = await this.verifiedGateway();
+    const fetch = this.createGatewayFetch(
+      gateway.clientBinding.spkiFingerprint,
+    );
+    const session: ModelGatewaySession = {
+      gatewayAttestation,
+      expiresAt: Date.now() + this.attestationCacheTimeToLiveMs,
+      fetch: async (input, init) => {
+        try {
+          return await fetch(input, init);
+        } catch (error) {
+          if (
+            this.modelGateway === session &&
+            error instanceof VerificationError &&
+            error.failure.code === 'binding.spki_fingerprint_mismatch'
+          ) {
+            this.modelGateway = undefined;
+          }
+          throw error;
+        }
+      },
+    };
+    return session;
+  }
+
+  private async getModelGateway(refresh: boolean) {
+    if (
+      !this.gatewayOptions.gatewayVerification?.includeSpkiFingerprint ||
+      !this.attestationCacheTimeToLiveMs
+    )
+      return this.openModelGateway();
+    if (
+      !refresh &&
+      this.modelGateway &&
+      Date.now() < this.modelGateway.expiresAt
+    )
+      return this.modelGateway;
+    if (!this.pendingGateway) {
+      this.pendingGateway = this.openModelGateway()
+        .then((session) => {
+          this.modelGateway = session;
+          return session;
+        })
+        .finally(() => {
+          this.pendingGateway = undefined;
+        });
+    }
+    return this.pendingGateway;
+  }
+
   private async modelTransport(
     model: string,
     algorithm: PQRequestOptions['algorithm'],
+    refresh = false,
   ) {
-    const { gateway, gatewayAttestation } = await this.verifiedGateway();
+    const session = await this.getModelGateway(refresh);
+    const gatewayAttestation = structuredClone(session.gatewayAttestation);
     const options: PQRequestOptions = {
       algorithm,
       baseUrl: this.baseUrl,
@@ -1022,7 +1084,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       attestationCacheTtlMs: this.attestationCacheTimeToLiveMs,
       policy: this.gatewayOptions.modelVerification?.policy,
       verifiers: this.getModelVerifiers(model),
-      fetch: this.createGatewayFetch(gateway.clientBinding.spkiFingerprint),
+      fetch: session.fetch,
       checkMeasurements: this.golden
         ? async (evidence) => {
             await this.checkModelMeasurements(
@@ -1044,6 +1106,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     const session = await this.modelTransport(
       model,
       this.encryptedSigningAlgorithm,
+      options.forceRefresh,
     );
     const evidence = await exchange(
       {

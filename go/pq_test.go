@@ -21,6 +21,52 @@ import (
 	"time"
 )
 
+func TestPinnedGatewaySessionLifetime(t *testing.T) {
+	c, err := NewInferenceClient(InferenceOptions{E2EE: true, SigningAlgo: MLDSA65})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	var calls atomic.Int32
+	load := func(context.Context) (*session, error) {
+		calls.Add(1)
+		return &session{}, nil
+	}
+	first, err := c.loadSession(t.Context(), gatewaySessionKey, false, load)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, model := range []string{"first", "second"} {
+		got, client, key, err := c.modelTransport(t.Context(), model, false)
+		if err != nil || got != first {
+			t.Fatalf("expected shared Gateway session, got %v", err)
+		}
+		c.releasePQClient(key, client)
+	}
+
+	fresh, err := c.loadSession(t.Context(), gatewaySessionKey, true, load)
+	if err != nil || fresh == first {
+		t.Fatal("explicit refresh reused old evidence")
+	}
+	fresh.expires = time.Now().Add(-time.Second)
+
+	var group sync.WaitGroup
+	for range 8 {
+		group.Go(func() {
+			next, err := c.loadSession(t.Context(), gatewaySessionKey, false, load)
+			if err != nil || next == fresh {
+				t.Error("expected new Gateway evidence")
+			}
+		})
+	}
+	group.Wait()
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("expected three Gateway verifications, got %d", got)
+	}
+}
+
 func TestPQClientCacheLifetime(t *testing.T) {
 	c := &inferenceClient{
 		pqClients:      make(map[pqClientKey]*pqClient),

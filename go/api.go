@@ -532,6 +532,10 @@ func decodeEvidence(data []byte, model bool) (Attestation, error) {
 // NewPinnedTransport clones a standard HTTP transport and enforces the quote-
 // authenticated SPKI pin during TLS handshake, before request bytes are sent.
 func NewPinnedTransport(base *http.Transport, fingerprint string) (*http.Transport, error) {
+	return newPinnedTransport(base, fingerprint, nil)
+}
+
+func newPinnedTransport(base *http.Transport, fingerprint string, onMismatch func()) (*http.Transport, error) {
 	expected, e := hexSize(fingerprint, 32)
 	if e != nil {
 		return nil, e
@@ -577,6 +581,9 @@ func NewPinnedTransport(base *http.Transport, fingerprint string) (*http.Transpo
 		}
 		sum := sha256.Sum256(s.PeerCertificates[0].RawSubjectPublicKeyInfo)
 		if hex.EncodeToString(sum[:]) != hex.EncodeToString(expected) {
+			if onMismatch != nil {
+				onMismatch()
+			}
 			return failure("binding.spki_fingerprint_mismatch", nil)
 		}
 		return nil

@@ -36,9 +36,16 @@ Use a deployment policy to restrict which workloads you trust.
 When configured, Golden Measurements checks the Gateway and the selected
 model before inference, including when the model evidence is cached.
 
-The attestation cache lifetime applies to model evidence. For each encrypted
-request attempt the SDK verifies the Gateway again to bind the connection
-to its current attestation. Explicit verification also refreshes Gateway evidence.
+For encrypted requests, the client caches verified model evidence and a
+TLS-pinned Gateway session for the configured attestation lifetime (one hour
+by default). Each new connection must match the attested TLS public key.
+A mismatch fails the request. The next attempt must verify the Gateway again.
+Browsers and clients without TLS pinning verify the Gateway on every attempt.
+
+Use the client's force-refresh option to refresh both sets of evidence.
+Set the attestation lifetime to zero to disable reuse. If you change your
+verification policy, create a new client. Each request still uses fresh
+encryption keys and requires its own receipt verification.
 
 The model signs the encrypted exchange. **Call the usual response verification
 method with the response ID before trusting the result.**

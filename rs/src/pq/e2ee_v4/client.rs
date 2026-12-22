@@ -53,6 +53,7 @@ pub struct Client {
     base: reqwest::Url,
     profile: Profile,
     evidence: Mutex<Option<Evidence>>,
+    attesting: tokio::sync::Mutex<()>,
     /// Evidence lifetime, one hour by default. Zero disables caching.
     pub attestation_cache_ttl: Duration,
 }
@@ -78,6 +79,7 @@ impl Client {
             base,
             profile,
             evidence: Mutex::new(None),
+            attesting: tokio::sync::Mutex::new(()),
             attestation_cache_ttl: Duration::from_secs(3600),
         })
     }
@@ -144,6 +146,14 @@ impl Client {
             .transpose()?;
         let http = pinned.as_ref().or(gateway).unwrap_or(&self.http);
         let algorithm = self.profile.name();
+        // Each integrated client is scoped to a model and profile. Let concurrent
+        // callers observe the completed cache fill before starting a challenge.
+        let _guard = if builtin && !self.attestation_cache_ttl.is_zero() {
+            Some(self.attesting.lock().await)
+        } else {
+            None
+        };
+
         let snapshot = self.evidence.lock().map_err(|_| invalid())?.clone();
         let cached = snapshot.as_ref().filter(|entry| {
             !refresh

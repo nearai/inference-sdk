@@ -17,7 +17,10 @@ use reqwest::{
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex as StdMutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex as StdMutex,
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Mutex;
@@ -280,7 +283,7 @@ impl Session {
         })
     }
 }
-type PendingSession = WeakShared<BoxFuture<'static, Result<Arc<Session>, InferenceError>>>;
+type PendingSession<T> = WeakShared<BoxFuture<'static, Result<Arc<T>, InferenceError>>>;
 type ReceiptFuture = Shared<BoxFuture<'static, Result<VerifiedCompletionResult, InferenceError>>>;
 struct Record {
     finished: Instant,
@@ -300,9 +303,11 @@ struct CapturedResponse {
 }
 #[derive(Default)]
 struct State {
+    gateway: Option<(Instant, Arc<GatewaySession>)>,
+    pending_gateway: Option<PendingSession<GatewaySession>>,
     pq_clients: HashMap<(String, &'static str), Arc<pq::e2ee_v4::Client>>,
     sessions: HashMap<String, (Instant, Arc<Session>)>,
-    pending: HashMap<String, PendingSession>,
+    pending: HashMap<String, PendingSession<Session>>,
     responses: HashMap<String, Arc<Record>>,
     pending_ids: HashMap<String, std::sync::Weak<()>>,
     response_generation: u64,
@@ -499,6 +504,53 @@ impl InferenceClient {
             }),
         })
     }
+
+    async fn model_gateway(&self, refresh: bool) -> Result<Arc<GatewaySession>, InferenceError> {
+        let options = &self.inner.options;
+        let ttl = options.effective_attestation_ttl();
+        if ttl.is_zero() || !options.gateway_verification.include_spki_fingerprint {
+            return verified_gateway(options).await.map(Arc::new);
+        }
+
+        let pending = {
+            let mut state = self.inner.state.lock().await;
+            if let Some((created, session)) = &state.gateway {
+                if !refresh
+                    && created.elapsed() < ttl
+                    && !session.pin_failed.load(Ordering::Acquire)
+                {
+                    return Ok(session.clone());
+                }
+            }
+
+            if let Some(pending) = state.pending_gateway.as_ref().and_then(WeakShared::upgrade) {
+                pending
+            } else {
+                let options = options.clone();
+                let pending = async move { verified_gateway(&options).await.map(Arc::new) }
+                    .boxed()
+                    .shared();
+                state.pending_gateway = pending.downgrade();
+                pending
+            }
+        };
+
+        let result = pending.clone().await;
+        let mut state = self.inner.state.lock().await;
+        if state
+            .pending_gateway
+            .as_ref()
+            .and_then(WeakShared::upgrade)
+            .is_some_and(|active| active.ptr_eq(&pending))
+        {
+            state.pending_gateway = None;
+            if let Ok(session) = &result {
+                state.gateway = Some((Instant::now(), session.clone()));
+            }
+        }
+        result
+    }
+
     async fn model_transport(
         &self,
         model: &str,
@@ -506,7 +558,7 @@ impl InferenceClient {
         refresh: bool,
     ) -> Result<
         (
-            GatewaySession,
+            Arc<GatewaySession>,
             Arc<pq::e2ee_v4::Client>,
             pq::e2ee_v4::Selection,
             Option<GoldenMeasurementsResult>,
@@ -517,7 +569,7 @@ impl InferenceClient {
             return Err(input("model", "missing model").into());
         }
         let options = &self.inner.options;
-        let gateway = verified_gateway(options).await?;
+        let gateway = self.model_gateway(refresh).await?;
         let client = {
             let mut state = self.inner.state.lock().await;
             let key = (model.to_owned(), profile.name());
@@ -611,7 +663,7 @@ impl InferenceClient {
 
             if !attempt.wait_for_retry(retries, self.max_retries).await {
                 let (response, pending) = result?;
-                break (response, pending, client, gateway.client, evidence);
+                break (response, pending, client, gateway.client.clone(), evidence);
             }
             retries += 1;
         };
@@ -771,7 +823,7 @@ impl InferenceClient {
                 .await?;
             return Ok(AttestationVerificationResult {
                 golden_measurements,
-                gateway: gateway.gateway,
+                gateway: gateway.gateway.clone(),
                 models: vec![selection.model.ok_or_else(invalid_response)?],
                 verified_at: verified_at(),
             });
@@ -1927,6 +1979,7 @@ impl DeploymentVerifier for PolicyVerifier<'_> {
     }
 }
 struct GatewaySession {
+    pin_failed: Arc<AtomicBool>,
     api: AttestationClient,
     client: reqwest::Client,
     gateway: VerifiedGatewayAttestation,
@@ -1944,13 +1997,14 @@ async fn verified_gateway(
             include_spki_fingerprint: options.gateway_verification.include_spki_fingerprint,
         })
         .await?;
+    let pin_failed = Arc::new(AtomicBool::new(false));
     let client = if options.gateway_verification.include_spki_fingerprint {
         let pin = fetched
             .client_binding
             .spki_fingerprint
             .as_ref()
             .ok_or(VerificationError::SpkiFingerprintRequired)?;
-        create_pinned_tls_client(std::slice::from_ref(pin))?
+        crate::pinned_tls::monitored_client(std::slice::from_ref(pin), pin_failed.clone())?
     } else {
         ordinary_client()?
     };
@@ -1986,6 +2040,7 @@ async fn verified_gateway(
         None
     };
     Ok(GatewaySession {
+        pin_failed,
         api,
         client,
         gateway: result,
@@ -2002,6 +2057,7 @@ async fn create_session(
         client,
         gateway,
         ohttp,
+        ..
     } = verified_gateway(&options).await?;
     let model_attestations = async {
         let o = &options.model_verification;
@@ -2339,6 +2395,46 @@ mod cache_tests {
             gateway: Some(golden_measurements::gateway(image)),
             ..empty_session()
         })
+    }
+
+    #[tokio::test]
+    async fn pinned_gateway_reuses_only_valid_sessions() {
+        use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/attestation/report"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(3)
+            .mount(&server)
+            .await;
+        let client = InferenceClient::with_options(InferenceClientOptions {
+            base_url: format!("{}/v1", server.uri()),
+            e2ee: true,
+            signing_algo: SigningAlgo::MlDsa65,
+            ..Default::default()
+        })
+        .unwrap();
+        let session = Arc::new(GatewaySession {
+            api: AttestationClient::new(None),
+            client: reqwest::Client::new(),
+            gateway: golden_measurements::gateway("ab"),
+            ohttp: None,
+            pin_failed: Arc::default(),
+        });
+        let cached = || (Instant::now(), session.clone());
+        client.inner.state.lock().await.gateway = Some(cached());
+
+        let hit = client.model_gateway(false).await.unwrap();
+        assert!(Arc::ptr_eq(&hit, &session));
+        assert!(client.model_gateway(true).await.is_err());
+
+        let expired = Instant::now() - client.inner.options.effective_attestation_ttl();
+        client.inner.state.lock().await.gateway = Some((expired, session.clone()));
+        assert!(client.model_gateway(false).await.is_err());
+
+        client.inner.state.lock().await.gateway = Some(cached());
+        session.pin_failed.store(true, Ordering::Release);
+        assert!(client.model_gateway(false).await.is_err());
     }
 
     async fn allow_golden_once(options: InferenceClientOptions) -> InferenceClient {

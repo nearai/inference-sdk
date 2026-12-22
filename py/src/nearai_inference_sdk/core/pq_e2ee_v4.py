@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from enum import IntEnum
 from hashlib import sha3_256, sha512
 from typing import Any
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, WeakValueDictionary
 
 import httpx
 from cryptography.exceptions import InvalidSignature, InvalidTag
@@ -56,6 +56,7 @@ class _Evidence:
     retired: frozenset[tuple[bytes, bytes]] = frozenset()
 
 
+_attesting: WeakValueDictionary[tuple, asyncio.Lock] = WeakValueDictionary()
 _cache: WeakKeyDictionary[httpx.AsyncClient, dict[tuple, _Evidence]] = (
     WeakKeyDictionary()
 )
@@ -375,63 +376,75 @@ async def _exchange(
             raise verification_failure('binding.spki_fingerprint_mismatch')
 
     scope = (str(client.base_url), model, algorithm, tls)
-    started = time.monotonic()
     cache = _cache.setdefault(client, {})
     cache_key = (*scope, verifier is not None)
-    cached = cache.get(cache_key)
-    entry = cached
-    selected = None
-    if (
-        not force_refresh
-        and entry is not None
-        and entry.scope == scope
-        and entry.policy is policy
-        and entry.verifiers is verifiers
-        and started - entry.started < attestation_cache_ttl
-    ):
-        selected = entry.verified or await _select(entry, verifier, policy, verifiers)
 
-    if selected is None:
-        nonce = os.urandom(32)
-        params = {
-            'model': model,
-            'nonce': nonce.hex(),
-            'key_mode': 'ephemeral',
-            'signing_algo': algorithm,
-        }
-        if tls is not None:
-            params['include_tls_fingerprint'] = 'true'
-        async with client.stream(
-            'GET',
-            '/v1/attestation/report',
-            params=params,
-            follow_redirects=False,
-        ) as response:
-            if not response.is_success:
-                raise api_failure(
-                    'api.http_status',
-                    {'resource': 'model_attestation', 'status': response.status_code},
-                    retryable=response.status_code in (408, 429, 500, 502, 503, 504),
-                )
-            body = await _read_metadata(response)
-        entry = _Evidence(
-            scope, started, nonce, body, policy=policy, verifiers=verifiers
-        )
-        selected = await _select(entry, verifier, policy, verifiers)
+    # Serialize the cache fill, never the encrypted request or receipt lookup.
+    lock = asyncio.Lock()
+    if attestation_cache_ttl > 0 and verifier is None:
+        lock = _attesting.setdefault((client, scope), lock)
+    async with lock:
+        started = time.monotonic()
+        cached = cache.get(cache_key)
+        entry = cached
+        selected = None
+        if (
+            not force_refresh
+            and entry is not None
+            and entry.scope == scope
+            and entry.policy is policy
+            and entry.verifiers is verifiers
+            and started - entry.started < attestation_cache_ttl
+        ):
+            selected = entry.verified or await _select(
+                entry, verifier, policy, verifiers
+            )
 
-    current = cache.get(cache_key)
-    if (
-        current is not None
-        and current is not cached
-        and selected[:2] in current.retired
-    ):
-        raise verification_failure('binding.model_public_key_mismatch')
-    if attestation_cache_ttl > 0 and current is cached:
-        if cached is None and len(cache) >= 32:
-            cache.pop(next(iter(cache)))
-        if verifier is None and entry.verified is None:
-            entry = replace(entry, verified=selected)
-        cache[cache_key] = entry
+        if selected is None:
+            nonce = os.urandom(32)
+            params = {
+                'model': model,
+                'nonce': nonce.hex(),
+                'key_mode': 'ephemeral',
+                'signing_algo': algorithm,
+            }
+            if tls is not None:
+                params['include_tls_fingerprint'] = 'true'
+            async with client.stream(
+                'GET',
+                '/v1/attestation/report',
+                params=params,
+                follow_redirects=False,
+            ) as response:
+                if not response.is_success:
+                    raise api_failure(
+                        'api.http_status',
+                        {
+                            'resource': 'model_attestation',
+                            'status': response.status_code,
+                        },
+                        retryable=response.status_code
+                        in (408, 429, 500, 502, 503, 504),
+                    )
+                body = await _read_metadata(response)
+            entry = _Evidence(
+                scope, started, nonce, body, policy=policy, verifiers=verifiers
+            )
+            selected = await _select(entry, verifier, policy, verifiers)
+
+        current = cache.get(cache_key)
+        if (
+            current is not None
+            and current is not cached
+            and selected[:2] in current.retired
+        ):
+            raise verification_failure('binding.model_public_key_mismatch')
+        if attestation_cache_ttl > 0 and current is cached:
+            if cached is None and len(cache) >= 32:
+                cache.pop(next(iter(cache)))
+            if verifier is None and entry.verified is None:
+                entry = replace(entry, verified=selected)
+            cache[cache_key] = entry
 
     encryption, signing, pin, verified = selected
     if preflight:

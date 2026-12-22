@@ -9,9 +9,11 @@ import pytest
 
 from nearai_inference_sdk import (
     ApiError,
+    AttestationVerifiers,
     CompletionSignature,
     CpuVerifiers,
     GatewayClientBinding,
+    GatewayVerificationOptions,
     InferenceClient,
     ModelVerificationOptions,
     SigningIdentity,
@@ -66,6 +68,52 @@ def test_delayed_pq_stream_id(first):
         _check_stream_id(current, {'id': 'b'}, {}, event=True)
     with pytest.raises(ValueError, match='Conflicting outer identifier'):
         _check_stream_id(current, {}, {'id': 'b'}, event=False)
+
+
+@pytest.mark.asyncio
+async def test_pinned_gateway_reuse(monkeypatch):
+    from nearai_inference_sdk.core import inference_client
+
+    from .support.gateway import Gateway
+
+    gateway = Gateway()
+    gateway.install(monkeypatch)
+    options = GatewayVerificationOptions(
+        verifiers=AttestationVerifiers(
+            cpu=CpuVerifiers(intel=gateway.quotes.__getitem__)
+        )
+    )
+    async with gateway.build_client(
+        signing_algo='ml-dsa-65', gateway_verification=options
+    ) as client:
+        first, second = await asyncio.gather(
+            client._pq_transport(), client._pq_transport()
+        )
+        assert first[1] is second[1]
+        await client._pq_transport()
+        assert gateway.gateway_requests == 1
+
+        await client._pq_transport(force_refresh=True)
+        assert gateway.gateway_requests == 2
+
+        monkeypatch.setattr(inference_client, 'pin_failures', lambda _: 1)
+        await client._pq_transport()
+        assert gateway.gateway_requests == 3
+
+        assert client._gateway_session is not None
+        client._gateway_session = replace(client._gateway_session, expires=0)
+        await client._pq_transport()
+        assert gateway.gateway_requests == 4
+
+    assert first[1].is_closed
+    async with gateway.build_client(
+        signing_algo='ml-dsa-87',
+        gateway_verification=options,
+        attestation_cache_time_to_live_ms=0,
+    ) as client:
+        await client._pq_transport()
+        await client._pq_transport()
+    assert gateway.gateway_requests == 6
 
 
 @pytest.mark.asyncio
@@ -547,6 +595,7 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp)
         assert request.url.params['key_mode'] == 'ephemeral'
         nonce = request.url.params['nonce']
         challenges.append(nonce)
+        await asyncio.sleep(0)
         report = gateway.attestation(nonce)
         data = sha512(
             f'nearai-ephemeral-xwing-{algorithm}-model-key-v1\0'.encode()
@@ -588,11 +637,17 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp)
     async with gateway.build_client(
         signing_algo=algorithm, model_verification=options
     ) as client:
-        for refresh in (False, False, True):
-            evidence = await client.verify(model, force_refresh=refresh)
-            assert evidence.models[0].signer.signing_algo == algorithm
-            if snp:
-                assert evidence.models[0].report.dstack_attestation == envelope.hex()
+        first, second = await asyncio.gather(client.verify(model), client.verify(model))
+        assert len(challenges) == 1
+        assert first.models == second.models
+        assert first.models[0].signer.signing_algo == algorithm
+        if snp:
+            assert first.models[0].report.dstack_attestation == envelope.hex()
+
+        refreshed = await client.verify(model, force_refresh=True)
+        assert refreshed.models[0].signer.signing_algo == algorithm
+        if snp:
+            assert refreshed.models[0].report.dstack_attestation == envelope.hex()
 
     assert len(set(challenges)) == len(challenges) == 2
     assert not authenticated

@@ -488,9 +488,13 @@ for (const v of JSON.parse(
     expect(verifyQuote).not.toHaveBeenCalled();
     expect(posts).toBe(0);
 
-    await expect(request()).rejects.toMatchObject({
-      failure: { code: 'api.http_status', details: { status: 503 } },
-    });
+    await Promise.all(
+      [request(), request()].map((operation) =>
+        expect(operation).rejects.toMatchObject({
+          failure: { code: 'api.http_status', details: { status: 503 } },
+        }),
+      ),
+    );
     verifyQuote.mockImplementationOnce(async (_report, nonce) => {
       expect(bytesToHex(nonce)).toBe(challenge);
       throw new Error('GPU challenge mismatch');
@@ -498,7 +502,7 @@ for (const v of JSON.parse(
     await expect(request()).rejects.toMatchObject({
       cause: { message: 'GPU challenge mismatch' },
     });
-    expect([gets, posts]).toEqual([2, 1]);
+    expect([gets, posts]).toEqual([2, 2]);
   });
 
   test(`receipt recovery after interrupted read ${v.algorithm}`, async () => {

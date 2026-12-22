@@ -37,6 +37,7 @@ type pqClient struct {
 	// A nil TTL uses one hour. Zero disables caching.
 	AttestationCacheTTL *time.Duration
 	evidence            atomic.Pointer[pqEvidence]
+	attesting           chan struct{}
 	HTTP                *http.Client
 	BaseURL             string
 	APIKey              string
@@ -76,7 +77,17 @@ func (c *inferenceClient) modelTransport(ctx context.Context, model string, refr
 		return nil, nil, key, failure("api.client_closed", nil)
 	}
 
-	gateway, _, err := c.verifiedGateway(ctx)
+	open := func(ctx context.Context) (*session, error) {
+		gateway, _, err := c.verifiedGateway(ctx)
+		return gateway, err
+	}
+	var gateway *session
+	var err error
+	if c.options.DisableTLSBinding || c.attestationTTL == 0 {
+		gateway, err = open(ctx)
+	} else {
+		gateway, err = c.loadSession(ctx, gatewaySessionKey, refresh, open)
+	}
 	if err != nil {
 		return nil, nil, key, err
 	}
@@ -97,6 +108,7 @@ func (c *inferenceClient) modelTransport(ctx context.Context, model string, refr
 		client = &pqClient{
 			Algorithm:           key.algorithm,
 			AttestationCacheTTL: &c.attestationTTL,
+			attesting:           make(chan struct{}, 1),
 			BaseURL:             c.api.base.Scheme + "://" + c.api.base.Host,
 			HTTP:                c.api.http,
 			headers:             c.api.headers,
@@ -150,13 +162,14 @@ func (c *inferenceClient) verifyPQ(ctx context.Context, model string, refresh bo
 		return AttestationVerificationResult{}, err
 	}
 	c.cachePQClient(key, client)
-	gateway.result.Models = []VerifiedAttestation{x.verified}
-	gateway.result.VerifiedAt = time.Now()
-	gateway.result.GoldenMeasurements, err = c.checkPQMeasurements(ctx, gateway.result, refresh)
+	result := gateway.result
+	result.Models = []VerifiedAttestation{x.verified}
+	result.VerifiedAt = time.Now()
+	result.GoldenMeasurements, err = c.checkPQMeasurements(ctx, result, refresh)
 	if err != nil {
 		return AttestationVerificationResult{}, err
 	}
-	return cloneResult(gateway.result), nil
+	return cloneResult(result), nil
 }
 
 func (c *inferenceClient) sendPQ(req *http.Request, path, model string, body []byte, generation uint64) (*http.Response, error) {
@@ -331,6 +344,16 @@ func (c *pqClient) attest(ctx context.Context, x *pqExchange, transport *pqClien
 	ttl := time.Hour
 	if c.AttestationCacheTTL != nil {
 		ttl = *c.AttestationCacheTTL
+	}
+	// Only serialize the cache fill for this model and profile. A cancelled
+	// waiter leaves the active verification and all other requests alone.
+	if c.attesting != nil && ttl > 0 {
+		select {
+		case c.attesting <- struct{}{}:
+			defer func() { <-c.attesting }()
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
 	}
 	cached := c.evidence.Load()
 	if cached != nil && cached.base == c.BaseURL && cached.model == x.model && cached.algorithm == c.Algorithm &&

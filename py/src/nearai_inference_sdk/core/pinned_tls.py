@@ -40,6 +40,7 @@ class _PinnedTlsTransport(httpx.AsyncHTTPTransport):
     def __init__(self, expected_spki_fingerprint: frozenset[bytes]) -> None:
         super().__init__()
         self._expected_spki_fingerprint = expected_spki_fingerprint
+        self.pin_failures = 0
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if request.url.scheme != 'https':
@@ -64,6 +65,7 @@ class _PinnedTlsTransport(httpx.AsyncHTTPTransport):
                         hashlib.sha256(spki).digest()
                         not in self._expected_spki_fingerprint
                     ):
+                        self.pin_failures += 1
                         raise verification_failure('binding.spki_fingerprint_mismatch')
                     if previous_trace is not None:
                         await previous_trace(event, info)
@@ -81,6 +83,12 @@ class _PinnedTlsTransport(httpx.AsyncHTTPTransport):
                 request.extensions.pop('trace', None)
             else:
                 request.extensions['trace'] = previous_trace
+
+
+def pin_failures(client: httpx.AsyncClient) -> int:
+    """Invalidate cached evidence on a pin mismatch, including during receipt lookup."""
+    transport = client._transport_for_url(client.base_url)
+    return transport.pin_failures if isinstance(transport, _PinnedTlsTransport) else 0
 
 
 def requires_pin(client: httpx.AsyncClient, expected: bytes) -> bool:

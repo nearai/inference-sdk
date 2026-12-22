@@ -288,11 +288,18 @@ func (c *inferenceClient) getSession(ctx context.Context, model string) (*sessio
 }
 
 func (c *inferenceClient) getSessionWithOptions(ctx context.Context, model string, options VerifyOptions) (*session, error) {
-	key := model
-
 	if model == "" || model == "." || model == ".." {
 		return nil, failure("api.invalid_input", nil)
 	}
+	return c.loadSession(ctx, model, options.ForceRefresh, func(ctx context.Context) (*session, error) {
+		return c.createSession(ctx, model)
+	})
+}
+
+// The empty key is reserved for the pinned Gateway, independent of the model.
+const gatewaySessionKey = ""
+
+func (c *inferenceClient) loadSession(ctx context.Context, key string, refresh bool, load func(context.Context) (*session, error)) (*session, error) {
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
@@ -301,7 +308,7 @@ func (c *inferenceClient) getSessionWithOptions(ctx context.Context, model strin
 		c.mu.Unlock()
 		return nil, failure("api.client_closed", nil)
 	}
-	if s := c.sessions[key]; !options.ForceRefresh && s != nil && time.Now().Before(s.expires) {
+	if s := c.sessions[key]; !refresh && s != nil && time.Now().Before(s.expires) {
 		c.mu.Unlock()
 		return s, nil
 	}
@@ -314,7 +321,7 @@ func (c *inferenceClient) getSessionWithOptions(ctx context.Context, model strin
 			defer c.wg.Done()
 			ctx, cancel := context.WithTimeout(c.ctx, 2*time.Minute)
 			defer cancel()
-			s, e := c.createSession(ctx, model)
+			s, e := load(ctx)
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			p.value, p.err = s, e
@@ -370,7 +377,13 @@ func (c *inferenceClient) verifiedGateway(ctx context.Context) (*session, *OHTTP
 		}
 		pinned := c.transports[verified.SPKIFingerprint]
 		if pinned == nil {
-			pinned, e = NewPinnedTransport(base, verified.SPKIFingerprint)
+			pinned, e = newPinnedTransport(base, verified.SPKIFingerprint, func() {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				if cached := c.sessions[gatewaySessionKey]; cached != nil && cached.transport == pinned {
+					delete(c.sessions, gatewaySessionKey)
+				}
+			})
 			if e != nil {
 				c.mu.Unlock()
 				return nil, nil, e
