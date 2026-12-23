@@ -1,11 +1,16 @@
-import { type ClientOptions, OpenAI } from 'openai';
+import {
+  APIPromise,
+  APIUserAbortError,
+  type ClientOptions,
+  OpenAI,
+} from 'openai';
 import type { InferenceEmbeddings } from '../../types/inference-client';
 import {
   type CloudApiRequestConfiguration,
   createRequest,
 } from '../connection';
 import type { ProviderOptions, ProviderSend } from './provider';
-import { createOnly } from './resources';
+import { createOnly, type ProviderAdapter } from './resources';
 
 // The upstream constructor merges platform-specific environment headers into
 // defaultHeaders. Gateway requests should only inherit this client's settings.
@@ -36,23 +41,29 @@ export function createOpenAiResources(provider: ProviderOptions) {
         send(createRequest(input, init), init?.signal ?? undefined),
     });
 
+  const adapter: ProviderAdapter<OpenAI> = {
+    clientFor,
+    abortError: () => new APIUserAbortError(),
+    wrap: (client, { props, parse }) => new APIPromise(client, props, parse),
+  };
+
   return {
     chat: {
       completions: createOnly(
-        clientFor,
+        adapter,
         (sdk) => sdk.chat.completions,
         provider,
         'chat/completions',
       ),
     },
     embeddings: createOnly(
-      clientFor,
+      adapter,
       (sdk): InferenceEmbeddings => sdk.embeddings,
       provider,
       'embeddings',
     ),
     responses: createOnly(
-      clientFor,
+      adapter,
       (sdk) => sdk.responses,
       provider,
       'responses',

@@ -1,7 +1,12 @@
-import { Anthropic, type ClientOptions } from '@anthropic-ai/sdk';
+import {
+  APIPromise,
+  APIUserAbortError,
+  Anthropic,
+  type ClientOptions,
+} from '@anthropic-ai/sdk';
 import { createRequest } from '../connection';
 import type { ProviderOptions, ProviderSend } from './provider';
-import { createOnly } from './resources';
+import { createOnly, type ProviderAdapter } from './resources';
 
 // The upstream constructor merges platform-specific environment headers into
 // defaultHeaders. Gateway requests should only inherit this client's settings.
@@ -43,5 +48,11 @@ export function createAnthropicMessages(provider: ProviderOptions) {
         return send(new Request(url, message), init?.signal ?? message.signal);
       },
     });
-  return createOnly(clientFor, (sdk) => sdk.messages, provider, 'messages');
+  const adapter: ProviderAdapter<Anthropic> = {
+    clientFor,
+    abortError: () => new APIUserAbortError(),
+    wrap: (client, { props, parse }) => new APIPromise(client, props, parse),
+  };
+
+  return createOnly(adapter, (sdk) => sdk.messages, provider, 'messages');
 }

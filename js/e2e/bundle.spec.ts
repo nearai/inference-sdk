@@ -46,6 +46,24 @@ test('standalone queries exclude provider SDKs and DCAP', async () => {
   }
 });
 
+for (const [name, expected] of [
+  ['verifyGatewayAttestation', []],
+  ['createResponseReceipt', []],
+  ['createChatCompletion', ['openai']],
+  ['createMessage', ['@anthropic-ai/sdk']],
+  ['systemOne', ['@typesafe-ai/sdk']],
+] as const) {
+  test(`${name} bundles only the provider SDK it uses`, async () => {
+    const { metafile } = await browserBundle(name);
+    const paths = Object.keys(Object.values(metafile.outputs)[0].inputs);
+    const providers = ['openai', '@anthropic-ai/sdk', '@typesafe-ai/sdk'];
+    const included = providers.filter((sdk) =>
+      paths.some((path) => path.includes(`node_modules/${sdk}/`)),
+    );
+    assert.deepEqual(included, expected);
+  });
+}
+
 test('Gateway-only browser bundles exclude the model verifier WASM', async () => {
   assert.equal(
     await includesWasm(

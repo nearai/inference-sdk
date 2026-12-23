@@ -1,5 +1,5 @@
-import * as anthropic from '@anthropic-ai/sdk';
-import * as openai from 'openai';
+import type * as anthropic from '@anthropic-ai/sdk';
+import type * as openai from 'openai';
 import { retryCount } from '../../transport/retry';
 import {
   createProviderRequest,
@@ -18,9 +18,18 @@ type Resource = {
   create(body: never, options: RequestOptions): ProviderCall;
 };
 
+export type ProviderAdapter<C extends ProviderClient> = {
+  clientFor: (send: ProviderSend) => C;
+  abortError: () => Error;
+  wrap: (
+    client: C,
+    retry: ReturnType<typeof createWithRetries>,
+  ) => ProviderCall;
+};
+
 // Keep the provider's create overloads and leave its other methods private.
 export function createOnly<C extends ProviderClient, T extends Resource>(
-  clientFor: (send: ProviderSend) => C,
+  adapter: ProviderAdapter<C>,
   select: (client: C) => T,
   provider: ProviderOptions,
   path: string,
@@ -34,14 +43,15 @@ export function createOnly<C extends ProviderClient, T extends Resource>(
       const single = { ...options, maxRetries: 0 };
       delete single.stream;
       const operation = createProviderRequest(provider, count);
-      const client = clientFor(operation.send);
+      const client = adapter.clientFor(operation.send);
       const resource = select(client);
       if (!count) return resource.create(body, single);
-      return createWithRetries(client, resource, operation, {
+      const retry = createWithRetries(adapter.abortError, resource, operation, {
         path,
         body,
         options: single,
       });
+      return adapter.wrap(client, retry);
     },
   };
 }
@@ -55,7 +65,7 @@ function requestSignal(controller: AbortController, options: RequestOptions) {
 }
 
 function createWithRetries(
-  client: ProviderClient,
+  abortError: () => Error,
   resource: Resource,
   operation: ReturnType<typeof createProviderRequest>,
   request: { path: string; body: never; options: RequestOptions },
@@ -68,9 +78,7 @@ function createWithRetries(
     .run(signal, () => resource.create(body, { ...options, signal }))
     .catch((error: unknown) => {
       if (!signal.aborted) throw error;
-      throw client instanceof anthropic.Anthropic
-        ? new anthropic.APIUserAbortError()
-        : new openai.APIUserAbortError();
+      throw abortError();
     });
 
   // Returning the successful call from an async function would parse its body.
@@ -84,7 +92,5 @@ function createWithRetries(
     retryOfRequestLogID: undefined,
   }));
   const parse = () => result.then(({ call }) => call);
-  return client instanceof anthropic.Anthropic
-    ? new anthropic.APIPromise(client, props, parse)
-    : new openai.APIPromise(client, props, parse);
+  return { props, parse };
 }
