@@ -1,584 +1,380 @@
 # Rust verification guide
 
-Use this SDK to verify NEAR AI Cloud deployments before requesting inference,
-then verify the receipt returned for a particular completion. Use `InferenceClient`
-for integrated verified inference, or retain exact bytes yourself when using the
-standalone verification functions.
+The SDK verifies deployments before inference. Call `verify_response` after
+reading the reply to check who signed the request and response bytes.
 
-## Integrated Chat client
+The [quickstart](../README.md) covers installation. These examples run in
+an async function returning `Result<(), Box<dyn std::error::Error>>`. They
+share the following imports and model ID.
 
-The [README example](../README.md#send-and-verify-a-chat-completion) sends
-encrypted Chat and verifies its response. Use `InferenceClientOptions` to
-configure the endpoint, credentials, encryption, and deployment policies.
+```rust
+use nearai_inference_sdk::*;
+use serde_json::json;
+use std::sync::Arc;
 
-The Gateway client verifies Gateway evidence and every returned model report
-before inference. Models without NEAR model attestation use Gateway-only
-verification. E2EE and model deployment policies require model attestation.
+let model = "z-ai/glm-5.3-flash";
+```
+
+For inference, set `NEARAI_API_KEY` and use this setup for each example.
+The streaming example also needs `futures-util`.
+
+```rust
+let api_key = std::env::var("NEARAI_API_KEY")?;
+let client = InferenceClient::new(api_key.clone())?;
+let request = json!({
+    "model": model,
+    "messages": [{"role": "user", "content": "Hello!"}]
+});
+```
+
+## Verify a deployment
+
+To inspect the deployment without sending a prompt or supplying an API key,
+use a standalone check. For a client you plan to reuse, call
+`client.verify_deployment(model).await?` to populate its session cache.
+
+```rust
+let report = verify_deployment(model, PreflightOptions::default()).await?;
+println!("Gateway TCB status: {:?}", report.gateway.evidence.tcb_status);
+println!("Verified model reports: {}", report.models.len());
+```
+
+The Gateway report request uses a fresh nonce and omits `Authorization`,
+`api-key` and `x-api-key`. Keep secrets out of other headers. The SDK
+verifies the Intel TDX quote and pins the Gateway's attested TLS key before
+checking model capabilities.
+
+For models with `provider_type == "vllm"` and `attestation_supported == true`,
+the SDK requires at least one report and a matching signing key. Every
+report must pass by default. Other models use Gateway-only verification.
+E2EE, Golden Measurements and model policies require model evidence.
+
+## Verify a response
+
+```rust
+let reply = client.create_chat_completion(request).await?;
+let id = reply["id"].as_str().ok_or("missing completion ID")?;
+let verified = client.verify_response(id).await?;
+match verified.signature_kind() {
+    CompletionSignatureKind::Gateway => println!("Gateway signed the response"),
+    CompletionSignatureKind::ProviderTee => {
+        println!("Matching model reports: {}", verified.attestations.len());
+    }
+}
+println!("{}", reply["choices"][0]["message"]["content"]);
+```
+
+To require a model signature, check for `ProviderTee` before using the
+answer. The SDK checks the key selected for that request and returns every
+verified report sharing its signing address and algorithm.
+
+For a [standalone call](../../examples/example-rs/src/gateway/chat_completions_bare.rs),
+use a fresh `ResponseReceipt` as shown below. You can repeat verification
+on the same receipt.
 
 ### Streaming
 
-Call `create_chat_completion_stream` to iterate over JSON chunks. Read through
-the end of the stream before verifying the completion ID.
+Consume the complete stream before awaiting verification in the same task.
+This example buffers the text until the signature succeeds.
 
 ```rust
 use futures_util::TryStreamExt;
-use serde_json::json;
 
-let mut stream = client.create_chat_completion_stream(json!({
-    "model": "z-ai/glm-5.3-flash",
-    "messages": [{"role": "user", "content": "Hello!"}]
-})).await?;
-let mut id = None;
-while let Some(chunk) = stream.try_next().await? {
-    if let Some(value) = chunk["id"].as_str() {
-        id.get_or_insert_with(|| value.to_owned());
+let receipt = ResponseReceipt::new();
+let options = InferenceOptions::new(api_key).with_receipt(&receipt);
+let mut events = create_chat_completion_stream(request, options).await?;
+let mut answer = String::new();
+while let Some(event) = events.try_next().await? {
+    if let Some(text) = event["choices"][0]["delta"]["content"].as_str() {
+        answer.push_str(text);
     }
 }
-client.verify_response(&id.ok_or("missing completion ID")?).await?;
+verify_response(&receipt).await?;
+println!("{answer}");
 ```
 
-`create_response_stream` and `create_message_stream` use the same iteration
-pattern. For raw SSE bytes or response headers, use the endpoint's request
-builder and `send`. [Rust examples](../../examples/README.md#rust-setup)
+The returned stream owns its connection and can move to another task. After
+the first valid ID is registered, a separate task can wait for verification
+while the reader finishes. Before registration, lookup returns
+`api.completion_not_found`. Dropping an unfinished stream or encountering
+a body error fails the pending receipt locally.
 
-### Cache lifetime
+| Stream | What completes it |
+| --- | --- |
+| Chat | A valid ID and `[DONE]` or clean end of stream |
+| [Responses](../../examples/example-rs/src/gateway/responses.rs) | A valid `response.id` and a lifecycle end event, `[DONE]` or clean end of stream |
+| [Messages](../../examples/example-rs/src/gateway/messages.rs) | A single `message_start` carrying `message.id` followed by `message_stop` |
+| E2EE v4 Chat | An authenticated `encrypted_end` with the expected count, then `[DONE]`. Only whitespace may follow |
+| OHTTP | Successful validation of the final outer chunk as well as the inner stream |
 
-Both caches default to one hour. Set `attestation_cache_ttl` to `Duration::ZERO`
-to verify every request. Verify responses before `response_cache_ttl` expires.
-Use `client.verify_with_options(model, VerifyOptions { force_refresh: true }).await?`
-to refresh this model's attestations
-and the shared [Golden catalog](../../GOLDEN_MEASUREMENTS.md#refresh-cached-data), if enabled.
-Other requests can use the current session until it expires or a successful refresh replaces it.
+A valid Responses receipt can authenticate `response.incomplete` or
+`response.failed`. Check the generation status before using its output.
 
-### Verification policies and TLS
+### Embeddings and System One
 
-Use `GatewayVerificationOptions` and `ModelVerificationOptions` for TCB policies
-and custom verifiers. Use `DeploymentPolicy` for model-aware deployment checks
-and image provenance policies to restrict accepted builds.
-
-Gateway requests use attested TLS pinning by default.
-
-For an application proxy, set `gateway_verification.include_spki_fingerprint`
-to `false`. For manual requests, `create_pinned_tls_client()` creates a transport
-from verified fingerprints.
-
-### Encryption and OHTTP
-
-Chat E2EE uses v4 to encrypt the full request and response payloads. The model name and stream flag remain visible for routing.
-Set `e2ee_version: E2eeVersion::V3` to use v3 field encryption.
-[Wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
-
-`prepare_e2ee_chat_request(request, &verified_model_key)` returns the encrypted
-request and `decrypt_json` / `decrypt_sse` helpers. Retain the encrypted request
-and response bytes for standalone signature verification.
-
-Set `ohttp: true` to encrypt encapsulated requests and responses to the Gateway. `Authorization` and configured forwarded headers remain on
-the outer HTTP request. OHTTP requires Ed25519 and an endpoint serving `/ohttp`;
-it can be enabled independently of E2EE.
-
-For manual OHTTP, authenticate the key configuration with
-`verify_ohttp_key_config`, then pass it to `create_ohttp_client`.
-
-## Verify System One decisions
-
-Create a Gateway client with E2EE and OHTTP disabled. Send structured questions
-with `client.system_one(&request).await`, then call
-`client.verify_response(&result.decision_id).await` before using `result.answers`.
-
-The [API reference](./api-reference.md#system-one) describes request
-and result types. To try a complete application, run the
-[Rust decision example](../../examples/README.md#rust-setup).
-
-## Messages API
-
-Gateway clients support Messages creation as JSON or SSE. Leave model E2EE
-disabled. OHTTP is available with Ed25519.
-
-Verify the message `id` for JSON responses. For streams, verify
-`message_start.message.id` after `message_stop`. Messages use Gateway receipts.
+An [embedding](../../examples/example-rs/src/gateway/embeddings.rs) can
+succeed without a receipt ID. If your application requires a signature,
+reject that result explicitly.
 
 ```rust
-let message = client.create_message(serde_json::json!({
-    "model": "anthropic/claude-haiku-4-5",
-    "max_tokens": 128,
-    "messages": [{"role": "user", "content": "Hello"}]
+let vectors = client.create_embedding(json!({
+    "model": "Qwen/Qwen3-Embedding-0.6B",
+    "input": ["hello", "world"],
+    "encoding_format": "float"
 })).await?;
-let id = message["id"].as_str().ok_or("missing message ID")?;
+let id = vectors["id"].as_str().ok_or("embedding has no receipt ID")?;
 client.verify_response(id).await?;
+println!("{}", vectors["data"][0]["embedding"]);
 ```
 
-Use `create_message_stream(body)` to read events through `message_stop`. To set
-per-request HTTP headers, use `message_request` and `send`.
-[Messages example](../../examples/example-rs/src/gateway/messages.rs)
+For [System One](../../examples/example-rs/src/gateway/systemone.rs), call
+`client.system_one(&params).await?`. Use
+`client.verify_response(&decision.decision_id).await?` before acting on
+`decision.answers`. The ID comes from the `X-Generation-Id` header.
 
-## Responses API
+## Native HTTP
 
-Gateway clients support Responses creation as JSON or SSE. Leave model E2EE
-disabled. OHTTP is available with Ed25519.
-
-Verify the response `id` for JSON responses. For streams, verify
-`event.response.id` after a terminal event or EOF. Responses use Gateway receipts.
+Use `send` to inspect the response status, headers or byte stream while
+keeping the SDK's verification and encryption. The request builders return
+ordinary `reqwest::Request` values.
 
 ```rust
-let response = client.create_response(serde_json::json!({
-    "model": "z-ai/glm-5.3-flash", "input": "Reply with the word ok.", "store": false
-})).await?;
-let id = response["id"].as_str().ok_or("missing response ID")?;
-let receipt = client.verify_response(id).await?;
-```
-
-Use `create_response_stream(body)` and read the nested response ID from a
-response lifecycle event. [Responses example](../../examples/example-rs/src/gateway/responses.rs)
-
-## Recommended flow
-
-Treat deployment verification and response verification as separate stages.
-
-| Stage | SDK calls | What it establishes |
-| --- | --- | --- |
-| Verify deployments | `fetch_gateway_attestation` → `verify_gateway_attestation`; `fetch_model_attestations` → `verify_model_attestation` | The Gateway and every returned model deployment satisfy their quote, policy, measurement, and signer checks; Gateway verification includes TLS peer binding by default. |
-| Send chat | Your HTTP client | A request naming the canonical model ID used during preflight. Retain the exact request and response bytes. |
-| Verify the completion receipt | `fetch_completion_signature` → response verifier selected by `signature.kind` | The exact bytes were signed by the corresponding verified signer. |
-
-For an attested model, require at least one report and verify every returned
-report. Retain these results for response verification.
-
-## Verify Gateway and model deployments
-
-The standalone flow also uses `reqwest` directly:
-
-```sh
-cargo add reqwest@0.12
-```
-
-Use the same signing algorithm for attestation and signature requests.
-This example uses ECDSA:
-
-```rust,no_run
-use nearai_inference_sdk::{
-    create_pinned_tls_client, supports_near_model_attestation, verify_gateway_attestation,
-    verify_model_attestation, AttestationClient, GatewayAttestationFetchOptions, GatewayTlsBinding,
-    SigningAlgo, VerifiedGatewayAttestation, VerifiedModelAttestation,
-};
-
-const MODEL: &str = "z-ai/glm-5.3-flash";
-
-async fn verify_deployments(
-    client: AttestationClient,
-) -> Result<
-    (
-        AttestationClient,
-        reqwest::Client,
-        VerifiedGatewayAttestation,
-        Vec<VerifiedModelAttestation>,
-    ),
-    Box<dyn std::error::Error>,
-> {
-    let fetched_gateway = client
-        .fetch_gateway_attestation(GatewayAttestationFetchOptions {
-            signing_algo: Some(SigningAlgo::Ecdsa),
-            ..Default::default()
-        })
-        .await?;
-    let verified_gateway = verify_gateway_attestation(
-        &fetched_gateway.attestation,
-        &fetched_gateway.client_binding,
-        None,
-        Default::default(),
-    )
-    .await?;
-
-    let GatewayTlsBinding::Attested { spki_fingerprint } = &verified_gateway.tls_binding else {
-        return Err(std::io::Error::other("Gateway TLS binding is required").into());
-    };
-    let http = create_pinned_tls_client(std::slice::from_ref(spki_fingerprint))?;
-    let client = client.with_http_client(http.clone());
-    let metadata = client.fetch_model_metadata(MODEL).await?;
-    let mut model_attestations = Vec::new();
-    // This example permits Gateway-only verification. If your application requires
-    // model attestation, return an error when this check is false.
-    if supports_near_model_attestation(&metadata) {
-        let fetched_model_attestations = client
-            .fetch_model_attestations(MODEL, Some(SigningAlgo::Ecdsa), None)
-            .await?;
-        if fetched_model_attestations.attestations.is_empty() {
-            return Err(std::io::Error::other("Gateway returned no model attestations").into());
-        }
-
-        model_attestations.reserve(fetched_model_attestations.attestations.len());
-        for attestation in &fetched_model_attestations.attestations {
-            model_attestations.push(
-                verify_model_attestation(
-                    attestation,
-                    &fetched_model_attestations.client_binding,
-                    None,
-                    Default::default(),
-                )
-                .await?,
-            );
-        }
-    }
-
-    Ok((client, http, verified_gateway, model_attestations))
+let mut http = client.chat_request(request)?;
+http.headers_mut().insert("accept", "application/json".parse()?);
+let response = client.send(http).await?;
+let status = response.status;
+if !status.is_success() {
+    let body = response.bytes().await?;
+    return Err(format!("Gateway returned {status} ({} bytes)", body.len()).into());
 }
+let reply = response.json().await?;
+let id = reply["id"].as_str().ok_or("missing completion ID")?;
+client.verify_response(id).await?;
+println!("{}", reply["choices"][0]["message"]["content"]);
 ```
 
-Use the returned pinned HTTP client for Chat and the returned `AttestationClient`
-for signature lookup. Both use the Gateway TLS identity verified during bootstrap.
+For streaming, set `request["stream"] = json!(true)` on a mutable JSON
+request before building the POST. Read `response.body` through the end,
+parse the SSE records and verify the ID. HTTP chunks can split or combine
+events. Let the SDK retain the original signed bytes, including ciphertext
+when using E2EE. Re-encoding decoded JSON can change those bytes.
+[HTTP and streaming example](../../examples/example-rs/src/gateway/chat_http.rs) · [Accepted requests](api-reference.md#native-http)
 
-## Send chat
+## Encryption and TLS binding
 
-After both preflight checks succeed, send the completion with the canonical
-model ID and retain the original bytes. For streaming responses, retain the
-original SSE bytes, including framing; do not parse and serialize them again.
+- **E2EE** encrypts the payload to a verified model key. Enable `e2ee: true`
+  for Chat or Embeddings. Chat also supports field encryption with
+  `E2eeVersion::V3`. The default v4 encrypts the full payload. Routing
+  information such as the model ID remains visible to the Gateway.
+- **Ephemeral keys** use `model_key_mode: Some(ModelKeyMode::Ephemeral)`
+  with E2EE v4 Chat. The SDK can skip failed replicas if a verified one
+  remains. It selects a verified replica at random and requires a model
+  signature. If the service rejects the key, the next attempt uses another
+  verified key or refreshes the reports. An ordinary rate limit keeps the
+  same key.
+- **OHTTP** encapsulates the inference exchange to the Gateway. Set
+  `ohttp: true` and use Ed25519. Evidence, model and signature lookups use
+  the Gateway connection outside the OHTTP exchange. Responses and Messages
+  support OHTTP with E2EE off. System One requires both options off.
+- **TLS binding** is enabled by default. A proxy that terminates TLS presents
+  its own public key. Setting `gateway_verification.include_spki_fingerprint`
+  to `false` allows an unbound connection. In that case your application must
+  trust the intervening transport with credentials and any plaintext it sees.
 
-## Verify the completion receipt
+## Deployment policies
 
-Configure the `client` below with `AttestationClient::new(Some(api_key))`, or
-use `AttestationClient::new(None).with_headers(headers)` with an `Authorization`
-header, before Gateway signature lookup. For workspace-scoped lookup, use a key
-from the completion's organization and workspace, even when inference uses a
-separate client.
+The default Intel policy accepts `UpToDate`, `OutOfDate` and
+`TdRelaunchAdvised`. GPU evidence is verified whenever present. To require
+an up-to-date CPU and GPU evidence for every model report, set a model
+policy before constructing the client.
 
-Fetch the completion signature after the chat request completes, and choose the
-verifier according to `signature.kind`. Retain `selected_model_attestation`, the verified
-report used to select the request's routing/encryption public key, for the
-model-signature check.
-
-```rust,no_run
-use nearai_inference_sdk::{
-    verify_gateway_response, verify_model_response, AttestationClient,
-    CompletionSignatureKind, SigningAlgo, VerifiedGatewayAttestation,
-    VerifiedModelAttestation,
-};
-
-async fn verify_response(
-    client: &AttestationClient,
-    completion_id: &str,
-    request_body: &[u8],
-    response_body: &[u8],
-    gateway: &VerifiedGatewayAttestation,
-    selected_model_attestation: &VerifiedModelAttestation,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let signature = client
-        .fetch_completion_signature(completion_id, Some(SigningAlgo::Ecdsa))
-        .await?;
-
-    match signature.kind {
-        CompletionSignatureKind::ProviderTee => {
-            verify_model_response(request_body, response_body, &signature, selected_model_attestation)?;
-        }
-        CompletionSignatureKind::Gateway => {
-            verify_gateway_response(request_body, response_body, &signature, gateway)?;
-        }
-    }
-    Ok(())
-}
+```rust
+let mut options = InferenceClientOptions::default();
+options.model_verification.policy = Some(ModelVerificationPolicy {
+    accepted_tcb_statuses: Some(vec![TcbStatus::UpToDate]),
+    gpu_evidence: GpuEvidenceRequirement::Required,
+    ..Default::default()
+});
+let strict = InferenceClient::with_options(options)?;
+strict.verify_deployment(model).await?;
 ```
 
-Use `find_model_attestations_for_signature` to obtain all verified reports
-sharing the model receipt's signer. Gateway receipts use the verified Gateway.
-Proving the path from the model through the Gateway requires evidence linking both
-signers to the same response.
+For application-specific checks, implement `GatewayDeploymentPolicy` for
+the Gateway or `DeploymentPolicy` for the model. Assign an `Arc` to the
+respective policy's `deployment` field. Both see a `&MeasuredDeployment`.
+The model callback also receives the requested model ID. Return a
+`VerificationError` to reject a deployment. Single-report verification
+lets you inspect the measured deployment directly.
 
-## Policy and trust roots
+## Golden Measurements
 
-The default policy accepts `TcbStatus::UpToDate`, `TcbStatus::OutOfDate`, and
-`TcbStatus::TdRelaunchAdvised`.
-Model GPU evidence is verified when supplied; reports without it are accepted
-by default. Set `ModelAttestationPolicy { gpu_evidence:
-GpuEvidenceRequirement::Required, ..Default::default() }` when GPU evidence is
-mandatory.
+Enable [Golden Measurements](../../GOLDEN_MEASUREMENTS.md) to compare the
+Gateway and every verified model report with the signed catalog before
+each inference attempt, including cache hits.
 
-Set `cpu.intel` for Intel TDX quotes, `cpu.amd` for AMD SEV-SNP reports and
-`gpu.nvidia` for NVIDIA evidence. The model's Intel verifier also checks the
-Compose Manager quote when present, including on AMD models. Gateway verification
-uses its own `cpu.intel` setting. When supplying offline collateral, leave all
-hardware verifiers unset. You can still provide a `deployment` verifier.
+```rust
+let checked = InferenceClient::with_options(InferenceClientOptions {
+    golden_measurements: Some(Arc::new(DefaultGoldenMeasurementsVerifier::default())),
+    ..Default::default()
+})?;
+let report = checked.verify_deployment(model).await?;
+let summary = report.golden_measurements.as_ref().ok_or("missing Golden result")?;
+println!("Catalog {} checked {} models", summary.digest, summary.models.len());
+
+let fresh = checked.verify_deployment_with_options(
+    model, VerifyOptions { force_refresh: true },
+).await?;
+println!("Refreshed at {}", fresh.verified_at);
+```
+
+`force_refresh: true` refreshes this model's reports and the online catalog.
+For reports you already verified, call
+`verify_golden_measurements(&gateway, &models, None).await?` to use the
+production catalog.
+
+## Cache lifetime
+
+`client.clone()` and `client.with_max_retries(n)` share sessions and receipts.
+Separate clients and standalone calls can share verifier caches by using
+the same `Arc`. [Cache example](../../examples/example-rs/src/gateway/cache_reuse.rs)
+
+| State | Owner and retention |
+| --- | --- |
+| Deployment | One session per client and model ID for one hour. `attestation_cache_ttl: Duration::ZERO` disables reuse across calls |
+| Hardware | Each built-in verifier caches verified materials for up to 30 seconds, with up to 64 entries. NVIDIA reuses signing keys and requests a new verdict for each check |
+| Golden | One hour for the online catalog by default. A fresh catalog gets a new Compose cache. A fixed catalog uses only its supplied files |
+| Client receipts | One hour from body completion. `response_cache_ttl: Duration::ZERO` disables retention. `client.clear_response_cache().await` invalidates existing IDs and prevents late responses from restoring them |
+| Standalone receipt | Held by the caller for one request |
+
+Receipts retain request and response bytes while verification is pending.
+A final verification result replaces those bytes and remains available for
+the lifetime of the receipt.
+
+## Manual verification
+
+Use these lower-level steps if your application owns the transport.
+The [manual Chat example](../../examples/example-rs/src/gateway/chat_completions_manual.rs)
+implements the sequence for JSON and streaming.
+
+1. Fetch and verify the Gateway report with its original client binding.
+   Require `GatewayTlsBinding::Attested` and pin the verified fingerprint
+   with `create_pinned_tls_client` before sending credentials.
+2. Set `CloudApiOptions.http_client` to the pinned client. Fetch the model
+   reports and verify each with the matching model binding. Apply your
+   deployment policy and any Golden checks before selecting a model key.
+3. For E2EE, use `prepare_e2ee_chat_request` with the verified key. Keep
+   the exact encrypted request and response bodies before decryption.
+4. Call `fetch_completion_signature` with the response ID and the signing
+   algorithm used for the request. Check a Gateway signature with
+   `verify_gateway_response`. For a model signature, call
+   `verify_model_response` with the report that supplied the selected key.
+   Use `find_model_attestations_for_signature` to list all matching reports.
 
 ### Configure attestation service URLs
 
-The built-in verifiers use these defaults:
+The Gateway and Compose Manager use Intel TDX. Model reports can contain
+Intel TDX or AMD SEV-SNP evidence and optional NVIDIA GPU evidence.
+For SEV-SNP, inspect `snp_launch_measurement` in the runtime measurements.
+The OS image hash is unset. Golden Measurements rejects SEV-SNP deployments
+that use Compose Manager.
 
-| Service | URL |
-| --- | --- |
-| PCCS base | `https://api.trustedservices.intel.com` |
-| AMD KDS base | `https://kdsintf.amd.com` |
-| NRAS evidence | `https://nras.attestation.nvidia.com/v3/attest/gpu` |
-| NVIDIA signing keys | `https://nras.attestation.nvidia.com/.well-known/jwks.json` |
+| Evidence | Built-in verifier and source | Client configuration |
+| --- | --- | --- |
+| Intel TDX | `DefaultIntelCpuVerifier::new(pccs_url)` with a base URL | `gateway_verification.cpu.intel` and `model_verification.cpu.intel` |
+| AMD SEV-SNP | `DefaultAmdCpuVerifier::new(kds_url)` with a base URL | `model_verification.cpu.amd` |
+| NVIDIA | `DefaultNvidiaGpuVerifier::new(nras_url).with_jwks_url(jwks_url)` with complete URLs | `model_verification.gpu.nvidia` |
 
-The built-in verifiers reuse verified Intel DCAP collateral, AMD KDS collateral
-and NVIDIA signing keys for up to 30 seconds per service URL, including custom
-URLs. They verify each CPU report and submit each GPU payload to NRAS once. If
-the signing keys expire while waiting for the verdict or lack its key ID, the
-SDK refreshes them once without resubmitting the payload. Caller-supplied
-collateral bypasses these downloads and caches.
+Use `Arc` for client configuration or references in `GatewayAttestationVerifiers`
+and `ModelAttestationVerifiers` for individual checks. For offline preparation,
+set the URLs on `HardwareSources`. Use a trusted source for NVIDIA signing
+keys.
 
-For Intel PCCS and AMD KDS, include any proxy path prefix in the base URL
-and omit query strings and fragments. The SDK appends the collateral paths
-and derives the VCEK query parameters from the AMD report.
+### Verify evidence offline
 
-Pass the full NRAS POST URL to `DefaultNvidiaGpuVerifier::new`. The SDK still
-fetches signing keys from NVIDIA unless you pass a trusted key endpoint to
-`with_jwks_url`.
-NRAS and JWKS URLs can include query strings. The SDK rejects fragments.
+First collect the report, its original binding and hardware materials
+online. Downloading collateral alone does not authenticate the deployment.
 
-```rust,no_run
-use nearai_inference_sdk::{
-    verify_model_attestation, CpuVerifiers, DefaultAmdCpuVerifier,
-    DefaultIntelCpuVerifier, DefaultNvidiaGpuVerifier, GpuVerifiers, ModelAttestation,
-    ModelAttestationVerifiers, ModelClientBinding, VerificationError,
-    VerifiedModelAttestation,
-};
+```rust
+let cloud = CloudApiOptions::default();
+let fetched = fetch_gateway_attestation(
+    &cloud, GatewayAttestationFetchOptions::default(),
+).await?;
+let collateral = fetch_gateway_collateral(
+    &fetched.attestation, &fetched.client_binding, &HardwareSources::default(),
+).await?;
 
-async fn verify_with_proxies(
-    attestation: &ModelAttestation,
-    binding: &ModelClientBinding,
-) -> Result<VerifiedModelAttestation, VerificationError> {
-    let intel = DefaultIntelCpuVerifier::new("https://attestation.example.com/pccs");
-    let amd = DefaultAmdCpuVerifier::new("https://attestation.example.com/kds");
-    let nvidia = DefaultNvidiaGpuVerifier::new(
-        "https://attestation.example.com/nras/v3/attest/gpu",
-    )
-    .with_jwks_url("https://attestation.example.com/nras/.well-known/jwks.json");
-    verify_model_attestation(
-        attestation,
-        binding,
-        None,
-        ModelAttestationVerifiers {
-            cpu: CpuVerifiers { intel: Some(&intel), amd: Some(&amd) },
-            gpu: GpuVerifiers { nvidia: Some(&nvidia) },
-            ..Default::default()
-        },
-    )
-    .await
-}
+// Replay this part offline with the original challenge and observed TLS key.
+let gateway = verify_gateway_attestation(
+    &fetched.attestation,
+    &fetched.client_binding,
+    GatewayAttestationOptions::offline(&collateral),
+    GatewayAttestationVerifiers::default(),
+).await?;
+println!("{:?}", gateway.tls_binding);
 ```
 
-Standalone verification borrows the verifiers. Inference clients share
-instances using `Arc`. Both Gateway and Direct clients accept `model_verification`.
-To share a PCCS proxy across Gateway and model verification, configure both
-independently.
+Use `fetch_model_collateral` for each model report and
+`ModelAttestationOptions::offline(&collateral)` with `verify_model_attestation`.
+Fixed materials and custom hardware verifiers are mutually exclusive. No
+missing material is downloaded during replay.
 
-```rust,no_run
-use nearai_inference_sdk::{
-    DefaultAmdCpuVerifier, DefaultIntelCpuVerifier, InferenceClientOptions,
-};
-use std::sync::Arc;
+- Intel materials include PCS bodies and issuer-chain headers. AMD requires
+  the CRL and, for reports without certificates, the VCEK and signing chain.
+- Keep the exact NVIDIA request with its signed verdict. Verify it using
+  independently trusted public keys. An untrusted archive cannot establish
+  its own signing keys.
+- A model report can include separate Compose Manager evidence. Without
+  its collateral, the offline check leaves `deployment.compose_manager`
+  empty. Require a verified Manager explicitly if your policy depends on it.
 
-let intel = Arc::new(DefaultIntelCpuVerifier::new("https://attestation.example.com/pccs"));
-let mut options = InferenceClientOptions::default();
-options.gateway_verification.cpu.intel = Some(intel.clone());
-options.model_verification.cpu.intel = Some(intel);
-options.model_verification.cpu.amd = Some(Arc::new(DefaultAmdCpuVerifier::new(
-    "https://attestation.example.com/kds",
-)));
-```
+For Golden checks, save the catalog bytes, Sigstore bundle and Compose files
+from `fetch_golden_measurements_materials`. Rebuild the fixed catalog with
+`GoldenMeasurementsCatalog::from_signed` and call `verify_golden_measurements`
+on the reverified reports.
 
-With no verifier configured for a vendor, the SDK uses its default. To supply
-your own verification logic, implement `IntelCpuVerifier`, `AmdCpuVerifier`
-or `NvidiaGpuVerifier`. The SDK still enforces the configured TCB policy and
-checks the report and GPU nonce bindings.
-
-### AMD model reports
-
-`dstack_attestation` can contain either Intel TDX or AMD SEV-SNP evidence.
-For AMD, check `snp_launch_measurement` in your deployment policy.
-The SDK leaves the OS image hash unset.
-
-`DefaultAmdCpuVerifier` checks Turin v5 reports against the SDK firmware baseline.
-It fetches the revocation list and any missing certificates from AMD KDS.
-Concurrent checks share downloads for the same URL. After SNP verification succeeds,
-the SDK can reuse those certificates and revocation lists for up to 30 seconds.
-It verifies each report separately. On HTTP 429, it waits for the delay in
-`Retry-After`, or 10 seconds if the header is unavailable. It retries once if
-the wait fits within the original 15-second timeout.
-
-A custom `AmdCpuVerifier` receives `&SnpReportEvidence` with the raw report and
-embedded certificates in wire order. An empty `cert_chain` means the certificates
-must be obtained separately. The custom verifier replaces the built-in report
-parser, KDS downloads, cache and hardware checks. It must authenticate the
-report and enforce its own guest policy and firmware baseline before returning
-`SnpReportVerificationResult`. The SDK treats success as `TcbStatus::UpToDate`
-and uses the authenticated `report_data`, `host_data` and `measurement` to verify
-client bindings and deployment measurements.
-
-## Verify an image's build provenance
-
-Use image provenance policies to require a GitHub repository, build workflow,
-and optional source version for a container image digest.
-
-```rust,no_run
-use nearai_inference_sdk::{
-    fetch_image_provenance, verify_image_provenance, ImageProvenancePolicy,
-    VerifiedImageProvenance,
-};
-
-async fn verify_image(
-    digest: &str,
-) -> Result<VerifiedImageProvenance, Box<dyn std::error::Error>> {
-    let mut policy = ImageProvenancePolicy::new(
-        "nearai/compose-manager".to_owned(),
-        ".github/workflows/build.yml".to_owned(),
-    );
-    policy.git_ref = Some("refs/heads/master".to_owned());
-    // Set policy.commit as well when your application approves one source commit.
-    let bundles = fetch_image_provenance(&policy.repository, digest, None).await?;
-    let provenance = verify_image_provenance(&bundles, digest, &policy).await?;
-    Ok(provenance)
-}
-```
-
-Use `git_ref` or `commit` to pin the source version. An optional GitHub token
-authenticates provenance retrieval.
-
-For a cross-repository reusable signing workflow, call
-`verify_image_provenance_with_signer_identity` instead and pass its exact
-certificate SAN URI, for example
-`https://github.com/example/build-workflows/.github/workflows/attest.yml@refs/tags/v1`.
-Keep `repository`, `workflow`, `git_ref` and `commit` in `policy` pointed at the
-caller/source build, not the reusable workflow. The signer URI may end in a
-branch/tag ref or commit SHA and is matched exactly. The verified result's
-`git_ref` and `commit` describe the source; `certificate_identity` describes
-the signer. Fetching still uses the source repository.
-
-To check required images from measured Compose, call
-`verify_deployment_image_provenance` in your `DeploymentVerifier`:
-
-```rust,no_run
-use std::collections::BTreeMap;
-use async_trait::async_trait;
-use nearai_inference_sdk::{
-    verify_deployment_image_provenance, DeploymentVerifier,
-    ImageProvenancePolicy, MeasuredDeployment, VerificationError,
-};
-
-struct ApprovedImages(BTreeMap<String, ImageProvenancePolicy>);
-
-#[async_trait]
-impl DeploymentVerifier for ApprovedImages {
-    async fn verify(&self, deployment: &MeasuredDeployment) -> Result<(), VerificationError> {
-        verify_deployment_image_provenance(&deployment.app_compose, &self.0, None).await
-    }
-}
-```
-
-Map required container image repositories to their GitHub build policies. Each
-matching Compose image must include a literal SHA-256 digest. Pass the callback
-through `AttestationVerifiers.deployment` or `ModelAttestationVerifiers.deployment`.
-
-### Model images deployed by Compose Manager
-
-Use a model deployment callback to require the model-serving images and
-manager startup image to come from approved builds:
-
-```rust,no_run
-use std::collections::BTreeMap;
-use async_trait::async_trait;
-use nearai_inference_sdk::{
-    verify_compose_manager_deployment_image_provenance, DeploymentVerifier,
-    ComposeManagerImagePolicy, ImageProvenancePolicy, MeasuredDeployment, VerificationError,
-};
-
-struct ModelImages {
-    images: BTreeMap<String, ImageProvenancePolicy>,
-    manager: ComposeManagerImagePolicy,
-}
-
-#[async_trait]
-impl DeploymentVerifier for ModelImages {
-    async fn verify(&self, deployment: &MeasuredDeployment) -> Result<(), VerificationError> {
-        verify_compose_manager_deployment_image_provenance(
-            deployment, &self.images, &self.manager, Default::default(),
-        ).await
-    }
-}
-```
-
-For example, require `nearaidev/vllm-proxy-rs` from `nearai/inference-proxy` and
-`nearaidev/compose-manager` from `nearai/compose-manager`, both using
-`.github/workflows/build.yml`. Pass the verifier as
-`ModelAttestationVerifiers.deployment`. Keep the manager repository and build
-identity in `ComposeManagerImagePolicy`, separate from the compose image map.
-
-On Gateway inference clients, set `model_verification.deployment`.
-The policy runs for every model report and requires Compose Manager evidence in
-each one. See the [API reference](./api-reference.md#image-build-provenance)
-for file selection, GitHub access, and standalone verification options.
-
-## Experimental direct endpoints
-
-The experimental Direct client sends Chat requests to the configured model
-endpoint. It verifies every supplied model report before inference. E2EE is off
-by default. Enable it to encrypt the prompt with a verified model key. A receipt
-must match the selected model signer and includes all matching reports.
-
-[Native Chat example](../../examples/example-rs/src/direct/chat_completions.rs) · [Standalone verification example](../../examples/example-rs/src/direct/chat_completions_bare.rs)
+The [offline example](../../examples/example-rs/README.md#offline-verification)
+keeps trusted bindings and NVIDIA keys in a separate file. Offline verification
+uses the current time. Expired materials can fail, and a saved catalog cannot
+include later revocations.
 
 ## Signature lookup access and retries
 
-**A bearer credential is required for the Gateway signature API.** Configure
-`AttestationClient::new(Some(api_key))`, or supply an `Authorization` header
-through `with_headers` while leaving the API key option unset. Both paths authenticate signature
-requests; a configured API key takes precedence over the supplied header. The
-constructor permits omitted credentials for unauthenticated attestation report
-retrieval, but Gateway signature lookup requires authentication.
+A bearer credential must have access to the completion's workspace. An HTTP
+404 can mean a pending, unknown or inaccessible signature. For a transient
+lookup failure or `api.completion_signature_unavailable`, retry verification
+of the same ID or receipt. Resending the prompt creates another inference.
 
-For workspace-scoped lookup, use a key from the organization and workspace that
-created the completion. A different key in that same workspace is sufficient.
-When inference and attestation use separate clients, configure credentials on
-both; the attestation client does not inherit the inference client's key. The
-SDK cannot infer a workspace from a completion ID or check key ownership locally.
+`max_retries` defaults to zero extra attempts per Cloud request. To change
+only inference attempts, use `client.with_max_retries(n)` or set
+`options.request.max_retries` for a standalone call. A retry after a network
+failure can duplicate a request the service already accepted.
 
-A signature HTTP 404 can mean that the signature is not ready, the ID is unknown,
-the caller is outside its owning workspace, or the stored signature has no owner
-metadata. These cases are indistinguishable to the SDK. The existing retryable
-classification permits another attempt; it does not promise eventual success.
-Signature fetch methods make one request per call and do not switch credentials
-or automatically retry a 404. Bound application retries by both attempt count
-and a deadline, and retry only when a signature is reasonably expected to become
-available. Do not repeat inference to recover a missing receipt.
-
-Use the original workspace's credentials for later retrieval, including after
-switching workspaces. Historical signatures without recorded ownership may remain
-unavailable regardless of retries. Already retrieved signatures can still be
-verified locally with the corresponding bytes and attestation evidence.
+- Cloud requests can retry transient network failures, HTTP 408, 409, 429
+  and 5xx. Queries also retry 425 and signature queries can retry 404.
+  `x-should-retry` can override the status decision. The SDK honors
+  `retry-after-ms` or `Retry-After` up to 120 seconds.
+- Successful inference headers end automatic inference retries. A partial
+  stream, decryption failure or invalid signature cannot restart inference.
+- Hardware and Golden downloads allow two extra attempts per resource
+  within 30 seconds, including waits and reads. A failed signature or
+  digest check never triggers a download retry.
 
 ## Handle errors
 
-Cloud retrieval and evidence selection return `ApiError`; verification returns
-`VerificationError`. Integrated clients return `InferenceError`.
+Use `code()` for stable error handling and `root_error()` to match the
+underlying `InferenceError::Api` or `InferenceError::Verification`.
+When model or Golden verification fails, `partial_result()` can expose
+authenticated reports for diagnostics. The deployment remains blocked.
 
-Match error variants or use `code()` and `retryable()` to handle failures.
-
-```rust,no_run
-use nearai_inference_sdk::{ApiError, AttestationClient};
-
-async fn fetch_completion_signature(
-    api_key: &str,
-    completion_id: &str,
-) -> Result<(), ApiError> {
-    let client = AttestationClient::new(api_key.to_owned());
-    match client.fetch_completion_signature(completion_id, None).await {
-        Ok(_signature) => {}
-        Err(ApiError::CompletionSignatureUnavailable {
-            provider_error_code,
-            provider_message,
-        }) => {
-            eprintln!("no usable signature ({provider_error_code}): {provider_message}");
-        }
-        Err(error) if error.retryable() => {
-            eprintln!("the signature request may succeed on a later attempt");
-        }
-        Err(error) => return Err(error),
+```rust
+if let Err(error) = verify_deployment(model, PreflightOptions::default()).await {
+    eprintln!("Deployment check failed: {}", error.code());
+    if let Some(partial) = error.partial_result() {
+        eprintln!("Model reports verified so far: {}", partial.models.len());
     }
-    Ok(())
+    if let InferenceError::Api(ApiError::HttpStatus { status, .. }) = error.root_error() {
+        eprintln!("HTTP status: {status}");
+    }
+    return Err(error.into());
 }
 ```
-
-A completion-signature HTTP 404 is classified as retryable because it can be
-observed before a completion reaches its terminal state. It can also mean an
-inaccessible or unknown signature, including an unowned historical row. Follow
-the access and bounded-retry rules above. A valid 2xx unavailable envelope is not
-retryable: it reports that the Gateway cannot provide a usable signature for that
-completion.

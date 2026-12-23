@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import {
-  createDefaultGoldenMeasurementsVerifier,
-  InferenceClient,
-} from '../dist/node.js';
+import { InferenceClient } from '@nearai/inference-sdk';
 import { cases, requiredEnv } from './helpers.ts';
 
 const baseUrl = requiredEnv('NEARAI_BASE_URL').replace(/\/+$/, '');
@@ -15,9 +12,9 @@ test(`golden/${model}`, {
 }, async () => {
   const client = new InferenceClient({
     baseUrl,
-    goldenMeasurements: createDefaultGoldenMeasurementsVerifier(),
+    goldenMeasurements: true,
   });
-  const result = await client.verify(model);
+  const result = await client.verifyDeployment(model);
   const golden = result.goldenMeasurements;
   assert.ok(golden);
   assert.equal(golden.schemaVersion, 1);

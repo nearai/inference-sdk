@@ -1,7 +1,4 @@
-import {
-  createDefaultGoldenMeasurementsVerifier,
-  InferenceClient,
-} from '@nearai/inference-sdk/node';
+import { InferenceClient } from '@nearai/inference-sdk';
 
 const BASE_URL = process.env.NEARAI_BASE_URL ?? 'https://cloud-api.near.ai/v1/';
 const MODEL =
@@ -15,10 +12,11 @@ async function main(): Promise<void> {
   const client = new InferenceClient({
     apiKey,
     baseUrl: BASE_URL,
-    goldenMeasurements: createDefaultGoldenMeasurementsVerifier(),
+    goldenMeasurements: true,
   });
-  const result = await client.verify(MODEL);
-  if (!result.models.length) console.log('Gateway only');
+  const result = await client.verifyDeployment(MODEL);
+  if (!result.goldenMeasurements)
+    throw new Error('Missing Golden Measurements result');
   console.log(result.goldenMeasurements);
   if (!chat) return;
 
@@ -27,7 +25,8 @@ async function main(): Promise<void> {
     messages: [{ role: 'user', content: 'Reply with the word ok.' }],
     max_completion_tokens: 1024,
   });
-  await client.verifyResponse(completion.id);
+  const verified = await client.verifyResponse(completion.id);
+  console.log(`Verified ${verified.signatureKind} response.`);
   console.log(completion.choices[0]?.message.content ?? '');
 }
 

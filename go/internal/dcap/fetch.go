@@ -1,68 +1,103 @@
 package dcap
 
 import (
-	"context"
+	"encoding/hex"
 	"fmt"
 	"net/http"
+	"net/url"
 )
 
-// GetCollateral fetches collateral from a PCCS server for a given quote.
-func GetCollateral(ctx context.Context, pccsURL string, q *Quote) (*QuoteCollateralV3, error) {
-	ctx, cancel := context.WithTimeout(ctx, httpTimeout)
-	defer cancel()
-	if pccsURL == "" {
-		return nil, fmt.Errorf("dcap: empty PCCS URL input")
-	}
-	if q == nil {
-		return nil, fmt.Errorf("dcap: missing parsed quote")
-	}
+// PCSResponse retains the original bytes needed for offline verification.
+type PCSResponse struct {
+	Body    []byte
+	Headers http.Header
+}
 
-	client := &http.Client{
-		Timeout:       httpTimeout,
-		Transport:     contextTransport{ctx},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+type RawCollateral struct {
+	PCKCRL, TCBInfo, QEIdentity PCSResponse
+	RootCACRL                   []byte
+	PCKCertificate              *PCSResponse
+}
 
-	// Get PCK certificate chain
-	var pckChain string
+// GetCollateral uses one downloader for all resources selected by this quote.
+func GetCollateral(pccsURL string, q *Quote, get func(string) (PCSResponse, error)) (*RawCollateral, error) {
+	var raw RawCollateral
 	var err error
-	switch {
-	case q.CertType == 5:
-		// cert_type 5: PCK cert chain is embedded in the quote
-		pckChain = q.CertChainPEM
-	case q.CertType == 2 || q.CertType == 3:
-		// cert_type 2/3: fetch PCK cert from PCCS using encrypted PPID
+	pckChain := q.CertChainPEM
+	switch q.CertType {
+	case 5: // Embedded PCK chain.
+	case 2, 3:
 		if q.CertPCESVN == nil {
-			return nil, fmt.Errorf("dcap: cert_type %d but missing encrypted PPID params", q.CertType)
+			return nil, fmt.Errorf("dcap: missing encrypted PPID params")
 		}
-		pckChain, err = fetchPCKCertificate(client, pccsURL, q)
+		cert, err := get(pckCertificateURL(pccsURL, q))
 		if err != nil {
-			return nil, fmt.Errorf("dcap: failed to fetch PCK certificate: %w", err)
+			return nil, err
+		}
+		raw.PCKCertificate = &cert
+		pckChain, err = DecodePCKCertificate(q, cert.Headers, cert.Body)
+		if err != nil {
+			return nil, err
 		}
 	default:
 		return nil, fmt.Errorf("dcap: unsupported cert_type %d", q.CertType)
 	}
-
-	// Extract FMSPC and CA from the PCK certificate chain
 	fmspc, ca, err := extractFMSPCAndCA(pckChain)
 	if err != nil {
 		return nil, fmt.Errorf("dcap: failed to extract FMSPC/CA: %w", err)
 	}
-
-	isSGX := q.QuoteType == "SGX"
-	coll, err := getCollateralForFMSPC(client, pccsURL, fmspc, ca, isSGX)
+	endpoints := newPcsEndpoints(pccsURL, q.QuoteType == "SGX", fmspc, ca)
+	if raw.PCKCRL, err = get(endpoints.urlPCKCRL()); err != nil {
+		return nil, err
+	}
+	if raw.TCBInfo, err = get(endpoints.urlTCB()); err != nil {
+		return nil, err
+	}
+	if raw.QEIdentity, err = get(endpoints.urlQEIdentity()); err != nil {
+		return nil, err
+	}
+	if !endpoints.isPCS() {
+		if crl, err := get(endpoints.urlRootCACRL()); err == nil {
+			if decoded, err := hex.DecodeString(string(crl.Body)); err == nil && len(decoded) > 0 {
+				raw.RootCACRL = crl.Body
+				return &raw, nil
+			}
+			if len(crl.Body) > 0 && crl.Body[0] == 0x30 {
+				raw.RootCACRL = crl.Body
+				return &raw, nil
+			}
+		}
+	}
+	target, err := rootCRLURL(raw.QEIdentity.Headers)
 	if err != nil {
 		return nil, err
 	}
-
-	// Attach the PCK certificate chain for offline verification
-	coll.PCKCertificateChain = pckChain
-	return coll, nil
+	root, err := get(target)
+	if err != nil {
+		return nil, err
+	}
+	raw.RootCACRL = root.Body
+	return &raw, nil
 }
 
-// Context is installed on every collateral request, including concurrent fetches.
-type contextTransport struct{ ctx context.Context }
-
-func (t contextTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	return http.DefaultTransport.RoundTrip(r.Clone(t.ctx))
+func rootCRLURL(headers http.Header) (string, error) {
+	chain, err := IssuerChain(headers, "SGX-Enclave-Identity-Issuer-Chain")
+	if err != nil {
+		return "", err
+	}
+	certs := parsePEMCerts([]byte(chain))
+	if len(certs) == 0 {
+		return "", fmt.Errorf("no certificates in QE identity issuer chain")
+	}
+	target, err := extractCRLURL(certs[len(certs)-1])
+	if err != nil {
+		return "", err
+	}
+	// A distribution point comes from unverified data. Only contact Intel's CRL service.
+	u, err := url.Parse(target)
+	if err != nil || u.Hostname() != "certificates.trustedservices.intel.com" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || (u.Port() != "" && u.Port() != "443" && u.Port() != "80") {
+		return "", fmt.Errorf("untrusted root CA CRL URL")
+	}
+	u.Scheme = "https"
+	return u.String(), nil
 }

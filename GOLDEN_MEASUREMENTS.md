@@ -1,9 +1,8 @@
 # Golden Measurements
 
-Enable Golden Measurements to check the Gateway and supported model deployments
-against the [signed production catalog](https://github.com/nearai/golden-measurements/releases/latest)
-before sending a prompt. The Gateway uses Intel TDX. Models can use Intel TDX
-or AMD SEV-SNP. A mismatch stops the request.
+Golden Measurements checks the Gateway and model deployments against a
+[signed catalog](https://github.com/nearai/golden-measurements/releases/latest).
+A mismatch stops the request before the SDK sends your prompt.
 
 > [!WARNING]
 > Do not rely on Golden Measurements in production yet. Some deployed models
@@ -11,33 +10,33 @@ or AMD SEV-SNP. A mismatch stops the request.
 
 ## Check a deployment
 
-Golden checks are off by default. These examples use the latest production
-catalog and run the same checks as inference without sending a prompt.
-Set `model` to the model ID you plan to use.
+Golden Measurements is off by default. When enabled, it requires model
+attestation even with E2EE off. Models without NEAR attestation fail with
+`policy.model_attestation_required`.
+
+Set `model` to the model ID you want to check. These calls use the latest
+signed production catalog without sending a prompt.
 
 ### [JavaScript](examples/example-js/gateway/verify-golden-measurements.ts)
 
 ```js
-import { createDefaultGoldenMeasurementsVerifier, InferenceClient } from '@nearai/inference-sdk/node';
+import { InferenceClient } from '@nearai/inference-sdk';
 
-const verifier = createDefaultGoldenMeasurementsVerifier();
-const client = new InferenceClient({ goldenMeasurements: verifier });
-const result = await client.verify(model);
+const client = new InferenceClient({ goldenMeasurements: true });
+const result = await client.verifyDeployment(model);
 console.log(result.goldenMeasurements);
 ```
 
-In a browser, supply a [fixed catalog](#choose-a-catalog-source) or a CORS-enabled
-catalog URL. GitHub release redirects block automatic downloads. The SDK checks
-the signature in both cases.
+In a browser, use a [local catalog or a CORS-enabled mirror](#choose-a-catalog-source).
+The SDK verifies the signature in either case.
 
 ### [Python](examples/example-py/gateway/verify_golden_measurements.py)
 
 ```python
-from nearai_inference_sdk import InferenceClient, create_default_golden_measurements_verifier
+from nearai_inference_sdk import InferenceClient
 
-verifier = create_default_golden_measurements_verifier()
-async with InferenceClient(golden_measurements=verifier) as client:
-    result = await client.verify(model)
+async with InferenceClient(golden_measurements=True) as client:
+    result = await client.verify_deployment(model)
     print(result.golden_measurements)
 ```
 
@@ -57,7 +56,7 @@ if err != nil {
     return err
 }
 defer client.Close()
-result, err := client.Verify(ctx, model)
+result, err := client.VerifyDeployment(ctx, model)
 if err != nil {
     return err
 }
@@ -67,112 +66,115 @@ fmt.Println(result.GoldenMeasurements)
 ### [Rust](examples/example-rs/src/gateway/verify_golden_measurements.rs)
 
 ```rust
+use nearai_inference_sdk::{
+    DefaultGoldenMeasurementsVerifier, InferenceClient, InferenceClientOptions,
+};
 use std::sync::Arc;
-use nearai_inference_sdk::{DefaultGoldenMeasurementsVerifier, InferenceClient, InferenceClientOptions};
 
-let verifier = Arc::new(DefaultGoldenMeasurementsVerifier::default());
 let client = InferenceClient::with_options(InferenceClientOptions {
-    golden_measurements: Some(verifier.clone()),
+    golden_measurements: Some(Arc::new(DefaultGoldenMeasurementsVerifier::default())),
     ..Default::default()
 })?;
-let result = client.verify(model).await?;
-println!("{:?}", result.golden_measurements);
+let result = client.verify_deployment(model).await?;
+let golden = result.golden_measurements.unwrap();
+println!("{}", golden.digest);
 ```
 
 ## Check verified attestations directly
 
-If you already verified the Gateway and model reports, pass them to the
-standalone function before selecting an encryption key. Pass an empty model
-list for a Gateway-only check.
+Pass the verified Gateway and all verified model reports to the standalone
+function. It requires at least one model report, including when you supply
+a custom verifier.
 
-| SDK | Latest production catalog | [Local catalog](#choose-a-catalog-source) | Reuse the verifier above |
+| SDK | Latest production catalog | [Local catalog](#choose-a-catalog-source) | Reuse a verifier |
 | --- | --- | --- | --- |
-| [JavaScript](examples/example-js/gateway/chat-completions-bare.ts) | `await verifyGoldenMeasurements({ gateway, models })` | Add `catalog` | Add `verifier` |
-| [Python](examples/example-py/gateway/chat_completions_bare.py) | `await verify_golden_measurements(gateway, models)` | Add `catalog=catalog` | Add `verifier=verifier` |
-| [Go](examples/example-go/internal/demo/demo.go) | `nearai.VerifyGoldenMeasurements(ctx, gateway, models, nil)` | Replace `nil` with `catalog` | Replace `nil` with `verifier` |
-| [Rust](examples/example-rs/src/gateway/chat_completions_bare.rs) | `verify_golden_measurements(&gateway, &models, None).await?` | Use `Some(&catalog)` | Use `Some(verifier.as_ref())` |
+| [JavaScript](examples/example-js/gateway/chat-completions-manual.ts) | `await verifyGoldenMeasurements({ gateway, models })` | Add `catalog` | Add `verifier` |
+| [Python](examples/example-py/gateway/chat_completions_manual.py) | `await verify_golden_measurements(gateway, models)` | Add `catalog=catalog` | Add `verifier=verifier` |
+| [Go](examples/example-go/gateway/chat-completions-manual/main.go) | `nearai.VerifyGoldenMeasurements(ctx, gateway, models, nil)` | Replace `nil` with `catalog` | Replace `nil` with `verifier` |
+| [Rust](examples/example-rs/src/gateway/chat_completions_manual.rs) | `verify_golden_measurements(&gateway, &models, None).await?` | Pass `Some(&catalog)` | Pass `Some(&verifier)` |
 
-A standalone check with a local catalog runs offline. Reuse an online verifier
-to share its catalog and Compose file cache across calls and clients.
-
-You can supply your own verifier to the standalone function or the client.
-It receives the verified Gateway and model reports and takes over the entire
-Golden check, including downloads, caching and retries. An error stops inference.
+A local catalog works offline. To share downloads across calls or clients,
+reuse an online verifier. A custom verifier handles the entire Golden check,
+including catalog retrieval, caching and retries.
 
 ## Read the result
 
-The result identifies the catalog by digest, publication time and schema version.
-It lists the Gateway and each verified model deployment. An empty model list
-means only the Gateway was checked.
+The result includes the catalog digest, publication time, schema version
+and a check for each deployment. The built-in verifier compares application
+IDs, VM configurations and container images with the catalog.
 
-The SDK checks the application ID, VM configuration and container images.
-External images must include an approved SHA-256 digest. When a managed
-service declares both `build` and `image`, only `pull_policy: build` permits
-an image without a digest. For local builds, the Compose file hash covers the
-build instructions. It does not attest to the resulting image.
+| Platform | What the verifier checks |
+| --- | --- |
+| Intel TDX | OS image hash, MRTD, RTMR0–2 and the `mr-kms` event. |
+| AMD SEV-SNP | The signed launch measurement for the OS image and VM configuration in `vm_config`, plus the application ID and Compose hash bound by `HOST_DATA`. |
 
-- **Intel TDX** checks the measured OS image hash, MRTD, RTMR0–2 and the
-  `mr-kms` event against the catalog.
-- **AMD SEV-SNP** uses the OS hash in `vm_config` to find the catalog entry.
-  The signed launch digest must match that entry’s `measurement` for the same
-  VM configuration. The SDK checks the application ID and Compose hash bound
-  by `HOST_DATA`. The report specifies a KMS provider but does not authenticate
-  its measurement. The result reports `mrKms` (Python/Rust `mr_kms`, Go `MRKMS`)
-  as `unavailable`. Require `verified` if your policy needs that check.
+The Gateway and Compose Manager use Intel TDX. A model can use either platform.
+An SNP report identifies a KMS provider without authenticating its measurement.
+The result marks that check as `unavailable` in `mrKms` (JavaScript), `mr_kms`
+(Python and Rust) or `MRKMS` (Go). A policy that needs the KMS measurement
+should require `verified`.
 
-SNP deployments are supported only without Compose Manager. The SDK can verify
-only TDX manager quotes, so it rejects an SNP model paired with a manager
-even when their instance IDs match (`unsupported_snp_manager`).
+### Compose files and images
 
-For Compose Manager, both reports must authenticate the same dstack instance
-ID. A cloned disk may reuse the same ID. The SDK checks the files and images recorded
-in the [action log](https://github.com/nearai/golden-measurements/blob/main/docs/reading.md).
-A logged `compose_up` can still fail. The check cannot tell you which deployment
-served a later request or verify the model weights.
+External images need an approved SHA-256 digest. If a managed service declares
+both `build` and `image`, only `pull_policy: build` allows an image without a
+digest. For local builds, the Compose hash covers the build instructions but
+cannot establish the resulting image digest.
+
+With Compose Manager, the SDK checks that both reports identify the same
+dstack instance and verifies the files and images in the
+[action log](https://github.com/nearai/golden-measurements/blob/main/docs/reading.md).
+It rejects an SNP model paired with a manager (`unsupported_snp_manager`).
+
+A cloned disk can reuse the instance ID. The log records `compose_up`
+attempts without confirming success. It cannot establish which deployment
+served a later request or which model weights it loaded.
 
 ## Refresh cached data
 
-The client caches verified attestations per model. The built-in verifier
-caches the signed catalog and reuses Compose files by SHA-256. It checks
-each deployment against the catalog on every request, so revocations listed
-in that catalog take effect even while both inputs are cached.
+The client caches verified attestations per model. On every request, the
+built-in verifier checks them against its signed catalog. It caches the
+catalog for one hour by default and downloads Compose files by digest on
+first use. Refreshing the catalog clears its Compose file cache.
 
-A forced refresh fetches the selected model's attestations and the online
-catalog again. A fixed catalog stays unchanged.
+Force a refresh to fetch new attestations and a new online catalog. Set the
+catalog lifetime to zero to fetch it on every check. A fixed catalog stays
+unchanged.
 
 | SDK | Force refresh | Catalog lifetime on the verifier |
 | --- | --- | --- |
 | JavaScript | `forceRefresh: true` | `catalogCacheTimeToLiveMs` |
 | Python | `force_refresh=True` | `catalog_cache_time_to_live_ms` |
 | Go | `ForceRefresh: true` | `GoldenMeasurementsOptions.CatalogTTL` (duration pointer) |
-| Rust | `force_refresh: true` | `DefaultGoldenMeasurementsVerifier::from_url(url, catalog_ttl)?` (duration) |
+| Rust | `VerifyOptions { force_refresh: true }` | `Duration` passed to `DefaultGoldenMeasurementsVerifier::from_url` |
 
-The online catalog cache defaults to one hour. Set its lifetime to zero to
-fetch the catalog on every check.
-On a mismatch, the client refreshes only the inputs it reused from cache
-and checks once more. Download and signature failures stop the request.
-Even a forced refresh can return an older signed catalog that omits recent
-revocations.
+On a mismatch, the verifier refreshes a cached catalog first. If the mismatch
+persists, the client refreshes cached attestations. Each input gets one refresh.
+A valid signature authenticates the catalog but cannot guarantee it contains
+the latest revocations.
 
 ## Choose a catalog source
 
-To use a mirror, set `url` to the full HTTP(S) URL of the catalog JSON.
-The SDK appends `.sigstore.json` to the path for the signature bundle and keeps
-the same query string. Changing the download host does not change the trusted
-signer. The default is the production repository's `publish.yml` workflow on
-`main`.
+### Use a mirror
+
+Set `url` to the full HTTP(S) URL of the catalog JSON, without a fragment.
+The SDK appends `.sigstore.json` to the path and keeps the query string.
+The trusted signer remains the production repository's `publish.yml`
+workflow on `main`.
 
 | SDK | Create a verifier for a mirror |
 | --- | --- |
 | JavaScript | `createDefaultGoldenMeasurementsVerifier({ url })` |
 | Python | `create_default_golden_measurements_verifier(url=url)` |
 | Go | `nearai.CreateDefaultGoldenMeasurementsVerifier(nearai.GoldenMeasurementsOptions{URL: url})` |
-| Rust | `DefaultGoldenMeasurementsVerifier::from_url(url, catalog_ttl)?` |
+| Rust | `DefaultGoldenMeasurementsVerifier::from_url(url, ttl)?` |
 
-To pin a local catalog, use the original bytes of `golden-measurements.json` and
-the complete `golden-measurements.json.sigstore.json` bundle from the same release.
-Reserializing the JSON can change the signed bytes. For Compose Manager, pass
-each required file as a byte array. The SDK matches the files by SHA-256.
+### Pin a local catalog
+
+Use the original bytes of `golden-measurements.json` and the
+`golden-measurements.json.sigstore.json` bundle from the same release.
+Reserializing the JSON can change the signed bytes. For Compose Manager,
+pass each required file as a byte array. The SDK matches files by SHA-256.
 
 | SDK | Build the catalog | Create a verifier for the client |
 | --- | --- | --- |
@@ -181,12 +183,27 @@ each required file as a byte array. The SDK matches the files by SHA-256.
 | Go | `nearai.NewGoldenMeasurementsCatalogFromSigned(catalogJSON, signatureBundle, composeFiles)` | `nearai.CreateDefaultGoldenMeasurementsVerifier(nearai.GoldenMeasurementsOptions{Catalog: catalog})` |
 | Rust | `GoldenMeasurementsCatalog::from_signed(&catalog_json, &signature_bundle, compose_files)?` | `DefaultGoldenMeasurementsVerifier::from_catalog(catalog)` |
 
-The client still fetches attestations. It never updates a fixed catalog or
-downloads missing Compose files. Supply a new catalog to pick up revocations.
+The client still fetches attestations. Supply a new catalog to pick up
+revocations and include all required Compose files.
 
-To trust another GitHub Actions workflow, set `identity` to its exact certificate
-URI from a trusted source. Both the signing certificate and the signed JSON
-must match it. The OIDC issuer remains `https://token.actions.githubusercontent.com`.
+### Prepare an offline check
+
+These functions download a fresh catalog, signature bundle and required
+Compose files independently of the verifier cache. The examples also save
+the hardware reports, challenges and collateral.
+
+| SDK | Fetch Golden materials | Save and verify |
+| --- | --- | --- |
+| JavaScript | `await fetchGoldenMeasurementsMaterials({ gateway, models })` | [Example](examples/example-js/gateway/verify-offline.ts) |
+| Python | `await fetch_golden_measurements_materials(gateway, models)` | [Example](examples/example-py/gateway/verify_offline.py) |
+| Go | `nearai.FetchGoldenMeasurementsMaterials(ctx, gateway, models)` | [Example](examples/example-go/gateway/verify-offline/main.go) |
+| Rust | `fetch_golden_measurements_materials(&gateway, &models, &source).await?` | [Example](examples/example-rs/src/gateway/verify_offline.rs) |
+
+### Trust another signing workflow
+
+Set `identity` to the exact certificate URI of the GitHub Actions workflow
+you trust. Both the signing certificate and the signed JSON must match it.
+The OIDC issuer remains `https://token.actions.githubusercontent.com`.
 The SDK requires a v1 catalog with `environment: "prod"` and a direct Sigstore message signature.
 If the signed catalog uses another schema, verification stops with
 `unsupported_schema_version` and reports the received and supported versions.
@@ -196,4 +213,4 @@ If the signed catalog uses another schema, verification stops with
 | JavaScript | `certificateIdentity: identity` | `await GoldenMeasurementsCatalog.fromSigned(catalogJson, signatureBundle, composeFiles, identity)` |
 | Python | `certificate_identity=identity` | `GoldenMeasurementsCatalog.from_signed(catalog_json, signature_bundle, compose_files=compose_files, certificate_identity=identity)` |
 | Go | `nearai.GoldenMeasurementsOptions{URL: url, CertificateIdentity: identity}` | `nearai.NewGoldenMeasurementsCatalogFromSignedWithIdentity(catalogJSON, signatureBundle, composeFiles, identity)` |
-| Rust | `DefaultGoldenMeasurementsVerifier::from_url_with_identity(url, catalog_ttl, identity)?` | `GoldenMeasurementsCatalog::from_signed_with_identity(&catalog_json, &signature_bundle, compose_files, identity)?` |
+| Rust | `DefaultGoldenMeasurementsVerifier::from_url_with_identity(url, ttl, identity)?` | `GoldenMeasurementsCatalog::from_signed_with_identity(&catalog_json, &signature_bundle, compose_files, identity)?` |

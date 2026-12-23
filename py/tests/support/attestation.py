@@ -30,6 +30,31 @@ APP_COMPOSE = (
 )
 
 
+def boot_log(*events: tuple[str, str]) -> tuple[list[object], bytes]:
+    """Finish boot with system-ready and return the log and expected RTMR3."""
+    log: list[object] = []
+    rtmr = bytes(48)
+    event_type = 0x08000001
+    for name, payload in (*events, ('system-ready', '')):
+        data = (
+            event_type.to_bytes(4, 'little')
+            + f':{name}:'.encode()
+            + bytes.fromhex(payload.removeprefix('0x'))
+        )
+        digest = sha384(data)
+        rtmr = sha384(rtmr + digest)
+        log.append(
+            {
+                'imr': 3,
+                'event_type': event_type,
+                'event': name,
+                'event_payload': payload,
+                'digest': digest.hex(),
+            }
+        )
+    return log, rtmr
+
+
 def create_gateway_tls_quote(
     *,
     signing_address: str = SIGNING_ADDRESS,
@@ -44,7 +69,7 @@ def create_gateway_tls_quote(
         debug_enabled=False,
         report_data=report_prefix + bytes.fromhex(NONCE),
         mr_config_id=b'\x01' + sha256(APP_COMPOSE.encode()) + bytes(15),
-        rt_mr3=sha384(bytes(48) + bytes(48)),
+        rt_mr3=boot_log()[1],
     )
     return replace(quote, **overrides)
 
@@ -62,7 +87,7 @@ def create_model_quote(
         debug_enabled=False,
         report_data=report_prefix + bytes.fromhex(NONCE),
         mr_config_id=b'\x01' + sha256(APP_COMPOSE.encode()) + bytes(15),
-        rt_mr3=sha384(bytes(48) + bytes(48)),
+        rt_mr3=boot_log()[1],
     )
     return replace(quote, **overrides)
 
@@ -72,15 +97,7 @@ def create_model_attestation(**overrides: object) -> ModelAttestation:
         nonce=NONCE,
         signer=SigningIdentity(signing_algo='ecdsa', signing_address=SIGNING_ADDRESS),
         intel_quote='aa',
-        event_log=[
-            {
-                'digest': '00' * 48,
-                'event_type': 0,
-                'event': 'compose-hash',
-                'event_payload': 'beef',
-                'imr': 3,
-            }
-        ],
+        event_log=boot_log()[0],
         app_compose=APP_COMPOSE,
     )
     return replace(attestation, **overrides)
@@ -92,15 +109,7 @@ def create_gateway_attestation(**overrides: object) -> GatewayAttestation:
         nonce=NONCE,
         signer=SigningIdentity(signing_algo='ecdsa', signing_address=SIGNING_ADDRESS),
         intel_quote='aa',
-        event_log=[
-            {
-                'digest': '00' * 48,
-                'event_type': 0,
-                'event': 'compose-hash',
-                'event_payload': 'beef',
-                'imr': 3,
-            }
-        ],
+        event_log=boot_log()[0],
         app_compose=APP_COMPOSE,
         spki_fingerprint=TLS_FINGERPRINT,
         reported_quote_data=quote.report_data.hex(),

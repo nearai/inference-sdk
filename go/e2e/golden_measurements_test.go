@@ -32,7 +32,7 @@ func TestGoldenMeasurements(t *testing.T) {
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 	defer cancel()
-	result, err := client.Verify(ctx, goldenCase.Model)
+	result, err := client.VerifyDeployment(ctx, goldenCase.Model)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,105 @@
+package nearai
+
+import (
+	"context"
+	"math/rand/v2"
+	"slices"
+)
+
+func (o InferenceOptions) requiresModelEvidence() bool {
+	p := o.ModelVerification.Policy
+	hasPolicy := p.AcceptedTCBStatuses != nil || p.RequireGPUEvidence || p.Deployment != nil
+	return o.E2EE || o.GoldenMeasurements != nil || hasPolicy || o.hasLegacyModelPolicy()
+}
+
+func (c *inference) collectModels(ctx context.Context, model string, s *session) error {
+	metadata, err := s.api.modelAttestationCapabilities(ctx, model)
+	if err != nil {
+		return err
+	}
+	o := c.options
+	if !SupportsNearModelAttestation(metadata) {
+		if o.requiresModelEvidence() {
+			return failure("policy.model_attestation_required", nil)
+		}
+		return nil
+	}
+	fetched, err := s.api.fetchModelAttestations(ctx, model, FetchOptions{SigningAlgo: o.SigningAlgo, KeyMode: o.ModelKeyMode})
+	if err != nil {
+		return err
+	}
+	if len(fetched.Attestations) == 0 {
+		return failure("policy.model_attestation_required", nil)
+	}
+	var firstError error
+	for _, report := range fetched.Attestations {
+		verified, err := o.verifyCandidate(ctx, model, report, fetched.ClientBinding)
+		if err == nil {
+			s.result.Models = append(s.result.Models, verified)
+			continue
+		}
+		if o.ModelKeyMode != "ephemeral" {
+			return err
+		}
+		// Ephemeral replicas are independently routable.
+		if firstError == nil {
+			firstError = err
+		}
+	}
+	if len(s.result.Models) == 0 {
+		return firstError
+	}
+	return nil
+}
+
+func (o InferenceOptions) verifyCandidate(ctx context.Context, model string, report Attestation, binding ClientBinding) (VerifiedAttestation, error) {
+	checks := o.ModelVerification
+	checks.Policy.Deployment = nil
+	o.applyLegacyModelPolicy(model, &checks)
+	verified, err := VerifyModelAttestation(ctx, report, binding, checks)
+	if err != nil {
+		return VerifiedAttestation{}, err
+	}
+	if err := checkDeployment(ctx, o.ModelVerification.Policy.Deployment, model, verified.Deployment); err != nil {
+		return VerifiedAttestation{}, err
+	}
+	return verified, nil
+}
+
+func selectModelAttestation(s *session, o InferenceOptions, choose func(int) int) *VerifiedAttestation {
+	var eligible []*VerifiedAttestation
+	for i := range s.result.Models {
+		candidate := &s.result.Models[i]
+		if candidate.Signer.SigningAlgo != o.SigningAlgo || candidate.SigningPublicKey == "" {
+			continue
+		}
+		if slices.Contains(s.retiredKeys, candidate.SigningPublicKey) {
+			continue
+		}
+		eligible = append(eligible, candidate)
+	}
+
+	if len(eligible) == 0 {
+		return nil
+	}
+	if o.ModelKeyMode == "ephemeral" && len(eligible) > 1 {
+		return eligible[choose(len(eligible))]
+	}
+	return eligible[0]
+}
+
+func (c *inference) rejectKey(model string, s *session) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sessions[model] != s || s.selected == nil {
+		return
+	}
+	next := *s
+	next.retiredKeys = append(append([]string(nil), s.retiredKeys...), s.selected.SigningPublicKey)
+	next.selected = selectModelAttestation(&next, c.options, rand.IntN)
+	if next.selected == nil {
+		delete(c.sessions, model)
+		return
+	}
+	c.sessions[model] = &next
+}

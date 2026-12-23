@@ -12,7 +12,7 @@ async def test_gateway_only_chat_preflight(monkeypatch):
     async with gateway.client(
         e2ee=False, model_verification=chat_model_verification('chutes')
     ) as client:
-        result = await client.verify(MODEL)
+        result = await client.verify_deployment(MODEL)
         assert not result.models
         assert not gateway.model_requests
 

@@ -3,11 +3,27 @@
   "response": "data: hello\n\n",
   "invalidModelRequests": [
     {"request": "{", "reason": "invalid_json"},
+    {"request": "{\"model\":\"x\",\"extra\":NaN}", "reason": "invalid_json"},
+    {"request": "{\"model\":\"x\",\"extra\":Infinity}", "reason": "invalid_json"},
     {"request": "{}", "reason": "missing_model"},
     {"request": "{\"model\":\"\"}", "reason": "missing_model"},
     {"request": "{\"model\":1}", "reason": "missing_model"},
     {"request": "{\"Model\":\"canonical-model\"}", "reason": "missing_model"},
     {"request": "[]", "reason": "missing_model"}
+  ],
+  "modelRequestBytes": [
+    {
+      "name": "UTF-8 BOM remains part of the signed bytes",
+      "hex": "efbbbf7b226d6f64656c223a2263616e6f6e6963616c2d6d6f64656c227d",
+      "source": "signed_payload",
+      "reason": "text_mismatch"
+    },
+    {
+      "name": "malformed UTF-8 in the model",
+      "hex": "7b226d6f64656c223a22ff227d",
+      "source": "request_model",
+      "reason": "invalid_json"
+    }
   ],
   "signerCases": [
     {

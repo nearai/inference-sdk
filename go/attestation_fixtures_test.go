@@ -13,13 +13,15 @@ import (
 	"testing"
 )
 
-func requireCode(t *testing.T, e error, code string) {
+func requireCode(t *testing.T, e error, code string) *Error {
 	t.Helper()
 	var failure *Error
 	if !errors.As(e, &failure) || failure.Code != code {
 		t.Fatalf("want %s, got %v", code, e)
 	}
+	return failure
 }
+
 func attestationFixture(t *testing.T, algo SigningAlgo) (Attestation, QuoteVerificationResult, ed25519.PrivateKey) {
 	t.Helper()
 	pub, priv, e := ed25519.GenerateKey(rand.Reader)
@@ -41,9 +43,7 @@ func attestationFixture(t *testing.T, algo SigningAlgo) (Attestation, QuoteVerif
 	mr := make([]byte, 48)
 	mr[0] = 1
 	copy(mr[1:], hash[:])
-	digest := sha512.Sum384([]byte("measured event"))
-	rtmr := sha512.Sum384(append(make([]byte, 48), digest[:]...))
-	events, _ := json.Marshal([]map[string]any{{"imr": 3, "digest": hex.EncodeToString(digest[:])}})
+	events, rtmr := runtimeLog(t, runtimeEvent{"system-ready", ""})
 	a := Attestation{
 		Nonce:            n,
 		Signer:           SigningIdentity{algo, signer},
@@ -52,8 +52,28 @@ func attestationFixture(t *testing.T, algo SigningAlgo) (Attestation, QuoteVerif
 		AppCompose:       compose,
 		SigningPublicKey: hex.EncodeToString(pub),
 	}
-	return a, QuoteVerificationResult{TCBStatus: "UpToDate", ReportData: report, MRConfigID: mr, RTMR3: rtmr[:]}, priv
+	return a, QuoteVerificationResult{TCBStatus: "UpToDate", ReportData: report, MRConfigID: mr, RTMR3: rtmr}, priv
 }
 func fixedQuote(q QuoteVerificationResult) IntelCPUVerifier {
 	return func(context.Context, string) (QuoteVerificationResult, error) { return q, nil }
+}
+
+type runtimeEvent struct{ name, value string }
+
+func runtimeLog(t *testing.T, entries ...runtimeEvent) (json.RawMessage, []byte) {
+	t.Helper()
+	events := make([]map[string]any, 0, len(entries))
+	replay := make([]byte, 48)
+	for _, e := range entries {
+		payload, err := hex.DecodeString(strings.TrimPrefix(e.value, "0x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := append([]byte{1, 0, 0, 8}, []byte(":"+e.name+":")...)
+		digest := sha512.Sum384(append(data, payload...))
+		next := sha512.Sum384(append(replay, digest[:]...))
+		replay = next[:]
+		events = append(events, map[string]any{"imr": 3, "event_type": 0x08000001, "event": e.name, "event_payload": e.value, "digest": hex.EncodeToString(digest[:])})
+	}
+	return fixtureJSON(t, events), replay
 }

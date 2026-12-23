@@ -1,0 +1,20 @@
+{
+  "models": [{
+    "modelId": "example/model",
+    "inputCostPerToken": { "amount": 1000, "scale": 9, "currency": "USD" },
+    "outputCostPerToken": { "amount": 2000, "scale": 9, "currency": "USD" },
+    "costPerImage": { "amount": 0, "scale": 9, "currency": "USD" },
+    "metadata": {
+      "providerType": "vllm",
+      "attestationSupported": true,
+      "verifiable": true,
+      "contextLength": 8192,
+      "modelDisplayName": "Example",
+      "modelDescription": "Example model",
+      "ownedBy": "example"
+    }
+  }],
+  "limit": 1,
+  "offset": 0,
+  "total": 2
+}

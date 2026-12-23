@@ -2,25 +2,32 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import ed2curve from 'ed2curve';
 import nacl from 'tweetnacl';
-import type {
-  InferenceClient,
-  InferenceClientOptions,
-  TdxQuoteVerificationResult,
-} from '../src';
-import type { GatewayAttestationHttpResponse } from '../src/core/cloud-api';
+import type { TdxQuoteVerificationResult } from '../src/browser';
 import {
   buildE2eeFieldAad,
   buildE2eeRequestAad,
+  decryptE2eeBytesWithSharedSecret,
   decryptE2eeText as decryptE2eeValue,
   encryptE2eeText as encryptE2eeValue,
-} from '../src/core/e2ee';
+} from '../src/inference/e2ee';
 import {
-  AttestationClient as NodeAttestationClient,
+  buildE2eeV4RequestAad,
+  E2EE_V4_FRAME_KIND_STREAM_END,
+  E2EE_V4_FRAME_KIND_STREAM_EVENT,
+  encryptE2eeV4Blob,
+} from '../src/inference/e2ee-v4';
+import { decodeE2eeV4RequestFrame } from '../src/inference/e2ee-v4-frames';
+import {
   InferenceClient as NodeInferenceClient,
+  type InferenceClientOptions as NodeInferenceClientOptions,
 } from '../src/node';
+import type { InferenceClientBaseOptions } from '../src/inference-client';
+import * as nodeHttps from '../src/node/https';
+import type { SecureChatJsonObject } from '../src/types/inference-client';
 import {
   appCompose,
   createGatewayTlsQuote,
+  createRuntimeEvent,
   sha256,
   tlsFingerprint,
 } from './fixtures';
@@ -51,15 +58,7 @@ export const aggregatorHeader = {
   value: 'aggregator-token',
 };
 
-export const eventLog = [
-  {
-    digest: '00'.repeat(48),
-    imr: 3,
-    event_type: 0,
-    event: 'compose-hash',
-    event_payload: 'beef',
-  },
-];
+export const eventLog = [createRuntimeEvent('system-ready')];
 
 type CompletionRequest = {
   readonly body: Record<string, unknown>;
@@ -75,19 +74,6 @@ type TestGatewayState = {
   readonly modelAttestationModels: string[];
   readonly completionRequestsSeen: CompletionRequest[];
   readonly decryptedRequestContent: string[];
-  readonly decryptedRequestReasoningContent: string[];
-  readonly decryptedRequestReasoning: string[];
-  readonly decryptedRequestAudio: string[];
-  decryptedTool?: {
-    readonly name: string;
-    readonly description?: string;
-    readonly parameters: string;
-  };
-  decryptedNamedToolChoice?: string;
-  readonly decryptedInputToolCalls: Array<{
-    readonly name: string;
-    readonly arguments: string;
-  }>;
 };
 
 export type TestGateway = {
@@ -111,42 +97,12 @@ type CreateTestGatewayParams = {
     readonly value: string | null;
   };
   readonly includeModelPublicKey?: boolean;
+  readonly includeGpuEvidence?: boolean;
   readonly providerType?: string;
   readonly attestationSupported?: boolean;
-  readonly includeNullableResponseFields?: boolean;
   readonly includeSecondModelAttestation?: boolean;
   readonly sharedModelSigner?: boolean;
-  readonly encryptedRefusal?: string;
   readonly streamRecordSeparators?: readonly string[];
-};
-
-type RequestedTool = {
-  readonly type?: string;
-  readonly function?: {
-    readonly name: string;
-    readonly description?: string;
-    readonly parameters: string;
-  };
-};
-
-type RequestedMessage = {
-  readonly content?: unknown;
-  readonly reasoning_content?: string;
-  readonly reasoning?: string;
-  readonly audio?: { readonly data?: string };
-  readonly tool_calls?: readonly RequestedFunctionToolCall[];
-};
-
-type RequestedFunctionToolCall = {
-  readonly function?: {
-    readonly name: string;
-    readonly arguments: string;
-  };
-};
-
-type RequestedToolChoice = {
-  readonly type?: string;
-  readonly function?: { readonly name: string };
 };
 
 export function jsonResponse(value: unknown): Response {
@@ -178,36 +134,64 @@ export function encryptE2eeText({
   });
 }
 
-type DecryptEd25519TextParams = {
-  readonly replyPublicKey: string;
-  readonly ciphertext: string;
-  readonly recipientSecretKey: Uint8Array;
-  readonly field: string;
-};
-
-/** The in-memory Gateway fixture implements the Ed25519 v3 model side. */
-function decryptE2eeText({
-  ciphertext,
-  recipientSecretKey,
-  replyPublicKey,
-  field,
-}: DecryptEd25519TextParams): string {
-  return decryptE2eeValue({
-    ciphertext,
-    associatedData: buildE2eeFieldAad(
-      buildE2eeRequestAad({
-        signingAlgo: 'ed25519',
-        publicKey: replyPublicKey,
-      }),
-      field.replace(/\[\d+\]/g, '[]'),
-    ),
+export function v4ChatStream(
+  request: Request,
+  body: Uint8Array,
+  event: SecureChatJsonObject | null,
+): Uint8Array {
+  const endpointPath = '/v1/chat/completions';
+  const replyKey = {
+    signingAlgo: 'ed25519',
+    publicKey: request.headers.get('x-client-pub-key') ?? '',
+  } as const;
+  const modelKey = keyPair(2);
+  const { plaintext, sharedSecret } = decryptE2eeBytesWithSharedSecret({
+    ciphertext: JSON.parse(new TextDecoder().decode(body)).encrypted_request,
     clientKeyPair: {
       signingAlgo: 'ed25519',
-      publicKey: '',
-      x25519SecretKey: recipientSecretKey,
+      publicKey: keyHex(modelKey.publicKey),
+      x25519SecretKey: ed2curve.convertSecretKey(modelKey.secretKey),
     },
-    field,
+    field: 'encrypted_request',
+    associatedData: buildE2eeV4RequestAad({
+      replyKey,
+      endpointPath,
+      outerModel: model,
+      outerStream: true,
+    }),
   });
+  const { requestNonce } = decodeE2eeV4RequestFrame(plaintext);
+  const responseSalt = nacl.randomBytes(16);
+  function record(
+    payload: SecureChatJsonObject,
+    chunkSeq: number,
+    isFinal = false,
+  ) {
+    const blob = encryptE2eeV4Blob({
+      payload,
+      replyKey,
+      requestSharedSecret: sharedSecret,
+      requestNonce,
+      responseSalt,
+      endpointPath,
+      outerStream: true,
+      frameKind: isFinal
+        ? E2EE_V4_FRAME_KIND_STREAM_END
+        : E2EE_V4_FRAME_KIND_STREAM_EVENT,
+      chunkSeq,
+      isFinal,
+    });
+    const field = isFinal ? 'encrypted_end' : 'encrypted_event';
+    return `data: ${JSON.stringify({ [field]: blob })}\n\n`;
+  }
+  const first = record({ id: 'chat-1', choices: [] }, 0);
+  if (event === null) return Buffer.from(`${first}data: \xff\n\n`, 'latin1');
+  return Buffer.from(
+    first +
+      record(event, 1) +
+      record({ chunk_count: 2 }, 2, true) +
+      'data: [DONE]\n\n',
+  );
 }
 
 function hashBytes(value: Uint8Array): string {
@@ -244,12 +228,11 @@ export function streamResponse(events: readonly string[]): Response {
 export function createTestGateway({
   expectedRequestHeader = aggregatorHeader,
   includeModelPublicKey = true,
+  includeGpuEvidence = false,
   providerType = 'vllm',
   attestationSupported = true,
-  includeNullableResponseFields = false,
   includeSecondModelAttestation = false,
   sharedModelSigner = false,
-  encryptedRefusal,
   streamRecordSeparators,
 }: CreateTestGatewayParams = {}): TestGateway {
   const gatewayKeyPair = keyPair(1);
@@ -272,10 +255,6 @@ export function createTestGateway({
     modelAttestationModels: [],
     completionRequestsSeen: [],
     decryptedRequestContent: [],
-    decryptedRequestReasoningContent: [],
-    decryptedRequestReasoning: [],
-    decryptedRequestAudio: [],
-    decryptedInputToolCalls: [],
   };
 
   function createAttestation(
@@ -369,7 +348,12 @@ export function createTestGateway({
         state.modelAttestationModels.push(url.searchParams.get('model') ?? '');
         return jsonResponse({
           model_attestations: [
-            createAttestation(nonce, modelKeyPair, includeModelPublicKey),
+            {
+              ...createAttestation(nonce, modelKeyPair, includeModelPublicKey),
+              ...(includeGpuEvidence && {
+                nvidia_payload: JSON.stringify({ nonce }),
+              }),
+            },
             ...(includeSecondModelAttestation
               ? [
                   createAttestation(
@@ -445,253 +429,44 @@ export function createTestGateway({
       });
     }
 
-    const messages = body.messages as RequestedMessage[];
-    for (const [index, message] of messages.entries()) {
+    const aad = buildE2eeFieldAad(
+      buildE2eeRequestAad({
+        signingAlgo: 'ed25519',
+        publicKey: clientPublicKey,
+      }),
+      'messages[].content',
+    );
+    for (const message of body.messages as { content?: unknown }[]) {
       if (typeof message.content === 'string') {
         state.decryptedRequestContent.push(
-          decryptE2eeText({
+          decryptE2eeValue({
             ciphertext: message.content,
-            recipientSecretKey: modelX25519SecretKey,
-            replyPublicKey: clientPublicKey,
-            field: `messages[${index}].content`,
+            clientKeyPair: {
+              signingAlgo: 'ed25519',
+              publicKey: keyHex(modelKeyPair.publicKey),
+              x25519SecretKey: modelX25519SecretKey,
+            },
+            associatedData: aad,
+            field: 'messages[].content',
           }),
         );
-      }
-      if (typeof message.reasoning_content === 'string') {
-        state.decryptedRequestReasoningContent.push(
-          decryptE2eeText({
-            ciphertext: message.reasoning_content,
-            recipientSecretKey: modelX25519SecretKey,
-            replyPublicKey: clientPublicKey,
-            field: `messages[${index}].reasoning_content`,
-          }),
-        );
-      }
-      if (typeof message.reasoning === 'string') {
-        state.decryptedRequestReasoning.push(
-          decryptE2eeText({
-            ciphertext: message.reasoning,
-            recipientSecretKey: modelX25519SecretKey,
-            replyPublicKey: clientPublicKey,
-            field: `messages[${index}].reasoning`,
-          }),
-        );
-      }
-      if (typeof message.audio?.data === 'string') {
-        state.decryptedRequestAudio.push(
-          decryptE2eeText({
-            ciphertext: message.audio.data,
-            recipientSecretKey: modelX25519SecretKey,
-            replyPublicKey: clientPublicKey,
-            field: `messages[${index}].audio.data`,
-          }),
-        );
-      }
-      for (const toolCall of message.tool_calls ?? []) {
-        if (toolCall.function === undefined) {
-          continue;
-        }
-        state.decryptedInputToolCalls.push({
-          name: decryptE2eeText({
-            ciphertext: toolCall.function.name,
-            recipientSecretKey: modelX25519SecretKey,
-            replyPublicKey: clientPublicKey,
-            field: `messages[${index}].tool_calls[].function.name`,
-          }),
-          arguments: decryptE2eeText({
-            ciphertext: toolCall.function.arguments,
-            recipientSecretKey: modelX25519SecretKey,
-            replyPublicKey: clientPublicKey,
-            field: `messages[${index}].tool_calls[].function.arguments`,
-          }),
-        });
       }
     }
 
-    const requestedTools = body.tools as RequestedTool[] | undefined;
-    const functionTool = requestedTools?.find(
-      (tool) => tool.type === 'function',
-    )?.function;
-    const usesWebContextSearch =
-      requestedTools?.some((tool) => tool.type === 'web_context_search') ??
-      false;
-    if (functionTool !== undefined) {
-      state.decryptedTool = {
-        name: decryptE2eeText({
-          ciphertext: functionTool.name,
-          recipientSecretKey: modelX25519SecretKey,
-          replyPublicKey: clientPublicKey,
-          field: 'tools[0].function.name',
-        }),
-        ...(functionTool.description === undefined
-          ? {}
-          : {
-              description: decryptE2eeText({
-                ciphertext: functionTool.description,
-                recipientSecretKey: modelX25519SecretKey,
-                replyPublicKey: clientPublicKey,
-                field: 'tools[0].function.description',
-              }),
-            }),
-        parameters: decryptE2eeText({
-          ciphertext: functionTool.parameters,
-          recipientSecretKey: modelX25519SecretKey,
-          replyPublicKey: clientPublicKey,
-          field: 'tools[0].function.parameters',
-        }),
-      };
-    }
-
-    const requestedToolChoice = body.tool_choice as
-      | RequestedToolChoice
-      | undefined;
-    if (
-      requestedToolChoice?.type === 'function' &&
-      requestedToolChoice.function !== undefined
-    ) {
-      state.decryptedNamedToolChoice = decryptE2eeText({
-        ciphertext: requestedToolChoice.function.name,
-        recipientSecretKey: modelX25519SecretKey,
-        replyPublicKey: clientPublicKey,
-        field: 'tool_choice.function.name',
-      });
-    }
-
+    const encrypt = (plaintext: string) =>
+      encryptE2eeText({ plaintext, recipientPublicKey: clientPublicKey });
     if (body.stream === true) {
-      if (usesWebContextSearch) {
-        const toolCallChunk = {
-          id: fixtureId('chatcmpl-web-context-search', requestNumber),
-          object: 'chat.completion.chunk',
-          created: 0,
-          model,
-          choices: [
-            {
-              index: 0,
-              delta: {
-                tool_calls: [
-                  {
-                    index: 0,
-                    id: 'call_search',
-                    type: 'function',
-                    function: {
-                      name: encryptE2eeText({
-                        plaintext: 'web_context_search',
-                        recipientPublicKey: clientPublicKey,
-                      }),
-                      arguments: encryptE2eeText({
-                        plaintext: '{"query":"NEAR AI"}',
-                        recipientPublicKey: clientPublicKey,
-                      }),
-                    },
-                  },
-                ],
-              },
-              finish_reason: null,
-            },
-          ],
-        };
-        const toolResultChunk = {
-          id: fixtureId('chatcmpl-web-context-search', requestNumber),
-          object: 'chat.completion.chunk',
-          created: 0,
-          model,
-          choices: [
-            {
-              index: 0,
-              delta: {
-                nearai_tool_result: {
-                  tool_call_id: 'call_search',
-                  name: 'web_context_search',
-                  status: 'completed',
-                  output: encryptE2eeText({
-                    plaintext: 'NEAR AI search result',
-                    recipientPublicKey: clientPublicKey,
-                  }),
-                },
-              },
-              finish_reason: null,
-            },
-          ],
-        };
-        return streamResponse([
-          `data: ${JSON.stringify(toolCallChunk)}\n\n`,
-          `data: ${JSON.stringify(toolResultChunk)}\n\n`,
-          'data: [DONE]\n\n',
-        ]);
-      }
-      if (functionTool !== undefined) {
-        const toolCallChunk = {
-          id: fixtureId('chatcmpl-tool-stream', requestNumber),
-          object: 'chat.completion.chunk',
-          created: 0,
-          model,
-          choices: [
-            {
-              index: 0,
-              delta: {
-                tool_calls: [
-                  {
-                    index: 0,
-                    id: 'call_1',
-                    type: 'function',
-                    function: {
-                      name: encryptE2eeText({
-                        plaintext: 'weather',
-                        recipientPublicKey: clientPublicKey,
-                      }),
-                      arguments: encryptE2eeText({
-                        plaintext: '{"city":"Shanghai"}',
-                        recipientPublicKey: clientPublicKey,
-                      }),
-                    },
-                  },
-                ],
-              },
-              finish_reason: 'tool_calls',
-            },
-          ],
-        };
-        return streamResponse([
-          `data: ${JSON.stringify(toolCallChunk)}\n\n`,
-          'data: [DONE]\n\n',
-        ]);
-      }
-      const firstChunk = {
+      const chunk = (content: string, finish_reason: 'stop' | null) => ({
         id: fixtureId('chatcmpl-stream', requestNumber),
         object: 'chat.completion.chunk',
         created: 0,
         model,
         choices: [
-          {
-            index: 0,
-            delta: {
-              content: encryptE2eeText({
-                plaintext: 'hello ',
-                recipientPublicKey: clientPublicKey,
-              }),
-            },
-            finish_reason: null,
-          },
+          { index: 0, delta: { content: encrypt(content) }, finish_reason },
         ],
-      };
-      const secondChunk = {
-        id: fixtureId('chatcmpl-stream', requestNumber),
-        object: 'chat.completion.chunk',
-        created: 0,
-        model,
-        choices: [
-          {
-            index: 0,
-            delta: {
-              content: encryptE2eeText({
-                plaintext: 'client',
-                recipientPublicKey: clientPublicKey,
-              }),
-            },
-            finish_reason: 'stop',
-          },
-        ],
-      };
+      });
+      const firstChunk = chunk('hello ', null);
+      const secondChunk = chunk('client', 'stop');
       const separator = (index: number): string =>
         streamRecordSeparators?.[index] ?? '\r\r';
       const firstEvent = `data: {\r\ndata: ${JSON.stringify(firstChunk).slice(1)}${separator(0)}`;
@@ -706,54 +481,6 @@ export function createTestGateway({
       ]);
     }
 
-    const message =
-      functionTool === undefined
-        ? {
-            role: 'assistant',
-            content: encryptE2eeText({
-              plaintext: 'hello client',
-              recipientPublicKey: clientPublicKey,
-            }),
-          }
-        : {
-            role: 'assistant',
-            content: null,
-            tool_calls: [
-              {
-                id: 'call_1',
-                type: 'function',
-                function: {
-                  name: encryptE2eeText({
-                    plaintext: 'weather',
-                    recipientPublicKey: clientPublicKey,
-                  }),
-                  arguments: encryptE2eeText({
-                    plaintext: '{"city":"Shanghai"}',
-                    recipientPublicKey: clientPublicKey,
-                  }),
-                },
-              },
-            ],
-          };
-    const responseMessage = {
-      ...message,
-      ...(includeNullableResponseFields
-        ? {
-            audio: null,
-            function_call: null,
-            refusal: null,
-            tool_calls: [],
-          }
-        : {}),
-      ...(encryptedRefusal === undefined
-        ? {}
-        : {
-            refusal: encryptE2eeText({
-              plaintext: encryptedRefusal,
-              recipientPublicKey: clientPublicKey,
-            }),
-          }),
-    };
     return jsonResponse({
       id: fixtureId('chatcmpl-test', requestNumber),
       object: 'chat.completion',
@@ -762,9 +489,8 @@ export function createTestGateway({
       choices: [
         {
           index: 0,
-          message: responseMessage,
+          message: { role: 'assistant', content: encrypt('hello client') },
           finish_reason: 'stop',
-          ...(includeNullableResponseFields ? { logprobs: null } : {}),
         },
       ],
     });
@@ -813,7 +539,7 @@ export function createTestGateway({
 
 export function inferenceClientOptions(
   gateway: TestGateway,
-): InferenceClientOptions {
+): InferenceClientBaseOptions {
   return {
     baseUrl,
     e2ee: true,
@@ -828,13 +554,6 @@ export function inferenceClientOptions(
   };
 }
 
-export type NodeAttestationClientPrototype = {
-  requestGatewayAttestation: (
-    request: Request,
-    capturePeerSpkiFingerprint: boolean,
-  ) => Promise<GatewayAttestationHttpResponse>;
-};
-
 type MockNodeGatewayAttestationParams = {
   readonly gateway: TestGateway;
   readonly peerSpkiFingerprint?: string;
@@ -845,7 +564,7 @@ export class TestNodeInferenceClient extends NodeInferenceClient {
   private readonly testPinnedFetch: typeof globalThis.fetch;
 
   constructor(
-    options: InferenceClientOptions,
+    options: NodeInferenceClientOptions,
     testPinnedFetch: typeof globalThis.fetch,
   ) {
     super(options);
@@ -865,10 +584,8 @@ export function mockNodeGatewayAttestation({
   peerSpkiFingerprint = tlsFingerprint,
 }: MockNodeGatewayAttestationParams): boolean[] {
   const capturedPeerSpkiFingerprints: boolean[] = [];
-  const prototype =
-    NodeAttestationClient.prototype as unknown as NodeAttestationClientPrototype;
   jest
-    .spyOn(prototype, 'requestGatewayAttestation')
+    .spyOn(nodeHttps, 'requestGatewayAttestation')
     .mockImplementation(async (request, capturePeerSpkiFingerprint) => {
       capturedPeerSpkiFingerprints.push(capturePeerSpkiFingerprint);
       const response = await gateway.fetch(request);
@@ -934,12 +651,4 @@ export function createSignatureFetch(
     );
     return response;
   };
-}
-
-export function retainedCapture(client: InferenceClient, id: string): unknown {
-  const records = Reflect.get(client, 'responseRecords') as Map<
-    string,
-    { captured?: unknown }
-  >;
-  return records.get(id)?.captured;
 }

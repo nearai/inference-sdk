@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { isApiError as isGenericApiError } from '../dist/index.js';
-import type { SigningIdentity } from '../dist/node.js';
-import { isApiError } from '../dist/node.js';
+import { isApiError, type SigningIdentity } from '@nearai/inference-sdk';
 
 type ReceiptMode = { id: string } & (
   | { signing_algo: 'ed25519'; ohttp: boolean }
@@ -14,6 +12,7 @@ export const cases: {
   chat: (ReceiptMode & {
     e2ee: boolean;
     version?: 3 | 4;
+    model_key_mode?: 'ephemeral';
     verify_first: boolean;
   })[];
   receipts: ReceiptMode[];
@@ -39,8 +38,7 @@ export function requiredEnv(name: string): string {
   return value;
 }
 
-// Allow receipt propagation without repeating inference or retrying
-// cryptographic failures. Each live test still has an overall deadline.
+// Only poll for a pending provider signature. The SDK already retries HTTP failures.
 export async function retryReceipt<T>(
   lookup: () => Promise<T>,
   waitOrSignal:
@@ -58,9 +56,8 @@ export async function retryReceipt<T>(
       return await lookup();
     } catch (error) {
       if (
-        !(isApiError(error) || isGenericApiError(error)) ||
-        (!error.retryable &&
-          error.failure.code !== 'api.completion_signature_unavailable')
+        !isApiError(error) ||
+        error.failure.code !== 'api.completion_signature_unavailable'
       ) {
         throw error;
       }
@@ -75,6 +72,8 @@ export function selectedModels(
   endpoint: 'chat' | 'systemone' | 'responses' | 'messages',
 ): {
   id: string;
+  amd?: boolean;
+  ephemeral?: boolean;
   provider: 'near' | 'chutes' | 'tinfoil' | 'external';
   endpoint: 'chat' | 'systemone' | 'responses' | 'messages';
 }[] {

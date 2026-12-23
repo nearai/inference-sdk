@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import type { ModelAttestation } from '../src';
+import type { ModelAttestation } from '../src/browser';
 import type { VerifiedTdxQuote } from '../src/types/verification';
 
 export const nonce = '11'.repeat(32);
@@ -29,16 +29,42 @@ export function sha256(value: Uint8Array | string): Buffer {
   return createHash('sha256').update(value).digest();
 }
 
-export function sha384(value: Uint8Array): Buffer {
+function sha384(value: Uint8Array): Buffer {
   return createHash('sha384').update(value).digest();
+}
+
+export function createRuntimeEvent(event: string, payload = '') {
+  const eventType = 0x08000001;
+  const prefix = Buffer.alloc(4);
+  prefix.writeUInt32LE(eventType);
+  const digest = sha384(
+    Buffer.concat([
+      prefix,
+      Buffer.from(`:${event}:`),
+      Buffer.from(payload.replace(/^0x/i, ''), 'hex'),
+    ]),
+  );
+  return {
+    digest: digest.toString('hex'),
+    event_type: eventType,
+    event,
+    event_payload: payload,
+    imr: 3,
+  };
+}
+
+export function replayRtmr3(events: readonly { digest: string }[]) {
+  let rtMr3: Buffer = Buffer.alloc(48);
+  for (const event of events) {
+    rtMr3 = sha384(Buffer.concat([rtMr3, Buffer.from(event.digest, 'hex')]));
+  }
+  return rtMr3;
 }
 
 /** A quote using the Gateway TLS report-data layout. */
 export function createGatewayTlsQuote(
   overrides: Partial<VerifiedTdxQuote> = {},
 ): VerifiedTdxQuote {
-  const runtimeDigest = Buffer.alloc(48);
-  const rtmr3 = sha384(Buffer.concat([Buffer.alloc(48), runtimeDigest]));
   const reportData = Buffer.concat([
     sha256(
       Buffer.concat([
@@ -60,7 +86,7 @@ export function createGatewayTlsQuote(
     debugEnabled: false,
     reportData,
     mrConfigId,
-    rtMr3: rtmr3,
+    rtMr3: replayRtmr3([createRuntimeEvent('system-ready')]),
     ...overrides,
   };
 }
@@ -86,15 +112,7 @@ export function createModelAttestation(
     nonce,
     signer: { signingAlgo: 'ecdsa', signingAddress },
     intelQuote: 'aa',
-    eventLog: [
-      {
-        digest: '00'.repeat(48),
-        event_type: 0,
-        event: 'compose-hash',
-        event_payload: 'beef',
-        imr: 3,
-      },
-    ],
+    eventLog: [createRuntimeEvent('system-ready')],
     appCompose,
     ...overrides,
   };

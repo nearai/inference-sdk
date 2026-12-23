@@ -1,4 +1,4 @@
-import { InferenceClient } from '@nearai/inference-sdk/node';
+import { InferenceClient } from '@nearai/inference-sdk';
 import { transportOptions } from '../utils/transport-options.ts';
 
 const API_KEY = process.env.NEARAI_API_KEY;
@@ -55,7 +55,7 @@ async function runStreamingExample(
       process.stdout.write(event.delta);
   }
   process.stdout.write('\n');
-  if (id === undefined) throw new Error('Stream returned no response ID');
+  if (!id) throw new Error('Stream returned no response ID');
   const verified = await inferenceClient.verifyResponse(id);
   console.log(`Verified ${verified.signatureKind} streaming response.`);
 }

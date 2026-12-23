@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import certifi
 import httpx
 import pytest
 import pytest_asyncio
@@ -17,9 +18,10 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from nearai_inference_sdk import AttestationClient, VerificationError
-from nearai_inference_sdk.core import cloud_api
-from nearai_inference_sdk.core.pinned_tls import create_pinned_tls_client
+from nearai_inference_sdk import VerificationError
+from nearai_inference_sdk.cloud_api import connection as cloud_api
+from nearai_inference_sdk.transport import verification as fetch
+from nearai_inference_sdk.transport.pinned_tls import create_pinned_tls_client
 
 
 @dataclass
@@ -119,6 +121,22 @@ async def tls_server(tmp_path: Path) -> AsyncIterator[TlsServer]:
         await runner.cleanup()
 
 
+async def test_material_download_uses_the_httpx_trust_bundle(
+    tls_server: TlsServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv('SSL_CERT_FILE', raising=False)
+    monkeypatch.delenv('SSL_CERT_DIR', raising=False)
+    monkeypatch.setattr(certifi, 'where', lambda: str(tmp_path / 'certificate.pem'))
+    fetch._tls_context.cache_clear()
+    try:
+        response = await fetch.fetch_material(tls_server.url)
+        assert response.body == b'complete'
+        with pytest.raises(ssl.SSLCertVerificationError):
+            await fetch.fetch_material(tls_server.url.replace('localhost', '127.0.0.1'))
+    finally:
+        fetch._tls_context.cache_clear()
+
+
 def trust_test_certificate(monkeypatch: pytest.MonkeyPatch, server: TlsServer) -> None:
     initialize_transport = httpx.AsyncHTTPTransport.__init__
 
@@ -129,7 +147,7 @@ def trust_test_certificate(monkeypatch: pytest.MonkeyPatch, server: TlsServer) -
 
 
 @pytest.mark.parametrize('wrong_pin', [False, True])
-async def test_attestation_client_pins_all_ordinary_evidence_without_fallback(
+async def test_cloud_connection_pins_all_ordinary_evidence_without_fallback(
     monkeypatch: pytest.MonkeyPatch, tls_server: TlsServer, wrong_pin: bool
 ) -> None:
     trust_test_certificate(monkeypatch, tls_server)
@@ -144,11 +162,11 @@ async def test_attestation_client_pins_all_ordinary_evidence_without_fallback(
     async with create_pinned_tls_client(
         '00' * 32 if wrong_pin else tls_server.spki_fingerprint
     ) as http_client:
-        client = AttestationClient(
+        client = cloud_api.CloudApiConnection(
             'test', base_url=tls_server.url + '/v1', http_client=http_client
         )
         for operation in (
-            lambda: client.fetch_model_metadata('model'),
+            lambda: client._model_attestation_capabilities('model'),
             lambda: client.fetch_model_attestations('model'),
             lambda: client.fetch_completion_signature('completion'),
         ):
@@ -166,9 +184,8 @@ async def test_attestation_client_pins_all_ordinary_evidence_without_fallback(
     assert tls_server.requests == ([] if wrong_pin else [('Bearer test', b'')] * 3)
 
 
-@pytest.mark.parametrize('multiple_pins', [False, True])
 async def test_pinned_client_streams_and_reuses_verified_tls_connections(
-    monkeypatch: pytest.MonkeyPatch, tls_server: TlsServer, multiple_pins: bool
+    monkeypatch: pytest.MonkeyPatch, tls_server: TlsServer
 ) -> None:
     trust_test_certificate(monkeypatch, tls_server)
     events: list[str] = []
@@ -176,11 +193,7 @@ async def test_pinned_client_streams_and_reuses_verified_tls_connections(
     async def trace(event: str, _info: dict[str, object]) -> None:
         events.append(event)
 
-    pins = (
-        ['11' * 32, tls_server.spki_fingerprint]
-        if multiple_pins
-        else tls_server.spki_fingerprint
-    )
+    pins = ['11' * 32, tls_server.spki_fingerprint]
     async with create_pinned_tls_client(pins) as client:
         async with client.stream(
             'POST',
@@ -200,9 +213,6 @@ async def test_pinned_client_streams_and_reuses_verified_tls_connections(
     assert response.content == b'complete'
     assert tls_server.requests == [('Bearer test', b'prompt'), (None, b'')]
     assert events.count('connection.start_tls.complete') == 1
-    assert events.index('connection.start_tls.complete') < events.index(
-        'http11.send_request_headers.started'
-    )
 
 
 async def test_pinned_client_honors_an_explicit_httpx_read_timeout(

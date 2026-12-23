@@ -1,35 +1,27 @@
 # Embedded DCAP verifier
 
-The default backend executes DCAP QVL locally as embedded WebAssembly using
-[wazero](https://github.com/tetratelabs/wazero). Consumers need only Go:
-`go get` includes the artifact, and `CGO_ENABLED=0` builds work without Rust,
-a C compiler, native libraries, linker flags, or runtime downloads.
+Go executes the embedded DCAP QVL WebAssembly module locally with
+[wazero](https://github.com/wazero/wazero). The Go module includes the
+artifact, so consumers can build with `CGO_ENABLED=0` without installing Rust
+or a native DCAP library.
 
-This package adapts the Go bindings, collateral helpers, and data types from
-[Phala Network's DCAP QVL Go implementation](https://github.com/Phala-Network/dcap-qvl/tree/master/golang-bindings).
-The original binding source is pinned to
-[revision 364f78c2715167680be7e4a9ec6a482b8577027f](https://github.com/Phala-Network/dcap-qvl/tree/364f78c2715167680be7e4a9ec6a482b8577027f/golang-bindings).
-Our default backend replaces the upstream native-library integration with
-embedded WASM; the upstream MIT license is retained in [LICENSE](./LICENSE).
+The Go bindings, collateral helpers and data types come from
+[Phala Network's DCAP QVL Go bindings](https://github.com/Phala-Network/dcap-qvl/tree/364f78c2715167680be7e4a9ec6a482b8577027f/golang-bindings)
+under the [MIT license](./LICENSE).
+The [WASM wrapper](../../../tools/dcap-wasm/) uses
+[DCAP QVL 0.7.1](https://github.com/Phala-Network/dcap-qvl/tree/05c200b752ecb824b73e5b1ae63cc047f1702ab2)
+with RustCrypto and the Intel production root. Go fetches collateral with
+context cancellation, bounded responses, redirect rejection and restricted
+Intel CRL URLs.
 
-The artifact uses [DCAP QVL 0.7.1, revision
-05c200b752ecb824b73e5b1ae63cc047f1702ab2](https://github.com/Phala-Network/dcap-qvl/tree/05c200b752ecb824b73e5b1ae63cc047f1702ab2)
-with the RustCrypto backend and Intel production root. The wrapper in
-[`tools/dcap-wasm/`](../../../tools/dcap-wasm/) adapts the JSON serialization from that revision's
-[MIT-licensed FFI](./LICENSE). All quote verification checks remain enabled.
-Go fetches collateral with context cancellation, bounded responses, redirect
-rejection, and restricted Intel CRL URLs.
-
-Each operation uses isolated guest memory with no filesystem or network access.
-Compiled code is cached, but evidence and guest instances are not. Calls have a
-128 MiB guest memory limit, 16 MiB input limit, and two-minute execution deadline;
-quote verification also honors caller cancellation. WASM executes within the Go
-process; it is not a remote verification service.
+Each call gets isolated guest memory without filesystem or network access.
+Only compiled code is cached. The guest memory limit is 128 MiB and inputs
+are limited to 16 MiB. Calls time out after two minutes and honor cancellation.
 
 ## Maintainer rebuild
 
-Consumers never need this step. The canonical artifact builder is macOS arm64
-with Rust 1.99.0; use that environment to update the committed artifact:
+To reproduce the committed artifact, run these commands from the repository
+root on macOS arm64 with Rust 1.99.0.
 
 ```sh
 rustup toolchain install 1.99.0 --profile minimal --component rustfmt --target wasm32-wasip1
@@ -38,28 +30,27 @@ cargo fmt --manifest-path tools/dcap-wasm/Cargo.toml --check
 CGO_ENABLED=0 go -C go test ./...
 ```
 
-The source revision, wrapper dependencies, Rust toolchain, and release settings
-are pinned. CI rebuilds on the canonical macOS arm64 host and compares the
-artifact byte for byte. Builds on other host toolchains can differ in bytes;
-Linux and macOS consumer tests verify the same committed artifact. Review all
-source and lockfile changes when upgrading; include signed-quote, tampering,
-expired-collateral, cancellation, and live E2E checks.
-
-An optional `dcap_native` build tag retains the previous CGO backend for
-maintainer comparisons. It requires the static library from
-`go/scripts/build-dcap.sh` and its `CGO_LDFLAGS`; it is not the default consumer
-installation path. Its binding comes from upstream revision
-364f78c2715167680be7e4a9ec6a482b8577027f and retains the synchronous `cgo.Handle`
-callback fix needed by race/checkptr instrumentation.
+CI compares the rebuilt artifact byte for byte on macOS arm64. Linux
+and macOS consumer tests use the same committed artifact. When upgrading,
+check signed and tampered quotes, expired collateral, cancellation and
+live E2E verification.
 
 ## Local comparison
 
-With stripped builds of the same OpenAI example on macOS arm64, the embedded
-backend produced a 28.6 MB executable versus 24.6 MB for native DCAP (decimal MB).
-The embedded artifact itself is about 630 KiB. A ten-iteration offline signed-quote
-benchmark measured about 109 ms per verification versus 0.7 ms for native DCAP;
-the embedded backend allocated about 23.5 MB per operation, not retained heap.
-These are local measurements, not cross-platform performance guarantees.
-Deployment verification is normally cached for one hour by the integrated client.
-Run `go test ./internal/dcap -run '^$' -bench BenchmarkOfflineTDXVerification`
-to measure your environment; use the optional native tag for comparison.
+Run the offline benchmark from the repository root.
+
+```sh
+go -C go test ./internal/dcap -run '^$' -bench BenchmarkOfflineTDXVerification
+```
+
+For a native comparison, [build the static library](../../scripts/build-dcap.sh)
+and pass its directory to the linker.
+
+```sh
+lib_dir=$(go/scripts/build-dcap.sh)
+CGO_ENABLED=1 CGO_LDFLAGS="-L$lib_dir" go -C go test -tags=dcap_native \
+  ./internal/dcap -run '^$' -bench BenchmarkOfflineTDXVerification
+```
+
+The native binding keeps the synchronous `cgo.Handle` callback fix required
+by the race detector and checkptr.

@@ -1,4 +1,4 @@
-import { InferenceClient } from '@nearai/inference-sdk/node';
+import { InferenceClient } from '@nearai/inference-sdk';
 import { TypeSafeClient } from '@typesafe-ai/sdk';
 
 /** Keep the verified transport and TypeSafe SDK configuration together. */

@@ -1,4 +1,4 @@
-// Responses creation through the official OpenAI Go client and verified transport.
+// Native Responses with verified JSON and streaming receipts.
 package main
 
 import (
@@ -13,7 +13,7 @@ import (
 )
 
 func run() error {
-	c, err := demo.ConfigurationForModel(false, "z-ai/glm-5.3-flash")
+	c, err := demo.ConfigurationForModel("z-ai/glm-5.3-flash")
 	if err != nil {
 		return err
 	}
@@ -39,10 +39,13 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if _, err = client.VerifyResponse(ctx, response.ID); err != nil {
+	receipt, err := client.VerifyResponse(ctx, response.ID)
+	if err != nil {
 		return err
 	}
+	fmt.Printf("Verified %s response.\n", receipt.SignatureKind)
 	fmt.Println(response.OutputText())
+
 	stream := client.Responses.NewStreaming(ctx, request)
 	defer stream.Close()
 	id := ""
@@ -63,12 +66,14 @@ func run() error {
 		return fmt.Errorf("stream returned no response ID")
 	}
 	// Verify the receipt after consuming the complete stream.
-	if _, err = client.VerifyResponse(ctx, id); err != nil {
+	receipt, err = client.VerifyResponse(ctx, id)
+	if err != nil {
 		return err
 	}
-	fmt.Println("Verified Gateway Responses receipt.")
+	fmt.Printf("Verified %s streaming response.\n", receipt.SignatureKind)
 	return nil
 }
+
 func main() {
 	if err := run(); err != nil {
 		log.Fatal(err)

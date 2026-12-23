@@ -1,0 +1,11 @@
+[
+  {"payload":"{","code":"gpu.payload_invalid","reason":"invalid_json"},
+  {"payload":"{}","code":"gpu.payload_invalid","reason":"nonce_missing"},
+  {"payload":"[]","code":"gpu.payload_invalid","reason":"nonce_missing"},
+  {"payload":"{\"nonce\":null}","code":"gpu.payload_invalid","reason":"nonce_missing"},
+  {"payload":"{\"nonce\":32}","code":"gpu.payload_invalid","reason":"nonce_missing"},
+  {"payload":"{\"nonce\":\"\"}","code":"input.invalid","reason":"invalid_hex"},
+  {"payload":"{\"nonce\":\"11\"}","code":"input.invalid","reason":"wrong_length"},
+  {"payload":"{\"nonce\": \"gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg\"}","code":"input.invalid","reason":"invalid_hex"},
+  {"payload":"{\"nonce\": \"11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 \"}","code":"input.invalid","reason":"invalid_hex"}
+]

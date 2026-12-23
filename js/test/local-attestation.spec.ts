@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import dcap from '@phala/dcap-qvl';
 import {
   type CpuCollateral,
   modelIntelQuote,
@@ -9,12 +10,24 @@ import {
   parseModelCpuCollateralParams,
   verifyGatewayAttestation,
   verifyModelAttestation,
-} from '../src';
-import * as intel from '../src/utils/intel';
-import { createModelAttestation, createModelQuote, nonce } from './fixtures';
+} from '../src/browser';
+import * as intel from '../src/hardware/intel';
+import {
+  createModelAttestation,
+  createModelQuote,
+  nonce,
+  sha256,
+} from './fixtures';
 
-const fixture = join(__dirname, '../../go/internal/dcap/testdata');
+const fixture = join(__dirname, '../../test-fixtures/dcap');
 const quote = readFileSync(join(fixture, 'tdx_quote')).toString('hex');
+const manager = {
+  intelQuote: quote,
+  nonce,
+  actions: [],
+  actionsHash: sha256('[]').toString('hex'),
+  eventLog: createModelAttestation().eventLog,
+};
 const sample: Record<string, string> = JSON.parse(
   readFileSync(join(fixture, 'tdx_quote_collateral.json'), 'utf8'),
 );
@@ -67,13 +80,7 @@ test('selects the model TDX quote for collateral lookup with or without an envel
     dstackAttestation: readFileSync(
       join(__dirname, '../../test-fixtures/turin-with-chain.scale'),
     ).toString('hex'),
-    composeManagerAttestation: {
-      intelQuote: quote,
-      actions: [],
-      actionsHash: '',
-      nonce,
-      eventLog: [],
-    },
+    composeManagerAttestation: { ...manager },
   };
   const withManager = await parseModelCollateralParams(snp);
   snp.composeManagerAttestation.intelQuote = readFileSync(
@@ -88,15 +95,11 @@ test('selects the model TDX quote for collateral lookup with or without an envel
   const dstackAttestation = readFileSync(
     join(__dirname, '../../test-fixtures/tdx-quote.scale'),
   ).toString('hex');
-  const embedded = await modelIntelQuote({
-    ...report,
-    intelQuote: '',
-    dstackAttestation,
+  const embedded = { ...report, intelQuote: '', dstackAttestation };
+  expect(await modelIntelQuote(embedded)).toBe(quote);
+  expect(await parseModelCollateralParams(embedded)).toEqual({
+    cpu: { kind: 'intel', ...intel },
   });
-  expect(embedded).toBe(quote);
-  expect(parseIntelCollateralParams(embedded)).toEqual(
-    parseIntelCollateralParams(quote),
-  );
 });
 
 test('verifies the signed TDX fixture at issuance and rejects expired collateral without fetching', async () => {
@@ -156,7 +159,7 @@ test('rejects conflicting or mismatched collateral without fetching', async () =
     verifyModelAttestation({
       attestation: createModelAttestation({
         dstackAttestation: readFileSync(
-          join(__dirname, '../../rs/src/dstack/fixtures/turin.scale'),
+          join(__dirname, '../../test-fixtures/turin.scale'),
         ).toString('hex'),
       }),
       clientBinding: { nonce },
@@ -168,31 +171,76 @@ test('rejects conflicting or mismatched collateral without fetching', async () =
   expect(http).not.toHaveBeenCalled();
 });
 
-test('collateral preserves prototype deployment checks and policy getters', async () => {
+function mockModelReport() {
+  // Keep collateral selection and decoding real while supplying model-bound claims.
+  const { report } = dcap.Quote.parse(Buffer.from(quote, 'hex'));
+  const tdx = report.asTd10();
+  if (!tdx) throw new Error('Expected a TDX fixture');
+  Object.assign(tdx, createModelQuote());
   jest
-    .spyOn(intel, 'localQuoteVerifier')
-    .mockReturnValue(async () => createModelQuote());
-  class Verifiers {
-    deployment() {
-      throw new Error('deployment rejected');
-    }
-  }
-  class Params {
-    attestation = createModelAttestation();
-    clientBinding = { nonce };
-    collateral = { cpu };
-    get policy() {
-      return { gpuEvidence: 'required' as const };
-    }
-  }
-  const params = new Params();
-  await expect(verifyModelAttestation(params)).rejects.toMatchObject({
-    failure: { code: 'policy.gpu_evidence_required' },
-  });
+    .spyOn(dcap, 'verify')
+    .mockReturnValue(
+      new dcap.VerifiedReport('UpToDate', [], report, Buffer.alloc(0)),
+    );
+  return createModelAttestation({ intelQuote: quote });
+}
+
+test('rejects AMD collateral for Intel-only Gateway and Manager quotes offline', async () => {
+  const http = jest
+    .spyOn(globalThis, 'fetch')
+    .mockRejectedValue(new Error('offline'));
+  const amd: CpuCollateral = {
+    kind: 'amd',
+    collateral: {
+      crl: readFileSync(join(__dirname, '../../test-fixtures/turin.crl')),
+    },
+  };
+  const invalid = {
+    failure: {
+      code: 'input.invalid',
+      details: { reason: 'invalid_collateral' },
+    },
+  };
+  const clientBinding = { nonce };
+  const model = mockModelReport();
   await expect(
-    verifyModelAttestation({ ...params, verifiers: new Verifiers() }),
+    verifyGatewayAttestation({
+      attestation: {
+        ...model,
+        reportedQuoteData: createModelQuote().reportData.toString('hex'),
+      },
+      clientBinding,
+      collateral: { cpu: amd },
+    }),
+  ).rejects.toMatchObject(invalid);
+
+  const attestation = { ...model, composeManagerAttestation: manager };
+  const verified = await verifyModelAttestation({
+    attestation,
+    clientBinding,
+    collateral: { cpu },
+  });
+  expect(verified.deployment.composeManager).toBeUndefined();
+  await expect(
+    verifyModelAttestation({
+      attestation,
+      clientBinding,
+      collateral: { cpu, composeManager: amd },
+    }),
+  ).rejects.toMatchObject(invalid);
+  expect(http).not.toHaveBeenCalled();
+});
+
+test('offline verification still enforces the GPU policy', async () => {
+  await expect(
+    verifyModelAttestation({
+      attestation: mockModelReport(),
+      clientBinding: { nonce },
+      collateral: { cpu },
+      policy: { gpuEvidence: 'required' },
+    }),
   ).rejects.toMatchObject({
-    failure: { code: 'provenance.verification_failed' },
+    failure: { code: 'policy.gpu_evidence_required' },
   });
 });
 

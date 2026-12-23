@@ -118,3 +118,8 @@ target
 
 # Local code-review artifacts
 .review/
+
+# Python environments and local checks
+.venv/
+.pytest_cache/
+.ruff_cache/

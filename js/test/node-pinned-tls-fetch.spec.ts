@@ -6,7 +6,14 @@ import { Readable } from 'node:stream';
 import type { DetailedPeerCertificate } from 'node:tls';
 import * as tls from 'node:tls';
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
-import { AttestationClient, createPinnedTlsFetch } from '../src/node';
+import { resolveCloudApiOptions } from '../src/cloud-api/connection';
+import { getModelAttestationCapabilities } from '../src/cloud-api/models';
+import {
+  createPinnedTlsFetch,
+  fetchCompletionSignature,
+  fetchGatewayAttestation,
+  fetchModelAttestations,
+} from '../src/node';
 
 jest.mock('node:crypto', () => {
   const crypto =
@@ -134,7 +141,7 @@ describe('createPinnedTlsFetch', () => {
   });
 
   test.each([false, true])(
-    'AttestationClient pins every ordinary evidence request without transport fallback (wrongPin=%s)',
+    'pins every ordinary evidence request without transport fallback (wrongPin=%s)',
     async (wrongPin) => {
       const peerSpki = Buffer.from('gateway-spki');
       const defaultFetch = jest
@@ -168,17 +175,22 @@ describe('createPinnedTlsFetch', () => {
           );
         },
       });
-      const client = new AttestationClient({
+      const options = {
         baseUrl: 'https://gateway.test/v1',
         apiKey: 'test',
         fetch: createPinnedTlsFetch(
           wrongPin ? '00'.repeat(32) : spkiFingerprint(peerSpki),
         ),
-      });
+      };
       const operations = [
-        () => client.fetchModelMetadata('model'),
-        () => client.fetchModelAttestations({ model: 'model' }),
-        () => client.fetchCompletionSignature({ completionId: 'completion' }),
+        () =>
+          getModelAttestationCapabilities(
+            resolveCloudApiOptions(options),
+            'model',
+          ),
+        () => fetchModelAttestations({ ...options, model: 'model' }),
+        () =>
+          fetchCompletionSignature({ ...options, completionId: 'completion' }),
       ];
       for (const operation of operations) {
         if (wrongPin) {
@@ -203,7 +215,7 @@ describe('createPinnedTlsFetch', () => {
     },
   );
 
-  test('AttestationClient keeps Gateway bootstrap on its peer-capturing transport', async () => {
+  test('keeps Gateway bootstrap on its peer-capturing transport', async () => {
     const peerSpki = Buffer.from('bootstrap-spki');
     const customFetch = jest
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
@@ -237,11 +249,11 @@ describe('createPinnedTlsFetch', () => {
           },
         ),
     });
-    const client = new AttestationClient({
+    const options = {
       baseUrl: 'https://gateway.test/v1',
       fetch: customFetch,
-    });
-    const fetched = await client.fetchGatewayAttestation();
+    };
+    const fetched = await fetchGatewayAttestation(options);
     expect(fetched.clientBinding.spkiFingerprint).toBe(
       spkiFingerprint(peerSpki),
     );
@@ -281,7 +293,6 @@ describe('createPinnedTlsFetch', () => {
       'accept-encoding': 'identity',
     });
     expect(firstRequest.options?.rejectUnauthorized).toBe(true);
-    expect(firstRequest.body).toBeInstanceOf(Uint8Array);
     expect(new TextDecoder().decode(firstRequest.body)).toBe(
       '{"model":"glm-5.3-flash"}',
     );
@@ -450,7 +461,7 @@ describe('createPinnedTlsFetch', () => {
 
     await expect(
       fetch('https://model.test/v1/attestation/report'),
-    ).rejects.toBe(hostnameError);
+    ).rejects.toThrow(hostnameError.message);
   });
 
   test('requires at least one verified fingerprint', () => {

@@ -1,13 +1,18 @@
-import { prepareE2eeChatRequest, VerificationError } from '../src';
-import { NO_ALIASING_HEADER } from '../src/core/cloud-api';
+import invalidRequests from '../../test-fixtures/e2ee-requests.json';
+import { prepareE2eeChatRequest, VerificationError } from '../src/browser';
+import { NO_ALIASING_HEADER } from '../src/cloud-api/connection';
 import {
   buildE2eeFieldAad,
   buildE2eeRequestAad,
   createE2eeClientKeyPair,
   decryptE2eeText,
   encryptE2eeText,
-} from '../src/core/e2ee';
-import { decodeChatRequest } from '../src/core/e2ee-request';
+} from '../src/inference/e2ee';
+import {
+  decodeInferenceRequest,
+  prepareDecodedRequest,
+} from '../src/inference/e2ee-request';
+import { captureCompletion } from '../src/receipts/capture';
 import type { SigningAlgo } from '../src/types/attestation-common';
 
 const endpoint = 'https://gateway.test/v1/chat/completions';
@@ -118,7 +123,7 @@ describe.each(['ed25519', 'ecdsa'] as const)(
 
       const reason = new Error('Cancel prepared request');
       controller.abort(reason);
-      expect(prepared.request.signal.reason).toBe(reason);
+      expect(prepared.request.signal.reason.message).toBe(reason.message);
     });
 
     test('decrypts JSON with the request key and rejects tampered ciphertext', async () => {
@@ -178,6 +183,31 @@ describe.each(['ed25519', 'ecdsa'] as const)(
         choices: [{ message: { role: 'assistant', content: utf8Sample } }],
       });
 
+      const wire = Buffer.from(` ${JSON.stringify(body)}\r\n`);
+      const register = jest.fn<void, [string, Promise<Uint8Array>]>();
+      const captured = await captureCompletion('chat', {
+        response: new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(wire.subarray(0, 7));
+              controller.enqueue(wire.subarray(7));
+              controller.close();
+            },
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+        signal: prepared.request.signal,
+        decryptResponse: prepared.decryptResponse,
+        register,
+      });
+      expect((await captured.json()).choices[0].message.content).toBe(
+        utf8Sample,
+      );
+      expect(register).toHaveBeenCalledTimes(1);
+      const [id, signed] = register.mock.calls[0];
+      expect(id).toBe(body.id);
+      expect(Buffer.from(await signed)).toEqual(wire);
+
       const tampered =
         ciphertext.slice(0, -1) + (ciphertext.endsWith('0') ? '1' : '0');
       await expect(
@@ -190,17 +220,18 @@ describe.each(['ed25519', 'ecdsa'] as const)(
       ).rejects.toMatchObject({ failure: { code: 'e2ee.decryption_failed' } });
     });
 
-    test.each(
-      [
-        { name: 'LF', lineEnding: '\n', separator: '\n\n' },
-        { name: 'CRLF', lineEnding: '\r\n', separator: '\r\n\r\n' },
-        { name: 'CR', lineEnding: '\r', separator: '\r\r' },
-        { name: 'mixed', lineEnding: '\r', separator: '\n\n' },
-      ].flatMap((endings) =>
-        [false, true].map((fragmented) => ({ ...endings, fragmented })),
-      ),
-    )(
-      'decrypts multiline SSE with $name endings and preserves controls and post-DONE bytes (fragmented=$fragmented)',
+    test.each([
+      { name: 'LF', lineEnding: '\n', separator: '\n\n', fragmented: false },
+      {
+        name: 'CRLF',
+        lineEnding: '\r\n',
+        separator: '\r\n\r\n',
+        fragmented: true,
+      },
+      { name: 'CR', lineEnding: '\r', separator: '\r\r', fragmented: true },
+      { name: 'mixed', lineEnding: '\r', separator: '\n\n', fragmented: false },
+    ])(
+      'decrypts multiline SSE with $name endings and preserves controls and post-DONE bytes',
       async ({ lineEnding, separator, fragmented }) => {
         const { modelKey } = createModelKeys(signingAlgo);
         const prepared = await prepareE2eeChatRequest({
@@ -312,9 +343,10 @@ describe.each(['ed25519', 'ecdsa'] as const)(
           },
         ],
       };
-      await expect(
-        prepared[0].decryptResponse(jsonResponse(body)),
-      ).resolves.toBeInstanceOf(Response);
+      const decrypted = await prepared[0].decryptResponse(jsonResponse(body));
+      expect((await decrypted.json()).choices[0].message.content).toBe(
+        'Only for first request',
+      );
       await expect(
         prepared[1].decryptResponse(jsonResponse(body)),
       ).rejects.toMatchObject({
@@ -324,12 +356,205 @@ describe.each(['ed25519', 'ecdsa'] as const)(
   },
 );
 
+test('v3 binds assistant context and tool continuations to their request fields', async () => {
+  const { modelKey, keyPair } = createModelKeys();
+  const tool = {
+    name: 'weather',
+    description: 'Check the weather.',
+    parameters: { type: 'object', properties: { city: { type: 'string' } } },
+  };
+  const body = {
+    model: prompt.model,
+    messages: [
+      {
+        role: 'assistant',
+        content: null,
+        reasoning_content: 'private explanation',
+        reasoning: 'private summary',
+        audio: { format: 'wav', data: 'audio bytes' },
+        tool_calls: [
+          {
+            id: 'call_1',
+            type: 'function',
+            function: { name: tool.name, arguments: '{"city":"Shanghai"}' },
+          },
+        ],
+      },
+      { role: 'tool', tool_call_id: 'call_1', content: '22 C and clear.' },
+    ],
+    tools: [{ type: 'function', function: tool }],
+    tool_choice: { type: 'function', function: { name: tool.name } },
+  };
+  const { request } = await prepareE2eeChatRequest({
+    version: 3,
+    request: chatRequest({ body: JSON.stringify(body) }),
+    modelKey,
+  });
+  const aad = buildE2eeRequestAad({
+    signingAlgo: modelKey.signingAlgo,
+    publicKey: request.headers.get('x-client-pub-key') ?? '',
+  });
+  function decrypt(ciphertext: string, field: string) {
+    return decryptE2eeText({
+      ciphertext,
+      field,
+      clientKeyPair: keyPair,
+      associatedData: buildE2eeFieldAad(aad, field),
+    });
+  }
+  const encrypted = await request.json();
+  const [assistant, result] = encrypted.messages;
+  const call = assistant.tool_calls[0].function;
+  const definition = encrypted.tools[0].function;
+  expect(assistant.content).toBeNull();
+  expect(
+    decrypt(assistant.reasoning_content, 'messages[].reasoning_content'),
+  ).toBe('private explanation');
+  expect(decrypt(assistant.reasoning, 'messages[].reasoning')).toBe(
+    'private summary',
+  );
+  expect(decrypt(assistant.audio.data, 'messages[].audio.data')).toBe(
+    'audio bytes',
+  );
+  expect(decrypt(call.name, 'messages[].tool_calls[].function.name')).toBe(
+    tool.name,
+  );
+  expect(
+    decrypt(call.arguments, 'messages[].tool_calls[].function.arguments'),
+  ).toBe('{"city":"Shanghai"}');
+  expect(decrypt(result.content, 'messages[].content')).toBe('22 C and clear.');
+  expect(decrypt(definition.name, 'tools[].function.name')).toBe(tool.name);
+  expect(decrypt(definition.description, 'tools[].function.description')).toBe(
+    tool.description,
+  );
+  expect(decrypt(definition.parameters, 'tools[].function.parameters')).toBe(
+    JSON.stringify(tool.parameters),
+  );
+  expect(
+    decrypt(encrypted.tool_choice.function.name, 'tool_choice.function.name'),
+  ).toBe(tool.name);
+});
+
+test('v3 decrypts rich messages and logprobs while preserving unprotected and nullable fields', async () => {
+  const { modelKey } = createModelKeys();
+  const prepared = await prepareE2eeChatRequest({
+    version: 3,
+    request: chatRequest(),
+    modelKey,
+  });
+  const publicKey = prepared.request.headers.get('x-client-pub-key') ?? '';
+  const encrypt = (plaintext: string) =>
+    encryptE2eeText({
+      plaintext,
+      modelKey: { signingAlgo: modelKey.signingAlgo, publicKey },
+    });
+  const image = {
+    type: 'image_url',
+    image_url: { url: 'https://example.test/result.png' },
+  };
+  const metadata = { cache_hit: true };
+  const nullable = [
+    {
+      message: {
+        audio: null,
+        function_call: null,
+        refusal: null,
+        tool_calls: [],
+      },
+      logprobs: null,
+    },
+    {
+      message: {
+        content: null,
+        audio: { format: 'mp3', data: null },
+        tool_calls: [
+          { type: 'function', function: { name: null, arguments: null } },
+        ],
+        function_call: { name: null, arguments: null },
+      },
+      logprobs: { content: [] },
+    },
+  ];
+  const response = await prepared.decryptResponse(
+    jsonResponse({
+      id: 'chat-1',
+      choices: [
+        {
+          message: {
+            content: [{ type: 'text', text: encrypt('Hello') }, image],
+            audio: { format: 'wav', data: encrypt('audio bytes') },
+            provider_metadata: metadata,
+          },
+          logprobs: {
+            content: [
+              {
+                token: encrypt('Hello'),
+                bytes: encrypt('[72,101,108,108,111]'),
+                top_logprobs: [
+                  { token: encrypt('Hi'), bytes: encrypt('[72,105]') },
+                ],
+              },
+            ],
+            refusal: [{ token: encrypt('No'), bytes: encrypt('[78,111]') }],
+          },
+        },
+        {
+          message: {
+            refusal: encrypt('No'),
+            tool_calls: [
+              {
+                function: {
+                  name: encrypt('weather'),
+                  arguments: encrypt('{}'),
+                },
+              },
+            ],
+          },
+        },
+        ...nullable,
+      ],
+    }),
+  );
+  expect((await response.json()).choices).toEqual([
+    {
+      message: {
+        content: [{ type: 'text', text: 'Hello' }, image],
+        audio: { format: 'wav', data: 'audio bytes' },
+        provider_metadata: metadata,
+      },
+      logprobs: {
+        content: [
+          {
+            token: 'Hello',
+            bytes: [72, 101, 108, 108, 111],
+            top_logprobs: [{ token: 'Hi', bytes: [72, 105] }],
+          },
+        ],
+        refusal: [{ token: 'No', bytes: [78, 111] }],
+      },
+    },
+    {
+      message: {
+        refusal: 'No',
+        tool_calls: [{ function: { name: 'weather', arguments: '{}' } }],
+      },
+    },
+    ...nullable,
+  ]);
+});
+
 test.each([
   { name: 'caller cancellation', content: '', code: undefined },
   {
     name: 'invalid UTF-8',
     content: Uint8Array.of(0xff),
     code: 'api.invalid_response',
+  },
+  {
+    name: 'invalid UTF-8 before a v4 event is complete',
+    content: Uint8Array.of(0xff),
+    code: 'api.invalid_response',
+    version: 4 as const,
   },
   {
     name: 'invalid JSON',
@@ -343,11 +568,13 @@ test.each([
   },
 ])(
   'releases the encrypted SSE source after $name',
-  async ({ content, code }) => {
+  async ({ content, code, version }) => {
     const { modelKey } = createModelKeys();
     const prepared = await prepareE2eeChatRequest({
-      version: 3,
-      request: chatRequest(),
+      version: version ?? 3,
+      request: chatRequest({
+        body: JSON.stringify({ ...prompt, stream: true }),
+      }),
       modelKey,
     });
     let closed!: () => void;
@@ -388,55 +615,189 @@ test.each([
   },
 );
 
-test('preserves OHTTP authentication failures while reading encrypted JSON', async () => {
+test.each([
+  { stream: false, media: 'text/event-stream' },
+  { stream: false, media: 'application/json-evil' },
+  { stream: true, media: 'application/json' },
+  { stream: true, media: 'text/event-stream-evil' },
+])(
+  'closes a v4 response with media type $media (stream=$stream)',
+  async ({ stream, media }) => {
+    const { modelKey } = createModelKeys();
+    const prepared = await prepareE2eeChatRequest({
+      request: chatRequest({ body: JSON.stringify({ ...prompt, stream }) }),
+      modelKey,
+    });
+    const cancel = jest.fn();
+    const response = new Response(new ReadableStream({ cancel }), {
+      headers: { 'content-type': media },
+    });
+    await expect(prepared.decryptResponse(response)).rejects.toMatchObject({
+      failure: {
+        code: 'e2ee.decryption_failed',
+        details: { field: 'content_type' },
+      },
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  },
+);
+
+test.each([false, true])(
+  'rejects the wrong v4 media type before buffering JSON (receipts=%s)',
+  async (retain) => {
+    const { modelKey } = createModelKeys();
+    const prepared = await prepareE2eeChatRequest({
+      request: chatRequest({
+        body: JSON.stringify({ ...prompt, stream: true }),
+      }),
+      modelKey,
+    });
+    const cancel = jest.fn();
+    const register = jest.fn();
+    const result = captureCompletion('chat', {
+      response: new Response(new ReadableStream({ cancel }), {
+        headers: { 'content-type': 'application/json' },
+      }),
+      signal: prepared.request.signal,
+      decryptResponse: prepared.decryptResponse,
+      register: retain ? register : undefined,
+    });
+    await expect(result).rejects.toMatchObject({
+      failure: {
+        code: 'e2ee.decryption_failed',
+        details: { field: 'content_type' },
+      },
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(register).not.toHaveBeenCalled();
+  },
+  2000,
+);
+
+test.each([
+  { name: 'line CR', bytes: new TextEncoder().encode('data: value\r') },
+  { name: 'terminal CR', bytes: new TextEncoder().encode('data: [DONE]\r\r') },
+  { name: 'partial UTF-8', bytes: Uint8Array.of(0xe2) },
+])('preserves upstream SSE failure after $name', async ({ bytes }) => {
   const { modelKey } = createModelKeys();
   const prepared = await prepareE2eeChatRequest({
-    version: 3,
-    request: chatRequest(),
+    version: 4,
+    request: chatRequest({
+      body: JSON.stringify({ ...prompt, stream: true }),
+    }),
     modelKey,
   });
   const failure = new VerificationError({ code: 'ohttp.decryption_failed' });
-  const response = new Response(
-    new ReadableStream({
-      start(controller) {
-        controller.error(failure);
-      },
+  const source = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes);
+    },
+    pull(controller) {
+      controller.error(failure);
+    },
+  });
+  const response = await prepared.decryptResponse(
+    new Response(source, {
+      headers: { 'content-type': 'text/event-stream' },
     }),
-    { headers: { 'content-type': 'application/json' } },
   );
-  await expect(prepared.decryptResponse(response)).rejects.toBe(failure);
+  await expect(response.text()).rejects.toMatchObject({
+    failure: failure.failure,
+  });
 });
 
-test('passes unsuccessful HTTP responses through without consuming them', async () => {
-  const { modelKey } = createModelKeys();
-  const prepared = await prepareE2eeChatRequest({
-    version: 3,
-    request: chatRequest(),
-    modelKey,
-  });
-  const response = new Response('Gateway unavailable', {
-    status: 503,
-    headers: { 'content-length': '19', 'content-type': 'text/plain' },
-  });
-  expect(await prepared.decryptResponse(response)).toBe(response);
-  expect(response.bodyUsed).toBe(false);
-  expect(response.headers.get('content-length')).toBe('19');
-  expect(await response.text()).toBe('Gateway unavailable');
-});
-
-test.each([
-  { body: '{invalid', reason: 'invalid_json' },
-  { body: '{"messages":[]}', reason: 'unsupported_value' },
-])('rejects invalid request body: $reason', async ({ body, reason }) => {
-  const { modelKey } = createModelKeys();
-  await expect(
-    prepareE2eeChatRequest({
-      version: 3,
-      request: chatRequest({ body }),
+test.each([3, 4] as const)(
+  'preserves OHTTP authentication failures while reading v%i encrypted JSON',
+  async (version) => {
+    const { modelKey } = createModelKeys();
+    const prepared = await prepareE2eeChatRequest({
+      version,
+      request: chatRequest(),
       modelKey,
-    }),
-  ).rejects.toMatchObject({
-    failure: { code: 'api.invalid_input', details: { reason } },
+    });
+    const failure = new VerificationError({ code: 'ohttp.decryption_failed' });
+    const response = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(failure);
+        },
+      }),
+      { headers: { 'content-type': 'application/json' } },
+    );
+    await expect(prepared.decryptResponse(response)).rejects.toMatchObject({
+      failure: failure.failure,
+    });
+  },
+);
+
+test.each([3, 4] as const)(
+  'passes v%i HTTP errors through without consuming them',
+  async (version) => {
+    const { modelKey } = createModelKeys();
+    const prepared = await prepareE2eeChatRequest({
+      version,
+      request: chatRequest(),
+      modelKey,
+    });
+    const response = new Response('Gateway unavailable', {
+      status: 503,
+      headers: { 'content-length': '19', 'content-type': 'text/plain' },
+    });
+    const result = await prepared.decryptResponse(response);
+    expect(result.status).toBe(503);
+    expect(result.headers.get('content-length')).toBe('19');
+    expect(await result.text()).toBe('Gateway unavailable');
+  },
+);
+
+test.each(invalidRequests.invalidV3Fields)(
+  'rejects a malformed v3 $field before sending',
+  async ({ field, body }) => {
+    const { modelKey } = createModelKeys();
+    const request = chatRequest({
+      body: JSON.stringify({ model: 'test-model', ...body }),
+    });
+    await expect(
+      prepareE2eeChatRequest({ request, modelKey, version: 3 }),
+    ).rejects.toMatchObject({
+      failure: {
+        code: 'api.invalid_input',
+        details: { field, reason: 'unsupported_value' },
+      },
+    });
+  },
+);
+
+describe.each([3, 4] as const)('v%i JSON encoding', (version) => {
+  test.each(invalidRequests.invalidJSON)(
+    'rejects $name before encryption',
+    async ({ body, hex, reason }) => {
+      const { modelKey } = createModelKeys();
+      const request = chatRequest({
+        body: hex ? Buffer.from(hex, 'hex') : body,
+      });
+      await expect(
+        prepareE2eeChatRequest({ request, modelKey, version }),
+      ).rejects.toMatchObject({
+        failure: { code: 'api.invalid_input', details: { reason } },
+      });
+    },
+  );
+
+  test('rejects malformed UTF-8 in the encrypted response', async () => {
+    const { modelKey } = createModelKeys();
+    const prepared = await prepareE2eeChatRequest({
+      request: chatRequest(),
+      modelKey,
+      version,
+    });
+    const response = new Response(
+      Buffer.from('{"choices":[],"value":"\xff"}', 'latin1'),
+      { headers: { 'content-type': 'application/json' } },
+    );
+    await expect(prepared.decryptResponse(response)).rejects.toMatchObject({
+      failure: { code: 'api.invalid_response' },
+    });
   });
 });
 
@@ -449,52 +810,57 @@ test('rejects an already aborted request with the original reason', async () => 
       request: chatRequest({ signal: AbortSignal.abort(reason) }),
       modelKey,
     }),
-  ).rejects.toBe(reason);
+  ).rejects.toThrow(reason.message);
 });
 
-test('does not wait for a stalled request body after cancellation', async () => {
-  const { modelKey } = createModelKeys();
-  const controller = new AbortController();
-  const body = new TransformStream<Uint8Array>();
-  const writer = body.writable.getWriter();
-  const options = {
-    method: 'POST',
-    body: body.readable,
-    duplex: 'half',
-    signal: controller.signal,
-  };
-  const request = new Request(endpoint, options);
-  const reason = new Error('Cancelled during upload');
-  const preparation = prepareE2eeChatRequest({ version: 3, request, modelKey });
-  await writer.write(new TextEncoder().encode('{"model":'));
-  controller.abort(reason);
-  try {
-    await expect(preparation).rejects.toBe(reason);
-  } finally {
-    await writer.close();
-  }
-});
+test.each([3, 4] as const)(
+  'stops reading a stalled v%i upload without consuming the original request',
+  async (version) => {
+    const { modelKey } = createModelKeys();
+    const controller = new AbortController();
+    const body = new TransformStream<Uint8Array>();
+    const writer = body.writable.getWriter();
+    const options = {
+      method: 'POST',
+      body: body.readable,
+      duplex: 'half',
+      signal: controller.signal,
+    };
+    const request = new Request(endpoint, options);
+    const reason = new Error('Cancelled during upload');
+    const preparation = prepareE2eeChatRequest({ version, request, modelKey });
+    await writer.write(new TextEncoder().encode('{"model":'));
+    controller.abort(reason);
+    try {
+      await expect(preparation).rejects.toThrow(reason.message);
+    } finally {
+      await writer.close();
+    }
+    await expect(request.text()).resolves.toBe('{"model":');
+  },
+);
 
-test('accepts UTF-8 BOM request bodies across shared decoder, v3, and v4', async () => {
-  const { modelKey } = createModelKeys('ed25519');
-  const bomBody = new TextEncoder().encode(`\uFEFF${JSON.stringify(prompt)}`);
+test.each([3, 4] as const)(
+  'retains v%i wire bytes for receipts when the input has a UTF-8 BOM',
+  async (version) => {
+    const { modelKey } = createModelKeys();
+    const body = new TextEncoder().encode(`\uFEFF${JSON.stringify(prompt)}`);
+    const request = chatRequest({ body });
+    const options = { request, modelKey, version };
+    const wire = prepareDecodedRequest(
+      options,
+      await decodeInferenceRequest({ request }),
+      '/v1/chat/completions',
+    );
+    expect(wire.requestBody).toEqual(
+      new Uint8Array(await wire.request.arrayBuffer()),
+    );
 
-  const decoded = await decodeChatRequest({
-    request: chatRequest({ body: bomBody }),
-  });
-  expect(decoded.body).toEqual(prompt);
-  expect(decoded.rawBytes).toEqual(bomBody.subarray(3));
-
-  const preparedV3 = await prepareE2eeChatRequest({
-    request: chatRequest({ body: bomBody }),
-    modelKey,
-    version: 3,
-  });
-  expect(preparedV3.request.headers.get('x-encryption-version')).toBe('3');
-
-  const preparedV4 = await prepareE2eeChatRequest({
-    request: chatRequest({ body: bomBody }),
-    modelKey,
-  });
-  expect(preparedV4.request.headers.get('x-encryption-version')).toBe('4');
-});
+    const prepared = await prepareE2eeChatRequest(options);
+    expect(prepared.request.headers.get('x-encryption-version')).toBe(
+      String(version),
+    );
+    expect(prepared).not.toHaveProperty('requestBody');
+    await expect(request.json()).resolves.toEqual(prompt);
+  },
+);

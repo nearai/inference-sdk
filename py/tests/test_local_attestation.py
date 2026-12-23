@@ -1,7 +1,6 @@
 import json
 import socket
 from dataclasses import replace
-from pathlib import Path
 from urllib.parse import quote
 
 import pytest
@@ -11,6 +10,7 @@ from nearai_inference_sdk import (
     ComposeManagerAttestation,
     CpuCollateral,
     CpuVerifiers,
+    GatewayAttestationVerifiers,
     GatewayClientBinding,
     GatewayCollateral,
     GpuCollateral,
@@ -28,7 +28,7 @@ from nearai_inference_sdk import (
     verify_gateway_attestation,
     verify_model_attestation,
 )
-from nearai_inference_sdk.utils import intel
+from nearai_inference_sdk.hardware import intel
 
 from .support.attestation import (
     MODEL_CLIENT_BINDING,
@@ -39,9 +39,10 @@ from .support.attestation import (
     create_model_attestation,
     create_model_quote,
 )
+from .support.paths import SHARED_FIXTURES
 from .test_model_attestation import NRAS_TEST_JWK, nras_jwt
 
-FIXTURES = Path(__file__).resolve().parents[2] / 'go/internal/dcap/testdata'
+FIXTURES = SHARED_FIXTURES / 'dcap'
 
 
 def cpu_collateral(space: str = '%20') -> CpuCollateral:
@@ -94,9 +95,7 @@ def test_model_intel_quote_for_collateral():
     assert parse_model_collateral_params(report).cpu == intel
     snp = replace(
         report,
-        dstack_attestation=(
-            FIXTURES.parents[3] / 'test-fixtures/turin-with-chain.scale'
-        )
+        dstack_attestation=(SHARED_FIXTURES / 'turin-with-chain.scale')
         .read_bytes()
         .hex(),
         compose_manager_attestation=ComposeManagerAttestation(
@@ -109,11 +108,7 @@ def test_model_intel_quote_for_collateral():
     )
     with_manager = parse_model_collateral_params(snp)
     assert snp.compose_manager_attestation is not None
-    ppid = (
-        (FIXTURES.parents[3] / 'test-fixtures/tdx-quote-encrypted-ppid')
-        .read_bytes()
-        .hex()
-    )
+    ppid = (SHARED_FIXTURES / 'tdx-quote-encrypted-ppid').read_bytes().hex()
     snp = replace(
         snp,
         compose_manager_attestation=replace(
@@ -125,14 +120,10 @@ def test_model_intel_quote_for_collateral():
         parse_model_collateral_params(snp)
     assert with_manager.cpu == AmdSnpCollateralParams('/vcek/v1/Turin/crl', None, None)
     assert with_manager.compose_manager == intel
-    envelope = (
-        (FIXTURES.parents[3] / 'test-fixtures/tdx-quote.scale').read_bytes().hex()
-    )
+    envelope = (SHARED_FIXTURES / 'tdx-quote.scale').read_bytes().hex()
     embedded = replace(report, intel_quote='', dstack_attestation=envelope)
     assert model_intel_quote(embedded) == quote
-    assert parse_intel_collateral_params(
-        model_intel_quote(embedded)
-    ) == parse_intel_collateral_params(quote)
+    assert parse_model_collateral_params(embedded).cpu == intel
 
 
 @pytest.mark.parametrize('space', ['%20', '+'])
@@ -148,11 +139,9 @@ def test_local_quote_verifies_signature_and_expiry(monkeypatch, space):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('gateway', [False, True])
-async def test_falsy_verifiers_with_collateral(monkeypatch, gateway):
-    class FalsyVerifiers(ModelAttestationVerifiers):
-        def __bool__(self):
-            return False
-
+async def test_local_collateral_allows_deployment_checks_but_not_hardware_overrides(
+    monkeypatch, gateway
+):
     def reject(_deployment):
         raise ValueError('deployment rejected')
 
@@ -164,29 +153,33 @@ async def test_falsy_verifiers_with_collateral(monkeypatch, gateway):
         binding = GatewayClientBinding(nonce=NONCE, spki_fingerprint=TLS_FINGERPRINT)
         collateral = GatewayCollateral(cpu=cpu)
         result = create_gateway_tls_quote()
+        verifiers = GatewayAttestationVerifiers
     else:
         verify = verify_model_attestation
         report = create_model_attestation(intel_quote=quote)
         binding = MODEL_CLIENT_BINDING
         collateral = ModelCollateral(cpu=cpu)
         result = create_model_quote()
+        verifiers = ModelAttestationVerifiers
     monkeypatch.setattr(intel, '_verify_with_collateral', lambda *_: result)
-    with pytest.raises(VerificationError, match='provenance.verification_failed'):
+    with pytest.raises(VerificationError, match='policy.deployment_rejected'):
         await verify(
             report,
             binding,
             collateral=collateral,
-            verifiers=FalsyVerifiers(
-                cpu=CpuVerifiers(), gpu=GpuVerifiers(), deployment=reject
-            ),
+            verifiers=verifiers(deployment=reject),
         )
-    for verifiers in (
-        FalsyVerifiers(cpu=CpuVerifiers(intel=intel.local_quote_verifier(cpu))),
-        FalsyVerifiers(cpu=CpuVerifiers(amd=lambda _: pytest.fail('unexpected SNP'))),
-        FalsyVerifiers(gpu=GpuVerifiers(nvidia=lambda _: None)),
-    ):
+    overrides = [
+        verifiers(cpu=CpuVerifiers(intel=intel.local_quote_verifier(cpu))),
+        verifiers(cpu=CpuVerifiers(amd=lambda _: pytest.fail('unexpected SNP'))),
+    ]
+    if not gateway:
+        overrides.append(
+            ModelAttestationVerifiers(gpu=GpuVerifiers(nvidia=lambda _: None))
+        )
+    for override in overrides:
         with pytest.raises(VerificationError, match='input.invalid'):
-            await verify(report, binding, collateral=collateral, verifiers=verifiers)
+            await verify(report, binding, collateral=collateral, verifiers=override)
 
 
 @pytest.mark.asyncio
@@ -195,9 +188,9 @@ async def test_intel_collateral_rejects_snp_without_fetching(monkeypatch):
         pytest.fail('unexpected AMD KDS request')
 
     monkeypatch.setattr(
-        'nearai_inference_sdk.core.amd.fetch_snp_collateral', unexpected
+        'nearai_inference_sdk.hardware.amd.fetch_snp_collateral', unexpected
     )
-    report = Path(__file__).resolve().parents[2] / 'rs/src/dstack/fixtures/turin.scale'
+    report = SHARED_FIXTURES / 'turin.scale'
     with pytest.raises(VerificationError) as exc:
         await verify_model_attestation(
             create_model_attestation(dstack_attestation=report.read_bytes().hex()),
@@ -274,7 +267,7 @@ async def test_local_model_binds_signed_gpu_verdict_and_skips_unsupplied_manager
         collateral=paired,
         policy=ModelAttestationPolicy(gpu_evidence='required'),
     )
-    assert verified.report is attestation
+    assert verified.report == attestation
     assert verified.deployment.compose_manager is None
     assert verified.gpu_evidence == 'verified'
     other = replace(
@@ -306,9 +299,7 @@ async def test_local_model_binds_signed_gpu_verdict_and_skips_unsupplied_manager
 
 
 async def test_gateway_checks_pck_tcb_before_quote_verification():
-    quote = (
-        FIXTURES.parents[3] / 'test-fixtures/tdx-quote-encrypted-ppid'
-    ).read_bytes()
+    quote = (SHARED_FIXTURES / 'tdx-quote-encrypted-ppid').read_bytes()
     report = replace(create_gateway_attestation(), intel_quote=quote.hex())
     cpu = cpu_collateral()
     matched = '000102030405060708090a0b0c0d0e0f1234'

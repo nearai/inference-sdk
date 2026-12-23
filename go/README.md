@@ -1,11 +1,12 @@
 # NEAR AI Inference SDK for Go
 
-`github.com/nearai/inference-sdk/go` provides Chat Completions, Responses, Messages, and System One
-with deployment attestation, response signature verification, and optional encryption.
+Send Chat Completions, Embeddings, Responses, Messages and System One requests
+through the NEAR AI Cloud Gateway. The SDK checks the deployment before inference
+and lets you verify each response by ID.
 
 ## Install
 
-Go 1.27.0+. The SDK includes the DCAP verifier and supports `CGO_ENABLED=0`.
+Go 1.27.3+. The SDK includes the DCAP verifier and supports `CGO_ENABLED=0`.
 
 ```sh
 go get github.com/nearai/inference-sdk/go
@@ -13,11 +14,8 @@ go get github.com/nearai/inference-sdk/go
 
 ## Send and verify a Chat completion
 
-Set `NEARAI_API_KEY`, then send a request with E2EE enabled:
-
-```sh
-export NEARAI_API_KEY='your-api-key'
-```
+Set `NEARAI_API_KEY` in your environment. This request uses end-to-end
+encryption (E2EE) and verifies the response before printing the answer.
 
 ```go
 package main
@@ -27,7 +25,6 @@ import (
     "fmt"
     "log"
     "os"
-    "time"
 
     nearai "github.com/nearai/inference-sdk/go"
     openai "github.com/openai/openai-go/v3"
@@ -40,15 +37,9 @@ func main() {
 }
 
 func run() error {
-    apiKey := os.Getenv("NEARAI_API_KEY")
-    if apiKey == "" {
-        return fmt.Errorf("set NEARAI_API_KEY")
-    }
-    ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-    defer cancel()
-
+    ctx := context.Background()
     client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
-        ClientOptions: nearai.ClientOptions{APIKey: apiKey},
+        ClientOptions: nearai.ClientOptions{APIKey: os.Getenv("NEARAI_API_KEY")},
         E2EE: true,
     })
     if err != nil {
@@ -63,44 +54,46 @@ func run() error {
     if err != nil {
         return err
     }
-    if completion.ID == "" {
-        return fmt.Errorf("completion has no ID")
-    }
 
     verified, err := client.VerifyResponse(ctx, completion.ID)
     if err != nil {
         return err
     }
     fmt.Println(verified.SignatureKind)
-    fmt.Println(completion.RawJSON())
+    for _, choice := range completion.Choices {
+        fmt.Println(choice.Message.Content)
+    }
     return nil
 }
 ```
 
-The client uses the NEAR AI Cloud Gateway by default. It verifies the Gateway and
-every returned model report before inference. Call `VerifyResponse(ctx, id)` to verify
-the response signature. For streams, you can verify as soon as the terminal event arrives.
+Reuse the client to cache verified deployments. For streaming, use
+`client.Chat.Completions.NewStreaming`. Read the full stream and check
+`stream.Err()` before calling `VerifyResponse`.
 
-Use `Chat.Completions.NewStreaming` for streaming. Close the client and response bodies when finished.
+For a [standalone request](./docs/api-reference.md#standalone-inference),
+pass a fresh `nearai.NewResponseReceipt()` in `InferenceOptions.Receipt` to
+`nearai.NewChatCompletion` and call `nearai.VerifyResponse(ctx, receipt)` afterward.
 
 ## Configuration
 
-| Feature | Default |
+| Feature | Default and options |
 | --- | --- |
-| Gateway and supported model attestation | Enabled |
-| Signing algorithm | Ed25519; ECDSA also supported |
-| E2EE for supported Chat models | Disabled; enable with `E2EE: true` |
-| OHTTP for Chat, Responses, and Messages | Disabled; enable with `OHTTP: true`; requires Ed25519 |
+| Gateway and supported model attestation | Enabled, including Gateway TLS binding. |
+| [Golden Measurements](../GOLDEN_MEASUREMENTS.md) | Off. Set `InferenceOptions.GoldenMeasurements` to a verifier from `nearai.CreateDefaultGoldenMeasurementsVerifier()`. |
+| Signing algorithm | Ed25519. Use `SigningAlgo: nearai.ECDSA` for ECDSA. |
+| E2EE | Off. Set `E2EE: true` for supported Chat and Embeddings models. |
+| Oblivious HTTP (OHTTP) | Off. Set `OHTTP: true` for Chat, Embeddings, Responses or Messages with Ed25519. |
 
-Call `client.Verify(ctx, model)` to verify a deployment before sending a prompt.
-Use deployment and image provenance policies to restrict accepted deployments.
-For models without model attestation, use Gateway-only verification with E2EE
-disabled and no model attestation policy or deployment checks configured.
+To inspect a deployment without sending a prompt, call
+`client.VerifyDeployment(ctx, model)`. For models without NEAR model attestation,
+the SDK verifies only the Gateway by default. E2EE, Golden Measurements
+and model policies require verified model evidence.
 
 ## Documentation
 
-- [Verification guide](./docs/verification-guide.md): streaming, official SDK integration,
-  encryption, deployment policies, and standalone verification.
-- [API reference](./docs/api-reference.md): options, methods, and result fields.
-- [Runnable examples](../examples/README.md#go-setup): Gateway and experimental Direct workflows.
-- [Live E2E tests](../e2e/README.md).
+- [Verification guide](./docs/verification-guide.md)
+- [API reference](./docs/api-reference.md)
+- [Runnable examples](../examples/README.md#go-setup)
+- [Offline verification](../examples/README.md#offline-verification)
+- [Live E2E tests](../e2e/README.md)

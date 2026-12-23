@@ -71,7 +71,8 @@ export async function readChatOutput(
 ): Promise<{ id: string; text?: string }> {
   if (!stream) {
     const value = await response.json();
-    if (!value.id) throw new Error('Missing completion ID');
+    if (typeof value.id !== 'string' || !value.id)
+      throw new Error('Missing completion ID');
     return { id: value.id, text: value.choices?.[0]?.message?.content ?? '' };
   }
   if (!response.body) throw new Error('Streaming Chat response has no body');

@@ -9,18 +9,19 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::{env, error::Error, io};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct ReceiptMode {
     id: String,
     signing_algo: nearai_inference_sdk::SigningAlgo,
     ohttp: bool,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct ChatMode {
     #[serde(flatten)]
     receipt: ReceiptMode,
     e2ee: bool,
     version: Option<u8>,
+    model_key_mode: Option<String>,
     verify_first: bool,
 }
 
@@ -46,6 +47,10 @@ struct LiveModel {
     id: String,
     provider: String,
     endpoint: String,
+    #[serde(default)]
+    amd: bool,
+    #[serde(default)]
+    ephemeral: bool,
 }
 
 fn same_signer(left: &SigningIdentity, right: &SigningIdentity) -> bool {
@@ -192,9 +197,9 @@ fn main() -> io::Result<()> {
             let mut models = Vec::new();
             for model in manifest {
                 for endpoint in model["endpoints"].as_array().unwrap() {
-                    models.push(serde_json::json!({
-                        "id": model["id"], "provider": model["provider"], "endpoint": endpoint
-                    }));
+                    let mut entry = model.clone();
+                    entry["endpoint"] = endpoint.clone();
+                    models.push(entry);
                 }
             }
             serde_json::to_string(&models).unwrap()
@@ -227,8 +232,9 @@ fn main() -> io::Result<()> {
         let selected: Vec<_> = chat
             .iter()
             .filter(|m| !(mode.e2ee || mode.receipt.ohttp) || m.provider == "near")
+            .filter(|m| mode.model_key_mode.is_none() || m.ephemeral)
             .collect();
-        if selected.is_empty() {
+        if selected.is_empty() && mode.model_key_mode.is_none() {
             return Err(io::Error::other(format!(
                 "No models selected for {}",
                 mode.receipt.id
@@ -236,19 +242,11 @@ fn main() -> io::Result<()> {
         }
         for (index, model) in selected.into_iter().enumerate() {
             let model = model.clone();
+            let mode = mode.clone();
             trials.push(live_test(
                 format!("chat/{}/{}", mode.receipt.id, model.id),
                 move || async move {
-                    integrated::verify_chat(
-                        &model,
-                        mode.e2ee,
-                        mode.receipt.signing_algo,
-                        mode.receipt.ohttp,
-                        version,
-                        mode.verify_first,
-                        index == 0,
-                    )
-                    .await
+                    integrated::verify_chat(&model, &mode, version, index == 0).await
                 },
             ));
         }

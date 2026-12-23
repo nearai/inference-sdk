@@ -8,14 +8,10 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 )
-
-const httpTimeout = 180 * time.Second
 
 // pcsEndpoints constructs PCCS/PCS API URLs.
 type pcsEndpoints struct {
@@ -77,19 +73,6 @@ func IssuerChain(headers http.Header, names ...string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("missing header %q", names[0])
-}
-
-// httpGet performs a GET request and returns the response body.
-func httpGet(client *http.Client, reqURL string) ([]byte, error) {
-	resp, err := client.Get(reqURL)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, reqURL)
-	}
-	return readCollateralBody(resp.Body)
 }
 
 // extractCRLURL extracts the CRL Distribution Point URL from a DER certificate.
@@ -186,8 +169,7 @@ func DecodePCKCertificate(q *Quote, headers http.Header, body []byte) (string, e
 	return strings.TrimSpace(string(body)) + "\n" + chain, nil
 }
 
-// fetchPCKCertificate fetches a PCK certificate from PCCS using encrypted PPID params.
-func fetchPCKCertificate(client *http.Client, pccsURL string, q *Quote) (string, error) {
+func pckCertificateURL(pccsURL string, q *Quote) string {
 	qeid := strings.ToUpper(hex.EncodeToString(q.QEID))
 	encryptedPPID := strings.ToUpper(hex.EncodeToString(q.EncryptedPPID))
 	cpusvn := strings.ToUpper(hex.EncodeToString(q.CertCPUSVN))
@@ -197,112 +179,8 @@ func fetchPCKCertificate(client *http.Client, pccsURL string, q *Quote) (string,
 	base := strings.TrimRight(pccsURL, "/")
 	base = strings.TrimSuffix(base, "/sgx/certification/v4")
 	base = strings.TrimSuffix(base, "/tdx/certification/v4")
-	reqURL := fmt.Sprintf("%s/sgx/certification/v4/pckcert?qeid=%s&encrypted_ppid=%s&cpusvn=%s&pcesvn=%s&pceid=%s",
+	return fmt.Sprintf("%s/sgx/certification/v4/pckcert?qeid=%s&encrypted_ppid=%s&cpusvn=%s&pcesvn=%s&pceid=%s",
 		base, qeid, encryptedPPID, cpusvn, pcesvn, pceid)
-
-	resp, err := client.Get(reqURL)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("failed to fetch PCK certificate from %s: HTTP %d", reqURL, resp.StatusCode)
-	}
-
-	bodyBytes, err := readCollateralBody(resp.Body)
-	if err != nil {
-		return "", err
-	}
-	return DecodePCKCertificate(q, resp.Header, bodyBytes)
-}
-
-// getCollateralForFMSPC fetches collateral from PCCS for a given FMSPC.
-func getCollateralForFMSPC(client *http.Client, pccsURL, fmspc, ca string, forSGX bool) (*QuoteCollateralV3, error) {
-	endpoints := newPcsEndpoints(pccsURL, forSGX, fmspc, ca)
-
-	// Fetch PCK CRL
-	pckCRLResp, err := client.Get(endpoints.urlPCKCRL())
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch PCK CRL: %w", err)
-	}
-	defer pckCRLResp.Body.Close()
-	pckCRLIssuerChain, err := IssuerChain(pckCRLResp.Header, "SGX-PCK-CRL-Issuer-Chain")
-	if err != nil {
-		return nil, err
-	}
-	pckCRL, err := readCollateralBody(pckCRLResp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read PCK CRL body: %w", err)
-	}
-
-	// Fetch TCB Info
-	tcbResp, err := client.Get(endpoints.urlTCB())
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch TCB info: %w", err)
-	}
-	defer tcbResp.Body.Close()
-	tcbInfoIssuerChain, err := IssuerChain(tcbResp.Header, "SGX-TCB-Info-Issuer-Chain", "TCB-Info-Issuer-Chain")
-	if err != nil {
-		return nil, err
-	}
-	rawTCBInfo, err := readCollateralBody(tcbResp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read TCB info body: %w", err)
-	}
-
-	// Fetch QE Identity
-	qeResp, err := client.Get(endpoints.urlQEIdentity())
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch QE identity: %w", err)
-	}
-	defer qeResp.Body.Close()
-	qeIdentityIssuerChain, err := IssuerChain(qeResp.Header, "SGX-Enclave-Identity-Issuer-Chain")
-	if err != nil {
-		return nil, err
-	}
-	rawQEIdentity, err := readCollateralBody(qeResp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read QE identity body: %w", err)
-	}
-
-	// Fetch Root CA CRL
-	var rootCACRL []byte
-	if !endpoints.isPCS() {
-		body, err := httpGet(client, endpoints.urlRootCACRL())
-		if err == nil {
-			// PCCS returns hex-encoded CRL instead of binary DER
-			decoded, err := hex.DecodeString(string(body))
-			if err == nil {
-				rootCACRL = decoded
-			}
-		}
-	}
-	if rootCACRL == nil {
-		// Fallback: extract CRL URL from root certificate in the issuer chain
-		certs := parsePEMCerts([]byte(qeIdentityIssuerChain))
-		if len(certs) == 0 {
-			return nil, fmt.Errorf("no certificates in QE identity issuer chain")
-		}
-		rootCertDER := certs[len(certs)-1]
-		crlURL, err := extractCRLURL(rootCertDER)
-		if err != nil {
-			return nil, fmt.Errorf("failed to extract CRL URL from root cert: %w", err)
-		}
-		// This URL came from unverified collateral. Only Intel's public CRL
-		// service may be used as the fallback; never follow arbitrary URLs.
-		crlTarget, parseErr := url.Parse(crlURL)
-		if parseErr != nil || crlTarget.Hostname() != "certificates.trustedservices.intel.com" || (crlTarget.Scheme != "https" && crlTarget.Scheme != "http") || crlTarget.User != nil || (crlTarget.Port() != "" && crlTarget.Port() != "443" && crlTarget.Port() != "80") {
-			return nil, fmt.Errorf("untrusted root CA CRL URL")
-		}
-		crlTarget.Scheme = "https"
-		rootCACRL, err = httpGet(client, crlTarget.String())
-		if err != nil {
-			return nil, fmt.Errorf("failed to fetch root CA CRL from %s: %w", crlURL, err)
-		}
-	}
-
-	return DecodeCollateral(pckCRLIssuerChain, tcbInfoIssuerChain, qeIdentityIssuerChain, rootCACRL, pckCRL, rawTCBInfo, rawQEIdentity)
 }
 
 // DecodeCollateral preserves the original signed JSON in the TCB and QE documents.
@@ -338,13 +216,4 @@ func DecodeCollateral(pckCRLIssuerChain, tcbInfoIssuerChain, qeIdentityIssuerCha
 		QEIdentity:            string(qeIdentityResp.EnclaveIdentity),
 		QEIdentitySignature:   qeIdentitySig,
 	}, nil
-}
-
-// Keep remote collateral bounded before JSON, ASN.1 or certificate parsing.
-func readCollateralBody(r io.Reader) ([]byte, error) {
-	b, e := io.ReadAll(io.LimitReader(r, (16<<20)+1))
-	if len(b) > 16<<20 {
-		return nil, fmt.Errorf("collateral body exceeds 16 MiB")
-	}
-	return b, e
 }

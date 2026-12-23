@@ -6,8 +6,8 @@
   <a href="https://github.com/nearai/inference-sdk/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/nearai/inference-sdk/ci.yml?branch=main&amp;style=flat-square&amp;label=CI" alt="CI status"></a>
   <a href="https://www.npmjs.com/package/@nearai/inference-sdk"><img src="https://img.shields.io/npm/v/@nearai/inference-sdk?style=flat-square&amp;color=0091fd" alt="npm version"></a>
   <a href="https://pypi.org/project/nearai-inference-sdk/"><img src="https://img.shields.io/pypi/v/nearai-inference-sdk?style=flat-square&amp;color=0091fd" alt="PyPI version"></a>
-  <a href="https://crates.io/crates/nearai-inference-sdk"><img src="https://img.shields.io/crates/v/nearai-inference-sdk?style=flat-square&amp;color=0091fd" alt="crates.io version"></a>
   <a href="https://pkg.go.dev/github.com/nearai/inference-sdk/go"><img src="https://img.shields.io/badge/Go-reference-0091fd?style=flat-square" alt="Go reference"></a>
+  <a href="https://crates.io/crates/nearai-inference-sdk"><img src="https://img.shields.io/crates/v/nearai-inference-sdk?style=flat-square&amp;color=0091fd" alt="crates.io version"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-0091fd?style=flat-square" alt="MIT license"></a>
 </p>
 
@@ -17,78 +17,43 @@
   <a href="https://github.com/nearai/inference-sdk/releases">Releases</a>
 </p>
 
-## Why NEAR AI Inference SDK?
+## NEAR AI Inference SDK
 
-Use Chat Completions, Responses, Messages, or System One on NEAR AI Cloud.
-You can enable built-in **end-to-end encryption (E2EE)** for supported Chat models.
-
-The client verifies deployments before inference and reuses that verification
-across requests. After inference, you can check the response signature against
-the exact request and response bytes.
+Send Chat Completions, Embeddings, Responses, Messages and System One requests
+through the NEAR AI Cloud Gateway. Verify where your request runs and
+who signed the response.
 
 ## SDKs and installation
 
-| Language | Install | Get started |
+| SDK | Install | Documentation |
 | --- | --- | --- |
-| **TypeScript / JavaScript** | `npm install @nearai/inference-sdk` | [Node.js & browser guide](./js/README.md) |
-| **Python** | `pip install nearai-inference-sdk` | [Python guide](./py/README.md) |
-| **Rust** | `cargo add nearai-inference-sdk` | [Rust guide](./rs/README.md) |
-| **Go** | `go get github.com/nearai/inference-sdk/go` | [Go guide](./go/README.md) |
-
-See each language guide for runtime requirements and configuration.
+| [TypeScript / JavaScript](./js/README.md) | `npm install @nearai/inference-sdk` | [Verification](./js/docs/verification-guide.md) · [API](./js/docs/api-reference.md) |
+| [Python](./py/README.md) | `pip install nearai-inference-sdk` | [Verification](./py/docs/verification-guide.md) · [API](./py/docs/api-reference.md) |
+| [Go](./go/README.md) | `go get github.com/nearai/inference-sdk/go` | [Verification](./go/docs/verification-guide.md) · [API](./go/docs/api-reference.md) |
+| [Rust](./rs/README.md) | `cargo add nearai-inference-sdk` | [Verification](./rs/docs/verification-guide.md) · [API](./rs/docs/api-reference.md) |
 
 ## How verification works
 
-1. **Check the deployment.** The Gateway client verifies Gateway evidence and
-   model evidence when supported. Required verification failures stop the request.
-2. **Send the request.** Enable E2EE to encrypt Chat content for the model, or OHTTP to
-   encrypt supported requests to the Gateway.
-3. **Verify the response.** Use the SDK's response verification before using the
-   answer. For streaming, consume the entire stream first.
+1. **Check the deployment.** The SDK verifies the Gateway and, where supported,
+   the model. The Gateway uses Intel TDX. Models can use Intel TDX or AMD SEV-SNP.
+   Enable [Golden Measurements](./GOLDEN_MEASUREMENTS.md) to check both deployments
+   against a signed catalog.
+2. **Send the request.** For Chat and Embeddings, enable end-to-end encryption
+   (E2EE) to encrypt the payload for the model. You can also use Oblivious HTTP
+   (OHTTP) to encrypt supported requests to the Gateway.
+3. **Verify the response.** After reading the full response or stream, check
+   the receipt. A `provider_tee` signature comes from the attested model signer.
+   A `gateway` signature comes from the attested Gateway.
 
-A `provider_tee` receipt is signed by an attested model signer. A `gateway`
-receipt is signed by an attested Gateway signer.
-
-Chat Completions routed through the Gateway support ephemeral model keys with
-E2EE v4. Each session randomly selects a verified model key for encryption and
-receipt verification. It skips invalid reports and requires at least one eligible
-key. Default mode verifies all reports and uses the first eligible key.
-
-A stale key or `ephemeral_replica_unavailable` switches the next attempt to
-another verified key. Ordinary rate limits keep the current key. The SDK refreshes
-evidence when it runs out of keys or the session expires (one hour by default).
-
-Direct model clients are experimental. See the guides for
-[TypeScript](./js/docs/verification-guide.md#use-a-direct-model-endpoint),
-[Python](./py/docs/verification-guide.md#direct-model-endpoints),
-[Rust](./rs/docs/verification-guide.md#experimental-direct-endpoints), and
-[Go](./go/docs/verification-guide.md#experimental-direct-endpoints).
-
-### AMD model attestation
-
-The SDK automatically verifies AMD SEV-SNP v5 model reports. On AMD, `UpToDate`
-means the reported, committed and launch firmware versions meet the SDK's
-[Turin baseline](./rs/src/snp/report.rs).
-
-To allow only known guests, check the SNP launch measurement in your deployment
-policy. The default accepts any nonzero measurement. The SDK checks the signed
-configuration for a matching app compose hash and a KMS key provider. This
-check cannot confirm whether KMS released a key.
+An `InferenceClient` caches verified deployments and lets you verify responses
+by ID. For standalone calls, pass a receipt handle and verify it after the call.
 
 ## Documentation
 
-| SDK | Verification guide | API reference |
-| --- | --- | --- |
-| **TypeScript / JavaScript** | [Encryption, streaming & policies](./js/docs/verification-guide.md) | [Types & methods](./js/docs/api-reference.md) |
-| **Python** | [Encryption, streaming & policies](./py/docs/verification-guide.md) | [Types & methods](./py/docs/api-reference.md) |
-| **Rust** | [Encryption, streaming & policies](./rs/docs/verification-guide.md) | [Types & methods](./rs/docs/api-reference.md) |
-| **Go** | [Encryption, streaming & policies](./go/docs/verification-guide.md) | [Types & methods](./go/docs/api-reference.md) |
-
-- [Golden Measurements](./GOLDEN_MEASUREMENTS.md) — check deployments against a signed catalog.
-- [Runnable examples](./examples/README.md) — native clients, official SDKs, and standalone verification.
-- [Live E2E tests](./e2e/README.md) — real-service coverage and CI setup.
-- [Release process](./RELEASING.md) — package publishing and maintainer checks.
-- [Issues](https://github.com/nearai/inference-sdk/issues) — bug reports and feature requests.
+- [Runnable examples](./examples/README.md)
+- [Migration guide](./MIGRATION.md)
+- [Test suites and shared fixtures](./TESTING.md)
+- [Live E2E tests](./e2e/README.md)
 
 ## License
 

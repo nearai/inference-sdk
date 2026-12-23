@@ -42,15 +42,15 @@ def required_env(name: str) -> str:
     return value
 
 
-def endpoint_models(endpoint: str) -> list[tuple[str, str]]:
+def live_models(endpoint: str) -> list[dict]:
     selected = json.loads(required_env('NEARAI_E2E_MODELS'))
-    models = [
-        (model['id'], model['provider'])
-        for model in selected
-        if model['endpoint'] == endpoint
-    ]
+    models = [model for model in selected if model['endpoint'] == endpoint]
     assert models, f'Expected {endpoint} models from the catalog'
     return models
+
+
+def endpoint_models(endpoint: str) -> list[tuple[str, str]]:
+    return [(model['id'], model['provider']) for model in live_models(endpoint)]
 
 
 def selected_models(endpoint: str, provider: str) -> list[str]:
@@ -62,15 +62,12 @@ def selected_models(endpoint: str, provider: str) -> list[str]:
 
 
 async def retry_receipt[T](lookup: Callable[[], Awaitable[T]]) -> T:
-    # Retry receipt propagation only, never inference or cryptographic failures.
+    # The SDK handles HTTP retries. Only poll for a pending signature.
     for delay in (0.5, 1, 2, 4):
         try:
             return await lookup()
         except ApiError as error:
-            if (
-                not error.retryable
-                and error.failure.code != 'api.completion_signature_unavailable'
-            ):
+            if error.failure.code != 'api.completion_signature_unavailable':
                 raise
         await asyncio.sleep(delay)
     return await lookup()

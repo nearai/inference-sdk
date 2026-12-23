@@ -2,20 +2,75 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"time"
 
 	"example.com/nearai-inference-example/internal/demo"
+	nearai "github.com/nearai/inference-sdk/go"
+	"github.com/openai/openai-go/v3"
 )
 
 func main() {
-	c, err := demo.ConfigurationForModel(false, "deepseek-ai/DeepSeek-V4.1-Flash-1017")
+	c, err := demo.ConfigurationForModel("deepseek-ai/DeepSeek-V4.1-Flash-1017")
 	if err != nil {
 		log.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
-	if err = demo.RunBare(ctx, c, false); err != nil {
+	if err = run(ctx, c); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func run(ctx context.Context, c demo.Config) error {
+	golden, err := nearai.CreateDefaultGoldenMeasurementsVerifier()
+	if err != nil {
+		return err
+	}
+	opts := nearai.InferenceOptions{
+		ClientOptions:      nearai.ClientOptions{APIKey: c.Key, BaseURL: c.BaseURL},
+		E2EE:               true,
+		OHTTP:              c.OHTTP,
+		SigningAlgo:        c.Algo,
+		GoldenMeasurements: golden,
+		Receipt:            nearai.NewResponseReceipt(),
+	}
+	params := openai.ChatCompletionNewParams{
+		Model:               c.Model,
+		MaxCompletionTokens: openai.Int(1024),
+		Messages:            []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Reply with the word ok.")},
+	}
+	completion, err := nearai.NewChatCompletion(ctx, params, opts)
+	if err != nil {
+		return err
+	}
+	verified, err := nearai.VerifyResponse(ctx, opts.Receipt)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Verified %s response.\n", verified.SignatureKind)
+	if len(completion.Choices) > 0 {
+		fmt.Print(completion.Choices[0].Message.Content)
+	}
+	fmt.Println()
+
+	opts.Receipt = nearai.NewResponseReceipt()
+	stream := nearai.NewChatCompletionStreaming(ctx, params, opts)
+	defer stream.Close()
+	for stream.Next() {
+		if choices := stream.Current().Choices; len(choices) > 0 {
+			fmt.Print(choices[0].Delta.Content)
+		}
+	}
+	if err := stream.Err(); err != nil {
+		return err
+	}
+	fmt.Println()
+	verified, err = nearai.VerifyResponse(ctx, opts.Receipt)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Verified %s streaming response.\n", verified.SignatureKind)
+	return nil
 }

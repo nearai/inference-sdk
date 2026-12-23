@@ -1,6 +1,8 @@
 package demo
 
 import (
+	"bytes"
+	"io"
 	"strings"
 	"testing"
 )
@@ -29,29 +31,45 @@ func TestIncrementalOutput(t *testing.T) {
 			}
 		}
 		raw := []byte(event + "data: [DONE]" + separator + separator + "data: \xff" + separator + separator)
-		if id, err := CompletionID(raw, true); err != nil || id != "chat-1" {
+		var display strings.Builder
+		if id, err := ReadChatStream(bytes.NewReader(raw), &display); err != nil || id != "chat-1" || display.String() != "Hello 🌍\n" {
 			t.Fatalf("ID: %q, %v", id, err)
 		}
-		if id, err := CompletionID([]byte(event), true); err != nil || id != "chat-1" {
+		if id, err := ReadChatStream(strings.NewReader(event), io.Discard); err != nil || id != "chat-1" {
 			t.Fatalf("receipt ID at EOF: %q, %v", id, err)
 		}
 	}
 }
 
 func TestInvalidStream(t *testing.T) {
-	if _, err := CompletionID([]byte("data: {\"id\":\"chat-1\",\"extra\":\"\xff\"}"), true); err == nil {
+	if _, err := ReadChatStream(strings.NewReader("data: [DONE]\n\n"), io.Discard); err == nil {
+		t.Fatal("accepted stream without a completion ID")
+	}
+	if _, err := ReadChatStream(strings.NewReader("data: {\"id\":\"chat-1\",\"extra\":\"\xff\"}"), io.Discard); err == nil {
 		t.Fatal("accepted invalid UTF-8 at EOF")
 	}
 	for _, event := range []string{`{"error":"failed"}`, `{"type":"error","message":"failed"}`} {
-		if _, err := Events([]byte("data: " + event + "\n\n")); err == nil {
+		if _, err := ReadChatStream(strings.NewReader("data: {\"id\":\"one\"}\n\ndata: "+event+"\n\n"), io.Discard); err == nil {
 			t.Errorf("accepted error event %s", event)
 		}
 	}
 	for _, event := range []string{`{"id":"two"}`, `{"id":""}`, `{"id":17}`} {
 		wire := "data: {\"id\":\"one\"}\n\ndata: " + event + "\n\n"
-		if _, err := CompletionID([]byte(wire), true); err == nil {
+		if _, err := ReadChatStream(strings.NewReader(wire), io.Discard); err == nil {
 			t.Errorf("accepted invalid or conflicting ID in %s", event)
 		}
+	}
+}
+
+func TestReadChatJSON(t *testing.T) {
+	for _, body := range []string{`{}`, `{"id":""}`, `{"id":17}`} {
+		if _, _, err := ReadChatJSON([]byte(body)); err == nil {
+			t.Errorf("accepted invalid completion in %s", body)
+		}
+	}
+	id, text, err := ReadChatJSON([]byte(`{"id":"chat-1","choices":[{"message":{"content":"ok"}}]}`))
+	if err != nil || id != "chat-1" || text != "ok" {
+		t.Fatalf("unexpected result: %q, %q, %v", id, text, err)
 	}
 }
 

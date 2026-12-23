@@ -6,16 +6,16 @@ from pathlib import Path
 
 from nearai_inference_sdk import InferenceClient, SystemOneParams, typesafe
 
+from utils.config import required, signing_algorithm
+
 
 async def main() -> None:
-    api_key = os.environ['NEARAI_API_KEY']
+    api_key = required('NEARAI_API_KEY')
     base_url = os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/')
-    model = os.environ['NEARAI_MODEL']
-    signing_algo = os.environ.get('NEARAI_SIGNING_ALGO', 'ed25519')
+    model = required('NEARAI_MODEL')
+    signing_algo = signing_algorithm()
     image_path = os.environ.get('NEARAI_IMAGE_PATH')
 
-    if signing_algo not in ('ed25519', 'ecdsa'):
-        raise ValueError('NEARAI_SIGNING_ALGO must be ed25519 or ecdsa')
     request: SystemOneParams = {
         'model': model,
         'state': {'message': 'I was charged twice for my subscription. Please help.'},

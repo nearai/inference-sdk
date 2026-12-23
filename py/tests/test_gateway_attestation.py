@@ -7,9 +7,10 @@ import pytest
 
 from nearai_inference_sdk import (
     AttestationPolicy,
-    AttestationVerifiers,
     CpuVerifiers,
+    GatewayAttestationVerifiers,
     GatewayClientBinding,
+    GatewayVerificationPolicy,
     TdxBootMeasurements,
     VerificationError,
     verify_gateway_attestation,
@@ -39,7 +40,7 @@ async def test_gateway_boot_measurements(case) -> None:
     result = verify_gateway_attestation(
         create_gateway_attestation(event_log=case['events']),
         GatewayClientBinding(nonce=NONCE, spki_fingerprint=TLS_FINGERPRINT),
-        verifiers=AttestationVerifiers(cpu=CpuVerifiers(intel=lambda _: quote)),
+        verifiers=GatewayAttestationVerifiers(cpu=CpuVerifiers(intel=lambda _: quote)),
     )
     if case['duplicate']:
         with pytest.raises(VerificationError) as rejected:
@@ -62,7 +63,7 @@ async def test_gateway_attestation_binds_the_observed_tls_peer(
             nonce=NONCE,
             spki_fingerprint=TLS_FINGERPRINT,
         ),
-        verifiers=AttestationVerifiers(
+        verifiers=GatewayAttestationVerifiers(
             cpu=CpuVerifiers(
                 intel=lambda _: create_gateway_tls_quote(boot_measurements=boot)
             )
@@ -78,7 +79,7 @@ async def test_gateway_attestation_requires_a_peer_for_tls_bound_evidence() -> N
         await verify_gateway_attestation(
             create_gateway_attestation(),
             GatewayClientBinding(nonce=NONCE),
-            verifiers=AttestationVerifiers(
+            verifiers=GatewayAttestationVerifiers(
                 cpu=CpuVerifiers(intel=lambda _: create_gateway_tls_quote())
             ),
         )
@@ -93,7 +94,7 @@ async def test_gateway_attestation_rejects_a_different_peer() -> None:
                 nonce=NONCE,
                 spki_fingerprint='44' * 32,
             ),
-            verifiers=AttestationVerifiers(
+            verifiers=GatewayAttestationVerifiers(
                 cpu=CpuVerifiers(intel=lambda _: create_gateway_tls_quote())
             ),
         )
@@ -110,7 +111,7 @@ async def test_gateway_attestation_uses_signer_nonce_binding_without_tls_fingerp
             reported_quote_data=quote.report_data.hex(),
         ),
         GatewayClientBinding(nonce=NONCE),
-        verifiers=AttestationVerifiers(cpu=CpuVerifiers(intel=lambda _: quote)),
+        verifiers=GatewayAttestationVerifiers(cpu=CpuVerifiers(intel=lambda _: quote)),
     )
 
     assert result.tls_binding.kind == 'none'
@@ -133,31 +134,51 @@ async def test_gateway_attestation_honors_accepted_tcb_statuses(
                 spki_fingerprint=TLS_FINGERPRINT,
             ),
             policy=AttestationPolicy(accepted_tcb_statuses=accepted),
-            verifiers=AttestationVerifiers(
+            verifiers=GatewayAttestationVerifiers(
                 cpu=CpuVerifiers(
-                    intel=lambda _: create_gateway_tls_quote(tcb_status=status)
+                    intel=lambda _: create_gateway_tls_quote(
+                        tcb_status=status, advisory_ids=('example-advisory',)
+                    )
                 )
             ),
         )
 
     assert rejected.value.failure.code == 'policy.tcb_status_not_allowed'
+    assert rejected.value.failure.details == {
+        'actual': status,
+        'accepted': list(accepted),
+        'advisoryIds': ['example-advisory'],
+    }
 
 
-async def test_gateway_attestation_normalizes_a_rejected_deployment_verifier() -> None:
-    async def reject(_) -> None:
-        raise RuntimeError('deployment rejected')
-
+async def test_conflicting_gateway_claim_precedes_tls_and_event_replay():
+    quote = create_gateway_tls_quote(report_data=bytes(64))
     with pytest.raises(VerificationError) as rejected:
         await verify_gateway_attestation(
-            create_gateway_attestation(),
-            GatewayClientBinding(
-                nonce=NONCE,
-                spki_fingerprint=TLS_FINGERPRINT,
-            ),
-            verifiers=AttestationVerifiers(
-                cpu=CpuVerifiers(intel=lambda _: create_gateway_tls_quote()),
-                deployment=reject,
+            create_gateway_attestation(event_log='['),
+            GatewayClientBinding(nonce=NONCE),
+            verifiers=GatewayAttestationVerifiers(
+                cpu=CpuVerifiers(intel=lambda _: quote)
             ),
         )
+    assert rejected.value.failure.code == 'binding.report_data_mismatch'
+    assert rejected.value.failure.details == {'source': 'reportedQuoteData'}
 
-    assert rejected.value.failure.code == 'provenance.verification_failed'
+
+async def test_gateway_attestation_rejects_deployment_policy():
+    with pytest.raises(VerificationError, match='verify_deployment') as rejected:
+        await verify_gateway_attestation(
+            create_gateway_attestation(),
+            GatewayClientBinding(nonce=NONCE, spki_fingerprint=TLS_FINGERPRINT),
+            policy=GatewayVerificationPolicy(
+                deployment=lambda _: pytest.fail('unexpected callback')
+            ),
+            verifiers=GatewayAttestationVerifiers(
+                cpu=CpuVerifiers(intel=lambda _: pytest.fail('unexpected quote'))
+            ),
+        )
+    assert rejected.value.failure.code == 'input.invalid'
+    assert rejected.value.failure.details == {
+        'field': 'policy.deployment',
+        'reason': 'unsupported_policy',
+    }

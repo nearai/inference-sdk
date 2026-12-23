@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import {
+  type AttestationVerificationResult,
+  InferenceClient,
+  type SigningAlgo,
+  type VerifiedCompletionResult,
+} from '@nearai/inference-sdk';
+import { InferenceClient as BrowserInferenceClient } from '@nearai/inference-sdk/browser';
 import type * as openai from 'openai';
-import type {
-  AttestationVerificationResult,
-  SigningAlgo,
-  VerifiedCompletionResult,
-} from '../dist/node.js';
-import { InferenceClient } from '../dist/node.js';
-import { InferenceClient as GenericInferenceClient } from '../dist/index.js';
 import {
   cases,
   requiredEnv,
@@ -21,6 +21,9 @@ const API_KEY = requiredEnv('NEARAI_API_KEY');
 const MODELS = selectedModels('chat');
 const MODEL = MODELS.find(({ provider }) => provider === 'near')?.id;
 assert.ok(MODEL, 'Expected a NEAR model for the E2EE/OHTTP client cases');
+const NEAR_MODEL_VERIFICATION = {
+  policy: { gpuEvidence: 'required' },
+} as const;
 const CHAT_REQUEST = {
   model: MODEL,
   messages: [{ role: 'user', content: 'Reply with the single word OK.' }],
@@ -28,15 +31,19 @@ const CHAT_REQUEST = {
   max_completion_tokens: 1024,
 } satisfies openai.OpenAI.ChatCompletionCreateParamsNonStreaming;
 
-for (const { id: model, provider } of MODELS) {
+for (const { id: model, provider, amd, ephemeral } of MODELS) {
   for (const mode of cases.chat) {
     if (mode.e2ee && provider !== 'near') continue;
+    if (mode.model_key_mode && !ephemeral) continue;
     test(`chat/${mode.id}/${model}`, { timeout: 180_000 }, async () => {
       const inferenceClient = new InferenceClient({
         apiKey: API_KEY,
         baseUrl: BASE_URL,
         maxRetries: 2,
         e2ee: mode.e2ee,
+        modelKeyMode: mode.model_key_mode,
+        modelVerification:
+          provider === 'near' ? NEAR_MODEL_VERIFICATION : undefined,
         ...(mode.version === undefined ? {} : { e2eeVersion: mode.version }),
         ...(mode.ohttp
           ? { ohttp: true as const, signingAlgo: mode.signing_algo }
@@ -45,6 +52,8 @@ for (const { id: model, provider } of MODELS) {
       await verifyClientCompletions({
         inferenceClient,
         verifyFirst: mode.verify_first,
+        amd,
+        modelKeyMode: mode.model_key_mode,
         expectsModel: provider === 'near',
         tlsBinding: 'attested',
         model,
@@ -65,17 +74,17 @@ for (const { id: model, provider } of MODELS) {
   }
 }
 
-// The generic entry runs in Node without access to the peer TLS certificate.
 for (const e2eeVersion of [3, 4] as const) {
   test(`browser-entry/chat/v${e2eeVersion}/${MODEL}`, {
     timeout: 180_000,
   }, async () => {
-    const inferenceClient = new GenericInferenceClient({
+    const inferenceClient = new BrowserInferenceClient({
       apiKey: API_KEY,
       baseUrl: BASE_URL,
       maxRetries: 2,
       e2ee: true,
       e2eeVersion,
+      modelVerification: NEAR_MODEL_VERIFICATION,
       signingAlgo: 'ed25519',
     });
     await verifyClientCompletions({
@@ -92,8 +101,13 @@ for (const e2eeVersion of [3, 4] as const) {
 }
 
 type VerifyClientCompletionsParams = {
-  inferenceClient: Pick<InferenceClient, 'verify' | 'verifyResponse' | 'chat'>;
+  inferenceClient: Pick<
+    InferenceClient,
+    'verifyDeployment' | 'verifyResponse' | 'chat'
+  >;
   verifyFirst: boolean;
+  amd?: boolean;
+  modelKeyMode?: 'ephemeral';
   expectsModel: boolean;
   tlsBinding: 'attested' | 'none';
   signingAlgo: SigningAlgo;
@@ -105,6 +119,8 @@ type VerifyClientCompletionsParams = {
 async function verifyClientCompletions({
   inferenceClient,
   verifyFirst,
+  amd,
+  modelKeyMode,
   expectsModel,
   tlsBinding,
   signingAlgo,
@@ -113,7 +129,7 @@ async function verifyClientCompletions({
   expectedSignatureKind,
 }: VerifyClientCompletionsParams): Promise<void> {
   const explicit = verifyFirst
-    ? await inferenceClient.verify(model)
+    ? await inferenceClient.verifyDeployment(model)
     : undefined;
   const request = { ...CHAT_REQUEST, model };
   const completion = await inferenceClient.chat.completions.create(request);
@@ -123,19 +139,32 @@ async function verifyClientCompletions({
   const verified = await retryReceipt(() =>
     inferenceClient.verifyResponse(completion.id),
   );
-  const preflight = explicit ?? (await inferenceClient.verify(model));
+  const preflight = explicit ?? (await inferenceClient.verifyDeployment(model));
   assert.equal(preflight.gateway.tlsBinding.kind, tlsBinding);
   assert.equal(preflight.models.length > 0, expectsModel);
-  for (const report of preflight.models)
+  for (const report of preflight.models) {
     assert.equal(report.gpuEvidence, 'verified');
-  assert.deepEqual(await inferenceClient.verify(model), preflight);
+    if (amd) {
+      assert.match(
+        report.deployment.runtimeMeasurements.snpLaunchMeasurement ?? '',
+        /^[0-9a-fA-F]{96}$/,
+      );
+    }
+    if (modelKeyMode === 'ephemeral') {
+      assert.equal(report.report.keyMode, 'ephemeral');
+      assert.equal(report.report.modelName, model);
+      assert.equal(report.signer.signingAlgo, signingAlgo);
+      assert.ok(report.signingPublicKey);
+    }
+  }
+  assert.deepEqual(await inferenceClient.verifyDeployment(model), preflight);
   assert.deepEqual(
     await inferenceClient.verifyResponse(completion.id),
     verified,
   );
   assert.equal(verified.id, completion.id);
   assert.equal(verified.signature.signer.signingAlgo, signingAlgo);
-  assertReceiptEvidence(verified, preflight);
+  assertReceiptEvidence(verified, preflight, modelKeyMode);
   if (expectedSignatureKind) {
     assert.equal(verified.signature.kind, expectedSignatureKind);
   }
@@ -168,7 +197,7 @@ async function verifyClientCompletions({
   );
   assert.equal(verifiedStream.id, streamedId);
   assert.equal(verifiedStream.signature.signer.signingAlgo, signingAlgo);
-  assertReceiptEvidence(verifiedStream, preflight);
+  assertReceiptEvidence(verifiedStream, preflight, modelKeyMode);
   if (expectedSignatureKind) {
     assert.equal(verifiedStream.signature.kind, expectedSignatureKind);
   }
@@ -177,21 +206,25 @@ async function verifyClientCompletions({
 function assertReceiptEvidence(
   receipt: VerifiedCompletionResult,
   preflight: AttestationVerificationResult,
+  modelKeyMode?: 'ephemeral',
 ): void {
   if (receipt.signatureKind === 'provider_tee') {
-    const selected = preflight.models.find(
-      (report) =>
-        report.signer.signingAlgo === receipt.signature.signer.signingAlgo &&
-        report.signingPublicKey !== undefined,
-    );
-    assert.ok(selected);
+    const signer = receipt.signature.signer;
+    if (!modelKeyMode) {
+      const first = preflight.models.find(
+        (report) =>
+          report.signer.signingAlgo === signer.signingAlgo &&
+          report.signingPublicKey,
+      );
+      assert.ok(first && sameSigner(signer, first.signer));
+    }
     const expected = preflight.models.filter((report) =>
-      sameSigner(report.signer, selected.signer),
+      sameSigner(report.signer, signer),
     );
-    assert.ok(sameSigner(receipt.signature.signer, selected.signer));
+    assert.ok(expected.length > 0);
     assert.deepEqual(receipt.attestations, expected);
   } else {
-    assert.equal(receipt.attestation, preflight.gateway);
+    assert.deepEqual(receipt.attestation, preflight.gateway);
     assert.equal('attestations' in receipt, false);
   }
 }

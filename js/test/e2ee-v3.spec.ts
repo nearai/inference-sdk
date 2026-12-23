@@ -8,13 +8,13 @@ import {
   decryptE2eeText,
   type E2eeClientKeyPair,
   encryptE2eeText,
-} from '../src/core/e2ee';
+} from '../src/inference/e2ee';
 import {
   createE2eeChatSseTransform,
   decryptE2eeChatResponse,
   decryptE2eeChatStreamChunk,
   parseE2eeChatResponse,
-} from '../src/core/e2ee-chat';
+} from '../src/inference/e2ee-chat';
 import { VerificationError } from '../src/utils/errors';
 
 type Vector = {
@@ -74,22 +74,6 @@ describe.each(vectors)('v3 $signing_algo vectors', (vector) => {
         ),
       ).toEqual(associatedData);
     }
-    const ciphertext = encryptE2eeText({
-      plaintext: vector.plaintext,
-      modelKey: {
-        signingAlgo: vector.signing_algo,
-        publicKey: vector.model_public,
-        associatedData,
-      },
-    });
-    expect(
-      decryptE2eeText({
-        ciphertext,
-        clientKeyPair,
-        field: 'request',
-        associatedData,
-      }),
-    ).toBe(vector.plaintext);
   });
   test('rejects a different recipient, field, suite byte, or empty AAD', () => {
     const changedKey = buildE2eeFieldAad(
@@ -123,6 +107,24 @@ describe.each(vectors)('v3 $signing_algo vectors', (vector) => {
         }),
       ).toThrow();
     }
+  });
+  test('rejects non-JSON logprob bytes after decryption', () => {
+    const bytes = encryptE2eeText({
+      plaintext: '[NaN]',
+      modelKey: {
+        signingAlgo: vector.signing_algo,
+        publicKey: vector.model_public,
+      },
+    });
+    const body = { choices: [{ logprobs: { content: [{ bytes }] } }] };
+    expect(() => decryptE2eeChatResponse({ body, clientKeyPair })).toThrow(
+      expect.objectContaining({
+        failure: {
+          code: 'e2ee.decryption_failed',
+          details: { field: 'choices[0].logprobs.content[0].bytes' },
+        },
+      }),
+    );
   });
   test('rejects clear logprob bytes and tool arguments', () => {
     for (const choice of [

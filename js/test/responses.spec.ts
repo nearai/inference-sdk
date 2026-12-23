@@ -1,8 +1,13 @@
-import streamCases from '../../test-fixtures/stream-receipts.json';
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { DirectInferenceClient, InferenceClient } from '../src';
+import streamCases from '../../test-fixtures/stream-receipts.json';
+import {
+  createResponse,
+  createResponseReceipt,
+  InferenceClient,
+  verifyResponse,
+} from '../src/browser';
 import { createEcdsaGateway } from './ecdsa-gateway-fixtures';
 import { tlsFingerprint } from './fixtures';
 import {
@@ -95,6 +100,28 @@ describe('Responses API', () => {
       signatureCalls: () => signatureCalls,
     };
   }
+
+  test('standalone calls verify a streamed response without a client or ID', async () => {
+    const fixture = responsesGateway({ streaming: true });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+    const receipt = createResponseReceipt();
+    const stream = await createResponse(
+      { ...{ model, input: 'hello', store: false }, stream: true },
+      {
+        ...inferenceClientOptions(fixture.gateway),
+        e2ee: false,
+        receipt,
+      },
+    );
+    const events = [];
+    for await (const event of stream) events.push(event.type);
+    expect(events.length).toBeGreaterThan(0);
+    await expect(verifyResponse(receipt)).resolves.toMatchObject({
+      id: 'resp_fixture',
+      signatureKind: 'gateway',
+    });
+    expect(fixture.signatureCalls()).toBe(1);
+  });
 
   test('clears Responses receipts and permits the same ID to be captured again', async () => {
     const fixture = responsesGateway();
@@ -354,7 +381,7 @@ describe('Responses API', () => {
     });
   });
 
-  test('rejects E2EE, Direct, history and foreign URLs before network I/O', async () => {
+  test('rejects E2EE, history and foreign URLs before network I/O', async () => {
     const fixture = responsesGateway();
     const fetch = jest
       .spyOn(globalThis, 'fetch')
@@ -362,10 +389,8 @@ describe('Responses API', () => {
     const options = inferenceClientOptions(fixture.gateway);
     const plain = new InferenceClient({ ...options, e2ee: false });
     const encrypted = new InferenceClient(options);
-    const direct = new DirectInferenceClient({ baseUrl, e2ee: false });
     for (const [client, url] of [
       [encrypted, `${baseUrl}responses`],
-      [direct, `${baseUrl}responses`],
       [plain, `${baseUrl}responses/resp_fixture`],
       [plain, 'https://other.test/v1/responses'],
     ] as const) {

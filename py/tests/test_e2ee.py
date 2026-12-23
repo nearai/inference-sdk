@@ -3,7 +3,7 @@
 from cryptography.hazmat.primitives.asymmetric import ec
 from nacl.signing import SigningKey
 
-from nearai_inference_sdk.core.e2ee import (
+from nearai_inference_sdk.inference.e2ee import (
     EcdsaE2eeClientKeyPair,
     Ed25519E2eeClientKeyPair,
     decrypt_e2ee_text,

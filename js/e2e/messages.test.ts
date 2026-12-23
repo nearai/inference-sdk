@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type * as ant from '@anthropic-ai/sdk';
-import { InferenceClient } from '../dist/node.js';
+import type * as anthropic from '@anthropic-ai/sdk';
+import { InferenceClient } from '@nearai/inference-sdk';
 import { cases, requiredEnv, retryReceipt, selectedModels } from './helpers.ts';
 
 const models = selectedModels('messages');
@@ -20,7 +20,7 @@ for (const { id: model } of models) {
           : { signingAlgo }),
         e2ee: false,
       });
-      const request: ant.Anthropic.MessageCreateParamsNonStreaming = {
+      const request: anthropic.Anthropic.MessageCreateParamsNonStreaming = {
         model,
         messages: [{ role: 'user', content: 'Reply with the word OK.' }],
         max_tokens: 128,

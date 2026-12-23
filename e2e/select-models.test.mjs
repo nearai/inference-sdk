@@ -36,7 +36,6 @@ const model = (modelId, providerType, decisions = false) => ({
       inputModalities: ['text'],
       outputModalities: [decisions ? 'decisions' : 'text'],
     },
-    supportedSamplingParameters: decisions ? [] : ['max_tokens'],
   },
 });
 const catalog = [
@@ -58,8 +57,8 @@ const alternatives = [
 const systemOneSuites = {
   javascript: 'js/e2e/systemone.test.ts',
   python: 'py/e2e/test_systemone.py',
-  rust: 'rs/e2e/systemone.rs',
   go: 'go/e2e/systemone_test.go',
+  rust: 'rs/e2e/systemone.rs',
 };
 
 async function runSelector(t, models = catalog, {
@@ -122,12 +121,23 @@ test('selects every configured model when an endpoint has multiple models', asyn
 
 test('encrypted Chat covers automatic and explicit verification for both versions', async () => {
   const { chat } = JSON.parse(await readFile(new URL('./live-cases.json', import.meta.url), 'utf8'));
-  const encrypted = chat.filter(mode => mode.e2ee);
+  const encrypted = chat.filter(mode => mode.e2ee && !mode.model_key_mode);
   assert.ok(encrypted.some(mode => mode.version === undefined), 'exercise the default E2EE version');
   for (const version of [3, 4]) {
     const modes = encrypted.filter(mode => (mode.version ?? 4) === version);
     assert.deepEqual(new Set(modes.map(mode => mode.verify_first)), new Set([true, false]), `E2EE v${version}`);
   }
+});
+
+test('ephemeral keys cover both signing algorithms and OHTTP on E2EE v4', async () => {
+  const { chat } = JSON.parse(await readFile(new URL('./live-cases.json', import.meta.url), 'utf8'));
+  const modes = chat.filter(mode => mode.model_key_mode === 'ephemeral');
+  assert.ok(modes.every(mode => mode.e2ee && mode.version === 4));
+  assert.deepEqual(new Set(modes.map(mode => mode.verify_first)), new Set([true, false]));
+  assert.deepEqual(
+    new Set(modes.map(mode => [mode.signing_algo, mode.ohttp])),
+    new Set([['ed25519', false], ['ecdsa', false], ['ed25519', true]]),
+  );
 });
 
 test('the production model configuration preserves required endpoint and provider coverage', async t => {
@@ -137,9 +147,15 @@ test('the production model configuration preserves required endpoint and provide
   );
   const { result } = await runSelector(t, models, { config });
   assert.deepEqual(result.map(({ endpoint, provider }) => `${endpoint}:${provider}`), [
-    'chat:near', 'chat:near', 'chat:external',
+    'chat:near', 'chat:near', 'chat:near', 'chat:external',
     'responses:near', 'responses:external', 'messages:external', 'systemone:external',
   ]);
+  for (const flag of ['amd', 'ephemeral']) {
+    const tagged = result.filter(m => m[flag]);
+    assert.ok(tagged.length > 0, `Missing ${flag} coverage`);
+    assert.ok(tagged.every(m => m.endpoint === 'chat' && m.provider === 'near'));
+    assert.deepEqual(tagged.map(m => m.id), config.filter(m => m[flag]).map(m => m.id));
+  }
   assert.equal(new Set(config.map(m => m.id)).size, config.length);
   for (const { id, endpoints } of config) {
     assert.deepEqual(result.filter(m => m.id === id).map(m => m.endpoint).sort(), [...endpoints].sort());
@@ -186,7 +202,7 @@ for (const language of Object.keys(systemOneSuites)) {
 
 test('a language without a System One suite does not require Jev', async t => {
   const models = catalog.filter(m => m.metadata.ownedBy !== 'typesafe');
-  const { result } = await runSelector(t, models, { language: 'rust' });
+  const { result } = await runSelector(t, models, { language: 'go', suites: ['javascript'] });
   assert.deepEqual(result, expected.filter(m => m.endpoint !== 'systemone'));
 });
 
@@ -225,16 +241,14 @@ test('requires text generation capabilities for Chat, Responses and Messages', a
   for (const metadata of [
     { architecture: { inputModalities: ['image'], outputModalities: ['text'] } },
     { architecture: { inputModalities: ['text'], outputModalities: ['decisions'] } },
-    { supportedSamplingParameters: [] },
   ]) {
     await assert.rejects(runSelector(t, withMetadata('z-ai/glm-5.3-flash', metadata)), /Expected a text generation model/);
   }
 });
 
-test('accepts legacy text metadata and max_completion_tokens', async t => {
+test('accepts legacy models without architecture metadata', async t => {
   const { result } = await runSelector(t, withMetadata('openai/gpt-6.1-sol', {
     architecture: undefined,
-    supportedSamplingParameters: ['max_completion_tokens'],
   }));
   assert.deepEqual(result, expected);
 });

@@ -1,13 +1,14 @@
 """Live Gateway tests. Run explicitly with uv run pytest e2e."""
 
 import asyncio
+import re
 
 import pytest
 
 from e2e.helpers import (
     CASES,
     chat_model_verification,
-    endpoint_models,
+    live_models,
     required_env,
     retry_receipt,
     same_signer,
@@ -23,15 +24,18 @@ from nearai_inference_sdk import (
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'mode, model, provider',
+    'mode, entry',
     [
-        pytest.param(mode, model, provider, id=f'{mode["id"]}/{model}')
-        for model, provider in endpoint_models('chat')
+        pytest.param(mode, entry, id=f'{mode["id"]}/{entry["id"]}')
+        for entry in live_models('chat')
         for mode in CASES['chat']
-        if not mode['e2ee'] or provider == 'near'
+        if not mode['e2ee'] or entry['provider'] == 'near'
+        if mode.get('model_key_mode') != 'ephemeral' or entry.get('ephemeral')
     ],
 )
-async def test_chat(mode, model, provider):
+async def test_chat(mode, entry):
+    model, provider = entry['id'], entry['provider']
+    key_mode = mode.get('model_key_mode')
     async with (
         asyncio.timeout(180),
         InferenceClient(
@@ -40,26 +44,41 @@ async def test_chat(mode, model, provider):
             base_url=required_env('NEARAI_BASE_URL'),
             signing_algo=mode['signing_algo'],
             e2ee=mode['e2ee'],
+            model_key_mode=key_mode,
             **({'e2ee_version': mode['version']} if 'version' in mode else {}),
             ohttp=mode['ohttp'],
             model_verification=chat_model_verification(provider),
         ) as client,
     ):
-        preflight = await client.verify(model) if mode['verify_first'] else None
+        preflight = (
+            await client.verify_deployment(model) if mode['verify_first'] else None
+        )
         for stream in (False,) if provider == 'chutes' else (False, True):
             receipt = await verify_client_chat(
                 client, model, mode['signing_algo'], stream
             )
             if preflight is None:
-                preflight = await client.verify(model)
+                preflight = await client.verify_deployment(model)
             if not stream:
                 assert preflight.gateway.tls_binding.kind == 'attested'
                 assert bool(preflight.models) == (provider == 'near')
-                assert all(
-                    report.gpu_evidence == 'verified' for report in preflight.models
-                )
-                assert await client.verify(model) == preflight
-            assert_receipt_evidence(receipt, preflight)
+                for report in preflight.models:
+                    assert report.gpu_evidence == 'verified'
+                    if entry.get('amd'):
+                        measurements = report.deployment.runtime_measurements
+                        assert re.fullmatch(
+                            r'[0-9a-fA-F]{96}',
+                            measurements.snp_launch_measurement or '',
+                        )
+                    if key_mode == 'ephemeral':
+                        assert report.report.key_mode == 'ephemeral'
+                        assert report.report.reported_model_name == model
+                        assert report.signer.signing_algo == mode['signing_algo']
+                        assert report.signing_public_key
+                assert await client.verify_deployment(model) == preflight
+            assert_receipt_evidence(
+                receipt, preflight, ephemeral=key_mode == 'ephemeral'
+            )
             if provider != 'near':
                 assert receipt.signature_kind == 'gateway'
             elif mode.get('version', 4) == 4 or (
@@ -119,22 +138,26 @@ async def verify_client_chat(
 
 
 def assert_receipt_evidence(
-    verified: VerifiedCompletionResult, preflight: AttestationVerificationResult
+    verified: VerifiedCompletionResult,
+    preflight: AttestationVerificationResult,
+    *,
+    ephemeral: bool,
 ) -> None:
     if verified.signature_kind == 'provider_tee':
-        selected = next(
+        signer = verified.signature.signer
+        eligible = [
             report
             for report in preflight.models
-            if report.signer.signing_algo == verified.signature.signer.signing_algo
-            and report.signing_public_key is not None
-        )
+            if report.signer.signing_algo == signer.signing_algo
+            and report.signing_public_key
+        ]
+        if not ephemeral:
+            eligible = eligible[:1]
+        assert any(same_signer(report.signer, signer) for report in eligible)
         expected = tuple(
-            report
-            for report in preflight.models
-            if same_signer(report.signer, selected.signer)
+            report for report in preflight.models if same_signer(report.signer, signer)
         )
-        assert same_signer(verified.signature.signer, selected.signer)
         assert verified.attestations == expected
     else:
-        assert verified.attestation is preflight.gateway
+        assert verified.attestation == preflight.gateway
         assert not hasattr(verified, 'attestations')

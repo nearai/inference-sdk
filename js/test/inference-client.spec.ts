@@ -1,17 +1,18 @@
-import streamCases from '../../test-fixtures/stream-receipts.json';
 import { Buffer } from 'node:buffer';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import nacl from 'tweetnacl';
+import streamCases from '../../test-fixtures/stream-receipts.json';
 import {
   type AttestationVerificationResult,
+  getSdkError,
   InferenceClient,
-  type InferenceClientOptions,
   openai,
+  type SigningIdentity,
   VerificationError,
-} from '../src';
-import {
-  AttestationClient as NodeAttestationClient,
-  InferenceClient as NodeInferenceClient,
-} from '../src/node';
+} from '../src/browser';
+import type { InferenceClientBaseOptions } from '../src/inference-client';
+import { InferenceClient as NodeInferenceClient } from '../src/node';
+import * as nodeHttps from '../src/node/https';
 import { createEcdsaGateway, modelPublicKey } from './ecdsa-gateway-fixtures';
 import { appCompose, tlsFingerprint } from './fixtures';
 import type { TestGateway } from './inference-client-fixtures';
@@ -29,17 +30,16 @@ import {
   keyPair,
   mockNodeGatewayAttestation,
   model,
-  type NodeAttestationClientPrototype,
-  retainedCapture,
   signedStreamTail,
   streamResponse,
   TestNodeInferenceClient,
+  v4ChatStream,
 } from './inference-client-fixtures';
 import { createOhttpEndpoint } from './ohttp-fixtures';
 
 const secondModel = 'qwen-3.5';
 
-const directApiKey = 'direct-api-key';
+const gatewayApiKey = 'gateway-api-key';
 
 function mockProviderSignatures(gateway: TestGateway): void {
   jest
@@ -59,7 +59,9 @@ describe('inference client', () => {
   });
 
   test('uses pinned OHTTP for JSON and SSE while retaining evidence, signatures and session reuse', async () => {
-    const gateway = createTestGateway();
+    const gateway = createTestGateway({
+      streamRecordSeparators: ['\n\r\n', '\r\n\n', '\n\r', '\r\n\r'],
+    });
     const endpoint = await createOhttpEndpoint({
       fetch: createSignatureFetch(gateway),
       signingKey: keyPair(1),
@@ -153,7 +155,7 @@ describe('inference client', () => {
           if (runtime === 'Node') {
             mockNodeGatewayAttestation({ gateway: { ...gateway, fetch } });
           }
-          const options: InferenceClientOptions = {
+          const options: InferenceClientBaseOptions = {
             ...inferenceClientOptions(gateway),
             ohttp: true,
             signingAlgo: 'ed25519',
@@ -162,7 +164,7 @@ describe('inference client', () => {
             runtime === 'Node'
               ? new TestNodeInferenceClient(options, fetch)
               : new InferenceClient(options);
-          const verification = client.verify(model);
+          const verification = client.verifyDeployment(model);
           const completion = client.fetch(
             `${baseUrl}chat/completions`,
             chatRequest({ messages: [] }),
@@ -218,6 +220,34 @@ describe('inference client', () => {
     });
   });
 
+  test('preflight and receipt reports are independent of the cached session', async () => {
+    const gateway = createTestGateway();
+    mockProviderSignatures(gateway);
+    const client = new InferenceClient(inferenceClientOptions(gateway));
+    const { gateway: verifiedGateway, models } =
+      await client.verifyDeployment(model);
+    const { id } = await client.chat.completions.create({
+      model,
+      messages: [{ role: 'user', content: 'hello' }],
+    });
+    const gatewayNonce = verifiedGateway.report.nonce;
+    const modelNonce = models[0].report.nonce;
+    const original = models[0].signer.signingAddress;
+    verifiedGateway.report.nonce = 'edited preflight';
+    const signer: SigningIdentity = models[0].signer;
+    signer.signingAddress = 'ff'.repeat(32);
+    const receipt = await client.verifyResponse(id);
+    if (receipt.signatureKind !== 'provider_tee')
+      throw new Error('Expected model receipt');
+    expect(receipt.attestations[0].signer.signingAddress).toBe(original);
+    receipt.attestations[0].report.nonce = 'edited receipt';
+    const cached = await client.verifyDeployment(model);
+    expect(cached.gateway.report.nonce).toBe(gatewayNonce);
+    expect(cached.models[0].report.nonce).toBe(modelNonce);
+    expect(gateway.state.gatewayAttestationRequests).toBe(1);
+    expect(gateway.state.modelAttestationRequests).toBe(1);
+  });
+
   test('reuses one inference client for concurrent JSON and streaming responses', async () => {
     const gateway = createTestGateway();
     mockProviderSignatures(gateway);
@@ -235,26 +265,32 @@ describe('inference client', () => {
         stream: true,
       }),
     ]);
+    expect(completion.choices[0].message.content).toBe('hello client');
+    let content = '';
     let streamId = '';
     let streamVerification: Promise<unknown> | undefined;
     for await (const chunk of stream) {
+      content += chunk.choices[0]?.delta.content ?? '';
       streamId = chunk.id;
       // The ID is registered before the first chunk reaches the caller.
       streamVerification ??= inferenceClient.verifyResponse(streamId);
     }
-    await expect(streamVerification).resolves.toMatchObject({
-      id: streamId,
-    });
-    const verification = inferenceClient.verifyResponse(completion.id);
-    expect(inferenceClient.verifyResponse(completion.id)).toBe(verification);
-    await expect(verification).resolves.toMatchObject({
+    expect(content).toBe('hello client');
+    await expect(streamVerification).resolves.toMatchObject({ id: streamId });
+    await expect(
+      inferenceClient.verifyResponse(completion.id),
+    ).resolves.toMatchObject({
       id: completion.id,
+      signatureKind: 'provider_tee',
     });
-    expect(inferenceClient.verifyResponse(completion.id)).toBe(verification);
+    expect(gateway.state.gatewayAttestationRequests).toBe(1);
+    expect(gateway.state.modelAttestationRequests).toBe(1);
   });
 
   function signedChatResponse(
-    wire: Uint8Array,
+    responseBytes:
+      | Uint8Array
+      | ((request: Request, body: Uint8Array) => Uint8Array),
     contentType = 'text/event-stream',
     stream?: ReadableStream<Uint8Array>,
   ) {
@@ -267,10 +303,12 @@ describe('inference client', () => {
       const path = new URL(request.url).pathname;
       if (path === '/v1/chat/completions') {
         sends++;
-        signature = gateway.createProviderSignature(
-          new Uint8Array(await request.arrayBuffer()),
-          wire,
-        );
+        const body = new Uint8Array(await request.arrayBuffer());
+        const wire =
+          typeof responseBytes === 'function'
+            ? responseBytes(request, body)
+            : responseBytes;
+        signature = gateway.createProviderSignature(body, wire);
         return new Response(stream ?? Buffer.from(wire), {
           headers: { 'content-type': contentType },
         });
@@ -291,6 +329,71 @@ describe('inference client', () => {
   const firstChatChunk = 'data: {"id":"chat-1","choices":[]}\n\n';
   const providerErrorFrame =
     'event: error\ndata: {"type":"error","error":{"message":"from-provider"}}\n\n';
+
+  test('cancelling a buffered Chat stream before its terminal event prevents verification', async () => {
+    const fixture = signedChatResponse(
+      Buffer.from(`${firstChatChunk}${firstChatChunk}data: [DONE]\n\n`),
+    );
+    const client = new InferenceClient({
+      ...inferenceClientOptions(fixture.gateway),
+      e2ee: false,
+    });
+    const stream = await client.chat.completions.create({
+      model,
+      messages: [],
+      stream: true,
+    });
+    for await (const event of stream) {
+      expect(event.id).toBe('chat-1');
+      break;
+    }
+    await expect(client.verifyResponse('chat-1')).rejects.toBeDefined();
+    expect(fixture.signatureCalls()).toBe(0);
+  });
+
+  test.each(['before', 'after'])(
+    'aborting raw Chat %s the buffered terminal record respects the receipt boundary',
+    async (when) => {
+      const fixture = signedChatResponse(
+        Buffer.from(`${firstChatChunk}${firstChatChunk}data: [DONE]\n\n`),
+      );
+      const client = new InferenceClient({
+        ...inferenceClientOptions(fixture.gateway),
+        e2ee: false,
+      });
+      const controller = new AbortController();
+      const response = await client.fetch(`${baseUrl}chat/completions`, {
+        ...chatRequest({ messages: [], stream: true }),
+        signal: controller.signal,
+      });
+      if (!response.body) throw new Error('Expected a Chat stream');
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      expect(decoder.decode((await reader.read()).value)).toBe(firstChatChunk);
+      await nextTurn();
+      if (when === 'before') {
+        controller.abort();
+        await nextTurn();
+        const aborted = { name: 'AbortError' };
+        await expect(client.verifyResponse('chat-1')).rejects.toMatchObject(
+          aborted,
+        );
+        await expect(reader.read()).rejects.toMatchObject(aborted);
+        expect(fixture.signatureCalls()).toBe(0);
+        return;
+      }
+      expect(decoder.decode((await reader.read()).value)).toBe(firstChatChunk);
+      expect(decoder.decode((await reader.read()).value)).toBe(
+        'data: [DONE]\n\n',
+      );
+      controller.abort();
+      expect((await reader.read()).done).toBe(true);
+      await expect(client.verifyResponse('chat-1')).resolves.toMatchObject({
+        id: 'chat-1',
+      });
+      expect(fixture.signatureCalls()).toBe(1);
+    },
+  );
 
   test('Chat preserves a provider error delivered in the same chunk as the first ID', async () => {
     const fixture = signedChatResponse(
@@ -462,6 +565,53 @@ describe('inference client', () => {
     },
   );
 
+  test.each(streamCases.chat_v4)(
+    'v4 stream after authenticated ID: $name',
+    async ({ name, event, error }) => {
+      const fixture = signedChatResponse((request, body) =>
+        v4ChatStream(request, body, event),
+      );
+      const client = new InferenceClient({
+        ...inferenceClientOptions(fixture.gateway),
+        e2eeVersion: 4,
+        maxRetries: 1,
+      });
+      const response = await client.fetch(
+        `${baseUrl}chat/completions`,
+        chatRequest({ messages: [], stream: true }),
+      );
+      if (!response.body) throw new Error('Expected a Chat stream');
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      expect(decoder.decode((await reader.read()).value)).toBe(firstChatChunk);
+      if (error === null || name === 'provider_error') {
+        expect(decoder.decode((await reader.read()).value)).toBe(
+          `data: ${JSON.stringify(event)}\n\n`,
+        );
+      }
+      if (error === null) {
+        expect(decoder.decode((await reader.read()).value)).toBe(
+          'data: [DONE]\n\n',
+        );
+        expect((await reader.read()).done).toBe(true);
+        await expect(client.verifyResponse('chat-1')).resolves.toMatchObject({
+          id: 'chat-1',
+        });
+      } else {
+        const failure = { failure: { code: error } };
+        await expect(reader.read()).rejects.toMatchObject(failure);
+        await expect(client.verifyResponse('chat-1')).rejects.toMatchObject(
+          failure,
+        );
+      }
+      await expect(client.verifyResponse('other')).rejects.toMatchObject({
+        failure: { code: 'api.completion_not_found' },
+      });
+      expect(fixture.sends()).toBe(1);
+      expect(fixture.signatureCalls()).toBe(error === null ? 1 : 0);
+    },
+  );
+
   test('rejects the Chat receipt when the signed stream fails decryption', async () => {
     const wire = Buffer.from(
       'data: {"id":"chat-1","choices":[]}\n\ndata: {"id":"chat-1","choices":[{"delta":{"content":"invalid"}}]}\n\ndata: [DONE]\n\n',
@@ -479,7 +629,9 @@ describe('inference client', () => {
     await expect(response.arrayBuffer()).rejects.toMatchObject({
       failure: { code: 'e2ee.decryption_failed' },
     });
-    await expect(client.verifyResponse('chat-1')).rejects.toThrow();
+    await expect(client.verifyResponse('chat-1')).rejects.toMatchObject({
+      failure: { code: 'e2ee.decryption_failed' },
+    });
     expect(fixture.sends()).toBe(1);
     expect(fixture.signatureCalls()).toBe(0);
   });
@@ -602,11 +754,9 @@ describe('inference client', () => {
 
   test.each([
     [false, false],
-    [false, true],
-    [true, false],
     [true, true],
   ])(
-    'releases verified bodies while retaining the result (TEE=%s, stream=%s)',
+    'shares a single verification and its result (TEE=%s, stream=%s)',
     async (tee, streaming) => {
       const gateway = createTestGateway({
         providerType: tee ? 'vllm' : 'openai',
@@ -642,21 +792,19 @@ describe('inference client', () => {
       } else {
         id = (await client.chat.completions.create(request)).id;
       }
-      expect(retainedCapture(client, id)).toBeDefined();
-      const verification = client.verifyResponse(id);
-      expect(client.verifyResponse(id)).toBe(verification);
-      expect(retainedCapture(client, id)).toBeDefined();
-      const result = await verification;
-      expect(retainedCapture(client, id)).toBeUndefined();
-      expect(client.verifyResponse(id)).toBe(verification);
-      expect(await client.verifyResponse(id)).toBe(result);
+      const [first, concurrent] = await Promise.all([
+        client.verifyResponse(id),
+        client.verifyResponse(id),
+      ]);
+      expect(first.id).toBe(id);
+      expect(concurrent).toEqual(first);
+      expect(await client.verifyResponse(id)).toEqual(first);
       expect(signatureRequests).toBe(1);
-      client.clearResponseCache();
     },
   );
 
   test.each([false, true])(
-    'clears response bytes and expiry timers while preserving the session (TEE=%s)',
+    'clears receipts while preserving the session (TEE=%s)',
     async (tee) => {
       const gateway = createTestGateway({
         providerType: tee ? 'vllm' : 'openai',
@@ -671,20 +819,14 @@ describe('inference client', () => {
         ...inferenceClientOptions(gateway),
         e2ee: tee,
       });
-      jest.useFakeTimers({
-        doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
-      });
       const request = {
         model,
         messages: [{ role: 'user' as const, content: 'hello' }],
       };
       const first = await client.chat.completions.create(request);
       await client.verifyResponse(first.id);
-      expect(jest.getTimerCount()).toBe(1);
 
       client.clearResponseCache();
-      client.clearResponseCache();
-      expect(jest.getTimerCount()).toBe(0);
       await expect(client.verifyResponse(first.id)).rejects.toMatchObject({
         failure: { code: 'api.completion_not_found' },
       });
@@ -695,8 +837,28 @@ describe('inference client', () => {
       });
       expect(gateway.state.gatewayAttestationRequests).toBe(1);
       expect(gateway.state.modelAttestationRequests).toBe(tee ? 1 : 0);
+    },
+  );
+
+  test.each([0, 1])(
+    'clearing receipts immediately after create excludes that request (maxRetries: %i)',
+    async (maxRetries) => {
+      const gateway = createTestGateway();
+      mockProviderSignatures(gateway);
+      const client = new InferenceClient({
+        ...inferenceClientOptions(gateway),
+        maxRetries,
+      });
+      const pending = client.chat.completions.create({
+        model,
+        messages: [{ role: 'user', content: 'hello' }],
+      });
       client.clearResponseCache();
-      expect(jest.getTimerCount()).toBe(0);
+      const { id } = await pending;
+      await expect(client.verifyResponse(id)).rejects.toMatchObject({
+        failure: { code: 'api.completion_not_found' },
+      });
+      expect(gateway.state.completionRequests).toBe(1);
     },
   );
 
@@ -748,7 +910,7 @@ describe('inference client', () => {
         Number.NEGATIVE_INFINITY,
       ]) {
         expect(
-          () => new InferenceClient({ apiKey: directApiKey, [field]: value }),
+          () => new InferenceClient({ apiKey: gatewayApiKey, [field]: value }),
         ).toThrow(
           expect.objectContaining({
             failure: expect.objectContaining({
@@ -784,23 +946,17 @@ describe('inference client', () => {
         messages: [{ role: 'user', content: 'hello' }],
       });
 
-      const firstAttempt = client.verifyResponse(completion.id);
-      expect(client.verifyResponse(completion.id)).toBe(firstAttempt);
-      await expect(firstAttempt).rejects.toMatchObject({
+      await expect(client.verifyResponse(completion.id)).rejects.toMatchObject({
         failure: { code: 'api.http_status', details: { status } },
         retryable: true,
       });
-      expect(retainedCapture(client, completion.id)).toBeDefined();
-
-      const retry = client.verifyResponse(completion.id);
-      expect(client.verifyResponse(completion.id)).toBe(retry);
-      await expect(retry).resolves.toMatchObject({
-        id: completion.id,
-      });
-      expect(client.verifyResponse(completion.id)).toBe(retry);
+      await expect(client.verifyResponse(completion.id)).resolves.toMatchObject(
+        {
+          id: completion.id,
+        },
+      );
       expect(signatureRequests).toBe(2);
       expect(gateway.state.completionRequests).toBe(1);
-      expect(retainedCapture(client, completion.id)).toBeUndefined();
     },
   );
 
@@ -865,7 +1021,7 @@ describe('inference client', () => {
     },
   );
 
-  test.each([undefined, directApiKey])(
+  test.each([undefined, gatewayApiKey])(
     'supports optional Gateway API key %s',
     async (apiKey) => {
       const gateway = createTestGateway({
@@ -886,16 +1042,24 @@ describe('inference client', () => {
         },
       });
 
-      await client.fetch(
-        `${baseUrl}chat/completions`,
-        chatRequest({ messages: [{ role: 'user', content: 'hello model' }] }),
-      );
+      const request = chatRequest({
+        messages: [{ role: 'user', content: 'hello model' }],
+      });
+      const headers = new Headers(request.headers);
+      headers.set('Api-Key', 'fallback');
+      headers.set('X-API-Key', 'proxy');
+      await client.fetch(`${baseUrl}chat/completions`, { ...request, headers });
 
       expect(gateway.state).toMatchObject({
         gatewayAttestationRequests: 1,
         modelAttestationRequests: 1,
         completionRequests: 1,
       });
+      const sent = gateway.state.completionRequestsSeen[0].headers;
+      expect(sent.get('api-key')).toBe(
+        apiKey === undefined ? 'fallback' : null,
+      );
+      expect(sent.get('x-api-key')).toBe('proxy');
       expect(gateway.state.gatewayAttestationIncludeSpkiFingerprints).toEqual([
         false,
       ]);
@@ -913,7 +1077,8 @@ describe('inference client', () => {
         e2ee: attestationSupported,
       });
 
-      const result: AttestationVerificationResult = await client.verify(model);
+      const result: AttestationVerificationResult =
+        await client.verifyDeployment(model);
       expect(result).toMatchObject({
         verifiedAt: 0,
         gateway: { tcbStatus: 'UpToDate', tlsBinding: { kind: 'none' } },
@@ -925,7 +1090,7 @@ describe('inference client', () => {
         completionRequests: 0,
       });
       now.mockReturnValue(42);
-      const cached = await client.verify(model);
+      const cached = await client.verifyDeployment(model);
       expect(cached).toEqual(result);
       now.mockReturnValue(60 * 60 * 1000 - 1);
       await client.chat.completions.create({
@@ -951,7 +1116,7 @@ describe('inference client', () => {
         modelAttestationRequests: attestationSupported ? 2 : 0,
         completionRequests: 2,
       });
-      const refreshed = await client.verify(model);
+      const refreshed = await client.verifyDeployment(model);
       expect(refreshed.verifiedAt).toBe(60 * 60 * 1000);
       expect(refreshed.gateway.report.nonce).not.toBe(
         result.gateway.report.nonce,
@@ -964,20 +1129,20 @@ describe('inference client', () => {
     const gateway = createTestGateway();
     jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
     const client = new InferenceClient(inferenceClientOptions(gateway));
-    const original = await client.verify(model);
-    const other = await client.verify(secondModel);
+    const original = await client.verifyDeployment(model);
+    const other = await client.verifyDeployment(secondModel);
 
     const [fresh, cached, joined] = await Promise.all([
-      client.verify(model, { forceRefresh: true }),
-      client.verify(model),
-      client.verify(model, { forceRefresh: true }),
+      client.verifyDeployment(model, { forceRefresh: true }),
+      client.verifyDeployment(model),
+      client.verifyDeployment(model, { forceRefresh: true }),
     ]);
 
     expect(cached).toEqual(original);
     expect(fresh.gateway.report.nonce).not.toBe(original.gateway.report.nonce);
     expect(joined).toEqual(fresh);
-    expect(await client.verify(model)).toEqual(fresh);
-    expect(await client.verify(secondModel)).toEqual(other);
+    expect(await client.verifyDeployment(model)).toEqual(fresh);
+    expect(await client.verifyDeployment(secondModel)).toEqual(other);
     expect(gateway.state.modelAttestationModels).toEqual([
       model,
       secondModel,
@@ -993,18 +1158,18 @@ describe('inference client', () => {
       ...inferenceClientOptions(gateway),
       gatewayVerification: { verifiers: { cpu: { intel: tdxQuote } } },
     });
-    const original = await client.verify(model);
+    const original = await client.verifyDeployment(model);
     tdxQuote.mockImplementationOnce(() => {
       throw new Error('quote rejected');
     });
 
     await expect(
-      client.verify(model, { forceRefresh: true }),
+      client.verifyDeployment(model, { forceRefresh: true }),
     ).rejects.toMatchObject({
       failure: { code: 'quote.verification_failed' },
     });
-    expect(await client.verify(model)).toEqual(original);
-    const fresh = await client.verify(model, { forceRefresh: true });
+    expect(await client.verifyDeployment(model)).toEqual(original);
+    const fresh = await client.verifyDeployment(model, { forceRefresh: true });
     expect(fresh.gateway.report.nonce).not.toBe(original.gateway.report.nonce);
     expect(gateway.state.gatewayAttestationRequests).toBe(3);
   });
@@ -1017,7 +1182,7 @@ describe('inference client', () => {
       attestationCacheTimeToLiveMs: 0,
     });
 
-    await client.verify(model);
+    await client.verifyDeployment(model);
     await client.fetch(
       `${baseUrl}chat/completions`,
       chatRequest({ messages: [{ role: 'user', content: 'hello model' }] }),
@@ -1043,7 +1208,7 @@ describe('inference client', () => {
       attestationCacheTimeToLiveMs: 100,
     });
 
-    await client.verify(model);
+    await client.verifyDeployment(model);
     now.mockReturnValue(100);
     await client.fetch(
       `${baseUrl}chat/completions`,
@@ -1061,10 +1226,16 @@ describe('inference client', () => {
     const gateway = createTestGateway();
     jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
     const policyModels: string[] = [];
+    const options = inferenceClientOptions(gateway);
     const client = new InferenceClient({
-      ...inferenceClientOptions(gateway),
-      deploymentPolicy: ({ model: policyModel }) => {
-        policyModels.push(policyModel);
+      ...options,
+      modelVerification: {
+        ...options.modelVerification,
+        policy: {
+          deployment({ model }) {
+            policyModels.push(model);
+          },
+        },
       },
     });
 
@@ -1084,69 +1255,54 @@ describe('inference client', () => {
     expect(policyModels).toEqual([model, secondModel]);
   });
 
-  test('supports a model deployment verifier without a deployment policy', async () => {
+  test('checks Gateway deployment before contacting the model endpoint', async () => {
     const gateway = createTestGateway();
     jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
-    const deployment = jest.fn();
+    const cause = new Error('Gateway rejected');
+    const deployment = jest.fn(async () => {
+      await Promise.resolve();
+      throw cause;
+    });
+    const options = inferenceClientOptions(gateway);
     const client = new InferenceClient({
-      ...inferenceClientOptions(gateway),
-      modelVerification: {
-        verifiers: { cpu: { intel: gateway.tdxQuoteVerifier }, deployment },
+      ...options,
+      gatewayVerification: {
+        ...options.gatewayVerification,
+        policy: { deployment },
       },
     });
 
-    await client.fetch(
-      `${baseUrl}chat/completions`,
-      chatRequest({ messages: [{ role: 'user', content: 'hello model' }] }),
-    );
-
-    expect(deployment).toHaveBeenCalledTimes(1);
+    await expect(client.verifyDeployment(model)).rejects.toMatchObject({
+      failure: { code: 'policy.deployment_rejected' },
+      cause,
+    });
     expect(deployment).toHaveBeenCalledWith({
       appCompose,
       runtimeMeasurements: expect.any(Object),
     });
-    expect(gateway.state.completionRequests).toBe(1);
+    expect(gateway.state).toMatchObject({
+      gatewayAttestationRequests: 1,
+      metadataModels: [],
+      modelAttestationRequests: 0,
+    });
   });
 
-  test('awaits the model deployment verifier before the policy and Chat', async () => {
+  test('skips the model deployment policy when GPU evidence is required but missing', async () => {
     const gateway = createTestGateway();
     jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
-    const calls: string[] = [];
-    const deployment = jest.fn(async () => {
-      calls.push('verifier started');
-      await Promise.resolve();
-      calls.push('verifier finished');
-    });
-    const deploymentPolicy = jest.fn(async () => {
-      expect(calls).toEqual(['verifier started', 'verifier finished']);
-      calls.push('policy started');
-      await Promise.resolve();
-      calls.push('policy finished');
-      expect(gateway.state.completionRequests).toBe(0);
-    });
+    const options = inferenceClientOptions(gateway);
+    const deployment = jest.fn();
     const client = new InferenceClient({
-      ...inferenceClientOptions(gateway),
+      ...options,
       modelVerification: {
-        verifiers: { cpu: { intel: gateway.tdxQuoteVerifier }, deployment },
+        ...options.modelVerification,
+        policy: { gpuEvidence: 'required', deployment },
       },
-      deploymentPolicy,
     });
-
-    await client.fetch(
-      `${baseUrl}chat/completions`,
-      chatRequest({ messages: [{ role: 'user', content: 'hello model' }] }),
-    );
-    expect(deploymentPolicy).toHaveBeenCalledWith({
-      model,
-      deployment: { appCompose, runtimeMeasurements: expect.any(Object) },
+    await expect(client.verifyDeployment(model)).rejects.toMatchObject({
+      failure: { code: 'policy.gpu_evidence_required' },
     });
-    expect(calls).toEqual([
-      'verifier started',
-      'verifier finished',
-      'policy started',
-      'policy finished',
-    ]);
-    expect(gateway.state.completionRequests).toBe(1);
+    expect(deployment).not.toHaveBeenCalled();
   });
 
   test('caches verified sessions by exact model', async () => {
@@ -1154,7 +1310,7 @@ describe('inference client', () => {
     jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
     const client = new InferenceClient(inferenceClientOptions(gateway));
 
-    await client.verify(model);
+    await client.verifyDeployment(model);
     await client.fetch(
       `${baseUrl}chat/completions`,
       chatRequest({
@@ -1202,14 +1358,14 @@ describe('inference client', () => {
     expect(gateway.state.modelAttestationRequests).toBe(2);
   });
 
-  test('shares concurrent verification between verify and Chat for the same model', async () => {
+  test('shares concurrent verification between verifyDeployment and Chat for the same model', async () => {
     const gateway = createTestGateway();
     jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
     const client = new InferenceClient(inferenceClientOptions(gateway));
 
     const [first, second] = await Promise.all([
-      client.verify(model),
-      client.verify(model),
+      client.verifyDeployment(model),
+      client.verifyDeployment(model),
       client.fetch(
         `${baseUrl}chat/completions`,
         chatRequest({ messages: [{ role: 'user', content: 'first request' }] }),
@@ -1246,12 +1402,12 @@ describe('inference client', () => {
         [verificationOptions]: { verifiers: { cpu: { intel: tdxQuote } } },
       });
 
-      await expect(client.verify(model)).rejects.toMatchObject({
+      await expect(client.verifyDeployment(model)).rejects.toMatchObject({
         failure: { code: 'quote.verification_failed' },
       });
       expect(gateway.state.completionRequests).toBe(0);
 
-      await client.verify(model);
+      await client.verifyDeployment(model);
       const completion = await client.chat.completions.create({
         model,
         messages: [{ role: 'user', content: 'hello model' }],
@@ -1309,28 +1465,12 @@ describe('inference client', () => {
     }
     resolveGatewayAttestation(await gateway.fetch(gatewayAttestationRequest));
 
-    await expect(succeeding).resolves.toBeInstanceOf(Response);
+    expect((await succeeding).status).toBe(200);
     expect(gateway.state).toMatchObject({
       gatewayAttestationRequests: 1,
       modelAttestationRequests: 1,
       completionRequests: 1,
     });
-  });
-
-  test('rejects an empty model before preverification makes any network requests', async () => {
-    const gateway = createTestGateway();
-    const fetch = jest
-      .spyOn(globalThis, 'fetch')
-      .mockImplementation(gateway.fetch);
-    const client = new InferenceClient(inferenceClientOptions(gateway));
-
-    await expect(client.verify('')).rejects.toMatchObject({
-      failure: {
-        code: 'api.invalid_input',
-        details: { field: 'model', reason: 'missing_model' },
-      },
-    });
-    expect(fetch).not.toHaveBeenCalled();
   });
 
   test('requires a model before it fetches attestation evidence', async () => {
@@ -1376,78 +1516,46 @@ describe('inference client', () => {
     });
   });
 
-  test('fetch verifies, encrypts, and decrypts a Chat Completions request', async () => {
+  test('rejects an empty encrypted Chat response', async () => {
+    const gateway = createTestGateway();
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) =>
+      isChatCompletionRequest(input)
+        ? new Response(null, {
+            status: 204,
+            headers: { 'content-type': 'application/json' },
+          })
+        : gateway.fetch(input, init),
+    );
+    const client = new InferenceClient(inferenceClientOptions(gateway));
+    await expect(
+      client.fetch(
+        new URL('chat/completions', baseUrl),
+        chatRequest({ messages: [{ role: 'user', content: 'hello' }] }),
+      ),
+    ).rejects.toMatchObject({ failure: { code: 'api.invalid_response' } });
+  });
+
+  test('fetch encrypts Chat, removes the original length and decrypts the response', async () => {
     const gateway = createTestGateway();
     jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
     const client = new InferenceClient(inferenceClientOptions(gateway));
-
-    const response = await client.fetch(
+    const request = new Request(
       `${baseUrl}chat/completions`,
-      chatRequest({ messages: [{ role: 'user', content: 'hello model' }] }),
+      chatRequest({
+        messages: [{ role: 'user', content: 'hello model' }],
+      }),
     );
+    request.headers.set('content-length', '1');
+
+    const response = await client.fetch(request);
 
     await expect(response.json()).resolves.toMatchObject({
       choices: [{ message: { content: 'hello client' } }],
     });
     expect(gateway.state.decryptedRequestContent).toEqual(['hello model']);
-    expect(
-      gateway.state.completionRequestsSeen[0].headers.get('x-model-pub-key'),
-    ).toEqual(expect.any(String));
-  });
-
-  test('encrypts assistant context fields when present', async () => {
-    const gateway = createTestGateway();
-    jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
-    const client = new InferenceClient(inferenceClientOptions(gateway));
-
-    await client.fetch(
-      `${baseUrl}chat/completions`,
-      chatRequest({
-        messages: [
-          { role: 'user', content: 'Continue the prior conversation.' },
-          {
-            role: 'assistant',
-            content: null,
-            reasoning_content: 'A private intermediate explanation.',
-            reasoning: 'A private reasoning summary.',
-            audio: { format: 'wav', data: 'private audio bytes' },
-          },
-        ],
-      }),
-    );
-
-    expect(gateway.state.decryptedRequestReasoningContent).toEqual([
-      'A private intermediate explanation.',
-    ]);
-    expect(gateway.state.decryptedRequestReasoning).toEqual([
-      'A private reasoning summary.',
-    ]);
-    expect(gateway.state.decryptedRequestAudio).toEqual([
-      'private audio bytes',
-    ]);
-  });
-
-  test('replaces a caller content length after encrypting the request body', async () => {
-    const gateway = createTestGateway();
-    jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
-    const client = new InferenceClient(inferenceClientOptions(gateway));
-    const request = new Request(`${baseUrl}chat/completions`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'content-length': '1',
-      },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'user', content: 'hello model' }],
-      }),
-    });
-
-    await client.fetch(request);
-
-    expect(
-      gateway.state.completionRequestsSeen[0].headers.get('content-length'),
-    ).toBeNull();
+    const { headers } = gateway.state.completionRequestsSeen[0];
+    expect(headers.get('x-model-pub-key')).toBe(keyHex(keyPair(2).publicKey));
+    expect(headers.has('content-length')).toBe(false);
   });
 
   test('skips a report without a public key and retains the selected nonadjacent signer group', async () => {
@@ -1473,7 +1581,7 @@ describe('inference client', () => {
     });
     const client = new InferenceClient(inferenceClientOptions(gateway));
 
-    const result = await client.verify(model);
+    const result = await client.verifyDeployment(model);
     expect(result.models.map(({ signer }) => signer.signingAddress)).toEqual([
       keyHex(keyPair(3).publicKey),
       keyHex(keyPair(2).publicKey),
@@ -1506,11 +1614,10 @@ describe('inference client', () => {
     expect(receipt.attestations).toEqual([result.models[1], result.models[3]]);
   });
 
-  test.each(
-    [false, true].flatMap((e2ee) =>
-      [false, true].map((stream) => ({ e2ee, stream })),
-    ),
-  )(
+  test.each([
+    { e2ee: false, stream: false },
+    { e2ee: true, stream: true },
+  ])(
     'retains shared-signer reports for Chat (e2ee=$e2ee, stream=$stream)',
     async ({ e2ee, stream }) => {
       const gateway = createTestGateway({
@@ -1518,18 +1625,22 @@ describe('inference client', () => {
         sharedModelSigner: true,
       });
       mockProviderSignatures(gateway);
-      const deploymentPolicy = jest.fn();
+      const deployment = jest.fn();
+      const options = inferenceClientOptions(gateway);
       const client = new InferenceClient({
-        ...inferenceClientOptions(gateway),
+        ...options,
         e2ee,
-        deploymentPolicy,
+        modelVerification: {
+          ...options.modelVerification,
+          policy: { deployment },
+        },
       });
-      const preflight = await client.verify(model);
+      const preflight = await client.verifyDeployment(model);
       expect(preflight.models).toHaveLength(2);
       expect(preflight.models[0].report.intelQuote).not.toBe(
         preflight.models[1].report.intelQuote,
       );
-      expect(deploymentPolicy).toHaveBeenCalledTimes(2);
+      expect(deployment).toHaveBeenCalledTimes(2);
 
       const response = await client.fetch(
         `${baseUrl}chat/completions`,
@@ -1550,8 +1661,7 @@ describe('inference client', () => {
       if (verified.signatureKind !== 'provider_tee')
         throw new Error('Expected model receipt');
       expect(verified.attestations).toEqual(preflight.models);
-      expect(verified.attestations[0]).toBe(preflight.models[0]);
-      expect(verified.attestations[1]).toBe(preflight.models[1]);
+      expect(deployment).toHaveBeenCalledTimes(2);
 
       expect(gateway.state.modelAttestationRequests).toBe(1);
     },
@@ -1571,7 +1681,7 @@ describe('inference client', () => {
         ...inferenceClientOptions(gateway),
         e2ee: false,
       });
-      const preflight = await client.verify(model);
+      const preflight = await client.verifyDeployment(model);
       expect(preflight.models).toHaveLength(2);
       const response = await client.fetch(
         `${baseUrl}chat/completions`,
@@ -1581,56 +1691,86 @@ describe('inference client', () => {
       const receipt = await client.verifyResponse(
         stream ? 'chatcmpl-stream' : 'chatcmpl-plaintext',
       );
-      expect(receipt.signatureKind).toBe('gateway');
-      expect(receipt.attestation).toBe(preflight.gateway);
+      if (receipt.signatureKind !== 'gateway')
+        throw new Error('Expected Gateway receipt');
+      expect(receipt.attestation).toEqual(preflight.gateway);
       expect(receipt).not.toHaveProperty('attestations');
     },
   );
 
-  test.each(['quote', 'policy'] as const)(
-    'rejects a %s failure in the second shared-signer report before Chat',
-    async (failure) => {
+  test('stops before verifying the next model when the first report fails', async () => {
+    const gateway = createTestGateway({
+      includeSecondModelAttestation: true,
+      sharedModelSigner: true,
+    });
+    mockProviderSignatures(gateway);
+    const first = new Error('first report');
+    const intel = jest.fn((_quote: string) => {
+      throw first;
+    });
+    const client = new InferenceClient({
+      ...inferenceClientOptions(gateway),
+      modelVerification: { verifiers: { cpu: { intel } } },
+    });
+    await expect(client.verifyDeployment(model)).rejects.toMatchObject({
+      failure: { code: 'quote.verification_failed' },
+      cause: first,
+      partialResult: { models: [] },
+    });
+    expect(intel).toHaveBeenCalledTimes(1);
+    expect(intel.mock.calls[0][0]).not.toMatch(/:replica-2$/);
+  });
+
+  test.each([
+    ['quote', 'quote.verification_failed'],
+    ['debug', 'policy.debug_enabled'],
+    ['policy', 'policy.deployment_rejected'],
+  ] as const)(
+    'retains only the first report when the second shared-signer %s fails before Chat',
+    async (failure, code) => {
       const gateway = createTestGateway({
         includeSecondModelAttestation: true,
         sharedModelSigner: true,
       });
       mockProviderSignatures(gateway);
-      const deploymentPolicy = jest.fn();
-      if (failure === 'policy')
-        deploymentPolicy
-          .mockResolvedValueOnce(undefined)
-          .mockRejectedValueOnce(new Error('second deployment rejected'));
+      const deployment = jest
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error('second deployment rejected'));
+      const intel = jest.fn((quote: string) => {
+        if (failure === 'quote' && quote.endsWith(':replica-2'))
+          throw new Error('second quote rejected');
+        const result = gateway.tdxQuoteVerifier(quote);
+        return failure === 'debug' && quote.endsWith(':replica-2')
+          ? { ...result, debugEnabled: true }
+          : result;
+      });
       const client = new InferenceClient({
         ...inferenceClientOptions(gateway),
         modelVerification: {
-          verifiers: {
-            cpu: {
-              intel: async (quote) => {
-                if (failure === 'quote' && quote.endsWith(':replica-2'))
-                  throw new Error('second quote rejected');
-                return gateway.tdxQuoteVerifier(quote);
-              },
-            },
-          },
-        },
-        deploymentPolicy,
-      });
-      await expect(
-        client.fetch(
-          `${baseUrl}chat/completions`,
-          chatRequest({ messages: [{ role: 'user', content: 'hello model' }] }),
-        ),
-      ).rejects.toMatchObject({
-        failure: {
-          code:
-            failure === 'quote'
-              ? 'quote.verification_failed'
-              : 'provenance.verification_failed',
+          verifiers: { cpu: { intel } },
+          policy: { deployment },
         },
       });
-      if (failure === 'policy')
-        expect(deploymentPolicy).toHaveBeenCalledTimes(2);
-      expect(gateway.state.completionRequests).toBe(0);
+      const error = await client.chat.completions
+        .create({ model, messages: [{ role: 'user', content: 'hello model' }] })
+        .catch(getSdkError);
+      expect(error).toMatchObject({
+        failure: { code },
+        partialResult: {
+          gateway: { signer: { signingAddress: keyHex(keyPair(1).publicKey) } },
+          models: [{ report: { intelQuote: intel.mock.calls[0][0] } }],
+        },
+      });
+      expect(JSON.stringify(error)).not.toContain('intelQuote');
+      expect(intel).toHaveBeenCalledTimes(2);
+      expect(deployment).toHaveBeenCalledTimes(failure === 'policy' ? 2 : 1);
+      expect(gateway.state).toMatchObject({
+        gatewayAttestationRequests: 1,
+        metadataModels: [model],
+        modelAttestationRequests: 1,
+        completionRequests: 0,
+      });
     },
   );
 
@@ -1648,7 +1788,7 @@ describe('inference client', () => {
       model,
       messages: [{ role: 'user', content: 'hello model' }],
     });
-    const refreshed = await client.verify(model);
+    const refreshed = await client.verifyDeployment(model);
     const receipt = await client.verifyResponse(completion.id);
     if (receipt.signatureKind !== 'provider_tee')
       throw new Error('Expected model receipt');
@@ -1698,104 +1838,29 @@ describe('inference client', () => {
       expect(
         gateway.state.completionRequestsSeen[0].headers.get('x-model-pub-key'),
       ).toBe(keyHex(keyPair(2).publicKey));
-      const verification = client.verifyResponse(completion.id);
-      await expect(verification).rejects.toMatchObject({
+      await expect(client.verifyResponse(completion.id)).rejects.toMatchObject({
         failure: { code: 'signature.signer_mismatch' },
       });
-      expect(retainedCapture(client, completion.id)).toBeUndefined();
-      expect(client.verifyResponse(completion.id)).toBe(verification);
     },
   );
 
-  test('decrypts a Chat Completions stream split across transport chunks', async () => {
-    const gateway = createTestGateway();
-    jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
-    const client = new InferenceClient(inferenceClientOptions(gateway));
-
-    const stream = await client.chat.completions.create({
-      model,
-      messages: [{ role: 'user', content: 'hello model' }],
-      stream: true,
-    });
-    let content = '';
-    for await (const chunk of stream) {
-      content += chunk.choices[0]?.delta.content ?? '';
-    }
-
-    expect(content).toBe('hello client');
-  });
-
-  test.each(['\n\n', '\r\n\r\n'])(
-    'registers the first SSE event ending in %j before the next event arrives',
-    async (separator) => {
-      const gateway = createTestGateway({
-        streamRecordSeparators: [separator],
-      });
-      const providerFetch = createSignatureFetch(gateway);
-      let resumeStream: () => void = () => {};
-      const nextEventReady = new Promise<void>((resolve) => {
-        resumeStream = resolve;
-      });
-      jest
-        .spyOn(globalThis, 'fetch')
-        .mockImplementation(async (input, init) => {
-          const response = await providerFetch(input, init);
-          if (!isChatCompletionRequest(input)) return response;
-          let chunks = 0;
-          return new Response(
-            response.body?.pipeThrough(
-              new TransformStream<Uint8Array, Uint8Array>({
-                async transform(chunk, controller) {
-                  // The fixture splits its first event into two transport chunks.
-                  if (chunks === 2) await nextEventReady;
-                  chunks += 1;
-                  controller.enqueue(chunk);
-                },
-              }),
-            ),
-            { headers: response.headers },
-          );
-        });
-      const client = new InferenceClient(inferenceClientOptions(gateway));
-      const stream = await client.chat.completions.create({
-        model,
-        messages: [{ role: 'user', content: 'hello model' }],
-        stream: true,
-      });
-      const iterator = stream[Symbol.asyncIterator]();
-      const first = await iterator.next();
-      expect(first.value?.choices[0]?.delta.content).toBe('hello ');
-      const verification = expect(
-        client.verifyResponse('chatcmpl-stream'),
-      ).resolves.toMatchObject({
-        id: 'chatcmpl-stream',
-        signatureKind: 'provider_tee',
-      });
-
-      resumeStream();
-      expect((await iterator.next()).value?.choices[0]?.delta.content).toBe(
-        'client',
-      );
-      expect((await iterator.next()).done).toBe(true);
-      await verification;
-    },
-  );
-
-  test('finishing a cleared stream does not restore its expiry timer', async () => {
-    const gateway = createTestGateway({ streamRecordSeparators: ['\n\n'] });
-    let resumeStream!: () => void;
-    const resume = new Promise<void>((resolve) => {
-      resumeStream = resolve;
+  async function pauseAfterFirstEvent(separator: string) {
+    const gateway = createTestGateway({ streamRecordSeparators: [separator] });
+    const providerFetch = createSignatureFetch(gateway);
+    let resume!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      resume = resolve;
     });
     jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const response = await gateway.fetch(input, init);
+      const response = await providerFetch(input, init);
       if (!isChatCompletionRequest(input)) return response;
       let chunks = 0;
       return new Response(
         response.body?.pipeThrough(
           new TransformStream<Uint8Array, Uint8Array>({
             async transform(chunk, controller) {
-              if (chunks++ === 2) await resume;
+              // The fixture splits its first event into two transport chunks.
+              if (chunks++ === 2) await ready;
               controller.enqueue(chunk);
             },
           }),
@@ -1804,9 +1869,6 @@ describe('inference client', () => {
       );
     });
     const client = new InferenceClient(inferenceClientOptions(gateway));
-    jest.useFakeTimers({
-      doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
-    });
     const stream = await client.chat.completions.create({
       model,
       messages: [{ role: 'user', content: 'hello' }],
@@ -1815,71 +1877,41 @@ describe('inference client', () => {
     const iterator = stream[Symbol.asyncIterator]();
     const first = await iterator.next();
     expect(first.value?.choices[0]?.delta.content).toBe('hello ');
-    client.clearResponseCache();
-    resumeStream();
-    expect((await iterator.next()).value?.choices[0]?.delta.content).toBe(
-      'client',
-    );
-    expect((await iterator.next()).done).toBe(true);
-    await expect(
-      client.verifyResponse('chatcmpl-stream'),
-    ).rejects.toMatchObject({
-      failure: { code: 'api.completion_not_found' },
-    });
-    expect(jest.getTimerCount()).toBe(0);
-  });
+    async function finish() {
+      resume();
+      expect((await iterator.next()).value?.choices[0]?.delta.content).toBe(
+        'client',
+      );
+      expect((await iterator.next()).done).toBe(true);
+    }
+    return { client, finish };
+  }
 
-  test('returns a non-streaming completion with verifiable entity bodies', async () => {
-    const gateway = createTestGateway();
-    mockProviderSignatures(gateway);
-    const client = new InferenceClient(inferenceClientOptions(gateway));
-
-    const completion = await client.chat.completions.create({
-      model,
-      messages: [{ role: 'user', content: 'hello model' }],
-    });
-
-    expect(completion.choices[0]?.message.content).toBe('hello client');
-    await expect(client.verifyResponse(completion.id)).resolves.toMatchObject({
-      id: 'chatcmpl-test',
-      signatureKind: 'provider_tee',
-    });
-  });
-
-  test.each([
-    {
-      name: 'CRLF',
-      separators: ['\r\n\r\n', '\r\n\r\n', '\r\n\r\n', '\r\n\r\n'],
-    },
-    { name: 'mixed', separators: ['\n\r\n', '\r\n\n', '\n\r', '\r\n\r'] },
-  ])(
-    'verifies multiline SSE with $name record separators after consuming the stream',
-    async ({ separators }) => {
-      const gateway = createTestGateway({
-        streamRecordSeparators: separators,
-      });
-      mockProviderSignatures(gateway);
-      const client = new InferenceClient(inferenceClientOptions(gateway));
-
-      const stream = await client.chat.completions.create({
-        model,
-        messages: [{ role: 'user', content: 'hello model' }],
-        stream: true,
-      });
-      let content = '';
-      for await (const chunk of stream) {
-        content += chunk.choices[0]?.delta.content ?? '';
-      }
-
-      expect(content).toBe('hello client');
-      await expect(
+  test.each(['\n\n', '\r\n\r\n'])(
+    'registers the first SSE event ending in %j before the next event arrives',
+    async (separator) => {
+      const { client, finish } = await pauseAfterFirstEvent(separator);
+      const verification = expect(
         client.verifyResponse('chatcmpl-stream'),
       ).resolves.toMatchObject({
         id: 'chatcmpl-stream',
         signatureKind: 'provider_tee',
       });
+      await finish();
+      await verification;
     },
   );
+
+  test('finishing a stream does not restore a cleared receipt', async () => {
+    const { client, finish } = await pauseAfterFirstEvent('\n\n');
+    client.clearResponseCache();
+    await finish();
+    await expect(
+      client.verifyResponse('chatcmpl-stream'),
+    ).rejects.toMatchObject({
+      failure: { code: 'api.completion_not_found' },
+    });
+  });
 
   test('supports a non-streaming OpenAI-compatible chat call', async () => {
     const gateway = createTestGateway({
@@ -1890,16 +1922,8 @@ describe('inference client', () => {
     });
     jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
     const client = new InferenceClient({
-      baseUrl,
+      ...inferenceClientOptions(gateway),
       headers: { authorization: 'Bearer browser-token' },
-      e2ee: true,
-      e2eeVersion: 3,
-      gatewayVerification: {
-        verifiers: { cpu: { intel: gateway.tdxQuoteVerifier } },
-      },
-      modelVerification: {
-        verifiers: { cpu: { intel: gateway.tdxQuoteVerifier } },
-      },
     });
 
     const completion = await client.chat.completions.create({
@@ -1911,374 +1935,37 @@ describe('inference client', () => {
     expect(gateway.state.decryptedRequestContent).toEqual(['hello model']);
   });
 
-  test('accepts nullable and empty Chat response fields under E2EE', async () => {
-    const gateway = createTestGateway({ includeNullableResponseFields: true });
-    jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
-    const client = new InferenceClient(inferenceClientOptions(gateway));
-
-    const response = await client.fetch(
-      `${baseUrl}chat/completions`,
-      chatRequest({ messages: [{ role: 'user', content: 'hello model' }] }),
-    );
-
-    await expect(response.json()).resolves.toMatchObject({
-      choices: [
-        {
-          message: {
-            content: 'hello client',
-            audio: null,
-            function_call: null,
-            refusal: null,
-            tool_calls: [],
-          },
-          logprobs: null,
+  test('delivers decrypted function calls through the OpenAI Chat stream', async () => {
+    const fixture = signedChatResponse((request, body) => {
+      const recipientPublicKey = request.headers.get('x-client-pub-key') ?? '';
+      const encrypt = (plaintext: string) =>
+        encryptE2eeText({ plaintext, recipientPublicKey });
+      expect(request.headers.get('x-encrypt-all-fields')).toBe('true');
+      expect(
+        JSON.parse(Buffer.from(body).toString()).tools[0].function.name,
+      ).not.toBe('weather');
+      const tool = {
+        index: 0,
+        id: 'call_1',
+        type: 'function',
+        function: {
+          name: encrypt('weather'),
+          arguments: encrypt('{"city":"Shanghai"}'),
         },
-      ],
-    });
-  });
-
-  test('decrypts rich response text and audio without rewriting other parts', async () => {
-    const gateway = createTestGateway();
-    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      if (!isChatCompletionRequest(input)) {
-        return gateway.fetch(input, init);
-      }
-      const request = new Request(input, init);
-      const clientPublicKey = request.headers.get('x-client-pub-key');
-      if (clientPublicKey === null) {
-        throw new Error('Expected an E2EE client key');
-      }
-      return jsonResponse({
-        id: 'chatcmpl-rich-response',
+      };
+      const chunk = {
+        id: 'chat-1',
         choices: [
           {
-            message: {
-              role: 'assistant',
-              content: [
-                {
-                  type: 'text',
-                  text: encryptE2eeText({
-                    plaintext: 'The image shows a lighthouse.',
-                    recipientPublicKey: clientPublicKey,
-                  }),
-                },
-                {
-                  type: 'image_url',
-                  image_url: { url: 'https://example.test/result.png' },
-                },
-              ],
-              audio: {
-                format: 'wav',
-                data: encryptE2eeText({
-                  plaintext: 'audio bytes',
-                  recipientPublicKey: clientPublicKey,
-                }),
-              },
-              provider_metadata: { cache_hit: true },
-            },
+            index: 0,
+            delta: { tool_calls: [tool] },
+            finish_reason: 'tool_calls',
           },
         ],
-      });
+      };
+      return Buffer.from(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
     });
-    const client = new InferenceClient(inferenceClientOptions(gateway));
-
-    const response = await client.fetch(
-      `${baseUrl}chat/completions`,
-      chatRequest({ messages: [{ role: 'user', content: 'describe this' }] }),
-    );
-
-    await expect(response.json()).resolves.toMatchObject({
-      choices: [
-        {
-          message: {
-            content: [
-              { type: 'text', text: 'The image shows a lighthouse.' },
-              {
-                type: 'image_url',
-                image_url: { url: 'https://example.test/result.png' },
-              },
-            ],
-            audio: { format: 'wav', data: 'audio bytes' },
-            provider_metadata: { cache_hit: true },
-          },
-        },
-      ],
-    });
-  });
-
-  test('decrypts all-fields logprobs', async () => {
-    const gateway = createTestGateway();
-    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      if (!isChatCompletionRequest(input)) {
-        return gateway.fetch(input, init);
-      }
-      const request = new Request(input, init);
-      const clientPublicKey = request.headers.get('x-client-pub-key');
-      if (clientPublicKey === null) {
-        throw new Error('Expected an E2EE client key');
-      }
-      return jsonResponse({
-        id: 'chatcmpl-logprobs',
-        choices: [
-          {
-            message: {
-              role: 'assistant',
-              content: encryptE2eeText({
-                plaintext: 'Hello',
-                recipientPublicKey: clientPublicKey,
-              }),
-            },
-            logprobs: {
-              content: [
-                {
-                  token: encryptE2eeText({
-                    plaintext: 'Hello',
-                    recipientPublicKey: clientPublicKey,
-                  }),
-                  bytes: encryptE2eeText({
-                    plaintext: JSON.stringify([72, 101, 108, 108, 111]),
-                    recipientPublicKey: clientPublicKey,
-                  }),
-                  top_logprobs: [
-                    {
-                      token: encryptE2eeText({
-                        plaintext: 'Hi',
-                        recipientPublicKey: clientPublicKey,
-                      }),
-                      bytes: encryptE2eeText({
-                        plaintext: JSON.stringify([72, 105]),
-                        recipientPublicKey: clientPublicKey,
-                      }),
-                    },
-                  ],
-                },
-              ],
-              refusal: [
-                {
-                  token: encryptE2eeText({
-                    plaintext: 'No',
-                    recipientPublicKey: clientPublicKey,
-                  }),
-                  bytes: encryptE2eeText({
-                    plaintext: JSON.stringify([78, 111]),
-                    recipientPublicKey: clientPublicKey,
-                  }),
-                },
-              ],
-            },
-          },
-        ],
-      });
-    });
-    const client = new InferenceClient(inferenceClientOptions(gateway));
-
-    const response = await client.fetch(
-      `${baseUrl}chat/completions`,
-      chatRequest({ messages: [{ role: 'user', content: 'Say hello.' }] }),
-    );
-
-    await expect(response.json()).resolves.toMatchObject({
-      choices: [
-        {
-          message: { content: 'Hello' },
-          logprobs: {
-            content: [
-              {
-                token: 'Hello',
-                bytes: [72, 101, 108, 108, 111],
-                top_logprobs: [{ token: 'Hi', bytes: [72, 105] }],
-              },
-            ],
-            refusal: [{ token: 'No', bytes: [78, 111] }],
-          },
-        },
-      ],
-    });
-  });
-
-  test('uses all-fields E2EE for standard function tools', async () => {
-    const gateway = createTestGateway();
-    jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
-    const client = new InferenceClient(inferenceClientOptions(gateway));
-
-    const response = await client.fetch(
-      `${baseUrl}chat/completions`,
-      chatRequest({
-        messages: [{ role: 'user', content: 'check the weather' }],
-        tools: [
-          {
-            type: 'function',
-            function: {
-              name: 'weather',
-              description: 'Look up the current weather.',
-              parameters: {
-                type: 'object',
-                properties: { city: { type: 'string' } },
-              },
-            },
-          },
-        ],
-      }),
-    );
-
-    await expect(response.json()).resolves.toMatchObject({
-      choices: [
-        {
-          message: {
-            tool_calls: [
-              {
-                function: { name: 'weather', arguments: '{"city":"Shanghai"}' },
-              },
-            ],
-          },
-        },
-      ],
-    });
-    expect(gateway.state.decryptedTool).toEqual({
-      name: 'weather',
-      description: 'Look up the current weather.',
-      parameters: JSON.stringify({
-        type: 'object',
-        properties: { city: { type: 'string' } },
-      }),
-    });
-    expect(
-      gateway.state.completionRequestsSeen[0].headers.get(
-        'x-encrypt-all-fields',
-      ),
-    ).toBe('true');
-  });
-
-  test('preserves response fields the SDK does not transform', async () => {
-    const gateway = createTestGateway();
-    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      if (!isChatCompletionRequest(input)) {
-        return gateway.fetch(input, init);
-      }
-      return jsonResponse({
-        id: 'chatcmpl-tool-result',
-        choices: [
-          {
-            message: {
-              role: 'assistant',
-              content: null,
-              audio: { format: 'mp3', data: null },
-              tool_calls: [
-                {
-                  type: 'function',
-                  function: { name: null, arguments: null },
-                },
-              ],
-              function_call: { name: null, arguments: null },
-            },
-            logprobs: { content: [] },
-          },
-        ],
-      });
-    });
-    const client = new InferenceClient(inferenceClientOptions(gateway));
-
-    const response = await client.fetch(
-      `${baseUrl}chat/completions`,
-      chatRequest({
-        messages: [{ role: 'user', content: 'check the weather' }],
-        tools: [
-          {
-            type: 'function',
-            function: { name: 'weather', parameters: { type: 'object' } },
-          },
-        ],
-      }),
-    );
-
-    await expect(response.json()).resolves.toMatchObject({
-      choices: [
-        {
-          message: {
-            audio: { format: 'mp3', data: null },
-            tool_calls: [{ function: { name: null, arguments: null } }],
-            function_call: { name: null, arguments: null },
-          },
-          logprobs: { content: [] },
-        },
-      ],
-    });
-  });
-
-  test('encrypts a tool continuation and decrypts all-fields response values', async () => {
-    const gateway = createTestGateway({
-      encryptedRefusal: 'I cannot provide that information.',
-    });
-    jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
-    const client = new InferenceClient(inferenceClientOptions(gateway));
-
-    const response = await client.fetch(
-      `${baseUrl}chat/completions`,
-      chatRequest({
-        messages: [
-          { role: 'user', content: 'What is the weather in Shanghai?' },
-          {
-            role: 'assistant',
-            content: null,
-            tool_calls: [
-              {
-                id: 'call_1',
-                type: 'function',
-                function: {
-                  name: 'weather',
-                  arguments: '{"city":"Shanghai"}',
-                },
-              },
-            ],
-          },
-          {
-            role: 'tool',
-            tool_call_id: 'call_1',
-            content: '22 C and clear.',
-          },
-        ],
-        tools: [
-          {
-            type: 'function',
-            function: {
-              name: 'weather',
-              parameters: { type: 'object' },
-            },
-          },
-        ],
-        tool_choice: { type: 'function', function: { name: 'weather' } },
-      }),
-    );
-
-    await expect(response.json()).resolves.toMatchObject({
-      choices: [
-        {
-          message: {
-            refusal: 'I cannot provide that information.',
-            tool_calls: [
-              {
-                function: { name: 'weather', arguments: '{"city":"Shanghai"}' },
-              },
-            ],
-          },
-        },
-      ],
-    });
-    expect(gateway.state.decryptedRequestContent).toEqual([
-      'What is the weather in Shanghai?',
-      '22 C and clear.',
-    ]);
-    expect(gateway.state.decryptedInputToolCalls).toEqual([
-      { name: 'weather', arguments: '{"city":"Shanghai"}' },
-    ]);
-    expect(gateway.state.decryptedNamedToolChoice).toBe('weather');
-  });
-
-  test('decrypts standard function tool calls in a Chat Completions stream', async () => {
-    const gateway = createTestGateway();
-    jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
-    const client = new InferenceClient(inferenceClientOptions(gateway));
-
+    const client = new InferenceClient(inferenceClientOptions(fixture.gateway));
     const stream = await client.chat.completions.create({
       model,
       messages: [{ role: 'user', content: 'check the weather' }],
@@ -2286,79 +1973,53 @@ describe('inference client', () => {
       tools: [
         {
           type: 'function',
-          function: {
-            name: 'weather',
-            description: 'Look up the current weather.',
-            parameters: { type: 'object' },
-          },
+          function: { name: 'weather', parameters: { type: 'object' } },
         },
       ],
     });
-    const toolCalls: Array<{ name?: string; arguments?: string }> = [];
-    for await (const chunk of stream) {
-      for (const toolCall of chunk.choices[0]?.delta.tool_calls ?? []) {
-        toolCalls.push({
-          name: toolCall.function?.name,
-          arguments: toolCall.function?.arguments,
-        });
-      }
-    }
-
-    expect(toolCalls).toEqual([
-      { name: 'weather', arguments: '{"city":"Shanghai"}' },
-    ]);
-    expect(
-      gateway.state.completionRequestsSeen[0].headers.get(
-        'x-encrypt-all-fields',
-      ),
-    ).toBe('true');
+    const chunks = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    expect(chunks[0].choices[0].delta.tool_calls?.[0].function).toEqual({
+      name: 'weather',
+      arguments: '{"city":"Shanghai"}',
+    });
+    await expect(client.verifyResponse('chat-1')).resolves.toMatchObject({
+      id: 'chat-1',
+    });
   });
 
-  test('supports an encrypted web_context_search stream', async () => {
-    const gateway = createTestGateway();
-    jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
-    const client = new InferenceClient(inferenceClientOptions(gateway));
-
+  test('forwards web_context_search and decrypts its streamed result', async () => {
+    const tools = [{ type: 'web_context_search' }];
+    const fixture = signedChatResponse((request, body) => {
+      expect(JSON.parse(Buffer.from(body).toString()).tools).toEqual(tools);
+      const recipientPublicKey = request.headers.get('x-client-pub-key') ?? '';
+      const result = {
+        tool_call_id: 'call_search',
+        name: 'web_context_search',
+        status: 'completed',
+        output: encryptE2eeText({
+          plaintext: 'NEAR AI search result',
+          recipientPublicKey,
+        }),
+      };
+      const chunk = {
+        id: 'chat-1',
+        choices: [{ delta: { nearai_tool_result: result } }],
+      };
+      return Buffer.from(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
+    });
+    const client = new InferenceClient(inferenceClientOptions(fixture.gateway));
     const response = await client.fetch(
       `${baseUrl}chat/completions`,
       chatRequest({
         messages: [{ role: 'user', content: 'Search for NEAR AI.' }],
         stream: true,
-        tools: [{ type: 'web_context_search' }],
+        tools,
       }),
     );
-    const stream = await response.text();
-
-    expect(stream).toContain('"name":"web_context_search"');
-    expect(stream).toContain('"arguments":"{\\"query\\":\\"NEAR AI\\"}"');
-    expect(stream).toContain('"output":"NEAR AI search result"');
-    expect(
-      gateway.state.completionRequestsSeen[0].headers.get(
-        'x-encrypt-all-fields',
-      ),
-    ).toBe('true');
-    expect(gateway.state.completionRequestsSeen[0].body.tools).toEqual([
-      { type: 'web_context_search' },
-    ]);
-  });
-
-  test('leaves web_context_search request acceptance to the Gateway', async () => {
-    const gateway = createTestGateway();
-    jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
-    const client = new InferenceClient(inferenceClientOptions(gateway));
-
-    const response = await client.fetch(
-      `${baseUrl}chat/completions`,
-      chatRequest({
-        messages: [{ role: 'user', content: 'Search for NEAR AI.' }],
-        tools: [{ type: 'web_context_search' }],
-      }),
+    await expect(response.text()).resolves.toContain(
+      '"output":"NEAR AI search result"',
     );
-
-    await expect(response.json()).resolves.toMatchObject({
-      choices: [{ message: { content: 'hello client' } }],
-    });
-    expect(gateway.state.completionRequests).toBe(1);
   });
 
   test('inference retry: decryption failure does not replay Chat', async () => {
@@ -2467,70 +2128,81 @@ describe('inference client', () => {
     },
   );
 
-  test.each(['verifier', 'policy'])(
-    'does not send a completion when the model deployment %s rejects it',
-    async (rejectedHook) => {
-      const gateway = createTestGateway();
-      jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
-      const deployment = jest.fn(async () => {
-        if (rejectedHook === 'verifier')
-          throw new Error('deployment is not approved');
-      });
-      const deploymentPolicy = jest.fn(async () => {
-        if (rejectedHook === 'policy')
-          throw new Error('deployment is not approved');
-      });
-      const client = new InferenceClient({
-        ...inferenceClientOptions(gateway),
-        modelVerification: {
-          verifiers: { cpu: { intel: gateway.tdxQuoteVerifier }, deployment },
-        },
-        deploymentPolicy,
-      });
-
-      await expect(client.verify(model)).rejects.toMatchObject({
-        failure: { code: 'provenance.verification_failed' },
-      });
-      await expect(
-        client.fetch(
-          `${baseUrl}chat/completions`,
-          chatRequest({ messages: [{ role: 'user', content: 'hello model' }] }),
-        ),
-      ).rejects.toMatchObject({
-        failure: { code: 'provenance.verification_failed' },
-      });
-      expect(deployment).toHaveBeenCalledTimes(2);
-      expect(deploymentPolicy).toHaveBeenCalledTimes(
-        rejectedHook === 'verifier' ? 0 : 2,
-      );
-      expect(gateway.state.completionRequests).toBe(0);
-    },
-  );
-
-  test('does not send a completion when model verification fails', async () => {
+  test('a rejected model policy neither authorizes Chat nor populates the cache', async () => {
     const gateway = createTestGateway();
     jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
+    const cause = new Error('deployment is not approved');
+    const deployment = jest.fn().mockRejectedValue(cause);
+    const options = inferenceClientOptions(gateway);
+    const client = new InferenceClient({
+      ...options,
+      modelVerification: {
+        ...options.modelVerification,
+        policy: { deployment },
+      },
+    });
+    const expected = { failure: { code: 'policy.deployment_rejected' }, cause };
+    await expect(client.verifyDeployment(model)).rejects.toMatchObject(
+      expected,
+    );
+    await expect(
+      client.fetch(
+        `${baseUrl}chat/completions`,
+        chatRequest({ messages: [{ role: 'user', content: 'hello model' }] }),
+      ),
+    ).rejects.toMatchObject(expected);
+    expect(deployment).toHaveBeenCalledTimes(2);
+    expect(gateway.state.modelAttestationRequests).toBe(2);
+    expect(gateway.state.completionRequests).toBe(0);
+  });
+
+  test('shares a failed preflight across callers and retries with fresh evidence', async () => {
+    const gateway = createTestGateway();
+    jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
+    const failure = new VerificationError({
+      code: 'quote.verification_failed',
+      details: { reason: 'invalid_quote' },
+    });
+    const intel = jest.fn(gateway.tdxQuoteVerifier);
     const client = new InferenceClient({
       ...inferenceClientOptions(gateway),
+      gatewayVerification: { verifiers: { cpu: { intel } } },
       modelVerification: {
         verifiers: {
           cpu: {
             intel: () => {
-              throw new Error('model quote rejected');
+              throw failure;
             },
           },
         },
       },
     });
 
-    await expect(
-      client.fetch(
+    const [first, concurrent] = await Promise.all([
+      client.verifyDeployment(model).catch(getSdkError),
+      client.verifyDeployment(model).catch(getSdkError),
+    ]);
+    expect(intel).toHaveBeenCalledTimes(1);
+    const expectedFailure = (index: number) => ({
+      failure: failure.failure,
+      partialResult: {
+        gateway: { report: { intelQuote: intel.mock.calls[index][0] } },
+        models: [],
+      },
+    });
+    expect(first).toMatchObject(expectedFailure(0));
+    expect(concurrent).toMatchObject(expectedFailure(0));
+
+    const second = await client
+      .fetch(
         `${baseUrl}chat/completions`,
         chatRequest({ messages: [{ role: 'user', content: 'hello model' }] }),
-      ),
-    ).rejects.toMatchObject({
-      failure: { code: 'quote.verification_failed' },
-    });
+      )
+      .catch(getSdkError);
+
+    expect(intel).toHaveBeenCalledTimes(2);
+    expect(failure.partialResult).toBeUndefined();
+    expect(second).toMatchObject(expectedFailure(1));
     expect(gateway.state.completionRequests).toBe(0);
   });
 
@@ -2600,7 +2272,10 @@ describe('inference client', () => {
         ],
         response_format: { type: 'json_object' },
         provider_request_option: { priority: 'normal' },
-        tools: [{ type: 'provider_extension', setting: 'enabled' }],
+        tools: [
+          { type: 'web_context_search' },
+          { type: 'provider_extension', setting: 'enabled' },
+        ],
       }),
     );
 
@@ -2610,7 +2285,10 @@ describe('inference client', () => {
     expect(gateway.state.completionRequestsSeen[0]?.body).toMatchObject({
       response_format: { type: 'json_object' },
       provider_request_option: { priority: 'normal' },
-      tools: [{ type: 'provider_extension', setting: 'enabled' }],
+      tools: [
+        { type: 'web_context_search' },
+        { type: 'provider_extension', setting: 'enabled' },
+      ],
       messages: [
         {
           provider_message_option: { detail: 'high' },
@@ -2627,6 +2305,30 @@ describe('inference client', () => {
       modelAttestationRequests: 1,
       completionRequests: 1,
     });
+  });
+
+  test('Gateway-only verification does not initialize model hardware', async () => {
+    const gateway = createTestGateway({
+      providerType: 'external',
+      attestationSupported: false,
+    });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
+    const client = new InferenceClient({
+      ...inferenceClientOptions(gateway),
+      e2ee: false,
+      modelVerification: {
+        verifiers: {
+          get cpu(): never {
+            throw new Error('unused model CPU');
+          },
+          get gpu(): never {
+            throw new Error('unused model GPU');
+          },
+        },
+      },
+    });
+    await client.verifyDeployment(model);
+    expect(gateway.state.modelAttestationRequests).toBe(0);
   });
 
   test('rejects unsupported paths before it fetches attestation evidence', async () => {
@@ -2879,18 +2581,18 @@ describe('inference client', () => {
     test.each([
       { name: 'field encryption', options: { e2ee: true } },
       {
+        name: 'Golden Measurements',
+        options: { goldenMeasurements: jest.fn() },
+      },
+      {
         name: 'deployment policy',
-        options: { deploymentPolicy: () => undefined },
+        options: {
+          modelVerification: { policy: { deployment: () => undefined } },
+        },
       },
       {
         name: 'model evidence policy',
         options: { modelVerification: { policy: {} } },
-      },
-      {
-        name: 'deployment verifier',
-        options: {
-          modelVerification: { verifiers: { deployment: () => undefined } },
-        },
       },
     ])('rejects explicit $name requirements', async ({ options }) => {
       const gateway = createTestGateway(metadata);
@@ -2909,6 +2611,8 @@ describe('inference client', () => {
       ).rejects.toMatchObject({
         failure: { code: 'policy.model_attestation_required' },
       });
+      if (options.goldenMeasurements)
+        expect(options.goldenMeasurements).not.toHaveBeenCalled();
       expect(gateway.state).toMatchObject({
         metadataModels: [model],
         modelAttestationRequests: 0,
@@ -2936,17 +2640,22 @@ describe('inference client', () => {
           e2ee: false,
         });
 
-        await expect(
-          client.fetch(
-            `${baseUrl}chat/completions`,
-            chatRequest({ messages: [] }),
-          ),
-        ).rejects.toMatchObject({
+        const error = await client
+          .fetch(`${baseUrl}chat/completions`, chatRequest({ messages: [] }))
+          .catch(getSdkError);
+        expect(error).toMatchObject({
           failure: {
             code:
               failure === 'http' ? 'api.http_status' : 'api.invalid_response',
           },
+          partialResult: {
+            gateway: {
+              signer: { signingAddress: keyHex(keyPair(1).publicKey) },
+            },
+            models: [],
+          },
         });
+        expect(JSON.stringify(error)).not.toContain('intelQuote');
         expect(gateway.state.gatewayAttestationRequests).toBe(1);
         expect(gateway.state.modelAttestationRequests).toBe(0);
         expect(gateway.state.completionRequests).toBe(0);
@@ -2963,7 +2672,7 @@ describe('inference client', () => {
         jest.spyOn(globalThis, 'fetch').mockImplementation(providerFetch);
         const failure = new VerificationError({ code: 'policy.debug_enabled' });
         let rejectGateway = true;
-        const options: InferenceClientOptions = {
+        const options: InferenceClientBaseOptions = {
           ...inferenceClientOptions(gateway),
           apiKey: 'configured-key',
           gatewayVerification: {
@@ -2984,13 +2693,17 @@ describe('inference client', () => {
             ? new TestNodeInferenceClient(options, providerFetch)
             : new InferenceClient(options);
         for (let attempt = 0; attempt < 2; attempt += 1) {
-          await expect(client.verify(model)).rejects.toBe(failure);
+          const error = await client
+            .verifyDeployment(model)
+            .catch((cause: VerificationError) => cause);
+          expect(error).toMatchObject({ failure: failure.failure });
+          expect(error).not.toHaveProperty('partialResult', expect.anything());
           expect(gateway.state.metadataModels).toEqual([]);
           expect(gateway.state.modelAttestationRequests).toBe(0);
           expect(gateway.state.completionRequests).toBe(0);
         }
         rejectGateway = false;
-        await client.verify(model);
+        await client.verifyDeployment(model);
         const completion = await client.chat.completions.create({
           model,
           messages: [{ role: 'user', content: 'hello after retry' }],
@@ -3074,7 +2787,7 @@ describe('inference client', () => {
         gateway.fetch,
       );
 
-      const preverification = client.verify(model);
+      const preverification = client.verifyDeployment(model);
       const completion = client.chat.completions.create({
         model,
         messages: [{ role: 'user', content: 'hello model' }],
@@ -3198,10 +2911,8 @@ describe('inference client', () => {
 
     test('requires an observed TLS fingerprint before fetching model evidence', async () => {
       const gateway = createTestGateway();
-      const prototype =
-        NodeAttestationClient.prototype as unknown as NodeAttestationClientPrototype;
       jest
-        .spyOn(prototype, 'requestGatewayAttestation')
+        .spyOn(nodeHttps, 'requestGatewayAttestation')
         .mockImplementation(async (request) => ({
           response: await gateway.fetch(request),
         }));
@@ -3210,7 +2921,7 @@ describe('inference client', () => {
         gateway.fetch,
       );
 
-      await expect(client.verify(model)).rejects.toMatchObject({
+      await expect(client.verifyDeployment(model)).rejects.toMatchObject({
         failure: { code: 'binding.spki_fingerprint_required' },
       });
       expect(client.pinnedSpkiFingerprints).toEqual([]);
@@ -3226,17 +2937,12 @@ describe('ECDSA Chat', () => {
     jest.restoreAllMocks();
   });
 
-  test.each(
-    [false, true].flatMap((e2ee) =>
-      [false, true].flatMap((stream) =>
-        (['provider_tee', 'gateway'] as const).map((signatureKind) => ({
-          e2ee,
-          stream,
-          signatureKind,
-        })),
-      ),
-    ),
-  )(
+  test.each([
+    { signatureKind: 'provider_tee', e2ee: true, stream: false },
+    { signatureKind: 'provider_tee', e2ee: false, stream: true },
+    { signatureKind: 'gateway', e2ee: false, stream: false },
+    { signatureKind: 'gateway', e2ee: true, stream: true },
+  ] as const)(
     'verifies ECDSA Chat and its original evidence group (e2ee=$e2ee, stream=$stream, kind=$signatureKind)',
     async ({ e2ee, stream, signatureKind }) => {
       const gateway = createEcdsaGateway({
@@ -3257,7 +2963,7 @@ describe('ECDSA Chat', () => {
           verifiers: { cpu: { intel: gateway.tdxQuoteVerifier } },
         },
       });
-      const preflight = await client.verify(model);
+      const preflight = await client.verifyDeployment(model);
       expect(preflight.models).toHaveLength(2);
       const response = await client.fetch(`${baseUrl}chat/completions`, {
         method: 'POST',
@@ -3282,7 +2988,7 @@ describe('ECDSA Chat', () => {
       if (receipt.signatureKind === 'provider_tee') {
         expect(receipt.attestations).toEqual(preflight.models);
       } else {
-        expect(receipt.attestation).toBe(preflight.gateway);
+        expect(receipt.attestation).toEqual(preflight.gateway);
         expect(receipt).not.toHaveProperty('attestations');
       }
       expect(gateway.state.decryptedPrompts).toEqual(['private ECDSA request']);

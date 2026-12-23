@@ -1,19 +1,14 @@
 """Decision requests preserve the public protocol and verify exact signed bytes."""
 
 import json
-from typing import get_type_hints, is_typeddict
 
 import pytest
 
 from nearai_inference_sdk import (
     ApiError,
-    SystemOneAnswer,
-    SystemOneQuestion,
     SystemOneRequest,
-    SystemOneResponse,
     SystemOneResult,
 )
-from nearai_inference_sdk.types import systemone
 
 from .support.systemone import (
     REQUEST,
@@ -26,29 +21,20 @@ INVALID_RESPONSES = json.loads(
 )
 
 
-def test_published_type_paths_match_the_legacy_result():
-    assert systemone.SystemOneRequest is SystemOneRequest
-    assert systemone.SystemOneResult is SystemOneResult
-    assert systemone.SystemOneQuestion is SystemOneQuestion
-    assert systemone.SystemOneAnswer is SystemOneAnswer
-    assert systemone.SystemOneResponse is SystemOneResponse
-    assert is_typeddict(systemone.SystemOneResponse)
-    assert get_type_hints(SystemOneResult)['data'] is systemone.SystemOneResponse
-
-
 async def test_preserves_body_and_receipt_ids(monkeypatch):
     gateway = DecisionGateway()
     gateway.response_body = systemone_fixture('systemone-legacy.json')
     gateway.decision_id = 'receipt-id'
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
-        result = await client.systemone.create(
-            {
-                'model': 'vendor/model',
-                'state': 'hello',
-                'questions': {'q': {'type': 'noul', 'instructions': 'OK?'}},
-            }
-        )
+        with pytest.warns(DeprecationWarning, match='system_one'):
+            result = await client.systemone.create(
+                {
+                    'model': 'vendor/model',
+                    'state': 'hello',
+                    'questions': {'q': {'type': 'noul', 'instructions': 'OK?'}},
+                }
+            )
         assert result.data == json.loads(gateway.response_body)
         assert result.decision_id == 'receipt-id'
         assert (
@@ -66,8 +52,7 @@ async def test_box_images_preserve_bytes_and_verify_receipts(monkeypatch, confid
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
         request: SystemOneRequest = {'model': REQUEST['model'], **vector['request']}
-        result = await client.systemone.create(request)
-        assert isinstance(result, SystemOneResult)
+        result: SystemOneResult = await client.systemone.create(request)
         assert json.loads(gateway.requests[0].content) == request
         assert result.data['answers']['region'] == answer
         result.data['answers']['region']['box']['top'] = 0
@@ -111,8 +96,9 @@ async def test_legacy_systemone_invalid_request_before_preflight(monkeypatch, ca
         with pytest.raises(ApiError) as raised:
             await client.systemone.create(request)
         assert raised.value.failure.code == 'api.invalid_input'
-        if case['name'].endswith('_model'):
-            assert raised.value.failure.details['field'] == 'model'
+        assert not raised.value.retryable
+        assert raised.value.failure.details['field'] == case['field']
+        assert raised.value.failure.details['reason'] == case['reason']
     assert gateway.gateway_requests == 0
     assert gateway.model_requests == []
     assert gateway.requests == []
@@ -152,12 +138,3 @@ async def test_request_business_validation_is_left_to_the_server(monkeypatch):
         assert raised.value.failure.code == 'api.http_status'
         assert raised.value.failure.details['status'] == 422
     assert len(gateway.requests) == 1
-
-
-async def test_legacy_create_warns_at_the_call_site(monkeypatch):
-    gateway = DecisionGateway()
-    gateway.install(monkeypatch)
-    async with gateway.client(e2ee=False) as client:
-        with pytest.warns(DeprecationWarning, match='system_one'):
-            result = await client.systemone.create(REQUEST)
-        assert result.decision_id

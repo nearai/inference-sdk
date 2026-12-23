@@ -1,0 +1,33 @@
+{
+  "invalidJSON": [
+    {"name": "malformed JSON", "body": "{", "reason": "invalid_json"},
+    {"name": "NaN", "body": "{\"model\":\"test-model\",\"messages\":[],\"value\":NaN}", "reason": "invalid_json"},
+    {"name": "Infinity", "body": "{\"model\":\"test-model\",\"messages\":[],\"value\":Infinity}", "reason": "invalid_json"},
+    {"name": "negative infinity", "body": "{\"model\":\"test-model\",\"messages\":[],\"value\":-Infinity}", "reason": "invalid_json"},
+    {"name": "invalid UTF-8", "hex": "7b226d6f64656c223a22746573742d6d6f64656c222c226d65737361676573223a5b5d2c2276616c7565223a22ff227d", "reason": "invalid_json"},
+    {"name": "duplicate BOM", "body": "\ufeff\ufeff{\"model\":\"test-model\"}", "reason": "invalid_json"},
+    {"name": "array", "body": "[]", "reason": "unsupported_value"},
+    {"name": "null", "body": "null", "reason": "unsupported_value"},
+    {"name": "missing model", "body": "{\"messages\":[]}", "reason": "unsupported_value"},
+    {"name": "empty model", "body": "{\"model\":\"\"}", "reason": "unsupported_value"},
+    {"name": "non-string model", "body": "{\"model\":123}", "reason": "unsupported_value"}
+  ],
+  "invalidV3Fields": [
+    {
+      "field": "messages[].content",
+      "body": {"messages": [{"content": {"text": "sample"}}]}
+    },
+    {
+      "field": "messages[].audio.data",
+      "body": {"messages": [{"audio": {"data": [1, 2]}}]}
+    },
+    {
+      "field": "messages[].tool_calls[].function.arguments",
+      "body": {"messages": [{"tool_calls": [{"function": {"arguments": {"input": 1}}}]}]}
+    },
+    {
+      "field": "tools[].function.description",
+      "body": {"tools": [{"function": {"description": 42}}]}
+    }
+  ]
+}

@@ -22,83 +22,6 @@ class ApiSchema(BaseModel):
     model_config = ConfigDict(extra='ignore', strict=True)
 
 
-class GitHubImageAttestationSchema(ApiSchema):
-    # Sigstore owns bundle parsing; do not duplicate its certificate/log schema.
-    bundle: dict[str, Any]
-
-
-class GitHubImageAttestationsSchema(ApiSchema):
-    attestations: list[GitHubImageAttestationSchema]
-
-
-class DeploymentAppComposeSchema(ApiSchema):
-    docker_compose_file: StrictStr
-
-
-class DeploymentComposeServiceSchema(ApiSchema):
-    image: StrictStr | None = None
-
-
-class DeploymentDockerComposeSchema(ApiSchema):
-    services: dict[str, DeploymentComposeServiceSchema]
-
-
-class SlsaSubjectSchema(ApiSchema):
-    digest: dict[str, StrictStr]
-
-
-class SlsaDependencySchema(ApiSchema):
-    uri: StrictStr
-    digest: dict[str, StrictStr] = Field(default_factory=dict)
-
-
-class SlsaWorkflowSchema(ApiSchema):
-    repository: StrictStr
-    path: StrictStr
-    ref: StrictStr
-
-
-class SlsaExternalParametersSchema(ApiSchema):
-    workflow: SlsaWorkflowSchema
-
-
-class SlsaBuildDefinitionSchema(ApiSchema):
-    external_parameters: SlsaExternalParametersSchema = Field(
-        validation_alias='externalParameters'
-    )
-    resolved_dependencies: list[SlsaDependencySchema] = Field(
-        validation_alias='resolvedDependencies'
-    )
-
-
-class SlsaConfigSourceSchema(ApiSchema):
-    uri: StrictStr
-    entry_point: StrictStr = Field(validation_alias='entryPoint')
-    digest: dict[str, StrictStr]
-
-
-class SlsaInvocationSchema(ApiSchema):
-    config_source: SlsaConfigSourceSchema = Field(validation_alias='configSource')
-
-
-class SlsaPredicateSchema(ApiSchema):
-    build_definition: SlsaBuildDefinitionSchema | None = Field(
-        default=None, validation_alias='buildDefinition'
-    )
-    invocation: SlsaInvocationSchema | None = None
-
-
-class SlsaStatementSchema(ApiSchema):
-    statement_type: Literal[
-        'https://in-toto.io/Statement/v1', 'https://in-toto.io/Statement/v0.1'
-    ] = Field(validation_alias='_type')
-    subject: list[SlsaSubjectSchema]
-    predicate_type: Literal[
-        'https://slsa.dev/provenance/v1', 'https://slsa.dev/provenance/v0.2'
-    ] = Field(validation_alias='predicateType')
-    predicate: SlsaPredicateSchema
-
-
 class CloudTcbInfoSchema(ApiSchema):
     app_compose: StrictStr
 
@@ -223,29 +146,6 @@ class CloudCompletionSignatureSchema(CompletionSignatureFieldsSchema):
     signature_kind: Literal['provider_tee', 'gateway']
 
 
-class DirectInfoSchema(CloudInfoSchema):
-    instance_id: StrictStr | None = None
-
-
-class DirectModelAttestationSchema(ModelCpuSchema):
-    model_name: StrictStr = Field(min_length=1)
-    info: DirectInfoSchema
-    report_data: StrictStr | None = None
-    nvidia_payload: StrictStr | None = None
-    signing_public_key: StrictStr | None = None
-
-
-class DirectAttestationReportSchema(DirectModelAttestationSchema):
-    compose_manager_attestation: ComposeManagerAttestationSchema | None = None
-    all_attestations: list[DirectModelAttestationSchema] = Field(min_length=1)
-    ohttp_attestation: OhttpAttestationSchema | None = None
-
-
-class DirectCompletionSignatureSchema(CompletionSignatureFieldsSchema):
-    # The direct endpoint itself establishes the signature's trust boundary.
-    signature_kind: Literal['provider_tee'] = 'provider_tee'
-
-
 class CloudUnavailableSignatureSchema(ApiSchema):
     error_code: StrictStr
     message: StrictStr
@@ -255,13 +155,6 @@ class CompletionRequestModelSchema(ApiSchema):
     """The model identifier embedded in signed completion request bytes."""
 
     model: StrictStr = Field(min_length=1)
-
-    @field_validator('model')
-    @classmethod
-    def reject_dot_segments(cls, value: str) -> str:
-        if value in ('.', '..'):
-            raise ValueError('Model ID cannot be a dot path segment')
-        return value
 
 
 class CompletionResponseIdSchema(ApiSchema):

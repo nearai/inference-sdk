@@ -31,6 +31,33 @@
       "error": "api.invalid_response"
     }
   ],
+  "chat_v4": [
+    {
+      "name": "valid",
+      "event": {"id": "chat-1", "choices": [{"index": 0, "delta": {"content": "hello"}}]},
+      "error": null
+    },
+    {
+      "name": "invalid_utf8",
+      "event": null,
+      "error": "api.invalid_response"
+    },
+    {
+      "name": "provider_error",
+      "event": {"error": {"message": "provider failed"}},
+      "error": "api.invalid_response"
+    },
+    {
+      "name": "null_id",
+      "event": {"id": null},
+      "error": "api.invalid_response"
+    },
+    {
+      "name": "conflicting_response_id",
+      "event": {"id": "other"},
+      "error": "e2ee.decryption_failed"
+    }
+  ],
   "responses": [
     {
       "name": "normal_eof",
@@ -103,6 +130,16 @@
       "name": "data_only_stop",
       "ending": "data: {\"type\":\"message_stop\"}\n\n",
       "error": null
+    },
+    {
+      "name": "blank_records_before_stop",
+      "ending": "\n\r\n\revent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+      "error": null
+    },
+    {
+      "name": "mismatched_event_name",
+      "ending": "event: ping\ndata: {\"type\":\"message_stop\"}\n\n",
+      "error": "api.invalid_response"
     },
     {
       "name": "missing_message_stop",

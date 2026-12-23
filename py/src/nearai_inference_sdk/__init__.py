@@ -1,57 +1,63 @@
-"""Verification helpers for NEAR AI Cloud attestations and signatures."""
+"""NEAR AI inference, deployment verification, and response receipts."""
 
 import anthropic as ant
 import openai
 import typesafe_sdk as typesafe
 
-from .core.amd import AmdSnpCollateralParams, create_default_amd_cpu_verifier
-from .core.attestation_direct import (
-    verify_direct_model_attestation,
-    verify_direct_model_attestations,
-)
-from .core.attestation_gateway import (
-    verify_gateway_attestation,
-)
-from .core.attestation_model import (
-    verify_model_attestation,
-)
-from .core.chat import verify_gateway_response, verify_model_response
-from .core.cloud_api import (
-    AttestationClient,
-    find_model_attestation_for_signature,
-    find_model_attestations_for_signature,
-    supports_near_model_attestation,
-)
-from .core.compose_manager_provenance import (
-    verify_compose_manager_deployment_image_provenance,
-)
-from .core.direct_api import DirectAttestationClient
-from .core.direct_inference_client import (
-    DirectInferenceClient,
-    verify_direct_model_response,
-)
-from .core.e2ee_request import prepare_e2ee_chat_request, prepare_e2ee_v4_request
-from .core.golden_measurements import (
-    GoldenMeasurementsCatalog,
-    GoldenMeasurementsVerifier,
-    create_default_golden_measurements_verifier,
-    verify_golden_measurements,
-)
-from .core.inference_client import InferenceClient
-from .core.model_hardware import (
+from .attestation.collateral import (
     ModelCollateralParams,
+    fetch_gateway_collateral,
+    fetch_model_collateral,
     model_intel_quote,
     parse_model_collateral_params,
     parse_model_cpu_collateral_params,
 )
-from .core.ohttp import create_ohttp_client
-from .core.ohttp_attestation import verify_ohttp_key_config
-from .core.pinned_tls import create_pinned_tls_client
-from .core.provenance import (
-    fetch_image_provenance,
-    verify_deployment_image_provenance,
-    verify_image_provenance,
+from .attestation.gateway import verify_gateway_attestation
+from .attestation.model import verify_model_attestation
+from .attestation.ohttp import verify_ohttp_key_config
+from .cloud_api.attestation import fetch_gateway_attestation, fetch_model_attestations
+from .cloud_api.models import (
+    list_model_catalog,
+    list_models,
+    retrieve_model,
+    supports_near_model_attestation,
 )
+from .cloud_api.signature import fetch_completion_signature
+from .compat.attestation_client import AttestationClient
+from .compat.receipts import find_model_attestation_for_signature
+from .compat.verifiers import create_gpu_evidence_verifier, create_tdx_quote_verifier
+from .golden.preflight import (
+    GoldenMeasurementsVerifier,
+    create_default_golden_measurements_verifier,
+    fetch_golden_measurements_materials,
+    verify_golden_measurements,
+)
+from .golden.signed_catalog import GoldenMeasurementsCatalog
+from .hardware.amd import AmdSnpCollateralParams, create_default_amd_cpu_verifier
+from .hardware.intel import (
+    IntelCollateralParams,
+    create_default_intel_cpu_verifier,
+    parse_intel_collateral_params,
+)
+from .hardware.nvidia import (
+    create_default_nvidia_gpu_verifier,
+)
+from .inference.e2ee_request import prepare_e2ee_chat_request, prepare_e2ee_v4_request
+from .inference.options import InferenceOptions, PreflightOptions
+from .inference.standalone import (
+    create_chat_completion,
+    create_embedding,
+    create_message,
+    create_response,
+    system_one,
+)
+from .inference_client import InferenceClient
+from .receipts.receipt import ResponseReceipt, create_response_receipt, verify_response
+from .receipts.signatures import verify_gateway_response, verify_model_response
+from .receipts.signers import find_model_attestations_for_signature
+from .session.preflight import verify_deployment
+from .transport.ohttp import create_ohttp_client
+from .transport.pinned_tls import create_pinned_tls_client
 from .types.attestation_common import (
     AttestationEventLog,
     AttestationEvidence,
@@ -69,9 +75,24 @@ from .types.chat import (
 from .types.cloud_api import (
     DEFAULT_NEAR_AI_CLOUD_BASE_URL,
     NO_ALIASING_HEADER,
+    DecimalPrice,
     FetchedGatewayAttestation,
     FetchedModelAttestations,
+    Model,
+    ModelArchitecture,
+    ModelAttestationCapabilities,
+    ModelCatalog,
+    ModelCatalogEntry,
+    ModelCatalogMetadata,
+    ModelCatalogPricing,
+    ModelDatacenter,
+    ModelList,
     ModelMetadata,
+    ModelOpenRouter,
+    ModelPricing,
+    ModelTopProvider,
+    UpcomingCatalogPricing,
+    UpcomingModelPricing,
 )
 from .types.collateral import (
     AmdSnpCollateral,
@@ -85,19 +106,7 @@ from .types.collateral import (
 from .types.compose_manager import (
     ComposeManagerAction,
     ComposeManagerAttestation,
-    ComposeManagerImagePolicy,
     VerifiedComposeManagerAttestation,
-)
-from .types.direct import (
-    DirectAttestationVerificationResult,
-    DirectClientBinding,
-    DirectModelAttestation,
-    DirectModelVerificationOptions,
-    DirectTlsBinding,
-    FetchedDirectModelAttestations,
-    VerifiedDirectCompletionResult,
-    VerifiedDirectModelAttestation,
-    VerifiedDirectModelAttestations,
 )
 from .types.e2ee import (
     E2eeModelKey,
@@ -106,6 +115,7 @@ from .types.e2ee import (
     PreparedE2eeChatRequest,
 )
 from .types.golden_measurements import (
+    GoldenMeasurementsMaterials,
     GoldenMeasurementsReport,
     GoldenMeasurementsResult,
 )
@@ -115,12 +125,17 @@ from .types.inference_client import (
     ChatCompletionChunk,
     ChatCompletionsCreateParams,
     ChatCompletionsStream,
+    CreateEmbeddingResponse,
+    DeploymentEvidence,
     DeploymentPolicy,
+    EmbeddingCreateParams,
     GatewayVerificationOptions,
+    GatewayVerificationPolicy,
     Message,
     MessagesCreateParams,
     MessagesStream,
     ModelVerificationOptions,
+    ModelVerificationPolicy,
     RawMessageStreamEvent,
     Response,
     ResponsesCreateParams,
@@ -140,15 +155,15 @@ from .types.legacy_systemone import (
     SystemOneResult,
 )
 from .types.ohttp import OhttpAttestation
-from .types.provenance import ImageProvenancePolicy, VerifiedImageProvenance
 from .types.systemone import SystemOneDecision, SystemOneParams
 from .types.verification import (
     AmdCpuVerifier,
     AttestationPolicy,
-    AttestationVerifiers,
     CpuVerifiers,
     DeploymentVerifier,
+    GatewayAttestationVerifiers,
     GatewayClientBinding,
+    GatewayDeploymentPolicy,
     GatewayTlsBinding,
     GpuEvidenceVerifier,
     GpuVerifiers,
@@ -175,159 +190,187 @@ from .utils.errors import (
     VerificationFailure,
     get_sdk_error,
 )
-from .utils.intel import (
-    IntelCollateralParams,
-    create_default_intel_cpu_verifier,
-    create_tdx_quote_verifier,
-    parse_intel_collateral_params,
-)
-from .utils.nvidia import (
-    create_default_nvidia_gpu_verifier,
-    create_gpu_evidence_verifier,
-)
 
-__all__ = [
+__all__ = [  # noqa: RUF022 - Group the public API by feature.
+    # Gateway client and request options
+    'InferenceClient',
+    'InferenceOptions',
+    'PreflightOptions',
     'DEFAULT_NEAR_AI_CLOUD_BASE_URL',
     'NO_ALIASING_HEADER',
-    'AmdCpuVerifier',
-    'AmdSnpCollateral',
-    'AmdSnpCollateralParams',
-    'ApiError',
-    'ApiFailure',
-    'AttestationClient',
+    # Models
+    'list_models',
+    'list_model_catalog',
+    'retrieve_model',
+    'supports_near_model_attestation',
+    'Model',
+    'ModelList',
+    'ModelArchitecture',
+    'ModelDatacenter',
+    'ModelOpenRouter',
+    'ModelPricing',
+    'ModelTopProvider',
+    'UpcomingModelPricing',
+    'ModelCatalog',
+    'ModelCatalogEntry',
+    'ModelCatalogMetadata',
+    'ModelCatalogPricing',
+    'UpcomingCatalogPricing',
+    'DecimalPrice',
+    'ModelAttestationCapabilities',
+    # Chat Completions
+    'create_chat_completion',
+    'ChatCompletionsCreateParams',
+    'ChatCompletion',
+    'ChatCompletionChunk',
+    'ChatCompletionsStream',
+    # Embeddings
+    'create_embedding',
+    'EmbeddingCreateParams',
+    'CreateEmbeddingResponse',
+    # Responses
+    'create_response',
+    'ResponsesCreateParams',
+    'Response',
+    'ResponseStreamEvent',
+    'ResponsesStream',
+    # Messages
+    'create_message',
+    'MessagesCreateParams',
+    'Message',
+    'RawMessageStreamEvent',
+    'MessagesStream',
+    # System One
+    'system_one',
+    'SystemOneParams',
+    'SystemOneDecision',
+    # Provider SDKs
+    'openai',
+    'ant',
+    'typesafe',
+    # Deployment verification
+    'verify_deployment',
+    'GatewayVerificationOptions',
+    'GatewayVerificationPolicy',
+    'GatewayDeploymentPolicy',
+    'ModelVerificationOptions',
+    'ModelVerificationPolicy',
+    'AttestationVerificationResult',
+    'DeploymentEvidence',
+    'DeploymentPolicy',
+    'MeasuredDeployment',
+    'RuntimeMeasurements',
+    # Response receipts
+    'create_response_receipt',
+    'verify_response',
+    'ResponseReceipt',
+    'VerifiedCompletionResult',
+    'VerifiedGatewayCompletionResult',
+    'VerifiedModelCompletionResult',
+    # Attestations
+    'fetch_gateway_attestation',
+    'fetch_model_attestations',
+    'verify_gateway_attestation',
+    'verify_model_attestation',
     'AttestationEventLog',
     'AttestationEvidence',
     'AttestationPolicy',
-    'AttestationVerificationResult',
-    'AttestationVerifiers',
-    'ChatCompletion',
-    'ChatCompletionChunk',
-    'ChatCompletionsCreateParams',
-    'ChatCompletionsStream',
-    'CompletionSignature',
-    'CompletionSignatureKind',
-    'CompletionSignatureReference',
+    'GatewayAttestationVerifiers',
+    'GatewayAttestation',
+    'FetchedGatewayAttestation',
+    'GatewayClientBinding',
+    'GatewayTlsBinding',
+    'ModelAttestation',
+    'FetchedModelAttestations',
+    'ModelClientBinding',
+    'ModelAttestationPolicy',
+    'ModelAttestationVerifiers',
     'ComposeManagerAction',
     'ComposeManagerAttestation',
-    'ComposeManagerImagePolicy',
-    'CpuCollateral',
-    'CpuVerifiers',
-    'DeploymentPolicy',
-    'DeploymentVerifier',
-    'DirectAttestationClient',
-    'DirectAttestationVerificationResult',
-    'DirectClientBinding',
-    'DirectInferenceClient',
-    'DirectModelAttestation',
-    'DirectModelVerificationOptions',
-    'DirectTlsBinding',
-    'E2eeModelKey',
-    'E2eeV4EndpointPath',
-    'E2eeVersion',
-    'FetchedDirectModelAttestations',
-    'FetchedGatewayAttestation',
-    'FetchedModelAttestations',
-    'GatewayAttestation',
-    'GatewayClientBinding',
-    'GatewayCollateral',
-    'GatewayTlsBinding',
-    'GatewayVerificationOptions',
+    'VerifiedAttestationEvidence',
+    'VerifiedComposeManagerAttestation',
+    'VerifiedGatewayAttestation',
+    'VerifiedModelAttestation',
+    # Golden Measurements
+    'create_default_golden_measurements_verifier',
+    'fetch_golden_measurements_materials',
+    'verify_golden_measurements',
     'GoldenMeasurementsCatalog',
+    'GoldenMeasurementsMaterials',
     'GoldenMeasurementsReport',
     'GoldenMeasurementsResult',
     'GoldenMeasurementsVerifier',
-    'GpuCollateral',
-    'GpuEvidenceVerifier',
-    'GpuVerifiers',
-    'ImageProvenancePolicy',
-    'InferenceClient',
-    'IntelCollateralParams',
-    'IntelCpuVerifier',
-    'IntelPcsResponse',
-    'IntelTdxCollateral',
-    'MeasuredDeployment',
-    'Message',
-    'MessagesCreateParams',
-    'MessagesStream',
-    'ModelAttestation',
-    'ModelAttestationPolicy',
-    'ModelAttestationVerifiers',
-    'ModelClientBinding',
+    # Hardware verifiers and collateral
+    'create_default_intel_cpu_verifier',
+    'create_default_amd_cpu_verifier',
+    'create_default_nvidia_gpu_verifier',
+    'fetch_gateway_collateral',
+    'fetch_model_collateral',
+    'model_intel_quote',
+    'parse_intel_collateral_params',
+    'parse_model_collateral_params',
+    'parse_model_cpu_collateral_params',
+    'GatewayCollateral',
     'ModelCollateral',
     'ModelCollateralParams',
-    'ModelMetadata',
-    'ModelVerificationOptions',
+    'CpuCollateral',
+    'GpuCollateral',
+    'CpuVerifiers',
+    'GpuVerifiers',
+    'AmdCpuVerifier',
+    'AmdSnpCollateral',
+    'AmdSnpCollateralParams',
+    'IntelCpuVerifier',
+    'IntelCollateralParams',
+    'IntelPcsResponse',
+    'IntelTdxCollateral',
     'NvidiaGpuVerifier',
-    'OhttpAttestation',
-    'PreparedE2eeChatRequest',
-    'RawMessageStreamEvent',
-    'Response',
-    'ResponseStreamEvent',
-    'ResponsesCreateParams',
-    'ResponsesStream',
-    'RuntimeMeasurements',
-    'SigningAlgo',
-    'SigningIdentity',
     'SnpReportEvidence',
     'SnpReportVerificationResult',
+    'TcbStatus',
+    'TdxBootMeasurements',
+    'TdxQuoteVerificationResult',
+    # Response signatures
+    'fetch_completion_signature',
+    'find_model_attestation_for_signature',
+    'find_model_attestations_for_signature',
+    'verify_gateway_response',
+    'verify_model_response',
+    'CompletionSignature',
+    'CompletionSignatureKind',
+    'CompletionSignatureReference',
+    'SigningAlgo',
+    'SigningIdentity',
+    # Encryption and transport
+    'prepare_e2ee_chat_request',
+    'prepare_e2ee_v4_request',
+    'create_pinned_tls_client',
+    'create_ohttp_client',
+    'verify_ohttp_key_config',
+    'E2eeModelKey',
+    'E2eeVersion',
+    'E2eeV4EndpointPath',
+    'PreparedE2eeChatRequest',
+    'OhttpAttestation',
+    # Errors
+    'get_sdk_error',
+    'ApiError',
+    'ApiFailure',
+    'VerificationError',
+    'VerificationFailure',
+    # Compatibility
+    'DeploymentVerifier',
+    'AttestationClient',
+    'ModelMetadata',
+    'create_tdx_quote_verifier',
+    'create_gpu_evidence_verifier',
+    'TdxQuoteVerifier',
+    'GpuEvidenceVerifier',
     'SystemOneAnswer',
     'SystemOneBoxCoordinates',
-    'SystemOneDecision',
     'SystemOneImageAsset',
-    'SystemOneParams',
     'SystemOneQuestion',
     'SystemOneRequest',
     'SystemOneResponse',
     'SystemOneResult',
-    'TcbStatus',
-    'TdxBootMeasurements',
-    'TdxQuoteVerificationResult',
-    'TdxQuoteVerifier',
-    'VerificationError',
-    'VerificationFailure',
-    'VerifiedAttestationEvidence',
-    'VerifiedCompletionResult',
-    'VerifiedComposeManagerAttestation',
-    'VerifiedDirectCompletionResult',
-    'VerifiedDirectModelAttestation',
-    'VerifiedDirectModelAttestations',
-    'VerifiedGatewayAttestation',
-    'VerifiedGatewayCompletionResult',
-    'VerifiedImageProvenance',
-    'VerifiedModelAttestation',
-    'VerifiedModelCompletionResult',
-    'ant',
-    'create_default_amd_cpu_verifier',
-    'create_default_golden_measurements_verifier',
-    'create_default_intel_cpu_verifier',
-    'create_default_nvidia_gpu_verifier',
-    'create_gpu_evidence_verifier',
-    'create_ohttp_client',
-    'create_pinned_tls_client',
-    'create_tdx_quote_verifier',
-    'fetch_image_provenance',
-    'find_model_attestation_for_signature',
-    'find_model_attestations_for_signature',
-    'get_sdk_error',
-    'model_intel_quote',
-    'openai',
-    'parse_intel_collateral_params',
-    'parse_model_collateral_params',
-    'parse_model_cpu_collateral_params',
-    'prepare_e2ee_chat_request',
-    'prepare_e2ee_v4_request',
-    'supports_near_model_attestation',
-    'typesafe',
-    'verify_compose_manager_deployment_image_provenance',
-    'verify_deployment_image_provenance',
-    'verify_direct_model_attestation',
-    'verify_direct_model_attestations',
-    'verify_direct_model_response',
-    'verify_gateway_attestation',
-    'verify_gateway_response',
-    'verify_golden_measurements',
-    'verify_image_provenance',
-    'verify_model_attestation',
-    'verify_model_response',
-    'verify_ohttp_key_config',
 ]

@@ -1,11 +1,15 @@
-#[path = "inference/direct.rs"]
-mod direct;
+#[path = "inference/embeddings.rs"]
+mod embeddings;
+#[path = "inference/ephemeral_recovery.rs"]
+mod ephemeral_recovery;
 #[path = "support/inference.rs"]
 mod fixture;
 #[path = "inference/legacy.rs"]
 mod legacy;
 #[path = "inference/messages.rs"]
 mod messages;
+#[path = "inference/receipts.rs"]
+mod receipts;
 #[path = "inference/responses.rs"]
 mod responses;
 #[path = "inference/retry.rs"]
@@ -13,6 +17,8 @@ mod retry;
 mod support;
 #[path = "inference/systemone.rs"]
 mod systemone;
+#[path = "inference/systemone_input.rs"]
+mod systemone_input;
 
 use async_trait::async_trait;
 use fixture::{
@@ -43,69 +49,47 @@ async fn clients_propagate_custom_amd_rejection_without_falling_back() {
             Err(VerificationError::DebugEnabled)
         }
     }
-    for direct in [false, true] {
-        let (_server, _, mut options) = setup(Fixture {
-            direct,
-            snp: true,
-            ..Default::default()
-        })
-        .await;
-        options.model_verification.cpu.amd = Some(Arc::new(RejectAmd));
-        let error = if direct {
-            DirectInferenceClient::with_options(options.into())
-                .unwrap()
-                .verify("vendor/model")
-                .await
-                .unwrap_err()
-        } else {
-            InferenceClient::with_options(options)
-                .unwrap()
-                .verify("vendor/model")
-                .await
-                .unwrap_err()
-        };
-        assert_eq!(error.code(), "policy.debug_enabled");
-    }
+    let (_server, _, mut options) = setup(Fixture {
+        snp: true,
+        ..Default::default()
+    })
+    .await;
+    options.model_verification.cpu.amd = Some(Arc::new(RejectAmd));
+    let error = {
+        InferenceClient::with_options(options)
+            .unwrap()
+            .verify_deployment("vendor/model")
+            .await
+            .unwrap_err()
+    };
+    assert_eq!(error.code(), "policy.debug_enabled");
 }
 
 #[tokio::test]
 async fn clients_use_the_configured_nvidia_verifier_for_each_model_report() {
-    for direct in [false, true] {
-        let (_server, _, mut options) = setup(Fixture {
-            direct,
-            nvidia: true,
-            extra_model: true,
-            ..Default::default()
-        })
-        .await;
-        options.model_verification.gpu.nvidia = Some(Arc::new(support::FixtureGpuVerifier));
-        options.model_verification.policy = Some(ModelAttestationPolicy {
-            gpu_evidence: GpuEvidenceRequirement::Required,
-            ..Default::default()
-        });
-        let reports = if direct {
-            DirectInferenceClient::with_options(options.into())
-                .unwrap()
-                .verify("vendor/model")
-                .await
-                .unwrap()
-                .attestations
-                .into_iter()
-                .map(|report| report.attestation)
-                .collect()
-        } else {
-            InferenceClient::with_options(options)
-                .unwrap()
-                .verify("vendor/model")
-                .await
-                .unwrap()
-                .models
-        };
-        assert_eq!(reports.len(), 2);
-        assert!(reports
-            .iter()
-            .all(|report| report.gpu_evidence == GpuEvidenceStatus::Verified));
-    }
+    let (_server, _, mut options) = setup(Fixture {
+        nvidia: true,
+        extra_model: true,
+        ..Default::default()
+    })
+    .await;
+    options.model_verification.gpu.nvidia = Some(Arc::new(support::FixtureGpuVerifier));
+    options.model_verification.policy = Some(ModelVerificationPolicy {
+        gpu_evidence: GpuEvidenceRequirement::Required,
+        ..Default::default()
+    });
+    let reports = {
+        InferenceClient::with_options(options)
+            .unwrap()
+            .verify_deployment("vendor/model")
+            .await
+            .unwrap()
+            .models
+    };
+    assert_eq!(reports.len(), 2);
+    assert!(reports
+        .iter()
+        .all(|report| report.gpu_evidence == GpuEvidenceStatus::Verified));
 }
 
 #[derive(serde::Deserialize)]
@@ -116,9 +100,9 @@ struct StreamReceiptCase {
 }
 
 fn stream_receipt_cases(endpoint: &str) -> Vec<StreamReceiptCase> {
-    let mut cases: std::collections::HashMap<String, Vec<StreamReceiptCase>> =
+    let mut cases: serde_json::Value =
         serde_json::from_str(include_str!("../../test-fixtures/stream-receipts.json")).unwrap();
-    cases.remove(endpoint).unwrap()
+    serde_json::from_value(cases[endpoint].take()).unwrap()
 }
 
 #[tokio::test]
@@ -310,9 +294,14 @@ async fn streaming_creation_rejects_a_json_response_without_retaining_a_receipt(
 #[tokio::test]
 async fn verifies_before_chat_and_retains_exact_bytes_and_cached_evidence() {
     let (_server, f, options) = setup(Fixture::default()).await;
-    let client = InferenceClient::with_options(options).unwrap();
-    let first = client.verify("vendor/model").await.unwrap();
-    let second = client.verify("vendor/model").await.unwrap();
+    let client = InferenceClient::with_options(options.clone()).unwrap();
+    let independent = InferenceClient::with_options(options).unwrap();
+    let first = client.verify_deployment("vendor/model").await.unwrap();
+    let second = client
+        .clone()
+        .verify_deployment("vendor/model")
+        .await
+        .unwrap();
     assert_eq!(first.verified_at, second.verified_at);
     assert_eq!(first.models.len(), 1);
     let completion = client.create_chat_completion(body()).await.unwrap();
@@ -322,8 +311,25 @@ async fn verifies_before_chat_and_retains_exact_bytes_and_cached_evidence() {
         verified.signature_kind(),
         CompletionSignatureKind::ProviderTee
     );
-    client.verify_response(id).await.unwrap();
+    client
+        .with_max_retries(1)
+        .verify_response(id)
+        .await
+        .unwrap();
     assert_eq!(f.gateway.load(Ordering::SeqCst), 1);
+    assert_eq!(f.signatures.load(Ordering::SeqCst), 1);
+
+    assert_eq!(
+        independent.verify_response(id).await.unwrap_err().code(),
+        "api.completion_not_found"
+    );
+    let other = independent.verify_deployment("vendor/model").await.unwrap();
+    assert_ne!(
+        first.gateway.report.evidence.nonce,
+        other.gateway.report.evidence.nonce
+    );
+    assert_eq!(f.gateway.load(Ordering::SeqCst), 2);
+    assert_eq!(f.model.load(Ordering::SeqCst), 2);
     assert_eq!(f.signatures.load(Ordering::SeqCst), 1);
 }
 
@@ -336,7 +342,7 @@ async fn gateway_shared_signer_preserves_all_verified_reports() {
     })
     .await;
     let client = InferenceClient::with_options(options).unwrap();
-    let preflight = client.verify("vendor/model").await.unwrap();
+    let preflight = client.verify_deployment("vendor/model").await.unwrap();
     assert_eq!(preflight.models.len(), 3);
     assert_ne!(preflight.models[0], preflight.models[2]);
     assert_eq!(
@@ -368,7 +374,7 @@ async fn gateway_stream_receipt_keeps_gateway_evidence_with_attested_models() {
     })
     .await;
     let client = InferenceClient::with_options(options).unwrap();
-    let preflight = client.verify("vendor/model").await.unwrap();
+    let preflight = client.verify_deployment("vendor/model").await.unwrap();
     assert_eq!(preflight.models.len(), 2);
     let mut request = body();
     request["stream"] = json!(true);
@@ -392,10 +398,15 @@ async fn gateway_stream_receipt_keeps_gateway_evidence_with_attested_models() {
 async fn gateway_shared_signer_rejects_second_report_evidence_and_policy_failures() {
     struct RejectSecond(AtomicUsize);
     #[async_trait]
-    impl DeploymentVerifier for RejectSecond {
-        async fn verify(&self, _: &MeasuredDeployment) -> Result<(), VerificationError> {
+    impl DeploymentPolicy for RejectSecond {
+        async fn verify(
+            &self,
+            model: &str,
+            _: &MeasuredDeployment,
+        ) -> Result<(), VerificationError> {
+            assert_eq!(model, "vendor/model");
             if self.0.fetch_add(1, Ordering::SeqCst) == 1 {
-                return Err(VerificationError::DeploymentProvenanceRejected);
+                return Err(VerificationError::DebugEnabled);
             }
             Ok(())
         }
@@ -408,13 +419,83 @@ async fn gateway_shared_signer_rejects_second_report_evidence_and_policy_failure
         })
         .await;
         if !bad_evidence {
-            options.model_verification.deployment =
-                Some(Arc::new(RejectSecond(AtomicUsize::new(0))));
+            options.model_verification.policy = Some(ModelVerificationPolicy {
+                deployment: Some(Arc::new(RejectSecond(AtomicUsize::new(0)))),
+                ..Default::default()
+            });
         }
         let client = InferenceClient::with_options(options).unwrap();
-        assert!(client.create_chat_completion(body()).await.is_err());
+        let error = client.create_chat_completion(body()).await.unwrap_err();
+        let partial = error.partial_result().unwrap();
+        assert_eq!(partial.models.len(), 1);
+        assert!(partial.verified_at > 0);
+        if bad_evidence {
+            assert_eq!(error.code(), "binding.report_data_mismatch");
+        } else {
+            assert_eq!(error.code(), "policy.deployment_rejected");
+            assert!(matches!(
+                error.root_error(),
+                InferenceError::Verification(VerificationError::DeploymentRejected { source })
+                    if matches!(**source, VerificationError::DebugEnabled)
+            ));
+            let retry = client.verify_deployment("vendor/model").await.unwrap();
+            assert_eq!(retry.models.len(), 2);
+            assert_eq!(fixture.model.load(Ordering::SeqCst), 2);
+        }
         assert_eq!(fixture.chat.load(Ordering::SeqCst), 0);
     }
+}
+
+#[tokio::test]
+async fn gateway_policy_guards_credentials_and_gpu_policy_guards_model_callbacks() {
+    struct Reject;
+    #[async_trait]
+    impl GatewayDeploymentPolicy for Reject {
+        async fn verify(&self, deployment: &MeasuredDeployment) -> Result<(), VerificationError> {
+            assert_eq!(deployment.app_compose, support::APP_COMPOSE);
+            Err(VerificationError::DebugEnabled)
+        }
+    }
+    #[async_trait]
+    impl DeploymentPolicy for Reject {
+        async fn verify(&self, _: &str, _: &MeasuredDeployment) -> Result<(), VerificationError> {
+            panic!("model policy requires verified GPU evidence")
+        }
+    }
+    let (server, fixture, mut options) = setup(Fixture::default()).await;
+    let catalog = MockServer::start().await;
+    options.golden_measurements = Some(Arc::new(
+        DefaultGoldenMeasurementsVerifier::from_url(catalog.uri(), Duration::ZERO).unwrap(),
+    ));
+    options.gateway_verification.policy = Some(GatewayVerificationPolicy {
+        deployment: Some(Arc::new(Reject)),
+        ..Default::default()
+    });
+    options.model_verification.policy = Some(ModelVerificationPolicy {
+        gpu_evidence: GpuEvidenceRequirement::Required,
+        deployment: Some(Arc::new(Reject)),
+        ..Default::default()
+    });
+    let denied = InferenceClient::with_options(options.clone())
+        .unwrap()
+        .create_chat_completion(body())
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code(), "policy.deployment_rejected");
+    assert!(denied.partial_result().is_none());
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+
+    options.gateway_verification.policy = None;
+    let missing_gpu = InferenceClient::with_options(options)
+        .unwrap()
+        .create_chat_completion(body())
+        .await
+        .unwrap_err();
+    assert_eq!(missing_gpu.code(), "policy.gpu_evidence_required");
+    assert!(missing_gpu.partial_result().unwrap().models.is_empty());
+    assert_eq!(fixture.model.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.chat.load(Ordering::SeqCst), 0);
+    assert!(catalog.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -425,7 +506,15 @@ async fn gateway_receipt_rejects_another_verified_routing_key() {
     })
     .await;
     let client = InferenceClient::with_options(options).unwrap();
-    assert_eq!(client.verify("vendor/model").await.unwrap().models.len(), 2);
+    assert_eq!(
+        client
+            .verify_deployment("vendor/model")
+            .await
+            .unwrap()
+            .models
+            .len(),
+        2
+    );
     // The first key (seed 8) is selected, but the fixture signs with seed 7.
     client.create_chat_completion(body()).await.unwrap();
     assert_eq!(
@@ -444,7 +533,7 @@ async fn gateway_receipt_keeps_its_original_signer_group_after_refresh() {
     options.attestation_cache_ttl = Duration::ZERO;
     let client = InferenceClient::with_options(options).unwrap();
     client.create_chat_completion(body()).await.unwrap();
-    let refreshed = client.verify("vendor/model").await.unwrap();
+    let refreshed = client.verify_deployment("vendor/model").await.unwrap();
     assert!(refreshed.models[1]
         .evidence
         .advisory_ids
@@ -495,7 +584,7 @@ async fn gateway_verification_precedes_authenticated_requests() {
             reject,
         }));
         let client = InferenceClient::with_options(options).unwrap();
-        let result = client.verify("vendor/model").await;
+        let result = client.verify_deployment("vendor/model").await;
         if reject {
             assert_eq!(result.unwrap_err().code(), "policy.debug_enabled");
             assert_eq!(server.received_requests().await.unwrap().len(), 1);
@@ -604,7 +693,7 @@ async fn incognito_requires_explicitly_valid_metadata_and_rejects_model_policy()
     let (_server, f, mut options) = setup(fixture).await;
     let client = InferenceClient::with_options(options.clone()).unwrap();
     assert!(client
-        .verify("vendor/model")
+        .verify_deployment("vendor/model")
         .await
         .unwrap()
         .models
@@ -623,7 +712,7 @@ async fn incognito_requires_explicitly_valid_metadata_and_rejects_model_policy()
     assert_eq!(
         InferenceClient::with_options(options.clone())
             .unwrap()
-            .verify("vendor/model")
+            .verify_deployment("vendor/model")
             .await
             .unwrap_err()
             .code(),
@@ -634,54 +723,203 @@ async fn incognito_requires_explicitly_valid_metadata_and_rejects_model_policy()
     assert_eq!(
         InferenceClient::with_options(options)
             .unwrap()
-            .verify("vendor/model")
+            .verify_deployment("vendor/model")
             .await
             .unwrap_err()
             .code(),
         "policy.model_attestation_required"
     );
 }
+
+#[tokio::test]
+async fn golden_requires_model_attestation_for_builtin_and_custom_verifiers() {
+    struct Unreachable;
+
+    #[async_trait]
+    impl GoldenMeasurementsVerifier for Unreachable {
+        async fn verify(
+            &self,
+            _: &VerifiedGatewayAttestation,
+            _: &[VerifiedModelAttestation],
+        ) -> Result<GoldenMeasurementsResult, VerificationError> {
+            panic!("Golden verifier must not receive Gateway-only evidence")
+        }
+    }
+
+    let catalog = MockServer::start().await;
+    let built_in =
+        DefaultGoldenMeasurementsVerifier::from_url(catalog.uri(), Duration::ZERO).unwrap();
+    let verifiers: [Arc<dyn GoldenMeasurementsVerifier>; 2] =
+        [Arc::new(built_in), Arc::new(Unreachable)];
+    for verifier in verifiers {
+        for (provider, supported) in [("external", true), ("vllm", false)] {
+            let (_server, fixture, mut options) = setup(Fixture {
+                metadata: Mutex::new(Some(json!({
+                    "metadata": {"providerType": provider, "attestationSupported": supported}
+                }))),
+                ..Default::default()
+            })
+            .await;
+            options.golden_measurements = Some(verifier.clone());
+            let client = InferenceClient::with_options(options).unwrap();
+            for error in [
+                client.verify_deployment("vendor/model").await.unwrap_err(),
+                client.create_chat_completion(body()).await.unwrap_err(),
+            ] {
+                assert_eq!(error.code(), "policy.model_attestation_required");
+                assert!(error.partial_result().unwrap().models.is_empty());
+            }
+            // Neither attempt may cache a Gateway-only session.
+            assert_eq!(fixture.gateway.load(Ordering::SeqCst), 2);
+            assert_eq!(fixture.model.load(Ordering::SeqCst), 0);
+            assert_eq!(fixture.chat.load(Ordering::SeqCst), 0);
+        }
+    }
+    assert!(catalog.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn golden_refreshes_only_cached_mismatches_and_returns_the_last_evidence() {
+    #[derive(serde::Deserialize)]
+    struct Case<'a> {
+        reason: &'a str,
+        retry: bool,
+    }
+    struct Reject {
+        reason: &'static str,
+        calls: AtomicUsize,
+    }
+    #[async_trait]
+    impl GoldenMeasurementsVerifier for Reject {
+        async fn verify(
+            &self,
+            _: &VerifiedGatewayAttestation,
+            models: &[VerifiedModelAttestation],
+        ) -> Result<GoldenMeasurementsResult, VerificationError> {
+            assert_eq!(models.len(), 2);
+            Err(VerificationError::GoldenMeasurements {
+                reason: self.reason,
+            })
+        }
+
+        async fn verify_with_options(
+            &self,
+            gateway: &VerifiedGatewayAttestation,
+            models: &[VerifiedModelAttestation],
+            options: GoldenVerificationOptions,
+        ) -> Result<GoldenMeasurementsResult, VerificationError> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(options.is_retry(), call == 2);
+            assert!(!options.force_refresh());
+            self.verify(gateway, models).await
+        }
+    }
+
+    let cases: Vec<Case<'static>> =
+        serde_json::from_str(include_str!("../../test-fixtures/golden-retries.json")).unwrap();
+    for Case { reason, retry } in cases {
+        let (_server, fixture, mut options) = setup(Fixture {
+            shared_model: true,
+            ..Default::default()
+        })
+        .await;
+        let verifier = Arc::new(Reject {
+            reason,
+            calls: AtomicUsize::new(0),
+        });
+        options.golden_measurements = Some(verifier.clone());
+        let client = InferenceClient::with_options(options).unwrap();
+        let first = client.verify_deployment("vendor/model").await.unwrap_err();
+        assert_eq!(fixture.model.load(Ordering::SeqCst), 1, "{reason}");
+        let last = client.create_chat_completion(body()).await.unwrap_err();
+        for failure in [&first, &last] {
+            assert!(matches!(failure.root_error(),
+                InferenceError::Verification(VerificationError::GoldenMeasurements { reason: actual })
+                    if *actual == reason
+            ));
+        }
+        let before = first.partial_result().unwrap();
+        let after = last.partial_result().unwrap();
+        assert_eq!(before.gateway != after.gateway, retry, "{reason}");
+        assert_eq!(before.models != after.models, retry, "{reason}");
+        assert_eq!(after.models.len(), 2);
+        assert_eq!(
+            verifier.calls.load(Ordering::SeqCst),
+            2 + usize::from(retry)
+        );
+        assert_eq!(fixture.model.load(Ordering::SeqCst), 1 + usize::from(retry));
+        assert_eq!(fixture.chat.load(Ordering::SeqCst), 0);
+    }
+}
+
 #[tokio::test]
 async fn malformed_metadata_never_falls_back_to_incognito() {
     for metadata in [
         json!({"metadata":{}}),
         json!({"metadata":{"providerType":"vllm","attestationSupported":"true"}}),
+        json!({"metadata":["external",false]}),
+        json!([{"providerType":"external","attestationSupported":false}]),
     ] {
         let (_server, f, options) = setup(Fixture {
             metadata: Mutex::new(Some(metadata)),
             ..Default::default()
         })
         .await;
-        assert!(InferenceClient::with_options(options)
+        let error = InferenceClient::with_options(options)
             .unwrap()
             .create_chat_completion(body())
             .await
-            .is_err());
+            .unwrap_err();
+        assert_eq!(error.code(), "api.invalid_response");
+        assert!(error.partial_result().unwrap().models.is_empty());
+        assert_eq!(f.model.load(Ordering::SeqCst), 0);
         assert_eq!(f.chat.load(Ordering::SeqCst), 0);
     }
 }
 #[tokio::test]
 async fn empty_reports_invalid_candidate_and_unbound_keys_block_chat() {
-    for fixture in [
-        Fixture {
-            empty: true,
-            ..Default::default()
-        },
-        Fixture {
-            bad_model: true,
-            ..Default::default()
-        },
-        Fixture {
-            bad_key: true,
-            ..Default::default()
-        },
+    for (fixture, expected, verified_count) in [
+        (
+            Fixture {
+                empty: true,
+                ..Default::default()
+            },
+            "policy.model_attestation_required",
+            0,
+        ),
+        (
+            Fixture {
+                bad_model: true,
+                ..Default::default()
+            },
+            "binding.report_data_mismatch",
+            1,
+        ),
+        (
+            Fixture {
+                bad_key: true,
+                ..Default::default()
+            },
+            "binding.model_public_key_mismatch",
+            0,
+        ),
+        (
+            Fixture {
+                missing_model_key: true,
+                ..Default::default()
+            },
+            "e2ee.model_public_key_required",
+            1,
+        ),
     ] {
         let (_server, f, options) = setup(fixture).await;
-        assert!(InferenceClient::with_options(options)
+        let error = InferenceClient::with_options(options)
             .unwrap()
             .create_chat_completion(body())
             .await
-            .is_err());
+            .unwrap_err();
+        assert_eq!(error.code(), expected);
+        assert_eq!(error.partial_result().unwrap().models.len(), verified_count);
         assert_eq!(f.chat.load(Ordering::SeqCst), 0);
     }
 }
@@ -735,14 +973,12 @@ async fn streaming_retains_tail_and_does_not_verify_partial_responses() {
     let mut response = client.send(request).await.unwrap();
     let first = response.body.next().await.unwrap().unwrap();
     assert!(std::str::from_utf8(&first).unwrap().contains("Hello"));
-    assert_eq!(
-        client.verify_response("chat-0").await.unwrap_err().code(),
-        "api.completion_not_found"
-    );
+    let mut pending = Box::pin(client.verify_response("chat-0"));
+    assert!(futures_util::poll!(&mut pending).is_pending());
     let terminal = response.body.next().await.unwrap().unwrap();
     assert!(terminal.starts_with(b"data: [DONE]"));
     drop(response);
-    client.verify_response("chat-0").await.unwrap();
+    pending.await.unwrap();
     let mut response = client
         .send(client.chat_request(value).unwrap())
         .await
@@ -751,7 +987,7 @@ async fn streaming_retains_tail_and_does_not_verify_partial_responses() {
     drop(response);
     assert_eq!(
         client.verify_response("chat-1").await.unwrap_err().code(),
-        "api.completion_not_found"
+        "api.transport_failed"
     );
 }
 #[tokio::test]
@@ -795,7 +1031,10 @@ async fn owns_authentication_and_rejects_other_endpoints() {
     client.send(request).await.unwrap().bytes().await.unwrap();
     let mut request = client.chat_request(body()).unwrap();
     request.url_mut().set_path("/v1/responses/resp_fixture");
-    assert!(client.send(request).await.is_err());
+    assert!(matches!(
+        client.send(request).await,
+        Err(InferenceError::Api(ApiError::InvalidInput { field, .. })) if field == "request.url"
+    ));
     assert_eq!(f.chat.load(Ordering::SeqCst), 1);
 }
 #[tokio::test]
@@ -819,13 +1058,16 @@ async fn permanent_receipt_failure_is_cached() {
 async fn shares_inflight_verification_and_can_disable_cache() {
     let (_server, f, mut options) = setup(Fixture::default()).await;
     let client = InferenceClient::with_options(options.clone()).unwrap();
-    let (a, b) = tokio::join!(client.verify("vendor/model"), client.verify("vendor/model"));
+    let (a, b) = tokio::join!(
+        client.verify_deployment("vendor/model"),
+        client.verify_deployment("vendor/model")
+    );
     assert_eq!(a.unwrap().verified_at, b.unwrap().verified_at);
     assert_eq!(f.gateway.load(Ordering::SeqCst), 1);
     options.attestation_cache_ttl = Duration::ZERO;
     let client = InferenceClient::with_options(options).unwrap();
-    client.verify("vendor/model").await.unwrap();
-    client.verify("vendor/model").await.unwrap();
+    client.verify_deployment("vendor/model").await.unwrap();
+    client.verify_deployment("vendor/model").await.unwrap();
     assert_eq!(f.gateway.load(Ordering::SeqCst), 3);
 }
 #[tokio::test]
@@ -837,27 +1079,34 @@ async fn forced_refresh_shares_verification_and_keeps_the_current_session_availa
     .await;
     let client = InferenceClient::with_options(options).unwrap();
     let model = "vendor/model";
-    let original = client.verify(model).await.unwrap();
-    let other = client.verify("vendor/other").await.unwrap();
+    let original = client.verify_deployment(model).await.unwrap();
+    let other = client.verify_deployment("vendor/other").await.unwrap();
     let refresh = VerifyOptions {
         force_refresh: true,
     };
-    let mut first = Box::pin(client.verify_with_options(model, refresh));
+    let mut first = Box::pin(client.verify_deployment_with_options(model, refresh));
     assert!(futures_util::poll!(&mut first).is_pending());
 
     let (cached, second, first) = tokio::join!(
         biased;
-        client.verify(model),
-        client.verify_with_options(model, refresh),
+        client.verify_deployment(model),
+        client.verify_deployment_with_options(model, refresh),
         first
     );
     assert_eq!(cached.unwrap().models, original.models);
     let refreshed = first.unwrap().models;
     assert_ne!(refreshed, original.models);
     assert_eq!(second.unwrap().models, refreshed);
-    assert_eq!(client.verify(model).await.unwrap().models, refreshed);
     assert_eq!(
-        client.verify("vendor/other").await.unwrap().models,
+        client.verify_deployment(model).await.unwrap().models,
+        refreshed
+    );
+    assert_eq!(
+        client
+            .verify_deployment("vendor/other")
+            .await
+            .unwrap()
+            .models,
         other.models
     );
     assert_eq!(fixture.gateway.load(Ordering::SeqCst), 3);
@@ -872,15 +1121,28 @@ async fn failed_refresh_preserves_the_cached_session_and_can_be_retried() {
     .await;
     let client = InferenceClient::with_options(options).unwrap();
     let model = "vendor/model";
-    let original = client.verify(model).await.unwrap();
+    let original = client.verify_deployment(model).await.unwrap();
     let refresh = VerifyOptions {
         force_refresh: true,
     };
     *fixture.metadata.lock().unwrap() = Some(json!({"metadata":{}}));
-    assert!(client.verify_with_options(model, refresh).await.is_err());
-    assert_eq!(client.verify(model).await.unwrap().models, original.models);
+    let error = client
+        .verify_deployment_with_options(model, refresh)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "api.invalid_response");
+    let partial = error.partial_result().unwrap();
+    assert_ne!(partial.gateway, original.gateway);
+    assert!(partial.models.is_empty());
+    assert_eq!(
+        client.verify_deployment(model).await.unwrap().models,
+        original.models
+    );
     *fixture.metadata.lock().unwrap() = None;
-    let refreshed = client.verify_with_options(model, refresh).await.unwrap();
+    let refreshed = client
+        .verify_deployment_with_options(model, refresh)
+        .await
+        .unwrap();
     assert_ne!(refreshed.models, original.models);
     assert_eq!(fixture.gateway.load(Ordering::SeqCst), 3);
 }
@@ -899,21 +1161,29 @@ async fn zero_response_ttl_disables_retention() {
 
 #[tokio::test]
 async fn canceled_verifications_keep_other_waiters_alive() {
-    let (_server, f, options) = setup(Fixture::default()).await;
+    let (server, fixture, options) = setup(Fixture::default()).await;
     let client = InferenceClient::with_options(options).unwrap();
-    assert!(
-        tokio::time::timeout(Duration::from_millis(5), client.verify("abandoned"))
-            .await
-            .is_err()
-    );
-    client.verify("vendor/model").await.unwrap();
-    let (canceled, remaining) = tokio::join!(
-        tokio::time::timeout(Duration::from_millis(5), client.verify("shared")),
-        client.verify("shared")
-    );
-    assert!(canceled.is_err());
-    remaining.unwrap();
-    assert!((2..=3).contains(&f.gateway.load(Ordering::SeqCst)));
+    let model = "vendor/model";
+    let blocked = Mock::given(wiremock::matchers::path("/v1/attestation/report"))
+        .respond_with(ResponseTemplate::new(503).set_delay(Duration::from_secs(2)))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .expect(1)
+        .mount_as_scoped(&server)
+        .await;
+    tokio::select! {
+        _ = blocked.wait_until_satisfied() => {}
+        result = client.verify_deployment(model) => panic!("verification completed early: {result:?}"),
+    }
+    // Both new callers must share a fresh verification after the last waiter cancelled.
+    let mut canceled = Box::pin(client.verify_deployment(model));
+    let mut remaining = Box::pin(client.verify_deployment(model));
+    assert!(futures_util::poll!(&mut canceled).is_pending());
+    assert!(futures_util::poll!(&mut remaining).is_pending());
+    drop(canceled);
+    remaining.await.unwrap();
+    assert_eq!(fixture.gateway.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.model.load(Ordering::SeqCst), 1);
 }
 #[tokio::test]
 async fn header_credentials_override_adapted_requests_and_disable_compression() {
@@ -983,7 +1253,7 @@ async fn encrypted_json_and_sse_preserve_wire_receipts_for_both_algorithms() {
             options.signing_algo = SigningAlgo::Ecdsa;
         }
         let client = InferenceClient::with_options(options).unwrap();
-        let preflight = client.verify("vendor/model").await.unwrap();
+        let preflight = client.verify_deployment("vendor/model").await.unwrap();
         assert_eq!(preflight.models.len(), 4);
         assert!(preflight.models[0].signing_public_key.is_none());
         let expected = vec![preflight.models[1].clone(), preflight.models[3].clone()];
@@ -1013,6 +1283,59 @@ async fn encrypted_json_and_sse_preserve_wire_receipts_for_both_algorithms() {
         }
     }
 }
+
+#[tokio::test]
+async fn incompatible_options_fail_before_client_or_standalone_preflight() {
+    let server = MockServer::start().await;
+    let defaults = InferenceConfig {
+        base_url: format!("{}/v1", server.uri()),
+        ..Default::default()
+    };
+    let ohttp = InferenceConfig {
+        ohttp: true,
+        signing_algo: SigningAlgo::Ecdsa,
+        ..defaults.clone()
+    };
+    let ephemeral = InferenceConfig {
+        model_key_mode: Some(ModelKeyMode::Ephemeral),
+        ..defaults
+    };
+    let v3 = InferenceConfig {
+        e2ee: true,
+        e2ee_version: E2eeVersion::V3,
+        ..ephemeral.clone()
+    };
+    for (config, field) in [
+        (ohttp, "signing_algo"),
+        (ephemeral, "model_key_mode"),
+        (v3, "model_key_mode"),
+    ] {
+        let client = InferenceClient::with_options(config.clone().into()).err();
+        let bare = verify_deployment(
+            "example/model",
+            PreflightOptions {
+                config,
+                ..Default::default()
+            },
+        )
+        .await
+        .err();
+        for error in [client, bare] {
+            let Some(InferenceError::Api(ApiError::InvalidInput {
+                field: actual_field,
+                reason,
+                ..
+            })) = error
+            else {
+                panic!("expected invalid {field}, got {error:?}");
+            };
+            assert_eq!(actual_field, field);
+            assert_eq!(reason, "unsupported_value");
+        }
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn integrated_ohttp_authenticates_config_and_verifies_inner_receipts() {
     for case in [
@@ -1147,12 +1470,10 @@ async fn ephemeral_verification_rejects_missing_or_mismatched_metadata() {
             options.signing_algo = algo;
             let client = InferenceClient::with_options(options).unwrap();
 
-            let error = client.verify("vendor/model").await.unwrap_err();
+            let error = client.verify_deployment("vendor/model").await.unwrap_err();
 
-            assert!(matches!(
-                error,
-                InferenceError::Verification(VerificationError::ReportDataMismatch { .. })
-            ));
+            assert_eq!(error.code(), "binding.model_public_key_mismatch");
+            assert!(error.partial_result().unwrap().models.is_empty());
             assert_eq!(fixture.chat.load(Ordering::SeqCst), 0);
         }
     }
@@ -1173,15 +1494,13 @@ async fn default_verification_rejects_explicit_key_mode() {
             options.signing_algo = algo;
             let client = InferenceClient::with_options(options).unwrap();
 
-            let result = client.verify("vendor/model").await;
+            let result = client.verify_deployment("vendor/model").await;
 
             if mode.is_some() {
-                assert!(matches!(
-                    result,
-                    Err(InferenceError::Verification(
-                        VerificationError::ReportDataMismatch { .. }
-                    ))
-                ));
+                assert_eq!(
+                    result.unwrap_err().code(),
+                    "binding.model_public_key_mismatch"
+                );
             } else {
                 result.unwrap();
             }
@@ -1246,7 +1565,7 @@ async fn ephemeral_session_keeps_a_valid_candidate_when_another_fails() {
     options.model_key_mode = Some(ModelKeyMode::Ephemeral);
     let client = InferenceClient::with_options(options).unwrap();
 
-    let verified = client.verify("vendor/model").await.unwrap();
+    let verified = client.verify_deployment("vendor/model").await.unwrap();
 
     assert_eq!(verified.models.len(), 2);
 }
@@ -1254,18 +1573,21 @@ async fn ephemeral_session_keeps_a_valid_candidate_when_another_fails() {
 #[tokio::test]
 async fn public_ephemeral_fetch_and_verify_and_manual_headers() {
     let (_server, _, options) = setup(Fixture::default()).await;
-    let api = AttestationClient::with_base_url(options.api_key.clone(), &options.base_url)
-        .unwrap()
-        .with_headers(options.headers.clone());
-    let fetched = api
-        .fetch_model_attestations_with_mode(
-            "vendor/model",
-            None,
-            None,
-            Some(ModelKeyMode::Ephemeral),
-        )
-        .await
-        .unwrap();
+    let api = CloudApiOptions {
+        api_key: options.api_key.clone(),
+        base_url: options.base_url.clone(),
+        headers: options.headers.clone(),
+        ..Default::default()
+    };
+    let fetched = fetch_model_attestations(
+        &api,
+        ModelAttestationFetchOptions {
+            key_mode: Some(ModelKeyMode::Ephemeral),
+            ..ModelAttestationFetchOptions::new("vendor/model")
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(
         fetched.client_binding.key_mode,
         Some(ModelKeyMode::Ephemeral)
@@ -1305,7 +1627,10 @@ async fn public_ephemeral_fetch_and_verify_and_manual_headers() {
             Some(ModelKeyMode::Ephemeral),
         );
         if version == E2eeVersion::V3 {
-            assert!(result.is_err());
+            assert!(matches!(
+                result,
+                Err(InferenceError::Api(ApiError::InvalidInput { field, .. })) if field == "key_mode"
+            ));
         } else {
             assert_eq!(result.unwrap().request.headers()["x-key-mode"], "ephemeral");
         }
@@ -1353,7 +1678,7 @@ fn manual_ephemeral_ecdsa_pin_and_endpoints() {
             } else {
                 assert!(matches!(
                     result,
-                    Err(InferenceError::Api(ApiError::InvalidInput { .. }))
+                    Err(InferenceError::Api(ApiError::InvalidInput { field, .. })) if field == "endpoint_path"
                 ));
             }
         }
@@ -1373,58 +1698,52 @@ async fn ephemeral_fetch_rejects_unusable_responses() {
             .respond_with(ResponseTemplate::new(200).set_body_json(payload))
             .mount(&server)
             .await;
-        let api = AttestationClient::with_base_url(None, &server.uri()).unwrap();
+        let api = CloudApiOptions {
+            base_url: server.uri(),
+            ..Default::default()
+        };
 
-        let result = api
-            .fetch_model_attestations_with_mode("model", None, None, Some(ModelKeyMode::Ephemeral))
-            .await;
+        let result = fetch_model_attestations(
+            &api,
+            ModelAttestationFetchOptions {
+                key_mode: Some(ModelKeyMode::Ephemeral),
+                ..ModelAttestationFetchOptions::new("model")
+            },
+        )
+        .await;
 
         assert!(matches!(result, Err(ApiError::InvalidResponse { .. })));
     }
 }
 
 #[tokio::test]
-async fn ephemeral_recovery_reuses_candidates_and_preserves_gateway_limits() {
-    for code in [
-        "stale_model_key",
-        "ephemeral_replica_unavailable",
-        "rate_limit_exceeded",
-        "",
-    ] {
-        let (server, fixture, mut options) = setup(Fixture {
-            extra_model: true,
-            ..Default::default()
-        })
-        .await;
-        let status = if code == "stale_model_key" { 409 } else { 429 };
-        Mock::given(wiremock::matchers::path("/v1/chat/completions"))
-            .respond_with(
-                ResponseTemplate::new(status).set_body_json(json!({"error":{"code":code}})),
-            )
-            .with_priority(1)
-            .expect(3)
-            .mount(&server)
-            .await;
-        options.e2ee = true;
-        options.e2ee_version = E2eeVersion::V4;
-        options.model_key_mode = Some(ModelKeyMode::Ephemeral);
-        let client = InferenceClient::with_options(options).unwrap();
-        let rotates = matches!(code, "stale_model_key" | "ephemeral_replica_unavailable");
+async fn public_model_retrieval_cannot_replace_authenticated_preflight() {
+    let (server, fixture, options) = setup(Fixture::default()).await;
+    let client = InferenceClient::with_options(options).unwrap();
+    let catalog: serde_json::Value =
+        serde_json::from_str(include_str!("../../test-fixtures/model-catalog.json")).unwrap();
+    let mut entry = catalog["models"][0].clone();
+    entry["modelId"] = json!("vendor/model");
+    entry["metadata"]["attestationSupported"] = json!(false);
+    *fixture.metadata.lock().unwrap() = Some(entry);
+    let public = client.retrieve_model("vendor/model").await.unwrap();
+    assert!(!public.metadata.attestation_supported);
+    assert_eq!(fixture.gateway.load(Ordering::SeqCst), 0);
 
-        for attempt in 0..3 {
-            assert!(client.create_chat_completion(body()).await.is_err());
-            assert_eq!(
-                fixture.model.load(Ordering::SeqCst),
-                if rotates && attempt == 2 { 2 } else { 1 }
-            );
-        }
-        let requests = server.received_requests().await.unwrap();
-        let pins: Vec<_> = requests
+    // The verified connection only needs capabilities, even if pricing is incomplete.
+    *fixture.metadata.lock().unwrap() = Some(json!({
+        "metadata":{"providerType":"vllm","attestationSupported":true,"AttestationSupported":false},
+        "inputCostPerToken":{"amount":1000,"scale":9}
+    }));
+    let report = client.verify_deployment("vendor/model").await.unwrap();
+    assert_eq!(report.models.len(), 1);
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests
             .iter()
-            .filter(|r| r.url.path() == "/v1/chat/completions")
-            .map(|r| r.headers["x-model-pub-key"].to_str().unwrap())
-            .collect();
-        assert_eq!(pins.len(), 3);
-        assert_eq!(pins[0] != pins[1], rotates);
-    }
+            .filter(|r| r.url.path() == "/v1/model/vendor%2Fmodel")
+            .count(),
+        2
+    );
+    assert_eq!(fixture.model.load(Ordering::SeqCst), 1);
 }

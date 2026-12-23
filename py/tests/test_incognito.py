@@ -7,6 +7,7 @@ from nearai_inference_sdk import (
     ApiError,
     ModelAttestationPolicy,
     ModelVerificationOptions,
+    ModelVerificationPolicy,
     VerificationError,
 )
 
@@ -51,7 +52,14 @@ async def test_incognito_verifies_gateway_receipts_for_json_and_streams(
                 policy=ModelAttestationPolicy()
             ),
         },
-        {'e2ee': False, 'deployment_policy': lambda _model, _deployment: None},
+        {
+            'e2ee': False,
+            'model_verification': ModelVerificationOptions(
+                policy=ModelVerificationPolicy(
+                    deployment=lambda _model, _deployment: None
+                )
+            ),
+        },
     ],
 )
 async def test_model_requirements_stop_incognito_before_chat(monkeypatch, options):

@@ -1,18 +1,13 @@
+import type { DeploymentEvidence } from '../types/inference-client';
 import type { TcbStatus } from '../types/verification';
-import type { ComposeManagerDeploymentFailureReason } from '../types/compose-manager';
-import type {
-  DeploymentImagesFailureReason,
-  ImageProvenanceFailureReason,
-} from '../types/provenance';
 
-type ApiResource =
+export type ApiResource =
   | 'completion'
   | 'systemone'
   | 'model_metadata'
   | 'model_attestation'
   | 'gateway_attestation'
   | 'completion_signature'
-  | 'image_provenance'
   | 'ohttp';
 
 /** A JSON-safe description of a Cloud API failure.
@@ -119,8 +114,8 @@ export type VerificationFailure =
           | 'wrong_length'
           | 'invalid_jwt'
           | 'invalid_url'
-          | 'invalid_collateral'
-          | 'not_in_attestation_set';
+          | 'unsupported_policy'
+          | 'invalid_collateral';
         expected?: string;
         expectedBytes?: number;
         actualBytes?: number;
@@ -153,6 +148,9 @@ export type VerificationFailure =
       details: { reason: string; actual?: number; supported?: number[] };
     }
   | {
+      code: 'policy.deployment_rejected';
+    }
+  | {
       code: 'policy.debug_enabled';
     }
   | {
@@ -181,6 +179,9 @@ export type VerificationFailure =
     }
   | {
       code: 'binding.compose_manager_actions_mismatch';
+    }
+  | {
+      code: 'binding.compose_manager_boot_mismatch';
     }
   | {
       code: 'binding.report_data_invalid';
@@ -218,6 +219,8 @@ export type VerificationFailure =
           | 'invalid_json'
           | 'invalid_type'
           | 'invalid_hex'
+          | 'invalid_event_type'
+          | 'invalid_event_name'
           | 'duplicate_boot_measurement'
           | 'wrong_length'
           | 'digest_mismatch';
@@ -229,7 +232,11 @@ export type VerificationFailure =
   | {
       code: 'measurement.rtmr3_mismatch';
       details: {
-        reason: 'wrong_length' | 'no_events' | 'replay_mismatch';
+        reason:
+          | 'wrong_length'
+          | 'no_events'
+          | 'missing_system_ready'
+          | 'replay_mismatch';
         expectedBytes?: number;
         actualBytes?: number;
       };
@@ -293,48 +300,6 @@ export type VerificationFailure =
   | {
       code: 'gpu.attestation_rejected';
       details: { source: 'nras' | 'custom_verifier' };
-    }
-  | {
-      code: 'provenance.verification_failed';
-    }
-  | {
-      code: 'provenance.compose_manager_deployment_invalid';
-      details: { reason: ComposeManagerDeploymentFailureReason };
-    }
-  | {
-      code: 'provenance.compose_file_request_failed';
-      details: {
-        repository: string;
-        commit: string;
-        file: string;
-        status?: number;
-      };
-      retryable: boolean;
-    }
-  | {
-      code: 'provenance.compose_file_hash_mismatch';
-      details: { repository: string; commit: string; file: string };
-    }
-  | {
-      code: 'provenance.deployment_images_invalid';
-      details: {
-        reason: DeploymentImagesFailureReason;
-        imageRepository?: string;
-        service?: string;
-      };
-    }
-  | {
-      code: 'provenance.image_request_failed';
-      details: { imageRepository: string; digest: string };
-      retryable: boolean;
-    }
-  | {
-      code: 'provenance.image_verification_failed';
-      details: {
-        digest: string;
-        reasons: readonly ImageProvenanceFailureReason[];
-      };
-      retryable: boolean;
     }
   | {
       code: 'e2ee.model_public_key_required';
@@ -419,6 +384,9 @@ export class VerificationError extends Error {
     super(formatFailureMessage(failure), options);
   }
 
+  /** Evidence accepted before preflight failed. Omitted from JSON. */
+  declare partialResult?: DeploymentEvidence;
+
   get retryable(): boolean {
     return isRetryableFailure(this.failure);
   }
@@ -445,6 +413,9 @@ export class ApiError extends Error {
     super(formatFailureMessage(failure), options);
   }
 
+  /** Evidence accepted before preflight failed. Omitted from JSON. */
+  declare partialResult?: DeploymentEvidence;
+
   get retryable(): boolean {
     return isRetryableFailure(this.failure);
   }
@@ -468,6 +439,19 @@ export function isVerificationError(
 
 export function isApiError(value: unknown): value is ApiError {
   return value instanceof ApiError;
+}
+
+// A shared download or verifier can reject several deployments with the same error.
+// Attach evidence only to a local error, outside the loggable failure payload.
+export function withPartialResult(error: unknown, result: DeploymentEvidence) {
+  if (!isApiError(error) && !isVerificationError(error)) return error;
+  const options = 'cause' in error ? { cause: error.cause } : undefined;
+  const failure = isApiError(error)
+    ? new ApiError(error.failure, options)
+    : new VerificationError(error.failure, options);
+  failure.stack = error.stack;
+  failure.partialResult = result;
+  return failure;
 }
 
 /** Find a structured SDK failure through an official client's error cause chain. */
@@ -572,6 +556,8 @@ function formatFailureMessage(failure: SdkFailure): string {
       return `[${failure.code}] Verified quote has an unsupported report type; expected ${failure.details.expected}`;
     case 'policy.golden_measurements':
       return `[${failure.code}] Golden measurements check failed (${failure.details.reason})`;
+    case 'policy.deployment_rejected':
+      return `[${failure.code}] Deployment rejected by policy`;
     case 'policy.debug_enabled':
       return `[${failure.code}] TDX debug mode is enabled`;
     case 'policy.tcb_status_not_allowed':
@@ -586,6 +572,8 @@ function formatFailureMessage(failure: SdkFailure): string {
       return `[${failure.code}] Nonce in ${failure.details.source} does not match`;
     case 'binding.compose_manager_actions_mismatch':
       return `[${failure.code}] Compose Manager actions do not match their quoted hash`;
+    case 'binding.compose_manager_boot_mismatch':
+      return `[${failure.code}] Compose Manager boot measurements do not match the model`;
     case 'binding.report_data_invalid':
       return `[${failure.code}] ${failure.details.source} is invalid: ${failure.details.reason}`;
     case 'binding.report_data_mismatch':
@@ -601,7 +589,7 @@ function formatFailureMessage(failure: SdkFailure): string {
     case 'measurement.mrconfigid_invalid':
       return `[${failure.code}] Quote MRCONFIGID is invalid: ${failure.details.reason}`;
     case 'measurement.app_compose_mrconfigid_mismatch':
-      return `[${failure.code}] App compose does not match quote MRCONFIGID`;
+      return `[${failure.code}] App compose does not match the verified measurements`;
     case 'gpu.payload_invalid':
       return `[${failure.code}] GPU evidence payload is invalid: ${failure.details.reason}`;
     case 'gpu.nras_request_failed':
@@ -614,20 +602,6 @@ function formatFailureMessage(failure: SdkFailure): string {
       return `[${failure.code}] NVIDIA JWT verification failed: ${failure.details.reason}`;
     case 'gpu.attestation_rejected':
       return `[${failure.code}] GPU evidence was rejected by ${failure.details.source}`;
-    case 'provenance.verification_failed':
-      return `[${failure.code}] Deployment provenance verification failed`;
-    case 'provenance.compose_manager_deployment_invalid':
-      return `[${failure.code}] Compose Manager deployment evidence is invalid: ${failure.details.reason}`;
-    case 'provenance.compose_file_request_failed':
-      return `[${failure.code}] Could not fetch ${failure.details.repository}/${failure.details.file} at ${failure.details.commit}`;
-    case 'provenance.compose_file_hash_mismatch':
-      return `[${failure.code}] Deployment compose file does not match the attested SHA-256`;
-    case 'provenance.deployment_images_invalid':
-      return `[${failure.code}] Deployment images are invalid: ${failure.details.reason}${failure.details.imageRepository ? ` (${failure.details.imageRepository})` : ''}${failure.details.service ? ` in service ${failure.details.service}` : ''}`;
-    case 'provenance.image_request_failed':
-      return `[${failure.code}] Could not fetch provenance for ${failure.details.imageRepository}@${failure.details.digest}`;
-    case 'provenance.image_verification_failed':
-      return `[${failure.code}] Image ${failure.details.digest} was not verified: ${failure.details.reasons.join(', ')}`;
     case 'e2ee.model_public_key_required':
       return `[${failure.code}] Verified model evidence does not provide an E2EE public key`;
     case 'e2ee.model_public_key_invalid':
@@ -661,8 +635,6 @@ function formatApiResource(resource: ApiResource): string {
       return 'Gateway attestation';
     case 'completion_signature':
       return 'completion signature';
-    case 'image_provenance':
-      return 'image provenance';
     case 'ohttp':
       return 'OHTTP';
   }
@@ -689,7 +661,30 @@ function formatInputFailure(
       return `${subject} must be ${details.expected ?? 'an absolute HTTP(S) URL'}`;
     case 'invalid_collateral':
       return `${subject} is missing or invalid`;
-    case 'not_in_attestation_set':
-      return `${subject} must be one of the supplied attestations`;
+    case 'unsupported_policy':
+      return `Use ${subject} with verifyDeployment or inference`;
   }
+}
+
+export function invalidInput(
+  details: Extract<
+    ApiError['failure'],
+    { code: 'api.invalid_input' }
+  >['details'],
+  cause?: unknown,
+): ApiError {
+  return new ApiError(
+    { code: 'api.invalid_input', details },
+    cause === undefined ? undefined : { cause },
+  );
+}
+
+export function decryptionFailed(
+  field: string,
+  cause?: unknown,
+): VerificationError {
+  return new VerificationError(
+    { code: 'e2ee.decryption_failed', details: { field } },
+    cause === undefined ? undefined : { cause },
+  );
 }

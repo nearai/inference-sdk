@@ -1,4 +1,4 @@
-import { InferenceClient } from '../src';
+import { InferenceClient } from '../src/browser';
 
 const baseUrl = 'https://gateway.test/v1/';
 
@@ -17,7 +17,7 @@ test('rejects an already aborted request with the caller’s reason', async () =
     signal: AbortSignal.abort(reason),
   });
 
-  await expect(response).rejects.toBe(reason);
+  await expect(response).rejects.toThrow(reason.message);
   expect(fetch).not.toHaveBeenCalled();
 });
 
@@ -41,7 +41,7 @@ test('aborts while a streamed request body is stalled before any network request
   controller.abort(reason);
 
   try {
-    await expect(response).rejects.toBe(reason);
+    await expect(response).rejects.toThrow(reason.message);
     expect(fetch).not.toHaveBeenCalled();
   } finally {
     await writer.close();

@@ -1,38 +1,51 @@
 # SDK tests
 
-Run `pnpm check` in `js/` or `make check` in `py/`, `go/` or `rs/`.
-For billable requests, follow the [live E2E guide](e2e/README.md).
+Run the checks for your SDK from the repository root. They require no API key
+and send no inference requests. For billable tests, see the [live E2E guide](e2e/README.md).
 
-| Behavior | Node.js | Python | Go | Rust |
-| --- | --- | --- | --- | --- |
-| Chat JSON and SSE receipts | [Offline](js/test/inference-client.spec.ts) · [Live](js/e2e/gateway.test.ts) | [Offline](py/tests/test_inference_client.py) · [Live](py/e2e/test_gateway.py) | [Offline](go/inference_client_test.go) · [Live](go/e2e/gateway_test.go) | [Offline](rs/tests/inference_client.rs) · [Live](rs/e2e/integrated.rs) |
-| Default E2EE v4 request header | [Offline](js/test/inference-client.spec.ts) | [Offline](py/tests/test_inference_client.py) | [Offline](go/inference_client_test.go) | [Offline](rs/tests/inference_client.rs) |
-| Responses JSON and SSE receipts | [Offline](js/test/responses.spec.ts) · [Live](js/e2e/responses.test.ts) | [Offline](py/tests/test_responses.py) · [Live](py/e2e/test_responses.py) | [Offline](go/responses_test.go) · [Live](go/e2e/responses_test.go) | [Offline](rs/tests/inference/responses.rs) · [Live](rs/e2e/responses.rs) |
-| Messages JSON and SSE receipts | [Offline](js/test/messages.spec.ts) · [Live](js/e2e/messages.test.ts) | [Offline](py/tests/test_messages.py) · [Live](py/e2e/test_messages.py) | [Offline](go/messages_test.go) · [Live](go/e2e/messages_test.go) | [Offline](rs/tests/inference/messages.rs) · [Live](rs/e2e/messages.rs) |
-| System One decisions and receipts | [Offline](js/test/systemone.spec.ts) · [Live](js/e2e/systemone.test.ts) | [Offline](py/tests/test_systemone.py) · [Live](py/e2e/test_systemone.py) | [Offline](go/systemone_test.go) · [Live](go/e2e/systemone_test.go) | [Offline](rs/tests/inference/systemone.rs) · [Live](rs/e2e/systemone.rs) |
-| System One compatibility | [Offline](js/test/legacy-systemone.spec.ts) | [Offline](py/tests/test_legacy_systemone.py) | [Offline](go/legacy_test.go) | [Offline](rs/tests/inference/legacy.rs) |
-| Direct Chat | [Offline](js/test/direct-inference-client.spec.ts) | [Offline](py/tests/test_direct_inference_client.py) | [Offline](go/direct_test.go) | [Offline](rs/tests/inference/direct.rs) |
-| Receipt signer mismatch | [Offline](js/test/response-signature.spec.ts) | [Offline](py/tests/test_response_signature.py) | [Offline](go/response_signature_test.go) | [Offline](rs/tests/response_signature.rs) |
-| Inference retries | [Offline](js/test/inference-retry.spec.ts) | [Offline](py/tests/test_inference_retry.py) | [Offline](go/inference_retry_test.go) | [Offline](rs/tests/inference/retry.rs) |
-| Golden Measurements | [Offline](js/test/golden-measurements.spec.ts) · [Live](js/e2e/golden-measurements.test.ts) | [Offline](py/tests/test_golden_measurements.py) · [Live](py/e2e/test_golden_measurements.py) | [Offline](go/golden_measurements_test.go) · [Live](go/e2e/golden_measurements_test.go) | [Offline](rs/src/golden_measurements.rs) · [Live](rs/e2e/golden_measurements.rs) |
-| Caller-supplied AMD SEV-SNP collateral | [Offline](js/test/snp-collateral.spec.ts) | [Offline](py/tests/test_snp_collateral.py) | [Offline](go/snp_collateral_test.go) | [Offline](rs/src/local_model.rs) |
+```sh
+(cd js && pnpm install --frozen-lockfile && pnpm check)
+(cd py && uv sync --locked && make check)
+make -C go check
+make -C rs check
+node --test e2e/select-models.test.mjs
+```
 
-The [embedded-chain fixture](test-fixtures/turin-with-chain.scale) adds the Turin ASK and VCEK
-to the [original envelope](rs/src/dstack/fixtures/turin.scale). Both contain the same signed SNP report.
+## Test suites
 
-## Chat verification
+| SDK | Offline tests | Live tests | Example checks |
+| --- | --- | --- | --- |
+| JavaScript | [js/test](js/test/) | [js/e2e](js/e2e/) | [TypeScript](examples/example-js/README.md#local-checks) |
+| Python | [py/tests](py/tests/) | [py/e2e](py/e2e/) | [Python](examples/example-py/README.md#local-checks) |
+| Go | [Go package tests](go/) | [go/e2e](go/e2e/) | [Go](examples/example-go/README.md#local-checks) |
+| Rust | [Unit](rs/src/) and [integration](rs/tests/) | [rs/e2e](rs/e2e/) | [Rust](examples/example-rs/README.md#local-checks) |
 
-The [live cases](e2e/live-cases.json) exercise E2EE v3 and v4 in two ways.
-ECDSA calls `verify` before Chat. Ed25519 lets the first request trigger
-verification. The v4 Ed25519 case without OHTTP uses the SDK default.
-Repeated lookups check that signatures, evidence and verification timestamps
-stay stable. Offline tests check request counts and use [malformed streams](test-fixtures/stream-receipts.json)
-to test receipt handling across Chat, Responses and Messages.
+The JavaScript live suite runs the browser entry in Node for
+[Chat](js/e2e/gateway.test.ts) and [System One](js/e2e/systemone.test.ts).
+It expects `tlsBinding.kind` to be `none` for the browser entry and `attested`
+for Node. Browser networking and CORS need a real browser test.
 
-## Browser-compatible entry
+## Shared fixtures
 
-JavaScript also runs three `browser-entry/` cases in Node for
-[Chat v3 and v4](js/e2e/gateway.test.ts) and [System One](js/e2e/systemone.test.ts).
-The browser entry cannot inspect the peer certificate, so it expects
-`tlsBinding.kind` to be `none`. The Node entry expects `attested`.
-These tests do not exercise browser networking or CORS.
+Use [shared fixtures](test-fixtures/) for behavior common to all four SDKs.
+For a new failure case, check which operation fails and how many requests
+the SDK sends.
+
+- [Cloud API inputs](test-fixtures/cloud-api-inputs.json) cover URL and ID
+  validation, signer addresses and nonce reuse on Gateway retries.
+- [Inference retries](test-fixtures/inference-retry.json) and
+  [ephemeral key recovery](test-fixtures/ephemeral-model-key.json) distinguish
+  resending with the same key from repeating preflight to select another key.
+- [Malformed streams](test-fixtures/stream-receipts.json) cover Chat,
+  Responses and Messages. A signature lookup retry must never resend inference.
+- [System One](test-fixtures/systemone-requests.json), [E2EE](test-fixtures/e2ee-requests.json)
+  and [OHTTP](test-fixtures/ohttp-transport.json) cover request validation and transport errors.
+- [Intel TDX quotes and collateral](test-fixtures/dcap/) and
+  [AMD SEV-SNP reports](test-fixtures/turin.scale) exercise offline verification.
+  [NVIDIA request](test-fixtures/nvidia-request-errors.json) and
+  [payload errors](test-fixtures/nvidia-payload-errors.json) distinguish failed
+  fetches from invalid evidence.
+- Golden Measurements covers [signed catalogs](test-fixtures/golden-invalid-snapshots.json),
+  [refresh](test-fixtures/golden-refresh.json), [retries](test-fixtures/golden-retries.json),
+  [boot services](test-fixtures/golden-boot-services.json) and
+  [managed images](test-fixtures/golden-managed-pull.json).

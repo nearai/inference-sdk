@@ -1,12 +1,14 @@
 import { Buffer } from 'node:buffer';
 import bootEvents from '../../test-fixtures/boot-events.json';
-import { verifyGatewayAttestation } from '../src';
-import type { GatewayAttestation, MeasuredDeployment } from '../src';
+import type {
+  GatewayAttestation,
+  GatewayVerificationPolicy,
+} from '../src/browser';
+import { verifyGatewayAttestation } from '../src/browser';
 import {
-  appCompose,
   createGatewayTlsQuote,
-  createModelQuote,
   createModelAttestation,
+  createModelQuote,
   nonce,
   tlsFingerprint,
 } from './fixtures';
@@ -59,7 +61,6 @@ describe('gateway attestation verification', () => {
     expect(result).toMatchObject({
       tcbStatus: 'UpToDate',
       tlsBinding: { kind: 'attested', spkiFingerprint: tlsFingerprint },
-      deploymentProvenance: 'not_checked',
       report: attestation,
     });
   });
@@ -76,7 +77,7 @@ describe('gateway attestation verification', () => {
     });
   });
 
-  test('uses signer-and-nonce binding when the report has no TLS fingerprint', async () => {
+  test('uses only the Intel verifier for a signer-and-nonce Gateway report', async () => {
     const quote = createModelQuote();
     const result = await verifyGatewayAttestation({
       attestation: {
@@ -84,7 +85,14 @@ describe('gateway attestation verification', () => {
         reportedQuoteData: Buffer.from(quote.reportData).toString('hex'),
       },
       clientBinding: { nonce },
-      verifiers: { cpu: { intel: async () => quote } },
+      verifiers: {
+        cpu: {
+          intel: () => quote,
+          get amd(): never {
+            throw new Error('Unexpected AMD verifier lookup');
+          },
+        },
+      },
     });
 
     expect(result.tlsBinding).toEqual({ kind: 'none' });
@@ -104,14 +112,38 @@ describe('gateway attestation verification', () => {
     });
   });
 
-  test('rejects gateway report data that contradicts the verified quote', async () => {
+  test.each([
+    { actual: 'OutOfDate', accepted: ['UpToDate'] },
+    { actual: 'UpToDate', accepted: [] },
+  ] as const)(
+    'checks $actual against the explicit Gateway TCB policy',
+    async ({ actual, accepted }) => {
+      const advisoryIds = ['example-advisory'];
+      const quote = createGatewayTlsQuote({ tcbStatus: actual, advisoryIds });
+      await expect(
+        verifyGatewayAttestation({
+          attestation: createGatewayAttestation(),
+          clientBinding: { nonce, spkiFingerprint: tlsFingerprint },
+          policy: { acceptedTcbStatuses: [...accepted] },
+          verifiers: { cpu: { intel: () => quote } },
+        }),
+      ).rejects.toMatchObject({
+        failure: {
+          code: 'policy.tcb_status_not_allowed',
+          details: { actual, accepted, advisoryIds },
+        },
+      });
+    },
+  );
+
+  test('reports conflicting quote data before TLS and event replay', async () => {
+    const quote = createGatewayTlsQuote();
+    quote.reportData[63] ^= 1;
     await expect(
       verifyGatewayAttestation({
-        attestation: createGatewayAttestation({
-          reportedQuoteData: 'ff'.repeat(64),
-        }),
-        clientBinding: { nonce, spkiFingerprint: tlsFingerprint },
-        verifiers: { cpu: { intel: async () => createGatewayTlsQuote() } },
+        attestation: createGatewayAttestation({ eventLog: '[' }),
+        clientBinding: { nonce },
+        verifiers: { cpu: { intel: () => quote } },
       }),
     ).rejects.toMatchObject({
       failure: {
@@ -121,38 +153,26 @@ describe('gateway attestation verification', () => {
     });
   });
 
-  test('applies an explicit Gateway TCB policy', async () => {
+  test('bare Gateway verification rejects a deployment policy from client options', async () => {
+    const policy: GatewayVerificationPolicy = {
+      acceptedTcbStatuses: ['UpToDate'],
+      deployment: jest.fn(),
+    };
+    const intel = jest.fn(() => createGatewayTlsQuote());
     await expect(
       verifyGatewayAttestation({
         attestation: createGatewayAttestation(),
         clientBinding: { nonce, spkiFingerprint: tlsFingerprint },
-        policy: { acceptedTcbStatuses: ['OutOfDate'] },
-        verifiers: { cpu: { intel: async () => createGatewayTlsQuote() } },
+        policy,
+        verifiers: { cpu: { intel } },
       }),
     ).rejects.toMatchObject({
       failure: {
-        code: 'policy.tcb_status_not_allowed',
-        details: { actual: 'UpToDate', accepted: ['OutOfDate'] },
+        code: 'input.invalid',
+        details: { field: 'policy.deployment', reason: 'unsupported_policy' },
       },
     });
-  });
-
-  test('passes gateway measurements to a deployment verifier', async () => {
-    const verifiedDeployments: MeasuredDeployment[] = [];
-    const result = await verifyGatewayAttestation({
-      attestation: createGatewayAttestation(),
-      clientBinding: { nonce, spkiFingerprint: tlsFingerprint },
-      verifiers: {
-        cpu: { intel: async () => createGatewayTlsQuote() },
-        deployment: async (deployment) => {
-          verifiedDeployments.push(deployment);
-        },
-      },
-    });
-
-    expect(verifiedDeployments).toEqual([
-      { appCompose, runtimeMeasurements: {} },
-    ]);
-    expect(result.deploymentProvenance).toBe('verified');
+    expect(intel).not.toHaveBeenCalled();
+    expect(policy.deployment).not.toHaveBeenCalled();
   });
 });

@@ -23,7 +23,7 @@ func TestSNPWithEmbeddedCertificatesFetchesOnlyCRL(t *testing.T) {
 }
 
 func TestSNPWithDetachedCertificates(t *testing.T) {
-	const fixtures = "../../../rs/src/dstack/fixtures/"
+	const fixtures = "../../../test-fixtures/"
 	readHex := func(path string) string {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -42,7 +42,7 @@ func TestSNPWithDetachedCertificates(t *testing.T) {
 	}
 	crl := readHex(fixtures + "turin.crl")
 	vcek := readHex(fixtures + "turin-vcek.pem")
-	chain := readHex("../../../rs/src/snp/turin-ask.der")
+	chain := readHex("../../../test-fixtures/turin-ask.der")
 	const base = "https://example.org/vcek/v1/Turin/"
 	collateral, err := GetCollateral(t.Context(), "https://example.org", paths, func(_ context.Context, url string) (string, error) {
 		switch {

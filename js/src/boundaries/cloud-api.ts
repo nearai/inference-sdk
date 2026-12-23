@@ -3,7 +3,12 @@ import {
   CloudApiCompletionSignatureResultSchema,
   CloudApiGatewayAttestationResponseSchema,
   CloudApiModelAttestationResponseSchema,
-  CloudApiModelMetadataResponseSchema,
+  CloudApiModelAttestationSchema,
+  CloudApiModelCandidatesSchema,
+  ModelAttestationCapabilitiesResponseSchema,
+  ModelCatalogEntrySchema,
+  ModelCatalogSchema,
+  ModelListSchema,
 } from '../schemas';
 import type { GatewayAttestation } from '../types/attestation-gateway';
 import type { ModelAttestation } from '../types/attestation-model';
@@ -15,7 +20,10 @@ import type {
   CloudApiGatewayAttestation,
   CloudApiModelAttestation,
   CloudApiCompletionSignatureResult,
-  ModelMetadata,
+  ModelCatalog,
+  ModelCatalogEntry,
+  ModelList,
+  ModelAttestationCapabilities,
 } from '../types/cloud-api';
 import type { CompletionSignature } from '../types/chat';
 import type {
@@ -24,32 +32,10 @@ import type {
 } from '../types/ohttp';
 import { trimHexPrefix } from '../utils/common';
 import { ApiError } from '../utils/errors';
+import { describeExpected, describeValue } from './issues';
 
 type CloudApiAttestation =
-  | CloudApiGatewayAttestation
-  | CloudApiModelAttestation;
-
-type MapAttestationEvidenceParams = {
-  attestation: CloudApiAttestation;
-  label: string;
-};
-
-type ValidateWireSigningAddressParams = {
-  signingAddress: string;
-  signingAlgo: SigningAlgo;
-  label: string;
-};
-
-type InvalidCloudApiResponseParams =
-  | {
-      issue: v.BaseIssue<unknown>;
-      fallbackPath: string;
-    }
-  | {
-      path: string;
-      expected: string;
-      value: unknown;
-    };
+  CloudApiGatewayAttestation | CloudApiModelAttestation;
 
 /**
  * Cloud API's HTTP response boundary.
@@ -58,88 +44,110 @@ type InvalidCloudApiResponseParams =
  * The request helper owns transport and JSON errors; this module owns wire
  * shape, JSON-in-JSON `tcb_info`, and the snake_case-to-domain mapping.
  */
-export function decodeModelMetadata(value: unknown): ModelMetadata {
-  const parsed = v.safeParse(CloudApiModelMetadataResponseSchema, value);
+function decodeWire<T>(
+  schema: v.GenericSchema<unknown, T>,
+  value: unknown,
+  fallbackPath: string,
+  prefix?: string,
+): T {
+  const parsed = v.safeParse(schema, value);
   if (!parsed.success) {
-    throw invalidCloudApiResponse({
-      issue: parsed.issues[0],
-      fallbackPath: 'model metadata',
-    });
+    const issue = parsed.issues[0];
+    throw invalidCloudApiResponse(
+      issuePath(issue, fallbackPath, prefix),
+      describeExpected(issue.expected),
+      issue.input,
+    );
   }
-  return parsed.output.metadata;
+  return parsed.output;
+}
+
+export function decodeModelList(value: unknown): ModelList {
+  return decodeWire(ModelListSchema, value, 'model list');
+}
+
+export function decodeModelCatalog(value: unknown): ModelCatalog {
+  return decodeWire(ModelCatalogSchema, value, 'model catalog');
+}
+
+export function decodeModelCatalogEntry(value: unknown): ModelCatalogEntry {
+  return decodeWire(ModelCatalogEntrySchema, value, 'model catalog entry');
+}
+
+export function decodeModelAttestationCapabilities(
+  value: unknown,
+): ModelAttestationCapabilities {
+  return decodeWire(
+    ModelAttestationCapabilitiesResponseSchema,
+    value,
+    'model metadata',
+  ).metadata;
 }
 
 /** Decode the model reports returned by the Gateway. */
 export function decodeModelAttestationReport(
   value: unknown,
-  allowPartial = false,
 ): readonly ModelAttestation[] {
-  if (allowPartial) {
-    const envelope = v.safeParse(
-      v.object({ model_attestations: v.optional(v.array(v.unknown()), []) }),
-      value,
-    );
-    if (!envelope.success) {
-      throw invalidCloudApiResponse({
-        issue: envelope.issues[0],
-        fallbackPath: 'model attestation report',
-      });
-    }
-    const reports: ModelAttestation[] = [];
-    let firstError: ApiError | undefined;
-    for (const entry of envelope.output.model_attestations) {
-      try {
-        reports.push(
-          ...decodeModelAttestationReport({ model_attestations: [entry] }),
-        );
-      } catch (error) {
-        if (!(error instanceof ApiError)) throw error;
-        firstError ??= error;
-      }
-    }
-    if (reports.length === 0 && firstError) throw firstError;
-    return reports;
-  }
-  const parsed = v.safeParse(CloudApiModelAttestationResponseSchema, value);
-  if (!parsed.success) {
-    throw invalidCloudApiResponse({
-      issue: parsed.issues[0],
-      fallbackPath: 'model attestation report',
-    });
-  }
-  return parsed.output.model_attestations.map((attestation, index) =>
+  const report = decodeWire(
+    CloudApiModelAttestationResponseSchema,
+    value,
+    'model attestation report',
+  );
+  return report.model_attestations.map((attestation, index) =>
     mapModelAttestation(attestation, `model_attestations[${index}]`),
   );
+}
+
+/** Decode ephemeral replicas independently, retaining the first error if none are usable. */
+export function decodeEphemeralCandidates(
+  value: unknown,
+): readonly ModelAttestation[] {
+  const report = decodeWire(
+    CloudApiModelCandidatesSchema,
+    value,
+    'model attestation report',
+  );
+  const reports: ModelAttestation[] = [];
+  let firstError: ApiError | undefined;
+  for (const [index, entry] of report.model_attestations.entries()) {
+    const path = `model_attestations[${index}]`;
+    try {
+      const attestation = decodeWire(
+        CloudApiModelAttestationSchema,
+        entry,
+        'model attestation',
+        path,
+      );
+      reports.push(mapModelAttestation(attestation, path));
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      firstError ??= error;
+    }
+  }
+  if (!reports.length && firstError) throw firstError;
+  return reports;
 }
 
 /** Decode a Gateway attestation report from Cloud API JSON. */
 export function decodeGatewayAttestationReport(
   value: unknown,
 ): GatewayAttestation {
-  const parsed = v.safeParse(CloudApiGatewayAttestationResponseSchema, value);
-  if (!parsed.success) {
-    throw invalidCloudApiResponse({
-      issue: parsed.issues[0],
-      fallbackPath: 'gateway attestation report',
-    });
-  }
+  const { gateway_attestation, ohttp_attestation } = decodeWire(
+    CloudApiGatewayAttestationResponseSchema,
+    value,
+    'gateway attestation report',
+  );
   return {
-    ...mapGatewayAttestation(
-      parsed.output.gateway_attestation,
-      'gateway_attestation',
-    ),
-    ...(parsed.output.ohttp_attestation === undefined
+    ...mapGatewayAttestation(gateway_attestation, 'gateway_attestation'),
+    ...(ohttp_attestation === undefined
       ? {}
       : {
-          ohttpAttestation: mapOhttpAttestation(
-            parsed.output.ohttp_attestation,
-          ),
+          ohttpAttestation: mapOhttpAttestation(ohttp_attestation),
         }),
   };
 }
 
-/** Map report-level OHTTP metadata shared by Gateway and direct endpoints. */
-export function mapOhttpAttestation(
+function mapOhttpAttestation(
   attestation: OhttpAttestationResponse,
 ): OhttpAttestation {
   return {
@@ -166,18 +174,13 @@ export function mapOhttpAttestation(
 
 /** Decode a Cloud API completion signature or report an unavailable signature. */
 export function decodeCompletionSignature(value: unknown): CompletionSignature {
-  const parsed = v.safeParse(CloudApiCompletionSignatureResultSchema, value);
-  if (!parsed.success) {
-    throw invalidCloudApiResponse({
-      issue: parsed.issues[0],
-      fallbackPath: 'signature',
-    });
-  }
-  return mapCompletionSignature(parsed.output);
+  return mapCompletionSignature(
+    decodeWire(CloudApiCompletionSignatureResultSchema, value, 'signature'),
+  );
 }
 
 /** Map a decoded wire signature without parsing an HTTP response a second time. */
-export function mapCompletionSignature(
+function mapCompletionSignature(
   response: CloudApiCompletionSignatureResult,
 ): CompletionSignature {
   if ('error_code' in response) {
@@ -193,18 +196,11 @@ export function mapCompletionSignature(
     kind: response.signature_kind,
     signedText: response.text,
     signature: response.signature,
-    signer: {
-      signingAlgo: response.signing_algo,
-      signingAddress: validateWireSigningAddress({
-        signingAddress: response.signing_address,
-        signingAlgo: response.signing_algo,
-        label: 'signature.signing_address',
-      }),
-    },
+    signer: mapSigner(response, 'signature'),
   };
 }
 
-export function mapModelAttestation(
+function mapModelAttestation(
   attestation: CloudApiModelAttestation,
   label: string,
 ): ModelAttestation {
@@ -212,13 +208,13 @@ export function mapModelAttestation(
     attestation.dstack_attestation === undefined &&
     (!attestation.intel_quote || attestation.event_log === undefined)
   ) {
-    throw invalidCloudApiResponse({
-      path: label,
-      expected: 'dstack_attestation or an Intel quote and event log',
-      value: attestation,
-    });
+    throw invalidCloudApiResponse(
+      label,
+      'dstack_attestation or an Intel quote and event log',
+      attestation,
+    );
   }
-  const evidence = mapAttestationEvidence({ attestation, label });
+  const evidence = mapAttestationEvidence(attestation, label);
   return {
     ...evidence,
     ...(attestation.dstack_attestation === undefined
@@ -266,7 +262,7 @@ function mapGatewayAttestation(
   label: string,
 ): GatewayAttestation {
   return {
-    ...mapAttestationEvidence({ attestation, label }),
+    ...mapAttestationEvidence(attestation, label),
     reportedQuoteData: attestation.report_data,
     ...(attestation.tls_cert_fingerprint === undefined
       ? {}
@@ -274,22 +270,19 @@ function mapGatewayAttestation(
   };
 }
 
-function mapAttestationEvidence({
-  attestation,
-  label,
-}: MapAttestationEvidenceParams): AttestationEvidence {
-  const signingAlgo = attestation.signing_algo;
-  const signingAddress = validateWireSigningAddress({
-    signingAddress: attestation.signing_address,
-    signingAlgo,
-    label: `${label}.signing_address`,
-  });
+function mapAttestationEvidence(
+  attestation: CloudApiAttestation,
+  label: string,
+): AttestationEvidence {
+  const signer = mapSigner(attestation, label);
   return {
-    nonce: validateWireNonce(
-      attestation.request_nonce,
-      `${label}.request_nonce`,
-    ),
-    signer: { signingAlgo, signingAddress },
+    nonce: validateWireHex({
+      value: attestation.request_nonce,
+      label: `${label}.request_nonce`,
+      expected: '32-byte hexadecimal nonce',
+      expectedBytes: 32,
+    }),
+    signer,
     intelQuote: attestation.intel_quote ?? '',
     eventLog: attestation.event_log ?? [],
     appCompose: attestation.info.tcb_info.app_compose,
@@ -299,36 +292,19 @@ function mapAttestationEvidence({
   };
 }
 
-function validateWireNonce(value: string, label: string): string {
-  const normalized = trimHexPrefix(value);
-  if (normalized.length !== 64 || !/^[0-9a-fA-F]+$/.test(normalized)) {
-    throw invalidCloudApiResponse({
-      path: label,
-      expected: '32-byte hexadecimal nonce',
-      value,
-    });
-  }
-  return value;
-}
-
-function validateWireSigningAddress({
-  signingAddress,
-  signingAlgo,
-  label,
-}: ValidateWireSigningAddressParams): string {
-  const normalized = trimHexPrefix(signingAddress);
+function mapSigner(
+  wire: { signing_algo: SigningAlgo; signing_address: string },
+  label: string,
+) {
+  const signingAlgo = wire.signing_algo;
   const expectedBytes = signingAlgo === 'ecdsa' ? 20 : 32;
-  if (
-    normalized.length !== expectedBytes * 2 ||
-    !/^[0-9a-fA-F]+$/.test(normalized)
-  ) {
-    throw invalidCloudApiResponse({
-      path: label,
-      expected: `${expectedBytes}-byte hexadecimal signing address`,
-      value: signingAddress,
-    });
-  }
-  return signingAddress;
+  const signingAddress = validateWireHex({
+    value: wire.signing_address,
+    label: `${label}.signing_address`,
+    expected: `${expectedBytes}-byte hexadecimal signing address`,
+    expectedBytes,
+  });
+  return { signingAlgo, signingAddress };
 }
 
 type ValidateWireHexParams = {
@@ -345,81 +321,38 @@ function validateWireHex({
   expectedBytes,
 }: ValidateWireHexParams): string {
   const normalized = trimHexPrefix(value);
-  const hasExpectedLength =
-    expectedBytes === undefined || normalized.length === expectedBytes * 2;
-  if (
-    normalized.length === 0 ||
-    normalized.length % 2 !== 0 ||
-    !/^[0-9a-fA-F]+$/.test(normalized) ||
-    !hasExpectedLength
-  ) {
-    throw invalidCloudApiResponse({ path: label, expected, value });
+  const validLength =
+    expectedBytes === undefined
+      ? normalized.length % 2 === 0
+      : normalized.length === expectedBytes * 2;
+  if (!validLength || !/^[0-9a-fA-F]+$/.test(normalized)) {
+    throw invalidCloudApiResponse(label, expected, value);
   }
   return value;
 }
 
-export function invalidCloudApiResponse({
-  ...params
-}: InvalidCloudApiResponseParams): ApiError {
-  const details =
-    'issue' in params
-      ? {
-          path: issuePath(params.issue, params.fallbackPath),
-          expected: describeExpected(params.issue.expected),
-          actual: describeValue(params.issue.input),
-        }
-      : {
-          path: params.path,
-          expected: params.expected,
-          actual: describeValue(params.value),
-        };
+function invalidCloudApiResponse(
+  path: string,
+  expected: string,
+  value: unknown,
+): ApiError {
   return new ApiError({
     code: 'api.invalid_response',
-    details,
+    details: { path, expected, actual: describeValue(value) },
   });
 }
 
-function issuePath(issue: v.BaseIssue<unknown>, fallbackPath: string): string {
+function issuePath(
+  issue: v.BaseIssue<unknown>,
+  fallbackPath: string,
+  prefix = '',
+): string {
   const path = v.getDotPath(issue);
-  if (!path) {
-    return fallbackPath;
+  if (!path) return prefix || fallbackPath;
+  let formatted = prefix;
+  for (const segment of path.split('.')) {
+    if (/^[0-9]+$/.test(segment)) formatted += `[${segment}]`;
+    else formatted += formatted ? `.${segment}` : segment;
   }
-  return path
-    .split('.')
-    .reduce(
-      (formatted, segment) =>
-        /^[0-9]+$/.test(segment)
-          ? `${formatted}[${segment}]`
-          : formatted.length === 0
-            ? segment
-            : `${formatted}.${segment}`,
-      '',
-    );
-}
-
-function describeExpected(expected: string | null): string {
-  switch (expected) {
-    case null:
-      return 'valid input';
-    case 'Object':
-      return 'object';
-    case 'Array':
-      return 'array';
-    case 'string':
-      return 'string';
-    case 'boolean':
-      return 'boolean';
-    default:
-      return expected;
-  }
-}
-
-function describeValue(value: unknown): string {
-  if (value === null) {
-    return 'null';
-  }
-  if (Array.isArray(value)) {
-    return 'array';
-  }
-  return typeof value;
+  return formatted;
 }

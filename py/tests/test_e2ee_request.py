@@ -6,18 +6,25 @@ import json
 import httpx
 import pytest
 
-from nearai_inference_sdk.core.e2ee import (
+from nearai_inference_sdk.inference.e2ee import (
     build_e2ee_request_aad,
     create_e2ee_client_key_pair,
     decrypt_e2ee_text,
     e2ee_field_aad,
     encrypt_e2ee_text,
 )
-from nearai_inference_sdk.core.e2ee_request import prepare_e2ee_chat_request
+from nearai_inference_sdk.inference.e2ee_request import prepare_e2ee_chat_request
 from nearai_inference_sdk.types.e2ee import E2eeModelKey
-from nearai_inference_sdk.utils.errors import ApiError, VerificationError
-from nearai_inference_sdk.utils.sse import get_sse_data_records
+from nearai_inference_sdk.utils.errors import (
+    ApiError,
+    VerificationError,
+    VerificationFailure,
+)
 
+from .support.paths import SHARED_FIXTURES
+from .support.stream_receipts import get_sse_data_records
+
+INVALID_REQUESTS = json.loads((SHARED_FIXTURES / 'e2ee-requests.json').read_text())
 ENDPOINT = 'https://gateway.test/v1/chat/completions'
 # A, é, €, and 🌍 exercise 1-, 2-, 3-, and 4-byte UTF-8 sequences.
 UTF8_SAMPLE = 'UTF-8: A é € 🌍'
@@ -357,14 +364,18 @@ async def test_decrypts_json_fields_and_preserves_http_metadata(signing_algo):
     ):
         assert name not in response.headers
     assert response.extensions == source.extensions
-    assert response.request is prepared.request
+    assert response.request.url == prepared.request.url
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('fragmented', [False, True])
 @pytest.mark.parametrize(
-    'line_ending,separator',
-    [('\n', '\n\n'), ('\r\n', '\r\n\r\n'), ('\r', '\r\r'), ('\r', '\n\n')],
+    'line_ending,separator,fragmented',
+    [
+        ('\n', '\n\n', False),
+        ('\r\n', '\r\n\r\n', True),
+        ('\r', '\r\r', True),
+        ('\r', '\n\n', False),
+    ],
     ids=['LF', 'CRLF', 'CR', 'mixed'],
 )
 async def test_decrypts_multiline_sse_across_split_bytes(
@@ -472,14 +483,13 @@ async def test_closing_a_decrypted_stream_closes_its_source():
 @pytest.mark.parametrize(
     'content,code',
     [
-        (b'data: \xff\n\n', 'api.invalid_response'),
         (b'data: {not-json}\n\n', 'api.invalid_response'),
         (
             b'data: {"choices":[{"delta":{"content":"00"}}]}\n\n',
             'e2ee.decryption_failed',
         ),
     ],
-    ids=['invalid-utf8', 'invalid-json', 'invalid-ciphertext'],
+    ids=['invalid-json', 'invalid-ciphertext'],
 )
 async def test_stream_failure_closes_source_and_reports_the_failed_boundary(
     content, code
@@ -500,6 +510,61 @@ async def test_stream_failure_closes_source_and_reports_the_failed_boundary(
     assert source.closed
 
 
+@pytest.mark.parametrize('version', [3, 4])
+async def test_invalid_utf8_closes_stream_before_event_is_complete(version):
+    class OpenStream(ByteStream):
+        async def __aiter__(self):
+            yield self.content
+            pytest.fail('read past invalid UTF-8')
+
+    model_key, _ = model_keys('ed25519')
+    prepared = await prepare_e2ee_chat_request(
+        httpx.Request('POST', ENDPOINT, json={**PROMPT, 'stream': True}),
+        model_key,
+        version=version,
+    )
+    source = OpenStream(b'\xff')
+    response = await prepared.decrypt_response(
+        httpx.Response(
+            200, stream=source, headers={'content-type': 'text/event-stream'}
+        )
+    )
+    with pytest.raises(ApiError, match='api.invalid_response'):
+        await response.aread()
+    assert source.closed
+
+
+@pytest.mark.parametrize(
+    'content',
+    [b'data: value\r', b'data: [DONE]\r\r', b'data: \xe2'],
+    ids=['line-cr', 'done-cr', 'partial-utf8'],
+)
+async def test_interrupted_sse_preserves_upstream_failure(content):
+    failure = VerificationError(VerificationFailure(code='ohttp.decryption_failed'))
+
+    class Interrupted(ByteStream):
+        async def __aiter__(self):
+            yield self.content
+            raise failure
+
+    model_key, _ = model_keys('ed25519')
+    prepared = await prepare_e2ee_chat_request(
+        httpx.Request('POST', ENDPOINT, json={**PROMPT, 'stream': True}),
+        model_key,
+        version=4,
+    )
+    source = Interrupted(content)
+    response = await prepared.decrypt_response(
+        httpx.Response(
+            200, stream=source, headers={'content-type': 'text/event-stream'}
+        )
+    )
+    with pytest.raises(VerificationError) as caught:
+        await response.aread()
+    assert caught.value.failure == failure.failure
+    assert source.closed
+
+
 @pytest.mark.asyncio
 async def test_rejects_invalid_http_bodies_without_leaking_schema_errors():
     model_key, _ = model_keys('ed25519')
@@ -515,4 +580,88 @@ async def test_rejects_invalid_http_bodies_without_leaking_schema_errors():
         await prepared.decrypt_response(httpx.Response(200, json=[]))
     assert error.value.failure.code == 'api.invalid_response'
     upstream_error = httpx.Response(429, text='retry later')
-    assert await prepared.decrypt_response(upstream_error) is upstream_error
+    response = await prepared.decrypt_response(upstream_error)
+    assert response.status_code == 429
+    assert response.text == 'retry later'
+
+
+@pytest.mark.parametrize('version', [3, 4])
+async def test_json_requests_preserve_original_utf8_entity(version):
+    model_key, _ = model_keys('ed25519')
+    raw = b'\xef\xbb\xbf' + json.dumps(PROMPT, ensure_ascii=False).encode()
+    request = httpx.Request('POST', ENDPOINT, content=raw)
+    prepared = await prepare_e2ee_chat_request(request, model_key, version=version)
+    assert request.content == raw
+    assert prepared.request.headers['x-encryption-version'] == str(version)
+    assert UTF8_SAMPLE.encode() not in prepared.request.content
+
+
+@pytest.mark.parametrize(
+    'case',
+    INVALID_REQUESTS['invalidJSON'],
+    ids=lambda case: case['name'],
+)
+@pytest.mark.parametrize('version', [3, 4])
+async def test_rejects_invalid_json_before_encryption(case, version):
+    model_key, _ = model_keys('ed25519')
+    raw = bytes.fromhex(case['hex']) if 'hex' in case else case['body'].encode()
+    with pytest.raises(ApiError) as raised:
+        await prepare_e2ee_chat_request(
+            httpx.Request('POST', ENDPOINT, content=raw), model_key, version=version
+        )
+    assert raised.value.failure.code == 'api.invalid_input'
+    assert raised.value.failure.details['reason'] == case['reason']
+
+
+@pytest.mark.parametrize('version', [3, 4])
+async def test_rejects_malformed_utf8_in_encrypted_response(version):
+    model_key, _ = model_keys('ed25519')
+    prepared = await prepare_e2ee_chat_request(
+        httpx.Request('POST', ENDPOINT, json=PROMPT), model_key, version=version
+    )
+    response = httpx.Response(
+        200,
+        headers={'content-type': 'application/json'},
+        content=b'{"choices":[],"value":"\xff"}',
+    )
+    with pytest.raises(ApiError) as raised:
+        await prepared.decrypt_response(response)
+    assert raised.value.failure.code == 'api.invalid_response'
+
+
+@pytest.mark.parametrize(
+    'case', INVALID_REQUESTS['invalidV3Fields'], ids=lambda case: case['field']
+)
+async def test_rejects_malformed_v3_field_before_sending(case):
+    model_key, _ = model_keys('ed25519')
+    request = httpx.Request(
+        'POST', ENDPOINT, json={'model': 'test-model', **case['body']}
+    )
+    with pytest.raises(ApiError) as raised:
+        await prepare_e2ee_chat_request(request, model_key, version=3)
+    assert raised.value.failure.code == 'api.invalid_input'
+    assert raised.value.failure.details['field'] == case['field']
+    assert raised.value.failure.details['reason'] == 'unsupported_value'
+
+
+@pytest.mark.parametrize(
+    'stream,media',
+    [
+        (False, 'text/event-stream'),
+        (False, 'application/json-evil'),
+        (True, 'application/json'),
+        (True, 'text/event-stream-evil'),
+    ],
+)
+async def test_closes_v4_response_with_wrong_media_type(stream, media):
+    model_key, _ = model_keys('ed25519')
+    prepared = await prepare_e2ee_chat_request(
+        httpx.Request('POST', ENDPOINT, json={**PROMPT, 'stream': stream}), model_key
+    )
+    source = ByteStream(b'')
+    response = httpx.Response(200, headers={'content-type': media}, stream=source)
+    with pytest.raises(VerificationError) as raised:
+        await prepared.decrypt_response(response)
+    assert raised.value.failure.code == 'e2ee.decryption_failed'
+    assert raised.value.failure.details['field'] == 'content_type'
+    assert source.closed

@@ -14,7 +14,8 @@ from .chat import CompletionSignature
 from .golden_measurements import GoldenMeasurementsResult
 from .verification import (
     AttestationPolicy,
-    AttestationVerifiers,
+    GatewayAttestationVerifiers,
+    GatewayDeploymentPolicy,
     MeasuredDeployment,
     ModelAttestationPolicy,
     ModelAttestationVerifiers,
@@ -22,6 +23,8 @@ from .verification import (
     VerifiedModelAttestation,
 )
 
+EmbeddingCreateParams = openai.types.EmbeddingCreateParams
+CreateEmbeddingResponse = openai.types.CreateEmbeddingResponse
 ChatCompletionsCreateParams = openai.types.chat.CompletionCreateParams
 ChatCompletion = openai.types.chat.ChatCompletion
 ChatCompletionChunk = openai.types.chat.ChatCompletionChunk
@@ -40,26 +43,44 @@ type DeploymentPolicy = Callable[[str, MeasuredDeployment], Awaitable[None] | No
 
 
 @dataclass(frozen=True, kw_only=True)
+class GatewayVerificationPolicy(AttestationPolicy):
+    """Apply a deployment check before sending requests through the Gateway."""
+
+    deployment: GatewayDeploymentPolicy | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class ModelVerificationPolicy(ModelAttestationPolicy):
+    """Check each verified deployment against the requested model ID."""
+
+    deployment: DeploymentPolicy | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
 class GatewayVerificationOptions:
     include_spki_fingerprint: bool = True
-    policy: AttestationPolicy | None = None
-    verifiers: AttestationVerifiers | None = None
+    policy: GatewayVerificationPolicy | AttestationPolicy | None = None
+    verifiers: GatewayAttestationVerifiers | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
 class ModelVerificationOptions:
-    policy: ModelAttestationPolicy | None = None
+    policy: ModelVerificationPolicy | ModelAttestationPolicy | None = None
     verifiers: ModelAttestationVerifiers | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
-class AttestationVerificationResult:
-    """Gateway and model results shared by verify() and Chat for this model."""
+class DeploymentEvidence:
+    """Authenticated reports, including the verified subset on failed preflight."""
 
     gateway: VerifiedGatewayAttestation
     models: tuple[VerifiedModelAttestation, ...]
     # Unix milliseconds when verification completed.
     verified_at: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class AttestationVerificationResult(DeploymentEvidence):
     golden_measurements: GoldenMeasurementsResult | None = None
 
 

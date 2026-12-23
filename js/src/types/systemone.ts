@@ -1,17 +1,8 @@
 import type * as typesafe from '@typesafe-ai/sdk';
 
-export type SystemOneQuestion = typesafe.Question;
-export type SystemOneBoxCoordinates = typesafe.BoxCoordinates;
-export type SystemOneAnswer = typesafe.ResultFor<SystemOneQuestion>;
-export type SystemOneResponse<
-  Q extends typesafe.Questions = typesafe.Questions,
-> = typesafe.SystemOneResult<Q>;
-
 /** A TypeSafe request with the model used for deployment verification. */
 export type SystemOneParams<Q extends typesafe.Questions = typesafe.Questions> =
   typesafe.SystemOneRequest<Q> & { model: string };
 export type SystemOneDecision<
   Q extends typesafe.Questions = typesafe.Questions,
-> = SystemOneResponse<Q> & { readonly decisionId: string };
-
-export type SystemOneRequestOptions = typesafe.RequestOptions;
+> = typesafe.SystemOneResult<Q> & { readonly decisionId: string };

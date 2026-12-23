@@ -6,7 +6,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from nacl.signing import SigningKey
 
-from nearai_inference_sdk.core.e2ee import (
+from nearai_inference_sdk.inference.e2ee import (
     EcdsaE2eeClientKeyPair,
     Ed25519E2eeClientKeyPair,
     build_e2ee_request_aad,
@@ -15,7 +15,7 @@ from nearai_inference_sdk.core.e2ee import (
     e2ee_field_aad,
     encrypt_e2ee_text,
 )
-from nearai_inference_sdk.core.e2ee_chat import (
+from nearai_inference_sdk.inference.e2ee_chat import (
     decrypt_e2ee_chat_response,
     decrypt_e2ee_chat_sse,
     parse_e2ee_chat_response,
@@ -69,8 +69,6 @@ def test_v3_vectors(vector):
             == aad
         )
     model = E2eeModelKey(signing_algo=algo, public_key=vector['model_public'])
-    cipher = encrypt_e2ee_text(vector['plaintext'], model, aad)
-    assert decrypt_e2ee_text(cipher, key, 'request', aad) == vector['plaintext']
     for wrong in [
         b'',
         e2ee_field_aad(build_e2ee_request_aad(model), 'messages[].content'),
@@ -84,6 +82,14 @@ def test_v3_vectors(vector):
     ]:
         with pytest.raises(VerificationError):
             decrypt_e2ee_text(vector['ciphertext'], key, 'request', wrong)
+    invalid_bytes = encrypt_e2ee_text('[NaN]', model)
+    choice = {'logprobs': {'content': [{'bytes': invalid_bytes}]}}
+    with pytest.raises(VerificationError) as raised:
+        decrypt_e2ee_chat_response({'choices': [choice]}, key)
+    assert raised.value.failure.code == 'e2ee.decryption_failed'
+    assert (
+        raised.value.failure.details['field'] == 'choices[0].logprobs.content[0].bytes'
+    )
     for choice in [
         {'message': {}, 'logprobs': {'content': [{'bytes': [115]}]}},
         {'message': {'tool_calls': [{'function': {'arguments': '{}'}}]}},

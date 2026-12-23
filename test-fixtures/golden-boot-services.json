@@ -23,5 +23,15 @@
     "name": "launcher inherited by a service",
     "compose": "x-model: &model\n  image: nearaidev/compose-manager-launcher@sha256:abababababababababababababababababababababababababababababababab\nservices:\n  model:\n    <<: *model\n",
     "requires_manager": true
+  },
+  {
+    "name": "service overrides inherited launcher image",
+    "compose": "x-model: &model\n  image: nearaidev/compose-manager-launcher@sha256:abababababababababababababababababababababababababababababababab\nservices:\n  model:\n    <<: *model\n    image: demo@sha256:abababababababababababababababababababababababababababababababab\n",
+    "requires_manager": false
+  },
+  {
+    "name": "manager as the default image in a service variable",
+    "compose": "services:\n  controller:\n    image: ${IMAGE:-registry-1.docker.io/nearaidev/compose-manager@sha256:abababababababababababababababababababababababababababababababab}\n",
+    "requires_manager": true
   }
 ]

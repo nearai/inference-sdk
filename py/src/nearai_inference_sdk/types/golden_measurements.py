@@ -1,5 +1,6 @@
 """Results of matching deployment attestations against a signed catalog."""
 
+from dataclasses import dataclass
 from typing import Literal, NotRequired, TypedDict
 
 
@@ -16,3 +17,12 @@ class GoldenMeasurementsResult(TypedDict):
     published_at: str
     gateway: GoldenMeasurementsReport
     models: list[GoldenMeasurementsReport]
+
+
+@dataclass(frozen=True, kw_only=True)
+class GoldenMeasurementsMaterials:
+    """Original signed catalog and active Compose files for offline verification."""
+
+    catalog_json: bytes
+    signature_bundle: bytes
+    compose_files: list[bytes]

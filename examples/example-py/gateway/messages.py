@@ -3,9 +3,11 @@ import os
 
 from nearai_inference_sdk import InferenceClient
 
+from utils.config import required, signing_algorithm
+
 BASE_URL = os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/')
 MODEL = os.environ.get('NEARAI_MODEL', 'anthropic/claude-haiku-4-5')
-SIGNING_ALGO = os.environ.get('NEARAI_SIGNING_ALGO', 'ed25519')
+SIGNING_ALGO = signing_algorithm()
 OHTTP = os.environ.get('NEARAI_OHTTP') == 'true'
 
 
@@ -36,14 +38,14 @@ async def run_streaming_example(inference_client: InferenceClient) -> None:
             if event.type == 'content_block_delta' and event.delta.type == 'text_delta':
                 print(event.delta.text, end='', flush=True)
     print()
-    if response_id is None:
+    if not response_id:
         raise RuntimeError('Stream returned no response ID')
     verified = await inference_client.verify_response(response_id)
     print(f'Verified {verified.signature_kind} streaming response.')
 
 
 async def main() -> None:
-    api_key = os.environ['NEARAI_API_KEY']
+    api_key = required('NEARAI_API_KEY')
     async with (
         asyncio.timeout(120),
         InferenceClient(

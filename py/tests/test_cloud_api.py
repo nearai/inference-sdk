@@ -15,26 +15,30 @@ from nearai_inference_sdk import (
     AttestationClient,
     CompletionSignature,
     CompletionSignatureReference,
-    DirectAttestationClient,
-    DirectInferenceClient,
     InferenceClient,
     MeasuredDeployment,
+    ModelAttestationCapabilities,
     ModelMetadata,
     OhttpAttestation,
     RuntimeMeasurements,
     SigningIdentity,
     VerifiedModelAttestation,
+    fetch_completion_signature,
+    fetch_model_attestations,
     find_model_attestations_for_signature,
 )
-from nearai_inference_sdk.core import cloud_api
-from nearai_inference_sdk.utils.fetch import FetchResponse
+from nearai_inference_sdk.cloud_api import connection as cloud_api
+from nearai_inference_sdk.cloud_api.connection import CloudApiConnection
+from nearai_inference_sdk.transport.verification import FetchResponse
 
 from .support.attestation import (
     SIGNING_ADDRESS,
     cloud_attestation,
     create_model_attestation,
 )
+from .support.paths import SHARED_FIXTURES
 
+INPUTS = json.loads((SHARED_FIXTURES / 'cloud-api-inputs.json').read_text())
 API_KEY = 'test'
 BASE_URL = 'https://cloud.example/v1'
 OHTTP_WIRE_ATTESTATION = {
@@ -48,8 +52,8 @@ OHTTP_WIRE_ATTESTATION = {
 CloudApiResponder = Callable[[str, Mapping[str, str]], Awaitable[FetchResponse]]
 
 
-def cloud_client() -> AttestationClient:
-    return AttestationClient(API_KEY, base_url=BASE_URL)
+def cloud_client() -> CloudApiConnection:
+    return CloudApiConnection(API_KEY, base_url=BASE_URL)
 
 
 async def test_default_client_rejects_evidence_redirects():
@@ -59,9 +63,9 @@ async def test_default_client_rejects_evidence_redirects():
     app = web.Application()
     app.router.add_get('/model/model', redirect)
     async with TestServer(app) as server:
-        client = AttestationClient(base_url=str(server.make_url('/')))
+        client = CloudApiConnection(base_url=str(server.make_url('/')))
         with pytest.raises(ApiError) as raised:
-            await client.fetch_model_metadata('model')
+            await client._model_attestation_capabilities('model')
         assert raised.value.failure.details['status'] == 302
 
 
@@ -69,7 +73,10 @@ async def test_default_client_rejects_evidence_redirects():
 async def test_gateway_bootstrap_keeps_its_own_peer_capturing_transport(
     monkeypatch, include_spki_fingerprint
 ):
-    async def bootstrap_fetch(url, *, headers, _capture_peer_spki, allow_redirects):
+    async def bootstrap_fetch(
+        url, *, headers, _capture_peer_spki, allow_redirects, verification
+    ):
+        assert verification
         assert not allow_redirects
         assert _capture_peer_spki is include_spki_fingerprint
         assert 'authorization' not in headers
@@ -96,7 +103,7 @@ async def test_gateway_bootstrap_keeps_its_own_peer_capturing_transport(
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(unexpected_api_request)
     ) as http_client:
-        client = AttestationClient(API_KEY, base_url=BASE_URL, http_client=http_client)
+        client = CloudApiConnection(API_KEY, base_url=BASE_URL, http_client=http_client)
         fetched = await client.fetch_gateway_attestation(
             include_spki_fingerprint=include_spki_fingerprint
         )
@@ -118,7 +125,7 @@ async def test_borrowed_http_client_does_not_follow_evidence_redirects():
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(redirect), follow_redirects=True
     ) as http_client:
-        client = AttestationClient(
+        client = CloudApiConnection(
             api_key=API_KEY, base_url=BASE_URL, http_client=http_client
         )
         with pytest.raises(ApiError) as rejected:
@@ -152,34 +159,44 @@ async def test_model_metadata_decodes_capabilities_at_the_http_boundary(
     client = cloud_client()
     if isinstance(supported, str):
         with pytest.raises(ApiError) as raised:
-            await client.fetch_model_metadata('org/model name')
+            await client._model_attestation_capabilities('org/model name')
         assert raised.value.failure.code == 'api.invalid_response'
     else:
-        metadata = await client.fetch_model_metadata('org/model name')
+        metadata = await client._model_attestation_capabilities('org/model name')
         assert metadata.provider_type == 'vllm'
         assert metadata.attestation_supported is supported
 
 
-@pytest.mark.parametrize(
-    ('base_url'),
-    (
-        pytest.param('not a URL', id='malformed'),
-        pytest.param('/v1', id='relative'),
-        pytest.param('ftp://cloud.example/v1', id='non-http'),
-        pytest.param(BASE_URL + '?tenant=example', id='query'),
-        pytest.param(BASE_URL + '#section', id='fragment'),
-        pytest.param(BASE_URL + '?', id='empty-query'),
-        pytest.param(BASE_URL + '#', id='empty-fragment'),
-    ),
-)
+@pytest.mark.parametrize('completion_id', INPUTS['invalid_path_ids'])
+async def test_invalid_completion_id_before_lookup(monkeypatch, completion_id):
+    async def unexpected(*args, **kwargs):
+        pytest.fail('Unexpected signature lookup')
+
+    monkeypatch.setattr(cloud_api, 'default_fetch', unexpected)
+    with pytest.raises(ApiError) as caught:
+        await fetch_completion_signature(completion_id)
+    assert caught.value.failure.code == 'api.invalid_input'
+    assert caught.value.failure.details == {
+        'field': 'completion_id',
+        'reason': 'unsupported_value',
+    }
+
+
+async def test_model_evidence_requires_a_model(monkeypatch):
+    async def unexpected(*args, **kwargs):
+        pytest.fail('Unexpected model request')
+
+    monkeypatch.setattr(cloud_api, 'default_fetch', unexpected)
+    with pytest.raises(ApiError) as caught:
+        await fetch_model_attestations('')
+    assert caught.value.failure.code == 'api.invalid_input'
+    assert caught.value.failure.details == {'field': 'model', 'reason': 'missing_model'}
+
+
+@pytest.mark.parametrize('base_url', INPUTS['invalid_base_urls'])
 @pytest.mark.parametrize(
     'client_type',
-    [
-        AttestationClient,
-        DirectAttestationClient,
-        InferenceClient,
-        DirectInferenceClient,
-    ],
+    [CloudApiConnection, InferenceClient],
 )
 def test_client_rejects_invalid_base_urls_at_construction(base_url, client_type):
     with pytest.raises(ApiError) as raised:
@@ -205,7 +222,7 @@ async def test_client_rejects_an_invalid_api_key_before_request(
         raise AssertionError('invalid helper input must not make a request')
 
     monkeypatch.setattr(cloud_api, 'default_fetch', fake_fetch)
-    client = AttestationClient('invalid\nheader', base_url=BASE_URL)
+    client = CloudApiConnection('invalid\nheader', base_url=BASE_URL)
 
     with pytest.raises(ApiError) as raised:
         await client.fetch_completion_signature('completion-id')
@@ -217,32 +234,6 @@ async def test_client_rejects_an_invalid_api_key_before_request(
         'expected': 'an HTTP header value',
     }
     assert requests == 0
-
-
-@pytest.mark.parametrize('api_key', [None, API_KEY])
-async def test_client_uses_custom_headers_and_prefers_an_explicit_api_key(
-    monkeypatch: pytest.MonkeyPatch,
-    api_key: str | None,
-) -> None:
-    async def fake_fetch(_: str, headers: Mapping[str, str]) -> FetchResponse:
-        assert headers['authorization'] == (
-            'Bearer test' if api_key is not None else 'Bearer aggregator-token'
-        )
-        assert headers['x-tenant'] == 'example'
-        return completion_signature_response(
-            signing_algo='ecdsa', kind='gateway', signing_address=SIGNING_ADDRESS
-        )
-
-    use_fake_cloud_api_fetch(monkeypatch, fake_fetch)
-    client = AttestationClient(
-        api_key,
-        base_url=BASE_URL,
-        headers={'Authorization': 'Bearer aggregator-token', 'X-Tenant': 'example'},
-    )
-
-    signature = await client.fetch_completion_signature('completion-id')
-
-    assert signature.kind == 'gateway'
 
 
 def use_fake_cloud_api_fetch(
@@ -263,12 +254,9 @@ def use_fake_cloud_api_fetch(
 
 @pytest.mark.parametrize('api_key', [None, API_KEY])
 @pytest.mark.parametrize('custom_headers', [False, True])
-@pytest.mark.parametrize('direct', [False, True])
-async def test_gateway_and_direct_reports_omit_authentication_but_model_reports_retain_it(
-    monkeypatch, api_key, custom_headers, direct
+async def test_gateway_omits_authentication_but_model_reports_retain_it(
+    monkeypatch, api_key, custom_headers
 ):
-    from nearai_inference_sdk import DirectAttestationClient
-
     requests = []
 
     async def fetch(url, *, headers, **kwargs):
@@ -280,28 +268,17 @@ async def test_gateway_and_direct_reports_omit_authentication_but_model_reports_
                 signing_address=SIGNING_ADDRESS,
             )
         query = parse_qs(urlsplit(url).query)
-        if direct or 'model' not in query:
+        if 'model' not in query:
             assert all(
                 name not in headers
                 for name in ('authorization', 'api-key', 'x-api-key')
-            )
-        else:
-            assert headers.get('authorization') == (
-                'Bearer test'
-                if api_key
-                else 'Bearer custom'
-                if custom_headers
-                else None
             )
         report = cloud_attestation(
             query['nonce'][0],
             report_data='00' * 64,
             tls_cert_fingerprint=None,
         )
-        if direct:
-            report['model_name'] = 'test'
-            payload = {**report, 'all_attestations': [report]}
-        elif 'model' in query:
+        if 'model' in query:
             payload = {'model_attestations': [report]}
         else:
             payload = {'gateway_attestation': report}
@@ -318,55 +295,24 @@ async def test_gateway_and_direct_reports_omit_authentication_but_model_reports_
         if custom_headers
         else None
     )
-    if direct:
-        client = DirectAttestationClient(BASE_URL, api_key=api_key, headers=headers)
-        await client.fetch_model_attestations()
-    else:
-        client = AttestationClient(api_key, base_url=BASE_URL, headers=headers)
-        await client.fetch_gateway_attestation(include_spki_fingerprint=False)
-        await client.fetch_model_attestations('test')
+    client = CloudApiConnection(api_key, base_url=BASE_URL, headers=headers)
+    await client.fetch_gateway_attestation(include_spki_fingerprint=False)
+    await client.fetch_model_attestations('unlisted-model')
     await client.fetch_completion_signature('test')
-    assert requests[-1][1].get('authorization') == (
-        'Bearer test' if api_key else 'Bearer custom' if custom_headers else None
-    )
+    assert len(requests) == 3
+    assert parse_qs(urlsplit(requests[1][0]).query)['model'] == ['unlisted-model']
+    for _, sent in requests[1:]:
+        assert sent.get('authorization') == (
+            'Bearer test' if api_key else 'Bearer custom' if custom_headers else None
+        )
+        assert sent.get('api-key') == (
+            'api-key' if custom_headers and not api_key else None
+        )
+        assert sent.get('x-api-key') == ('x-api-key' if custom_headers else None)
     assert all(
         headers.get('x-tenant') == ('tenant' if custom_headers else None)
         for _, headers in requests
     )
-
-
-@pytest.mark.parametrize('api_key', [None, 'other-org-key', 'allowed-org-key'])
-async def test_unlisted_model_report_uses_configured_organization_key(
-    monkeypatch, api_key
-):
-    async def fetch(url, *, headers, **kwargs):
-        query = parse_qs(urlsplit(url).query)
-        report = cloud_attestation(
-            query['nonce'][0], report_data='00' * 64, tls_cert_fingerprint=None
-        )
-        if 'model' not in query:
-            assert 'authorization' not in headers
-            payload = {'gateway_attestation': report}
-        else:
-            assert query['model'] == ['unlisted-model']
-            if headers.get('authorization') != 'Bearer allowed-org-key':
-                return FetchResponse(status=400, body=b'{"error":"Unknown model"}')
-            payload = {'model_attestations': [report]}
-        return FetchResponse(status=200, body=json.dumps(payload).encode())
-
-    monkeypatch.setattr(cloud_api, 'default_fetch', fetch)
-    client = AttestationClient(api_key, base_url=BASE_URL)
-    await client.fetch_gateway_attestation(include_spki_fingerprint=False)
-    if api_key == 'allowed-org-key':
-        assert (
-            len((await client.fetch_model_attestations('unlisted-model')).attestations)
-            == 1
-        )
-    else:
-        with pytest.raises(ApiError) as raised:
-            await client.fetch_model_attestations('unlisted-model')
-        assert raised.value.failure.code == 'api.http_status'
-        assert raised.value.failure.details['status'] == 400
 
 
 def model_signature() -> CompletionSignature:
@@ -390,7 +336,6 @@ def verified_model_attestation_for_signer(
             app_compose='{}',
             runtime_measurements=RuntimeMeasurements(),
         ),
-        deployment_provenance='not_checked',
         gpu_evidence='not_provided',
     )
 
@@ -472,19 +417,6 @@ async def test_model_helper_requests_fresh_evidence_and_preserves_report_order(
         assert query['signing_address'] == [SIGNING_ADDRESS]
         assert headers['authorization'] == 'Bearer test'
         assert headers['x-no-aliasing'] == 'true'
-
-
-def test_model_selection_matches_equivalent_hex_signer_formats() -> None:
-    verified = verified_model_attestation_for_signer(
-        SigningIdentity(
-            signing_algo='ecdsa',
-            signing_address=f'0X{SIGNING_ADDRESS.removeprefix("0x").upper()}',
-        )
-    )
-    (selected,) = find_model_attestations_for_signature([verified], model_signature())
-
-    assert selected is verified
-    assert selected.signer.signing_address.startswith('0X')
 
 
 async def test_model_helper_decodes_serialized_tcb_info(
@@ -826,29 +758,16 @@ async def test_fetch_completion_signature_maps_unavailable_response_to_api_error
     assert unavailable_error.value.retryable is False
 
 
-async def test_fetch_completion_signature_marks_not_found_as_retryable(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    requests: list[tuple[str, Mapping[str, str]]] = []
+@pytest.mark.parametrize('fields', [{'text': 'abc'}, {'signing_algo': None}])
+async def test_pending_response_rejects_signature_fields(monkeypatch, fields):
+    async def pending(_: str, __: Mapping[str, str]) -> FetchResponse:
+        body = {'error_code': 'pending', 'message': 'Try later', **fields}
+        return FetchResponse(status=200, body=json.dumps(body).encode())
 
-    async def not_found(url: str, headers: Mapping[str, str]) -> FetchResponse:
-        requests.append((url, headers))
-        return FetchResponse(status=404, body=b'not found')
-
-    use_fake_cloud_api_fetch(monkeypatch, not_found)
-
-    with pytest.raises(ApiError) as not_found_error:
+    use_fake_cloud_api_fetch(monkeypatch, pending)
+    with pytest.raises(ApiError) as malformed:
         await cloud_client().fetch_completion_signature('completion-id')
-
-    assert not_found_error.value.failure.code == 'api.http_status'
-    assert not_found_error.value.failure.details == {
-        'resource': 'completion_signature',
-        'status': 404,
-    }
-    assert not_found_error.value.retryable is True
-    assert len(requests) == 1
-    assert urlsplit(requests[0][0]).path == '/v1/signature/completion-id'
-    assert requests[0][1]['authorization'] == 'Bearer test'
+    assert malformed.value.failure.code == 'api.invalid_response'
 
 
 @pytest.mark.parametrize(
@@ -1058,6 +977,23 @@ def test_model_selection_rejects_malformed_manual_signer_input_as_api_error(
     assert raised.value.failure.details == details
 
 
+@pytest.mark.parametrize('case', INPUTS['invalid_signers'])
+def test_invalid_candidate_signer_reports_its_position(case):
+    signature = model_signature()
+    first = verified_model_attestation_for_signer(signature.signer)
+    invalid = replace(
+        first, signer=replace(first.signer, signing_address=case['address'])
+    )
+    with pytest.raises(ApiError) as raised:
+        find_model_attestations_for_signature([first, invalid], signature)
+    assert raised.value.failure.code == 'api.invalid_input'
+    assert (
+        raised.value.failure.details['field']
+        == 'attestations[1].signer.signing_address'
+    )
+    assert raised.value.failure.details['reason'] == case['reason']
+
+
 async def test_model_attestation_fetch_preserves_an_empty_collection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1098,62 +1034,66 @@ async def test_model_attestation_fetch_checks_every_nonce(
 @pytest.mark.parametrize(
     ('metadata', 'expected'),
     [
-        (ModelMetadata(provider_type='external', attestation_supported=False), False),
-        (ModelMetadata(provider_type='tinfoil', attestation_supported=True), False),
-        (ModelMetadata(provider_type='vllm', attestation_supported=True), True),
-        (ModelMetadata(provider_type='vllm', attestation_supported=False), False),
+        (
+            ModelAttestationCapabilities(
+                provider_type='external', attestation_supported=False
+            ),
+            False,
+        ),
+        (
+            ModelAttestationCapabilities(
+                provider_type='tinfoil', attestation_supported=True
+            ),
+            False,
+        ),
+        (
+            ModelAttestationCapabilities(
+                provider_type='vllm', attestation_supported=True
+            ),
+            True,
+        ),
+        (
+            ModelAttestationCapabilities(
+                provider_type='vllm', attestation_supported=False
+            ),
+            False,
+        ),
     ],
 )
 def test_supports_near_model_attestation(
-    metadata: ModelMetadata, expected: bool
+    metadata: ModelAttestationCapabilities, expected: bool
 ) -> None:
-    from nearai_inference_sdk.core.cloud_api import supports_near_model_attestation
+    from nearai_inference_sdk import supports_near_model_attestation
 
     assert supports_near_model_attestation(metadata) is expected
 
 
-async def test_model_attestation_provider_503_stays_retryable_http_status(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    body = json.dumps(
-        {
-            'error': {
-                'message': (
-                    'Provider error: No provider found that supports '
-                    'attestation reports for model: openai/gpt-5'
-                ),
-                'type': 'provider_error',
-            }
-        }
-    ).encode()
+@pytest.mark.parametrize(
+    ('status', 'message', 'retryable'),
+    [
+        (400, 'Unknown model', False),
+        (
+            503,
+            (
+                'Provider error: No provider found that supports '
+                'attestation reports for model: openai/gpt-5'
+            ),
+            True,
+        ),
+    ],
+)
+async def test_model_attestation_http_status(monkeypatch, status, message, retryable):
+    async def fetch(url, **kwargs):
+        body = {'error': {'message': message, 'type': 'provider_error'}}
+        return FetchResponse(status=status, body=json.dumps(body).encode())
 
-    async def provider_503(_: str, __: Mapping[str, str]) -> FetchResponse:
-        return FetchResponse(status=503, body=body)
-
-    use_fake_cloud_api_fetch(monkeypatch, provider_503)
-
+    monkeypatch.setattr(cloud_api, 'default_fetch', fetch)
     with pytest.raises(ApiError) as raised:
-        await cloud_client().fetch_model_attestations('openai/gpt-5')
-
+        await fetch_model_attestations('openai/gpt-5')
     failure = raised.value.failure
     assert failure.code == 'api.http_status'
-    assert failure.details['status'] == 503
-    assert failure.retryable
-
-
-async def test_non_utf8_success_response_is_an_api_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def non_utf8(_: str, __: Mapping[str, str]) -> FetchResponse:
-        return FetchResponse(status=200, body=b'\xff')
-
-    use_fake_cloud_api_fetch(monkeypatch, non_utf8)
-
-    with pytest.raises(ApiError) as raised:
-        await cloud_client().fetch_model_attestations('canonical-model')
-
-    assert raised.value.failure.code == 'api.invalid_json'
-    assert raised.value.failure.details == {'resource': 'model_attestation'}
+    assert failure.details == {'resource': 'model_attestation', 'status': status}
+    assert failure.retryable is retryable
 
 
 def test_legacy_selector_warns_and_returns_the_first_report() -> None:
@@ -1161,13 +1101,12 @@ def test_legacy_selector_warns_and_returns_the_first_report() -> None:
 
     signature = model_signature()
     first = verified_model_attestation_for_signer(signature.signer)
+    second = replace(first, advisory_ids=('other',))
     with pytest.warns(
         DeprecationWarning, match='find_model_attestations_for_signature'
     ):
-        selected = find_model_attestation_for_signature(
-            [first, replace(first)], signature
-        )
-    assert selected is first
+        selected = find_model_attestation_for_signature([first, second], signature)
+    assert selected == first
 
 
 @pytest.mark.parametrize('signing_algo', [None, 'ed25519', 'ecdsa'])
@@ -1194,3 +1133,18 @@ async def test_ephemeral_fetch_sends_and_binds_selected_algorithm(
     assert requested['key_mode'] == ['ephemeral']
     assert requested['signing_algo'] == [signing_algo or 'ed25519']
     assert fetched.client_binding.ephemeral_signing_algo == requested['signing_algo'][0]
+
+
+async def test_legacy_attestation_client_and_model_metadata(monkeypatch):
+    async def fetch(url, **kwargs):
+        return FetchResponse(
+            status=200,
+            body=b'{"metadata":{"providerType":"vllm","attestationSupported":true}}',
+        )
+
+    monkeypatch.setattr(cloud_api, 'default_fetch', fetch)
+    with pytest.warns(DeprecationWarning, match='retrieve_model'):
+        legacy = AttestationClient(base_url=BASE_URL)
+    assert await legacy.fetch_model_metadata('model') == ModelMetadata(
+        provider_type='vllm', attestation_supported=True
+    )

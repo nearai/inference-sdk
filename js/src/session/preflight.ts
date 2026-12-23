@@ -1,0 +1,111 @@
+import { validateModelPathSegment } from '../cloud-api/models';
+import {
+  type GoldenMeasurementsVerifier,
+  isGoldenMismatch,
+  runGoldenVerifier,
+} from '../golden';
+import type { InferenceConfig } from '../inference/options';
+import type { AttestationVerificationResult } from '../types/inference-client';
+import { awaitWithAbort } from '../utils/abort';
+import { invalidInput, withPartialResult } from '../utils/errors';
+import { establishSession, nextCandidate, type Session } from './gateway';
+import type { GatewayTransport } from './transport';
+
+async function checkGolden(
+  session: Session,
+  verify: GoldenMeasurementsVerifier,
+  options: { forceRefresh?: boolean; isRetry?: boolean },
+) {
+  const { gateway, models } = session.evidence;
+  try {
+    const summary = await runGoldenVerifier(verify, {
+      ...structuredClone({ gateway, models }),
+      ...options,
+    });
+    return { session, summary };
+  } catch (error) {
+    throw withPartialResult(error, structuredClone(session.evidence));
+  }
+}
+
+export class Sessions {
+  private cached = new Map<string, { session: Session; expiresAt: number }>();
+  private pending = new Map<string, Promise<Session>>();
+
+  constructor(
+    private config: InferenceConfig,
+    private transport: GatewayTransport,
+  ) {}
+
+  private async authorize(model: string, forceRefresh = false) {
+    if (!model)
+      throw invalidInput({
+        field: 'model',
+        reason: 'missing_model',
+        expected: 'a non-empty model ID',
+      });
+    validateModelPathSegment(model);
+    const { golden } = this.config;
+    const { session, cached } = await this.load(model, forceRefresh);
+    if (!golden) return { session, summary: undefined };
+
+    try {
+      return await checkGolden(session, golden, { forceRefresh });
+    } catch (error) {
+      if (!cached || !isGoldenMismatch(error)) throw error;
+    }
+
+    const fresh = await this.load(model, true);
+    return checkGolden(fresh.session, golden, { isRetry: true });
+  }
+
+  async verifyDeployment(
+    model: string,
+    forceRefresh = false,
+  ): Promise<AttestationVerificationResult> {
+    const { session, summary } = await this.authorize(model, forceRefresh);
+    const evidence = structuredClone(session.evidence);
+    return summary ? { ...evidence, goldenMeasurements: summary } : evidence;
+  }
+
+  async forRequest(model: string, signal?: AbortSignal): Promise<Session> {
+    signal?.throwIfAborted();
+    const operation = this.authorize(model);
+    const { session } = await (signal
+      ? awaitWithAbort(operation, signal)
+      : operation);
+    return session;
+  }
+
+  rejectKey(model: string, session: Session) {
+    const entry = this.cached.get(model);
+    if (entry?.session !== session) return;
+    const next = nextCandidate(session);
+    if (next) entry.session = next;
+    else this.cached.delete(model);
+  }
+
+  private async load(model: string, forceRefresh: boolean) {
+    const now = Date.now();
+    for (const [id, entry] of this.cached) {
+      if (entry.expiresAt <= now) this.cached.delete(id);
+    }
+    const hit = !forceRefresh && this.cached.get(model);
+    if (hit) return { session: hit.session, cached: true };
+
+    let work = this.pending.get(model);
+    if (!work) {
+      work = this.refresh(model).finally(() => this.pending.delete(model));
+      this.pending.set(model, work);
+    }
+    const session = await work;
+    return { session, cached: false };
+  }
+
+  private async refresh(model: string) {
+    const session = await establishSession(model, this.config, this.transport);
+    const ttl = this.config.sessionTtl;
+    if (ttl) this.cached.set(model, { session, expiresAt: Date.now() + ttl });
+    return session;
+  }
+}

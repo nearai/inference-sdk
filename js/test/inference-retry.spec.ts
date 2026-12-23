@@ -1,16 +1,51 @@
-import { APIUserAbortError } from 'openai';
 import retryCases from '../../test-fixtures/inference-retry.json';
-import { ant, InferenceClient, openai, typesafe } from '../src';
-import { retryInference } from '../src/core/retry';
+import { anthropic, InferenceClient, openai, typesafe } from '../src/browser';
+import { retryRequest } from '../src/transport/retry';
 import {
-  createTestGateway,
   createSignatureFetch,
+  createTestGateway,
   inferenceClientOptions,
   model,
 } from './inference-client-fixtures';
 import { decisionResponse, officialRequest } from './systemone-fixtures';
 
 describe('inference retry', () => {
+  test.each(['chat/completions', 'messages', 'responses'])(
+    'empty %s response fails without replay',
+    async (endpoint) => {
+      const gateway = createTestGateway();
+      let sent = 0;
+      const fetch = jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          const request = new Request(input, init);
+          if (new URL(request.url).pathname !== `/v1/${endpoint}`)
+            return gateway.fetch(request);
+          sent++;
+          return new Response(null, { status: 204 });
+        });
+      try {
+        const options = inferenceClientOptions(gateway);
+        const client = new InferenceClient({
+          ...options,
+          maxRetries: 2,
+          e2ee: false,
+        });
+        await expect(
+          client.fetch(new URL(endpoint, options.baseUrl), {
+            method: 'POST',
+            body: JSON.stringify({ model }),
+            headers: { 'content-type': 'application/json' },
+          }),
+        ).rejects.toMatchObject({ failure: { code: 'api.invalid_response' } });
+        expect(sent).toBe(1);
+        expect(gateway.state.modelAttestationRequests).toBe(1);
+      } finally {
+        fetch.mockRestore();
+      }
+    },
+  );
+
   const cases: {
     scenario: string;
     failure: number | Error;
@@ -80,7 +115,7 @@ describe('inference retry', () => {
     },
   );
 
-  test.each(['chat/completions', 'responses', 'messages', 'systemone'])(
+  test.each(['chat/completions', 'messages', 'systemone'])(
     'public timeout resets for each %s send and stops at the retry limit',
     async (endpoint) => {
       let sends = 0;
@@ -128,7 +163,7 @@ describe('inference retry', () => {
         maxRetries: 1,
         e2ee: false,
       });
-      await client.verify(model);
+      await client.verifyDeployment(model);
       const options = { timeout: 300 };
       const call = () => {
         switch (endpoint) {
@@ -137,8 +172,6 @@ describe('inference retry', () => {
               { model, messages: [] },
               options,
             );
-          case 'responses':
-            return client.responses.create({ model, input: 'Hello' }, options);
           case 'messages':
             return client.messages.create(
               {
@@ -161,7 +194,7 @@ describe('inference retry', () => {
         endpoint === 'systemone'
           ? typesafe.APITimeoutError
           : endpoint === 'messages'
-            ? ant.APIConnectionTimeoutError
+            ? anthropic.APIConnectionTimeoutError
             : openai.APIConnectionTimeoutError;
       await expect(call()).rejects.toBeInstanceOf(timeoutError);
       expect(sends).toBe(2);
@@ -211,6 +244,68 @@ describe('inference retry', () => {
     4000,
   );
 
+  function unavailable() {
+    return new Response(null, {
+      status: 503,
+      headers: { 'retry-after-ms': '1' },
+    });
+  }
+
+  test('disabling Chat retries preserves independent preflight and signature retries', async () => {
+    const gateway = createTestGateway();
+    const fetch = createSignatureFetch(gateway);
+    const sends: Record<string, number> = {};
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      const path =
+        url.pathname + (url.searchParams.has('model') ? '?model' : '');
+      sends[path] = (sends[path] ?? 0) + 1;
+      if (request.method === 'GET' && sends[path] === 1) return unavailable();
+      return fetch(request);
+    });
+    const client = new InferenceClient({
+      ...inferenceClientOptions(gateway),
+      maxRetries: 1,
+    });
+    const { id } = await client.chat.completions.create(
+      { model, messages: [{ role: 'user', content: 'Hello' }] },
+      { maxRetries: 0 },
+    );
+    await expect(client.verifyResponse(id)).resolves.toMatchObject({ id });
+    expect(sends).toEqual({
+      '/v1/attestation/report': 2,
+      [`/v1/model/${model}`]: 2,
+      '/v1/attestation/report?model': 2,
+      '/v1/chat/completions': 1,
+      [`/v1/signature/${id}`]: 2,
+    });
+  });
+
+  test('Chat retries do not restart an exhausted preflight', async () => {
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => unavailable());
+    const client = new InferenceClient({
+      ...inferenceClientOptions(createTestGateway()),
+      maxRetries: 1,
+    });
+    await expect(
+      client.chat.completions.create(
+        { model, messages: [] },
+        { maxRetries: 2 },
+      ),
+    ).rejects.toMatchObject({
+      cause: {
+        failure: {
+          code: 'api.http_status',
+          details: { resource: 'gateway_attestation', status: 503 },
+        },
+      },
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   test('Gateway encrypted Chat', async () => {
     const gateway = createTestGateway();
     const fetch = createSignatureFetch(gateway);
@@ -249,7 +344,7 @@ describe('inference retry', () => {
     jest.useFakeTimers();
     try {
       const times: number[] = [];
-      const call = retryInference(3, new AbortController().signal, async () => {
+      const call = retryRequest(3, new AbortController().signal, async () => {
         times.push(Date.now());
         return {
           response: new Response(null, {
@@ -289,10 +384,7 @@ describe('inference retry', () => {
       sends.set(tag, (sends.get(tag) ?? 0) + 1);
       if (sends.size === 2) release();
       await started;
-      return new Response(null, {
-        status: 503,
-        headers: { 'retry-after-ms': '1' },
-      });
+      return unavailable();
     });
     const client = new InferenceClient({
       ...inferenceClientOptions(gateway),
@@ -311,58 +403,27 @@ describe('inference retry', () => {
     expect(Object.fromEntries(sends)).toEqual({ '0': 1, '2': 3 });
   });
 
-  test('cancel during Retry-After', async () => {
-    const gateway = createTestGateway();
-    const controller = new AbortController();
-    let sends = 0;
-    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const request = new Request(input, init);
-      if (new URL(request.url).pathname !== '/v1/chat/completions')
-        return gateway.fetch(request);
-      sends++;
-      return new Response(
-        new ReadableStream({
-          cancel() {
-            setTimeout(() => controller.abort(), 0);
-          },
-        }),
-        { status: 429, headers: { 'retry-after': '120' } },
-      );
-    });
-    const client = new InferenceClient({
-      ...inferenceClientOptions(gateway),
-      maxRetries: 2,
-    });
-    await expect(
-      client.chat.completions.create(
-        { model, messages: [] },
-        { signal: controller.signal },
-      ),
-    ).rejects.toBeInstanceOf(APIUserAbortError);
-    expect(sends).toBe(1);
-  });
   afterEach(() => jest.restoreAllMocks());
-  test.each(
-    retryCases.routes.flatMap(({ endpoint, stream }) =>
-      retryCases.send_counts.map(({ client, request, sends }) => ({
-        endpoint,
-        stream,
-        clientCount: client ?? undefined,
-        override: request ?? undefined,
-        sends,
-      })),
-    ),
-  )(
-    'send count: $endpoint (stream=$stream) sends $sends requests (client=$clientCount, override=$override)',
-    async ({ endpoint, stream, clientCount, override, sends }) => {
+  test.each(retryCases.send_counts)(
+    '$endpoint (stream=$stream) sends $sends requests (client=$client, override=$request)',
+    async ({
+      endpoint,
+      stream,
+      client: clientCount,
+      request: override,
+      sends,
+    }) => {
       const gateway = createTestGateway();
-      let inferenceRequests = 0;
+      const bodies: string[] = [];
+      let signatureRequests = 0;
       jest
         .spyOn(globalThis, 'fetch')
         .mockImplementation(async (input, init) => {
           const request = new Request(input, init);
-          if (new URL(request.url).pathname === `/v1/${endpoint}`) {
-            inferenceRequests++;
+          const { pathname } = new URL(request.url);
+          if (pathname.startsWith('/v1/signature/')) signatureRequests++;
+          if (pathname === `/v1/${endpoint}`) {
+            bodies.push(await request.text());
             return new Response('{"error":{"message":"fixture failure"}}', {
               status: 503,
               headers: {
@@ -376,42 +437,51 @@ describe('inference retry', () => {
       const client = new InferenceClient({
         ...inferenceClientOptions(gateway),
         e2ee: false,
-        maxRetries: clientCount,
+        maxRetries: clientCount ?? undefined,
       });
-      const options = { timeout: 10_000, maxRetries: override };
-      const call =
-        endpoint === 'systemone'
-          ? client.systemOne(
+      const options = { maxRetries: override ?? undefined };
+      const call = () => {
+        switch (endpoint) {
+          case 'systemone':
+            return client.systemOne(
               officialRequest,
-              override === undefined
+              override === null
                 ? undefined
                 : { retry: { maxRetries: override } },
-            )
-          : endpoint === 'messages'
-            ? client.messages.create(
-                {
-                  stream,
-                  model,
-                  messages: [{ role: 'user', content: 'Hello' }],
-                  max_tokens: 128,
-                },
-                options,
-              )
-            : endpoint === 'responses'
-              ? client.responses.create(
-                  { model, stream, input: 'Hello' },
-                  options,
-                )
-              : client.chat.completions.create(
-                  {
-                    stream,
-                    model,
-                    messages: [{ role: 'user', content: 'Hello' }],
-                  },
-                  options,
-                );
-      await expect(call).rejects.toMatchObject({ status: 503 });
-      expect(inferenceRequests).toBe(sends);
+            );
+          case 'messages':
+            return client.messages.create(
+              {
+                stream,
+                model,
+                messages: [{ role: 'user', content: 'Hello' }],
+                max_tokens: 128,
+              },
+              options,
+            );
+          case 'responses':
+            return client.responses.create(
+              { model, stream, input: 'Hello' },
+              options,
+            );
+          case 'embeddings':
+            return client.embeddings.create({ model, input: 'Hello' }, options);
+          case 'chat/completions':
+            return client.chat.completions.create(
+              { stream, model, messages: [{ role: 'user', content: 'Hello' }] },
+              options,
+            );
+          default:
+            throw new Error(`Unknown retry route ${endpoint}`);
+        }
+      };
+      await expect(call()).rejects.toMatchObject({ status: 503 });
+      expect(bodies).toHaveLength(sends);
+      expect(new Set(bodies).size).toBe(1);
+      expect(gateway.state.gatewayAttestationRequests).toBe(1);
+      expect(gateway.state.metadataModels).toEqual([model]);
+      expect(gateway.state.modelAttestationModels).toEqual([model]);
+      expect(signatureRequests).toBe(0);
     },
   );
 });

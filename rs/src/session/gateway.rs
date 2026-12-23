@@ -1,0 +1,130 @@
+use super::candidates::collect_models;
+use super::*;
+use crate::transport::ordinary_client;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Clone)]
+pub(crate) struct Session {
+    pub retired_keys: Vec<String>,
+    pub gateway: VerifiedGatewayAttestation,
+    pub models: Vec<VerifiedModelAttestation>,
+    pub selected_index: Option<usize>,
+    pub verified_at: u64,
+    pub client: reqwest::Client,
+    pub api: CloudApiClient,
+    pub ohttp: Option<crate::OhttpClient>,
+}
+
+impl Session {
+    pub(crate) fn selected_model(&self) -> Option<&VerifiedModelAttestation> {
+        self.models.get(self.selected_index?)
+    }
+
+    pub(crate) fn model_key(&self) -> Option<E2eeModelKey> {
+        self.selected_model().and_then(|m| {
+            m.signing_public_key.as_ref().map(|key| E2eeModelKey {
+                signing_algo: m.evidence.signer.signing_algo,
+                public_key: key.clone(),
+            })
+        })
+    }
+}
+
+pub(super) async fn create_session(
+    model: &str,
+    options: &InferenceClientOptions,
+) -> Result<Arc<Session>, InferenceError> {
+    let api = options.api_client()?;
+    let fetched = api
+        .fetch_gateway_attestation(GatewayAttestationFetchOptions {
+            signing_algo: Some(options.signing_algo),
+            include_spki_fingerprint: options.gateway_verification.include_spki_fingerprint,
+        })
+        .await?;
+    let gateway = authenticate_gateway(&fetched, options).await?;
+    let client = match &gateway.tls_binding {
+        GatewayTlsBinding::Attested { spki_fingerprint } => {
+            create_pinned_tls_client(std::slice::from_ref(spki_fingerprint))?
+        }
+        GatewayTlsBinding::None if options.gateway_verification.include_spki_fingerprint => {
+            return Err(VerificationError::SpkiFingerprintRequired.into())
+        }
+        GatewayTlsBinding::None => ordinary_client()?,
+    };
+    let ohttp = if options.ohttp {
+        let raw = fetched.ohttp_attestation.as_ref().ok_or_else(|| {
+            protocol(
+                "ohttp.attestation_required",
+                "Gateway omitted OHTTP evidence",
+            )
+        })?;
+        let config = verify_ohttp_key_config(raw, &gateway.evidence.signer)?;
+        Some(create_ohttp_client(
+            &config,
+            &options.base_url,
+            client.clone(),
+            options.headers.keys().map(|k| k.to_string()).collect(),
+        )?)
+    } else {
+        None
+    };
+    let api = api.with_http_client(client.clone());
+    let mut models = Vec::new();
+    let selection = collect_models(model, &api, options, &mut models).await;
+    let verified_at = verified_at();
+    let selected_index = match selection {
+        Ok(index) => index,
+        Err(error) => {
+            return Err(DeploymentEvidence {
+                gateway,
+                models,
+                verified_at,
+            }
+            .failure(error))
+        }
+    };
+    Ok(Arc::new(Session {
+        retired_keys: Vec::new(),
+        gateway,
+        models,
+        selected_index,
+        verified_at,
+        client,
+        api,
+        ohttp,
+    }))
+}
+
+async fn authenticate_gateway(
+    fetched: &FetchedGatewayAttestation,
+    options: &InferenceClientOptions,
+) -> Result<VerifiedGatewayAttestation, VerificationError> {
+    let settings = &options.gateway_verification;
+    let policy = settings.policy.as_ref().map(|p| AttestationPolicy {
+        accepted_tcb_statuses: p.accepted_tcb_statuses.clone(),
+    });
+    let gateway = verify_gateway_attestation(
+        &fetched.attestation,
+        &fetched.client_binding,
+        policy.as_ref(),
+        settings.verifiers(),
+    )
+    .await?;
+    if gateway.evidence.signer.signing_algo != options.signing_algo {
+        return Err(VerificationError::SignatureSignerMismatch);
+    }
+    if let Some(check) = settings.policy.as_ref().and_then(|p| p.deployment.as_ref()) {
+        check
+            .verify(&gateway.evidence.deployment)
+            .await
+            .map_err(VerificationError::deployment_rejected)?;
+    }
+    Ok(gateway)
+}
+
+fn verified_at() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}

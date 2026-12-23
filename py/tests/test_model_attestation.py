@@ -5,6 +5,7 @@ import json
 import time
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import jwt
 import pytest
@@ -15,22 +16,22 @@ from nacl.signing import SigningKey
 
 from nearai_inference_sdk import (
     CpuVerifiers,
-    DirectModelAttestation,
     GpuVerifiers,
     ModelAttestation,
     ModelAttestationPolicy,
     ModelAttestationVerifiers,
+    ModelVerificationPolicy,
     NvidiaGpuVerifier,
     SigningIdentity,
     TdxBootMeasurements,
     VerificationError,
+    VerificationFailure,
     create_default_nvidia_gpu_verifier,
-    verify_direct_model_attestation,
     verify_model_attestation,
 )
-from nearai_inference_sdk.utils import nvidia
-from nearai_inference_sdk.utils.errors import verification_failure
-from nearai_inference_sdk.utils.fetch import FetchResponse
+from nearai_inference_sdk.hardware import nvidia
+from nearai_inference_sdk.transport import verification as fetch
+from nearai_inference_sdk.transport.verification import FetchResponse
 
 from .support.attestation import (
     APP_COMPOSE,
@@ -41,6 +42,7 @@ from .support.attestation import (
     create_model_attestation,
     create_model_quote,
 )
+from .support.paths import SHARED_FIXTURES
 
 NRAS_TEST_KEY = ec.generate_private_key(ec.SECP384R1())
 NRAS_TEST_JWK = jwt.algorithms.ECAlgorithm.to_jwk(
@@ -73,7 +75,7 @@ def use_fake_nras_response(monkeypatch: pytest.MonkeyPatch, body: object) -> Non
         )
         return FetchResponse(status=200, body=json.dumps(response).encode())
 
-    monkeypatch.setattr(nvidia, 'fetch', fake_fetch)
+    monkeypatch.setattr(nvidia, 'fetch_material', fake_fetch)
 
 
 @pytest.fixture
@@ -81,6 +83,45 @@ def nras_verifier() -> NvidiaGpuVerifier:
     return create_default_nvidia_gpu_verifier(
         nras_url='https://nras.example/gpu', jwks_url=PROXY_JWKS_URL
     )
+
+
+@pytest.mark.parametrize(
+    'case',
+    json.loads((SHARED_FIXTURES / 'nvidia-request-errors.json').read_text()),
+    ids=lambda case: f'{case["method"]}-{case["status"] or "transport"}',
+)
+async def test_nvidia_request_errors(monkeypatch, nras_verifier, case):
+    payload = json.dumps({'nonce': NONCE})
+    calls = []
+    ready = asyncio.Event()
+
+    async def send(url, *, method, data, **kwargs):
+        calls.append(method)
+        if method == 'POST':
+            assert data == payload
+        if method != case['method']:
+            ready.set()
+            body = {'keys': [NRAS_TEST_JWK]} if method == 'GET' else [['JWT', 'unused']]
+            return FetchResponse(status=200, body=json.dumps(body).encode())
+        await asyncio.wait_for(ready.wait(), timeout=2)
+        if case['status'] is None:
+            raise ConnectionResetError()
+        headers = {'x-should-retry': 'false'} if case.get('noRetry') else {}
+        return FetchResponse(status=case['status'], headers=headers, body=b'')
+
+    monkeypatch.setattr(fetch, 'fetch', send)
+    monkeypatch.setattr(asyncio, 'sleep', AsyncMock())
+    with pytest.raises(VerificationError) as raised:
+        await nras_verifier(payload)
+    assert raised.value.failure.code == case['code']
+    assert raised.value.retryable == case['retryable']
+    assert raised.value.failure.details == (
+        {'reason': 'transport'}
+        if case['status'] is None
+        else {'reason': 'http_status', 'status': case['status']}
+    )
+    assert calls.count('POST') == case['posts']
+    assert calls.count('GET') == case['gets']
 
 
 async def test_nras_refreshes_keys_that_expire_while_waiting_for_the_verdict(
@@ -105,9 +146,9 @@ async def test_nras_refreshes_keys_that_expire_while_waiting_for_the_verdict(
         return FetchResponse(status=200, body=json.dumps(body).encode())
 
     monkeypatch.setattr(
-        'nearai_inference_sdk.utils.verified_cache.monotonic', lambda: now
+        'nearai_inference_sdk.hardware.verified_cache.monotonic', lambda: now
     )
-    monkeypatch.setattr(nvidia, 'fetch', fake_fetch)
+    monkeypatch.setattr(nvidia, 'fetch_material', fake_fetch)
     payload = json.dumps({'nonce': NONCE})
     await nras_verifier(payload)
     now = 29.9
@@ -139,7 +180,7 @@ async def test_nras_refreshes_keys_once_without_reposting(
             body = [['JWT', nras_jwt({}, kid)]]
         return FetchResponse(status=200, body=json.dumps(body).encode())
 
-    monkeypatch.setattr(nvidia, 'fetch', fake_fetch)
+    monkeypatch.setattr(nvidia, 'fetch_material', fake_fetch)
     payload = json.dumps({'nonce': NONCE})
     if warm:
         await nras_verifier(payload)
@@ -178,7 +219,7 @@ async def test_nras_factories_route_evidence_and_jwks_independently(
         )
         return FetchResponse(status=200, body=json.dumps(body).encode())
 
-    monkeypatch.setattr(nvidia, 'fetch', fake_fetch)
+    monkeypatch.setattr(nvidia, 'fetch_material', fake_fetch)
     first = create_default_nvidia_gpu_verifier(
         nras_url='https://first.example/nras/v3/attest/gpu',
         jwks_url='https://first.example/keys',
@@ -204,7 +245,7 @@ async def test_nras_factories_route_evidence_and_jwks_independently(
             'https://second.example/attest?route=gpu%2Fv3',
             'https://second.example/keys?route=keys',
         ),
-        ('https://first.example/nras/v3/attest/gpu', 'https://first.example/keys'),
+        ('https://first.example/nras/v3/attest/gpu', None),  # Reused keys
         (
             'https://nras.attestation.nvidia.com/v3/attest/gpu',
             'https://nras.attestation.nvidia.com/.well-known/jwks.json',
@@ -224,15 +265,15 @@ async def test_nras_factories_route_evidence_and_jwks_independently(
                 {
                     'method': 'POST',
                     'data': payload,
-                    'headers': {'content-type': 'application/json'},
+                    'allow_redirects': False,
                 },
             )
         )
-        if (jwks_url, {}) not in expected_calls:
-            expected_calls.append((jwks_url, {}))
+        if jwks_url is not None:
+            expected_calls.append((jwks_url, {'allow_redirects': False}))
     assert calls == expected_calls
 
-    # The implicit verifier shares trusted keys but still submits each payload.
+    # A standalone check does not inherit any other verifier’s trusted keys.
     calls.clear()
     await verify_model_attestation(
         create_model_attestation(nvidia_payload=payload),
@@ -241,37 +282,29 @@ async def test_nras_factories_route_evidence_and_jwks_independently(
             cpu=CpuVerifiers(intel=lambda _: create_model_quote())
         ),
     )
-    assert [url for url, _ in calls] == [nvidia.NVIDIA_GPU_VERIFIER_API_URL]
+    assert [url for url, _ in calls] == [
+        nvidia.NVIDIA_GPU_VERIFIER_API_URL,
+        nvidia.NVIDIA_JWKS_URL,
+    ]
 
 
 @pytest.mark.parametrize('mode', ['standalone', 'model'])
 @pytest.mark.parametrize(
-    ('payload', 'code', 'reason'),
-    [
-        ('{', 'gpu.payload_invalid', 'invalid_json'),
-        ('{}', 'gpu.payload_invalid', 'nonce_missing'),
-        ('[]', 'gpu.payload_invalid', 'nonce_missing'),
-        ('{"nonce":32}', 'gpu.payload_invalid', 'nonce_missing'),
-        ('{"nonce":""}', 'input.invalid', 'invalid_hex'),
-        ('{"nonce":"11"}', 'input.invalid', 'wrong_length'),
-        (json.dumps({'nonce': 'gg' * 32}), 'input.invalid', 'invalid_hex'),
-        (json.dumps({'nonce': '11 ' * 32}), 'input.invalid', 'invalid_hex'),
-    ],
+    'case', json.loads((SHARED_FIXTURES / 'nvidia-payload-errors.json').read_text())
 )
 async def test_nras_factory_rejects_invalid_payload_nonce_before_network(
     monkeypatch: pytest.MonkeyPatch,
     mode: str,
-    payload: str,
-    code: str,
-    reason: str,
+    case: dict[str, str],
 ) -> None:
+    payload = case['payload']
     calls: list[str] = []
 
     async def unexpected_fetch(url: str, **_: object) -> FetchResponse:
         calls.append(url)
         raise AssertionError('invalid evidence must not be sent')
 
-    monkeypatch.setattr(nvidia, 'fetch', unexpected_fetch)
+    monkeypatch.setattr(nvidia, 'fetch_material', unexpected_fetch)
     verifier = create_default_nvidia_gpu_verifier(nras_url='https://nras.example/gpu')
     with pytest.raises(VerificationError) as raised:
         if mode == 'standalone':
@@ -285,8 +318,8 @@ async def test_nras_factory_rejects_invalid_payload_nonce_before_network(
                     gpu=GpuVerifiers(nvidia=verifier),
                 ),
             )
-    assert raised.value.failure.code == code
-    assert raised.value.failure.details['reason'] == reason
+    assert raised.value.failure.code == case['code']
+    assert raised.value.failure.details['reason'] == case['reason']
     assert calls == []
 
 
@@ -342,57 +375,64 @@ async def test_model_attestation_returns_verified_evidence(
         ),
     )
     assert result.boot_measurements == boot
-
+    assert not hasattr(result, 'tls_binding')
     assert result.tcb_status == 'UpToDate'
     assert result.report == attestation
     assert result.gpu_evidence == 'not_provided'
     assert result.deployment.app_compose == APP_COMPOSE
-    assert result.deployment_provenance == 'not_checked'
 
 
 @pytest.mark.parametrize(
-    'verify_attestation', [verify_model_attestation, verify_direct_model_attestation]
+    ('failed', 'code', 'expected'),
+    [
+        ('cpu', 'quote.verification_failed', ['cpu']),
+        ('gpu', 'gpu.attestation_rejected', ['cpu', 'gpu']),
+    ],
 )
-@pytest.mark.parametrize('failed_verifier', ['cpu', 'gpu'])
-async def test_failed_verification_awaits_sibling_cleanup(
-    verify_attestation, failed_verifier
-):
-    started = asyncio.Event()
-    cleaned_up = asyncio.Event()
-    failure = verification_failure('policy.debug_enabled')
+async def test_model_verification_stops_at_first_failure(failed, code, expected):
+    calls = []
 
-    async def pending(_value):
-        started.set()
-        try:
-            await asyncio.Future()
-        finally:
-            await asyncio.sleep(0)
-            cleaned_up.set()
+    def check(name):
+        calls.append(name)
+        if name == failed:
+            raise ValueError(name)
+        return create_model_quote()
 
-    async def fail(_value):
-        await started.wait()
-        raise failure
+    with pytest.raises(VerificationError) as raised:
+        await verify_model_attestation(
+            create_model_attestation(nvidia_payload=json.dumps({'nonce': NONCE})),
+            MODEL_CLIENT_BINDING,
+            verifiers=ModelAttestationVerifiers(
+                cpu=CpuVerifiers(intel=lambda _: check('cpu')),
+                gpu=GpuVerifiers(nvidia=lambda _: check('gpu')),
+            ),
+        )
+    assert raised.value.failure.code == code
+    assert str(raised.value.cause) == failed
+    if failed == 'gpu':
+        assert raised.value.failure.details == {'source': 'custom_verifier'}
+        assert not raised.value.retryable
+    assert calls == expected
 
-    attestation = DirectModelAttestation(
-        **vars(create_model_attestation(nvidia_payload=json.dumps({'nonce': NONCE}))),
-        model_name='test-model',
+
+async def test_gpu_verifier_preserves_sdk_error():
+    original = VerificationError(
+        VerificationFailure(
+            code='gpu.jwks_request_failed',
+            details={'reason': 'transport'},
+            retryable=True,
+        )
     )
-    async with asyncio.timeout(1):
-        with pytest.raises(VerificationError) as raised:
-            await verify_attestation(
-                attestation,
-                MODEL_CLIENT_BINDING,
-                verifiers=ModelAttestationVerifiers(
-                    cpu=CpuVerifiers(
-                        intel=fail if failed_verifier == 'cpu' else pending
-                    ),
-                    gpu=GpuVerifiers(
-                        nvidia=fail if failed_verifier == 'gpu' else pending
-                    ),
-                ),
-            )
-    assert raised.value is failure
-    assert cleaned_up.is_set()
+    with pytest.raises(VerificationError) as raised:
+        await verify_model_attestation(
+            create_model_attestation(nvidia_payload=json.dumps({'nonce': NONCE})),
+            MODEL_CLIENT_BINDING,
+            verifiers=ModelAttestationVerifiers(
+                cpu=CpuVerifiers(intel=lambda _: create_model_quote()),
+                gpu=GpuVerifiers(nvidia=AsyncMock(side_effect=original)),
+            ),
+        )
+    assert raised.value.failure == original.failure
 
 
 async def test_cancelling_model_verification_waits_for_verifier_cleanup():
@@ -400,14 +440,13 @@ async def test_cancelling_model_verification_waits_for_verifier_cleanup():
     cleaned_up = asyncio.Event()
 
     async def verify_cpu(_quote):
-        await asyncio.Future()
+        return create_model_quote()
 
     async def verify_gpu(_payload):
         started.set()
         try:
             await asyncio.Future()
         finally:
-            # CPU cancellation finishes first, while GPU cleanup still awaits I/O.
             await asyncio.sleep(0.01)
             cleaned_up.set()
 
@@ -465,18 +504,6 @@ async def test_model_public_key_is_bound_to_the_quote_signer(signing_algo) -> No
     assert mismatch.value.failure.code == 'binding.model_public_key_mismatch'
 
 
-async def test_model_attestation_uses_signer_nonce_report_data_binding() -> None:
-    result = await verify_model_attestation(
-        create_model_attestation(),
-        MODEL_CLIENT_BINDING,
-        verifiers=ModelAttestationVerifiers(
-            cpu=CpuVerifiers(intel=lambda _: create_model_quote())
-        ),
-    )
-
-    assert not hasattr(result, 'tls_binding')
-
-
 async def test_model_attestation_rejects_gateway_tls_report_data_layout() -> None:
     with pytest.raises(VerificationError) as raised:
         await verify_model_attestation(
@@ -489,6 +516,35 @@ async def test_model_attestation_rejects_gateway_tls_report_data_layout() -> Non
 
     assert raised.value.failure.code == 'binding.report_data_mismatch'
     assert raised.value.failure.details == {'source': 'signerBinding'}
+
+
+@pytest.mark.parametrize(
+    ('reported', 'source', 'reason'),
+    [
+        ('zz', 'reportedQuoteData', 'invalid_hex'),
+        ('00' * 63, 'reportedQuoteData', 'wrong_length'),
+        ('00' * 64, 'quoteReportData', 'wrong_length'),
+    ],
+)
+async def test_malformed_model_report_data(reported, source, reason):
+    quote = (
+        create_model_quote(report_data=bytes(63))
+        if source == 'quoteReportData'
+        else create_model_quote()
+    )
+    with pytest.raises(VerificationError) as raised:
+        await verify_model_attestation(
+            create_model_attestation(reported_quote_data=reported),
+            MODEL_CLIENT_BINDING,
+            verifiers=ModelAttestationVerifiers(
+                cpu=CpuVerifiers(intel=lambda _: quote)
+            ),
+        )
+    assert raised.value.failure.code == 'binding.report_data_invalid'
+    expected = {'source': source, 'reason': reason, 'expectedBytes': 64}
+    if reason == 'wrong_length':
+        expected['actualBytes'] = 63
+    assert raised.value.failure.details == expected
 
 
 async def test_model_attestation_checks_reported_quote_data() -> None:
@@ -510,6 +566,28 @@ async def test_model_attestation_checks_reported_quote_data() -> None:
             ),
         )
     assert raised.value.failure.code == 'binding.report_data_mismatch'
+
+
+@pytest.mark.parametrize(
+    'algo, address, expected',
+    [('ed25519', '00', 32), ('ecdsa', '00', 20), ('ed25519', 'zz', 0)],
+)
+async def test_model_rejects_malformed_signer_before_quote(algo, address, expected):
+    intel = AsyncMock(return_value=create_model_quote())
+    signer = SigningIdentity(signing_algo=algo, signing_address=address)
+    with pytest.raises(VerificationError) as raised:
+        await verify_model_attestation(
+            create_model_attestation(signer=signer),
+            MODEL_CLIENT_BINDING,
+            verifiers=ModelAttestationVerifiers(cpu=CpuVerifiers(intel=intel)),
+        )
+    details = {'field': 'attestation.signer.signing_address', 'reason': 'invalid_hex'}
+    if expected:
+        details.update(reason='wrong_length', expectedBytes=expected, actualBytes=1)
+    assert raised.value.failure.code == 'input.invalid'
+    assert raised.value.failure.details == details
+    assert not raised.value.retryable
+    intel.assert_not_called()
 
 
 async def test_model_attestation_rejects_mismatched_nonce_before_quote() -> None:
@@ -608,79 +686,47 @@ async def test_empty_gpu_payload_remains_invalid_supplied_json() -> None:
     assert raised.value.failure.details == {'reason': 'invalid_json'}
 
 
-async def test_gpu_evidence_requires_an_echoed_nonce() -> None:
-    with pytest.raises(VerificationError) as raised:
-        await verify_model_attestation(
-            create_model_attestation(nvidia_payload='{}'),
-            MODEL_CLIENT_BINDING,
-            verifiers=ModelAttestationVerifiers(
-                cpu=CpuVerifiers(intel=lambda _: create_model_quote())
-            ),
-        )
-
-    assert raised.value.failure.code == 'gpu.payload_invalid'
-    assert raised.value.failure.details == {'reason': 'nonce_missing'}
-
-
-async def test_model_attestation_rejects_an_invalid_event_log_entry() -> None:
-    with pytest.raises(VerificationError) as raised:
-        await verify_model_attestation(
-            create_model_attestation(event_log='[{}]'),
-            MODEL_CLIENT_BINDING,
-            verifiers=ModelAttestationVerifiers(
-                cpu=CpuVerifiers(intel=lambda _: create_model_quote())
-            ),
-        )
-
-    assert raised.value.failure.code == 'measurement.event_log_invalid'
-    assert raised.value.failure.details == {
-        'path': 'eventLog[0].digest',
-        'reason': 'invalid_type',
-        'expected': 'string',
-    }
-
-
-async def test_model_attestation_rejects_boolean_event_types() -> None:
+@pytest.mark.parametrize(
+    'case',
+    json.loads((SHARED_FIXTURES / 'attestation-event-errors.json').read_text()),
+    ids=lambda case: case['name'],
+)
+async def test_event_log_errors_precede_compose_model_binding_and_gpu(case):
+    intel = AsyncMock(return_value=create_model_quote())
+    nvidia = AsyncMock()
+    deployment = AsyncMock()
     with pytest.raises(VerificationError) as raised:
         await verify_model_attestation(
             create_model_attestation(
-                event_log=[
-                    {
-                        'digest': '00' * 48,
-                        'imr': 3,
-                        'event_type': True,
-                    }
-                ]
+                event_log=case['log'],
+                app_compose='changed',
+                reported_quote_data='ff' * 64,
+                nvidia_payload=json.dumps({'nonce': NONCE}),
             ),
             MODEL_CLIENT_BINDING,
             verifiers=ModelAttestationVerifiers(
-                cpu=CpuVerifiers(intel=lambda _: create_model_quote())
+                cpu=CpuVerifiers(intel=intel),
+                gpu=GpuVerifiers(nvidia=nvidia),
+                deployment=deployment,
             ),
         )
-
-    assert raised.value.failure.code == 'measurement.event_log_invalid'
-    assert raised.value.failure.details == {
-        'path': 'eventLog[0].event_type',
-        'reason': 'invalid_type',
-        'expected': 'unsigned 32-bit integer',
-    }
-
-
-async def test_model_attestation_rejects_invalid_serialized_event_log() -> None:
-    with pytest.raises(VerificationError) as raised:
-        await verify_model_attestation(
-            create_model_attestation(event_log='['),
-            MODEL_CLIENT_BINDING,
-            verifiers=ModelAttestationVerifiers(
-                cpu=CpuVerifiers(intel=lambda _: create_model_quote())
-            ),
+    assert raised.value.failure.code == case['code']
+    details = raised.value.failure.details
+    assert details['reason'] == case['reason']
+    assert details.get('path') == case.get('path')
+    if case['reason'] == 'wrong_length':
+        assert details['expectedBytes'] == 48
+        assert details['actualBytes'] == 1
+    if case['reason'] == 'invalid_type':
+        expected = (
+            'unsigned 32-bit integer'
+            if case['path'].endswith(('.imr', '.event_type'))
+            else 'string'
         )
-
-    assert raised.value.failure.code == 'measurement.event_log_invalid'
-    assert raised.value.failure.details == {
-        'path': 'eventLog',
-        'reason': 'invalid_json',
-    }
+        assert details['expected'] == expected
+    intel.assert_awaited_once()
+    nvidia.assert_not_called()
+    deployment.assert_not_called()
 
 
 async def test_nras_rejects_a_malformed_envelope(
@@ -797,6 +843,7 @@ async def test_nras_verifies_a_signed_overall_token(
         ({'exp': None}, 'invalid_claims'),
         ({'exp': []}, 'invalid_claims'),
         ({'eat_nonce': None}, 'invalid_claims'),
+        ({'eat_nonce': '0x' + NONCE}, 'invalid_claims'),
         ({'eat_nonce': '44' * 32}, 'nonce_mismatch'),
     ],
 )
@@ -873,6 +920,26 @@ async def test_nras_rejects_untrusted_signatures(
     assert raised.value.failure.details == {'reason': reason}
 
 
+@pytest.mark.parametrize('field', ['mr_config_id', 'rt_mr3'])
+async def test_custom_intel_verifier_rejects_truncated_register(field):
+    quote = create_model_quote()
+    quote = replace(quote, **{field: getattr(quote, field)[:47]})
+    with pytest.raises(VerificationError) as raised:
+        await verify_model_attestation(
+            create_model_attestation(),
+            MODEL_CLIENT_BINDING,
+            verifiers=ModelAttestationVerifiers(
+                cpu=CpuVerifiers(intel=lambda _: quote)
+            ),
+        )
+    assert raised.value.failure.code == 'quote.invalid_result'
+    assert raised.value.failure.details == {
+        'path': f'quote.{field}',
+        'expected': '48 bytes',
+        'actual': '47 bytes',
+    }
+
+
 async def test_model_attestation_rejects_invalid_custom_quote_results() -> None:
     quote = replace(create_model_quote(), tcb_status=[])
 
@@ -888,23 +955,45 @@ async def test_model_attestation_rejects_invalid_custom_quote_results() -> None:
     assert raised.value.failure.code == 'quote.invalid_result'
 
 
-async def test_measurement_and_deployment_policy_are_bound_to_quote() -> None:
-    deployment_calls: list[str] = []
+async def test_model_attestation_rejects_deployment_policy():
+    with pytest.raises(VerificationError, match='verify_deployment') as rejected:
+        await verify_model_attestation(
+            create_model_attestation(),
+            MODEL_CLIENT_BINDING,
+            policy=ModelVerificationPolicy(
+                deployment=lambda *_: pytest.fail('unexpected callback')
+            ),
+            verifiers=ModelAttestationVerifiers(
+                cpu=CpuVerifiers(intel=lambda _: pytest.fail('unexpected quote'))
+            ),
+        )
+    assert rejected.value.failure.code == 'input.invalid'
+    assert rejected.value.failure.details == {
+        'field': 'policy.deployment',
+        'reason': 'unsupported_policy',
+    }
 
-    async def verify_deployment(deployment) -> None:
-        deployment_calls.append(deployment.app_compose)
 
-    result = await verify_model_attestation(
-        create_model_attestation(),
-        MODEL_CLIENT_BINDING,
-        verifiers=ModelAttestationVerifiers(
-            cpu=CpuVerifiers(intel=lambda _: create_model_quote()),
-            deployment=verify_deployment,
-        ),
+async def test_model_rejects_unsupported_mrconfigid_version() -> None:
+    quote = create_model_quote(
+        mr_config_id=b'\x02' + create_model_quote().mr_config_id[1:]
     )
-    assert deployment_calls == [APP_COMPOSE]
-    assert result.deployment_provenance == 'verified'
+    with pytest.raises(VerificationError) as raised:
+        await verify_model_attestation(
+            create_model_attestation(),
+            MODEL_CLIENT_BINDING,
+            verifiers=ModelAttestationVerifiers(
+                cpu=CpuVerifiers(intel=lambda _: quote)
+            ),
+        )
+    assert raised.value.failure.code == 'measurement.mrconfigid_invalid'
+    assert raised.value.failure.details == {
+        'reason': 'unsupported_version',
+        'version': 2,
+    }
 
+
+async def test_measurements_are_bound_to_quote() -> None:
     with pytest.raises(VerificationError) as raised:
         await verify_model_attestation(
             create_model_attestation(app_compose='{"changed":true}'),

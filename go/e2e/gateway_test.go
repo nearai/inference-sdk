@@ -5,10 +5,12 @@ package e2e
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -18,7 +20,10 @@ import (
 	openai "github.com/openai/openai-go/v3"
 )
 
-type liveModel struct{ ID, Provider, Endpoint string }
+type liveModel struct {
+	ID, Provider, Endpoint string
+	AMD, Ephemeral         bool
+}
 
 func sameSigner(left, right nearai.SigningIdentity) bool {
 	return left.SigningAlgo == right.SigningAlgo &&
@@ -55,36 +60,46 @@ func selectedModels(t *testing.T, endpoint string) []liveModel {
 	}
 	return selected
 }
-func models(t *testing.T, encryption bool) []liveModel {
-	t.Helper()
-	all := selectedModels(t, "chat")
 
-	if encryption {
-		var selected []liveModel
-		for _, m := range all {
-			if m.Provider == "near" {
-				selected = append(selected, m)
-			}
-		}
-		if len(selected) == 0 {
-			t.Fatal("expected a NEAR model for encryption coverage")
-		}
-		return selected
+func (mode chatMode) selectModels(t *testing.T, all []liveModel) []liveModel {
+	t.Helper()
+	if !mode.E2EE && !mode.OHTTP {
+		return all
 	}
-	return all
+	var selected []liveModel
+	for _, m := range all {
+		if m.Provider == "near" && (mode.ModelKeyMode == "" || m.Ephemeral) {
+			selected = append(selected, m)
+		}
+	}
+	if len(selected) == 0 && mode.ModelKeyMode == "" {
+		t.Fatalf("expected a NEAR model for %s", mode.ID)
+	}
+	return selected
 }
 
 func TestSelectedModels(t *testing.T) {
 	t.Setenv("NEARAI_E2E_MODELS", `[
-		{"id":"near/chat","provider":"near","endpoint":"chat"},
+		{"id":"near/amd","provider":"near","endpoint":"chat","amd":true},
+		{"id":"near/process","provider":"near","endpoint":"chat","ephemeral":true},
+		{"id":"external/chat","provider":"external","endpoint":"chat"},
 		{"id":"typesafe/decision","provider":"external","endpoint":"systemone"},
 		{"id":"anthropic/text","provider":"external","endpoint":"messages"}
 	]`)
-	for endpoint, id := range map[string]string{"chat": "near/chat", "systemone": "typesafe/decision", "messages": "anthropic/text"} {
+	for endpoint, id := range map[string]string{"systemone": "typesafe/decision", "messages": "anthropic/text"} {
 		selected := selectedModels(t, endpoint)
 		if len(selected) != 1 || selected[0].ID != id {
 			t.Fatalf("%s selected wrong models: %v", endpoint, selected)
 		}
+	}
+	chat := selectedModels(t, "chat")
+	encrypted := chatMode{E2EE: true}.selectModels(t, chat)
+	ephemeral := chatMode{E2EE: true, ModelKeyMode: "ephemeral"}.selectModels(t, chat)
+	if len(chat) != 3 || len(encrypted) != 2 || !encrypted[0].AMD {
+		t.Fatalf("unexpected Chat selection: all=%v encrypted=%v", chat, encrypted)
+	}
+	if len(ephemeral) != 1 || ephemeral[0].ID != "near/process" {
+		t.Fatalf("unexpected ephemeral selection: %v", ephemeral)
 	}
 }
 
@@ -131,7 +146,8 @@ func chatCompletionID(t *testing.T, ctx context.Context, client *nearai.Inferenc
 	return id
 }
 
-func retry(ctx context.Context, check func() error) error {
+// Poll only for a pending provider signature. The SDK retries HTTP failures.
+func retryReceipt(ctx context.Context, check func() error) error {
 	for _, delay := range []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 0} {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -141,7 +157,7 @@ func retry(ctx context.Context, check func() error) error {
 			return nil
 		}
 		var sdk *nearai.Error
-		if !errors.As(err, &sdk) || !strings.HasPrefix(sdk.Code, "api.") || (!sdk.Retryable && sdk.Code != "api.completion_signature_unavailable") || delay == 0 {
+		if !errors.As(err, &sdk) || sdk.Code != "api.completion_signature_unavailable" || delay == 0 {
 			return err
 		}
 		timer := time.NewTimer(delay)
@@ -154,42 +170,51 @@ func retry(ctx context.Context, check func() error) error {
 	}
 	return nil
 }
+
 func TestReceiptRetry(t *testing.T) {
 	unavailable := &nearai.Error{Code: "api.completion_signature_unavailable"}
 	missing := &nearai.Error{Code: "api.http_status", Details: map[string]any{"resource": "completion_signature", "status": 404}, Retryable: true}
 	invalid := &nearai.Error{Code: "signature.payload_mismatch"}
 	for _, tc := range []struct {
 		name            string
-		failure         error
+		failure         *nearai.Error
 		failures, calls int
-		want            error
-		delay           time.Duration
+		wantCode        string
 	}{
-		{"recovers", unavailable, 2, 3, nil, 1500 * time.Millisecond},
-		{"unavailable", unavailable, 5, 5, unavailable, 7500 * time.Millisecond},
-		{"signature_404", missing, 5, 5, missing, 7500 * time.Millisecond},
-		{"invalid_signature", invalid, 1, 1, invalid, 0},
+		{"recovers", unavailable, 2, 3, ""},
+		{"unavailable", unavailable, 5, 5, unavailable.Code},
+		{"signature_404", missing, 1, 1, missing.Code},
+		{"invalid_signature", invalid, 1, 1, invalid.Code},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				start := time.Now()
 				calls := 0
-				err := retry(t.Context(), func() error {
+				err := retryReceipt(t.Context(), func() error {
 					calls++
 					if calls <= tc.failures {
 						return tc.failure
 					}
 					return nil
 				})
-				if err != tc.want || calls != tc.calls || time.Since(start) != tc.delay {
-					t.Fatalf("got %v after %d lookups and %v", err, calls, time.Since(start))
+				if calls != tc.calls {
+					t.Fatalf("got %d lookups, want %d", calls, tc.calls)
+				}
+				if tc.wantCode == "" {
+					if err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				var sdk *nearai.Error
+				if !errors.As(err, &sdk) || sdk.Code != tc.wantCode || sdk.Details["status"] != tc.failure.Details["status"] {
+					t.Fatalf("expected %s, got %v", tc.wantCode, err)
 				}
 			})
 		})
 	}
 }
 
-func assertEvidence(t *testing.T, m liveModel, reports []nearai.VerifiedAttestation) {
+func assertEvidence(t *testing.T, m liveModel, mode chatMode, reports []nearai.VerifiedAttestation) {
 	t.Helper()
 	if m.Provider != "near" {
 		if len(reports) != 0 {
@@ -204,6 +229,41 @@ func assertEvidence(t *testing.T, m liveModel, reports []nearai.VerifiedAttestat
 		if a.GPUEvidence != "verified" {
 			t.Fatal("expected verified GPU evidence")
 		}
+		if m.AMD {
+			measurement, err := hex.DecodeString(a.Deployment.RuntimeMeasurements.SNPLaunchMeasurement)
+			if err != nil || len(measurement) != 48 {
+				t.Fatal("expected a verified 48-byte AMD SEV-SNP launch measurement")
+			}
+		}
+		if mode.ModelKeyMode == "ephemeral" {
+			if a.Report.KeyMode != "ephemeral" || a.Report.ModelName != m.ID ||
+				a.Signer.SigningAlgo != mode.Algo || a.SigningPublicKey == "" {
+				t.Fatal("expected a verified ephemeral key for the requested model and algorithm")
+			}
+		}
+	}
+}
+
+func assertModelReceipt(t *testing.T, mode chatMode, reports []nearai.VerifiedAttestation, receipt nearai.VerifiedCompletionResult) {
+	t.Helper()
+	signer := receipt.Signature.Signer
+	// Ephemeral replicas can sign independently. Shared keys use the first eligible report.
+	if mode.ModelKeyMode == "" {
+		first := slices.IndexFunc(reports, func(a nearai.VerifiedAttestation) bool {
+			return a.Signer.SigningAlgo == mode.Algo && a.SigningPublicKey != ""
+		})
+		if first < 0 || !sameSigner(signer, reports[first].Signer) {
+			t.Fatal("receipt did not use the selected model key")
+		}
+	}
+	var expected []nearai.VerifiedAttestation
+	for _, report := range reports {
+		if sameSigner(report.Signer, signer) {
+			expected = append(expected, report)
+		}
+	}
+	if len(expected) == 0 || !reflect.DeepEqual(receipt.Attestations, expected) {
+		t.Fatal("receipt did not retain the verified signer group")
 	}
 }
 
@@ -214,9 +274,10 @@ type receiptMode struct {
 }
 type chatMode struct {
 	receiptMode
-	E2EE        bool
-	Version     nearai.E2EEVersion
-	VerifyFirst bool `json:"verify_first"`
+	E2EE         bool
+	Version      nearai.E2EEVersion
+	ModelKeyMode string `json:"model_key_mode"`
+	VerifyFirst  bool   `json:"verify_first"`
 }
 type liveCases struct {
 	GoldenMeasurements struct {
@@ -245,15 +306,19 @@ func readCases(t *testing.T) liveCases {
 	return cases
 }
 func TestChat(t *testing.T) {
+	models := selectedModels(t, "chat")
 	for _, c := range readCases(t).Chat {
-		t.Run(c.ID, func(t *testing.T) { integrated(t, c) })
+		selected := c.selectModels(t, models)
+		if len(selected) > 0 {
+			t.Run(c.ID, func(t *testing.T) { integrated(t, c, selected) })
+		}
 	}
 }
 
-func integrated(t *testing.T, mode chatMode) {
+func integrated(t *testing.T, mode chatMode, models []liveModel) {
 	e2ee, algo, ohttp, version := mode.E2EE, mode.Algo, mode.OHTTP, mode.Version
 	base, key := required(t, "NEARAI_BASE_URL"), required(t, "NEARAI_API_KEY")
-	for index, m := range models(t, e2ee || ohttp) {
+	for index, m := range models {
 		t.Run(m.ID, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 			defer cancel()
@@ -263,7 +328,11 @@ func integrated(t *testing.T, mode chatMode) {
 				SigningAlgo:   algo,
 				E2EE:          e2ee,
 				E2EEVersion:   version,
+				ModelKeyMode:  mode.ModelKeyMode,
 				OHTTP:         ohttp,
+				ModelVerification: nearai.ModelVerificationOptions{
+					Policy: nearai.ModelVerificationPolicy{RequireGPUEvidence: m.Provider == "near"},
+				},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -271,7 +340,7 @@ func integrated(t *testing.T, mode chatMode) {
 			defer client.Close()
 			var verified nearai.AttestationVerificationResult
 			if mode.VerifyFirst {
-				verified, err = client.Verify(ctx, m.ID)
+				verified, err = client.VerifyDeployment(ctx, m.ID)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -282,12 +351,12 @@ func integrated(t *testing.T, mode chatMode) {
 				}
 				id := chatCompletionID(t, ctx, client, m.ID, stream)
 				var receipt nearai.VerifiedCompletionResult
-				if err = retry(ctx, func() error { var e error; receipt, e = client.VerifyResponse(ctx, id); return e }); err != nil {
+				if err = retryReceipt(ctx, func() error { var e error; receipt, e = client.VerifyResponse(ctx, id); return e }); err != nil {
 					t.Fatal(err)
 				}
 				if !stream {
 					if !mode.VerifyFirst {
-						verified, err = client.Verify(ctx, m.ID)
+						verified, err = client.VerifyDeployment(ctx, m.ID)
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -295,8 +364,8 @@ func integrated(t *testing.T, mode chatMode) {
 					if verified.Gateway == nil || verified.Gateway.SPKIFingerprint == "" {
 						t.Fatal("missing attested Gateway TLS binding")
 					}
-					assertEvidence(t, m, verified.Models)
-					again, err := client.Verify(ctx, m.ID)
+					assertEvidence(t, m, mode, verified.Models)
+					again, err := client.VerifyDeployment(ctx, m.ID)
 					if err != nil || !again.VerifiedAt.Equal(verified.VerifiedAt) || !reflect.DeepEqual(again.Models, verified.Models) || !reflect.DeepEqual(again.Gateway, verified.Gateway) {
 						t.Fatalf("cached attestation changed: %v", err)
 					}
@@ -315,25 +384,7 @@ func integrated(t *testing.T, mode chatMode) {
 					t.Fatal("expected Gateway receipt")
 				}
 				if receipt.SignatureKind == "provider_tee" {
-					var selected *nearai.VerifiedAttestation
-					for i := range verified.Models {
-						if verified.Models[i].Signer.SigningAlgo == algo && verified.Models[i].SigningPublicKey != "" {
-							selected = &verified.Models[i]
-							break
-						}
-					}
-					if selected == nil || !sameSigner(receipt.Signature.Signer, selected.Signer) {
-						t.Fatal("receipt did not use the selected model key")
-					}
-					var expected []nearai.VerifiedAttestation
-					for _, report := range verified.Models {
-						if sameSigner(report.Signer, selected.Signer) {
-							expected = append(expected, report)
-						}
-					}
-					if !reflect.DeepEqual(receipt.Attestations, expected) {
-						t.Fatal("receipt did not retain the verified signer group")
-					}
+					assertModelReceipt(t, mode, verified.Models, receipt)
 				} else if len(receipt.Attestations) != 0 || !reflect.DeepEqual(receipt.Attestation, verified.Gateway) {
 					t.Fatal("Gateway receipt did not match verified Gateway evidence")
 				}

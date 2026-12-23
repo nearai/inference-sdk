@@ -1,0 +1,288 @@
+package nearai
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/option"
+)
+
+func embeddingParams() openai.EmbeddingNewParams {
+	return openai.EmbeddingNewParams{
+		Model:          "canonical/model",
+		Input:          openai.EmbeddingNewParamsInputUnion{OfString: openai.String("hello")},
+		EncodingFormat: openai.EmbeddingNewParamsEncodingFormatFloat,
+	}
+}
+
+func embeddingClient(t *testing.T, cloud *fakeCloud, respond http.HandlerFunc, configure func(*InferenceOptions)) *InferenceClient {
+	t.Helper()
+	client, _ := fakeClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/embeddings" {
+			cloud.ServeHTTP(w, r)
+			return
+		}
+		cloud.chats.Add(1)
+		if cloud.attestations.Load() == 0 || r.Header.Get("Authorization") != "Bearer test" || r.Header.Get(NoAliasingHeader) != "true" {
+			t.Error("missing preflight or incorrect embeddings headers")
+		}
+		if cloud.tee && r.Header.Get("X-Model-Pub-Key") != cloud.a.SigningPublicKey {
+			t.Error("missing verified model key")
+		}
+		respond(w, r)
+	}), configure)
+	return client
+}
+
+func writeSignedEmbedding(cloud *fakeCloud, w http.ResponseWriter, request, response []byte) {
+	cloud.mu.Lock()
+	cloud.signatures["emb-1"] = cloud.completionSignature(request, response, cloud.tee)
+	cloud.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	writeEncodedResponse(cloud.t, w, response, "gzip")
+}
+
+func TestEmbeddingProviderAndStandaloneRetry(t *testing.T) {
+	for _, mode := range []string{"client", "standalone", "external"} {
+		t.Run(mode, func(t *testing.T) {
+			cloud := newFakeCloud(t)
+			cloud.tee = mode != "standalone"
+			client := embeddingClient(t, cloud, func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				fields, parseErr := decodeObject(body)
+				if err != nil || parseErr != nil || fields["input"] != "hello" || fields["encoding_format"] != "float" || r.Header.Get("X-Test") != "pass" {
+					t.Error("unexpected provider request")
+				}
+				if cloud.chats.Load() == 1 {
+					w.Header().Set("Retry-After-Ms", "1")
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				writeSignedEmbedding(cloud, w, body, []byte(" \n"+`{"id":"emb-1","object":"list","data":[{"object":"embedding","index":0,"embedding":[1,-2]}]}`+" \n"))
+			}, func(o *InferenceOptions) {
+				if mode == "external" {
+					o.MaxRetries = 1
+				}
+			})
+			opts := []option.RequestOption{option.WithHeader("X-Test", "pass"), option.WithMaxRetries(1)}
+			var result *openai.CreateEmbeddingResponse
+			var err error
+			o := standaloneTestOptions(client)
+			switch mode {
+			case "client":
+				result, err = client.Embeddings.New(t.Context(), embeddingParams(), opts...)
+			case "standalone":
+				result, err = NewEmbedding(t.Context(), embeddingParams(), o, opts...)
+			case "external":
+				api := openai.NewClient(
+					option.WithAPIKey("provider-key"),
+					option.WithBaseURL(client.BaseURL()),
+					option.WithHTTPClient(client.HTTPClient()),
+					option.WithMaxRetries(0),
+				)
+				result, err = api.Embeddings.New(t.Context(), embeddingParams(), option.WithHeader("X-Test", "pass"))
+			}
+			if err != nil || len(result.Data) != 1 || !slices.Equal(result.Data[0].Embedding, []float64{1, -2}) {
+				t.Fatalf("invalid embedding result %v, %v", result, err)
+			}
+			var id string
+			if err := json.Unmarshal([]byte(result.JSON.ExtraFields["id"].Raw()), &id); err != nil || id != "emb-1" {
+				t.Fatalf("missing provider ID %q, %v", id, err)
+			}
+			if mode != "standalone" {
+				receipt, err := client.VerifyResponse(t.Context(), id)
+				if err != nil || receipt.SignatureKind != "provider_tee" {
+					t.Fatalf("unexpected model receipt %q, %v", receipt.SignatureKind, err)
+				}
+			} else {
+				checkStandaloneReceipt(t, o, id)
+			}
+			if cloud.chats.Load() != 2 || cloud.signatureCalls.Load() != 1 {
+				t.Fatal("expected one retry and one signature lookup")
+			}
+		})
+	}
+}
+
+func TestTruncatedOHTTPEmbeddingDoesNotRetainReceipt(t *testing.T) {
+	cloud := newFakeCloud(t)
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/embeddings" {
+			cloud.ServeHTTP(w, r)
+			return
+		}
+		cloud.chats.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"emb-1","data":[{"embedding":[1,-2]}]}`)
+	})
+	client, _ := fakeClient(t, testOHTTPHandler(t, cloud, inner, true), func(o *InferenceOptions) {
+		o.OHTTP = true
+	})
+	_, err := client.Embeddings.New(t.Context(), embeddingParams())
+	requireCode(t, err, "ohttp.decryption_failed")
+	_, err = client.VerifyResponse(t.Context(), "emb-1")
+	requireCode(t, err, "api.completion_not_found")
+	if cloud.signatureCalls.Load() != 0 || cloud.chats.Load() != 1 {
+		t.Fatal("truncated embedding triggered verification or replay")
+	}
+}
+
+func TestEmbeddingWithoutIDReturnsVectorsOnly(t *testing.T) {
+	cloud := newFakeCloud(t)
+	client := embeddingClient(t, cloud, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Generation-Id", "unrelated")
+		io.WriteString(w, `{"data":[{"embedding":"AACAPwAAAMA="}]}`)
+	}, nil)
+	o := standaloneTestOptions(client)
+	params := embeddingParams()
+	params.EncodingFormat = openai.EmbeddingNewParamsEncodingFormatBase64
+	result, err := NewEmbedding(t.Context(), params, o)
+	if err != nil || len(result.Data) != 1 || !slices.Equal(result.Data[0].Embedding, []float64{1, -2}) {
+		t.Fatalf("expected OpenAI's decoded vector, got %v, %v", result, err)
+	}
+	if !strings.Contains(result.RawJSON(), "AACAPwAAAMA=") {
+		t.Error("base64 data missing from provider JSON")
+	}
+	_, err = VerifyResponse(t.Context(), o.Receipt)
+	requireCode(t, err, "api.completion_not_found")
+	if cloud.signatureCalls.Load() != 0 {
+		t.Fatal("looked up a signature without a response ID")
+	}
+}
+
+func TestEmbeddingInvalidModesFailBeforePreflight(t *testing.T) {
+	for _, mode := range []string{"stream", "encrypted-stream", "v3", "ephemeral"} {
+		t.Run(mode, func(t *testing.T) {
+			cloud := newFakeCloud(t)
+			client, _ := fakeClient(t, cloud, func(o *InferenceOptions) {
+				o.E2EE, o.E2EEVersion = mode != "stream", E2EEVersion4
+				if mode == "v3" {
+					o.E2EEVersion = E2EEVersion3
+				}
+				if mode == "ephemeral" {
+					o.ModelKeyMode = "ephemeral"
+				}
+			})
+			_, err := client.Embeddings.New(t.Context(), embeddingParams(), option.WithJSONSet("stream", strings.HasSuffix(mode, "stream")))
+			requireCode(t, err, "api.invalid_input")
+			if cloud.attestations.Load() != 0 {
+				t.Fatal("invalid request triggered preflight")
+			}
+		})
+	}
+}
+
+func TestEmbeddingRequiresNonemptyJSONList(t *testing.T) {
+	for _, tc := range []struct{ media, body string }{
+		{"application/json", ""},
+		{"application/json", `{"data":[]}`},
+		{"application/json", `{"data":[{}],"id":""}`},
+		{"application/json", `{"data":[{}],"id":null}`},
+		{"application/json", `{"data":[{}],"id":1}`},
+		{"application/json", `{"data":[NaN]}`},
+		{"text/plain", `{"data":[{}]}`},
+		{"text/event-stream", "data: [DONE]\n\n"},
+	} {
+		t.Run(tc.media+"/"+tc.body, func(t *testing.T) {
+			cloud := newFakeCloud(t)
+			client := embeddingClient(t, cloud, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.media)
+				io.WriteString(w, tc.body)
+			}, nil)
+			_, err := client.Embeddings.New(t.Context(), embeddingParams())
+			requireCode(t, err, "api.invalid_response")
+			if cloud.chats.Load() != 1 || cloud.signatureCalls.Load() != 0 {
+				t.Fatal("invalid embeddings response was retried or verified")
+			}
+		})
+	}
+}
+
+func TestEmbeddingV4VerifiesEncryptedWireBytes(t *testing.T) {
+	cloud := newFakeCloud(t)
+	cloud.tee = true
+	modelKey := keyFromHexSecret(t, Ed25519, hex.EncodeToString(cloud.priv.Seed()), cloud.a.SigningPublicKey)
+	client := embeddingClient(t, cloud, func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		envelope, parseErr := decodeObject(body)
+		ciphertext, _ := envelope["encrypted_request"].(string)
+		if err != nil || parseErr != nil || len(envelope) != 2 || envelope["model"] != "canonical/model" || ciphertext == "" ||
+			r.Header.Get("X-Encryption-Version") != "4" || r.Header.Get("X-Key-Mode") != "" {
+			t.Error("expected an encrypted v4 embedding request")
+			return
+		}
+		replyKey := r.Header.Get("X-Client-Pub-Key")
+		aad, err := buildV4RequestAAD(Ed25519, replyKey, r.URL.Path, "canonical/model", false)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		frame, secret, err := decryptBytesWithAADAndSharedSecret(ciphertext, modelKey, aad)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, nonce, request, err := decodeV4RequestFrame(frame)
+		var inner struct{ Input [][]int64 }
+		if err != nil || json.Unmarshal(request, &inner) != nil || len(inner.Input) != 1 || !slices.Equal(inner.Input[0], []int64{11, 12}) {
+			t.Error("token array was not preserved")
+			return
+		}
+		response := map[string]any{"id": "emb-1", "data": []any{map[string]any{"embedding": "AACAPwAAAMA="}}}
+		encrypted, err := encryptV4Blob(response, Ed25519, replyKey, secret, nonce, [16]byte{}, r.URL.Path, false, e2eeV4FrameKindResponse, 0, true)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		wire, _ := json.Marshal(map[string]string{"encrypted_response": encrypted})
+		writeSignedEmbedding(cloud, w, body, wire)
+	}, func(o *InferenceOptions) { o.E2EE, o.E2EEVersion = true, E2EEVersion4 })
+	params := EmbeddingsNewParams{
+		Model: "canonical/model",
+		Input: openai.EmbeddingNewParamsInputUnion{OfArrayOfTokenArrays: [][]int64{{11, 12}}},
+	}
+	result, err := client.Embeddings.New(t.Context(), params)
+	if err != nil || len(result.Data) != 1 || !slices.Equal(result.Data[0].Embedding, []float64{1, -2}) {
+		t.Fatalf("unexpected decrypted vector %v, %v", result, err)
+	}
+	verified, err := client.VerifyResponse(t.Context(), "emb-1")
+	if err != nil || verified.SignatureKind != "provider_tee" {
+		t.Fatalf("encrypted wire receipt: %q, %v", verified.SignatureKind, err)
+	}
+}
+
+func TestEmbeddingHTTPClientPreservesRequestBytes(t *testing.T) {
+	cloud := newFakeCloud(t)
+	cloud.tee = true
+	body := "\xef\xbb\xbf" + `{ "model": "canonical/model", "input": "hello" }`
+	client := embeddingClient(t, cloud, func(w http.ResponseWriter, r *http.Request) {
+		got, err := io.ReadAll(r.Body)
+		if err != nil || string(got) != body || r.Header.Get("X-Key-Mode") != "" || r.Header.Get("X-Encryption-Version") != "" {
+			t.Error("input bytes changed or stale encryption headers were forwarded")
+		}
+		writeSignedEmbedding(cloud, w, got, []byte(`{"id":"emb-1","data":[{"embedding":[1]}]}`))
+	}, nil)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, client.BaseURL()+"embeddings", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Key-Mode", "ephemeral")
+	req.Header.Set("X-Encryption-Version", "4")
+	req.Header.Set("X-Model-Pub-Key", "unverified")
+	res, err := client.HTTPClient().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if _, err := client.VerifyResponse(t.Context(), "emb-1"); err != nil {
+		t.Fatal(err)
+	}
+}

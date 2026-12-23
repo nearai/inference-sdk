@@ -1,0 +1,21 @@
+[
+  "catalog.json",
+  "file:///catalog.json",
+  "ftp://example.org/catalog.json",
+  "https:///catalog.json",
+  "https://:443/catalog.json",
+  "https://bad host/catalog.json",
+  "https://example.org:invalid/catalog.json",
+  "https://example.org:65536/catalog.json",
+  "https://example.org/%zz",
+  "https://example.org/catalog.json?tag=%zz",
+  "https://example.org/path with space/catalog.json",
+  "https://example.org/path\u00a0withspace/catalog.json",
+  "https://example.org/path\u0085withcontrol/catalog.json",
+  "https://example.org/path\ufeffwithbom/catalog.json",
+  "https://example.org/path\\catalog.json",
+  "https://example.org/catalog.json#",
+  "https://example.org/catalog.json#local",
+  "https://user:pass@example.org/catalog.json",
+  "https://@example.org/catalog.json"
+]

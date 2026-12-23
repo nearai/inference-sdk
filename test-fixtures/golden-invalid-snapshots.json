@@ -1,0 +1,19 @@
+[
+  {"field":"published_at","replace":"2025-01-01T00:00:00"},
+  {"field":"published_at","replace":"2025-02-29T00:00:00Z"},
+  {"field":"published_at","replace":"2025-01-01T00:00:00.1234567890Z"},
+  {"field":"published_at","replace":"2025-01-01T00:00:00+24:00"},
+  {"field":"published_at","replace":"2025-01-01T00:00:00+00:60"},
+  {"field":"valid_from","replace":"invalid"},
+  {"field":"revoked_at","replace":"invalid"},
+  {"field":"revoked_at","replace":null},
+  {"field":"environment","replace":"test"},
+  {"field":"oidc_issuer","replace":"https://example.org"},
+  {"field":"inference","replace":""},
+  {"field":"accepted_mr_kms","replace":[null]},
+  {"field":"cloud_api","replace":""},
+  {"field":"kind","replace":""},
+  {"field":"repo","replace":""},
+  {"field":"commit","replace":""},
+  {"field":"path","replace":""}
+]

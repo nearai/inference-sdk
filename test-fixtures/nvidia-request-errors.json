@@ -1,0 +1,10 @@
+[
+  {"method":"GET","status":408,"code":"gpu.jwks_request_failed","retryable":true,"gets":3,"posts":1},
+  {"method":"POST","status":408,"code":"gpu.nras_request_failed","retryable":true,"gets":1,"posts":3},
+  {"method":"GET","status":404,"code":"gpu.jwks_request_failed","retryable":false,"gets":1,"posts":1},
+  {"method":"POST","status":404,"code":"gpu.nras_request_failed","retryable":false,"gets":1,"posts":1},
+  {"method":"GET","status":503,"noRetry":true,"code":"gpu.jwks_request_failed","retryable":false,"gets":1,"posts":1},
+  {"method":"POST","status":503,"noRetry":true,"code":"gpu.nras_request_failed","retryable":false,"gets":1,"posts":1},
+  {"method":"GET","status":null,"code":"gpu.jwks_request_failed","retryable":true,"gets":3,"posts":1},
+  {"method":"POST","status":null,"code":"gpu.nras_request_failed","retryable":true,"gets":1,"posts":3}
+]

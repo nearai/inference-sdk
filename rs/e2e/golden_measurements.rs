@@ -10,7 +10,7 @@ pub(super) async fn verify(model: &str) -> Result<(), Box<dyn Error>> {
         golden_measurements: Some(Arc::new(DefaultGoldenMeasurementsVerifier::default())),
         ..Default::default()
     })?;
-    let result = client.verify(model).await?;
+    let result = client.verify_deployment(model).await?;
     let golden = result.golden_measurements.expect("Golden Measurements");
     assert_eq!(golden.schema_version, 1);
     assert_eq!(hex::decode(golden.digest)?.len(), 32);

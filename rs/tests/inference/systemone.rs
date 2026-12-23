@@ -127,7 +127,7 @@ async fn systemone_compressed_responses() {
                         "../../../test-fixtures/systemone-responses.json"
                     ))
                     .unwrap();
-                    format!("{}{}", fixture["valid"][0], " ".repeat(4096))
+                    format!("\u{feff}{}{}", fixture["valid"][0], " ".repeat(4096))
                 }),
                 ..Default::default()
             })

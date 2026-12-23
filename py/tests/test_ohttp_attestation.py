@@ -25,6 +25,12 @@ PROOF = OhttpAttestation(
 )
 
 
+def test_rejects_an_unsupported_proof_algorithm() -> None:
+    with pytest.raises(VerificationError) as raised:
+        verify_ohttp_key_config(replace(PROOF, signing_algo='ecdsa'), SIGNER)
+    assert raised.value.failure.code == 'ohttp.signer_mismatch'
+
+
 def test_returns_signed_raw_configuration_with_equivalent_hex_formats() -> None:
     proof = replace(
         PROOF,

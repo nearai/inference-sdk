@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from nearai_inference_sdk import (
@@ -7,6 +9,8 @@ from nearai_inference_sdk import (
     create_default_intel_cpu_verifier,
     create_default_nvidia_gpu_verifier,
 )
+
+from .support.paths import SHARED_FIXTURES
 
 
 @pytest.mark.parametrize('suffix', ['?route=one', '#section', '?', '#'])
@@ -45,3 +49,28 @@ async def assert_invalid_url(verifier, evidence, field, expected):
         'expected': expected,
     }
     assert not raised.value.retryable
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        *json.loads((SHARED_FIXTURES / 'invalid-verifier-urls.json').read_text()),
+        '/proxy',
+    ],
+)
+async def test_invalid_vendor_url_precedes_evidence_parsing(url):
+    for field, verify, evidence in [
+        ('pccs_url', create_default_intel_cpu_verifier(pccs_url=url), ''),
+        (
+            'kds_url',
+            create_default_amd_cpu_verifier(kds_url=url),
+            SnpReportEvidence(report=b''),
+        ),
+        ('nras_url', create_default_nvidia_gpu_verifier(nras_url=url), ''),
+        ('jwks_url', create_default_nvidia_gpu_verifier(jwks_url=url), ''),
+    ]:
+        with pytest.raises(VerificationError) as error:
+            await verify(evidence)
+        assert error.value.failure.code == 'input.invalid'
+        assert error.value.failure.details == {'field': field, 'reason': 'invalid_url'}
+        assert not error.value.retryable

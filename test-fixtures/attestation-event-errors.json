@@ -1,0 +1,104 @@
+[
+  {
+    "name": "malformed JSON",
+    "log": "[",
+    "code": "measurement.event_log_invalid",
+    "reason": "invalid_json",
+    "path": "eventLog"
+  },
+  {
+    "name": "missing digest",
+    "log": "[{}]",
+    "code": "measurement.event_log_invalid",
+    "reason": "invalid_type",
+    "path": "eventLog[0].digest"
+  },
+  {
+    "name": "missing imr",
+    "log": "[{\"digest\":\"\"}]",
+    "code": "measurement.event_log_invalid",
+    "reason": "invalid_type",
+    "path": "eventLog[0].imr"
+  },
+  {
+    "name": "boolean event type",
+    "log": "[{\"imr\":3,\"digest\":\"\",\"event_type\":true}]",
+    "code": "measurement.event_log_invalid",
+    "reason": "invalid_type",
+    "path": "eventLog[0].event_type"
+  },
+  {
+    "name": "null event name",
+    "log": "[{\"imr\":3,\"digest\":\"\",\"event\":null}]",
+    "code": "measurement.event_log_invalid",
+    "reason": "invalid_type",
+    "path": "eventLog[0].event"
+  },
+  {
+    "name": "malformed payload",
+    "log": "[{\"imr\":3,\"digest\":\"\",\"event_type\":134217729,\"event_payload\":\"zz\"}]",
+    "code": "measurement.event_log_invalid",
+    "reason": "invalid_hex",
+    "path": "eventLog[0].event_payload"
+  },
+  {
+    "name": "malformed digest",
+    "log": "[{\"imr\":3,\"event_type\":134217729,\"digest\":\"zz\",\"event\":\"\"}]",
+    "code": "measurement.event_log_invalid",
+    "reason": "invalid_hex",
+    "path": "eventLog[0].digest"
+  },
+  {
+    "name": "missing runtime event type",
+    "log": "[{\"imr\":3,\"digest\":\"\"}]",
+    "code": "measurement.event_log_invalid",
+    "reason": "invalid_event_type",
+    "path": "eventLog[0].event_type"
+  },
+  {
+    "name": "non-runtime event type",
+    "log": "[{\"imr\":3,\"event_type\":0,\"digest\":\"\",\"event\":\"\"}]",
+    "code": "measurement.event_log_invalid",
+    "reason": "invalid_event_type",
+    "path": "eventLog[0].event_type"
+  },
+  {
+    "name": "runtime event name with colon",
+    "log": "[{\"imr\":3,\"event_type\":134217729,\"digest\":\"\",\"event\":\"boot:app-id\"}]",
+    "code": "measurement.event_log_invalid",
+    "reason": "invalid_event_name",
+    "path": "eventLog[0].event"
+  },
+  {
+    "name": "short runtime digest",
+    "log": "[{\"imr\":3,\"digest\":\"00\",\"event_type\":134217729}]",
+    "code": "measurement.event_log_invalid",
+    "reason": "wrong_length",
+    "path": "eventLog[0].digest"
+  },
+  {
+    "name": "conflicting runtime digest",
+    "log": "[{\"imr\":3,\"event_type\":134217729,\"digest\":\"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"}]",
+    "code": "measurement.event_log_invalid",
+    "reason": "digest_mismatch",
+    "path": "eventLog[0].digest"
+  },
+  {
+    "name": "no RTMR3 event",
+    "log": "[{\"imr\":1,\"digest\":\"\"}]",
+    "code": "measurement.rtmr3_mismatch",
+    "reason": "no_events"
+  },
+  {
+    "name": "missing system-ready",
+    "log": "[{\"imr\":3,\"event_type\":134217729,\"digest\":\"\",\"event\":\"app-id\",\"event_payload\":\"aa\"}]",
+    "code": "measurement.rtmr3_mismatch",
+    "reason": "missing_system_ready"
+  },
+  {
+    "name": "wrong replay",
+    "log": "[{\"imr\":3,\"event_type\":134217729,\"digest\":\"\",\"event\":\"app-id\",\"event_payload\":\"aa\"},{\"imr\":3,\"event_type\":134217729,\"digest\":\"\",\"event\":\"system-ready\"}]",
+    "code": "measurement.rtmr3_mismatch",
+    "reason": "replay_mismatch"
+  }
+]

@@ -77,7 +77,7 @@ func TestMessages(t *testing.T) {
 						t.Fatal("expected a nonempty complete Messages answer")
 					}
 					receiptCtx, receiptCancel := context.WithTimeout(ctx, 15*time.Second)
-					err = retry(receiptCtx, func() error {
+					err = retryReceipt(receiptCtx, func() error {
 						receipt, err := client.VerifyResponse(receiptCtx, id)
 						if err == nil && (receipt.ID != id || receipt.SignatureKind != "gateway" || receipt.Signature.Signer.SigningAlgo != mode.Algo) {
 							t.Fatal("expected matching Gateway receipt")

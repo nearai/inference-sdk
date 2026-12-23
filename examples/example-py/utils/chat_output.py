@@ -62,8 +62,17 @@ async def _events(chunks: AsyncIterator[bytes]):
         yield event, '\n'.join(data)
 
 
-async def read_stream(response: httpx.Response) -> list[dict]:
-    values = []
+def read_chat_json(body: bytes) -> tuple[str, str]:
+    result = json.loads(body)
+    completion_id = result.get('id')
+    if not isinstance(completion_id, str) or not completion_id:
+        raise RuntimeError('Missing completion ID')
+    choices = result.get('choices', [])
+    text = (choices[0]['message'].get('content') or '') if choices else ''
+    return completion_id, text
+
+
+async def read_stream(response: httpx.Response) -> str:
     completion_id = None
     chunks = response.aiter_bytes()
     async for event, payload in _events(chunks):
@@ -85,8 +94,9 @@ async def read_stream(response: httpx.Response) -> list[dict]:
                 if completion_id is not None and candidate != completion_id:
                     raise RuntimeError('Stream returned conflicting completion IDs')
                 completion_id = candidate
-            values.append(value)
             for choice in value.get('choices', [])[:1]:
                 print(choice.get('delta', {}).get('content') or '', end='', flush=True)
     print()
-    return values
+    if not completion_id:
+        raise RuntimeError('Missing completion ID')
+    return completion_id

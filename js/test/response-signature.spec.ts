@@ -1,294 +1,202 @@
 import { Buffer } from 'node:buffer';
-import { createHash } from 'node:crypto';
 import { ethers } from 'ethers';
 import vectors from '../../test-fixtures/response-signatures.json';
-import type { CompletionSignature } from '../src';
 import {
-  verifyGatewayAttestation,
+  type CompletionSignature,
   verifyGatewayResponse,
-  verifyModelAttestation,
   verifyModelResponse,
-} from '../src';
-import {
-  createGatewayTlsQuote,
-  createModelAttestation,
-  createModelQuote,
-  nonce,
-  tlsFingerprint,
-} from './fixtures';
+} from '../src/browser';
+import { createModelAttestation, sha256 } from './fixtures';
 
 const requestBody = Buffer.from(vectors.request);
 const responseBody = Buffer.from(vectors.response);
-type ModelSignedTextParams = {
-  model: string;
-  request: Uint8Array;
-  response: Uint8Array;
+const signatures = vectors.signatures as CompletionSignature[];
+
+type Exchange = {
+  signature: CompletionSignature;
+  requestBody: Uint8Array;
+  responseBody: Uint8Array;
 };
 
-function hashBytes(value: Uint8Array): string {
-  return createHash('sha256').update(value).digest('hex');
-}
-
-function modelSignedText({
-  model,
-  request,
-  response,
-}: ModelSignedTextParams): string {
-  return `${model}:${hashBytes(request)}:${hashBytes(response)}`;
-}
-
-function gatewayQuoteForSigner(signingAddress: string) {
-  const signingAddressHex = signingAddress.startsWith('0x')
-    ? signingAddress.slice(2)
-    : signingAddress;
-  const signerTlsBinding = createHash('sha256')
-    .update(
-      Buffer.concat([
-        Buffer.from(signingAddressHex, 'hex'),
-        Buffer.from(tlsFingerprint, 'hex'),
-      ]),
-    )
-    .digest();
-  return createGatewayTlsQuote({
-    reportData: Buffer.concat([signerTlsBinding, Buffer.from(nonce, 'hex')]),
-  });
-}
-
-function modelQuoteForSigner(signingAddress: string) {
-  const signingAddressHex = signingAddress.startsWith('0x')
-    ? signingAddress.slice(2)
-    : signingAddress;
-  const signerBinding = Buffer.alloc(32);
-  Buffer.from(signingAddressHex, 'hex').copy(signerBinding);
-  return createModelQuote({
-    reportData: Buffer.concat([signerBinding, Buffer.from(nonce, 'hex')]),
-  });
-}
-
-async function verifiedModelAttestation(
-  signingAddress: string,
-  signingAlgo: CompletionSignature['signer']['signingAlgo'] = 'ecdsa',
-) {
-  const quote = modelQuoteForSigner(signingAddress);
-  return verifyModelAttestation({
-    attestation: createModelAttestation({
-      signer: { signingAlgo, signingAddress },
-    }),
-    clientBinding: { nonce },
-    verifiers: { cpu: { intel: async () => quote } },
-  });
-}
-
-async function verifiedGatewayAttestation(
-  signingAddress: string,
-  signingAlgo: CompletionSignature['signer']['signingAlgo'] = 'ed25519',
-): Promise<Awaited<ReturnType<typeof verifyGatewayAttestation>>> {
-  const quote = gatewayQuoteForSigner(signingAddress);
-  return verifyGatewayAttestation({
-    attestation: {
-      ...createModelAttestation({
-        signer: { signingAlgo, signingAddress },
-      }),
-      spkiFingerprint: tlsFingerprint,
-      reportedQuoteData: Buffer.from(quote.reportData).toString('hex'),
-    },
-    clientBinding: { nonce, spkiFingerprint: tlsFingerprint },
-    verifiers: { cpu: { intel: async () => quote } },
-  });
-}
-
-describe('response signature verification', () => {
-  test('rejects a model signature that names a different model', async () => {
-    const wallet = new ethers.Wallet(
-      '0x0123456789012345678901234567890123456789012345678901234567890123',
-    );
-    const aliasedRequestBody = Buffer.from('{"model":"alias"}');
-    const signedText = modelSignedText({
-      model: 'canonical-model',
-      request: aliasedRequestBody,
-      response: responseBody,
-    });
-    const signature: CompletionSignature = {
-      kind: 'provider_tee',
-      signedText,
-      signature: await wallet.signMessage(signedText),
-      signer: { signingAlgo: 'ecdsa', signingAddress: wallet.address },
+// These checks start from an attested identity. Quote verification has its own suite.
+function verifier(vector: CompletionSignature) {
+  return (changes: Partial<Exchange> = {}, signer = vector.signer) => {
+    const exchange = {
+      signature: vector,
+      requestBody,
+      responseBody,
+      ...changes,
     };
-    const attestation = await verifiedModelAttestation(wallet.address);
-
-    expect(() =>
+    const report = createModelAttestation({ signer });
+    const evidence = {
+      signer,
+      tcbStatus: 'UpToDate' as const,
+      advisoryIds: [],
+      deployment: { appCompose: report.appCompose, runtimeMeasurements: {} },
+    };
+    if (vector.kind === 'provider_tee') {
       verifyModelResponse({
-        requestBody: aliasedRequestBody,
-        responseBody,
-        signature,
-        attestation,
-      }),
-    ).toThrow(
-      expect.objectContaining({
-        failure: {
-          code: 'signature.payload_mismatch',
-          details: { source: 'signed_payload', reason: 'text_mismatch' },
+        ...exchange,
+        attestation: { ...evidence, report, gpuEvidence: 'not_provided' },
+      });
+    } else {
+      verifyGatewayResponse({
+        ...exchange,
+        attestation: {
+          ...evidence,
+          report: { ...report, reportedQuoteData: '00'.repeat(64) },
+          tlsBinding: { kind: 'none' },
         },
+      });
+    }
+  };
+}
+
+function failure(code: string, details?: object) {
+  return expect.objectContaining({
+    failure: details ? { code, details } : expect.objectContaining({ code }),
+  });
+}
+
+test('rejects a model signature that names a different model', async () => {
+  const wallet = new ethers.Wallet('11'.repeat(32));
+  const request = Buffer.from('{"model":"alias"}');
+  const signedText = `canonical-model:${sha256(request).toString('hex')}:${sha256(responseBody).toString('hex')}`;
+  const verify = verifier({
+    kind: 'provider_tee',
+    signedText,
+    signature: await wallet.signMessage(signedText),
+    signer: { signingAlgo: 'ecdsa', signingAddress: wallet.address },
+  });
+  expect(() => verify({ requestBody: request })).toThrow(
+    failure('signature.payload_mismatch', {
+      source: 'signed_payload',
+      reason: 'text_mismatch',
+    }),
+  );
+});
+
+test.each(vectors.invalidModelRequests)(
+  'rejects model request $request with $reason',
+  ({ request, reason }) => {
+    const model = signatures.find((s) => s.kind === 'provider_tee');
+    if (!model) throw new Error('Missing model signature fixture');
+    const verify = verifier(model);
+    expect(() => verify({ requestBody: Buffer.from(request) })).toThrow(
+      failure('signature.payload_mismatch', {
+        source: 'request_model',
+        reason,
       }),
     );
+  },
+);
+
+describe.each(signatures)('$kind/$signer.signingAlgo', (vector) => {
+  const {
+    kind,
+    signer: { signingAlgo, signingAddress },
+  } = vector;
+  const verify = verifier(vector);
+
+  test('accepts the original bytes and equivalent hex', () => {
+    verify();
+    verify({
+      signature: {
+        ...vector,
+        signer: {
+          signingAlgo,
+          signingAddress: `0X${signingAddress.replace(/^0x/i, '').toUpperCase()}`,
+        },
+        signature: `0X${vector.signature.toUpperCase()}`,
+      },
+    });
   });
 
-  test.each(vectors.invalidModelRequests)(
-    'rejects model request $request with $reason',
-    async ({ request, reason }) => {
-      const wallet = new ethers.Wallet(
-        '0x0123456789012345678901234567890123456789012345678901234567890123',
+  test.each(vectors.signerCases)('$name', (scenario) => {
+    const signer = scenario[signingAlgo] as CompletionSignature['signer'];
+    if (scenario.target === 'receipt') {
+      expect(() => verify({ signature: { ...vector, signer } })).toThrow(
+        failure(scenario.code),
       );
-      const attestation = await verifiedModelAttestation(wallet.address);
-      const signature: CompletionSignature = {
-        kind: 'provider_tee',
-        signedText: 'unused',
-        signature: '00',
-        signer: { signingAlgo: 'ecdsa', signingAddress: wallet.address },
-      };
+    } else {
+      expect(scenario.target).toBe('attestation');
+      expect(() => verify({}, signer)).toThrow(failure(scenario.code));
+    }
+  });
 
-      expect(() =>
-        verifyModelResponse({
-          requestBody: Buffer.from(request),
-          responseBody,
-          signature,
-          attestation,
-        }),
-      ).toThrow(
-        expect.objectContaining({
-          failure: {
-            code: 'signature.payload_mismatch',
-            details: { source: 'request_model', reason },
-          },
-        }),
-      );
-    },
-  );
+  test('checks the signature kind before reading the request', () => {
+    const actual = kind === 'gateway' ? 'provider_tee' : 'gateway';
+    expect(() =>
+      verify({
+        requestBody: Buffer.alloc(0),
+        signature: { ...vector, kind: actual },
+      }),
+    ).toThrow(failure('signature.kind_mismatch', { expected: kind, actual }));
+  });
 
-  describe.each(vectors.signatures as CompletionSignature[])(
-    '$kind/$signer.signingAlgo',
-    (vector) => {
-      const {
-        kind,
-        signer: { signingAlgo },
-      } = vector;
-      const originalRecoveryByte = Buffer.from(vector.signature, 'hex')[64];
-      const recoveryCases =
-        signingAlgo === 'ecdsa'
-          ? vectors.ecdsaRecoveryBytes.map(({ value, equivalentTo }) => ({
-              change: `recovery byte ${value}`,
-              recoveryByte: value,
-              code:
-                equivalentTo === originalRecoveryByte
-                  ? undefined
-                  : 'signature.invalid',
-            }))
-          : [];
-      test.each([
-        { change: 'none', code: undefined },
-        { change: 'equivalent hex', code: undefined },
-        { change: 'request bytes', code: 'signature.payload_mismatch' },
-        { change: 'response bytes', code: 'signature.payload_mismatch' },
-        { change: 'signature bytes', code: 'signature.invalid' },
-        { change: 'malformed hex', code: 'signature.format_invalid' },
-        { change: 'short signature', code: 'signature.format_invalid' },
-        { change: 'signed text', code: 'signature.payload_mismatch' },
-        ...vectors.signerCases.map((variant) => ({
-          change: variant.name,
-          target: variant.target,
-          replacement: variant[signingAlgo] as CompletionSignature['signer'],
-          code: variant.code,
-        })),
-        { change: 'kind', code: 'signature.kind_mismatch' },
-        ...recoveryCases,
-      ])(
-        'binds exact bytes, signer and kind: change=$change',
-        async (scenario) => {
-          const { change, code } = scenario;
-          const signature =
-            change === 'equivalent hex'
-              ? {
-                  ...vector,
-                  signer: {
-                    signingAlgo,
-                    signingAddress: `0X${vector.signer.signingAddress.replace(/^0x/i, '').toUpperCase()}`,
-                  },
-                  signature: `0X${vector.signature.toUpperCase()}`,
-                }
-              : vector;
-          const attested =
-            'target' in scenario && scenario.target === 'attestation'
-              ? scenario.replacement
-              : vector.signer;
-          const modelAttestation = await verifiedModelAttestation(
-            attested.signingAddress,
-            attested.signingAlgo,
-          );
-          const gatewayAttestation = await verifiedGatewayAttestation(
-            attested.signingAddress,
-            attested.signingAlgo,
-          );
-          let request = requestBody;
-          let response = responseBody;
-          if (change === 'request bytes')
-            request = Buffer.concat([request, Buffer.from(' ')]);
-          if (change === 'response bytes')
-            response = Buffer.concat([response, Buffer.from(' ')]);
-          const alteredSignature = { ...signature };
-          if ('target' in scenario && scenario.target === 'receipt')
-            alteredSignature.signer = scenario.replacement;
-          if ('recoveryByte' in scenario) {
-            const bytes = Buffer.from(signature.signature, 'hex');
-            bytes[64] = scenario.recoveryByte;
-            alteredSignature.signature = bytes.toString('hex');
-          }
-          if (change === 'signed text') alteredSignature.signedText += 'x';
-          if (change === 'malformed hex') alteredSignature.signature = 'gg';
-          if (change === 'short signature') alteredSignature.signature = '00';
-          if (change === 'signature bytes') {
-            const bytes = Buffer.from(
-              signature.signature.replace(/^0x/i, ''),
-              'hex',
-            );
-            bytes[0] ^= 1;
-            alteredSignature.signature = bytes.toString('hex');
-          }
-          if (change === 'kind')
-            alteredSignature.kind =
-              kind === 'gateway' ? 'provider_tee' : 'gateway';
-          const verify = () => {
-            const params = {
-              requestBody: request,
-              responseBody: response,
-              signature: alteredSignature,
-            };
-            if (kind === 'provider_tee')
-              verifyModelResponse({ ...params, attestation: modelAttestation });
-            else
-              verifyGatewayResponse({
-                ...params,
-                attestation: gatewayAttestation,
-              });
-          };
-          if (code === undefined) expect(verify).not.toThrow();
-          else
-            expect(verify).toThrow(
-              expect.objectContaining({
-                failure: expect.objectContaining({
-                  code,
-                  ...(change === 'kind'
-                    ? {
-                        details: {
-                          expected: kind,
-                          actual: alteredSignature.kind,
-                        },
-                      }
-                    : {}),
-                }),
-              }),
-            );
-        },
-      );
+  const altered = Buffer.from(vector.signature, 'hex');
+  altered[0] ^= 1;
+  test.each([
+    {
+      name: 'request bytes',
+      changes: { requestBody: Buffer.concat([requestBody, Buffer.from(' ')]) },
+      code: 'signature.payload_mismatch',
     },
-  );
+    {
+      name: 'response bytes',
+      changes: {
+        responseBody: Buffer.concat([responseBody, Buffer.from(' ')]),
+      },
+      code: 'signature.payload_mismatch',
+    },
+    {
+      name: 'signed text',
+      changes: {
+        signature: { ...vector, signedText: `${vector.signedText}x` },
+      },
+      code: 'signature.payload_mismatch',
+    },
+    {
+      name: 'signature bytes',
+      changes: { signature: { ...vector, signature: altered.toString('hex') } },
+      code: 'signature.invalid',
+    },
+    {
+      name: 'malformed hex',
+      changes: { signature: { ...vector, signature: 'gg' } },
+      code: 'signature.format_invalid',
+    },
+    {
+      name: 'short signature',
+      changes: { signature: { ...vector, signature: '00' } },
+      code: 'signature.format_invalid',
+    },
+  ])('rejects changed $name', ({ changes, code }) => {
+    expect(() => verify(changes)).toThrow(failure(code));
+  });
+
+  if (kind === 'provider_tee') {
+    test.each(vectors.modelRequestBytes)('$name', ({ hex, source, reason }) => {
+      expect(() => verify({ requestBody: Buffer.from(hex, 'hex') })).toThrow(
+        failure('signature.payload_mismatch', { source, reason }),
+      );
+    });
+  }
+
+  if (signingAlgo === 'ecdsa') {
+    test.each(vectors.ecdsaRecoveryBytes)(
+      'recovery byte $value',
+      ({ value, equivalentTo }) => {
+        const bytes = Buffer.from(vector.signature, 'hex');
+        const original = bytes[64];
+        bytes[64] = value;
+        const signature = { ...vector, signature: bytes.toString('hex') };
+        if (equivalentTo === original) verify({ signature });
+        else
+          expect(() => verify({ signature })).toThrow(
+            failure('signature.invalid'),
+          );
+      },
+    );
+  }
 });

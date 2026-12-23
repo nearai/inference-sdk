@@ -44,12 +44,12 @@ func run(ctx context.Context, chat bool) error {
 	}
 	defer client.Close()
 
-	result, err := client.Verify(ctx, model)
+	result, err := client.VerifyDeployment(ctx, model)
 	if err != nil {
 		return err
 	}
-	if len(result.Models) == 0 {
-		fmt.Println("Gateway only")
+	if result.GoldenMeasurements == nil {
+		return fmt.Errorf("missing Golden Measurements result")
 	}
 	fmt.Printf("%+v\n", result.GoldenMeasurements)
 	if !chat {
@@ -64,11 +64,14 @@ func run(ctx context.Context, chat bool) error {
 	if err != nil {
 		return err
 	}
-	if _, err := client.VerifyResponse(ctx, completion.ID); err != nil {
+	verified, err := client.VerifyResponse(ctx, completion.ID)
+	if err != nil {
 		return err
 	}
+	fmt.Printf("Verified %s response.\n", verified.SignatureKind)
 	if len(completion.Choices) > 0 {
-		fmt.Println(completion.Choices[0].Message.Content)
+		fmt.Print(completion.Choices[0].Message.Content)
 	}
+	fmt.Println()
 	return nil
 }

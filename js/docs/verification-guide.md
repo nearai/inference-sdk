@@ -1,33 +1,18 @@
 # TypeScript verification guide
 
-Use `InferenceClient` for Chat Completions with deployment verification and optional E2EE.
-Use `AttestationClient` and the standalone verification functions to manage
-the verification steps yourself.
-
-The Gateway client verifies Gateway evidence and every returned model report
-before inference. Models without NEAR model attestation use Gateway-only
-verification. E2EE and model deployment policies require model attestation.
+The SDK verifies the Gateway before inference. Call `verifyResponse` after
+reading the reply to check who signed the request and response bytes.
+The Node.js examples use `apiKey` for your server-side NEAR AI Cloud key.
+For browsers, see [Connect through an application proxy](#connect-through-an-application-proxy).
 
 ## Send an E2EE chat completion
 
-`InferenceClient` uses OpenAI Chat Completions types. Set `e2ee: true` to
-encrypt the Chat payload to an attested model. Before sending a request, the
-client verifies Gateway and model evidence or reuses cached results. A
-verification failure prevents the request from being sent.
-
-This Node.js example connects directly to the Gateway with a server-side API
-key. The Node client verifies the Gateway's TLS identity and pins subsequent
-requests to that identity. For browser applications, see
-[Connect through an application proxy](#connect-through-an-application-proxy).
-
 ```ts
-import { InferenceClient } from '@nearai/inference-sdk/node';
+import { InferenceClient } from '@nearai/inference-sdk';
 
 const model = 'z-ai/glm-5.3-flash';
-const client = new InferenceClient({
-  apiKey: process.env.NEARAI_API_KEY!,
-  e2ee: true,
-});
+const apiKey = process.env.NEARAI_API_KEY!;
+const client = new InferenceClient({ apiKey, e2ee: true });
 
 const completion = await client.chat.completions.create({
   model,
@@ -38,142 +23,158 @@ await client.verifyResponse(completion.id);
 console.log(completion.choices[0].message.content);
 ```
 
-To select ECDSA instead of the default Ed25519 protocol:
+Node pins the Gateway's attested TLS key before checking model capabilities.
+For models supporting NEAR attestation, the SDK requires at least one report
+and verifies every report by default. Other models use Gateway-only
+verification. E2EE, Golden Measurements and model policies require model
+evidence.
 
-```ts
-const client = new InferenceClient({
-  apiKey: process.env.NEARAI_API_KEY!,
-  signingAlgo: 'ecdsa',
-  e2ee: true,
-});
-```
-
-`signingAlgo` selects the algorithm for attestation, E2EE, and response signatures.
+`signingAlgo` defaults to `'ed25519'`. Set it to `'ecdsa'` to use ECDSA for
+attestation, E2EE and signatures.
 
 ### Use OHTTP
 
-Set `ohttp: true` to encapsulate Chat requests and responses in OHTTP. Both
-`InferenceClient` supports this option for ordinary
-and streaming completions:
-
-```ts
-const client = new InferenceClient({
-  apiKey: process.env.NEARAI_API_KEY!,
-  ohttp: true,
-});
-```
-
-OHTTP requires Ed25519 and an endpoint serving `/ohttp`.
-
-OHTTP encrypts encapsulated requests and responses to the Gateway. `Authorization` and configured forwarded headers remain on the outer
-HTTP request. Chat E2EE encrypts data for the model and can be combined with OHTTP.
-
-Chat calls and `verifyResponse(id)` use the same interfaces with OHTTP enabled.
+Set `ohttp: true` with Ed25519 to encrypt Chat, Embeddings, Responses or
+Messages to the Gateway. `Authorization` and configured forwarded headers
+remain visible on the outer request. Chat and Embeddings can also use E2EE
+to encrypt the payload for the model.
 
 ### Cache deployment verification
 
-Call `verify(model)` when the user selects a model or opens a chat to complete
-deployment verification before their first message:
+Call `verifyDeployment` to inspect the evidence before sending a prompt.
 
 ```ts
-const result = await client.verify(model);
-
-// Populate your verification UI from these results.
-console.log('Gateway TCB status:', result.gateway.tcbStatus);
-for (const attestation of result.models) {
-  console.log('Model TCB status:', attestation.tcbStatus);
-  console.log('Measurements:', attestation.deployment.runtimeMeasurements);
+const result = await client.verifyDeployment(model);
+console.log(result.verifiedAt, result.gateway.tcbStatus);
+for (const report of result.models) {
+  console.log(report.tcbStatus, report.deployment.runtimeMeasurements);
 }
+```
 
-// Later, send the user's message using the same client and model.
-const completion = await client.chat.completions.create({
-  model,
-  messages: [{ role: 'user', content: 'Hello' }],
+`models` is empty for Gateway-only verification. Each client caches
+deployments per model for one hour. Set `attestationCacheTimeToLiveMs: 0`
+to disable reuse. [Standalone calls](./api-reference.md#standalone-inference)
+start a new session.
+
+`client.verifyDeployment(model, { forceRefresh: true })` refreshes this
+model's reports and the online Golden catalog if enabled. Other requests can
+reuse the current session until it expires or the refresh succeeds.
+[Cache example](../../examples/example-js/gateway/cache-reuse.ts)
+
+### Check Golden Measurements
+
+Enable [Golden Measurements](../../GOLDEN_MEASUREMENTS.md) to compare the
+Gateway and every verified model report with a signed catalog before each
+inference attempt, including cache hits.
+
+```ts
+const client = new InferenceClient({ apiKey, goldenMeasurements: true });
+const evidence = await client.verifyDeployment(model);
+console.log(evidence.goldenMeasurements?.digest);
+```
+
+To share the online catalog and its Compose files across calls, pass the
+same verifier from `createDefaultGoldenMeasurementsVerifier()`. In browsers,
+supply a [fixed signed catalog](./api-reference.md#golden-measurements) or
+a compatible mirror. The default download requires Node.js.
+[Golden example](../../examples/example-js/gateway/verify-golden-measurements.ts)
+
+### Set deployment policy
+
+The Gateway policy runs before model lookup. The model policy runs after
+each report passes hardware verification. Throw to reject a deployment.
+
+```ts
+import { verifyDeployment } from '@nearai/inference-sdk';
+
+await verifyDeployment(model, {
+  gatewayVerification: {
+    policy: {
+      deployment({ runtimeMeasurements }) {
+        if (runtimeMeasurements.appId !== expectedGatewayAppId) {
+          throw new Error('Unexpected Gateway deployment');
+        }
+      },
+    },
+  },
+  modelVerification: {
+    policy: {
+      deployment({ model, deployment }) {
+        if (model === managedModel && !deployment.composeManager) {
+          throw new Error('Missing Compose Manager log');
+        }
+      },
+    },
+  },
 });
 ```
 
-`verify(model)` returns the verified Gateway, all model reports, and the
-verification time. `models` is empty for Gateway-only verification.
+Pass the same options to `InferenceClient` to apply these checks whenever it
+establishes a session. For individual attestations, check the `deployment`
+returned by `verifyGatewayAttestation` or `verifyModelAttestation`.
 
-Each verified attestation includes the original `report` alongside verified
-fields such as `signer`, `tcbStatus`, and `deployment`.
+## Embeddings
 
-Deployment verification is cached per model for one hour by default. Set
-`attestationCacheTimeToLiveMs` to `0` to verify every request.
-Use `await client.verify(model, { forceRefresh: true })` to refresh this model's attestations
-and the shared [Golden catalog](../../GOLDEN_MEASUREMENTS.md#refresh-cached-data), if enabled.
-Other requests can use the current session until it expires or a successful refresh replaces it.
-
-Use `deploymentPolicy` to restrict accepted model deployments; throw to reject.
-
-Reusable deployment checks can also be passed through
-`gatewayVerification.verifiers.deployment` and
-`modelVerification.verifiers.deployment`. For models, this check runs before
-`deploymentPolicy`, which also receives the requested model name. If both are
-configured, both must pass.
-
-## Messages API
-
-Gateway clients support Messages creation as JSON or SSE. Leave model E2EE
-disabled. OHTTP is available with Ed25519.
-
-Verify the message `id` for JSON responses. For streams, verify
-`message_start.message.id` after `message_stop`. Messages use Gateway receipts.
+To verify a single batch, pass a fresh receipt to `createEmbedding`.
+Call `verifyResponse` only if the response includes an `id`.
 
 ```ts
+import {
+  createEmbedding,
+  createResponseReceipt,
+  verifyResponse,
+} from '@nearai/inference-sdk';
+
+const receipt = createResponseReceipt();
+const result = await createEmbedding(
+  { model: 'Qwen/Qwen3-Embedding-0.6B', input: ['hello', 'world'] },
+  { apiKey, e2ee: true, receipt },
+);
+if (result.id) await verifyResponse(receipt);
+console.log(result.data.map(({ embedding }) => embedding.length));
+```
+
+Without an ID the vectors remain available. Reject the batch if you require
+a signed result. For repeated calls, use [`client.embeddings.create`](./api-reference.md#embeddings).
+[Client example](../../examples/example-js/gateway/embeddings.ts) · [OpenAI example](../../examples/example-js/gateway/embeddings-with-openai-sdk.ts)
+
+## Responses and Messages
+
+Both endpoints require Gateway signatures. Leave E2EE off. OHTTP is
+available with Ed25519. For JSON, verify the returned response or message ID.
+
+```ts
+const client = new InferenceClient({ apiKey });
+const response = await client.responses.create({ model, input: 'Hello', store: false });
+await client.verifyResponse(response.id);
+console.log(response.output_text);
+
 const message = await client.messages.create({
   model: 'anthropic/claude-haiku-4-5',
   max_tokens: 128,
   messages: [{ role: 'user', content: 'Hello' }],
 });
-const receipt = await client.verifyResponse(message.id);
-console.log(receipt.signatureKind, message.content);
+await client.verifyResponse(message.id);
+console.log(message.content);
 ```
 
-Set `stream: true` for typed Anthropic events. `InferenceMessages` exposes the
-official `create` overloads. An external `@anthropic-ai/sdk` client can use
-`fetch: client.fetch` and `maxRetries: 0`. Set its `baseURL` to
-`https://cloud-api.near.ai` (Anthropic appends `/v1/messages`); configure the
-inference client's `baseUrl` as `https://cloud-api.near.ai/v1/`. The transport uses
-the inference client's configured authentication for inference and signatures;
-Gateway attestation requests omit authentication headers; model reports use configured authentication.
-See the [native example](../../examples/example-js/gateway/messages.ts) and
-[official SDK example](../../examples/example-js/gateway/messages-with-anthropic-sdk.ts)
-for JSON and streaming calls with receipt verification.
+For `stream: true`, save `event.response.id` at `response.created` for
+[Responses](../../examples/example-js/gateway/responses.ts) or `event.message.id` at
+`message_start` for [Messages](../../examples/example-js/gateway/messages.ts).
+Finish reading the stream before verifying that ID.
 
-## Responses API
-
-Gateway clients support Responses creation as JSON or SSE. Leave model E2EE
-disabled. OHTTP is available with Ed25519.
-
-Verify the response `id` for JSON responses. For streams, verify
-`event.response.id` after a terminal event or EOF. Responses use Gateway receipts.
-
-```ts
-const response = await client.responses.create({
-  model: 'z-ai/glm-5.3-flash',
-  input: 'Reply with the word ok.',
-  store: false,
-});
-const receipt = await client.verifyResponse(response.id);
-console.log(receipt.signatureKind, response.output_text);
-```
-
-Set `stream: true` and iterate the returned stream for typed Responses events.
-The same API works with an external OpenAI client using `fetch: client.fetch`.
-`InferenceResponses` exposes the official OpenAI `create` overloads.
+Both official SDKs accept `fetch: client.fetch` and `maxRetries: 0`. Use
+`client.getBaseUrl()` with [OpenAI](../../examples/example-js/gateway/responses-with-openai-sdk.ts).
+For [Anthropic](../../examples/example-js/gateway/messages-with-anthropic-sdk.ts),
+omit the trailing `/v1/` because the SDK appends `/v1/messages`.
 
 ## System One decisions
 
-Use `systemOne()` for Jev decision models. It verifies the required
-deployments before sending state, using the client's attestation cache and
-policies. Use a Gateway client with `e2ee: false` and `ohttp: false`;
-System One returns a complete JSON response.
+Use a System One model ID and leave E2EE and OHTTP off. The SDK reads
+`decisionId` from the `X-Generation-Id` response header.
 
 ```ts
-import { InferenceClient } from '@nearai/inference-sdk/node';
-
-const client = new InferenceClient({ apiKey, baseUrl, e2ee: false, ohttp: false });
+const client = new InferenceClient({ apiKey });
 const result = await client.systemOne({
   model: canonicalModelId,
   state: { message: 'I was charged twice.' },
@@ -186,8 +187,8 @@ const verified = await client.verifyResponse(result.decisionId);
 console.log(verified.signatureKind, result.answers);
 ```
 
-`result.decisionId` comes from `X-Generation-Id`. Pass it to `verifyResponse()`
-before using the answers.
+The [decision example](../../examples/example-js/gateway/systemone.ts)
+also shows how to submit an image and verify the result.
 
 ### Use the official TypeSafe SDK
 
@@ -200,12 +201,8 @@ it to `client.verifyResponse()`. [Runnable example](../../examples/example-js/ga
 
 ## Connect through an application proxy
 
-A proxy lets your backend keep the NEAR AI API key while users' devices verify
-evidence and encrypt prompts. Direct server-to-Gateway integrations do not
-need a proxy.
-
-Set `baseUrl` to your backend's API endpoint and `headers` to the credentials
-it accepts:
+Keep the Cloud key on your backend. Set `baseUrl` to your proxy's API
+root and supply the browser's credentials in `headers`.
 
 ```ts
 import { InferenceClient } from '@nearai/inference-sdk';
@@ -219,64 +216,32 @@ const client = new InferenceClient({
 });
 ```
 
-The proxy must forward `/v1/model/{model}`, `/v1/attestation/report`,
-`/v1/chat/completions`, `/v1/responses`, `/v1/messages`, and `/v1/signature/{id}`. For System One
-decisions, also forward `POST /v1/systemone`. Preserve the URL-encoded model and
-completion IDs. The proxy authenticates the user and supplies its upstream NEAR AI credential.
-Preserve the request and response bodies, model-key routing header, and encryption
-headers unchanged so decryption and signature verification work. Forward the
-`X-Generation-Id` response header for System One and expose it through
-`Access-Control-Expose-Headers` when the proxy is cross-origin.
+Forward the inference routes you use plus `GET /v1/model/{model}`,
+`GET /v1/attestation/report` and `GET /v1/signature/{id}`. OHTTP uses
+`POST /ohttp` at the origin root. Preserve encoded IDs, queries, routing
+and encryption headers, signed bodies and SSE framing. For System One,
+forward `X-Generation-Id` and expose it through `Access-Control-Expose-Headers`
+for cross-origin requests.
 
-Browser Fetch does not expose the TLS peer certificate, so the generic client
-does not verify Gateway TLS binding. Depending on the browser build, the default
-Intel verifier may need `crypto`, `buffer`, and `stream` polyfills. A custom
-quote verifier can be supplied through `gatewayVerification.verifiers.cpu.intel`
-and `modelVerification.verifiers.cpu.intel`.
+The Gateway report request omits `Authorization`, `Api-Key` and `X-API-Key`.
+Use credentials from the same workspace for inference and signature lookup.
 
-For a Node client connecting through a proxy, disable Gateway TLS binding
-because the observed certificate belongs
-to the proxy:
-
-```ts
-import { InferenceClient } from '@nearai/inference-sdk/node';
-
-const client = new InferenceClient({
-  baseUrl: 'https://api.example.com/v1',
-  e2ee: true,
-  headers: {
-    Authorization: 'Bearer <server-scoped token>',
-  },
-  gatewayVerification: { includeSpkiFingerprint: false },
-});
-```
+Browser Fetch cannot access the TLS peer certificate, so the browser SDK
+skips Gateway TLS binding. Some builds need `crypto`, `buffer` and `stream`
+polyfills for the default Intel verifier. In Node.js, only set
+`gatewayVerification: { includeSpkiFingerprint: false }` when you trust
+the proxy terminating TLS.
 
 ## Configure attestation service URLs
 
-Browser verification uses NEAR AI's proxies for PCCS and NRAS. Node.js uses
-Intel and NVIDIA directly. The built-in verifiers use these defaults:
+The Gateway and Compose Manager use Intel TDX. Model reports can contain
+Intel TDX or AMD SEV-SNP evidence and optional NVIDIA GPU evidence.
+For SEV-SNP, inspect `snpLaunchMeasurement` in the runtime measurements.
+The OS image hash is unset. Golden Measurements rejects SEV-SNP deployments
+that use Compose Manager.
 
-| Service | Browser | Node.js |
-| --- | --- | --- |
-| PCCS base | `https://cloud.near.ai/api/proxy/pccs` | `https://api.trustedservices.intel.com` |
-| AMD KDS base | `https://kdsintf.amd.com` | `https://kdsintf.amd.com` |
-| NRAS evidence | `https://cloud.near.ai/api/proxy/nras/v3/attest/gpu` | `https://nras.attestation.nvidia.com/v3/attest/gpu` |
-| NVIDIA signing keys | `https://nras.attestation.nvidia.com/.well-known/jwks.json` | `https://nras.attestation.nvidia.com/.well-known/jwks.json` |
-
-The built-in verifiers reuse verified Intel DCAP collateral, AMD KDS collateral
-and NVIDIA signing keys for up to 30 seconds per service URL, including custom
-URLs. They verify each CPU report and submit each GPU payload to NRAS once. If
-the signing keys expire while waiting for the verdict or lack its key ID, the
-SDK refreshes them once without resubmitting the payload. Caller-supplied
-collateral bypasses these downloads and caches.
-
-For Intel PCCS and AMD KDS, include any proxy path prefix in the base URL
-and omit query strings and fragments. The SDK appends the collateral paths
-and derives the VCEK query parameters from the AMD report.
-
-Set `nrasUrl` to the full NRAS POST URL. The SDK still fetches signing keys
-from NVIDIA unless you set `jwksUrl` to a trusted key endpoint.
-NRAS and JWKS URLs can include query strings. The SDK rejects fragments.
+The built-in verifiers contact vendor services directly. If CORS blocks a
+service, configure a trusted proxy for it.
 
 ```ts
 import {
@@ -285,123 +250,65 @@ import {
   createDefaultNvidiaGpuVerifier,
 } from '@nearai/inference-sdk';
 
-const cpu = {
-  intel: createDefaultIntelCpuVerifier({
-    pccsUrl: 'https://attestation.example.com/pccs',
-  }),
-  amd: createDefaultAmdCpuVerifier({
-    kdsUrl: 'https://attestation.example.com/kds',
-  }),
-};
-const gpu = {
-  nvidia: createDefaultNvidiaGpuVerifier({
-    nrasUrl: 'https://attestation.example.com/nras/v3/attest/gpu',
-    jwksUrl: 'https://attestation.example.com/nras/.well-known/jwks.json',
-  }),
-};
-```
-
-Pass `{ cpu, gpu }` through `verifiers` for model verification. The model's Intel
-verifier also checks the Compose Manager quote when the model runs on AMD.
-Gateway verification uses its own `cpu.intel`. In `InferenceClient`, configure
-`modelVerification.verifiers` and `gatewayVerification.verifiers` separately.
-
-To replace verification logic, supply an `IntelCpuVerifier`, `AmdCpuVerifier` or
-`NvidiaGpuVerifier` callback. The deprecated `tdxQuote` and `gpuEvidence`
-callbacks still apply when their corresponding vendor slots are unset.
-The policy and result fields named `gpuEvidence` are unchanged.
-
-### AMD model reports
-
-`dstackAttestation` can contain either Intel TDX or AMD SEV-SNP evidence.
-For AMD, check `snpLaunchMeasurement` in your deployment policy.
-The SDK leaves the OS image hash unset.
-
-The built-in AMD verifier checks Turin v5 reports against the SDK firmware
-baseline. It fetches the revocation list and any missing certificates from AMD KDS.
-Concurrent checks share downloads for the same URL. After SNP verification succeeds,
-the SDK can reuse those certificates and revocation lists for up to 30 seconds.
-It verifies each report separately. On HTTP 429, it waits for the delay in
-`Retry-After`, or 10 seconds if the header is unavailable. It retries once if
-the wait fits within the original 15-second timeout.
-
-The [model attestation example](../../examples/example-js/gateway/verify-model-attestation.ts)
-passes the default verifier as `verifiers.cpu.amd`. To require embedded
-certificates, wrap it and reject an empty chain before calling the verifier.
-
-```ts
-const verifyAmd = createDefaultAmdCpuVerifier();
-const amd: AmdCpuVerifier = (evidence) => {
-  if (evidence.certChain.length === 0)
-    throw new Error('Expected embedded AMD certificates');
-  return verifyAmd(evidence);
-};
-
-await verifyModelAttestation({
-  attestation,
-  clientBinding,
-  verifiers: { cpu: { amd } },
+const intel = createDefaultIntelCpuVerifier({
+  pccsUrl: 'https://attestation.example.com/pccs',
+});
+const amd = createDefaultAmdCpuVerifier({
+  kdsUrl: 'https://attestation.example.com/kds',
+});
+const nvidia = createDefaultNvidiaGpuVerifier({
+  nrasUrl: 'https://attestation.example.com/nras/v3/attest/gpu',
+  jwksUrl: 'https://attestation.example.com/nras/.well-known/jwks.json',
+});
+const client = new InferenceClient({
+  apiKey,
+  gatewayVerification: { verifiers: { cpu: { intel } } },
+  modelVerification: { verifiers: { cpu: { intel, amd }, gpu: { nvidia } } },
 });
 ```
 
-If the callback throws, `verifyModelAttestation` rejects. Reports with embedded
-certificates still go through the default checks, including revocation.
+Use base URLs without queries or fragments for Intel PCCS and AMD KDS.
+If the PCCS lacks the root revocation list, the SDK can fetch it from
+`certificates.trustedservices.intel.com`. For NVIDIA, use the full NRAS
+and JWKS URLs. Changing NRAS leaves the signing key source unchanged.
+Choose a trusted source for those keys.
 
-A custom `AmdCpuVerifier` receives the raw `report` and `certChain` in wire order.
-If you replace the default verifier entirely, your callback must authenticate
-the certificate chain and report signature and enforce guest policy and firmware
-checks. The SDK treats success as `UpToDate` and uses the returned `reportData`
-(64 bytes), `hostData` (32 bytes) and `measurement` (48 bytes) to check request
-and deployment bindings.
+Each verifier caches verified Intel or AMD collateral or NVIDIA signing
+keys for up to 30 seconds. Reuse the same instance to share its cache.
+Each GPU challenge still requires a fresh verdict.
+[Model verification example](../../examples/example-js/gateway/verify-model-attestation.ts)
 
 ## E2EE scope and response handling
 
-Chat E2EE uses v4 to encrypt the full request and response payloads. The model name and stream flag remain visible for routing.
-Set `e2eeVersion: 3` to use v3 field encryption.
-[Wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
+E2EE v4 encrypts the request and response payloads for Chat and Embeddings.
+The model ID and Chat stream flag remain visible for routing. Embeddings
+use the default model key.
 
-| Chat feature | V3 behavior |
-| --- | --- |
-| String `messages[].content` | Each string is encrypted independently. |
-| Rich message content | An array-valued `messages[].content` is serialized and encrypted as one value. |
-| Assistant context | String `reasoning_content`, `reasoning`, and `audio.data` message fields are encrypted. |
-| Function and tool fields | Recognized function definitions, function calls, and related message fields are encrypted. Other tool forms are preserved without E2EE transformation. |
-| `web_context_search` | The request is forwarded normally; supported search-tool output is decrypted. |
-| Other Chat request-body fields | Forwarded without encryption. |
-| Streaming Chat | Each complete SSE event is decrypted before it reaches the caller. |
+For v4 Chat, `modelKeyMode: 'ephemeral'` selects a verified replica at random
+and requires a model signature. Replicas that fail attestation can be excluded
+if an eligible replica remains. Golden Measurements checks every retained report.
+If the service rejects the key, the next attempt uses another verified key
+or refreshes the reports. An ordinary rate limit keeps the same key.
 
-### Stream an E2EE completion
-
-Set `stream: true` and iterate the decrypted chunks. After consuming the stream,
-verify its completion ID as shown in [Verify a response](#verify-a-response).
-
-### Send plaintext after deployment verification
-
-`e2ee: false` disables Chat E2EE while retaining deployment and response
-verification. This is also the setting for Gateway-only models.
-
-```ts
-const client = new InferenceClient({
-  apiKey: process.env.NEARAI_API_KEY!,
-  e2ee: false,
-});
-```
+For [v3 field encryption](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md),
+set `e2eeVersion: 3` and omit `modelKeyMode`. V3 encrypts message content,
+reasoning, audio data and recognized function fields. Other fields can remain
+in plaintext.
 
 ## Verify a response
 
-Call `verifyResponse()` before using a JSON answer:
+Call `client.verifyResponse(id)` on the client that sent the request.
+For `signatureKind === 'provider_tee'`, `attestations` lists all verified
+reports sharing the selected model signer. For `'gateway'`, `attestation`
+holds the verified Gateway report.
 
-```ts
-const completion = await client.chat.completions.create({
-  model,
-  messages: [{ role: 'user', content: 'Hello' }],
-});
-const verified = await client.verifyResponse(completion.id);
-render(completion.choices[0]?.message.content);
-console.log(verified.signatureKind);
-```
+The client keeps signed bytes until verification reaches a final result or
+the receipt expires. By default, receipts expire one hour after the body
+finishes. Set `responseCacheTimeToLiveMs: 0` to disable retention or call
+`client.clearResponseCache()` to discard receipts.
 
-For streaming Chat, verify the completion ID when iteration finishes.
+For streaming Chat, verify the completion ID when iteration finishes. Buffer
+the text until then if your UI must display only verified output.
 
 ```ts
 const stream = await client.chat.completions.create({
@@ -410,26 +317,20 @@ const stream = await client.chat.completions.create({
   stream: true,
 });
 let completionId: string | undefined;
+let text = '';
 for await (const chunk of stream) {
-  completionId = chunk.id;
-  renderIncrementally(chunk);
+  if (chunk.id) completionId = chunk.id;
+  text += chunk.choices[0]?.delta.content ?? '';
 }
-if (completionId !== undefined) {
-  const verified = await client.verifyResponse(completionId);
-  console.log(verified.signatureKind);
-}
+if (!completionId) throw new Error('Missing completion ID');
+await client.verifyResponse(completionId);
+console.log(text);
 ```
-
-If signature retrieval fails transiently, retry `verifyResponse(id)` for the
-existing completion.
-
-`verified.attestations` contains all verified reports sharing the model signer.
-For a Gateway receipt, use `verified.attestation`.
 
 ### Use the official OpenAI SDK
 
-Pass the client's Fetch adapter to the OpenAI SDK and disable its automatic
-inference retries:
+Pass the client's Fetch adapter to the OpenAI SDK. Set `maxRetries: 0` on
+the OpenAI client so only `InferenceClient` retries requests.
 
 ```ts
 import OpenAI from 'openai';
@@ -444,8 +345,8 @@ const completion = await openai.chat.completions.create({
   model,
   messages: [{ role: 'user', content: 'Hello' }],
 });
-const verified = await client.verifyResponse(completion.id);
-render(completion.choices[0]?.message.content);
+await client.verifyResponse(completion.id);
+console.log(completion.choices[0]?.message.content);
 ```
 
 Streaming uses the same ID-based verification as the built-in client.
@@ -455,370 +356,102 @@ the response body before verification.
 
 ## Verify Gateway requests manually
 
-The manual flow below uses a TEE model and has distinct stages:
-
-1. Verify Gateway and model deployment evidence before sending a request.
-2. Send the request and retain the exact body bytes sent and received.
-3. Fetch the completion signature later and verify it against the retained
-   evidence and bytes.
-
-`fetchModelMetadata(model)` returns the provider and attestation support listed in the model catalog.
+The [manual Chat example](../../examples/example-js/gateway/chat-completions-manual.ts)
+shows how to control the transport for JSON and streaming requests.
 
 ### Verify Gateway and model evidence
 
+Fetch the Gateway report without credentials. In Node.js, verify its binding
+to the observed TLS key before using the pinned connection.
+
 ```ts
 import {
-  AttestationClient,
   createPinnedTlsFetch,
+  fetchGatewayAttestation,
+  fetchModelAttestations,
+  retrieveModel,
   supportsNearModelAttestation,
   verifyGatewayAttestation,
   verifyModelAttestation,
-} from '@nearai/inference-sdk/node';
+} from '@nearai/inference-sdk';
 
-const model = 'z-ai/glm-5.3-flash';
-const apiKey = process.env.NEARAI_API_KEY!;
-const bootstrapClient = new AttestationClient({ apiKey });
+const signingAlgo = 'ed25519';
 
-const fetchedGateway = await bootstrapClient.fetchGatewayAttestation({
-  signingAlgo: 'ed25519',
-});
-const gateway = await verifyGatewayAttestation({
-  attestation: fetchedGateway.attestation,
-  clientBinding: fetchedGateway.clientBinding,
-});
+const fetchedGateway = await fetchGatewayAttestation({ signingAlgo });
+const gateway = await verifyGatewayAttestation(fetchedGateway);
 if (gateway.tlsBinding.kind !== 'attested') {
   throw new Error('Expected TLS-bound Gateway evidence');
 }
-const pinnedTlsFetch = createPinnedTlsFetch(
-  gateway.tlsBinding.spkiFingerprint,
-);
-const client = new AttestationClient({ apiKey, fetch: pinnedTlsFetch });
+const pinnedTlsFetch = createPinnedTlsFetch(gateway.tlsBinding.spkiFingerprint);
+const connection = { apiKey, fetch: pinnedTlsFetch };
 
-const metadata = await client.fetchModelMetadata(model);
-let modelAttestations: Awaited<ReturnType<typeof verifyModelAttestation>>[] =
-  [];
-// This example permits Gateway-only verification. If your application requires
-// model attestation, throw when this check is false, before sending the request.
-if (supportsNearModelAttestation(metadata)) {
-  const fetchedModelAttestations = await client.fetchModelAttestations({
-    model,
-    signingAlgo: 'ed25519',
-  });
-  if (fetchedModelAttestations.attestations.length === 0) {
-    throw new Error('Gateway returned no model attestation');
-  }
-
-  modelAttestations = await Promise.all(
-    fetchedModelAttestations.attestations.map((attestation) =>
-      verifyModelAttestation({
-        attestation,
-        clientBinding: fetchedModelAttestations.clientBinding,
-      }),
-    ),
-  );
+const { metadata } = await retrieveModel({ model, ...connection });
+if (!supportsNearModelAttestation(metadata)) {
+  throw new Error('E2EE requires NEAR model attestation');
 }
+const { attestations, clientBinding } = await fetchModelAttestations({
+  model,
+  signingAlgo,
+  ...connection,
+});
+if (attestations.length === 0) {
+  throw new Error('Gateway returned no model attestation');
+}
+const modelAttestations = await Promise.all(
+  attestations.map((attestation) =>
+    verifyModelAttestation({ attestation, clientBinding }),
+  ),
+);
 ```
-
-Use `pinnedTlsFetch` instead of `fetch` for raw direct-Gateway requests that
-your application sends itself. It performs normal certificate and hostname
-verification, then requires each TLS peer to present the attested SPKI.
 
 ### Encrypt a raw Chat request
 
-`prepareE2eeChatRequest` encrypts a Chat request using a verified model public key
-and its signing algorithm. It returns the request and a paired response decryptor.
-
-```ts
-import { prepareE2eeChatRequest } from '@nearai/inference-sdk/node';
-
-const selectedModelAttestation = modelAttestations.find(
-  (attestation) =>
-    attestation.signer.signingAlgo === 'ed25519' &&
-    attestation.signingPublicKey !== undefined,
-);
-if (
-  selectedModelAttestation === undefined ||
-  selectedModelAttestation.signingPublicKey === undefined
-) {
-  throw new Error('No verified model key is available');
-}
-const request = new Request('https://cloud-api.near.ai/v1/chat/completions', {
-  method: 'POST',
-  headers: {
-    Authorization: `Bearer ${process.env.NEARAI_API_KEY!}`,
-    'Content-Type': 'application/json',
-    'Accept-Encoding': 'identity',
-  },
-  body: JSON.stringify({
-    model,
-    messages: [{ role: 'user', content: 'Hello' }],
-  }),
-});
-const prepared = await prepareE2eeChatRequest({
-  request,
-  modelKey: {
-    signingAlgo: selectedModelAttestation.signer.signingAlgo,
-    publicKey: selectedModelAttestation.signingPublicKey,
-  },
-});
-const requestBytes = await prepared.request.clone().arrayBuffer();
-const requestBody = new Uint8Array(requestBytes);
-const encryptedResponse = await pinnedTlsFetch(prepared.request);
-const verificationResponse = encryptedResponse.clone();
-const response = await prepared.decryptResponse(encryptedResponse);
-const [responseBytes, plaintext] = await Promise.all([
-  verificationResponse.arrayBuffer(),
-  response.text(),
-]);
-const responseBody = new Uint8Array(responseBytes);
-```
-
-Pass the captured `requestBody` and `responseBody` to the response-signature
-functions below. With `stream: true`, `decryptResponse` returns a decrypted
-SSE `Response`; consume its body as events arrive while retaining the encrypted
-response clone for signature verification. HTTP error responses pass through
-unchanged. The [bare example](../../examples/example-js/gateway/chat-completions-bare.ts) demonstrates
-both response modes without handling protocol keys or encryption headers.
-
-### Optional image build provenance
-
-`verifyDeploymentImageProvenance` reads image digests from `appCompose`, fetches
-their GitHub Sigstore bundles, and verifies them against your build policies.
-Use it in a deployment callback so the quote and configuration binding are
-checked first:
-
-```ts
-import {
-  verifyDeploymentImageProvenance,
-  verifyGatewayAttestation,
-  type ImageProvenancePolicy,
-} from '@nearai/inference-sdk';
-
-const imagePolicies: Record<string, ImageProvenancePolicy> = {
-  'nearaidev/cloud-api': {
-    repository: 'nearai/cloud-api',
-    workflow: '.github/workflows/build.yml',
-  },
-};
-
-const gateway = await verifyGatewayAttestation({
-  attestation: fetchedGateway.attestation,
-  clientBinding: fetchedGateway.clientBinding,
-  verifiers: {
-    deployment: ({ appCompose }) =>
-      verifyDeploymentImageProvenance({ appCompose, imagePolicies }),
-  },
-});
-```
-
-Each map key is a required container image repository; its value identifies the
-trusted GitHub repository and workflow. Every reference to a listed image must
-have a literal SHA-256 digest. Tags alongside digests are accepted, but tags
-alone are not. Image variables are not resolved. Other literal images are not
-verified. For `InferenceClient`, pass the same callback as
-`gatewayVerification.verifiers.deployment`.
-
-The checks cover signatures, certificates, transparency-log evidence, artifact
-digests, and signed SLSA source. Each source commit must match the certificate's
-authenticated source SHA. Set `ref` or `commit` to restrict builds further.
-For individual digests or other configuration formats, use
-`fetchImageProvenance` and `verifyImageProvenance` directly.
-
-For a reusable signing workflow in another repository, set `signerIdentity` to
-its exact certificate SAN URI. Keep `repository`, `workflow`, `ref`, and `commit`
-pointing to the source and caller workflow:
-
-```ts
-const imagePolicy: ImageProvenancePolicy = {
-  repository: 'example/app',
-  workflow: '.github/workflows/release.yml',
-  ref: 'refs/heads/main',
-  signerIdentity:
-    'https://github.com/example/build-workflows/.github/workflows/build.yml@refs/tags/v1',
-};
-```
-
-The signer URI can use a ref or a full workflow commit SHA. Without this option,
-the signer must be the source workflow at the same ref. In both cases, the
-certificate's source repository, ref, and commit must match the signed source.
-Proofs are still fetched from the source repository, not the signer repository.
-
-#### Model images deployed by Compose Manager
-
-A model's measured `appCompose` can describe its launcher rather than the
-model-serving containers deployed later. To verify those images, define this
-callback before the [model evidence check](#verify-gateway-and-model-evidence)
-and pass `verifiers: { deployment: verifyModelImages }` to its
-`verifyModelAttestation` call:
-
-```ts
-import {
-  verifyComposeManagerDeploymentImageProvenance,
-  type DeploymentVerifier,
-  type ImageProvenancePolicy,
-} from '@nearai/inference-sdk';
-
-const modelImagePolicies: Record<string, ImageProvenancePolicy> = {
-  'nearaidev/vllm-proxy-rs': {
-    repository: 'nearai/inference-proxy',
-    workflow: '.github/workflows/build.yml',
-  },
-};
-
-const verifyModelImages: DeploymentVerifier = (deployment) =>
-  verifyComposeManagerDeploymentImageProvenance({
-    deployment,
-    imagePolicies: modelImagePolicies,
-    composeManagerImagePolicy: {
-      imageRepository: 'nearaidev/compose-manager',
-      repository: 'nearai/compose-manager',
-      workflow: '.github/workflows/build.yml',
-    },
-  });
-```
-
-This callback requires the configured image builds in the authenticated
-deployment record, including the manager's startup image.
-
-Use `composeFile` to select a project's file and `composeRepository` to change the
-trusted repository. Configure this callback as `modelVerification.verifiers.deployment`
-on Gateway inference clients. The policy runs for every model report
-and requires Compose Manager evidence in each one.
-
-See the [API reference](./api-reference.md#image-build-provenance)
-for file selection and GitHub access options.
-
-#### GitHub API access
-
-Requests use `https://api.github.com` by default, with optional `githubToken`
-authentication. When using a GitHub token in a frontend is impractical, set
-`githubApiUrl` to a GitHub-compatible endpoint on your backend. The backend
-supplies the GitHub credentials; the SDK ignores `githubToken` when
-`githubApiUrl` is set.
-
-The API base URL must be absolute HTTP(S), without credentials, a query, or
-a fragment. The SDK preserves its path prefix and appends these GitHub API routes:
-
-| Path appended to the API URL | Response |
-| --- | --- |
-| `/repos/{owner}/{repo}/attestations/{digest}?per_page=100` | GitHub JSON with inline `attestations[].bundle` and a `Link` header for pagination. |
-| `/repos/{owner}/{repo}/contents/{file}?ref={commit}` | Exact file bytes, requested with `Accept: application/vnd.github.raw+json`. |
-
-The custom endpoint must preserve GitHub status codes, pagination, and response
-bodies. For browser access, allow `Accept` and `X-GitHub-Api-Version` and expose
-`Link` through CORS.
+Choose a report from `modelAttestations` with a `signingPublicKey` and
+the requested `signingAlgo`. Pass its key to `prepareE2eeChatRequest`.
+Send `prepared.request` with `pinnedTlsFetch`. Save the exact encrypted
+request and response bodies before calling `prepared.decryptResponse`.
+Read the completion ID from the decrypted JSON or a stream chunk.
 
 ### Verify the response signature
 
-Configure the `client` below with `apiKey` or, with that option unset,
-`headers.Authorization` for Gateway signature lookup.
-For workspace-scoped lookup, use a key from the completion's organization and
-workspace, even when inference uses a separate client.
+Call `fetchCompletionSignature` with the completion ID, signing algorithm
+and pinned connection. Verify the original encrypted bytes according to
+`signature.kind`.
 
-`signature.kind` identifies the signer and therefore the proof made by a
-successful verification:
-
-| Kind | Verify with | Establishes |
+| Kind | Function | Evidence |
 | --- | --- | --- |
-| `provider_tee` | The verified model attestation selected for the request | The model-serving TEE signer signed the exact request and response body bytes. |
-| `gateway` | The verified Gateway attestation | The Gateway signer signed the exact client-visible request and response body bytes. |
+| `provider_tee` | `verifyModelResponse` | The model report that supplied the encryption key |
+| `gateway` | `verifyGatewayResponse` | The verified Gateway report |
 
-For an E2EE request, preserve the encrypted JSON body bytes—not the plaintext
-object after decryption. Do not parse and reserialize either body before
-verification.
+### Verify evidence offline
 
-```ts
-import {
-  findModelAttestationsForSignature,
-  verifyGatewayResponse,
-  verifyModelResponse,
-} from '@nearai/inference-sdk/node';
-
-const signature = await client.fetchCompletionSignature({
-  completionId,
-  signingAlgo: 'ed25519',
-});
-
-if (signature.kind === 'provider_tee') {
-  // Preserve the routing/encryption key selected before sending the request.
-  verifyModelResponse({
-    requestBody,
-    responseBody,
-    signature,
-    attestation: selectedModelAttestation,
-  });
-  const matchingAttestations = findModelAttestationsForSignature({
-    attestations: modelAttestations,
-    signature,
-  });
-  console.log(`Verified signature against ${matchingAttestations.length} matching reports.`);
-} else {
-  verifyGatewayResponse({
-    requestBody,
-    responseBody,
-    signature,
-    attestation: gateway,
-  });
-}
-console.log(plaintext);
-```
-
-For model-signed `verifyResponse()` results (`signatureKind === 'provider_tee'`),
-read the matching model reports from `result.attestations`. For `'gateway'`,
-read the Gateway report from `result.attestation`.
-
-## Use a direct model endpoint
-
-The experimental Direct client sends Chat requests to the configured model
-endpoint. It verifies every supplied model report before inference. E2EE is off
-by default. Enable it to encrypt the prompt with a verified model key. A receipt
-must match the selected model signer and includes all matching reports.
-
-[Native Chat example](../../examples/example-js/direct/chat-completions.ts) · [Standalone verification example](../../examples/example-js/direct/chat-completions-bare.ts)
+[Archive the inputs](../../examples/example-js/gateway/verify-offline.ts)
+while online. Keep the reports, original client bindings, hardware collateral
+and signed Golden files. Protect the nonces and trusted NVIDIA signing keys.
+Offline checks use the current time, so expired materials can fail.
 
 ## Signature lookup access and retries
 
-**A bearer credential is required for the Gateway signature API.** Configure
-`apiKey`, or supply an `Authorization` header through `headers.Authorization`
-while leaving the API key option unset. Both paths authenticate signature
-requests; a configured API key takes precedence over the supplied header. The
-constructor permits omitted credentials for unauthenticated attestation report
-retrieval, but Gateway signature lookup requires authentication.
+Use a bearer credential from the original workspace. HTTP 404 can mean
+the signature is pending, unknown or inaccessible. Retry `verifyResponse`
+with the same ID or receipt to repeat only the lookup.
 
-For workspace-scoped lookup, use a key from the organization and workspace that
-created the completion. A different key in that same workspace is sufficient.
-When inference and attestation use separate clients, configure credentials on
-both; the attestation client does not inherit the inference client's key. The
-SDK cannot infer a workspace from a completion ID or check key ownership locally.
+`maxRetries` defaults to zero extra attempts per Cloud request.
+Cloud requests can retry transient network errors and HTTP 408, 409, 429
+and 5xx. Model queries, reports and signature lookups also retry 425.
+Signature lookups can retry 404. `x-should-retry` overrides the status
+decision. Delays from `retry-after-ms` or `Retry-After` above 120 seconds
+stop retries. Retrying inference can duplicate a request the server already
+accepted. The SDK never restarts a partially read stream.
 
-A signature HTTP 404 can mean that the signature is not ready, the ID is unknown,
-the caller is outside its owning workspace, or the stored signature has no owner
-metadata. These cases are indistinguishable to the SDK. The existing retryable
-classification permits another attempt; it does not promise eventual success.
-Signature fetch methods make one request per call and do not switch credentials
-or automatically retry a 404. Bound application retries by both attempt count
-and a deadline, and retry only when a signature is reasonably expected to become
-available. Do not repeat inference to recover a missing receipt.
-
-Use the original workspace's credentials for later retrieval, including after
-switching workspaces. Historical signatures without recorded ownership may remain
-unavailable regardless of retries. Already retrieved signatures can still be
-verified locally with the corresponding bytes and attestation evidence.
+Hardware and Golden downloads have a separate 30-second budget including
+waits and reads. Intel requests for one quote share that budget. Each
+download allows two retries for transient network errors or HTTP 408,
+429 and 5xx. AMD KDS uses a 10-second fallback for 429 without a delay.
 
 ## Handle errors
 
-Request and evidence-selection failures use `ApiError`; verification failures use
-`VerificationError`. Handle errors by `failure.code`. For exceptions wrapped by
-OpenAI or Anthropic, use `getSdkError()`. See the
-[API reference](./api-reference.md#errors).
-
-```ts
-import { ApiError } from '@nearai/inference-sdk';
-
-try {
-  await client.fetchCompletionSignature({ completionId });
-} catch (error) {
-  if (!(error instanceof ApiError)) throw error;
-  console.log(error.failure.code);
-}
-```
+Use `getSdkError(error)` to unwrap provider SDK exceptions. Branch on
+`failure.code` for both `ApiError` and `VerificationError`. When available,
+`partialResult` contains evidence accepted before the failure.
+See the [API reference](./api-reference.md#errors).

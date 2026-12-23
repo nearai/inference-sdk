@@ -1,51 +1,27 @@
 import {
-  type AmdCpuVerifier,
-  AttestationClient,
-  type CpuCollateral,
-  createDefaultAmdCpuVerifier,
-  type GpuCollateral,
-  type ModelAttestation,
-  type ModelCollateralParams,
-  parseModelCollateralParams,
+  fetchModelAttestations,
+  fetchModelCollateral,
   verifyModelAttestation,
-} from '@nearai/inference-sdk/node';
+} from '@nearai/inference-sdk';
 
-const BASE_URL = process.env.NEARAI_BASE_URL ?? 'https://cloud-api.near.ai/v1/';
-const AMD_MODEL = 'deepseek-ai/DeepSeek-V4.1-Flash-1214';
+const models = process.env.NEARAI_MODEL
+  ? [process.env.NEARAI_MODEL]
+  : ['z-ai/glm-5.3-flash', 'deepseek-ai/DeepSeek-V4.1-Flash-1214'];
 
-const http: typeof fetch = (url, init) => {
-  const timeout = AbortSignal.timeout(45_000);
-  const signal = init?.signal
-    ? AbortSignal.any([init.signal, timeout])
-    : timeout;
-  return fetch(url, { ...init, signal, redirect: 'error' });
-};
-
-const client = new AttestationClient({ baseUrl: BASE_URL, fetch: http });
-
-async function verifyModel(model: string, amd?: AmdCpuVerifier) {
-  const { attestations, clientBinding } = await client.fetchModelAttestations({
+async function verifyModel(model: string) {
+  const { attestations, clientBinding } = await fetchModelAttestations({
+    baseUrl: process.env.NEARAI_BASE_URL,
     model,
-    signingAlgo: 'ed25519',
   });
-  if (attestations.length === 0)
-    throw new Error(`No attestation returned for ${model}`);
-
+  if (!attestations.length) throw new Error('No model attestation returned');
   for (const attestation of attestations) {
-    const options = amd
-      ? { verifiers: { cpu: { amd } } }
-      : { collateral: await fetchCollateral(attestation) };
-    const verified = await verifyModelAttestation({
-      attestation,
-      clientBinding,
-      ...options,
-    });
-    const measurements = verified.deployment.runtimeMeasurements;
-    if (amd && !measurements.snpLaunchMeasurement)
-      throw new Error('Expected an AMD SEV-SNP report');
+    const report = { attestation, clientBinding };
+    const collateral = await fetchModelCollateral(report);
+    const verified = await verifyModelAttestation({ ...report, collateral });
     console.log({
       model,
-      ...measurements,
+      cpu: collateral.cpu.kind,
+      ...verified.deployment.runtimeMeasurements,
       tcb: verified.tcbStatus,
       gpu: verified.gpuEvidence,
       composeManagerVerified: verified.deployment.composeManager !== undefined,
@@ -53,118 +29,11 @@ async function verifyModel(model: string, amd?: AmdCpuVerifier) {
   }
 }
 
-async function fetchCollateral(attestation: ModelAttestation) {
-  const params = await parseModelCollateralParams(attestation);
-  const [cpu, gpu, composeManager] = await Promise.all([
-    params.cpu.kind === 'amd'
-      ? amdCollateral(params.cpu)
-      : intelCollateral(params.cpu),
-    attestation.nvidiaPayload === undefined
-      ? undefined
-      : nvidiaCollateral(attestation.nvidiaPayload),
-    params.composeManager === undefined
-      ? undefined
-      : intelCollateral(params.composeManager),
-  ]);
-  return { cpu, gpu, composeManager };
-}
-
-async function request(url: string, init?: RequestInit) {
-  const response = await http(url, init);
-  if (!response.ok)
-    throw new Error(`${response.status} ${new URL(url).pathname}`);
-  return response;
-}
-
-async function pcs(url: string) {
-  const response = await request(url);
-  return {
-    body: new Uint8Array(await response.arrayBuffer()),
-    headers: Object.fromEntries(response.headers),
-  };
-}
-
-async function amdCollateral(
-  params: Extract<ModelCollateralParams['cpu'], { kind: 'amd' }>,
-): Promise<CpuCollateral> {
-  const get = async (path: string) =>
-    new Uint8Array(
-      await (await request(`https://kdsintf.amd.com${path}`)).arrayBuffer(),
-    );
-  const crl = await get(params.crlPath);
-  if (!params.vcekPath || !params.chainPath)
-    return { kind: 'amd', collateral: { crl } };
-  const [vcek, chain] = await Promise.all([
-    get(params.vcekPath),
-    get(params.chainPath),
-  ]);
-  return { kind: 'amd', collateral: { crl, vcek, chain } };
-}
-
-async function intelCollateral({
-  fmspc,
-  ca,
-}: {
-  fmspc: string;
-  ca: string;
-}): Promise<CpuCollateral> {
-  const base = 'https://api.trustedservices.intel.com';
-  const [pckCrl, tcbInfo, qeIdentity, root] = await Promise.all([
-    pcs(`${base}/sgx/certification/v4/pckcrl?ca=${ca}&encoding=der`),
-    pcs(`${base}/tdx/certification/v4/tcb?fmspc=${fmspc}`),
-    pcs(`${base}/tdx/certification/v4/qe/identity?update=standard`),
-    request(
-      'https://certificates.trustedservices.intel.com/IntelSGXRootCA.der',
-    ),
-  ]);
-  return {
-    kind: 'intel',
-    collateral: {
-      pckCrl,
-      tcbInfo,
-      qeIdentity,
-      rootCaCrl: new Uint8Array(await root.arrayBuffer()),
-    },
-  };
-}
-
-async function nvidiaCollateral(payload: string): Promise<GpuCollateral> {
-  const base = 'https://nras.attestation.nvidia.com';
-  const [verdict, keys] = await Promise.all([
-    request(`${base}/v3/attest/gpu`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: payload,
-    }),
-    request(`${base}/.well-known/jwks.json`),
-  ]);
-  const envelope = await verdict.json();
-  const entry = envelope?.[0];
-  if (
-    !Array.isArray(entry) ||
-    entry[0] !== 'JWT' ||
-    typeof entry[1] !== 'string'
-  ) {
-    throw new Error('NRAS response is missing its overall JWT');
-  }
-  return {
-    kind: 'nvidia',
-    requestPayload: payload,
-    attestationJwt: entry[1],
-    trustedJwks: await keys.json(),
-  };
-}
-
-const amd = createDefaultAmdCpuVerifier();
-const models = process.env.NEARAI_MODEL
-  ? [process.env.NEARAI_MODEL]
-  : ['z-ai/glm-5.3-flash', AMD_MODEL];
-
 for (const model of models) {
   try {
-    await verifyModel(model, model === AMD_MODEL ? amd : undefined);
+    await verifyModel(model);
   } catch (error) {
-    console.error(`Attestation rejected for ${model}`, error);
+    console.error('Attestation rejected for', model, error);
     process.exitCode = 1;
   }
 }

@@ -1,0 +1,8 @@
+[
+  "ftp://proxy.example/material",
+  "https:///material",
+  "https://name@proxy.example/material",
+  "https://proxy.example:99999/material",
+  "https://proxy.example/path with spaces",
+  "//proxy.example/material"
+]

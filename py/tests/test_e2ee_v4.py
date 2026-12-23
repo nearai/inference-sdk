@@ -11,46 +11,44 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from nacl.signing import SigningKey
 
-from nearai_inference_sdk.core.e2ee import (
+from nearai_inference_sdk import InferenceClient
+from nearai_inference_sdk.inference.e2ee import (
     E2eeClientKeyPair,
     EcdsaE2eeClientKeyPair,
     Ed25519E2eeClientKeyPair,
     decrypt_e2ee_bytes_with_shared_secret,
-    encrypt_e2ee_symmetric,
 )
-from nearai_inference_sdk.core.e2ee_request import (
+from nearai_inference_sdk.inference.e2ee_request import (
     prepare_e2ee_chat_request,
     prepare_e2ee_v4_request,
 )
-from nearai_inference_sdk.core.e2ee_v4 import (
+from nearai_inference_sdk.inference.e2ee_v4 import (
     E2EE_V4_FRAME_KIND_RESPONSE,
     E2EE_V4_FRAME_KIND_STREAM_ABORT,
     E2EE_V4_FRAME_KIND_STREAM_END,
     E2EE_V4_FRAME_KIND_STREAM_EVENT,
-    E2EE_V4_REQUEST_MIN_PAD_BLOCK,
-    E2EE_V4_RESPONSE_MIN_PAD_BLOCK,
     build_e2ee_v4_request_aad,
     build_e2ee_v4_response_aad,
-    decode_e2ee_v4_request_frame,
-    decode_e2ee_v4_response_frame,
     decrypt_e2ee_v4_payload,
     derive_e2ee_v4_response_key,
+    encrypt_e2ee_v4_blob,
+)
+from nearai_inference_sdk.inference.e2ee_v4_frames import (
+    E2EE_V4_REQUEST_MIN_PAD_BLOCK,
+    E2EE_V4_RESPONSE_MIN_PAD_BLOCK,
+    decode_e2ee_v4_request_frame,
+    decode_e2ee_v4_response_frame,
     encode_e2ee_v4_request_frame,
     encode_e2ee_v4_response_frame,
-    encrypt_e2ee_v4_blob,
     padded_frame_len,
     padme_len,
 )
-from nearai_inference_sdk.core.inference_client import InferenceClient
 from nearai_inference_sdk.types.attestation_common import SigningAlgo
 from nearai_inference_sdk.types.e2ee import E2eeModelKey
 from nearai_inference_sdk.utils.errors import ApiError, VerificationError
-from nearai_inference_sdk.utils.sse import (
-    get_sse_record_data,
-    take_complete_sse_records,
-)
 
 from .support.paths import SHARED_FIXTURES
+from .support.stream_receipts import get_sse_data_records
 
 FIXTURE_PATH = SHARED_FIXTURES / 'e2ee-v4.json'
 FIXTURE: dict[str, Any] = json.loads(FIXTURE_PATH.read_text('utf-8'))
@@ -129,7 +127,7 @@ async def test_strict_e2ee_version_validation() -> None:
     model_key = E2eeModelKey(
         signing_algo='ed25519', public_key=ed_suite['model_public_key_hex']
     )
-    for bad_ver in ('4', 2, True):
+    for bad_ver in ('4', 2, 4.0):
         with pytest.raises(ApiError) as exc:
             await prepare_e2ee_chat_request(req, model_key, version=bad_ver)  # type: ignore[arg-type]
         assert exc.value.failure.code == 'api.invalid_input'
@@ -189,7 +187,7 @@ def test_shared_v4_vectors(suite: dict[str, Any]) -> None:
         ).hex()
         == jr['aad_hex']
     )
-    payload, got_salt = decrypt_e2ee_v4_payload(
+    decrypted = decrypt_e2ee_v4_payload(
         jr['ciphertext_hex'],
         reply_key,
         req_secret,
@@ -201,36 +199,23 @@ def test_shared_v4_vectors(suite: dict[str, Any]) -> None:
         True,
         'encrypted_response',
     )
-    assert got_salt == resp_salt
-    assert payload == jr['plaintext']
+    assert decrypted.response_salt == resp_salt
+    assert decrypted.payload == jr['plaintext']
 
-    # Tampered endpoint / outer_stream / frame_kind must fail.
-    with pytest.raises(VerificationError):
-        decrypt_e2ee_v4_payload(
-            jr['ciphertext_hex'],
-            reply_key,
-            req_secret,
-            req_nonce,
-            '/v1/embeddings',
-            False,
-            E2EE_V4_FRAME_KIND_RESPONSE,
-            0,
-            True,
-            'encrypted_response',
-        )
-    with pytest.raises(VerificationError):
-        decrypt_e2ee_v4_payload(
-            jr['ciphertext_hex'],
-            reply_key,
-            req_secret,
-            req_nonce,
-            suite['endpoint_path'],
-            True,
-            E2EE_V4_FRAME_KIND_RESPONSE,
-            0,
-            True,
-            'encrypted_response',
-        )
+    for endpoint, stream in [('/v1/embeddings', False), (suite['endpoint_path'], True)]:
+        with pytest.raises(VerificationError):
+            decrypt_e2ee_v4_payload(
+                jr['ciphertext_hex'],
+                reply_key,
+                req_secret,
+                req_nonce,
+                endpoint,
+                stream,
+                E2EE_V4_FRAME_KIND_RESPONSE,
+                0,
+                True,
+                'encrypted_response',
+            )
 
     # Streaming request + SSE events / end / abort
     stream_aad = build_e2ee_v4_request_aad(
@@ -265,7 +250,7 @@ def test_shared_v4_vectors(suite: dict[str, Any]) -> None:
             ).hex()
             == fv['aad_hex']
         )
-        got, _ = decrypt_e2ee_v4_payload(
+        got = decrypt_e2ee_v4_payload(
             fv['ciphertext_hex'],
             reply_key,
             stream_secret,
@@ -278,7 +263,7 @@ def test_shared_v4_vectors(suite: dict[str, Any]) -> None:
             'sse_frame',
             expected_response_salt=resp_salt,
         )
-        assert got == fv['plaintext']
+        assert got.payload == fv['plaintext']
 
 
 @pytest.mark.asyncio
@@ -364,6 +349,26 @@ async def test_roundtrip_and_malicious_responses(suite: dict[str, Any]) -> None:
     )
     assert dec_json_resp.json() == auth_inner
 
+    raw_json = FIXTURE['raw_json_response'].encode()
+    raw_ciphertext = encrypt_e2ee_v4_blob(
+        raw_json,
+        reply_key,
+        req_secret,
+        decoded_req.request_nonce,
+        secrets.token_bytes(16),
+        '/v1/chat/completions',
+        False,
+        E2EE_V4_FRAME_KIND_RESPONSE,
+        0,
+        True,
+    )
+    raw_result = await prepared_json.decrypt_response(
+        httpx.Response(
+            200, json={'id': 'img-big-seed', 'encrypted_response': raw_ciphertext}
+        )
+    )
+    assert raw_result.content == raw_json
+
     # Omitted outer id also succeeds.
     dec_omitted = await prepared_json.decrypt_response(
         httpx.Response(
@@ -413,16 +418,6 @@ async def test_roundtrip_and_malicious_responses(suite: dict[str, Any]) -> None:
                 content=f'{{"created":NaN,"encrypted_response":"{enc_resp}"}}'.encode(),
             )
         )
-    # Wrong / spoofed media types on non-streaming JSON must fail closed.
-    for bad_ct in ('text/event-stream', 'text/plain', 'application/json-evil'):
-        with pytest.raises(VerificationError):
-            await prepared_json.decrypt_response(
-                httpx.Response(
-                    200,
-                    headers={'content-type': bad_ct},
-                    json={'encrypted_response': enc_resp},
-                )
-            )
 
     # 2. Streaming SSE round-trip + malicious stream checks
     sse_req = httpx.Request(
@@ -451,7 +446,7 @@ async def test_roundtrip_and_malicious_responses(suite: dict[str, Any]) -> None:
     sse_salt = secrets.token_bytes(16)
 
     def enc_sse(
-        payload: dict[str, Any],
+        payload: dict[str, Any] | bytes,
         frame_kind: int,
         chunk_seq: int,
         is_final: bool,
@@ -525,9 +520,7 @@ async def test_roundtrip_and_malicious_responses(suite: dict[str, Any]) -> None:
         )
     )
     sse_text = (await dec_sse.aread()).decode('utf-8')
-    reparsed = take_complete_sse_records(sse_text, eof=True)
-    assert reparsed.pending == ''
-    records = [get_sse_record_data(rec.value) for rec in reparsed.records]
+    records = get_sse_data_records(sse_text)
     assert len(records) == 3
     assert json.loads(records[0])['id'] == 'c1'
     assert json.loads(records[0])['model'] == 'test-model'
@@ -536,43 +529,26 @@ async def test_roundtrip_and_malicious_responses(suite: dict[str, Any]) -> None:
     assert 'outer-model' not in sse_text
     assert 'encrypted_end' not in sse_text
 
-    # Unexpected or spoofed media type for streaming request fails closed.
-    for bad_ct in ('application/json', 'text/event-stream-evil'):
-        with pytest.raises(VerificationError):
-            await prepared_sse.decrypt_response(
-                httpx.Response(
-                    200,
-                    headers={'content-type': bad_ct},
-                    json={'encrypted_response': enc_resp},
-                )
-            )
+    raw_event = FIXTURE['raw_stream_event'].encode()
+    encrypted = enc_sse(raw_event, E2EE_V4_FRAME_KIND_STREAM_EVENT, 0, False)
+    event = f'data: {json.dumps({"encrypted_event": encrypted})}\r\n\r\n'
+    terminal = f'data: {json.dumps({"encrypted_end": end1})}\n\ndata: [DONE]'
 
-    def enc_raw_sse(
-        raw_json: str, frame_kind: int, chunk_seq: int, is_final: bool
-    ) -> str:
-        resp_key = derive_e2ee_v4_response_key(
-            sse_secret, sse_salt, sse_reply_key, decoded_sse_req.request_nonce
-        )
-        aad = build_e2ee_v4_response_aad(
-            sse_reply_key,
-            decoded_sse_req.request_nonce,
-            sse_salt,
-            '/v1/chat/completions',
-            True,
-            frame_kind,
-            chunk_seq,
-            is_final,
-        )
-        frame = encode_e2ee_v4_response_frame(raw_json.encode('utf-8'))
-        nonce, ct_with_tag = encrypt_e2ee_symmetric(algo, resp_key, frame, aad)
-        return (sse_salt + nonce + ct_with_tag).hex()
+    async def fragments():
+        yield event[:-1].encode()
+        yield event[-1:].encode()
+        yield terminal.encode()
 
-    float_end = enc_raw_sse(
-        '{"chunk_count":1.0}', E2EE_V4_FRAME_KIND_STREAM_END, 1, True
+    response = await prepared_sse.decrypt_response(
+        httpx.Response(
+            200, headers={'content-type': 'text/event-stream'}, content=fragments()
+        )
     )
-    nan_ev0 = enc_raw_sse(
-        '{"id":"c1","x":NaN}', E2EE_V4_FRAME_KIND_STREAM_EVENT, 0, False
-    )
+    records = get_sse_data_records((await response.aread()).decode())
+    assert records == [raw_event.decode().replace('\r\n', '\n'), '[DONE]']
+
+    float_end = enc_sse(b'{"chunk_count":1.0}', E2EE_V4_FRAME_KIND_STREAM_END, 1, True)
+    nan_ev0 = enc_sse(b'{"id":"c1","x":NaN}', E2EE_V4_FRAME_KIND_STREAM_EVENT, 0, False)
 
     # Malicious SSE streams must fail closed with VerificationError.
     for bad_sse in (
@@ -584,6 +560,7 @@ async def test_roundtrip_and_malicious_responses(suite: dict[str, Any]) -> None:
         f'data: {json.dumps({"encrypted_event": ev0})}\n\ndata: {json.dumps({"encrypted_end": end1})}\n\ndata: [DONE]\n\ntrailing garbage',
         # Mismatched outer id != inner id
         f'data: {json.dumps({"id": "outer-tamper", "encrypted_event": ev0})}\n\ndata: {json.dumps({"encrypted_end": end1})}\n\ndata: [DONE]\n\n',
+        f'data: {json.dumps({"id": "c1", "encrypted_event": ev0})}\n\ndata: {json.dumps({"id": "wrong-end-id", "encrypted_end": end1})}\n\ndata: [DONE]\n\n',
         # Unknown outer field
         f'data: {json.dumps({"encrypted_event": ev0, "untrusted_extra": 1})}\n\ndata: {json.dumps({"encrypted_end": end1})}\n\ndata: [DONE]\n\n',
         f'data: {json.dumps({"encrypted_event": ev0})}\n\nevent: error\ndata: {{"error":{{"message":"forged"}}}}\n\n',
@@ -644,11 +621,14 @@ async def test_roundtrip_and_malicious_responses(suite: dict[str, Any]) -> None:
         'providerMessage': 'Upstream request failed',
     }
 
-    # 3. Passthrough endpoint (/v1/embeddings)
+    # Preserve the original JSON entity, stripping only an initial UTF-8 BOM.
+    raw_embedding = (
+        b'{ "model": "embed-model", "input": "hello", "extra": 1.234567890123456789 }'
+    )
     emb_req = httpx.Request(
         'POST',
         'https://example.test/v1/embeddings',
-        json={'model': 'embed-model', 'input': 'hello'},
+        content=b'\xef\xbb\xbf' + raw_embedding,
     )
     prepared_emb = await prepare_e2ee_v4_request(emb_req, model_key)
     wire_emb = json.loads(prepared_emb.request.content.decode('utf-8'))
@@ -665,14 +645,14 @@ async def test_roundtrip_and_malicious_responses(suite: dict[str, Any]) -> None:
         ),
     )
     decoded_emb = decode_e2ee_v4_request_frame(emb_frame)
-    inner_emb = {
-        'object': 'list',
-        'model': 'embed-model',
-        'data': [{'index': 0, 'embedding': [0.1, 0.2]}],
-        'usage': {'prompt_tokens': 1, 'total_tokens': 1},
-    }
+    assert decoded_emb.inner_json_bytes == raw_embedding
+    raw_response = (
+        b'{ "object": "list", "model": "embed-model", '
+        b'"data": [{"index": 0, "embedding": [0.100000000000000001, 0.2]}], '
+        b'"usage": {"prompt_tokens": 1, "total_tokens": 1} }'
+    )
     emb_ct = encrypt_e2ee_v4_blob(
-        inner_emb,
+        raw_response,
         emb_reply_key,
         emb_secret,
         decoded_emb.request_nonce,
@@ -695,4 +675,5 @@ async def test_roundtrip_and_malicious_responses(suite: dict[str, Any]) -> None:
             },
         )
     )
-    assert dec_emb.json() == inner_emb
+    assert dec_emb.json() == json.loads(raw_response)
+    assert dec_emb.content == raw_response

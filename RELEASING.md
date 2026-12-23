@@ -1,8 +1,7 @@
 # Releasing
 
-Use the **Publish packages** GitHub Actions workflow to release all four SDKs
-from the same commit with one shared version. Patch releases also publish all
-four SDKs, even when the fix affects only one language.
+The **Publish packages** workflow releases all four SDKs from one commit
+under a shared version, including patch releases.
 
 | SDK | Registry package | Version source |
 | --- | --- | --- |
@@ -11,37 +10,22 @@ four SDKs, even when the fix affects only one language.
 | Rust | crates.io: `nearai-inference-sdk` | `rs/Cargo.toml` |
 | Go | Go proxy: `github.com/nearai/inference-sdk/go` | Workflow input |
 
-Each version has one GitHub Release tagged `v<version>`, with all four SDKs,
-their package versions, and the source commit in its notes. Go also uses
-`go/v<version>` for its module, without a separate GitHub Release.
+Enter SemVer without `v`. For prereleases, use `-alpha.N`, `-beta.N` or
+`-rc.N`. Python maps these suffixes to `aN`, `bN` and `rcN`. For example,
+`0.2.0-rc.1` becomes `0.2.0rc1` on PyPI.
 
-Enter SemVer without `v`, such as `0.2.0` or `0.2.0-rc.1`. JavaScript, Rust, and
-Go use that version directly; Python converts `0.2.0-rc.1` to `0.2.0rc1`.
-Python also maps `-alpha.N` to `aN` and
-`-beta.N` to `bN`. These are the supported prerelease formats.
-
-Each manifest must already match its resolved package version; the workflow
-validates versions without editing them. Go has no package version field.
-Go major versions >=2 require a new module path first.
-
-## Ephemeral model-key API compatibility
-
-Ship the ephemeral model-key API in the next breaking minor release (0.5.0),
-not a 0.4.x patch. Rust adds fields to public `ModelAttestation` and
-`ModelClientBinding` structs and a variant to `ApiError`; downstream struct
-literals and exhaustive matches require updates. `ModelKeyMode` is
-non-exhaustive so consumers must allow future modes. Prepare all package
-versions together using the release process below.
+The workflow validates the manifest versions without editing them. It creates
+one GitHub Release at `v<version>` and a separate Go module tag at
+`go/v<version>`. Go major versions 2 and above require a new module path.
 
 ## Prepare a release
 
-1. Update the JavaScript, Python, and Rust manifests and lockfiles in a PR.
-2. Run their checks and inspect the package contents using the commands below.
-3. Merge the release preparation into the default branch (`main`).
+1. Update the JavaScript, Python and Rust manifests and lockfiles in a PR.
+2. Run the checks below for all four SDKs and inspect the packages.
+3. Merge the version changes into `main`.
 
-Use Node.js 24 and pnpm 11.24.0 for JavaScript, Python 3.12 with uv for Python,
-and a current stable Rust toolchain for Rust. Run each set of commands from the
-repository root.
+Start each command block in the repository root. Use the Node.js and pnpm
+versions in [js/package.json](js/package.json), Python with uv, Go and Rust.
 
 ### JavaScript
 
@@ -52,8 +36,8 @@ pnpm check
 pnpm pack
 ```
 
-Install the tarball in a temporary project and check the default and `/node`
-imports, type declarations, and license files.
+Install the tarball in a fresh project. Check the root, `/node` and `/browser`
+imports, type declarations and license files.
 
 ### Python
 
@@ -76,56 +60,53 @@ make check
 cargo publish --dry-run --locked --registry crates-io
 ```
 
-The Cargo dry run requires a clean package checkout and compiles the packaged
-crate. During preparation, `--allow-dirty` permits validation of uncommitted
-changes. Commit those changes and repeat without that flag before publication.
+The dry run compiles the packaged crate. Use `--allow-dirty` during preparation
+and repeat the check from a clean checkout before publishing.
+
+### Go
+
+```sh
+make -C go check
+CGO_ENABLED=0 go -C go test ./...
+```
 
 ## Run the workflow
 
-In GitHub, open **Actions → Publish packages → Run workflow**. Select `main`
-and enter the shared version. For example, after merging version bumps to
-`0.2.0-rc.1` for JavaScript/Rust and `0.2.0rc1` for Python:
+Open **Actions → Publish packages → Run workflow**, select `main` and enter
+the shared version. You can also start a release from the CLI.
 
 ```sh
 gh workflow run release.yml --repo nearai/inference-sdk --ref main \
   -f version=0.2.0-rc.1
 ```
 
-The workflow:
+1. The workflow validates the branch and versions, then runs CI and live E2E
+   tests against staging and production for all four SDKs.
+2. Once checks pass, it creates the shared tag and a draft GitHub Release.
+   Existing tags must point to the same commit.
+3. Package jobs publish in parallel through the `release` environment.
+   Creating the Go module tag publishes the module. The Go job then checks
+   the proxy's source commit and runs the embedded verifier in a fresh
+   consumer with CGO disabled.
+4. The GitHub Release becomes public when all four jobs succeed and both
+   tags still point to the original commit. Check the run summary for
+   individual results.
 
-1. Requires the default branch, validates every package version, and
-   shows the resolved versions and tags in the run summary.
-2. Runs CI and live E2E against both STG and PRD for all four languages.
-   All checks must pass before any tag creation or publication.
-   Ordinary PR and push CI still checks all four languages without contacting
-   the service.
-3. Creates the shared `v<version>` tag at the run's commit and one draft GitHub
-   Release. Existing tags must point to that same commit.
-4. Rechecks remote tags and publishes all four packages in parallel, using
-   the `release` environment. For Go, this creates `go/v<version>` and verifies
-   a fresh public-proxy consumer after environment approval.
-   Published versions are not automatically skipped.
-5. Makes the GitHub Release public only after every package succeeds and both
-   tags still point to the run's commit. Otherwise it stays a draft.
-   The summary lists each package's result.
-
-Prereleases are marked as such on GitHub. npm prereleases use the `next`
-dist-tag, while stable versions use `latest`; candidates do not replace the
-default stable install.
-
-Release workflow runs are serialized to prevent overlapping batches from
-publishing the same package concurrently.
+GitHub marks prereleases. npm uses `next` for prereleases and `latest` for
+stable versions. The npm job stops if it cannot check the channel or if
+publication would move a tag backward.
 
 ## Registry setup
 
 Configure the `NEARAI_STG_API_KEY` and `NEARAI_PRD_API_KEY` repository secrets
-for the live release checks. See [Live E2E configuration](e2e/README.md#ci-configuration).
+for the live release checks. See [Live E2E tests](e2e/README.md).
 
 Create a GitHub Actions environment named `release`, restrict deployments to
 the default branch, and optionally add required reviewers. Add tag rulesets for
 `v*` and `go/v*` that allow the workflow to create tags and block later updates
 or deletions.
-Configure trusted publishing for npm, PyPI, and crates.io:
+
+Use these trusted publishing settings for npm, PyPI and crates.io.
 
 | Setting | Value |
 | --- | --- |
@@ -134,75 +115,26 @@ Configure trusted publishing for npm, PyPI, and crates.io:
 | Workflow file | `release.yml` |
 | Environment | `release` |
 
-For npm, configure `@nearai/inference-sdk` and allow direct `npm publish`.
-For PyPI and crates.io, configure `nearai-inference-sdk`. The workflow uses
-short-lived OIDC credentials rather than long-lived registry tokens.
-
-PyPI supports a pending trusted publisher before the first upload. npm and
-crates.io require an existing package to configure trusted publishing; if a
-package has not been created yet, publish its initial version manually using an
-authorized account. Configure credentials through the registry CLI or its
-supported environment variables, never in committed files.
-
-Registry setup guides: [npm](https://docs.npmjs.com/trusted-publishers/),
-[PyPI](https://docs.pypi.org/trusted-publishers/adding-a-publisher/), and
-[crates.io](https://crates.io/docs/trusted-publishing/).
+Configure [npm](https://docs.npmjs.com/trusted-publishers/) for direct
+`npm publish` of `@nearai/inference-sdk` and configure
+[PyPI](https://docs.pypi.org/trusted-publishers/adding-a-publisher/) and
+[crates.io](https://crates.io/docs/trusted-publishing/) for
+`nearai-inference-sdk`. The workflow uses short-lived OIDC credentials.
 
 ## Retry a failed release
 
-Check the failed job and whether the registry accepted the upload before
-retrying. Keep the tags and draft release. Rerunning failed jobs in the
-original workflow run keeps the same source commit and inputs even if `main`
-has advanced.
+Check what each registry accepted before retrying. Published packages
+remain available even if the GitHub Release is still a draft. Keep the
+existing tags and draft.
 
-A batch can partially succeed because the registries publish independently;
-keeping the GitHub Release in draft does not hide or roll back uploaded packages.
-Use **Re-run failed jobs** in the original run so successful package uploads are
-not repeated. This also reruns the finalization job after the remaining packages
-succeed. The source commit is fixed for that version. Avoid **Re-run all jobs**
-or starting a fresh batch with the same published versions.
+- **No upload, or only finalization failed.** Choose **Re-run failed jobs**
+  in the original run. This preserves the source commit and inputs and
+  avoids repeating successful uploads.
+- **The registry accepted a failed job's upload, or PyPI received only some
+  files.** Compare the registry artifacts with the original build and complete
+  recovery manually. The workflow cannot skip or repair existing uploads.
+- **Go proxy verification failed after tagging.** Leave the module tag in
+  place. Rerun the failed job to retry verification against the same commit.
 
-- If the upload did not reach the registry, fix the cause and rerun failed jobs.
-- If the package job succeeded and only GitHub Release publication failed,
-  rerun failed jobs to finish the release without repeating the upload. If the
-  release was already made public, finalization leaves it unchanged.
-- If the upload was accepted but the package job failed, or a Python upload is
-  partial, check the registry artifacts against the original build and finish
-  recovery manually. The workflow does not skip existing versions or repair
-  partial uploads.
-
-npm uploads also check that the candidate will not move `latest` or `next`
-backward. A version comparison or registry lookup failure stops publication.
-
-Published versions cannot be overwritten. If the fix changes package contents,
-prepare a new shared version for all four SDKs instead of moving its tag. After
-publication, install each released package in a fresh project and verify its
-public imports.
-
-## Go module
-
-Go is published with the other SDKs. Its `go/v<version>` tag makes the module
-installable; pushing a tag does not start the release workflow.
-
-Before publishing, the workflow runs Go formatting, vet, race tests, Linux/macOS
-checks, CGO-disabled builds, examples, embedded WASM reproduction, and staging
-and production live E2E. The `release` environment gates tag creation, because
-creating `go/vX.Y.Z` publishes the Go module immediately.
-
-The workflow creates the module tag at its validated commit and checks
-public-proxy availability and a fresh CGO-disabled consumer.
-It confirms the proxy source commit, initializes the public client, and exercises
-the packaged verifier before the GitHub Release can be published.
-
-If post-tag verification fails, the module tag is already public; leave it
-immutable. Rerun the failed jobs to retry proxy verification against the same
-commit. Code changes require a new version.
-
-No registry token or native-library upload is needed. Install the released version
-by replacing `<version>` below with the workflow's SemVer input:
-
-```sh
-go get 'github.com/nearai/inference-sdk/go@v<version>'
-```
-
-Package documentation is indexed by pkg.go.dev from the public Go module proxy.
+If a fix changes package contents, prepare a new shared version. Never move
+a published tag.

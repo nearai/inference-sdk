@@ -1,6 +1,8 @@
-#[path = "../../../rs/src/dstack/mod.rs"]
+#[path = "../../../rs/src/hardware/certificate.rs"]
+mod certificate;
+#[path = "../../../rs/src/hardware/dstack/mod.rs"]
 mod dstack;
-#[path = "../../../rs/src/snp/mod.rs"]
+#[path = "../../../rs/src/hardware/snp/mod.rs"]
 mod snp;
 
 #[cfg(target_arch = "wasm32")]

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ApiError, VerificationError } from '../dist/node.js';
+import { ApiError, VerificationError } from '@nearai/inference-sdk';
 import { retryReceipt, selectedModels } from './helpers.ts';
 
 const unavailable = () =>
@@ -9,66 +9,50 @@ const unavailable = () =>
     details: { providerErrorCode: 'not_ready', providerMessage: 'not ready' },
   });
 
-test('receipt propagation recovers without replaying inference', async () => {
+test('a pending receipt can recover within five lookups', async () => {
   let lookups = 0;
-  const waits: number[] = [];
   const result = await retryReceipt(
     async () => {
       if (++lookups < 3) throw unavailable();
       return 'verified';
     },
-    async (ms) => {
-      waits.push(ms);
-    },
+    async () => undefined,
   );
   assert.equal(result, 'verified');
   assert.equal(lookups, 3);
-  assert.deepEqual(waits, [500, 1000]);
 });
 
 test('an unavailable receipt stops after five lookups', async () => {
   let lookups = 0;
-  const waits: number[] = [];
-  await assert.rejects(
-    retryReceipt(
-      async () => {
-        lookups++;
-        throw unavailable();
-      },
-      async (ms) => {
-        waits.push(ms);
-      },
-    ),
-    unavailable().constructor,
-  );
-  assert.equal(lookups, 5);
-  assert.deepEqual(waits, [500, 1000, 2000, 4000]);
-});
-
-test('a persistent signature 404 stops after five lookups and preserves the error', async () => {
-  let lookups = 0;
-  const waits: number[] = [];
-  const error = new ApiError({
-    code: 'api.http_status',
-    details: { resource: 'completion_signature', status: 404 },
-    retryable: true,
-  });
-
+  const error = unavailable();
   await assert.rejects(
     retryReceipt(
       async () => {
         lookups++;
         throw error;
       },
-      async (ms) => {
-        waits.push(ms);
-      },
+      async () => undefined,
     ),
-    (caught) => caught === error,
+    { failure: error.failure },
   );
-
   assert.equal(lookups, 5);
-  assert.deepEqual(waits, [500, 1000, 2000, 4000]);
+});
+
+test('a signature 404 does not start a second HTTP retry cycle', async () => {
+  const error = new ApiError({
+    code: 'api.http_status',
+    details: { resource: 'completion_signature', status: 404 },
+    retryable: true,
+  });
+  await assert.rejects(
+    retryReceipt(
+      async () => {
+        throw error;
+      },
+      async () => assert.fail('HTTP retries belong to the SDK'),
+    ),
+    { failure: error.failure },
+  );
 });
 
 test('verification failures are not retried', async () => {
@@ -87,7 +71,7 @@ test('verification failures are not retried', async () => {
         assert.fail('must not back off');
       },
     ),
-    (caught) => caught === error,
+    { failure: error.failure },
   );
   assert.equal(lookups, 1);
 });
@@ -100,7 +84,7 @@ test('a test deadline prevents receipt lookup and cancels propagation backoff', 
       calls++;
       return 'unused';
     }, AbortSignal.abort(reason)),
-    (error) => error === reason,
+    { message: reason.message },
   );
   assert.equal(calls, 0);
   const controller = new AbortController();

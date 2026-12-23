@@ -1,35 +1,44 @@
 //! Real Gateway coverage for the integrated transport; never use mock verifiers.
-use super::{chat_chunks_id, checked_completion_id, required_env, LiveModel};
+use super::{
+    chat_chunks_id, checked_completion_id, required_env, same_signer, ChatMode, LiveModel,
+};
 use futures_util::TryStreamExt;
 use nearai_inference_sdk::{
-    CompletionSignatureKind, E2eeVersion, GatewayTlsBinding, GpuEvidenceStatus, InferenceClient,
-    InferenceClientOptions, InferenceError, SigningAlgo, VerifiedCompletionResult,
+    ApiError, CompletionSignatureKind, E2eeVersion, GatewayTlsBinding, GpuEvidenceStatus,
+    InferenceClient, InferenceClientOptions, InferenceError, ModelKeyMode, SigningAlgo,
+    VerifiedCompletionResult, VerifiedModelAttestation,
 };
 use serde_json::json;
 use std::{error::Error, future::Future, time::Duration};
 
 pub(super) async fn verify_chat(
     model: &LiveModel,
-    e2ee: bool,
-    signing_algo: SigningAlgo,
-    ohttp: bool,
+    mode: &ChatMode,
     e2ee_version: E2eeVersion,
-    verify_first: bool,
     primary: bool,
 ) -> Result<(), Box<dyn Error>> {
+    let e2ee = mode.e2ee;
+    let signing_algo = mode.receipt.signing_algo;
+    let ohttp = mode.receipt.ohttp;
+    let model_key_mode = match mode.model_key_mode.as_deref() {
+        Some("ephemeral") => Some(ModelKeyMode::Ephemeral),
+        Some(other) => panic!("Unknown model key mode {other}"),
+        None => None,
+    };
     let client = InferenceClient::with_options(InferenceClientOptions {
         api_key: Some(required_env("NEARAI_API_KEY")?),
         base_url: required_env("NEARAI_BASE_URL")?,
         e2ee,
         e2ee_version,
+        model_key_mode,
         signing_algo,
         ohttp,
         max_retries: 2,
         ..Default::default()
     })?;
 
-    let mut preflight = if verify_first {
-        Some(client.verify(&model.id).await?)
+    let mut preflight = if mode.verify_first {
+        Some(client.verify_deployment(&model.id).await?)
     } else {
         None
     };
@@ -58,7 +67,7 @@ pub(super) async fn verify_chat(
         let receipt = verify_receipt_with_retry(&client, &id).await?;
 
         if preflight.is_none() {
-            preflight = Some(client.verify(&model.id).await?);
+            preflight = Some(client.verify_deployment(&model.id).await?);
         }
         let verified = preflight.as_ref().unwrap();
         if !stream {
@@ -66,19 +75,9 @@ pub(super) async fn verify_chat(
                 verified.gateway.tls_binding,
                 GatewayTlsBinding::Attested { .. }
             ));
-            if model.provider == "near" {
-                assert!(!verified.models.is_empty(), "Expected NEAR model evidence");
-                for report in &verified.models {
-                    assert_eq!(report.gpu_evidence, GpuEvidenceStatus::Verified);
-                }
-            } else {
-                assert!(
-                    verified.models.is_empty(),
-                    "Expected Gateway-only verification"
-                );
-            }
+            check_model_reports(model, mode, &verified.models);
 
-            let again = client.verify(&model.id).await?;
+            let again = client.verify_deployment(&model.id).await?;
             assert_eq!(again.verified_at, verified.verified_at);
             assert_eq!(again.gateway, verified.gateway);
             assert_eq!(again.models, verified.models);
@@ -100,26 +99,29 @@ pub(super) async fn verify_chat(
         }
 
         if receipt.signature_kind() == CompletionSignatureKind::ProviderTee {
-            let selected = verified
-                .models
-                .iter()
-                .find(|report| {
-                    report.evidence.signer.signing_algo == signing_algo
-                        && report.signing_public_key.is_some()
-                })
-                .expect("Expected a verified model key");
-            assert!(super::same_signer(
-                &receipt.signature.signer,
-                &selected.evidence.signer
-            ));
+            let signer = &receipt.signature.signer;
+            // Ephemeral sessions can select any eligible model key.
+            if model_key_mode.is_none() {
+                let first = verified
+                    .models
+                    .iter()
+                    .find(|report| {
+                        report.evidence.signer.signing_algo == signing_algo
+                            && report.signing_public_key.is_some()
+                    })
+                    .expect("Expected a verified model key");
+                assert!(same_signer(signer, &first.evidence.signer));
+            }
             let expected: Vec<_> = verified
                 .models
                 .iter()
-                .filter(|report| {
-                    super::same_signer(&report.evidence.signer, &selected.evidence.signer)
-                })
+                .filter(|report| same_signer(signer, &report.evidence.signer))
                 .cloned()
                 .collect();
+            assert!(
+                !expected.is_empty(),
+                "No model report matches the receipt signer"
+            );
             assert_eq!(receipt.attestations, expected);
         } else {
             assert!(receipt.attestations.is_empty());
@@ -136,6 +138,38 @@ pub(super) async fn verify_chat(
     Ok(())
 }
 
+fn check_model_reports(model: &LiveModel, mode: &ChatMode, reports: &[VerifiedModelAttestation]) {
+    if model.provider != "near" {
+        assert!(reports.is_empty(), "Expected Gateway-only verification");
+        return;
+    }
+    assert!(!reports.is_empty(), "Expected NEAR model evidence");
+    for report in reports {
+        assert_eq!(report.gpu_evidence, GpuEvidenceStatus::Verified);
+        if model.amd {
+            let measurements = &report.evidence.deployment.runtime_measurements;
+            let launch = measurements
+                .snp_launch_measurement
+                .as_deref()
+                .expect("Expected an SNP launch measurement");
+            assert_eq!(launch.len(), 96);
+            assert!(launch.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        }
+        if mode.model_key_mode.is_some() {
+            assert_eq!(report.report.key_mode.as_deref(), Some("ephemeral"));
+            assert_eq!(report.report.model_name.as_deref(), Some(model.id.as_str()));
+            assert_eq!(
+                report.evidence.signer.signing_algo,
+                mode.receipt.signing_algo
+            );
+            assert!(report
+                .signing_public_key
+                .as_ref()
+                .is_some_and(|key| !key.is_empty()));
+        }
+    }
+}
+
 pub(super) async fn verify_receipt_with_retry(
     client: &InferenceClient,
     id: &str,
@@ -146,13 +180,10 @@ pub(super) async fn verify_receipt_with_retry(
 async fn retry_receipt<T, F: Future<Output = Result<T, InferenceError>>>(
     mut lookup: impl FnMut() -> F,
 ) -> Result<T, InferenceError> {
-    // Retry only receipt propagation. Never replay inference or retry a failed
-    // cryptographic check; the integrated client classifies those as permanent.
+    // The SDK handles HTTP retries. Poll only while the signature is pending.
     for backoff_ms in [500, 1_000, 2_000, 4_000] {
         match lookup().await {
-            Err(InferenceError::Api(error))
-                if error.retryable() || error.code() == "api.completion_signature_unavailable" =>
-            {
+            Err(InferenceError::Api(ApiError::CompletionSignatureUnavailable { .. })) => {
                 tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
             }
             result => return result,
@@ -163,12 +194,13 @@ async fn retry_receipt<T, F: Future<Output = Result<T, InferenceError>>>(
 
 #[tokio::main(flavor = "current_thread", start_paused = true)]
 pub(super) async fn receipt_retry() {
-    use nearai_inference_sdk::{ApiError, ApiResource, VerificationError};
+    use nearai_inference_sdk::{ApiResource, VerificationError};
     let unavailable = InferenceError::from(ApiError::CompletionSignatureUnavailable {
         provider_error_code: "not_ready".into(),
         provider_message: "not ready".into(),
     });
     let missing = ApiError::HttpStatus {
+        retryable: true,
         resource: ApiResource::CompletionSignature,
         status: 404,
     }
@@ -177,7 +209,7 @@ pub(super) async fn receipt_retry() {
     for (failure, failures, calls, delay) in [
         (&unavailable, 2, 3, 1500),
         (&unavailable, 5, 5, 7500),
-        (&missing, 5, 5, 7500),
+        (&missing, 1, 1, 0),
         (&invalid, 1, 1, 0),
     ] {
         let start = tokio::time::Instant::now();

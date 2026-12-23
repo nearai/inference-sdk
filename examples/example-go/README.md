@@ -1,33 +1,56 @@
 # Go examples
 
-Use Go 1.27.0 or later. Only inference examples need `NEARAI_API_KEY`.
-See the [shared guide](../README.md) for setup.
+Follow the [setup instructions](../README.md#go-setup), then run these
+commands from `examples/example-go`. See [configuration](../README.md#configuration)
+for model and transport options.
 
-| Command | Demonstrates |
+## Inspect a deployment
+
+These commands work without an API key.
+
+| Example | Command |
 | --- | --- |
-| `go run ./gateway/verify-model-attestation` | Fetch a model attestation and pass it to `VerifyModelAttestation` with its collateral |
-| `go run ./gateway/verify-golden-measurements` | Use `InferenceClient` to check the Gateway and model against the signed Golden Measurements catalog |
-| `go run ./gateway/chat-completions` | Native Chat JSON/SSE, E2EE, and receipts |
-| `go run ./gateway/chat-completions-bare` | Standalone Gateway and model verification, online Golden Measurements, pinned TLS, E2EE, and exact ciphertext receipts |
-| `go run ./gateway/chat-completions-with-openai-sdk` | Official OpenAI Chat JSON/SSE through the verified transport, with E2EE |
-| `go run ./gateway/responses` | Native Responses JSON/SSE and Gateway receipts |
-| `go run ./gateway/responses-with-openai-sdk` | Official OpenAI Responses JSON/SSE and Gateway receipts |
-| `go run ./gateway/messages` | Native Messages JSON/SSE and Gateway receipts |
-| `go run ./gateway/messages-with-anthropic-sdk` | Official Anthropic Messages JSON/SSE and Gateway receipts |
-| `go run ./gateway/systemone` | Text decisions or PNG image/Box decisions with verified receipts |
-| `go run ./direct/chat-completions` | Experimental native direct Chat with E2EE and receipts |
-| `go run ./direct/chat-completions-bare` | Experimental standalone Direct verification of plaintext Chat bodies over HTTPS |
-| `go run ./direct/chat-completions-with-openai-sdk` | Experimental official OpenAI direct Chat with E2EE and receipts |
+| [Model attestation](gateway/verify-model-attestation/main.go) | `go run ./gateway/verify-model-attestation` |
+| [Golden Measurements](gateway/verify-golden-measurements/main.go) | `go run ./gateway/verify-golden-measurements` |
+| [Cache reuse](gateway/cache-reuse/main.go) | `go run ./gateway/cache-reuse` |
+| [Models](gateway/models/main.go) | `go run ./gateway/models` |
 
-For System One, set `NEARAI_MODEL` to your System One model ID. The example
-also accepts a [PNG image](../README.md#system-one-images).
+## Send inference requests
+
+Set `NEARAI_API_KEY`. For [System One](../README.md#system-one-images), also set
+`NEARAI_MODEL`. See [what gets verified](../README.md#what-gets-verified)
+for receipt and streaming behavior.
+
+| Example | Command |
+| --- | --- |
+| [Chat](gateway/chat-completions/main.go) | `go run ./gateway/chat-completions` |
+| [Standalone Chat](gateway/chat-completions-bare/main.go) | `go run ./gateway/chat-completions-bare` |
+| [Manual Chat](gateway/chat-completions-manual/main.go) | `go run ./gateway/chat-completions-manual` |
+| [Chat with OpenAI](gateway/chat-completions-with-openai-sdk/main.go) | `go run ./gateway/chat-completions-with-openai-sdk` |
+| [Embeddings](gateway/embeddings/main.go) | `go run ./gateway/embeddings` |
+| [Embeddings with OpenAI](gateway/embeddings-with-openai-sdk/main.go) | `go run ./gateway/embeddings-with-openai-sdk` |
+| [Responses](gateway/responses/main.go) | `go run ./gateway/responses` |
+| [Responses with OpenAI](gateway/responses-with-openai-sdk/main.go) | `go run ./gateway/responses-with-openai-sdk` |
+| [Messages](gateway/messages/main.go) | `go run ./gateway/messages` |
+| [Messages with Anthropic](gateway/messages-with-anthropic-sdk/main.go) | `go run ./gateway/messages-with-anthropic-sdk` |
+| [System One](gateway/systemone/main.go) | `go run ./gateway/systemone` |
 
 `go run .` runs the OpenAI Chat example.
 
-JSON answers are printed after verification. SSE text is printed as it arrives,
-with response verification after EOF.
+## Offline verification
+
+Run [`prepare`](gateway/verify-offline/main.go) online, then `verify` offline.
+Use [trusted archives](../README.md#offline-verification) only.
+
+```sh
+go run ./gateway/verify-offline prepare evidence.gob
+go run ./gateway/verify-offline verify evidence.gob
+```
+
+## Local checks
 
 ```sh
 go vet ./...
 go test -race ./...
+go build ./...
 ```

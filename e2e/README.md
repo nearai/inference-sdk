@@ -1,30 +1,30 @@
 # Live E2E tests
 
-These tests send billable requests to check attestation, inference and response
-signatures. Use a funded test account. PR checks skip live requests.
+These tests send billable inference requests and verify deployment evidence
+and response signatures. For checks without credentials, see [SDK tests](../TESTING.md).
 
 ## Local use
 
-Set `NEARAI_API_KEY` through your local secret manager or shell and set
-`NEARAI_BASE_URL` to the matching environment:
+Set `NEARAI_API_KEY` for a funded test account and `NEARAI_BASE_URL` for the
+matching environment.
 
 | Environment | `NEARAI_BASE_URL` |
 | --- | --- |
 | Staging | `https://cloud-stg-api.near.ai/v1` |
 | Production | `https://cloud-api.near.ai/v1` |
 
-From the repository root, select the test models with Node.js 24.22.1+.
-To run one SDK, set `NEARAI_E2E_LANGUAGE` to `javascript`, `python`, `rust`
-or `go` before selecting models.
+From the repository root, use [the project's Node.js version](../js/.nvmrc)
+to validate [models.json](models.json) against the public catalog. Repeat
+this step when switching environments.
 
 ```sh
-export NEARAI_E2E_MODELS="$(node e2e/select-models.mjs)"
+NEARAI_E2E_MODELS="$(node e2e/select-models.mjs)" && export NEARAI_E2E_MODELS
 ```
 
-Run the selected SDK's command from the repository root:
+Run one block from the repository root.
 
 ```sh
-# Node.js 24.22.1+
+# JavaScript
 cd js
 pnpm install --frozen-lockfile
 pnpm build
@@ -33,57 +33,43 @@ pnpm test:e2e
 ```
 
 ```sh
-# Python 3.12
+# Python
 cd py
 uv sync --locked
 uv run --no-sync pytest e2e -v --tb=short
 ```
 
 ```sh
-# Rust stable
-cd rs
-cargo test --locked --test e2e -- --ignored --nocapture --test-threads=1
+# Go
+CGO_ENABLED=0 go -C go test -tags=e2e ./e2e -count=1 -v -timeout 15m
 ```
 
 ```sh
-# Go 1.27.0+
-export CGO_ENABLED=0
-go -C go test -tags=e2e ./e2e -v -timeout 15m
+# Rust
+cargo test --manifest-path rs/Cargo.toml --locked --test e2e -- --ignored --test-threads=1
 ```
 
-Run precompiled Go test binaries from the repository root.
-Live tests allow two retries per inference request.
+## Test cases
 
-## CI configuration
+[Live cases](live-cases.json) define the signing and encryption modes.
+Chat verifies the deployment explicitly or on the first request. The tests
+allow two inference retries and up to five lookups for a pending signature.
 
-Set both Actions secrets, `NEARAI_STG_API_KEY` and `NEARAI_PRD_API_KEY`.
-The [workflow](../.github/workflows/e2e.yml) tests all four SDKs in both environments
-on pushes to `main`, daily at 03:00 UTC and on manual dispatch from `main`.
-Failing live tests block releases.
-
-The Golden Measurements case uses the `golden_measurements` section of
-[live-cases.json](live-cases.json). It runs only when `NEARAI_BASE_URL`
-matches `base_url` and checks the Gateway and every attestation for `model`
-against the signed catalog without sending a Chat request.
-
-### Slack failure notifications
-
-For optional failure alerts, create a [Slack incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)
-for the destination channel and save its URL as the repository Actions secret
-`TEST_ALERTS_SLACK_WEBHOOK_URL`.
-
-A failed configuration or SDK job sends the failed job names and a workflow run link.
+The Golden Measurements case runs only when `NEARAI_BASE_URL` matches
+`golden_measurements.base_url`. It checks the Gateway and model reports
+against the signed catalog without sending a prompt.
 
 ## Change a test model
 
-To replace a model, change its `id` in [models.json](models.json) and keep its
-provider and endpoints. The first NEAR Chat model is the default for shared
-encryption and client tests. Live runs skip Chutes and Tinfoil. Validate the new ID in both environments.
+Replace the `id` in [models.json](models.json), keeping the provider and
+endpoints. The first NEAR Chat model is the default for shared client tests.
+For NEAR Chat, `ephemeral` enables additional E2EE v4 cases with ephemeral
+model keys and `amd` checks the SNP launch measurement.
+
+Validate the selector locally, then check both public catalogs.
 
 ```sh
 node --test e2e/select-models.test.mjs
 NEARAI_BASE_URL=https://cloud-stg-api.near.ai/v1 node e2e/select-models.mjs
 NEARAI_BASE_URL=https://cloud-api.near.ai/v1 node e2e/select-models.mjs
 ```
-
-See [live-cases.json](live-cases.json) for each endpoint’s signing and encryption modes.
