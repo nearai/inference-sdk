@@ -1,6 +1,11 @@
 import json
 
-from e2e.helpers import chat_model_verification, decision_request, selected_models
+from e2e.helpers import (
+    chat_model_verification,
+    decision_request,
+    endpoint_models,
+    selected_models,
+)
 
 from .support.gateway import MODEL, Gateway
 
@@ -23,6 +28,7 @@ def test_suites_use_their_entries_from_the_shared_catalog(monkeypatch):
         json.dumps(
             [
                 {'id': 'near/chat', 'provider': 'near', 'endpoint': 'chat'},
+                {'id': 'near/embed', 'provider': 'near', 'endpoint': 'embeddings'},
                 {'id': 'typesafe/jev', 'provider': 'external', 'endpoint': 'systemone'},
                 {'id': 'external/chat', 'provider': 'external', 'endpoint': 'chat'},
                 {
@@ -35,6 +41,7 @@ def test_suites_use_their_entries_from_the_shared_catalog(monkeypatch):
     )
 
     assert selected_models('chat', 'near') == ['near/chat']
+    assert endpoint_models('embeddings') == [('near/embed', 'near')]
     assert selected_models('chat', 'external') == ['external/chat']
     assert (
         decision_request(selected_models('systemone', 'external')[0])['model']

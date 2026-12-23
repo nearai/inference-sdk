@@ -1,3 +1,4 @@
+mod embeddings;
 mod golden_measurements;
 mod integrated;
 mod messages;
@@ -82,11 +83,13 @@ fn select_models(json: &str, endpoint: &str) -> io::Result<Vec<LiveModel>> {
 fn selects_models_by_endpoint() {
     let json = r#"[
         {"id":"near/chat","provider":"near","endpoint":"chat"},
+        {"id":"near/embedding","provider":"near","endpoint":"embeddings"},
         {"id":"typesafe/decision","provider":"external","endpoint":"systemone"},
         {"id":"anthropic/text","provider":"external","endpoint":"messages"}
     ]"#;
     for (endpoint, id) in [
         ("chat", "near/chat"),
+        ("embeddings", "near/embedding"),
         ("systemone", "typesafe/decision"),
         ("messages", "anthropic/text"),
     ] {
@@ -268,6 +271,13 @@ fn main() -> io::Result<()> {
                 ));
             }
         }
+    }
+    for model in select_models(&catalog, "embeddings")? {
+        let id = model.id;
+        trials.push(live_test(
+            format!("embeddings/ed25519/{id}"),
+            move || async move { embeddings::verify_embeddings(&id).await },
+        ));
     }
     for model in select_models(&catalog, "systemone")? {
         for &algo in &cases.systemone {

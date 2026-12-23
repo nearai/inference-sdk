@@ -17,6 +17,11 @@
     "amd": true
   },
   {
+    "id": "Qwen/Qwen3-Embedding-0.6B",
+    "provider": "near",
+    "endpoints": ["embeddings"]
+  },
+  {
     "id": "openai/gpt-6.1-sol",
     "provider": "external",
     "endpoints": ["chat", "responses"]

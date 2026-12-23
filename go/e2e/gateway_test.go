@@ -83,10 +83,11 @@ func TestSelectedModels(t *testing.T) {
 		{"id":"near/amd","provider":"near","endpoint":"chat","amd":true},
 		{"id":"near/process","provider":"near","endpoint":"chat","ephemeral":true},
 		{"id":"external/chat","provider":"external","endpoint":"chat"},
+		{"id":"near/embedding","provider":"near","endpoint":"embeddings"},
 		{"id":"typesafe/decision","provider":"external","endpoint":"systemone"},
 		{"id":"anthropic/text","provider":"external","endpoint":"messages"}
 	]`)
-	for endpoint, id := range map[string]string{"systemone": "typesafe/decision", "messages": "anthropic/text"} {
+	for endpoint, id := range map[string]string{"systemone": "typesafe/decision", "messages": "anthropic/text", "embeddings": "near/embedding"} {
 		selected := selectedModels(t, endpoint)
 		if len(selected) != 1 || selected[0].ID != id {
 			t.Fatalf("%s selected wrong models: %v", endpoint, selected)

@@ -101,6 +101,11 @@ test('a test deadline prevents receipt lookup and cancels propagation backoff', 
 
 test('routes mixed model selections by endpoint', (t) => {
   const chat = { id: 'external/chat', provider: 'external', endpoint: 'chat' };
+  const embedding = {
+    id: 'near/embedding',
+    provider: 'near',
+    endpoint: 'embeddings',
+  };
   const decision = {
     id: 'typesafe/jev',
     provider: 'external',
@@ -116,9 +121,15 @@ test('routes mixed model selections by endpoint', (t) => {
     provider: 'external',
     endpoint: 'messages',
   };
-  process.env.NEARAI_E2E_MODELS = JSON.stringify([decision, chat, message]);
+  process.env.NEARAI_E2E_MODELS = JSON.stringify([
+    decision,
+    chat,
+    embedding,
+    message,
+  ]);
 
   assert.deepEqual(selectedModels('chat'), [chat]);
   assert.deepEqual(selectedModels('systemone'), [decision]);
+  assert.deepEqual(selectedModels('embeddings'), [embedding]);
   assert.deepEqual(selectedModels('messages'), [message]);
 });

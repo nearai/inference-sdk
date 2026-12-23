@@ -33,7 +33,7 @@ async function main() {
     assert.ok(page.models.length > 0, 'Model catalog pagination made no progress');
   }
 
-  const endpoints = ['chat', 'responses', 'messages', ...(needsSystemOne ? ['systemone'] : [])];
+  const endpoints = ['chat', 'responses', 'messages', 'embeddings', ...(needsSystemOne ? ['systemone'] : [])];
   const selected = endpoints.flatMap(endpoint =>
     fixedModels.filter(model => model.endpoints.includes(endpoint))
       .map(({ id, provider, amd, ephemeral }) =>
@@ -69,6 +69,14 @@ async function main() {
     }
 
     const { architecture } = metadata;
+    if (endpoint === 'embeddings') {
+      assert.ok(
+        architecture?.inputModalities.includes('text') &&
+        architecture.outputModalities.includes('embedding'),
+        `Expected a text embedding model: ${id}`,
+      );
+      continue;
+    }
     if (architecture) {
       assert.ok(
         architecture.inputModalities.includes('text') &&

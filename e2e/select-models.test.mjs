@@ -16,6 +16,7 @@ const expected = [
   { id: 'z-ai/glm-5.3-flash', provider: 'near', endpoint: 'responses' },
   { id: 'openai/gpt-6.1-sol', provider: 'external', endpoint: 'responses' },
   { id: 'anthropic/claude-sonnet-5-5', provider: 'external', endpoint: 'messages' },
+  { id: 'Qwen/Qwen3-Embedding-0.6B', provider: 'near', endpoint: 'embeddings' },
   { id: 'typesafe/jev-1.13', provider: 'external', endpoint: 'systemone' },
 ];
 // Stable fixtures exercise the selector independently of the production IDs.
@@ -24,7 +25,7 @@ const fixtureConfig = [...new Set(expected.map(m => m.id))].map(id => ({
   provider: expected.find(m => m.id === id).provider,
   endpoints: expected.filter(m => m.id === id).map(m => m.endpoint),
 }));
-const model = (modelId, providerType, decisions = false) => ({
+const model = (modelId, providerType, output = 'text') => ({
   modelId,
   inputCostPerToken: { amount: 1, scale: 6 },
   outputCostPerToken: { amount: 1, scale: 6 },
@@ -34,7 +35,7 @@ const model = (modelId, providerType, decisions = false) => ({
     attestationSupported: providerType === 'vllm',
     architecture: {
       inputModalities: ['text'],
-      outputModalities: [decisions ? 'decisions' : 'text'],
+      outputModalities: [output],
     },
   },
 });
@@ -44,7 +45,8 @@ const catalog = [
   model('moonshotai/kimi-k3', 'chutes'),
   model('openai/gpt-6.1-sol', 'external'),
   model('anthropic/claude-sonnet-5-5', 'external'),
-  model('typesafe/jev-1.13', 'external', true),
+  model('Qwen/Qwen3-Embedding-0.6B', 'vllm', 'embedding'),
+  model('typesafe/jev-1.13', 'external', 'decisions'),
 ];
 const alternatives = [
   model('near/alternative-a', 'vllm'),
@@ -52,7 +54,7 @@ const alternatives = [
   model('chutes/alternative', 'chutes'),
   model('openai/alternative', 'external'),
   model('anthropic/alternative', 'external'),
-  model('typesafe/alternative', 'external', true),
+  model('typesafe/alternative', 'external', 'decisions'),
 ];
 const systemOneSuites = {
   javascript: 'js/e2e/systemone.test.ts',
@@ -99,7 +101,7 @@ function withMetadata(id, metadata) {
     ? { ...m, metadata: { ...m.metadata, ...metadata } } : m);
 }
 
-test('validates the fixed Chat, Responses, Messages and System One matrix', async t => {
+test('validates the fixed Chat, Responses, Messages, Embeddings and System One matrix', async t => {
   const { result, requests } = await runSelector(t);
   assert.deepEqual(result, expected);
   assert.equal(requests.length, 1);
@@ -142,13 +144,14 @@ test('ephemeral keys cover both signing algorithms and OHTTP on E2EE v4', async 
 
 test('the production model configuration preserves required endpoint and provider coverage', async t => {
   const config = JSON.parse(await readFile(new URL('./models.json', import.meta.url), 'utf8'));
+  const outputs = { systemone: 'decisions', embeddings: 'embedding' };
   const models = config.map(({ id, provider, endpoints }) =>
-    model(id, provider === 'near' ? 'vllm' : provider, endpoints.includes('systemone')),
+    model(id, provider === 'near' ? 'vllm' : provider, outputs[endpoints[0]]),
   );
   const { result } = await runSelector(t, models, { config });
   assert.deepEqual(result.map(({ endpoint, provider }) => `${endpoint}:${provider}`), [
     'chat:near', 'chat:near', 'chat:near', 'chat:external',
-    'responses:near', 'responses:external', 'messages:external', 'systemone:external',
+    'responses:near', 'responses:external', 'messages:external', 'embeddings:near', 'systemone:external',
   ]);
   for (const flag of ['amd', 'ephemeral']) {
     const tagged = result.filter(m => m[flag]);
@@ -181,7 +184,7 @@ test('selection does not require price metadata', async t => {
 test('loads each catalog page once to validate the fixed models', async t => {
   const { result, requests } = await runSelector(t, [...catalog].reverse(), { pageSize: 2 });
   assert.deepEqual(result, expected);
-  assert.deepEqual(requests.map(url => url.searchParams.get('offset')), ['0', '2', '4']);
+  assert.deepEqual(requests.map(url => url.searchParams.get('offset')), ['0', '2', '4', '6']);
 });
 
 for (const { modelId } of catalog) {
@@ -256,6 +259,13 @@ test('accepts legacy models without architecture metadata', async t => {
 test('requires OpenAI ownership for Responses and Anthropic ownership for Messages', async t => {
   await assert.rejects(runSelector(t, withMetadata('openai/gpt-6.1-sol', { ownedBy: 'other' })), /Expected an OpenAI Responses model/);
   await assert.rejects(runSelector(t, withMetadata('anthropic/claude-sonnet-5-5', { ownedBy: 'other' })), /Expected an Anthropic Messages model/);
+});
+
+test('rejects a text generation model for Embeddings', async t => {
+  const models = withMetadata('Qwen/Qwen3-Embedding-0.6B', {
+    architecture: { inputModalities: ['text'], outputModalities: ['text'] },
+  });
+  await assert.rejects(runSelector(t, models), /Expected a text embedding model/);
 });
 
 test('requires a hosted Typesafe decision model for System One', async t => {

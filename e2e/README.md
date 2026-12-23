@@ -52,8 +52,11 @@ cargo test --manifest-path rs/Cargo.toml --locked --test e2e -- --ignored --test
 ## Test cases
 
 [Live cases](live-cases.json) define the signing and encryption modes.
-Chat verifies the deployment explicitly or on the first request. The tests
-allow two inference retries and up to five lookups for a pending signature.
+Chat verifies the deployment explicitly or on the first request. The Embeddings
+test checks for one nonempty vector and a nonempty ID when present. An ID
+alone does not guarantee a signature is available.
+
+The tests allow two inference retries and up to five lookups for a pending signature.
 
 The Golden Measurements case runs only when `NEARAI_BASE_URL` matches
 `golden_measurements.base_url`. It checks the Gateway and model reports

@@ -68,14 +68,14 @@ export async function retryReceipt<T>(
   return lookup();
 }
 
-export function selectedModels(
-  endpoint: 'chat' | 'systemone' | 'responses' | 'messages',
-): {
+type Endpoint = 'chat' | 'systemone' | 'responses' | 'messages' | 'embeddings';
+
+export function selectedModels(endpoint: Endpoint): {
   id: string;
   amd?: boolean;
   ephemeral?: boolean;
   provider: 'near' | 'chutes' | 'tinfoil' | 'external';
-  endpoint: 'chat' | 'systemone' | 'responses' | 'messages';
+  endpoint: Endpoint;
 }[] {
   const models = JSON.parse(requiredEnv('NEARAI_E2E_MODELS'));
   const selected = models.filter(
