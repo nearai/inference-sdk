@@ -1,4 +1,4 @@
-import { InferenceClient } from '@nearai/inference-sdk/node';
+import { InferenceClient } from '@nearai/inference-sdk';
 import { transportOptions } from '../utils/transport-options.ts';
 
 const API_KEY = process.env.NEARAI_API_KEY;
@@ -19,7 +19,7 @@ async function main(): Promise<void> {
   });
 
   // Optional: verify ahead of the first message, for example on model selection.
-  await inferenceClient.verify(MODEL);
+  await inferenceClient.verifyDeployment(MODEL);
 
   await runNonStreamingExample(inferenceClient);
   await runStreamingExample(inferenceClient);
@@ -51,14 +51,13 @@ async function runStreamingExample(
 
   let completionId: string | undefined;
   for await (const chunk of stream) {
-    completionId = chunk.id;
+    if (chunk.id) completionId = chunk.id;
     process.stdout.write(chunk.choices[0]?.delta.content ?? '');
   }
 
   // Consume the full stream before verifying its exact bytes.
   process.stdout.write('\n');
-  if (completionId === undefined)
-    throw new Error('Stream returned no completion ID');
+  if (!completionId) throw new Error('Stream returned no completion ID');
   const verified = await inferenceClient.verifyResponse(completionId);
   console.log(`Verified ${verified.signatureKind} streaming response.`);
 }

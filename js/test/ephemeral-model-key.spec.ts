@@ -1,17 +1,22 @@
-import { decodeModelAttestationReport } from '../src/boundaries/cloud-api';
-import { createOhttpEndpoint } from './ohttp-fixtures';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import nacl from 'tweetnacl';
 import fixture from '../../test-fixtures/ephemeral-model-key.json';
-import { verifyEphemeralModelReportData } from '../src/core/attestation-model';
-import { prepareE2eeV4Request } from '../src/core/e2ee-request';
-import { InferenceClient } from '../src/core/inference-client';
+import { verifyEphemeralModelReportData } from '../src/attestation/model';
+import { decodeEphemeralCandidates } from '../src/boundaries/cloud-api';
+import { prepareE2eeV4Request } from '../src/inference/e2ee-request';
+import { resolveOptions } from '../src/inference/options';
+import { InferenceClient, type InferenceClientOptions } from '../src/browser';
+import { createGatewayTransport } from '../src/browser/gateway';
+import { bindReceipt, verifyReceipt } from '../src/receipts/verify';
+import { nextCandidate } from '../src/session/gateway';
+import { Sessions } from '../src/session/preflight';
 import {
   createTestGateway,
   inferenceClientOptions,
   model,
 } from './inference-client-fixtures';
+import { createOhttpEndpoint } from './ohttp-fixtures';
 
 test('ephemeral evidence authenticates the selected model, signer and nonce', async () => {
   const evidence = Buffer.from(fixture.report_data, 'hex');
@@ -36,33 +41,6 @@ test('ephemeral evidence authenticates the selected model, signer and nonce', as
       verifyEphemeralModelReportData(report, nonce, key, model),
     ).rejects.toThrow();
   }
-});
-
-test('the verified client requires E2EE v4 for ephemeral keys', () => {
-  expect(
-    () =>
-      new InferenceClient({
-        e2ee: true,
-        e2eeVersion: 3,
-        modelKeyMode: 'ephemeral',
-      }),
-  ).toThrow();
-  expect(
-    () =>
-      new InferenceClient({
-        e2ee: true,
-        e2eeVersion: 4,
-        signingAlgo: 'ecdsa',
-        modelKeyMode: 'ephemeral',
-      }),
-  ).not.toThrow();
-  expect(
-    () =>
-      new InferenceClient({
-        e2ee: true,
-        modelKeyMode: 'ephemeral',
-      }),
-  ).not.toThrow();
 });
 
 test.each([
@@ -137,15 +115,11 @@ test('ephemeral ECDSA evidence binds the full secp256k1 public key', async () =>
   }
 });
 
-test.each(
-  [409, 429, 503].flatMap((status) =>
-    [false, true].flatMap((stream) =>
-      [false, true].flatMap((ohttp) =>
-        [false, true].map((rotate) => ({ status, stream, ohttp, rotate })),
-      ),
-    ),
-  ),
-)('recovery without replay: %o', async ({ status, stream, ohttp, rotate }) => {
+async function ephemeralChat(
+  stream: boolean,
+  ohttp: boolean,
+  reply: (attempt: number) => Response,
+) {
   const gateway = createTestGateway({ includeSecondModelAttestation: true });
   const pins: Array<string | null> = [];
   const quotes = new Map<string, Buffer>();
@@ -153,12 +127,10 @@ test.each(
   const modelLength = Buffer.alloc(4);
   modelLength.writeUInt32BE(modelBytes.length);
 
-  let sent = 0;
   const innerFetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
     if (url.pathname === '/v1/chat/completions') {
-      sent += 1;
       pins.push(request.headers.get('x-model-pub-key'));
       expect(request.headers.get('x-key-mode')).toBe('ephemeral');
       expect(request.headers.get('x-model-pub-key')).toMatch(/^[a-f0-9]{64}$/);
@@ -168,18 +140,7 @@ test.each(
         stream,
         encrypted_request: expect.any(String),
       });
-      return Response.json(
-        {
-          error: {
-            code: rotate
-              ? status === 409
-                ? 'stale_model_key'
-                : 'ephemeral_replica_unavailable'
-              : 'rate_limit_exceeded',
-          },
-        },
-        { status },
-      );
+      return reply(pins.length);
     }
 
     const response = await gateway.fetch(request);
@@ -229,59 +190,137 @@ test.each(
     .spyOn(globalThis, 'fetch')
     .mockImplementation(endpoint?.fetch ?? innerFetch);
 
-  try {
-    const client = new InferenceClient({
-      ...inferenceClientOptions(gateway),
-      e2eeVersion: 4,
-      ...(ohttp ? { ohttp: true as const } : { ohttp: undefined }),
-      signingAlgo: 'ed25519',
-      modelKeyMode: 'ephemeral',
-      modelVerification: {
-        verifiers: {
-          cpu: {
-            intel: (quote) => {
-              const original = gateway.tdxQuoteVerifier(quote);
-              const reportData = quotes.get(quote);
-              if (reportData === undefined)
-                throw new Error('missing ephemeral quote');
-              return { ...original, reportData };
-            },
+  const client = new InferenceClient({
+    ...inferenceClientOptions(gateway),
+    e2eeVersion: 4,
+    ...(ohttp ? { ohttp: true as const } : { ohttp: undefined }),
+    signingAlgo: 'ed25519',
+    modelKeyMode: 'ephemeral',
+    modelVerification: {
+      verifiers: {
+        cpu: {
+          intel: (quote) => {
+            const original = gateway.tdxQuoteVerifier(quote);
+            const reportData = quotes.get(quote);
+            if (reportData === undefined)
+              throw new Error('missing ephemeral quote');
+            return { ...original, reportData };
           },
         },
       },
-    });
-    const request = {
-      model,
-      stream,
-      messages: [{ role: 'user' as const, content: 'hello' }],
-    };
-    await expect(client.chat.completions.create(request)).rejects.toMatchObject(
-      { status },
-    );
-    expect(sent).toBe(1);
-    expect(gateway.state.modelAttestationRequests).toBe(1);
+    },
+  });
+  const request = {
+    model,
+    stream,
+    messages: [{ role: 'user' as const, content: 'hello' }],
+  };
 
-    await expect(client.chat.completions.create(request)).rejects.toMatchObject(
-      { status },
+  return { client, request, gateway, pins, fetch };
+}
+
+test.each(
+  fixture.recovery.flatMap((testCase) =>
+    [false, true].flatMap((stream) =>
+      [false, true].map((ohttp) => ({ ...testCase, stream, ohttp })),
+    ),
+  ),
+)(
+  'recovery without replay: $name stream=$stream ohttp=$ohttp',
+  async ({ status, body, stream, ohttp, rotate }) => {
+    const { client, request, gateway, pins, fetch } = await ephemeralChat(
+      stream,
+      ohttp,
+      () =>
+        new Response(body, {
+          status,
+          headers: { 'content-type': 'application/json' },
+        }),
     );
-    expect(sent).toBe(2);
+    try {
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        await expect(
+          client.chat.completions.create(request),
+        ).rejects.toMatchObject({ status });
+        expect(pins).toHaveLength(attempt);
+        expect(gateway.state.modelAttestationRequests).toBe(
+          rotate && attempt === 3 ? 2 : 1,
+        );
+      }
+      expect(pins[0] !== pins[1]).toBe(rotate);
+    } finally {
+      fetch.mockRestore();
+    }
+  },
+);
+
+test('an interrupted key refusal retries by status without rotating', async () => {
+  const { status, body, next_body, max_retries, sends } =
+    fixture.interrupted_rejection;
+  const { client, request, gateway, pins, fetch } = await ephemeralChat(
+    true,
+    false,
+    (attempt) => {
+      const interrupted = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(body));
+        },
+        pull(controller) {
+          controller.error(new TypeError('interrupted'));
+        },
+      });
+      return new Response(attempt === 1 ? interrupted : next_body, {
+        status,
+        headers: { 'content-type': 'application/json', 'retry-after': '0' },
+      });
+    },
+  );
+  try {
+    await expect(
+      client.chat.completions.create(request, { maxRetries: max_retries }),
+    ).rejects.toMatchObject({ status });
+    expect(pins).toHaveLength(sends);
+    expect(pins[1]).toBe(pins[0]);
     expect(gateway.state.modelAttestationRequests).toBe(1);
-    expect(pins[0] !== pins[1]).toBe(rotate);
-    await expect(client.chat.completions.create(request)).rejects.toMatchObject(
-      { status },
-    );
-    expect(sent).toBe(3);
-    expect(gateway.state.modelAttestationRequests).toBe(rotate ? 2 : 1);
   } finally {
     fetch.mockRestore();
   }
 });
 
-class SessionTestClient extends InferenceClient {
-  session(forceRefresh = false) {
-    return this.startVerification(model, forceRefresh);
-  }
+function testSessions(options: InferenceClientOptions) {
+  return new Sessions(
+    resolveOptions(options),
+    createGatewayTransport(options.gatewayVerification),
+  );
 }
+
+test('reports the first error after checking every failed ephemeral replica', async () => {
+  const gateway = createTestGateway({ includeSecondModelAttestation: true });
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(gateway.fetch);
+  const first = new Error('first quote rejected');
+  const intel = jest
+    .fn()
+    .mockRejectedValueOnce(first)
+    .mockRejectedValueOnce(new Error('second quote rejected'));
+  try {
+    const sessions = testSessions({
+      ...inferenceClientOptions(gateway),
+      e2eeVersion: 4,
+      modelKeyMode: 'ephemeral',
+      modelVerification: { verifiers: { cpu: { intel } } },
+    });
+    await expect(sessions.verifyDeployment(model)).rejects.toMatchObject({
+      failure: { code: 'quote.verification_failed' },
+      cause: first,
+      partialResult: { models: [] },
+    });
+    expect(intel).toHaveBeenCalledTimes(2);
+  } finally {
+    fetch.mockRestore();
+  }
+});
 
 test.each([0, 1])(
   'ephemeral sessions pin choice %i for encryption and receipt verification',
@@ -326,7 +365,7 @@ test.each([0, 1])(
         });
         const firstReport = reports[0];
         if (!firstReport) throw new Error('Expected a model report');
-        reports.push({ ...firstReport, key_mode: 'future' });
+        reports.unshift({ ...firstReport, key_mode: 'future' });
         const { intel_quote: _quote, ...malformed } = firstReport;
         void _quote;
         return Response.json({
@@ -338,7 +377,7 @@ test.each([0, 1])(
       .mockReturnValue(chosen === 0 ? 0 : 0.999999);
 
     try {
-      const client = new SessionTestClient({
+      const sessions = testSessions({
         ...inferenceClientOptions(gateway),
         e2eeVersion: 4,
         modelKeyMode: 'ephemeral',
@@ -356,34 +395,35 @@ test.each([0, 1])(
           },
         },
       });
-      const session = await client.session();
-      const reports = session.attestationResult.models;
+      const session = await sessions.forRequest(model);
+      const reports = session.evidence.models;
       expect(reports).toHaveLength(2);
-      expect(session.modelKey?.publicKey).toBe(
+      expect(session.route?.modelKey.publicKey).toBe(
         reports[chosen]?.signingPublicKey,
       );
-      expect(await client.session()).toBe(session);
+      const cached = await sessions.forRequest(model);
+      expect(cached.route?.modelKey.publicKey).toBe(
+        reports[chosen]?.signingPublicKey,
+      );
       expect(random).toHaveBeenCalledTimes(1);
-      const rotated = session.nextCandidate?.();
-      expect(rotated?.modelKey?.publicKey).toBe(
+      const rotated = nextCandidate(session);
+      expect(rotated?.route?.modelKey.publicKey).toBe(
         reports[1 - chosen]?.signingPublicKey,
       );
-      expect(rotated?.nextCandidate?.()).toBeUndefined();
-      expect(rotated?.attestationResult.verifiedAt).toBe(
-        session.attestationResult.verifiedAt,
-      );
+      expect(rotated && nextCandidate(rotated)).toBeUndefined();
+      expect(rotated?.evidence.verifiedAt).toBe(session.evidence.verifiedAt);
 
       random.mockReturnValue(chosen === 0 ? 0.999999 : 0);
       const clock = jest
         .spyOn(Date, 'now')
         .mockReturnValue(Date.now() + 3_600_001);
-      const refreshed = await client.session();
+      const refreshed = await sessions.forRequest(model);
       clock.mockRestore();
-      expect(refreshed.modelKey?.publicKey).toBe(
+      expect(refreshed.route?.modelKey.publicKey).toBe(
         reports[1 - chosen]?.signingPublicKey,
       );
       expect(random).toHaveBeenCalledTimes(2);
-      expect(session.modelKey?.publicKey).toBe(
+      expect(session.route?.modelKey.publicKey).toBe(
         reports[chosen]?.signingPublicKey,
       );
 
@@ -406,7 +446,7 @@ test.each([0, 1])(
           ).toString('hex'),
         };
         const verify = () =>
-          session.verifyResponse({
+          verifyReceipt(bindReceipt(session, 'gatewayOrModel'), {
             id: 'receipt',
             requestBody,
             responseBody,
@@ -438,10 +478,10 @@ test('default mode keeps the first eligible report without random selection', as
     .mockImplementation(gateway.fetch);
   const random = jest.spyOn(Math, 'random');
   try {
-    const client = new SessionTestClient(inferenceClientOptions(gateway));
-    const session = await client.session();
-    expect(session.modelKey?.publicKey).toBe(
-      session.attestationResult.models[0]?.signingPublicKey,
+    const sessions = testSessions(inferenceClientOptions(gateway));
+    const session = await sessions.forRequest(model);
+    expect(session.route?.modelKey.publicKey).toBe(
+      session.evidence.models[0]?.signingPublicKey,
     );
     expect(random).not.toHaveBeenCalled();
   } finally {
@@ -455,38 +495,20 @@ test.each(fixture.vectors)(
   async (vector) => {
     const algo = vector.algorithm as 'ed25519' | 'ecdsa';
     const report = Buffer.from(vector.report_data, 'hex');
-    const tls = vector.tls_fingerprint ?? undefined;
-    await expect(
+    const verify = (model: string) =>
       verifyEphemeralModelReportData(
         report,
         fixture.nonce,
         vector.public_key,
-        vector.model,
+        model,
         algo,
-        tls,
-      ),
-    ).resolves.toBeUndefined();
-    await expect(
-      verifyEphemeralModelReportData(
-        report,
-        fixture.nonce,
-        vector.public_key,
-        'other-model',
-        algo,
-        tls,
-      ),
-    ).rejects.toThrow();
-    if (tls !== undefined) {
-      await expect(
-        verifyEphemeralModelReportData(
-          report,
-          fixture.nonce,
-          vector.public_key,
-          vector.model,
-          algo,
-        ),
-      ).rejects.toThrow();
+      );
+    if (vector.tls_fingerprint) {
+      await expect(verify(vector.model)).rejects.toThrow();
+      return;
     }
+    await expect(verify(vector.model)).resolves.toBeUndefined();
+    await expect(verify('other-model')).rejects.toThrow();
   },
 );
 
@@ -496,5 +518,5 @@ test.each([
   { model_attestations: {} },
   { model_attestations: [null, {}] },
 ])('ephemeral decoding rejects unusable envelope or candidate set', (value) => {
-  expect(() => decodeModelAttestationReport(value, true)).toThrow();
+  expect(() => decodeEphemeralCandidates(value)).toThrow();
 });

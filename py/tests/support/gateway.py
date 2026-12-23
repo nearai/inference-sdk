@@ -16,16 +16,16 @@ from eth_account.messages import encode_defunct
 from nacl.signing import SigningKey
 
 from nearai_inference_sdk import (
-    AttestationVerifiers,
     CpuVerifiers,
     E2eeModelKey,
+    GatewayAttestationVerifiers,
     GatewayVerificationOptions,
     InferenceClient,
     ModelAttestationVerifiers,
     ModelVerificationOptions,
 )
-from nearai_inference_sdk.core import cloud_api
-from nearai_inference_sdk.core.e2ee import (
+from nearai_inference_sdk.cloud_api import connection as cloud_api
+from nearai_inference_sdk.inference.e2ee import (
     EcdsaE2eeClientKeyPair,
     Ed25519E2eeClientKeyPair,
     build_e2ee_request_aad,
@@ -33,9 +33,9 @@ from nearai_inference_sdk.core.e2ee import (
     e2ee_field_aad,
     encrypt_e2ee_text,
 )
-from nearai_inference_sdk.utils.fetch import FetchResponse
+from nearai_inference_sdk.transport.verification import FetchResponse
 
-from .attestation import APP_COMPOSE, TLS_FINGERPRINT, create_model_quote
+from .attestation import APP_COMPOSE, TLS_FINGERPRINT, boot_log, create_model_quote
 
 BASE_URL = 'https://gateway.test/v1/'
 MODEL = 'test-model'
@@ -52,6 +52,13 @@ class ChunkStream(httpx.AsyncByteStream):
             if self.tail_gate is not None and index == len(self.chunks) - 1:
                 await self.tail_gate.wait()
             yield chunk
+
+
+class GatewayTransport(httpx.MockTransport):
+    is_closed = False
+
+    async def aclose(self):
+        self.is_closed = True
 
 
 class Gateway:
@@ -74,12 +81,12 @@ class Gateway:
         self.headers: list[httpx.Headers] = []
         self.attestation_headers: list[httpx.Headers] = []
         self.pins: list[str | None] = []
+        self.transports: list[GatewayTransport] = []
         self.peer_spki_fingerprint: str | None = TLS_FINGERPRINT
         self.quotes = {}
         self.signatures = {}
         self.metadata = {'providerType': 'vllm', 'attestationSupported': True}
         self.model_report_count = 1
-        self.additional_model_is_invalid = False
         self.bad_quote = False
         self.tail_gate: asyncio.Event | None = None
         self.chat_body: bytes | None = None
@@ -123,15 +130,7 @@ class Gateway:
             'signing_public_key': self.public_key,
             'intel_quote': quote_id,
             'report_data': quote.report_data.hex(),
-            'event_log': [
-                {
-                    'digest': '00' * 48,
-                    'imr': 3,
-                    'event_type': 0,
-                    'event': 'compose-hash',
-                    'event_payload': 'beef',
-                }
-            ],
+            'event_log': boot_log()[0],
             'info': {'tcb_info': {'app_compose': APP_COMPOSE}},
         }
 
@@ -159,9 +158,6 @@ class Gateway:
                 attestations = [
                     self.attestation(nonce) for _ in range(self.model_report_count)
                 ]
-                if self.additional_model_is_invalid:
-                    self.bad_quote = True
-                    attestations.append(self.attestation(nonce))
                 return httpx.Response(200, json={'model_attestations': attestations})
             self.gateway_requests += 1
             report = self.attestation(nonce)
@@ -191,58 +187,66 @@ class Gateway:
         body = json.loads(request.content)
         client_key = request.headers.get('x-client-pub-key')
         content = body['messages'][0]['content']
-        if client_key:
-            aad = e2ee_field_aad(
-                build_e2ee_request_aad(
-                    E2eeModelKey(signing_algo=self.signing_algo, public_key=client_key)
-                ),
-                'messages[].content',
-            )
-            content = decrypt_e2ee_text(content, self.encryption_key, 'content', aad)
-        self.plaintexts.append(content)
         response_content = 'Hello back'
         if client_key:
-            response_content = encrypt_e2ee_text(
-                response_content,
-                E2eeModelKey(signing_algo=self.signing_algo, public_key=client_key),
+            reply_key = E2eeModelKey(
+                signing_algo=self.signing_algo, public_key=client_key
             )
-        completion_id = f'chatcmpl-{len(self.completion_requests)}'
-        completion = {
-            'id': completion_id,
-            'created': 0,
-            'model': body['model'],
-            'object': 'chat.completion',
-            'choices': [
-                {
-                    'index': 0,
-                    'message': {'role': 'assistant', 'content': response_content},
-                    'finish_reason': 'stop',
-                }
-            ],
-        }
-        if body.get('stream'):
-            completion['object'] = 'chat.completion.chunk'
-            completion['choices'] = [
-                {
-                    'index': 0,
-                    'delta': {'content': response_content},
-                    'finish_reason': 'stop',
-                }
-            ]
-            # A multiline CRLF event exercises both decryption and receipt capture.
-            text = json.dumps(completion)
-            first, rest = text.split(',', 1)
-            response_bytes = f'data: {first},\r\ndata: {rest}\r\n\r\n'.encode()
-            response_bytes += b'data: [DONE]\r\n\r\n'
-            if self.tail_gate is not None:
-                response_bytes += b': signed trailing bytes\r\n\r\n'
-            content_type = 'text/event-stream'
-        else:
-            response_bytes = json.dumps(completion).encode()
-            content_type = 'application/json'
-        if self.chat_body is not None:
-            completion_id, response_bytes = 'chat-1', self.chat_body
+            aad = e2ee_field_aad(
+                build_e2ee_request_aad(reply_key), 'messages[].content'
+            )
+            content = decrypt_e2ee_text(content, self.encryption_key, 'content', aad)
+            response_content = encrypt_e2ee_text(response_content, reply_key)
+        self.plaintexts.append(content)
 
+        streaming = body.get('stream', False)
+        content_type = 'text/event-stream' if streaming else 'application/json'
+        if self.chat_body is not None:
+            return self.signed_chat_response(
+                request, 'chat-1', [self.chat_body], content_type
+            )
+
+        completion_id = f'chatcmpl-{len(self.completion_requests)}'
+        choice = {'index': 0, 'finish_reason': 'stop'}
+        if streaming:
+            choice['delta'] = {'content': response_content}
+        else:
+            choice['message'] = {'role': 'assistant', 'content': response_content}
+        text = json.dumps(
+            {
+                'id': completion_id,
+                'created': 0,
+                'model': body['model'],
+                'object': 'chat.completion.chunk' if streaming else 'chat.completion',
+                'choices': [choice],
+            }
+        )
+        if streaming:
+            # Multiline CRLF events exercise both decryption and receipt capture.
+            first, rest = text.split(',', 1)
+            chunks = [
+                f'data: {first},\r\ndata: {rest}\r\n\r\n'.encode(),
+                b'data: [DONE]\r\n\r\n',
+            ]
+            if self.tail_gate is not None:
+                chunks.append(b': signed trailing bytes\r\n\r\n')
+        else:
+            chunks = [text.encode()]
+        return self.signed_chat_response(request, completion_id, chunks, content_type)
+
+    def sign(self, text: str) -> str:
+        if self.signing_algo == 'ed25519':
+            return self.key.sign(text.encode()).signature.hex()
+        return self.key.sign_message(encode_defunct(text=text)).signature.hex()
+
+    def signed_chat_response(
+        self,
+        request: httpx.Request,
+        completion_id: str,
+        chunks: list[bytes],
+        content_type: str,
+    ) -> httpx.Response:
+        response_bytes = b''.join(chunks)
         signed_text = ':'.join(
             (
                 hashlib.sha256(request.content).hexdigest(),
@@ -250,30 +254,14 @@ class Gateway:
             )
         )
         if self.kind == 'provider_tee':
-            signed_text = f'{body["model"]}:{signed_text}'
-        signature = (
-            self.key.sign(signed_text.encode()).signature.hex()
-            if self.signing_algo == 'ed25519'
-            else self.key.sign_message(encode_defunct(text=signed_text)).signature.hex()
-        )
+            signed_text = f'{json.loads(request.content)["model"]}:{signed_text}'
         self.signatures[completion_id] = {
             'text': signed_text,
-            'signature': signature,
+            'signature': self.sign(signed_text),
             'signing_algo': self.signing_algo,
             'signing_address': self.address,
             'signature_kind': self.kind,
         }
-        chunks = (
-            [response_bytes]
-            if self.chat_body is not None
-            else response_bytes.split(b'data: [DONE]')
-        )
-        if len(chunks) == 2:
-            chunks[1] = b'data: [DONE]' + chunks[1]
-        if self.tail_gate is not None:
-            done, tail = chunks[-1].split(b': signed trailing bytes')
-            chunks[-1] = done
-            chunks.append(b': signed trailing bytes' + tail)
         return httpx.Response(
             200,
             stream=ChunkStream(chunks, self.tail_gate),
@@ -286,16 +274,26 @@ class Gateway:
             return FetchResponse(
                 status=response.status_code,
                 body=response.content,
+                headers=response.headers,
                 peer_spki_fingerprint=self.peer_spki_fingerprint,
             )
 
         monkeypatch.setattr(cloud_api, 'default_fetch', fetch)
 
-        def create_client(_client, fingerprint):
+        def create_transport(fingerprint):
             self.pins.append(fingerprint)
-            return httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
+            transport = GatewayTransport(self.handle)
+            self.transports.append(transport)
+            return transport
 
-        monkeypatch.setattr(InferenceClient, '_create_gateway_client', create_client)
+        monkeypatch.setattr(
+            'nearai_inference_sdk.transport.pinned_tls.pinned_transport',
+            create_transport,
+        )
+        monkeypatch.setattr(
+            'nearai_inference_sdk.transport.pinned_tls.open_gateway',
+            lambda pin: httpx.AsyncClient(transport=create_transport(pin)),
+        )
 
     def client(self, api_key: str | None = 'test-key', **options) -> InferenceClient:
         options.setdefault('e2ee_version', 3)
@@ -318,7 +316,7 @@ class Gateway:
             'gateway_verification',
             GatewayVerificationOptions(
                 include_spki_fingerprint=False,
-                verifiers=AttestationVerifiers(
+                verifiers=GatewayAttestationVerifiers(
                     cpu=CpuVerifiers(intel=self.quotes.__getitem__)
                 ),
             ),

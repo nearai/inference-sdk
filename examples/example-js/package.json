@@ -2,42 +2,42 @@
   "name": "example-js",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@11.24.0",
+  "packageManager": "pnpm@12.30.1",
   "engines": {
     "node": ">=24.22.1"
   },
   "scripts": {
     "check": "biome check . && tsc --noEmit && node --test tests/*.test.ts",
+    "start:models": "node gateway/models.ts",
+    "start:cache-reuse": "node gateway/cache-reuse.ts",
+    "start:verify-offline": "node gateway/verify-offline.ts",
     "start:verify-model-attestation": "node gateway/verify-model-attestation.ts",
     "start:verify-golden-measurements": "node gateway/verify-golden-measurements.ts",
+    "start:chat-completions-manual": "node gateway/chat-completions-manual.ts",
     "start:chat-completions-bare": "node gateway/chat-completions-bare.ts",
     "start:chat-completions": "node gateway/chat-completions.ts",
     "start:chat-completions-with-openai-sdk": "node gateway/chat-completions-with-openai-sdk.ts",
+    "start:embeddings": "node gateway/embeddings.ts",
+    "start:embeddings-with-openai-sdk": "node gateway/embeddings-with-openai-sdk.ts",
     "start:systemone": "node gateway/systemone.ts",
     "start:systemone-with-typesafe-sdk": "node gateway/systemone-with-typesafe-sdk.ts",
     "start:messages": "node gateway/messages.ts",
     "start:messages-with-anthropic-sdk": "node gateway/messages-with-anthropic-sdk.ts",
     "start:responses": "node gateway/responses.ts",
     "start:responses-with-openai-sdk": "node gateway/responses-with-openai-sdk.ts",
-    "start:direct-chat-completions-bare": "node direct/chat-completions-bare.ts",
-    "start:direct-chat-completions": "node direct/chat-completions.ts",
-    "start:direct-chat-completions-with-openai-sdk": "node direct/chat-completions-with-openai-sdk.ts",
     "start:bare": "node gateway/chat-completions-bare.ts",
     "start:client": "node gateway/chat-completions.ts",
-    "start:client-openai-sdk": "node gateway/chat-completions-with-openai-sdk.ts",
-    "start:direct-bare": "node direct/chat-completions-bare.ts",
-    "start:direct-client": "node direct/chat-completions.ts",
-    "start:direct-client-openai-sdk": "node direct/chat-completions-with-openai-sdk.ts"
+    "start:client-openai-sdk": "node gateway/chat-completions-with-openai-sdk.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.19.0",
+    "@anthropic-ai/sdk": "1.23.0",
     "@nearai/inference-sdk": "link:../../js",
     "@typesafe-ai/sdk": "0.7.0",
-    "openai": "7.72.0"
+    "openai": "7.79.0"
   },
   "devDependencies": {
-    "@types/node": "24.19.5",
-    "typescript": "6.0.3",
-    "@biomejs/biome": "2.6.10"
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2",
+    "@biomejs/biome": "2.6.11"
   }
 }

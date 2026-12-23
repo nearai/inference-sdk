@@ -1,11 +1,12 @@
 # NEAR AI Inference SDK for Python
 
-`nearai-inference-sdk` provides Chat Completions, Responses, Messages, and System One
-with deployment attestation, response signature verification, and optional encryption.
+Send Chat Completions, Embeddings, Responses, Messages and System One requests
+through the NEAR AI Cloud Gateway. The SDK checks the deployment before inference
+and lets you verify each response by ID.
 
 ## Install
 
-Python 3.12+. The client uses `asyncio`.
+Use Python 3.12 or later with `asyncio`.
 
 ```sh
 pip install nearai-inference-sdk
@@ -13,11 +14,8 @@ pip install nearai-inference-sdk
 
 ## Send and verify a Chat completion
 
-Set `NEARAI_API_KEY`, then send a request with E2EE enabled:
-
-```sh
-export NEARAI_API_KEY='your-api-key'
-```
+Set `NEARAI_API_KEY` in your environment. This request uses end-to-end
+encryption (E2EE) and verifies the response before printing the answer.
 
 ```python
 import asyncio
@@ -27,56 +25,46 @@ from nearai_inference_sdk import InferenceClient
 
 
 async def main() -> None:
-    async with InferenceClient(
-        os.environ['NEARAI_API_KEY'],
-        e2ee=True,
-    ) as client:
+    async with InferenceClient(os.environ['NEARAI_API_KEY'], e2ee=True) as client:
         completion = await client.chat.completions.create(
             model='z-ai/glm-5.3-flash',
             messages=[{'role': 'user', 'content': 'Hello!'}],
         )
-
-        # Verify the completion signature before using the answer.
         verified = await client.verify_response(completion.id)
         print(f'Verified {verified.signature_kind} response')
         print(completion.choices[0].message.content or '')
 
 
-if __name__ == '__main__':
-    asyncio.run(main())
+asyncio.run(main())
 ```
 
-The client uses the NEAR AI Cloud Gateway by default. It verifies the Gateway and
-every returned model report before inference. Call `verify_response(id)` to verify
-the response signature. For streams, you can verify as soon as the terminal event arrives.
+Reuse the client to cache verified deployments. Finish reading streams and verifying responses
+before leaving the `async with` block. Outside a context manager, call
+`await client.aclose()` when done.
 
-Use the client as an asynchronous context manager, or close it with
-`await client.aclose()` when finished.
+For a [standalone request](https://github.com/nearai/inference-sdk/blob/main/py/docs/api-reference.md#standalone-inference),
+pass a fresh `create_response_receipt()` handle in `InferenceOptions` to
+`create_chat_completion` and call `await verify_response(receipt)` afterward.
 
 ## Configuration
 
-| Feature | Default |
+| Feature | Default and options |
 | --- | --- |
-| Gateway and supported model attestation | Enabled |
-| Signing algorithm | Ed25519; ECDSA also supported |
-| E2EE for supported Chat models | Disabled; enable with `e2ee=True` |
-| OHTTP for Chat, Responses, and Messages | Disabled; enable with `ohttp=True`; requires Ed25519 |
+| Gateway and supported model attestation | Enabled, including Gateway TLS binding. |
+| [Golden Measurements](https://github.com/nearai/inference-sdk/blob/main/GOLDEN_MEASUREMENTS.md) | Off. Set `golden_measurements=True` to check signed deployments. |
+| Signing algorithm | Ed25519. Use `signing_algo='ecdsa'` for ECDSA. |
+| E2EE | Off. Set `e2ee=True` for supported Chat and Embeddings models. |
+| Oblivious HTTP (OHTTP) | Off. Set `ohttp=True` for Chat, Embeddings, Responses or Messages with Ed25519. |
 
-Call `await client.verify(model)` to verify a deployment before sending a prompt.
-Use deployment and image provenance policies to restrict accepted deployments.
-For models without model attestation, use Gateway-only verification with E2EE
-disabled and no model attestation policy or deployment checks configured.
+To inspect a deployment without sending a prompt, call
+`await client.verify_deployment(model)`. For models without NEAR model attestation,
+the SDK verifies only the Gateway by default. E2EE, Golden Measurements
+and model policies require verified model evidence.
 
 ## Documentation
 
-- [Verification guide](https://github.com/nearai/inference-sdk/blob/main/py/docs/verification-guide.md):
-  streaming, official SDK integration, encryption, deployment policies, and standalone verification.
-- [API reference](https://github.com/nearai/inference-sdk/blob/main/py/docs/api-reference.md):
-  options, methods, and result fields.
-- [Runnable examples](https://github.com/nearai/inference-sdk/blob/main/examples/README.md#python-setup):
-  Gateway and experimental Direct workflows.
-- [Live E2E tests](https://github.com/nearai/inference-sdk/blob/main/e2e/README.md).
-
-## Development checks
-
-See the [Python Makefile](https://github.com/nearai/inference-sdk/blob/main/py/Makefile) for local checks and the [E2E guide](https://github.com/nearai/inference-sdk/blob/main/e2e/README.md) for live tests.
+- [Verification guide](https://github.com/nearai/inference-sdk/blob/main/py/docs/verification-guide.md)
+- [API reference](https://github.com/nearai/inference-sdk/blob/main/py/docs/api-reference.md)
+- [Runnable examples](https://github.com/nearai/inference-sdk/blob/main/examples/README.md#python-setup)
+- [Offline verification](https://github.com/nearai/inference-sdk/blob/main/examples/README.md#offline-verification)
+- [Live E2E tests](https://github.com/nearai/inference-sdk/blob/main/e2e/README.md)

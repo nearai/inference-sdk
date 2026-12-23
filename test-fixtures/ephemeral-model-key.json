@@ -62,5 +62,24 @@
       "tls_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
       "report_data": "406ad9b46959f4d4d74ac2c5067bf1fdceb496b301dc227659527678deb8b0b7bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
     }
+  ],
+  "interrupted_rejection": {
+    "status": 429,
+    "body": "{\"error\":{\"code\":\"stale_model_key\"}}",
+    "next_body": "{\"error\":{\"code\":\"rate_limit_exceeded\"}}",
+    "max_retries": 1,
+    "sends": 2
+  },
+  "recovery": [
+    {"name": "key rejected 409", "status": 409, "body": "{\"error\":{\"code\":\"stale_model_key\"}}", "rotate": true},
+    {"name": "ordinary limit 409", "status": 409, "body": "{\"error\":{\"code\":\"rate_limit_exceeded\"}}", "rotate": false},
+    {"name": "key rejected 429", "status": 429, "body": "{\"error\":{\"code\":\"ephemeral_replica_unavailable\"}}", "rotate": true},
+    {"name": "ordinary limit 429", "status": 429, "body": "{\"error\":{\"code\":\"rate_limit_exceeded\"}}", "rotate": false},
+    {"name": "key rejected 503", "status": 503, "body": "{\"error\":{\"code\":\"ephemeral_replica_unavailable\"}}", "rotate": true},
+    {"name": "ordinary limit 503", "status": 503, "body": "{\"error\":{\"code\":\"rate_limit_exceeded\"}}", "rotate": false},
+    {"name": "absent code", "status": 503, "body": "{\"error\":{}}", "rotate": false},
+    {"name": "UTF-8 BOM", "status": 409, "body": "\ufeff{\"error\":{\"code\":\"stale_model_key\"}}", "rotate": true},
+    {"name": "unrelated keys", "status": 409, "body": "{\"Error\":{\"Code\":\"stale_model_key\"}}", "rotate": false},
+    {"name": "unrelated status", "status": 400, "body": "{\"error\":{\"code\":\"stale_model_key\"}}", "rotate": false}
   ]
 }

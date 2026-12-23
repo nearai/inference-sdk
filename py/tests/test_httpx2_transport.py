@@ -10,11 +10,16 @@ import httpx2
 import pytest
 
 from nearai_inference_sdk import ApiError, VerificationError
-from nearai_inference_sdk.utils.sse import get_sse_data_records
 
 from .support.gateway import BASE_URL, MESSAGES, MODEL, ChunkStream, Gateway
 from .support.gateway_ohttp import ObliviousGateway
+from .support.paths import SHARED_FIXTURES
+from .support.stream_receipts import get_sse_data_records
 from .support.systemone import REQUEST, DecisionGateway
+
+INVALID_DECISIONS = json.loads(
+    (SHARED_FIXTURES / 'systemone-requests.json').read_text()
+)
 
 
 @pytest.mark.parametrize('adapter_name', ['http_client', 'httpx2_client'])
@@ -128,7 +133,7 @@ async def test_stream_failure_closes_source_and_cannot_verify(
             else:
                 with pytest.raises(backend.ReadTimeout) as raised:
                     await anext(chunks)
-                assert raised.value.request is request
+                assert raised.value.request.url == request.url
             await asyncio.wait_for(closed.wait(), timeout=2)
             with pytest.raises(ApiError):
                 await owner.verify_response('incomplete')
@@ -182,8 +187,9 @@ async def test_error_response_preserves_status_headers_and_decodes_once(
             response.raise_for_status()
 
 
-@pytest.mark.parametrize('kind', ['gateway', 'provider_tee'])
-@pytest.mark.parametrize('signing_algo', ['ed25519', 'ecdsa'])
+@pytest.mark.parametrize(
+    'kind,signing_algo', [('gateway', 'ed25519'), ('provider_tee', 'ecdsa')]
+)
 async def test_bridge_preserves_bytes_query_headers_and_timeouts(
     monkeypatch, kind, signing_algo
 ):
@@ -193,9 +199,6 @@ async def test_bridge_preserves_bytes_query_headers_and_timeouts(
     url = BASE_URL + 'systemone?trace=a%2Fb&trace=%25&empty='
     timeout = httpx2.Timeout(3, read=7, write=5, pool=1)
     async with gateway.client(e2ee=False) as owner:
-        async with owner.http_client as chat:
-            assert isinstance(chat, httpx.AsyncClient)
-            assert not isinstance(chat, httpx2.AsyncClient)
         async with owner.httpx2_client as adapter:
             response = await adapter.post(
                 url,
@@ -207,11 +210,9 @@ async def test_bridge_preserves_bytes_query_headers_and_timeouts(
                 ],
                 timeout=timeout,
             )
-            assert isinstance(response, httpx2.Response)
             verified = await owner.verify_response(response.headers['x-generation-id'])
             assert verified.signature_kind == kind
         sent = gateway.requests[0]
-        assert isinstance(sent, httpx.Request)
         assert sent.content == body
         assert sent.headers['authorization'] == 'Bearer test-key'
         assert sent.headers.get('x-model-pub-key') == (
@@ -265,25 +266,6 @@ async def test_bridge_cancels_body_read_before_preflight(monkeypatch):
         ('GET', BASE_URL + 'systemone', {}, b'{}'),
         ('POST', 'https://other.test/v1/systemone', {}, b'{}'),
         ('POST', BASE_URL + 'responses', {}, b'{}'),
-        (
-            'POST',
-            BASE_URL + 'systemone',
-            {'content-type': 'multipart/form-data'},
-            b'{}',
-        ),
-        (
-            'POST',
-            BASE_URL + 'systemone',
-            {'content-type': 'application/json', 'content-encoding': 'zstd'},
-            b'compressed',
-        ),
-        ('POST', BASE_URL + 'systemone', {'content-type': 'application/json'}, b'{'),
-        (
-            'POST',
-            BASE_URL + 'systemone',
-            {'content-type': 'application/json'},
-            b'{"model":"test-model","stream":false}',
-        ),
     ],
 )
 async def test_raw_systemone_rejects_unsupported_input_before_io(
@@ -301,6 +283,58 @@ async def test_raw_systemone_rejects_unsupported_input_before_io(
             )
         assert raised.value.failure.code == 'api.invalid_input'
     assert gateway.headers == []
+
+
+@pytest.mark.parametrize(
+    'case', INVALID_DECISIONS, ids=[case['name'] for case in INVALID_DECISIONS]
+)
+async def test_raw_systemone_rejects_invalid_decision_before_preflight(
+    monkeypatch, case
+):
+    gateway = DecisionGateway()
+    gateway.install(monkeypatch)
+    headers = {'content-type': case['media']}
+    if case['encoding']:
+        headers['content-encoding'] = case['encoding']
+    async with gateway.client(e2ee=False) as client, client.httpx2_client as adapter:
+        with pytest.raises(ApiError) as raised:
+            await adapter.send(
+                httpx2.Request(
+                    'POST',
+                    BASE_URL + 'systemone',
+                    headers=headers,
+                    content=case['body'].encode(),
+                )
+            )
+        assert raised.value.failure.code == 'api.invalid_input'
+        assert not raised.value.retryable
+        assert raised.value.failure.details == case['details']
+    assert gateway.headers == []
+
+
+async def test_systemone_keeps_configured_credentials(monkeypatch):
+    gateway = DecisionGateway()
+    gateway.install(monkeypatch)
+    async with (
+        gateway.client(
+            api_key=None, e2ee=False, headers={'Api-Key': 'configured'}
+        ) as client,
+        client.httpx2_client as adapter,
+    ):
+        response = await adapter.post(
+            BASE_URL + 'systemone',
+            json=REQUEST,
+            headers={
+                'Api-Key': 'overridden',
+                'Authorization': 'overridden',
+                'Accept': 'text/plain',
+            },
+        )
+        assert response.headers['x-generation-id']
+    headers = gateway.requests[0].headers
+    assert headers['api-key'] == 'configured'
+    assert 'authorization' not in headers
+    assert headers['accept'] == 'application/json'
 
 
 async def test_raw_systemone_rejects_configured_compression(monkeypatch):

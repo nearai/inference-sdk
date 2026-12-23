@@ -7,7 +7,14 @@
   {
     "id": "Qwen/Qwen3.8-27B",
     "provider": "near",
-    "endpoints": ["chat"]
+    "endpoints": ["chat"],
+    "ephemeral": true
+  },
+  {
+    "id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "provider": "near",
+    "endpoints": ["chat"],
+    "amd": true
   },
   {
     "id": "openai/gpt-6.1-sol",

@@ -25,13 +25,6 @@ impl GpuEvidenceVerifier for Unused {
     }
 }
 
-#[test]
-fn legacy_constructors_produce_the_same_verifiers() {
-    let _: DefaultIntelCpuVerifier = DefaultTdxQuoteVerifier::new(DEFAULT_INTEL_PCCS_URL);
-    let _: DefaultNvidiaGpuVerifier = NrasGpuEvidenceVerifier::new(DEFAULT_NVIDIA_NRAS_URL)
-        .with_jwks_url(DEFAULT_NVIDIA_JWKS_URL);
-}
-
 #[tokio::test]
 async fn grouped_verifiers_override_only_the_corresponding_legacy_field() {
     let intel = FixtureIntelCpuVerifier(model_quote(TcbStatus::UpToDate));
@@ -86,4 +79,102 @@ async fn grouped_verifiers_override_only_the_corresponding_legacy_field() {
     )
     .await
     .unwrap();
+}
+
+fn assert_policy_rejected(error: VerificationError) {
+    assert_eq!(error.code(), "policy.deployment_rejected");
+    assert!(
+        matches!(error, VerificationError::DeploymentRejected { source }
+        if matches!(*source, VerificationError::DebugEnabled))
+    );
+}
+
+struct LegacyDeployment {
+    reject: bool,
+}
+
+#[async_trait]
+impl DeploymentVerifier for LegacyDeployment {
+    async fn verify(&self, deployment: &MeasuredDeployment) -> Result<(), VerificationError> {
+        assert_eq!(deployment.app_compose, support::APP_COMPOSE);
+        if self.reject {
+            Err(VerificationError::DebugEnabled)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[tokio::test]
+async fn legacy_gateway_deployment_callback_propagates_rejection() {
+    let intel = FixtureIntelCpuVerifier(model_quote(TcbStatus::UpToDate));
+    let binding = GatewayClientBinding {
+        nonce: NONCE.into(),
+        spki_fingerprint: None,
+    };
+    for reject in [false, true] {
+        let result = verify_gateway_attestation(
+            &gateway_attestation_without_tls_binding(),
+            &binding,
+            None,
+            AttestationVerifiers {
+                tdx_quote: Some(&intel),
+                deployment: Some(&LegacyDeployment { reject }),
+                ..Default::default()
+            },
+        )
+        .await;
+        if reject {
+            assert_policy_rejected(result.unwrap_err());
+        } else {
+            assert_eq!(
+                result.unwrap().evidence.deployment.app_compose,
+                support::APP_COMPOSE
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn legacy_model_deployment_callback_runs_after_bindings_and_before_gpu() {
+    let intel = FixtureIntelCpuVerifier(model_quote(TcbStatus::UpToDate));
+    let binding = ModelClientBinding {
+        nonce: NONCE.into(),
+        model_name: None,
+        signing_algo: None,
+        key_mode: None,
+    };
+    let allow = ModelAttestationVerifiers {
+        tdx_quote: Some(&intel),
+        deployment: Some(&LegacyDeployment { reject: false }),
+        ..Default::default()
+    };
+    let reject = ModelAttestationVerifiers {
+        deployment: Some(&LegacyDeployment { reject: true }),
+        ..allow
+    };
+    let accepted = verify_model_attestation(&model_attestation(None), &binding, None, allow)
+        .await
+        .unwrap();
+    assert_eq!(
+        accepted.evidence.deployment.app_compose,
+        support::APP_COMPOSE
+    );
+
+    let mut report = model_attestation(Some("invalid GPU payload"));
+    let rejected = verify_model_attestation(&report, &binding, None, reject)
+        .await
+        .unwrap_err();
+    assert_policy_rejected(rejected);
+
+    report.reported_quote_data = Some("00".repeat(64));
+    let unbound = verify_model_attestation(&report, &binding, None, reject)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        unbound,
+        VerificationError::ReportDataMismatch {
+            binding: "reported_quote_data"
+        }
+    ));
 }

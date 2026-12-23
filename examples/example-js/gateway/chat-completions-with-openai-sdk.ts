@@ -1,4 +1,4 @@
-import { InferenceClient } from '@nearai/inference-sdk/node';
+import { InferenceClient } from '@nearai/inference-sdk';
 import OpenAI from 'openai';
 import { transportOptions } from '../utils/transport-options.ts';
 
@@ -23,7 +23,7 @@ async function main(): Promise<void> {
   const openai = new OpenAI({
     maxRetries: 0,
     apiKey: API_KEY,
-    baseURL: BASE_URL,
+    baseURL: inferenceClient.getBaseUrl(),
     fetch: inferenceClient.fetch,
   });
 
@@ -59,14 +59,13 @@ async function runStreamingExample(
 
   let completionId: string | undefined;
   for await (const chunk of stream) {
-    completionId = chunk.id;
+    if (chunk.id) completionId = chunk.id;
     process.stdout.write(chunk.choices[0]?.delta.content ?? '');
   }
 
   // Consume the full stream before verifying its exact bytes.
   process.stdout.write('\n');
-  if (completionId === undefined)
-    throw new Error('Stream returned no completion ID');
+  if (!completionId) throw new Error('Stream returned no completion ID');
   const verified = await inferenceClient.verifyResponse(completionId);
   console.log(`Verified ${verified.signatureKind} streaming response.`);
 }

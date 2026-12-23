@@ -1,9 +1,17 @@
-import streamCases from '../../test-fixtures/stream-receipts.json';
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as ant from '@anthropic-ai/sdk';
-import { getSdkError, DirectInferenceClient, InferenceClient } from '../src';
+import * as anthropic from '@anthropic-ai/sdk';
+import streamCases from '../../test-fixtures/stream-receipts.json';
+import {
+  createMessage,
+  createResponseReceipt,
+  getSdkError,
+  InferenceClient,
+  verifyResponse,
+} from '../src/browser';
+import { resolveCloudApiOptions } from '../src/cloud-api/connection';
+import { createAnthropicMessages } from '../src/cloud-api/inference/anthropic';
 import { createEcdsaGateway } from './ecdsa-gateway-fixtures';
 import { tlsFingerprint } from './fixtures';
 import {
@@ -40,7 +48,7 @@ describe('Messages API', () => {
     const requests: Request[] = [];
     let signatureCalls = 0;
     let receipt: Record<string, string>;
-    const raw = Buffer.from(
+    let raw = Buffer.from(
       rawBody ??
         readFileSync(
           resolve(
@@ -94,9 +102,41 @@ describe('Messages API', () => {
       gateway,
       fetch,
       requests,
+      setBody(body: string) {
+        raw = Buffer.from(body);
+      },
       signatureCalls: () => signatureCalls,
     };
   }
+
+  test('standalone calls verify a streamed response without a client or ID', async () => {
+    const fixture = messagesGateway({ streaming: true });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+    const receipt = createResponseReceipt();
+    const stream = await createMessage(
+      {
+        ...{
+          model,
+          messages: [{ role: 'user', content: 'hello' }],
+          max_tokens: 128,
+        },
+        stream: true,
+      },
+      {
+        ...inferenceClientOptions(fixture.gateway),
+        e2ee: false,
+        receipt,
+      },
+    );
+    const events = [];
+    for await (const event of stream) events.push(event.type);
+    expect(events.length).toBeGreaterThan(0);
+    await expect(verifyResponse(receipt)).resolves.toMatchObject({
+      id: 'msg_fixture',
+      signatureKind: 'gateway',
+    });
+    expect(fixture.signatureCalls()).toBe(1);
+  });
 
   test('classifies SDK failures wrapped by the native Messages client without I/O', async () => {
     const fixture = messagesGateway();
@@ -138,7 +178,7 @@ describe('Messages API', () => {
       await expect(consume()).rejects.toMatchObject({
         failure: { code: 'api.duplicate_completion_id' },
       });
-      expect(await client.verifyResponse('msg_fixture')).toBe(verified);
+      expect(await client.verifyResponse('msg_fixture')).toEqual(verified);
       expect(fixture.signatureCalls()).toBe(1);
       expect(fixture.requests).toHaveLength(2);
     },
@@ -202,6 +242,54 @@ describe('Messages API', () => {
 
   const messageStart =
     'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_fixture"}}\n\n';
+  test.each(['duplicate', 'cleared', 'unknown', 'disabled'])(
+    'malformed Messages stream respects the receipt cache (%s)',
+    async (scenario) => {
+      const fixture = messagesGateway({ streaming: true });
+      jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+      const client = new InferenceClient({
+        ...inferenceClientOptions(fixture.gateway),
+        e2ee: false,
+        ...(scenario === 'disabled' && { responseCacheTimeToLiveMs: 0 }),
+      });
+      const send = () =>
+        client.fetch(`${baseUrl}messages`, chatRequest({ stream: true }));
+      if (scenario === 'duplicate') {
+        const first = await send();
+        await first.text();
+        await client.verifyResponse('msg_fixture');
+      }
+      fixture.setBody(
+        scenario === 'unknown' ? 'data: invalid\n\n' : messageStart,
+      );
+      const response = await send();
+      if (scenario === 'cleared') client.clearResponseCache();
+      if (scenario === 'duplicate') {
+        await expect(response.text()).rejects.toMatchObject({
+          failure: { code: 'api.duplicate_completion_id' },
+        });
+        await expect(
+          client.verifyResponse('msg_fixture'),
+        ).resolves.toMatchObject({
+          id: 'msg_fixture',
+        });
+        expect(fixture.signatureCalls()).toBe(1);
+        expect(fixture.requests).toHaveLength(2);
+      } else {
+        await expect(response.text()).rejects.toMatchObject({
+          failure: { code: 'api.invalid_response' },
+        });
+        await expect(
+          client.verifyResponse('msg_fixture'),
+        ).rejects.toMatchObject({
+          failure: { code: 'api.completion_not_found' },
+        });
+        expect(fixture.signatureCalls()).toBe(0);
+        expect(fixture.requests).toHaveLength(1);
+      }
+    },
+  );
+
   test.each([
     ['missing', ''],
     ['truncated', 'event: message_stop\ndata: {"type":"message_stop"}'],
@@ -321,7 +409,7 @@ describe('Messages API', () => {
           }
         : { ohttp, signingAlgo: 'ed25519' }),
     });
-    const messages: ant.Anthropic.MessageParam[] = [
+    const messages: anthropic.Anthropic.MessageParam[] = [
       {
         role: 'assistant',
         content: [
@@ -483,7 +571,7 @@ describe('Messages API', () => {
     });
   });
 
-  test('rejects E2EE, Direct, history and foreign URLs before network I/O', async () => {
+  test('rejects E2EE, history and foreign URLs before network I/O', async () => {
     const fixture = messagesGateway();
     const fetch = jest
       .spyOn(globalThis, 'fetch')
@@ -491,10 +579,8 @@ describe('Messages API', () => {
     const options = inferenceClientOptions(fixture.gateway);
     const plain = new InferenceClient({ ...options, e2ee: false });
     const encrypted = new InferenceClient(options);
-    const direct = new DirectInferenceClient({ baseUrl, e2ee: false });
     for (const [client, url] of [
       [encrypted, `${baseUrl}messages`],
-      [direct, `${baseUrl}messages`],
       [plain, `${baseUrl}messages/msg_fixture`],
       [plain, 'https://other.test/v1/messages'],
     ] as const) {
@@ -529,7 +615,7 @@ describe('Messages API', () => {
           expect(event.type).toBe('message_start');
         }
       })(),
-    ).rejects.toBeInstanceOf(ant.Anthropic.APIError);
+    ).rejects.toBeInstanceOf(anthropic.Anthropic.APIError);
     await expect(client.verifyResponse('msg_fixture')).rejects.toMatchObject({
       failure: { code: 'api.invalid_response' },
     });
@@ -538,17 +624,18 @@ describe('Messages API', () => {
   });
 
   test('preserves custom prefixes and Anthropic headers', async () => {
-    const client = new InferenceClient({
-      apiKey: 'test',
+    const cloud = resolveCloudApiOptions({
       baseUrl: 'https://gateway.test/custom/api/',
       headers: { 'anthropic-version': '2026-10-21' },
     });
-    const fetch = jest
-      .spyOn(client, 'fetch')
-      .mockImplementation(async () =>
-        jsonResponse({ id: 'msg_custom', type: 'message', content: [] }),
-      );
-    await client.messages.create(
+    const send = jest.fn(async (_request: Request) =>
+      jsonResponse({ id: 'msg_custom', type: 'message', content: [] }),
+    );
+    const messages = createAnthropicMessages({
+      cloud,
+      startRequest: () => send,
+    });
+    await messages.create(
       { model, max_tokens: 8, messages: [{ role: 'user', content: 'Hello' }] },
       {
         headers: {
@@ -557,16 +644,16 @@ describe('Messages API', () => {
         },
       },
     );
-    const request = new Request(fetch.mock.calls[0][0]);
+    const [request] = send.mock.calls[0];
     expect(request.url).toBe('https://gateway.test/custom/api/messages');
     expect(request.headers.get('anthropic-beta')).toBe('test-beta');
     expect(request.headers.get('anthropic-version')).toBe('2023-06-01');
-    await client.messages.create({
+    await messages.create({
       model,
       max_tokens: 8,
       messages: [{ role: 'user', content: 'Hello' }],
     });
-    const defaults = new Request(fetch.mock.calls[1][0]);
+    const [defaults] = send.mock.calls[1];
     expect(defaults.headers.get('anthropic-version')).toBe('2026-10-21');
   });
 

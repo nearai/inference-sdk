@@ -1,42 +1,19 @@
 mod support;
 
-use async_trait::async_trait;
 use nearai_inference_sdk::{
-    verify_gateway_attestation, AttestationEventLog, AttestationPolicy, AttestationVerifiers,
-    CpuVerifiers, DeploymentProvenanceStatus, DeploymentVerifier, GatewayClientBinding,
-    GatewayTlsBinding, MeasuredDeployment, TcbStatus, VerificationError,
+    verify_gateway_attestation, AttestationEventLog, AttestationPolicy, CpuVerifiers,
+    GatewayAttestationVerifiers, GatewayClientBinding, GatewayTlsBinding, TcbStatus,
+    VerificationError,
 };
 use support::{
     gateway_attestation, gateway_attestation_without_tls_binding, gateway_tls_quote, model_quote,
-    FixtureIntelCpuVerifier, APP_COMPOSE, NONCE, TLS_FINGERPRINT,
+    FixtureIntelCpuVerifier, NONCE, TLS_FINGERPRINT,
 };
 
 fn client_binding(spki_fingerprint: Option<String>) -> GatewayClientBinding {
     GatewayClientBinding {
         nonce: NONCE.to_owned(),
         spki_fingerprint,
-    }
-}
-
-struct ExpectedDeploymentVerifier;
-
-#[async_trait]
-impl DeploymentVerifier for ExpectedDeploymentVerifier {
-    async fn verify(&self, deployment: &MeasuredDeployment) -> Result<(), VerificationError> {
-        if deployment.app_compose == APP_COMPOSE {
-            Ok(())
-        } else {
-            Err(VerificationError::DeploymentProvenanceRejected)
-        }
-    }
-}
-
-struct RejectingDeploymentVerifier;
-
-#[async_trait]
-impl DeploymentVerifier for RejectingDeploymentVerifier {
-    async fn verify(&self, _deployment: &MeasuredDeployment) -> Result<(), VerificationError> {
-        Err(VerificationError::DeploymentProvenanceRejected)
     }
 }
 
@@ -60,7 +37,7 @@ async fn gateway_boot_measurements() {
             &attestation,
             &client_binding(Some(TLS_FINGERPRINT.to_owned())),
             None,
-            AttestationVerifiers {
+            GatewayAttestationVerifiers {
                 cpu: CpuVerifiers {
                     intel: Some(&FixtureIntelCpuVerifier(quote)),
                     ..Default::default()
@@ -98,7 +75,7 @@ async fn binds_the_observed_tls_peer_when_gateway_attestation_reports_an_spki_fi
         &attestation,
         &client_binding(Some(TLS_FINGERPRINT.to_owned())),
         None,
-        AttestationVerifiers {
+        GatewayAttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&tdx_quote),
                 ..Default::default()
@@ -109,6 +86,8 @@ async fn binds_the_observed_tls_peer_when_gateway_attestation_reports_an_spki_fi
     .await
     .unwrap();
 
+    assert_eq!(*verified.report, attestation);
+    assert_eq!(verified.evidence.tcb_status, TcbStatus::UpToDate);
     assert_eq!(
         verified.evidence.boot_measurements,
         Some(tdx_quote.0.boot_measurements)
@@ -130,7 +109,7 @@ async fn requires_an_observed_spki_fingerprint_when_gateway_attestation_reports_
         &attestation,
         &client_binding(None),
         None,
-        AttestationVerifiers {
+        GatewayAttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&tdx_quote),
                 ..Default::default()
@@ -154,7 +133,7 @@ async fn rejects_another_tls_peer() {
         &attestation,
         &client_binding(Some("44".repeat(32))),
         None,
-        AttestationVerifiers {
+        GatewayAttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&tdx_quote),
                 ..Default::default()
@@ -177,7 +156,7 @@ async fn uses_signer_and_nonce_binding_when_gateway_attestation_has_no_spki_fing
         &attestation,
         &client_binding(Some("44".repeat(32))),
         None,
-        AttestationVerifiers {
+        GatewayAttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&tdx_quote),
                 ..Default::default()
@@ -201,7 +180,7 @@ async fn rejects_an_invalid_tls_fingerprint() {
         &attestation,
         &client_binding(Some(TLS_FINGERPRINT.to_owned())),
         None,
-        AttestationVerifiers {
+        GatewayAttestationVerifiers {
             cpu: CpuVerifiers {
                 intel: Some(&tdx_quote),
                 ..Default::default()
@@ -213,103 +192,66 @@ async fn rejects_an_invalid_tls_fingerprint() {
     .unwrap_err();
 
     assert!(
-        matches!(error, VerificationError::InvalidInput { ref field, .. } if field == "attestation.spki_fingerprint")
+        matches!(error, VerificationError::InvalidInput { field, reason } if field == "attestation.spki_fingerprint" && reason == "invalid_hex")
     );
 }
 
 #[tokio::test]
 async fn applies_an_explicit_gateway_tcb_policy() {
-    let tdx_quote = FixtureIntelCpuVerifier(gateway_tls_quote(TcbStatus::UpToDate));
-    let attestation = gateway_attestation();
-    let policy = AttestationPolicy {
-        accepted_tcb_statuses: Some(vec![TcbStatus::OutOfDate]),
-    };
-
-    let error = verify_gateway_attestation(
-        &attestation,
-        &client_binding(Some(TLS_FINGERPRINT.to_owned())),
-        Some(&policy),
-        AttestationVerifiers {
-            cpu: CpuVerifiers {
-                intel: Some(&tdx_quote),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap_err();
-
-    assert!(matches!(
-        error,
-        VerificationError::TcbStatusNotAllowed {
-            actual: TcbStatus::UpToDate,
-            accepted,
-            ..
-        } if accepted == vec![TcbStatus::OutOfDate]
-    ));
+    for (status, accepted) in [
+        (TcbStatus::OutOfDate, vec![TcbStatus::UpToDate]),
+        (TcbStatus::UpToDate, vec![]),
+    ] {
+        let mut quote = gateway_tls_quote(status);
+        quote.advisory_ids = vec!["example-advisory".into()];
+        let policy = AttestationPolicy {
+            accepted_tcb_statuses: Some(accepted.clone()),
+        };
+        let intel = FixtureIntelCpuVerifier(quote);
+        let mut verifiers = GatewayAttestationVerifiers::default();
+        verifiers.cpu.intel = Some(&intel);
+        let error = verify_gateway_attestation(
+            &gateway_attestation(),
+            &client_binding(Some(TLS_FINGERPRINT.to_owned())),
+            Some(&policy),
+            verifiers,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            VerificationError::TcbStatusNotAllowed {
+                actual, accepted: allowed, advisory_ids
+            } if actual == status && allowed == accepted && advisory_ids == intel.0.advisory_ids
+        ));
+    }
 }
 
 #[tokio::test]
-async fn runs_gateway_deployment_verifiers() {
-    let tdx_quote = FixtureIntelCpuVerifier(gateway_tls_quote(TcbStatus::UpToDate));
-    let attestation = gateway_attestation();
-    let deployment = ExpectedDeploymentVerifier;
-
-    let verified = verify_gateway_attestation(
-        &attestation,
-        &client_binding(Some(TLS_FINGERPRINT.to_owned())),
-        None,
-        AttestationVerifiers {
-            cpu: CpuVerifiers {
-                intel: Some(&tdx_quote),
-                ..Default::default()
-            },
-            deployment: Some(&deployment),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(
-        verified.evidence.deployment_provenance,
-        DeploymentProvenanceStatus::Verified
-    );
-}
-
-#[tokio::test]
-async fn propagates_a_rejected_gateway_deployment_verifier() {
-    let tdx_quote = FixtureIntelCpuVerifier(gateway_tls_quote(TcbStatus::UpToDate));
-    let attestation = gateway_attestation();
-    let deployment = RejectingDeploymentVerifier;
-
-    let error = verify_gateway_attestation(
-        &attestation,
-        &client_binding(Some(TLS_FINGERPRINT.to_owned())),
-        None,
-        AttestationVerifiers {
-            cpu: CpuVerifiers {
-                intel: Some(&tdx_quote),
-                ..Default::default()
-            },
-            deployment: Some(&deployment),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap_err();
-
+async fn conflicting_quote_data_precedes_tls_and_event_replay() {
+    let mut attestation = gateway_attestation();
+    attestation.evidence.event_log = AttestationEventLog::Json("[".into());
+    let mut quote = gateway_tls_quote(TcbStatus::UpToDate);
+    quote.report_data[63] ^= 1;
+    let intel = FixtureIntelCpuVerifier(quote);
+    let mut verifiers = GatewayAttestationVerifiers::default();
+    verifiers.cpu.intel = Some(&intel);
+    let error = verify_gateway_attestation(&attestation, &client_binding(None), None, verifiers)
+        .await
+        .unwrap_err();
     assert!(matches!(
         error,
-        VerificationError::DeploymentProvenanceRejected
+        VerificationError::ReportDataMismatch {
+            binding: "reported_quote_data"
+        }
     ));
 }
 
 #[tokio::test]
 async fn local_gateway_checks_pck_tcb_before_verifying_the_quote() {
     use nearai_inference_sdk::{
-        AttestationOptions, CpuCollateral, GatewayCollateral, IntelPcsResponse, IntelTdxCollateral,
+        CpuCollateral, GatewayAttestationOptions, GatewayCollateral, IntelPcsResponse,
+        IntelTdxCollateral,
     };
     let mut report = gateway_attestation();
     report.evidence.intel_quote = hex::encode(include_bytes!(
@@ -346,34 +288,25 @@ async fn local_gateway_checks_pck_tcb_before_verifying_the_quote() {
         };
         if level == matched {
             let intel = FixtureIntelCpuVerifier(gateway_tls_quote(TcbStatus::UpToDate));
-            let mut verifiers = AttestationVerifiers::default();
+            let mut verifiers = GatewayAttestationVerifiers::default();
             verifiers.cpu.intel = Some(&intel);
             let error = verify_gateway_attestation(
                 &report,
                 &client_binding(None),
-                AttestationOptions {
-                    policy: None,
-                    collateral: Some(&collateral),
-                },
+                GatewayAttestationOptions::offline(&collateral),
                 verifiers,
             )
             .await
             .unwrap_err();
             assert!(
-                matches!(error, VerificationError::InvalidInput { field, .. } if field == "collateral")
+                matches!(error, VerificationError::InvalidInput { field, reason } if field == "collateral" && reason == "invalid_collateral")
             );
         }
         let error = verify_gateway_attestation(
             &report,
             &client_binding(None),
-            AttestationOptions {
-                policy: None,
-                collateral: Some(&collateral),
-            },
-            AttestationVerifiers {
-                deployment: Some(&ExpectedDeploymentVerifier),
-                ..Default::default()
-            },
+            GatewayAttestationOptions::offline(&collateral),
+            GatewayAttestationVerifiers::default(),
         )
         .await
         .unwrap_err();

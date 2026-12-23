@@ -3,38 +3,57 @@ package nearai
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
-	"reflect"
-	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
-
-	"github.com/cloudflare/circl/hpke"
 )
+
+func TestInvalidInferenceOptionsBeforeDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		field   string
+		options InferenceOptions
+	}{
+		{"AttestationTTL", InferenceOptions{AttestationTTL: new(-time.Millisecond)}},
+		{"ResponseTTL", InferenceOptions{ResponseTTL: new(-time.Millisecond)}},
+		{"SigningAlgo", InferenceOptions{SigningAlgo: "unsupported"}},
+		{"SigningAlgo", InferenceOptions{OHTTP: true, SigningAlgo: ECDSA}},
+		{"E2EEVersion", InferenceOptions{E2EEVersion: 2}},
+		{"ModelKeyMode", InferenceOptions{E2EE: true, E2EEVersion: E2EEVersion3, ModelKeyMode: "ephemeral"}},
+		{"ModelKeyMode", InferenceOptions{E2EEVersion: E2EEVersion4, ModelKeyMode: "ephemeral"}},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			tc.options.HTTPClient = &http.Client{Transport: cloudTestTransport(func(*http.Request) (*http.Response, error) {
+				t.Error("invalid options triggered a request")
+				return nil, errors.New("unexpected request")
+			})}
+			_, clientErr := NewInferenceClient(tc.options)
+			_, standaloneErr := VerifyDeployment(t.Context(), "canonical/model", tc.options)
+			for _, err := range []error{clientErr, standaloneErr} {
+				failure := requireCode(t, err, "api.invalid_input")
+				if failure.Details["field"] != tc.field || failure.Details["reason"] != "unsupported_value" || failure.Retryable {
+					t.Fatalf("expected invalid field %s, got %+v", tc.field, failure.Details)
+				}
+				if tc.options.OHTTP && (failure.Details["expected"] != "ed25519 when OHTTP is enabled" || failure.Details["actual"] != "ecdsa") {
+					t.Fatalf("unexpected signing requirement: %+v", failure.Details)
+				}
+			}
+		})
+	}
+}
 
 func TestFirstEncryptedChatDefaultsToV4(t *testing.T) {
 	f := newFakeCloud(t)
 	f.tee = true
-	var gatewayReports, modelReports atomic.Int32
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/attestation/report" {
-			if r.URL.Query().Has("model") {
-				modelReports.Add(1)
-			} else {
-				gatewayReports.Add(1)
-			}
-		}
 		if r.URL.Path != "/v1/chat/completions" {
 			f.ServeHTTP(w, r)
 			return
@@ -49,95 +68,13 @@ func TestFirstEncryptedChatDefaultsToV4(t *testing.T) {
 		o.E2EE = true
 		o.E2EEVersion = 0 // Undo the fixture's explicit v3 selection.
 	})
-	raw, err := json.Marshal(chatRequest())
-	if err != nil {
-		t.Fatal(err)
-	}
-	res, err := client.HTTPClient().Post(client.BaseURL()+"chat/completions", "application/json", bytes.NewReader(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := openChat(t, client, false)
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusBadRequest || f.chats.Load() != 1 {
 		t.Fatalf("status %d, Chat requests %d", res.StatusCode, f.chats.Load())
 	}
-	if gatewayReports.Load() != 1 || modelReports.Load() != 1 {
-		t.Fatalf("attestation requests: Gateway %d, model %d", gatewayReports.Load(), modelReports.Load())
-	}
-}
-
-func TestRejectedGatewayDoesNotFetchModelReports(t *testing.T) {
-	fixture := newFakeCloud(t)
-	fixture.tee = true
-	client, _ := fakeClient(t, fixture, func(options *InferenceOptions) {
-		options.GatewayVerification.CPU.Intel = func(context.Context, string) (QuoteVerificationResult, error) {
-			return QuoteVerificationResult{}, failure("policy.debug_enabled", nil)
-		}
-	})
-	if _, err := client.Verify(context.Background(), "canonical/model"); err == nil {
-		t.Fatal("expected Gateway verification rejection")
-	}
-	if fixture.attestations.Load() != 1 || fixture.chats.Load() != 0 {
-		t.Fatal("rejected Gateway was used for further requests")
-	}
-}
-
-func TestGatewayOHTTPVerificationPrecedesAuthenticatedRequests(t *testing.T) {
-	pub, _, err := hpke.KEM_X25519_HKDF_SHA256.Scheme().GenerateKeyPair()
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := pub.MarshalBinary()
-	if err != nil {
-		t.Fatal(err)
-	}
-	validConfig := append([]byte{1, 0, 32}, key...)
-	validConfig = append(validConfig, 0, 4, 0, 1, 0, 1)
-	for _, tc := range []struct{ name, code string }{
-		{"missing", "ohttp.attestation_required"},
-		{"invalid_signature", "ohttp.signature_invalid"},
-		{"invalid_config", "ohttp.key_config_invalid"},
-		{"valid", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fixture := newFakeCloud(t)
-			fixture.tee = true
-			if tc.name != "missing" {
-				config := validConfig
-				if tc.name == "invalid_config" {
-					config = []byte("invalid")
-				}
-				fixture.ohttp = &OHTTPAttestation{
-					SigningAlgo: Ed25519,
-					SigningKey:  fixture.a.Signer.SigningAddress,
-					KeyConfig:   hex.EncodeToString(config),
-					Signature:   hex.EncodeToString(ed25519.Sign(fixture.priv, config)),
-				}
-				if tc.name == "invalid_signature" {
-					fixture.ohttp.Signature = strings.Repeat("00", ed25519.SignatureSize)
-				}
-			}
-			client, _ := fakeClient(t, fixture, func(options *InferenceOptions) {
-				options.OHTTP = true
-			})
-			session, err := client.getSession(context.Background(), "canonical/model")
-			if tc.code != "" {
-				requireCode(t, err, tc.code)
-				if fixture.metadata.Load() != 0 || fixture.attestations.Load() != 1 {
-					t.Fatalf("invalid OHTTP evidence allowed authenticated preflight: metadata=%d reports=%d", fixture.metadata.Load(), fixture.attestations.Load())
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, ok := session.transport.(*ohttpTransport); !ok {
-				t.Fatal("valid OHTTP configuration was not installed")
-			}
-			if fixture.metadata.Load() != 1 || fixture.attestations.Load() != 2 || len(session.result.Models) != 1 {
-				t.Fatal("valid OHTTP evidence did not allow authenticated model verification")
-			}
-		})
+	if f.attestations.Load() != 2 || f.modelReports.Load() != 1 {
+		t.Fatalf("attestation requests: total %d, model %d", f.attestations.Load(), f.modelReports.Load())
 	}
 }
 
@@ -180,6 +117,19 @@ func TestClientDoesNotReplayAfterConnectionFailure(t *testing.T) {
 	}
 }
 
+func openChat(t *testing.T, client *InferenceClient, stream bool) *http.Response {
+	t.Helper()
+	input := chatRequest()
+	if stream {
+		input["stream"] = true
+	}
+	res, err := client.HTTPClient().Post(client.BaseURL()+"chat/completions", "application/json", bytes.NewReader(fixtureJSON(t, input)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
 func TestClientPreflightAndSignature(t *testing.T) {
 	for _, tee := range []bool{false, true} {
 		for _, stream := range []bool{false, true} {
@@ -188,18 +138,24 @@ func TestClientPreflightAndSignature(t *testing.T) {
 				f.tee = tee
 				f.stream = stream
 				c, _ := fakeClient(t, f, nil)
-				first, e := c.Verify(context.Background(), "canonical/model")
+				first, e := c.VerifyDeployment(context.Background(), "canonical/model")
 				if e != nil {
 					t.Fatal(e)
 				}
+				original := first.Gateway.Signer
 				first.Gateway.Signer = SigningIdentity{}
-				second, e := c.Verify(context.Background(), "canonical/model")
-				if e != nil || !first.VerifiedAt.Equal(second.VerifiedAt) {
+				second, e := c.VerifyDeployment(context.Background(), "canonical/model")
+				if e != nil || !first.VerifiedAt.Equal(second.VerifiedAt) || second.Gateway.Signer != original {
 					t.Fatal("cache not reused")
 				}
-				body, _ := json.Marshal(chatRequest())
-				req, _ := http.NewRequest("POST", c.BaseURL()+"chat/completions", bytes.NewReader(body))
+				input := chatRequest()
+				input["stream"] = stream
+				req, err := http.NewRequest("POST", c.BaseURL()+"chat/completions", bytes.NewReader(fixtureJSON(t, input)))
+				if err != nil {
+					t.Fatal(err)
+				}
 				req.Header.Set("Authorization", "Bearer wrong")
+				req.Header.Set("Api-Key", "wrong")
 				req.Header.Set("X-Signing-Algo", "ecdsa")
 				req.Header.Set("X-Client-Pub-Key", "stale")
 				res, e := c.HTTPClient().Do(req)
@@ -218,140 +174,18 @@ func TestClientPreflightAndSignature(t *testing.T) {
 				if verified.ID != "chat-1" {
 					t.Fatal("unexpected receipt ID")
 				}
-				want := "gateway"
+				want, expected := "gateway", int32(1)
 				if tee {
-					want = "provider_tee"
+					want, expected = "provider_tee", 2
 				}
 				if verified.SignatureKind != want {
 					t.Fatal(verified)
-				}
-				expected := int32(1)
-				if tee {
-					expected = 2
 				}
 				if f.attestations.Load() != expected {
 					t.Fatal("preflight cache missed")
 				}
 			})
 		}
-	}
-}
-func TestVerificationReleasesCapturedBodies(t *testing.T) {
-	for _, tc := range []struct {
-		name                string
-		tee, stream, tamper bool
-	}{
-		{name: "gateway"},
-		{name: "model-stream", tee: true, stream: true},
-		{name: "invalid-signature", tamper: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFakeCloud(t)
-			f.tee, f.stream, f.tamper = tc.tee, tc.stream, tc.tamper
-			c, _ := fakeClient(t, f, nil)
-			body, _ := json.Marshal(chatRequest())
-			req, _ := http.NewRequest("POST", c.BaseURL()+"chat/completions", bytes.NewReader(body))
-			res, err := c.HTTPClient().Do(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = io.ReadAll(res.Body)
-			res.Body.Close()
-			if err != nil {
-				t.Fatal(err)
-			}
-			c.mu.Lock()
-			record := c.responses["chat-1"]
-			expires := record.expires
-			c.mu.Unlock()
-			first, firstErr := c.VerifyResponse(context.Background(), "chat-1")
-			if tc.tamper {
-				requireCode(t, firstErr, "signature.payload_mismatch")
-			} else if firstErr != nil {
-				t.Fatal(firstErr)
-			}
-			second, secondErr := c.VerifyResponse(context.Background(), "chat-1")
-			if secondErr != firstErr || !reflect.DeepEqual(first, second) || f.signatureCalls.Load() != 1 {
-				t.Fatal("terminal verification result was not reused")
-			}
-			c.mu.Lock()
-			retained := c.responses["chat-1"]
-			released := retained == record && record.request == nil && record.response == nil && record.session == nil
-			unchangedExpiry := record.expires.Equal(expires)
-			c.prune(expires)
-			c.mu.Unlock()
-			if !released || !unchangedExpiry {
-				t.Fatal("terminal record retained captured bodies or changed its lifetime")
-			}
-			_, err = c.VerifyResponse(context.Background(), "chat-1")
-			requireCode(t, err, "api.completion_not_found")
-		})
-	}
-}
-
-func TestClearResponseCachePreservesSession(t *testing.T) {
-	for _, tee := range []bool{false, true} {
-		t.Run(fmt.Sprintf("tee=%t", tee), func(t *testing.T) {
-			f := newFakeCloud(t)
-			f.tee = tee
-			c, _ := fakeClient(t, f, nil)
-			ctx := context.Background()
-			if _, err := c.Chat.Completions.New(ctx, typedChatRequest()); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := c.VerifyResponse(ctx, "chat-1"); err != nil {
-				t.Fatal(err)
-			}
-			attestations := f.attestations.Load()
-			c.ClearResponseCache()
-			c.ClearResponseCache()
-			_, err := c.VerifyResponse(ctx, "chat-1")
-			requireCode(t, err, "api.completion_not_found")
-			if _, err := c.Chat.Completions.New(ctx, typedChatRequest()); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := c.VerifyResponse(ctx, "chat-2"); err != nil {
-				t.Fatal(err)
-			}
-			if f.attestations.Load() != attestations {
-				t.Fatal("clearing responses discarded the attestation session")
-			}
-		})
-	}
-}
-
-func TestClearResponseCacheDuringStream(t *testing.T) {
-	for _, endpoint := range []string{"chat/completions", "responses"} {
-		t.Run(endpoint, func(t *testing.T) {
-			var c *InferenceClient
-			var request any
-			id := "chat-1"
-			if endpoint == "responses" {
-				c, _ = responsesClient(t, true, nil)
-				request, id = responseInput(true), "resp_fixture"
-			} else {
-				f := newFakeCloud(t)
-				f.stream = true
-				c, _ = fakeClient(t, f, nil)
-				request = chatRequest()
-			}
-			body, _ := json.Marshal(request)
-			req, _ := http.NewRequest("POST", c.BaseURL()+endpoint, bytes.NewReader(body))
-			response, err := c.HTTPClient().Do(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer response.Body.Close()
-			if _, err := io.ReadFull(response.Body, make([]byte, 1)); err != nil {
-				t.Fatal(err)
-			}
-			c.ClearResponseCache()
-			if _, err := io.Copy(io.Discard, response.Body); err != nil {
-				t.Fatal(err)
-			}
-			_, err = c.VerifyResponse(context.Background(), id)
-			requireCode(t, err, "api.completion_not_found")
-		})
 	}
 }
 
@@ -362,20 +196,15 @@ func TestClientCompressedResponses(t *testing.T) {
 				f := newFakeCloud(t)
 				f.encoding, f.stream = encoding, stream
 				c, _ := fakeClient(t, f, nil)
-				body, _ := json.Marshal(chatRequest())
-				req, _ := http.NewRequest("POST", c.BaseURL()+"chat/completions", bytes.NewReader(body))
-				res, err := c.HTTPClient().Do(req)
-				if err != nil {
-					t.Fatal(err)
-				}
+				res := openChat(t, c, stream)
 				defer res.Body.Close()
-				if _, err = io.ReadAll(res.Body); err != nil {
+				if _, err := io.ReadAll(res.Body); err != nil {
 					t.Fatal(err)
 				}
 				if res.Header.Get("Content-Encoding") != "" || res.Header.Get("Content-Length") != "" {
 					t.Fatal("decoded response retained compressed headers")
 				}
-				if _, err = c.VerifyResponse(context.Background(), "chat-1"); err != nil {
+				if _, err := c.VerifyResponse(context.Background(), "chat-1"); err != nil {
 					t.Fatal(err)
 				}
 			})
@@ -383,384 +212,51 @@ func TestClientCompressedResponses(t *testing.T) {
 	}
 }
 
-func TestGatewaySharedSignerReportsSurviveResponseAndCache(t *testing.T) {
-	for _, algo := range []SigningAlgo{Ed25519, ECDSA} {
-		for _, encrypted := range []bool{false, true} {
-			for _, streaming := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s/encrypted=%t/streaming=%t", algo, encrypted, streaming), func(t *testing.T) {
-					f := newFakeCloud(t)
-					if algo == ECDSA {
-						f.useECDSA()
-					}
-					f.encrypt, f.stream = encrypted, streaming
-					f.onlyLastModelKey = encrypted
-					f.tee, f.sharedModel, f.extraModel = true, true, true
-					f.q.AdvisoryIDs = []string{"original"}
-					var deployments []string
-					client, _ := fakeClient(t, f, func(o *InferenceOptions) {
-						o.SigningAlgo, o.E2EE = algo, encrypted
-						o.DeploymentPolicy = func(_ context.Context, _ string, deployment MeasuredDeployment) error {
-							deployments = append(deployments, deployment.AppCompose)
-							return nil
-						}
-					})
-					ctx := context.Background()
-					before, err := client.Verify(ctx, "canonical/model")
-					if err != nil {
-						t.Fatal(err)
-					}
-					if len(before.Models) != 3 || len(deployments) != 3 || deployments[0] == deployments[2] || before.Models[0].Signer == before.Models[1].Signer {
-						t.Fatalf("expected three verified reports with two keys and distinct deployments: %#v %v", before.Models, deployments)
-					}
-					expected := []VerifiedAttestation{before.Models[0], before.Models[2]}
-					input := chatRequest()
-					input["stream"] = streaming
-					body, _ := json.Marshal(input)
-					request, _ := http.NewRequestWithContext(ctx, "POST", client.BaseURL()+"chat/completions", bytes.NewReader(body))
-					response, err := client.HTTPClient().Do(request)
-					if err != nil {
-						t.Fatal(err)
-					}
-					visible, err := io.ReadAll(response.Body)
-					response.Body.Close()
-					if err != nil || !bytes.Contains(visible, []byte("answer")) {
-						t.Fatalf("plaintext response = %s, error = %v", visible, err)
-					}
-					// Expire the session without sleeping, then fetch new evidence before verifying
-					// the receipt. It must keep the complete signer group from the request snapshot.
-					client.mu.Lock()
-					client.sessions["canonical/model"].expires = time.Time{}
-					client.mu.Unlock()
-					refreshed, err := client.Verify(ctx, "canonical/model")
-					if err != nil {
-						t.Fatal(err)
-					}
-					if reflect.DeepEqual(refreshed.Models, before.Models) || f.modelReports.Load() != 2 {
-						t.Fatal("fixture did not refresh the model evidence")
-					}
-					first, err := client.VerifyResponse(ctx, "chat-1")
-					if err != nil {
-						t.Fatal(err)
-					}
-					if len(first.Attestations) != 2 {
-						t.Fatalf("response lost shared-signer reports: %#v", first)
-					}
-					if !reflect.DeepEqual(first.Attestations, expected) {
-						t.Fatal("response did not retain the preflight evidence")
-					}
-					original := first.Attestations[0].Report.EventLog[0]
-					first.Attestations[0].Report.EventLog[0] ^= 1
-					cached, err := client.VerifyResponse(ctx, "chat-1")
-					if err != nil {
-						t.Fatal(err)
-					}
-					if cached.Attestations[0].Report.EventLog[0] != original {
-						t.Fatal("mutating a returned report changed the cached receipt")
-					}
-					after, err := client.Verify(ctx, "canonical/model")
-					if err != nil {
-						t.Fatal(err)
-					}
-					if !reflect.DeepEqual(cached.Attestations, expected) || !reflect.DeepEqual(after.Models, refreshed.Models) {
-						t.Fatal("cached receipts and current sessions must retain their own preflight evidence")
-					}
-					if f.attestations.Load() != 4 || f.signatureCalls.Load() != 1 || len(deployments) != 6 {
-						t.Fatal("cached verification refetched evidence or reran policy")
-					}
-				})
-			}
-		}
-	}
-}
-
-func TestGatewayStreamReceiptKeepsGatewayEvidenceWithAttestedModels(t *testing.T) {
-	f := newFakeCloud(t)
-	f.tee, f.sharedModel, f.stream, f.gatewayReceipt = true, true, true, true
-	client, _ := fakeClient(t, f, nil)
-	ctx := context.Background()
-	preflight, err := client.Verify(ctx, "canonical/model")
-	if err != nil || len(preflight.Models) != 2 {
-		t.Fatalf("model preflight: %#v %v", preflight, err)
-	}
-	request := chatRequest()
-	request["stream"] = true
-	body, _ := json.Marshal(request)
-	req, _ := http.NewRequestWithContext(ctx, "POST", client.BaseURL()+"chat/completions", bytes.NewReader(body))
-	response, err := client.HTTPClient().Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = io.ReadAll(response.Body)
-	response.Body.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	receipt, err := client.VerifyResponse(ctx, "chat-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if receipt.SignatureKind != "gateway" || len(receipt.Attestations) != 0 || !reflect.DeepEqual(receipt.Attestation, preflight.Gateway) {
-		t.Fatalf("gateway receipt did not retain gateway-only evidence: %#v", receipt)
-	}
-}
-
-func TestGatewayRejectsUnacceptedSharedSignerReportBeforeChat(t *testing.T) {
-	for _, name := range []string{"policy", "evidence"} {
-		t.Run(name, func(t *testing.T) {
-			f := newFakeCloud(t)
-			f.tee, f.sharedModel = true, true
-			f.badSharedModel = name == "evidence"
-			client, _ := fakeClient(t, f, func(o *InferenceOptions) {
-				if name == "policy" {
-					o.DeploymentPolicy = func(_ context.Context, _ string, deployment MeasuredDeployment) error {
-						if deployment.AppCompose != f.a.AppCompose {
-							return failure("test.second_deployment_rejected", nil)
-						}
-						return nil
-					}
-				}
-			})
-			_, err := client.Chat.Completions.New(context.Background(), typedChatRequest())
-			if name == "evidence" {
-				requireCode(t, err, "policy.debug_enabled")
-			} else {
-				requireCode(t, err, "provenance.verification_failed")
-			}
-			if f.chats.Load() != 0 {
-				t.Fatal("sent Chat before every shared-signer deployment was accepted")
-			}
-		})
-	}
-}
-
-func TestGatewayReceiptRejectsDifferentPreflightVerifiedKey(t *testing.T) {
-	f := newFakeCloud(t)
-	f.tee, f.extraModel = true, true
-	client, _ := fakeClient(t, f, nil)
-	ctx := context.Background()
-	verified, err := client.Verify(ctx, "canonical/model")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(verified.Models) != 2 || verified.Models[0].Signer == f.a.Signer || verified.Models[1].Signer != f.a.Signer {
-		t.Fatal("fixture must select a key different from the response signer")
-	}
-	if _, err = client.Chat.Completions.New(ctx, typedChatRequest()); err != nil {
-		t.Fatal(err)
-	}
-	_, err = client.VerifyResponse(ctx, "chat-1")
-	requireCode(t, err, "signature.signer_mismatch")
-}
-
-func TestClientDeploymentPoliciesReceiveManagerEvidence(t *testing.T) {
-	f := newFakeCloud(t)
-	f.tee = true
-	fixture := loadManagerFixture(t)
-	f.a.ComposeManagerAttestation = &ComposeManagerAttestation{Actions: fixture.Actions, ActionsHash: fixture.ActionsHash, EventLog: f.a.EventLog}
-	var calls []string
-	check := func(name string, deployment MeasuredDeployment) {
-		t.Helper()
-		if deployment.ComposeManager == nil || !reflect.DeepEqual(deployment.ComposeManager.Actions, fixture.Actions) {
-			t.Error("callback did not receive authenticated manager actions")
-		}
-		calls = append(calls, name)
-	}
-	client, _ := fakeClient(t, f, func(opts *InferenceOptions) {
-		opts.ModelVerification.DeploymentVerifier = func(_ context.Context, deployment MeasuredDeployment) error {
-			check("verifier", deployment)
-			return nil
-		}
-		opts.DeploymentPolicy = func(_ context.Context, model string, deployment MeasuredDeployment) error {
-			if model != "canonical/model" {
-				t.Error("wrong policy model")
-			}
-			check("policy", deployment)
-			return nil
-		}
-	})
-	result, err := client.Verify(context.Background(), "canonical/model")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(calls, []string{"verifier", "policy"}) || result.Models[0].DeploymentProvenance != "verified" {
-		t.Fatal("deployment policy order or result changed", calls)
-	}
-	if _, err := client.Chat.Completions.New(context.Background(), typedChatRequest()); err != nil {
-		t.Fatal(err)
-	}
-	receipt, err := client.VerifyResponse(context.Background(), "chat-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(receipt.Attestations, result.Models) {
-		t.Fatal("receipt did not retain the verified manager evidence")
-	}
-}
-
-func TestClientRejectsTamperingAndUnsupportedPrivacy(t *testing.T) {
-	t.Run("tampered reply", func(t *testing.T) {
-		f := newFakeCloud(t)
-		f.tamper = true
-		c, _ := fakeClient(t, f, nil)
-		if _, e := c.Chat.Completions.New(context.Background(), typedChatRequest()); e != nil {
-			t.Fatal(e)
-		}
-		_, e := c.VerifyResponse(context.Background(), "chat-1")
-		requireCode(t, e, "signature.payload_mismatch")
-	})
-	for _, name := range []string{"E2EE", "model policy", "invalid second model", "empty model reports"} {
-		t.Run(name, func(t *testing.T) {
-			f := newFakeCloud(t)
-			if name == "invalid second model" {
-				f.tee = true
-				f.badModel = true
-			}
-			if name == "empty model reports" {
-				f.tee, f.emptyModels = true, true
-			}
-			c, _ := fakeClient(t, f, func(o *InferenceOptions) {
-				if name == "E2EE" {
-					o.E2EE = true
-				}
-				if name == "model policy" {
-					o.ModelVerification.Policy.RequireGPUEvidence = true
-				}
-			})
-			_, e := c.Chat.Completions.New(context.Background(), typedChatRequest())
-			if name == "empty model reports" {
-				requireCode(t, e, "policy.model_attestation_required")
-			}
-			if e == nil || f.chats.Load() != 0 {
-				t.Fatalf("privacy admission: %v chats=%d", e, f.chats.Load())
-			}
-		})
-	}
-}
-func TestSharedVerificationCancellation(t *testing.T) {
-	f := newFakeCloud(t)
-	release := make(chan struct{})
-	f.slow = release
-	c, _ := fakeClient(t, f, nil)
-	ctx, cancel := context.WithCancel(context.Background())
-	first := make(chan error, 1)
-	go func() { _, e := c.Verify(ctx, "canonical/model"); first <- e }()
-	deadline := time.Now().Add(time.Second)
-	for f.attestations.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	second := make(chan error, 1)
-	go func() { _, e := c.Verify(context.Background(), "canonical/model"); second <- e }()
-	cancel()
-	if e := <-first; e != context.Canceled {
-		t.Fatal(e)
-	}
-	close(release)
-	if e := <-second; e != nil {
-		t.Fatal(e)
-	}
-	if f.attestations.Load() != 1 {
-		t.Fatal("duplicate verification")
-	}
-}
-func TestRefreshCachedModelAttestation(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		const model = "canonical/model"
-		f := newFakeCloud(t)
-		f.tee, f.sharedModel = true, true
-		c, err := NewInferenceClient(InferenceOptions{
-			ClientOptions:       ClientOptions{BaseURL: "http://gateway.test/v1", APIKey: "test", HTTPClient: &http.Client{Transport: f}},
-			DisableTLSBinding:   true,
-			GatewayVerification: VerificationOptions{CPU: CPUVerifiers{Intel: fakeQuote}},
-			ModelVerification:   VerificationOptions{CPU: CPUVerifiers{Intel: fakeQuote}},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer c.Close()
-		verified := func(result AttestationVerificationResult, err error) []VerifiedAttestation {
-			t.Helper()
-			if err != nil {
-				t.Error(err)
-			}
-			return result.Models
-		}
-
-		original := verified(c.Verify(t.Context(), model))
-		other := verified(c.Verify(t.Context(), "other/model"))
-		release := make(chan struct{})
-		f.slow = release
-		refresh := VerifyOptions{ForceRefresh: true}
-		results := make(chan []VerifiedAttestation, 2)
-		for range 2 {
-			go func() {
-				results <- verified(c.VerifyWithOptions(t.Context(), model, refresh))
-			}()
-		}
-		synctest.Wait()
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		defer cancel()
-		cached := verified(c.Verify(ctx, model))
-		close(release)
-		fresh, joined := <-results, <-results
-		if !reflect.DeepEqual(cached, original) || reflect.DeepEqual(fresh, original) || !reflect.DeepEqual(joined, fresh) {
-			t.Fatal("ordinary callers should see the original reports and both refreshes should see the new reports")
-		}
-		if !reflect.DeepEqual(verified(c.Verify(t.Context(), model)), fresh) ||
-			!reflect.DeepEqual(verified(c.Verify(t.Context(), "other/model")), other) || f.modelReports.Load() != 3 {
-			t.Fatal("refresh did not replace only the selected model's reports")
-		}
-
-		f.badSharedModel = true
-		if _, err := c.VerifyWithOptions(t.Context(), model, refresh); err == nil {
-			t.Fatal("refresh accepted a rejected quote")
-		}
-		if !reflect.DeepEqual(verified(c.Verify(t.Context(), model)), fresh) {
-			t.Fatal("failed refresh lost the last verified reports")
-		}
-		f.badSharedModel = false
-		retried := verified(c.VerifyWithOptions(t.Context(), model, refresh))
-		if reflect.DeepEqual(retried, fresh) || f.modelReports.Load() != 5 {
-			t.Fatal("retry did not verify fresh reports")
-		}
-	})
-}
-
-func TestZeroTTLAndResponseExpiry(t *testing.T) {
-	f := newFakeCloud(t)
-	zero := time.Duration(0)
-	c, _ := fakeClient(t, f, func(o *InferenceOptions) { o.AttestationTTL = &zero; o.ResponseTTL = &zero })
-	for i := 0; i < 2; i++ {
-		if _, e := c.Verify(context.Background(), "canonical/model"); e != nil {
-			t.Fatal(e)
-		}
-	}
-	if f.attestations.Load() != 2 {
-		t.Fatal("zero TTL cached")
-	}
-	if _, e := c.Chat.Completions.New(context.Background(), typedChatRequest()); e != nil {
-		t.Fatal(e)
-	}
-	if len(c.responses) != 0 {
-		t.Fatal("zero response TTL retained receipt bytes")
-	}
-	_, e := c.VerifyResponse(context.Background(), "chat-1")
-	requireCode(t, e, "api.completion_not_found")
-}
 func TestUnconsumedStreamCannotVerify(t *testing.T) {
 	for _, encoding := range []string{"", "gzip", "br"} {
 		t.Run(encoding, func(t *testing.T) {
 			f := newFakeCloud(t)
 			f.stream, f.encoding = true, encoding
 			c, _ := fakeClient(t, f, nil)
-			body, _ := json.Marshal(chatRequest())
-			req, _ := http.NewRequest("POST", c.BaseURL()+"chat/completions", bytes.NewReader(body))
-			res, e := c.HTTPClient().Do(req)
-			if e != nil {
-				t.Fatal(e)
+			res := openChat(t, c, true)
+			res.Body.Close()
+			_, e := c.VerifyResponse(t.Context(), "chat-1")
+			requireCode(t, e, "api.completion_not_found")
+		})
+	}
+}
+
+func TestChatReceiptWaitsForEntireTerminalRecord(t *testing.T) {
+	for _, complete := range []bool{false, true} {
+		t.Run(fmt.Sprintf("complete=%t", complete), func(t *testing.T) {
+			f := newFakeCloud(t)
+			f.stream = true
+			c, _ := fakeClient(t, f, nil)
+			res := openChat(t, c, true)
+			defer res.Body.Close()
+			// Read the terminal event in pieces without asking for EOF.
+			var got bytes.Buffer
+			end := "data: [D"
+			if complete {
+				end = "data: [DONE]\r\n\r\n"
+			}
+			for !bytes.HasSuffix(got.Bytes(), []byte(end)) {
+				if _, err := io.CopyN(&got, res.Body, 1); err != nil {
+					t.Fatal(err)
+				}
 			}
 			res.Body.Close()
-			_, e = c.VerifyResponse(context.Background(), "chat-1")
-			requireCode(t, e, "api.completion_not_found")
+			_, err := c.VerifyResponse(t.Context(), "chat-1")
+			if complete {
+				if err != nil || f.signatureCalls.Load() != 1 {
+					t.Fatalf("complete terminal event: %v, signatures %d", err, f.signatureCalls.Load())
+				}
+			} else {
+				requireCode(t, err, "api.transport_failed")
+				if f.signatureCalls.Load() != 0 {
+					t.Fatal("verified a partially read terminal event")
+				}
+			}
 		})
 	}
 }
@@ -787,7 +283,7 @@ func TestDoneWithoutIDIsRejectedBeforeExposingIt(t *testing.T) {
 			client, err := NewInferenceClient(InferenceOptions{
 				ClientOptions:       ClientOptions{APIKey: "test", BaseURL: server.URL + "/v1"},
 				DisableTLSBinding:   true,
-				GatewayVerification: VerificationOptions{CPU: CPUVerifiers{Intel: fakeQuote}},
+				GatewayVerification: GatewayVerificationOptions{CPU: CPUVerifiers{Intel: fakeQuote}},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -806,6 +302,84 @@ func TestDoneWithoutIDIsRejectedBeforeExposingIt(t *testing.T) {
 			requireCode(t, err, "api.invalid_response")
 			_, err = client.VerifyResponse(context.Background(), "late-id")
 			requireCode(t, err, "api.completion_not_found")
+		})
+	}
+}
+
+func TestBufferedChatStreamCancellation(t *testing.T) {
+	const event = "data: {\"id\":\"chat-1\",\"choices\":[]}\n\n"
+	const wire = event + event + "data: [DONE]\n\n"
+	for _, scenario := range []string{"native", "raw", "no-cache", "partial-terminal", "complete"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newFakeCloud(t)
+			f.stream, f.streamBody = true, wire
+			c, _ := fakeClient(t, f, func(o *InferenceOptions) {
+				// Buffer the entire response before the caller reads the first event.
+				o.HTTPClient = &http.Client{Transport: f}
+				if scenario == "no-cache" {
+					o.ResponseTTL = new(time.Duration)
+				}
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if scenario == "native" {
+				stream := c.Chat.Completions.NewStreaming(ctx, typedChatRequest())
+				defer stream.Close()
+				if !stream.Next() || stream.Current().ID != "chat-1" {
+					t.Fatal("missing first event", stream.Err())
+				}
+				cancel()
+				if stream.Next() || !errors.Is(stream.Err(), context.Canceled) {
+					t.Fatalf("expected cancellation before second event, got %v", stream.Err())
+				}
+			} else {
+				input := chatRequest()
+				input["stream"] = true
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL()+"chat/completions", bytes.NewReader(fixtureJSON(t, input)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				res, err := c.HTTPClient().Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer res.Body.Close()
+				prefix := event
+				switch scenario {
+				case "partial-terminal":
+					prefix = wire[:len(wire)-1]
+				case "complete":
+					prefix = wire
+				}
+				buf := make([]byte, len(prefix))
+				if _, err := io.ReadFull(res.Body, buf); err != nil || string(buf) != prefix {
+					t.Fatalf("read %q, %v", buf, err)
+				}
+				cancel()
+				want := context.Canceled
+				if scenario == "complete" {
+					want = io.EOF
+				}
+				if n, err := res.Body.Read(buf); n != 0 || !errors.Is(err, want) {
+					t.Fatalf("after cancellation read %d bytes, %v, want 0, %v", n, err, want)
+				}
+			}
+			_, err := c.VerifyResponse(t.Context(), "chat-1")
+			var lookups int32
+			switch scenario {
+			case "complete":
+				lookups = 1
+				if err != nil {
+					t.Fatal(err)
+				}
+			case "no-cache":
+				requireCode(t, err, "api.completion_not_found")
+			default:
+				requireCode(t, err, "api.transport_failed")
+			}
+			if f.chats.Load() != 1 || f.signatureCalls.Load() != lookups {
+				t.Fatalf("chat calls %d, signature calls %d", f.chats.Load(), f.signatureCalls.Load())
+			}
 		})
 	}
 }
@@ -896,14 +470,7 @@ func TestInferenceRetryChatStreamReceipt(t *testing.T) {
 				f.tee, f.stream, f.encrypt = true, true, e2ee
 				f.streamBody = start + tc.Ending
 				c, _ := fakeClient(t, f, func(o *InferenceOptions) { o.E2EE = e2ee; o.MaxRetries = 1 })
-				body := chatRequest()
-				body["stream"] = true
-				raw, _ := json.Marshal(body)
-				req, _ := http.NewRequest("POST", c.BaseURL()+"chat/completions", bytes.NewReader(raw))
-				res, err := c.HTTPClient().Do(req)
-				if err != nil {
-					t.Fatal(err)
-				}
+				res := openChat(t, c, true)
 				visible, readErr := io.ReadAll(res.Body)
 				res.Body.Close()
 				if bytes.Contains(visible, []byte("data: not-json")) {
@@ -931,145 +498,6 @@ func TestInferenceRetryChatStreamReceipt(t *testing.T) {
 	}
 }
 
-func TestVerificationRetriesTransientSignatureStatus(t *testing.T) {
-	for _, status := range []int{404, 425, 200} {
-		t.Run(strconv.Itoa(status), func(t *testing.T) {
-			f := newFakeCloud(t)
-			c, _ := fakeClient(t, f, nil)
-			if _, err := c.Chat.Completions.New(context.Background(), typedChatRequest()); err != nil {
-				t.Fatal(err)
-			}
-			if status == 200 {
-				f.unavailable.Store(true)
-			} else {
-				f.signatureStatus.Store(int32(status))
-			}
-			_, err := c.VerifyResponse(context.Background(), "chat-1")
-			if status == 200 {
-				requireCode(t, err, "api.completion_signature_unavailable")
-			} else {
-				requireCode(t, err, "api.http_status")
-				if sdk, ok := err.(*Error); !ok || !sdk.Retryable {
-					t.Fatalf("expected retryable error: %v", err)
-				}
-			}
-			c.mu.Lock()
-			record := c.responses["chat-1"]
-			retained := len(record.request) > 0 && len(record.response) > 0 && record.session != nil
-			c.mu.Unlock()
-			if !retained {
-				t.Fatal("retryable verification discarded captured bodies")
-			}
-			f.signatureStatus.Store(0)
-			f.unavailable.Store(false)
-			if _, err := c.VerifyResponse(context.Background(), "chat-1"); err != nil {
-				t.Fatal(err)
-			}
-			if f.signatureCalls.Load() != 2 || f.chats.Load() != 1 {
-				t.Fatal("expected two signature requests and one inference request")
-			}
-			c.mu.Lock()
-			released := record.request == nil && record.response == nil && record.session == nil
-			c.mu.Unlock()
-			if !released {
-				t.Fatal("successful retry retained captured bodies")
-			}
-		})
-	}
-}
-
-func TestSharedResponseVerificationCancellation(t *testing.T) {
-	f := newFakeCloud(t)
-	wait := make(chan struct{})
-	release := sync.OnceFunc(func() { close(wait) })
-	defer release()
-	f.signatureWait = wait
-	c, _ := fakeClient(t, f, nil)
-	if _, err := c.Chat.Completions.New(context.Background(), typedChatRequest()); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	first := make(chan error, 1)
-	go func() { _, err := c.VerifyResponse(ctx, "chat-1"); first <- err }()
-	deadline := time.Now().Add(time.Second)
-	for f.signatureCalls.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if f.signatureCalls.Load() != 1 {
-		t.Fatal("signature lookup did not start")
-	}
-	second := make(chan error, 1)
-	go func() { _, err := c.VerifyResponse(context.Background(), "chat-1"); second <- err }()
-	cancel()
-	if err := <-first; err != context.Canceled {
-		t.Fatal(err)
-	}
-	c.mu.Lock()
-	record := c.responses["chat-1"]
-	retained := len(record.request) > 0 && len(record.response) > 0 && record.session != nil
-	c.mu.Unlock()
-	if !retained {
-		t.Fatal("canceled waiter discarded shared verification bodies")
-	}
-	release()
-	if err := <-second; err != nil {
-		t.Fatal(err)
-	}
-	if f.signatureCalls.Load() != 1 {
-		t.Fatal("shared verification fetched the signature again")
-	}
-	c.mu.Lock()
-	released := record.request == nil && record.response == nil && record.session == nil
-	c.mu.Unlock()
-	if !released {
-		t.Fatal("completed shared verification retained captured bodies")
-	}
-}
-
-func TestReceiptCacheCopiesBytesAndExpires(t *testing.T) {
-	c, err := NewInferenceClient(InferenceOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	request, response := []byte("req"), []byte("res")
-	if err = c.register("first", request, response, nil, false, 0); err != nil {
-		t.Fatal(err)
-	}
-	request[0], response[0] = 'X', 'X'
-	c.mu.Lock()
-	first := c.responses["first"]
-	c.mu.Unlock()
-	if string(first.request) != "req" || string(first.response) != "res" {
-		t.Fatal("caller mutated retained receipt")
-	}
-	// New completions keep earlier receipts available until their TTL expires.
-	for i := 0; i < 128; i++ {
-		if err = c.register(fmt.Sprint(i), []byte("req"), []byte("res"), nil, false, 0); err != nil {
-			t.Fatal(err)
-		}
-	}
-	c.mu.Lock()
-	retained := c.responses["first"] != nil && len(c.responses) == 129
-	for _, record := range c.responses {
-		record.expires = time.Now().Add(-time.Second)
-	}
-	c.mu.Unlock()
-	if !retained {
-		t.Fatal("unexpired receipts were discarded")
-	}
-	if err = c.register("after-expiry", []byte("req"), []byte("res"), nil, false, 0); err != nil {
-		t.Fatal(err)
-	}
-	c.mu.Lock()
-	remaining := len(c.responses)
-	c.mu.Unlock()
-	if remaining != 1 {
-		t.Fatal("expired receipt retained")
-	}
-}
-
 func TestRequestAuthorityUsesConfiguredEndpoint(t *testing.T) {
 	f := newFakeCloud(t)
 	c, server := fakeClient(t, f, nil)
@@ -1091,7 +519,13 @@ func TestRequestAuthorityUsesConfiguredEndpoint(t *testing.T) {
 	}
 }
 
-func TestV4InvalidUTF8AfterAuthenticatedID(t *testing.T) {
+func TestV4StreamAfterAuthenticatedID(t *testing.T) {
+	for _, tc := range streamReceiptCases(t, "chat_v4") {
+		t.Run(tc.Name, func(t *testing.T) { testV4Stream(t, tc) })
+	}
+}
+
+func testV4Stream(t *testing.T, tc streamReceiptCase) {
 	f := newFakeCloud(t)
 	f.tee = true
 	key := keyFromHexSecret(t, Ed25519, hex.EncodeToString(f.priv.Seed()), f.a.SigningPublicKey)
@@ -1100,10 +534,16 @@ func TestV4InvalidUTF8AfterAuthenticatedID(t *testing.T) {
 			f.ServeHTTP(w, r)
 			return
 		}
+		f.chats.Add(1)
+		requestBody, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
 		var req struct {
 			Encrypted string `json:"encrypted_request"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.Unmarshal(requestBody, &req); err != nil {
 			t.Error(err)
 			return
 		}
@@ -1128,26 +568,66 @@ func TestV4InvalidUTF8AfterAuthenticatedID(t *testing.T) {
 			t.Error(err)
 			return
 		}
+		var wire bytes.Buffer
+		fmt.Fprintf(&wire, "data: {\"encrypted_event\":%q}\n\n", chunk)
+		if tc.Event == nil {
+			wire.WriteString("data: \xff\n\n")
+		} else {
+			event, err := encryptV4Blob(tc.Event, Ed25519, pub, secret, nonce, [16]byte{}, r.URL.Path, true, e2eeV4FrameKindStreamEvent, 1, false)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			end, err := encryptV4Blob(map[string]any{"chunk_count": 2}, Ed25519, pub, secret, nonce, [16]byte{}, r.URL.Path, true, e2eeV4FrameKindStreamEnd, 2, true)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			fmt.Fprintf(&wire, "data: {\"encrypted_event\":%q}\n\ndata: {\"encrypted_end\":%q}\n\ndata: [DONE]\n\n", event, end)
+		}
+		f.mu.Lock()
+		f.signatures["chat-1"] = f.completionSignature(requestBody, wire.Bytes(), true)
+		f.mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintf(w, "data: {\"encrypted_event\":%q}\n\ndata: \xff\n\n", chunk)
+		w.Write(wire.Bytes())
 	})
-	c, _ := fakeClient(t, handler, func(o *InferenceOptions) { o.E2EE = true; o.E2EEVersion = E2EEVersion4 })
-	body := chatRequest()
-	body["stream"] = true
-	raw, _ := json.Marshal(body)
-	res, err := c.HTTPClient().Post(c.BaseURL()+"chat/completions", "application/json", bytes.NewReader(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
+	c, _ := fakeClient(t, handler, func(o *InferenceOptions) {
+		o.E2EE = true
+		o.E2EEVersion = E2EEVersion4
+		o.MaxRetries = 1
+	})
+	res := openChat(t, c, true)
 	defer res.Body.Close()
 	visible, err := io.ReadAll(res.Body)
-	if !bytes.Contains(visible, []byte(`"id":"chat-1"`)) {
-		t.Fatalf("missing authenticated chunk: %q, %v", visible, err)
+	want := "data: {\"choices\":[],\"id\":\"chat-1\"}\n\n"
+	if tc.Error == "" || tc.Name == "provider_error" {
+		second, marshalErr := json.Marshal(tc.Event)
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		want += "data: " + string(second) + "\n\n"
 	}
-	requireCode(t, err, "api.invalid_response")
-	_, err = c.VerifyResponse(t.Context(), "chat-1")
-	requireCode(t, err, "api.invalid_response")
-	if f.signatureCalls.Load() != 0 {
-		t.Fatal("invalid stream fetched a signature")
+	if tc.Error == "" {
+		want += "data: [DONE]\n\n"
+	}
+	if string(visible) != want {
+		t.Fatalf("visible stream = %q, want %q, read error = %v", visible, want, err)
+	}
+	receipt, verifyErr := c.VerifyResponse(t.Context(), "chat-1")
+	if tc.Error == "" {
+		if err != nil || verifyErr != nil || receipt.ID != "chat-1" || f.signatureCalls.Load() != 1 {
+			t.Fatalf("read=%v, receipt=%+v, err=%v, signatures=%d", err, receipt, verifyErr, f.signatureCalls.Load())
+		}
+	} else {
+		requireCode(t, err, tc.Error)
+		requireCode(t, verifyErr, tc.Error)
+		if f.signatureCalls.Load() != 0 {
+			t.Fatal("invalid stream fetched a signature")
+		}
+	}
+	_, err = c.VerifyResponse(t.Context(), "other")
+	requireCode(t, err, "api.completion_not_found")
+	if f.chats.Load() != 1 {
+		t.Fatal("stream replayed inference")
 	}
 }

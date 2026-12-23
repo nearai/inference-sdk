@@ -3,22 +3,19 @@ import {
   createVerifiedSystemOneClients,
   receiptId,
 } from '../utils/systemone.ts';
+import { signingAlgorithm } from '../utils/transport-options.ts';
 
 async function main(): Promise<void> {
   const apiKey = process.env.NEARAI_API_KEY;
   const baseUrl =
     process.env.NEARAI_BASE_URL ?? 'https://cloud-api.near.ai/v1/';
   const model = process.env.NEARAI_MODEL;
-  const signingAlgo = process.env.NEARAI_SIGNING_ALGO ?? 'ed25519';
+  const signingAlgo = signingAlgorithm();
 
   if (!apiKey || !model) {
     throw new Error(
       'Set NEARAI_API_KEY and NEARAI_MODEL to your canonical System One model ID.',
     );
-  }
-
-  if (signingAlgo !== 'ed25519' && signingAlgo !== 'ecdsa') {
-    throw new Error('NEARAI_SIGNING_ALGO must be ed25519 or ecdsa.');
   }
 
   const { inference, typesafe } = createVerifiedSystemOneClients({

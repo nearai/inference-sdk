@@ -1,12 +1,12 @@
 [
-  {"name": "e2ee", "e2ee": true, "fields": {"model": "vendor/model"}},
-  {"name": "ohttp", "ohttp": true, "fields": {"model": "vendor/model"}},
-  {"name": "stream_true", "fields": {"model": "vendor/model", "stream": true}},
-  {"name": "stream_false", "fields": {"model": "vendor/model", "stream": false}},
-  {"name": "missing_model", "fields": {}},
-  {"name": "empty_model", "fields": {"model": ""}},
-  {"name": "null_model", "fields": {"model": null}},
-  {"name": "numeric_model", "fields": {"model": 1}},
-  {"name": "dot_model", "fields": {"model": "."}},
-  {"name": "parent_model", "fields": {"model": ".."}}
+  {"name": "e2ee", "e2ee": true, "fields": {"model": "vendor/model"}, "field": "systemone", "reason": "unsupported_value"},
+  {"name": "ohttp", "ohttp": true, "fields": {"model": "vendor/model"}, "field": "systemone", "reason": "unsupported_value"},
+  {"name": "stream_true", "fields": {"model": "vendor/model", "stream": true}, "field": "systemone", "reason": "unsupported_value"},
+  {"name": "stream_false", "fields": {"model": "vendor/model", "stream": false}, "field": "systemone", "reason": "unsupported_value"},
+  {"name": "missing_model", "fields": {}, "field": "model", "reason": "missing_model"},
+  {"name": "empty_model", "fields": {"model": ""}, "field": "model", "reason": "missing_model"},
+  {"name": "null_model", "fields": {"model": null}, "field": "model", "reason": "missing_model"},
+  {"name": "numeric_model", "fields": {"model": 1}, "field": "model", "reason": "missing_model"},
+  {"name": "dot_model", "fields": {"model": "."}, "field": "model", "reason": "unsupported_value"},
+  {"name": "parent_model", "fields": {"model": ".."}, "field": "model", "reason": "unsupported_value"}
 ]

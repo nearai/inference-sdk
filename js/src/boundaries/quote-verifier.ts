@@ -3,6 +3,7 @@ import * as v from 'valibot';
 import { TdxQuoteVerificationResultSchema } from '../schemas';
 import type { VerifiedTdxQuote } from '../types/verification';
 import { VerificationError } from '../utils/errors';
+import { describeExpected, describeValue } from './issues';
 
 /**
  * Quote-verifier boundary.
@@ -26,11 +27,32 @@ export function decodeTdxQuoteVerifierOutput(value: unknown): VerifiedTdxQuote {
   }
 
   const quote = parsed.output;
+  for (const field of ['mrConfigId', 'rtMr3'] as const) {
+    if (quote[field].byteLength !== 48) {
+      throw new VerificationError({
+        code: 'quote.invalid_result',
+        details: {
+          path: `quote.${field}`,
+          expected: '48 bytes',
+          actual: `${quote[field].byteLength} bytes`,
+        },
+      });
+    }
+  }
+  const boot = quote.bootMeasurements;
   return {
     ...quote,
     reportData: Buffer.from(quote.reportData),
     mrConfigId: Buffer.from(quote.mrConfigId),
     rtMr3: Buffer.from(quote.rtMr3),
+    ...(boot && {
+      bootMeasurements: {
+        mrTd: Buffer.from(boot.mrTd),
+        rtMr0: Buffer.from(boot.rtMr0),
+        rtMr1: Buffer.from(boot.rtMr1),
+        rtMr2: Buffer.from(boot.rtMr2),
+      },
+    }),
   };
 }
 
@@ -40,31 +62,4 @@ function issuePath(issue: v.BaseIssue<unknown>): string {
     return 'quote';
   }
   return path.startsWith('[') ? `quote${path}` : `quote.${path}`;
-}
-
-function describeExpected(expected: string | null): string {
-  switch (expected) {
-    case null:
-      return 'valid input';
-    case 'Object':
-      return 'object';
-    case 'Array':
-      return 'array';
-    case 'string':
-      return 'string';
-    case 'boolean':
-      return 'boolean';
-    default:
-      return expected;
-  }
-}
-
-function describeValue(value: unknown): string {
-  if (value === null) {
-    return 'null';
-  }
-  if (Array.isArray(value)) {
-    return 'array';
-  }
-  return typeof value;
 }

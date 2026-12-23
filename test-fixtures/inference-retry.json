@@ -1,18 +1,16 @@
 {
-  "routes": [
-    {"endpoint": "chat/completions", "stream": false},
-    {"endpoint": "chat/completions", "stream": true},
-    {"endpoint": "responses", "stream": false},
-    {"endpoint": "responses", "stream": true},
-    {"endpoint": "messages", "stream": false},
-    {"endpoint": "messages", "stream": true},
-    {"endpoint": "systemone", "stream": false}
-  ],
   "send_counts": [
-    {"client": null, "request": null, "sends": 1},
-    {"client": 1, "request": null, "sends": 2},
-    {"client": 2, "request": 0, "sends": 1},
-    {"client": 0, "request": 2, "sends": 3}
+    {"endpoint": "chat/completions", "stream": false, "client": null, "request": null, "sends": 1},
+    {"endpoint": "chat/completions", "stream": true,  "client": 1,    "request": null, "sends": 2},
+    {"endpoint": "chat/completions", "stream": false, "client": 2,    "request": 0,    "sends": 1},
+    {"endpoint": "chat/completions", "stream": false, "client": 0,    "request": 2,    "sends": 3},
+    {"endpoint": "embeddings",       "stream": false, "client": 0,    "request": 1,    "sends": 2},
+    {"endpoint": "responses",        "stream": false, "client": 1,    "request": null, "sends": 2},
+    {"endpoint": "responses",        "stream": true,  "client": 0,    "request": 2,    "sends": 3},
+    {"endpoint": "messages",         "stream": false, "client": 2,    "request": 0,    "sends": 1},
+    {"endpoint": "messages",         "stream": true,  "client": 0,    "request": 2,    "sends": 3},
+    {"endpoint": "systemone",        "stream": false, "client": 1,    "request": null, "sends": 2},
+    {"endpoint": "systemone",        "stream": false, "client": 2,    "request": 0,    "sends": 1}
   ],
   "http_decisions": [
     {"status": 408, "headers": {"retry-after": "0"}, "sends": 2},
@@ -20,10 +18,13 @@
     {"status": 429, "headers": {"retry-after": "0"}, "sends": 2},
     {"status": 500, "headers": {"retry-after": "0"}, "sends": 2},
     {"status": 503, "headers": {"retry-after": "0"}, "sends": 2},
-    {"status": 403, "headers": {"retry-after": "0"}, "sends": 1},
+    {"status": 425, "headers": {"retry-after": "0"}, "sends": 1, "retryable": false},
+    {"status": 404, "headers": {"retry-after": "0"}, "sends": 1, "retryable": false},
+    {"status": 429, "headers": {"retry-after-ms": "-1", "retry-after": "121"}, "sends": 1, "retryable": true},
+    {"status": 403, "headers": {"retry-after": "0"}, "sends": 1, "retryable": false},
     {"status": 400, "headers": {"retry-after": "0", "x-should-retry": "true"}, "sends": 2},
-    {"status": 503, "headers": {"retry-after": "0", "x-should-retry": "false"}, "sends": 1},
-    {"status": 429, "headers": {"retry-after": "121"}, "sends": 1},
+    {"status": 503, "headers": {"retry-after": "0", "x-should-retry": "false"}, "sends": 1, "retryable": false},
+    {"status": 429, "headers": {"retry-after": "121"}, "sends": 1, "retryable": true},
     {"status": 429, "headers": {"retry-after": "121", "retry-after-ms": "0"}, "sends": 2}
   ]
 }

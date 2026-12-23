@@ -75,7 +75,10 @@ type AmdCpuVerifier = Callable[
     Awaitable[SnpReportVerificationResult] | SnpReportVerificationResult,
 ]
 type NvidiaGpuVerifier = Callable[[str], Awaitable[None] | None]
-type DeploymentVerifier = Callable[[MeasuredDeployment], Awaitable[None] | None]
+type GatewayDeploymentPolicy = Callable[[MeasuredDeployment], Awaitable[None] | None]
+
+#: Deprecated: use the deployment callback on a verification policy.
+type DeploymentVerifier = GatewayDeploymentPolicy
 
 #: Deprecated: use ``IntelCpuVerifier``.
 type TdxQuoteVerifier = IntelCpuVerifier
@@ -105,36 +108,24 @@ class ModelAttestationPolicy(AttestationPolicy):
 
 
 @dataclass(frozen=True, kw_only=True)
-class AttestationVerifiers:
+class GatewayAttestationVerifiers:
     cpu: CpuVerifiers | None = None
+    #: Deprecated: use ``GatewayVerificationPolicy.deployment``.
     deployment: DeploymentVerifier | None = None
     #: Deprecated: use ``cpu.intel``.
     tdx_quote: IntelCpuVerifier | None = None
 
-    def _cpu_verifiers(self) -> CpuVerifiers:
-        cpu = self.cpu if self.cpu is not None else CpuVerifiers()
-        if cpu.intel is None and self.tdx_quote is not None:
-            return CpuVerifiers(intel=self.tdx_quote, amd=cpu.amd)
-        return cpu
-
-    def _has_hardware_verifiers(self) -> bool:
-        cpu = self._cpu_verifiers()
-        return cpu.intel is not None or cpu.amd is not None
-
 
 @dataclass(frozen=True, kw_only=True)
-class ModelAttestationVerifiers(AttestationVerifiers):
+class ModelAttestationVerifiers:
+    cpu: CpuVerifiers | None = None
     gpu: GpuVerifiers | None = None
+    #: Deprecated: use ``ModelVerificationPolicy.deployment``.
+    deployment: DeploymentVerifier | None = None
+    #: Deprecated: use ``cpu.intel``.
+    tdx_quote: IntelCpuVerifier | None = None
     #: Deprecated: use ``gpu.nvidia``.
     gpu_evidence: NvidiaGpuVerifier | None = None
-
-    def _nvidia_verifier(self) -> NvidiaGpuVerifier | None:
-        if self.gpu is not None and self.gpu.nvidia is not None:
-            return self.gpu.nvidia
-        return self.gpu_evidence
-
-    def _has_hardware_verifiers(self) -> bool:
-        return super()._has_hardware_verifiers() or self._nvidia_verifier() is not None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -166,7 +157,6 @@ class VerifiedAttestationEvidence:
     tcb_status: TcbStatus
     advisory_ids: tuple[str, ...]
     deployment: MeasuredDeployment
-    deployment_provenance: Literal['not_checked', 'verified']
     boot_measurements: TdxBootMeasurements | None = None
 
 
@@ -186,10 +176,11 @@ class VerifiedGatewayAttestation(VerifiedAttestationEvidence):
 __all__ = [
     'AmdCpuVerifier',
     'AttestationPolicy',
-    'AttestationVerifiers',
     'CpuVerifiers',
     'DeploymentVerifier',
+    'GatewayAttestationVerifiers',
     'GatewayClientBinding',
+    'GatewayDeploymentPolicy',
     'GatewayTlsBinding',
     'GpuEvidenceVerifier',
     'GpuVerifiers',

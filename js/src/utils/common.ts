@@ -1,6 +1,10 @@
 import { Buffer } from 'buffer';
 import { inputError } from './errors';
 
+export function parseJsonBytes(bytes: Uint8Array | ArrayBuffer): unknown {
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+}
+
 type RequireByteLengthParams = {
   value: string;
   byteLength: number;
@@ -12,6 +16,18 @@ export function validateVerifierUrl(
   field: string,
   kind: 'base' | 'endpoint' = 'base',
 ): void {
+  // Browsers can use a same-origin proxy path for vendor requests.
+  const relative = /^(?:\.\.?\/|\/(?!\/))/.test(url);
+  const parsed = relative ? undefined : URL.parse(url);
+  if (
+    /[\p{Cc}\s\\]/u.test(url) ||
+    (!relative &&
+      (!parsed ||
+        !/^https?:\/\/[^/]/i.test(url) ||
+        /^https?:\/\/[^/?#]*@/i.test(url)))
+  ) {
+    throw inputError({ field, reason: 'invalid_url' });
+  }
   if (url.includes('#') || (kind === 'base' && url.includes('?'))) {
     throw inputError({
       field,
@@ -91,4 +107,15 @@ export function generateNonce(): string {
   const nonce = new Uint8Array(32);
   globalThis.crypto.getRandomValues(nonce);
   return Buffer.from(nonce).toString('hex');
+}
+
+export function concatChunks(chunks: readonly Uint8Array[]): Uint8Array {
+  const length = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
+  const body = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
 }

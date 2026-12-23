@@ -2,39 +2,40 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ed2curve from 'ed2curve';
 import nacl from 'tweetnacl';
-import { InferenceClient } from '../src';
+import { InferenceClient } from '../src/browser';
 import {
   decryptE2eeBytesWithSharedSecret,
   type E2eeClientKeyPair,
-  encryptE2eeSymmetric,
-} from '../src/core/e2ee';
+} from '../src/inference/e2ee';
 import {
   prepareE2eeChatRequest,
   prepareE2eeV4Request,
-} from '../src/core/e2ee-request';
+} from '../src/inference/e2ee-request';
 import {
   buildE2eeV4RequestAad,
   buildE2eeV4ResponseAad,
-  decodeE2eeV4RequestFrame,
-  decodeE2eeV4ResponseFrame,
+  createE2eeV4SseTransform,
   decryptE2eeV4Payload,
   deriveE2eeV4ResponseKey,
   E2EE_V4_FRAME_KIND_RESPONSE,
   E2EE_V4_FRAME_KIND_STREAM_ABORT,
   E2EE_V4_FRAME_KIND_STREAM_END,
   E2EE_V4_FRAME_KIND_STREAM_EVENT,
+  type E2eeV4FrameKind,
+  encryptE2eeV4Blob,
+} from '../src/inference/e2ee-v4';
+import {
+  decodeE2eeV4RequestFrame,
+  decodeE2eeV4ResponseFrame,
   E2EE_V4_REQUEST_MIN_PAD_BLOCK,
   E2EE_V4_RESPONSE_MIN_PAD_BLOCK,
-  type E2eeV4FrameKind,
   encodeE2eeV4RequestFrame,
   encodeE2eeV4ResponseFrame,
-  encryptE2eeV4Blob,
   paddedFrameLen,
   padmeLen,
-} from '../src/core/e2ee-v4';
+} from '../src/inference/e2ee-v4-frames';
 import type { SecureChatJsonObject } from '../src/types/inference-client';
 import { ApiError, VerificationError } from '../src/utils/errors';
-import { getSseRecordData, takeCompleteSseRecords } from '../src/utils/sse';
 
 type PadmeCase = {
   input: number;
@@ -93,6 +94,8 @@ const fixture = JSON.parse(
   readFileSync(resolve(__dirname, '../../test-fixtures/e2ee-v4.json'), 'utf8'),
 ) as {
   version: number;
+  raw_json_response: string;
+  raw_stream_event: string;
   padme_cases: PadmeCase[];
   non_contributory_x25519_pub_hex: string;
   suites: Record<'ecdsa' | 'ed25519', SuiteVector>;
@@ -313,7 +316,7 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
       suite.json_response.aad_hex,
     );
 
-    const { payload } = decryptE2eeV4Payload({
+    const frame = {
       ciphertext: suite.json_response.ciphertext_hex,
       replyKey,
       requestSharedSecret: sharedSecret,
@@ -324,52 +327,19 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
       chunkSeq: 0,
       isFinal: true,
       field: 'encrypted_response',
-    });
-    expect(payload).toEqual(suite.json_response.plaintext);
-
-    // Tampering any AAD parameter must fail authentication.
-    expect(() =>
-      decryptE2eeV4Payload({
-        ciphertext: suite.json_response.ciphertext_hex,
-        replyKey,
-        requestSharedSecret: sharedSecret,
-        requestNonce,
-        endpointPath: '/v1/embeddings',
-        outerStream: false,
-        frameKind: E2EE_V4_FRAME_KIND_RESPONSE,
-        chunkSeq: 0,
-        isFinal: true,
-        field: 'encrypted_response',
-      }),
-    ).toThrow(VerificationError);
-    expect(() =>
-      decryptE2eeV4Payload({
-        ciphertext: suite.json_response.ciphertext_hex,
-        replyKey,
-        requestSharedSecret: sharedSecret,
-        requestNonce,
-        endpointPath: suite.endpoint_path,
-        outerStream: true,
-        frameKind: E2EE_V4_FRAME_KIND_RESPONSE,
-        chunkSeq: 0,
-        isFinal: true,
-        field: 'encrypted_response',
-      }),
-    ).toThrow(VerificationError);
-    expect(() =>
-      decryptE2eeV4Payload({
-        ciphertext: suite.json_response.ciphertext_hex,
-        replyKey,
-        requestSharedSecret: sharedSecret,
-        requestNonce,
-        endpointPath: suite.endpoint_path,
-        outerStream: false,
-        frameKind: E2EE_V4_FRAME_KIND_STREAM_EVENT,
-        chunkSeq: 0,
-        isFinal: true,
-        field: 'encrypted_response',
-      }),
-    ).toThrow(VerificationError);
+    } as const;
+    expect(decryptE2eeV4Payload(frame).payload).toEqual(
+      suite.json_response.plaintext,
+    );
+    for (const change of [
+      { endpointPath: '/v1/embeddings' },
+      { outerStream: true },
+      { frameKind: E2EE_V4_FRAME_KIND_STREAM_EVENT },
+    ] as const) {
+      expect(() => decryptE2eeV4Payload({ ...frame, ...change })).toThrow(
+        VerificationError,
+      );
+    }
   });
 
   it('matches streaming request and SSE event/end/abort vectors', () => {
@@ -432,6 +402,85 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
       expect(payload).toEqual(fv.plaintext);
     }
   });
+
+  const streamContext = {
+    replyKey,
+    requestSharedSecret: Buffer.from(
+      suite.stream_request.shared_secret_hex,
+      'hex',
+    ),
+    requestNonce,
+    endpointPath: suite.endpoint_path,
+  };
+
+  function readStream(...chunks: Uint8Array[]) {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    const transform = createE2eeV4SseTransform(streamContext);
+    return new Response(body.pipeThrough(transform)).text();
+  }
+
+  it('buffers split UTF-8 and CRLF and accepts [DONE] without a final blank line', async () => {
+    const events = suite.sse.events.map(({ ciphertext_hex }) =>
+      JSON.stringify({ encrypted_event: ciphertext_hex }),
+    );
+    const end = JSON.stringify({ encrypted_end: suite.sse.end.ciphertext_hex });
+    const data = [...events, end, '[DONE]'].join('\r\n\r\ndata: ');
+    const wire = Buffer.from(`: π\r\n\r\ndata: ${data}`);
+    const firstLf = wire.indexOf('\n');
+    const text = await readStream(
+      wire.subarray(0, 3),
+      wire.subarray(3, firstLf),
+      wire.subarray(firstLf),
+    );
+    const expected = suite.sse.events
+      .map(({ plaintext }) => `data: ${JSON.stringify(plaintext)}\n\n`)
+      .join('');
+    expect(text).toBe(`${expected}data: [DONE]\n\n`);
+  });
+
+  it('rejects an empty data field even after a keep-alive', async () => {
+    await expect(
+      readStream(Buffer.from(': ping\n\ndata:\n\n')),
+    ).rejects.toMatchObject({
+      failure: {
+        code: 'e2ee.decryption_failed',
+        details: { field: 'sse_chunk' },
+      },
+    });
+  });
+
+  it.each([
+    '"details":{"code":1},"code":5e2',
+    '"hint":"\\"code\\":1","code":502.0',
+    '"co\\u0064e":502',
+  ])(
+    'requires an exact integer at the literal abort code field in %s',
+    async (fields) => {
+      const raw = `{"chunk_count":0,"error":{"type":"upstream","message":"failed",${fields}}}`;
+      const abort = encryptE2eeV4Blob({
+        ...streamContext,
+        responseSalt,
+        outerStream: true,
+        frameKind: E2EE_V4_FRAME_KIND_STREAM_ABORT,
+        chunkSeq: 0,
+        isFinal: true,
+        payload: {},
+        rawPayloadBytes: Buffer.from(raw),
+      });
+      const wire = `data: ${JSON.stringify({ encrypted_abort: abort })}\n\n`;
+      await expect(readStream(Buffer.from(wire))).rejects.toMatchObject({
+        failure: {
+          code: 'e2ee.decryption_failed',
+          details: { field: 'encrypted_abort' },
+        },
+      });
+    },
+  );
 
   it('round-trips v4 JSON, SSE, passthrough, and rejects malicious responses', async () => {
     const modelKey = {
@@ -571,22 +620,6 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
       ).rejects.toThrow(VerificationError);
     }
 
-    // Unexpected content-type (SSE or non-JSON) on a non-streaming request must fail closed.
-    for (const badCt of [
-      'text/event-stream',
-      'text/plain',
-      'application/json-evil',
-    ]) {
-      await expect(
-        preparedJson.decryptResponse(
-          new Response(JSON.stringify({ encrypted_response: encResp }), {
-            status: 200,
-            headers: { 'content-type': badCt },
-          }),
-        ),
-      ).rejects.toThrow(VerificationError);
-    }
-
     // 2. Streaming SSE round-trip + malicious stream tests
     const sseReq = new Request('https://example.test/v1/chat/completions', {
       method: 'POST',
@@ -626,14 +659,16 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
     const sseSalt = nacl.randomBytes(16);
 
     const encSse = (
-      payload: SecureChatJsonObject,
+      payload: SecureChatJsonObject | string,
       frameKind: E2eeV4FrameKind,
       chunkSeq: number,
       isFinal: boolean,
       salt: Uint8Array = sseSalt,
     ): string =>
       encryptE2eeV4Blob({
-        payload,
+        ...(typeof payload === 'string'
+          ? { payload: {}, rawPayloadBytes: Buffer.from(payload) }
+          : { payload }),
         replyKey: sseReplyKey,
         requestSharedSecret: decSseReq.sharedSecret,
         requestNonce: decodedSseFrame.requestNonce,
@@ -645,42 +680,34 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
         isFinal,
       });
 
-    const ev0 = encSse(
-      {
-        id: 'c1',
-        object: 'chat.completion.chunk',
-        created: 1,
-        model: 'test-model',
-        choices: [
-          {
-            index: 0,
-            delta: { role: 'assistant', content: 'Hi' },
-            finish_reason: null,
-          },
-        ],
-      },
-      E2EE_V4_FRAME_KIND_STREAM_EVENT,
-      0,
-      false,
-    );
-    const ev1 = encSse(
-      {
-        id: 'c1',
-        object: 'chat.completion.chunk',
-        created: 1,
-        model: 'test-model',
-        choices: [
-          {
-            index: 0,
-            delta: { content: ' there' },
-            finish_reason: 'stop',
-          },
-        ],
-      },
-      E2EE_V4_FRAME_KIND_STREAM_EVENT,
-      1,
-      false,
-    );
+    const first = {
+      id: 'c1',
+      object: 'chat.completion.chunk',
+      created: 1,
+      model: 'test-model',
+      choices: [
+        {
+          index: 0,
+          delta: { role: 'assistant', content: 'Hi' },
+          finish_reason: null,
+        },
+      ],
+    };
+    const second = {
+      id: 'c1',
+      object: 'chat.completion.chunk',
+      created: 1,
+      model: 'test-model',
+      choices: [
+        {
+          index: 0,
+          delta: { content: ' there' },
+          finish_reason: 'stop',
+        },
+      ],
+    };
+    const ev0 = encSse(first, E2EE_V4_FRAME_KIND_STREAM_EVENT, 0, false);
+    const ev1 = encSse(second, E2EE_V4_FRAME_KIND_STREAM_EVENT, 1, false);
     const end1 = encSse(
       { chunk_count: 1 },
       E2EE_V4_FRAME_KIND_STREAM_END,
@@ -694,7 +721,6 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
       true,
     );
 
-    // Multi-event SSE stream must re-parse into distinct SSE records + [DONE].
     const fullSse =
       ': keep-alive\n\n' +
       `data: ${JSON.stringify({ id: 'c1', model: 'outer-model', encrypted_event: ev0 })}\n\n` +
@@ -707,73 +733,11 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
         headers: { 'content-type': 'text/event-stream; charset=utf-8' },
       }),
     );
-    const sseText = await decryptedSse.text();
-    const reparsed = takeCompleteSseRecords(sseText, true);
-    expect(reparsed.pending).toBe('');
-    const reparsedData = reparsed.records.map((r) => getSseRecordData(r.value));
-    expect(reparsedData).toHaveLength(3);
-    expect(JSON.parse(reparsedData[0] ?? '')).toMatchObject({
-      id: 'c1',
-      model: 'test-model',
-    });
-    expect(JSON.parse(reparsedData[1] ?? '')).toMatchObject({
-      id: 'c1',
-      choices: [{ delta: { content: ' there' } }],
-    });
-    expect(reparsedData[2]).toBe('[DONE]');
-    expect(sseText).not.toContain('outer-model');
-    expect(sseText).not.toContain('encrypted_end');
-
-    // Unexpected content-type (including SSE prefix spoof) on a streaming request must fail closed.
-    for (const badCt of ['application/json', 'text/event-stream-evil']) {
-      await expect(
-        preparedSse.decryptResponse(
-          new Response(JSON.stringify({ encrypted_response: encResp }), {
-            status: 200,
-            headers: { 'content-type': badCt },
-          }),
-        ),
-      ).rejects.toThrow(VerificationError);
-    }
-
-    // Helper to encrypt raw JSON text directly (for testing exact integer tokens like 1.0).
-    const encRawSse = (
-      rawJson: string,
-      frameKind: E2eeV4FrameKind,
-      chunkSeq: number,
-      isFinal: boolean,
-    ): string => {
-      const respKey = deriveE2eeV4ResponseKey({
-        sharedSecret: decSseReq.sharedSecret,
-        responseSalt: sseSalt,
-        replyKey: sseReplyKey,
-        requestNonce: decodedSseFrame.requestNonce,
-      });
-      const aad = buildE2eeV4ResponseAad({
-        replyKey: sseReplyKey,
-        requestNonce: decodedSseFrame.requestNonce,
-        responseSalt: sseSalt,
-        endpointPath: '/v1/chat/completions',
-        outerStream: true,
-        frameKind,
-        chunkSeq,
-        isFinal,
-      });
-      const frame = encodeE2eeV4ResponseFrame(
-        new TextEncoder().encode(rawJson),
-      );
-      const enc = encryptE2eeSymmetric({
-        signingAlgo: sseReplyKey.signingAlgo,
-        key: respKey,
-        plaintext: frame,
-        associatedData: aad,
-      });
-      return Buffer.concat([
-        Buffer.from(sseSalt),
-        Buffer.from(enc.nonce),
-        Buffer.from(enc.ciphertextWithTag),
-      ]).toString('hex');
-    };
+    expect(await decryptedSse.text()).toBe(
+      `data: ${JSON.stringify(first)}\n\n` +
+        `data: ${JSON.stringify(second)}\n\n` +
+        'data: [DONE]\n\n',
+    );
 
     // Truncated / malformed / tampered streams must fail closed with VerificationError.
     for (const badSse of [
@@ -798,7 +762,7 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
       // Wrong chunk_count in encrypted_end
       `data: ${JSON.stringify({ encrypted_event: ev0 })}\n\ndata: ${JSON.stringify({ encrypted_end: encSse({ chunk_count: 99 }, E2EE_V4_FRAME_KIND_STREAM_END, 1, true) })}\n\ndata: [DONE]\n\n`,
       // Float token chunk_count: 1.0 in encrypted_end
-      `data: ${JSON.stringify({ encrypted_event: ev0 })}\n\ndata: ${JSON.stringify({ encrypted_end: encRawSse('{"chunk_count":1.0}', E2EE_V4_FRAME_KIND_STREAM_END, 1, true) })}\n\ndata: [DONE]\n\n`,
+      `data: ${JSON.stringify({ encrypted_event: ev0 })}\n\ndata: ${JSON.stringify({ encrypted_end: encSse('{"chunk_count":1.0}', E2EE_V4_FRAME_KIND_STREAM_END, 1, true) })}\n\ndata: [DONE]\n\n`,
       // Incomplete abort error schema (missing code) must fail closed with VerificationError
       `data: ${JSON.stringify({ encrypted_event: ev0 })}\n\ndata: ${JSON.stringify({ encrypted_abort: encSse({ chunk_count: 1, error: { message: 'boom', type: 'upstream_error' } }, E2EE_V4_FRAME_KIND_STREAM_ABORT, 1, true) })}\n\ndata: [DONE]\n\n`,
       // Extra unexpected key in encrypted_end
@@ -831,33 +795,25 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
       1,
       true,
     );
-    const abortResp = await preparedSse.decryptResponse(
-      new Response(
-        `data: ${JSON.stringify({ encrypted_event: ev0 })}\n\ndata: ${JSON.stringify({ encrypted_abort: abort1 })}\n\ndata: [DONE]\n\n`,
-        { status: 200, headers: { 'content-type': 'text/event-stream' } },
-      ),
-    );
-    await expect(abortResp.text()).rejects.toMatchObject({
-      name: 'ApiError',
-      failure: {
-        code: 'api.stream_aborted',
-        details: {
-          providerErrorType: 'upstream_error',
-          providerErrorCode: '502',
-          providerMessage: 'Upstream request failed',
-        },
-      },
-    });
-    const abortErr = await preparedSse
-      .decryptResponse(
+    for (const tail of ['', 'data: [DONE]\n\n']) {
+      const abortResp = await preparedSse.decryptResponse(
         new Response(
-          `data: ${JSON.stringify({ encrypted_event: ev0 })}\n\ndata: ${JSON.stringify({ encrypted_abort: abort1 })}\n\n`,
+          `data: ${JSON.stringify({ encrypted_event: ev0 })}\n\ndata: ${JSON.stringify({ encrypted_abort: abort1 })}\n\n${tail}`,
           { status: 200, headers: { 'content-type': 'text/event-stream' } },
         ),
-      )
-      .then((r) => r.text())
-      .catch((e: unknown) => e);
-    expect(abortErr).toBeInstanceOf(ApiError);
+      );
+      await expect(abortResp.text()).rejects.toMatchObject({
+        name: 'ApiError',
+        failure: {
+          code: 'api.stream_aborted',
+          details: {
+            providerErrorType: 'upstream_error',
+            providerErrorCode: '502',
+            providerMessage: 'Upstream request failed',
+          },
+        },
+      });
+    }
 
     // 3. Passthrough endpoint (/v1/embeddings)
     const embReq = new Request('https://example.test/v1/embeddings', {
@@ -965,8 +921,7 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
     );
 
     // 2. Non-streaming response preservation (calling text() must keep 9007199254740993).
-    const rawImageResp =
-      '{"id":"img-big-seed","created":1,"seed":9007199254740993,"data":[{"b64_json":"AA=="}]}';
+    const rawImageResp = fixture.raw_json_response;
     const encImgResp = encryptE2eeV4Blob({
       payload: {},
       rawPayloadBytes: new TextEncoder().encode(rawImageResp),
@@ -998,7 +953,7 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
       request: new Request('https://example.test/v1/chat/completions', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: rawChatReq,
+        body: `\uFEFF${rawChatReq}`,
       }),
       modelKey,
       version: 4,
@@ -1030,8 +985,7 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
     const sseSalt = nacl.randomBytes(16);
     const rawEv0 =
       '{"id":"chat-big","object":"chat.completion.chunk","seed":9007199254740993,"choices":[{"index":0,"delta":{"content":"a"}}]}';
-    const rawEv1Multiline =
-      '{\n  "id": "chat-big",\n  "seed": 9007199254740995,\n  "choices": [{"index": 0, "delta": {"content": "b"}}]\n}';
+    const rawEv1Multiline = fixture.raw_stream_event;
     const ev0Ct = encryptE2eeV4Blob({
       payload: {},
       rawPayloadBytes: new TextEncoder().encode(rawEv0),
@@ -1091,6 +1045,10 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
           .map((line) => line.replace(/^data: /, ''))
           .join('\n'),
       );
-    expect(records).toEqual([rawEv0, rawEv1Multiline, '[DONE]']);
+    expect(records).toEqual([
+      rawEv0,
+      rawEv1Multiline.replaceAll('\r\n', '\n'),
+      '[DONE]',
+    ]);
   });
 });

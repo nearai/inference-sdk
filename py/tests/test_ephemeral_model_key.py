@@ -3,17 +3,24 @@ from pathlib import Path
 
 import pytest
 
-from nearai_inference_sdk.core.attestation_model import (
-    verify_ephemeral_model_report_data,
+from nearai_inference_sdk import (
+    CpuVerifiers,
+    ModelAttestationVerifiers,
+    ModelVerificationOptions,
+    ModelVerificationPolicy,
 )
+from nearai_inference_sdk.attestation.model import verify_ephemeral_model_report_data
 from nearai_inference_sdk.utils.errors import VerificationError
+
+FIXTURE = json.loads(
+    (
+        Path(__file__).resolve().parents[2] / 'test-fixtures/ephemeral-model-key.json'
+    ).read_text()
+)
 
 
 def test_ephemeral_model_key_binds_model_signer_and_nonce() -> None:
-    source = (
-        Path(__file__).resolve().parents[2] / 'test-fixtures/ephemeral-model-key.json'
-    )
-    fixture = json.loads(source.read_text())
+    fixture = FIXTURE
     nonce, signer, model = (fixture[field] for field in ('nonce', 'signer', 'model'))
     report = bytes.fromhex(fixture['report_data'])
     verify_ephemeral_model_report_data(report, nonce, signer, model)
@@ -39,6 +46,167 @@ def test_ephemeral_model_key_binds_model_signer_and_nonce() -> None:
         verify_ephemeral_model_report_data(report, nonce, signer, model, 'ed25519')
 
 
+def model_reports(gateways, nonce, signing_algo, ephemeral):
+    import hashlib
+    from dataclasses import replace
+
+    from .support.gateway import MODEL
+
+    reports = [g.attestation(nonce) for g in gateways]
+    if not ephemeral:
+        return reports
+    model_bytes = MODEL.encode()
+    for gateway, report in zip(gateways, reports, strict=True):
+        digest = hashlib.sha256(
+            f'nearai-ephemeral-{signing_algo}-model-key-v1\0'.encode()
+            + bytes.fromhex(report['signing_public_key'])
+            + len(model_bytes).to_bytes(4, 'big')
+            + model_bytes
+            + b'\0'
+        ).digest()
+        data = digest + bytes.fromhex(nonce)
+        report.update(key_mode='ephemeral', model_name=MODEL, report_data=data.hex())
+        quote_id = report['intel_quote']
+        gateway.quotes[quote_id] = replace(gateway.quotes[quote_id], report_data=data)
+    return reports
+
+
+@pytest.fixture
+def ephemeral_replicas(monkeypatch):
+    import httpx
+
+    from .support.gateway import Gateway
+
+    gateway, other = Gateway(), Gateway(seed=bytes([8]) * 32)
+    other.quotes = gateway.quotes
+    original = gateway.handle
+
+    async def handle(request):
+        if (
+            request.url.path == '/v1/attestation/report'
+            and 'model' in request.url.params
+        ):
+            reports = model_reports(
+                [gateway, other], request.url.params['nonce'], 'ed25519', True
+            )
+            return httpx.Response(200, json={'model_attestations': reports})
+        return await original(request)
+
+    monkeypatch.setattr(gateway, 'handle', handle)
+    gateway.install(monkeypatch)
+    return gateway, other
+
+
+async def test_interrupted_key_rejection_retries_without_rotating(
+    monkeypatch, ephemeral_replicas
+):
+    import httpx
+    import openai
+
+    from .support.gateway import MODEL
+
+    case = FIXTURE['interrupted_rejection']
+    gateway, _ = ephemeral_replicas
+    original = gateway.handle
+    pins = []
+    reports = 0
+
+    class Interrupted(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield case['body'].encode()
+            raise httpx.RemoteProtocolError('interrupted')
+
+    async def handle(request):
+        nonlocal reports
+        if request.url.path == '/v1/chat/completions':
+            pins.append(request.headers['x-model-pub-key'])
+            if len(pins) == 1:
+                return httpx.Response(
+                    case['status'], headers={'retry-after': '0'}, stream=Interrupted()
+                )
+            return httpx.Response(case['status'], text=case['next_body'])
+        if (
+            request.url.path == '/v1/attestation/report'
+            and 'model' in request.url.params
+        ):
+            reports += 1
+        return await original(request)
+
+    monkeypatch.setattr(gateway, 'handle', handle)
+    async with gateway.client(
+        e2ee_version=4, model_key_mode='ephemeral', max_retries=case['max_retries']
+    ) as client:
+        with pytest.raises(openai.APIStatusError) as error:
+            await client.chat.completions.create(
+                model=MODEL,
+                messages=[{'role': 'user', 'content': 'hello'}],
+                stream=True,
+            )
+        assert error.value.status_code == case['status']
+        assert len(pins) == case['sends']
+        assert pins[0] == pins[1]
+        assert reports == 1
+
+
+async def test_all_ephemeral_replicas_fail_with_first_quote_error(ephemeral_replicas):
+    from unittest.mock import Mock
+
+    from .support.gateway import MODEL
+
+    gateway, _ = ephemeral_replicas
+    first = ValueError('first quote rejected')
+    intel = Mock(side_effect=[first, ValueError('second quote rejected')])
+    async with gateway.client(
+        e2ee_version=4,
+        model_key_mode='ephemeral',
+        model_verification=ModelVerificationOptions(
+            verifiers=ModelAttestationVerifiers(cpu=CpuVerifiers(intel=intel)),
+        ),
+    ) as client:
+        with pytest.raises(VerificationError) as rejected:
+            await client.verify_deployment(MODEL)
+    assert intel.call_count == 2
+    assert rejected.value.failure.code == 'quote.verification_failed'
+    assert isinstance(rejected.value.cause, ValueError)
+    assert str(rejected.value.cause) == str(first)
+    assert rejected.value.partial_result.models == ()
+
+
+@pytest.mark.parametrize('reject_all', [False, True])
+async def test_deployment_policy_filters_ephemeral_reports(
+    ephemeral_replicas, reject_all
+):
+    from .support.gateway import MODEL
+
+    gateway, other = ephemeral_replicas
+    checked = []
+
+    def check(model, deployment):
+        checked.append(model)
+        if reject_all or len(checked) == 1:
+            raise ValueError('rejected')
+
+    async with gateway.client(
+        e2ee_version=4,
+        model_key_mode='ephemeral',
+        model_verification=ModelVerificationOptions(
+            verifiers=ModelAttestationVerifiers(
+                cpu=CpuVerifiers(intel=gateway.quotes.__getitem__)
+            ),
+            policy=ModelVerificationPolicy(deployment=check),
+        ),
+    ) as client:
+        if reject_all:
+            with pytest.raises(VerificationError, match='policy.deployment_rejected'):
+                await client.verify_deployment(MODEL)
+        else:
+            verified = await client.verify_deployment(MODEL)
+            assert [report.signing_public_key for report in verified.models] == [
+                other.public_key
+            ]
+    assert checked == [MODEL, MODEL]
+
+
 @pytest.mark.parametrize('selected_index', [0, 1])
 @pytest.mark.parametrize('signing_algo', ['ed25519', 'ecdsa'])
 @pytest.mark.parametrize('ephemeral', [False, True])
@@ -46,13 +214,13 @@ async def test_session_selects_once_and_binds_receipts(
     monkeypatch, selected_index, signing_algo, ephemeral
 ):
     import hashlib
-    from dataclasses import replace
     from unittest.mock import Mock
 
     import httpx
     from eth_account.messages import encode_defunct
 
-    from nearai_inference_sdk.core import inference_client
+    from nearai_inference_sdk.receipts.verify import bind_receipt, verify_signature
+    from nearai_inference_sdk.session import candidates, preflight
     from nearai_inference_sdk.types.attestation_common import SigningIdentity
     from nearai_inference_sdk.types.chat import CompletionSignature
 
@@ -69,25 +237,7 @@ async def test_session_selects_once_and_binds_receipts(
             and 'model' in request.url.params
         ):
             nonce = request.url.params['nonce']
-            reports = [g.attestation(nonce) for g in gateways]
-            if ephemeral:
-                model_bytes = MODEL.encode()
-                for report in reports:
-                    digest = hashlib.sha256(
-                        f'nearai-ephemeral-{signing_algo}-model-key-v1\0'.encode()
-                        + bytes.fromhex(report['signing_public_key'])
-                        + len(model_bytes).to_bytes(4, 'big')
-                        + model_bytes
-                        + b'\0'
-                    ).digest()
-                    data = digest + bytes.fromhex(nonce)
-                    report.update(
-                        key_mode='ephemeral', model_name=MODEL, report_data=data.hex()
-                    )
-                    quote_id = report['intel_quote']
-                    gateway.quotes[quote_id] = replace(
-                        gateway.quotes[quote_id], report_data=data
-                    )
+            reports = model_reports(gateways, nonce, signing_algo, ephemeral)
             if ephemeral:
                 reports.append({**reports[0], 'key_mode': 'future'})
                 malformed = {k: v for k, v in reports[0].items() if k != 'intel_quote'}
@@ -99,15 +249,16 @@ async def test_session_selects_once_and_binds_receipts(
     monkeypatch.setattr(gateway, 'handle', handle)
     gateway.install(monkeypatch)
     choose = Mock(side_effect=lambda reports: reports[selected_index])
-    monkeypatch.setattr(inference_client.random, 'choice', choose)
+    monkeypatch.setattr(candidates.random, 'choice', choose)
 
     async with gateway.client(
         e2ee_version=4, model_key_mode='ephemeral' if ephemeral else None
     ) as client:
-        session = await client._start_verification(MODEL)
+        session = await client._sessions.for_request(MODEL)
         chosen = selected_index if ephemeral else 0
         assert session.model_key.public_key == gateways[chosen].public_key
-        assert await client._start_verification(MODEL) is session
+        cached = await client._sessions.for_request(MODEL)
+        assert cached.model_key == session.model_key
         assert choose.call_count == int(ephemeral)
         if ephemeral:
             assert len(choose.call_args.args[0]) == 2
@@ -116,15 +267,12 @@ async def test_session_selects_once_and_binds_receipts(
                 rotated.model_key.public_key == gateways[1 - selected_index].public_key
             )
             assert rotated.next_candidate() is None
-            assert (
-                rotated.attestation_result.verified_at
-                == session.attestation_result.verified_at
-            )
+            assert rotated.evidence.verified_at == session.evidence.verified_at
 
             choose.side_effect = lambda reports: reports[1 - selected_index]
-            now = inference_client.monotonic()
-            monkeypatch.setattr(inference_client, 'monotonic', lambda: now + 3601)
-            refreshed = await client._start_verification(MODEL)
+            now = preflight.monotonic()
+            monkeypatch.setattr(preflight, 'monotonic', lambda: now + 3601)
+            refreshed = await client._sessions.for_request(MODEL)
             assert (
                 refreshed.model_key.public_key
                 == gateways[1 - selected_index].public_key
@@ -150,15 +298,15 @@ async def test_session_selects_once_and_binds_receipts(
                 ),
             )
             if index == chosen:
-                receipt = session.verify_response(
-                    'receipt', request, response, signature
+                receipt = verify_signature(
+                    bind_receipt(session), 'receipt', request, response, signature
                 )
-                assert receipt.attestations == (
-                    session.attestation_result.models[chosen],
-                )
+                assert receipt.attestations == (session.evidence.models[chosen],)
             else:
                 with pytest.raises(VerificationError) as error:
-                    session.verify_response('receipt', request, response, signature)
+                    verify_signature(
+                        bind_receipt(session), 'receipt', request, response, signature
+                    )
                 assert error.value.failure.code == 'signature.signer_mismatch'
 
 
@@ -177,19 +325,13 @@ def test_shared_vectors_cover_algorithms_utf8_and_tls():
             vector['model'],
             vector['algorithm'],
         )
-        verify_ephemeral_model_report_data(
-            *args, tls_fingerprint=vector['tls_fingerprint']
-        )
-        with pytest.raises(VerificationError):
-            verify_ephemeral_model_report_data(
-                *args[:3],
-                'other-model',
-                args[4],
-                tls_fingerprint=vector['tls_fingerprint'],
-            )
-        if vector['tls_fingerprint'] is not None:
+        if vector['tls_fingerprint'] is None:
+            verify_ephemeral_model_report_data(*args)
+        else:
             with pytest.raises(VerificationError):
                 verify_ephemeral_model_report_data(*args)
+        with pytest.raises(VerificationError):
+            verify_ephemeral_model_report_data(*args[:3], 'other-model', args[4])
 
 
 @pytest.mark.parametrize('streaming', [False, True])
@@ -251,7 +393,6 @@ async def test_ephemeral_refresh_after_error_without_replay(
         gateway.ohttp_gateway.handler = reject
     gateway.install(monkeypatch)
     async with gateway.client(e2ee_version=4, model_key_mode='ephemeral') as client:
-        assert client._attestation_ttl == 3600
         for attempt in (1, 2):
             with pytest.raises(openai.APIStatusError) as error:
                 await client.chat.completions.create(
@@ -267,8 +408,8 @@ async def test_ephemeral_refresh_after_error_without_replay(
 async def test_manual_ephemeral_mode_and_runtime_validation():
     import httpx
 
-    from nearai_inference_sdk import AttestationClient
-    from nearai_inference_sdk.core.e2ee_request import prepare_e2ee_chat_request
+    from nearai_inference_sdk import fetch_model_attestations
+    from nearai_inference_sdk.inference.e2ee_request import prepare_e2ee_chat_request
     from nearai_inference_sdk.types.e2ee import E2eeModelKey
     from nearai_inference_sdk.utils.errors import ApiError
 
@@ -285,9 +426,8 @@ async def test_manual_ephemeral_mode_and_runtime_validation():
     assert prepared.request.headers['x-key-mode'] == 'ephemeral'
     with pytest.raises(ApiError):
         await prepare_e2ee_chat_request(request, key, version=3, key_mode='ephemeral')
-    client = AttestationClient()
     with pytest.raises(ApiError) as error:
-        await client.fetch_model_attestations(MODEL, key_mode='future')
+        await fetch_model_attestations(MODEL, key_mode='future')
     assert error.value.failure.code == 'api.invalid_input'
 
 
@@ -301,17 +441,19 @@ async def test_manual_ephemeral_mode_and_runtime_validation():
     ],
 )
 def test_ephemeral_decoding_rejects_unusable_responses(value):
-    from nearai_inference_sdk.core.cloud_api import _decode_model_attestation_report
+    from nearai_inference_sdk.boundaries.cloud_api import (
+        decode_model_attestation_report,
+    )
     from nearai_inference_sdk.utils.errors import ApiError
 
     with pytest.raises(ApiError):
-        _decode_model_attestation_report(value, allow_partial=True)
+        decode_model_attestation_report(value, allow_partial=True)
 
 
 async def test_manual_ephemeral_ecdsa_pin_and_endpoints():
     import httpx
 
-    from nearai_inference_sdk.core.e2ee_request import prepare_e2ee_v4_request
+    from nearai_inference_sdk.inference.e2ee_request import prepare_e2ee_v4_request
     from nearai_inference_sdk.types.e2ee import E2eeModelKey
     from nearai_inference_sdk.utils.errors import ApiError
 
@@ -349,25 +491,13 @@ async def test_manual_ephemeral_ecdsa_pin_and_endpoints():
 
 @pytest.mark.parametrize('signing_algo', ['ed25519', 'ecdsa'])
 @pytest.mark.parametrize(
-    'status,code,rotate',
-    [
-        (409, 'stale_model_key', True),
-        (429, 'ephemeral_replica_unavailable', True),
-        (503, 'ephemeral_replica_unavailable', True),
-        (429, 'rate_limit_exceeded', False),
-        (503, None, False),
-    ],
+    'case', FIXTURE['recovery'], ids=[item['name'] for item in FIXTURE['recovery']]
 )
 async def test_recovery_reuses_candidates_without_extending_expiry(
-    monkeypatch, signing_algo, status, code, rotate
+    monkeypatch, signing_algo, case
 ):
-    import openai
-
-    ephemeral = True
-    import hashlib
-    from dataclasses import replace
-
     import httpx
+    import openai
 
     from .support.gateway import MODEL, Gateway
 
@@ -382,7 +512,11 @@ async def test_recovery_reuses_candidates_without_extending_expiry(
         nonlocal fetched
         if request.url.path == '/v1/chat/completions':
             pins.append(request.headers['x-model-pub-key'])
-            return httpx.Response(status, json={'error': {'code': code}})
+            return httpx.Response(
+                case['status'],
+                content=case['body'].encode(),
+                headers={'content-type': 'application/json'},
+            )
 
         if (
             request.url.path == '/v1/attestation/report'
@@ -390,38 +524,20 @@ async def test_recovery_reuses_candidates_without_extending_expiry(
         ):
             fetched += 1
             nonce = request.url.params['nonce']
-            reports = [g.attestation(nonce) for g in gateways]
-            if ephemeral:
-                model_bytes = MODEL.encode()
-                for report in reports:
-                    digest = hashlib.sha256(
-                        f'nearai-ephemeral-{signing_algo}-model-key-v1\0'.encode()
-                        + bytes.fromhex(report['signing_public_key'])
-                        + len(model_bytes).to_bytes(4, 'big')
-                        + model_bytes
-                        + b'\0'
-                    ).digest()
-                    data = digest + bytes.fromhex(nonce)
-                    report.update(
-                        key_mode='ephemeral', model_name=MODEL, report_data=data.hex()
-                    )
-                    quote_id = report['intel_quote']
-                    gateway.quotes[quote_id] = replace(
-                        gateway.quotes[quote_id], report_data=data
-                    )
-            if ephemeral:
-                reports.append({**reports[0], 'key_mode': 'future'})
-                malformed = {k: v for k, v in reports[0].items() if k != 'intel_quote'}
-                reports.insert(0, malformed)
-                reports.append(malformed)
+            reports = model_reports(gateways, nonce, signing_algo, True)
+            reports.append({**reports[0], 'key_mode': 'future'})
+            malformed = {k: v for k, v in reports[0].items() if k != 'intel_quote'}
+            reports.insert(0, malformed)
+            reports.append(malformed)
             return httpx.Response(200, json={'model_attestations': reports})
         return await original_handle(request)
 
     monkeypatch.setattr(gateway, 'handle', handle)
     gateway.install(monkeypatch)
     async with gateway.client(e2ee_version=4, model_key_mode='ephemeral') as client:
-        first = await client._start_verification(MODEL)
-        original_expiry = client._sessions[MODEL][0]
+        first = await client._sessions.for_request(MODEL)
+        rotate = case['rotate']
+        original_expiry = client._sessions.cached[MODEL][0]
         for attempt in range(3):
             with pytest.raises(openai.APIStatusError):
                 await client.chat.completions.create(
@@ -430,6 +546,6 @@ async def test_recovery_reuses_candidates_without_extending_expiry(
             assert len(pins) == attempt + 1
             assert fetched == (2 if rotate and attempt == 2 else 1)
             if attempt == 0:
-                assert client._sessions[MODEL][0] == original_expiry
+                assert client._sessions.cached[MODEL][0] == original_expiry
         assert (pins[0] != pins[1]) is rotate
         assert first.model_key.public_key == pins[0]

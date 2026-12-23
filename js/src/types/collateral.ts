@@ -1,6 +1,6 @@
 import type { NvidiaJwks } from './nvidia';
 
-/** Original PCS/PCCS response body and HTTP headers. */
+/** Original PCS/PCCS response body and the headers needed for verification. */
 export type IntelPcsResponse = {
   body: Uint8Array;
   headers: Record<string, string>;

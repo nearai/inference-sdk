@@ -80,11 +80,11 @@ func TestVerificationCancellation(t *testing.T) {
 
 func offlineFixture(t testing.TB) ([]byte, *QuoteCollateralV3, uint64) {
 	t.Helper()
-	quote, e := os.ReadFile("testdata/tdx_quote")
+	quote, e := os.ReadFile("../../../test-fixtures/dcap/tdx_quote")
 	if e != nil {
 		t.Fatal(e)
 	}
-	raw, e := os.ReadFile("testdata/tdx_quote_collateral.json")
+	raw, e := os.ReadFile("../../../test-fixtures/dcap/tdx_quote_collateral.json")
 	if e != nil {
 		t.Fatal(e)
 	}

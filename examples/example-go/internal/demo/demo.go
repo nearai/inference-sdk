@@ -2,15 +2,10 @@
 package demo
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"strings"
-	"unicode/utf8"
 
 	nearai "github.com/nearai/inference-sdk/go"
 	openai "github.com/openai/openai-go/v3"
@@ -23,11 +18,11 @@ type Config struct {
 	OHTTP               bool
 }
 
-func Configuration(direct bool) (Config, error) {
-	return ConfigurationForModel(direct, "z-ai/glm-5.3-flash")
+func Configuration() (Config, error) {
+	return ConfigurationForModel("z-ai/glm-5.3-flash")
 }
 
-func ConfigurationForModel(direct bool, defaultModel string) (Config, error) {
+func ConfigurationForModel(defaultModel string) (Config, error) {
 	c := Config{
 		Key:     os.Getenv("NEARAI_API_KEY"),
 		BaseURL: os.Getenv("NEARAI_BASE_URL"),
@@ -36,16 +31,10 @@ func ConfigurationForModel(direct bool, defaultModel string) (Config, error) {
 		OHTTP:   os.Getenv("NEARAI_OHTTP") == "true",
 	}
 	if c.Key == "" {
-		c.Key = os.Getenv("NEAR_AI_API_KEY")
-	}
-	if c.Key == "" {
-		return c, fmt.Errorf("set NEARAI_API_KEY (or NEAR_AI_API_KEY)")
+		return c, fmt.Errorf("NEARAI_API_KEY is required")
 	}
 	if c.BaseURL == "" {
 		c.BaseURL = nearai.DefaultBaseURL
-		if direct {
-			c.BaseURL = "https://glm-5-3-flash.completions.near.ai/v1"
-		}
 	}
 	if c.Model == "" {
 		c.Model = defaultModel
@@ -60,425 +49,18 @@ func ConfigurationForModel(direct bool, defaultModel string) (Config, error) {
 	return c, nil
 }
 
-func body(model string, stream bool) []byte {
-	b, _ := json.Marshal(map[string]any{
-		"model":                 model,
-		"messages":              []map[string]string{{"role": "user", "content": "Reply with the word ok."}},
-		"max_completion_tokens": 1024,
-		"stream":                stream,
-	})
-	return b
-}
-func request(ctx context.Context, c Config, stream bool) (*http.Request, error) {
-	r, err := http.NewRequestWithContext(ctx, "POST", c.BaseURL+"chat/completions", bytes.NewReader(body(c.Model, stream)))
-	if err == nil {
-		r.Header.Set("Authorization", "Bearer "+c.Key)
-		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set("Accept-Encoding", "identity")
-		r.Header.Set(nearai.NoAliasingHeader, "true")
-	}
-	return r, err
-}
-
-// EventDecoder retains partial records and UTF-8 across network chunks.
-type EventDecoder struct {
-	pending []byte
-	started bool
-	Done    bool
-}
-
-func (d *EventDecoder) Push(chunk []byte, eof bool) ([]map[string]any, error) {
-	if d.Done {
-		return nil, nil
-	}
-	d.pending = append(d.pending, chunk...)
-	if eof {
-		d.pending = append(d.pending, '\n', '\n')
-	}
-	if !d.started {
-		if len(d.pending) < 3 && !eof {
-			return nil, nil
-		}
-		d.pending = bytes.TrimPrefix(d.pending, []byte("\ufeff"))
-		d.started = true
-	}
-	var events []map[string]any
-	start, line := 0, 0
-	for index := 0; index < len(d.pending); {
-		ch := d.pending[index]
-		if ch != '\r' && ch != '\n' {
-			index++
-			continue
-		}
-		if ch == '\r' && index+1 == len(d.pending) && !eof {
-			break
-		}
-		end := index + 1
-		if ch == '\r' && end < len(d.pending) && d.pending[end] == '\n' {
-			end++
-		}
-		if index == line {
-			if !utf8.Valid(d.pending[start:end]) {
-				return nil, fmt.Errorf("invalid UTF-8 in stream event")
-			}
-			record := strings.ReplaceAll(strings.ReplaceAll(string(d.pending[start:end]), "\r\n", "\n"), "\r", "\n")
-			var values []string
-			eventName := ""
-			for _, line := range strings.Split(record, "\n") {
-				if line == "data" {
-					values = append(values, "")
-				} else if strings.HasPrefix(line, "data:") {
-					values = append(values, strings.TrimPrefix(line[5:], " "))
-				} else if line == "event" {
-					eventName = ""
-				} else if strings.HasPrefix(line, "event:") {
-					eventName = strings.TrimPrefix(line[6:], " ")
-				}
-			}
-			if eventName == "error" {
-				return nil, fmt.Errorf("stream returned an error")
-			}
-			data := strings.Join(values, "\n")
-			if data == "[DONE]" {
-				d.Done = true
-				d.pending = nil
-				return events, nil
-			} else if data != "" {
-				var event map[string]any
-				if err := json.Unmarshal([]byte(data), &event); err != nil {
-					return nil, err
-				}
-				if _, failed := event["error"]; failed || event["type"] == "error" {
-					return nil, fmt.Errorf("stream returned an error")
-				}
-				events = append(events, event)
-			}
-			start = end
-		}
-		line, index = end, end
-	}
-	d.pending = d.pending[start:]
-	return events, nil
-}
-func Events(raw []byte) ([]map[string]any, error) { return new(EventDecoder).Push(raw, true) }
-func textDelta(event map[string]any) string {
-	switch event["type"] {
-	case "content_block_delta":
-		delta, _ := event["delta"].(map[string]any)
-		text, _ := delta["text"].(string)
-		return text
-	case "response.output_text.delta":
-		text, _ := event["delta"].(string)
-		return text
-	default:
-		choices, _ := event["choices"].([]any)
-		if len(choices) > 0 {
-			choice, _ := choices[0].(map[string]any)
-			delta, _ := choice["delta"].(map[string]any)
-			text, _ := delta["content"].(string)
-			return text
-		}
-	}
-	return ""
-}
-
-type streamOutput struct{ decoder EventDecoder }
-
-func (s *streamOutput) Write(chunk []byte) (int, error) {
-	events, err := s.decoder.Push(chunk, false)
-	if err != nil {
-		return 0, err
-	}
-	for _, event := range events {
-		fmt.Print(textDelta(event))
-	}
-	return len(chunk), nil
-}
-func ReadBody(r io.Reader, stream bool) ([]byte, error) {
-	if !stream {
-		return io.ReadAll(r)
-	}
-	output := new(streamOutput)
-	raw, err := io.ReadAll(io.TeeReader(r, output))
-	if err != nil {
-		return nil, err
-	}
-	events, err := output.decoder.Push(nil, true)
-	if err != nil {
-		return nil, err
-	}
-	for _, event := range events {
-		fmt.Print(textDelta(event))
-	}
-	fmt.Println()
-	return raw, nil
-}
-func CompletionID(raw []byte, stream bool) (string, error) {
-	var values []map[string]any
-	if stream {
-		var err error
-		values, err = Events(raw)
-		if err != nil {
-			return "", err
-		}
-	} else {
-		var value map[string]any
-		if err := json.Unmarshal(raw, &value); err != nil {
-			return "", err
-		}
-		values = append(values, value)
-	}
-	id := ""
-	for _, value := range values {
-		field, exists := value["id"]
-		if !exists {
-			continue
-		}
-		next, ok := field.(string)
-		if !ok || next == "" {
-			return "", fmt.Errorf("invalid completion ID")
-		}
-		if id != "" && id != next {
-			return "", fmt.Errorf("conflicting completion IDs")
-		}
-		id = next
-	}
-	if id == "" {
-		return "", fmt.Errorf("missing completion ID")
-	}
-	return id, nil
-}
-
-func DisplayChat(raw []byte, stream bool) error {
-	if stream {
-		return nil
-	}
-	var event map[string]any
-	if err := json.Unmarshal(raw, &event); err != nil {
-		return err
-	}
-	events := []map[string]any{event}
-	text := ""
-	for _, event := range events {
-		choices, _ := event["choices"].([]any)
-		if len(choices) == 0 {
-			continue
-		}
-		choice, _ := choices[0].(map[string]any)
-		key := "message"
-		if stream {
-			key = "delta"
-		}
-		message, _ := choice[key].(map[string]any)
-		content, _ := message["content"].(string)
-		text += content
-	}
-	fmt.Println(text)
-	return nil
-}
-
 // RunIntegrated uses the verified transport for both JSON and SSE.
-func RunIntegrated(ctx context.Context, c Config, direct bool) error {
-	return runChatExample(ctx, c, direct, false)
-}
-
-// RunBare authenticates reports before selecting an E2EE key, pins Gateway TLS,
-// captures exact ciphertext below decryption, and verifies receipts after EOF.
-func RunBare(ctx context.Context, c Config, direct bool) error {
-	opts := nearai.ClientOptions{APIKey: c.Key, BaseURL: c.BaseURL}
-	var api interface {
-		FetchCompletionSignature(context.Context, string, nearai.SigningAlgo) (nearai.CompletionSignature, error)
-	}
-	var gateway nearai.VerifiedAttestation
-	var modelAttestations []nearai.VerifiedAttestation
-	fetch := nearai.FetchOptions{SigningAlgo: c.Algo}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	defer transport.CloseIdleConnections()
-	if direct {
-		directAPI, err := nearai.NewDirectAttestationClient(opts)
-		if err != nil {
-			return err
-		}
-		fetched, err := directAPI.FetchModelAttestations(ctx, fetch)
-		if err != nil {
-			return err
-		}
-		verified, err := nearai.VerifyDirectModelAttestations(ctx, fetched, nearai.VerificationOptions{})
-		if err != nil {
-			return err
-		}
-		api = directAPI
-		modelAttestations = verified.Attestations
-	} else {
-		gatewayAPI, err := nearai.NewAttestationClient(opts)
-		if err != nil {
-			return err
-		}
-		report, err := gatewayAPI.FetchGatewayAttestation(ctx, fetch)
-		if err != nil {
-			return err
-		}
-		gateway, err = nearai.VerifyGatewayAttestation(ctx, report.Attestation, report.ClientBinding, nearai.VerificationOptions{})
-		if err != nil {
-			return err
-		}
-		fmt.Println("Gateway attestation verified.")
-		if gateway.SPKIFingerprint == "" {
-			return fmt.Errorf("Gateway did not supply attested TLS binding")
-		}
-		pinned, err := nearai.NewPinnedTransport(transport, gateway.SPKIFingerprint)
-		if err != nil {
-			return err
-		}
-		defer pinned.CloseIdleConnections()
-		transport = pinned
-		opts.HTTPClient = &http.Client{Transport: pinned}
-		gatewayAPI, err = nearai.NewAttestationClient(opts)
-		if err != nil {
-			return err
-		}
-		api = gatewayAPI
-		fetched, err := gatewayAPI.FetchModelAttestations(ctx, c.Model, fetch)
-		if err != nil {
-			return err
-		}
-		if len(fetched.Attestations) == 0 {
-			return fmt.Errorf("Gateway returned no model attestations")
-		}
-		for _, report := range fetched.Attestations {
-			verified, err := nearai.VerifyModelAttestation(ctx, report, fetched.ClientBinding, nearai.VerificationOptions{})
-			if err != nil {
-				return err
-			}
-			modelAttestations = append(modelAttestations, verified)
-		}
-		fmt.Printf("Verified %d model attestations.\n", len(modelAttestations))
-		if _, err := nearai.VerifyGoldenMeasurements(ctx, gateway, modelAttestations, nil); err != nil {
-			return err
-		}
-		fmt.Println("Golden measurements verified.")
-	}
-	var selectedModelAttestation *nearai.VerifiedAttestation
-	for i := range modelAttestations {
-		if modelAttestations[i].Signer.SigningAlgo == c.Algo && modelAttestations[i].SigningPublicKey != "" {
-			selectedModelAttestation = &modelAttestations[i]
-			break
-		}
-	}
-	if !direct && selectedModelAttestation == nil {
-		return fmt.Errorf("no verified model public key")
-	}
-	httpClient := &http.Client{
-		Transport:     transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	for _, stream := range []bool{false, true} {
-		r, err := request(ctx, c, stream)
-		if err != nil {
-			return err
-		}
-		var prepared *nearai.PreparedE2EEChatRequest
-		if !direct {
-			modelKey := nearai.E2EEModelKey{SigningAlgo: c.Algo, PublicKey: selectedModelAttestation.SigningPublicKey}
-			prepared, err = nearai.PrepareE2EEChatRequest(r, modelKey)
-			if err != nil {
-				return err
-			}
-			r = prepared.Request
-		}
-		wireRequest, err := io.ReadAll(r.Body)
-		r.Body.Close()
-		if err != nil {
-			return err
-		}
-		r.Body = io.NopCloser(bytes.NewReader(wireRequest))
-		res, err := httpClient.Do(r)
-		if err != nil {
-			return err
-		}
-		if res.StatusCode != 200 {
-			res.Body.Close()
-			return fmt.Errorf("Chat HTTP %d", res.StatusCode)
-		}
-		var wire bytes.Buffer
-		var plain []byte
-		if direct {
-			plain, err = ReadBody(io.TeeReader(res.Body, &wire), stream)
-		} else if stream {
-			decrypted := prepared.DecryptSSE(io.NopCloser(io.TeeReader(res.Body, &wire)))
-			plain, err = ReadBody(decrypted, true)
-			decrypted.Close()
-		} else {
-			var raw []byte
-			raw, err = io.ReadAll(res.Body)
-			wire.Write(raw)
-			if err == nil {
-				plain, err = prepared.DecryptJSON(raw)
-			}
-		}
-		res.Body.Close()
-		if err != nil {
-			return err
-		}
-		id, err := CompletionID(plain, stream)
-		if err != nil {
-			return err
-		}
-		sig, err := api.FetchCompletionSignature(ctx, id, c.Algo)
-		if err != nil {
-			return err
-		}
-		if direct {
-			_, err = nearai.VerifyDirectModelResponse(wireRequest, wire.Bytes(), sig, modelAttestations)
-		} else if sig.Kind == "gateway" {
-			err = nearai.VerifyGatewayResponse(wireRequest, wire.Bytes(), sig, gateway)
-		} else {
-			// Verify against the same model key selected before sending the request.
-			err = nearai.VerifyModelResponse(wireRequest, wire.Bytes(), sig, *selectedModelAttestation)
-		}
-		if err != nil {
-			return err
-		}
-		if direct {
-			fmt.Printf("Verified %s ciphertext receipt, stream=%t\n", sig.Kind, stream)
-		} else if sig.Kind == "provider_tee" {
-			matchingAttestations, err := nearai.FindModelAttestationsForSignature(modelAttestations, sig)
-			if err != nil {
-				return err
-			}
-			fmt.Printf("Verified model response signature (%d matching reports).\n", len(matchingAttestations))
-		} else {
-			fmt.Println("Verified Gateway response signature.")
-		}
-		if err = DisplayChat(plain, stream); err != nil {
-			return err
-		}
-	}
-	return nil
+func RunIntegrated(ctx context.Context, c Config) error {
+	return runChatExample(ctx, c, false)
 }
 
 // RunOpenAI covers the official OpenAI SDK through the verified Gateway transport.
 func RunOpenAI(ctx context.Context, c Config) error {
-	return runChatExample(ctx, c, false, true)
+	return runChatExample(ctx, c, true)
 }
 
-// RunDirectOpenAI is experimental and does not authenticate direct TLS with attestation.
-func RunDirectOpenAI(ctx context.Context, c Config) error {
-	return runChatExample(ctx, c, true, true)
-}
-
-func runChatExample(ctx context.Context, c Config, direct, official bool) error {
+func runChatExample(ctx context.Context, c Config, official bool) error {
 	connection := nearai.ClientOptions{APIKey: c.Key, BaseURL: c.BaseURL}
-	if direct {
-		client, err := nearai.NewDirectInferenceClient(nearai.DirectInferenceOptions{
-			ClientOptions: connection, SigningAlgo: c.Algo, OHTTP: c.OHTTP, E2EE: true,
-		})
-		if err != nil {
-			return err
-		}
-		defer client.Close()
-		return runChat(ctx, c, direct, official, client, client.Chat.Completions)
-	}
 	client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
 		ClientOptions: connection, SigningAlgo: c.Algo, OHTTP: c.OHTTP, E2EE: true,
 	})
@@ -487,20 +69,11 @@ func runChatExample(ctx context.Context, c Config, direct, official bool) error 
 	}
 	defer client.Close()
 	if !official {
-		if _, err := client.Verify(ctx, c.Model); err != nil {
+		if _, err := client.VerifyDeployment(ctx, c.Model); err != nil {
 			return err
 		}
 	}
-	return runChat(ctx, c, direct, official, client, client.Chat.Completions)
-}
-
-type chatConnection interface {
-	BaseURL() string
-	HTTPClient() *http.Client
-	VerifyResponse(context.Context, string) (nearai.VerifiedCompletionResult, error)
-}
-
-func runChat(ctx context.Context, c Config, direct, official bool, client chatConnection, completions nearai.ChatCompletionsService) error {
+	completions := client.Chat.Completions
 	const prompt = "Reply with the word ok."
 	if official {
 		ai := openai.NewClient(
@@ -523,9 +96,7 @@ func runChat(ctx context.Context, c Config, direct, official bool, client chatCo
 	if err != nil {
 		return err
 	}
-	if !direct {
-		fmt.Printf("Verified %s response.\n", verified.SignatureKind)
-	}
+	fmt.Printf("Verified %s response.\n", verified.SignatureKind)
 	text := ""
 	if len(completion.Choices) > 0 {
 		text = completion.Choices[0].Message.Content
@@ -554,10 +125,6 @@ func runChat(ctx context.Context, c Config, direct, official bool, client chatCo
 	if err != nil {
 		return err
 	}
-	if direct {
-		fmt.Println("Verified streaming response.")
-	} else {
-		fmt.Printf("Verified %s streaming response.\n", verified.SignatureKind)
-	}
+	fmt.Printf("Verified %s streaming response.\n", verified.SignatureKind)
 	return nil
 }

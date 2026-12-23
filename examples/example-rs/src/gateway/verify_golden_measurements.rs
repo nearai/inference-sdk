@@ -14,11 +14,13 @@ async fn main() -> Result<()> {
         ..Default::default()
     })?;
     let model = golden_model();
-    let result = client.verify(&model).await?;
-    if result.models.is_empty() {
-        println!("Gateway only");
-    }
-    println!("{:#?}", result.golden_measurements);
+    let result = client.verify_deployment(&model).await?;
+    let golden = result.golden_measurements.ok_or("Missing Golden result")?;
+    println!(
+        "Catalog {} verified the Gateway and {} model reports.",
+        golden.digest,
+        golden.models.len()
+    );
     if chat {
         let completion = client
             .create_chat_completion(chat_params_for(&model))

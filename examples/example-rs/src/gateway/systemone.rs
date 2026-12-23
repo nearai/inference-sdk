@@ -4,8 +4,8 @@ use nearai_inference_sdk::*;
 use serde_json::json;
 
 async fn run() -> Result<()> {
-    let model = std::env::var("NEARAI_MODEL")?;
-    let image_path = std::env::var("NEARAI_IMAGE_PATH").ok();
+    let model = nonempty_env("NEARAI_MODEL").ok_or("NEARAI_MODEL is required")?;
+    let image_path = nonempty_env("NEARAI_IMAGE_PATH");
     let client = InferenceClient::with_options(InferenceClientOptions {
         api_key: Some(api_key()?),
         base_url: gateway(),

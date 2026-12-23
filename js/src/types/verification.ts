@@ -80,7 +80,7 @@ export type AmdCpuVerifier = (
 export type NvidiaGpuVerifier = (payload: string) => Awaitable<void>;
 
 export type CreateDefaultIntelCpuVerifierParams = {
-  /** Collateral base URL. Defaults to the NEAR AI proxy in browsers and Intel in Node.js. */
+  /** Collateral base URL. Defaults to Intel PCS. */
   pccsUrl?: string;
 };
 
@@ -90,22 +90,13 @@ export type CreateDefaultAmdCpuVerifierParams = {
 };
 
 export type CreateDefaultNvidiaGpuVerifierParams = {
-  /** GPU attestation POST URL. Defaults to the NEAR AI proxy in browsers and NVIDIA NRAS in Node.js. */
+  /** GPU attestation POST URL. Defaults to NVIDIA NRAS. */
   nrasUrl?: string;
   /** Public-key GET URL. Defaults to NVIDIA's JWKS. Use only a trusted proxy. */
   jwksUrl?: string;
 };
 
-/** @deprecated Use IntelCpuVerifier. */
-export type TdxQuoteVerifier = IntelCpuVerifier;
-/** @deprecated Use NvidiaGpuVerifier. */
-export type GpuEvidenceVerifier = NvidiaGpuVerifier;
-/** @deprecated Use CreateDefaultIntelCpuVerifierParams. */
-export type CreateTdxQuoteVerifierParams = CreateDefaultIntelCpuVerifierParams;
-/** @deprecated Use CreateDefaultNvidiaGpuVerifierParams. */
-export type CreateGpuEvidenceVerifierParams =
-  CreateDefaultNvidiaGpuVerifierParams;
-
+/** @deprecated Use the deployment callback on the Gateway or model verification policy. */
 export type DeploymentVerifier = (
   deployment: MeasuredDeployment,
 ) => Awaitable<void>;
@@ -127,17 +118,23 @@ export type GpuVerifiers = {
   nvidia?: NvidiaGpuVerifier;
 };
 
-export type AttestationVerifiers = {
+export type GatewayAttestationVerifiers = {
   cpu?: CpuVerifiers;
   /** @deprecated Use cpu.intel, which takes precedence when set. */
   readonly tdxQuote?: IntelCpuVerifier;
+  /** @deprecated Use gatewayVerification.policy.deployment or inspect the verified deployment directly. */
   readonly deployment?: DeploymentVerifier;
 };
 
-export type ModelAttestationVerifiers = AttestationVerifiers & {
+export type ModelAttestationVerifiers = {
+  cpu?: CpuVerifiers;
   gpu?: GpuVerifiers;
+  /** @deprecated Use cpu.intel, which takes precedence when set. */
+  readonly tdxQuote?: IntelCpuVerifier;
   /** @deprecated Use gpu.nvidia, which takes precedence when set. */
   readonly gpuEvidence?: NvidiaGpuVerifier;
+  /** @deprecated Use modelVerification.policy.deployment or inspect the verified deployment directly. */
+  readonly deployment?: DeploymentVerifier;
 };
 
 /** Values supplied by the client for a model-attestation request. */
@@ -171,7 +168,7 @@ export type VerifyGatewayAttestationParams = {
   readonly clientBinding: GatewayClientBinding;
   /** TCB statuses accepted for this Gateway attestation. */
   readonly policy?: AttestationPolicy;
-  readonly verifiers?: AttestationVerifiers;
+  readonly verifiers?: GatewayAttestationVerifiers;
 };
 
 /** Measurements extracted from an authenticated quote and normalized to Buffers. */
@@ -194,7 +191,6 @@ export type GatewayTlsBinding =
     };
 
 export type GpuEvidenceStatus = 'not_provided' | 'verified';
-export type DeploymentProvenanceStatus = 'not_checked' | 'verified';
 
 /** Measurements and identity established by a successful attestation check. */
 export type VerifiedAttestationEvidence = {
@@ -206,8 +202,6 @@ export type VerifiedAttestationEvidence = {
   readonly advisoryIds: readonly string[];
   /** Deployment measurements authenticated by hardware evidence. */
   readonly deployment: MeasuredDeployment;
-  /** `verified` when a supplied deployment verifier accepted the deployment. */
-  readonly deploymentProvenance: DeploymentProvenanceStatus;
 };
 
 /** Result returned by a successful `verifyModelAttestation` call. */

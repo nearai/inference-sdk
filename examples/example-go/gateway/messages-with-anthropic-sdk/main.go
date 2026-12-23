@@ -15,7 +15,7 @@ import (
 )
 
 func run() error {
-	c, err := demo.ConfigurationForModel(false, "anthropic/claude-haiku-4-5")
+	c, err := demo.ConfigurationForModel("anthropic/claude-haiku-4-5")
 	if err != nil {
 		return err
 	}
@@ -53,12 +53,13 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Verified %s JSON response.\n", receipt.SignatureKind)
+	fmt.Printf("Verified %s response.\n", receipt.SignatureKind)
 	for _, block := range message.Content {
 		if block.Type == "text" {
-			fmt.Println(block.Text)
+			fmt.Print(block.Text)
 		}
 	}
+	fmt.Println()
 
 	stream := client.Messages.NewStreaming(ctx, request)
 	defer stream.Close()
@@ -77,8 +78,8 @@ func run() error {
 	if err := stream.Err(); err != nil {
 		return err
 	}
-	if err := stream.Close(); err != nil {
-		return err
+	if messageID == "" {
+		return fmt.Errorf("stream returned no response ID")
 	}
 	receipt, err = inference.VerifyResponse(ctx, messageID)
 	if err != nil {

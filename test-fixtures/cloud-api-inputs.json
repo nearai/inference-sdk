@@ -1,0 +1,29 @@
+{
+  "invalid_base_urls": [
+    "not a URL",
+    "/v1",
+    "ftp://cloud.example/v1",
+    "https://cloud.example:65536/v1",
+    "https://client@cloud.example/v1",
+    "https://cloud.example/v1?tenant=example",
+    "https://cloud.example/v1#section",
+    "https://cloud.example/v1?",
+    "https://cloud.example/v1#"
+  ],
+  "invalid_path_ids": ["", ".", ".."],
+  "invalid_signers": [
+    { "address": "not-hex", "reason": "invalid_hex" },
+    { "address": "ab", "reason": "wrong_length" }
+  ],
+  "gateway_retry": [
+    {"status": 404, "headers": {"retry-after": "0"}, "sends": 1, "retryable": false},
+    {"status": 408, "headers": {"retry-after": "0"}, "sends": 2, "retryable": true},
+    {"status": 409, "headers": {"retry-after": "0"}, "sends": 2, "retryable": true},
+    {"status": 425, "headers": {"retry-after": "0"}, "sends": 2, "retryable": true},
+    {"status": 429, "headers": {"retry-after": "0"}, "sends": 2, "retryable": true},
+    {"status": 503, "headers": {"retry-after": "0", "x-should-retry": "false"}, "sends": 1, "retryable": false},
+    {"status": 400, "headers": {"retry-after": "0", "x-should-retry": "true"}, "sends": 2, "retryable": true},
+    {"status": 503, "headers": {"retry-after": "121"}, "sends": 1, "retryable": true},
+    {"status": 503, "headers": {"retry-after": "121", "retry-after-ms": " 0 "}, "sends": 2, "retryable": true}
+  ]
+}

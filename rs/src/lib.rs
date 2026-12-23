@@ -1,134 +1,75 @@
-//! Verified Chat clients, encrypted transports, and verification primitives for
-//! NEAR AI Cloud attestations and completion signatures.
+//! NEAR AI inference, deployment verification and completion receipts.
 //!
-//! The public API deliberately separates three operations:
-//! - fetch raw evidence from NEAR AI Cloud;
-//! - verify a model or Gateway deployment; and
-//! - verify an exact completion response against verified evidence.
+//! Use [`InferenceClient`] for repeated calls. Standalone functions accept
+//! explicit options and can share the same verifier instances.
 
 mod attestation;
-mod bindings;
+mod boundaries;
 mod cloud_api;
-mod compose_manager;
-mod compose_manager_provenance;
-mod deployment_provenance;
-mod deployment_verifier;
-mod dstack;
-mod errors;
-mod event_log;
-mod gateway;
-mod golden_measurements;
-mod intel_collateral;
-mod local_model;
-mod model;
-mod model_hardware;
-mod nvidia;
-mod provenance;
-mod quote;
-mod response;
-mod retry;
-mod snp;
-mod snp_collateral;
-mod types;
-mod util;
-mod verified_cache;
+mod compat;
+mod golden;
+mod hardware;
+mod inference;
+mod inference_client;
+mod receipts;
+mod session;
+mod transport;
+mod utils;
 
-#[allow(deprecated)]
-pub use cloud_api::find_model_attestation_for_signature;
+// Client, inference and receipts
+pub use inference::systemone::types::*;
+pub use inference::{
+    create_chat_completion, create_chat_completion_stream, create_embedding, create_message,
+    create_message_stream, create_response, create_response_stream, system_one, verify_deployment,
+    ByteStream, ChatCompletionsStream, CreateChatCompletionParams, CreateEmbeddingParams,
+    CreateMessageParams, CreateResponseParams, DeploymentPolicy, GatewayDeploymentPolicy,
+    GatewayVerificationOptions, GatewayVerificationPolicy, InferenceClientOptions, InferenceConfig,
+    InferenceOptions, InferenceResponse, MessagesStream, ModelVerificationOptions,
+    ModelVerificationPolicy, PreflightOptions, RequestOptions, ResponsesStream, VerifyOptions,
+};
+pub use inference_client::InferenceClient;
+pub use receipts::{
+    find_model_attestations_for_signature, verify_response, ResponseReceipt,
+    VerifiedCompletionAttestation, VerifiedCompletionResult,
+};
+pub use session::{AttestationVerificationResult, DeploymentEvidence};
+pub use utils::errors::{
+    ApiError, ApiResource, ApiTransportReason, InferenceError, VerificationError,
+};
+
+// Cloud API lookups
+pub use cloud_api::models::*;
 pub use cloud_api::{
-    find_model_attestations_for_signature, supports_near_model_attestation, AttestationClient,
-    DEFAULT_NEAR_AI_CLOUD_BASE_URL, NO_ALIASING_HEADER,
+    fetch_completion_signature, fetch_gateway_attestation, fetch_model_attestations,
+    list_model_catalog, list_models, retrieve_model, supports_near_model_attestation,
+    CloudApiOptions, CompletionSignatureQuery, FetchedGatewayAttestation, FetchedModelAttestations,
+    GatewayAttestationFetchOptions, GatewayClientBinding, ModelAttestationFetchOptions,
+    ModelClientBinding, DEFAULT_NEAR_AI_CLOUD_BASE_URL, NO_ALIASING_HEADER,
 };
-pub use compose_manager::{
-    ComposeManagerAction, ComposeManagerActionValue, ComposeManagerAttestation,
-    VerifiedComposeManagerAttestation,
-};
-pub use compose_manager_provenance::{
-    verify_compose_manager_deployment_image_provenance,
-    ComposeManagerDeploymentImageProvenanceOptions, ComposeManagerImagePolicy,
-};
-pub use deployment_provenance::{
-    verify_deployment_image_provenance, verify_deployment_image_provenance_with_options,
-    verify_deployment_image_provenance_with_signer_identities, DeploymentImageProvenanceOptions,
-};
-pub use errors::{ApiError, ApiResource, ApiTransportReason, InferenceError, VerificationError};
-pub use gateway::verify_gateway_attestation;
-pub use golden_measurements::{
-    verify_golden_measurements, DefaultGoldenMeasurementsVerifier, GoldenMeasurementsCatalog,
-    GoldenMeasurementsReport, GoldenMeasurementsResult, GoldenMeasurementsVerifier,
-};
-pub use intel_collateral::{
-    parse_intel_collateral_params, IntelCollateralParams, IntelPcsResponse, IntelTdxCollateral,
-};
-pub use local_model::{
-    AmdSnpCollateral, AttestationOptions, CpuCollateral, GatewayCollateral, GpuCollateral,
-    ModelCollateral,
-};
-pub use model::verify_model_attestation;
-pub use model_hardware::{
-    model_intel_quote, parse_model_collateral_params, parse_model_cpu_collateral_params,
-    CpuCollateralParams, ModelCollateralParams,
-};
-pub use nvidia::{DefaultNvidiaGpuVerifier, DEFAULT_NVIDIA_JWKS_URL, DEFAULT_NVIDIA_NRAS_URL};
-pub use provenance::{
-    fetch_image_provenance, fetch_image_provenance_with_options, verify_image_provenance,
-    verify_image_provenance_with_signer_identity, ImageProvenanceFetchOptions,
-};
-pub use quote::{verify_tdx_quote, DefaultIntelCpuVerifier, DEFAULT_INTEL_PCCS_URL};
-pub use response::{verify_gateway_response, verify_model_response};
-pub use snp::{
-    Claims as SnpReportVerificationResult, CollateralPaths as AmdSnpCollateralParams,
-    SnpReportEvidence,
-};
-pub use snp_collateral::{DefaultAmdCpuVerifier, DEFAULT_AMD_KDS_URL};
 
-#[deprecated(note = "use DefaultIntelCpuVerifier")]
-pub type DefaultTdxQuoteVerifier = DefaultIntelCpuVerifier;
-#[deprecated(note = "use DefaultNvidiaGpuVerifier")]
-pub type NrasGpuEvidenceVerifier = DefaultNvidiaGpuVerifier;
+// Attestations, collateral and Golden Measurements
+pub use attestation::*;
+pub use golden::{
+    fetch_golden_measurements_materials, verify_golden_measurements,
+    verify_golden_measurements_with_options, DefaultGoldenMeasurementsVerifier,
+    GoldenMeasurementsCatalog, GoldenMeasurementsMaterials, GoldenMeasurementsReport,
+    GoldenMeasurementsResult, GoldenMeasurementsSource, GoldenMeasurementsVerifier,
+    GoldenVerificationOptions,
+};
+pub use hardware::*;
+pub use receipts::{
+    verify_gateway_response, verify_model_response, CompletionSignature, CompletionSignatureKind,
+    SigningAlgo, SigningIdentity,
+};
 
-/// Deprecated alias for [`IntelCpuVerifier`].
-#[deprecated(note = "use IntelCpuVerifier")]
-pub use types::IntelCpuVerifier as TdxQuoteVerifier;
-/// Deprecated alias for [`NvidiaGpuVerifier`].
-#[deprecated(note = "use NvidiaGpuVerifier")]
-pub use types::NvidiaGpuVerifier as GpuEvidenceVerifier;
-pub use types::*;
-
-mod e2ee;
-mod pinned_tls;
-pub use e2ee::{
+// Transport and encryption
+pub use inference::e2ee::{
     prepare_e2ee_chat_request, prepare_e2ee_chat_request_with_key_mode,
     prepare_e2ee_chat_request_with_version, prepare_e2ee_v4_request,
     prepare_e2ee_v4_request_with_key_mode, E2eeModelKey, E2eeVersion, PreparedE2eeChatRequest,
 };
-pub use pinned_tls::create_pinned_tls_client;
-mod direct;
-mod inference;
-mod ohttp;
-mod sse;
-pub use direct::{
-    verify_direct_model_attestation, verify_direct_model_attestations,
-    verify_direct_model_response, DirectAttestationClient, DirectAttestationVerificationResult,
-    DirectClientBinding, DirectInferenceClient, DirectInferenceClientOptions,
-    DirectModelAttestation, FetchedDirectModelAttestations, VerifiedDirectCompletionResult,
-    VerifiedDirectModelAttestation,
-};
-pub use inference::{
-    AttestationVerificationResult, ByteStream, ChatCompletionsStream, CreateChatCompletionParams,
-    CreateMessageParams, CreateResponseParams, DeploymentPolicy, GatewayVerificationOptions,
-    InferenceClient, InferenceClientOptions, InferenceResponse, MessagesStream,
-    ModelVerificationOptions, ResponsesStream, VerifiedCompletionAttestation,
-    VerifiedCompletionResult, VerifyOptions,
-};
-pub use ohttp::{create_ohttp_client, verify_ohttp_key_config, OhttpClient};
+pub use transport::{create_ohttp_client, create_pinned_tls_client, OhttpClient};
 
-#[deprecated(note = "use SystemOneParams and SystemOneDecision for new calls")]
-mod legacy_systemone;
+// Compatibility
 #[allow(deprecated)]
-pub use legacy_systemone::{
-    SystemOneAnswer, SystemOneBoxCoordinates, SystemOneQuestion, SystemOneRequest,
-    SystemOneResponse, SystemOneResult, SystemOneUsage,
-};
-mod systemone;
-pub use systemone::*;
+pub use compat::*;

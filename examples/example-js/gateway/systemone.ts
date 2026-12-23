@@ -1,21 +1,23 @@
 import { readFile } from 'node:fs/promises';
-import { type SystemOneParams, typesafe } from '@nearai/inference-sdk';
-import { InferenceClient } from '@nearai/inference-sdk/node';
+import {
+  InferenceClient,
+  type SystemOneParams,
+  typesafe,
+} from '@nearai/inference-sdk';
+import { signingAlgorithm } from '../utils/transport-options.ts';
 
 async function main(): Promise<void> {
   const apiKey = process.env.NEARAI_API_KEY;
-  const baseUrl = process.env.NEARAI_BASE_URL ?? 'https://cloud-api.near.ai/v1';
+  const baseUrl =
+    process.env.NEARAI_BASE_URL ?? 'https://cloud-api.near.ai/v1/';
   const model = process.env.NEARAI_MODEL;
-  const signingAlgo = process.env.NEARAI_SIGNING_ALGO ?? 'ed25519';
+  const signingAlgo = signingAlgorithm();
   const imagePath = process.env.NEARAI_IMAGE_PATH;
 
   if (!apiKey || !model) {
     throw new Error(
       'Set NEARAI_API_KEY and NEARAI_MODEL to your registered canonical System One model ID.',
     );
-  }
-  if (signingAlgo !== 'ed25519' && signingAlgo !== 'ecdsa') {
-    throw new Error('NEARAI_SIGNING_ALGO must be ed25519 or ecdsa.');
   }
 
   // The Node client verifies Gateway attestation and pins subsequent HTTPS
@@ -67,7 +69,7 @@ async function main(): Promise<void> {
   // Verification hashes the exact bytes sent/received. Wait before acting on answers.
   const verified = await client.verifyResponse(result.decisionId);
   console.log(
-    `Verified ${verified.signatureKind} receipt ${result.decisionId} (${signingAlgo}).`,
+    `Verified ${verified.signatureKind} receipt ${result.decisionId}.`,
   );
   console.log(
     JSON.stringify({ answers: result.answers, usage: result.usage }, null, 2),

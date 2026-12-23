@@ -1,0 +1,112 @@
+package nearai
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+)
+
+// Each retry prepares a fresh wire request from the same serialized input.
+type inferenceRequest struct {
+	original         *http.Request
+	endpoint         inferenceEndpoint
+	model            string
+	body             []byte
+	generation       uint64
+	validateDecision func([]byte) error
+}
+
+func (c *inference) parseRequest(req *http.Request) (*inferenceRequest, error) {
+	endpoint, err := c.endpointFor(req)
+	if err != nil {
+		return nil, err
+	}
+	generation := c.responseCacheGeneration()
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		return nil, err
+	}
+	input := &inferenceRequest{original: req, endpoint: endpoint, body: body, generation: generation}
+	if endpoint == systemOneEndpoint {
+		input.model, input.body, err = parseSystemOneRequest(c.requestHeaders(req.Header), body)
+		return input, err
+	}
+	parsed, err := decodeInferenceRequest(body)
+	if err != nil {
+		return nil, err
+	}
+	input.model, _ = parsed["model"].(string)
+	if endpoint == embeddingsEndpoint && parsed["stream"] == true {
+		return nil, detail("api.invalid_input", "field", "stream")
+	}
+	return input, nil
+}
+
+func (r *inferenceRequest) validate(o InferenceOptions) error {
+	if r.model == "" {
+		return detail("api.invalid_input", "field", "model")
+	}
+	switch r.endpoint {
+	case responsesEndpoint, messagesEndpoint:
+		if o.E2EE {
+			return detail("api.invalid_input", "field", "E2EE")
+		}
+	case embeddingsEndpoint:
+		if o.E2EE && (o.E2EEVersion == E2EEVersion3 || o.ModelKeyMode != "") {
+			return detail("api.invalid_input", "resource", "embeddings")
+		}
+	case systemOneEndpoint:
+		if o.E2EE || o.OHTTP {
+			return invalidDecisionInput("System One requires E2EE and OHTTP disabled")
+		}
+	}
+	return nil
+}
+
+type exchange struct {
+	client     *inference
+	input      *inferenceRequest
+	session    *session
+	wire       *http.Request
+	body       []byte
+	encryption *PreparedE2EEChatRequest
+}
+
+func (c *inference) prepare(input *inferenceRequest, s *session) (*exchange, error) {
+	req := input.original.Clone(input.original.Context())
+	req.Host = ""
+	req.Header = c.inferenceHeaders(input)
+	req.Body = io.NopCloser(bytes.NewReader(input.body))
+	req.ContentLength = int64(len(input.body))
+	req.TransferEncoding = nil
+	req.Trailer = nil
+	req.GetBody = nil
+	x := &exchange{client: c, input: input, session: s, wire: req, body: input.body}
+	if !c.options.E2EE {
+		if s.selected != nil && input.endpoint != messagesEndpoint {
+			req.Header.Set("X-Model-Pub-Key", s.selected.SigningPublicKey)
+		}
+		return x, nil
+	}
+	if s.selected == nil {
+		return nil, failure("policy.model_attestation_required", nil)
+	}
+	key := E2EEModelKey{c.options.SigningAlgo, s.selected.SigningPublicKey}
+	var err error
+	if input.endpoint == embeddingsEndpoint {
+		x.encryption, err = PrepareE2EEV4Request(req, key, "/v1/embeddings")
+	} else {
+		x.encryption, err = PrepareE2EEChatRequestWithVersion(req, key, c.options.E2EEVersion, c.options.ModelKeyMode)
+	}
+	if err != nil {
+		return nil, err
+	}
+	x.wire = x.encryption.Request
+	x.wire.GetBody = nil
+	x.body, err = io.ReadAll(x.wire.Body)
+	if err != nil {
+		return nil, err
+	}
+	x.wire.Body = io.NopCloser(bytes.NewReader(x.body))
+	return x, nil
+}

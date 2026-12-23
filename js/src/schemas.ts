@@ -47,11 +47,155 @@ function looseObjectSchema<TEntries extends v.ObjectEntries>(
 // External quote-verifier, Cloud API, and NRAS response shapes
 // ---------------------------------------------------------------------------
 
-export const CloudApiModelMetadataResponseSchema = objectSchema({
-  metadata: objectSchema({
-    providerType: v.string(),
-    attestationSupported: v.boolean(),
-  }),
+// Treat null as absent on model records. Required fields still fail validation,
+// and unstructured objects such as providerConfig keep their original contents.
+function modelObjectSchema<TEntries extends v.ObjectEntries>(
+  entries: TEntries,
+) {
+  return v.pipe(
+    NonArrayObjectSchema,
+    v.transform((record) =>
+      Object.fromEntries(
+        Object.entries(record).filter(([, value]) => value !== null),
+      ),
+    ),
+    v.object(entries),
+  );
+}
+
+export const ModelPricingSchema = modelObjectSchema({
+  input: v.number(),
+  output: v.number(),
+  prompt: v.string(),
+  completion: v.string(),
+  image: v.string(),
+  request: v.string(),
+  input_cache_read: v.optional(v.string()),
+});
+
+export const UpcomingModelPricingSchema = modelObjectSchema({
+  effective_at: v.string(),
+  pricing: ModelPricingSchema,
+  textPricing: v.optional(NonArrayObjectSchema),
+});
+
+export const ModelArchitectureSchema = objectSchema({
+  inputModalities: v.array(v.string()),
+  outputModalities: v.array(v.string()),
+});
+
+export const ModelTopProviderSchema = modelObjectSchema({
+  context_length: v.optional(v.pipe(v.number(), v.integer())),
+  max_completion_tokens: v.optional(v.pipe(v.number(), v.integer())),
+  is_moderated: v.boolean(),
+});
+
+export const ModelDatacenterSchema = objectSchema({
+  country_code: v.string(),
+});
+
+export const ModelOpenRouterSchema = objectSchema({
+  slug: v.string(),
+});
+
+export const ModelSchema = modelObjectSchema({
+  id: v.pipe(v.string(), v.minLength(1)),
+  object: v.literal('model'),
+  created: v.pipe(v.number(), v.integer()),
+  owned_by: v.string(),
+  name: v.optional(v.string()),
+  hugging_face_id: v.optional(v.string()),
+  quantization: v.optional(v.string()),
+  pricing: v.optional(ModelPricingSchema),
+  upcoming_pricing: v.optional(UpcomingModelPricingSchema),
+  textPricing: v.optional(NonArrayObjectSchema),
+  context_length: v.optional(v.pipe(v.number(), v.integer())),
+  max_output_length: v.optional(v.pipe(v.number(), v.integer())),
+  architecture: v.optional(ModelArchitectureSchema),
+  input_modalities: v.optional(v.array(v.string())),
+  output_modalities: v.optional(v.array(v.string())),
+  supported_sampling_parameters: v.array(v.string()),
+  supported_features: v.array(v.string()),
+  is_ready: v.optional(v.boolean()),
+  deprecation_date: v.optional(v.string()),
+  successor_model_id: v.optional(v.string()),
+  description: v.optional(v.string()),
+  top_provider: v.optional(ModelTopProviderSchema),
+  datacenters: v.optional(v.array(ModelDatacenterSchema)),
+  openrouter: v.optional(ModelOpenRouterSchema),
+});
+
+export const ModelListSchema = objectSchema({
+  object: v.literal('list'),
+  data: v.array(ModelSchema),
+});
+
+export const DecimalPriceSchema = objectSchema({
+  amount: v.pipe(v.number(), v.integer()),
+  scale: v.pipe(v.number(), v.integer()),
+  currency: v.string(),
+});
+
+const catalogPricing = {
+  inputCostPerToken: DecimalPriceSchema,
+  outputCostPerToken: DecimalPriceSchema,
+  costPerImage: DecimalPriceSchema,
+  cacheReadCostPerToken: v.optional(DecimalPriceSchema),
+  textPricing: v.optional(NonArrayObjectSchema),
+};
+export const ModelCatalogPricingSchema = modelObjectSchema(catalogPricing);
+
+export const UpcomingCatalogPricingSchema = objectSchema({
+  effectiveAt: v.string(),
+  pricing: ModelCatalogPricingSchema,
+});
+
+const modelAttestationFields = {
+  providerType: v.string(),
+  attestationSupported: v.boolean(),
+};
+
+export const ModelCatalogMetadataSchema = modelObjectSchema({
+  verifiable: v.boolean(),
+  contextLength: v.pipe(v.number(), v.integer()),
+  modelDisplayName: v.string(),
+  modelDescription: v.string(),
+  modelIcon: v.optional(v.string()),
+  ownedBy: v.string(),
+  aliases: v.optional(v.array(v.string())),
+  ...modelAttestationFields,
+  providerConfig: v.optional(NonArrayObjectSchema),
+  architecture: v.optional(ModelArchitectureSchema),
+  inferenceUrl: v.optional(v.string()),
+  huggingFaceId: v.optional(v.string()),
+  quantization: v.optional(v.string()),
+  maxOutputLength: v.optional(v.pipe(v.number(), v.integer())),
+  supportedSamplingParameters: v.optional(v.array(v.string())),
+  supportedFeatures: v.optional(v.array(v.string())),
+  datacenters: v.optional(v.array(ModelDatacenterSchema)),
+  isReady: v.optional(v.boolean()),
+  deprecationDate: v.optional(v.string()),
+  successorModelId: v.optional(v.string()),
+  openrouterSlug: v.optional(v.string()),
+  isListed: v.optional(v.boolean()),
+});
+
+export const ModelCatalogEntrySchema = modelObjectSchema({
+  modelId: v.pipe(v.string(), v.minLength(1)),
+  ...catalogPricing,
+  upcomingPricing: v.optional(UpcomingCatalogPricingSchema),
+  metadata: ModelCatalogMetadataSchema,
+});
+
+export const ModelCatalogSchema = objectSchema({
+  models: v.array(ModelCatalogEntrySchema),
+  limit: v.pipe(v.number(), v.integer()),
+  offset: v.pipe(v.number(), v.integer()),
+  total: v.pipe(v.number(), v.integer()),
+});
+
+export const ModelAttestationCapabilitiesResponseSchema = objectSchema({
+  metadata: objectSchema(modelAttestationFields),
 });
 
 export const AttestationEventLogSchema = v.union([
@@ -90,10 +234,6 @@ export const NvidiaPayloadNonceSchema = looseObjectSchema({
 
 export const CompletionRequestModelSchema = looseObjectSchema({
   model: v.pipe(v.string(), v.minLength(1)),
-  stream: v.pipe(
-    v.optional(v.nullable(v.boolean())),
-    v.transform((value) => value ?? undefined),
-  ),
 });
 
 export const CompletionResponseIdSchema = objectSchema({
@@ -142,7 +282,7 @@ export function hasSystemOneDecisionFields(
 
 const ProbabilitySchema = v.pipe(v.number(), v.minValue(0), v.maxValue(1));
 const ProbabilitiesSchema = dictionarySchema(ProbabilitySchema);
-const TokenCountSchema = v.pipe(v.number(), v.integer(), v.minValue(0));
+export const TokenCountSchema = v.pipe(v.number(), v.integer(), v.minValue(0));
 
 const SystemOneResponseFields = {
   id: v.pipe(
@@ -180,7 +320,7 @@ const SystemOneResponseFields = {
   ),
 };
 
-function systemOneResponseSchema<T extends v.GenericSchema>(tokens: T) {
+export function systemOneResponseSchema<T extends v.GenericSchema>(tokens: T) {
   return looseObjectSchema({
     ...SystemOneResponseFields,
     usage: looseObjectSchema({ input_tokens: tokens, output_tokens: tokens }),
@@ -190,8 +330,6 @@ function systemOneResponseSchema<T extends v.GenericSchema>(tokens: T) {
 export const SystemOneResponseSchema = systemOneResponseSchema(
   v.nullable(TokenCountSchema),
 );
-export const LegacySystemOneResponseSchema =
-  systemOneResponseSchema(TokenCountSchema);
 
 export const TdxQuoteVerificationResultSchema = objectSchema({
   tcbStatus: TcbStatusSchema,
@@ -298,7 +436,7 @@ const CloudApiAttestationEntries = {
   report_data: OptionalCloudApiStringSchema,
 };
 
-const CloudApiModelAttestationEntries = {
+export const CloudApiModelAttestationSchema = objectSchema({
   ...CloudApiAttestationEntries,
   intel_quote: v.optional(v.string()),
   event_log: v.optional(AttestationEventLogSchema),
@@ -307,35 +445,7 @@ const CloudApiModelAttestationEntries = {
   key_mode: v.optional(v.string()),
   nvidia_payload: OptionalCloudApiStringSchema,
   signing_public_key: OptionalCloudApiStringSchema,
-};
-
-export const CloudApiModelAttestationSchema = objectSchema({
-  ...CloudApiModelAttestationEntries,
   compose_manager_attestation: OptionalComposeManagerAttestationSchema,
-});
-
-const DirectApiModelAttestationEntries = {
-  ...CloudApiModelAttestationEntries,
-  model_name: v.pipe(v.string(), v.minLength(1)),
-  info: objectSchema({
-    vm_config: v.optional(v.unknown()),
-    tcb_info: v.union([CloudApiTcbInfoSchema, CloudApiTcbInfoJsonSchema]),
-    instance_id: OptionalCloudApiStringSchema,
-  }),
-};
-
-export const DirectApiModelAttestationSchema = objectSchema(
-  DirectApiModelAttestationEntries,
-);
-
-export const DirectApiAttestationReportSchema = objectSchema({
-  ...DirectApiModelAttestationEntries,
-  compose_manager_attestation: OptionalComposeManagerAttestationSchema,
-  all_attestations: v.pipe(
-    v.array(DirectApiModelAttestationSchema),
-    v.minLength(1),
-  ),
-  ohttp_attestation: OptionalOhttpAttestationSchema,
 });
 
 export const CloudApiGatewayAttestationSchema = objectSchema({
@@ -343,10 +453,14 @@ export const CloudApiGatewayAttestationSchema = objectSchema({
   report_data: v.string(),
 });
 
+// Cloud API omits the collection when no model provider produced evidence.
 export const CloudApiModelAttestationResponseSchema = objectSchema({
-  // Cloud API omits this field when no model provider produced evidence.
-  // Normalize that wire form to an empty candidate collection.
   model_attestations: v.optional(v.array(CloudApiModelAttestationSchema), []),
+});
+
+// Decode ephemeral replicas individually after reading the envelope.
+export const CloudApiModelCandidatesSchema = v.object({
+  model_attestations: v.optional(v.array(v.unknown()), []),
 });
 
 export const CloudApiGatewayAttestationResponseSchema = objectSchema({
@@ -354,10 +468,9 @@ export const CloudApiGatewayAttestationResponseSchema = objectSchema({
   ohttp_attestation: OptionalOhttpAttestationSchema,
 });
 
-// This is the minimal external boundary for secure Chat Completions requests.
-// The inference client knows how to encrypt selected protocol fields, but leaves
-// ordinary and future Chat fields to the Gateway and model to interpret.
-export const ChatCompletionRequestSchema = v.custom<
+// Only the model is needed to select a verified session. Each protocol
+// interprets its own request fields.
+export const InferenceRequestSchema = v.custom<
   Record<string, unknown> & { model: string }
 >(
   (value) =>
@@ -370,11 +483,9 @@ export const ChatCompletionRequestSchema = v.custom<
 // learn to transform them. These schemas only establish that a response/event
 // is a JSON object; the E2EE transformer selectively decrypts documented
 // fields and preserves everything else.
-export const SecureChatCompletionResponseSchema =
-  v.custom<Record<string, unknown>>(isNonArrayObject);
+export const SecureChatCompletionResponseSchema = NonArrayObjectSchema;
 
-export const SecureChatCompletionStreamChunkSchema =
-  v.custom<Record<string, unknown>>(isNonArrayObject);
+export const SecureChatCompletionStreamChunkSchema = NonArrayObjectSchema;
 
 const CompletionSignatureFieldNames = [
   'text',
@@ -412,19 +523,6 @@ export const CloudApiCompletionSignatureResultSchema = v.union([
   CloudApiUnavailableSignatureResponseSchema,
 ]);
 
-export const DirectApiCompletionSignatureResultSchema = v.union([
-  objectSchema({
-    text: v.string(),
-    signature: v.string(),
-    signing_address: v.string(),
-    signing_algo: SigningAlgoSchema,
-    // Direct provider signatures do not carry a kind discriminator. An
-    // explicit Gateway discriminator must not be silently reinterpreted.
-    signature_kind: v.optional(v.literal('provider_tee')),
-  }),
-  CloudApiUnavailableSignatureResponseSchema,
-]);
-
 // NRAS returns a list whose first entry carries the overall-attestation JWT.
 // Both levels tolerate extra values because only that first JWT is part of the
 // NRAS contract consumed by the SDK.
@@ -448,135 +546,3 @@ export const NvidiaJwksSchema = v.object({
     looseObjectSchema({ kty: v.string(), kid: v.optional(v.string()) }),
   ),
 });
-
-// GitHub transports opaque Sigstore bundles. The cryptographic verifier owns
-// their interpretation; this schema checks the DSSE wire shape at its boundary.
-export const GitHubImageAttestationsSchema = objectSchema({
-  attestations: v.array(
-    objectSchema({ bundle: v.record(v.string(), v.unknown()) }),
-  ),
-});
-
-const SigstoreCertificateSchema = objectSchema({ rawBytes: v.string() });
-const SigstoreTlogEntrySchema = objectSchema({
-  logIndex: v.string(),
-  logId: objectSchema({ keyId: v.string() }),
-  kindVersion: objectSchema({ kind: v.string(), version: v.string() }),
-  // Sigstore's wire/library contract uses null for Rekor v2's absent timestamp.
-  integratedTime: v.nullish(v.string(), null),
-  inclusionPromise: v.optional(
-    objectSchema({ signedEntryTimestamp: v.string() }),
-  ),
-  inclusionProof: v.optional(
-    objectSchema({
-      logIndex: v.string(),
-      rootHash: v.string(),
-      treeSize: v.string(),
-      hashes: v.array(v.string()),
-      checkpoint: objectSchema({ envelope: v.string() }),
-    }),
-  ),
-  canonicalizedBody: v.string(),
-});
-
-export const DeploymentAppComposeSchema = objectSchema({
-  docker_compose_file: v.string(),
-});
-
-export const DeploymentDockerComposeSchema = objectSchema({
-  services: v.record(
-    v.string(),
-    objectSchema({
-      image: v.pipe(
-        v.nullish(v.string()),
-        v.transform((value) => value ?? undefined),
-      ),
-    }),
-  ),
-});
-
-export const ImageProvenanceBundleSchema = objectSchema({
-  mediaType: v.picklist([
-    'application/vnd.dev.sigstore.bundle+json;version=0.1',
-    'application/vnd.dev.sigstore.bundle+json;version=0.2',
-    'application/vnd.dev.sigstore.bundle+json;version=0.3',
-    'application/vnd.dev.sigstore.bundle.v0.3+json',
-  ]),
-  verificationMaterial: objectSchema({
-    certificate: v.optional(SigstoreCertificateSchema),
-    x509CertificateChain: v.optional(
-      objectSchema({
-        certificates: v.pipe(
-          v.array(SigstoreCertificateSchema),
-          v.minLength(1),
-        ),
-      }),
-    ),
-    tlogEntries: v.pipe(v.array(SigstoreTlogEntrySchema), v.minLength(1)),
-    timestampVerificationData: v.optional(
-      objectSchema({
-        rfc3161Timestamps: v.optional(
-          v.array(objectSchema({ signedTimestamp: v.string() })),
-          () => [],
-        ),
-      }),
-    ),
-  }),
-  dsseEnvelope: objectSchema({
-    payload: v.string(),
-    payloadType: v.literal('application/vnd.in-toto+json'),
-    signatures: v.pipe(
-      v.array(objectSchema({ sig: v.string(), keyid: v.optional(v.string()) })),
-      v.length(1),
-    ),
-  }),
-});
-
-const ProvenanceStatementEntries = {
-  _type: v.picklist([
-    'https://in-toto.io/Statement/v1',
-    'https://in-toto.io/Statement/v0.1',
-  ]),
-  subject: v.array(
-    objectSchema({
-      digest: v.record(v.string(), v.string()),
-    }),
-  ),
-};
-
-export const ImageProvenanceStatementSchema = v.union([
-  objectSchema({
-    ...ProvenanceStatementEntries,
-    predicateType: v.literal('https://slsa.dev/provenance/v1'),
-    predicate: objectSchema({
-      buildDefinition: objectSchema({
-        externalParameters: objectSchema({
-          workflow: objectSchema({
-            repository: v.string(),
-            path: v.string(),
-            ref: v.string(),
-          }),
-        }),
-        resolvedDependencies: v.array(
-          objectSchema({
-            uri: v.string(),
-            digest: v.optional(v.record(v.string(), v.string()), () => ({})),
-          }),
-        ),
-      }),
-    }),
-  }),
-  objectSchema({
-    ...ProvenanceStatementEntries,
-    predicateType: v.literal('https://slsa.dev/provenance/v0.2'),
-    predicate: objectSchema({
-      invocation: objectSchema({
-        configSource: objectSchema({
-          uri: v.string(),
-          entryPoint: v.string(),
-          digest: v.record(v.string(), v.string()),
-        }),
-      }),
-    }),
-  }),
-]);

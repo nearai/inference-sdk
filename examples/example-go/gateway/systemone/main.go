@@ -14,7 +14,7 @@ import (
 )
 
 func run() error {
-	c, err := demo.ConfigurationForModel(false, "")
+	c, err := demo.ConfigurationForModel("")
 	if err != nil {
 		return err
 	}
@@ -24,7 +24,10 @@ func run() error {
 	imagePath := os.Getenv("NEARAI_IMAGE_PATH")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	client, err := nearai.NewInferenceClient(nearai.InferenceOptions{ClientOptions: nearai.ClientOptions{APIKey: c.Key, BaseURL: c.BaseURL}, SigningAlgo: c.Algo})
+	client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
+		ClientOptions: nearai.ClientOptions{APIKey: c.Key, BaseURL: c.BaseURL},
+		SigningAlgo:   c.Algo,
+	})
 	if err != nil {
 		return err
 	}
@@ -78,6 +81,7 @@ func run() error {
 	fmt.Println(string(output))
 	return nil
 }
+
 func main() {
 	if err := run(); err != nil {
 		log.Fatal(err)

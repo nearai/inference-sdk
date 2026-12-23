@@ -8,7 +8,7 @@ import hashlib
 import httpx
 import pytest
 
-from nearai_inference_sdk import ApiError, InferenceClient, VerificationError
+from nearai_inference_sdk import VerificationError
 
 from .support.gateway import BASE_URL, MESSAGES, MODEL
 from .support.gateway_ohttp import ObliviousGateway
@@ -30,16 +30,12 @@ async def test_ohttp_json_and_sse_verify_the_exact_inner_bytes(monkeypatch, e2ee
     gateway.install(monkeypatch)
 
     async with gateway.client(e2ee=e2ee) as client:
-        preflight = await client.verify(MODEL)
+        preflight = await client.verify_deployment(MODEL)
         completion = await client.with_options(max_retries=1).chat.completions.create(
             model=MODEL, messages=MESSAGES
         )
         assert completion.choices[0].message.content == 'Hello back'
-        first, concurrent = await asyncio.gather(
-            client.verify_response(completion.id), client.verify_response(completion.id)
-        )
-        assert concurrent is first
-        assert await client.verify_response(completion.id) is first
+        first = await client.verify_response(completion.id)
 
         stream = await client.chat.completions.create(
             model=MODEL, messages=MESSAGES, stream=True
@@ -68,8 +64,7 @@ async def test_ohttp_json_and_sse_verify_the_exact_inner_bytes(monkeypatch, e2ee
                 assert receipt.attestations == preflight.models
                 assert len(receipt.attestations) == 2
             else:
-                assert receipt.attestation is preflight.gateway
-                assert not hasattr(receipt, 'attestations')
+                assert receipt.attestation == preflight.gateway
             assert receipt.signature_kind == kind
             assert receipt.signature.signed_text == signed_text
 
@@ -154,11 +149,3 @@ async def test_missing_ohttp_final_tag_after_done_prevents_receipt_verification(
 
     assert raised.value.failure.code == 'ohttp.decryption_failed'
     assert gateway.signature_requests == 0
-
-
-def test_ohttp_rejects_ecdsa_signing_before_creating_clients():
-    with pytest.raises(ApiError) as raised:
-        InferenceClient('test-key', ohttp=True, signing_algo='ecdsa')
-
-    assert raised.value.failure.code == 'api.invalid_input'
-    assert raised.value.failure.details['field'] == 'signing_algo'

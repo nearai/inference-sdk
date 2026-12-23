@@ -5,16 +5,15 @@ import os
 
 from typesafe_sdk import Choice, Noul, Score
 
+from utils.config import required, signing_algorithm
 from utils.systemone import receipt_id, verified_systemone_clients
 
 
 async def main() -> None:
-    api_key = os.environ['NEARAI_API_KEY']
+    api_key = required('NEARAI_API_KEY')
     base_url = os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/')
-    model = os.environ['NEARAI_MODEL']
-    signing_algo = os.environ.get('NEARAI_SIGNING_ALGO', 'ed25519')
-    if signing_algo not in ('ed25519', 'ecdsa'):
-        raise ValueError('NEARAI_SIGNING_ALGO must be ed25519 or ecdsa')
+    model = required('NEARAI_MODEL')
+    signing_algo = signing_algorithm()
     async with (
         asyncio.timeout(120),
         verified_systemone_clients(

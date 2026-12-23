@@ -1,230 +1,291 @@
-export * as typesafe from '@typesafe-ai/sdk';
+// Shared by the browser and Node entry points. Each binds its own transport.
+
+// Models
 export {
-  DEFAULT_NEAR_AI_CLOUD_BASE_URL,
-  findModelAttestationForSignature,
-  findModelAttestationsForSignature,
-  NO_ALIASING_HEADER,
+  listModels,
+  listModelCatalog,
+  retrieveModel,
   supportsNearModelAttestation,
-} from './core/cloud-api';
-export {
-  createDefaultGoldenMeasurementsVerifier,
-  GoldenMeasurementsCatalog,
-  verifyGoldenMeasurements,
-} from './core/golden-measurements';
+} from './cloud-api/models';
 export type {
-  CreateDefaultGoldenMeasurementsVerifierParams,
-  GoldenMeasurementsReport,
-  GoldenMeasurementsResult,
-  GoldenMeasurementsVerifier,
-  VerifyGoldenMeasurementsParams,
-} from './core/golden-measurements';
-export {
-  modelIntelQuote,
-  parseModelCollateralParams,
-  parseModelCpuCollateralParams,
-  type ModelCollateralParams,
-} from './core/model-hardware';
-export { InferenceClient } from './core/inference-client';
-export {
-  DirectInferenceClient,
-  verifyDirectModelResponse,
-} from './core/direct-inference-client';
-export {
-  verifyDirectModelAttestation,
-  verifyDirectModelAttestations,
-} from './core/attestation-direct';
-export type {
-  DirectAttestationClientOptions,
-  DirectClientBinding,
-  DirectModelAttestation,
-  DirectModelAttestations,
-  FetchedDirectModelAttestations,
-} from './types/direct-api';
-export type {
-  VerifiedDirectModelAttestation,
-  VerifiedDirectModelAttestations,
-  DirectTlsBinding,
-  VerifyDirectModelAttestationParams,
-  VerifyDirectModelAttestationsParams,
-} from './types/direct-verification';
-export type {
-  DirectInferenceClientOptions,
-  DirectModelVerificationOptions,
-  VerifiedDirectCompletionResult,
-  DirectAttestationVerificationResult,
-  VerifyDirectModelResponseParams,
-} from './types/direct-inference-client';
-export {
-  prepareE2eeChatRequest,
-  prepareE2eeV4Request,
-} from './core/e2ee-request';
-export { verifyOhttpKeyConfig } from './core/ohttp-attestation';
-export { createOhttpFetch } from './core/ohttp-fetch';
-export type {
-  CreateOhttpFetchParams,
-  OhttpAttestation,
-  VerifyOhttpKeyConfigParams,
-} from './types/ohttp';
-export type {
-  E2eeModelKey,
-  E2eeV4EndpointPath,
-  E2eeVersion,
-  PrepareE2eeChatRequestParams,
-  PrepareE2eeV4RequestParams,
-  PreparedE2eeChatRequest,
-} from './types/e2ee';
-export type {
-  AttestationClientOptions,
-  FetchCompletionSignatureParams,
-  FetchedGatewayAttestation,
-  FetchedModelAttestations,
-  FetchModelAttestationsParams,
-  FindModelAttestationForSignatureParams,
-  FindModelAttestationsForSignatureParams,
-  ModelMetadata,
+  ListModelsParams,
+  RetrieveModelParams,
+  Model,
+  ModelList,
+  ModelArchitecture,
+  ModelDatacenter,
+  ModelOpenRouter,
+  ModelTopProvider,
+  ModelPricing,
+  UpcomingModelPricing,
 } from './types/cloud-api';
 export type {
-  ChatCompletion,
-  ChatCompletionChunk,
-  ChatCompletionsCreateParams,
-  Message,
-  MessagesCreateParams,
-  RawMessageStreamEvent,
-  Response,
-  ResponsesCreateParams,
-  ResponseStreamEvent,
-  DeploymentPolicy,
-  DeploymentPolicyParams,
-  ModelVerificationOptions,
+  ModelCatalogParams,
+  ModelCatalog,
+  ModelCatalogEntry,
+  ModelCatalogMetadata,
+  ModelAttestationCapabilities,
+  ModelCatalogPricing,
+  UpcomingCatalogPricing,
+  DecimalPrice,
+} from './types/cloud-api';
+
+// Chat Completions
+export type {
   InferenceChat,
   InferenceChatCompletions,
+  ChatCompletionsCreateParams,
+  ChatCompletion,
+  ChatCompletionChunk,
+} from './types/inference-client';
+export type { ChatCompletionsStream } from './types/streams';
+
+// Embeddings
+export type {
+  InferenceEmbeddings,
+  EmbeddingCreateParams,
+  CreateEmbeddingResponse,
+} from './types/inference-client';
+
+// Responses
+export type {
   InferenceResponses,
+  ResponsesCreateParams,
+  Response,
+  ResponseStreamEvent,
+} from './types/inference-client';
+export type { ResponsesStream } from './types/streams';
+
+// Messages
+export type {
   InferenceMessages,
-  InferenceClientOptions,
-  VerifiedCompletionResult,
-  AttestationVerificationResult,
-  VerifiedGatewayCompletionResult,
-  VerifiedModelCompletionResult,
+  MessagesCreateParams,
+  Message,
+  RawMessageStreamEvent,
+} from './types/inference-client';
+export type { MessagesStream } from './types/streams';
+
+// System One
+export type { SystemOneParams, SystemOneDecision } from './types/systemone';
+
+// Provider SDKs
+export * as openai from './openai.js';
+export * as anthropic from './anthropic.js';
+export * as typesafe from './typesafe.js';
+
+// Deployment verification
+export type {
   VerifyOptions,
+  GatewayVerificationPolicy,
+  GatewayDeploymentPolicy,
+  ModelVerificationOptions,
+  ModelVerificationPolicy,
+  DeploymentPolicy,
+  DeploymentPolicyParams,
+  AttestationVerificationResult,
+  DeploymentEvidence,
 } from './types/inference-client';
 export type {
-  ChatCompletionsStream,
-  ResponsesStream,
-  MessagesStream,
-} from './types/streams';
-export type { Awaitable } from './types/shared';
+  MeasuredDeployment,
+  RuntimeMeasurements,
+} from './types/verification';
 
-export type * from './types/collateral';
-export type { NvidiaJwks } from './types/nvidia';
-export { verifyModelAttestation } from './core/attestation-model';
-export { verifyGatewayAttestation } from './core/attestation-gateway';
-export { createDefaultAmdCpuVerifier } from './utils/amd';
+// Response receipts
 export {
-  createDefaultIntelCpuVerifier,
-  createTdxQuoteVerifier,
-  parseIntelCollateralParams,
-} from './utils/intel';
-export {
-  createDefaultNvidiaGpuVerifier,
-  createGpuEvidenceVerifier,
-} from './utils/nvidia';
-export { verifyGatewayResponse, verifyModelResponse } from './core/chat';
-export { fetchImageProvenance, verifyImageProvenance } from './core/provenance';
-export { verifyDeploymentImageProvenance } from './core/deployment-provenance';
-export { verifyComposeManagerDeploymentImageProvenance } from './core/compose-manager-provenance';
+  createResponseReceipt,
+  verifyResponse,
+  type ResponseReceipt,
+} from './receipts/receipt';
 export type {
-  ComposeManagerAction,
-  ComposeManagerAttestation,
-  ComposeManagerDeploymentFailureReason,
-  VerifiedComposeManagerAttestation,
-  VerifyComposeManagerDeploymentImageProvenanceParams,
-} from './types/compose-manager';
-export type {
-  DeploymentImagesFailureReason,
-  FetchImageProvenanceParams,
-  ImageProvenanceFailureReason,
-  ImageProvenancePolicy,
-  VerifiedImageProvenance,
-  VerifyImageProvenanceParams,
-  VerifyDeploymentImageProvenanceParams,
-} from './types/provenance';
+  VerifiedCompletionResult,
+  VerifiedGatewayCompletionResult,
+  VerifiedModelCompletionResult,
+} from './types/inference-client';
 
+// Attestation reports
+export { fetchModelAttestations } from './cloud-api/attestation';
 export type {
-  AttestationEventLog,
+  FetchedGatewayAttestation,
+  FetchModelAttestationsParams,
+  FetchedModelAttestations,
+} from './types/cloud-api';
+export type {
   AttestationEvidence,
+  AttestationEventLog,
   SigningAlgo,
   SigningIdentity,
 } from './types/attestation-common';
 export type { GatewayAttestation } from './types/attestation-gateway';
+export { modelAttestationFromDstack } from './attestation/model';
+export type { ModelAttestation } from './types/attestation-model';
+export type {
+  ComposeManagerAttestation,
+  ComposeManagerAction,
+  VerifiedComposeManagerAttestation,
+} from './types/compose-manager';
+
+// Gateway and model verification
+export { verifyGatewayAttestation } from './attestation/gateway';
+export { verifyModelAttestation } from './attestation/model';
+export type {
+  AttestationPolicy,
+  GatewayAttestationVerifiers,
+  VerifiedAttestationEvidence,
+  TcbStatus,
+  GatewayClientBinding,
+  GatewayTlsBinding,
+  VerifyGatewayAttestationParams,
+  VerifiedGatewayAttestation,
+  ModelAttestationPolicy,
+  ModelAttestationVerifiers,
+  ModelClientBinding,
+  VerifyModelAttestationParams,
+  VerifiedModelAttestation,
+  GpuEvidenceStatus,
+} from './types/verification';
+
+// Hardware verifiers
+export { createDefaultIntelCpuVerifier } from './hardware/intel';
+export { createDefaultAmdCpuVerifier } from './hardware/amd';
+export { createDefaultNvidiaGpuVerifier } from './hardware/nvidia';
+export type {
+  CpuVerifiers,
+  IntelCpuVerifier,
+  CreateDefaultIntelCpuVerifierParams,
+  TdxBootMeasurements,
+  TdxQuoteVerificationResult,
+  AmdCpuVerifier,
+  CreateDefaultAmdCpuVerifierParams,
+  SnpReportEvidence,
+  SnpReportVerificationResult,
+  GpuVerifiers,
+  NvidiaGpuVerifier,
+  CreateDefaultNvidiaGpuVerifierParams,
+} from './types/verification';
+
+// Offline collateral
 export {
-  modelAttestationFromDstack,
-  type ModelAttestation,
-} from './types/attestation-model';
+  fetchGatewayCollateral,
+  fetchModelCollateral,
+  parseModelCollateralParams,
+  parseModelCpuCollateralParams,
+  modelIntelQuote,
+  type HardwareSources,
+  type ModelCollateralParams,
+} from './attestation/collateral';
+export { parseIntelCollateralParams } from './hardware/intel';
+export type {
+  GatewayCollateral,
+  ModelCollateral,
+  CpuCollateral,
+  GpuCollateral,
+  IntelTdxCollateral,
+  IntelPcsResponse,
+  AmdSnpCollateral,
+} from './types/collateral';
+export type { NvidiaJwks } from './types/nvidia';
+
+// Golden Measurements
+export {
+  verifyGoldenMeasurements,
+  createDefaultGoldenMeasurementsVerifier,
+  fetchGoldenMeasurementsMaterials,
+  GoldenMeasurementsCatalog,
+  type VerifyGoldenMeasurementsParams,
+  type GoldenMeasurementsVerifier,
+  type CreateDefaultGoldenMeasurementsVerifierParams,
+  type GoldenMeasurementsMaterials,
+  type GoldenMeasurementsReport,
+  type GoldenMeasurementsResult,
+} from './golden';
+
+// Response signatures
+export { fetchCompletionSignature } from './cloud-api/signature';
+export { findModelAttestationsForSignature } from './receipts/signers';
+export {
+  verifyGatewayResponse,
+  verifyModelResponse,
+} from './receipts/signatures';
 export type {
   CompletionSignature,
   CompletionSignatureKind,
   CompletionSignatureReference,
 } from './types/chat';
 export type {
-  AttestationPolicy,
-  AttestationVerifiers,
-  CpuVerifiers,
-  GpuVerifiers,
-  IntelCpuVerifier,
-  AmdCpuVerifier,
-  NvidiaGpuVerifier,
-  CreateDefaultIntelCpuVerifierParams,
-  CreateDefaultAmdCpuVerifierParams,
-  CreateDefaultNvidiaGpuVerifierParams,
-  CreateTdxQuoteVerifierParams,
-  CreateGpuEvidenceVerifierParams,
-  DeploymentProvenanceStatus,
-  DeploymentVerifier,
-  GatewayClientBinding,
-  GatewayTlsBinding,
-  GpuEvidenceStatus,
-  GpuEvidenceVerifier,
-  MeasuredDeployment,
-  ModelClientBinding,
-  ModelAttestationPolicy,
-  ModelAttestationVerifiers,
-  TdxQuoteVerifier,
-  TdxBootMeasurements,
-  TdxQuoteVerificationResult,
-  SnpReportEvidence,
-  SnpReportVerificationResult,
-  RuntimeMeasurements,
-  TcbStatus,
-  VerifiedAttestationEvidence,
-  VerifiedGatewayAttestation,
-  VerifiedModelAttestation,
-  VerifyGatewayAttestationParams,
+  FetchCompletionSignatureParams,
+  FindModelAttestationsForSignatureParams,
+} from './types/cloud-api';
+export type {
   VerifyGatewayResponseParams,
-  VerifyModelAttestationParams,
   VerifyModelResponseParams,
 } from './types/verification';
 
+// End-to-end encryption
 export {
+  prepareE2eeChatRequest,
+  prepareE2eeV4Request,
+} from './inference/e2ee-request';
+export type {
+  E2eeModelKey,
+  E2eeVersion,
+  E2eeV4EndpointPath,
+  PrepareE2eeChatRequestParams,
+  PrepareE2eeV4RequestParams,
+  PreparedE2eeChatRequest,
+} from './types/e2ee';
+
+// Oblivious HTTP
+export { verifyOhttpKeyConfig } from './attestation/ohttp';
+export { createOhttpFetch } from './transport/ohttp';
+export type {
+  OhttpAttestation,
+  VerifyOhttpKeyConfigParams,
+  CreateOhttpFetchParams,
+} from './types/ohttp';
+
+// Shared configuration and utilities
+export {
+  DEFAULT_NEAR_AI_CLOUD_BASE_URL,
+  NO_ALIASING_HEADER,
+} from './cloud-api/connection';
+export type { Awaitable } from './types/shared';
+
+// Errors
+export {
+  getSdkError,
   ApiError,
   isApiError,
-  getSdkError,
-  isVerificationError,
   VerificationError,
-} from './utils/errors';
-export type {
-  ApiErrorCode,
-  ApiErrorJson,
-  ApiFailure,
-  SdkErrorOptions,
-  VerificationErrorCode,
-  VerificationErrorJson,
-  VerificationFailure,
+  isVerificationError,
+  type SdkErrorOptions,
+  type ApiErrorCode,
+  type ApiErrorJson,
+  type ApiFailure,
+  type VerificationErrorCode,
+  type VerificationErrorJson,
+  type VerificationFailure,
 } from './utils/errors';
 
+// Deprecated exports
+/** @deprecated Use anthropic instead. */
+export * as ant from './anthropic.js';
+export type { DeploymentVerifier } from './types/verification';
 export type {
-  SystemOneDecision,
-  SystemOneParams,
-} from './types/systemone';
+  AttestationClientOptions,
+  ModelMetadata,
+} from './compat/attestation-client';
+export {
+  createTdxQuoteVerifier,
+  createGpuEvidenceVerifier,
+} from './compat/verifiers';
+export type {
+  TdxQuoteVerifier,
+  CreateTdxQuoteVerifierParams,
+  GpuEvidenceVerifier,
+  CreateGpuEvidenceVerifierParams,
+} from './compat/verifiers';
+export { findModelAttestationForSignature } from './compat/receipts';
+export type { FindModelAttestationForSignatureParams } from './compat/receipts';
 export type {
   InferenceSystemOne,
   SystemOneAnswer,
@@ -235,7 +296,4 @@ export type {
   SystemOneRequestOptions,
   SystemOneResponse,
   SystemOneResult,
-} from './types/legacy-systemone';
-
-export * as openai from './openai.js';
-export * as ant from './ant.js';
+} from './compat/systemone';

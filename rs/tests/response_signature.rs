@@ -14,8 +14,15 @@ struct Vectors {
     response: String,
     signatures: Vec<Vector>,
     invalid_model_requests: Vec<InvalidModelRequest>,
+    model_request_bytes: Vec<ModelRequestBytes>,
     ecdsa_recovery_bytes: Vec<RecoveryByte>,
     signer_cases: Vec<SignerCase>,
+}
+#[derive(Deserialize)]
+struct ModelRequestBytes {
+    name: String,
+    hex: String,
+    reason: String,
 }
 #[derive(Deserialize)]
 struct InvalidModelRequest {
@@ -174,6 +181,17 @@ fn binds_both_signature_kinds_to_exact_bytes_and_the_attested_signer() {
         ));
 
         if kind == CompletionSignatureKind::ProviderTee {
+            for case in &vectors.model_request_bytes {
+                let raw = hex::decode(&case.hex).unwrap();
+                assert!(
+                    matches!(
+                        verify(&raw, response, &signature, &signer),
+                        Err(VerificationError::SignaturePayloadMismatch { reason }) if reason == case.reason
+                    ),
+                    "{}",
+                    case.name
+                );
+            }
             for invalid in &vectors.invalid_model_requests {
                 assert!(matches!(
                     verify(invalid.request.as_bytes(), response, &signature, &signer),

@@ -34,7 +34,7 @@ func TestSystemOne(t *testing.T) {
 					t.Fatal("missing decision ID")
 				}
 				var receipt nearai.VerifiedCompletionResult
-				if err = retry(ctx, func() error { var e error; receipt, e = client.VerifyResponse(ctx, result.DecisionID); return e }); err != nil {
+				if err = retryReceipt(ctx, func() error { var e error; receipt, e = client.VerifyResponse(ctx, result.DecisionID); return e }); err != nil {
 					t.Fatal(err)
 				}
 				if receipt.ID != result.DecisionID || receipt.SignatureKind != "gateway" || receipt.Signature.Signer.SigningAlgo != algo || receipt.Attestation == nil || receipt.Attestation.SPKIFingerprint == "" {

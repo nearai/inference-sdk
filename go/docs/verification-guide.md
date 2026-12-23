@@ -1,190 +1,118 @@
 # Go verification guide
 
-Use the Go SDK to verify deployments before sending a prompt and explicitly
-verify response signatures after receiving a completion. This guide covers
-Gateway clients, the official OpenAI Go client, streaming, policies, encryption,
-and response verification. See the [API reference](./api-reference.md)
-for signatures, options, and result fields.
-
-## Install
-
-Requires Go 1.27.0 or later. In your Go module:
-
-```sh
-go get github.com/nearai/inference-sdk/go
-```
-
-Set `NEARAI_API_KEY` for the examples below. The SDK itself takes credentials
-explicitly. Choose a model available to your account; E2EE requires a model with
-supported attestation and encryption keys.
+The SDK checks the deployment before sending inference requests. After receiving
+a result, call `VerifyResponse` to check who signed the request and response
+bytes. See the [API reference](./api-reference.md) for endpoint types and options.
 
 ## Send and verify a completion
 
-The Gateway client verifies Gateway evidence and every returned model report
-before inference. This example enables E2EE and verifies the response before
-printing it.
+See the [quickstart](../README.md) for installation and a complete program.
+These snippets use the [SDK imports](./api-reference.md#client-setup),
+a context `ctx`, your Cloud key `apiKey` and a Chat model ID `model`.
 
 ```go
-package main
-
-import (
-	"context"
-	"fmt"
-	"log"
-	"os"
-	"time"
-
-	nearai "github.com/nearai/inference-sdk/go"
-	openai "github.com/openai/openai-go/v3"
-)
-
-func main() {
-	if err := run(); err != nil {
-		log.Fatal(err)
-	}
+options := nearai.InferenceOptions{
+    ClientOptions: nearai.ClientOptions{APIKey: apiKey},
+    E2EE: true,
 }
+client, err := nearai.NewInferenceClient(options)
+if err != nil {
+    return err
+}
+defer client.Close()
 
-func run() error {
-	apiKey := os.Getenv("NEARAI_API_KEY")
-	if apiKey == "" {
-		return fmt.Errorf("set NEARAI_API_KEY")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-
-	client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
-		ClientOptions: nearai.ClientOptions{APIKey: apiKey},
-		E2EE:          true,
-	})
-	if err != nil {
-		return err
-	}
-	defer client.Close()
-
-	completion, err := client.Chat.Completions.New(ctx, nearai.ChatCompletionsNewParams{
-		Model:    "z-ai/glm-5.3-flash",
-		Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Hello!")},
-	})
-	if err != nil {
-		return err
-	}
-	if completion.ID == "" {
-		return fmt.Errorf("completion has no ID")
-	}
-
-	verified, err := client.VerifyResponse(ctx, completion.ID)
-	if err != nil {
-		return err
-	}
-	fmt.Println(verified.SignatureKind)
-	fmt.Println(completion.RawJSON())
-	return nil
+completion, err := client.Chat.Completions.New(ctx, nearai.ChatCompletionsNewParams{
+    Model: model,
+    Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Hello!")},
+})
+if err != nil {
+    return err
+}
+if _, err := client.VerifyResponse(ctx, completion.ID); err != nil {
+    return err
+}
+for _, choice := range completion.Choices {
+    fmt.Println(choice.Message.Content)
 }
 ```
 
-E2EE defaults to `false`; set `E2EE: true` to enable it.
+For a [standalone call](../../examples/example-go/gateway/chat-completions-bare/main.go),
+set `options.Receipt` to a fresh `nearai.NewResponseReceipt()` and call
+`nearai.VerifyResponse(ctx, options.Receipt)` after reading the reply.
 
 ## Verify a deployment before Chat
 
-With the `client` and `ctx` from the example above:
+To inspect evidence without sending a prompt, call
+`client.VerifyDeployment(ctx, model)` or
+`nearai.VerifyDeployment(ctx, model, options)` with `nearai.InferenceOptions`.
+The latter creates no reusable session. Inference runs the checks automatically.
 
 ```go
-evidence, err := client.Verify(ctx, "z-ai/glm-5.3-flash")
+evidence, err := client.VerifyDeployment(ctx, model)
 if err != nil {
-	return err
+    return err
 }
-fmt.Println("Verified at:", evidence.VerifiedAt)
-for i, modelAttestation := range evidence.Models {
-	fmt.Printf("Report %d TCB: %s\n", i+1, modelAttestation.TCBStatus)
+fmt.Println(evidence.VerifiedAt, evidence.Gateway.TCBStatus)
+for _, report := range evidence.Models {
+    fmt.Println(report.Signer, report.TCBStatus)
 }
 ```
 
-`Verify` returns the verified Gateway, all model reports, and the verification
-time. Models without model attestation use Gateway-only verification.
-E2EE and model deployment policies require model attestation.
+The SDK verifies the Gateway first, then checks the model's capabilities over
+the verified connection. When the model advertises NEAR attestation, the SDK
+requires verified reports and a usable signing key. By default every report
+must pass. With ephemeral keys, failed replicas can be excluded if at least
+one eligible verified replica remains.
 
-Use `client.VerifyWithOptions(ctx, model, nearai.VerifyOptions{ForceRefresh: true})` to refresh this model's attestations
-and the shared [Golden catalog](../../GOLDEN_MEASUREMENTS.md#refresh-cached-data), if enabled.
-Other requests can use the current session until it expires or a successful refresh replaces it.
+Gateway-only verification is possible when a model lacks NEAR attestation.
+E2EE, Golden Measurements, a model deployment callback or an explicit model
+TCB or GPU requirement all require model evidence. A failed metadata lookup
+stops inference.
 
-## Use the official OpenAI Go client
+### Golden Measurements
 
-The following function accepts an existing NEAR AI client and uses its verified
-transport. Add these imports to your application:
+Enable [Golden Measurements](../../GOLDEN_MEASUREMENTS.md) to compare the
+Gateway and every verified model deployment with the signed catalog before
+each inference attempt. This also applies when the client reuses evidence.
 
 ```go
-import (
-	"context"
-	"fmt"
-
-	nearai "github.com/nearai/inference-sdk/go"
-	openai "github.com/openai/openai-go/v3"
-	openaioption "github.com/openai/openai-go/v3/option"
-)
-```
-
-```go
-func complete(ctx context.Context, client *nearai.InferenceClient, apiKey, model string) error {
-	ai := openai.NewClient(
-		openaioption.WithAPIKey(apiKey),
-		openaioption.WithBaseURL(client.BaseURL()),
-		openaioption.WithHTTPClient(client.HTTPClient()),
-		openaioption.WithMaxRetries(0),
-	)
-
-	response, err := ai.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
-		Model: model,
-		Messages: []openai.ChatCompletionMessageParamUnion{
-			openai.UserMessage("Hello!"),
-		},
-	})
-	if err != nil {
-		return err
-	}
-
-	if _, err := client.VerifyResponse(ctx, response.ID); err != nil {
-		return err
-	}
-	for _, choice := range response.Choices {
-		fmt.Println(choice.Message.Content)
-	}
-	return nil
+golden, err := nearai.CreateDefaultGoldenMeasurementsVerifier()
+if err != nil {
+    return err
 }
+options.GoldenMeasurements = golden
 ```
 
-Use the configured `BaseURL` and HTTP client together. Disable OpenAI automatic
-retries to avoid replaying inference requests. This adapter supports Chat
-Completions and Gateway [Responses creation](#responses-api); use
-`AttestationClient` for evidence and metadata.
+Set the verifier before constructing the client. Reuse it to share the
+catalog and Compose files across clients or standalone calls.
+`client.VerifyDeployment(ctx, model, nearai.VerifyOptions{ForceRefresh: true})`
+refreshes the model's reports and the online catalog.
+
+For reports you already verified, use
+`nearai.VerifyGoldenMeasurements(ctx, gateway, models, verifier)`.
+[Golden example](../../examples/example-go/gateway/verify-golden-measurements/main.go)
 
 ## Streaming
 
-Add `"strings"` to the imports above. Iterate the Chat stream, check
-`stream.Err()`, close it, and verify the completion ID before displaying the text.
+Read the complete stream and check `Err()` before verifying the receipt.
+Close the stream even when iteration stops early. To verify before displaying
+the text, buffer it until verification succeeds. This example uses
+`strings.Builder` from the standard library.
 
 ```go
-func streamCompletion(ctx context.Context, client *nearai.InferenceClient, apiKey, model string) error {
-	ai := openai.NewClient(
-		openaioption.WithAPIKey(apiKey),
-		openaioption.WithBaseURL(client.BaseURL()),
-		openaioption.WithHTTPClient(client.HTTPClient()),
-		openaioption.WithMaxRetries(0),
-	)
-
-	stream := ai.Chat.Completions.NewStreaming(ctx, openai.ChatCompletionNewParams{
-		Model: model,
-		Messages: []openai.ChatCompletionMessageParamUnion{
-			openai.UserMessage("Hello!"),
-		},
+func streamChat(ctx context.Context, client *nearai.InferenceClient, model string) error {
+	stream := client.Chat.Completions.NewStreaming(ctx, nearai.ChatCompletionsNewParams{
+		Model:    model,
+		Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Hello!")},
 	})
 	defer stream.Close()
 
-	var completionID string
+	var id string
 	var output strings.Builder
 	for stream.Next() {
 		chunk := stream.Current()
 		if chunk.ID != "" {
-			completionID = chunk.ID
+			id = chunk.ID
 		}
 		for _, choice := range chunk.Choices {
 			output.WriteString(choice.Delta.Content)
@@ -193,14 +121,7 @@ func streamCompletion(ctx context.Context, client *nearai.InferenceClient, apiKe
 	if err := stream.Err(); err != nil {
 		return err
 	}
-	if err := stream.Close(); err != nil {
-		return err
-	}
-	if completionID == "" {
-		return fmt.Errorf("stream has no completion ID")
-	}
-
-	if _, err := client.VerifyResponse(ctx, completionID); err != nil {
+	if _, err := client.VerifyResponse(ctx, id); err != nil {
 		return err
 	}
 	fmt.Println(output.String())
@@ -208,395 +129,271 @@ func streamCompletion(ctx context.Context, client *nearai.InferenceClient, apiKe
 }
 ```
 
-With raw `net/http`, you can close the body after `[DONE]` or EOF and verify the completion ID.
+## Responses and Messages
+
+Both endpoints require Gateway signatures. Use a client with E2EE off.
+OHTTP is available with Ed25519. For JSON, verify the response or message ID.
+For streams, save the ID below, finish reading and check `Err()` before
+calling `client.VerifyResponse(ctx, id)`.
+
+| Endpoint | Event | ID | Official SDK example |
+| --- | --- | --- | --- |
+| [Responses](../../examples/example-go/gateway/responses/main.go) | `response.created` | `event.Response.ID` | [OpenAI](../../examples/example-go/gateway/responses-with-openai-sdk/main.go) |
+| [Messages](../../examples/example-go/gateway/messages/main.go) | `message_start` | `event.Message.ID` | [Anthropic](../../examples/example-go/gateway/messages-with-anthropic-sdk/main.go) |
+
+## Verify embeddings
+
+Embeddings support E2EE v4 with the default model key, OHTTP or both.
+Go decodes base64 vectors into floating-point values and preserves the
+original response in `RawJSON()`. Use `encoding/json` to extract the optional
+receipt ID from the native OpenAI result.
+
+```go
+result, err := client.Embeddings.New(ctx, nearai.EmbeddingsNewParams{
+    Model: "Qwen/Qwen3-Embedding-0.6B",
+    Input: openai.EmbeddingNewParamsInputUnion{OfArrayOfStrings: []string{"hello", "world"}},
+})
+if err != nil {
+    return err
+}
+if field, ok := result.JSON.ExtraFields["id"]; ok {
+    var id string
+    if err := json.Unmarshal([]byte(field.Raw()), &id); err != nil {
+        return err
+    }
+    if _, err := client.VerifyResponse(ctx, id); err != nil {
+        return err
+    }
+}
+```
+
+If the response has no ID, the SDK returns the vectors without a receipt.
+Applications that require a signed result should reject that case.
+[Client example](../../examples/example-go/gateway/embeddings/main.go) · [OpenAI example](../../examples/example-go/gateway/embeddings-with-openai-sdk/main.go)
 
 ## Verify System One decisions
 
-Create a Gateway client with E2EE and OHTTP disabled. Send structured questions
-with `client.SystemOne(ctx, request)`, then call
-`client.VerifyResponse(ctx, result.DecisionID)` before using `result.Answers`.
+Leave E2EE and OHTTP off. Call `client.SystemOne(ctx, request)` and verify
+`result.DecisionID` before using `result.Answers`. The ID comes from
+`X-Generation-Id`. External clients using `client.HTTPClient()` must validate
+their own questions and answers.
+[Decision example](../../examples/example-go/gateway/systemone/main.go)
 
-The [API reference](./api-reference.md#system-one) describes request
-and result types. To try a complete application, run the
-[decision example](../../examples/example-go/gateway/systemone/main.go).
+## Use the official OpenAI Go client
 
-## Messages API
-
-Import `github.com/anthropics/anthropic-sdk-go/v2` as `ant` to build message content.
-Gateway clients support Messages creation as JSON or SSE. Leave model E2EE
-disabled. OHTTP is available with Ed25519.
-
-Verify the message `id` for JSON responses. For streams, verify
-`message_start.message.id` after `message_stop`. Messages use Gateway receipts.
+Use the verified HTTP client and matching base URL together. Disable outer SDK
+retries so only NEAR AI controls replay. Import
+`github.com/openai/openai-go/v3/option` as `openaioption`.
 
 ```go
-message, err := client.Messages.New(ctx, nearai.MessagesNewParams{
-    Model: "anthropic/claude-haiku-4-5", MaxTokens: 128,
-    Messages: []ant.MessageParam{ant.NewUserMessage(ant.NewTextBlock("Hello"))},
-})
-if err != nil { return err }
-_, err = client.VerifyResponse(ctx, message.ID)
+api := openai.NewClient(
+    openaioption.WithAPIKey(apiKey),
+    openaioption.WithBaseURL(client.BaseURL()),
+    openaioption.WithHTTPClient(client.HTTPClient()),
+    openaioption.WithMaxRetries(0),
+)
 ```
 
-For streaming, use `client.Messages.NewStreaming(ctx, params)`. You can verify when `message_stop` arrives. Check `stream.Err()` after iteration and close the stream when finished. Configure
-custom Anthropic headers on the request or in `ClientOptions.Headers`.
-See the [native example](../../examples/example-go/gateway/messages/main.go).
-
-For the official Anthropic Go client, import `github.com/anthropics/anthropic-sdk-go/v2/option`
-as `antoption` and pass `antoption.WithHTTPClient(client.HTTPClient())` and
-`antoption.WithMaxRetries(0)`.
-Set its base URL to the API root, such as `https://cloud-api.near.ai`, because it
-appends `/v1/messages`. The inference client's base URL includes `/v1/`.
-The [official SDK example](../../examples/example-go/gateway/messages-with-anthropic-sdk/main.go)
-covers JSON and streaming, then verifies each response before printing it.
-
-## Responses API
-
-Gateway clients support Responses creation as JSON or SSE. Leave model E2EE
-disabled. OHTTP is available with Ed25519.
-
-Verify the response `id` for JSON responses. For streams, verify
-`event.response.id` after a terminal event or EOF. Responses use Gateway receipts.
-
-```go
-response, err := client.Responses.New(ctx, nearai.ResponsesNewParams{
-    Model: "z-ai/glm-5.3-flash", Store: openai.Bool(false),
-    Input: nearai.TextInput("Reply with the word ok."),
-})
-if err != nil { return err }
-receipt, err := client.VerifyResponse(ctx, response.ID)
-```
-
-Use `client.Responses.NewStreaming(ctx, params)` for SSE. Verify `event.Response.ID` when the stream emits `response.completed`, `response.incomplete`, or `response.failed`. Check `stream.Err()` after iteration.
+Call `api.Chat.Completions.New`, `api.Embeddings.New` or `api.Responses.New`,
+then use `client.VerifyResponse` as above. The official Anthropic SDK appends
+`v1/messages`, so supply the API root without the trailing `v1/` and set its
+retry count to zero too.
+[OpenAI example](../../examples/example-go/gateway/chat-completions-with-openai-sdk/main.go) · [Anthropic example](../../examples/example-go/gateway/messages-with-anthropic-sdk/main.go)
 
 ## Configure verification and deployment policies
 
-The default policy accepts `UpToDate`, `OutOfDate`, and `TDRelaunchAdvised` TCB
-statuses, rejects debug quotes, and verifies GPU evidence when present. Require
-stricter status and GPU policies through `ModelVerification` (or
-`GatewayVerification` where appropriate):
+The default Intel policy accepts `UpToDate`, `OutOfDate` and `TDRelaunchAdvised`
+TCB statuses and rejects debug quotes. The SDK checks NVIDIA GPU evidence
+when present. To require GPU evidence and an up-to-date TCB, configure
+the policies before creating the client.
 
 ```go
-options := nearai.InferenceOptions{
-	ClientOptions: nearai.ClientOptions{APIKey: apiKey},
-	ModelVerification: nearai.VerificationOptions{
-		Policy: nearai.AttestationPolicy{
-			AcceptedTCBStatuses: []string{"UpToDate"},
-			RequireGPUEvidence:  true,
-		},
-	},
+options.GatewayVerification.Policy = nearai.GatewayVerificationPolicy{
+    AcceptedTCBStatuses: []string{"UpToDate"},
+}
+options.ModelVerification.Policy = nearai.ModelVerificationPolicy{
+    AcceptedTCBStatuses: []string{"UpToDate"},
+    RequireGPUEvidence:  true,
 }
 ```
 
-Pass these options to `NewInferenceClient`.
-
-Use `DeploymentPolicy` for model-aware admission. For example, this function
-checks every configured image repository against your application-owned build
-policies before prompts are sent:
+Use `Policy.Deployment` to accept or reject verified deployments. The Gateway
+callback receives an empty model ID and runs before model lookup. The model
+callback receives the requested ID for each report that passes attestation.
+For example, require verified Compose Manager actions for a particular model.
 
 ```go
-func imagePolicy(
-	policies map[string]nearai.ImageProvenancePolicy,
-	provenance nearai.ProvenanceOptions,
-) func(context.Context, string, nearai.MeasuredDeployment) error {
-	return func(ctx context.Context, model string, deployment nearai.MeasuredDeployment) error {
-		if err := nearai.VerifyDeploymentImageProvenance(
-			ctx, deployment.AppCompose, policies, provenance,
-		); err != nil {
-			return fmt.Errorf("reject deployment for %s: %w", model, err)
-		}
-		return nil
-	}
+options.ModelVerification.Policy.Deployment = func(_ context.Context, model string, d nearai.MeasuredDeployment) error {
+    if model == managedModel && d.ComposeManager == nil {
+        return fmt.Errorf("missing Compose Manager evidence for %s", model)
+    }
+    return nil
 }
 ```
 
-Assign the returned callback to `options.DeploymentPolicy`. Supply nonempty
-policies keyed by image repository, specifying the trusted GitHub repository,
-workflow, and source constraints. Use `Commit` to pin reviewed source. See the
-[image provenance API](./api-reference.md#image-build-provenance) for policy configuration.
-The `imagePolicy` helper applies only to `options.DeploymentPolicy`, which runs
-for model deployments. Gateway verification uses a callback without a model
-argument. Use a separate helper for `options.GatewayVerification.DeploymentVerifier`:
+The client runs these checks when it establishes a session and reuses the
+result until refresh. Standalone inference and `VerifyDeployment` run them
+on each call. Returning an error rejects that deployment.
+
+### Configure attestation service URLs
+
+The Gateway and Compose Manager use Intel TDX. Model reports can contain
+Intel TDX or AMD SEV-SNP evidence and optional NVIDIA GPU evidence.
+For SEV-SNP, inspect `SNPLaunchMeasurement` in the runtime measurements.
+The OS image hash is unset. Golden Measurements rejects SEV-SNP deployments
+that use Compose Manager.
+
+Use base URLs without queries or fragments for Intel PCCS and AMD KDS.
+If the PCCS lacks the root revocation list, the SDK can fetch it from
+`certificates.trustedservices.intel.com`. For NVIDIA, use the full NRAS
+and JWKS URLs. Changing NRAS leaves the signing key source unchanged.
+Choose a trusted source for those keys.
 
 ```go
-func gatewayImagePolicy(
-	policies map[string]nearai.ImageProvenancePolicy,
-	provenance nearai.ProvenanceOptions,
-) nearai.DeploymentVerifier {
-	return func(ctx context.Context, deployment nearai.MeasuredDeployment) error {
-		return nearai.VerifyDeploymentImageProvenance(
-			ctx, deployment.AppCompose, policies, provenance,
-		)
-	}
+cpu := nearai.CPUVerifiers{
+    Intel: nearai.CreateDefaultIntelCPUVerifier("https://attestation.example.com/pccs"),
+    AMD:   nearai.CreateDefaultAMDCPUVerifier("https://attestation.example.com/kds"),
 }
+gpu := nearai.GPUVerifiers{
+    NVIDIA: nearai.CreateDefaultNVIDIAGPUVerifier(nearai.DefaultNVIDIAGPUVerifierOptions{
+        NRASURL: "https://attestation.example.com/nras/v3/attest/gpu",
+        JWKSURL: "https://attestation.example.com/nras/.well-known/jwks.json",
+    }),
+}
+options.GatewayVerification.CPU.Intel = cpu.Intel
+options.ModelVerification.CPU = cpu
+options.ModelVerification.GPU = gpu
 ```
 
-Use separate callbacks for model and Gateway image policies.
-
-## Images deployed by Compose Manager
-
-Use a model deployment callback to require authenticated deployment actions and
-published-image provenance. The compose file and manager have independent policies:
-
-```go
-modelImages := map[string]nearai.ImageProvenancePolicy{
-    "nearaidev/vllm-proxy-rs": {
-        Repository: "nearai/inference-proxy", Workflow: ".github/workflows/build.yml",
-    },
-}
-check := func(ctx context.Context, deployment nearai.MeasuredDeployment) error {
-    return nearai.VerifyComposeManagerDeploymentImageProvenance(ctx, deployment, modelImages,
-        nearai.ComposeManagerDeploymentImageProvenanceOptions{
-            ComposeManagerImagePolicy: nearai.ComposeManagerImagePolicy{
-                ImageRepository: "nearaidev/compose-manager",
-                Build: nearai.ImageProvenancePolicy{
-                    Repository: "nearai/compose-manager", Workflow: ".github/workflows/build.yml",
-                },
-            },
-        })
-}
-// Gateway: ModelVerification: nearai.VerificationOptions{DeploymentVerifier: check}
-```
-
-This checks container image builds recorded by Compose Manager. Set source
-commit or ref pins to restrict accepted builds. See the
-[API reference](./api-reference.md#image-build-provenance) for file
-selection and GitHub access options.
-
-## Configure attestation service URLs
-
-The built-in verifiers use these defaults:
-
-| Service | URL |
-| --- | --- |
-| PCCS base | `https://api.trustedservices.intel.com` |
-| AMD KDS base | `https://kdsintf.amd.com` |
-| NRAS evidence | `https://nras.attestation.nvidia.com/v3/attest/gpu` |
-| NVIDIA signing keys | `https://nras.attestation.nvidia.com/.well-known/jwks.json` |
-
-The built-in verifiers reuse verified Intel DCAP collateral, AMD KDS collateral
-and NVIDIA signing keys for up to 30 seconds per service URL, including custom
-URLs. They verify every report and submit each GPU payload to NRAS once. If
-the signing keys expire while waiting for the verdict or lack its key ID, the
-SDK refreshes them once without resubmitting the payload. Caller-supplied
-collateral bypasses these downloads and caches.
-
-For Intel PCCS and AMD KDS, include any proxy path prefix in the base URL
-and omit query strings and fragments. The SDK appends the collateral paths
-and derives the VCEK query parameters from the AMD report.
-
-Set `NRASURL` to the full NRAS POST URL. The SDK still fetches signing keys
-from NVIDIA unless you set `JWKSURL` to a trusted key endpoint.
-NRAS and JWKS URLs can include query strings. The SDK rejects fragments.
-
-```go
-verifiers := nearai.VerificationOptions{
-    CPU: nearai.CPUVerifiers{
-        Intel: nearai.CreateDefaultIntelCPUVerifier("https://attestation.example.com/pccs"),
-        AMD:   nearai.CreateDefaultAMDCPUVerifier("https://attestation.example.com/kds"),
-    },
-    GPU: nearai.GPUVerifiers{
-        NVIDIA: nearai.CreateDefaultNVIDIAGPUVerifier(nearai.DefaultNVIDIAGPUVerifierOptions{
-            NRASURL: "https://attestation.example.com/nras/v3/attest/gpu",
-            JWKSURL: "https://attestation.example.com/nras/.well-known/jwks.json",
-        }),
-    },
-}
-```
-
-Set `ModelVerification` on either client or pass `verifiers` directly to
-`VerifyModelAttestation` or `VerifyDirectModelAttestation`. The model's
-`CPU.Intel` also verifies Compose Manager quotes. To configure the Gateway's
-own quote verification, set `GatewayVerification.CPU.Intel` separately.
-
-### AMD model reports
-
-`DstackAttestation` can contain either Intel TDX or AMD SEV-SNP evidence.
-For AMD, check `SNPLaunchMeasurement` in your deployment policy.
-The SDK leaves the OS image hash unset.
-
-To supply your own SEV-SNP verifier, set `CPU.AMD` to an `AMDCPUVerifier`.
-It receives the raw report and any embedded certificates. It must verify
-the certificate chain, signature, guest policy and firmware baseline before
-returning the report data, host data and launch measurement. This bypasses
-the built-in KDS client and cache. The SDK treats success as `UpToDate`
-and checks the request and deployment bindings.
-
-The built-in verifier fetches the revocation list and any missing certificates
-from AMD KDS. Concurrent checks share downloads for the same URL.
-On HTTP 429, it waits for the delay in
-`Retry-After`, or 10 seconds if the header is unavailable. It retries once if
-the wait fits within the original 15-second timeout.
+Reusing the same verifier shares its hardware cache. Each GPU challenge
+still requires a fresh verdict.
 
 ## Encryption and TLS binding
 
-Chat E2EE uses v4 to encrypt the full request and response payloads. The model name and stream flag remain visible for routing.
-Set `E2EEVersion: nearai.E2EEVersion3` to use v3 field encryption.
-[Wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
+E2EE defaults to off. When enabled, Chat and Embeddings use v4 by default.
+The model name and Chat streaming flag remain visible for routing. Chat also
+supports v3 field encryption. Set `ModelKeyMode: "ephemeral"` only for E2EE
+v4 Chat. It selects a verified replica at random and requires a model signature.
 
-Enable `OHTTP: true` to encrypt encapsulated requests and responses to the Gateway. `Authorization` and configured forwarded headers remain on
-the outer HTTP request. OHTTP requires Ed25519 and can be combined with E2EE. See the
-[encryption reference](./api-reference.md#encryption-and-transport) for standalone transport helpers.
+If the service rejects an ephemeral key, the next attempt uses another
+verified key or refreshes the reports. An ordinary rate limit keeps the
+same key.
 
-Gateway requests use attested TLS pinning by default. For an application proxy,
-set `DisableTLSBinding: true`.
+OHTTP encapsulates supported inference requests to the Gateway and requires
+Ed25519. Authorization and configured forwarded headers can remain visible to
+the relay. Chat and Embeddings can combine OHTTP and E2EE.
+
+The client binds the Gateway's TLS public key to the verified attestation by
+default. A custom transport must be an `*http.Transport` for pinning.
+
+### Connect through an application proxy
+
+Set `options.BaseURL` to the proxy API root, including the `/v1/` prefix.
+If a trusted proxy terminates TLS, `options.DisableTLSBinding = true`
+transfers trust for that connection to the proxy.
+Forward the inference routes you use plus `GET /v1/model/{model}`,
+`GET /v1/attestation/report` and `GET /v1/signature/{id}`. OHTTP uses
+`POST /ohttp` at the origin root. Preserve encoded IDs, query parameters,
+signed bodies and SSE framing. Forward `X-Generation-Id` for System One.
+The Gateway report request omits `Authorization`, `Api-Key` and `X-API-Key`.
 
 ## Manual verification
 
-Set `opts.APIKey`, or leave it empty and supply an `Authorization` header in
-`opts.Headers`, before using the example below for Gateway signature lookup.
-For workspace-scoped lookup, use a key from the completion's organization and
-workspace, even when inference uses a separate client.
+If your application manages HTTP itself, keep the original challenge, peer
+TLS fingerprint, reports and signed bytes together.
 
-For applications that own HTTP requests, use the standalone APIs in this order:
+1. Fetch Gateway evidence with `nearai.FetchGatewayAttestation(ctx, opts, query)`.
+   Use `ClientOptions` for the connection and `FetchOptions` for the signing
+   algorithm. Authenticate the report with `VerifyGatewayAttestation` and its
+   matching `ClientBinding`.
+2. Call `NewPinnedTransport(nil, gateway.SPKIFingerprint)`. Use the pinned
+   transport in `opts.HTTPClient` for metadata, model reports, inference and
+   signature lookup. Reject redirects when sending inference.
+3. Read the model with `RetrieveModel(ctx, model, opts)`. If it supports NEAR
+   attestation, call `FetchModelAttestations(ctx, model, opts, query)` and
+   verify each report with `VerifyModelAttestation`. Enforce your policy
+   before sending inputs.
+4. Retain the exact request and response payloads, including all stream bytes.
+   With E2EE, retain the encrypted bytes before decryption.
+5. Fetch the signature with `FetchCompletionSignature(ctx, id, opts, algo)`.
+   Enforce the endpoint's signer policy. Use `VerifyGatewayResponse` for a
+   Gateway receipt or `VerifyModelResponse` with the selected model's evidence
+   for a model receipt. `FindModelAttestationsForSignature` lists all verified
+   reports sharing the signer's algorithm and address.
 
-1. Create an `AttestationClient` and fetch Gateway evidence with a fresh binding.
-2. Authenticate the report with `VerifyGatewayAttestation`.
-3. Build a pinned transport with `NewPinnedTransport` using the verified Gateway
-   fingerprint. Use the pinned HTTP client for Chat and as `ClientOptions.HTTPClient`
-   when fetching model evidence or signatures.
-4. Check the model metadata. If it supports NEAR model attestation, require at
-   least one report and verify every report with `VerifyModelAttestation`.
-5. If encrypting manually, pass a verified model key to `PrepareE2EEChatRequest`.
-   Retain the exact encrypted request and response bytes before decrypting.
-6. Fetch the completion signature and verify its kind with `VerifyModelResponse`
-   or `VerifyGatewayResponse` against the corresponding authenticated evidence.
+[Manual Chat example](../../examples/example-go/gateway/chat-completions-manual/main.go) · [Model evidence example](../../examples/example-go/gateway/verify-model-attestation/main.go)
 
-For example, this Gateway preflight rebuilds the evidence client after pinning.
-Add `"errors"` and `"net/http"` to your imports:
+### Verify evidence offline
 
-```go
-func manualPreflight(ctx context.Context, opts nearai.ClientOptions, model string) error {
-	api, err := nearai.NewAttestationClient(opts)
-	if err != nil {
-		return err
-	}
-	fetch := nearai.FetchOptions{SigningAlgo: nearai.Ed25519}
-	fetched, err := api.FetchGatewayAttestation(ctx, fetch)
-	if err != nil {
-		return err
-	}
-	gateway, err := nearai.VerifyGatewayAttestation(
-		ctx, fetched.Attestation, fetched.ClientBinding, nearai.VerificationOptions{},
-	)
-	if err != nil {
-		return err
-	}
+Save each report, its original client binding and the materials from
+`FetchGatewayCollateral` or `FetchModelCollateral`. Protect the original
+challenges and trusted NVIDIA signing keys.
 
-	pinned, err := nearai.NewPinnedTransport(nil, gateway.SPKIFingerprint)
-	if err != nil {
-		return err
-	}
-	defer pinned.CloseIdleConnections()
+Pass the saved materials via `GatewayVerificationOptions.Collateral` or
+`ModelVerificationOptions.Collateral` and omit custom hardware callbacks.
+Missing required inputs fail locally. Omitting the optional Compose Manager
+collateral skips that check.
 
-	opts.HTTPClient = &http.Client{
-		Transport: pinned,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	api, err = nearai.NewAttestationClient(opts)
-	if err != nil {
-		return err
-	}
-	metadata, err := api.FetchModelMetadata(ctx, model)
-	if err != nil {
-		return err
-	}
-	// This example permits Gateway-only verification. If your application requires
-	// model attestation, return an error when this check is false.
-	if nearai.SupportsNearModelAttestation(metadata) {
-		models, err := api.FetchModelAttestations(ctx, model, fetch)
-		if err != nil {
-			return err
-		}
-		if len(models.Attestations) == 0 {
-			return errors.New("gateway returned no model attestations")
-		}
-		for _, report := range models.Attestations {
-			if _, err := nearai.VerifyModelAttestation(
-				ctx, report, models.ClientBinding, nearai.VerificationOptions{},
-			); err != nil {
-				return err
-			}
-		}
-	}
-
-	// Continue here using opts.HTTPClient for Chat and the rebuilt api for
-	// FetchCompletionSignature. Keep the verified evidence and exact wire bytes.
-	return nil
-}
-```
-
-This preflight demonstrates transport setup; the bare examples include Chat,
-encryption, response signatures, and application deployment policies.
-
-Keep the exact encrypted request and response bytes for signature verification.
-See the [bare examples](../../examples/example-go/README.md) for the complete flow.
-
-`provider_tee` receipts verify a model signature; `gateway` receipts verify a
-Gateway signature over the request and response bytes.
+For Golden checks, save `CatalogJSON`, `SignatureBundle` and `ComposeFiles`
+from `FetchGoldenMeasurementsMaterials`. Rebuild the fixed catalog with
+`NewGoldenMeasurementsCatalogFromSigned` and call `VerifyGoldenMeasurements`
+on the reverified reports. For a custom certificate identity, use
+`NewGoldenMeasurementsCatalogFromSignedWithIdentity`.
+[Offline archive example](../../examples/example-go/gateway/verify-offline/main.go)
 
 ## Retention and lifecycle
 
-Reuse the client across requests and close it when finished. Close each response body.
+Reuse a client and close it when finished. The default `AttestationTTL` and
+`ResponseTTL` are each one hour. A pointer to zero disables the corresponding
+cache. A receipt retains request and response bytes until verification reaches
+a final result or the receipt expires. Verify responses before expiry or
+`ClearResponseCache()`. The SDK borrows the caller's HTTP client.
 
-Set `AttestationTTL` to control deployment verification reuse; a pointer to zero
-verifies every request. Verify responses before `ResponseTTL` expires.
-Both default to one hour.
+Hardware verifier instances can reuse verified Intel and AMD collateral and
+NVIDIA signing keys for up to 30 seconds. Share verifier instances across
+clients or standalone calls to reuse these materials. Each client keeps its
+own deployment sessions and receipts.
 
-## Experimental direct endpoints
-
-The experimental Direct client sends Chat requests to the configured model
-endpoint. It verifies every supplied model report before inference. E2EE is off
-by default. Enable it to encrypt the prompt with a verified model key. A receipt
-must match the selected model signer and includes all matching reports.
-
-[Native Chat example](../../examples/example-go/direct/chat-completions/main.go) · [Standalone verification example](../../examples/example-go/direct/chat-completions-bare/main.go)
+[Cache example](../../examples/example-go/gateway/cache-reuse/main.go)
 
 ## Signature lookup access and retries
 
-**A bearer credential is required for the Gateway signature API.** Configure
-`ClientOptions.APIKey`, or supply an `Authorization` header through
-`ClientOptions.Headers` while leaving the API key option unset. Both paths authenticate signature
-requests; a configured API key takes precedence over the supplied header. The
-constructor permits omitted credentials for unauthenticated attestation report
-retrieval, but Gateway signature lookup requires authentication.
+Use a bearer credential with access to the completion's workspace.
+`ClientOptions.APIKey` takes precedence over an `Authorization` header. A
+signature lookup can return HTTP 404 when the signature is pending, unknown
+or inaccessible. If a lookup fails transiently, retry verification of the
+existing receipt. Never resend the prompt just to obtain a signature.
 
-For workspace-scoped lookup, use a key from the organization and workspace that
-created the completion. A different key in that same workspace is sufficient.
-When inference and attestation use separate clients, configure credentials on
-both; the attestation client does not inherit the inference client's key. The
-SDK cannot infer a workspace from a completion ID or check key ownership locally.
+`InferenceOptions.MaxRetries` defaults to zero extra attempts for inference
+and Cloud API requests. Use `nearai.WithMaxRetries(ctx, n)` for a standalone
+Cloud API fetch, catalog query or inference request. The OpenAI and Anthropic
+`option.WithMaxRetries(n)` settings also work on their corresponding native
+resource calls.
 
-A signature HTTP 404 can mean that the signature is not ready, the ID is unknown,
-the caller is outside its owning workspace, or the stored signature has no owner
-metadata. These cases are indistinguishable to the SDK. The existing retryable
-classification permits another attempt; it does not promise eventual success.
-Signature fetch methods make one request per call and do not switch credentials
-or automatically retry a 404. Bound application retries by both attempt count
-and a deadline, and retry only when a signature is reasonably expected to become
-available. Do not repeat inference to recover a missing receipt.
+Cloud requests can retry transient network errors and HTTP 408, 409, 429
+and 5xx. Model queries, reports and signature lookups also retry 425.
+Signature lookups can retry 404. `x-should-retry` overrides the status
+decision. Delays from `retry-after-ms` or `Retry-After` above 120 seconds
+stop retries. Retrying inference can duplicate a request the server already
+accepted. The SDK never restarts a partially read stream.
 
-Use the original workspace's credentials for later retrieval, including after
-switching workspaces. Historical signatures without recorded ownership may remain
-unavailable regardless of retries. Already retrieved signatures can still be
-verified locally with the corresponding bytes and attestation evidence.
+Hardware and Golden downloads have a separate 30-second budget including
+waits and reads. Intel requests for one quote share that budget. Each
+download allows two retries for transient network errors or HTTP 408,
+429 and 5xx. AMD KDS uses a 10-second fallback for 429 without a delay.
 
 ## Handle errors
 
-Use Go's `errors.As` and `errors.Is`; add `"errors"` to your imports:
+Use `errors.As` to read structured failures. A failed deployment check can
+include evidence that passed before the failure. Use this partial result for
+diagnostics only. The request remains blocked.
 
 ```go
-func inspectError(err error) {
-	var sdkError *nearai.Error
-	if errors.As(err, &sdkError) {
-		fmt.Println(sdkError.Code, sdkError.Retryable, sdkError.Details)
-	}
-	if errors.Is(err, context.Canceled) {
-		fmt.Println("request canceled")
-	}
+var sdkError *nearai.Error
+if errors.As(err, &sdkError) {
+    fmt.Println(sdkError.Code, sdkError.Details)
+    if partial := sdkError.PartialResult; partial != nil {
+        fmt.Println("Verified model reports", len(partial.Models))
+    }
 }
 ```
-
-If signature retrieval fails transiently, retry `VerifyResponse` for the existing completion.

@@ -1,0 +1,272 @@
+import vectors from '../../test-fixtures/response-signatures.json';
+import {
+  ApiError,
+  createChatCompletion,
+  InferenceClient,
+  type CompletionSignature,
+  verifyResponse,
+} from '../src/browser';
+import * as node from '../src/node';
+import { captureCompletion } from '../src/receipts/capture';
+import {
+  type ResponseRecord,
+  retainResponse,
+  verifyRecord,
+} from '../src/receipts/records';
+import { createDeferred, createModelAttestation } from './fixtures';
+import {
+  baseUrl,
+  chatRequest,
+  createSignatureFetch,
+  createTestGateway,
+  inferenceClientOptions,
+  model,
+} from './inference-client-fixtures';
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+async function captureChat(contentType: string, chunks: Iterable<Uint8Array>) {
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(chunk);
+      controller.close();
+    },
+  });
+  const register = jest.fn<void, [string, Promise<Uint8Array>]>();
+  const response = await captureCompletion('chat', {
+    response: new Response(body, { headers: { 'content-type': contentType } }),
+    signal: new AbortController().signal,
+    register,
+  });
+  return { response, register };
+}
+
+test.each([
+  ['application/json', 'Buffer'],
+  ['application/json', 'Uint8Array'],
+  ['text/event-stream', 'Buffer'],
+  ['text/event-stream', 'Uint8Array'],
+])(
+  'retains original %s bytes when the reader edits a %s chunk',
+  async (contentType, kind) => {
+    const stream = contentType === 'text/event-stream';
+    const json = '{"id":"chat-1","text":"hello"}';
+    const first = stream ? `data: ${json}\n\n` : json;
+    const last = stream ? 'data: [DONE]\n\n' : '\n';
+    const { response, register } = await captureChat(contentType, [
+      kind === 'Buffer' ? Buffer.from(first) : new TextEncoder().encode(first),
+      new TextEncoder().encode(last),
+    ]);
+    if (!response.body) throw new Error('Expected a response body');
+    const reader = response.body.getReader();
+    const chunk = await reader.read();
+    if (chunk.done) throw new Error('Expected a response chunk');
+    chunk.value[first.indexOf('hello')] = 'H'.charCodeAt(0);
+    await reader.read();
+    expect((await reader.read()).done).toBe(true);
+    expect(register).toHaveBeenCalledTimes(1);
+    const [id, signed] = register.mock.calls[0];
+    expect(id).toBe('chat-1');
+    expect(Buffer.from(await signed)).toEqual(Buffer.from(first + last));
+  },
+);
+
+test.each(['data: [DONE]\r\n\r\n', 'data: [DONE]'])(
+  'keeps exact signed bytes across split UTF-8 and CRLF with terminal %j',
+  async (terminal) => {
+    const visible = `data: {"id":"chat-1","text":"🌍"}\r\n\r\n${terminal}`;
+    const wire = Buffer.from(visible + (terminal.endsWith('\n') ? 'tail' : ''));
+    const { response, register } = await captureChat(
+      'text/event-stream',
+      Array.from(wire, (byte) => Uint8Array.of(byte)),
+    );
+    await expect(response.text()).resolves.toBe(visible);
+    expect(register).toHaveBeenCalledTimes(1);
+    const [id, signed] = register.mock.calls[0];
+    expect(id).toBe('chat-1');
+    expect(Buffer.from(await signed)).toEqual(wire);
+  },
+);
+
+test('shares a transient signature failure and retries only the lookup on demand', async () => {
+  const gateway = createTestGateway();
+  const fetch = createSignatureFetch(gateway);
+  let lookups = 0;
+  jest.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+    const request = new Request(input, init);
+    if (new URL(request.url).pathname.startsWith('/v1/signature/')) {
+      lookups++;
+      if (lookups === 1)
+        return Promise.resolve(new Response(null, { status: 503 }));
+    }
+    return fetch(request);
+  });
+  const receipt = node.createResponseReceipt();
+  await expect(verifyResponse(receipt)).rejects.toMatchObject({
+    failure: { code: 'api.completion_not_found' },
+  });
+  const completion = await createChatCompletion(
+    { model, messages: [{ role: 'user', content: 'hello' }] },
+    { ...inferenceClientOptions(gateway), receipt },
+  );
+  expect(JSON.stringify(receipt)).toBe('{}');
+  expect(lookups).toBe(0);
+
+  for (const pending of [
+    verifyResponse(receipt),
+    node.verifyResponse(receipt),
+  ]) {
+    await expect(pending).rejects.toMatchObject({
+      failure: { code: 'api.http_status' },
+      retryable: true,
+    });
+  }
+  expect(lookups).toBe(1);
+
+  for (const verify of [verifyResponse, node.verifyResponse]) {
+    await expect(verify(receipt)).resolves.toMatchObject({ id: completion.id });
+  }
+  expect(lookups).toBe(2);
+  expect(gateway.state.completionRequests).toBe(1);
+});
+
+function captureRecord() {
+  const signature = (vectors.signatures as CompletionSignature[]).find(
+    (s) => s.kind === 'gateway' && s.signer.signingAlgo === 'ed25519',
+  );
+  if (!signature) throw new Error('Missing Gateway signature fixture');
+  const { signer } = signature;
+  const response = createDeferred<Uint8Array>();
+  const fetchSignature = jest.fn(async () => signature);
+  const record: ResponseRecord = {};
+  retainResponse(record, {
+    id: 'chat-1',
+    requestBody: Buffer.from(vectors.request),
+    responseBody: response.promise,
+    binding: {
+      gateway: {
+        signer,
+        tcbStatus: 'UpToDate',
+        advisoryIds: [],
+        report: {
+          ...createModelAttestation({ signer }),
+          reportedQuoteData: '00'.repeat(64),
+        },
+        deployment: { appCompose: '{}', runtimeMeasurements: {} },
+        tlsBinding: { kind: 'none' },
+      },
+      signingAlgo: signer.signingAlgo,
+      fetchSignature,
+    },
+  });
+  return { record, response, fetchSignature };
+}
+
+test.each(['response', 'mismatch'])(
+  'retains bytes for a signature retry and releases them on the final result (%s)',
+  async (body) => {
+    const { record, response, fetchSignature } = captureRecord();
+    const unavailable = new ApiError({
+      code: 'api.completion_signature_unavailable',
+      details: { providerErrorCode: 'pending', providerMessage: 'try again' },
+    });
+    fetchSignature.mockRejectedValueOnce(unavailable);
+    const pending = verifyRecord(record);
+    response.resolve(
+      Buffer.from(body === 'response' ? vectors.response : body),
+    );
+    await expect(pending).rejects.toMatchObject({
+      failure: unavailable.failure,
+    });
+    expect(record.captured).toBeDefined();
+    for (let i = 0; i < 2; i++) {
+      const result = verifyRecord(record);
+      if (body === 'response') {
+        await expect(result).resolves.toMatchObject({ id: 'chat-1' });
+      } else {
+        await expect(result).rejects.toMatchObject({
+          failure: { code: 'signature.payload_mismatch' },
+        });
+      }
+    }
+    expect(record.captured).toBeUndefined();
+    expect(fetchSignature).toHaveBeenCalledTimes(2);
+  },
+);
+
+test.each([false, true])(
+  'immediately releases failed response bytes (early verification %s)',
+  async (early) => {
+    const { record, response, fetchSignature } = captureRecord();
+    const pending = early ? verifyRecord(record) : undefined;
+    const failure = new ApiError({
+      code: 'api.transport_failed',
+      details: { resource: 'completion', reason: 'response_body' },
+      retryable: true,
+    });
+    const error = { failure: failure.failure };
+    response.reject(failure);
+    await expect(response.promise).rejects.toMatchObject(error);
+    expect(record.captured).toBeUndefined();
+    if (pending) await expect(pending).rejects.toMatchObject(error);
+    await expect(verifyRecord(record)).rejects.toMatchObject(error);
+    expect(fetchSignature).not.toHaveBeenCalled();
+  },
+);
+
+test.each([false, true])(
+  'preserves the original stream error (early verification %s)',
+  async (early) => {
+    const gateway = createTestGateway();
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        source = controller;
+        source.enqueue(Buffer.from('data: {"id":"chat-1","choices":[]}\n\n'));
+      },
+    });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).pathname === '/v1/chat/completions') {
+        return new Response(body, {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      return gateway.fetch(request);
+    });
+    const client = new InferenceClient({
+      ...inferenceClientOptions(gateway),
+      e2ee: false,
+    });
+    const response = await client.fetch(
+      `${baseUrl}chat/completions`,
+      chatRequest({ messages: [], stream: true }),
+    );
+    if (!response.body) throw new Error('Expected a Chat stream');
+    const reader = response.body.getReader();
+    await reader.read();
+    const pending = early ? client.verifyResponse('chat-1') : undefined;
+    if (early) {
+      source.error(
+        new ApiError({
+          code: 'api.transport_failed',
+          details: { resource: 'completion', reason: 'response_body' },
+          retryable: true,
+        }),
+      );
+    } else {
+      source.enqueue(Buffer.from('data: not-json\n\n'));
+    }
+    const error = {
+      failure: {
+        code: early ? 'api.transport_failed' : 'api.invalid_response',
+      },
+    };
+    await expect(reader.read()).rejects.toMatchObject(error);
+    if (pending) await expect(pending).rejects.toMatchObject(error);
+    await expect(client.verifyResponse('chat-1')).rejects.toMatchObject(error);
+    client.clearResponseCache();
+  },
+);

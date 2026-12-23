@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { InferenceClient } from '../dist/node.js';
+import { InferenceClient } from '@nearai/inference-sdk';
 import { cases, requiredEnv, retryReceipt, selectedModels } from './helpers.ts';
 
 const models = selectedModels('responses');

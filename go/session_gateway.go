@@ -1,0 +1,78 @@
+package nearai
+
+import (
+	"context"
+	"math/rand/v2"
+	"net/http"
+	"time"
+)
+
+func (c *inference) createSession(ctx context.Context, model string) (*session, error) {
+	s, err := c.authenticateGateway(ctx)
+	if err != nil {
+		return nil, err
+	}
+	err = c.collectModels(ctx, model, s)
+	s.result.VerifiedAt = time.Now()
+	if err != nil {
+		return nil, withEvidence(err, s.result)
+	}
+	s.selected = selectModelAttestation(s, c.options, rand.IntN)
+	if len(s.result.Models) > 0 && s.selected == nil {
+		return nil, withEvidence(failure("e2ee.model_public_key_required", nil), s.result)
+	}
+	return s, nil
+}
+
+func (c *inference) authenticateGateway(ctx context.Context) (*session, error) {
+	o := c.options
+	fetched, err := c.api.fetchGatewayAttestation(ctx, FetchOptions{SigningAlgo: o.SigningAlgo, DisableTLSBinding: o.DisableTLSBinding})
+	if err != nil {
+		return nil, err
+	}
+	checks := o.GatewayVerification
+	checks.Policy.Deployment = nil
+	verified, err := VerifyGatewayAttestation(ctx, fetched.Attestation, fetched.ClientBinding, checks)
+	if err != nil {
+		return nil, err
+	}
+	if verified.Signer.SigningAlgo != o.SigningAlgo {
+		return nil, failure("signature.signer_mismatch", nil)
+	}
+	if err := checkDeployment(ctx, o.GatewayVerification.Policy.Deployment, "", verified.Deployment); err != nil {
+		return nil, err
+	}
+	api := c.api
+	if !o.DisableTLSBinding {
+		api, err = c.pinnedAPI(verified.SPKIFingerprint)
+		if err != nil {
+			return nil, err
+		}
+	}
+	s := &session{api: api, transport: api.http.Transport}
+	s.result.Gateway = &verified
+	if s.transport == nil {
+		s.transport = http.DefaultTransport
+	}
+	if !o.OHTTP {
+		return s, nil
+	}
+	if fetched.OHTTPAttestation == nil {
+		return nil, failure("ohttp.attestation_required", nil)
+	}
+	config, err := VerifyOHTTPKeyConfig(*fetched.OHTTPAttestation, verified.Signer)
+	if err != nil {
+		return nil, err
+	}
+	s.transport, err = NewOHTTPTransport(config, c.BaseURL(), s.transport, headerNames(api.headers))
+	return s, err
+}
+
+type session struct {
+	retiredKeys []string
+	result      AttestationVerificationResult
+	selected    *VerifiedAttestation
+	api         *cloudAPI
+	transport   http.RoundTripper
+	expires     time.Time
+}

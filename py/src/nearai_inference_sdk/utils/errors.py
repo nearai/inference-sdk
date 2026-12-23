@@ -7,6 +7,10 @@ short and are only intended for people reading logs.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ..types.inference_client import DeploymentEvidence
 
 ErrorDetails = dict[str, object]
 
@@ -33,6 +37,7 @@ class ApiError(Exception):
     """A machine-readable retrieval or evidence-selection failure."""
 
     def __init__(self, failure: ApiFailure, *, cause: BaseException | None = None):
+        self.partial_result: DeploymentEvidence | None = None
         self.failure = failure
         self.cause = cause
         super().__init__(_format_failure(failure))
@@ -62,6 +67,7 @@ class VerificationError(Exception):
         *,
         cause: BaseException | None = None,
     ):
+        self.partial_result: DeploymentEvidence | None = None
         self.failure = failure
         self.cause = cause
         super().__init__(_format_failure(failure))
@@ -80,6 +86,15 @@ class VerificationError(Exception):
             'failure': failure,
             'retryable': self.retryable,
         }
+
+
+def error_from_failure(
+    failure: ApiFailure | VerificationFailure, *, cause: BaseException | None = None
+) -> ApiError | VerificationError:
+    """Make a fresh exception without copying traceback frames or partial evidence."""
+    if isinstance(failure, ApiFailure):
+        return ApiError(failure, cause=cause)
+    return VerificationError(failure, cause=cause)
 
 
 def get_sdk_error(error: BaseException) -> ApiError | VerificationError | None:
@@ -126,7 +141,7 @@ def verification_failure(
 def _format_failure(failure: ApiFailure | VerificationFailure) -> str:
     details = failure.details or {}
     code = failure.code
-    service = 'GitHub' if details.get('resource') == 'image_provenance' else 'Cloud API'
+    service = 'Cloud API'
 
     match code:
         case 'ohttp.attestation_required':
@@ -271,7 +286,7 @@ def _format_failure(failure: ApiFailure | VerificationFailure) -> str:
         case 'measurement.mrconfigid_invalid':
             return f'[{code}] Quote MRCONFIGID is invalid: {_detail(details, "reason")}'
         case 'measurement.app_compose_mrconfigid_mismatch':
-            return f'[{code}] App compose does not match quote MRCONFIGID'
+            return f'[{code}] App compose does not match the verified measurements'
         case 'gpu.payload_invalid':
             return f'[{code}] GPU evidence payload is invalid: {_detail(details, "reason")}'
         case 'gpu.nras_request_failed':
@@ -286,28 +301,12 @@ def _format_failure(failure: ApiFailure | VerificationFailure) -> str:
             )
         case 'gpu.attestation_rejected':
             return f'[{code}] GPU evidence was rejected by {_detail(details, "source")}'
-        case 'provenance.verification_failed':
-            return f'[{code}] Deployment provenance verification failed'
-        case 'provenance.deployment_images_invalid':
-            return f'[{code}] Deployment image selection failed: {_detail(details, "reason")}'
+        case 'policy.deployment_rejected':
+            return f'[{code}] Deployment rejected by the configured policy'
         case 'binding.compose_manager_actions_mismatch':
             return f'[{code}] Compose Manager actions do not match the quote-authenticated hash'
-        case 'provenance.compose_manager_deployment_invalid':
-            return f'[{code}] Compose Manager deployment cannot be verified: {_detail(details, "reason")}'
-        case 'provenance.compose_file_request_failed':
-            return f'[{code}] Recorded compose file could not be retrieved'
-        case 'provenance.compose_file_hash_mismatch':
-            return f'[{code}] Compose file does not match its recorded hash'
-        case 'provenance.image_request_failed':
-            return (
-                f'[{code}] Image provenance request failed for '
-                f'{_detail(details, "imageRepository")}@{_detail(details, "digest")}'
-            )
-        case 'provenance.image_verification_failed':
-            return (
-                f'[{code}] Image provenance verification failed for '
-                f'{_detail(details, "digest")}: {_detail(details, "reasons")}'
-            )
+        case 'binding.compose_manager_boot_mismatch':
+            return f'[{code}] Compose Manager and model boot measurements differ'
         case 'signature.kind_mismatch':
             return (
                 f'[{code}] Expected a {_detail(details, "expected")} signature, '
@@ -349,8 +348,6 @@ def _api_resource(details: ErrorDetails) -> str:
             return 'Gateway attestation'
         case 'completion_signature':
             return 'completion signature'
-        case 'image_provenance':
-            return 'image provenance'
         case 'ohttp':
             return 'OHTTP'
         case _:
@@ -396,6 +393,8 @@ def _format_input_failure(details: ErrorDetails) -> str:
                 if expected is not None
                 else f'{field} is not a valid HTTP header'
             )
+        case 'unsupported_policy':
+            return f'Use {field} with verify_deployment or inference'
         case 'unsupported_value':
             expected = details.get('expected')
             actual = details.get('actual')

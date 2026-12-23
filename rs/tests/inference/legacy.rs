@@ -182,3 +182,51 @@ async fn legacy_client_verifiers_still_apply_to_gateway_and_model_reports() {
         nearai_inference_sdk::GpuEvidenceStatus::Verified
     );
 }
+
+#[tokio::test]
+#[allow(deprecated)]
+async fn nested_policies_keep_the_legacy_model_check_in_order() {
+    use async_trait::async_trait;
+    use nearai_inference_sdk::{
+        DeploymentPolicy, GatewayDeploymentPolicy, GatewayVerificationPolicy, MeasuredDeployment,
+        ModelVerificationPolicy, VerificationError,
+    };
+    use std::sync::{Arc, Mutex};
+    #[derive(Default)]
+    struct Checks(Mutex<Vec<&'static str>>);
+    #[async_trait]
+    impl GatewayDeploymentPolicy for Checks {
+        async fn verify(&self, _: &MeasuredDeployment) -> Result<(), VerificationError> {
+            self.0.lock().unwrap().push("gateway");
+            Ok(())
+        }
+    }
+    struct ModelCheck(&'static str, Arc<Checks>);
+    #[async_trait]
+    impl DeploymentPolicy for ModelCheck {
+        async fn verify(
+            &self,
+            model: &str,
+            _: &MeasuredDeployment,
+        ) -> Result<(), VerificationError> {
+            assert_eq!(model, "vendor/model");
+            self.1 .0.lock().unwrap().push(self.0);
+            Ok(())
+        }
+    }
+    let (_server, _, mut options) = setup(Fixture::default()).await;
+    let calls = Arc::new(Checks::default());
+    options.gateway_verification.policy = Some(GatewayVerificationPolicy {
+        deployment: Some(calls.clone()),
+        ..Default::default()
+    });
+    options.deployment_policy = Some(Arc::new(ModelCheck("legacy", calls.clone())));
+    options.model_verification.policy = Some(ModelVerificationPolicy {
+        deployment: Some(Arc::new(ModelCheck("model", calls.clone()))),
+        ..Default::default()
+    });
+    let client = InferenceClient::with_options(options).unwrap();
+    client.verify_deployment("vendor/model").await.unwrap();
+    client.verify("vendor/model").await.unwrap();
+    assert_eq!(*calls.0.lock().unwrap(), ["gateway", "legacy", "model"]);
+}

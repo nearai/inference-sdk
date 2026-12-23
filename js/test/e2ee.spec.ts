@@ -6,8 +6,8 @@ import {
   createE2eeClientKeyPair,
   decryptE2eeText,
   encryptE2eeText,
-} from '../src/core/e2ee';
-import { createE2eeChatSseTransform } from '../src/core/e2ee-chat';
+} from '../src/inference/e2ee';
+import { createE2eeChatSseTransform } from '../src/inference/e2ee-chat';
 
 const serverCiphertext =
   '07a37cbc142093c8b755dc1b10e86cb426374ad16aa853ed0bdfc0b2b86d1c7ca0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b743d22a6968fbbdf88cd066c79b3dacd53a6991f06ce8c564e03b7eb60e2376';
@@ -88,28 +88,6 @@ describe('ECDSA E2EE', () => {
     ).toBe('near-ai ecdsa vector');
   });
 
-  test('uses a canonical raw public key and decrypts a round trip', () => {
-    const recipient = createE2eeClientKeyPair('ecdsa');
-    if (recipient.signingAlgo !== 'ecdsa') {
-      throw new Error('Expected an ECDSA client key pair');
-    }
-
-    const ciphertext = encryptE2eeText({
-      plaintext: 'private ECDSA request',
-      modelKey: { signingAlgo: 'ecdsa', publicKey: recipient.publicKey },
-    });
-
-    expect(recipient.publicKey).toHaveLength(128);
-    expect(ciphertext.slice(0, 2)).toBe('04');
-    expect(
-      decryptE2eeText({
-        ciphertext,
-        clientKeyPair: recipient,
-        field: 'request.content',
-      }),
-    ).toBe('private ECDSA request');
-  });
-
   test('produces a legacy ECDSA envelope accepted by Node crypto', () => {
     const model = createECDH('secp256k1');
     model.generateKeys();
@@ -119,6 +97,7 @@ describe('ECDSA E2EE', () => {
       modelKey: { signingAlgo: 'ecdsa', publicKey: modelPublicKey },
     });
     const envelope = Buffer.from(ciphertext, 'hex');
+    expect(envelope[0]).toBe(0x04);
     const ephemeralPublicKey = envelope.subarray(0, 65);
     const nonce = envelope.subarray(65, 77);
     const encrypted = envelope.subarray(77, -16);

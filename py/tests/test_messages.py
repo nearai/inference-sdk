@@ -12,7 +12,6 @@ from eth_account.messages import encode_defunct
 
 from nearai_inference_sdk import (
     ApiError,
-    DirectInferenceClient,
     InferenceClient,
     VerificationError,
 )
@@ -234,11 +233,9 @@ async def test_messages_reject_unsupported_paths_and_e2ee_before_io(monkeypatch)
     async with (
         gateway.client(e2ee=True) as encrypted,
         gateway.client(e2ee=False) as plain,
-        DirectInferenceClient(base_url=BASE_URL, e2ee=False) as direct,
     ):
         for client, url in [
             (encrypted, BASE_URL + 'messages'),
-            (direct, BASE_URL + 'messages'),
             (plain, BASE_URL + 'messages/msg_fixture'),
             (plain, 'https://other.test/v1/messages'),
         ]:
@@ -305,7 +302,8 @@ async def test_messages_custom_prefix_and_protocol_headers(monkeypatch):
             json={'id': 'msg_custom', 'type': 'message', 'content': []},
         )
 
-    monkeypatch.setattr(InferenceClient, 'send', send)
+    monkeypatch.setenv('ANTHROPIC_CUSTOM_HEADERS', 'X-Provider-Only: ambient')
+    monkeypatch.setattr('nearai_inference_sdk.inference.execute.Inference.send', send)
     async with InferenceClient(
         'test',
         base_url='https://gateway.test/custom/api/',
@@ -323,7 +321,8 @@ async def test_messages_custom_prefix_and_protocol_headers(monkeypatch):
                 'anthropic-beta': 'test-beta',
             },
         )
-        await client.messages.create(**args)
+        await client.with_options(max_retries=1).messages.create(**args)
+    assert all('x-provider-only' not in request.headers for request in requests)
     assert str(requests[0].url) == 'https://gateway.test/custom/api/messages'
     assert requests[0].headers['anthropic-beta'] == 'test-beta'
     assert requests[0].headers['anthropic-version'] == '2023-06-01'
@@ -391,9 +390,50 @@ async def test_duplicate_id_preserves_original_receipt(monkeypatch, streaming):
         with pytest.raises(ApiError) as caught:
             await consume()
         assert caught.value.failure.code == 'api.duplicate_completion_id'
-        assert await client.verify_response('msg_fixture') is verified
+        assert await client.verify_response('msg_fixture') == verified
         assert gateway.signature_requests == 1
         assert len(gateway.completion_requests) == 2
+
+
+@pytest.mark.parametrize('scenario', ['duplicate', 'cleared', 'unknown', 'disabled'])
+async def test_malformed_message_stream_respects_receipt_cache(monkeypatch, scenario):
+    gateway = MessagesGateway(streaming=True)
+    gateway.install(monkeypatch)
+    options = {'response_cache_time_to_live_ms': 0} if scenario == 'disabled' else {}
+    async with gateway.client(e2ee=False, **options) as client:
+
+        def send():
+            return client.send(
+                httpx.Request(
+                    'POST', BASE_URL + 'messages', json={'model': MODEL, 'stream': True}
+                )
+            )
+
+        if scenario == 'duplicate':
+            first = await send()
+            await first.aread()
+            await client.verify_response('msg_fixture')
+        gateway.raw = (
+            b'data: invalid\n\n'
+            if scenario == 'unknown'
+            else b'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_fixture"}}\n\n'
+        )
+        response = await send()
+        if scenario == 'cleared':
+            client.clear_response_cache()
+        with pytest.raises(ApiError) as caught:
+            await response.aread()
+        if scenario == 'duplicate':
+            assert caught.value.failure.code == 'api.duplicate_completion_id'
+            assert (await client.verify_response('msg_fixture')).id == 'msg_fixture'
+            assert gateway.signature_requests == 1
+            assert len(gateway.completion_requests) == 2
+        else:
+            assert caught.value.failure.code == 'api.invalid_response'
+            with pytest.raises(ApiError, match='api.completion_not_found'):
+                await client.verify_response('msg_fixture')
+            assert gateway.signature_requests == 0
+            assert len(gateway.completion_requests) == 1
 
 
 @pytest.mark.parametrize('streaming', [False, True])
@@ -425,12 +465,12 @@ def test_invalid_ttl_is_rejected(field):
 
 @pytest.mark.parametrize('streaming', [False, True])
 async def test_expired_id_can_be_reused_before_cleanup(monkeypatch, streaming):
-    from nearai_inference_sdk.core import inference_client
+    from nearai_inference_sdk.receipts import records as receipts
 
     gateway = MessagesGateway(streaming=streaming)
     gateway.install(monkeypatch)
     now = 1.0
-    monkeypatch.setattr(inference_client, 'monotonic', lambda: now)
+    monkeypatch.setattr(receipts, 'monotonic', lambda: now)
     async with gateway.client(e2ee=False, response_cache_time_to_live_ms=100) as client:
 
         async def consume():

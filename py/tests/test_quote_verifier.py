@@ -3,19 +3,26 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from nearai_inference_sdk import VerificationError, create_default_intel_cpu_verifier
-from nearai_inference_sdk.core.dstack_attestation import verify_tdx_quote
+from nearai_inference_sdk import (
+    GatewayVerificationOptions,
+    ModelVerificationOptions,
+    VerificationError,
+    create_default_intel_cpu_verifier,
+)
+from nearai_inference_sdk.attestation.dstack import verify_tdx_quote
+from nearai_inference_sdk.hardware import intel
 from nearai_inference_sdk.types.attestation_common import TcbStatus
 from nearai_inference_sdk.types.verification import (
     AttestationPolicy,
     TdxQuoteVerificationResult,
 )
-from nearai_inference_sdk.utils import intel
 
 from .support.attestation import BOOT_MEASUREMENTS, create_model_quote
+from .support.gateway import MODEL, Gateway
 
 
 def _td10(quote: TdxQuoteVerificationResult) -> dict[str, str]:
@@ -31,6 +38,34 @@ def _td10(quote: TdxQuoteVerificationResult) -> dict[str, str]:
     }
 
 
+async def test_client_shares_intel_collateral_only_across_its_own_roles(monkeypatch):
+    gateway = Gateway()
+    gateway.install(monkeypatch)
+    parsed = SimpleNamespace(
+        cert_chain_pem_bytes=lambda: b'common PCK chain',
+        header=SimpleNamespace(tee_type=129),
+    )
+    download = AsyncMock(return_value=(None, object()))
+    verify = Mock(side_effect=lambda raw, _: gateway.quotes[raw.hex()])
+    monkeypatch.setattr(intel, 'Quote', SimpleNamespace(parse=lambda _: parsed))
+    monkeypatch.setattr(intel, 'download_intel_collateral', download)
+    monkeypatch.setattr(intel, '_verify_with_collateral', verify)
+    options = {
+        'gateway_verification': GatewayVerificationOptions(
+            include_spki_fingerprint=False
+        ),
+        'model_verification': ModelVerificationOptions(),
+        'attestation_cache_time_to_live_ms': 0,
+    }
+    async with gateway.client(**options) as first, gateway.client(**options) as second:
+        await first.verify_deployment(MODEL)
+        await first.verify_deployment(MODEL)
+        assert download.await_count == 1
+        await second.verify_deployment(MODEL)
+        assert download.await_count == 2
+        assert verify.call_count == len(gateway.quotes) == 6
+
+
 async def test_quote_factories_route_collateral_and_keep_configuration_isolated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -41,9 +76,9 @@ async def test_quote_factories_route_collateral_and_keep_configuration_isolated(
     parsed_quotes: list[bytes] = []
     report = {'report': {'TD10': _td10(quote)}}
 
-    async def get_collateral(url: str, raw: bytes) -> object:
+    async def get_collateral(url: str, raw: bytes, parsed) -> object:
         requests.append((url, raw))
-        return collateral
+        return None, collateral
 
     def verify(raw: bytes, supplied_collateral: object, now: int) -> object:
         verified_quotes.append((raw, supplied_collateral, now))
@@ -60,7 +95,7 @@ async def test_quote_factories_route_collateral_and_keep_configuration_isolated(
         )
 
     monkeypatch.setattr(intel, 'Quote', SimpleNamespace(parse=parse))
-    monkeypatch.setattr(intel, 'get_collateral', get_collateral)
+    monkeypatch.setattr(intel, 'download_intel_collateral', get_collateral)
     monkeypatch.setattr(intel, 'verify', verify)
     monkeypatch.setattr(intel, '_unix_time', lambda: 1800000000)
     first = create_default_intel_cpu_verifier(pccs_url='https://first.example/pccs')
@@ -68,7 +103,7 @@ async def test_quote_factories_route_collateral_and_keep_configuration_isolated(
     default = create_default_intel_cpu_verifier()
     now = 0
     monkeypatch.setattr(
-        'nearai_inference_sdk.utils.verified_cache.monotonic', lambda: now
+        'nearai_inference_sdk.hardware.verified_cache.monotonic', lambda: now
     )
     verifiers = (first, second, first, default, None, first)
     inputs = ['aabb', 'aabb', 'aa01', 'aabb', 'aabb', 'bb01']
@@ -79,16 +114,17 @@ async def test_quote_factories_route_collateral_and_keep_configuration_isolated(
         ('https://first.example/pccs', bytes.fromhex('aabb')),
         ('https://second.example/pccs', bytes.fromhex('aabb')),
         ('https://api.trustedservices.intel.com', bytes.fromhex('aabb')),
+        ('https://api.trustedservices.intel.com', bytes.fromhex('aabb')),
         ('https://first.example/pccs', bytes.fromhex('bb01')),
     ]
     assert parsed_quotes == [bytes.fromhex(raw) for raw in inputs]
     assert verified_quotes == [(raw, collateral, 1800000000) for raw in parsed_quotes]
     now = 29.99
     assert await first('aa02') == quote
-    assert len(requests) == 4
+    assert len(requests) == 5
     now = 30
     assert await first('aa03') == quote
-    assert len(requests) == 5
+    assert len(requests) == 6
 
 
 @pytest.mark.parametrize(
@@ -114,8 +150,8 @@ async def test_dcap_td15_reports_and_tcb_policy(
         to_json=lambda: json.dumps({'report': {report_type: report_body}}),
     )
 
-    async def get_collateral(_: str, __: bytes) -> object:
-        return object()
+    async def get_collateral(_: str, __: bytes, parsed) -> object:
+        return None, object()
 
     monkeypatch.setattr(
         intel,
@@ -126,9 +162,9 @@ async def test_dcap_td15_reports_and_tcb_policy(
             )
         ),
     )
-    monkeypatch.setattr(intel, 'get_collateral', get_collateral)
+    monkeypatch.setattr(intel, 'download_intel_collateral', get_collateral)
     monkeypatch.setattr(intel, 'verify', lambda *_: verified)
-    result = await intel.verify_dcap_quote('aabb')
+    result = await create_default_intel_cpu_verifier()('aabb')
     assert result.report_data == quote.report_data
     assert result.mr_config_id == quote.mr_config_id
     assert result.rt_mr3 == quote.rt_mr3
@@ -151,11 +187,11 @@ async def test_quote_factory_propagates_collateral_and_verification_failures(
     requests: list[str] = []
     verification_calls: list[bytes] = []
 
-    async def get_collateral(url: str, _: bytes) -> object:
+    async def get_collateral(url: str, _: bytes, parsed) -> object:
         requests.append(url)
         if stage == 'collateral':
             raise OSError('unavailable')
-        return object()
+        return None, object()
 
     def verify(raw: bytes, _: object, __: int) -> None:
         verification_calls.append(raw)
@@ -170,7 +206,7 @@ async def test_quote_factory_propagates_collateral_and_verification_failures(
             )
         ),
     )
-    monkeypatch.setattr(intel, 'get_collateral', get_collateral)
+    monkeypatch.setattr(intel, 'download_intel_collateral', get_collateral)
     monkeypatch.setattr(intel, 'verify', verify)
     verifier = create_default_intel_cpu_verifier(pccs_url='https://proxy.example/pccs')
     with pytest.raises(VerificationError) as raised:
@@ -191,7 +227,7 @@ async def test_quote_factory_propagates_collateral_and_verification_failures(
 
 
 async def test_pck_crl_expiry_evicts_cached_collateral(monkeypatch):
-    fixtures = Path(__file__).resolve().parents[2] / 'go/internal/dcap/testdata'
+    fixtures = Path(__file__).resolve().parents[2] / 'test-fixtures/dcap'
     quote = (fixtures / 'tdx_quote').read_bytes().hex()
     collateral = intel.QuoteCollateralV3.from_json(
         (fixtures / 'tdx_quote_collateral.json').read_text()
@@ -201,12 +237,12 @@ async def test_pck_crl_expiry_evicts_cached_collateral(monkeypatch):
     async def load(*_):
         nonlocal calls
         calls += 1
-        return collateral
+        return None, collateral
 
     next_update = 1752919235
     now = next_update - 1
     monkeypatch.setattr(intel, '_unix_time', lambda: now)
-    monkeypatch.setattr(intel, 'get_collateral', load)
+    monkeypatch.setattr(intel, 'download_intel_collateral', load)
     verify = create_default_intel_cpu_verifier('https://expiry.example')
     await verify(quote)
     now = next_update + 1

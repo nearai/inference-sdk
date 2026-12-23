@@ -9,11 +9,27 @@ import re
 import secrets
 from collections.abc import Awaitable, Coroutine
 from typing import Any
+from urllib.parse import urlsplit
 
 from .errors import verification_failure
 
 
 def validate_verifier_url(url: str, field: str, *, allow_query: bool = False) -> None:
+    try:
+        parsed = urlsplit(url)
+        _ = parsed.port
+    except ValueError:
+        parsed = None
+    if (
+        parsed is None
+        or parsed.scheme not in ('http', 'https')
+        or not parsed.hostname
+        or parsed.username is not None
+        or re.search(r'[\s\\\x00-\x1f\x7f]', url)
+    ):
+        raise verification_failure(
+            'input.invalid', {'field': field, 'reason': 'invalid_url'}
+        )
     if '#' in url or (not allow_query and '?' in url):
         raise verification_failure(
             'input.invalid',

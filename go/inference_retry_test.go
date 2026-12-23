@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,11 +22,9 @@ import (
 )
 
 type inferenceRetryCases struct {
-	Routes []struct {
-		Endpoint string
-		Stream   bool
-	} `json:"routes"`
 	SendCounts []struct {
+		Endpoint        string
+		Stream          bool
 		Client, Request *int
 		Sends           int
 	} `json:"send_counts"`
@@ -48,81 +48,116 @@ func loadRetryCases(t *testing.T) inferenceRetryCases {
 	return cases
 }
 
-func TestSystemOneRejectsNegativeRetriesBeforePreflight(t *testing.T) {
+func TestEmptyResponseFailsWithoutReplay(t *testing.T) {
+	for _, endpoint := range []string{"chat/completions", "messages", "responses"} {
+		t.Run(endpoint, func(t *testing.T) {
+			f := newFakeCloud(t)
+			f.tee = true
+			var sent atomic.Int32
+			client, _ := fakeClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/"+endpoint {
+					f.ServeHTTP(w, r)
+					return
+				}
+				sent.Add(1)
+				w.WriteHeader(http.StatusNoContent)
+			}), func(o *InferenceOptions) { o.MaxRetries = 2 })
+			_, err := client.HTTPClient().Post(client.BaseURL()+endpoint, "application/json", strings.NewReader(`{"model":"canonical/model"}`))
+			requireCode(t, err, "api.invalid_response")
+			if sent.Load() != 1 || f.modelReports.Load() != 1 {
+				t.Fatal("empty response triggered replay")
+			}
+		})
+	}
+}
+
+func TestNegativeRetriesRejectedBeforePreflight(t *testing.T) {
 	client, _ := fakeClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("unexpected request to %s", r.URL.Path)
 		w.WriteHeader(http.StatusBadRequest)
 	}), nil)
 	ctx := WithMaxRetries(t.Context(), -1)
+	_, chat := client.Chat.Completions.New(ctx, typedChatRequest())
+	_, message := client.Messages.New(ctx, messageParams())
 	_, current := client.SystemOne(ctx, systemOneRequest())
-	_, legacy := client.CreateSystemOne(ctx, systemOneRequest())
+	requireCode(t, chat, "api.invalid_input")
+	requireCode(t, message, "api.invalid_input")
 	requireCode(t, current, "api.invalid_input")
-	requireCode(t, legacy, "api.invalid_input")
 }
 
 func TestInferenceRetrySendCount(t *testing.T) {
-	cases := loadRetryCases(t)
-	for _, route := range cases.Routes {
-		path := route.Endpoint
-		for _, tc := range cases.SendCounts {
-			t.Run(fmt.Sprintf("%s/stream=%t/%d_sends", path, route.Stream, tc.Sends), func(t *testing.T) {
-				f := newFakeCloud(t)
-				var calls atomic.Int32
-				h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.URL.Path == "/v1/"+path {
-						calls.Add(1)
-						w.Header().Set("Retry-After-Ms", "1")
-						w.WriteHeader(503)
-						return
+	for _, tc := range loadRetryCases(t).SendCounts {
+		path := tc.Endpoint
+		t.Run(fmt.Sprintf("%s/stream=%t/%d_sends", path, tc.Stream, tc.Sends), func(t *testing.T) {
+			f := newFakeCloud(t)
+			f.tee = true
+			var firstBody string
+			var calls atomic.Int32
+			h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/"+path {
+					body, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Error(err)
 					}
-					f.ServeHTTP(w, r)
-				})
-				client, _ := fakeClient(t, h, func(o *InferenceOptions) {
-					if tc.Client != nil {
-						o.MaxRetries = *tc.Client
+					if calls.Add(1) == 1 {
+						firstBody = string(body)
+					} else if string(body) != firstBody {
+						t.Error("request body changed on retry")
 					}
-				})
-				ctx := t.Context()
-				var opts []openaioption.RequestOption
-				var antOpts []antoption.RequestOption
-				if tc.Request != nil {
-					opts = append(opts, openaioption.WithMaxRetries(*tc.Request))
-					antOpts = append(antOpts, antoption.WithMaxRetries(*tc.Request))
+					w.Header().Set("Retry-After-Ms", "1")
+					w.WriteHeader(503)
+					return
 				}
-				var err error
-				switch path {
-				case "chat/completions":
-					if route.Stream {
-						err = streamStartError(t, client.Chat.Completions.NewStreaming(ctx, typedChatRequest(), opts...))
-					} else {
-						_, err = client.Chat.Completions.New(ctx, typedChatRequest(), opts...)
-					}
-				case "responses":
-					opts = append(opts, openaioption.WithRequestBody("application/json", fixtureJSON(t, responseInput(route.Stream))))
-					if route.Stream {
-						err = streamStartError(t, client.Responses.NewStreaming(ctx, ResponsesNewParams{}, opts...))
-					} else {
-						_, err = client.Responses.New(ctx, ResponsesNewParams{}, opts...)
-					}
-				case "messages":
-					antOpts = append(antOpts, antoption.WithRequestBody("application/json", fixtureJSON(t, messageInput(route.Stream))))
-					if route.Stream {
-						err = streamStartError(t, client.Messages.NewStreaming(ctx, MessagesNewParams{}, antOpts...))
-					} else {
-						_, err = client.Messages.New(ctx, MessagesNewParams{}, antOpts...)
-					}
-				case "systemone":
-					if tc.Request != nil {
-						ctx = WithMaxRetries(ctx, *tc.Request)
-					}
-					_, err = client.SystemOne(ctx, systemOneRequest())
-				}
-				requireInferenceHTTPStatus(t, err, 503)
-				if int(calls.Load()) != tc.Sends {
-					t.Fatalf("sent %d, want %d; error %v", calls.Load(), tc.Sends, err)
+				f.ServeHTTP(w, r)
+			})
+			client, _ := fakeClient(t, h, func(o *InferenceOptions) {
+				if tc.Client != nil {
+					o.MaxRetries = *tc.Client
 				}
 			})
-		}
+			ctx := t.Context()
+			var opts []openaioption.RequestOption
+			var antOpts []antoption.RequestOption
+			if tc.Request != nil {
+				opts = append(opts, openaioption.WithMaxRetries(*tc.Request))
+				antOpts = append(antOpts, antoption.WithMaxRetries(*tc.Request))
+			}
+			var err error
+			switch path {
+			case "chat/completions":
+				if tc.Stream {
+					err = streamStartError(t, client.Chat.Completions.NewStreaming(ctx, typedChatRequest(), opts...))
+				} else {
+					_, err = client.Chat.Completions.New(ctx, typedChatRequest(), opts...)
+				}
+			case "embeddings":
+				_, err = client.Embeddings.New(ctx, embeddingParams(), opts...)
+			case "responses":
+				if tc.Stream {
+					err = streamStartError(t, client.Responses.NewStreaming(ctx, responseParams(), opts...))
+				} else {
+					_, err = client.Responses.New(ctx, responseParams(), opts...)
+				}
+			case "messages":
+				if tc.Stream {
+					err = streamStartError(t, client.Messages.NewStreaming(ctx, messageParams(), antOpts...))
+				} else {
+					_, err = client.Messages.New(ctx, messageParams(), antOpts...)
+				}
+			case "systemone":
+				if tc.Request != nil {
+					ctx = WithMaxRetries(ctx, *tc.Request)
+				}
+				_, err = client.SystemOne(ctx, systemOneRequest())
+			}
+			requireInferenceHTTPStatus(t, err, 503)
+			if f.attestations.Load() != 2 || f.modelReports.Load() != 1 || f.metadata.Load() != 1 || f.signatureCalls.Load() != 0 {
+				t.Fatalf("reports=%d models=%d metadata=%d signatures=%d", f.attestations.Load(), f.modelReports.Load(), f.metadata.Load(), f.signatureCalls.Load())
+			}
+			if int(calls.Load()) != tc.Sends {
+				t.Fatalf("sent %d, want %d; error %v", calls.Load(), tc.Sends, err)
+			}
+		})
 	}
 }
 
@@ -141,11 +176,7 @@ func requireInferenceHTTPStatus(t *testing.T, err error, status int) {
 }
 
 // A rejected streaming request must fail before yielding an event.
-func streamStartError(t *testing.T, s interface {
-	Next() bool
-	Err() error
-	Close() error
-}) error {
+func streamStartError(t *testing.T, s providerStream) error {
 	t.Helper()
 	defer s.Close()
 	if s.Next() {
@@ -189,15 +220,23 @@ func TestInferenceRetryHTTPDecision(t *testing.T) {
 }
 
 func TestInferenceRetryTransportFailure(t *testing.T) {
-	for _, timeout := range []bool{false, true} {
-		t.Run(fmt.Sprintf("timeout=%t", timeout), func(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		timeout  bool
+		failures int32
+	}{
+		{"disconnect", false, 1},
+		{"timeout", true, 1},
+		{"timeout exhausted", true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			release := make(chan struct{})
 			defer close(release)
 			f := newFakeCloud(t)
 			var sends atomic.Int32
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/v1/chat/completions" && sends.Add(1) == 1 {
-					if timeout {
+				if r.URL.Path == "/v1/chat/completions" && sends.Add(1) <= tc.failures {
+					if tc.timeout {
 						<-release
 					} else {
 						conn, _, err := w.(http.Hijacker).Hijack()
@@ -218,14 +257,20 @@ func TestInferenceRetryTransportFailure(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			result, err := client.Chat.Completions.New(ctx, typedChatRequest())
+			if sends.Load() != 2 {
+				t.Fatalf("sent %d, want 2", sends.Load())
+			}
+			if tc.failures == 2 {
+				if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+					t.Fatalf("want transport timeout, got %v (context %v)", err, ctx.Err())
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
 			if _, err = client.VerifyResponse(t.Context(), result.ID); err != nil {
 				t.Fatal(err)
-			}
-			if sends.Load() != 2 {
-				t.Fatalf("sent %d, want 2", sends.Load())
 			}
 		})
 	}
@@ -233,7 +278,7 @@ func TestInferenceRetryTransportFailure(t *testing.T) {
 
 func TestInferenceRetryServerDelayAndExponentialBackoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		client := inferenceClient{ctx: t.Context(), options: InferenceOptions{MaxRetries: 3}}
+		client := inference{ctx: t.Context(), options: InferenceOptions{MaxRetries: 3}}
 		var times []time.Time
 		response, err := client.retryInference(t.Context(), func() (*http.Response, error) {
 			times = append(times, time.Now())
@@ -305,16 +350,34 @@ func TestInferenceRetryConcurrentLimits(t *testing.T) {
 }
 
 func TestInferenceRetryDecryptionFailureDoesNotReplay(t *testing.T) {
-	f := newFakeCloud(t)
-	f.tee, f.encrypt = true, true
-	f.streamBody = `{"id":"chat-1","choices":[{"message":{"content":"invalid"}}]}`
-	client, _ := fakeClient(t, f, func(o *InferenceOptions) { o.E2EE = true; o.MaxRetries = 2 })
-	_, err := client.Chat.Completions.New(t.Context(), typedChatRequest())
-	requireCode(t, err, "e2ee.decryption_failed")
-	_, err = client.VerifyResponse(t.Context(), "chat-1")
-	requireCode(t, err, "api.completion_not_found")
-	if f.chats.Load() != 1 {
-		t.Fatalf("sent %d, want 1", f.chats.Load())
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			f := newFakeCloud(t)
+			f.tee, f.encrypt, f.stream = true, true, stream
+			client, _ := fakeClient(t, f, func(o *InferenceOptions) { o.E2EE = true; o.MaxRetries = 2 })
+			receiptError := "api.completion_not_found"
+			if stream {
+				f.streamBody = "data: {\"id\":\"chat-1\",\"choices\":[]}\n\n" +
+					"data: {\"id\":\"chat-1\",\"choices\":[{\"delta\":{\"content\":\"invalid\"}}]}\n\n" +
+					"data: [DONE]\n\n"
+				events := client.Chat.Completions.NewStreaming(t.Context(), typedChatRequest())
+				defer events.Close()
+				if !events.Next() || events.Current().ID != "chat-1" || events.Next() {
+					t.Fatalf("expected a single valid event: %v", events.Err())
+				}
+				requireCode(t, events.Err(), "e2ee.decryption_failed")
+				receiptError = "e2ee.decryption_failed"
+			} else {
+				f.streamBody = `{"id":"chat-1","choices":[{"message":{"content":"invalid"}}]}`
+				_, err := client.Chat.Completions.New(t.Context(), typedChatRequest())
+				requireCode(t, err, "e2ee.decryption_failed")
+			}
+			_, err := client.VerifyResponse(t.Context(), "chat-1")
+			requireCode(t, err, receiptError)
+			if f.chats.Load() != 1 || f.signatureCalls.Load() != 0 {
+				t.Fatalf("sent %d, signatures %d", f.chats.Load(), f.signatureCalls.Load())
+			}
+		})
 	}
 }
 
@@ -381,5 +444,64 @@ func TestInferenceRetryGatewayEncryptedChat(t *testing.T) {
 	}
 	if len(keys) != 2 || keys[0] == "" || keys[1] == "" || keys[0] == keys[1] {
 		t.Fatal("expected two distinct encryption keys")
+	}
+}
+
+func TestInferenceRetryIndependentCloudRequests(t *testing.T) {
+	cloud := newFakeCloud(t)
+	cloud.tee = true
+	var gateway, metadata, model, signature atomic.Int32
+	client, _ := fakeClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var attempts *atomic.Int32
+		switch r.URL.EscapedPath() {
+		case "/v1/attestation/report":
+			attempts = &gateway
+			if r.URL.Query().Has("model") {
+				attempts = &model
+			}
+		case "/v1/model/canonical%2Fmodel":
+			attempts = &metadata
+		case "/v1/signature/chat-1":
+			attempts = &signature
+		}
+		if attempts != nil && attempts.Add(1) == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		cloud.ServeHTTP(w, r)
+	}), func(o *InferenceOptions) { o.MaxRetries = 1 })
+	// The provider override governs inference only. Each Cloud request keeps
+	// its own client budget, including the later signature lookup.
+	reply, err := client.Chat.Completions.New(t.Context(), typedChatRequest(), openaioption.WithMaxRetries(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = client.VerifyResponse(t.Context(), reply.ID); err != nil {
+		t.Fatal(err)
+	}
+	if gateway.Load() != 2 || metadata.Load() != 2 || model.Load() != 2 || signature.Load() != 2 || cloud.chats.Load() != 1 {
+		t.Fatalf("gateway=%d metadata=%d model=%d signature=%d inference=%d", gateway.Load(), metadata.Load(), model.Load(), signature.Load(), cloud.chats.Load())
+	}
+}
+
+func TestInferenceRetryDoesNotRestartExhaustedPreflight(t *testing.T) {
+	var attempts atomic.Int32
+	client, _ := fakeClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/attestation/report" || r.URL.Query().Has("model") {
+			t.Errorf("unexpected request to %s", r.URL.Path)
+		}
+		attempts.Add(1)
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}), func(o *InferenceOptions) { o.MaxRetries = 1 })
+	_, err := client.Chat.Completions.New(t.Context(), typedChatRequest(), openaioption.WithMaxRetries(2))
+	requireCode(t, err, "api.http_status")
+	var failure *Error
+	if !errors.As(err, &failure) || failure.Details["resource"] != "gateway_attestation" || failure.Details["status"] != 503 {
+		t.Fatalf("unexpected preflight error: %+v", failure)
+	}
+	if attempts.Load() != 2 {
+		t.Fatalf("sent %d preflight requests, want 2", attempts.Load())
 	}
 }

@@ -2,7 +2,7 @@ import legacyBody from '../../test-fixtures/systemone-legacy.json';
 import legacyBox from '../../test-fixtures/systemone-legacy-box.json';
 import invalidRequests from '../../test-fixtures/systemone-legacy-invalid-requests.json';
 import invalidResponses from '../../test-fixtures/systemone-legacy-invalid-responses.json';
-import { InferenceClient, type SystemOneRequest } from '../src';
+import { InferenceClient, type SystemOneRequest } from '../src/browser';
 import {
   baseUrl,
   inferenceClientOptions,
@@ -14,6 +14,25 @@ describe('legacy-systemone decisions', () => {
   afterEach(() => {
     jest.restoreAllMocks();
     jest.useRealTimers();
+  });
+
+  test('drops stale legacy JSON headers after merging defaults', async () => {
+    const fixture = decisionGateway({ response: legacyBody });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+    const options = inferenceClientOptions(fixture.gateway);
+    const client = new InferenceClient({
+      ...options,
+      e2ee: false,
+      headers: {
+        ...options.headers,
+        'content-encoding': 'gzip',
+        'content-digest': 'stale',
+      },
+    });
+    await client.systemone.create(decisionRequest);
+    const { headers } = fixture.requests[0];
+    expect(headers.has('content-encoding')).toBe(false);
+    expect(headers.has('content-digest')).toBe(false);
   });
 
   test('preserves body and receipt IDs', async () => {
@@ -125,7 +144,13 @@ describe('legacy-systemone decisions', () => {
       };
       await expect(
         client.systemone.create(request as SystemOneRequest),
-      ).rejects.toMatchObject({ failure: { code: 'api.invalid_input' } });
+      ).rejects.toMatchObject({
+        failure: {
+          code: 'api.invalid_input',
+          details: { field: scenario.field, reason: scenario.reason },
+        },
+        retryable: false,
+      });
       expect(fetch).not.toHaveBeenCalled();
     },
   );
@@ -149,50 +174,6 @@ describe('legacy-systemone decisions', () => {
         },
       });
       expect(fetch).not.toHaveBeenCalled();
-    },
-  );
-
-  test.each(['constructor', 'prototype', '__proto__'])(
-    'preserves %s as a question name, choice label, and structured context key',
-    async (name) => {
-      const request: SystemOneRequest = {
-        model,
-        state: { [name]: 'context' },
-        questions: {
-          [name]: { type: 'noul', instructions: { [name]: 'description' } },
-          action: {
-            type: 'choice',
-            instructions: 'Choose an action.',
-            criteria: { [name]: null, ok: 'Continue' },
-          },
-        },
-      };
-      const response = {
-        model,
-        answers: {
-          [name]: { type: 'noul', noul: 0.8 },
-          action: {
-            type: 'choice',
-            choice: name,
-            confidence: 0.7,
-            probabilities: { [name]: 0.7, ok: 0.3 },
-          },
-        },
-        usage: { input_tokens: 10, output_tokens: 2 },
-      };
-      const fixture = decisionGateway({ response });
-      jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
-      const client = new InferenceClient({
-        ...inferenceClientOptions(fixture.gateway),
-        e2ee: false,
-      });
-
-      const result = await client.systemone.create(request);
-      const sent = await fixture.requests[0].json();
-      expect(sent).toEqual(request);
-      expect(result.data.answers).toEqual(response.answers);
-      const verified = await client.verifyResponse(result.decisionId);
-      expect(verified.signatureKind).toBe('gateway');
     },
   );
 

@@ -1,17 +1,38 @@
-// Gateway and Direct receipts expose the verified ID.
 import type {
-  VerifiedDirectCompletionResult,
-  VerifiedGatewayCompletionResult,
-  VerifiedModelCompletionResult,
-  VerifiedModelAttestation,
-} from '../src';
+  GatewayAttestationVerifiers,
+  GatewayVerificationPolicy,
+  InferenceClientOptions,
+  MeasuredDeployment,
+  ModelAttestationVerifiers,
+  ModelVerificationPolicy,
+  PreflightOptions,
+  VerifyGatewayAttestationParams,
+  VerifyModelAttestationParams,
+} from '../src/browser';
 
-declare const gateway: VerifiedGatewayCompletionResult;
-declare const model: VerifiedModelCompletionResult;
-declare const direct: VerifiedDirectCompletionResult;
+declare const gatewayVerifiers: GatewayAttestationVerifiers;
+declare const modelVerifiers: ModelAttestationVerifiers;
+const gatewayPolicy: GatewayVerificationPolicy = {
+  deployment(value) {
+    value satisfies MeasuredDeployment;
+  },
+};
+const modelPolicy: ModelVerificationPolicy = {
+  deployment({ model, deployment }) {
+    model satisfies string;
+    deployment satisfies MeasuredDeployment;
+  },
+};
+const options = {
+  gatewayVerification: { policy: gatewayPolicy, verifiers: gatewayVerifiers },
+  modelVerification: { policy: modelPolicy, verifiers: modelVerifiers },
+};
+options satisfies InferenceClientOptions;
+options satisfies PreflightOptions;
 
-const ids: string[] = [gateway.id, model.id, direct.id];
-void ids;
-
-const modelReports: readonly VerifiedModelAttestation[] = model.attestations;
-void modelReports;
+declare const gatewayParams: VerifyGatewayAttestationParams;
+declare const modelParams: VerifyModelAttestationParams;
+// @ts-expect-error Bare Gateway verification returns the deployment for inspection.
+gatewayParams.policy?.deployment;
+// @ts-expect-error Bare model verification has no requested model ID.
+modelParams.policy?.deployment;

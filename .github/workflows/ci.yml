@@ -63,28 +63,14 @@ jobs:
           uv sync --locked
           ../../py/.venv/bin/ruff format --check .
           ../../py/.venv/bin/ruff check .
-          uv run python -c "from gateway import chat_completions_bare, chat_completions, chat_completions_with_openai_sdk, systemone, systemone_with_typesafe_sdk, responses, responses_with_openai_sdk, messages, messages_with_anthropic_sdk; from direct import chat_completions_bare, chat_completions, chat_completions_with_openai_sdk"
+          uv run --locked python - <<'PY'
+          from importlib import import_module
+          from pathlib import Path
 
-  rust:
-    if: inputs.language == '' || inputs.language == 'all' || inputs.language == 'rust'
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: rs
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
-        with:
-          toolchain: stable
-      - run: make check
-      - name: Check Rust examples
-        working-directory: examples/example-rs
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
+          for example in Path('gateway').glob('*.py'):
+              import_module(f'gateway.{example.stem}')
+          PY
+          uv run --locked python -m unittest discover -s tests
 
   go:
     if: inputs.language == '' || inputs.language == 'all' || inputs.language == 'go'
@@ -119,6 +105,33 @@ jobs:
           go vet ./...
           go test -race ./...
 
+  rust:
+    if: inputs.language == '' || inputs.language == 'all' || inputs.language == 'rust'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/rs/target
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.99.0
+          components: rustfmt, clippy
+      - run: make -C rs check
+      - name: Check Rust examples
+        working-directory: examples/example-rs
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked --all-targets
+
   verifier-artifacts:
     if: inputs.language == '' || inputs.language == 'all' || inputs.language == 'go' || inputs.language == 'javascript' || inputs.language == 'python'
     runs-on: macos-latest
@@ -140,5 +153,6 @@ jobs:
       - name: Reproduce the SNP and TDX verifier WASM
         run: |
           cargo +1.99.0 fmt --manifest-path tools/snp-tdx-verifier-wasm/Cargo.toml --check
+          cargo +1.99.0 test --locked --manifest-path tools/snp-tdx-verifier-wasm/Cargo.toml
           tools/snp-tdx-verifier-wasm/build.sh
           git diff --exit-code -- js/src/wasm/snp-tdx-verifier.wasm py/src/nearai_inference_sdk/wasm/snp-tdx-verifier.wasm go/internal/snp_tdx_verifier/snp-tdx-verifier.wasm

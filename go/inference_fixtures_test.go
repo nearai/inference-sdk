@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
-	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -29,7 +28,7 @@ import (
 )
 
 type fakeCloud struct {
-	direct           bool
+	modelCloud       *fakeCloud
 	authorization    string
 	expectedHost     string
 	encrypt          bool
@@ -47,7 +46,6 @@ type fakeCloud struct {
 	unavailable      atomic.Bool
 	signatureWait    <-chan struct{}
 	signatures       map[string]CompletionSignature
-	next             int
 	metadata         atomic.Int32
 	attestations     atomic.Int32
 	modelReports     atomic.Int32
@@ -79,6 +77,15 @@ func (f *fakeCloud) RoundTrip(r *http.Request) (*http.Response, error) {
 	return w.Result(), nil
 }
 
+func (f *fakeCloud) options() InferenceOptions {
+	return InferenceOptions{
+		ClientOptions:       ClientOptions{BaseURL: "https://gateway.test/v1", APIKey: "test", HTTPClient: &http.Client{Transport: f}},
+		DisableTLSBinding:   true,
+		GatewayVerification: GatewayVerificationOptions{CPU: CPUVerifiers{Intel: fakeQuote}},
+		ModelVerification:   ModelVerificationOptions{CPU: CPUVerifiers{Intel: fakeQuote}},
+	}
+}
+
 func (f *fakeCloud) useECDSA() {
 	key, err := secp.GeneratePrivateKey()
 	if err != nil {
@@ -101,14 +108,20 @@ func (f *fakeCloud) sign(text string) string {
 	compact := secpecdsa.SignCompact(f.ecdsaKey, digest, false)
 	return hex.EncodeToString(append(compact[1:], compact[0]))
 }
+
 func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/v1/chat/completions" && r.Header.Get("Accept-Encoding") != "identity" {
-		f.t.Errorf("Chat did not force identity encoding")
+	if r.URL.Path == "/v1/chat/completions" {
+		if r.Header.Get("Accept-Encoding") != "identity" {
+			f.t.Errorf("Chat did not force identity encoding")
+		}
+		if f.authorization == "Bearer test" && r.Header.Get("Api-Key") != "" {
+			f.t.Errorf("Chat forwarded a per-request Api-Key alongside the configured API key")
+		}
 	}
 	if f.expectedHost != "" && r.Host != f.expectedHost {
 		f.t.Errorf("unexpected authority %q", r.Host)
 	}
-	if strings.HasSuffix(r.URL.Path, "/attestation/report") && (f.direct || !r.URL.Query().Has("model")) {
+	if strings.HasSuffix(r.URL.Path, "/attestation/report") && !r.URL.Query().Has("model") {
 		for _, name := range []string{"Authorization", "Api-Key", "X-Api-Key"} {
 			if r.Header.Get(name) != "" {
 				f.t.Errorf("attestation sent %s", name)
@@ -134,39 +147,43 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.slow != nil {
 			<-f.slow
 		}
+		model := r.URL.Query().Get("model")
+		evidence := f
+		if model != "" && f.modelCloud != nil {
+			evidence = f.modelCloud
+		}
 		n := r.URL.Query().Get("nonce")
 		nb, _ := unhex(n)
-		report := append([]byte(nil), f.q.ReportData...)
+		report := append([]byte(nil), evidence.q.ReportData...)
 		copy(report[32:], nb)
-		model := r.URL.Query().Get("model")
 		keyMode := r.URL.Query().Get("key_mode")
 		if keyMode == "ephemeral" {
-			key, _ := hex.DecodeString(f.a.SigningPublicKey)
-			binding := ephemeralModelBinding(key, model, f.a.Signer.SigningAlgo)
+			key, _ := hex.DecodeString(evidence.a.SigningPublicKey)
+			binding := ephemeralModelBinding(key, model, evidence.a.Signer.SigningAlgo)
 			copy(report[:32], binding[:])
 		}
-		q := f.q
+		q := evidence.q
 		q.ReportData = report
 		quote, _ := json.Marshal(q)
 		a := map[string]any{
 			"request_nonce":      n,
-			"signing_algo":       f.a.Signer.SigningAlgo,
-			"signing_address":    f.a.Signer.SigningAddress,
-			"signing_public_key": f.a.SigningPublicKey,
+			"signing_algo":       evidence.a.Signer.SigningAlgo,
+			"signing_address":    evidence.a.Signer.SigningAddress,
+			"signing_public_key": evidence.a.SigningPublicKey,
 			"intel_quote":        string(quote),
-			"event_log":          f.a.EventLog,
+			"event_log":          evidence.a.EventLog,
 			"report_data":        hex.EncodeToString(report),
-			"info":               map[string]any{"tcb_info": map[string]any{"app_compose": f.a.AppCompose}},
+			"info":               map[string]any{"tcb_info": map[string]any{"app_compose": evidence.a.AppCompose}},
 		}
-		if f.a.VMConfig != "" {
-			a["info"].(map[string]any)["vm_config"] = f.a.VMConfig
+		if evidence.a.VMConfig != "" {
+			a["info"].(map[string]any)["vm_config"] = evidence.a.VMConfig
 		}
 		if keyMode == "ephemeral" {
 			a["key_mode"] = keyMode
 			a["model_name"] = model
 		}
-		if f.a.ComposeManagerAttestation != nil && (f.direct || r.URL.Query().Get("model") != "") {
-			manager := *f.a.ComposeManagerAttestation
+		if evidence.a.ComposeManagerAttestation != nil && model != "" {
+			manager := *evidence.a.ComposeManagerAttestation
 			manager.Nonce = n
 			managerQuote := q
 			managerQuote.ReportData = bytes.Clone(report)
@@ -176,13 +193,10 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			manager.IntelQuote = string(managerQuoteBytes)
 			a["compose_manager_attestation"] = manager
 		}
-		if f.direct || r.URL.Query().Get("model") != "" {
+		if model != "" {
 			generation := f.modelReports.Add(1)
 			if f.missingModelKey {
 				delete(a, "signing_public_key")
-			}
-			if f.direct {
-				a["model_name"] = "canonical/model"
 			}
 			items := []any{a}
 			if f.sharedModel {
@@ -199,12 +213,6 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				encoded, _ := json.Marshal(otherQuote)
 				other["intel_quote"] = string(encoded)
 				items = append(items, other)
-			}
-			if f.direct {
-				root := maps.Clone(a)
-				root["all_attestations"] = items
-				json.NewEncoder(w).Encode(root)
-				return
 			}
 			if f.extraModel {
 				other := maps.Clone(a)
@@ -238,20 +246,13 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 
 			if f.badModel {
-				bad := map[string]any{}
-				for k, v := range a {
-					bad[k] = v
-				}
+				bad := maps.Clone(a)
 				bad["signing_address"] = strings.Repeat("22", 32)
 				items = append(items, bad)
 			}
 			if f.malformedModel {
-				malformed := map[string]any{}
-				for k, v := range a {
-					if k != "intel_quote" {
-						malformed[k] = v
-					}
-				}
+				malformed := maps.Clone(a)
+				delete(malformed, "intel_quote")
 				items = append([]any{malformed}, append(items, malformed)...)
 			}
 			if f.emptyModels {
@@ -271,7 +272,8 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			json.NewEncoder(w).Encode(root)
 		}
 	case strings.HasSuffix(r.URL.Path, "/chat/completions"):
-		if f.chats.Add(1) == f.dropChatAt {
+		requestNumber := f.chats.Add(1)
+		if requestNumber == f.dropChatAt {
 			_, _ = io.Copy(io.Discard, r.Body)
 			conn, _, err := w.(http.Hijacker).Hijack()
 			if err != nil {
@@ -292,10 +294,7 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(NoAliasingHeader) != "true" {
 			f.t.Error("missing no-aliasing")
 		}
-		f.mu.Lock()
-		f.next++
-		id := "chat-" + strconv.Itoa(f.next)
-		f.mu.Unlock()
+		id := "chat-" + strconv.Itoa(int(requestNumber))
 		reply := `{"id":"` + id + `","choices":[{"message":{"content":"answer"}}]}`
 		if f.stream {
 			reply = "data: {\"id\":\"" + id + "\",\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\r\n\r\ndata: [DONE]\r\n\r\n"
@@ -308,19 +307,16 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			json.Unmarshal(body, &input)
 			content, _ := objects(input["messages"])[0]["content"].(string)
 			seed := f.priv.Seed()
-			h := sha512.Sum512(seed)
-			secret := h[:32]
-			secret[0] &= 248
-			secret[31] &= 127
-			secret[31] |= 64
 			if f.ecdsaKey != nil {
-				secret = f.ecdsaKey.Serialize()
+				seed = f.ecdsaKey.Serialize()
 			}
+			key := keyFromHexSecret(f.t, f.a.Signer.SigningAlgo, hex.EncodeToString(seed), f.a.SigningPublicKey)
 			aad, err := requestAAD(f.a.Signer.SigningAlgo, r.Header.Get("X-Client-Pub-Key"))
 			if err != nil {
-				f.t.Fatal(err)
+				f.t.Error(err)
+				return
 			}
-			message, err := decryptTextWithAAD(content, e2eeKey{algo: f.a.Signer.SigningAlgo, secret: secret}, fieldAAD(aad, "messages[].content"))
+			message, err := decryptTextWithAAD(content, key, fieldAAD(aad, "messages[].content"))
 			if err != nil || message != "review" {
 				f.t.Errorf("E2EE request: %q %v", message, err)
 			}
@@ -373,6 +369,7 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	}
 }
+
 func fakeQuote(ctx context.Context, raw string) (QuoteVerificationResult, error) {
 	var q QuoteVerificationResult
 	e := json.Unmarshal([]byte(raw), &q)
@@ -387,8 +384,8 @@ func fakeClient(t *testing.T, handler http.Handler, modify func(*InferenceOption
 		E2EEVersion:         E2EEVersion3,
 		ClientOptions:       ClientOptions{APIKey: "test", BaseURL: server.URL + "/v1"},
 		DisableTLSBinding:   true,
-		GatewayVerification: VerificationOptions{CPU: CPUVerifiers{Intel: fakeQuote}},
-		ModelVerification:   VerificationOptions{CPU: CPUVerifiers{Intel: fakeQuote}},
+		GatewayVerification: GatewayVerificationOptions{CPU: CPUVerifiers{Intel: fakeQuote}},
+		ModelVerification:   ModelVerificationOptions{CPU: CPUVerifiers{Intel: fakeQuote}},
 	}
 	if modify != nil {
 		modify(&o)
@@ -400,6 +397,7 @@ func fakeClient(t *testing.T, handler http.Handler, modify func(*InferenceOption
 	t.Cleanup(func() { c.Close() })
 	return c, server
 }
+
 func chatRequest() map[string]any {
 	return map[string]any{"model": "canonical/model", "messages": []any{map[string]any{"role": "user", "content": "review"}}}
 }
@@ -468,6 +466,7 @@ func fixtureJSON(t *testing.T, v any) []byte {
 type streamReceiptCase struct {
 	Name, Ending string
 	Error        string
+	Event        map[string]any
 }
 
 func streamReceiptCases(t *testing.T, endpoint string) []streamReceiptCase {

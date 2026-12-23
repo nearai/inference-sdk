@@ -130,6 +130,40 @@
     }
   ],
   "invalid": {
+    "wrong case for model": {
+      "Model": "vendor/model",
+      "answers": {},
+      "usage": {
+        "input_tokens": 4,
+        "output_tokens": 2
+      }
+    },
+    "wrong case for answers": {
+      "model": "vendor/model",
+      "Answers": {},
+      "usage": {
+        "input_tokens": 4,
+        "output_tokens": 2
+      }
+    },
+    "wrong case for top": {
+      "model": "vendor/model",
+      "answers": {
+        "region": {
+          "type": "box",
+          "box": {
+            "Top": 0.31,
+            "bottom": 0.69,
+            "left": 0.25,
+            "right": 0.75
+          }
+        }
+      },
+      "usage": {
+        "input_tokens": 4,
+        "output_tokens": 2
+      }
+    },
     "empty model": {
       "model": "",
       "answers": {},

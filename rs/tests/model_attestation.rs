@@ -2,12 +2,13 @@ mod support;
 
 use async_trait::async_trait;
 use nearai_inference_sdk::{
-    verify_model_attestation, AttestationEventLog, CpuVerifiers, DeploymentProvenanceStatus,
-    DeploymentVerifier, GpuEvidenceRequirement, GpuEvidenceStatus, GpuVerifiers,
-    MeasuredDeployment, ModelAttestation, ModelAttestationPolicy, ModelAttestationVerifiers,
-    ModelClientBinding, NvidiaGpuVerifier, SigningAlgo, TcbStatus, VerificationError,
+    verify_model_attestation, AttestationEventLog, CpuVerifiers, GpuEvidenceRequirement,
+    GpuEvidenceStatus, GpuVerifiers, ModelAttestation, ModelAttestationPolicy,
+    ModelAttestationVerifiers, ModelClientBinding, NvidiaGpuVerifier, SigningAlgo, TcbStatus,
+    VerificationError,
 };
 use sha2::Digest as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use support::{
     gateway_tls_quote, model_attestation, model_quote, FixtureGpuVerifier, FixtureIntelCpuVerifier,
     APP_COMPOSE, NONCE,
@@ -20,7 +21,7 @@ fn model_intel_quote_for_collateral() {
         parse_model_cpu_collateral_params, ComposeManagerAttestation, CpuCollateralParams,
     };
     let mut report = model_attestation(None);
-    let quote = hex::encode(include_bytes!("../../go/internal/dcap/testdata/tdx_quote"));
+    let quote = hex::encode(include_bytes!("../../test-fixtures/dcap/tdx_quote"));
     report.evidence.intel_quote = quote.clone();
     assert_eq!(model_intel_quote(&report).unwrap(), quote);
     report.evidence.intel_quote.clear();
@@ -80,7 +81,8 @@ fn client_binding() -> ModelClientBinding {
 #[tokio::test]
 async fn model_collateral_rejects_platform_mismatch_conflicts_and_missing_manager_report() {
     use nearai_inference_sdk::{
-        AttestationOptions, CpuCollateral, IntelPcsResponse, IntelTdxCollateral, ModelCollateral,
+        CpuCollateral, IntelPcsResponse, IntelTdxCollateral, ModelAttestationOptions,
+        ModelCollateral,
     };
     let empty = IntelPcsResponse {
         body: vec![],
@@ -95,7 +97,7 @@ async fn model_collateral_rejects_platform_mismatch_conflicts_and_missing_manage
     });
     let mut snp = model_attestation(None);
     snp.dstack_attestation = Some(hex::encode(include_bytes!(
-        "../src/dstack/fixtures/turin.scale"
+        "../../test-fixtures/turin.scale"
     )));
     let intel = ModelCollateral {
         cpu: cpu.clone(),
@@ -105,15 +107,14 @@ async fn model_collateral_rejects_platform_mismatch_conflicts_and_missing_manage
     let err = verify_model_attestation(
         &snp,
         &client_binding(),
-        AttestationOptions {
-            policy: None,
-            collateral: Some(&intel),
-        },
+        ModelAttestationOptions::offline(&intel),
         ModelAttestationVerifiers::default(),
     )
     .await
     .unwrap_err();
-    assert!(matches!(err, VerificationError::InvalidInput {field,..} if field=="collateral.cpu"));
+    assert!(
+        matches!(err, VerificationError::InvalidInput { field, reason } if field == "collateral.cpu" && reason == "invalid_collateral")
+    );
     let verifier = FixtureIntelCpuVerifier(model_quote(TcbStatus::UpToDate));
     let amd = nearai_inference_sdk::DefaultAmdCpuVerifier::default();
     for (intel_verifier, amd_verifier, nvidia_verifier) in [
@@ -131,10 +132,7 @@ async fn model_collateral_rejects_platform_mismatch_conflicts_and_missing_manage
         let err = verify_model_attestation(
             &model_attestation(None),
             &client_binding(),
-            AttestationOptions {
-                policy: None,
-                collateral: Some(&collateral),
-            },
+            ModelAttestationOptions::offline(&collateral),
             ModelAttestationVerifiers {
                 cpu: CpuVerifiers {
                     intel: intel_verifier.then_some(&verifier),
@@ -143,7 +141,6 @@ async fn model_collateral_rejects_platform_mismatch_conflicts_and_missing_manage
                 gpu: GpuVerifiers {
                     nvidia: nvidia_verifier.then_some(&FixtureGpuVerifier),
                 },
-                deployment: Some(&ExpectedDeploymentVerifier),
                 ..Default::default()
             },
         )
@@ -154,20 +151,9 @@ async fn model_collateral_rejects_platform_mismatch_conflicts_and_missing_manage
         } else {
             "attestation.compose_manager_attestation"
         };
-        assert!(matches!(err, VerificationError::InvalidInput { field, .. } if field == expected));
-    }
-}
-
-struct ExpectedDeploymentVerifier;
-
-#[async_trait]
-impl DeploymentVerifier for ExpectedDeploymentVerifier {
-    async fn verify(&self, deployment: &MeasuredDeployment) -> Result<(), VerificationError> {
-        if deployment.app_compose == APP_COMPOSE {
-            Ok(())
-        } else {
-            Err(VerificationError::DeploymentProvenanceRejected)
-        }
+        assert!(
+            matches!(err, VerificationError::InvalidInput { field, reason } if field == expected && reason == "invalid_collateral")
+        );
     }
 }
 
@@ -197,41 +183,14 @@ async fn accepts_missing_gpu_evidence() {
         Some(tdx_quote.0.boot_measurements)
     );
     assert_eq!(*verified.report, attestation);
+    assert_eq!(verified.evidence.signer, attestation.evidence.signer);
+    assert_eq!(verified.evidence.deployment.app_compose, APP_COMPOSE);
+    assert_eq!(
+        verified.evidence.deployment.runtime_measurements,
+        Default::default()
+    );
     assert_eq!(verified.evidence.tcb_status, TcbStatus::OutOfDate);
     assert_eq!(verified.gpu_evidence, GpuEvidenceStatus::NotProvided);
-    assert_eq!(
-        verified.evidence.deployment_provenance,
-        DeploymentProvenanceStatus::NotChecked
-    );
-}
-
-#[tokio::test]
-async fn runs_a_model_deployment_verifier() {
-    let tdx_quote = FixtureIntelCpuVerifier(model_quote(TcbStatus::UpToDate));
-    let attestation = model_attestation(None);
-    let client_binding = client_binding();
-    let deployment = ExpectedDeploymentVerifier;
-
-    let verified = verify_model_attestation(
-        &attestation,
-        &client_binding,
-        None,
-        ModelAttestationVerifiers {
-            cpu: CpuVerifiers {
-                intel: Some(&tdx_quote),
-                ..Default::default()
-            },
-            deployment: Some(&deployment),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(
-        verified.evidence.deployment_provenance,
-        DeploymentProvenanceStatus::Verified
-    );
 }
 
 #[tokio::test]
@@ -339,10 +298,20 @@ async fn rejects_an_empty_gpu_payload() {
     ));
 }
 
+fn manager_report() -> nearai_inference_sdk::ComposeManagerAttestation {
+    nearai_inference_sdk::ComposeManagerAttestation {
+        actions: vec![],
+        actions_hash: hex::encode(sha2::Sha256::digest(b"[]")),
+        nonce: NONCE.into(),
+        intel_quote: "manager".into(),
+        event_log: model_attestation(None).evidence.event_log,
+        reported_quote_data: None,
+    }
+}
+
 #[tokio::test]
 async fn custom_amd_verifier_replaces_hardware_checks_and_preserves_sdk_bindings() {
     use nearai_inference_sdk::{AmdCpuVerifier, SnpReportEvidence, SnpReportVerificationResult};
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct CustomAmd {
         calls: AtomicUsize,
@@ -381,14 +350,7 @@ async fn custom_amd_verifier_replaces_hardware_checks_and_preserves_sdk_bindings
     quote.mr_config_id[1..33].copy_from_slice(&sha2::Sha256::digest(b"{}"));
     quote.report_data[..32].copy_from_slice(&actions_hash);
     let intel = FixtureIntelCpuVerifier(quote);
-    model.compose_manager_attestation = Some(nearai_inference_sdk::ComposeManagerAttestation {
-        actions: vec![],
-        actions_hash: hex::encode(actions_hash),
-        nonce: NONCE.into(),
-        intel_quote: "manager".into(),
-        event_log: model_attestation(None).evidence.event_log,
-        reported_quote_data: None,
-    });
+    model.compose_manager_attestation = Some(manager_report());
     let mut amd = CustomAmd {
         calls: AtomicUsize::new(0),
         claims: SnpReportVerificationResult {
@@ -411,33 +373,23 @@ async fn custom_amd_verifier_replaces_hardware_checks_and_preserves_sdk_bindings
         verifiers.cpu.intel = Some(&intel);
         verify_model_attestation(&model, &client_binding(), policy, verifiers).await
     };
-    let mut direct_verifiers = ModelAttestationVerifiers::default();
-    direct_verifiers.cpu.amd = Some(&amd);
-    direct_verifiers.cpu.intel = Some(&intel);
-    let direct = nearai_inference_sdk::DirectModelAttestation {
-        attestation: model.clone(),
-        model_name: "test".into(),
-        instance_id: None,
-        spki_fingerprint: None,
-    };
-    let direct = nearai_inference_sdk::verify_direct_model_attestation(
-        &direct,
-        &client_binding(),
-        None,
-        direct_verifiers,
-    )
-    .await
-    .unwrap();
-    for verified in [verify(&amd, None).await.unwrap(), direct.attestation] {
+    {
+        let verified = verify(&amd, None).await.unwrap();
         assert_eq!(verified.evidence.tcb_status, TcbStatus::UpToDate);
         let deployment = verified.evidence.deployment;
         assert!(deployment.compose_manager.is_some());
+        let expected: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/snp-measurements.json"))
+                .unwrap();
+        let measured = deployment.runtime_measurements;
+        let custom = &expected["custom_snp"];
         assert_eq!(
-            deployment.runtime_measurements.snp_launch_measurement,
-            Some("42".repeat(48))
+            measured.snp_launch_measurement.unwrap(),
+            custom["snp_launch_measurement"]
         );
+        assert_eq!(measured.compose_hash.unwrap(), custom["compose_hash"]);
     }
-    assert_eq!(amd.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(amd.calls.load(Ordering::SeqCst), 1);
     let policy = ModelAttestationPolicy {
         accepted_tcb_statuses: Some(vec![TcbStatus::OutOfDate]),
         ..Default::default()
@@ -446,7 +398,7 @@ async fn custom_amd_verifier_replaces_hardware_checks_and_preserves_sdk_bindings
         verify(&amd, Some(&policy)).await.unwrap_err().code(),
         "policy.tcb_status_not_allowed"
     );
-    assert_eq!(amd.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(amd.calls.load(Ordering::SeqCst), 1);
     amd.claims.report_data[0] ^= 1;
     assert_eq!(
         verify(&amd, None).await.unwrap_err().code(),
@@ -525,13 +477,6 @@ async fn verifies_ephemeral_key_from_dstack_tdx_envelope() {
     model.reported_quote_data = Some(vector["report_data"].as_str().unwrap().into());
     let mut quote = model_quote(TcbStatus::UpToDate);
     quote.report_data = hex::decode(model.reported_quote_data.as_ref().unwrap()).unwrap();
-    let event =
-        sha2::Sha384::digest([&0x0800_0001u32.to_le_bytes()[..], b":system-ready:"].concat());
-    quote.rt_mr3 = sha2::Sha384::new()
-        .chain_update([0; 48])
-        .chain_update(event)
-        .finalize()
-        .to_vec();
     // SCALE envelope v0: TDX quote and platform events, then dstack runtime evidence.
     let report_data: [u8; 64] = quote.report_data.as_slice().try_into().unwrap();
     let envelope = parity_scale_codec::Encode::encode(&(
@@ -625,56 +570,134 @@ async fn verifies_supplied_gpu_evidence_with_a_custom_verifier() {
     assert_eq!(verified.gpu_evidence, GpuEvidenceStatus::Verified);
 }
 
-#[tokio::test]
-async fn checks_the_client_nonce_before_calling_a_custom_gpu_verifier() {
-    struct UnreachableGpuVerifier;
+#[derive(Default)]
+struct VerificationCalls(AtomicUsize);
 
-    #[async_trait]
-    impl NvidiaGpuVerifier for UnreachableGpuVerifier {
-        async fn verify(&self, _payload: &str) -> Result<(), VerificationError> {
-            panic!("invalid payload nonces must be rejected before the override runs");
-        }
+#[async_trait]
+impl nearai_inference_sdk::IntelCpuVerifier for VerificationCalls {
+    async fn verify(
+        &self,
+        _: &str,
+    ) -> Result<nearai_inference_sdk::TdxQuoteVerificationResult, VerificationError> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(model_quote(TcbStatus::UpToDate))
     }
+}
 
-    let tdx_quote = FixtureIntelCpuVerifier(model_quote(TcbStatus::UpToDate));
-    for nonce in ["22".repeat(32), "11".repeat(31), "gg".repeat(32)] {
-        let payload = serde_json::json!({"nonce": nonce}).to_string();
-        let error = verify_model_attestation(
-            &model_attestation(Some(&payload)),
-            &client_binding(),
-            None,
-            ModelAttestationVerifiers {
-                cpu: CpuVerifiers {
-                    intel: Some(&tdx_quote),
-                    ..Default::default()
-                },
-                gpu: GpuVerifiers {
-                    nvidia: Some(&UnreachableGpuVerifier),
-                },
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap_err();
-        match error {
-            VerificationError::NonceMismatch {
-                binding: "nvidia_payload",
-            } => {}
-            VerificationError::InvalidInput { field, .. } if field == "nvidia_payload.nonce" => {}
-            error => panic!("unexpected error: {error}"),
-        }
+#[async_trait]
+impl nearai_inference_sdk::DeploymentVerifier for VerificationCalls {
+    async fn verify(
+        &self,
+        _: &nearai_inference_sdk::MeasuredDeployment,
+    ) -> Result<(), VerificationError> {
+        panic!("invalid CPU evidence must not reach deployment verification")
+    }
+}
+
+#[async_trait]
+impl NvidiaGpuVerifier for VerificationCalls {
+    async fn verify(&self, _: &str) -> Result<(), VerificationError> {
+        panic!("invalid evidence must not reach GPU verification")
     }
 }
 
 #[tokio::test]
-async fn rejects_unbound_evidence_before_running_deployment_policy() {
-    struct UnreachableDeploymentVerifier;
-    #[async_trait]
-    impl DeploymentVerifier for UnreachableDeploymentVerifier {
-        async fn verify(&self, _: &MeasuredDeployment) -> Result<(), VerificationError> {
-            panic!("invalid base evidence must not reach deployment policy");
+async fn checks_the_client_nonce_before_calling_a_custom_gpu_verifier() {
+    let mut verifiers = ModelAttestationVerifiers::default();
+    let intel = FixtureIntelCpuVerifier(model_quote(TcbStatus::UpToDate));
+    let gpu = VerificationCalls::default();
+    verifiers.cpu.intel = Some(&intel);
+    verifiers.gpu.nvidia = Some(&gpu);
+    let payload = serde_json::json!({"nonce":"22".repeat(32)}).to_string();
+    let error = verify_model_attestation(
+        &model_attestation(Some(&payload)),
+        &client_binding(),
+        None,
+        verifiers,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        VerificationError::NonceMismatch {
+            binding: "nvidia_payload"
         }
+    ));
+}
+
+#[tokio::test]
+async fn rejects_malformed_signers_before_quote_verification() {
+    for (algo, address, expected) in [
+        (SigningAlgo::Ed25519, "00", "wrong_length"),
+        (SigningAlgo::Ecdsa, "00", "wrong_length"),
+        (SigningAlgo::Ed25519, "zz", "invalid_hex"),
+    ] {
+        let mut model = model_attestation(None);
+        model.evidence.signer.signing_algo = algo;
+        model.evidence.signer.signing_address = address.into();
+        let calls = VerificationCalls::default();
+        let mut verifiers = ModelAttestationVerifiers::default();
+        verifiers.cpu.intel = Some(&calls);
+        let error = verify_model_attestation(&model, &client_binding(), None, verifiers)
+            .await
+            .unwrap_err();
+        assert_eq!(calls.0.load(Ordering::Relaxed), 0);
+        assert!(!error.retryable());
+        assert!(
+            matches!(error, VerificationError::InvalidInput { field, reason }
+            if field == "attestation.signer.signing_address" && reason == expected)
+        );
     }
+}
+
+#[tokio::test]
+#[allow(deprecated)]
+async fn event_log_errors_precede_compose_model_binding_and_gpu() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        name: String,
+        log: String,
+        code: String,
+        reason: String,
+        path: Option<String>,
+    }
+    let cases: Vec<Case> = serde_json::from_str(include_str!(
+        "../../test-fixtures/attestation-event-errors.json"
+    ))
+    .unwrap();
+    let payload = serde_json::json!({"nonce":NONCE}).to_string();
+    for case in cases {
+        let mut model = model_attestation(Some(&payload));
+        model.evidence.event_log = AttestationEventLog::Json(case.log);
+        model.evidence.app_compose = "changed".into();
+        model.reported_quote_data = Some("ff".repeat(64));
+        let calls = VerificationCalls::default();
+        let mut verifiers = ModelAttestationVerifiers::default();
+        verifiers.cpu.intel = Some(&calls);
+        verifiers.gpu.nvidia = Some(&calls);
+        verifiers.deployment = Some(&calls);
+        let error = verify_model_attestation(&model, &client_binding(), None, verifiers)
+            .await
+            .unwrap_err();
+        assert_eq!(calls.0.load(Ordering::Relaxed), 1, "{}", case.name);
+        assert_eq!(error.code(), case.code, "{}", case.name);
+        let (path, reason) = match error {
+            VerificationError::EventLogInvalid { path, reason } => (Some(path), reason),
+            VerificationError::Rtmr3Mismatch { reason } => (None, reason),
+            other => panic!("{}: {other}", case.name),
+        };
+        assert_eq!(
+            path,
+            case.path.map(|p| p.replace("eventLog", "event_log")),
+            "{}",
+            case.name
+        );
+        assert_eq!(reason, case.reason, "{}", case.name);
+    }
+}
+
+#[tokio::test]
+async fn rejects_unbound_evidence() {
     for (case, expected_code, expected_detail) in [
         (
             "echoed nonce",
@@ -713,21 +736,9 @@ async fn rejects_unbound_evidence_before_running_deployment_policy() {
             "signer_binding",
         ),
         (
-            "rtmr replay",
-            "measurement.rtmr3_mismatch",
-            "replay_mismatch",
-        ),
-        ("short rtmr", "measurement.rtmr3_mismatch", "wrong_length"),
-        ("no rtmr events", "measurement.rtmr3_mismatch", "no_events"),
-        (
-            "invalid event JSON",
-            "measurement.event_log_invalid",
-            "invalid_json",
-        ),
-        (
-            "missing event digest",
-            "measurement.event_log_invalid",
-            "invalid_type",
+            "short rtmr",
+            "quote.invalid_result",
+            "quote.rt_mr3 must be 48 bytes, got 47",
         ),
         (
             "compose hash",
@@ -736,8 +747,8 @@ async fn rejects_unbound_evidence_before_running_deployment_policy() {
         ),
         (
             "short mrconfigid",
-            "measurement.mrconfigid_invalid",
-            "wrong_length",
+            "quote.invalid_result",
+            "quote.mr_config_id must be 48 bytes, got 47",
         ),
         (
             "mrconfigid version",
@@ -757,26 +768,16 @@ async fn rejects_unbound_evidence_before_running_deployment_policy() {
                 model_attestation.reported_quote_data = Some("00".repeat(63))
             }
             "short quoted report" => {
+                // A malformed verifier result takes precedence over comparing the echo.
+                model_attestation.reported_quote_data = Some(hex::encode(&quote.report_data));
                 quote.report_data.pop();
             }
             "quoted nonce" => quote.report_data[32] ^= 1,
             "quoted signer" => quote.report_data[0] ^= 1,
             "signer padding" => quote.report_data[20] = 1,
-            "rtmr replay" => quote.rt_mr3[0] ^= 1,
-            "short rtmr" => {
-                quote.rt_mr3.pop();
-            }
-            "no rtmr events" => {
-                model_attestation.evidence.event_log = AttestationEventLog::Entries(vec![])
-            }
-            "invalid event JSON" => {
-                model_attestation.evidence.event_log = AttestationEventLog::Json("[".into())
-            }
-            "missing event digest" => {
-                model_attestation.evidence.event_log = AttestationEventLog::Json("[{}]".into())
-            }
+            "short rtmr" => quote.rt_mr3.truncate(47),
             "compose hash" => quote.mr_config_id[1] ^= 1,
-            "short mrconfigid" => quote.mr_config_id.truncate(32),
+            "short mrconfigid" => quote.mr_config_id.truncate(47),
             "mrconfigid version" => quote.mr_config_id[0] = 2,
             _ => unreachable!(),
         }
@@ -790,20 +791,18 @@ async fn rejects_unbound_evidence_before_running_deployment_policy() {
                     intel: Some(&tdx_quote),
                     ..Default::default()
                 },
-                deployment: Some(&UnreachableDeploymentVerifier),
                 ..Default::default()
             },
         )
         .await
         .unwrap_err();
         assert_eq!(error.code(), expected_code, "{case}");
-        let detail = match error {
+        let detail = match &error {
             VerificationError::NonceMismatch { binding }
-            | VerificationError::ReportDataMismatch { binding } => binding,
+            | VerificationError::ReportDataMismatch { binding } => *binding,
             VerificationError::ReportDataInvalid { reason }
-            | VerificationError::Rtmr3Mismatch { reason }
-            | VerificationError::MrConfigIdInvalid { reason }
-            | VerificationError::EventLogInvalid { reason, .. } => reason,
+            | VerificationError::MrConfigIdInvalid { reason } => *reason,
+            VerificationError::QuoteInvalidResult { reason } => reason.as_str(),
             _ => "",
         };
         assert_eq!(detail, expected_detail, "{case}");
@@ -812,34 +811,34 @@ async fn rejects_unbound_evidence_before_running_deployment_policy() {
 
 #[tokio::test]
 async fn authenticates_runtime_metadata_by_recomputing_event_payload_hashes() {
-    let mut replayed = vec![0; 48];
-    let mut entries = vec![];
-    for (event, payload) in [("os-image-hash", "aabb"), ("compose-hash", "ccdd")] {
-        let mut measured = 0x0800_0001_u32.to_le_bytes().to_vec();
-        measured.extend_from_slice(format!(":{event}:").as_bytes());
-        measured.extend_from_slice(&hex::decode(payload).unwrap());
-        let digest = sha2::Sha384::digest(measured);
-        let mut extended = replayed;
-        extended.extend_from_slice(&digest);
-        replayed = sha2::Sha384::digest(extended).to_vec();
-        entries.push(serde_json::json!({"imr": 3, "event_type": 0x0800_0001_u32,
-            "event": event, "event_payload": payload, "digest": hex::encode(digest)}));
-    }
+    let compose_hash = hex::encode_upper(sha2::Sha256::digest(APP_COMPOSE));
+    let (mut entries, replayed) = support::runtime_events(&[
+        ("os-image-hash", "aabb"),
+        ("compose-hash", compose_hash.as_str()),
+        ("system-ready", ""),
+    ]);
     entries.push(serde_json::json!({"imr": 2, "event_type": 0x0800_0001_u32,
         "event": "os-image-hash", "event_payload": "ffff", "digest": ""}));
     let mut quote = model_quote(TcbStatus::UpToDate);
     quote.rt_mr3 = replayed;
-    let tdx_quote = FixtureIntelCpuVerifier(quote);
     for serialized in [false, true] {
-        for mutation in ["none", "omitted digest", "payload", "digest"] {
+        for mutation in ["none", "omitted digest", "payload", "digest", "compose"] {
+            let mut model_attestation = model_attestation(None);
+            let mut quote = quote.clone();
             let mut entries = entries.clone();
             match mutation {
                 "omitted digest" => entries[0]["digest"] = "".into(),
                 "payload" => entries[0]["event_payload"] = "eeee".into(),
                 "digest" => entries[0]["digest"] = "00".repeat(48).into(),
+                "compose" => {
+                    model_attestation.evidence.app_compose.push(' ');
+                    quote.mr_config_id[1..33].copy_from_slice(&sha2::Sha256::digest(
+                        &model_attestation.evidence.app_compose,
+                    ));
+                }
                 _ => {}
             }
-            let mut model_attestation = model_attestation(None);
+            let tdx_quote = FixtureIntelCpuVerifier(quote);
             model_attestation.evidence.event_log = if serialized {
                 AttestationEventLog::Json(serde_json::to_string(&entries).unwrap())
             } else {
@@ -861,7 +860,15 @@ async fn authenticates_runtime_metadata_by_recomputing_event_payload_hashes() {
             if mutation == "none" || mutation == "omitted digest" {
                 let measurements = result.unwrap().evidence.deployment.runtime_measurements;
                 assert_eq!(measurements.os_image_hash.as_deref(), Some("aabb"));
-                assert_eq!(measurements.compose_hash.as_deref(), Some("ccdd"));
+                assert_eq!(
+                    measurements.compose_hash.as_deref(),
+                    Some(compose_hash.as_str())
+                );
+            } else if mutation == "compose" {
+                assert!(matches!(
+                    result,
+                    Err(VerificationError::AppComposeMrConfigIdMismatch)
+                ));
             } else {
                 assert!(
                     matches!(
@@ -912,11 +919,14 @@ async fn binds_normalized_public_keys_to_both_attested_signing_algorithms() {
         if algo == SigningAlgo::Ecdsa {
             valid_keys.push(format!("04{public_key}"));
         }
-        for (supplied, valid) in valid_keys.into_iter().map(|key| (key, true)).chain(
-            ["00".repeat(public_key.len() / 2), "00".into(), "zz".into()]
-                .into_iter()
-                .map(|key| (key, false)),
-        ) {
+        for (supplied, expected_error) in valid_keys.into_iter().map(|key| (key, None)).chain([
+            (
+                "00".repeat(public_key.len() / 2),
+                Some("binding.model_public_key_mismatch"),
+            ),
+            ("00".into(), Some("binding.model_public_key_mismatch")),
+            ("zz".into(), Some("input.invalid")),
+        ]) {
             let mut model_attestation = model_attestation(None);
             model_attestation.evidence.signer.signing_algo = algo;
             model_attestation.evidence.signer.signing_address =
@@ -936,15 +946,17 @@ async fn binds_normalized_public_keys_to_both_attested_signing_algorithms() {
                 },
             )
             .await;
-            if valid {
+            if let Some(code) = expected_error {
+                let error = result.unwrap_err();
+                assert_eq!(error.code(), code);
+                if let VerificationError::InvalidInput { field, reason } = error {
+                    assert_eq!(field, "attestation.signing_public_key");
+                    assert_eq!(reason, "invalid_hex");
+                }
+            } else {
                 assert_eq!(
                     result.unwrap().signing_public_key.as_deref(),
                     Some(public_key.as_str())
-                );
-            } else {
-                assert_eq!(
-                    result.unwrap_err().code(),
-                    "binding.model_public_key_mismatch"
                 );
             }
         }

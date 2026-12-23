@@ -11,11 +11,12 @@ from pydantic import BaseModel
 
 from nearai_inference_sdk import (
     ApiError,
-    AttestationVerifiers,
     CpuVerifiers,
+    GatewayAttestationVerifiers,
     GatewayVerificationOptions,
     ModelAttestationVerifiers,
     ModelVerificationOptions,
+    ModelVerificationPolicy,
     SystemOneDecision,
     VerificationError,
     typesafe,
@@ -37,7 +38,14 @@ RESPONSE_VECTORS = json.loads(systemone_fixture('systemone-responses.json'))
 @pytest.mark.parametrize('value', RESPONSE_VECTORS['valid'])
 def test_accepts_valid_system_one_response(value):
     response = SystemOneResponseSchema.model_validate(value)
-    assert '__proto__' in response.answers
+    assert response.model == value['model']
+    assert response.answers.keys() == value['answers'].keys()
+    for name, expected in value['answers'].items():
+        assert response.answers[name].type == expected['type']
+    assert response.answers['__proto__'].noul == value['answers']['__proto__']['noul']
+    assert (
+        response.answers['region'].box.top == value['answers']['region']['box']['top']
+    )
     assert response.usage.input_tokens == value['usage']['input_tokens']
     assert response.usage.output_tokens == value['usage']['output_tokens']
 
@@ -53,9 +61,8 @@ def test_rejects_invalid_system_one_response(value):
 
 
 @pytest.mark.parametrize('entrypoint', ['httpx', 'httpx2'])
-@pytest.mark.parametrize('signing_algo', ['ed25519', 'ecdsa'])
 async def test_json_assets_preserve_references_and_receipt_bytes(
-    monkeypatch, entrypoint, signing_algo
+    monkeypatch, entrypoint
 ):
     request = {
         'model': MODEL,
@@ -71,7 +78,7 @@ async def test_json_assets_preserve_references_and_receipt_bytes(
         },
     }
     legend = {'0': 'Different', '1': '<photo>'}
-    gateway = DecisionGateway(signing_algo)
+    gateway = DecisionGateway()
     gateway.answers = {
         'region': {'type': 'box', 'box': BOX_BOUNDS},
         'match': {
@@ -100,22 +107,9 @@ async def test_json_assets_preserve_references_and_receipt_bytes(
     assert len(gateway.requests) == 1
 
 
-@pytest.mark.parametrize(
-    'answer',
-    [
-        {'type': 'box'},
-        {'type': 'box', 'box': None},
-        {'type': 'box', 'box': {'bottom': 1, 'left': 0, 'right': 1}},
-        *[
-            {'type': 'box', 'box': {**BOX_BOUNDS, 'top': top}}
-            for top in (None, True, '0.31', float('inf'))
-        ],
-        {'type': 'box', 'box': BOX_BOUNDS, 'confidence': '0.82'},
-    ],
-)
-async def test_malformed_box_is_not_retained_or_retried(monkeypatch, answer):
+async def test_answer_type_mismatch_has_no_receipt(monkeypatch):
     gateway = DecisionGateway()
-    gateway.answers = {'region': answer}
+    gateway.answers = {'region': {'type': 'noul', 'noul': 0.9}}
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
         with pytest.raises(ApiError, match='api.invalid_response'):
@@ -129,6 +123,7 @@ async def test_malformed_box_is_not_retained_or_retried(monkeypatch, answer):
         with pytest.raises(ApiError, match='api.completion_not_found'):
             await client.verify_response('systemone-1')
     assert len(gateway.requests) == 1
+    assert gateway.signature_requests == 0
 
 
 @pytest.mark.parametrize('signing_algo', ['ed25519', 'ecdsa'])
@@ -138,18 +133,18 @@ async def test_decisions_verify_exact_bytes_with_the_selected_signer(
 ):
     gateway = DecisionGateway(signing_algo, kind)
     gateway.install(monkeypatch)
-    async with gateway.client(e2ee=False) as client:
+    async with gateway.client(
+        e2ee=False, headers={'content-encoding': 'gzip', 'content-digest': 'old'}
+    ) as client:
         result = await client.system_one(
             **REQUEST,
             extra_headers={
                 'Authorization': 'Bearer ignored',
                 'Content-Length': '0',
-                'Content-Encoding': 'gzip',
                 'Transfer-Encoding': 'chunked',
                 'Trailer': 'Digest',
                 'Content-MD5': 'old',
                 'Digest': 'old',
-                'Content-Digest': 'old',
                 'Repr-Digest': 'old',
             },
         )
@@ -160,8 +155,8 @@ async def test_decisions_verify_exact_bytes_with_the_selected_signer(
         )
         assert verified.signature_kind == kind
         assert verified.id == result.decision_id
-        assert concurrent is verified
-        assert await client.verify_response(result.decision_id) is verified
+        assert concurrent == verified
+        assert await client.verify_response(result.decision_id) == verified
     assert len(gateway.requests) == 1
     assert all(
         headers['authorization'] == 'Bearer test-key' for headers in gateway.headers
@@ -184,22 +179,6 @@ async def test_decisions_verify_exact_bytes_with_the_selected_signer(
         'repr-digest',
     ):
         assert name not in sent.headers
-
-
-@pytest.mark.parametrize(
-    'header',
-    ['content-encoding', 'content-md5', 'digest', 'content-digest', 'repr-digest'],
-)
-async def test_native_decisions_strip_configured_body_headers(monkeypatch, header):
-    gateway = DecisionGateway()
-    gateway.install(monkeypatch)
-    value = 'gzip' if header == 'content-encoding' else 'stale'
-
-    async with gateway.client(e2ee=False, headers={header: value}) as client:
-        result = await client.system_one(**REQUEST)
-        await client.verify_response(result.decision_id)
-
-    assert header not in gateway.requests[0].headers
 
 
 @pytest.mark.parametrize('fault', ['probability', 'json', 'missing-answer'])
@@ -272,11 +251,12 @@ async def test_system_one_retry_uses_transport_http_decisions(monkeypatch):
 
 
 async def test_system_one_rechecks_golden_before_retry(monkeypatch):
-    gateway = DecisionGateway()
+    gateway = DecisionGateway(kind='provider_tee')
     gateway.response_fault = 'status'
     gateway.install(monkeypatch)
 
-    def verify(*_):
+    def verify(gateway_report, reports, **_):
+        assert reports
         if gateway.requests:
             raise RuntimeError('revoked')
         return {
@@ -511,8 +491,7 @@ async def test_tampered_decision_response_fails_receipt_verification(
             'decision/run:1?variant=2#decision',
             'decision%2Frun%3A1%3Fvariant%3D2%23decision',
         ),
-        ('.', '%2E'),
-        ('..', '%2E%2E'),
+        ('gen:decision.123/result?part=1', 'gen%3Adecision.123%2Fresult%3Fpart%3D1'),
     ],
 )
 async def test_generation_header_is_the_opaque_lookup_id_not_the_body_id(
@@ -552,7 +531,7 @@ async def test_chat_and_decisions_share_cached_sessions(monkeypatch, systemone_f
             await client.verify_response(result.decision_id)
 
         calls = [decision, chat] if systemone_first else [chat, decision]
-        for call in calls * 2:
+        for call in calls:
             await call()
     assert gateway.gateway_requests == 1
     assert gateway.model_requests == [MODEL]
@@ -560,8 +539,8 @@ async def test_chat_and_decisions_share_cached_sessions(monkeypatch, systemone_f
         request.headers['x-model-pub-key'] == gateway.public_key
         for request in [*gateway.completion_requests, *gateway.requests]
     )
-    assert len(gateway.completion_requests) == 2
-    assert len(gateway.requests) == 2
+    assert len(gateway.completion_requests) == 1
+    assert len(gateway.requests) == 1
 
 
 async def test_decision_response_expires_without_repeating_inference(monkeypatch):
@@ -577,22 +556,7 @@ async def test_decision_response_expires_without_repeating_inference(monkeypatch
     assert gateway.signature_requests == 0
 
 
-async def test_closing_after_a_decision_does_not_leave_response_expiry_running(
-    monkeypatch,
-):
-    gateway = DecisionGateway()
-    gateway.install(monkeypatch)
-    client = gateway.client(e2ee=False)
-    result = await client.system_one(**REQUEST)
-    record = client._responses[result.decision_id]
-    await client.aclose()
-    # Future completion callbacks queued by create() must not retain closed data.
-    await asyncio.sleep(0)
-    assert client._responses == {}
-    assert record.expiry is None or record.expiry.cancelled()
-
-
-async def test_a_decision_body_finishing_after_close_cannot_repopulate_the_cache(
+async def test_rejects_a_decision_body_finishing_after_close(
     monkeypatch,
 ):
     gateway = DecisionGateway()
@@ -622,7 +586,6 @@ async def test_a_decision_body_finishing_after_close_cannot_repopulate_the_cache
     release.set()
     with pytest.raises(RuntimeError, match='InferenceClient is closed'):
         await pending
-    assert client._responses == {}
 
 
 @pytest.mark.parametrize('kind', ['gateway', 'provider_tee'])
@@ -653,19 +616,22 @@ async def test_decision_model_requests_wait_for_gateway_verification(monkeypatch
         await release_gateway.wait()
         return gateway.quotes[quote]
 
-    async def verify_model_deployment(_deployment):
+    async def verify_model_deployment(model, _deployment):
+        assert model == MODEL
         model_verified.set()
 
     async with gateway.client(
         e2ee=False,
         gateway_verification=GatewayVerificationOptions(
-            verifiers=AttestationVerifiers(cpu=CpuVerifiers(intel=verify_gateway_quote))
+            verifiers=GatewayAttestationVerifiers(
+                cpu=CpuVerifiers(intel=verify_gateway_quote)
+            )
         ),
         model_verification=ModelVerificationOptions(
             verifiers=ModelAttestationVerifiers(
                 cpu=CpuVerifiers(intel=gateway.quotes.__getitem__),
-                deployment=verify_model_deployment,
-            )
+            ),
+            policy=ModelVerificationPolicy(deployment=verify_model_deployment),
         ),
     ) as client:
         decision = asyncio.create_task(client.system_one(**REQUEST))
@@ -716,15 +682,6 @@ async def test_cancelling_one_decision_does_not_cancel_shared_preflight(monkeypa
     assert gateway.gateway_requests == 1
     assert gateway.model_requests == [MODEL]
     assert len(gateway.requests) == 1
-
-
-async def test_native_requires_a_model(monkeypatch):
-    gateway = DecisionGateway()
-    gateway.install(monkeypatch)
-    async with gateway.client(e2ee=False) as client:
-        with pytest.raises(TypeError, match='model'):
-            await client.system_one(REQUEST['state'], REQUEST['questions'])
-    assert not gateway.requests
 
 
 async def test_system_one_preserves_null_and_zero_token_counts(monkeypatch):

@@ -1,0 +1,19 @@
+[
+  {"reason":"keys","retry":true},
+  {"reason":"os_image","retry":true},
+  {"reason":"shape","retry":true},
+  {"reason":"image","retry":true},
+  {"reason":"instance_binding","retry":true},
+  {"reason":"compose_file","retry":true},
+  {"reason":"missing_manager","retry":true},
+  {"reason":"unsupported_snp_manager","retry":true},
+  {"reason":"invalid_evidence","retry":true},
+  {"reason":"unavailable","retry":false},
+  {"reason":"signature","retry":false},
+  {"reason":"snapshot","retry":false},
+  {"reason":"unsupported_schema_version","retry":false},
+  {"reason":"compose_digest","retry":false},
+  {"reason":"missing_compose_file","retry":false},
+  {"reason":"invalid_result","retry":false},
+  {"reason":"unknown","retry":false}
+]

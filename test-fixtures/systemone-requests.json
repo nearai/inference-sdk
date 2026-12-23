@@ -1,0 +1,156 @@
+[
+  {
+    "name": "compression",
+    "media": "application/json",
+    "encoding": "zstd",
+    "body": "compressed",
+    "details": {
+      "field": "systemone",
+      "reason": "unsupported_value",
+      "expected": "an uncompressed System One request"
+    }
+  },
+  {
+    "name": "media type",
+    "media": "text/plain",
+    "encoding": "",
+    "body": "{\"model\":\"test-model\"}",
+    "details": {
+      "field": "systemone",
+      "reason": "unsupported_value",
+      "expected": "an uncompressed System One request"
+    }
+  },
+  {
+    "name": "missing boundary",
+    "media": "multipart/form-data",
+    "encoding": "",
+    "body": "{}",
+    "details": {
+      "field": "systemone",
+      "reason": "unsupported_value",
+      "expected": "a TypeSafe System One request with PNG or JPEG images"
+    }
+  },
+  {
+    "name": "stream flag",
+    "media": "application/json",
+    "encoding": "",
+    "body": "{\"model\":\"test-model\",\"stream\":false}",
+    "details": {
+      "field": "systemone",
+      "reason": "unsupported_value",
+      "expected": "System One does not support streaming"
+    }
+  },
+  {
+    "name": "wrong model type",
+    "media": "application/json",
+    "encoding": "",
+    "body": "{\"model\":42}",
+    "details": {
+      "field": "model",
+      "reason": "missing_model",
+      "expected": "a non-empty model ID"
+    }
+  },
+  {
+    "name": "empty model",
+    "media": "application/json",
+    "encoding": "",
+    "body": "{\"model\":\"\"}",
+    "details": {
+      "field": "model",
+      "reason": "missing_model",
+      "expected": "a non-empty model ID"
+    }
+  },
+  {
+    "name": "invalid JSON",
+    "media": "application/json",
+    "encoding": "",
+    "body": "{",
+    "details": {
+      "field": "systemone",
+      "reason": "unsupported_value",
+      "expected": "a JSON System One request with a non-empty model"
+    }
+  },
+  {
+    "name": "invalid number",
+    "media": "application/json",
+    "encoding": "",
+    "body": "{\"model\":\"test-model\",\"score\":NaN}",
+    "details": {
+      "field": "systemone",
+      "reason": "unsupported_value",
+      "expected": "a JSON System One request with a non-empty model"
+    }
+  },
+  {
+    "name": "duplicate request",
+    "media": "multipart/form-data; boundary=fixture",
+    "encoding": "",
+    "body": "--fixture\r\nContent-Disposition: form-data; name=\"request\"\r\n\r\n{\"model\":\"test-model\",\"assets\":{\"photo\":{\"part\":\"picture\"}}}\r\n--fixture\r\nContent-Disposition: form-data; name=\"request\"\r\n\r\n{\"model\":\"test-model\",\"assets\":{\"photo\":{\"part\":\"picture\"}}}\r\n--fixture\r\nContent-Disposition: form-data; name=\"picture\"; filename=\"photo.png\"\r\nContent-Type: image/png\r\n\r\nPNG\r\n--fixture--\r\n",
+    "details": {
+      "field": "systemone",
+      "reason": "unsupported_value",
+      "expected": "a TypeSafe System One request with PNG or JPEG images"
+    }
+  },
+  {
+    "name": "duplicate image",
+    "media": "multipart/form-data; boundary=fixture",
+    "encoding": "",
+    "body": "--fixture\r\nContent-Disposition: form-data; name=\"request\"\r\n\r\n{\"model\":\"test-model\",\"assets\":{\"photo\":{\"part\":\"picture\"}}}\r\n--fixture\r\nContent-Disposition: form-data; name=\"picture\"; filename=\"photo.png\"\r\nContent-Type: image/png\r\n\r\nPNG\r\n--fixture\r\nContent-Disposition: form-data; name=\"picture\"; filename=\"photo.png\"\r\nContent-Type: image/png\r\n\r\nPNG\r\n--fixture--\r\n",
+    "details": {
+      "field": "systemone",
+      "reason": "unsupported_value",
+      "expected": "a TypeSafe System One request with PNG or JPEG images"
+    }
+  },
+  {
+    "name": "non-object assets",
+    "media": "multipart/form-data; boundary=fixture",
+    "encoding": "",
+    "body": "--fixture\r\nContent-Disposition: form-data; name=\"request\"\r\n\r\n{\"model\":\"test-model\",\"assets\":[]}\r\n--fixture--\r\n",
+    "details": {
+      "field": "systemone",
+      "reason": "unsupported_value",
+      "expected": "a TypeSafe System One request with PNG or JPEG images"
+    }
+  },
+  {
+    "name": "broken multipart JSON",
+    "media": "multipart/form-data; boundary=fixture",
+    "encoding": "",
+    "body": "--fixture\r\nContent-Disposition: form-data; name=\"request\"\r\n\r\n{\r\n--fixture--\r\n",
+    "details": {
+      "field": "systemone",
+      "reason": "unsupported_value",
+      "expected": "a TypeSafe System One request with PNG or JPEG images"
+    }
+  },
+  {
+    "name": "unsupported image",
+    "media": "multipart/form-data; boundary=fixture",
+    "encoding": "",
+    "body": "--fixture\r\nContent-Disposition: form-data; name=\"request\"\r\n\r\n{\"model\":\"test-model\",\"assets\":{\"photo\":{\"part\":\"picture\"}}}\r\n--fixture\r\nContent-Disposition: form-data; name=\"picture\"; filename=\"photo.png\"\r\nContent-Type: image/gif\r\n\r\nPNG\r\n--fixture--\r\n",
+    "details": {
+      "field": "systemone",
+      "reason": "unsupported_value",
+      "expected": "a TypeSafe System One request with PNG or JPEG images"
+    }
+  },
+  {
+    "name": "numeric part name",
+    "media": "multipart/form-data; boundary=fixture",
+    "encoding": "",
+    "body": "--fixture\r\nContent-Disposition: form-data; name=\"request\"\r\n\r\n{\"model\":\"test-model\",\"assets\":{\"photo\":{\"part\":1}}}\r\n--fixture\r\nContent-Disposition: form-data; name=\"1\"; filename=\"photo.png\"\r\nContent-Type: image/png\r\n\r\nPNG\r\n--fixture--\r\n",
+    "details": {
+      "field": "systemone",
+      "reason": "unsupported_value",
+      "expected": "a TypeSafe System One request with PNG or JPEG images"
+    }
+  }
+]

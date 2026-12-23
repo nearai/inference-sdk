@@ -1,5 +1,40 @@
 [
   {
+    "name": "services is a sequence",
+    "compose": "services: []\n",
+    "accepted": false
+  },
+  {
+    "name": "service is null",
+    "compose": "services:\n  app: null\n",
+    "accepted": false
+  },
+  {
+    "name": "image is null",
+    "compose": "services:\n  app: {image: null}\n",
+    "accepted": false
+  },
+  {
+    "name": "non-string image on local build",
+    "compose": "services:\n  app: {image: true, build: ., pull_policy: build}\n",
+    "accepted": false
+  },
+  {
+    "name": "multiple YAML documents",
+    "compose": "services: {}\n---\nservices:\n  app: {image: local:latest}\n",
+    "accepted": false
+  },
+  {
+    "name": "unterminated image default",
+    "compose": "image: ${IMAGE:-demo@sha256:abababababababababababababababababababababababababababababababab\n",
+    "accepted": false
+  },
+  {
+    "name": "trailing closing brace",
+    "compose": "image: demo@sha256:abababababababababababababababababababababababababababababababab}\n",
+    "accepted": false
+  },
+  {
     "name": "implicit pull",
     "compose": "services:\n  app: {build: ., image: local-model:latest}\n  approved: {image: demo@sha256:abababababababababababababababababababababababababababababababab}\n",
     "accepted": false
@@ -18,6 +53,21 @@
     "name": "explicit build",
     "compose": "services:\n  app: {build: ., image: local-model:latest, pull_policy: build}\n  approved: {image: demo@sha256:abababababababababababababababababababababababababababababababab}\n",
     "accepted": true
+  },
+  {
+    "name": "inherited build policy",
+    "compose": "x-build: &build {build: ., pull_policy: build}\nservices:\n  app: {<<: *build, image: local-model:latest}\n",
+    "accepted": true
+  },
+  {
+    "name": "service overrides inherited build policy",
+    "compose": "x-build: &build {build: ., pull_policy: build}\nservices:\n  app: {<<: *build, image: local-model:latest, pull_policy: always}\n",
+    "accepted": false
+  },
+  {
+    "name": "explicit build with a malformed digest",
+    "compose": "services:\n  app: {build: ., image: demo@sha256:abcd, pull_policy: build}\n",
+    "accepted": false
   },
   {
     "name": "no build instructions",

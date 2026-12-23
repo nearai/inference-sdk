@@ -1,247 +1,269 @@
 # Rust SDK API reference
 
-`InferenceClient` verifies Gateway and model deployments before sending inference requests.
+Import from `nearai_inference_sdk`. Use `InferenceClient` to reuse verified
+deployments and retain receipts by ID. For a single request, use a
+[standalone function](#standalone-inference). Tables show successful results.
 
-[Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
+[Quickstart](../README.md) · [Verification guide](verification-guide.md) · [Runnable examples](../../examples/example-rs/README.md) · [Migration](#migration)
 
 ## Client setup
 
-```rust
-use nearai_inference_sdk::InferenceClient;
+| Call | Behavior |
+| --- | --- |
+| `InferenceClient::new(api_key)` | Create a client from a `String` or `Option<String>`. Use `None` for public checks |
+| `InferenceClient::with_options(options)` | Create a client from `InferenceClientOptions` |
+| `client.base_url()` | Return the normalized API root as `&str` |
+| `client.clone()` | Share the deployment and receipt caches |
+| `client.with_request_options(request)` | Return a shared handle with new inference request settings |
+| `client.with_max_retries(n)` | Override extra inference attempts on a shared handle |
+| `client.clear_response_cache().await` | Forget receipt IDs on all handles sharing this client |
 
-let client = InferenceClient::new(api_key)?;
-```
+`RequestOptions` sets `headers`, per-attempt `timeout: Option<Duration>`
+and `max_retries: Option<u32>` for inference on the new handle.
 
-Use `InferenceClient::with_options` to configure the client. `base_url()` returns
-the API root. Use the corresponding `create_*_stream` method for streaming.
-It sets the request's `stream` field to `true`. The returned `ChatCompletionsStream`,
-`ResponsesStream`, or `MessagesStream` yields one `Result<serde_json::Value, InferenceError>`
-per JSON event. SSE comments, Messages pings, and `[DONE]` are skipped.
+## Standalone inference
 
-`CreateChatCompletionParams`, `CreateResponseParams`, and `CreateMessageParams`
-are aliases for `serde_json::Value`. The nonstreaming methods return a JSON value.
-
-## Chat Completions
-
-`POST /v1/chat/completions`
-
-```rust
-let completion = client.create_chat_completion(body).await?;
-let id = completion["id"].as_str().ok_or("missing completion ID")?;
-client.verify_response(id).await?;
-```
-
-Chat supports optional E2EE to a verified model key. For streaming, call
-`create_chat_completion_stream` and take the ID from a completion chunk.
-[Chat example](../../examples/example-rs/src/gateway/chat_completions.rs)
-
-## Responses
-
-`POST /v1/responses`
+Pass the client method's input followed by `InferenceOptions<'_>`. Each
+call verifies the deployment independently. Use `config: InferenceConfig`
+for shared settings, `request: RequestOptions` for this request and a fresh
+`ResponseReceipt` for each response you want to verify.
 
 ```rust
-let response = client.create_response(body).await?;
-let id = response["id"].as_str().ok_or("missing response ID")?;
-client.verify_response(id).await?;
-```
-
-Creates a stateless OpenAI Response with a Gateway receipt. The body takes
-`model` and `input`. For streaming, use `create_response_stream`
-and take `response.id` from a response lifecycle event. Keep `e2ee` off.
-OHTTP is available. [Responses example](../../examples/example-rs/src/gateway/responses.rs)
-
-## Messages
-
-`POST /v1/messages`
-
-```rust
-let message = client.create_message(body).await?;
-let id = message["id"].as_str().ok_or("missing message ID")?;
-client.verify_response(id).await?;
-```
-
-Creates an Anthropic Message with a Gateway receipt. The body takes `model`,
-`messages`, and `max_tokens`. For streaming, use
-`create_message_stream` and take `message.id` from the `message_start` event. Keep
-`e2ee` off. OHTTP is available. [Messages example](../../examples/example-rs/src/gateway/messages.rs)
-
-## System One
-
-`POST /v1/systemone`
-
-```rust
-use nearai_inference_sdk::{SystemOneDecisionAnswer, SystemOneParams, SystemOneDecisionQuestion};
-
-let request = SystemOneParams {
-    model, state: "I was charged twice.".into(), assets: None,
-    questions: [("team".into(), SystemOneDecisionQuestion::Choice {
-        instructions: "Which team should handle this?".into(),
-        criteria: [("billing".into(), None), ("support".into(), None)].into(),
-    })].into(),
+use nearai_inference_sdk::{
+    create_chat_completion, verify_response, InferenceOptions, ResponseReceipt,
 };
-let decision = client.system_one(&request).await?;
-client.verify_response(&decision.decision_id).await?;
-if let Some(SystemOneDecisionAnswer::Choice { choice, .. }) = decision.answers.get("team") {
-    println!("{choice}");
-}
+use serde_json::json;
+use std::time::Duration;
+
+let receipt = ResponseReceipt::new();
+let mut options = InferenceOptions::new(api_key).with_receipt(&receipt);
+options.request.timeout = Some(Duration::from_secs(60));
+let request = json!({
+    "model": model,
+    "messages": [{"role": "user", "content": "Hello!"}]
+});
+let reply = create_chat_completion(request, options).await?;
+verify_response(&receipt).await?;
+println!("{reply}");
 ```
 
-Disable E2EE and OHTTP. Streaming is unsupported. Each named
-`noul`, `choice`, `score`, or `box` question requires instructions (a string,
-object or array). Use `assets` for images and `system_one_with_headers` for per-call headers.
-[Request and answer types](../src/systemone.rs) · [System One example](../../examples/example-rs/src/gateway/systemone.rs)
+## Models
+
+| Client | Standalone | Result |
+| --- | --- | --- |
+| `client.list_models()` | `list_models(&cloud)` | `ModelList` with `data: Vec<Model>` |
+| `client.list_model_catalog(params)` | `list_model_catalog(params, &cloud)` | `ModelCatalog` with `models`, `limit`, `offset` and `total` |
+| `client.retrieve_model(model)` | `retrieve_model(model, &cloud)` | `ModelCatalogEntry` with `model_id`, `metadata`, `input_cost_per_token`, `output_cost_per_token` and optional `upcoming_pricing` |
+
+Standalone queries take `&CloudApiOptions`. Pass the full model ID, including
+slashes, as `&str`. `ModelCatalogParams` accepts optional `limit` and `offset`.
+`DecimalPrice` preserves `amount`, `scale` and `currency`. Catalog queries
+skip deployment verification. Use `verify_deployment` for a running deployment.
+[Model types](../src/cloud_api/models.rs) · [Example](../../examples/example-rs/src/gateway/models.rs)
+
+## Inference endpoints
+
+Each name below works both as a client method and a standalone function.
+The four `Create*Params` types are aliases for `serde_json::Value`. Supply
+a JSON object with `model` and the endpoint's inputs. A JSON method rejects
+`"stream": true`. A stream method sets it for you.
+
+| Endpoint | Input | Single response | Streaming |
+| --- | --- | --- | --- |
+| [Chat Completions](../../examples/example-rs/src/gateway/chat_completions.rs) | `CreateChatCompletionParams` with `messages` | `create_chat_completion` → `Value` | `create_chat_completion_stream` → `ChatCompletionsStream` |
+| [Embeddings](../../examples/example-rs/src/gateway/embeddings.rs) | `CreateEmbeddingParams` with `input` | `create_embedding` → `Value` | — |
+| [Responses](../../examples/example-rs/src/gateway/responses.rs) | `CreateResponseParams` with `input` | `create_response` → `Value` | `create_response_stream` → `ResponsesStream` |
+| [Messages](../../examples/example-rs/src/gateway/messages.rs) | `CreateMessageParams` with `messages` and `max_tokens` | `create_message` → `Value` | `create_message_stream` → `MessagesStream` |
+| [System One](../../examples/example-rs/src/gateway/systemone.rs) | `&SystemOneParams` | `system_one` → `SystemOneDecision` | — |
+
+The three event streams implement
+`Stream<Item = Result<Value, InferenceError>> + Send + 'static`. Consume
+them with `futures_util::StreamExt` or `TryStreamExt`.
+[Stream completion rules](verification-guide.md#streaming)
+
+| Endpoint | Receipt ID | Accepted signer | Model E2EE | OHTTP |
+| --- | --- | --- | --- | --- |
+| Chat | `id` on the reply or a chunk | Gateway or selected model. Ephemeral keys require the model | Full payload or field encryption | Yes |
+| Embeddings | `id` when present | Gateway or selected model | Full payload with the default model key | Yes |
+| Responses | `id` or an event's `response.id` | Gateway | No | Yes |
+| Messages | `id` or `message_start.message.id` | Gateway | No | Yes |
+| System One | `decision_id` from `X-Generation-Id` | Gateway or selected model | No | No |
+
+A model signature requires a verified model route. Embeddings return float
+or base64 vectors. A response without an ID has no verifiable receipt.
+
+### System One
+
+`SystemOneParams` contains `model`, `state`, named `questions` and optional
+image `assets`. Each `SystemOneDecisionQuestion` is a `Noul`, `Choice`,
+`Score` or `Box` with instructions. The typed call checks that each question
+has an answer of the requested type. Read `answers` and `usage` on the
+decision. `client.system_one_with_headers(&request, headers)` supplies extra
+headers for one request. [Request and answer types](../src/inference/systemone/types.rs)
+
+## Native HTTP
+
+Build a `reqwest::Request` with `client.chat_request(body)`,
+`client.embedding_request(body)`, `client.response_request(body)` or
+`client.message_request(body)`. Pass it to `client.send(request).await?`.
+You can also supply a buffered POST to `chat/completions`, `embeddings`,
+`responses`, `messages` or `systemone` under `client.base_url()`.
+
+Set credentials on the client. Include `model` in the JSON body and set
+`"stream": true` for streaming. System One also accepts TypeSafe multipart
+requests with a JSON `request` part and referenced PNG or JPEG files.
+The SDK converts them to JSON with inline assets.
+
+`InferenceResponse` preserves `status`, `headers` and `body: ByteStream`,
+including for HTTP errors. Read chunks of `Result<bytes::Bytes, InferenceError>`,
+or use `bytes().await?` for `Vec<u8>` or `json().await?` for `Value`.
+
+[HTTP example and receipt handling](verification-guide.md#native-http)
 
 ## Client options
 
-| `InferenceClientOptions` field | Use |
-| --- | --- |
-| `api_key`, `headers` | Bearer credential and additional request headers. |
-| `base_url` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
-| `max_retries` | Extra inference attempts (default `0`). Override with `client.with_max_retries(n)`. |
-| `signing_algo` | `SigningAlgo::Ed25519` by default, or `SigningAlgo::Ecdsa`. |
-| `e2ee`, `e2ee_version` | Chat E2EE is off by default. When enabled, v4 encrypts the full payload. Set `e2ee_version: E2eeVersion::V3` to use v3 field encryption. |
-| `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |
-| `attestation_cache_ttl` | How long verified deployments can be reused. Defaults to one hour. Use `Duration::ZERO` to verify each request. |
-| `response_cache_ttl` | How long a completed response can be verified. Defaults to one hour. Use `Duration::ZERO` to disable retention. |
-| `gateway_verification`, `model_verification` | Set attestation policies and quote, deployment, or GPU verifiers. |
-| `golden_measurements` | Off by default. Use `Some(Arc::new(DefaultGoldenMeasurementsVerifier::default()))` for the production catalog or `Some(Arc::new(verifier))` for your own verifier. |
-| `deployment_policy` | Check the requested model and its measured deployment. Return an error to reject it. |
+`InferenceClientOptions` and `InferenceConfig` share these fields. Use
+`..Default::default()` for the others. Convert a config to client options
+with `config.into()`.
 
-Gateway TLS binding is enabled by default. For a proxy that terminates TLS or
-an HTTP endpoint, set `gateway_verification.include_spki_fingerprint` to `false`.
-[Client option types](../src/inference.rs) · [Verification guide](./verification-guide.md)
+| Field | Behavior |
+| --- | --- |
+| `api_key`, `headers` | Bearer credential and extra Cloud headers. The key takes precedence over `Authorization` |
+| `base_url` | Defaults to `https://cloud-api.near.ai/v1` |
+| `max_retries` | Extra attempts per Cloud API request, including inference. Defaults to zero |
+| `signing_algo` | `SigningAlgo::Ed25519` by default or `SigningAlgo::Ecdsa` |
+| `e2ee`, `e2ee_version` | Off by default. When enabled, `E2eeVersion::V4` encrypts the payload. Chat also supports `E2eeVersion::V3` field encryption |
+| `model_key_mode` | `None` by default. `Some(ModelKeyMode::Ephemeral)` selects a process key for E2EE v4 Chat |
+| `ohttp` | Off by default. Requires Ed25519 and a supported endpoint |
+| `gateway_verification` | `GatewayVerificationOptions` with `include_spki_fingerprint` enabled, optional `policy` and `cpu` overrides |
+| `model_verification` | `ModelVerificationOptions` with optional `policy`, `cpu.intel`, `cpu.amd` and `gpu.nvidia` overrides |
+| `golden_measurements` | Optional `Arc<dyn GoldenMeasurementsVerifier>`. Requires verified model evidence |
+
+Only `InferenceClientOptions` has `attestation_cache_ttl` and
+`response_cache_ttl`. Each defaults to one hour. Use `Duration::ZERO` to
+disable the corresponding reuse or retention.
+[Cache ownership](verification-guide.md#cache-lifetime) · [Policies](verification-guide.md#deployment-policies)
 
 ## Deployments and receipts
 
-**Before inference.** `client.verify(model).await?` returns `gateway`, `models`,
-and `verified_at`. Every returned model report must verify. Models without NEAR
-model attestation use Gateway-only verification. Model E2EE and model deployment
-policies require verified model evidence. The verified Gateway and model
-attestations expose their original decoded reports in `report`.
-Call `verify_with_options(model, VerifyOptions { force_refresh: true })` to
-refresh the model's cached reports and the online Golden catalog, if enabled.
+| Operation | Client | Standalone |
+| --- | --- | --- |
+| Inspect a deployment | `client.verify_deployment(model)` | `verify_deployment(model, PreflightOptions::default())` |
+| Refresh a deployment | `client.verify_deployment_with_options(model, VerifyOptions { force_refresh: true })` | Set `force_refresh: true` in `PreflightOptions` alongside `config` |
+| Verify signed bytes | `client.verify_response(id)` | `verify_response(&receipt)` |
 
-**After inference.** `client.verify_response(id).await?` verifies the signature
-over the original request and response bytes. Read JSON responses before verification.
-With the high-level stream methods, verify after iteration finishes, or as soon as
-Messages or Responses yields its terminal JSON event. On the wire, Chat ends with
-`[DONE]`, Messages with `message_stop`, and Responses with `response.completed`,
-`response.incomplete`, `response.failed`, or `[DONE]`. Chat and Responses also
-accept EOF after a valid response ID. The signature covers any trailing bytes.
+`AttestationVerificationResult` includes `gateway`, `models`, `verified_at`
+in Unix milliseconds and optional `golden_measurements`. Each verified
+attestation includes its decoded `report` and authenticated `evidence`.
 
-`VerifiedCompletionResult` exposes `id`, `signature`, and `signature_kind()`.
+`VerifiedCompletionResult` includes `id`, `signature` and `signature_kind()`.
+For `CompletionSignatureKind::Gateway`, `attestation` contains
+`VerifiedCompletionAttestation::Gateway`. For `ProviderTee`,
+`attestations` lists every verified model report matching the selected signer.
+[Receipt lifecycle](verification-guide.md#verify-a-response)
 
-- `CompletionSignatureKind::ProviderTee` — `attestations` contains every verified report sharing the selected model signer. The deprecated `VerifiedCompletionAttestation::Model` variant holds the report used to select the request key.
-- `CompletionSignatureKind::Gateway` — `VerifiedCompletionAttestation::Gateway` holds the verified Gateway report.
+## Manual verification
 
-Use `client.clear_response_cache().await` to discard retained responses.
+`CloudApiOptions` supplies `api_key`, `base_url`, `headers`, `max_retries` and
+an optional `http_client: Option<reqwest::Client>` for standalone lookups.
+Use the defaults for public queries. A custom client must disable redirects,
+avoid default credentials and expose peer information with `tls_info(true)`
+for TLS-bound Gateway evidence.
 
-## Standalone verification
+| Task | Call |
+| --- | --- |
+| Fetch Gateway evidence | `fetch_gateway_attestation(&cloud, GatewayAttestationFetchOptions::default())` |
+| Fetch model evidence | `fetch_model_attestations(&cloud, ModelAttestationFetchOptions::new(model))` |
+| Gather hardware materials | `fetch_gateway_collateral(&report, &binding, &sources)` or `fetch_model_collateral(&report, &binding, &sources)` |
+| Authenticate evidence | `verify_gateway_attestation(&report, &binding, options, verifiers)` or `verify_model_attestation(&report, &binding, options, verifiers)` |
+| Fetch a signature | `fetch_completion_signature(&cloud, CompletionSignatureQuery::new(id))` |
+| Match model reports | `find_model_attestations_for_signature(&models, &signature)` |
+| Verify exact bytes | `verify_gateway_response(&request, &response, &signature, &gateway)` or `verify_model_response(&request, &response, &signature, &selected)` |
 
-Use `AttestationClient::new(api_key)` or `AttestationClient::with_base_url` when
-managing evidence and signed bytes yourself. Use the same signing algorithm
-for evidence and signature lookups.
+Use the same `signing_algo` for reports and signatures. Model queries also
+accept `signing_address` and `key_mode`. Verify each report with the original
+`client_binding`.
 
-1. `fetch_model_metadata` reports attestation support. `fetch_gateway_attestation` returns `attestation` and `client_binding`. `fetch_model_attestations` returns `attestations` and `client_binding` and accepts optional algorithm and signing-address filters.
-2. Pass each report and its matching `client_binding` to `verify_gateway_attestation` or `verify_model_attestation`. Verified evidence includes the signer, TCB status, and measured deployment.
-3. Optionally call `verify_golden_measurements(&gateway, &models, None).await?` before inference. It checks the verified Gateway and every verified model against the latest production catalog and returns a `GoldenMeasurementsResult`. Pass `&[]` for Gateway-only checks. [Gateway example](../../examples/example-rs/src/gateway/chat_completions_bare.rs)
-4. After inference, use `fetch_completion_signature` to retrieve the receipt. For `ProviderTee`, `find_model_attestations_for_signature` selects verified reports with the same signing algorithm and address. The deprecated `find_model_attestation_for_signature` returns the first match.
-5. Use `verify_model_response` or `verify_gateway_response` with the request bytes, response bytes, signature, and corresponding verified attestation. Both return `Result<(), VerificationError>`. For E2EE, supply the encrypted wire bytes.
+| Report | Options | Verifiers |
+| --- | --- | --- |
+| Gateway | `GatewayAttestationOptions` | `GatewayAttestationVerifiers` |
+| Model | `ModelAttestationOptions` | `ModelAttestationVerifiers` |
 
-Signature lookup requires a bearer credential with access to the completion.
-The default transport rejects redirects for metadata, attestation, and signature requests.
-[Manual workflow](./verification-guide.md#recommended-flow) · [Evidence and result types](../src/types.rs)
+Use the options type's `default()` for online checks or `offline(&collateral)`
+for fixed materials.
+Apply `AttestationPolicy` or `ModelAttestationPolicy` with `with_policy(&policy)`.
 
-For `verify_gateway_attestation` and `verify_model_attestation`, pass `None` for
-the default policy or `Some(policy.as_ref())` for a policy held in an `Arc`.
+For custom downloads, `parse_model_collateral_params(&report)` reads CPU
+and optional Compose Manager lookup parameters. Use
+`parse_model_cpu_collateral_params(&report)` for the CPU alone.
+These parsers read unverified evidence locally. For individual Intel quotes,
+`model_intel_quote(&report)` extracts the quote, `parse_intel_collateral_params(&quote)`
+reads its FMSPC and CA, and `verify_tdx_quote(pccs_url, &quote).await?`
+verifies it.
 
-The third argument to `verify_golden_measurements` accepts a `GoldenMeasurementsVerifier`.
-For offline checks, call
-`GoldenMeasurementsCatalog::from_signed(&catalog_json, &signature_bundle, compose_files)?`
-with the original catalog bytes, the Sigstore bundle as JSON text and the original
-Compose file bytes. Pass `Some(&catalog)` to the function or
-`Some(Arc::new(catalog))` to the client. Missing Compose files fail verification.
+[Hardware sources](verification-guide.md#configure-attestation-service-urls) · [Offline checks](verification-guide.md#verify-evidence-offline)
 
-For a reusable verifier, use `DefaultGoldenMeasurementsVerifier::from_catalog(catalog)`, `from_url(url, catalog_ttl)?`,
-or `from_url_with_identity(url, catalog_ttl, certificate_identity)?`. Pass `Some(&verifier)`
-to the function or `Some(Arc::new(verifier))` to the client. The `catalog_ttl` applies
-only to the signed catalog. The built-in verifier checks validity and revocation
-against the current time on every call, even with cached attestations and Compose
-files. The client also calls custom verifiers on every check. They manage their
-own downloads, cache and retries.
+### Golden Measurements
 
-| Evidence | Verifier field | Built-in verifier | Custom trait |
-| --- | --- | --- | --- |
-| Intel TDX quote | `cpu.intel` | `DefaultIntelCpuVerifier` | `IntelCpuVerifier` |
-| AMD SEV-SNP model report | `cpu.amd` | `DefaultAmdCpuVerifier` | `AmdCpuVerifier` |
-| NVIDIA GPU evidence | `gpu.nvidia` | `DefaultNvidiaGpuVerifier` | `NvidiaGpuVerifier` |
+`verify_golden_measurements(&gateway, &models, None)` checks the production
+catalog. Supply at least one verified model. Pass `Some(&verifier)` to share
+a cache. For a fresh catalog, call `verify_golden_measurements_with_options`
+with `GoldenVerificationOptions::refresh()` as the fourth argument.
 
-[Service configuration](./verification-guide.md#configure-attestation-service-urls)
-covers both borrowed standalone verifiers and shared client instances.
+Use `DefaultGoldenMeasurementsVerifier::from_url(url, ttl)?` for a mirror
+or `from_url_with_identity(url, ttl, identity)?` for another publisher.
+`GoldenMeasurementsCatalog::from_signed` and `from_signed_with_identity`
+create fixed verifiers from signed bytes and Compose files.
 
-The deprecated verifier fields `tdx_quote` and `gpu_evidence` remain fallbacks
-for their respective slots. Use `..Default::default()` in verifier and client
-verification option literals to include the new fields when upgrading.
-`ModelAttestationPolicy.gpu_evidence` still controls whether evidence is required.
+Custom verifiers implement `GoldenMeasurementsVerifier::verify`. Wrappers
+should also forward `verify_with_options` to preserve `force_refresh()`
+and `is_retry()`.
 
-### Verify an attestation with caller-supplied collateral
-
-Pass the report and its matching client binding to `verify_model_attestation`
-or `verify_gateway_attestation`. Use the nonce from your request and, for TLS-bound
-reports, the peer SPKI fingerprint you observed.
-
-By default, the SDK fetches the collateral it needs. To supply it yourself,
-pass `AttestationOptions { policy: None, collateral: Some(&collateral) }` as the third argument with a `ModelCollateral` or `GatewayCollateral`.
-When you supply collateral, verification fails if a required input is missing
-or incompatible. The SDK will not fetch a replacement.
-Omit `collateral` when using custom CPU or GPU verifiers. You can still use
-`deployment` with caller-supplied collateral.
-
-See the [model attestation example](../../examples/example-rs/src/gateway/verify_model_attestation.rs).
-
-Use `verify_tdx_quote` to verify a single TDX quote.
-Use `parse_model_collateral_params(&report)?` to get separate lookup parameters for the model and any Compose Manager. Use `parse_model_cpu_collateral_params(&report)?` to skip the manager quote. Both helpers read unverified evidence without making network requests.
-
-- **Intel TDX** — For quotes with an embedded PCK chain, the helper returns the FMSPC and CA type. Keep the original PCS response bodies and issuer-chain headers. If the quote omits the chain, supply the PCK certificate separately.
-- **AMD SEV-SNP** — For model reports, supply `AmdSnpCollateral` with `CpuCollateral::Amd`. Always include the CRL. Add the VCEK and signing chain only when the report lacks certificates. Use the raw response bytes from the returned AMD KDS paths.
-- **NVIDIA** — Keep each NRAS request body with its signed verdict because reports can share a nonce. Supply independently trusted public keys. The SDK checks the signature, issuer, validity period, nonce and verdict. Successful verification returns `GpuEvidenceStatus::Verified` and satisfies `GpuEvidenceRequirement::Required`.
-- **Compose Manager** — The report already contains the manager’s quote and action log. Use `compose_manager_attestation.intel_quote` to select its TDX collateral. Omitting `compose_manager` skips this check even when the report includes the evidence. If you require it, check `verified.evidence.deployment.compose_manager`.
-
-## Experimental Direct client
-
-Pass the model endpoint to `DirectInferenceClient::new` to send Chat Completions directly.
-Call `verify_response(id)` with the completion ID to verify a response.
-Supply an explicit model URL with either constructor. `verify` returns the serving report and verified model reports. `verify_response` returns a `VerifiedDirectCompletionResult` with matching reports in `attestations`.
-For standalone verification, use `DirectAttestationClient`, `verify_direct_model_attestations`, and `verify_direct_model_response`.
-[Direct usage and examples](./verification-guide.md#experimental-direct-endpoints)
+`fetch_golden_measurements_materials(&gateway, &models, &source)` returns
+`GoldenMeasurementsMaterials` with `catalog_json`, `signature_bundle` and
+`compose_files`. `GoldenMeasurementsSource` takes optional `url` and
+`certificate_identity` values. [Collect and replay the materials](verification-guide.md#verify-evidence-offline)
 
 ## Encryption and transport
 
-- `prepare_e2ee_chat_request` returns a `PreparedE2eeChatRequest` with an encrypted `request` and matching `decrypt_json` and `decrypt_sse` methods.
-- `prepare_e2ee_v4_request` encrypts the full JSON payload for Chat, text completions, embeddings, rerank, score, and image generation.
-- `verify_ohttp_key_config` authenticates the Gateway key configuration. Pass the resulting bytes to `create_ohttp_client` to create an OHTTP transport.
-- `create_pinned_tls_client` creates an HTTPS client pinned to one or more verified SPKI fingerprints.
-
-## Image build provenance
-
-`verify_deployment_image_provenance` checks the digest-pinned images in a verified
-`app_compose` against the required image policies. `ImageProvenancePolicy` identifies
-a build repository and workflow and can restrict the source ref or commit.
-
-`verify_compose_manager_deployment_image_provenance` checks images from the recorded
-Compose file and the Compose Manager startup image. Pass the measured `deployment`,
-`image_policies`, `compose_manager_image_policy`, and options. Use `compose_file`
-to select a specific file and `compose_repository` to select its repository.
-
-For a single digest, `fetch_image_provenance` retrieves the Sigstore bundles and
-`verify_image_provenance` returns the verified build identity. Use
-`verify_image_provenance_with_signer_identity` or
-`verify_deployment_image_provenance_with_signer_identities` to require a particular
-signing workflow. Set `github_token` for GitHub or `github_api_url` for a compatible
-backend with `fetch_image_provenance_with_options`. [Provenance API](../src/provenance.rs) · [Compose Manager example](./verification-guide.md#model-images-deployed-by-compose-manager)
+- `create_pinned_tls_client(&fingerprints)` pins HTTPS to verified Gateway TLS keys.
+- `prepare_e2ee_chat_request(request, &key)` returns a `PreparedE2eeChatRequest`
+  with an encrypted `request` and matching `decrypt_json` and `decrypt_sse`.
+  Use `prepare_e2ee_chat_request_with_version` or
+  `prepare_e2ee_chat_request_with_key_mode` for explicit choices.
+- `prepare_e2ee_v4_request` encrypts a full JSON payload for a supported path.
+- `verify_ohttp_key_config(&attestation, &signer)` authenticates Gateway key
+  configuration for `create_ohttp_client`.
 
 ## Errors
 
-`InferenceError` wraps `ApiError` for request failures and `VerificationError` for
-rejected evidence or signatures. Use `code()` to identify the failure and
-`retryable()` to decide whether to try the operation again.
+Inference and Golden material collection use `InferenceError`. Standalone
+Cloud queries use `ApiError` and evidence checks use `VerificationError`.
+Use `code()` and `retryable()` for decisions. The `retryable` field on
+`ApiError::HttpStatus` describes the response, even when the retry budget
+is exhausted.
+
+On `InferenceError::Preflight`, `partial_result()` returns the reports that
+passed before the failure. Use `root_error()` to match the underlying
+error. If a deployment policy rejects a report, `VerificationError::DeploymentRejected`
+preserves the callback error in `source`. See [Error handling](verification-guide.md#handle-errors).
+
+## Migration
+
+- Replace `client.verify(model)` with `client.verify_deployment(model)`.
+  For individual lookups, use the [standalone functions](#manual-verification)
+  with `CloudApiOptions` in place of `AttestationClient`.
+- Move `tdx_quote` and `gpu_evidence` to `cpu.intel` and `gpu.nvidia`.
+  Use `GatewayAttestationVerifiers` for Gateway reports and
+  `ModelAttestationVerifiers` for model reports.
+- Convert an existing client policy with `Some(policy.into())`. Use
+  `gateway_verification.policy.deployment` for Gateway checks and
+  `model_verification.policy.deployment` for model checks. Model callbacks
+  receive the requested model ID and the measured deployment.
+  [Deployment policies](verification-guide.md#deployment-policies)
+- Handle `InferenceError::Preflight` when matching errors. Match
+  `ApiError::HttpStatus { status, .. }` if you only need the HTTP status.
+  Deployment callback errors now surface as `VerificationError::DeploymentRejected`.
+- Direct inference and Image Provenance have been removed. Use the Gateway
+  for inference. Inspect `evidence.deployment` for authenticated measurements.
+  The `deployment_provenance` flag and `DeploymentProvenanceStatus` are gone.

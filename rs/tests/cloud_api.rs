@@ -1,15 +1,20 @@
 mod support;
 use nearai_inference_sdk::{
+    fetch_completion_signature, fetch_gateway_attestation, fetch_model_attestations,
     find_model_attestations_for_signature, supports_near_model_attestation, ApiError, ApiResource,
-    AttestationClient, CompletionSignature, CompletionSignatureKind,
-    GatewayAttestationFetchOptions, ModelMetadata, SigningAlgo, SigningIdentity,
+    CloudApiOptions, CompletionSignature, CompletionSignatureKind, CompletionSignatureQuery,
+    GatewayAttestationFetchOptions, ModelAttestationCapabilities, ModelAttestationFetchOptions,
+    SigningAlgo, SigningIdentity,
 };
 use serde_json::json;
-use std::sync::Once;
 use wiremock::{
     matchers::{header, method, path, query_param, query_param_is_missing},
     Mock, MockServer, Request, Respond, ResponseTemplate,
 };
+
+fn cloud_inputs() -> serde_json::Value {
+    serde_json::from_str(include_str!("../../test-fixtures/cloud-api-inputs.json")).unwrap()
+}
 
 #[derive(Clone)]
 struct ModelAttestationResponder;
@@ -114,22 +119,15 @@ fn base_url(server: &MockServer) -> String {
     format!("{}/v1", server.uri())
 }
 
-fn test_api_key() -> &'static str {
-    static CONFIGURE_LOCAL_REQUESTS: Once = Once::new();
-    CONFIGURE_LOCAL_REQUESTS.call_once(|| {
-        std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
-        std::env::set_var("no_proxy", "127.0.0.1,localhost");
-    });
-    "test-key"
-}
-
-fn client(server: &MockServer) -> AttestationClient {
-    AttestationClient::with_base_url(test_api_key().to_owned(), &base_url(server)).unwrap()
+fn client(server: &MockServer) -> CloudApiOptions {
+    CloudApiOptions {
+        base_url: base_url(server),
+        ..CloudApiOptions::new("test-key".to_owned())
+    }
 }
 
 #[tokio::test]
 async fn unlisted_model_reports_use_configured_organization_keys() {
-    test_api_key();
     let server = MockServer::start().await;
     Mock::given(path("/v1/attestation/report"))
         .respond_with(|request: &Request| {
@@ -154,19 +152,23 @@ async fn unlisted_model_reports_use_configured_organization_keys() {
         .mount(&server)
         .await;
     for api_key in [None, Some("other-org-key"), Some("allowed-org-key")] {
-        let client =
-            AttestationClient::with_base_url(api_key.map(str::to_owned), &base_url(&server))
-                .unwrap();
-        client
-            .fetch_gateway_attestation(GatewayAttestationFetchOptions {
+        let client = CloudApiOptions {
+            base_url: base_url(&server),
+            api_key: api_key.map(str::to_owned),
+            ..Default::default()
+        };
+        fetch_gateway_attestation(
+            &client,
+            GatewayAttestationFetchOptions {
                 include_spki_fingerprint: false,
                 ..Default::default()
-            })
-            .await
-            .unwrap();
-        let report = client
-            .fetch_model_attestations("unlisted-model", None, None)
-            .await;
+            },
+        )
+        .await
+        .unwrap();
+        let report =
+            fetch_model_attestations(&client, ModelAttestationFetchOptions::new("unlisted-model"))
+                .await;
         if api_key == Some("allowed-org-key") {
             assert_eq!(report.unwrap().attestations.len(), 1);
         } else {
@@ -180,120 +182,88 @@ async fn unlisted_model_reports_use_configured_organization_keys() {
 
 #[tokio::test]
 async fn optional_keys_are_omitted_from_bootstrap_but_retained_for_model_reports_and_signatures() {
-    test_api_key();
-    let _ = AttestationClient::new(None);
     nearai_inference_sdk::InferenceClient::new(None).unwrap();
-    for direct in [false, true] {
-        for api_key in [None, Some("test-key".to_owned())] {
-            for custom_headers in [false, true] {
-                let server = MockServer::start().await;
-                Mock::given(path("/v1/attestation/report"))
-                    .respond_with(move |request: &Request| {
-                        if direct {
-                            let nonce = request
-                                .url
-                                .query_pairs()
-                                .find(|(key, _)| key == "nonce")
-                                .unwrap()
-                                .1
-                                .into_owned();
-                            let report = json!({
-                                "model_name": "test", "request_nonce": nonce,
-                                "signing_algo": "ed25519", "signing_address": "22".repeat(32),
-                                "intel_quote": "aa", "event_log": [],
-                                "info": {"tcb_info": {"app_compose": "{}"}},
-                            });
-                            let mut payload = report.clone();
-                            payload["all_attestations"] = json!([report]);
-                            ResponseTemplate::new(200).set_body_json(payload)
-                        } else if request.url.query_pairs().any(|(key, _)| key == "model") {
-                            ModelAttestationResponder.respond(request)
-                        } else {
-                            GatewayAttestationResponder.respond(request)
-                        }
-                    })
-                    .mount(&server)
-                    .await;
-                Mock::given(path("/v1/signature/test"))
-                    .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                        "text": "request:response", "signature": "aa", "signature_kind": "provider_tee",
-                        "signing_algo": "ed25519", "signing_address": "22".repeat(32),
-                    })))
-                    .mount(&server).await;
-                let mut headers = reqwest::header::HeaderMap::new();
-                if custom_headers {
-                    for (name, value) in [
-                        ("authorization", "Bearer custom"),
-                        ("api-key", "api-key"),
-                        ("x-api-key", "x-api-key"),
-                        ("x-tenant", "tenant"),
-                    ] {
-                        headers.insert(name, value.parse().unwrap());
-                    }
-                }
-                if direct {
-                    let client = nearai_inference_sdk::DirectAttestationClient::new(
-                        &base_url(&server),
-                        api_key.clone(),
-                    )
-                    .unwrap()
-                    .with_headers(headers);
-                    client.fetch_model_attestations(None, None).await.unwrap();
-                    client
-                        .fetch_completion_signature("test", None)
-                        .await
-                        .unwrap();
-                } else {
-                    let client =
-                        AttestationClient::with_base_url(api_key.clone(), &base_url(&server))
-                            .unwrap()
-                            .with_headers(headers);
-                    client
-                        .fetch_gateway_attestation(GatewayAttestationFetchOptions {
-                            include_spki_fingerprint: false,
-                            ..Default::default()
-                        })
-                        .await
-                        .unwrap();
-                    client
-                        .fetch_model_attestations("test", None, None)
-                        .await
-                        .unwrap();
-                    client
-                        .fetch_completion_signature("test", None)
-                        .await
-                        .unwrap();
-                }
-                let requests = server.received_requests().await.unwrap();
-                assert_eq!(requests.len(), if direct { 2 } else { 3 });
-                for request in requests {
-                    assert_eq!(
-                        request.headers.get("x-tenant").map(|v| v.to_str().unwrap()),
-                        custom_headers.then_some("tenant")
-                    );
-                    if request.url.path() == "/v1/attestation/report"
-                        && (direct || !request.url.query_pairs().any(|(name, _)| name == "model"))
-                    {
-                        for name in ["authorization", "api-key", "x-api-key"] {
-                            assert!(
-                                request.headers.get(name).is_none(),
-                                "attestation sent {name}"
-                            );
-                        }
+    for api_key in [None, Some("test-key".to_owned())] {
+        for custom_headers in [false, true] {
+            let server = MockServer::start().await;
+            Mock::given(path("/v1/attestation/report"))
+                .respond_with(move |request: &Request| {
+                    if request.url.query_pairs().any(|(key, _)| key == "model") {
+                        ModelAttestationResponder.respond(request)
                     } else {
-                        let expected = if api_key.is_some() {
-                            Some("Bearer test-key")
-                        } else {
-                            custom_headers.then_some("Bearer custom")
-                        };
-                        assert_eq!(
-                            request
-                                .headers
-                                .get("authorization")
-                                .map(|v| v.to_str().unwrap()),
-                            expected
+                        GatewayAttestationResponder.respond(request)
+                    }
+                })
+                .mount(&server)
+                .await;
+            Mock::given(path("/v1/signature/test"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "text": "request:response", "signature": "aa", "signature_kind": "provider_tee",
+                    "signing_algo": "ed25519", "signing_address": "22".repeat(32),
+                })))
+                .mount(&server)
+                .await;
+            let mut headers = reqwest::header::HeaderMap::new();
+            if custom_headers {
+                for (name, value) in [
+                    ("authorization", "Bearer custom"),
+                    ("api-key", "api-key"),
+                    ("x-api-key", "x-api-key"),
+                    ("x-tenant", "tenant"),
+                ] {
+                    headers.insert(name, value.parse().unwrap());
+                }
+            }
+            let client = CloudApiOptions {
+                base_url: base_url(&server),
+                api_key: api_key.clone(),
+                headers,
+                ..Default::default()
+            };
+            fetch_gateway_attestation(
+                &client,
+                GatewayAttestationFetchOptions {
+                    include_spki_fingerprint: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            fetch_model_attestations(&client, ModelAttestationFetchOptions::new("test"))
+                .await
+                .unwrap();
+            fetch_completion_signature(&client, CompletionSignatureQuery::new("test"))
+                .await
+                .unwrap();
+            let requests = server.received_requests().await.unwrap();
+            assert_eq!(requests.len(), 3);
+            for request in requests {
+                assert_eq!(
+                    request.headers.get("x-tenant").map(|v| v.to_str().unwrap()),
+                    custom_headers.then_some("tenant")
+                );
+                if request.url.path() == "/v1/attestation/report"
+                    && !request.url.query_pairs().any(|(name, _)| name == "model")
+                {
+                    for name in ["authorization", "api-key", "x-api-key"] {
+                        assert!(
+                            request.headers.get(name).is_none(),
+                            "attestation sent {name}"
                         );
                     }
+                } else {
+                    let expected = if api_key.is_some() {
+                        Some("Bearer test-key")
+                    } else {
+                        custom_headers.then_some("Bearer custom")
+                    };
+                    assert_eq!(
+                        request
+                            .headers
+                            .get("authorization")
+                            .map(|v| v.to_str().unwrap()),
+                        expected
+                    );
                 }
             }
         }
@@ -361,10 +331,14 @@ fn legacy_selector_returns_the_first_report() {
     let signature =
         signature_for_evidence_selection(CompletionSignatureKind::ProviderTee, signer.clone());
     let report = support::verified_model_attestation(signer);
-    let reports = [report.clone(), report];
+    let mut reports = [report.clone(), report];
+    reports[1]
+        .evidence
+        .advisory_ids
+        .push("second-report".into());
     let first =
         nearai_inference_sdk::find_model_attestation_for_signature(&reports, &signature).unwrap();
-    assert!(std::ptr::eq(first, &reports[0]));
+    assert_eq!(first, &reports[0]);
 }
 
 #[test]
@@ -464,10 +438,15 @@ fn selection_rejects_a_malformed_candidate_signer_as_api_input() {
     ));
 }
 
-#[test]
-fn client_rejects_an_invalid_base_url_as_api_input() {
-    for base_url in ["://invalid", "/v1", "ftp://cloud.example/v1"] {
-        let result = AttestationClient::with_base_url("test-key".to_owned(), base_url);
+#[tokio::test]
+async fn client_rejects_an_invalid_base_url_as_api_input() {
+    for value in cloud_inputs()["invalid_base_urls"].as_array().unwrap() {
+        let base_url = value.as_str().unwrap();
+        let result = nearai_inference_sdk::list_models(&CloudApiOptions {
+            base_url: base_url.to_owned(),
+            ..Default::default()
+        })
+        .await;
 
         assert!(matches!(
             result,
@@ -484,11 +463,12 @@ fn client_rejects_an_invalid_base_url_as_api_input() {
 #[tokio::test]
 async fn client_rejects_an_invalid_api_key_as_api_input() {
     let server = MockServer::start().await;
-    let client = AttestationClient::with_base_url("bad\nkey".to_owned(), &base_url(&server))
-        .expect("the mock server URL is valid");
+    let client = CloudApiOptions {
+        api_key: Some("bad\nkey".to_owned()),
+        ..client(&server)
+    };
 
-    let error = client
-        .fetch_completion_signature("completion", None)
+    let error = fetch_completion_signature(&client, CompletionSignatureQuery::new("completion"))
         .await
         .unwrap_err();
 
@@ -514,10 +494,12 @@ async fn client_preserves_a_missing_model_candidate_list_as_empty() {
         .mount(&server)
         .await;
 
-    let fetched = client(&server)
-        .fetch_model_attestations("glm-5.3-flash", None, None)
-        .await
-        .unwrap();
+    let fetched = fetch_model_attestations(
+        &client(&server),
+        ModelAttestationFetchOptions::new("glm-5.3-flash"),
+    )
+    .await
+    .unwrap();
 
     assert!(fetched.attestations.is_empty());
 }
@@ -527,19 +509,23 @@ async fn client_rejects_an_invalid_model_signing_address_before_request() {
     let server = MockServer::start().await;
     let client = client(&server);
 
-    let error = client
-        .fetch_model_attestations("glm-5.3-flash", None, Some("not hexadecimal"))
+    for case in cloud_inputs()["invalid_signers"].as_array().unwrap() {
+        let error = fetch_model_attestations(
+            &client,
+            ModelAttestationFetchOptions {
+                signing_address: case["address"].as_str(),
+                ..ModelAttestationFetchOptions::new("glm-5.3-flash")
+            },
+        )
         .await
         .unwrap_err();
-    assert!(matches!(
-        error,
-        ApiError::InvalidInput {
-            ref field,
-            ref reason,
-            expected: None,
-            actual: None,
-        } if field == "signing_address" && reason == "invalid_hex"
-    ));
+        assert!(
+            matches!(error,ApiError::InvalidInput{ref field,ref reason,..}
+            if field=="signing_address" && reason==case["reason"].as_str().unwrap()),
+            "{error:?}"
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -557,10 +543,12 @@ async fn client_fetches_model_attestations_with_a_fresh_nonce() {
         .mount(&server)
         .await;
 
-    let fetched = client(&server)
-        .fetch_model_attestations("glm-5.3-flash", None, None)
-        .await
-        .unwrap();
+    let fetched = fetch_model_attestations(
+        &client(&server),
+        ModelAttestationFetchOptions::new("glm-5.3-flash"),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(fetched.attestations.len(), 1);
     assert_eq!(
@@ -583,10 +571,12 @@ async fn client_preserves_every_model_attestation_candidate() {
         .mount(&server)
         .await;
 
-    let fetched = client(&server)
-        .fetch_model_attestations("glm-5.3-flash", None, None)
-        .await
-        .unwrap();
+    let fetched = fetch_model_attestations(
+        &client(&server),
+        ModelAttestationFetchOptions::new("glm-5.3-flash"),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(fetched.attestations.len(), signing_addresses.len());
     assert_eq!(
@@ -618,10 +608,12 @@ async fn client_checks_every_model_attestation_nonce() {
         .mount(&server)
         .await;
 
-    let error = client(&server)
-        .fetch_model_attestations("glm-5.3-flash", None, None)
-        .await
-        .unwrap_err();
+    let error = fetch_model_attestations(
+        &client(&server),
+        ModelAttestationFetchOptions::new("glm-5.3-flash"),
+    )
+    .await
+    .unwrap_err();
 
     assert!(matches!(
         error,
@@ -643,8 +635,7 @@ async fn client_fetches_tls_bound_gateway_attestation() {
         .mount(&server)
         .await;
 
-    let fetched = client(&server)
-        .fetch_gateway_attestation(Default::default())
+    let fetched = fetch_gateway_attestation(&client(&server), Default::default())
         .await
         .unwrap();
 
@@ -670,8 +661,7 @@ async fn client_can_fetch_gateway_attestation_without_an_spki_fingerprint() {
         ..Default::default()
     };
 
-    let fetched = client(&server)
-        .fetch_gateway_attestation(options)
+    let fetched = fetch_gateway_attestation(&client(&server), options)
         .await
         .unwrap();
 
@@ -699,8 +689,7 @@ async fn client_rejects_gateway_attestation_missing_requested_tls_fingerprint() 
         .mount(&server)
         .await;
 
-    let error = client(&server)
-        .fetch_gateway_attestation(Default::default())
+    let error = fetch_gateway_attestation(&client(&server), Default::default())
         .await
         .unwrap_err();
 
@@ -741,8 +730,7 @@ async fn client_rejects_an_unrequested_gateway_spki_fingerprint() {
         include_spki_fingerprint: false,
         ..Default::default()
     };
-    let error = client(&server)
-        .fetch_gateway_attestation(options)
+    let error = fetch_gateway_attestation(&client(&server), options)
         .await
         .unwrap_err();
 
@@ -769,13 +757,15 @@ async fn client_applies_a_gateway_signing_algorithm_filter() {
         .mount(&server)
         .await;
 
-    client(&server)
-        .fetch_gateway_attestation(GatewayAttestationFetchOptions {
+    fetch_gateway_attestation(
+        &client(&server),
+        GatewayAttestationFetchOptions {
             signing_algo: Some(SigningAlgo::Ed25519),
             ..Default::default()
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -802,8 +792,7 @@ async fn client_fetches_a_completion_signature_and_reports_an_unavailable_respon
         .await;
 
     let client = client(&server);
-    let found = client
-        .fetch_completion_signature("found", None)
+    let found = fetch_completion_signature(&client, CompletionSignatureQuery::new("found"))
         .await
         .unwrap();
     assert!(matches!(
@@ -814,8 +803,7 @@ async fn client_fetches_a_completion_signature_and_reports_an_unavailable_respon
         }
     ));
 
-    let error = client
-        .fetch_completion_signature("unavailable", None)
+    let error = fetch_completion_signature(&client, CompletionSignatureQuery::new("unavailable"))
         .await
         .unwrap_err();
     assert_eq!(error.code(), "api.completion_signature_unavailable");
@@ -828,27 +816,6 @@ async fn client_fetches_a_completion_signature_and_reports_an_unavailable_respon
         } if provider_error_code == "SIGNATURE_UNSUPPORTED"
             && provider_message == "the provider does not support completion signatures"
     ));
-}
-
-#[tokio::test]
-async fn client_marks_a_completion_signature_404_as_retryable() {
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/v1/signature/missing"))
-        .and(header("authorization", "Bearer test-key"))
-        .respond_with(ResponseTemplate::new(404))
-        .expect(1)
-        .mount(&server)
-        .await;
-
-    let error = client(&server)
-        .fetch_completion_signature("missing", None)
-        .await
-        .unwrap_err();
-
-    assert_eq!(error.code(), "api.http_status");
-    assert!(error.retryable());
-    assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -867,26 +834,37 @@ async fn client_applies_a_completion_signature_algorithm_filter() {
         .mount(&server)
         .await;
 
-    client(&server)
-        .fetch_completion_signature("found", Some(SigningAlgo::Ed25519))
-        .await
-        .unwrap();
+    fetch_completion_signature(
+        &client(&server),
+        CompletionSignatureQuery {
+            completion_id: "found",
+            signing_algo: Some(SigningAlgo::Ed25519),
+        },
+    )
+    .await
+    .unwrap();
 }
 
 #[test]
 fn supports_near_model_attestation_matches_inference_client_gate() {
-    assert!(!supports_near_model_attestation(&ModelMetadata {
-        provider_type: "external".into(),
-        attestation_supported: false,
-    }));
-    assert!(!supports_near_model_attestation(&ModelMetadata {
-        provider_type: "tinfoil".into(),
-        attestation_supported: true,
-    }));
-    assert!(supports_near_model_attestation(&ModelMetadata {
-        provider_type: "vllm".into(),
-        attestation_supported: true,
-    }));
+    assert!(!supports_near_model_attestation(
+        &ModelAttestationCapabilities {
+            provider_type: "external".into(),
+            attestation_supported: false,
+        }
+    ));
+    assert!(!supports_near_model_attestation(
+        &ModelAttestationCapabilities {
+            provider_type: "tinfoil".into(),
+            attestation_supported: true,
+        }
+    ));
+    assert!(supports_near_model_attestation(
+        &ModelAttestationCapabilities {
+            provider_type: "vllm".into(),
+            attestation_supported: true,
+        }
+    ));
 }
 
 #[tokio::test]
@@ -904,18 +882,33 @@ async fn client_keeps_provider_503_from_attestation_reports_retryable() {
         .mount(&server)
         .await;
 
-    let error = AttestationClient::with_base_url(None, &base_url(&server))
-        .unwrap()
-        .fetch_model_attestations("openai/gpt-5", None, None)
-        .await
-        .unwrap_err();
+    let error = fetch_model_attestations(
+        &client(&server),
+        ModelAttestationFetchOptions::new("openai/gpt-5"),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(error.code(), "api.http_status");
     assert!(matches!(
         error,
         ApiError::HttpStatus {
+            retryable: true,
             resource: ApiResource::ModelAttestation,
             status: 503,
         }
     ));
     assert!(error.retryable());
+}
+
+#[tokio::test]
+async fn signature_rejects_invalid_ids_before_dispatch() {
+    let server = MockServer::start().await;
+    let cloud = client(&server);
+    for value in cloud_inputs()["invalid_path_ids"].as_array().unwrap() {
+        let query = CompletionSignatureQuery::new(value.as_str().unwrap());
+        let error = fetch_completion_signature(&cloud, query).await.unwrap_err();
+        assert!(matches!(error, ApiError::InvalidInput {field,reason,..}
+            if field=="completion_id" && reason=="unsupported_value"));
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
 }

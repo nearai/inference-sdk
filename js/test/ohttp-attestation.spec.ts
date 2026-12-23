@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import nacl from 'tweetnacl';
-import { verifyOhttpKeyConfig } from '../src/core/ohttp-attestation';
+import { verifyOhttpKeyConfig } from '../src/attestation/ohttp';
 import type { SigningIdentity } from '../src/types/attestation-common';
 import type { OhttpAttestation } from '../src/types/ohttp';
 
@@ -38,13 +38,30 @@ describe('OHTTP attestation key binding', () => {
     expect(result).toEqual(new Uint8Array(keyConfig));
   });
 
+  test('rejects a manually supplied proof for an unsupported algorithm', () => {
+    expect(() =>
+      verifyOhttpKeyConfig({
+        signer,
+        // @ts-expect-error An untyped caller can bypass the wire schema.
+        ohttpAttestation: { ...ohttpAttestation, signingAlgo: 'ecdsa' },
+      }),
+    ).toThrow(
+      expect.objectContaining({ failure: { code: 'ohttp.signer_mismatch' } }),
+    );
+  });
+
   test.each<SigningIdentity>([
     { signingAlgo: 'ecdsa', signingAddress: '11'.repeat(20) },
     { signingAlgo: 'ed25519', signingAddress: '11'.repeat(32) },
   ])(
     'rejects a configuration signed by an unauthenticated key: $signingAlgo',
     (signer) => {
-      expect(() => verifyOhttpKeyConfig({ ohttpAttestation, signer })).toThrow(
+      expect(() =>
+        verifyOhttpKeyConfig({
+          ohttpAttestation: { ...ohttpAttestation, keyConfig: 'not-hex' },
+          signer,
+        }),
+      ).toThrow(
         expect.objectContaining({
           failure: { code: 'ohttp.signer_mismatch' },
         }),

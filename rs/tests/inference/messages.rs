@@ -4,7 +4,7 @@ use nearai_inference_sdk::*;
 use serde_json::{json, Value};
 use std::{sync::atomic::Ordering, time::Duration};
 
-fn message_request_body(streaming: bool) -> Value {
+pub(super) fn message_request_body(streaming: bool) -> Value {
     json!({
         "model": "vendor/model", "max_tokens": 128, "stream": streaming,
         "messages": [
@@ -246,7 +246,6 @@ async fn messages_unsupported_modes_are_rejected_before_preflight() {
     );
 
     options.e2ee = false;
-    let direct = DirectInferenceClient::with_options(options.clone().into()).unwrap();
     let client = InferenceClient::with_options(options).unwrap();
 
     assert_eq!(
@@ -257,16 +256,6 @@ async fn messages_unsupported_modes_are_rejected_before_preflight() {
             .code(),
         "api.invalid_input"
     );
-    assert_eq!(
-        direct
-            .send(client.message_request(message_request_body(false)).unwrap())
-            .await
-            .err()
-            .unwrap()
-            .code(),
-        "api.invalid_input"
-    );
-
     let mut request = client.message_request(message_request_body(false)).unwrap();
     request.url_mut().set_path("/v1/messages/resp_fixture");
 
@@ -286,7 +275,8 @@ async fn messages_dropped_stream_has_no_receipt() {
         .send(client.message_request(message_request_body(true)).unwrap())
         .await
         .unwrap();
-    response.body.next().await.unwrap().unwrap();
+    let keepalive = response.body.next().await.unwrap().unwrap();
+    assert!(keepalive.starts_with(b": keepalive"));
     drop(response);
     assert_eq!(
         client
@@ -467,7 +457,11 @@ async fn malformed_message_stream_respects_response_cache() {
         }
         assert_eq!(
             stream.try_collect::<Vec<_>>().await.unwrap_err().code(),
-            "api.invalid_response"
+            if scenario == "duplicate" {
+                "api.duplicate_completion_id"
+            } else {
+                "api.invalid_response"
+            }
         );
         let result = client.verify_response("msg_fixture").await;
         if scenario == "duplicate" {

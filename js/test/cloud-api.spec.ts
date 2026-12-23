@@ -1,25 +1,24 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type {
-  AttestationClientOptions,
-  CompletionSignature,
-  VerifiedModelAttestation,
-} from '../src';
+import inputs from '../../test-fixtures/cloud-api-inputs.json';
+import * as browser from '../src/browser';
 import {
-  AttestationClient,
-  InferenceClient,
-  findModelAttestationsForSignature,
-  findModelAttestationForSignature,
-} from '../src';
+  getGatewayAttestation,
+  getModelAttestations,
+} from '../src/cloud-api/attestation';
 import {
   createCloudApiRequestConfiguration,
   mergeCloudApiRequestHeaders,
-  supportsNearModelAttestation,
-} from '../src/core/cloud-api';
+  resolveCloudApiOptions,
+} from '../src/cloud-api/connection';
 import {
-  AttestationClient as NodeAttestationClient,
-  InferenceClient as NodeInferenceClient,
-} from '../src/node';
+  getModelAttestationCapabilities,
+  supportsNearModelAttestation,
+} from '../src/cloud-api/models';
+import { getCompletionSignature } from '../src/cloud-api/signature';
+import * as node from '../src/node';
+import * as nodeHttps from '../src/node/https';
+import type { CloudApiOptions } from '../src/types/cloud-api';
 import { createModelAttestation } from './fixtures';
 
 const baseUrl = 'https://cloud-api.near.ai/v1';
@@ -33,13 +32,13 @@ const ohttpWireAttestation = {
 
 type RequestAuthenticationCase = {
   name: string;
-  options: AttestationClientOptions;
+  options: CloudApiOptions;
   expectedAuthorization: string | null;
 };
 
 function modelSignature(
   modelSigningAddress = signingAddress,
-): CompletionSignature {
+): browser.CompletionSignature {
   return {
     kind: 'provider_tee',
     signedText: 'canonical-model:request:response',
@@ -48,7 +47,7 @@ function modelSignature(
   };
 }
 
-function gatewaySignature(): CompletionSignature {
+function gatewaySignature(): browser.CompletionSignature {
   return {
     kind: 'gateway',
     signedText: 'request:response',
@@ -58,14 +57,13 @@ function gatewaySignature(): CompletionSignature {
 }
 
 function verifiedModelAttestation(
-  overrides: Partial<VerifiedModelAttestation> = {},
-): VerifiedModelAttestation {
+  overrides: Partial<browser.VerifiedModelAttestation> = {},
+): browser.VerifiedModelAttestation {
   return {
     signer: { signingAlgo: 'ecdsa', signingAddress },
     tcbStatus: 'UpToDate',
     advisoryIds: [],
     deployment: { appCompose: '{}', runtimeMeasurements: {} },
-    deploymentProvenance: 'not_checked',
     gpuEvidence: 'not_provided',
     report: createModelAttestation(),
     ...overrides,
@@ -112,8 +110,8 @@ function gatewayReport(
 }
 
 function completionSignature(
-  kind: CompletionSignature['kind'],
-  signingAlgo: CompletionSignature['signer']['signingAlgo'] = 'ecdsa',
+  kind: browser.CompletionSignature['kind'],
+  signingAlgo: browser.CompletionSignature['signer']['signingAlgo'] = 'ecdsa',
 ) {
   const signatureSigningAddress =
     signingAlgo === 'ecdsa' ? signingAddress : '66'.repeat(32);
@@ -135,17 +133,15 @@ function jsonResponse(value: unknown, status = 200): Response {
 
 function cloudFor(
   response: (request: Request) => Response,
-  options: AttestationClientOptions = { baseUrl, apiKey: 'test' },
+  options: CloudApiOptions = { baseUrl, apiKey: 'test' },
 ) {
   let lastRequest: Request | undefined;
   jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     lastRequest = new Request(input, init);
     return response(lastRequest);
   });
-  const client = new AttestationClient(options);
-
   return {
-    client,
+    cloud: resolveCloudApiOptions(options),
     request(): Request {
       if (lastRequest === undefined) {
         throw new Error('Expected a Cloud API request');
@@ -168,10 +164,10 @@ describe('request authentication', () => {
     {
       name: 'uses the configured API key over both Authorization headers',
       options: {
-        apiKey: 'direct-key',
+        apiKey: 'configured-key',
         headers: { Authorization: 'Bearer proxy-token', 'x-tenant': 'default' },
       },
-      expectedAuthorization: 'Bearer direct-key',
+      expectedAuthorization: 'Bearer configured-key',
     },
     {
       name: 'keeps proxy authentication when OpenAI adds its Authorization header',
@@ -200,21 +196,125 @@ describe('request authentication', () => {
   });
 });
 
-describe('AttestationClient', () => {
+describe('Cloud API', () => {
   afterEach(() => {
     jest.restoreAllMocks();
   });
 
-  test('constructs Gateway clients without options', () => {
-    expect(() => new AttestationClient()).not.toThrow();
-    expect(() => new NodeAttestationClient()).not.toThrow();
-    expect(() => new InferenceClient()).not.toThrow();
-    expect(() => new NodeInferenceClient()).not.toThrow();
-  });
+  test.each(inputs.gateway_retry)(
+    'Gateway retry for $status with $headers',
+    async ({ status, headers, sends, retryable }) => {
+      const urls: string[] = [];
+      jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          urls.push(new Request(input, init).url);
+          return new Response(null, {
+            status,
+            headers: Object.entries(headers),
+          });
+        });
+      await expect(
+        browser.fetchGatewayAttestation({ maxRetries: 1 }),
+      ).rejects.toMatchObject({
+        retryable,
+        failure: {
+          code: 'api.http_status',
+          details: { status, resource: 'gateway_attestation' },
+        },
+      });
+      expect(new URL(urls[0]).searchParams.get('nonce')).toMatch(
+        /^[a-f0-9]{64}$/,
+      );
+      expect(urls).toEqual(Array(sends).fill(urls[0]));
+    },
+  );
 
-  test.each([AttestationClient, NodeAttestationClient])(
-    'omits Gateway authentication and retains model/signature authentication with %p',
-    async (Client) => {
+  test.each([
+    ['malformed JSON', '{', 'api.invalid_json'],
+    [
+      'non-JSON number',
+      '{"model_attestations":[],"extra":NaN}',
+      'api.invalid_json',
+    ],
+    [
+      'invalid reports following a UTF-8 BOM',
+      '\uFEFF{"model_attestations":false}',
+      'api.invalid_response',
+    ],
+    [
+      'malformed UTF-8 in a string',
+      Buffer.from('{"extra":"\xff"}', 'latin1'),
+      'api.invalid_json',
+    ],
+    [
+      'malformed reports',
+      '{"model_attestations":false}',
+      'api.invalid_response',
+    ],
+    [
+      'mismatched nonce',
+      JSON.stringify(modelReport('00'.repeat(32))),
+      'api.nonce_mismatch',
+    ],
+  ] as const)(
+    'does not retry model evidence with %s',
+    async (_, body, code) => {
+      const fetch = jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () => new Response(body));
+      await expect(
+        browser.fetchModelAttestations({
+          model: 'example/model',
+          maxRetries: 2,
+        }),
+      ).rejects.toMatchObject({
+        failure: { code },
+      });
+      expect(fetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test.each(['listModels', 'client.models.list'])(
+    '%s honors Retry-After and recovers from a dropped connection',
+    async (method) => {
+      jest.useFakeTimers();
+      try {
+        const times: number[] = [];
+        const list = { object: 'list', data: [] };
+        jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+          times.push(performance.now());
+          if (times.length === 1) {
+            return new Response(null, {
+              status: 503,
+              headers: { 'Retry-After': '2' },
+            });
+          }
+          if (times.length === 2) throw new TypeError('fetch failed');
+          return jsonResponse(list);
+        });
+        const options = { maxRetries: 2 };
+        const result =
+          method === 'listModels'
+            ? browser.listModels(options)
+            : new browser.InferenceClient(options).models.list();
+        await Promise.all([
+          expect(result).resolves.toEqual(list),
+          jest.runAllTimersAsync(),
+        ]);
+        expect(times).toEqual([0, 2000, expect.any(Number)]);
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
+
+  test.each([
+    { runtime: 'browser', sdk: browser },
+    { runtime: 'Node', sdk: node },
+  ])(
+    '$runtime omits Gateway authentication and retains model and signature authentication',
+    async ({ sdk }) => {
       for (const apiKey of [undefined, 'test']) {
         for (const headers of [
           undefined,
@@ -235,18 +335,6 @@ describe('AttestationClient', () => {
               if (url.pathname.includes('/signature/')) {
                 return jsonResponse(completionSignature('gateway'));
               }
-              if (!url.searchParams.has('model')) {
-                for (const name of ['authorization', 'api-key', 'x-api-key']) {
-                  expect(request.headers.has(name)).toBe(false);
-                }
-              } else {
-                expect(request.headers.get('authorization')).toBe(
-                  apiKey ? 'Bearer test' : headers ? 'Bearer custom' : null,
-                );
-              }
-              expect(request.headers.get('x-tenant')).toBe(
-                headers ? 'tenant' : null,
-              );
               return jsonResponse(
                 url.searchParams.has('model')
                   ? modelReport(requestNonce(request))
@@ -255,115 +343,115 @@ describe('AttestationClient', () => {
                     }),
               );
             });
-          const client = new Client({
+          const options = {
             baseUrl: 'http://gateway.test/v1',
             apiKey,
             headers,
-          });
-          await client.fetchGatewayAttestation({
+          };
+          const evidence = await sdk.fetchGatewayAttestation({
+            ...options,
             includeSpkiFingerprint: false,
           });
-          await client.fetchModelAttestations({ model: 'test' });
-          await client.fetchCompletionSignature({ completionId: 'test' });
+          await sdk.fetchModelAttestations({
+            ...options,
+            model: 'unlisted-model',
+          });
+          await sdk.fetchCompletionSignature({
+            ...options,
+            completionId: 'test',
+          });
           expect(requests).toHaveLength(3);
-          expect(requests[2].headers.get('authorization')).toBe(
-            apiKey ? 'Bearer test' : headers ? 'Bearer custom' : null,
+          const [gateway, model, signature] = requests;
+          expect(evidence.attestation.spkiFingerprint).toBeUndefined();
+          expect(
+            new URL(gateway.url).searchParams.get('include_tls_fingerprint'),
+          ).toBe('false');
+          expect(new URL(model.url).searchParams.get('model')).toBe(
+            'unlisted-model',
           );
+          for (const name of ['authorization', 'api-key', 'x-api-key']) {
+            expect(gateway.headers.has(name)).toBe(false);
+          }
+          for (const request of [model, signature]) {
+            expect(request.headers.get('authorization')).toBe(
+              apiKey ? 'Bearer test' : headers ? 'Bearer custom' : null,
+            );
+            expect(request.headers.get('api-key')).toBe(
+              headers && !apiKey ? 'custom-api-key' : null,
+            );
+            expect(request.headers.get('x-api-key')).toBe(
+              headers ? 'custom-x-api-key' : null,
+            );
+          }
+          for (const request of requests) {
+            expect(request.headers.get('x-tenant')).toBe(
+              headers ? 'tenant' : null,
+            );
+          }
         }
       }
     },
   );
 
-  test.each([undefined, 'other-org-key', 'allowed-org-key'])(
-    'preserves organization authorization for unlisted model reports (key: %s)',
-    async (apiKey) => {
-      const api = cloudFor(
-        (request) => {
-          const url = new URL(request.url);
-          if (!url.searchParams.has('model')) {
-            expect(request.headers.has('authorization')).toBe(false);
-            return jsonResponse(
-              gatewayReport(requestNonce(request), {
-                tls_cert_fingerprint: null,
-              }),
-            );
-          }
-          expect(url.searchParams.get('model')).toBe('unlisted-model');
-          if (
-            request.headers.get('authorization') !== 'Bearer allowed-org-key'
-          ) {
-            return jsonResponse({ error: { message: 'Unknown model' } }, 400);
-          }
-          return jsonResponse(modelReport(requestNonce(request)));
-        },
-        { baseUrl, apiKey },
-      );
-      await api.client.fetchGatewayAttestation();
-      const report = api.client.fetchModelAttestations({
-        model: 'unlisted-model',
-      });
-      if (apiKey === 'allowed-org-key') {
-        expect((await report).attestations).toHaveLength(1);
-      } else {
-        await expect(report).rejects.toMatchObject({
-          failure: { code: 'api.http_status', details: { status: 400 } },
-        });
-      }
-    },
-  );
-
-  test.each(['not a URL', '/v1', 'ftp://cloud.example/v1'])(
-    'rejects an invalid base URL: %s',
-    (invalidBaseUrl) => {
-      expect(
-        () =>
-          new AttestationClient({ apiKey: 'test', baseUrl: invalidBaseUrl }),
-      ).toThrow(
-        expect.objectContaining({
-          failure: expect.objectContaining({
-            code: 'api.invalid_input',
-            details: expect.objectContaining({
-              field: 'baseUrl',
-              reason: 'invalid_url',
-              expected: 'an absolute HTTP(S) URL without a query or fragment',
-            }),
-          }),
+  test.each(inputs.invalid_base_urls)('rejects base URL %s', (baseUrl) => {
+    const expected = expect.objectContaining({
+      failure: expect.objectContaining({
+        code: 'api.invalid_input',
+        details: expect.objectContaining({
+          field: 'baseUrl',
+          reason: 'invalid_url',
+          expected: 'an absolute HTTP(S) URL without a query or fragment',
         }),
-      );
-    },
-  );
+      }),
+    });
+    expect(() => resolveCloudApiOptions({ baseUrl })).toThrow(expected);
+    expect(() => new browser.InferenceClient({ baseUrl })).toThrow(expected);
+  });
 
-  test.each([
-    ['query', 'https://cloud.example/v1?tenant=example'],
-    ['fragment', 'https://cloud.example/v1#attestation'],
-  ])('rejects a base URL with a %s', (_kind, invalidBaseUrl) => {
-    expect(
-      () => new AttestationClient({ apiKey: 'test', baseUrl: invalidBaseUrl }),
-    ).toThrow(
-      expect.objectContaining({
+  test.each(inputs.invalid_path_ids)(
+    'rejects completion ID %j before lookup',
+    async (completionId) => {
+      const fetch = jest
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(new Error('Unexpected lookup'));
+      await expect(
+        browser.fetchCompletionSignature({ completionId }),
+      ).rejects.toMatchObject({
         failure: {
           code: 'api.invalid_input',
-          details: {
-            field: 'baseUrl',
-            reason: 'invalid_url',
-            expected: 'an absolute HTTP(S) URL without a query or fragment',
-          },
+          details: { field: 'completionId', reason: 'unsupported_value' },
         },
-      }),
-    );
+      });
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  test('requires a model before requesting its evidence', async () => {
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('Unexpected lookup'));
+    await expect(
+      browser.fetchModelAttestations({ model: '' }),
+    ).rejects.toMatchObject({
+      failure: {
+        code: 'api.invalid_input',
+        details: { field: 'model', reason: 'missing_model' },
+      },
+    });
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   test('reports an invalid API key as client input', async () => {
     const fetch = jest
       .spyOn(globalThis, 'fetch')
       .mockRejectedValue(new Error('unexpected request'));
-    const client = new AttestationClient({
+    const cloud = resolveCloudApiOptions({
       apiKey: 'invalid\nheader',
       baseUrl,
     });
 
     await expect(
-      client.fetchCompletionSignature({ completionId: 'test' }),
+      getCompletionSignature(cloud, { completionId: 'test' }),
     ).rejects.toMatchObject({
       name: 'ApiError',
       failure: {
@@ -378,53 +466,7 @@ describe('AttestationClient', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  test('uses configured headers when no direct API key is provided', async () => {
-    const api = cloudFor(
-      (request) =>
-        jsonResponse(
-          gatewayReport(requestNonce(request), { tls_cert_fingerprint: null }),
-        ),
-      {
-        baseUrl,
-        headers: { 'x-aggregator-token': 'browser-token' },
-      },
-    );
-
-    await api.client.fetchGatewayAttestation();
-
-    expect(api.request().headers.get('x-aggregator-token')).toBe(
-      'browser-token',
-    );
-    expect(api.request().headers.get('authorization')).toBeNull();
-  });
-
-  test('omits configured authentication from Gateway attestation', async () => {
-    const api = cloudFor(
-      (request) =>
-        jsonResponse(
-          gatewayReport(requestNonce(request), { tls_cert_fingerprint: null }),
-        ),
-      {
-        baseUrl,
-        apiKey: 'direct-key',
-        headers: {
-          authorization: 'Bearer aggregator-token',
-          'Api-Key': 'api-key',
-          'X-API-Key': 'x-api-key',
-          'x-tenant-id': 'tenant-a',
-        },
-      },
-    );
-
-    await api.client.fetchGatewayAttestation();
-
-    for (const name of ['authorization', 'api-key', 'x-api-key']) {
-      expect(api.request().headers.has(name)).toBe(false);
-    }
-    expect(api.request().headers.get('x-tenant-id')).toBe('tenant-a');
-  });
-
-  describe('model metadata', () => {
+  describe('model attestation capabilities', () => {
     test('rejects a redirect when fetching evidence', async () => {
       await using server = createServer((request, response) => {
         if (request.url === '/model/model') {
@@ -441,10 +483,12 @@ describe('AttestationClient', () => {
         server.listen(0, '127.0.0.1', resolve),
       );
       const { port } = server.address() as AddressInfo;
-      const client = new AttestationClient({
+      const cloud = resolveCloudApiOptions({
         baseUrl: `http://127.0.0.1:${port}`,
       });
-      await expect(client.fetchModelMetadata('model')).rejects.toMatchObject({
+      await expect(
+        getModelAttestationCapabilities(cloud, 'model'),
+      ).rejects.toMatchObject({
         failure: { code: 'api.transport_failed' },
       });
     });
@@ -461,9 +505,9 @@ describe('AttestationClient', () => {
         const api = cloudFor(() => jsonResponse({ metadata }));
         const model = 'provider/model.v1?revision=1#test%';
 
-        await expect(api.client.fetchModelMetadata(model)).resolves.toEqual(
-          metadata,
-        );
+        await expect(
+          getModelAttestationCapabilities(api.cloud, model),
+        ).resolves.toEqual(metadata);
         expect(api.request().method).toBe('GET');
         expect(api.request().url).toBe(
           `${baseUrl}/model/${encodeURIComponent(model)}`,
@@ -471,26 +515,6 @@ describe('AttestationClient', () => {
         expect(api.request().headers.get('authorization')).toBe('Bearer test');
       },
     );
-
-    test.each(['.', '..'])('rejects dot-segment model ID %s', async (model) => {
-      const api = cloudFor(() =>
-        jsonResponse({
-          metadata: { providerType: 'external', attestationSupported: false },
-        }),
-      );
-
-      await expect(api.client.fetchModelMetadata(model)).rejects.toMatchObject({
-        failure: {
-          code: 'api.invalid_input',
-          details: {
-            field: 'model',
-            reason: 'unsupported_value',
-            actual: model,
-          },
-        },
-      });
-      expect(globalThis.fetch).not.toHaveBeenCalled();
-    });
 
     test.each([
       {},
@@ -510,7 +534,7 @@ describe('AttestationClient', () => {
         const api = cloudFor(() => jsonResponse(body));
 
         await expect(
-          api.client.fetchModelMetadata('model'),
+          getModelAttestationCapabilities(api.cloud, 'model'),
         ).rejects.toMatchObject({ failure: { code: 'api.invalid_response' } });
       },
     );
@@ -519,7 +543,7 @@ describe('AttestationClient', () => {
       const api = cloudFor(() => new Response('', { status }));
 
       await expect(
-        api.client.fetchModelMetadata('model'),
+        getModelAttestationCapabilities(api.cloud, 'model'),
       ).rejects.toMatchObject({
         failure: {
           code: 'api.http_status',
@@ -555,12 +579,14 @@ describe('AttestationClient', () => {
         );
       });
 
-      const { attestations, clientBinding } =
-        await api.client.fetchModelAttestations({
+      const { attestations, clientBinding } = await getModelAttestations(
+        api.cloud,
+        {
           model: 'canonical-model',
           signingAlgo: signature.signer.signingAlgo,
           signingAddress: signature.signer.signingAddress,
-        });
+        },
+      );
       expect(attestations.map(({ signer }) => signer.signingAddress)).toEqual([
         otherSigningAddress,
         selectedSigningAddress,
@@ -585,23 +611,6 @@ describe('AttestationClient', () => {
       expect(request.headers.get('x-no-aliasing')).toBe('true');
     });
 
-    test('selects a verified model attestation by signer bytes', () => {
-      const signature = modelSignature(`0x${'ab'.repeat(20)}`);
-      const attestation = verifiedModelAttestation({
-        signer: {
-          signingAlgo: 'ecdsa',
-          signingAddress: `0X${'AB'.repeat(20)}`,
-        },
-      });
-
-      expect(
-        findModelAttestationsForSignature({
-          attestations: [attestation],
-          signature,
-        }),
-      ).toEqual([attestation]);
-    });
-
     test.each(['ed25519', 'ecdsa'] as const)(
       'preserves nonadjacent and repeated %s reports without merging signers',
       (signingAlgo) => {
@@ -612,7 +621,7 @@ describe('AttestationClient', () => {
         const secondModelAttestation = verifiedModelAttestation({
           signer: {
             ...firstModelAttestation.signer,
-            signingAddress: `0X${firstModelAttestation.signer.signingAddress.replace(/^0x/i, '').toUpperCase()}`,
+            signingAddress: `0X${address.toUpperCase()}`,
           },
         });
         const otherModelAttestation = verifiedModelAttestation({
@@ -638,7 +647,7 @@ describe('AttestationClient', () => {
           firstModelAttestation,
           firstModelAttestation,
         ];
-        const matchingAttestations = findModelAttestationsForSignature({
+        const matchingAttestations = browser.findModelAttestationsForSignature({
           attestations: modelAttestations,
           signature,
         });
@@ -648,7 +657,10 @@ describe('AttestationClient', () => {
           firstModelAttestation,
         ]);
         expect(() =>
-          findModelAttestationsForSignature({ attestations: [], signature }),
+          browser.findModelAttestationsForSignature({
+            attestations: [],
+            signature,
+          }),
         ).toThrow(
           expect.objectContaining({
             failure: expect.objectContaining({
@@ -659,29 +671,12 @@ describe('AttestationClient', () => {
       },
     );
 
-    test.each([
-      {
-        signature: modelSignature(`0x${'44'.repeat(20)}`),
-        code: 'api.model_attestation_signer_not_found',
-      },
-      { signature: gatewaySignature(), code: 'api.invalid_input' },
-    ])('rejects invalid plural selection with $code', ({ signature, code }) => {
-      expect(() =>
-        findModelAttestationsForSignature({
-          attestations: [verifiedModelAttestation()],
-          signature,
-        }),
-      ).toThrow(
-        expect.objectContaining({ failure: expect.objectContaining({ code }) }),
-      );
-    });
-
     test('fetches model evidence without signer filters', async () => {
       const api = cloudFor((request) =>
         jsonResponse(modelReport(requestNonce(request))),
       );
 
-      const fetched = await api.client.fetchModelAttestations({
+      const fetched = await getModelAttestations(api.cloud, {
         model: 'canonical-model',
       });
 
@@ -700,7 +695,7 @@ describe('AttestationClient', () => {
           jsonResponse(modelReport(requestNonce(request))),
         );
 
-        const fetched = await api.client.fetchModelAttestations({
+        const fetched = await getModelAttestations(api.cloud, {
           model: 'canonical-model',
           keyMode: 'ephemeral',
           signingAlgo,
@@ -721,7 +716,7 @@ describe('AttestationClient', () => {
       });
 
       await expect(
-        api.client.fetchModelAttestations({
+        getModelAttestations(api.cloud, {
           model: 'canonical-model',
           signingAddress: 'not hexadecimal',
         }),
@@ -751,7 +746,7 @@ describe('AttestationClient', () => {
         );
       });
 
-      const { attestations } = await api.client.fetchModelAttestations({
+      const { attestations } = await getModelAttestations(api.cloud, {
         model: 'canonical-model',
       });
       const [attestation] = attestations;
@@ -775,7 +770,7 @@ describe('AttestationClient', () => {
         );
       });
 
-      const { attestations } = await api.client.fetchModelAttestations({
+      const { attestations } = await getModelAttestations(api.cloud, {
         model: 'canonical-model',
       });
 
@@ -795,7 +790,7 @@ describe('AttestationClient', () => {
       });
 
       await expect(
-        api.client.fetchModelAttestations({
+        getModelAttestations(api.cloud, {
           model: 'canonical-model',
         }),
       ).rejects.toMatchObject({
@@ -805,6 +800,87 @@ describe('AttestationClient', () => {
         },
       });
     });
+
+    test.each([undefined, 'ephemeral'] as const)(
+      'keeps the first invalid field path when every candidate fails (key mode %s)',
+      async (keyMode) => {
+        const api = cloudFor((request) => {
+          const nonce = requestNonce(request);
+          return jsonResponse(
+            modelReport(nonce, [
+              cloudAttestation(nonce, { signing_address: 1 }),
+              null,
+            ]),
+          );
+        });
+        await expect(
+          getModelAttestations(api.cloud, {
+            model: 'canonical-model',
+            keyMode,
+          }),
+        ).rejects.toMatchObject({
+          failure: {
+            code: 'api.invalid_response',
+            details: { path: 'model_attestations[0].signing_address' },
+          },
+        });
+      },
+    );
+
+    test.each([
+      {
+        name: 'short nonce',
+        field: 'request_nonce',
+        value: `0x${'aa'.repeat(31)}`,
+        expected: '32-byte hexadecimal nonce',
+      },
+      {
+        name: 'non-hex nonce',
+        field: 'request_nonce',
+        value: 'zz'.repeat(32),
+        expected: '32-byte hexadecimal nonce',
+      },
+      {
+        name: 'long ECDSA address',
+        field: 'signing_address',
+        value: 'aa'.repeat(32),
+        expected: '20-byte hexadecimal signing address',
+      },
+      {
+        name: 'short Ed25519 address',
+        field: 'signing_address',
+        signingAlgo: 'ed25519',
+        value: 'aa'.repeat(20),
+        expected: '32-byte hexadecimal signing address',
+      },
+    ])(
+      'reports the field and expected format for a $name',
+      async ({ field, value, expected, signingAlgo = 'ecdsa' }) => {
+        const api = cloudFor((request) => {
+          const nonce = requestNonce(request);
+          return jsonResponse(
+            modelReport(nonce, [
+              cloudAttestation(nonce, {
+                signing_algo: signingAlgo,
+                [field]: value,
+              }),
+            ]),
+          );
+        });
+        await expect(
+          getModelAttestations(api.cloud, { model: 'canonical-model' }),
+        ).rejects.toMatchObject({
+          failure: {
+            code: 'api.invalid_response',
+            details: {
+              path: `model_attestations[0].${field}`,
+              expected,
+              actual: 'string',
+            },
+          },
+        });
+      },
+    );
 
     test('checks every model candidate nonce', async () => {
       const api = cloudFor((request) => {
@@ -818,7 +894,7 @@ describe('AttestationClient', () => {
       });
 
       await expect(
-        api.client.fetchModelAttestations({
+        getModelAttestations(api.cloud, {
           model: 'canonical-model',
         }),
       ).rejects.toMatchObject({
@@ -835,7 +911,7 @@ describe('AttestationClient', () => {
         return jsonResponse(modelReport(responseNonce));
       });
 
-      const { attestations } = await api.client.fetchModelAttestations({
+      const { attestations } = await getModelAttestations(api.cloud, {
         model: 'canonical-model',
       });
 
@@ -845,7 +921,7 @@ describe('AttestationClient', () => {
     test('returns an empty model-attestation collection when Cloud API omits it', async () => {
       const api = cloudFor(() => jsonResponse({}));
 
-      const fetched = await api.client.fetchModelAttestations({
+      const fetched = await getModelAttestations(api.cloud, {
         model: 'canonical-model',
       });
 
@@ -877,31 +953,47 @@ describe('AttestationClient', () => {
       },
     ])('rejects $label', ({ attestations, signature, failure }) => {
       expect(() =>
-        findModelAttestationsForSignature({ attestations, signature }),
+        browser.findModelAttestationsForSignature({ attestations, signature }),
       ).toThrow(expect.objectContaining({ failure }));
     });
 
-    test('reports malformed manually supplied signers as an API helper input error', () => {
-      const signature = modelSignature('not hexadecimal');
-
-      expect(() =>
-        findModelAttestationsForSignature({
-          attestations: [verifiedModelAttestation()],
-          signature,
-        }),
-      ).toThrow(
-        expect.objectContaining({
-          name: 'ApiError',
-          failure: expect.objectContaining({
-            code: 'api.invalid_input',
-            details: expect.objectContaining({
-              field: 'signature.signer.signingAddress',
-              reason: 'invalid_hex',
+    test.each(inputs.invalid_signers)(
+      'reports $reason for an invalid signer address',
+      ({ address, reason }) => {
+        const good = verifiedModelAttestation();
+        const bad = {
+          ...good,
+          signer: { ...good.signer, signingAddress: address },
+        };
+        for (const { attestations, signature, field } of [
+          {
+            attestations: [],
+            signature: modelSignature(address),
+            field: 'signature.signer.signingAddress',
+          },
+          {
+            attestations: [good, bad],
+            signature: modelSignature(),
+            field: 'attestations[1].signer.signingAddress',
+          },
+        ]) {
+          expect(() =>
+            browser.findModelAttestationsForSignature({
+              attestations,
+              signature,
             }),
-          }),
-        }),
-      );
-    });
+          ).toThrow(
+            expect.objectContaining({
+              name: 'ApiError',
+              failure: expect.objectContaining({
+                code: 'api.invalid_input',
+                details: expect.objectContaining({ field, reason }),
+              }),
+            }),
+          );
+        }
+      },
+    );
   });
 
   describe('gateway attestations', () => {
@@ -915,7 +1007,7 @@ describe('AttestationClient', () => {
         }),
       );
 
-      const { attestation } = await api.client.fetchGatewayAttestation();
+      const { attestation } = await getGatewayAttestation(api.cloud);
       expect(attestation.ohttpAttestation).toEqual({
         signingAlgo: 'ed25519',
         signingKey: ohttpWireAttestation.signing_key,
@@ -936,7 +1028,7 @@ describe('AttestationClient', () => {
           }),
         );
 
-        const { attestation } = await api.client.fetchGatewayAttestation();
+        const { attestation } = await getGatewayAttestation(api.cloud);
         expect(attestation).not.toHaveProperty('ohttpAttestation');
       },
     );
@@ -959,9 +1051,7 @@ describe('AttestationClient', () => {
           }),
         );
 
-        await expect(
-          api.client.fetchGatewayAttestation(),
-        ).rejects.toMatchObject({
+        await expect(getGatewayAttestation(api.cloud)).rejects.toMatchObject({
           name: 'ApiError',
           failure: {
             code: 'api.invalid_response',
@@ -980,7 +1070,7 @@ describe('AttestationClient', () => {
         ),
       );
 
-      const fetched = await api.client.fetchGatewayAttestation();
+      const fetched = await getGatewayAttestation(api.cloud);
 
       expect(fetched).toMatchObject({
         clientBinding: { nonce: fetched.attestation.nonce },
@@ -1006,7 +1096,7 @@ describe('AttestationClient', () => {
         ),
       );
 
-      await api.client.fetchGatewayAttestation({
+      await getGatewayAttestation(api.cloud, {
         signingAlgo: 'ecdsa',
       });
 
@@ -1015,73 +1105,77 @@ describe('AttestationClient', () => {
       );
     });
 
-    test('Node client defaults to TLS binding and can opt out', async () => {
-      const capturedPeerRequests: boolean[] = [];
-      class TestNodeClient extends NodeAttestationClient {
-        protected override async requestGatewayAttestation(
-          request: Request,
-          capturePeerSpkiFingerprint: boolean,
-        ) {
-          capturedPeerRequests.push(capturePeerSpkiFingerprint);
-          const tlsCertFingerprint = capturePeerSpkiFingerprint
-            ? '33'.repeat(32)
-            : null;
-          return {
-            response: jsonResponse(
-              gatewayReport(requestNonce(request), {
-                tls_cert_fingerprint: tlsCertFingerprint,
-              }),
-            ),
-            ...(capturePeerSpkiFingerprint
-              ? { peerSpkiFingerprint: '33'.repeat(32) }
-              : {}),
-          };
-        }
-      }
+    test('Node defaults to TLS binding and can opt out', async () => {
+      const fingerprint = '33'.repeat(32);
+      const send = jest
+        .spyOn(nodeHttps, 'requestGatewayAttestation')
+        .mockImplementation(async (request, capturePeerSpkiFingerprint) => ({
+          response: jsonResponse(
+            gatewayReport(requestNonce(request), {
+              tls_cert_fingerprint: capturePeerSpkiFingerprint
+                ? fingerprint
+                : null,
+            }),
+          ),
+          peerSpkiFingerprint: capturePeerSpkiFingerprint
+            ? fingerprint
+            : undefined,
+        }));
 
-      const client = new TestNodeClient({ apiKey: 'test', baseUrl });
-      const withTls = await client.fetchGatewayAttestation();
-      const withoutTls = await client.fetchGatewayAttestation({
+      const options = { baseUrl: 'https://gateway.test/v1' };
+      const withTls = await node.fetchGatewayAttestation(options);
+      const withoutTls = await node.fetchGatewayAttestation({
+        ...options,
         includeSpkiFingerprint: false,
       });
 
-      expect(capturedPeerRequests).toEqual([true, false]);
-      expect(withTls.attestation.spkiFingerprint).toBe('33'.repeat(32));
-      expect(withTls.clientBinding.spkiFingerprint).toBe('33'.repeat(32));
+      expect(send.mock.calls.map(([, capture]) => capture)).toEqual([
+        true,
+        false,
+      ]);
+      expect(withTls.attestation.spkiFingerprint).toBe(fingerprint);
+      expect(withTls.clientBinding.spkiFingerprint).toBe(fingerprint);
       expect(withoutTls.attestation.spkiFingerprint).toBeUndefined();
       expect(withoutTls.clientBinding.spkiFingerprint).toBeUndefined();
     });
 
-    test('Node client supports no-TLS Gateway evidence from an HTTP endpoint', async () => {
-      let receivedRequest: Request | undefined;
-      jest
-        .spyOn(globalThis, 'fetch')
-        .mockImplementation(async (input, init) => {
-          receivedRequest = new Request(input, init);
-          return jsonResponse(
-            gatewayReport(requestNonce(receivedRequest), {
-              tls_cert_fingerprint: null,
-            }),
-          );
-        });
-      const client = new NodeAttestationClient({
-        apiKey: 'test',
-        baseUrl: 'http://cloud.example/v1',
+    test('Node omits credentials on every attempt and binds the successful TLS peer', async () => {
+      const send = jest
+        .spyOn(nodeHttps, 'requestGatewayAttestation')
+        .mockResolvedValueOnce({
+          response: new Response(null, {
+            status: 503,
+            headers: { 'Retry-After': '0' },
+          }),
+          peerSpkiFingerprint: '11'.repeat(32),
+        })
+        .mockImplementation(async (request) => ({
+          response: jsonResponse(gatewayReport(requestNonce(request))),
+          peerSpkiFingerprint: '22'.repeat(32),
+        }));
+
+      const fetched = await node.fetchGatewayAttestation({
+        baseUrl: 'https://gateway.test/v1',
+        maxRetries: 1,
+        headers: {
+          Authorization: 'Bearer test',
+          'Api-Key': 'test',
+          'X-API-Key': 'test',
+          'X-Tenant': 'example',
+        },
       });
 
-      const fetched = await client.fetchGatewayAttestation({
-        includeSpkiFingerprint: false,
-      });
-
-      expect(fetched.attestation.spkiFingerprint).toBeUndefined();
-      if (receivedRequest === undefined) {
-        throw new Error('Expected an HTTP Gateway evidence request');
+      expect(send).toHaveBeenCalledTimes(2);
+      for (const [request, capture] of send.mock.calls) {
+        expect(capture).toBe(true);
+        expect(requestNonce(request)).toBe(fetched.clientBinding.nonce);
+        expect(request.headers.get('x-tenant')).toBe('example');
+        for (const name of ['authorization', 'api-key', 'x-api-key']) {
+          expect(request.headers.has(name)).toBe(false);
+        }
       }
-      expect(
-        new URL(receivedRequest.url).searchParams.get(
-          'include_tls_fingerprint',
-        ),
-      ).toBe('false');
+      expect(fetched.clientBinding.spkiFingerprint).toBe('22'.repeat(32));
+      expect(fetched.attestation.spkiFingerprint).toBe('33'.repeat(32));
     });
 
     test('rejects a Gateway TLS fingerprint returned when it was not requested', async () => {
@@ -1089,7 +1183,7 @@ describe('AttestationClient', () => {
         jsonResponse(gatewayReport(requestNonce(request))),
       );
 
-      await expect(api.client.fetchGatewayAttestation()).rejects.toMatchObject({
+      await expect(getGatewayAttestation(api.cloud)).rejects.toMatchObject({
         failure: {
           code: 'api.invalid_response',
           details: {
@@ -1108,7 +1202,7 @@ describe('AttestationClient', () => {
         ),
       );
 
-      await expect(api.client.fetchGatewayAttestation()).rejects.toMatchObject({
+      await expect(getGatewayAttestation(api.cloud)).rejects.toMatchObject({
         failure: {
           code: 'api.nonce_mismatch',
           details: { resource: 'gateway_attestation' },
@@ -1124,7 +1218,7 @@ describe('AttestationClient', () => {
     ])('fetches a $kind completion signature', async ({ kind, expected }) => {
       const api = cloudFor(() => jsonResponse(completionSignature(kind)));
 
-      const signature = await api.client.fetchCompletionSignature({
+      const signature = await getCompletionSignature(api.cloud, {
         completionId: 'chat-1',
       });
 
@@ -1137,7 +1231,7 @@ describe('AttestationClient', () => {
         jsonResponse(completionSignature('gateway', 'ed25519')),
       );
 
-      const signature = await api.client.fetchCompletionSignature({
+      const signature = await getCompletionSignature(api.cloud, {
         completionId: 'chat-1',
         signingAlgo: 'ed25519',
       });
@@ -1157,7 +1251,7 @@ describe('AttestationClient', () => {
       );
 
       await expect(
-        api.client.fetchCompletionSignature({
+        getCompletionSignature(api.cloud, {
           completionId: 'chat-1',
         }),
       ).rejects.toMatchObject({
@@ -1171,29 +1265,59 @@ describe('AttestationClient', () => {
       });
     });
 
-    test('returns a retryable signature 404 without retrying or changing credentials', async () => {
-      const requests: Request[] = [];
-      const api = cloudFor((request) => {
-        requests.push(request);
-        return new Response('', { status: 404 });
-      });
+    test.each([{ text: 'abc' }, { signing_algo: null }])(
+      'rejects a pending response containing signature fields %j',
+      async (fields) => {
+        const api = cloudFor(() =>
+          jsonResponse({
+            error_code: 'pending',
+            message: 'Try later',
+            ...fields,
+          }),
+        );
+        await expect(
+          getCompletionSignature(api.cloud, { completionId: 'chat-1' }),
+        ).rejects.toMatchObject({ failure: { code: 'api.invalid_response' } });
+      },
+    );
 
-      await expect(
-        api.client.fetchCompletionSignature({
-          completionId: 'chat-1',
-        }),
-      ).rejects.toMatchObject({
-        failure: {
-          code: 'api.http_status',
-          details: { resource: 'completion_signature', status: 404 },
-          retryable: true,
-        },
-      });
+    test.each([undefined, 2])(
+      'preserves credentials on signature 404 with maxRetries=%s',
+      async (maxRetries) => {
+        const requests: Request[] = [];
+        const api = cloudFor(
+          (request) => {
+            requests.push(request);
+            return new Response(null, {
+              status: 404,
+              headers: { 'Retry-After': '0' },
+            });
+          },
+          { baseUrl, apiKey: 'test', maxRetries },
+        );
 
-      expect(requests).toHaveLength(1);
-      expect(requests[0]?.headers.get('authorization')).toBe('Bearer test');
-      expect(new URL(requests[0]!.url).pathname).toBe('/v1/signature/chat-1');
-    });
+        await expect(
+          getCompletionSignature(api.cloud, {
+            completionId: 'test/1',
+            signingAlgo: 'ed25519',
+          }),
+        ).rejects.toMatchObject({
+          failure: {
+            code: 'api.http_status',
+            details: { resource: 'completion_signature', status: 404 },
+            retryable: true,
+          },
+        });
+
+        expect(requests).toHaveLength(1 + (maxRetries ?? 0));
+        for (const request of requests) {
+          expect(request.headers.get('authorization')).toBe('Bearer test');
+          expect(request.url).toBe(
+            `${baseUrl}/signature/test%2F1?signing_algo=ed25519`,
+          );
+        }
+      },
+    );
   });
 
   describe('supportsNearModelAttestation', () => {
@@ -1207,105 +1331,37 @@ describe('AttestationClient', () => {
     });
   });
 
-  describe('API errors', () => {
-    test('distinguishes missing gateway evidence from a transient gateway failure', async () => {
-      const missing = cloudFor(() => new Response('', { status: 404 }));
-
-      await expect(
-        missing.client.fetchGatewayAttestation(),
-      ).rejects.toMatchObject({
-        failure: {
-          code: 'api.http_status',
-          details: { resource: 'gateway_attestation', status: 404 },
-          retryable: false,
-        },
-      });
-
-      const unavailable = cloudFor(() => new Response('', { status: 503 }));
-      await expect(
-        unavailable.client.fetchGatewayAttestation(),
-      ).rejects.toMatchObject({
-        failure: {
-          code: 'api.http_status',
-          details: { resource: 'gateway_attestation', status: 503 },
-          retryable: true,
-        },
-      });
-    });
-
-    test('normalizes a malformed model-attestation response into an API error', async () => {
+  test.each([
+    [400, 'Unknown model', false],
+    [
+      503,
+      'Provider error: No provider found that supports attestation reports for model: openai/gpt-5',
+      true,
+    ],
+  ] as const)(
+    'reports model attestation HTTP %i with the correct retry policy',
+    async (status, message, retryable) => {
       const api = cloudFor(() =>
-        jsonResponse({ model_attestations: 'not-an-array' }),
+        jsonResponse({ error: { type: 'provider_error', message } }, status),
       );
-
       await expect(
-        api.client.fetchModelAttestations({
-          model: 'canonical-model',
-        }),
-      ).rejects.toMatchObject({
-        failure: { code: 'api.invalid_response' },
-      });
-    });
-
-    test('keeps a provider 503 from attestation reports as a retryable HTTP status', async () => {
-      const api = cloudFor(
-        () =>
-          new Response(
-            JSON.stringify({
-              error: {
-                message:
-                  'Provider error: No provider found that supports attestation reports for model: openai/gpt-5',
-                type: 'provider_error',
-              },
-            }),
-            { status: 503 },
-          ),
-      );
-
-      await expect(
-        api.client.fetchModelAttestations({ model: 'openai/gpt-5' }),
+        getModelAttestations(api.cloud, { model: 'openai/gpt-5' }),
       ).rejects.toMatchObject({
         failure: {
           code: 'api.http_status',
-          details: { resource: 'model_attestation', status: 503 },
-          retryable: true,
+          details: { resource: 'model_attestation', status },
+          retryable,
         },
       });
-    });
-
-    test('keeps a generic model attestation 503 retryable', async () => {
-      const api = cloudFor(() => new Response('', { status: 503 }));
-
-      await expect(
-        api.client.fetchModelAttestations({ model: 'canonical-model' }),
-      ).rejects.toMatchObject({
-        failure: {
-          code: 'api.http_status',
-          details: { resource: 'model_attestation', status: 503 },
-          retryable: true,
-        },
-      });
-    });
-  });
-});
-
-test('legacy signer selection returns the first matching report', () => {
-  const first = verifiedModelAttestation();
-  const second = verifiedModelAttestation();
-  expect(
-    findModelAttestationForSignature({
-      attestations: [first, second],
-      signature: { ...modelSignature(), signer: first.signer },
-    }),
-  ).toBe(first);
+    },
+  );
 });
 
 test('unsupported model key modes fail before fetching', async () => {
   const fetch = jest.spyOn(globalThis, 'fetch');
   try {
-    const client = new AttestationClient();
     await expect(
-      client.fetchModelAttestations({
+      browser.fetchModelAttestations({
         model: 'test-model',
         keyMode: 'future' as 'ephemeral',
       }),

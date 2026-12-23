@@ -1,51 +1,36 @@
-export type SseLine = {
+type SseLine = {
   readonly content: string;
   readonly ending: string;
 };
 
-type CompleteSseRecord = {
-  /** Event lines, including the final line ending. */
-  readonly value: string;
-  /** The blank line ending that terminates the event. */
-  readonly separator: string;
-};
-
-type CompleteSseRecords = {
-  readonly records: readonly CompleteSseRecord[];
-  readonly pending: string;
-};
-
-/** Split complete events without treating the CR and LF in CRLF as two lines. */
-export function takeCompleteSseRecords(
-  value: string,
-  eof = false,
-): CompleteSseRecords {
-  const records: CompleteSseRecord[] = [];
-  let recordStart = 0;
+// Frame on CR and LF before decoding. Receipts and encrypted streams need exact byte offsets.
+export function sseRecordRanges(value: Uint8Array, eof = false) {
+  const cr = 13;
+  const lf = 10;
+  const records = [];
+  let start = 0;
   let lineStart = 0;
   let index = 0;
   while (index < value.length) {
-    if (value[index] !== '\r' && value[index] !== '\n') {
-      index += 1;
+    const code = value[index];
+    if (code !== cr && code !== lf) {
+      index++;
       continue;
     }
     // A trailing CR may be the first half of a CRLF split across chunks.
-    if (!eof && value[index] === '\r' && index + 1 === value.length) break;
-    const lineEnd = index;
-    index += value[index] === '\r' && value[index + 1] === '\n' ? 2 : 1;
-    if (lineEnd === lineStart) {
-      records.push({
-        value: value.slice(recordStart, lineStart),
-        separator: value.slice(lineStart, index),
-      });
-      recordStart = index;
+    if (!eof && code === cr && index + 1 === value.length) break;
+    const blank = index === lineStart;
+    index += code === cr && value[index + 1] === lf ? 2 : 1;
+    if (blank) {
+      records.push({ start, end: index });
+      start = index;
     }
     lineStart = index;
   }
-  return { records, pending: value.slice(recordStart) };
+  return { records, pendingStart: start };
 }
 
-export function splitSseLines(value: string): SseLine[] {
+function splitSseLines(value: string): SseLine[] {
   const lines: SseLine[] = [];
   let start = 0;
   for (let index = 0; index < value.length; index += 1) {
@@ -62,61 +47,79 @@ export function splitSseLines(value: string): SseLine[] {
   return lines;
 }
 
-export function getSseData(line: string): string | undefined {
-  if (line === 'data') return '';
-  if (!line.startsWith('data:')) return undefined;
-  const value = line.slice('data:'.length);
-  return value.startsWith(' ') ? value.slice(1) : value;
-}
-
-/** Read the event name; the last event field in a record takes precedence. */
-export function getSseEvent(record: string): string | undefined {
+/** Keep the last event field and join data fields, preserving an explicit empty data field. */
+export function parseSseFields(record: string) {
+  const lines = splitSseLines(record);
+  const dataLines: number[] = [];
+  const values: string[] = [];
   let event: string | undefined;
-  for (const { content } of splitSseLines(record)) {
-    if (content === 'event') event = '';
-    else if (content.startsWith('event:')) {
-      const value = content.slice('event:'.length);
-      event = value.startsWith(' ') ? value.slice(1) : value;
+  for (const [index, { content }] of lines.entries()) {
+    const colon = content.indexOf(':');
+    const field = colon < 0 ? content : content.slice(0, colon);
+    if (field !== 'event' && field !== 'data') continue;
+    let value = colon < 0 ? '' : content.slice(colon + 1);
+    if (value.startsWith(' ')) value = value.slice(1);
+    if (field === 'event') event = value;
+    else {
+      dataLines.push(index);
+      values.push(value);
     }
   }
-  return event;
-}
-
-/** Join the data fields of one SSE record. */
-export function getSseRecordData(record: string): string {
-  return splitSseLines(record)
-    .map((line) => getSseData(line.content))
-    .filter((data) => data !== undefined)
-    .join('\n');
-}
-
-/** Read event payloads from a complete response body. */
-export function getSseDataRecords(text: string): string[] {
-  const { records, pending } = takeCompleteSseRecords(text);
-  const values = records.map(({ value }) => getSseRecordData(value));
-  if (pending) values.push(getSseRecordData(pending));
-  return values;
+  const data = values.length ? values.join('\n') : undefined;
+  return { event, data, lines, dataLines };
 }
 
 export function drainSseRecords(
   body: ReadableStream<Uint8Array>,
   getError: () => Error | undefined,
+  onEnd?: {
+    signal: AbortSignal;
+    finish(): Uint8Array | undefined;
+    cancel(reason: unknown): void;
+  },
 ) {
   // Throwing inside the transform discards queued records. Surface the error
   // on the first read after the last valid record instead.
   const reader = body.getReader();
+  let cancelled = false;
+  let detach: (() => void) | undefined;
+  function cancel(reason: unknown) {
+    cancelled = true;
+    detach?.();
+    onEnd?.cancel(reason);
+    return reader.cancel(reason);
+  }
   return new ReadableStream<Uint8Array>(
     {
+      start(controller) {
+        if (!onEnd) return;
+        // Fetch may have closed while the caller still has buffered events to read.
+        const { signal } = onEnd;
+        const abort = () => {
+          controller.error(signal.reason);
+          void cancel(signal.reason).catch(() => undefined);
+        };
+        if (signal.aborted) return abort();
+        signal.addEventListener('abort', abort, { once: true });
+        detach = () => signal.removeEventListener('abort', abort);
+        void reader.closed.catch(detach);
+      },
       async pull(controller) {
         const { value, done } = await reader.read();
+        if (cancelled) return;
         if (!done) controller.enqueue(value);
         else {
+          detach?.();
           const error = getError();
           if (error) controller.error(error);
-          else controller.close();
+          else {
+            const terminal = onEnd?.finish();
+            if (terminal) controller.enqueue(terminal);
+            controller.close();
+          }
         }
       },
-      cancel: (reason) => reader.cancel(reason),
+      cancel,
     },
     { highWaterMark: 0 },
   );

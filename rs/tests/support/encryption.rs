@@ -118,3 +118,110 @@ pub fn ecdsa_signature(text: &str, seed: u8) -> String {
     bytes.push(u8::from(id) + 27);
     hex::encode(bytes)
 }
+
+// The fixed Ed25519 model opens a request and binds every reply frame to it.
+fn open_v4(
+    cipher: &str,
+    reply_public: &str,
+    path: &str,
+    stream: bool,
+) -> (serde_json::Value, impl Fn(u8, u64, &[u8]) -> String) {
+    let reply = hex::decode(reply_public).unwrap();
+    let cipher = hex::decode(cipher).unwrap();
+    let scalar: [u8; 32] = Sha512::digest([7; 32])[..32].try_into().unwrap();
+    let secret = x25519_dalek::StaticSecret::from(scalar);
+    let public: [u8; 32] = cipher[..32].try_into().unwrap();
+    let shared = secret.diffie_hellman(&public.into());
+    let key = derived(shared.as_bytes(), SigningAlgo::Ed25519);
+    let mut aad = b"nearai-e2ee-request-v4\x02".to_vec();
+    aad.extend(&reply);
+    aad.push(0);
+    aad.extend(path.as_bytes());
+    aad.extend(b"\0vendor/model\0");
+    aad.push(u8::from(stream));
+    let frame = XChaCha20Poly1305::new((&key).into())
+        .decrypt(
+            cipher[32..56].into(),
+            Payload {
+                msg: &cipher[56..],
+                aad: &aad,
+            },
+        )
+        .unwrap();
+    assert_eq!(frame[0], 4);
+    let nonce = &frame[9..25];
+    let len = u32::from_be_bytes(frame[25..29].try_into().unwrap()) as usize;
+    let input: serde_json::Value = serde_json::from_slice(&frame[29..29 + len]).unwrap();
+    let salt = [1_u8; 16];
+    let mut info = b"nearai-e2ee-response-key-v4\x02".to_vec();
+    info.extend(&reply);
+    info.push(0);
+    info.extend(nonce);
+    let mut key = [0; 32];
+    hkdf::Hkdf::<Sha256>::new(Some(&salt), shared.as_bytes())
+        .expand(&info, &mut key)
+        .unwrap();
+    let mut aad = b"nearai-e2ee-response-v4\x02".to_vec();
+    aad.extend(reply);
+    aad.push(0);
+    aad.extend(nonce);
+    aad.push(0);
+    aad.extend(salt);
+    aad.push(0);
+    aad.extend(path.as_bytes());
+    aad.extend([0, u8::from(stream), 0]);
+    (input, move |kind, seq, result| {
+        let mut aad = aad.clone();
+        aad.extend([kind, 0]);
+        aad.extend(seq.to_be_bytes());
+        aad.push(u8::from(kind != 2));
+        let mut payload = (result.len() as u32).to_be_bytes().to_vec();
+        payload.extend(result);
+        payload.resize(payload.len().next_multiple_of(64), 0);
+        let mut iv = [kind; 24];
+        iv[..8].copy_from_slice(&seq.to_be_bytes());
+        let body = XChaCha20Poly1305::new((&key).into())
+            .encrypt(
+                (&iv).into(),
+                Payload {
+                    msg: &payload,
+                    aad: &aad,
+                },
+            )
+            .unwrap();
+        hex::encode([salt.as_slice(), &iv, &body].concat())
+    })
+}
+
+pub fn embedding_response(cipher: &str, reply_public: &str, result: &[u8]) -> String {
+    let (input, seal) = open_v4(cipher, reply_public, "/v1/embeddings", false);
+    assert_eq!(
+        input,
+        serde_json::json!({"model":"vendor/model","input":[[1,2]],"dimensions":2})
+    );
+    seal(1, 0, result)
+}
+
+pub fn chat_stream(cipher: &str, reply_public: &str, second: &serde_json::Value) -> Vec<u8> {
+    use serde_json::json;
+    let (input, seal) = open_v4(cipher, reply_public, "/v1/chat/completions", true);
+    assert_eq!(input["stream"], true);
+    assert_eq!(input["messages"][0]["content"], "Hello");
+    let first = seal(2, 0, br#"{"id":"chat-1","choices":[]}"#);
+    let mut wire = format!("data: {}\n\n", json!({"encrypted_event":first})).into_bytes();
+    if second.is_null() {
+        wire.extend_from_slice(b"data: \xff\n\n");
+    } else {
+        let event = seal(2, 1, &serde_json::to_vec(second).unwrap());
+        let end = seal(3, 2, br#"{"chunk_count":2}"#);
+        wire.extend(
+            format!(
+                "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                json!({"encrypted_event":event}),
+                json!({"encrypted_end":end})
+            )
+            .as_bytes(),
+        );
+    }
+    wire
+}

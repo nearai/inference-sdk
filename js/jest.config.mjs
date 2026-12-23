@@ -1,6 +1,6 @@
 export default {
   moduleNameMapper: {
-    '^(\\./(?:openai|ant|typesafe))\\.js$': '$1',
+    '^(\\./(?:openai|anthropic|typesafe))\\.js$': '$1',
     '\\.wasm$': '<rootDir>/test/wasm.cjs',
   },
   testMatch: ['<rootDir>/test/**/*.spec.ts'],

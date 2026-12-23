@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { InferenceClient as GenericInferenceClient } from '../dist/index.js';
 import {
   InferenceClient,
   type SystemOneDecision,
   type SystemOneParams,
-} from '../dist/node.js';
+} from '@nearai/inference-sdk';
+import { InferenceClient as BrowserInferenceClient } from '@nearai/inference-sdk/browser';
 import { cases, requiredEnv, retryReceipt, selectedModels } from './helpers.ts';
 
 const BASE_URL = `${requiredEnv('NEARAI_BASE_URL').replace(/\/+$/, '')}/`;
@@ -39,13 +39,13 @@ for (const { id: model } of models) {
 const primary = models[0];
 assert.ok(primary);
 test(`browser-entry/systemone/${primary.id}`, { timeout: 180_000 }, () =>
-  verifyDecision(primary.id, 'ed25519', GenericInferenceClient, 'none'),
+  verifyDecision(primary.id, 'ed25519', BrowserInferenceClient, 'none'),
 );
 
 async function verifyDecision(
   model: string,
   signingAlgo: 'ed25519' | 'ecdsa',
-  Client: typeof InferenceClient | typeof GenericInferenceClient,
+  Client: typeof InferenceClient | typeof BrowserInferenceClient,
   tlsBinding: 'attested' | 'none',
 ) {
   const client = new Client({

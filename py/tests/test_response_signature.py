@@ -1,33 +1,27 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import replace
 
 import pytest
+from eth_account import Account
+from eth_account.messages import encode_defunct
 
 from nearai_inference_sdk import (
-    AttestationVerifiers,
     CompletionSignature,
-    CpuVerifiers,
-    GatewayClientBinding,
-    ModelAttestationVerifiers,
+    GatewayTlsBinding,
+    MeasuredDeployment,
+    RuntimeMeasurements,
     SigningIdentity,
     VerificationError,
-    verify_gateway_attestation,
+    VerifiedGatewayAttestation,
+    VerifiedModelAttestation,
     verify_gateway_response,
-    verify_model_attestation,
     verify_model_response,
 )
 
-from .support.attestation import (
-    MODEL_CLIENT_BINDING,
-    NONCE,
-    TLS_FINGERPRINT,
-    create_gateway_attestation,
-    create_gateway_tls_quote,
-    create_model_attestation,
-    create_model_quote,
-)
+from .support.attestation import create_gateway_attestation, create_model_attestation
 from .support.paths import SHARED_FIXTURES
 
 VECTORS = json.loads((SHARED_FIXTURES / 'response-signatures.json').read_text())
@@ -35,46 +29,54 @@ REQUEST_BODY = VECTORS['request'].encode()
 RESPONSE_BODY = VECTORS['response'].encode()
 
 
+def _attestation(kind, signer):
+    # Signature verification takes a previously attested signing identity.
+    common = {
+        'signer': signer,
+        'tcb_status': 'UpToDate',
+        'advisory_ids': (),
+        'deployment': MeasuredDeployment(
+            app_compose='{}', runtime_measurements=RuntimeMeasurements()
+        ),
+    }
+    if kind == 'provider_tee':
+        return VerifiedModelAttestation(
+            report=create_model_attestation(signer=signer),
+            gpu_evidence='not_provided',
+            **common,
+        )
+    return VerifiedGatewayAttestation(
+        report=create_gateway_attestation(signer=signer),
+        tls_binding=GatewayTlsBinding(kind='none'),
+        **common,
+    )
+
+
 @pytest.fixture(
     params=VECTORS['signatures'],
     ids=lambda v: f'{v["kind"]}/{v["signer"]["signingAlgo"]}',
 )
-async def signed_response(request):
+def signed_response(request):
     vector = request.param
     signer = SigningIdentity(
         signing_algo=vector['signer']['signingAlgo'],
         signing_address=vector['signer']['signingAddress'],
     )
-    if vector['kind'] == 'provider_tee':
-        quote = create_model_quote(signing_address=signer.signing_address)
-        attestation = await verify_model_attestation(
-            create_model_attestation(signer=signer),
-            MODEL_CLIENT_BINDING,
-            verifiers=ModelAttestationVerifiers(
-                cpu=CpuVerifiers(intel=lambda _: quote)
-            ),
-        )
-        verify = verify_model_response
-    else:
-        quote = create_gateway_tls_quote(signing_address=signer.signing_address)
-        attestation = await verify_gateway_attestation(
-            create_gateway_attestation(
-                signer=signer, reported_quote_data=quote.report_data.hex()
-            ),
-            GatewayClientBinding(nonce=NONCE, spki_fingerprint=TLS_FINGERPRINT),
-            verifiers=AttestationVerifiers(cpu=CpuVerifiers(intel=lambda _: quote)),
-        )
-        verify = verify_gateway_response
+    verify = (
+        verify_model_response
+        if vector['kind'] == 'provider_tee'
+        else verify_gateway_response
+    )
     signature = CompletionSignature(
         kind=vector['kind'],
         signed_text=vector['signedText'],
         signature=vector['signature'],
         signer=signer,
     )
-    return verify, signature, attestation
+    return verify, signature, _attestation(signature.kind, signer)
 
 
-async def test_response_verifies_exact_bytes_and_equivalent_signer_hex(signed_response):
+def test_response_verifies_exact_bytes_and_equivalent_signer_hex(signed_response):
     verify, signature, attestation = signed_response
     verify(REQUEST_BODY, RESPONSE_BODY, signature, attestation)
     normalized = replace(
@@ -101,11 +103,21 @@ async def test_response_verifies_exact_bytes_and_equivalent_signer_hex(signed_re
                     verify(REQUEST_BODY, RESPONSE_BODY, altered, attestation)
                 assert raised.value.failure.code == 'signature.invalid'
 
+    if signature.kind == 'provider_tee':
+        for case in VECTORS['modelRequestBytes']:
+            with pytest.raises(VerificationError) as raised:
+                verify(
+                    bytes.fromhex(case['hex']), RESPONSE_BODY, signature, attestation
+                )
+            assert raised.value.failure.code == 'signature.payload_mismatch'
+            assert raised.value.failure.details == {
+                'source': case['source'],
+                'reason': case['reason'],
+            }, case['name']
+
 
 @pytest.mark.parametrize('variant', VECTORS['signerCases'], ids=lambda v: v['name'])
-async def test_response_checks_receipt_and_attestation_signers(
-    signed_response, variant
-):
+def test_response_checks_receipt_and_attestation_signers(signed_response, variant):
     verify, signature, attestation = signed_response
     changed = variant[signature.signer.signing_algo]
     signer = SigningIdentity(
@@ -125,7 +137,6 @@ async def test_response_checks_receipt_and_attestation_signers(
     ('tamper', 'code'),
     [
         ('request-bytes', 'signature.payload_mismatch'),
-        ('request-model', 'signature.payload_mismatch'),
         ('response-bytes', 'signature.payload_mismatch'),
         ('signed-text', 'signature.payload_mismatch'),
         ('signature-bytes', 'signature.invalid'),
@@ -134,13 +145,11 @@ async def test_response_checks_receipt_and_attestation_signers(
         ('other-kind', 'signature.kind_mismatch'),
     ],
 )
-async def test_response_rejects_independent_tampering(signed_response, tamper, code):
+def test_response_rejects_independent_tampering(signed_response, tamper, code):
     verify, signature, attestation = signed_response
     request_body, response_body = REQUEST_BODY, RESPONSE_BODY
     if tamper == 'request-bytes':
         request_body += b' '
-    elif tamper == 'request-model':
-        request_body = b'{"model":"alias"}'
     elif tamper == 'response-bytes':
         response_body += b' '
     elif tamper == 'signed-text':
@@ -154,6 +163,7 @@ async def test_response_rejects_independent_tampering(signed_response, tamper, c
             signature, signature='gg' if tamper == 'malformed-hex' else '00'
         )
     else:
+        request_body = b''  # Kind mismatch takes precedence over malformed JSON.
         signature = replace(
             signature,
             kind='gateway' if signature.kind == 'provider_tee' else 'provider_tee',
@@ -161,25 +171,44 @@ async def test_response_rejects_independent_tampering(signed_response, tamper, c
     with pytest.raises(VerificationError) as raised:
         verify(request_body, response_body, signature, attestation)
     assert raised.value.failure.code == code
+    if tamper == 'other-kind':
+        assert raised.value.failure.details == {
+            'expected': signed_response[1].kind,
+            'actual': signature.kind,
+        }
+
+
+def test_model_signature_rejects_a_different_signed_model():
+    key = Account.from_key(bytes([7]) * 32)
+    signer = SigningIdentity(signing_algo='ecdsa', signing_address=key.address)
+    attestation = _attestation('provider_tee', signer)
+    request = b'{"model":"alias"}'
+    text = (
+        f'canonical-model:{hashlib.sha256(request).hexdigest()}:'
+        f'{hashlib.sha256(RESPONSE_BODY).hexdigest()}'
+    )
+    signature = CompletionSignature(
+        kind='provider_tee',
+        signed_text=text,
+        signature=key.sign_message(encode_defunct(text=text)).signature.hex(),
+        signer=signer,
+    )
+    with pytest.raises(VerificationError) as raised:
+        verify_model_response(request, RESPONSE_BODY, signature, attestation)
+    assert raised.value.failure.code == 'signature.payload_mismatch'
+    assert raised.value.failure.details == {
+        'source': 'signed_payload',
+        'reason': 'text_mismatch',
+    }
 
 
 @pytest.mark.parametrize(
     ('request_body', 'reason'),
     [(v['request'].encode(), v['reason']) for v in VECTORS['invalidModelRequests']],
 )
-async def test_model_response_requires_a_canonical_request_model(request_body, reason):
+def test_model_response_requires_a_canonical_request_model(request_body, reason):
     signer = SigningIdentity(signing_algo='ecdsa', signing_address='11' * 20)
-    attestation = await verify_model_attestation(
-        create_model_attestation(signer=signer),
-        MODEL_CLIENT_BINDING,
-        verifiers=ModelAttestationVerifiers(
-            cpu=CpuVerifiers(
-                intel=lambda _: create_model_quote(
-                    signing_address=signer.signing_address
-                )
-            )
-        ),
-    )
+    attestation = _attestation('provider_tee', signer)
     signature = CompletionSignature(
         kind='provider_tee', signed_text='', signature='', signer=signer
     )

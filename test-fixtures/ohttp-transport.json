@@ -1,0 +1,19 @@
+{
+  "invalidConfigs": [
+    {"name": "empty", "hex": ""},
+    {"name": "truncated", "hex": "01"},
+    {"name": "unsupported KEM", "hex": "0100210000000000000000000000000000000000000000000000000000000000000000000000000000"},
+    {"name": "unsupported suite", "hex": "0100200000000000000000000000000000000000000000000000000000000000000000000400010003"},
+    {"name": "trailing bytes", "hex": "010020000000000000000000000000000000000000000000000000000000000000000000040001000100"}
+  ],
+  "relayStatuses": [
+    {"status": 302, "retryable": false},
+    {"status": 403, "retryable": false},
+    {"status": 408, "retryable": true},
+    {"status": 409, "retryable": true},
+    {"status": 429, "retryable": true},
+    {"status": 503, "retryable": true},
+    {"status": 503, "hint": "false", "retryable": false},
+    {"status": 400, "hint": "true", "retryable": true}
+  ]
+}

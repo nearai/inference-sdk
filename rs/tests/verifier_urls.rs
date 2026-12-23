@@ -34,3 +34,46 @@ fn assert_invalid_url(expected: &str, error: VerificationError) {
             if field == expected && reason == "invalid_url"
     ));
 }
+
+#[tokio::test]
+async fn rejects_malformed_vendor_urls_even_before_parsing_evidence() {
+    let evidence = SnpReportEvidence {
+        report: vec![],
+        cert_chain: vec![],
+    };
+    let urls: Vec<String> = serde_json::from_str(include_str!(
+        "../../test-fixtures/invalid-verifier-urls.json"
+    ))
+    .unwrap();
+    for url in urls.into_iter().chain(["/proxy".into()]) {
+        assert_invalid_url(
+            "kds_url",
+            DefaultAmdCpuVerifier::new(&url)
+                .verify(&evidence)
+                .await
+                .unwrap_err(),
+        );
+        assert_invalid_url(
+            "pccs_url",
+            DefaultIntelCpuVerifier::new(&url)
+                .verify("")
+                .await
+                .unwrap_err(),
+        );
+        assert_invalid_url(
+            "nras_url",
+            DefaultNvidiaGpuVerifier::new(&url)
+                .verify("")
+                .await
+                .unwrap_err(),
+        );
+        assert_invalid_url(
+            "jwks_url",
+            DefaultNvidiaGpuVerifier::default()
+                .with_jwks_url(&url)
+                .verify("")
+                .await
+                .unwrap_err(),
+        );
+    }
+}

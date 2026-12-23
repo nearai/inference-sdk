@@ -1,7 +1,8 @@
 # NEAR AI Inference SDK for TypeScript
 
-`@nearai/inference-sdk` provides Chat Completions, Responses, Messages, and System One
-with deployment attestation, response signature verification, and optional encryption.
+Send Chat Completions, Embeddings, Responses, Messages and System One requests
+through the NEAR AI Cloud Gateway. The SDK checks the deployment before inference
+and lets you verify each response by ID.
 
 ## Install
 
@@ -13,20 +14,14 @@ npm install @nearai/inference-sdk
 
 ## Send and verify a Chat completion
 
-Set `NEARAI_API_KEY`, then send a request with E2EE enabled:
-
-```sh
-export NEARAI_API_KEY='your-api-key'
-```
+Set `NEARAI_API_KEY` in your environment. This request uses end-to-end
+encryption (E2EE) and verifies the response before printing the answer.
 
 ```js
-import { InferenceClient } from '@nearai/inference-sdk/node';
-
-const apiKey = process.env.NEARAI_API_KEY;
-if (!apiKey) throw new Error('Set NEARAI_API_KEY before running this example');
+import { InferenceClient } from '@nearai/inference-sdk';
 
 const client = new InferenceClient({
-  apiKey,
+  apiKey: process.env.NEARAI_API_KEY,
   e2ee: true,
 });
 
@@ -35,38 +30,48 @@ const completion = await client.chat.completions.create({
   messages: [{ role: 'user', content: 'Hello!' }],
 });
 
-// Verify the completion signature before using the answer.
 const verified = await client.verifyResponse(completion.id);
 console.log(`Verified ${verified.signatureKind} response`);
 console.log(completion.choices[0]?.message.content ?? '');
 ```
 
-The client uses the NEAR AI Cloud Gateway by default. It verifies the Gateway and
-every returned model report before inference. Call `verifyResponse(id)` to verify
-the response signature. For streams, you can verify as soon as the terminal event arrives.
+Reuse the client to cache verified deployments. For streaming, read the full
+response before calling `verifyResponse`.
 
-In Node.js, import from `@nearai/inference-sdk/node` for attested Gateway TLS
-pinning. In browsers, import from `@nearai/inference-sdk`; browser Fetch does not
-expose the TLS peer certificate.
+For a [standalone request](./docs/api-reference.md#standalone-inference),
+pass a fresh `createResponseReceipt()` handle to `createChatCompletion` and
+call `await verifyResponse(receipt)` afterward.
+
+## Browsers
+
+The package selects the Node.js or browser entry automatically. You can also
+import `@nearai/inference-sdk/node` or `@nearai/inference-sdk/browser` explicitly.
+
+Keep your API key on the server with an
+[application proxy](./docs/verification-guide.md#connect-through-an-application-proxy).
+If a verification service blocks cross-origin requests,
+[configure its URL](./docs/verification-guide.md#configure-attestation-service-urls)
+to use a proxy.
 
 ## Configuration
 
-| Feature | Default |
+| Feature | Default and options |
 | --- | --- |
-| Gateway and supported model attestation | Enabled |
-| Signing algorithm | Ed25519; ECDSA also supported |
-| E2EE for supported Chat models | Disabled; enable with `e2ee: true` |
-| OHTTP for Chat, Responses, and Messages | Disabled; enable with `ohttp: true`; requires Ed25519 |
+| Gateway and supported model attestation | Enabled. Node.js also checks the Gateway TLS public key. |
+| [Golden Measurements](../GOLDEN_MEASUREMENTS.md) | Off. Set `goldenMeasurements: true` to check signed deployments. |
+| Signing algorithm | Ed25519. Use `signingAlgo: 'ecdsa'` for ECDSA. |
+| E2EE | Off. Set `e2ee: true` for supported Chat and Embeddings models. |
+| Oblivious HTTP (OHTTP) | Off. Set `ohttp: true` for Chat, Embeddings, Responses or Messages with Ed25519. |
 
-Call `await client.verify(model)` to verify a deployment before sending a prompt.
-Use deployment and image provenance policies to restrict accepted deployments.
-For models without model attestation, use Gateway-only verification with E2EE
-disabled and no model attestation policy or deployment checks configured.
+To inspect a deployment without sending a prompt, call
+`await client.verifyDeployment(model)`. For models without NEAR model attestation,
+the SDK verifies only the Gateway by default. E2EE, Golden Measurements
+and model policies require verified model evidence.
 
 ## Documentation
 
-- [Verification guide](./docs/verification-guide.md): streaming, official SDK integration,
-  encryption, deployment policies, and standalone verification.
-- [API reference](./docs/api-reference.md): options, methods, and result fields.
-- [Runnable examples](../examples/README.md#javascript-setup): Gateway and experimental Direct workflows.
-- [Live E2E tests](../e2e/README.md).
+- [Verification guide](./docs/verification-guide.md)
+- [API reference](./docs/api-reference.md)
+- [Runnable examples](../examples/README.md#javascript-setup)
+- [Offline verification](../examples/README.md#offline-verification)
+- [Live E2E tests](../e2e/README.md)

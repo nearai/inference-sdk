@@ -22,6 +22,19 @@ test('rejects error events and invalid or conflicting completion IDs', async () 
   }
 });
 
+test('rejects missing and malformed completion IDs', async () => {
+  await assert.rejects(
+    readChatOutput(new Response('data: [DONE]\n\n'), true),
+    /Missing completion ID/,
+  );
+  for (const id of [undefined, '', 17]) {
+    await assert.rejects(
+      readChatOutput(Response.json({ id }), false),
+      /completion ID/i,
+    );
+  }
+});
+
 test('validates the final event at EOF and ignores bytes after DONE', async () => {
   const wire = 'data: {"id":"chat-1"}';
   assert.equal((await readChatOutput(new Response(wire), true)).id, 'chat-1');

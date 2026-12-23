@@ -1,15 +1,19 @@
-import type * as ant from '@anthropic-ai/sdk';
+import type * as anthropic from '@anthropic-ai/sdk';
 import type * as openai from 'openai';
 import type * as v from 'valibot';
-import type { ChatCompletionRequestSchema } from '../schemas';
+import type { InferenceRequestSchema } from '../schemas';
+import type {
+  GoldenMeasurementsResult,
+  GoldenMeasurementsVerifier,
+} from '../golden';
 import type { SigningAlgo } from './attestation-common';
 import type { CompletionSignature } from './chat';
-import type { AttestationClientOptions } from './cloud-api';
+import type { CloudApiOptions } from './cloud-api';
 import type { E2eeVersion } from './e2ee';
 import type { Awaitable } from './shared';
 import type {
   AttestationPolicy,
-  AttestationVerifiers,
+  GatewayAttestationVerifiers,
   MeasuredDeployment,
   ModelAttestationPolicy,
   ModelAttestationVerifiers,
@@ -21,17 +25,31 @@ export type ChatCompletionsCreateParams =
   openai.OpenAI.ChatCompletionCreateParams;
 export type ChatCompletion = openai.OpenAI.ChatCompletion;
 export type ChatCompletionChunk = openai.OpenAI.ChatCompletionChunk;
+export type EmbeddingCreateParams = openai.OpenAI.EmbeddingCreateParams;
+type WithReceiptId<T> = T & { id?: string };
+export type CreateEmbeddingResponse =
+  WithReceiptId<openai.OpenAI.CreateEmbeddingResponse>;
+// The OpenAI SDK exposes the encoded response only through its first overload.
+export type EncodedEmbeddingResponse =
+  openai.OpenAI.Embeddings['create'] extends {
+    (
+      body: EmbeddingCreateParams & { encoding_format: 'base64' },
+    ): openai.APIPromise<infer Encoded>;
+    (body: EmbeddingCreateParams): unknown;
+  }
+    ? WithReceiptId<Encoded>
+    : never;
 export type ResponsesCreateParams =
   openai.OpenAI.Responses.ResponseCreateParams;
 export type Response = openai.OpenAI.Responses.Response;
 export type ResponseStreamEvent = openai.OpenAI.Responses.ResponseStreamEvent;
-export type MessagesCreateParams = ant.Anthropic.MessageCreateParams;
-export type Message = ant.Anthropic.Message;
-export type RawMessageStreamEvent = ant.Anthropic.RawMessageStreamEvent;
+export type MessagesCreateParams = anthropic.Anthropic.MessageCreateParams;
+export type Message = anthropic.Anthropic.Message;
+export type RawMessageStreamEvent = anthropic.Anthropic.RawMessageStreamEvent;
 
 /** Parsed JSON used to identify a Chat Completions request. */
 export type ChatCompletionRequest = v.InferOutput<
-  typeof ChatCompletionRequestSchema
+  typeof InferenceRequestSchema
 >;
 
 /** JSON object preserved by the secure Chat transport. */
@@ -47,7 +65,12 @@ export type SecureChatCompletionResponse = SecureChatJsonObject;
 /** Parsed JSON in one secure Chat Completions SSE event. */
 export type SecureChatCompletionStreamChunk = SecureChatJsonObject;
 
-/** Application policy for the authenticated measurements of one model deployment. */
+/** Check the Gateway before requesting model information. */
+export type GatewayDeploymentPolicy = (
+  deployment: MeasuredDeployment,
+) => Awaitable<void>;
+
+/** Check a verified model deployment against the requested model ID. */
 export type DeploymentPolicy = (
   params: DeploymentPolicyParams,
 ) => Awaitable<void>;
@@ -57,54 +80,47 @@ export type DeploymentPolicyParams = {
   readonly deployment: MeasuredDeployment;
 };
 
-/** Advanced verification settings for Gateway evidence used by `InferenceClient`. */
-export type GatewayVerificationOptions = {
-  /**
-   * The generic client cannot observe an HTTPS peer certificate, so Gateway
-   * evidence always uses the no-TLS report-data layout.
-   */
-  readonly includeSpkiFingerprint?: false;
-  readonly policy?: AttestationPolicy;
-  readonly verifiers?: AttestationVerifiers;
+export type GatewayVerificationPolicy = AttestationPolicy & {
+  readonly deployment?: GatewayDeploymentPolicy;
 };
 
-/** Gateway-evidence settings supported by the Node-specific inference client. */
-export type NodeGatewayVerificationOptions = Omit<
-  GatewayVerificationOptions,
-  'includeSpkiFingerprint'
-> & {
-  /**
-   * Request and verify the Gateway TLS SPKI fingerprint. Defaults to `true`.
-   * Set this to `false` when the configured endpoint is an aggregator or
-   * proxy rather than the attested Gateway.
-   */
-  readonly includeSpkiFingerprint?: boolean;
+export type ModelVerificationPolicy = ModelAttestationPolicy & {
+  readonly deployment?: DeploymentPolicy;
+};
+
+/** Gateway checks shared by all transports. */
+export type GatewaySettings = {
+  readonly policy?: GatewayVerificationPolicy;
+  readonly verifiers?: GatewayAttestationVerifiers;
 };
 
 /** Advanced verification settings for model evidence used by `InferenceClient`. */
 export type ModelVerificationOptions = {
-  readonly policy?: ModelAttestationPolicy;
+  readonly policy?: ModelVerificationPolicy;
   readonly verifiers?: ModelAttestationVerifiers;
 };
 
-/** Settings shared by generic and Node verified Chat clients. */
-export type InferenceClientCommonOptions = {
-  /** Extra inference attempts after a transient failure. Defaults to zero. */
-  readonly maxRetries?: number;
+/** The Gateway signs OHTTP key attestations with Ed25519. */
+type OhttpOptions =
+  | {
+      /** Encapsulate inference requests with OHTTP. Defaults to false. Independent of E2EE. */
+      readonly ohttp?: false;
+      /** Signing and field-encryption algorithm. Defaults to ed25519. */
+      readonly signingAlgo?: SigningAlgo;
+    }
+  | {
+      readonly ohttp: true;
+      /** OHTTP requires Ed25519 evidence. Defaults to ed25519. */
+      readonly signingAlgo?: 'ed25519';
+    };
+
+export type E2eeOptions = {
   /**
-   * How long to reuse a successfully verified Gateway/model session for the
-   * same model across verify(), Chat, Responses, Messages, and System One.
-   * Defaults to 60 minutes. Set `0` to verify every request.
-   */
-  readonly attestationCacheTimeToLiveMs?: number;
-  /** Retain response verification records for this long after the body finishes. Defaults to 60 minutes. */
-  readonly responseCacheTimeToLiveMs?: number;
-  /**
-   * Encrypt Chat payloads directly to the verified model key.
-   * Defaults to `false` in both Gateway and direct clients.
-   * Enabling E2EE requires verified NEAR model evidence. With E2EE disabled,
-   * supported NEAR deployments still use model verification and key routing;
-   * Incognito models use Gateway verification only.
+   * Encrypt Chat or Embeddings payloads directly to the verified model key.
+   * Embeddings require v4 with the default model key.
+   * Defaults to `false`.
+   * Enabling E2EE requires verified NEAR model evidence. Supported NEAR
+   * deployments still use model verification and key routing with E2EE off.
    */
   readonly e2ee?: boolean;
   /**
@@ -117,62 +133,49 @@ export type InferenceClientCommonOptions = {
    * Choose an eligible verified report uniformly once per verification session.
    */
   readonly modelKeyMode?: 'ephemeral';
-  /**
-   * Optional caller-owned allowlist for authenticated model measurements.
-   * It receives the model passed to verify() or named by each Chat or
-   * System One request.
-   * Runs after `modelVerification.verifiers.deployment` when both are supplied.
-   */
-  readonly deploymentPolicy?: DeploymentPolicy;
-  readonly modelVerification?: ModelVerificationOptions;
 };
 
-/** OHTTP key attestations are signed with Ed25519 on both endpoint types. */
-export type InferenceEncryptionOptions =
-  | {
-      /** Encapsulate Chat requests with OHTTP. Defaults to false. Independent of Chat E2EE. */
-      readonly ohttp?: false;
-      /** Signing and field-encryption algorithm. Defaults to ed25519. */
-      readonly signingAlgo?: SigningAlgo;
-    }
-  | {
-      readonly ohttp: true;
-      /** OHTTP requires Ed25519 evidence. Defaults to ed25519. */
-      readonly signingAlgo?: 'ed25519';
-    };
+/** Request and verification settings used by both clients and standalone calls. */
+export type InferenceSettings = Omit<CloudApiOptions, 'fetch'> &
+  OhttpOptions &
+  E2eeOptions & {
+    /** Set true to check Gateway and model evidence against the production catalog, or supply a verifier. Defaults to false. */
+    goldenMeasurements?: boolean | GoldenMeasurementsVerifier;
+    /** @deprecated Use modelVerification.policy.deployment with the same callback. */
+    readonly deploymentPolicy?: DeploymentPolicy;
+    readonly modelVerification?: ModelVerificationOptions;
+  };
 
-/** Configuration for browser-compatible verified Chat Completions. */
-export type InferenceClientOptions = Omit<AttestationClientOptions, 'fetch'> &
-  InferenceClientCommonOptions & {
-    /** Verify the Gateway and model deployments before inference. Omit to disable. */
-    goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsVerifier;
-    readonly gatewayVerification?: GatewayVerificationOptions;
-  } & InferenceEncryptionOptions;
-
-/** Options accepted by the Node-specific `InferenceClient`. */
-export type NodeInferenceClientOptions = Omit<
-  AttestationClientOptions,
-  'fetch'
-> &
-  InferenceClientCommonOptions & {
-    /** Verify the Gateway and model deployments before inference. Omit to disable. */
-    goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsVerifier;
-    readonly gatewayVerification?: NodeGatewayVerificationOptions;
-  } & InferenceEncryptionOptions;
+export type InferenceConfigInput<Gateway = GatewaySettings> =
+  InferenceSettings & {
+    readonly gatewayVerification?: Gateway;
+    /**
+     * How long to reuse a successfully verified Gateway/model session for the
+     * same model across verifyDeployment() and inference requests.
+     * Defaults to 60 minutes. Set `0` to verify every request.
+     */
+    readonly attestationCacheTimeToLiveMs?: number;
+    /** Retain response verification records for this long after the body finishes. Defaults to 60 minutes. */
+    readonly responseCacheTimeToLiveMs?: number;
+  };
 
 export type VerifyOptions = {
   /** Refresh this model's attestation and the online Golden catalog when enabled. */
   readonly forceRefresh?: boolean;
 };
 
-/** Gateway and model attestation results, shared by verify() and Chat for this model. */
-export type AttestationVerificationResult = {
-  goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsResult;
+/** Reports that passed attestation and deployment policy checks. */
+export type DeploymentEvidence = {
   readonly gateway: VerifiedGatewayAttestation;
-  /** Every returned model report. Empty for Gateway-only models. */
+  /** Verified model reports. Empty for Gateway-only models. */
   readonly models: readonly VerifiedModelAttestation[];
   /** Unix time in milliseconds when verification completed. */
   readonly verifiedAt: number;
+};
+
+/** Successful preflight, including the Golden match when enabled. */
+export type AttestationVerificationResult = DeploymentEvidence & {
+  goldenMeasurements?: GoldenMeasurementsResult;
 };
 
 /** A response signature verified against the model evidence used for the request. */
@@ -203,33 +206,31 @@ export type VerifiedGatewayCompletionResult = {
 
 /** Successful byte-exact response verification. */
 export type VerifiedCompletionResult =
-  | VerifiedModelCompletionResult
-  | VerifiedGatewayCompletionResult;
+  VerifiedModelCompletionResult | VerifiedGatewayCompletionResult;
 
 /** The supported OpenAI-compatible chat surface. */
 export type InferenceChat = {
   readonly completions: InferenceChatCompletions;
 };
 
-// Each official create method overloads JSON, streaming and a runtime stream flag.
-type InferenceResource<Create> = Create extends {
-  (body: infer Json, options?: infer Options): infer JsonResult;
-  (body: infer Stream, options?: infer Options): infer StreamResult;
-  (body: infer Body, options?: infer Options): infer Result;
-}
-  ? {
-      create(body: Json, options?: Options): JsonResult;
-      create(body: Stream, options?: Options): StreamResult;
-      create(body: Body, options?: Options): Result;
-    }
-  : never;
-
-export type InferenceChatCompletions = InferenceResource<
-  openai.OpenAI.Chat.Completions['create']
+// Preserve the providers' JSON, streaming and dynamic-stream overloads.
+export type InferenceChatCompletions = Pick<
+  openai.OpenAI.Chat.Completions,
+  'create'
 >;
-export type InferenceResponses = InferenceResource<
-  openai.OpenAI.Responses['create']
->;
-export type InferenceMessages = InferenceResource<
-  ant.Anthropic.Messages['create']
->;
+export type InferenceEmbeddings = {
+  create(
+    body: EmbeddingCreateParams & { encoding_format: 'base64' },
+    options?: openai.OpenAI.RequestOptions,
+  ): openai.APIPromise<EncodedEmbeddingResponse>;
+  create(
+    body: EmbeddingCreateParams & { encoding_format?: 'float' },
+    options?: openai.OpenAI.RequestOptions,
+  ): openai.APIPromise<CreateEmbeddingResponse>;
+  create(
+    body: EmbeddingCreateParams,
+    options?: openai.OpenAI.RequestOptions,
+  ): openai.APIPromise<CreateEmbeddingResponse | EncodedEmbeddingResponse>;
+};
+export type InferenceResponses = Pick<openai.OpenAI.Responses, 'create'>;
+export type InferenceMessages = Pick<anthropic.Anthropic.Messages, 'create'>;
