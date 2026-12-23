@@ -203,8 +203,7 @@ export type VerifiedGatewayCompletionResult = {
 
 /** Successful byte-exact response verification. */
 export type VerifiedCompletionResult =
-  | VerifiedModelCompletionResult
-  | VerifiedGatewayCompletionResult;
+  VerifiedModelCompletionResult | VerifiedGatewayCompletionResult;
 
 /** The supported OpenAI-compatible chat surface. */
 export type InferenceChat = {
