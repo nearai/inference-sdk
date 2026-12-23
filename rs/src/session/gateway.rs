@@ -52,19 +52,16 @@ pub(super) async fn create_session(
         GatewayTlsBinding::None => ordinary_client()?,
     };
     let ohttp = if options.ohttp {
-        let raw = fetched.ohttp_attestation.as_ref().ok_or_else(|| {
-            protocol(
-                "ohttp.attestation_required",
-                "Gateway omitted OHTTP evidence",
-            )
-        })?;
-        let config = verify_ohttp_key_config(raw, &gateway.evidence.signer)?;
-        Some(create_ohttp_client(
-            &config,
-            &options.base_url,
-            client.clone(),
-            options.headers.keys().map(|k| k.to_string()).collect(),
-        )?)
+        let transport =
+            connect_ohttp(&fetched, &gateway, options, client.clone()).map_err(|error| {
+                DeploymentEvidence {
+                    gateway: gateway.clone(),
+                    models: Vec::new(),
+                    verified_at: verified_at(),
+                }
+                .failure(error)
+            })?;
+        Some(transport)
     } else {
         None
     };
@@ -120,6 +117,27 @@ async fn authenticate_gateway(
             .map_err(VerificationError::deployment_rejected)?;
     }
     Ok(gateway)
+}
+
+fn connect_ohttp(
+    fetched: &FetchedGatewayAttestation,
+    gateway: &VerifiedGatewayAttestation,
+    options: &InferenceClientOptions,
+    client: reqwest::Client,
+) -> Result<OhttpClient, InferenceError> {
+    let raw = fetched.ohttp_attestation.as_ref().ok_or_else(|| {
+        protocol(
+            "ohttp.attestation_required",
+            "Gateway omitted OHTTP evidence",
+        )
+    })?;
+    let config = verify_ohttp_key_config(raw, &gateway.evidence.signer)?;
+    create_ohttp_client(
+        &config,
+        &options.base_url,
+        client,
+        options.headers.keys().map(|k| k.to_string()).collect(),
+    )
 }
 
 fn verified_at() -> u64 {

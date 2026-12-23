@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import TYPE_CHECKING
 
-from ..session.gateway import Session
 from ..types.inference_client import VerifiedCompletionResult
 from ..utils.errors import (
     ApiError,
@@ -19,6 +18,7 @@ from ..utils.errors import (
 from .verify import Binding, bind_receipt, verify_signature
 
 if TYPE_CHECKING:
+    from ..session.gateway import Session
     from .receipt import ResponseReceipt
 
 
@@ -44,10 +44,15 @@ class _Record:
 async def _verify(record: _Record | None) -> VerifiedCompletionResult:
     if record is None:
         raise api_failure('api.completion_not_found')
-    if record.verification is None:
-        record.verification = asyncio.create_task(_verify_record(record))
-        record.verification.add_done_callback(observe_receipt_exception)
-    return await asyncio.shield(record.verification)
+    task = record.verification
+    if task is None:
+        task = asyncio.create_task(_verify_record(record))
+        # An eager lookup may have already failed and retained the body for retry.
+        if not task.done() or record.response_body is None:
+            record.verification = task
+        task.add_done_callback(observe_receipt_exception)
+    # Callers own their reports, even when they share an in-flight lookup.
+    return deepcopy(await asyncio.shield(task))
 
 
 def observe_receipt_exception(future: asyncio.Future) -> None:
@@ -71,14 +76,13 @@ async def _verify_record(record: _Record) -> VerifiedCompletionResult:
                 or error.failure.code == 'api.completion_signature_unavailable'
             )
             raise
-        result = verify_signature(
+        return verify_signature(
             record.binding,
             record.id,
             record.request_body,
             record.response_body.result(),
             signature,
         )
-        return deepcopy(result)
     except (ApiError, VerificationError) as error:
         if retry_signature:
             raise

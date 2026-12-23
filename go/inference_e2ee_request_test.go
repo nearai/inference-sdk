@@ -272,7 +272,7 @@ func TestE2EEV4WrongMediaTypeClosesSource(t *testing.T) {
 			input:      &inferenceRequest{endpoint: chatEndpoint},
 			encryption: &PreparedE2EEChatRequest{version: E2EEVersion4, v4OuterStream: stream},
 		}
-		_, err := x.receive(&http.Response{Header: http.Header{"Content-Type": {media}}, Body: source})
+		_, err := x.receive(&http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {media}}, Body: source})
 		requireCode(t, err, "e2ee.decryption_failed")
 		if !source.closed || source.reads != 0 || err.(*Error).Details["field"] != "content_type" {
 			t.Fatalf("stream %t, closed %t, reads %d, error %#v", stream, source.closed, source.reads, err)

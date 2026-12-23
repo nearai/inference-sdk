@@ -160,6 +160,9 @@ func (f *systemOneCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if f.status != 0 {
+		if f.f.encoding != "" {
+			w.Header().Set("Content-Encoding", f.f.encoding)
+		}
 		w.WriteHeader(f.status)
 		return
 	}
@@ -391,97 +394,139 @@ func TestSystemOneRechecksGoldenBeforeRetry(t *testing.T) {
 	}
 }
 
-func TestSystemOneFailuresAndUnsupportedRequests(t *testing.T) {
-	for _, mode := range []string{"429", "503", "truncated", "invalid", "non-json", "probability", "missing-answer", "id", "tamper", "signer", "bad-model", "missing-key", "e2ee", "ohttp", "no-state", "no-questions", "missing-instructions"} {
-		t.Run(mode, func(t *testing.T) {
-			c, f := systemOneClient(t, true, Ed25519, func(f *systemOneCloud, o *InferenceOptions) {
-				if mode != "429" && mode != "503" {
-					o.MaxRetries = 2
-				}
-				switch mode {
-				case "429":
-					f.status = 429
-				case "503":
-					f.status = 503
-				case "truncated":
-					f.truncateBody = true
-				case "invalid":
-					f.body = "{}"
-				case "non-json":
-					f.body = "not JSON"
-				case "missing-answer":
-					f.body = `{"model":"canonical/model","answers":{},"usage":{"input_tokens":1,"output_tokens":1}}`
-				case "probability":
-					f.body = string(systemOneVectors(t).Invalid["noul above one"])
-				case "id":
-					f.id = ""
-				case "tamper":
-					f.tamper = true
-				case "signer":
-					f.wrongSigner = true
-				case "bad-model":
-					f.f.badModel = true
-				case "missing-key":
-					f.f.missingModelKey = true
-				case "e2ee":
-					o.E2EE = true
-				case "ohttp":
-					o.OHTTP = true
+func TestSystemOneRejectsUnsupportedRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		configure func(*InferenceOptions)
+		change    func(*SystemOneParams)
+	}{
+		{name: "e2ee", configure: func(o *InferenceOptions) { o.E2EE = true }},
+		{name: "ohttp", configure: func(o *InferenceOptions) { o.OHTTP = true }},
+		{name: "no state", change: func(r *SystemOneParams) { r.State = nil }},
+		{name: "no questions", change: func(r *SystemOneParams) { r.Questions = nil }},
+		{name: "missing instructions", change: func(r *SystemOneParams) {
+			r.Questions = SystemOneQuestions{"q": SystemOneChoiceQuestion{Criteria: map[string]SystemOneContent{"keep": nil}}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, cloud := systemOneClient(t, true, Ed25519, func(_ *systemOneCloud, o *InferenceOptions) {
+				if tc.configure != nil {
+					tc.configure(o)
 				}
 			})
 			request := systemOneRequest()
-			if mode == "missing-instructions" {
-				request.Questions = SystemOneQuestions{"q": SystemOneChoiceQuestion{Criteria: map[string]SystemOneContent{"keep": nil}}}
+			if tc.change != nil {
+				tc.change(&request)
 			}
-			if mode == "no-state" {
-				request.State = nil
-			}
-			if mode == "no-questions" {
-				request.Questions = nil
-			}
-			result, err := c.SystemOne(context.Background(), request)
-			if mode == "tamper" || mode == "signer" {
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, err = c.VerifyResponse(context.Background(), result.DecisionID)
-			}
-			if err == nil {
-				t.Fatal("expected failure")
-			}
-			if mode == "missing-key" {
-				requireCode(t, err, "e2ee.model_public_key_required")
-			}
-			if mode == "429" || mode == "503" {
-				requireCode(t, err, "api.http_status")
-				if err.(*Error).Retryable {
-					t.Fatal("inference failure must not suggest replay")
-				}
-			}
-			if mode == "invalid" || mode == "non-json" || mode == "probability" || mode == "missing-answer" {
-				requireCode(t, err, "api.invalid_response")
-				_, receiptErr := c.VerifyResponse(context.Background(), f.id)
-				requireCode(t, receiptErr, "api.completion_not_found")
-				if f.f.signatureCalls.Load() != 0 {
-					t.Fatal("looked up an invalid decision")
-				}
-			}
-			if mode == "truncated" {
-				requireCode(t, err, "api.transport_failed")
-				if err.(*Error).Retryable || err.(*Error).Details["reason"] != "response_body" {
-					t.Fatalf("wrong body error: %#v", err)
-				}
-			}
-			want := int32(1)
-			if mode == "bad-model" || mode == "missing-key" || mode == "e2ee" || mode == "ohttp" || mode == "no-state" || mode == "no-questions" || mode == "missing-instructions" {
-				want = 0
-			}
-			if f.calls.Load() != want {
-				t.Fatalf("sent %d requests, want %d", f.calls.Load(), want)
+			_, err := client.SystemOne(t.Context(), request)
+			requireCode(t, err, "api.invalid_input")
+			if cloud.f.attestations.Load() != 0 || cloud.calls.Load() != 0 || cloud.f.signatureCalls.Load() != 0 {
+				t.Fatal("invalid input triggered a network request")
 			}
 		})
 	}
 }
+
+func TestSystemOnePreflightFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		configure  func(*fakeCloud)
+	}{
+		{"bad model", "binding.model_public_key_mismatch", func(f *fakeCloud) { f.badModel = true }},
+		{"missing key", "e2ee.model_public_key_required", func(f *fakeCloud) { f.missingModelKey = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, cloud := systemOneClient(t, true, Ed25519, func(f *systemOneCloud, o *InferenceOptions) {
+				o.MaxRetries = 2
+				tc.configure(f.f)
+			})
+			_, err := client.SystemOne(t.Context(), systemOneRequest())
+			requireCode(t, err, tc.code)
+			if cloud.f.modelReports.Load() != 1 || cloud.calls.Load() != 0 || cloud.f.signatureCalls.Load() != 0 {
+				t.Fatal("preflight rejection triggered a retry, decision or signature request")
+			}
+		})
+	}
+}
+
+func TestSystemOneResponseFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		configure  func(*systemOneCloud)
+	}{
+		{"rate limited", "api.http_status", func(f *systemOneCloud) { f.status = 429 }},
+		{"unavailable with invalid gzip", "api.http_status", func(f *systemOneCloud) {
+			f.status = 503
+			f.f.encoding = "gzip"
+		}},
+		{"truncated", "api.transport_failed", func(f *systemOneCloud) { f.truncateBody = true }},
+		{"missing ID", "api.invalid_response", func(f *systemOneCloud) { f.id = "" }},
+		{"missing ID and truncated", "api.invalid_response", func(f *systemOneCloud) {
+			f.id = ""
+			f.truncateBody = true
+		}},
+		{"incomplete", "api.invalid_response", func(f *systemOneCloud) { f.body = "{}" }},
+		{"non JSON", "api.invalid_response", func(f *systemOneCloud) { f.body = "not JSON" }},
+		{"probability", "api.invalid_response", func(f *systemOneCloud) {
+			f.body = string(systemOneVectors(f.f.t).Invalid["noul above one"])
+		}},
+		{"missing answer", "api.invalid_response", func(f *systemOneCloud) {
+			f.body = `{"model":"canonical/model","answers":{},"usage":{"input_tokens":1,"output_tokens":1}}`
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, cloud := systemOneClient(t, true, Ed25519, func(f *systemOneCloud, o *InferenceOptions) {
+				tc.configure(f)
+				if f.status == 0 {
+					o.MaxRetries = 2
+				}
+			})
+			_, err := client.SystemOne(t.Context(), systemOneRequest())
+			failure := requireCode(t, err, tc.code)
+			if failure.Retryable {
+				t.Fatal("inference failure must not suggest replay")
+			}
+			if cloud.status != 0 && failure.Details["status"] != cloud.status {
+				t.Fatalf("expected status %d, got %v", cloud.status, failure.Details)
+			}
+			if tc.code == "api.transport_failed" && failure.Details["reason"] != "response_body" {
+				t.Fatalf("wrong body error: %#v", failure)
+			}
+			_, err = client.VerifyResponse(t.Context(), cloud.id)
+			requireCode(t, err, "api.completion_not_found")
+			if cloud.calls.Load() != 1 || cloud.f.signatureCalls.Load() != 0 {
+				t.Fatal("invalid response triggered a replay or signature request")
+			}
+		})
+	}
+}
+
+func TestSystemOneReceiptFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		configure  func(*systemOneCloud)
+	}{
+		{"tampered payload", "signature.payload_mismatch", func(f *systemOneCloud) { f.tamper = true }},
+		{"altered signer address", "signature.invalid", func(f *systemOneCloud) { f.wrongSigner = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, cloud := systemOneClient(t, true, Ed25519, func(f *systemOneCloud, o *InferenceOptions) {
+				o.MaxRetries = 2
+				tc.configure(f)
+			})
+			result, err := client.SystemOne(t.Context(), systemOneRequest())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.VerifyResponse(t.Context(), result.DecisionID)
+			requireCode(t, err, tc.code)
+			if cloud.calls.Load() != 1 || cloud.f.signatureCalls.Load() != 1 {
+				t.Fatal("expected one decision and one signature request")
+			}
+		})
+	}
+}
+
 func TestSystemOneCancellationAndClose(t *testing.T) {
 	c, _ := systemOneClient(t, false, Ed25519, nil)
 	ctx, cancel := context.WithCancel(context.Background())

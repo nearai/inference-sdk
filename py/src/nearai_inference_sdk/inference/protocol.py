@@ -1,17 +1,28 @@
-"""JSON used by inference requests, responses, and encrypted frames."""
+"""Prepare a new wire request per verified session and read only the final reply."""
 
 from __future__ import annotations
 
-import json
-from typing import Any, Never
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Literal
+
+import httpx
+
+from ..session.gateway import Session
+
+type DecryptResponse = Callable[[httpx.Response], Awaitable[httpx.Response]]
 
 
-def _invalid_number(value: str) -> Never:
-    raise ValueError(f'Invalid JSON number {value}')
+@dataclass(frozen=True)
+class Operation:
+    model: str
+    resource: Literal['completion', 'systemone']
+    prepare: Callable[[Session], tuple[httpx.Request, DecryptResponse | None]]
 
 
-def parse_json(data: bytes | str) -> Any:
-    """Accept UTF-8 JSON and reject the non-standard NaN and Infinity literals."""
-    if isinstance(data, bytes):
-        data = data.decode('utf-8-sig')
-    return json.loads(data, parse_constant=_invalid_number)
+@dataclass(frozen=True)
+class Reply:
+    response: httpx.Response
+    session: Session
+    request: httpx.Request
+    decrypt_response: DecryptResponse | None

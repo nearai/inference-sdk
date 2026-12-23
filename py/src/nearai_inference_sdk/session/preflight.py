@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from dataclasses import replace
+from functools import partial
 from time import monotonic
 
 import httpx
@@ -100,21 +101,25 @@ class Sessions:
         self.cached.clear()
 
     async def _refresh(self, model: str) -> Session:
-        try:
-            fresh = await gateway.establish_session(
-                model,
-                self.options,
-                self.cloud,
-                self.gateway_checks,
-                self.model_checks,
-                self.connections.connect,
-                standalone=self.standalone,
-            )
-            if self.ttl:
-                self.cached[model] = (monotonic() + self.ttl, fresh)
-            return fresh
-        finally:
-            self.pending.pop(model, None)
+        fresh = await gateway.establish_session(
+            model,
+            self.options,
+            self.cloud,
+            self.gateway_checks,
+            self.model_checks,
+            self.connections.connect,
+            standalone=self.standalone,
+        )
+        if self.ttl:
+            self.cached[model] = (monotonic() + self.ttl, fresh)
+        return fresh
+
+    def _settled(self, model: str, task: asyncio.Task[Session]) -> None:
+        if self.pending.get(model) is task:
+            del self.pending[model]
+        # The last waiter may have been cancelled.
+        if not task.cancelled():
+            task.exception()
 
     async def _load(
         self, model: str, *, force_refresh: bool = False
@@ -138,9 +143,11 @@ class Sessions:
             return self.cached[model][1], True
 
         task = self.pending.get(model)
-        if task is None:
+        if task is None or task.done():
             task = asyncio.create_task(self._refresh(model))
-            self.pending[model] = task
+            if not task.done():
+                self.pending[model] = task
+                task.add_done_callback(partial(self._settled, model))
         # Cancellation of one waiter must not cancel the shared attestation.
         return await asyncio.shield(task), False
 

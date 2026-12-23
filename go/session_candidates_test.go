@@ -428,7 +428,7 @@ func TestEphemeralRecoveryReusesCandidatesAndKeepsGatewayRateLimits(t *testing.T
 				o.E2EEVersion = E2EEVersion4
 				o.ModelKeyMode = "ephemeral"
 			})
-			first, err := client.inference.getSession(t.Context(), "canonical/model")
+			first, err := client.inference.sessionForRequest(t.Context(), "canonical/model")
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -170,6 +170,7 @@ describe('inference client', () => {
             chatRequest({ messages: [] }),
           );
           const expectedError = {
+            partialResult: { gateway: expect.anything(), models: [] },
             failure: {
               code: {
                 missing: 'ohttp.attestation_required',
@@ -756,7 +757,7 @@ describe('inference client', () => {
     [false, false],
     [true, true],
   ])(
-    'shares a single verification and its result (TEE=%s, stream=%s)',
+    'shares one signature lookup and isolates verified reports (TEE=%s, stream=%s)',
     async (tee, streaming) => {
       const gateway = createTestGateway({
         providerType: tee ? 'vllm' : 'openai',
@@ -798,7 +799,13 @@ describe('inference client', () => {
       ]);
       expect(first.id).toBe(id);
       expect(concurrent).toEqual(first);
-      expect(await client.verifyResponse(id)).toEqual(first);
+      const evidence =
+        first.signatureKind === 'gateway'
+          ? first.attestation
+          : first.attestations[0];
+      evidence.report.nonce = 'edited';
+      expect(concurrent).not.toEqual(first);
+      expect(await client.verifyResponse(id)).toEqual(concurrent);
       expect(signatureRequests).toBe(1);
     },
   );

@@ -19,6 +19,7 @@ from nearai_inference_sdk import (
     ModelVerificationPolicy,
     SystemOneDecision,
     VerificationError,
+    get_sdk_error,
     typesafe,
 )
 from nearai_inference_sdk.schemas import SystemOneResponseSchema
@@ -233,6 +234,32 @@ async def test_failed_custom_decision_model_has_no_receipt(monkeypatch):
             await client.verify_response('systemone-1')
         assert missing.value.failure.code == 'api.completion_not_found'
     assert len(gateway.requests) == 1
+    assert gateway.signature_requests == 0
+
+
+async def test_system_one_preserves_preflight_status_and_evidence(monkeypatch):
+    gateway = DecisionGateway()
+    original = gateway.handle
+    metadata = []
+
+    async def unavailable(request):
+        if request.url.path.startswith('/v1/model/'):
+            metadata.append(request.url.path)
+            return httpx.Response(503)
+        return await original(request)
+
+    monkeypatch.setattr(gateway, 'handle', unavailable)
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        with pytest.raises(ApiError) as raised:
+            await client.system_one(**REQUEST)
+        error = get_sdk_error(raised.value)
+        assert error.failure.code == 'api.http_status'
+        assert error.failure.details == {'resource': 'model_metadata', 'status': 503}
+        assert error.partial_result.gateway.signer.signing_address == gateway.address
+        assert error.partial_result.models == ()
+    assert metadata == [f'/v1/model/{MODEL}']
+    assert gateway.requests == []
     assert gateway.signature_requests == 0
 
 

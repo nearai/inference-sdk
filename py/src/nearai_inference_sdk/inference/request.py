@@ -1,38 +1,77 @@
-"""Decode and validate the inference request before selecting a session."""
+"""Parse a JSON inference request once, then prepare each verified send."""
 
 from __future__ import annotations
 
-from typing import Any
-
 import httpx
-from pydantic import ValidationError
 
-from ..schemas import CompletionRequestModelSchema
-from ..utils.errors import api_failure
-from .protocol import parse_json
+from ..session.gateway import Session
+from ..transport.headers import remove_e2ee_headers
+from ..types.cloud_api import NO_ALIASING_HEADER
+from ..utils.errors import api_failure, verification_failure
+from ..utils.json import parse_json
+from .e2ee_request import decode_inference_request, prepare_decoded_request
+from .embeddings import validate_embedding_mode, validate_embedding_request
+from .endpoints import EMBEDDINGS, MESSAGES, Endpoint
+from .options import PreflightOptions
+from .protocol import Operation
 
 
-async def decode_inference_request(request: httpx.Request) -> dict[str, Any]:
-    """Buffer the JSON body and validate the model before attestation."""
-
-    try:
-        body = parse_json(await request.aread())
-    except ValueError as cause:
-        raise api_failure(
-            'api.invalid_input',
-            {'field': 'request body', 'reason': 'invalid_json'},
-            cause=cause,
-        ) from cause
-    try:
-        CompletionRequestModelSchema.model_validate(body)
-        return body
-    except ValidationError as cause:
+async def parse_json_request(
+    request: httpx.Request,
+    headers: httpx.Headers,
+    endpoint: Endpoint,
+    options: PreflightOptions,
+) -> Operation:
+    if options.e2ee and endpoint.encrypted_path is None:
         raise api_failure(
             'api.invalid_input',
             {
-                'field': 'request body',
+                'field': 'e2ee',
                 'reason': 'unsupported_value',
-                'expected': 'a JSON inference request with a string model',
+                'expected': 'field-level E2EE disabled for Responses and Messages',
             },
-            cause=cause,
-        ) from cause
+        )
+    if endpoint is EMBEDDINGS:
+        validate_embedding_mode(options)
+    parsed = await decode_inference_request(request)
+    if endpoint is EMBEDDINGS:
+        validate_embedding_request(parsed)
+    if endpoint is MESSAGES:
+        headers.pop('x-api-key', None)
+        if options.headers and 'x-api-key' in options.headers:
+            headers['x-api-key'] = options.headers['x-api-key']
+        headers.setdefault('anthropic-version', '2023-06-01')
+    headers.pop('transfer-encoding', None)
+    headers.pop('trailer', None)
+
+    def prepare(session: Session):
+        wire = httpx.Request(
+            request.method,
+            request.url,
+            headers=headers,
+            content=request.content,
+            extensions=request.extensions,
+        )
+        model_key = session.model_key
+        if options.e2ee and endpoint.encrypted_path is not None:
+            if model_key is None:
+                raise verification_failure('policy.model_attestation_required')
+            # Only v3 mutates parsed fields in place. Rebuild them from the original bytes.
+            body = parse_json(request.content) if options.e2ee_version == 3 else parsed
+            encrypted = prepare_decoded_request(
+                wire,
+                model_key,
+                body,
+                options.e2ee_version,
+                endpoint_path=endpoint.encrypted_path,
+                key_mode=options.model_key_mode,
+            )
+            return encrypted.request, encrypted.decrypt_response
+
+        remove_e2ee_headers(wire.headers)
+        wire.headers[NO_ALIASING_HEADER] = 'true'
+        if endpoint.pin_model_key and model_key is not None:
+            wire.headers['x-model-pub-key'] = model_key.public_key
+        return wire, None
+
+    return Operation(parsed['model'], 'completion', prepare)

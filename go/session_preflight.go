@@ -107,7 +107,7 @@ func (c *inference) verifyDeployment(ctx context.Context, model string, options 
 	return result, nil
 }
 
-func (c *inference) getSession(ctx context.Context, model string) (*session, error) {
+func (c *inference) sessionForRequest(ctx context.Context, model string) (*session, error) {
 	if c.retryCount(ctx) < 0 {
 		return nil, detail("api.invalid_input", "field", "MaxRetries")
 	}

@@ -121,6 +121,9 @@ async def test_invalid_ohttp_evidence_blocks_authenticated_preflight(
                 await client.send(request)
 
     assert raised.value.failure.code == code
+    evidence = raised.value.partial_result
+    assert evidence.gateway.signer.signing_address == gateway.address
+    assert evidence.models == ()
     assert gateway.transport_paths == ['/v1/attestation/report']
     assert gateway.headers == []
     assert gateway.outer_requests == []

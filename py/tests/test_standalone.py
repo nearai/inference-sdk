@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import replace
+from typing import get_type_hints
 from unittest.mock import AsyncMock
 
 import pytest
@@ -18,6 +19,7 @@ from nearai_inference_sdk import (
     ModelVerificationOptions,
     ModelVerificationPolicy,
     PreflightOptions,
+    ResponseReceipt,
     VerificationError,
     create_chat_completion,
     create_message,
@@ -34,6 +36,10 @@ from .support.gateway import BASE_URL, MESSAGES, MODEL, Gateway
 from .support.systemone import REQUEST, DecisionGateway
 from .test_messages import MessagesGateway
 from .test_responses import ResponsesGateway
+
+
+def test_inference_options_expose_receipt_type():
+    assert get_type_hints(InferenceOptions)['receipt'] == ResponseReceipt | None
 
 
 def connection(gateway):
@@ -75,6 +81,9 @@ async def test_chat_closes_connections_and_retains_pin(monkeypatch, streaming):
     )
     assert first.id == second.id == 'chatcmpl-1'
     assert first.signature_kind == 'provider_tee'
+    first.attestation.report.event_log.clear()
+    assert second.attestation.report.event_log
+    assert await verify_response(receipt) == second
     assert gateway.signature_requests == 1
     assert gateway.pins == [TLS_FINGERPRINT, TLS_FINGERPRINT]
     assert gateway.transports[1].is_closed

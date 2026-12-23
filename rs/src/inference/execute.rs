@@ -37,14 +37,83 @@ impl Inference {
         }
     }
 
-    pub(super) async fn dispatch(
+    /// Send a buffered request to one of the configured inference endpoints. Authentication
+    /// is always supplied by this client, including evidence and signature calls.
+    pub(crate) async fn send(
+        &self,
+        request: reqwest::Request,
+    ) -> Result<InferenceResponse, InferenceError> {
+        let endpoint = Endpoint::resolve(&request, self.base_url())?;
+        if endpoint == Endpoint::SystemOne {
+            return self.raw_system_one(request).await;
+        }
+        let (mut response, capture) = self.exchange(request, endpoint).await?;
+        if response.status.is_success() {
+            response.body = if response.has_media_type("text/event-stream") {
+                Box::pin(capture.records(response.body))
+            } else {
+                Box::pin(futures_util::stream::once(async move {
+                    let (value, raw) = capture.read_json(response.body).await?;
+                    // Only v3 transforms individual JSON fields.
+                    Ok(raw.unwrap_or_else(|| value.to_string().into()))
+                }))
+            };
+        }
+        Ok(response)
+    }
+
+    pub(super) async fn exchange(
+        &self,
+        mut request: reqwest::Request,
+        endpoint: Endpoint,
+    ) -> Result<(InferenceResponse, ResponseCapture), InferenceError> {
+        let generation = self.receipts.generation();
+        self.apply_headers(&mut request, endpoint);
+        let operation = Operation::parse(request, endpoint, &self.options)?;
+        let Exchange {
+            mut response,
+            binding,
+            generation,
+            enc_ctx,
+        } = self.send_with_retries(operation, generation).await?;
+        let capture = ResponseCapture {
+            receipts: self.receipts.clone(),
+            endpoint,
+            binding,
+            enc_ctx,
+            generation,
+        };
+        if response.status.is_success() {
+            if endpoint == Endpoint::Embeddings {
+                embeddings::validate_response(&response)?;
+            }
+            if let Some(v4_ctx) = capture.enc_ctx.as_ref().and_then(|c| c.v4.as_ref()) {
+                let expected = if v4_ctx.outer_stream {
+                    "text/event-stream"
+                } else {
+                    "application/json"
+                };
+                if !response.has_media_type(expected) {
+                    return Err(crate::utils::errors::protocol(
+                        "e2ee.decryption_failed",
+                        "response content type does not match request stream mode",
+                    )
+                    .into());
+                }
+            }
+            crate::inference::protocol::remove_body_headers(&mut response.headers);
+        }
+        Ok((response, capture))
+    }
+
+    pub(super) async fn send_with_retries(
         &self,
         operation: Operation,
         generation: u64,
     ) -> Result<Exchange, InferenceError> {
         let mut index = 0;
         loop {
-            let session = self.sessions.get(&operation.model).await?;
+            let session = self.sessions.for_request(&operation.model).await?;
             let (request, enc_ctx) = operation.prepare(&self.options, &session)?;
             let request_body = if self.receipts.enabled() {
                 request

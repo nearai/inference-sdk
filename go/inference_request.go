@@ -2,6 +2,7 @@ package nearai
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 )
@@ -17,12 +18,28 @@ type inferenceRequest struct {
 }
 
 func (c *inference) parseRequest(req *http.Request) (*inferenceRequest, error) {
+	ctx := req.Context()
+	if body := req.Body; body != nil {
+		// Closing the body interrupts a blocked upload before any preflight.
+		stop := context.AfterFunc(ctx, func() { body.Close() })
+		defer func() {
+			if stop() {
+				body.Close()
+			}
+		}()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	endpoint, err := c.endpointFor(req)
 	if err != nil {
 		return nil, err
 	}
 	generation := c.responseCacheGeneration()
 	body, err := io.ReadAll(req.Body)
+	if cancelled := ctx.Err(); cancelled != nil {
+		return nil, cancelled
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -36,8 +53,8 @@ func (c *inference) parseRequest(req *http.Request) (*inferenceRequest, error) {
 		return nil, err
 	}
 	input.model, _ = parsed["model"].(string)
-	if endpoint == embeddingsEndpoint && parsed["stream"] == true {
-		return nil, detail("api.invalid_input", "field", "stream")
+	if endpoint == embeddingsEndpoint {
+		return input, validateEmbeddingRequest(parsed, c.options)
 	}
 	return input, nil
 }
@@ -50,10 +67,6 @@ func (r *inferenceRequest) validate(o InferenceOptions) error {
 	case responsesEndpoint, messagesEndpoint:
 		if o.E2EE {
 			return detail("api.invalid_input", "field", "E2EE")
-		}
-	case embeddingsEndpoint:
-		if o.E2EE && (o.E2EEVersion == E2EEVersion3 || o.ModelKeyMode != "") {
-			return detail("api.invalid_input", "resource", "embeddings")
 		}
 	case systemOneEndpoint:
 		if o.E2EE || o.OHTTP {

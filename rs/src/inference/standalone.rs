@@ -20,20 +20,19 @@ pub struct InferenceConfig {
 
 impl Default for InferenceConfig {
     fn default() -> Self {
-        let o = InferenceClientOptions::default();
         Self {
-            api_key: o.api_key,
-            base_url: o.base_url,
-            headers: o.headers,
-            max_retries: o.max_retries,
-            e2ee: o.e2ee,
-            e2ee_version: o.e2ee_version,
-            model_key_mode: o.model_key_mode,
-            ohttp: o.ohttp,
-            signing_algo: o.signing_algo,
-            gateway_verification: o.gateway_verification,
-            model_verification: o.model_verification,
-            golden_measurements: o.golden_measurements,
+            api_key: None,
+            base_url: DEFAULT_NEAR_AI_CLOUD_BASE_URL.into(),
+            headers: HeaderMap::new(),
+            max_retries: 0,
+            e2ee: false,
+            e2ee_version: E2eeVersion::default(),
+            model_key_mode: None,
+            ohttp: false,
+            signing_algo: SigningAlgo::Ed25519,
+            gateway_verification: GatewayVerificationOptions::default(),
+            golden_measurements: None,
+            model_verification: ModelVerificationOptions::default(),
         }
     }
 }
@@ -48,25 +47,29 @@ impl InferenceConfig {
 }
 
 impl From<InferenceConfig> for InferenceClientOptions {
-    fn from(o: InferenceConfig) -> Self {
+    #[allow(deprecated)]
+    fn from(config: InferenceConfig) -> Self {
         Self {
-            api_key: o.api_key,
-            base_url: o.base_url,
-            headers: o.headers,
-            max_retries: o.max_retries,
-            e2ee: o.e2ee,
-            e2ee_version: o.e2ee_version,
-            model_key_mode: o.model_key_mode,
-            ohttp: o.ohttp,
-            signing_algo: o.signing_algo,
-            gateway_verification: o.gateway_verification,
-            model_verification: o.model_verification,
-            golden_measurements: o.golden_measurements,
-            ..Self::default()
+            api_key: config.api_key,
+            base_url: config.base_url,
+            headers: config.headers,
+            max_retries: config.max_retries,
+            e2ee: config.e2ee,
+            e2ee_version: config.e2ee_version,
+            model_key_mode: config.model_key_mode,
+            ohttp: config.ohttp,
+            signing_algo: config.signing_algo,
+            gateway_verification: config.gateway_verification,
+            model_verification: config.model_verification,
+            golden_measurements: config.golden_measurements,
+            attestation_cache_ttl: Duration::from_secs(3600),
+            response_cache_ttl: Duration::from_secs(3600),
+            deployment_policy: None,
         }
     }
 }
 
+/// Settings for a single deployment check without an inference request.
 #[derive(Clone, Default)]
 pub struct PreflightOptions {
     pub config: InferenceConfig,
@@ -82,6 +85,8 @@ impl PreflightOptions {
     }
 }
 
+/// Verify the Gateway and required model reports without sending a prompt.
+/// Inspect [`InferenceError::partial_result`] for evidence authenticated before a later check failed.
 pub async fn verify_deployment(
     model: &str,
     options: PreflightOptions,
@@ -102,6 +107,8 @@ pub async fn verify_deployment(
         .await
 }
 
+/// Settings for one standalone call and its internal retries.
+/// Use [`Self::with_receipt`] to retain the signed exchange for [`verify_response`].
 #[derive(Default)]
 pub struct InferenceOptions<'a> {
     pub config: InferenceConfig,
@@ -117,6 +124,9 @@ impl InferenceOptions<'_> {
         }
     }
 
+    /// Retain this call's response in a fresh [`ResponseReceipt`].
+    /// The call claims the receipt once configuration validation succeeds.
+    /// Use a new receipt for the next call even if this request later fails.
     pub fn with_receipt<'a>(self, receipt: &'a ResponseReceipt) -> InferenceOptions<'a> {
         InferenceOptions {
             config: self.config,
@@ -126,14 +136,15 @@ impl InferenceOptions<'_> {
     }
 
     fn scope(self) -> Result<Inference, InferenceError> {
-        Inference::create(
-            self.config.into(),
-            self.request,
-            Receipts::standalone(self.receipt)?,
-        )
+        let options = InferenceClientOptions::from(self.config).resolve()?;
+        let receipts = Receipts::standalone(self.receipt)?;
+        Ok(Inference::new(options, self.request, receipts))
     }
 }
 
+/// Request a System One decision and check the answer types.
+/// The receipt ID comes from the response's `X-Generation-Id` header.
+/// System One requires E2EE and OHTTP to be disabled.
 pub async fn system_one(
     request: &SystemOneParams,
     options: InferenceOptions<'_>,
@@ -141,57 +152,84 @@ pub async fn system_one(
     options.scope()?.system_one(request, HeaderMap::new()).await
 }
 
+/// Create a single Chat Completions reply. For streamed chunks, use
+/// [`create_chat_completion_stream`].
 pub async fn create_chat_completion(
     request: CreateChatCompletionParams,
     options: InferenceOptions<'_>,
 ) -> Result<Value, InferenceError> {
-    options
-        .scope()?
-        .create_json("chat/completions", request)
-        .await
+    options.scope()?.create_json(Endpoint::Chat, request).await
 }
 
+/// Stream decoded Chat Completions chunks. This sets `stream` to `true`.
+/// Consume the stream to completion before awaiting [`verify_response`] in the same task.
+/// Dropping an unfinished stream fails any pending receipt.
 pub async fn create_chat_completion_stream(
     request: CreateChatCompletionParams,
     options: InferenceOptions<'_>,
 ) -> Result<ChatCompletionsStream, InferenceError> {
     options
         .scope()?
-        .create_stream("chat/completions", request)
+        .create_stream(Endpoint::Chat, request)
         .await
 }
 
+/// Create a non-streaming embedding list. An `id` is optional.
+/// Only a reply with an `id` can be verified using [`verify_response`].
 pub async fn create_embedding(
     request: CreateEmbeddingParams,
     options: InferenceOptions<'_>,
 ) -> Result<Value, InferenceError> {
-    options.scope()?.create_json("embeddings", request).await
+    options
+        .scope()?
+        .create_json(Endpoint::Embeddings, request)
+        .await
 }
 
+/// Create a single Responses reply. For streamed events, use [`create_response_stream`].
 pub async fn create_response(
     request: CreateResponseParams,
     options: InferenceOptions<'_>,
 ) -> Result<Value, InferenceError> {
-    options.scope()?.create_json("responses", request).await
+    options
+        .scope()?
+        .create_json(Endpoint::Responses, request)
+        .await
 }
 
+/// Stream Responses events. The receipt uses `response.id`, independent of output item IDs.
+/// Consume the entire stream before awaiting [`verify_response`] in the same task.
+/// A verified receipt can also cover a failed or incomplete generation.
 pub async fn create_response_stream(
     request: CreateResponseParams,
     options: InferenceOptions<'_>,
 ) -> Result<ResponsesStream, InferenceError> {
-    options.scope()?.create_stream("responses", request).await
+    options
+        .scope()?
+        .create_stream(Endpoint::Responses, request)
+        .await
 }
 
+/// Create a single Messages reply. For streamed events, use [`create_message_stream`].
 pub async fn create_message(
     request: CreateMessageParams,
     options: InferenceOptions<'_>,
 ) -> Result<Value, InferenceError> {
-    options.scope()?.create_json("messages", request).await
+    options
+        .scope()?
+        .create_json(Endpoint::Messages, request)
+        .await
 }
 
+/// Stream Messages events from `message_start` through `message_stop`.
+/// Consume the entire stream before awaiting [`verify_response`] in the same task.
+/// An incomplete stream cannot produce a valid receipt.
 pub async fn create_message_stream(
     request: CreateMessageParams,
     options: InferenceOptions<'_>,
 ) -> Result<MessagesStream, InferenceError> {
-    options.scope()?.create_stream("messages", request).await
+    options
+        .scope()?
+        .create_stream(Endpoint::Messages, request)
+        .await
 }

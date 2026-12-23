@@ -50,6 +50,43 @@ func TestInvalidInferenceOptionsBeforeDispatch(t *testing.T) {
 	}
 }
 
+func TestCancelWhileReadingRequestBody(t *testing.T) {
+	for _, path := range []string{"chat/completions", "systemone"} {
+		t.Run(path, func(t *testing.T) {
+			client, _ := fakeClient(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				t.Errorf("unexpected request to %s", r.URL.Path)
+			}), nil)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			reader, writer := io.Pipe()
+			defer writer.Close()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, client.BaseURL()+path, reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			done := make(chan error, 1)
+			go func() {
+				_, err := client.HTTPClient().Do(req)
+				done <- err
+			}()
+			// The write returns once the transport has started reading.
+			if _, err := io.WriteString(writer, `{"model":`); err != nil {
+				t.Fatal(err)
+			}
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("expected cancellation, got %v", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("cancellation did not interrupt the upload")
+			}
+		})
+	}
+}
+
 func TestFirstEncryptedChatDefaultsToV4(t *testing.T) {
 	f := newFakeCloud(t)
 	f.tee = true

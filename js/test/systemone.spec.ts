@@ -76,6 +76,33 @@ describe('systemone decisions', () => {
     jest.useRealTimers();
   });
 
+  test('preserves SDK preflight errors before sending a decision', async () => {
+    const fixture = decisionGateway({});
+    let metadataRequests = 0;
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).pathname.startsWith('/v1/model/')) {
+        metadataRequests++;
+        return new Response(null, { status: 503 });
+      }
+      return fixture.fetch(request);
+    });
+    const client = new InferenceClient({
+      ...inferenceClientOptions(fixture.gateway),
+      e2ee: false,
+      maxRetries: 0,
+    });
+    await expect(client.systemOne(officialRequest)).rejects.toMatchObject({
+      failure: {
+        code: 'api.http_status',
+        details: { resource: 'model_metadata', status: 503 },
+      },
+      partialResult: { gateway: expect.anything(), models: [] },
+    });
+    expect(metadataRequests).toBe(1);
+    expect(fixture.requests).toHaveLength(0);
+  });
+
   test('fetch preserves JSON assets, query parameters, and receipt bytes', async () => {
     const request = {
       model,

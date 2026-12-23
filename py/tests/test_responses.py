@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import traceback
 
 import httpx
+import openai
 import pytest
 from eth_account.messages import encode_defunct
 
@@ -189,6 +191,11 @@ async def test_responses_require_gateway_receipt(monkeypatch):
         await client.responses.create(model=MODEL, input='Hi')
         with pytest.raises(VerificationError, match='signature.kind_mismatch'):
             await client.verify_response('resp_fixture')
+    assert gateway.model_requests == [MODEL]
+    assert (
+        gateway.completion_requests[0].headers['x-model-pub-key'] == gateway.public_key
+    )
+    assert gateway.signature_requests == 1
 
 
 async def test_responses_json_requires_an_id(monkeypatch):
@@ -203,6 +210,31 @@ async def test_responses_json_requires_an_id(monkeypatch):
         )
         with pytest.raises(ApiError, match='api.invalid_response'):
             await response.aread()
+        with pytest.raises(ApiError, match='api.completion_not_found'):
+            await client.verify_response('resp_fixture')
+    assert gateway.signature_requests == 0
+
+
+async def test_invalid_stream_id_omits_response_data_from_errors(monkeypatch):
+    gateway = ResponsesGateway(streaming=True)
+    gateway.raw = (
+        b'data: {"type":"response.created","response":{"id":"resp_fixture"}}\n\n'
+        b'data: {"type":"response.completed","response":{"output":"private text"}}\n\n'
+    )
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        response = await client.send(
+            httpx.Request('POST', BASE_URL + 'responses', json={'model': MODEL})
+        )
+        for read in (response.aread, lambda: client.verify_response('resp_fixture')):
+            with pytest.raises(ApiError) as caught:
+                await read()
+            assert caught.value.failure.code == 'api.invalid_response'
+            assert caught.value.cause is None
+            assert 'private text' not in ''.join(
+                traceback.format_exception(caught.value)
+            )
+    assert gateway.signature_requests == 0
 
 
 @pytest.mark.parametrize('ending, error', stream_receipt_cases('responses'))
@@ -248,20 +280,27 @@ async def test_responses_stream_identity_contract(monkeypatch, ending, error):
     assert len(gateway.completion_requests) == 1
 
 
-async def test_responses_http_error(monkeypatch):
+@pytest.mark.parametrize('native', [False, True], ids=['raw', 'provider'])
+async def test_responses_http_error(monkeypatch, native):
     gateway = ResponsesGateway()
     gateway.status = 400
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
-        response = await client.send(
-            httpx.Request(
-                'POST', BASE_URL + 'responses', json={'model': MODEL, 'input': 'Hi'}
+        if native:
+            with pytest.raises(openai.APIStatusError) as raised:
+                await client.responses.create(model=MODEL, input='Hi')
+            assert raised.value.status_code == 400
+        else:
+            response = await client.send(
+                httpx.Request(
+                    'POST', BASE_URL + 'responses', json={'model': MODEL, 'input': 'Hi'}
+                )
             )
-        )
-        assert response.status_code == 400
-        await response.aclose()
+            assert response.status_code == 400
+            await response.aclose()
         with pytest.raises(ApiError, match='api.completion_not_found'):
             await client.verify_response('resp_fixture')
+    assert gateway.signature_requests == 0
 
 
 async def test_responses_reject_unsupported_paths_and_e2ee_before_io(monkeypatch):

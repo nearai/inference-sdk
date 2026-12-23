@@ -29,8 +29,13 @@ impl ResponseReceipt {
     }
 }
 
-/// Verify a standalone response. Consume its body or stream before awaiting this
-/// in the task responsible for reading it.
+/// Verify the exchange retained by a standalone inference call.
+///
+/// Before the response ID is registered, this returns `api.completion_not_found`.
+/// Once registered, verification waits for the complete body. Finish reading
+/// the stream first if the same task is responsible for consuming it.
+/// Repeated verification shares the result. A transient signature lookup
+/// failure permits another lookup without replaying the inference request.
 pub async fn verify_response(
     receipt: &ResponseReceipt,
 ) -> Result<VerifiedCompletionResult, InferenceError> {

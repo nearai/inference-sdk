@@ -1,5 +1,6 @@
 //! Request preparation and execution shared by client and standalone calls.
 pub(crate) mod e2ee;
+mod embeddings;
 mod endpoints;
 mod execute;
 mod options;
@@ -19,10 +20,11 @@ use crate::{
     *,
 };
 use e2ee::remove_e2ee_headers;
+pub(crate) use endpoints::Endpoint;
 use execute::Exchange;
 use futures_util::{stream::BoxStream, StreamExt};
 use protocol::{decode_request, invalid_response};
-use request::{Endpoint, Operation};
+use request::Operation;
 use reqwest::{
     header::{HeaderMap, HeaderValue},
     StatusCode,
@@ -78,48 +80,18 @@ pub(crate) struct Inference {
 }
 
 impl Inference {
-    pub(crate) fn create(
-        mut options: InferenceClientOptions,
+    pub(crate) fn new(
+        options: InferenceClientOptions,
         request: RequestOptions,
         receipts: Receipts,
-    ) -> Result<Self, InferenceError> {
-        options.base_url = crate::cloud_api::parse_base_url(&options.base_url)?.to_string();
-        if options.ohttp && options.signing_algo != SigningAlgo::Ed25519 {
-            return Err(invalid_api_input(
-                "signing_algo",
-                "unsupported_value",
-                Some("ed25519 when OHTTP is enabled".into()),
-                Some(options.signing_algo.to_string()),
-            )
-            .into());
-        }
-        if options.uses_ephemeral_model_key()
-            && (!options.e2ee || options.e2ee_version != E2eeVersion::V4)
-        {
-            return Err(invalid_api_input(
-                "model_key_mode",
-                "unsupported_value",
-                Some("ephemeral with model E2EE v4 through the Gateway".into()),
-                None,
-            )
-            .into());
-        }
-        options.resolve_verifiers();
-        if let Some(key) = &options.api_key {
-            options.headers.insert(
-                "authorization",
-                HeaderValue::from_str(&format!("Bearer {key}"))
-                    .map_err(|_| input("api_key", "invalid header"))?,
-            );
-            options.headers.remove("api-key");
-        }
+    ) -> Self {
         let options = Arc::new(options);
-        Ok(Self {
+        Self {
             request,
             sessions: Arc::new(Sessions::new(options.clone())),
             options,
             receipts,
-        })
+        }
     }
 
     fn max_retries(&self) -> u32 {

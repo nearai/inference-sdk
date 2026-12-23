@@ -44,6 +44,10 @@ async fn embeddings_reject_invalid_responses() {
             .await
             .unwrap_err();
         assert_eq!(err.code(), "api.invalid_response");
+        assert!(matches!(
+            err,
+            InferenceError::Api(ApiError::InvalidResponse { path, .. }) if path == "embeddings"
+        ));
     }
 }
 
@@ -83,23 +87,31 @@ async fn embeddings_support_plain_lists_and_v4_model_receipts() {
 
 #[tokio::test]
 async fn embeddings_reject_unsupported_modes_before_preflight() {
-    for (version, mode, stream) in [
-        (E2eeVersion::V3, None, false),
-        (E2eeVersion::V4, Some(ModelKeyMode::Ephemeral), false),
-        (E2eeVersion::V4, None, true),
+    for (encrypted, version, mode, stream) in [
+        (true, E2eeVersion::V3, None, false),
+        (true, E2eeVersion::V4, Some(ModelKeyMode::Ephemeral), false),
+        (true, E2eeVersion::V4, None, true),
+        (false, E2eeVersion::V4, None, true),
     ] {
         let (server, fixture, mut options) = setup(Fixture::default()).await;
-        options.e2ee = true;
+        options.e2ee = encrypted;
         options.e2ee_version = version;
         options.model_key_mode = mode;
         let client = InferenceClient::with_options(options).unwrap();
-        let request = client
-            .embedding_request(json!({"model":"vendor/model","input":"hello","stream":stream}))
-            .unwrap();
-        assert_eq!(
-            client.send(request).await.err().unwrap().code(),
-            "api.invalid_input"
-        );
+        let body = json!({"model":"vendor/model","input":"hello","stream":stream});
+        let request = client.embedding_request(body.clone()).unwrap();
+        for error in [
+            client.create_embedding(body).await.unwrap_err(),
+            client.send(request).await.err().unwrap(),
+        ] {
+            let InferenceError::Api(ApiError::InvalidInput { field, reason, .. }) = error else {
+                panic!("expected invalid input, got {error:?}");
+            };
+            assert_eq!(field, if stream { "stream" } else { "e2ee" });
+            if stream {
+                assert_eq!(reason, "expected non-streaming embeddings");
+            }
+        }
         assert_eq!(fixture.gateway.load(Ordering::SeqCst), 0);
         assert!(server.received_requests().await.unwrap().is_empty());
     }

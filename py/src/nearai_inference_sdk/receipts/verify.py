@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from ..session.gateway import Session
 from ..types.chat import CompletionSignature
 from ..types.inference_client import (
     DeploymentEvidence,
@@ -17,6 +17,9 @@ from ..types.verification import VerifiedModelAttestation
 from ..utils.errors import verification_failure
 from .signatures import verify_gateway_response, verify_model_response
 from .signers import find_model_attestations_for_signature
+
+if TYPE_CHECKING:
+    from ..session.gateway import Session
 
 
 @dataclass

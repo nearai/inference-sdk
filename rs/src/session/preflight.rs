@@ -65,7 +65,7 @@ impl Sessions {
         })
     }
 
-    pub(crate) async fn get(&self, model: &str) -> Result<Arc<Session>, InferenceError> {
+    pub(crate) async fn for_request(&self, model: &str) -> Result<Arc<Session>, InferenceError> {
         Ok(self.preflight(model, VerifyOptions::default()).await?.0)
     }
 

@@ -8,8 +8,6 @@ from contextlib import contextmanager
 import httpx
 import httpx2
 
-from ...utils.errors import ApiError
-
 type _Send = Callable[[httpx.Request], Awaitable[httpx.Response]]
 
 _REQUEST_ERRORS: dict[type[httpx.RequestError], type[httpx2.RequestError]] = {
@@ -89,12 +87,7 @@ class _InferenceTransport(httpx2.AsyncBaseTransport):
             extensions=dict(request.extensions),
         )
         with _httpx2_errors(request):
-            try:
-                response = await self._send(native)
-            except ApiError as exc:
-                if self._endpoint is None or exc.failure.code != 'api.http_status':
-                    raise
-                return httpx2.Response(exc.failure.details['status'], request=request)
+            response = await self._send(native)
             headers = response.headers.raw
             try:
                 if response.is_stream_consumed:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import secrets
@@ -237,6 +238,17 @@ async def test_rejects_invalid_modes_before_preflight(monkeypatch, options, stre
     assert gateway.gateway_requests == 0
 
 
+async def test_unsupported_encryption_fails_before_reading_embedding_input(monkeypatch):
+    gateway = Gateway()
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=True, e2ee_version=3) as client:
+        request = httpx.Request('POST', BASE_URL + 'embeddings', content=b'{')
+        with pytest.raises(ApiError) as raised:
+            await client.send(request)
+    assert raised.value.failure.details['field'] == 'e2ee'
+    assert gateway.gateway_requests == 0
+
+
 @pytest.mark.parametrize(
     ('encrypted', 'response'),
     [
@@ -275,6 +287,49 @@ async def test_rejects_malformed_embedding_responses(monkeypatch, encrypted, res
             await (await client.send(request)).aread()
     assert raised.value.failure.code == 'api.invalid_response'
     assert len(gateway.completion_requests) == 1
+
+
+@pytest.mark.parametrize('cancel', [False, True], ids=['timeout', 'cancel'])
+async def test_interrupted_embedding_closes_source_without_replay(monkeypatch, cancel):
+    gateway = Gateway()
+    reading = asyncio.Event()
+
+    class PartialBody(httpx.AsyncByteStream):
+        closed = False
+
+        async def __aiter__(self):
+            yield b'{"id":"emb-test","data":['
+            if cancel:
+                reading.set()
+                await asyncio.Event().wait()
+            raise httpx.ReadTimeout('truncated embedding')
+
+        async def aclose(self):
+            self.closed = True
+
+    body = PartialBody()
+    install(
+        monkeypatch,
+        gateway,
+        lambda _: httpx.Response(
+            200, headers={'content-type': 'application/json'}, stream=body
+        ),
+    )
+    async with gateway.client(e2ee=False, max_retries=2) as client:
+        request = httpx.Request(
+            'POST', BASE_URL + 'embeddings', json={'model': MODEL, 'input': 'hello'}
+        )
+        task = asyncio.create_task(client.send(request))
+        if cancel:
+            await asyncio.wait_for(reading.wait(), timeout=2)
+            task.cancel()
+        with pytest.raises(asyncio.CancelledError if cancel else httpx.ReadTimeout):
+            await task
+        assert body.closed
+        with pytest.raises(ApiError, match='api.completion_not_found'):
+            await client.verify_response(ID)
+    assert len(gateway.completion_requests) == 1
+    assert gateway.signature_requests == 0
 
 
 async def test_unattested_model_never_receives_encrypted_input(monkeypatch):

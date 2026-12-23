@@ -9,9 +9,6 @@ import (
 
 // RoundTrip supplies the verified transport to native and external HTTP clients.
 func (c *inference) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Body != nil {
-		defer req.Body.Close()
-	}
 	input, err := c.parseRequest(req)
 	if err != nil {
 		return nil, err
@@ -33,40 +30,28 @@ func (c *inference) execute(input *inferenceRequest) (*http.Response, error) {
 	if err := input.validate(c.options); err != nil {
 		return nil, err
 	}
-	res, err := c.retryInference(input.original.Context(), func() (*http.Response, error) {
-		return c.sendAttempt(input)
-	})
-	if err == nil && input.endpoint == systemOneEndpoint && (res.StatusCode < 200 || res.StatusCode >= 300) {
-		res.Body.Close()
-		return nil, decisionStatusError(res.StatusCode)
-	}
-	return res, err
-}
-
-func (c *inference) sendAttempt(input *inferenceRequest) (*http.Response, error) {
-	s, err := c.getSession(input.original.Context(), input.model)
-	if err != nil {
-		return nil, err
-	}
-	exchange, err := c.prepare(input, s)
-	if err != nil {
-		return nil, err
-	}
-	res, err := c.dispatch(exchange)
-	if err != nil {
-		return nil, err
-	}
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		if c.options.ModelKeyMode == "ephemeral" {
-			return c.checkRejectedKey(input.model, s, res)
+	// Authorize and prepare each attempt. Only the final response reaches receipt capture.
+	ctx := input.original.Context()
+	var attempt *exchange
+	res, err := c.retryInference(ctx, func() (*http.Response, error) {
+		session, err := c.sessionForRequest(ctx, input.model)
+		if err != nil {
+			return nil, err
 		}
-		return res, nil
+		attempt, err = c.prepare(input, session)
+		if err != nil {
+			return nil, err
+		}
+		return attempt.send()
+	})
+	if err != nil {
+		return nil, err
 	}
-	return exchange.receive(res)
+	return attempt.receive(res)
 }
 
-func (c *inference) dispatch(x *exchange) (*http.Response, error) {
-	ctx, release := withClientLifetime(x.wire.Context(), c.ctx)
+func (x *exchange) send() (*http.Response, error) {
+	ctx, release := withClientLifetime(x.wire.Context(), x.client.ctx)
 	response, err := x.session.transport.RoundTrip(x.wire.WithContext(ctx))
 	if err != nil {
 		release()
@@ -76,19 +61,37 @@ func (c *inference) dispatch(x *exchange) (*http.Response, error) {
 		return nil, classifySendError(err)
 	}
 	response.Body = &cancelBody{ReadCloser: response.Body, cancel: release}
-	if err = decodeResponse(response); err != nil {
-		response.Body.Close()
-		if x.input.endpoint == systemOneEndpoint {
-			return nil, decisionTransportError("response_body", err)
-		}
-		return nil, err
+	if x.client.options.ModelKeyMode == "ephemeral" {
+		return x.client.checkRejectedKey(x.input.model, x.session, response)
 	}
 	return response, nil
+}
+
+func (x *exchange) receive(res *http.Response) (*http.Response, error) {
+	if x.input.endpoint == systemOneEndpoint {
+		return x.receiveDecision(res)
+	}
+	if err := decodeResponse(res); err != nil {
+		res.Body.Close()
+		return nil, err
+	}
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return res, nil
+	}
+	if x.input.endpoint == embeddingsEndpoint {
+		return x.receiveEmbeddings(res)
+	}
+	return x.captureCompletion(res)
 }
 
 func (c *inference) checkRejectedKey(model string, s *session, res *http.Response) (*http.Response, error) {
 	switch res.StatusCode {
 	case http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable:
+		// A refusal can change the key used by the very next attempt.
+		if err := decodeResponse(res); err != nil {
+			res.Body.Close()
+			return nil, err
+		}
 		body, err := io.ReadAll(res.Body)
 		res.Body.Close()
 		if err != nil {

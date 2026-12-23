@@ -1,10 +1,7 @@
 use super::{records::Record, verify::CapturedResponse, ReceiptBinding, Receipts};
 use crate::{
-    inference::{
-        e2ee::ResponseContext,
-        protocol::{invalid_response, json_bytes},
-    },
-    transport::sse::{SseDecoder, SseMode, SseOutput, SseStream},
+    inference::{e2ee::ResponseContext, protocol::json_bytes, Endpoint},
+    transport::sse::{SseDecoder, SseOutput, SseStream},
     ApiError, ApiResource, ApiTransportReason, ByteStream, InferenceError,
 };
 use bytes::Bytes;
@@ -14,8 +11,7 @@ use std::sync::Arc;
 
 pub(crate) struct ResponseCapture {
     pub(crate) receipts: Receipts,
-    pub(crate) mode: SseMode,
-    pub(crate) embeddings: bool,
+    pub(crate) endpoint: Endpoint,
     pub(crate) binding: ReceiptBinding,
     pub(crate) enc_ctx: Option<ResponseContext>,
     pub(crate) generation: u64,
@@ -56,7 +52,7 @@ impl ResponseCapture {
             let mut wire = receipts.enabled().then(Vec::new);
             let mut receipt = StreamReceipt::default();
             let mut decoder = SseDecoder::default();
-            let mut events = SseStream::new(self.mode);
+            let mut events = SseStream::new(self.endpoint.sse_mode()?);
             let is_v4 = self.enc_ctx.as_ref().is_some_and(|c| c.v4.is_some());
             let mut terminal = None;
             loop {
@@ -115,25 +111,15 @@ impl ResponseCapture {
         let (value, raw) = match &self.enc_ctx {
             Some(ctx) => ctx.decrypt_json(&wire)?,
             None => (
-                serde_json::from_slice(json_bytes(&wire)).map_err(|_| invalid_response())?,
+                serde_json::from_slice(json_bytes(&wire))
+                    .map_err(|_| self.endpoint.invalid_response())?,
                 Some(wire.clone()),
             ),
         };
-        if self.embeddings {
-            if value["data"].as_array().is_none_or(Vec::is_empty) {
-                return Err(invalid_response().into());
-            }
-            if value.get("id").is_none() {
-                return Ok((value, raw));
-            }
+        if let Some(id) = self.endpoint.receipt_id(&value)? {
+            self.receipts
+                .register(id, self.generation, self.binding, wire)?;
         }
-        let id = value
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(invalid_response)?;
-        self.receipts
-            .register(id, self.generation, self.binding, wire)?;
         Ok((value, raw))
     }
 }

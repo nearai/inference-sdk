@@ -16,6 +16,7 @@ import httpx
 from ..utils.errors import ApiError, VerificationError, api_failure
 
 if TYPE_CHECKING:
+    from ..inference.protocol import Reply
     from .verification import FetchResponse
 
 BACKOFF = -1.0
@@ -250,8 +251,8 @@ async def dispatch(
 
 
 async def retry_inference(
-    max_retries: int, send: Callable[[], Awaitable[httpx.Response]]
-) -> httpx.Response:
+    max_retries: int, send: Callable[[], Awaitable[Reply]]
+) -> Reply:
     try:
         return await with_retries(
             max_retries,
@@ -259,8 +260,8 @@ async def retry_inference(
             failure_delay=lambda error: (
                 error.delay if isinstance(error, _RetrySend) else None
             ),
-            result_delay=response_delay,
-            close=lambda response: response.aclose(),
+            result_delay=lambda reply: response_delay(reply.response),
+            close=lambda reply: reply.response.aclose(),
         )
     except _RetrySend as failure:
         if isinstance(failure.error, ApiError):

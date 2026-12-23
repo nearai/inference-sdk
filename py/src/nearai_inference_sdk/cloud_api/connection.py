@@ -19,7 +19,6 @@ from ..boundaries.cloud_api import (
     require_matching_nonce,
 )
 from ..boundaries.signing_address import validate_signing_address
-from ..inference.protocol import parse_json
 from ..transport.retry import retry_fetch, should_retry_response, validate_retries
 from ..transport.verification import FetchResponse
 from ..transport.verification import fetch as default_fetch
@@ -35,6 +34,7 @@ from ..types.cloud_api import (
 from ..types.verification import GatewayClientBinding, ModelClientBinding
 from ..utils.common import generate_nonce
 from ..utils.errors import ApiError, VerificationError, api_failure
+from ..utils.json import parse_json
 
 
 def validate_model_path_segment(model: str) -> None:

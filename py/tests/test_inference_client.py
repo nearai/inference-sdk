@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from contextlib import contextmanager
 from dataclasses import replace
 
 import httpx
@@ -397,6 +398,63 @@ async def test_attestation_cache_is_scoped_to_the_requested_model(gateway):
             await client.chat.completions.create(model=model, messages=MESSAGES)
 
     assert checked == gateway.model_requests == [MODEL, 'another-model']
+
+
+@contextmanager
+def eager_tasks():
+    loop = asyncio.get_running_loop()
+    previous = loop.get_task_factory()
+    try:
+        loop.set_task_factory(asyncio.eager_task_factory)
+        yield
+    finally:
+        loop.set_task_factory(previous)
+
+
+async def test_eager_preflight_failure_does_not_block_refresh(monkeypatch):
+    attempts = 0
+
+    async def fail(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        raise VerificationError(VerificationFailure(code='policy.debug_enabled'))
+
+    monkeypatch.setattr(session_module, 'establish_session', fail)
+    async with Gateway().client() as client:
+        with eager_tasks():
+            for force in (False, True):
+                with pytest.raises(VerificationError, match='policy.debug_enabled'):
+                    await client.verify_deployment(MODEL, force_refresh=force)
+    assert attempts == 2
+
+
+async def test_cancelled_preflight_waiter_leaves_no_unhandled_failure(monkeypatch):
+    started, release = asyncio.Event(), asyncio.Event()
+    failures = []
+    loop = asyncio.get_running_loop()
+    previous = loop.get_exception_handler()
+
+    async def fail(*args, **kwargs):
+        started.set()
+        await release.wait()
+        raise VerificationError(VerificationFailure(code='policy.debug_enabled'))
+
+    monkeypatch.setattr(session_module, 'establish_session', fail)
+    async with Gateway().client() as client:
+        loop.set_exception_handler(lambda _, context: failures.append(context))
+        try:
+            waiter = asyncio.create_task(client.verify_deployment(MODEL))
+            await asyncio.wait_for(started.wait(), timeout=2)
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+            release.set()
+            async with asyncio.timeout(2):
+                while client._sessions.pending:
+                    await asyncio.sleep(0)
+            assert failures == []
+        finally:
+            loop.set_exception_handler(previous)
 
 
 async def test_forced_refresh_shares_verification_while_the_cached_session_is_valid(
@@ -893,7 +951,10 @@ async def test_terminal_verification_releases_bodies_and_reuses_result(
                     await client.verify_response(result.id)
                 assert caught.value.failure.code == 'signature.invalid'
             else:
-                assert (await client.verify_response(result.id)).id == result.id
+                verified = await client.verify_response(result.id)
+                assert verified.id == result.id
+                assert verified.attestation.report.event_log
+                verified.attestation.report.event_log.clear()
 
         assert gateway.signature_requests == 1
         record = client._receipts.records[result.id]
@@ -928,10 +989,11 @@ async def test_transient_receipt_failure_retries_only_the_signature(
         completion = await client.chat.completions.create(
             model=MODEL, messages=MESSAGES
         )
-        with pytest.raises(ApiError) as error:
-            await client.verify_response(completion.id)
-        assert error.value.failure.code == code
-        assert (await client.verify_response(completion.id)).id == completion.id
+        with eager_tasks():
+            with pytest.raises(ApiError) as error:
+                await client.verify_response(completion.id)
+            assert error.value.failure.code == code
+            assert (await client.verify_response(completion.id)).id == completion.id
     assert gateway.signature_requests == 2
     assert len(gateway.completion_requests) == 1
 

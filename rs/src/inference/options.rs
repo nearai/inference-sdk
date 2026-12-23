@@ -100,6 +100,38 @@ pub struct InferenceClientOptions {
     pub deployment_policy: Option<Arc<dyn DeploymentPolicy>>,
 }
 impl InferenceClientOptions {
+    pub(crate) fn resolve(mut self) -> Result<Self, InferenceError> {
+        self.base_url = crate::cloud_api::parse_base_url(&self.base_url)?.to_string();
+        if self.ohttp && self.signing_algo != SigningAlgo::Ed25519 {
+            return Err(invalid_api_input(
+                "signing_algo",
+                "unsupported_value",
+                Some("ed25519 when OHTTP is enabled".into()),
+                Some(self.signing_algo.to_string()),
+            )
+            .into());
+        }
+        if self.uses_ephemeral_model_key() && (!self.e2ee || self.e2ee_version != E2eeVersion::V4) {
+            return Err(invalid_api_input(
+                "model_key_mode",
+                "unsupported_value",
+                Some("ephemeral with model E2EE v4 through the Gateway".into()),
+                None,
+            )
+            .into());
+        }
+        self.resolve_verifiers();
+        if let Some(key) = &self.api_key {
+            self.headers.insert(
+                "authorization",
+                HeaderValue::from_str(&format!("Bearer {key}"))
+                    .map_err(|_| input("api_key", "invalid header"))?,
+            );
+            self.headers.remove("api-key");
+        }
+        Ok(self)
+    }
+
     pub(crate) fn api_client(&self) -> Result<CloudApiClient, InferenceError> {
         Ok(
             CloudApiClient::with_base_url(self.api_key.clone(), &self.base_url)?
@@ -112,28 +144,13 @@ impl InferenceClientOptions {
         self.model_key_mode == Some(crate::ModelKeyMode::Ephemeral)
     }
 }
-#[allow(deprecated)]
+
 impl Default for InferenceClientOptions {
     fn default() -> Self {
-        Self {
-            api_key: None,
-            base_url: DEFAULT_NEAR_AI_CLOUD_BASE_URL.into(),
-            headers: HeaderMap::new(),
-            max_retries: 0,
-            e2ee: false,
-            e2ee_version: E2eeVersion::default(),
-            model_key_mode: None,
-            ohttp: false,
-            signing_algo: SigningAlgo::Ed25519,
-            attestation_cache_ttl: Duration::from_secs(3600),
-            response_cache_ttl: Duration::from_secs(3600),
-            gateway_verification: GatewayVerificationOptions::default(),
-            golden_measurements: None,
-            model_verification: ModelVerificationOptions::default(),
-            deployment_policy: None,
-        }
+        InferenceConfig::default().into()
     }
 }
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct VerifyOptions {
     /// Refresh this model's attestation and the online Golden catalog when enabled.

@@ -161,6 +161,18 @@ func decisionTransportError(reason string, err error) error {
 	return failure
 }
 
-func decisionStatusError(status int) error {
-	return &Error{Code: "api.http_status", Details: map[string]any{"resource": "systemone", "status": status}}
+func (x *exchange) receiveDecision(res *http.Response) (*http.Response, error) {
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		res.Body.Close()
+		return nil, &Error{Code: "api.http_status", Details: map[string]any{"resource": "systemone", "status": res.StatusCode}}
+	}
+	if res.Header.Get("X-Generation-Id") == "" {
+		res.Body.Close()
+		return nil, detail("api.invalid_response", "resource", "systemone.x-generation-id")
+	}
+	if err := decodeResponse(res); err != nil {
+		res.Body.Close()
+		return nil, decisionTransportError("response_body", err)
+	}
+	return x.receiveJSON(res)
 }

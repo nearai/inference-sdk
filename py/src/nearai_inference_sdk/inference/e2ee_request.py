@@ -7,7 +7,9 @@ from collections.abc import AsyncIterator
 from typing import Any, Literal
 
 import httpx
+from pydantic import ValidationError
 
+from ..schemas import CompletionRequestModelSchema
 from ..transport.headers import (
     is_json_response,
     is_server_sent_event_response,
@@ -21,6 +23,7 @@ from ..types.e2ee import (
     PreparedE2eeChatRequest,
 )
 from ..utils.errors import api_failure, verification_failure
+from ..utils.json import parse_json
 from .e2ee import (
     E2eeClientKeyPair,
     build_e2ee_request_aad,
@@ -39,8 +42,32 @@ from .e2ee_v4 import (
     decrypt_e2ee_v4_sse,
     encrypt_e2ee_v4_request,
 )
-from .protocol import parse_json
-from .request import decode_inference_request
+
+
+async def decode_inference_request(request: httpx.Request) -> dict[str, Any]:
+    """Buffer the JSON body and validate the model before attestation."""
+
+    try:
+        body = parse_json(await request.aread())
+    except ValueError as cause:
+        raise api_failure(
+            'api.invalid_input',
+            {'field': 'request body', 'reason': 'invalid_json'},
+            cause=cause,
+        ) from cause
+    try:
+        CompletionRequestModelSchema.model_validate(body)
+        return body
+    except ValidationError as cause:
+        raise api_failure(
+            'api.invalid_input',
+            {
+                'field': 'request body',
+                'reason': 'unsupported_value',
+                'expected': 'a JSON inference request with a string model',
+            },
+            cause=cause,
+        ) from cause
 
 
 async def prepare_e2ee_chat_request(

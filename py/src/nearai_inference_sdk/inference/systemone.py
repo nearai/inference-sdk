@@ -15,10 +15,11 @@ from pydantic import ValidationError
 
 from ..schemas import CompletionRequestModelSchema, SystemOneResponseSchema
 from ..transport.headers import _set_json_body_headers, remove_e2ee_headers
-from ..transport.retry import dispatch, retry_inference
 from ..types.cloud_api import NO_ALIASING_HEADER
 from ..utils.errors import ApiError, api_failure
-from .protocol import parse_json
+from ..utils.json import parse_json
+from .endpoints import SYSTEM_ONE
+from .protocol import Operation
 
 if TYPE_CHECKING:
     from ..session.gateway import Session
@@ -57,11 +58,8 @@ async def _capture(
     model, request_body, parsed = await _prepare_decision_request(
         request, request_headers, validate_decision
     )
-    session: Session
 
-    async def send() -> httpx.Response:
-        nonlocal session
-        session = await client.sessions.for_request(model)
+    def prepare(session: Session):
         attempt = httpx.Request(
             request.method,
             request.url,
@@ -69,13 +67,12 @@ async def _capture(
             content=request_body,
             extensions=request.extensions,
         )
-        if session.model_key is not None:
+        if SYSTEM_ONE.pin_model_key and session.model_key is not None:
             attempt.headers['x-model-pub-key'] = session.model_key.public_key
-        return await dispatch(session.http_client, attempt, 'systemone')
+        return attempt, None
 
-    response = await retry_inference(
-        client.max_retries if max_retries is None else max_retries, send
-    )
+    reply = await client.exchange(Operation(model, 'systemone', prepare), max_retries)
+    response = reply.response
     decision_id, response_body = await _read_decision(response)
     if validate_decision:
         answers = _parse_system_one_response(response_body).answers
@@ -87,7 +84,12 @@ async def _capture(
         captured = asyncio.get_running_loop().create_future()
         captured.set_result(response_body)
         client.receipts.register(
-            decision_id, request_body, captured, session, generation=generation
+            decision_id,
+            request_body,
+            captured,
+            reply.session,
+            generation=generation,
+            gateway_only=SYSTEM_ONE.gateway_only,
         )
 
     # HTTPX decodes the body but retains the original compression headers.

@@ -5,12 +5,13 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 from ..golden.preflight import (
     GoldenMeasurementsVerifier,
     create_default_golden_measurements_verifier,
 )
+from ..receipts.receipt import ResponseReceipt
 from ..transport.retry import validate_retries
 from ..types.attestation_common import SigningAlgo
 from ..types.cloud_api import DEFAULT_NEAR_AI_CLOUD_BASE_URL
@@ -21,9 +22,6 @@ from ..types.inference_client import (
     ModelVerificationOptions,
 )
 from ..utils.errors import api_failure
-
-if TYPE_CHECKING:
-    from ..receipts.receipt import ResponseReceipt
 
 
 @dataclass(kw_only=True)

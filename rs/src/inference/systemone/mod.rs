@@ -47,10 +47,7 @@ impl Inference {
         &self,
         request: &impl serde::Serialize,
     ) -> Result<Vec<u8>, ApiError> {
-        let options = &self.options;
-        if options.e2ee || options.ohttp {
-            return Err(input("systemone", "requires a plaintext Gateway client"));
-        }
+        Endpoint::SystemOne.validate(&self.options)?;
         serde_json::to_vec(request).map_err(|_| input("systemone", "expected JSON request"))
     }
 
@@ -62,10 +59,7 @@ impl Inference {
         decode: impl FnOnce(&[u8]) -> Result<T, ApiError>,
     ) -> Result<(T, String), InferenceError> {
         let generation = self.receipts.generation();
-        let url = crate::cloud_api::parse_base_url(self.base_url())?
-            .join("systemone")
-            .map_err(|_| input("base_url", "invalid URL"))?;
-        let mut request = reqwest::Request::new(reqwest::Method::POST, url);
+        let mut request = Endpoint::SystemOne.request(self.base_url())?;
         *request.headers_mut() = headers;
         self.apply_headers(&mut request, Endpoint::SystemOne);
         let exchange = self
@@ -105,7 +99,7 @@ impl Inference {
         headers.insert("content-type", HeaderValue::from_static("application/json"));
         headers.insert("accept", HeaderValue::from_static("application/json"));
         *request.body_mut() = Some(body.into());
-        self.dispatch(
+        self.send_with_retries(
             Operation {
                 endpoint: Endpoint::SystemOne,
                 model,

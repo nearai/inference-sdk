@@ -4,18 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..types.e2ee import E2eeVersion
 from ..utils.errors import ApiError, api_failure
-from .protocol import parse_json
+from ..utils.json import parse_json
+from .options import PreflightOptions
 
 
-def validate_embedding_request(
-    body: dict[str, Any],
-    *,
-    e2ee_version: E2eeVersion | None = None,
-    key_mode: str | None = None,
-) -> None:
-    if e2ee_version not in (None, 4) or key_mode is not None:
+def validate_embedding_mode(options: PreflightOptions) -> None:
+    if options.e2ee and (
+        options.e2ee_version != 4 or options.model_key_mode is not None
+    ):
         raise api_failure(
             'api.invalid_input',
             {
@@ -24,6 +21,9 @@ def validate_embedding_request(
                 'expected': 'E2EE v4 with the default model key for embeddings',
             },
         )
+
+
+def validate_embedding_request(body: dict[str, Any]) -> None:
     if body.get('stream') is True:
         raise api_failure(
             'api.invalid_input',

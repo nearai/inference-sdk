@@ -12,7 +12,6 @@ import openai
 import pytest
 
 from nearai_inference_sdk import ApiError, typesafe
-from nearai_inference_sdk.transport import retry
 
 from .support.gateway import MESSAGES, MODEL, Gateway
 from .support.systemone import REQUEST
@@ -118,16 +117,28 @@ async def test_inference_retry_send_count(monkeypatch, case):
 async def test_inference_retry_server_delay_and_exponential_backoff(monkeypatch):
     sleep = AsyncMock()
     monkeypatch.setattr(asyncio, 'sleep', sleep)
-    send = AsyncMock(
-        side_effect=[
-            httpx.Response(503, headers={'retry-after-ms': '25'}),
-            httpx.Response(503),
-            httpx.Response(503),
-            httpx.Response(200),
-        ]
+    gateway = Gateway()
+    handle = gateway.handle
+    attempts = 0
+
+    async def busy(request):
+        nonlocal attempts
+        if request.url.path.endswith('/chat/completions'):
+            attempts += 1
+            if attempts == 1:
+                return httpx.Response(503, headers={'retry-after-ms': '25'})
+            if attempts < 4:
+                return httpx.Response(503)
+        return await handle(request)
+
+    monkeypatch.setattr(gateway, 'handle', busy)
+    gateway.install(monkeypatch)
+    async with gateway.client(max_retries=3) as client:
+        await client.chat.completions.create(model=MODEL, messages=MESSAGES)
+    assert attempts == 4
+    first, second, third = (
+        call.args[0] for call in sleep.await_args_list if call.args[0]
     )
-    assert (await retry.retry_inference(3, send)).status_code == 200
-    first, second, third = (call.args[0] for call in sleep.await_args_list)
     assert first == 0.025
     assert 0.75 <= second <= 1
     assert 1.5 <= third <= 2

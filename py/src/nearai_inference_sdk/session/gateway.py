@@ -81,7 +81,7 @@ async def _authenticate(
     cloud: CloudApiConnection,
     options: PreflightOptions,
     checks: GatewayVerificationOptions,
-) -> tuple[VerifiedGatewayAttestation, str | None, bytes | None]:
+) -> tuple[VerifiedGatewayAttestation, str | None]:
     fetched = await cloud.fetch_gateway_attestation(
         signing_algo=options.signing_algo,
         include_spki_fingerprint=checks.include_spki_fingerprint,
@@ -103,14 +103,7 @@ async def _authenticate(
     if checks.include_spki_fingerprint and fingerprint is None:
         raise verification_failure('binding.spki_fingerprint_required')
     await check_deployment(gateway.deployment, deployment_policy)
-    key_config = None
-    if options.ohttp:
-        if fetched.attestation.ohttp_attestation is None:
-            raise verification_failure('ohttp.attestation_required')
-        key_config = verify_ohttp_key_config(
-            fetched.attestation.ohttp_attestation, gateway.signer
-        )
-    return gateway, fingerprint, key_config
+    return gateway, fingerprint
 
 
 async def establish_session(
@@ -123,26 +116,32 @@ async def establish_session(
     *,
     standalone: bool,
 ) -> Session:
-    gateway, pin, ohttp_key = await _authenticate(cloud, options, gateway_checks)
-    client = await connect(pin)
-    pinned = cloud._with_http_client(client)
-    inference = client
-    if ohttp_key is not None:
-        inference = create_ohttp_client(
-            ohttp_key,
-            base_url=options.base_url,
-            http_client=client,
-            forwarded_headers=tuple(options.headers or ()),
-        )
-    signature = (
-        partial(_standalone_signature, pin, cloud, options.signing_algo)
-        if standalone
-        else partial(
-            pinned.fetch_completion_signature, signing_algo=options.signing_algo
-        )
-    )
+    gateway, pin = await _authenticate(cloud, options, gateway_checks)
     models: list[VerifiedModelAttestation] = []
     try:
+        ohttp_key = None
+        if options.ohttp:
+            proof = gateway.report.ohttp_attestation
+            if proof is None:
+                raise verification_failure('ohttp.attestation_required')
+            ohttp_key = verify_ohttp_key_config(proof, gateway.signer)
+        client = await connect(pin)
+        pinned = cloud._with_http_client(client)
+        inference = client
+        if ohttp_key is not None:
+            inference = create_ohttp_client(
+                ohttp_key,
+                base_url=options.base_url,
+                http_client=client,
+                forwarded_headers=tuple(options.headers or ()),
+            )
+        signature = (
+            partial(_standalone_signature, pin, cloud, options.signing_algo)
+            if standalone
+            else partial(
+                pinned.fetch_completion_signature, signing_algo=options.signing_algo
+            )
+        )
         await collect_verified_models(pinned, model, options, model_checks, models)
         evidence = DeploymentEvidence(
             gateway=gateway, models=tuple(models), verified_at=int(time() * 1000)

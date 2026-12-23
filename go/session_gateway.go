@@ -42,25 +42,34 @@ func (c *inference) authenticateGateway(ctx context.Context) (*session, error) {
 	if err := checkDeployment(ctx, o.GatewayVerification.Policy.Deployment, "", verified.Deployment); err != nil {
 		return nil, err
 	}
+	s, err := c.connectGateway(&verified, fetched.OHTTPAttestation)
+	if err != nil {
+		return nil, withEvidence(err, AttestationVerificationResult{Gateway: &verified, VerifiedAt: time.Now()})
+	}
+	return s, nil
+}
+
+func (c *inference) connectGateway(verified *VerifiedAttestation, ohttp *OHTTPAttestation) (*session, error) {
 	api := c.api
-	if !o.DisableTLSBinding {
+	if !c.options.DisableTLSBinding {
+		var err error
 		api, err = c.pinnedAPI(verified.SPKIFingerprint)
 		if err != nil {
 			return nil, err
 		}
 	}
 	s := &session{api: api, transport: api.http.Transport}
-	s.result.Gateway = &verified
+	s.result.Gateway = verified
 	if s.transport == nil {
 		s.transport = http.DefaultTransport
 	}
-	if !o.OHTTP {
+	if !c.options.OHTTP {
 		return s, nil
 	}
-	if fetched.OHTTPAttestation == nil {
+	if ohttp == nil {
 		return nil, failure("ohttp.attestation_required", nil)
 	}
-	config, err := VerifyOHTTPKeyConfig(*fetched.OHTTPAttestation, verified.Signer)
+	config, err := VerifyOHTTPKeyConfig(*ohttp, verified.Signer)
 	if err != nil {
 		return nil, err
 	}

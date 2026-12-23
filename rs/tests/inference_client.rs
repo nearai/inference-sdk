@@ -1396,8 +1396,9 @@ async fn integrated_ohttp_authenticates_config_and_verifies_inner_receipts() {
                 let attestation_count = receipt.unwrap().unwrap();
                 assert_eq!(attestation_count, 1);
             } else {
+                let error = result.unwrap_err();
                 assert_eq!(
-                    result.unwrap_err().code(),
+                    error.code(),
                     match case {
                         "missing" => "ohttp.attestation_required",
                         "wrong_signer" => "ohttp.signer_mismatch",
@@ -1416,17 +1417,21 @@ async fn integrated_ohttp_authenticates_config_and_verifies_inner_receipts() {
                     }
                 );
                 assert_eq!(f.signatures.load(Ordering::SeqCst), 0);
-                if case != "tampered_final" {
+                if case == "tampered_final" {
+                    assert!(error.partial_result().is_none());
+                } else {
+                    let partial = error.partial_result().expect("verified Gateway");
+                    assert!(partial.models.is_empty());
+                    assert!(partial.verified_at > 0);
                     assert_eq!(f.model.load(Ordering::SeqCst), 0);
-                    assert!(server
-                        .received_requests()
-                        .await
-                        .unwrap()
-                        .iter()
-                        .all(|request| {
-                            request.url.path() == "/v1/attestation/report"
-                                && !request.url.query_pairs().any(|(key, _)| key == "model")
-                        }));
+                    let requests = server.received_requests().await.unwrap();
+                    assert_eq!(requests.len(), 1 + usize::from(streaming));
+                    let report = &requests.last().unwrap().url;
+                    assert_eq!(report.path(), "/v1/attestation/report");
+                    assert!(!report.query_pairs().any(|(key, _)| key == "model"));
+                    assert!(report.query_pairs().any(|(key, value)| {
+                        key == "nonce" && value == partial.gateway.report.evidence.nonce
+                    }));
                 }
             }
         }

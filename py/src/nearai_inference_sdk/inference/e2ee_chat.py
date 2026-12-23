@@ -9,6 +9,7 @@ from typing import Any
 
 from ..types.e2ee import E2eeModelKey
 from ..utils.errors import ApiError, api_failure, verification_failure
+from ..utils.json import parse_json
 from ..utils.sse import get_sse_data, split_sse_lines, sse_fields, sse_record_ranges
 from .e2ee import (
     E2eeClientKeyPair,
@@ -16,7 +17,6 @@ from .e2ee import (
     e2ee_field_aad,
     encrypt_e2ee_text,
 )
-from .protocol import parse_json
 
 
 def parse_e2ee_chat_response(body: object) -> dict[str, Any]:

@@ -15,6 +15,25 @@ fn standalone(options: &InferenceClientOptions) -> InferenceOptions<'static> {
 }
 
 #[tokio::test]
+async fn invalid_standalone_config_leaves_the_receipt_available() {
+    let (server, _, options) = setup(Fixture::default()).await;
+    let receipt = ResponseReceipt::new();
+    let mut invalid = standalone(&options).with_receipt(&receipt);
+    invalid.config.model_key_mode = Some(ModelKeyMode::Ephemeral);
+    let error = create_chat_completion(body(), invalid).await.unwrap_err();
+    assert!(matches!(
+        error,
+        InferenceError::Api(ApiError::InvalidInput { field, .. }) if field == "model_key_mode"
+    ));
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    let reply = create_chat_completion(body(), standalone(&options).with_receipt(&receipt))
+        .await
+        .unwrap();
+    assert_eq!(verify_response(&receipt).await.unwrap().id, reply["id"]);
+}
+
+#[tokio::test]
 async fn standalone_receipt_binds_the_successful_attempt_and_retries_only_the_lookup() {
     let (server, counters, options) = setup(Fixture {
         retry_signature: true,

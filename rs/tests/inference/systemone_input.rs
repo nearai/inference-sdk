@@ -81,6 +81,42 @@ async fn referenced_image_cannot_share_a_part_name_with_a_text_field() {
 }
 
 #[tokio::test]
+async fn raw_system_one_preserves_http_errors_without_a_receipt() {
+    use wiremock::{matchers::path, Mock, ResponseTemplate};
+
+    let (server, counts, options) = setup(Fixture::default()).await;
+    Mock::given(path("/v1/systemone"))
+        .respond_with(
+            ResponseTemplate::new(400)
+                .insert_header("x-generation-id", "failed-decision")
+                .set_body_string("invalid request"),
+        )
+        .with_priority(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = InferenceClient::with_options(options).unwrap();
+    let req = request(
+        &client,
+        "application/json",
+        br#"{"model":"vendor/model"}"#.to_vec(),
+    );
+    let response = client.send(req).await.unwrap();
+    assert_eq!(response.status, 400);
+    assert_eq!(response.headers["x-generation-id"], "failed-decision");
+    assert_eq!(response.bytes().await.unwrap(), b"invalid request");
+    assert_eq!(
+        client
+            .verify_response("failed-decision")
+            .await
+            .unwrap_err()
+            .code(),
+        "api.completion_not_found"
+    );
+    assert_eq!(counts.signatures.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn raw_system_one_rejects_compressed_input_from_client_defaults() {
     let (server, _, mut options) = setup(Fixture::default()).await;
     options

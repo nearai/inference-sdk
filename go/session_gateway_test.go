@@ -64,10 +64,14 @@ func TestGatewayOHTTPVerificationPrecedesAuthenticatedRequests(t *testing.T) {
 			client, _ := fakeClient(t, fixture, func(options *InferenceOptions) {
 				options.OHTTP = true
 			})
-			session, err := client.getSession(context.Background(), "canonical/model")
+			session, err := client.sessionForRequest(t.Context(), "canonical/model")
 			if tc.code != "" {
-				requireCode(t, err, tc.code)
-				if fixture.metadata.Load() != 0 || fixture.attestations.Load() != 1 {
+				partial := requireCode(t, err, tc.code).PartialResult
+				if partial == nil || partial.Gateway == nil || partial.Gateway.Signer != fixture.a.Signer ||
+					partial.VerifiedAt.IsZero() || len(partial.Models) != 0 {
+					t.Fatal("expected only the verified Gateway in the partial result")
+				}
+				if fixture.metadata.Load() != 0 || fixture.attestations.Load() != 1 || fixture.chats.Load() != 0 {
 					t.Fatalf("invalid OHTTP evidence allowed authenticated preflight: metadata=%d reports=%d", fixture.metadata.Load(), fixture.attestations.Load())
 				}
 				return

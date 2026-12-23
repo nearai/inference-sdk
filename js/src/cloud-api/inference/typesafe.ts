@@ -67,7 +67,11 @@ function createTypeSafeClient(baseUrl: string, send: ProviderSend) {
       try {
         return await send(request, init?.signal ?? request.signal);
       } catch (error) {
-        if (isApiError(error) && error.failure.code === 'api.http_status') {
+        if (
+          isApiError(error) &&
+          error.failure.code === 'api.http_status' &&
+          error.failure.details.resource === 'systemone'
+        ) {
           return new Response(null, { status: error.failure.details.status });
         }
         throw error;

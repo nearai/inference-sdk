@@ -1,5 +1,10 @@
 //! Reusable client and request-specific handles sharing the same sessions and receipts.
-use crate::{cloud_api::CloudApiClient, inference::Inference, receipts::Receipts, *};
+use crate::{
+    cloud_api::CloudApiClient,
+    inference::{Endpoint, Inference},
+    receipts::Receipts,
+    *,
+};
 use reqwest::header::HeaderMap;
 use serde_json::Value;
 use std::sync::Arc;
@@ -21,8 +26,9 @@ impl InferenceClient {
     }
 
     pub fn with_options(options: InferenceClientOptions) -> Result<Self, InferenceError> {
+        let options = options.resolve()?;
         let receipts = Receipts::new(options.response_cache_ttl);
-        let inference = Inference::create(options, RequestOptions::default(), receipts)?;
+        let inference = Inference::new(options, RequestOptions::default(), receipts);
         Ok(Self {
             models: Arc::new(inference.options.api_client()?),
             inference,
@@ -54,6 +60,8 @@ impl InferenceClient {
         self.inference.receipts.verify(id).await
     }
 
+    /// Send a buffered POST to a configured inference endpoint. HTTP errors
+    /// retain their status, headers and body in the returned [`InferenceResponse`].
     pub async fn send(
         &self,
         request: reqwest::Request,
@@ -123,14 +131,14 @@ impl InferenceClient {
 
     #[deprecated(note = "use create_chat_completion instead")]
     pub async fn chat_completions(&self, body: Value) -> Result<Value, InferenceError> {
-        self.inference.create_json("chat/completions", body).await
+        self.inference.create_json(Endpoint::Chat, body).await
     }
 
     pub async fn create_chat_completion(
         &self,
         body: CreateChatCompletionParams,
     ) -> Result<Value, InferenceError> {
-        self.inference.create_json("chat/completions", body).await
+        self.inference.create_json(Endpoint::Chat, body).await
     }
 
     /// Stream decoded Chat completion chunks.
@@ -138,14 +146,14 @@ impl InferenceClient {
         &self,
         body: CreateChatCompletionParams,
     ) -> Result<ChatCompletionsStream, InferenceError> {
-        self.inference.create_stream("chat/completions", body).await
+        self.inference.create_stream(Endpoint::Chat, body).await
     }
 
     pub fn chat_request(
         &self,
         body: CreateChatCompletionParams,
     ) -> Result<reqwest::Request, InferenceError> {
-        self.inference.json_request("chat/completions", body)
+        self.inference.json_request(Endpoint::Chat, body)
     }
 
     /// Create a non-streaming embedding list. Use its ID, when present, to verify the receipt.
@@ -153,21 +161,21 @@ impl InferenceClient {
         &self,
         body: CreateEmbeddingParams,
     ) -> Result<Value, InferenceError> {
-        self.inference.create_json("embeddings", body).await
+        self.inference.create_json(Endpoint::Embeddings, body).await
     }
 
     pub fn embedding_request(
         &self,
         body: CreateEmbeddingParams,
     ) -> Result<reqwest::Request, InferenceError> {
-        self.inference.json_request("embeddings", body)
+        self.inference.json_request(Endpoint::Embeddings, body)
     }
 
     pub async fn create_response(
         &self,
         body: CreateResponseParams,
     ) -> Result<Value, InferenceError> {
-        self.inference.create_json("responses", body).await
+        self.inference.create_json(Endpoint::Responses, body).await
     }
 
     /// Stream decoded Responses events.
@@ -175,18 +183,20 @@ impl InferenceClient {
         &self,
         body: CreateResponseParams,
     ) -> Result<ResponsesStream, InferenceError> {
-        self.inference.create_stream("responses", body).await
+        self.inference
+            .create_stream(Endpoint::Responses, body)
+            .await
     }
 
     pub fn response_request(
         &self,
         body: CreateResponseParams,
     ) -> Result<reqwest::Request, InferenceError> {
-        self.inference.json_request("responses", body)
+        self.inference.json_request(Endpoint::Responses, body)
     }
 
     pub async fn create_message(&self, body: CreateMessageParams) -> Result<Value, InferenceError> {
-        self.inference.create_json("messages", body).await
+        self.inference.create_json(Endpoint::Messages, body).await
     }
 
     /// Stream decoded Messages events.
@@ -194,14 +204,14 @@ impl InferenceClient {
         &self,
         body: CreateMessageParams,
     ) -> Result<MessagesStream, InferenceError> {
-        self.inference.create_stream("messages", body).await
+        self.inference.create_stream(Endpoint::Messages, body).await
     }
 
     pub fn message_request(
         &self,
         body: CreateMessageParams,
     ) -> Result<reqwest::Request, InferenceError> {
-        self.inference.json_request("messages", body)
+        self.inference.json_request(Endpoint::Messages, body)
     }
 
     /// Send a decision request and return its answers and receipt ID.

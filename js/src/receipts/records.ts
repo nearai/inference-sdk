@@ -27,7 +27,13 @@ export function retainResponse(
   });
 }
 
-export function verifyRecord(
+export async function verifyRecord(
+  record: ResponseRecord | undefined,
+): Promise<VerifiedCompletionResult> {
+  return structuredClone(await verifyOnce(record));
+}
+
+function verifyOnce(
   record: ResponseRecord | undefined,
 ): Promise<VerifiedCompletionResult> {
   if (record?.verification !== undefined) return record.verification;
@@ -41,8 +47,7 @@ export function verifyRecord(
   record.verification = verifyCapturedResponse(record.captured).then(
     (result) => {
       record.captured = undefined;
-      // A receipt owns its reports independently of the session and other receipts.
-      return structuredClone(result);
+      return result;
     },
     (cause: unknown) => {
       // Keep the captured bytes so a later call can retry a transient lookup.

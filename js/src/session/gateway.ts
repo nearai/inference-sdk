@@ -7,7 +7,10 @@ import type { CompletionSignature } from '../types/chat';
 import { createOhttpFetch } from '../transport/ohttp';
 import type { CompletionSignatureQuery } from '../types/cloud-api';
 import type { DeploymentEvidence } from '../types/inference-client';
-import type { VerifiedModelAttestation } from '../types/verification';
+import type {
+  VerifiedGatewayAttestation,
+  VerifiedModelAttestation,
+} from '../types/verification';
 import { VerificationError, withPartialResult } from '../utils/errors';
 import { collectVerifiedModels, routeFor, selectCandidate } from './candidates';
 import type { GatewayTransport } from './transport';
@@ -22,7 +25,7 @@ export type Session = {
   ) => Promise<CompletionSignature>;
 };
 
-async function connectGateway(
+async function authenticateGateway(
   config: InferenceConfig,
   transport: GatewayTransport,
 ) {
@@ -48,28 +51,29 @@ async function connectGateway(
     policy?.deployment?.bind(policy),
   );
 
-  // Authenticate the peer before sending credentials. Only inference uses OHTTP.
-  const fetch = transport.connect(clientBinding.spkiFingerprint);
-  const cloud = { ...config.cloud, fetch };
-  if (!config.ohttp) return { gateway, cloud, fetch };
+  return { gateway, clientBinding };
+}
 
-  const { ohttpAttestation } = attestation;
+function inferenceFetch(
+  config: InferenceConfig,
+  gateway: VerifiedGatewayAttestation,
+  fetch: typeof globalThis.fetch,
+) {
+  if (!config.ohttp) return fetch;
+
+  const { ohttpAttestation } = gateway.report;
   if (!ohttpAttestation)
     throw new VerificationError({ code: 'ohttp.attestation_required' });
   const keyConfig = verifyOhttpKeyConfig({
     ohttpAttestation,
     signer: gateway.signer,
   });
-  return {
-    gateway,
-    cloud,
-    fetch: createOhttpFetch({
-      keyConfig,
-      baseUrl: cloud.baseUrl,
-      fetch,
-      forwardedHeaders: [...cloud.request.defaultHeaders.keys()],
-    }),
-  };
+  return createOhttpFetch({
+    keyConfig,
+    baseUrl: config.cloud.baseUrl,
+    fetch,
+    forwardedHeaders: [...config.cloud.request.defaultHeaders.keys()],
+  });
 }
 
 export async function establishSession(
@@ -77,22 +81,27 @@ export async function establishSession(
   config: InferenceConfig,
   transport: GatewayTransport,
 ): Promise<Session> {
-  const { gateway, cloud, fetch } = await connectGateway(config, transport);
+  const { gateway, clientBinding } = await authenticateGateway(
+    config,
+    transport,
+  );
   const models: VerifiedModelAttestation[] = [];
-  let route: Session['route'];
   try {
+    const connection = transport.connect(clientBinding.spkiFingerprint);
+    const cloud = { ...config.cloud, fetch: connection };
+    const fetch = inferenceFetch(config, gateway, connection);
     await collectVerifiedModels(cloud, model, config, models);
-    route = routeFor(models, config);
+    const route = routeFor(models, config);
+    return {
+      signingAlgo: config.signingAlgo,
+      evidence: { gateway, models, verifiedAt: Date.now() },
+      route,
+      fetch,
+      fetchSignature: (query) => getCompletionSignature(cloud, query),
+    };
   } catch (error) {
     throw withPartialResult(error, { gateway, models, verifiedAt: Date.now() });
   }
-  return {
-    signingAlgo: config.signingAlgo,
-    evidence: { gateway, models, verifiedAt: Date.now() },
-    route,
-    fetch,
-    fetchSignature: (query) => getCompletionSignature(cloud, query),
-  };
 }
 
 export function nextCandidate(session: Session): Session | undefined {

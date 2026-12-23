@@ -9,12 +9,12 @@ import nacl.signing
 from eth_account import Account
 from eth_account.messages import encode_defunct
 
-from ..inference.protocol import parse_json
 from ..types.attestation_common import SigningIdentity
 from ..types.chat import CompletionSignature, CompletionSignatureKind
 from ..types.verification import VerifiedGatewayAttestation, VerifiedModelAttestation
 from ..utils.common import hex_to_bytes
 from ..utils.errors import VerificationError, verification_failure
+from ..utils.json import parse_json
 
 
 def verify_model_response(

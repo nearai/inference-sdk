@@ -18,7 +18,9 @@ func TestGatewayDeploymentPolicyStopsBeforeModelRequests(t *testing.T) {
 		}
 	})
 	_, err := client.Chat.Completions.New(t.Context(), typedChatRequest())
-	requireCode(t, err, "policy.deployment_rejected")
+	if requireCode(t, err, "policy.deployment_rejected").PartialResult != nil {
+		t.Fatal("a rejected Gateway cannot provide verified evidence")
+	}
 	if !errors.Is(err, rejection) || f.metadata.Load() != 0 || f.modelReports.Load() != 0 || f.chats.Load() != 0 {
 		t.Fatalf("gateway rejection did not stop preflight: %v", err)
 	}

@@ -4,35 +4,34 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
+from contextlib import suppress
 
 import httpx
 
 from ..inference.embeddings import embedding_receipt_id, invalid_embedding_response
-from ..inference.protocol import parse_json
-from ..schemas import CompletionResponseIdSchema
-from ..session.gateway import Session
+from ..inference.endpoints import EMBEDDINGS, Endpoint
+from ..inference.protocol import Reply
 from ..transport.headers import (
     is_json_response,
     is_server_sent_event_response,
     transformed_body_headers,
 )
-from ..types.e2ee import PreparedE2eeChatRequest
 from ..utils.errors import ApiError, VerificationError, api_failure
-from ..utils.sse import split_sse_lines, sse_fields, sse_record_ranges
+from ..utils.sse import sse_record_ranges
+from .events import invalid_completion_id, json_completion_id, observe_receipt_event
 from .records import Receipts, observe_receipt_exception
 
 
 async def receive(
-    response: httpx.Response,
-    prepared: PreparedE2eeChatRequest | None,
-    request: httpx.Request,
-    session: Session,
-    endpoint: str,
+    reply: Reply,
+    endpoint: Endpoint,
     receipts: Receipts,
     generation: int,
 ) -> httpx.Response:
+    response, request, session = reply.response, reply.request, reply.session
+    decrypt_response = reply.decrypt_response
     streaming = is_server_sent_event_response(response)
-    if endpoint == 'embeddings' and not is_json_response(response):
+    if endpoint is EMBEDDINGS and not is_json_response(response):
         await response.aclose()
         raise invalid_embedding_response()
     body: asyncio.Future[bytes] = asyncio.get_running_loop().create_future()
@@ -46,16 +45,20 @@ async def receive(
             body,
             session,
             generation=generation,
-            gateway_only=endpoint in ('responses', 'messages'),
+            gateway_only=endpoint.gateway_only,
         )
 
-    if not streaming and (prepared is not None or endpoint == 'embeddings'):
-        result = await prepared.decrypt_response(response) if prepared else response
-        data = await result.aread()
+    if not streaming and (decrypt_response is not None or endpoint is EMBEDDINGS):
+        result = await decrypt_response(response) if decrypt_response else response
+        try:
+            data = await result.aread()
+        finally:
+            with suppress(Exception):
+                await result.aclose()
         completion_id = (
             embedding_receipt_id(data)
-            if endpoint == 'embeddings'
-            else _json_completion_id(data)
+            if endpoint is EMBEDDINGS
+            else json_completion_id(data)
         )
         if completion_id is not None:
             register(completion_id)
@@ -63,7 +66,7 @@ async def receive(
         return result
 
     wire = None
-    if prepared is not None:
+    if decrypt_response is not None:
         if receipts.enabled:
             wire = _WireStream(response)
             response = httpx.Response(
@@ -73,7 +76,7 @@ async def receive(
                 extensions=response.extensions,
                 request=request,
             )
-        response = await prepared.decrypt_response(response)
+        response = await decrypt_response(response)
     return httpx.Response(
         response.status_code,
         headers=transformed_body_headers(response.headers)
@@ -83,7 +86,7 @@ async def receive(
             response,
             body,
             register,
-            protocol=endpoint if streaming else None,
+            protocol=endpoint.path if streaming else None,
             wire=wire,
             capture=receipts.enabled,
         ),
@@ -176,86 +179,27 @@ class _CapturedResponseStream(httpx.AsyncByteStream):
             self._response_body.result()
         body = b''.join(self._chunks)
         if self._protocol is None:
-            self._register(_json_completion_id(body))
+            self._register(json_completion_id(body))
         elif self._id is None or (self._protocol == 'messages' and terminal is None):
-            raise _invalid_completion_id()
+            raise invalid_completion_id()
         self._response_body.set_result(body)
         self._chunks.clear()
 
     def _observe(self, raw: bytes, *, first: bool, complete: bool) -> bool:
-        messages = self._protocol == 'messages'
-        try:
-            text = raw.decode('utf-8-sig' if first else 'utf-8')
-            if messages and not complete:
-                raise ValueError
-            name, fields = sse_fields(split_sse_lines(text))
-            data = '\n'.join(fields)
-            if name != 'error':
-                if not data:
-                    return False
-                if data == '[DONE]' and not messages:
-                    if self._id is None:
-                        raise _invalid_completion_id()
-                    return True
-            event = parse_json(data)
-            if not isinstance(event, dict):
-                raise _invalid_completion_id()
-            kind = event.get('type')
-            if (
-                name == 'error'
-                or kind == 'error'
-                or (not messages and 'error' in event)
-            ):
-                # Preserve the native SDK error while rejecting the receipt.
-                self._fail(_invalid_completion_id())
-                return False
-            current_id, terminal = self._track(event, name, kind)
-        except ValueError as error:
-            raise _invalid_completion_id(error) from error
-        if current_id is not None and self._id is None:
-            self._register(current_id)
-            self._id = current_id
-        return terminal
-
-    def _track(
-        self, event: dict, name: str | None, kind: object
-    ) -> tuple[str | None, bool]:
-        """Only a response or message ID can identify the signed exchange."""
-        terminal = False
-        if self._protocol == 'messages':
-            if (
-                not isinstance(kind, str)
-                or not kind
-                or (name is not None and name != kind)
-            ):
-                raise ValueError
-            if kind == 'message_stop':
-                if self._id is None:
-                    raise _invalid_completion_id()
-                return None, True
-            if kind != 'message_start':
-                return None, False
-            if self._id is not None:
-                raise ValueError
-            value = event.get('message')
-        elif self._protocol == 'responses':
-            terminal = kind in (
-                'response.completed',
-                'response.incomplete',
-                'response.failed',
-            )
-            if not terminal and 'response' not in event:
-                return None, False
-            value = event.get('response')
-        else:
-            if 'id' not in event:
-                return None, False
-            value = event
-
-        current_id = CompletionResponseIdSchema.model_validate(value).id
-        if self._id is not None and current_id != self._id:
-            raise ValueError
-        return current_id, terminal
+        assert self._protocol is not None
+        event = observe_receipt_event(
+            self._protocol, raw, self._id, first=first, complete=complete
+        )
+        if event.provider_error:
+            # Preserve the native SDK error while rejecting the receipt.
+            self._fail(invalid_completion_id())
+            return False
+        if event.id is not None and self._id is None:
+            self._register(event.id)
+            self._id = event.id
+        if event.terminal and self._id is None:
+            raise invalid_completion_id()
+        return event.terminal
 
     def _fail(self, cause: BaseException) -> None:
         if not self._response_body.done():
@@ -275,25 +219,6 @@ class _CapturedResponseStream(httpx.AsyncByteStream):
         if not self._response_body.done():
             self._fail(RuntimeError('Response body was closed before completion'))
         await self._response.aclose()
-
-
-def _json_completion_id(body: bytes) -> str:
-    try:
-        return CompletionResponseIdSchema.model_validate(parse_json(body)).id
-    except ValueError:
-        raise _invalid_completion_id() from None
-
-
-def _invalid_completion_id(cause: BaseException | None = None) -> ApiError:
-    return api_failure(
-        'api.invalid_response',
-        {
-            'path': 'completion response ID or SSE lifecycle',
-            'expected': 'a non-empty ID and a complete valid stream',
-            'actual': 'missing or invalid',
-        },
-        cause=cause,
-    )
 
 
 def _decoded_headers(headers: httpx.Headers) -> httpx.Headers:

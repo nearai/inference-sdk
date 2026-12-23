@@ -1,8 +1,7 @@
 use super::{verify::CapturedResponse, *};
 use crate::{
-    inference::protocol::invalid_response,
+    inference::{protocol::invalid_response, Endpoint},
     session::{tests::empty_session, Session},
-    transport::sse::SseMode,
     ApiError, ApiResource, ApiTransportReason, InferenceError, SigningAlgo,
 };
 use bytes::Bytes;
@@ -100,8 +99,7 @@ async fn transport_failure_after_done_withholds_the_terminal_event_and_fails_the
             algo: SigningAlgo::Ed25519,
             policy: SignerPolicy::GatewayOrModel,
         },
-        mode: SseMode::Chat,
-        embeddings: false,
+        endpoint: Endpoint::Chat,
         enc_ctx: None,
         generation: 0,
     };

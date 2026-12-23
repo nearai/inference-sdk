@@ -27,7 +27,7 @@ fn cases() -> Cases {
 async fn inference_retry_send_count() {
     let cases = cases();
     for case in cases.send_counts {
-        let (server, _, mut options) = setup(Fixture::default()).await;
+        let (server, counts, mut options) = setup(Fixture::default()).await;
         if let Some(n) = case.client {
             options.max_retries = n;
         }
@@ -35,7 +35,8 @@ async fn inference_retry_send_count() {
         if let Some(n) = case.request {
             client = client.with_max_retries(n);
         }
-        Mock::given(wiremock::matchers::path(format!("/v1/{}", case.endpoint)))
+        let path = format!("/v1/{}", case.endpoint);
+        Mock::given(wiremock::matchers::path(path.clone()))
             .respond_with(ResponseTemplate::new(503).insert_header("retry-after-ms", "1"))
             .expect(case.sends)
             .with_priority(1)
@@ -73,12 +74,24 @@ async fn inference_retry_send_count() {
         ));
         server.verify().await;
         let requests = server.received_requests().await.unwrap();
+        let mut bodies = requests
+            .iter()
+            .filter(|r| r.url.path() == path)
+            .map(|r| &r.body);
+        let first = bodies.next().unwrap();
+        assert!(
+            bodies.all(|body| body == first),
+            "{path} changed during retry"
+        );
+        assert_eq!(counts.gateway.load(Ordering::SeqCst), 1);
+        assert_eq!(counts.model.load(Ordering::SeqCst), 1);
+        assert_eq!(counts.signatures.load(Ordering::SeqCst), 0);
         assert_eq!(
             requests
                 .iter()
-                .filter(|r| r.url.path() == "/v1/attestation/report")
+                .filter(|r| r.url.path() == "/v1/model/vendor%2Fmodel")
                 .count(),
-            2
+            1
         );
     }
 }

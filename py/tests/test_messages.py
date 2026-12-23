@@ -187,6 +187,7 @@ async def test_messages_tamper(monkeypatch, streaming):
 async def test_messages_require_gateway_receipt(monkeypatch):
     gateway = MessagesGateway()
     gateway.kind = 'provider_tee'
+    gateway.metadata = {'providerType': 'vllm', 'attestationSupported': True}
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
         await client.messages.create(
@@ -194,6 +195,8 @@ async def test_messages_require_gateway_receipt(monkeypatch):
         )
         with pytest.raises(VerificationError, match='signature.kind_mismatch'):
             await client.verify_response('msg_fixture')
+    assert gateway.model_requests == [MODEL]
+    assert gateway.signature_requests == 1
 
 
 @pytest.mark.parametrize('streaming', [False, True])
@@ -211,20 +214,31 @@ async def test_messages_missing_id(monkeypatch, streaming):
             await response.aread()
 
 
-async def test_messages_http_error(monkeypatch):
+@pytest.mark.parametrize('native', [False, True], ids=['raw', 'provider'])
+async def test_messages_http_error(monkeypatch, native):
     gateway = MessagesGateway()
     gateway.status = 400
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
-        response = await client.send(
-            httpx.Request(
-                'POST', BASE_URL + 'messages', json={'model': MODEL, 'input': 'Hi'}
+        if native:
+            with pytest.raises(ant.APIStatusError) as raised:
+                await client.messages.create(
+                    model=MODEL,
+                    messages=[{'role': 'user', 'content': 'Hi'}],
+                    max_tokens=128,
+                )
+            assert raised.value.status_code == 400
+        else:
+            response = await client.send(
+                httpx.Request(
+                    'POST', BASE_URL + 'messages', json={'model': MODEL, 'input': 'Hi'}
+                )
             )
-        )
-        assert response.status_code == 400
-        await response.aclose()
+            assert response.status_code == 400
+            await response.aclose()
         with pytest.raises(ApiError, match='api.completion_not_found'):
             await client.verify_response('msg_fixture')
+    assert gateway.signature_requests == 0
 
 
 async def test_messages_reject_unsupported_paths_and_e2ee_before_io(monkeypatch):

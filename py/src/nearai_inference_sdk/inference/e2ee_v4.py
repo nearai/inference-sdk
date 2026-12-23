@@ -16,6 +16,7 @@ from typing import Any
 from ..types.e2ee import E2eeModelKey, E2eeV4EndpointPath
 from ..utils.common import hex_to_bytes
 from ..utils.errors import ApiError, api_failure, verification_failure
+from ..utils.json import parse_json
 from ..utils.sse import split_sse_lines, sse_fields, sse_record_ranges
 from .e2ee import (
     E2eeClientKeyPair,
@@ -32,7 +33,6 @@ from .e2ee_v4_frames import (
     encode_e2ee_v4_request_frame,
     encode_e2ee_v4_response_frame,
 )
-from .protocol import parse_json
 
 E2EE_V4_REQUEST_DOMAIN = b'nearai-e2ee-request-v4'
 E2EE_V4_RESPONSE_KEY_DOMAIN = b'nearai-e2ee-response-key-v4'

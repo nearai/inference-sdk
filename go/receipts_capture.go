@@ -25,20 +25,16 @@ func (c *captureReader) Read(p []byte) (int, error) {
 	return n, e
 }
 
-func (x *exchange) receive(res *http.Response) (*http.Response, error) {
+func (x *exchange) captureCompletion(res *http.Response) (*http.Response, error) {
 	media := mediaTypeEssence(res.Header.Get("Content-Type"))
 	stream := media == "text/event-stream"
-	if x.input.endpoint == embeddingsEndpoint && media != "application/json" {
-		res.Body.Close()
-		return nil, detail("api.invalid_response", "path", "embeddings")
-	}
 	if p := x.encryption; p != nil && p.version == E2EEVersion4 {
 		if stream != p.v4OuterStream || !stream && media != "application/json" {
 			res.Body.Close()
 			return nil, detail("e2ee.decryption_failed", "field", "content_type")
 		}
 	}
-	if stream && x.input.endpoint != systemOneEndpoint {
+	if stream {
 		res.Body = x.captureStream(res.Body)
 		removeBodyHeaders(res.Header)
 		res.ContentLength = -1
@@ -86,9 +82,6 @@ func (x *exchange) receiveJSON(res *http.Response) (*http.Response, error) {
 func (r *inferenceRequest) responseID(headers http.Header, body []byte) (string, error) {
 	if r.endpoint == systemOneEndpoint {
 		id := headers.Get("X-Generation-Id")
-		if id == "" {
-			return "", detail("api.invalid_response", "resource", "systemone.x-generation-id")
-		}
 		if r.validateDecision != nil {
 			return id, r.validateDecision(body)
 		}
@@ -99,12 +92,7 @@ func (r *inferenceRequest) responseID(headers http.Header, body []byte) (string,
 		return "", failure("api.invalid_response", err)
 	}
 	if r.endpoint == embeddingsEndpoint {
-		if data, ok := obj["data"].([]any); !ok || len(data) == 0 {
-			return "", detail("api.invalid_response", "path", "embeddings")
-		}
-		if _, present := obj["id"]; !present {
-			return "", nil
-		}
+		return embeddingReceiptID(obj)
 	}
 	id, _ := obj["id"].(string)
 	if id == "" {
