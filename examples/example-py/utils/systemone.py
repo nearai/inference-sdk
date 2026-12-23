@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from urllib.parse import urljoin, urlsplit
 
 import httpx2
-from nearai_inference_sdk import InferenceClient
+from nearai_inference_sdk import InferenceClient, SigningAlgo
 from typesafe_sdk import AsyncTypeSafeClient, RetryPolicy
 
 
@@ -13,7 +13,7 @@ async def verified_systemone_clients(
     api_key: str,
     *,
     base_url: str,
-    signing_algo: str = 'ed25519',
+    signing_algo: SigningAlgo = 'ed25519',
 ):
     if not urlsplit(base_url).path.rstrip('/').endswith('/v1'):
         raise ValueError(

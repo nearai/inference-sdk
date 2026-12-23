@@ -32,6 +32,7 @@ jobs:
           node-version-file: js/.nvmrc
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      - run: node pack.mjs
       - name: Check shared live-model selection without contacting the service
         run: node --test ../e2e/select-models.test.mjs
       - name: Check JavaScript example
@@ -57,20 +58,26 @@ jobs:
       - run: uv sync --locked
       - run: make check
       - run: uv build
-      - name: Check Python examples
+      - name: Check Python examples against the wheel
         working-directory: examples/example-py
         run: |
-          uv sync --locked
+          uv sync --locked --no-install-package nearai-inference-sdk
+          uv pip install --no-deps ../../py/dist/*.whl
           ../../py/.venv/bin/ruff format --check .
           ../../py/.venv/bin/ruff check .
-          uv run --locked python - <<'PY'
+          npx --yes pyright@1.1.414 --pythonpath .venv/bin/python gateway utils
+          .venv/bin/python - <<'PY'
           from importlib import import_module
           from pathlib import Path
+          from typing import get_type_hints
 
+          from nearai_inference_sdk import InferenceOptions
+
+          get_type_hints(InferenceOptions)
           for example in Path('gateway').glob('*.py'):
               import_module(f'gateway.{example.stem}')
           PY
-          uv run --locked python -m unittest discover -s tests
+          .venv/bin/python -m unittest discover -s tests
 
   go:
     if: inputs.language == '' || inputs.language == 'all' || inputs.language == 'go'

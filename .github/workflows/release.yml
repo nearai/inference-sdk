@@ -112,6 +112,8 @@ jobs:
           node-version-file: js/.nvmrc
           registry-url: https://registry.npmjs.org
       - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: node pack.mjs
       - name: Upload npm package
         env:
           NPM_TAG: ${{ needs.validate-release.outputs.npm-tag }}
@@ -119,7 +121,7 @@ jobs:
           source ../.github/scripts/release.sh
           verify_npm_channel
           verify_release_tag
-          npm publish --access public --tag "$NPM_TAG"
+          npm publish "./nearai-inference-sdk-${RELEASE_VERSION}.tgz" --access public --tag "$NPM_TAG"
 
   build-python:
     needs: create-release

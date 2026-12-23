@@ -4,6 +4,7 @@ import asyncio
 import os
 
 from nearai_inference_sdk import (
+    ChatCompletion,
     InferenceOptions,
     create_chat_completion,
     create_response_receipt,
@@ -32,19 +33,19 @@ async def run(*, stream: bool) -> None:
             receipt=receipt,
         ),
     )
-    if stream:
-        async with result:
-            async for chunk in result:
-                if chunk.choices:
-                    print(chunk.choices[0].delta.content or '', end='', flush=True)
-        print()
-
-    verified = await verify_response(receipt)
-    if stream:
-        print(f'Verified {verified.signature_kind} streaming response.')
-    else:
+    if isinstance(result, ChatCompletion):
+        verified = await verify_response(receipt)
         print(f'Verified {verified.signature_kind} response.')
         print((result.choices[0].message.content or '') if result.choices else '')
+        return
+
+    async with result:
+        async for chunk in result:
+            if chunk.choices:
+                print(chunk.choices[0].delta.content or '', end='', flush=True)
+    print()
+    verified = await verify_response(receipt)
+    print(f'Verified {verified.signature_kind} streaming response.')
 
 
 async def main() -> None:
