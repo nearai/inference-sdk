@@ -83,7 +83,7 @@ fn key(seed: u8) -> ed25519_dalek::SigningKey {
 fn report(nonce: &str, seed: u8) -> Value {
     let public = hex::encode(key(seed).verifying_key().as_bytes());
     let report_data = format!("{public}{nonce}");
-    json!({"request_nonce":nonce,"signing_algo":"ed25519","signing_address":public,"signing_public_key":public,"intel_quote":report_data,"report_data":report_data,"event_log":[{"digest":"00".repeat(48),"imr":3}],"info":{"tcb_info":{"app_compose":APP_COMPOSE}},"model_name":"vendor/model"})
+    json!({"request_nonce":nonce,"signing_algo":"ed25519","signing_address":public,"signing_public_key":public,"intel_quote":report_data,"report_data":report_data,"event_log":super::support::boot_events(),"info":{"tcb_info":{"app_compose":APP_COMPOSE}},"model_name":"vendor/model"})
 }
 impl Fixture {
     fn response(&self, mut response: ResponseTemplate, mut body: Vec<u8>) -> ResponseTemplate {

@@ -15,6 +15,7 @@ import {
   mockNodeGatewayAttestation,
   model,
   retainedCapture,
+  GoldenTestClient,
   TestNodeInferenceClient,
 } from './inference-client-fixtures';
 
@@ -305,7 +306,7 @@ describe('systemone decisions', () => {
     const fixture = decisionGateway({ status: 503, tee: true });
     jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
     const revoked = new Error('revoked');
-    const client = new InferenceClient({
+    const client = new GoldenTestClient({
       ...inferenceClientOptions(fixture.gateway),
       e2ee: false,
       maxRetries: 1,

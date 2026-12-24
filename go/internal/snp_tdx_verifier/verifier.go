@@ -23,12 +23,12 @@ type CollateralPaths struct {
 }
 
 type Measurements struct {
-	AppID                string `json:"app_id"`
-	MRKMS                string `json:"mr_kms"`
-	InstanceID           string `json:"instance_id"`
-	SNPLaunchMeasurement string `json:"snp_launch_measurement"`
-	OSImageHash          string `json:"os_image_hash"`
-	ComposeHash          string `json:"compose_hash"`
+	AppID                *string `json:"app_id"`
+	MRKMS                *string `json:"mr_kms"`
+	InstanceID           string  `json:"instance_id"`
+	SNPLaunchMeasurement string  `json:"snp_launch_measurement"`
+	OSImageHash          *string `json:"os_image_hash"`
+	ComposeHash          string  `json:"compose_hash"`
 }
 
 func Prepare(ctx context.Context, attestation string) (Prepared, error) {

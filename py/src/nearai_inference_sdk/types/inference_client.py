@@ -62,7 +62,11 @@ class AttestationVerificationResult:
     models: tuple[VerifiedModelAttestation, ...]
     # Unix milliseconds when verification completed.
     verified_at: int
-    golden_measurements: GoldenMeasurementsResult | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _GoldenAttestationVerificationResult(AttestationVerificationResult):
+    golden_measurements: GoldenMeasurementsResult
 
 
 @dataclass(frozen=True, kw_only=True)

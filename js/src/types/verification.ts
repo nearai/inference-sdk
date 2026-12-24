@@ -51,7 +51,6 @@ export type TdxQuoteVerificationResult = {
   reportData: Uint8Array;
   mrConfigId: Uint8Array;
   rtMr3: Uint8Array;
-  /** Required for Golden matching, optional for custom verifiers otherwise. */
   bootMeasurements?: TdxBootMeasurements;
 };
 

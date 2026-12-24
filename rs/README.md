@@ -64,7 +64,7 @@ The [runnable project](../examples/example-rs) includes the Tokio setup.
 Call `client.verify(model).await?` to verify a deployment before sending a prompt.
 Use deployment and image provenance policies to restrict accepted deployments.
 For models without NEAR model attestation, the SDK can verify just the Gateway.
-To allow this, leave E2EE and Golden Measurements disabled and omit model
+To allow this, leave E2EE disabled and omit model
 attestation policies and deployment checks.
 
 ## Documentation
