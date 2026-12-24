@@ -263,6 +263,7 @@ func TestChat(t *testing.T) {
 
 func integrated(t *testing.T, mode chatMode) {
 	e2ee, algo, ohttp, version := mode.E2EE, mode.Algo, mode.OHTTP, mode.Version
+	ephemeral := mode.ModelKeyMode == "ephemeral"
 	base, key := required(t, "NEARAI_BASE_URL"), required(t, "NEARAI_API_KEY")
 	for index, m := range models(t, mode) {
 		t.Run(m.ID, func(t *testing.T) {
@@ -297,8 +298,10 @@ func integrated(t *testing.T, mode chatMode) {
 				if err = retry(ctx, func() error { var e error; receipt, e = client.VerifyResponse(ctx, id); return e }); err != nil {
 					t.Fatal(err)
 				}
-				if !stream {
-					if !mode.VerifyFirst {
+
+				// A retry can replace the cached evidence even for the same signer.
+				if !stream || ephemeral {
+					if ephemeral || !mode.VerifyFirst {
 						verified, err = client.Verify(ctx, m.ID)
 						if err != nil {
 							t.Fatal(err)
@@ -333,7 +336,7 @@ func integrated(t *testing.T, mode chatMode) {
 						if report.Signer.SigningAlgo != algo || report.SigningPublicKey == "" {
 							continue
 						}
-						if mode.ModelKeyMode == "ephemeral" && !sameSigner(receipt.Signature.Signer, report.Signer) {
+						if ephemeral && !sameSigner(receipt.Signature.Signer, report.Signer) {
 							continue
 						}
 						selected = report

@@ -22,6 +22,7 @@ pub(super) async fn verify_chat(
         Some(other) => panic!("Unknown model key mode {other}"),
         None => None,
     };
+    let ephemeral = model_key_mode == Some(ModelKeyMode::Ephemeral);
 
     let client = InferenceClient::with_options(InferenceClientOptions {
         api_key: Some(required_env("NEARAI_API_KEY")?),
@@ -64,21 +65,25 @@ pub(super) async fn verify_chat(
         };
         let receipt = verify_receipt_with_retry(&client, &id).await?;
 
-        if preflight.is_none() {
+        // A retry can replace the cached evidence even for the same signer.
+        if ephemeral || preflight.is_none() {
             preflight = Some(client.verify(&model.id).await?);
         }
+
         let verified = preflight.as_ref().unwrap();
-        if !stream {
+
+        if !stream || ephemeral {
             assert!(matches!(
                 verified.gateway.tls_binding,
                 GatewayTlsBinding::Attested { .. }
             ));
+
             if model.provider == "near" {
                 assert!(!verified.models.is_empty(), "Expected NEAR model evidence");
                 for report in &verified.models {
                     assert_eq!(report.gpu_evidence, GpuEvidenceStatus::Verified);
 
-                    if model_key_mode == Some(ModelKeyMode::Ephemeral) {
+                    if ephemeral {
                         assert_eq!(report.report.key_mode.as_deref(), Some("ephemeral"));
                         assert_eq!(report.report.model_name.as_deref(), Some(model.id.as_str()));
                         assert_eq!(report.evidence.signer.signing_algo, signing_algo);
@@ -97,11 +102,13 @@ pub(super) async fn verify_chat(
             assert_eq!(again.gateway, verified.gateway);
             assert_eq!(again.models, verified.models);
         }
+
         let cached = client.verify_response(&id).await?;
         assert_eq!(cached.signature, receipt.signature);
         assert_eq!(cached.attestations, receipt.attestations);
         assert_eq!(receipt.id, id);
         assert_eq!(receipt.signature.signer.signing_algo, signing_algo);
+
         if e2ee_version == E2eeVersion::V4
             || (primary && e2ee && signing_algo == SigningAlgo::Ed25519 && !ohttp)
         {
@@ -120,7 +127,7 @@ pub(super) async fn verify_chat(
                 .find(|report| {
                     report.evidence.signer.signing_algo == signing_algo
                         && report.signing_public_key.is_some()
-                        && (model_key_mode.is_none()
+                        && (!ephemeral
                             || super::same_signer(
                                 &report.evidence.signer,
                                 &receipt.signature.signer,

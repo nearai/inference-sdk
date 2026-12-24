@@ -121,40 +121,48 @@ async function verifyClientCompletions({
   streaming,
   expectedSignatureKind,
 }: VerifyClientCompletionsParams): Promise<void> {
-  const explicit = verifyFirst
-    ? await inferenceClient.verify(model)
-    : undefined;
+  const ephemeral = modelKeyMode === 'ephemeral';
+  let preflight = verifyFirst ? await inferenceClient.verify(model) : undefined;
+
+  async function checkReceipt(id: string, stream: boolean): Promise<void> {
+    const receipt = await retryReceipt(() =>
+      inferenceClient.verifyResponse(id),
+    );
+
+    // A retry can replace the cached evidence even for the same signer.
+    if (ephemeral || !preflight) {
+      preflight = await inferenceClient.verify(model);
+    }
+    if (!stream || ephemeral) {
+      assert.equal(preflight.gateway.tlsBinding.kind, tlsBinding);
+      assert.equal(preflight.models.length > 0, expectsModel);
+      for (const report of preflight.models) {
+        assert.equal(report.gpuEvidence, 'verified');
+        if (ephemeral) {
+          assert.equal(report.report.keyMode, 'ephemeral');
+          assert.equal(report.report.modelName, model);
+          assert.equal(report.signer.signingAlgo, signingAlgo);
+          assert.ok(report.signingPublicKey);
+        }
+      }
+      assert.deepEqual(await inferenceClient.verify(model), preflight);
+    }
+
+    assert.deepEqual(await inferenceClient.verifyResponse(id), receipt);
+    assert.equal(receipt.id, id);
+    assert.equal(receipt.signature.signer.signingAlgo, signingAlgo);
+    assertReceiptEvidence(receipt, preflight, modelKeyMode);
+    if (expectedSignatureKind) {
+      assert.equal(receipt.signature.kind, expectedSignatureKind);
+    }
+  }
+
   const request = { ...CHAT_REQUEST, model };
   const completion = await inferenceClient.chat.completions.create(request);
   assert.ok(completion.id);
   assert.equal(completion.choices[0]?.finish_reason, 'stop');
   assert.ok(completion.choices[0]?.message.content?.trim());
-  const verified = await retryReceipt(() =>
-    inferenceClient.verifyResponse(completion.id),
-  );
-  const preflight = explicit ?? (await inferenceClient.verify(model));
-  assert.equal(preflight.gateway.tlsBinding.kind, tlsBinding);
-  assert.equal(preflight.models.length > 0, expectsModel);
-  for (const report of preflight.models) {
-    assert.equal(report.gpuEvidence, 'verified');
-    if (modelKeyMode === 'ephemeral') {
-      assert.equal(report.report.keyMode, 'ephemeral');
-      assert.equal(report.report.modelName, model);
-      assert.equal(report.signer.signingAlgo, signingAlgo);
-      assert.ok(report.signingPublicKey);
-    }
-  }
-  assert.deepEqual(await inferenceClient.verify(model), preflight);
-  assert.deepEqual(
-    await inferenceClient.verifyResponse(completion.id),
-    verified,
-  );
-  assert.equal(verified.id, completion.id);
-  assert.equal(verified.signature.signer.signingAlgo, signingAlgo);
-  assertReceiptEvidence(verified, preflight, modelKeyMode);
-  if (expectedSignatureKind) {
-    assert.equal(verified.signature.kind, expectedSignatureKind);
-  }
+  await checkReceipt(completion.id, false);
 
   if (!streaming) return;
   const stream = await inferenceClient.chat.completions.create({
@@ -174,20 +182,7 @@ async function verifyClientCompletions({
   assert.ok(completionId, 'SSE must contain a completion ID');
   assert.equal(finishReason, 'stop', 'SSE must complete without truncation');
   assert.ok(content.trim(), 'Expected non-empty Chat content');
-  const streamedId = completionId;
-  const verifiedStream = await retryReceipt(() =>
-    inferenceClient.verifyResponse(streamedId),
-  );
-  assert.deepEqual(
-    await inferenceClient.verifyResponse(streamedId),
-    verifiedStream,
-  );
-  assert.equal(verifiedStream.id, streamedId);
-  assert.equal(verifiedStream.signature.signer.signingAlgo, signingAlgo);
-  assertReceiptEvidence(verifiedStream, preflight, modelKeyMode);
-  if (expectedSignatureKind) {
-    assert.equal(verifiedStream.signature.kind, expectedSignatureKind);
-  }
+  await checkReceipt(completionId, true);
 }
 
 function assertReceiptEvidence(

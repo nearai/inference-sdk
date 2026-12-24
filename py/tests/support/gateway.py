@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import secrets
 from dataclasses import replace
+from functools import partial
 
 import httpx
 import pytest
@@ -24,11 +26,12 @@ from nearai_inference_sdk import (
     ModelAttestationVerifiers,
     ModelVerificationOptions,
 )
-from nearai_inference_sdk.core import cloud_api
+from nearai_inference_sdk.core import cloud_api, e2ee_v4
 from nearai_inference_sdk.core.e2ee import (
     EcdsaE2eeClientKeyPair,
     Ed25519E2eeClientKeyPair,
     build_e2ee_request_aad,
+    decrypt_e2ee_bytes_with_shared_secret,
     decrypt_e2ee_text,
     e2ee_field_aad,
     encrypt_e2ee_text,
@@ -52,6 +55,34 @@ class ChunkStream(httpx.AsyncByteStream):
             if self.tail_gate is not None and index == len(self.chunks) - 1:
                 await self.tail_gate.wait()
             yield chunk
+
+
+def _v4_chat_response(completion, encrypt, stream: bool) -> bytes:
+    if not stream:
+        encrypted = encrypt(
+            completion,
+            frame_kind=e2ee_v4.E2EE_V4_FRAME_KIND_RESPONSE,
+            chunk_seq=0,
+            is_final=True,
+        )
+        return json.dumps({'encrypted_response': encrypted}).encode()
+
+    event = encrypt(
+        completion,
+        frame_kind=e2ee_v4.E2EE_V4_FRAME_KIND_STREAM_EVENT,
+        chunk_seq=0,
+        is_final=False,
+    )
+    end = encrypt(
+        {'chunk_count': 1},
+        frame_kind=e2ee_v4.E2EE_V4_FRAME_KIND_STREAM_END,
+        chunk_seq=1,
+        is_final=True,
+    )
+    return b''.join(
+        f'data: {json.dumps(record)}\r\n\r\n'.encode()
+        for record in ({'encrypted_event': event}, {'encrypted_end': end})
+    )
 
 
 class Gateway:
@@ -135,6 +166,29 @@ class Gateway:
             'info': {'tcb_info': {'app_compose': APP_COMPOSE}},
         }
 
+    def _open_v4_chat(self, request, envelope):
+        reply_key = E2eeModelKey(
+            signing_algo=self.signing_algo,
+            public_key=request.headers['x-client-pub-key'],
+        )
+        aad = e2ee_v4.build_e2ee_v4_request_aad(
+            reply_key, request.url.path, envelope['model'], envelope['stream']
+        )
+        frame, secret = decrypt_e2ee_bytes_with_shared_secret(
+            envelope['encrypted_request'], self.encryption_key, 'encrypted_request', aad
+        )
+        decoded = e2ee_v4.decode_e2ee_v4_request_frame(frame)
+        encrypt = partial(
+            e2ee_v4.encrypt_e2ee_v4_blob,
+            reply_key=reply_key,
+            request_shared_secret=secret,
+            request_nonce=decoded.request_nonce,
+            response_salt=secrets.token_bytes(e2ee_v4.E2EE_V4_RESPONSE_SALT_BYTES),
+            endpoint_path=request.url.path,
+            outer_stream=envelope['stream'],
+        )
+        return json.loads(decoded.inner_json_bytes), encrypt
+
     async def handle(self, request: httpx.Request) -> httpx.Response:
         if (
             request.url.path == '/v1/attestation/report'
@@ -189,7 +243,13 @@ class Gateway:
         assert request.url.path == '/v1/chat/completions'
         self.completion_requests.append(request)
         body = json.loads(request.content)
-        client_key = request.headers.get('x-client-pub-key')
+        encrypt_v4 = None
+        client_key = None
+        if request.headers.get('x-encryption-version') == '4':
+            body, encrypt_v4 = self._open_v4_chat(request, body)
+        else:
+            client_key = request.headers.get('x-client-pub-key')
+
         content = body['messages'][0]['content']
         if client_key:
             aad = e2ee_field_aad(
@@ -229,16 +289,25 @@ class Gateway:
                     'finish_reason': 'stop',
                 }
             ]
+
+        if encrypt_v4 is not None:
+            response_bytes = _v4_chat_response(
+                completion, encrypt_v4, body.get('stream', False)
+            )
+        elif body.get('stream'):
             # A multiline CRLF event exercises both decryption and receipt capture.
             text = json.dumps(completion)
             first, rest = text.split(',', 1)
             response_bytes = f'data: {first},\r\ndata: {rest}\r\n\r\n'.encode()
+        else:
+            response_bytes = json.dumps(completion).encode()
+
+        if body.get('stream'):
             response_bytes += b'data: [DONE]\r\n\r\n'
             if self.tail_gate is not None:
                 response_bytes += b': signed trailing bytes\r\n\r\n'
             content_type = 'text/event-stream'
         else:
-            response_bytes = json.dumps(completion).encode()
             content_type = 'application/json'
         if self.chat_body is not None:
             completion_id, response_bytes = 'chat-1', self.chat_body

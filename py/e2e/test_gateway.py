@@ -10,11 +10,10 @@ from e2e.helpers import (
     endpoint_models,
     required_env,
     retry_receipt,
-    same_signer,
     selected_models,
+    verify_chat_evidence,
 )
 from nearai_inference_sdk import (
-    AttestationVerificationResult,
     InferenceClient,
     SigningAlgo,
     VerifiedCompletionResult,
@@ -54,9 +53,10 @@ async def test_chat(mode, model, provider):
             receipt = await verify_client_chat(
                 client, model, mode['signing_algo'], stream
             )
-            if preflight is None:
-                preflight = await client.verify(model)
-            if not stream:
+            preflight = await verify_chat_evidence(
+                client, model, receipt, preflight, key_mode
+            )
+            if not stream or key_mode == 'ephemeral':
                 assert preflight.gateway.tls_binding.kind == 'attested'
                 assert bool(preflight.models) == (provider == 'near')
                 for report in preflight.models:
@@ -68,7 +68,6 @@ async def test_chat(mode, model, provider):
                         assert report.signing_public_key
                 assert await client.verify(model) == preflight
 
-            assert_receipt_evidence(receipt, preflight, key_mode)
             if provider != 'near':
                 assert receipt.signature_kind == 'gateway'
             elif mode.get('version', 4) == 4 or (
@@ -125,31 +124,3 @@ async def verify_client_chat(
     assert verified.signature.signer.signing_algo == signing_algo
     assert await inference_client.verify_response(completion_id) == verified
     return verified
-
-
-def assert_receipt_evidence(
-    verified: VerifiedCompletionResult,
-    preflight: AttestationVerificationResult,
-    key_mode: str | None,
-) -> None:
-    if verified.signature_kind == 'provider_tee':
-        selected = next(
-            report
-            for report in preflight.models
-            if report.signer.signing_algo == verified.signature.signer.signing_algo
-            and report.signing_public_key is not None
-            and (
-                key_mode is None
-                or same_signer(report.signer, verified.signature.signer)
-            )
-        )
-        expected = tuple(
-            report
-            for report in preflight.models
-            if same_signer(report.signer, selected.signer)
-        )
-        assert same_signer(verified.signature.signer, selected.signer)
-        assert verified.attestations == expected
-    else:
-        assert verified.attestation is preflight.gateway
-        assert not hasattr(verified, 'attestations')

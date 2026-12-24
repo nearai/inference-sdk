@@ -8,10 +8,13 @@ from pathlib import Path
 
 from nearai_inference_sdk import (
     ApiError,
+    AttestationVerificationResult,
+    InferenceClient,
     ModelAttestationPolicy,
     ModelVerificationOptions,
     SigningIdentity,
     SystemOneParams,
+    VerifiedCompletionResult,
 )
 
 CASES = json.loads(
@@ -33,6 +36,44 @@ def same_signer(left: SigningIdentity, right: SigningIdentity) -> bool:
         and left.signing_address.lower().removeprefix('0x')
         == right.signing_address.lower().removeprefix('0x')
     )
+
+
+async def verify_chat_evidence(
+    client: InferenceClient,
+    model: str,
+    receipt: VerifiedCompletionResult,
+    preflight: AttestationVerificationResult | None,
+    key_mode: str | None,
+) -> AttestationVerificationResult:
+    # A retry can replace the cached evidence even when the signer stays the same.
+    if preflight is None or key_mode == 'ephemeral':
+        preflight = await client.verify(model)
+
+    if receipt.signature_kind == 'provider_tee':
+        eligible = (
+            report
+            for report in preflight.models
+            if report.signer.signing_algo == receipt.signature.signer.signing_algo
+            and report.signing_public_key is not None
+            and (
+                key_mode is None or same_signer(report.signer, receipt.signature.signer)
+            )
+        )
+        selected = next(eligible, None)
+        assert selected is not None, 'Expected a verified model key'
+        assert same_signer(receipt.signature.signer, selected.signer)
+
+        expected = tuple(
+            report
+            for report in preflight.models
+            if same_signer(report.signer, selected.signer)
+        )
+        assert receipt.attestations == expected
+    else:
+        assert receipt.attestation is preflight.gateway
+        assert not hasattr(receipt, 'attestations')
+
+    return preflight
 
 
 def required_env(name: str) -> str:
