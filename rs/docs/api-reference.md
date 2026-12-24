@@ -64,7 +64,7 @@ Each call fetches the signature using the supplied connection and Gateway
 signing algorithm. Pass `models: &[]` to accept only Gateway signatures
 where the endpoint permits them.
 
-[Standalone JSON and streaming example](../../examples/example-rs/src/gateway/chat_completions_standalone.rs)
+[Standalone JSON and streaming example](../../examples/example-rs/src/chat_completions_standalone.rs)
 
 ## Models
 
@@ -78,7 +78,7 @@ Standalone queries take `&CloudApiOptions`. Pass the full model ID, including
 slashes, as `&str`. `ModelCatalogParams` accepts optional `limit` and `offset`.
 `DecimalPrice` preserves `amount`, `scale` and `currency`. Catalog queries
 skip deployment verification. Use `verify_deployment` for a running deployment.
-[Model types](../src/cloud_api/models.rs) · [Example](../../examples/example-rs/src/gateway/models.rs)
+[Model types](../src/cloud_api/models.rs) · [Example](../../examples/example-rs/src/models.rs)
 
 ## Inference endpoints
 
@@ -89,11 +89,11 @@ a JSON object with `model` and the endpoint's inputs. A JSON method rejects
 
 | Endpoint | Input | Single response | Streaming |
 | --- | --- | --- | --- |
-| [Chat Completions](../../examples/example-rs/src/gateway/chat_completions.rs) | `CreateChatCompletionParams` with `messages` | `create_chat_completion` → `Value` | `create_chat_completion_stream` → `ChatCompletionsStream` |
-| [Embeddings](../../examples/example-rs/src/gateway/embeddings.rs) | `CreateEmbeddingParams` with `input` | `create_embedding` → `Value` | — |
-| [Responses](../../examples/example-rs/src/gateway/responses.rs) | `CreateResponseParams` with `input` | `create_response` → `Value` | `create_response_stream` → `ResponsesStream` |
-| [Messages](../../examples/example-rs/src/gateway/messages.rs) | `CreateMessageParams` with `messages` and `max_tokens` | `create_message` → `Value` | `create_message_stream` → `MessagesStream` |
-| [System One](../../examples/example-rs/src/gateway/systemone.rs) | `&SystemOneParams` | `system_one` → `SystemOneDecision` | — |
+| [Chat Completions](../../examples/example-rs/src/chat_completions.rs) | `CreateChatCompletionParams` with `messages` | `create_chat_completion` → `Value` | `create_chat_completion_stream` → `ChatCompletionsStream` |
+| [Embeddings](../../examples/example-rs/src/embeddings.rs) | `CreateEmbeddingParams` with `input` | `create_embedding` → `Value` | — |
+| [Responses](../../examples/example-rs/src/responses.rs) | `CreateResponseParams` with `input` | `create_response` → `Value` | `create_response_stream` → `ResponsesStream` |
+| [Messages](../../examples/example-rs/src/messages.rs) | `CreateMessageParams` with `messages` and `max_tokens` | `create_message` → `Value` | `create_message_stream` → `MessagesStream` |
+| [System One](../../examples/example-rs/src/systemone.rs) | `&SystemOneParams` | `system_one` → `SystemOneDecision` | — |
 
 The three event streams implement
 `Stream<Item = Result<Value, InferenceError>> + Send + 'static`. Consume

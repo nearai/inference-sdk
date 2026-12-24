@@ -1,1 +1,1 @@
-include!("gateway/chat_completions_standalone.rs");
+include!("chat_completions_standalone.rs");

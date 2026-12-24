@@ -43,7 +43,7 @@ For [standalone inference](./api-reference.md#standalone-inference), call
 E2EE. Set `StandaloneInferenceOptions.Receipt` to a fresh receipt for each
 call. Pass the verified Gateway and model reports to
 `nearai.VerifyResponse(ctx, receipt, verifyOptions)` after reading the reply.
-The [standalone example](../../examples/example-go/gateway/chat-completions-standalone/main.go)
+The [standalone example](../../examples/example-go/src/chat-completions-standalone/main.go)
 uses the same verified deployment for JSON and streaming requests.
 
 ## Verify a deployment before Chat
@@ -98,7 +98,7 @@ refreshes the model's reports and the online catalog.
 
 For reports you already verified, use
 `nearai.VerifyGoldenMeasurements(ctx, gateway, models, verifier)`.
-[Golden example](../../examples/example-go/gateway/verify-golden-measurements/main.go)
+[Golden example](../../examples/example-go/src/verify-golden-measurements/main.go)
 
 ## Streaming
 
@@ -146,8 +146,8 @@ calling `client.VerifyResponse(ctx, id)`.
 
 | Endpoint | Event | ID | Official SDK example |
 | --- | --- | --- | --- |
-| [Responses](../../examples/example-go/gateway/responses/main.go) | `response.created` | `event.Response.ID` | [OpenAI](../../examples/example-go/gateway/responses-with-openai-sdk/main.go) |
-| [Messages](../../examples/example-go/gateway/messages/main.go) | `message_start` | `event.Message.ID` | [Anthropic](../../examples/example-go/gateway/messages-with-anthropic-sdk/main.go) |
+| [Responses](../../examples/example-go/src/responses/main.go) | `response.created` | `event.Response.ID` | [OpenAI](../../examples/example-go/src/responses-with-openai-sdk/main.go) |
+| [Messages](../../examples/example-go/src/messages/main.go) | `message_start` | `event.Message.ID` | [Anthropic](../../examples/example-go/src/messages-with-anthropic-sdk/main.go) |
 
 ## Verify embeddings
 
@@ -177,7 +177,7 @@ if field, ok := result.JSON.ExtraFields["id"]; ok {
 
 If the response has no ID, the SDK returns the vectors without a receipt.
 Applications that require a signed result should reject that case.
-[Client example](../../examples/example-go/gateway/embeddings/main.go) · [OpenAI example](../../examples/example-go/gateway/embeddings-with-openai-sdk/main.go)
+[Client example](../../examples/example-go/src/embeddings/main.go) · [OpenAI example](../../examples/example-go/src/embeddings-with-openai-sdk/main.go)
 
 ## Verify System One decisions
 
@@ -185,7 +185,7 @@ Leave E2EE and OHTTP off. Call `client.SystemOne(ctx, request)` and verify
 `result.DecisionID` before using `result.Answers`. The ID comes from
 `X-Generation-Id`. External clients using `client.HTTPClient()` must validate
 their own questions and answers.
-[Decision example](../../examples/example-go/gateway/systemone/main.go)
+[Decision example](../../examples/example-go/src/systemone/main.go)
 
 ## Use the official OpenAI Go client
 
@@ -206,7 +206,7 @@ Call `api.Chat.Completions.New`, `api.Embeddings.New` or `api.Responses.New`,
 then use `client.VerifyResponse` as above. The official Anthropic SDK appends
 `v1/messages`, so supply the API root without the trailing `v1/` and set its
 retry count to zero too.
-[OpenAI example](../../examples/example-go/gateway/chat-completions-with-openai-sdk/main.go) · [Anthropic example](../../examples/example-go/gateway/messages-with-anthropic-sdk/main.go)
+[OpenAI example](../../examples/example-go/src/chat-completions-with-openai-sdk/main.go) · [Anthropic example](../../examples/example-go/src/messages-with-anthropic-sdk/main.go)
 
 ## Configure verification and deployment policies
 
@@ -334,7 +334,7 @@ TLS fingerprint, reports and signed bytes together.
    for a model receipt. `FindModelAttestationsForSignature` lists all verified
    reports sharing the signer's algorithm and address.
 
-[Model evidence example](../../examples/example-go/gateway/verify-model-attestation/main.go)
+[Model evidence example](../../examples/example-go/src/verify-model-attestation/main.go)
 
 ### Verify evidence offline
 
@@ -352,7 +352,7 @@ the signed catalog and required Compose files. Rebuild the fixed catalog with
 `NewGoldenMeasurementsCatalogFromSigned` and call `VerifyGoldenMeasurements`
 on the same reports. For a custom certificate identity, use
 `NewGoldenMeasurementsCatalogFromSignedWithIdentity`.
-[Offline example](../../examples/example-go/gateway/verify-offline/main.go)
+[Offline example](../../examples/example-go/src/verify-offline/main.go)
 
 ## Retention and lifecycle
 
@@ -372,7 +372,7 @@ NVIDIA signing keys for up to 30 seconds. Share verifier instances across
 clients or standalone deployment checks to reuse these materials. Each client
 keeps its own deployment sessions and receipts.
 
-[Cache example](../../examples/example-go/gateway/cache-reuse/main.go)
+[Cache example](../../examples/example-go/src/cache-reuse/main.go)
 
 ## Signature lookup access and retries
 

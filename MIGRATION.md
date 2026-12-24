@@ -9,7 +9,7 @@
   `/ant` import with `/anthropic`.
 - In **Python**, update OpenAI 2.x to `>=3.74.1,<4` and Anthropic 0.x to
   `>=2.23.0,<3`. When supplying the SDK transport to either provider, use
-  `http_client=client.httpx2_client`. The [Anthropic example](examples/example-py/gateway/messages_with_anthropic_sdk.py)
+  `http_client=client.httpx2_client`. The [Anthropic example](examples/example-py/src/messages_with_anthropic_sdk.py)
   shows how to set the base URL and avoid a second layer of retries.
 - The **Go** module requires Go 1.27.3 or later.
 

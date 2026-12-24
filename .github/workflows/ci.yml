@@ -65,7 +65,7 @@ jobs:
           uv pip install --no-deps ../../py/dist/*.whl
           ../../py/.venv/bin/ruff format --check .
           ../../py/.venv/bin/ruff check .
-          npx --yes pyright@1.1.414 --pythonpath .venv/bin/python gateway utils
+          npx --yes pyright@1.1.414 --pythonpath .venv/bin/python src utils
           .venv/bin/python - <<'PY'
           from importlib import import_module
           from pathlib import Path
@@ -74,8 +74,8 @@ jobs:
           from nearai_inference_sdk import InferenceOptions
 
           get_type_hints(InferenceOptions)
-          for example in Path('gateway').glob('*.py'):
-              import_module(f'gateway.{example.stem}')
+          for example in Path('src').glob('*.py'):
+              import_module(f'src.{example.stem}')
           PY
 
   go:

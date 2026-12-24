@@ -10,11 +10,11 @@ These commands work without an API key.
 
 | Example | Command |
 | --- | --- |
-| [Model attestation](gateway/verify-model-attestation.ts) | `node gateway/verify-model-attestation.ts` |
-| [Golden Measurements](gateway/verify-golden-measurements.ts) | `node gateway/verify-golden-measurements.ts` |
-| [Offline verification](gateway/verify-offline.ts) | `node gateway/verify-offline.ts` |
-| [Cache reuse](gateway/cache-reuse.ts) | `node gateway/cache-reuse.ts` |
-| [Models](gateway/models.ts) | `node gateway/models.ts` |
+| [Model attestation](src/verify-model-attestation.ts) | `node src/verify-model-attestation.ts` |
+| [Golden Measurements](src/verify-golden-measurements.ts) | `node src/verify-golden-measurements.ts` |
+| [Offline verification](src/verify-offline.ts) | `node src/verify-offline.ts` |
+| [Cache reuse](src/cache-reuse.ts) | `node src/cache-reuse.ts` |
+| [Models](src/models.ts) | `node src/models.ts` |
 
 ## Send inference requests
 
@@ -24,17 +24,17 @@ for receipt and streaming behavior.
 
 | Example | Command |
 | --- | --- |
-| [Chat](gateway/chat-completions.ts) | `node gateway/chat-completions.ts` |
-| [Standalone Chat](gateway/chat-completions-standalone.ts) | `node gateway/chat-completions-standalone.ts` |
-| [Chat with OpenAI](gateway/chat-completions-with-openai-sdk.ts) | `node gateway/chat-completions-with-openai-sdk.ts` |
-| [Embeddings](gateway/embeddings.ts) | `node gateway/embeddings.ts` |
-| [Embeddings with OpenAI](gateway/embeddings-with-openai-sdk.ts) | `node gateway/embeddings-with-openai-sdk.ts` |
-| [Responses](gateway/responses.ts) | `node gateway/responses.ts` |
-| [Responses with OpenAI](gateway/responses-with-openai-sdk.ts) | `node gateway/responses-with-openai-sdk.ts` |
-| [Messages](gateway/messages.ts) | `node gateway/messages.ts` |
-| [Messages with Anthropic](gateway/messages-with-anthropic-sdk.ts) | `node gateway/messages-with-anthropic-sdk.ts` |
-| [System One](gateway/systemone.ts) | `node gateway/systemone.ts` |
-| [System One with TypeSafe](gateway/systemone-with-typesafe-sdk.ts) | `node gateway/systemone-with-typesafe-sdk.ts` |
+| [Chat](src/chat-completions.ts) | `node src/chat-completions.ts` |
+| [Standalone Chat](src/chat-completions-standalone.ts) | `node src/chat-completions-standalone.ts` |
+| [Chat with OpenAI](src/chat-completions-with-openai-sdk.ts) | `node src/chat-completions-with-openai-sdk.ts` |
+| [Embeddings](src/embeddings.ts) | `node src/embeddings.ts` |
+| [Embeddings with OpenAI](src/embeddings-with-openai-sdk.ts) | `node src/embeddings-with-openai-sdk.ts` |
+| [Responses](src/responses.ts) | `node src/responses.ts` |
+| [Responses with OpenAI](src/responses-with-openai-sdk.ts) | `node src/responses-with-openai-sdk.ts` |
+| [Messages](src/messages.ts) | `node src/messages.ts` |
+| [Messages with Anthropic](src/messages-with-anthropic-sdk.ts) | `node src/messages-with-anthropic-sdk.ts` |
+| [System One](src/systemone.ts) | `node src/systemone.ts` |
+| [System One with TypeSafe](src/systemone-with-typesafe-sdk.ts) | `node src/systemone-with-typesafe-sdk.ts` |
 
 `pnpm start:chat-completions` runs the native Chat example.
 

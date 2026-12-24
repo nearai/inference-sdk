@@ -13,49 +13,49 @@ tokio = { version = "1.48.0", features = ["macros", "rt-multi-thread"] }
 nearai-inference-sdk = { path = "../../rs" }
 
 [[bin]]
-name = "gateway-verify-model-attestation"
-path = "src/gateway/verify_model_attestation.rs"
+name = "verify-model-attestation"
+path = "src/verify_model_attestation.rs"
 
 [[bin]]
-name = "gateway-verify-golden-measurements"
-path = "src/gateway/verify_golden_measurements.rs"
+name = "verify-golden-measurements"
+path = "src/verify_golden_measurements.rs"
 
 [[bin]]
-name = "gateway-chat-completions-standalone"
-path = "src/gateway/chat_completions_standalone.rs"
+name = "chat-completions-standalone"
+path = "src/chat_completions_standalone.rs"
 
 [[bin]]
-name = "gateway-chat-completions"
-path = "src/gateway/chat_completions.rs"
+name = "chat-completions"
+path = "src/chat_completions.rs"
 
 [[bin]]
 name = "responses"
-path = "src/gateway/responses.rs"
+path = "src/responses.rs"
 
 [[bin]]
 name = "messages"
-path = "src/gateway/messages.rs"
+path = "src/messages.rs"
 
 [[bin]]
 name = "systemone"
-path = "src/gateway/systemone.rs"
+path = "src/systemone.rs"
 
 [[bin]]
-name = "gateway-chat-http"
-path = "src/gateway/chat_http.rs"
+name = "chat-http"
+path = "src/chat_http.rs"
 
 [[bin]]
-name = "gateway-cache-reuse"
-path = "src/gateway/cache_reuse.rs"
+name = "cache-reuse"
+path = "src/cache_reuse.rs"
 
 [[bin]]
-name = "gateway-models"
-path = "src/gateway/models.rs"
+name = "models"
+path = "src/models.rs"
 
 [[bin]]
-name = "gateway-verify-offline"
-path = "src/gateway/verify_offline.rs"
+name = "verify-offline"
+path = "src/verify_offline.rs"
 
 [[bin]]
 name = "embeddings"
-path = "src/gateway/embeddings.rs"
+path = "src/embeddings.rs"

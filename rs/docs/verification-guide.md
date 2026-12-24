@@ -69,7 +69,7 @@ To require a model signature, check for `ProviderTee` before using the
 answer. The SDK checks the key selected for that request and returns every
 verified report sharing its signing address and algorithm.
 
-For [standalone inference](../../examples/example-rs/src/gateway/chat_completions_standalone.rs),
+For [standalone inference](../../examples/example-rs/src/chat_completions_standalone.rs),
 verify the deployment separately and decide when to refresh it. Pass a
 fresh `ResponseReceipt` for each call. A model signature must match the
 supplied verified evidence and, if pinned, the model key, algorithm and
@@ -126,8 +126,8 @@ a body error fails the pending receipt locally.
 | Stream | What completes it |
 | --- | --- |
 | Chat | A valid ID and `[DONE]` or clean end of stream |
-| [Responses](../../examples/example-rs/src/gateway/responses.rs) | A valid `response.id` and a lifecycle end event, `[DONE]` or clean end of stream |
-| [Messages](../../examples/example-rs/src/gateway/messages.rs) | A single `message_start` carrying `message.id` followed by `message_stop` |
+| [Responses](../../examples/example-rs/src/responses.rs) | A valid `response.id` and a lifecycle end event, `[DONE]` or clean end of stream |
+| [Messages](../../examples/example-rs/src/messages.rs) | A single `message_start` carrying `message.id` followed by `message_stop` |
 | E2EE v4 Chat | An authenticated `encrypted_end` with the expected count, then `[DONE]`. Only whitespace may follow |
 | OHTTP | Successful validation of the final outer chunk as well as the inner stream |
 
@@ -136,7 +136,7 @@ A valid Responses receipt can authenticate `response.incomplete` or
 
 ### Embeddings and System One
 
-An [embedding](../../examples/example-rs/src/gateway/embeddings.rs) can
+An [embedding](../../examples/example-rs/src/embeddings.rs) can
 succeed without a receipt ID. If your application requires a signature,
 reject that result explicitly.
 
@@ -151,7 +151,7 @@ client.verify_response(id).await?;
 println!("{}", vectors["data"][0]["embedding"]);
 ```
 
-For [System One](../../examples/example-rs/src/gateway/systemone.rs), call
+For [System One](../../examples/example-rs/src/systemone.rs), call
 `client.system_one(&params).await?`. Use
 `client.verify_response(&decision.decision_id).await?` before acting on
 `decision.answers`. The ID comes from the `X-Generation-Id` header.
@@ -182,7 +182,7 @@ request before building the POST. Read `response.body` through the end,
 parse the SSE records and verify the ID. HTTP chunks can split or combine
 events. Let the SDK retain the original signed bytes, including ciphertext
 when using E2EE. Re-encoding decoded JSON can change those bytes.
-[HTTP and streaming example](../../examples/example-rs/src/gateway/chat_http.rs) · [Accepted requests](api-reference.md#native-http)
+[HTTP and streaming example](../../examples/example-rs/src/chat_http.rs) · [Accepted requests](api-reference.md#native-http)
 
 ## Encryption and TLS binding
 
@@ -267,7 +267,7 @@ production catalog.
 
 `client.clone()` and `client.with_max_retries(n)` share sessions and receipts.
 Separate clients and standalone deployment checks can share verifier caches
-by using the same `Arc`. [Cache example](../../examples/example-rs/src/gateway/cache_reuse.rs)
+by using the same `Arc`. [Cache example](../../examples/example-rs/src/cache_reuse.rs)
 
 | State | Owner and retention |
 | --- | --- |
@@ -358,7 +358,7 @@ missing material is downloaded during replay.
   its collateral, the offline check leaves `deployment.compose_manager`
   empty. Require a verified Manager explicitly if your policy depends on it.
 
-The [offline example](../../examples/example-rs/src/gateway/verify_offline.rs)
+The [offline example](../../examples/example-rs/src/verify_offline.rs)
 passes the verified reports to `fetch_golden_measurements_materials` to
 download the signed catalog and required Compose files. Rebuild the fixed
 catalog with `GoldenMeasurementsCatalog::from_signed` and call

@@ -114,7 +114,7 @@ fmt.Println(completion.ID, verified.SignatureKind)
 For streams, use `NewStreaming` on the client resource or call
 `NewChatCompletionStreaming`, `NewResponseStreaming` or `NewMessageStreaming`.
 Check `stream.Err()` after iteration, even for an empty stream, then close it.
-[Standalone JSON and streaming example](../../examples/example-go/gateway/chat-completions-standalone/main.go)
+[Standalone JSON and streaming example](../../examples/example-go/src/chat-completions-standalone/main.go)
 
 ## Models
 
@@ -147,7 +147,7 @@ result, err := client.Chat.Completions.New(ctx, params)
 ```
 
 Verify `result.ID` or the chunk ID from a `ChatCompletionsStream`. Chat supports
-E2EE and OHTTP. [Chat example](../../examples/example-go/gateway/chat-completions/main.go) · [OpenAI example](../../examples/example-go/gateway/chat-completions-with-openai-sdk/main.go)
+E2EE and OHTTP. [Chat example](../../examples/example-go/src/chat-completions/main.go) · [OpenAI example](../../examples/example-go/src/chat-completions-with-openai-sdk/main.go)
 
 ### Embeddings
 
@@ -163,7 +163,7 @@ result, err := client.Embeddings.New(ctx, nearai.EmbeddingsNewParams{
 Read vectors from `result.Data[i].Embedding` and the optional ID from
 `result.JSON.ExtraFields["id"]`. A response without an ID has no verifiable
 receipt. Embeddings support OHTTP and E2EE v4 with the default model key.
-[Embeddings example](../../examples/example-go/gateway/embeddings/main.go) · [OpenAI example](../../examples/example-go/gateway/embeddings-with-openai-sdk/main.go)
+[Embeddings example](../../examples/example-go/src/embeddings/main.go) · [OpenAI example](../../examples/example-go/src/embeddings-with-openai-sdk/main.go)
 
 ### Responses
 
@@ -178,7 +178,7 @@ result, err := client.Responses.New(ctx, nearai.ResponsesNewParams{
 Use `result.ID` or `event.Response.ID` from a lifecycle event in a
 `ResponsesStream`. Responses use Gateway receipts and support
 OHTTP. Leave E2EE off.
-[Responses example](../../examples/example-go/gateway/responses/main.go) · [OpenAI example](../../examples/example-go/gateway/responses-with-openai-sdk/main.go)
+[Responses example](../../examples/example-go/src/responses/main.go) · [OpenAI example](../../examples/example-go/src/responses-with-openai-sdk/main.go)
 
 ### Messages
 
@@ -194,7 +194,7 @@ result, err := client.Messages.New(ctx, nearai.MessagesNewParams{
 Use `result.ID` or `event.Message.ID` from `message_start` in a
 `MessagesStream`. Messages use Gateway receipts and support
 OHTTP. Leave E2EE off.
-[Messages example](../../examples/example-go/gateway/messages/main.go) · [Anthropic example](../../examples/example-go/gateway/messages-with-anthropic-sdk/main.go)
+[Messages example](../../examples/example-go/src/messages/main.go) · [Anthropic example](../../examples/example-go/src/messages-with-anthropic-sdk/main.go)
 
 ### System One
 
@@ -213,7 +213,7 @@ or JPEG images. Streaming, E2EE and OHTTP are unsupported.
 
 For per-call headers, use `client.SystemOneWithHeaders(ctx, request, headers)`
 or `nearai.SystemOneWithHeaders(ctx, request, opts, headers)`.
-[Request and answer types](../inference_systemone_types.go) · [Decision example](../../examples/example-go/gateway/systemone/main.go)
+[Request and answer types](../inference_systemone_types.go) · [Decision example](../../examples/example-go/src/systemone/main.go)
 
 ## Client options
 
@@ -319,7 +319,7 @@ if err != nil {
 fmt.Println(summary.Digest)
 ```
 
-[Catalog sources and signer identity](../../GOLDEN_MEASUREMENTS.md#choose-a-catalog-source) · [Offline example](../../examples/example-go/gateway/verify-offline/main.go)
+[Catalog sources and signer identity](../../GOLDEN_MEASUREMENTS.md#choose-a-catalog-source) · [Offline example](../../examples/example-go/src/verify-offline/main.go)
 
 ## Encryption and transport
 

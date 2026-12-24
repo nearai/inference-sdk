@@ -82,7 +82,7 @@ console.log(reply.choices[0]?.message.content);
 ```
 
 Pass `fetch` explicitly for TLS pinning or OHTTP. The [Standalone Chat
-example](../../examples/example-js/gateway/chat-completions-standalone.ts)
+example](../../examples/example-js/src/chat-completions-standalone.ts)
 uses the same verified key for JSON and streaming requests. Each request
 gets its own receipt. Read the full response before calling `verifyResponse`.
 Each call looks up the signature again using the supplied connection and
@@ -116,7 +116,7 @@ await client.verifyResponse(completion.id);
 
 With `stream: true`, take the ID from a completion chunk. Chat supports OHTTP
 and E2EE with a verified model key.
-[Chat example](../../examples/example-js/gateway/chat-completions.ts)
+[Chat example](../../examples/example-js/src/chat-completions.ts)
 
 ## Embeddings
 
@@ -131,8 +131,8 @@ const vector = result.data[0].embedding;
 Each `embedding` is a numeric vector by default. Set `encoding_format: 'base64'`
 for strings. A response without an `id` has no verifiable receipt.
 Embeddings support OHTTP and E2EE v4 with the default model key.
-[Embeddings example](../../examples/example-js/gateway/embeddings.ts) ·
-[OpenAI SDK example](../../examples/example-js/gateway/embeddings-with-openai-sdk.ts)
+[Embeddings example](../../examples/example-js/src/embeddings.ts) ·
+[OpenAI SDK example](../../examples/example-js/src/embeddings-with-openai-sdk.ts)
 
 ## Responses
 
@@ -145,7 +145,7 @@ await client.verifyResponse(response.id);
 
 The result is a stateless OpenAI Response with a Gateway receipt. For streaming,
 use `event.response.id` from a lifecycle event. Leave `e2ee` off.
-OHTTP is available. [Responses example](../../examples/example-js/gateway/responses.ts)
+OHTTP is available. [Responses example](../../examples/example-js/src/responses.ts)
 
 ## Messages
 
@@ -158,7 +158,7 @@ await client.verifyResponse(message.id);
 
 Creates an Anthropic Message with a Gateway receipt. For streaming, use
 `message_start.message.id`. Keep `e2ee` off. OHTTP is available.
-[Messages example](../../examples/example-js/gateway/messages.ts)
+[Messages example](../../examples/example-js/src/messages.ts)
 
 ## System One
 
@@ -179,7 +179,7 @@ Use `assets` for PNG or JPEG images.
 
 Use `headers`, `timeout` and `signal` for per-call settings. The transport
 reads only `maxRetries` from the TypeSafe retry policy.
-[Request and answer types](../src/types/systemone.ts) · [System One example](../../examples/example-js/gateway/systemone.ts) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
+[Request and answer types](../src/types/systemone.ts) · [System One example](../../examples/example-js/src/systemone.ts) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
 
 ## Client options
 
@@ -317,7 +317,7 @@ These helpers parse unverified evidence locally.
 | NVIDIA | `gpu` with the exact NRAS request, signed verdict and independently trusted public keys. |
 | Compose Manager | `composeManager` with the manager's own CPU collateral. Omitting it skips this check. Inspect `deployment.composeManager` if required. |
 
-[Model attestation example](../../examples/example-js/gateway/verify-model-attestation.ts) · [Offline example](../../examples/example-js/gateway/verify-offline.ts)
+[Model attestation example](../../examples/example-js/src/verify-model-attestation.ts) · [Offline example](../../examples/example-js/src/verify-offline.ts)
 
 ## Encryption and transport
 

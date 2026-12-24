@@ -10,11 +10,11 @@ These commands work without an API key.
 
 | Example | Command |
 | --- | --- |
-| [Model attestation](gateway/verify_model_attestation.py) | `uv run python -m gateway.verify_model_attestation` |
-| [Golden Measurements](gateway/verify_golden_measurements.py) | `uv run python -m gateway.verify_golden_measurements` |
-| [Offline verification](gateway/verify_offline.py) | `uv run python -m gateway.verify_offline` |
-| [Cache reuse](gateway/cache_reuse.py) | `uv run python -m gateway.cache_reuse` |
-| [Models](gateway/models.py) | `uv run python -m gateway.models` |
+| [Model attestation](src/verify_model_attestation.py) | `uv run python -m src.verify_model_attestation` |
+| [Golden Measurements](src/verify_golden_measurements.py) | `uv run python -m src.verify_golden_measurements` |
+| [Offline verification](src/verify_offline.py) | `uv run python -m src.verify_offline` |
+| [Cache reuse](src/cache_reuse.py) | `uv run python -m src.cache_reuse` |
+| [Models](src/models.py) | `uv run python -m src.models` |
 
 ## Send inference requests
 
@@ -24,20 +24,20 @@ for receipt and streaming behavior.
 
 | Example | Command |
 | --- | --- |
-| [Chat](gateway/chat_completions.py) | `uv run python -m gateway.chat_completions` |
-| [Standalone Chat](gateway/chat_completions_standalone.py) | `uv run python -m gateway.chat_completions_standalone` |
-| [Chat with OpenAI](gateway/chat_completions_with_openai_sdk.py) | `uv run python -m gateway.chat_completions_with_openai_sdk` |
-| [Embeddings](gateway/embeddings.py) | `uv run python -m gateway.embeddings` |
-| [Embeddings with OpenAI](gateway/embeddings_with_openai_sdk.py) | `uv run python -m gateway.embeddings_with_openai_sdk` |
-| [Responses](gateway/responses.py) | `uv run python -m gateway.responses` |
-| [Responses with OpenAI](gateway/responses_with_openai_sdk.py) | `uv run python -m gateway.responses_with_openai_sdk` |
-| [Messages](gateway/messages.py) | `uv run python -m gateway.messages` |
-| [Messages with Anthropic](gateway/messages_with_anthropic_sdk.py) | `uv run python -m gateway.messages_with_anthropic_sdk` |
-| [System One](gateway/systemone.py) | `uv run python -m gateway.systemone` |
-| [System One with TypeSafe](gateway/systemone_with_typesafe_sdk.py) | `uv run python -m gateway.systemone_with_typesafe_sdk` |
+| [Chat](src/chat_completions.py) | `uv run python -m src.chat_completions` |
+| [Standalone Chat](src/chat_completions_standalone.py) | `uv run python -m src.chat_completions_standalone` |
+| [Chat with OpenAI](src/chat_completions_with_openai_sdk.py) | `uv run python -m src.chat_completions_with_openai_sdk` |
+| [Embeddings](src/embeddings.py) | `uv run python -m src.embeddings` |
+| [Embeddings with OpenAI](src/embeddings_with_openai_sdk.py) | `uv run python -m src.embeddings_with_openai_sdk` |
+| [Responses](src/responses.py) | `uv run python -m src.responses` |
+| [Responses with OpenAI](src/responses_with_openai_sdk.py) | `uv run python -m src.responses_with_openai_sdk` |
+| [Messages](src/messages.py) | `uv run python -m src.messages` |
+| [Messages with Anthropic](src/messages_with_anthropic_sdk.py) | `uv run python -m src.messages_with_anthropic_sdk` |
+| [System One](src/systemone.py) | `uv run python -m src.systemone` |
+| [System One with TypeSafe](src/systemone_with_typesafe_sdk.py) | `uv run python -m src.systemone_with_typesafe_sdk` |
 
 ## Local checks
 
 ```sh
-uv run python -m compileall -q gateway utils
+uv run python -m compileall -q src utils
 ```

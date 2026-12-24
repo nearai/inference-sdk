@@ -59,7 +59,7 @@ choose when to call `verifyDeployment` and which key to use.
 `client.verifyDeployment(model, { forceRefresh: true })` refreshes this
 model's reports and the online Golden catalog if enabled. Other requests can
 reuse the current session until it expires or the refresh succeeds.
-[Cache example](../../examples/example-js/gateway/cache-reuse.ts)
+[Cache example](../../examples/example-js/src/cache-reuse.ts)
 
 ### Check Golden Measurements
 
@@ -77,7 +77,7 @@ To share the online catalog and its Compose files across calls, pass the
 same verifier from `createDefaultGoldenMeasurementsVerifier()`. If CORS
 blocks the download, [use a mirror or local catalog](./api-reference.md#golden-measurements).
 
-[Golden example](../../examples/example-js/gateway/verify-golden-measurements.ts)
+[Golden example](../../examples/example-js/src/verify-golden-measurements.ts)
 
 ### Set deployment policy
 
@@ -139,7 +139,7 @@ console.log(result.data.map(({ embedding }) => embedding.length));
 
 Without an ID the vectors remain available. Reject the batch if you require
 a signed result. For repeated calls, use [`client.embeddings.create`](./api-reference.md#embeddings).
-[Client example](../../examples/example-js/gateway/embeddings.ts) · [OpenAI example](../../examples/example-js/gateway/embeddings-with-openai-sdk.ts)
+[Client example](../../examples/example-js/src/embeddings.ts) · [OpenAI example](../../examples/example-js/src/embeddings-with-openai-sdk.ts)
 
 ## Responses and Messages
 
@@ -162,13 +162,13 @@ console.log(message.content);
 ```
 
 For `stream: true`, save `event.response.id` at `response.created` for
-[Responses](../../examples/example-js/gateway/responses.ts) or `event.message.id` at
-`message_start` for [Messages](../../examples/example-js/gateway/messages.ts).
+[Responses](../../examples/example-js/src/responses.ts) or `event.message.id` at
+`message_start` for [Messages](../../examples/example-js/src/messages.ts).
 Finish reading the stream before verifying that ID.
 
 Both official SDKs accept `fetch: client.fetch` and `maxRetries: 0`. Use
-`client.getBaseUrl()` with [OpenAI](../../examples/example-js/gateway/responses-with-openai-sdk.ts).
-For [Anthropic](../../examples/example-js/gateway/messages-with-anthropic-sdk.ts),
+`client.getBaseUrl()` with [OpenAI](../../examples/example-js/src/responses-with-openai-sdk.ts).
+For [Anthropic](../../examples/example-js/src/messages-with-anthropic-sdk.ts),
 omit the trailing `/v1/` because the SDK appends `/v1/messages`.
 
 ## System One decisions
@@ -190,7 +190,7 @@ const verified = await client.verifyResponse(result.decisionId);
 console.log(verified.signatureKind, result.answers);
 ```
 
-The [decision example](../../examples/example-js/gateway/systemone.ts)
+The [decision example](../../examples/example-js/src/systemone.ts)
 also shows how to submit an image and verify the result.
 
 ### Use the official TypeSafe SDK
@@ -200,7 +200,7 @@ Gateway URL without its trailing `/v1/` and set `compression: false`. Set
 `retry: { maxRetries: 0 }` on `TypeSafeClient` so `InferenceClient` handles retries.
 
 Read `X-Generation-Id` from the response returned by `.withResponse()` and pass
-it to `client.verifyResponse()`. [Runnable example](../../examples/example-js/gateway/systemone-with-typesafe-sdk.ts)
+it to `client.verifyResponse()`. [Runnable example](../../examples/example-js/src/systemone-with-typesafe-sdk.ts)
 
 ## Connect through an application proxy
 
@@ -279,7 +279,7 @@ Choose a trusted source for those keys.
 Each verifier caches verified Intel or AMD collateral or NVIDIA signing
 keys for up to 30 seconds. Reuse the same instance to share its cache.
 Each GPU challenge still requires a fresh verdict.
-[Model verification example](../../examples/example-js/gateway/verify-model-attestation.ts)
+[Model verification example](../../examples/example-js/src/verify-model-attestation.ts)
 
 ## E2EE scope and response handling
 
@@ -431,7 +431,7 @@ and pinned connection. Verify the original encrypted bytes according to
 
 ### Verify evidence offline
 
-The [offline example](../../examples/example-js/gateway/verify-offline.ts)
+The [offline example](../../examples/example-js/src/verify-offline.ts)
 verifies the Gateway and model reports with downloaded hardware collateral.
 It then uses the verified reports to fetch the Golden catalog and required
 Compose files for a separate offline check. If you store the materials,
