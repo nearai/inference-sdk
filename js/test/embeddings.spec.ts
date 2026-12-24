@@ -170,8 +170,7 @@ test('standalone float embeddings verify the Gateway receipt from the successful
     maxRetries: 1,
     receipt,
   }).withResponse();
-  const vector: number[] = result.data[0].embedding;
-  expect(vector).toEqual([1, -2]);
+  expect(result.data[0].embedding).toEqual([1, -2]);
   expect(result.id).toBe(id);
   expect(attempts).toBe(2);
   await expect(verifyResponse(receipt)).resolves.toMatchObject({
@@ -246,8 +245,7 @@ test('explicit base64 stays encoded and a list without an ID has no receipt', as
     e2ee: false,
     receipt,
   });
-  const encoded: string = result.data[0].embedding;
-  expect(encoded).toBe(list.data[0].embedding);
+  expect(result.data[0].embedding).toBe(list.data[0].embedding);
   expect(result.id).toBeUndefined();
   await expect(verifyResponse(receipt)).rejects.toMatchObject({
     failure: { code: 'api.completion_not_found' },
@@ -281,6 +279,8 @@ test.each([
   ],
   ['an empty list', false, jsonResponse({ ...list, data: [] })],
   ['an empty ID', false, jsonResponse({ ...list, id: '' })],
+  ['a null ID', false, jsonResponse({ ...list, id: null })],
+  ['a numeric ID', false, jsonResponse({ ...list, id: 1 })],
   ['a non-JSON content type', false, new Response(JSON.stringify(list))],
   [
     'a stream in response to an encrypted request',

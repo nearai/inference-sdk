@@ -19,11 +19,8 @@ async def main() -> None:
             input=['hello', 'world'],
             encoding_format='float',
         )
-        # Some providers return an embedding list without a receipt ID.
         receipt_id = getattr(result, 'id', None)
         if receipt_id is not None:
-            if not isinstance(receipt_id, str) or not receipt_id:
-                raise RuntimeError('Invalid embedding receipt ID')
             await client.verify_response(receipt_id)
         for item in result.data:
             print(f'Embedding {item.index} has {len(item.embedding)} dimensions.')

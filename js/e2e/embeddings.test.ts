@@ -19,6 +19,5 @@ for (const { id: model } of selectedModels('embeddings')) {
     );
     assert.equal(result.data.length, 1);
     assert.ok(result.data[0].embedding.length > 0);
-    if ('id' in result) assert.ok(typeof result.id === 'string' && result.id);
   });
 }

@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -38,14 +37,6 @@ func TestEmbeddings(t *testing.T) {
 			}
 			if len(result.Data) != 1 || len(result.Data[0].Embedding) == 0 {
 				t.Fatal("expected one nonempty embedding vector")
-			}
-			field, ok := result.JSON.ExtraFields["id"]
-			if !ok {
-				return
-			}
-			var id string
-			if err := json.Unmarshal([]byte(field.Raw()), &id); err != nil || id == "" {
-				t.Fatal("invalid embedding receipt ID")
 			}
 		})
 	}

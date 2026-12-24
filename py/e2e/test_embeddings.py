@@ -1,4 +1,4 @@
-"""Opt-in live Embeddings request and optional receipt ID."""
+"""Opt-in live Embeddings request."""
 
 import asyncio
 
@@ -27,6 +27,3 @@ async def test_embeddings(model: str) -> None:
         )
         assert len(result.data) == 1
         assert result.data[0].embedding
-        response_id = getattr(result, 'id', None)
-        if response_id is not None:
-            assert isinstance(response_id, str) and response_id

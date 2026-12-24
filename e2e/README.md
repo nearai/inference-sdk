@@ -53,8 +53,7 @@ cargo test --manifest-path rs/Cargo.toml --locked --test e2e -- --ignored --test
 
 [Live cases](live-cases.json) define the signing and encryption modes.
 Chat verifies the deployment explicitly or on the first request. The Embeddings
-test checks for one nonempty vector and a nonempty ID when present. An ID
-alone does not guarantee a signature is available.
+test checks that one input returns one nonempty vector.
 
 The tests allow two inference retries and up to five lookups for a pending signature.
 

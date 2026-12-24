@@ -19,14 +19,8 @@ async fn main() -> Result<()> {
             "model":model, "input":["hello","world"], "encoding_format":"float"
         }))
         .await?;
-    if let Some(id) = reply.get("id") {
-        let id = id
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .ok_or("Invalid embedding receipt ID")?;
+    if let Some(id) = reply["id"].as_str() {
         client.verify_response(id).await?;
-    } else {
-        println!("The provider returned no receipt ID.");
     }
     for item in reply["data"].as_array().ok_or("Missing embeddings")? {
         let dimensions = item["embedding"]

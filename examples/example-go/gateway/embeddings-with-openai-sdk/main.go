@@ -57,9 +57,6 @@ func run() error {
 		if err := json.Unmarshal([]byte(field.Raw()), &id); err != nil {
 			return err
 		}
-		if id == "" {
-			return fmt.Errorf("invalid embedding receipt ID")
-		}
 		if _, err := client.VerifyResponse(ctx, id); err != nil {
 			return err
 		}

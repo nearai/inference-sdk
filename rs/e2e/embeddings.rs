@@ -19,9 +19,5 @@ pub(super) async fn verify_embeddings(model: &str) -> Result<(), Box<dyn Error>>
     assert_eq!(data.len(), 1);
     let vector = data[0]["embedding"].as_array().ok_or("missing vector")?;
     assert!(!vector.is_empty() && vector.iter().all(|value| value.is_number()));
-
-    if let Some(id) = reply.get("id") {
-        assert!(!id.as_str().ok_or("invalid embedding ID")?.is_empty());
-    }
     Ok(())
 }

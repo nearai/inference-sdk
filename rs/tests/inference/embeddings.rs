@@ -18,6 +18,10 @@ async fn embeddings_reject_invalid_responses() {
         ),
         (
             false,
+            ResponseTemplate::new(200).set_body_json(json!({"id":1,"data":[{}]})),
+        ),
+        (
+            false,
             ResponseTemplate::new(200).set_body_json(json!({"data":[]})),
         ),
         (
