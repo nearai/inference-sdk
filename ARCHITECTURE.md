@@ -1,26 +1,39 @@
 # SDK architecture
 
-`InferenceClient` checks the deployment before sending a request and keeps
-the evidence you need to verify the response. Standalone functions let you
-run the same steps independently.
+`InferenceClient` checks the deployment before inference and keeps the
+evidence you need to verify the response. The branches show how you can
+combine standalone functions to do the same work, down to fetching
+verification materials and checking them locally.
+
+```mermaid
+flowchart LR
+    Client["InferenceClient"]
+    Client --> Deployment["verifyDeployment"]
+    Client --> Inference["Standalone inference"]
+    Client --> Response["verifyResponse"]
+
+    Deployment --> Gateway["verifyGatewayAttestation"]
+    Deployment --> Model["verifyModelAttestation"]
+    Deployment -. optional .-> Golden["verifyGoldenMeasurements"]
+
+    Gateway --> GFetch["fetchGatewayAttestation<br/>fetchGatewayCollateral"]
+    Gateway --> GVerify["Local verification"]
+
+    Model --> MFetch["fetchModelAttestations<br/>fetchModelCollateral"]
+    Model --> MVerify["Local verification"]
+
+    Golden --> GoldenFetch["fetchGoldenMeasurementsMaterials"]
+    Golden --> GoldenVerify["Local verification"]
+
+    Response --> Signature["fetchCompletionSignature"]
+    Response --> RVerify["verifyGatewayResponse<br/>verifyModelResponse"]
+```
 
 ## One Chat request
 
 `verifyDeployment` checks the Gateway and, where supported, the model.
 The model key pins routing for the request. The verified reports identify
 the signers you can trust for the response.
-
-```mermaid
-flowchart LR
-    subgraph send["client.chat.completions.create(body)"]
-        preflight["verifyDeployment"] -->|Model key| chat["createChatCompletion"]
-    end
-    subgraph check["client.verifyResponse(id)"]
-        verify["verifyResponse(receipt, options)"]
-    end
-    chat -->|Receipt| verify
-    preflight -->|Verified reports| verify
-```
 
 With a client, verify the response by ID. For a stream, read it to the end
 first, even if the ID appears in the first chunk.
