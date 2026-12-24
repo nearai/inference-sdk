@@ -55,8 +55,6 @@ cargo build --locked --bins
 | `NEARAI_API_KEY` | Required for inference, including the optional `--chat` step. |
 | `NEARAI_MODEL` | Required for System One. Overrides the example's default model otherwise. |
 | `NEARAI_BASE_URL` | Override the Gateway API root, `https://cloud-api.near.ai/v1/`. |
-| `NEARAI_SIGNING_ALGO` | Set to `ecdsa` to switch from Ed25519 for inference. |
-| `NEARAI_OHTTP` | Set to `true` with Ed25519 for Chat, Embeddings, Responses or Messages. |
 
 ### System One images
 
@@ -71,7 +69,7 @@ System One example. Unset it for text questions.
   It checks two models by default, or one if you set `NEARAI_MODEL`.
 - **[Golden Measurements](../GOLDEN_MEASUREMENTS.md)** checks the Gateway
   and model reports against a signed catalog. Append `--chat` (`-- --chat`
-  with Cargo) to send one JSON request with Ed25519, E2EE off and OHTTP off.
+  with Cargo) to send one JSON request without E2EE.
 - **Cache reuse** shares verifier instances across two clients and two standalone
   calls so they can reuse hardware collateral and the signed Golden catalog.
 - **Chat, Responses and Messages** each send a JSON request and a streaming
@@ -80,13 +78,12 @@ System One example. Unset it for text questions.
 - **Chat** and **Standalone Chat** use E2EE v4. **Standalone Chat** verifies
   the Gateway and model reports against Golden Measurements once. It reuses
   the pinned Gateway connection and selected model key for JSON and streaming,
-  then checks each receipt against the same evidence. When enabled, OHTTP
-  wraps only the inference requests.
+  then checks each receipt against the same evidence.
 - The **Embeddings** example encrypts two inputs with E2EE v4 and prints
   the vector dimensions. It verifies the receipt only if the response
   includes an ID.
 - **System One** uses the decision ID from `X-Generation-Id` to verify
-  the receipt before printing the result. It supports neither E2EE nor OHTTP.
+  the receipt before printing the result.
 
 ## Offline verification
 

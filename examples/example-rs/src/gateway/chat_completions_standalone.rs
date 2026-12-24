@@ -15,9 +15,7 @@ async fn main() -> Result<()> {
         config: InferenceConfig {
             base_url: connection.base_url.clone(),
             api_key: connection.api_key.clone(),
-            signing_algo: algo()?,
             e2ee: true,
-            ohttp: ohttp(),
             golden_measurements: Some(Arc::new(DefaultGoldenMeasurementsVerifier::default())),
             ..Default::default()
         },
@@ -37,17 +35,11 @@ async fn main() -> Result<()> {
     else {
         return Err("Missing Gateway TLS binding".into());
     };
-    let http = create_pinned_tls_client(&[spki_fingerprint])?;
-    connection.http_client = Some(http.clone());
-    let ohttp_client = deployment
-        .ohttp_key_config
-        .map(|config| create_ohttp_client(&config, &connection.base_url, http, vec![]))
-        .transpose()?;
+    connection.http_client = Some(create_pinned_tls_client(&[spki_fingerprint])?);
     let options = InferenceOptions {
         connection: connection.clone(),
         e2ee: true,
         model_key: deployment.model_key,
-        ohttp_client,
         ..Default::default()
     };
     let verify = VerifyResponseOptions {

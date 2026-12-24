@@ -2,7 +2,7 @@
 
 Follow the [setup instructions](../README.md#rust-setup), then run these
 commands from `examples/example-rs`. See [configuration](../README.md#configuration)
-for model and transport options.
+for the API key, model and Gateway URL.
 
 ## Inspect a deployment
 

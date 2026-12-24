@@ -4,11 +4,10 @@ import os
 from anthropic import AsyncAnthropic
 from nearai_inference_sdk import InferenceClient
 
-from utils.config import required, signing_algorithm
+from utils.config import required
 
 BASE_URL = os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/')
 MODEL = os.environ.get('NEARAI_MODEL', 'anthropic/claude-haiku-4-5')
-OHTTP = os.environ.get('NEARAI_OHTTP') == 'true'
 
 
 async def run_non_streaming_example(
@@ -52,12 +51,7 @@ async def main() -> None:
     api_key = required('NEARAI_API_KEY')
     async with (
         asyncio.timeout(120),
-        InferenceClient(
-            api_key,
-            base_url=BASE_URL,
-            signing_algo=signing_algorithm(),
-            ohttp=OHTTP,
-        ) as inference_client,
+        InferenceClient(api_key, base_url=BASE_URL) as inference_client,
         AsyncAnthropic(
             api_key=api_key,
             # Anthropic appends /v1/messages to the supplied base URL.

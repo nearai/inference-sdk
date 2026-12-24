@@ -3,11 +3,10 @@ import os
 
 from nearai_inference_sdk import InferenceClient
 
-from utils.config import required, signing_algorithm
+from utils.config import required
 
 BASE_URL = os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/')
 MODEL = os.environ.get('NEARAI_MODEL', 'z-ai/glm-5.3-flash')
-OHTTP = os.environ.get('NEARAI_OHTTP') == 'true'
 
 
 async def run_non_streaming_example(client: InferenceClient) -> None:
@@ -48,14 +47,8 @@ async def main() -> None:
     api_key = required('NEARAI_API_KEY')
     # E2EE and Gateway TLS pinning are enabled. Attestations and response records
     # each have a 60-minute TTL; the response TTL starts when its body finishes.
-    # Add ohttp=True to encapsulate Chat HTTP traffic; keep Ed25519 selected.
     async with InferenceClient(
-        api_key,
-        base_url=BASE_URL,
-        # One algorithm selects attestation, E2EE, model routing, and response signatures.
-        signing_algo=signing_algorithm(),
-        e2ee=True,
-        ohttp=OHTTP,
+        api_key, base_url=BASE_URL, e2ee=True
     ) as inference_client:
         # Optional: verify before Chat. Both calls reuse the successful preflight.
         await inference_client.verify_deployment(MODEL)

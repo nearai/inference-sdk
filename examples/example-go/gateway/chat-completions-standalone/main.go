@@ -33,8 +33,6 @@ func run(ctx context.Context, c demo.Config) error {
 	deployment, err := nearai.VerifyDeployment(ctx, c.Model, nearai.PreflightOptions{
 		ClientOptions:      connection,
 		E2EE:               true,
-		OHTTP:              c.OHTTP,
-		SigningAlgo:        c.Algo,
 		GoldenMeasurements: verifier,
 	})
 	if err != nil {
@@ -62,14 +60,6 @@ func run(ctx context.Context, c demo.Config) error {
 		ClientOptions: connection,
 		E2EE:          true,
 		ModelKey:      deployment.ModelKey,
-	}
-	if c.OHTTP {
-		transport, err := nearai.NewOHTTPTransport(deployment.OHTTPKeyConfig, c.BaseURL, pinned, nil)
-		if err != nil {
-			return err
-		}
-		// Only the inference requests use the relay.
-		opts.HTTPClient = &http.Client{Transport: transport}
 	}
 
 	params := nearai.ChatCompletionsNewParams{

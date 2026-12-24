@@ -30,8 +30,6 @@ async fn run() -> Result<()> {
     let client = InferenceClient::with_options(InferenceClientOptions {
         api_key: Some(api_key()?),
         base_url: gateway(),
-        signing_algo: algo()?,
-        ohttp: ohttp(),
         ..Default::default()
     })?;
     let request = json!({

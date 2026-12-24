@@ -4,7 +4,7 @@ import os
 from nearai_inference_sdk import InferenceClient
 from openai import AsyncOpenAI
 
-from utils.config import required, signing_algorithm
+from utils.config import required
 
 
 async def main() -> None:
@@ -13,9 +13,7 @@ async def main() -> None:
         InferenceClient(
             api_key,
             base_url=os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/'),
-            signing_algo=signing_algorithm(),
             e2ee=True,
-            ohttp=os.environ.get('NEARAI_OHTTP') == 'true',
         ) as client,
         AsyncOpenAI(
             api_key=api_key,

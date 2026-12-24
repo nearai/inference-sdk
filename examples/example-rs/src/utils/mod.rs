@@ -30,19 +30,6 @@ pub fn gateway() -> String {
             .trim_end_matches('/')
     )
 }
-pub fn algo() -> Result<SigningAlgo> {
-    match nonempty_env("NEARAI_SIGNING_ALGO")
-        .as_deref()
-        .unwrap_or("ed25519")
-    {
-        "ed25519" => Ok(SigningAlgo::Ed25519),
-        "ecdsa" => Ok(SigningAlgo::Ecdsa),
-        _ => Err("NEARAI_SIGNING_ALGO must be ed25519 or ecdsa".into()),
-    }
-}
-pub fn ohttp() -> bool {
-    std::env::var("NEARAI_OHTTP").is_ok_and(|v| v == "true")
-}
 
 pub fn chat_params() -> Value {
     chat_params_for(&model())

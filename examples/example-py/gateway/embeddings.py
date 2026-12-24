@@ -3,16 +3,14 @@ import os
 
 from nearai_inference_sdk import InferenceClient
 
-from utils.config import required, signing_algorithm
+from utils.config import required
 
 
 async def main() -> None:
     async with InferenceClient(
         required('NEARAI_API_KEY'),
         base_url=os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/'),
-        signing_algo=signing_algorithm(),
         e2ee=True,
-        ohttp=os.environ.get('NEARAI_OHTTP') == 'true',
     ) as client:
         result = await client.embeddings.create(
             model=os.environ.get('NEARAI_MODEL', 'Qwen/Qwen3-Embedding-0.6B'),

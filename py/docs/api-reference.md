@@ -113,7 +113,7 @@ verified `gateway` and any verified `models`. The receipt keeps the signed
 bytes, ID and routing information. It holds no credentials or deployment
 reports. Release it when finished.
 
-[Standalone Chat example with JSON, streaming and optional OHTTP](../../examples/example-py/gateway/chat_completions_standalone.py)
+[Standalone JSON and streaming example](../../examples/example-py/gateway/chat_completions_standalone.py)
 
 ## Models
 

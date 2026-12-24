@@ -6,14 +6,13 @@ from pathlib import Path
 
 from nearai_inference_sdk import InferenceClient, SystemOneParams, typesafe
 
-from utils.config import required, signing_algorithm
+from utils.config import required
 
 
 async def main() -> None:
     api_key = required('NEARAI_API_KEY')
     base_url = os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/')
     model = required('NEARAI_MODEL')
-    signing_algo = signing_algorithm()
     image_path = os.environ.get('NEARAI_IMAGE_PATH')
 
     request: SystemOneParams = {
@@ -45,14 +44,9 @@ async def main() -> None:
                 'region': {'type': 'box', 'instructions': 'the main object in `photo`'},
             },
         }
-    # System One supports neither field E2EE nor OHTTP. Both default to False.
     async with (
         asyncio.timeout(120),
-        InferenceClient(
-            api_key,
-            base_url=base_url,
-            signing_algo=signing_algo,
-        ) as client,
+        InferenceClient(api_key, base_url=base_url) as client,
     ):
         result = await client.system_one(**request)
         verified = await client.verify_response(result.decision_id)

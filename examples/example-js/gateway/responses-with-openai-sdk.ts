@@ -1,6 +1,5 @@
 import { InferenceClient } from '@nearai/inference-sdk';
 import OpenAI from 'openai';
-import { transportOptions } from '../utils/transport-options.ts';
 
 const API_KEY = process.env.NEARAI_API_KEY;
 const BASE_URL = process.env.NEARAI_BASE_URL ?? 'https://cloud-api.near.ai/v1/';
@@ -12,7 +11,6 @@ async function main(): Promise<void> {
   const inferenceClient = new InferenceClient({
     apiKey: API_KEY,
     baseUrl: BASE_URL,
-    ...transportOptions(),
   });
   const api = new OpenAI({
     apiKey: API_KEY,

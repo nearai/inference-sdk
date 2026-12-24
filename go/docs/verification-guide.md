@@ -44,7 +44,7 @@ E2EE. Set `StandaloneInferenceOptions.Receipt` to a fresh receipt for each
 call. Pass the verified Gateway and model reports to
 `nearai.VerifyResponse(ctx, receipt, verifyOptions)` after reading the reply.
 The [standalone example](../../examples/example-go/gateway/chat-completions-standalone/main.go)
-also shows how to compose the OHTTP transport.
+uses the same verified deployment for JSON and streaming requests.
 
 ## Verify a deployment before Chat
 

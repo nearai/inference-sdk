@@ -4,14 +4,12 @@ import {
   type SystemOneParams,
   typesafe,
 } from '@nearai/inference-sdk';
-import { signingAlgorithm } from '../utils/transport-options.ts';
 
 async function main(): Promise<void> {
   const apiKey = process.env.NEARAI_API_KEY;
   const baseUrl =
     process.env.NEARAI_BASE_URL ?? 'https://cloud-api.near.ai/v1/';
   const model = process.env.NEARAI_MODEL;
-  const signingAlgo = signingAlgorithm();
   const imagePath = process.env.NEARAI_IMAGE_PATH;
 
   if (!apiKey || !model) {
@@ -20,15 +18,7 @@ async function main(): Promise<void> {
     );
   }
 
-  // The Node client verifies Gateway attestation and pins subsequent HTTPS
-  // requests to its attested TLS key. System One does not support E2EE or OHTTP.
-  const client = new InferenceClient({
-    apiKey,
-    baseUrl,
-    signingAlgo,
-    e2ee: false,
-    ohttp: false,
-  });
+  const client = new InferenceClient({ apiKey, baseUrl });
   let request: SystemOneParams = {
     model,
     state: {

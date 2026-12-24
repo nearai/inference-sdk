@@ -22,8 +22,6 @@ func run() error {
 
 	inference, err := nearai.NewInferenceClient(nearai.InferenceOptions{
 		ClientOptions: nearai.ClientOptions{APIKey: c.Key, BaseURL: c.BaseURL},
-		OHTTP:         c.OHTTP,
-		SigningAlgo:   c.Algo,
 	})
 	if err != nil {
 		return err

@@ -1,16 +1,11 @@
-import { choice, noul, score } from '@typesafe-ai/sdk';
-import {
-  createVerifiedSystemOneClients,
-  receiptId,
-} from '../utils/systemone.ts';
-import { signingAlgorithm } from '../utils/transport-options.ts';
+import { InferenceClient } from '@nearai/inference-sdk';
+import { choice, noul, score, TypeSafeClient } from '@typesafe-ai/sdk';
 
 async function main(): Promise<void> {
   const apiKey = process.env.NEARAI_API_KEY;
   const baseUrl =
     process.env.NEARAI_BASE_URL ?? 'https://cloud-api.near.ai/v1/';
   const model = process.env.NEARAI_MODEL;
-  const signingAlgo = signingAlgorithm();
 
   if (!apiKey || !model) {
     throw new Error(
@@ -18,10 +13,21 @@ async function main(): Promise<void> {
     );
   }
 
-  const { inference, typesafe } = createVerifiedSystemOneClients({
+  const inference = new InferenceClient({ apiKey, baseUrl });
+  const gateway = new URL(inference.getBaseUrl());
+  if (!gateway.pathname.endsWith('/v1/')) {
+    throw new Error(
+      'The System One example requires a NEAR base URL ending in /v1/.',
+    );
+  }
+  const typesafe = new TypeSafeClient({
     apiKey,
-    baseUrl,
-    signingAlgo,
+    // TypeSafe appends /v1/systemone to the service root.
+    baseURL: new URL('../', gateway).toString(),
+    fetch: inference.fetch,
+    compression: false,
+    retry: { maxRetries: 0 },
+    timeout: 120_000,
   });
 
   const { data, response } = await typesafe
@@ -46,7 +52,8 @@ async function main(): Promise<void> {
     .withResponse();
 
   // The NEAR receipt ID is distinct from the official SDK's requestId.
-  const id = receiptId(response);
+  const id = response.headers.get('x-generation-id');
+  if (!id) throw new Error('Missing System One receipt ID.');
   const verified = await inference.verifyResponse(id);
   console.log(`Verified ${verified.signatureKind} receipt ${verified.id}.`);
   console.log(

@@ -2,7 +2,7 @@
 
 Follow the [setup instructions](../README.md#javascript-setup), then run these
 commands from `examples/example-js`. See [configuration](../README.md#configuration)
-for model and transport options.
+for the API key, model and Gateway URL.
 
 ## Inspect a deployment
 

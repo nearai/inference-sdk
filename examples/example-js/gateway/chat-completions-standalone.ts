@@ -1,14 +1,12 @@
 import {
   type ChatCompletionOptions,
   createChatCompletion,
-  createOhttpFetch,
   createPinnedTlsFetch,
   createResponseReceipt,
   type VerifyResponseOptions,
   verifyDeployment,
   verifyResponse,
 } from '@nearai/inference-sdk';
-import { transportOptions } from '../utils/transport-options.ts';
 
 const API_KEY = process.env.NEARAI_API_KEY;
 const BASE_URL = process.env.NEARAI_BASE_URL ?? 'https://cloud-api.near.ai/v1/';
@@ -21,17 +19,10 @@ async function main(): Promise<void> {
   const deployment = await verifyDeployment(MODEL, {
     apiKey: API_KEY,
     baseUrl: BASE_URL,
-    ...transportOptions(),
     e2ee: true,
     goldenMeasurements: true,
   });
-  const {
-    gateway,
-    models,
-    modelKey,
-    ohttpKeyConfig,
-    goldenMeasurements: golden,
-  } = deployment;
+  const { gateway, models, modelKey, goldenMeasurements: golden } = deployment;
   if (!golden) throw new Error('Missing Golden Measurements result');
   console.log(
     `Verified the Gateway and ${golden.models.length} model reports against Golden catalog ${golden.digest}.`,
@@ -39,20 +30,12 @@ async function main(): Promise<void> {
 
   if (gateway.tlsBinding.kind !== 'attested')
     throw new Error('Expected TLS-bound Gateway evidence');
-  const pinned = createPinnedTlsFetch(gateway.tlsBinding.spkiFingerprint);
-  const connection = { apiKey: API_KEY, baseUrl: BASE_URL, fetch: pinned };
-  const options = {
-    ...connection,
-    fetch: ohttpKeyConfig
-      ? createOhttpFetch({
-          keyConfig: ohttpKeyConfig,
-          baseUrl: BASE_URL,
-          fetch: pinned,
-        })
-      : pinned,
-    modelKey,
-    e2ee: true,
+  const connection = {
+    apiKey: API_KEY,
+    baseUrl: BASE_URL,
+    fetch: createPinnedTlsFetch(gateway.tlsBinding.spkiFingerprint),
   };
+  const options = { ...connection, modelKey, e2ee: true };
   const verification = { ...connection, gateway, models };
 
   await runNonStreamingExample(options, verification);

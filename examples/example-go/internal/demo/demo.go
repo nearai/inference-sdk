@@ -14,8 +14,6 @@ import (
 
 type Config struct {
 	Key, BaseURL, Model string
-	Algo                nearai.SigningAlgo
-	OHTTP               bool
 }
 
 func Configuration() (Config, error) {
@@ -27,8 +25,6 @@ func ConfigurationForModel(defaultModel string) (Config, error) {
 		Key:     os.Getenv("NEARAI_API_KEY"),
 		BaseURL: os.Getenv("NEARAI_BASE_URL"),
 		Model:   os.Getenv("NEARAI_MODEL"),
-		Algo:    nearai.SigningAlgo(os.Getenv("NEARAI_SIGNING_ALGO")),
-		OHTTP:   os.Getenv("NEARAI_OHTTP") == "true",
 	}
 	if c.Key == "" {
 		return c, fmt.Errorf("NEARAI_API_KEY is required")
@@ -38,12 +34,6 @@ func ConfigurationForModel(defaultModel string) (Config, error) {
 	}
 	if c.Model == "" {
 		c.Model = defaultModel
-	}
-	if c.Algo == "" {
-		c.Algo = nearai.Ed25519
-	}
-	if c.Algo != nearai.Ed25519 && c.Algo != nearai.ECDSA {
-		return c, fmt.Errorf("NEARAI_SIGNING_ALGO must be ed25519 or ecdsa")
 	}
 	c.BaseURL = strings.TrimRight(c.BaseURL, "/") + "/"
 	return c, nil
@@ -62,7 +52,8 @@ func RunOpenAI(ctx context.Context, c Config) error {
 func runChatExample(ctx context.Context, c Config, official bool) error {
 	connection := nearai.ClientOptions{APIKey: c.Key, BaseURL: c.BaseURL}
 	client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
-		ClientOptions: connection, SigningAlgo: c.Algo, OHTTP: c.OHTTP, E2EE: true,
+		ClientOptions: connection,
+		E2EE:          true,
 	})
 	if err != nil {
 		return err

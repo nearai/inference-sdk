@@ -8,9 +8,7 @@ async fn main() -> Result<()> {
     let client = InferenceClient::with_options(InferenceClientOptions {
         api_key: Some(api_key()?),
         base_url: gateway(),
-        signing_algo: algo()?,
         e2ee: true,
-        ohttp: ohttp(),
         ..Default::default()
     })?;
     for stream in [false, true] {
