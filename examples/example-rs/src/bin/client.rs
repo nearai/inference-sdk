@@ -1,1 +1,1 @@
-include!("../chat_completions.rs");
+include!("chat-completions.rs");

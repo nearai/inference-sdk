@@ -23,7 +23,7 @@ cd examples/example-js
 
 ### Python setup
 
-Run the [Python examples](example-py/README.md) as modules with uv.
+Run the [Python scripts](example-py/README.md) with uv.
 
 ```sh
 cd examples/example-py

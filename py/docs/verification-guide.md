@@ -63,7 +63,7 @@ async with InferenceClient(golden_measurements=True) as client:
 `force_refresh=True` refreshes this model's reports and the online Golden
 catalog if enabled. Other requests can reuse the current session until it
 expires or the refresh succeeds.
-[Cache example](../../examples/example-py/src/cache_reuse.py)
+[Cache example](../../examples/example-py/cache_reuse.py)
 
 ### Check Golden Measurements
 
@@ -73,7 +73,7 @@ including cache hits. For standalone requests, enable the check in
 `PreflightOptions` when calling `verify_deployment`. To share the online catalog
 and its Compose files, pass the same verifier from
 `create_default_golden_measurements_verifier()`.
-[Golden Measurements](../../GOLDEN_MEASUREMENTS.md) · [Client example](../../examples/example-py/src/verify_golden_measurements.py)
+[Golden Measurements](../../GOLDEN_MEASUREMENTS.md) · [Client example](../../examples/example-py/verify_golden_measurements.py)
 
 ## Verify a response
 
@@ -148,7 +148,7 @@ async with InferenceClient(api_key, e2ee=True) as client:
 Without an ID the vectors remain available. Reject the batch if you require
 a signed result. For a [standalone batch](./api-reference.md#standalone-inference),
 use `create_embedding` with a fresh receipt and the verified key for the embedding model.
-[Client example](../../examples/example-py/src/embeddings.py) · [OpenAI example](../../examples/example-py/src/embeddings_with_openai_sdk.py)
+[Client example](../../examples/example-py/embeddings.py) · [OpenAI example](../../examples/example-py/embeddings_with_openai_sdk.py)
 
 ## Responses and Messages
 
@@ -156,28 +156,28 @@ Both endpoints require Gateway signatures. Leave E2EE off. OHTTP is
 available with Ed25519. For JSON, verify the returned response or message ID.
 
 For `stream=True`, save `event.response.id` at `response.created` for
-[Responses](../../examples/example-py/src/responses.py) or `event.message.id`
-at `message_start` for [Messages](../../examples/example-py/src/messages.py).
+[Responses](../../examples/example-py/responses.py) or `event.message.id`
+at `message_start` for [Messages](../../examples/example-py/messages.py).
 Finish reading the stream before verifying that ID.
 
 Both official SDKs accept `client.httpx2_client`. Set `max_retries=0` on
 the provider SDK. Pass `client.base_url` to
-[OpenAI](../../examples/example-py/src/responses_with_openai_sdk.py).
-For [Anthropic](../../examples/example-py/src/messages_with_anthropic_sdk.py),
+[OpenAI](../../examples/example-py/responses_with_openai_sdk.py).
+For [Anthropic](../../examples/example-py/messages_with_anthropic_sdk.py),
 use `client.base_url.removesuffix('/v1/')` because the SDK appends `/v1/messages`.
 
 ## System One decisions
 
 Leave E2EE and OHTTP off. Call `await client.system_one(**request)` and
 verify `decision.decision_id` before using `decision.answers`. The ID comes
-from `X-Generation-Id`. [Decision example](../../examples/example-py/src/systemone.py)
+from `X-Generation-Id`. [Decision example](../../examples/example-py/systemone.py)
 
 ### Use the official TypeSafe SDK
 
 Pass `client.httpx2_client` to `AsyncTypeSafeClient` with the API root before
 `/v1`, `compression=False` and `retry=RetryPolicy(max_retries=0)`. Verify
 `result.raw_http_response.headers['x-generation-id']` with the NEAR client.
-[TypeSafe example](../../examples/example-py/src/systemone_with_typesafe_sdk.py)
+[TypeSafe example](../../examples/example-py/systemone_with_typesafe_sdk.py)
 
 ## Connect through an application proxy
 
@@ -304,7 +304,7 @@ model_checks = ModelVerificationOptions(
 
 Each verifier can reuse Intel or AMD collateral or NVIDIA signing keys for
 up to 30 seconds. Each GPU challenge still requires a fresh verdict.
-[Model verification example](../../examples/example-py/src/verify_model_attestation.py)
+[Model verification example](../../examples/example-py/verify_model_attestation.py)
 
 ## Verify Gateway requests manually
 
@@ -352,7 +352,7 @@ Gateway. Signer matching alone cannot authenticate the response.
 
 ### Verify evidence offline
 
-The [offline example](../../examples/example-py/src/verify_offline.py)
+The [offline example](../../examples/example-py/verify_offline.py)
 verifies the Gateway and model reports with downloaded hardware collateral.
 It then uses the verified reports to fetch the Golden catalog and required
 Compose files for a separate offline check. If you store the materials,

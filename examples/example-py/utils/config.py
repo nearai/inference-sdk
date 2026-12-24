@@ -1,4 +1,4 @@
-"""Configuration shared by the Gateway examples."""
+"""Configuration shared by the examples."""
 
 import os
 

@@ -113,7 +113,7 @@ verified `gateway` and any verified `models`. The receipt keeps the signed
 bytes, ID and routing information. It holds no credentials or deployment
 reports. Release it when finished.
 
-[Standalone JSON and streaming example](../../examples/example-py/src/chat_completions_standalone.py)
+[Standalone JSON and streaming example](../../examples/example-py/chat_completions_standalone.py)
 
 ## Models
 
@@ -146,7 +146,7 @@ await client.verify_response(completion.id)
 ```
 
 For `stream=True`, take `id` from a completion chunk. Chat supports OHTTP
-and E2EE with a verified model key. [Chat example](../../examples/example-py/src/chat_completions.py)
+and E2EE with a verified model key. [Chat example](../../examples/example-py/chat_completions.py)
 
 ### Embeddings
 
@@ -162,7 +162,7 @@ vector = result.data[0].embedding
 Set `encoding_format='float'` for numeric vectors or `'base64'` for strings.
 A response without an `id` has no verifiable receipt. Embeddings support
 OHTTP and E2EE v4 with the default model key.
-[Native example](../../examples/example-py/src/embeddings.py) · [OpenAI example](../../examples/example-py/src/embeddings_with_openai_sdk.py)
+[Native example](../../examples/example-py/embeddings.py) · [OpenAI example](../../examples/example-py/embeddings_with_openai_sdk.py)
 
 ### Responses
 
@@ -175,7 +175,7 @@ await client.verify_response(response.id)
 
 Responses are stateless. For streaming, take `event.response.id` from a response
 lifecycle event. Use a Gateway receipt and leave E2EE off. OHTTP is available.
-[Responses example](../../examples/example-py/src/responses.py)
+[Responses example](../../examples/example-py/responses.py)
 
 ### Messages
 
@@ -188,7 +188,7 @@ await client.verify_response(message.id)
 
 For streaming, use `message_start.message.id`. Messages use Gateway receipts.
 Leave E2EE off. OHTTP is available.
-[Messages example](../../examples/example-py/src/messages.py)
+[Messages example](../../examples/example-py/messages.py)
 
 ### System One
 
@@ -205,7 +205,7 @@ Pass `model`, `state`, `questions` and optional image `assets`. Read answers
 from `decision.answers`. For a custom `response_model`, subclass
 `SystemOneDecision` to retain `decision_id`. Only `max_retries` applies
 from the retry policy. Streaming, E2EE and OHTTP are unsupported.
-[System One example](../../examples/example-py/src/systemone.py) ·
+[System One example](../../examples/example-py/systemone.py) ·
 [TypeSafe SDK](./verification-guide.md#use-the-official-typesafe-sdk)
 
 ## Client options
@@ -324,8 +324,8 @@ verifiers. Inspect `deployment` on the result. Single-report checks reject
 `parse_model_collateral_params(report)` reads lookup parameters for the model
 and its Compose Manager. `parse_model_cpu_collateral_params(report)` reads only
 model CPU parameters. Neither helper authenticates evidence or uses the network.
-[Model example](../../examples/example-py/src/verify_model_attestation.py) ·
-[Offline verification](../../examples/example-py/src/verify_offline.py)
+[Model example](../../examples/example-py/verify_model_attestation.py) ·
+[Offline verification](../../examples/example-py/verify_offline.py)
 
 ## Encryption and transport
 

@@ -10,11 +10,11 @@ These commands work without an API key.
 
 | Example | Command |
 | --- | --- |
-| [Model attestation](src/verify_model_attestation.rs) | `cargo run --locked --bin verify-model-attestation` |
-| [Golden Measurements](src/verify_golden_measurements.rs) | `cargo run --locked --bin verify-golden-measurements` |
-| [Offline verification](src/verify_offline.rs) | `cargo run --locked --bin verify-offline` |
-| [Cache reuse](src/cache_reuse.rs) | `cargo run --locked --bin cache-reuse` |
-| [Models](src/models.rs) | `cargo run --locked --bin models` |
+| [Model attestation](src/bin/verify-model-attestation.rs) | `cargo run --locked --bin verify-model-attestation` |
+| [Golden Measurements](src/bin/verify-golden-measurements.rs) | `cargo run --locked --bin verify-golden-measurements` |
+| [Offline verification](src/bin/verify-offline.rs) | `cargo run --locked --bin verify-offline` |
+| [Cache reuse](src/bin/cache-reuse.rs) | `cargo run --locked --bin cache-reuse` |
+| [Models](src/bin/models.rs) | `cargo run --locked --bin models` |
 
 ## Send inference requests
 
@@ -24,13 +24,13 @@ for receipt and streaming behavior.
 
 | Example | Command |
 | --- | --- |
-| [Chat](src/chat_completions.rs) | `cargo run --locked --bin chat-completions` |
-| [Standalone Chat](src/chat_completions_standalone.rs) | `cargo run --locked --bin chat-completions-standalone` |
-| [Chat with reqwest](src/chat_http.rs) | `cargo run --locked --bin chat-http` |
-| [Embeddings](src/embeddings.rs) | `cargo run --locked --bin embeddings` |
-| [Responses](src/responses.rs) | `cargo run --locked --bin responses` |
-| [Messages](src/messages.rs) | `cargo run --locked --bin messages` |
-| [System One](src/systemone.rs) | `cargo run --locked --bin systemone` |
+| [Chat](src/bin/chat-completions.rs) | `cargo run --locked --bin chat-completions` |
+| [Standalone Chat](src/bin/chat-completions-standalone.rs) | `cargo run --locked --bin chat-completions-standalone` |
+| [Chat with reqwest](src/bin/chat-http.rs) | `cargo run --locked --bin chat-http` |
+| [Embeddings](src/bin/embeddings.rs) | `cargo run --locked --bin embeddings` |
+| [Responses](src/bin/responses.rs) | `cargo run --locked --bin responses` |
+| [Messages](src/bin/messages.rs) | `cargo run --locked --bin messages` |
+| [System One](src/bin/systemone.rs) | `cargo run --locked --bin systemone` |
 
 ## Local checks
 

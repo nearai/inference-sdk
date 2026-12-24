@@ -1696,7 +1696,6 @@ async def test_shared_catalog_failure_preserves_each_callers_evidence(
 async def test_cache_reuse_example(monkeypatch, latest):
     from .support.gateway import BASE_URL
 
-    monkeypatch.syspath_prepend(SHARED_FIXTURES.parent / 'examples/example-py/src')
     monkeypatch.setenv('NEARAI_BASE_URL', BASE_URL)
     monkeypatch.setenv('NEARAI_MODEL', MODEL)
     import cache_reuse
@@ -1714,6 +1713,8 @@ async def test_cache_reuse_example(monkeypatch, latest):
 async def test_offline_example_verifies_each_report_once(
     monkeypatch, latest, download, verified_attestations, capsys
 ):
+    import verify_offline
+
     from nearai_inference_sdk import (
         FetchedGatewayAttestation,
         FetchedModelAttestations,
@@ -1722,9 +1723,6 @@ async def test_offline_example_verifies_each_report_once(
 
     from .support.attestation import MODEL_CLIENT_BINDING, NONCE
     from .test_fetch_collateral import QUOTE, pcs_response
-
-    monkeypatch.syspath_prepend(SHARED_FIXTURES.parent / 'examples/example-py/src')
-    import verify_offline
 
     gateway, model = verified_attestations
     report = FetchedGatewayAttestation(

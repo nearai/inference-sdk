@@ -10,11 +10,11 @@ These commands work without an API key.
 
 | Example | Command |
 | --- | --- |
-| [Model attestation](src/verify-model-attestation/main.go) | `go run ./src/verify-model-attestation` |
-| [Golden Measurements](src/verify-golden-measurements/main.go) | `go run ./src/verify-golden-measurements` |
-| [Offline verification](src/verify-offline/main.go) | `go run ./src/verify-offline` |
-| [Cache reuse](src/cache-reuse/main.go) | `go run ./src/cache-reuse` |
-| [Models](src/models/main.go) | `go run ./src/models` |
+| [Model attestation](cmd/verify-model-attestation/main.go) | `go run ./cmd/verify-model-attestation` |
+| [Golden Measurements](cmd/verify-golden-measurements/main.go) | `go run ./cmd/verify-golden-measurements` |
+| [Offline verification](cmd/verify-offline/main.go) | `go run ./cmd/verify-offline` |
+| [Cache reuse](cmd/cache-reuse/main.go) | `go run ./cmd/cache-reuse` |
+| [Models](cmd/models/main.go) | `go run ./cmd/models` |
 
 ## Send inference requests
 
@@ -24,16 +24,16 @@ for receipt and streaming behavior.
 
 | Example | Command |
 | --- | --- |
-| [Chat](src/chat-completions/main.go) | `go run ./src/chat-completions` |
-| [Standalone Chat](src/chat-completions-standalone/main.go) | `go run ./src/chat-completions-standalone` |
-| [Chat with OpenAI](src/chat-completions-with-openai-sdk/main.go) | `go run ./src/chat-completions-with-openai-sdk` |
-| [Embeddings](src/embeddings/main.go) | `go run ./src/embeddings` |
-| [Embeddings with OpenAI](src/embeddings-with-openai-sdk/main.go) | `go run ./src/embeddings-with-openai-sdk` |
-| [Responses](src/responses/main.go) | `go run ./src/responses` |
-| [Responses with OpenAI](src/responses-with-openai-sdk/main.go) | `go run ./src/responses-with-openai-sdk` |
-| [Messages](src/messages/main.go) | `go run ./src/messages` |
-| [Messages with Anthropic](src/messages-with-anthropic-sdk/main.go) | `go run ./src/messages-with-anthropic-sdk` |
-| [System One](src/systemone/main.go) | `go run ./src/systemone` |
+| [Chat](cmd/chat-completions/main.go) | `go run ./cmd/chat-completions` |
+| [Standalone Chat](cmd/chat-completions-standalone/main.go) | `go run ./cmd/chat-completions-standalone` |
+| [Chat with OpenAI](cmd/chat-completions-with-openai-sdk/main.go) | `go run ./cmd/chat-completions-with-openai-sdk` |
+| [Embeddings](cmd/embeddings/main.go) | `go run ./cmd/embeddings` |
+| [Embeddings with OpenAI](cmd/embeddings-with-openai-sdk/main.go) | `go run ./cmd/embeddings-with-openai-sdk` |
+| [Responses](cmd/responses/main.go) | `go run ./cmd/responses` |
+| [Responses with OpenAI](cmd/responses-with-openai-sdk/main.go) | `go run ./cmd/responses-with-openai-sdk` |
+| [Messages](cmd/messages/main.go) | `go run ./cmd/messages` |
+| [Messages with Anthropic](cmd/messages-with-anthropic-sdk/main.go) | `go run ./cmd/messages-with-anthropic-sdk` |
+| [System One](cmd/systemone/main.go) | `go run ./cmd/systemone` |
 
 `go run .` runs the OpenAI Chat example.
 
