@@ -1711,8 +1711,8 @@ async def test_cache_reuse_example(monkeypatch, latest):
     latest.assert_awaited_once()
 
 
-async def test_offline_example_reuses_prepared_materials(
-    monkeypatch, latest, download, verified_attestations
+async def test_offline_example_verifies_each_report_once(
+    monkeypatch, latest, download, verified_attestations, capsys
 ):
     from nearai_inference_sdk import (
         FetchedGatewayAttestation,
@@ -1720,24 +1720,16 @@ async def test_offline_example_reuses_prepared_materials(
         GatewayClientBinding,
     )
 
-    from .support.attestation import MODEL_CLIENT_BINDING, NONCE, TLS_FINGERPRINT
+    from .support.attestation import MODEL_CLIENT_BINDING, NONCE
     from .test_fetch_collateral import QUOTE, pcs_response
 
     monkeypatch.syspath_prepend(SHARED_FIXTURES.parent / 'examples/example-py/gateway')
     import verify_offline
 
     gateway, model = verified_attestations
-    gateway = replace(
-        gateway,
-        tls_binding=GatewayTlsBinding(
-            kind='attested', spki_fingerprint=TLS_FINGERPRINT
-        ),
-    )
     report = FetchedGatewayAttestation(
         attestation=replace(gateway.report, intel_quote=QUOTE),
-        client_binding=GatewayClientBinding(
-            nonce=NONCE, spki_fingerprint=TLS_FINGERPRINT
-        ),
+        client_binding=GatewayClientBinding(nonce=NONCE),
     )
     reports = FetchedModelAttestations(
         attestations=(replace(model.report, intel_quote=QUOTE),),
@@ -1757,20 +1749,15 @@ async def test_offline_example_reuses_prepared_materials(
     )
     send = AsyncMock(side_effect=lambda url, **kwargs: pcs_response(url))
     monkeypatch.setattr('nearai_inference_sdk.transport.verification.fetch', send)
-    materials = await verify_offline.prepare()
 
-    send.reset_mock()
-    latest.reset_mock()
-    download.reset_mock()
-    result = await verify_offline.verify(materials)
-    assert result['digest'] == latest.return_value.digest
-    send.assert_not_awaited()
-    latest.assert_not_awaited()
-    download.assert_not_awaited()
+    await verify_offline.main()
+
     for verify in (
         verify_offline.verify_gateway_attestation,
         verify_offline.verify_model_attestation,
     ):
-        first, second = verify.await_args_list
-        assert first == second
-        assert second.kwargs['collateral'] is not None
+        verify.assert_awaited_once()
+        assert verify.await_args.kwargs['collateral'] is not None
+    latest.assert_awaited_once()
+    download.assert_not_awaited()
+    assert latest.return_value.digest in capsys.readouterr().out

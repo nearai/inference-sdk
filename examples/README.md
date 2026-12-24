@@ -90,9 +90,12 @@ System One example. Unset it for text questions.
 
 ## Offline verification
 
-The example runs both steps in memory. `prepare()` fetches the reports,
-hardware collateral, signed Golden catalog and Compose files online.
-`verify()` checks the reports and catalog without making network requests.
+The example runs two checks in memory. Each check starts with an online download.
+
+1. Fetch the Gateway and model reports and their hardware collateral. Verify
+   each report offline with its original client binding.
+2. Use the verified reports to download the signed Golden catalog and the
+   required Compose files. Check the same reports against that catalog offline.
 
 If you save the materials for later, protect the original client bindings
 and trusted NVIDIA public keys. Verification uses the current time, and a

@@ -189,9 +189,9 @@ revocations and include all required Compose files.
 
 ### Prepare an offline check
 
-These functions download a fresh catalog, signature bundle and required
-Compose files independently of the verifier cache. The examples use these
-files to verify the Gateway and model reports offline.
+Pass the verified Gateway and model reports to download a fresh catalog,
+signature bundle and required Compose files independently of the verifier
+cache. The examples check those same reports against the catalog offline.
 
 | SDK | Fetch Golden materials | Offline verification |
 | --- | --- | --- |

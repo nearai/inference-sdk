@@ -334,10 +334,10 @@ Pass the saved materials via `GatewayVerificationOptions.Collateral` or
 Missing required inputs fail locally. Omitting the optional Compose Manager
 collateral skips that check.
 
-For Golden checks, save `CatalogJSON`, `SignatureBundle` and `ComposeFiles`
-from `FetchGoldenMeasurementsMaterials`. Rebuild the fixed catalog with
+Pass the verified reports to `FetchGoldenMeasurementsMaterials` to download
+the signed catalog and required Compose files. Rebuild the fixed catalog with
 `NewGoldenMeasurementsCatalogFromSigned` and call `VerifyGoldenMeasurements`
-on the reverified reports. For a custom certificate identity, use
+on the same reports. For a custom certificate identity, use
 `NewGoldenMeasurementsCatalogFromSignedWithIdentity`.
 [Offline example](../../examples/example-go/gateway/verify-offline/main.go)
 

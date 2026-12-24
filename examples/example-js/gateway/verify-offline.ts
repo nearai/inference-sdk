@@ -1,11 +1,13 @@
 import {
-  createPinnedTlsFetch,
   fetchGatewayAttestation,
   fetchGatewayCollateral,
   fetchGoldenMeasurementsMaterials,
   fetchModelAttestations,
   fetchModelCollateral,
   GoldenMeasurementsCatalog,
+  type GoldenMeasurementsMaterials,
+  type VerifiedGatewayAttestation,
+  type VerifiedModelAttestation,
   verifyGatewayAttestation,
   verifyGoldenMeasurements,
   verifyModelAttestation,
@@ -16,48 +18,54 @@ const MODEL =
   process.env.NEARAI_MODEL ?? 'deepseek-ai/DeepSeek-V4.1-Flash-1017';
 
 async function main(): Promise<void> {
-  // Only prepare() needs network access.
-  const materials = await prepare();
-  const result = await verify(materials);
+  const materials = await fetchAttestationMaterials();
+  const { gateway, models } = await verifyAttestationsOffline(materials);
+
+  // The verified reports determine which Compose files to download.
+  const files = await fetchGoldenMeasurementsMaterials({ gateway, models });
+  const result = await verifyGoldenMeasurementsOffline(gateway, models, files);
   console.log(result);
 }
 
-async function prepare() {
+async function fetchAttestationMaterials() {
   const report = await fetchGatewayAttestation({ baseUrl: BASE_URL });
+  const { attestations, clientBinding } = await fetchModelAttestations({
+    model: MODEL,
+    baseUrl: BASE_URL,
+  });
+  if (!attestations.length) throw new Error('No model attestation returned');
+
   const gatewayInput = {
     ...report,
     collateral: await fetchGatewayCollateral(report),
   };
-  const gateway = await verifyGatewayAttestation(gatewayInput);
-  if (gateway.tlsBinding.kind !== 'attested')
-    throw new Error('Missing Gateway TLS binding');
-
-  const { attestations, clientBinding } = await fetchModelAttestations({
-    model: MODEL,
-    baseUrl: BASE_URL,
-    fetch: createPinnedTlsFetch(gateway.tlsBinding.spkiFingerprint),
-  });
-  if (!attestations.length) throw new Error('No model attestation returned');
   const modelInputs = [];
   for (const attestation of attestations) {
     const item = { attestation, clientBinding };
     modelInputs.push({ ...item, collateral: await fetchModelCollateral(item) });
   }
-  const models = await Promise.all(modelInputs.map(verifyModelAttestation));
-  const golden = await fetchGoldenMeasurementsMaterials({ gateway, models });
-  return { gatewayInput, modelInputs, golden };
+  return { gatewayInput, modelInputs };
 }
 
-async function verify(materials: Awaited<ReturnType<typeof prepare>>) {
-  const { gatewayInput, modelInputs, golden } = materials;
-  const gateway = await verifyGatewayAttestation(gatewayInput);
-  if (gateway.tlsBinding.kind !== 'attested')
-    throw new Error('Missing Gateway TLS binding');
-  const models = await Promise.all(modelInputs.map(verifyModelAttestation));
+async function verifyAttestationsOffline(
+  materials: Awaited<ReturnType<typeof fetchAttestationMaterials>>,
+) {
+  const gateway = await verifyGatewayAttestation(materials.gatewayInput);
+  const models = await Promise.all(
+    materials.modelInputs.map(verifyModelAttestation),
+  );
+  return { gateway, models };
+}
+
+async function verifyGoldenMeasurementsOffline(
+  gateway: VerifiedGatewayAttestation,
+  models: VerifiedModelAttestation[],
+  files: GoldenMeasurementsMaterials,
+) {
   const catalog = await GoldenMeasurementsCatalog.fromSigned(
-    golden.catalogJson,
-    golden.signatureBundle,
-    golden.composeFiles,
+    files.catalogJson,
+    files.signatureBundle,
+    files.composeFiles,
   );
   return verifyGoldenMeasurements({ gateway, models, catalog });
 }

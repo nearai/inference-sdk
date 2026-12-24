@@ -327,14 +327,12 @@ missing material is downloaded during replay.
   its collateral, the offline check leaves `deployment.compose_manager`
   empty. Require a verified Manager explicitly if your policy depends on it.
 
-For Golden checks, save the catalog bytes, Sigstore bundle and Compose files
-from `fetch_golden_measurements_materials`. Rebuild the fixed catalog with
-`GoldenMeasurementsCatalog::from_signed` and call `verify_golden_measurements`
-on the reverified reports.
-
 The [offline example](../../examples/example-rs/src/gateway/verify_offline.rs)
-passes the materials from `prepare()` to `verify()` in memory. Verification
-uses the current time, and a saved catalog cannot include later revocations.
+passes the verified reports to `fetch_golden_measurements_materials` to
+download the signed catalog and required Compose files. Rebuild the fixed
+catalog with `GoldenMeasurementsCatalog::from_signed` and call
+`verify_golden_measurements` on the same reports. Verification uses the
+current time, and a saved catalog cannot include later revocations.
 
 ## Signature lookup access and retries
 

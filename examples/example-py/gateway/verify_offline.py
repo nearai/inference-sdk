@@ -14,7 +14,6 @@ from nearai_inference_sdk import (
     ModelCollateral,
     VerifiedGatewayAttestation,
     VerifiedModelAttestation,
-    create_pinned_tls_client,
     fetch_gateway_attestation,
     fetch_gateway_collateral,
     fetch_golden_measurements_materials,
@@ -30,80 +29,70 @@ MODEL = os.environ.get('NEARAI_MODEL', 'deepseek-ai/DeepSeek-V4.1-Flash-1017')
 
 
 async def main() -> None:
-    # Only prepare() needs network access.
-    materials = await prepare()
-    result = await verify(materials)
+    materials = await fetch_attestation_materials()
+    gateway, models = await verify_attestations_offline(materials)
+
+    # The verified reports determine which Compose files to download.
+    files = await fetch_golden_measurements_materials(gateway, models)
+    result = await verify_golden_measurements_offline(gateway, models, files)
     print(result)
 
 
 @dataclass
-class Materials:
+class AttestationMaterials:
     gateway: FetchedGatewayAttestation
     gateway_collateral: GatewayCollateral
     models: list[tuple[ModelAttestation, ModelCollateral]]
     model_binding: ModelClientBinding
-    golden: GoldenMeasurementsMaterials
 
 
-async def prepare() -> Materials:
+async def fetch_attestation_materials() -> AttestationMaterials:
     gateway = await fetch_gateway_attestation(base_url=BASE_URL)
+    fetched = await fetch_model_attestations(MODEL, base_url=BASE_URL)
+    if not fetched.attestations:
+        raise RuntimeError('No model attestation returned')
+
     gateway_collateral = await fetch_gateway_collateral(
         gateway.attestation, gateway.client_binding
     )
-    verified_gateway, pin = await check_gateway(gateway, gateway_collateral)
-
-    async with create_pinned_tls_client(pin) as http:
-        fetched = await fetch_model_attestations(
-            MODEL, base_url=BASE_URL, http_client=http
-        )
     models = []
     for report in fetched.attestations:
         collateral = await fetch_model_collateral(report, fetched.client_binding)
         models.append((report, collateral))
-    verified_models = await check_models(models, fetched.client_binding)
-    golden = await fetch_golden_measurements_materials(
-        verified_gateway, verified_models
-    )
-    return Materials(
+    return AttestationMaterials(
         gateway=gateway,
         gateway_collateral=gateway_collateral,
         models=models,
         model_binding=fetched.client_binding,
-        golden=golden,
     )
 
 
-async def verify(materials: Materials) -> GoldenMeasurementsResult:
-    gateway, _ = await check_gateway(materials.gateway, materials.gateway_collateral)
-    models = await check_models(materials.models, materials.model_binding)
-    files = materials.golden
+async def verify_attestations_offline(
+    materials: AttestationMaterials,
+) -> tuple[VerifiedGatewayAttestation, list[VerifiedModelAttestation]]:
+    gateway = await verify_gateway_attestation(
+        materials.gateway.attestation,
+        materials.gateway.client_binding,
+        collateral=materials.gateway_collateral,
+    )
+    models = [
+        await verify_model_attestation(
+            report, materials.model_binding, collateral=collateral
+        )
+        for report, collateral in materials.models
+    ]
+    return gateway, models
+
+
+async def verify_golden_measurements_offline(
+    gateway: VerifiedGatewayAttestation,
+    models: list[VerifiedModelAttestation],
+    files: GoldenMeasurementsMaterials,
+) -> GoldenMeasurementsResult:
     catalog = GoldenMeasurementsCatalog.from_signed(
         files.catalog_json, files.signature_bundle, compose_files=files.compose_files
     )
     return await verify_golden_measurements(gateway, models, catalog)
-
-
-async def check_gateway(
-    gateway: FetchedGatewayAttestation, collateral: GatewayCollateral
-) -> tuple[VerifiedGatewayAttestation, str]:
-    checked = await verify_gateway_attestation(
-        gateway.attestation, gateway.client_binding, collateral=collateral
-    )
-    pin = checked.tls_binding.spki_fingerprint
-    if checked.tls_binding.kind != 'attested' or not pin:
-        raise RuntimeError('Missing Gateway TLS binding')
-    return checked, pin
-
-
-async def check_models(
-    models: list[tuple[ModelAttestation, ModelCollateral]], binding: ModelClientBinding
-) -> list[VerifiedModelAttestation]:
-    if not models:
-        raise RuntimeError('No model attestation returned')
-    return [
-        await verify_model_attestation(report, binding, collateral=collateral)
-        for report, collateral in models
-    ]
 
 
 if __name__ == '__main__':
