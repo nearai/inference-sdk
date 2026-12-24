@@ -9,20 +9,19 @@ import composeRepos from '../../test-fixtures/golden-compose-repos.json';
 import managedPullCases from '../../test-fixtures/golden-managed-pull.json';
 import refreshSteps from '../../test-fixtures/golden-refresh.json';
 import snpVm from '../../test-fixtures/golden-snp-vm.json';
+import type {
+  RuntimeMeasurements,
+  VerifiedComposeManagerAttestation,
+  VerifiedGatewayAttestation,
+  VerifiedModelAttestation,
+} from '../src';
 import {
   createDefaultGoldenMeasurementsVerifier,
   GoldenMeasurementsCatalog,
   type GoldenMeasurementsReport,
   type GoldenMeasurementsResult,
   type GoldenMeasurementsVerifier,
-  InferenceClient,
-  type RuntimeMeasurements,
-  type VerifiedComposeManagerAttestation,
-  type VerifiedGatewayAttestation,
-  type VerifiedModelAttestation,
   verifyGoldenMeasurements,
-} from '../src';
-import {
   checkGoldenBoot,
   composeFileUrl,
   DefaultGoldenMeasurementsVerifier,
@@ -31,6 +30,7 @@ import {
 } from '../src/core/golden-measurements';
 import { createModelAttestation } from './fixtures';
 import {
+  GoldenTestClient as InferenceClient,
   createSignatureFetch,
   createTestGateway,
   inferenceClientOptions,

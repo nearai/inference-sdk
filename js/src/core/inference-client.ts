@@ -126,7 +126,7 @@ export type InferenceSessionTransport = {
 
 export type InferenceTransportOptions = InferenceClientCommonOptions &
   InferenceEncryptionOptions & {
-    goldenMeasurements?: GoldenMeasurementsVerifier;
+    // goldenMeasurements?: GoldenMeasurementsVerifier;
     readonly baseUrl?: string;
     readonly apiKey?: string;
     readonly headers?: HeadersInit;
@@ -245,7 +245,8 @@ export abstract class VerifiedInferenceClientBase<
   protected readonly supportsGatewayEndpoints: boolean = false;
   protected readonly signingAlgo: SigningAlgo;
   protected readonly ohttpEnabled: boolean;
-  private readonly golden?: GoldenMeasurementsVerifier;
+  /** @internal */
+  protected readonly golden?: GoldenMeasurementsVerifier;
   private readonly options: InferenceTransportOptions;
   private readonly requestConfiguration: CloudApiRequestConfiguration;
   private readonly cachedVerifications = new Map<
@@ -291,7 +292,7 @@ export abstract class VerifiedInferenceClientBase<
       });
     }
     this.ohttpEnabled = options.ohttp ?? false;
-    this.golden = options.goldenMeasurements;
+    // this.golden = options.goldenMeasurements;
     this.options = options;
     this.requestConfiguration = createCloudApiRequestConfiguration(options);
     this.responseCacheTimeToLiveMs =

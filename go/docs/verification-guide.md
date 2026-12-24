@@ -103,8 +103,7 @@ for i, modelAttestation := range evidence.Models {
 time. Models without model attestation use Gateway-only verification.
 E2EE and model deployment policies require model attestation.
 
-Use `client.VerifyWithOptions(ctx, model, nearai.VerifyOptions{ForceRefresh: true})` to refresh this model's attestations
-and the shared [Golden catalog](../../GOLDEN_MEASUREMENTS.md#refresh-cached-data), if enabled.
+Use `client.VerifyWithOptions(ctx, model, nearai.VerifyOptions{ForceRefresh: true})` to refresh one model before expiry.
 Other requests can use the current session until it expires or a successful refresh replaces it.
 
 ## Use the official OpenAI Go client

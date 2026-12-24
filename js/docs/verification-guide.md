@@ -100,8 +100,7 @@ fields such as `signer`, `tcbStatus`, and `deployment`.
 
 Deployment verification is cached per model for one hour by default. Set
 `attestationCacheTimeToLiveMs` to `0` to verify every request.
-Use `await client.verify(model, { forceRefresh: true })` to refresh this model's attestations
-and the shared [Golden catalog](../../GOLDEN_MEASUREMENTS.md#refresh-cached-data), if enabled.
+Use `await client.verify(model, { forceRefresh: true })` to refresh one model before expiry.
 Other requests can use the current session until it expires or a successful refresh replaces it.
 
 Use `deploymentPolicy` to restrict accepted model deployments; throw to reject.

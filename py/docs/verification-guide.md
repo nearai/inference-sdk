@@ -104,8 +104,7 @@ async with InferenceClient(api_key, e2ee=True) as inference_client:
 verification time. `models` is empty for Gateway-only verification.
 Deployment verification is cached per model for one hour by default. Set
 `attestation_cache_time_to_live_ms` to `0` to verify every request.
-Use `await inference_client.verify(model, force_refresh=True)` to refresh this model's attestations
-and the shared [Golden catalog](../../GOLDEN_MEASUREMENTS.md#refresh-cached-data), if enabled.
+Use `await inference_client.verify(model, force_refresh=True)` to refresh one model before expiry.
 Other requests can use the current session until it expires or a successful refresh replaces it.
 
 ### Use OHTTP

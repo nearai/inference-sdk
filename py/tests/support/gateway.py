@@ -323,8 +323,11 @@ class Gateway:
                 ),
             ),
         )
-        return InferenceClient(
+        golden = options.pop('golden_measurements', None)
+        client = InferenceClient(
             api_key,
             base_url=BASE_URL,
             **options,
         )
+        client._golden = golden
+        return client

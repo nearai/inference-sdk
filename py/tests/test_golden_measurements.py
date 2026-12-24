@@ -11,10 +11,6 @@ import pytest
 
 from nearai_inference_sdk import (
     GatewayTlsBinding,
-    GoldenMeasurementsCatalog,
-    GoldenMeasurementsReport,
-    GoldenMeasurementsResult,
-    GoldenMeasurementsVerifier,
     InferenceClient,
     MeasuredDeployment,
     RuntimeMeasurements,
@@ -22,16 +18,22 @@ from nearai_inference_sdk import (
     VerifiedComposeManagerAttestation,
     VerifiedGatewayAttestation,
     VerifiedModelAttestation,
-    create_default_golden_measurements_verifier,
-    verify_golden_measurements,
 )
 from nearai_inference_sdk.core import golden_measurements as golden
 from nearai_inference_sdk.core import inference_client
 from nearai_inference_sdk.core.golden_measurements import (
+    GoldenMeasurementsCatalog,
+    GoldenMeasurementsVerifier,
     _check,
     _compose,
     _compose_url,
     _parse,
+    create_default_golden_measurements_verifier,
+    verify_golden_measurements,
+)
+from nearai_inference_sdk.types.golden_measurements import (
+    GoldenMeasurementsReport,
+    GoldenMeasurementsResult,
 )
 
 from .support.attestation import (
@@ -833,9 +835,9 @@ async def test_standalone_propagates_verifier_error(latest, verified_attestation
     latest.assert_not_called()
 
 
-def test_client_requires_a_verifier(catalog):
+def test_client_does_not_expose_golden_measurements(catalog):
     for value in (True, False, 'https://example.org/catalog.json', catalog):
-        with pytest.raises(TypeError, match='GoldenMeasurementsVerifier'):
+        with pytest.raises(TypeError, match='golden_measurements'):
             InferenceClient(golden_measurements=value)
 
 

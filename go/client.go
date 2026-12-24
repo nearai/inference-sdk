@@ -108,7 +108,7 @@ func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, erro
 	if at < 0 || rt < 0 {
 		return nil, failure("api.invalid_input", nil)
 	}
-	if direct && o.GoldenMeasurements != nil {
+	if direct && o.goldenMeasurements != nil {
 		return nil, failure("api.invalid_input", nil)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -247,7 +247,7 @@ func (c *InferenceClient) VerifyWithOptions(ctx context.Context, model string, o
 		return AttestationVerificationResult{}, e
 	}
 	result := cloneResult(s.result)
-	result.GoldenMeasurements = summary
+	result.goldenMeasurements = summary
 	return result, nil
 }
 

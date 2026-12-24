@@ -2,11 +2,17 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import ed2curve from 'ed2curve';
 import nacl from 'tweetnacl';
-import type {
+import {
+  type AttestationVerificationResult,
   InferenceClient,
-  InferenceClientOptions,
-  TdxQuoteVerificationResult,
+  type InferenceClientOptions,
+  type TdxQuoteVerificationResult,
+  type VerifyOptions,
 } from '../src';
+import type {
+  GoldenMeasurementsResult,
+  GoldenMeasurementsVerifier,
+} from '../src/core/golden-measurements';
 import type { GatewayAttestationHttpResponse } from '../src/core/cloud-api';
 import {
   buildE2eeFieldAad,
@@ -24,6 +30,31 @@ import {
   sha256,
   tlsFingerprint,
 } from './fixtures';
+
+export class GoldenTestClient extends InferenceClient {
+  protected override readonly golden?: GoldenMeasurementsVerifier;
+
+  constructor({
+    goldenMeasurements,
+    ...options
+  }: InferenceClientOptions & {
+    goldenMeasurements?: GoldenMeasurementsVerifier;
+  }) {
+    super(options);
+    this.golden = goldenMeasurements;
+  }
+
+  override verify(
+    model: string,
+    options?: VerifyOptions,
+  ): Promise<
+    AttestationVerificationResult & {
+      goldenMeasurements?: GoldenMeasurementsResult;
+    }
+  > {
+    return super.verify(model, options);
+  }
+}
 
 export const signedStreamTail = Buffer.from('data: tail\n\n\xff', 'latin1');
 
