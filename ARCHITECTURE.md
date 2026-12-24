@@ -1,8 +1,8 @@
 # SDK architecture
 
-`InferenceClient` checks the deployment before inference and keeps the
-evidence you need to verify the response. You can also combine standalone
-functions to run each step yourself.
+The client checks the deployment before inference and keeps the evidence
+you need to verify the response. You can also combine standalone functions
+to run each step yourself.
 
 ## Client and standalone functions
 
@@ -43,39 +43,23 @@ flowchart LR
 
 ## One Chat request
 
-The arrows show how data flows through a Chat request. The model key
-pins the route for inference. The SDK uses the receipt ID to fetch the
-signature and the verified attestations to check who signed the response.
+The model key pins the route for inference. To verify the response, the
+SDK uses the receipt to check what was signed and the attestations to
+check who signed it.
 
 ```mermaid
 flowchart LR
     D("verifyDeployment"):::entry -->|model key| I("createChatCompletion"):::entry
-    I -->|receipt id| V("verifyResponse"):::entry
+    I -->|filled receipt| V("verifyResponse"):::entry
     D -->|verified attestations| V
 
     classDef entry fill:#3657AA,stroke:#294898,color:#FFFFFF,stroke-width:1.5px
 ```
 
-With a client, verify the response by ID. For a stream, read it to the end
-first, even if the ID appears in the first chunk.
-
-```ts
-const reply = await client.chat.completions.create(body);
-await client.verifyResponse(reply.id);
-```
-
-Standalone inference skips the deployment check. You can verify the
-deployment once, then pass a fresh receipt for each request.
-
-```ts
-const { gateway, models, modelKey } = await verifyDeployment(body.model);
-const receipt = createResponseReceipt();
-await createChatCompletion(body, { apiKey, modelKey, receipt });
-await verifyResponse(receipt, { apiKey, gateway, models });
-```
-
-The [standalone Chat example](./examples/example-js/chat-completions-standalone.ts)
-uses the same deployment for a regular request and a streaming request.
+The client saves the receipt, so you can verify a response by ID. With
+[standalone Chat](./examples/example-js/chat-completions-standalone.ts),
+you verify the deployment separately and supply a fresh receipt for each
+request.
 
 The next three diagrams expand each step for a model that supports
 attestation. Solid arrows show data flow. Dashed arrows show how an
@@ -83,9 +67,9 @@ operation breaks down into standalone functions.
 
 ### Deployment
 
-`verifyDeployment` checks the Gateway and each model attestation, then
-selects a model key for routing. With Golden Measurements enabled, the
-Gateway and model attestations must also match the signed catalog.
+Deployment verification checks the Gateway and each model attestation,
+then selects a model key for routing. With Golden Measurements enabled,
+the attestations must also match the signed catalog.
 
 ```mermaid
 flowchart TB
@@ -113,17 +97,18 @@ flowchart TB
 
 ### Inference
 
-`createChatCompletion` records the response ID and the exact request and
-response bytes in the receipt you pass in.
+The SDK fills the receipt you supply with the response ID and the exact
+request and response bytes. Read a stream to the end before verification,
+even if the ID appears in the first chunk.
 
 ```mermaid
 flowchart TB
-    New("createResponseReceipt"):::fn --> R["ResponseReceipt"]:::data
     A["AttestationVerificationResult"]:::data -->|model key| Chat("createChatCompletion"):::entry
     Body["ChatCompletionsCreateParams"]:::data --> Chat
-    R --> Chat
+    New("createResponseReceipt"):::fn -->|empty receipt| Chat
     Chat --> C["ChatCompletion"]:::data
     Chat --> S["ChatCompletionsStream"]:::data
+    Chat -->|fills| R["ResponseReceipt"]:::data
 
     classDef fn fill:#E7F4FF,stroke:#70A9DE,color:#155A9F,stroke-width:1.5px
     classDef data fill:#FFF3DC,stroke:#D9A354,color:#844B08,stroke-width:1.5px
@@ -132,17 +117,17 @@ flowchart TB
 
 ### Response
 
-Pass the full receipt to `verifyResponse`. It uses the receipt ID to fetch
-the signature unless you supply one. The `signatureKind` field on the
-returned `VerifiedCompletionResult` tells you whether the Gateway or the
-model signed the response.
+Use the same receipt to verify the response. The SDK fetches the signature
+by receipt ID unless you supply one. It checks the signature against the
+recorded bytes using the attested signing key. The result identifies the
+signer as the Gateway or the model.
 
 ```mermaid
 flowchart TB
     R["ResponseReceipt"]:::data -->|receipt id| Fetch("fetchCompletionSignature"):::fn
     Fetch --> S["CompletionSignature"]:::data
     S --> V("verifyResponse"):::entry
-    R --> V
+    R -->|request and response bytes| V
     A["AttestationVerificationResult"]:::data -->|verified attestations| V
     V -.->|gateway signature| VG("verifyGatewayResponse"):::fn
     V --> Result["VerifiedCompletionResult"]:::data
@@ -157,8 +142,8 @@ flowchart TB
 
 ## Online and offline verification
 
-`verifyDeployment` runs online. The built-in verifiers fetch the materials
-they need. For [offline verification](./examples/README.md#offline-verification),
+The built-in verifiers fetch the materials they need during deployment
+verification. For [offline verification](./examples/README.md#offline-verification),
 collect the inputs for each check separately.
 
 | Check | Collect online | Verify locally |
