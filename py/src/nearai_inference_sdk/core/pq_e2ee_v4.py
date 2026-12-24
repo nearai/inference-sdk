@@ -79,7 +79,12 @@ _cache: WeakKeyDictionary[httpx.AsyncClient, dict[tuple, _Evidence]] = (
 
 async def _select(entry, verify_quote, policy, verifiers):
     _, model, algorithm = entry.scope
-    evidence = _strict_json_loads(entry.body.decode())
+    try:
+        evidence = _strict_json_loads(entry.body.decode())
+    except ValueError as error:
+        raise api_failure(
+            'api.invalid_json', {'resource': 'model_attestation'}, cause=error
+        ) from error
     if not isinstance(evidence, dict):
         raise verification_failure('binding.model_public_key_mismatch')
     reports = evidence.get('model_attestations')
@@ -219,6 +224,7 @@ async def _lookup(client, record):
     for attempt in range(3):
         if attempt:
             await asyncio.sleep(0.05 * attempt)
+        allow_retry = True
         try:
             async with client.stream(
                 'GET',
@@ -247,6 +253,8 @@ async def _lookup(client, record):
                     )
                 body = await _read_metadata(response)
         except httpx.TransportError:
+            if not allow_retry:
+                break
             continue
         try:
             receipt = _strict_json_loads(body.decode())

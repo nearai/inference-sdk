@@ -93,7 +93,7 @@ type ModelSelection = {
 type Entry = {
   started: number;
   challenge: Uint8Array;
-  evidence: string;
+  evidence: unknown;
   retired?: ReadonlySet<string>;
   verified?: readonly Selected[];
   policy?: ModelAttestationPolicy;
@@ -194,6 +194,28 @@ async function readMetadata(
   }
 }
 
+async function readModelEvidence(response: Response): Promise<unknown> {
+  try {
+    return JSON.parse(await readMetadata(response));
+  } catch (cause) {
+    if (cause instanceof ApiError) throw cause;
+    if (cause instanceof MetadataReadError) {
+      throw new ApiError(
+        {
+          code: 'api.transport_failed',
+          details: { resource: 'model_attestation', reason: 'response_body' },
+          retryable: true,
+        },
+        { cause },
+      );
+    }
+    throw new ApiError(
+      { code: 'api.invalid_json', details: { resource: 'model_attestation' } },
+      { cause },
+    );
+  }
+}
+
 // Keep the active pair first until it is retired or fails a fresh check.
 function chooseActive(verified: Selected[], prior?: Selected): Selected[] {
   if (verified.length < 2) return verified;
@@ -210,7 +232,7 @@ async function select(
   options: PQRequestOptions,
 ): Promise<Selected[]> {
   const { algorithm, verifyQuote } = options;
-  const evidence = object(JSON.parse(entry.evidence));
+  const evidence = object(entry.evidence);
   const reports = evidence.model_attestations;
   if (!Array.isArray(reports)) throw bindingError();
   let failure: unknown;
@@ -511,7 +533,7 @@ export async function exchange(
           key_mode: 'ephemeral',
           nonce: bytesToHex(challenge),
         });
-        const evidence = await readMetadata(
+        const evidence = await readModelEvidence(
           await send(`attestation/report?${query}`),
         );
         entry = {
@@ -919,7 +941,10 @@ export async function lookupPQReceipt(
       receipt = JSON.parse(await readMetadata(response));
     } catch (error) {
       signal?.throwIfAborted();
-      if (error instanceof MetadataReadError && allowRetry) continue;
+      if (error instanceof MetadataReadError) {
+        if (!allowRetry) break;
+        continue;
+      }
       throw new VerificationError({
         code: 'signature.invalid',
         details: { signingAlgo: record.algorithm },

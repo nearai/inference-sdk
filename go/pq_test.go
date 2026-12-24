@@ -418,6 +418,10 @@ func TestPQInterop(t *testing.T) {
 
 		signer := SigningIdentity{SigningAlgo(v.Algorithm), receipt.Address}
 		attestation := VerifiedAttestation{Signer: signer, ModelName: v.Model, ModelKeyID: v.Pin, SigningPublicKey: v.PublicKey}
+		t.Run(v.Algorithm+"/interrupted-receipt", func(t *testing.T) {
+			testInterruptedReceipt(t, record, attestation, v.Receipt)
+		})
+
 		sig := CompletionSignature{"provider_tee", receipt.Text, receipt.Signature, signer}
 		frame, err := hex.DecodeString(v.RequestFrame)
 		if err != nil {
@@ -446,6 +450,53 @@ func TestPQInterop(t *testing.T) {
 		if record.Verify(v.Receipt) == nil {
 			t.Fatal("accepted modified receipt")
 		}
+	}
+}
+
+func testInterruptedReceipt(t *testing.T, record pqRecord, evidence VerifiedAttestation, receipt json.RawMessage) {
+	t.Helper()
+	var valid map[string]any
+	if err := json.Unmarshal(receipt, &valid); err != nil {
+		t.Fatal(err)
+	}
+	valid["signature_kind"] = "provider_tee"
+
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("X-Should-Retry", "false")
+			w.Header().Set("Content-Length", "10")
+			_, _ = io.WriteString(w, "{")
+			return
+		}
+		_ = json.NewEncoder(w).Encode(valid)
+	}))
+	defer server.Close()
+
+	transport := pqClient{
+		HTTP: server.Client(), BaseURL: server.URL + "/v1/", Algorithm: record.Algorithm,
+	}
+	client := inferenceClient{
+		ctx: t.Context(),
+		responses: map[string]*responseRecord{
+			record.ID: {
+				expires: time.Now().Add(time.Hour),
+				verifyReceipt: func(ctx context.Context) (VerifiedCompletionResult, error) {
+					return transport.lookupReceipt(ctx, &record, evidence)
+				},
+			},
+		},
+	}
+
+	_, err := client.VerifyResponse(t.Context(), record.ID)
+	requireCode(t, err, "api.completion_signature_unavailable")
+	if calls.Load() != 1 {
+		t.Fatal("unexpected automatic retry")
+	}
+
+	result, err := client.VerifyResponse(t.Context(), record.ID)
+	if err != nil || result.ID != record.ID || calls.Load() != 2 {
+		t.Fatalf("explicit retry failed after %d calls: %v", calls.Load(), err)
 	}
 }
 

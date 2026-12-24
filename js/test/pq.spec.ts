@@ -396,6 +396,30 @@ for (const v of JSON.parse(
     }
   });
 
+  test(`malformed model evidence is an API error for ${v.algorithm}`, async () => {
+    for (const body of ['{', Uint8Array.of(255)]) {
+      const fetch = jest.fn(async () => new Response(body));
+      await expect(
+        exchange(
+          {
+            algorithm: v.algorithm,
+            baseUrl: 'https://example.test/v1/',
+            apiKey: '',
+            fetch,
+          },
+          '/v1/chat/completions',
+          { model: v.model },
+        ),
+      ).rejects.toMatchObject({
+        failure: {
+          code: 'api.invalid_json',
+          details: { resource: 'model_attestation' },
+        },
+      });
+      expect(fetch).toHaveBeenCalledTimes(1);
+    }
+  });
+
   test(`replica recovery ${v.algorithm}`, async () => {
     const failures = [
       [429, 'rate_limit_exceeded'],
@@ -674,6 +698,49 @@ for (const v of JSON.parse(
     await expect(
       lookupPQReceipt(async () => Response.json(v.receipt), record),
     ).rejects.toMatchObject({ failure: { code: 'signature.invalid' } });
+    const hinted = jest
+      .fn(async () => Response.json(receipt))
+      .mockImplementationOnce(async () => {
+        const response = await interrupted();
+        response.headers.set('x-should-retry', 'false');
+        return response;
+      });
+    const client = new InferenceClient({
+      signingAlgo: v.algorithm,
+      e2ee: true,
+    });
+    const signer = { signingAlgo: v.algorithm, signingAddress: record.address };
+    const attestation = {
+      signer,
+      signingPublicKey: record.publicKey,
+      modelKeyId: v.pin,
+    } as Parameters<typeof verifyModelResponse>[0]['attestation'];
+    client['retainVerification'](record.id, 0, Promise.resolve(), async () => {
+      const valid = await lookupPQReceipt(hinted, record);
+      return {
+        id: record.id,
+        completionId: record.id,
+        signatureKind: 'provider_tee',
+        signature: {
+          kind: 'provider_tee',
+          signer,
+          signedText: record.text,
+          signature: String(valid.signature),
+        },
+        attestation,
+        attestations: [attestation],
+      };
+    });
+    await expect(client.verifyResponse(record.id)).rejects.toMatchObject({
+      failure: { code: 'api.completion_signature_unavailable' },
+    });
+    expect(hinted).toHaveBeenCalledTimes(1);
+    await expect(client.verifyResponse(record.id)).resolves.toMatchObject({
+      id: record.id,
+    });
+    expect(hinted).toHaveBeenCalledTimes(2);
+    client.clearResponseCache();
+
     const recover = jest
       .fn(interrupted)
       .mockImplementationOnce(interrupted)

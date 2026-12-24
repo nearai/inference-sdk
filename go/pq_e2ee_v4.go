@@ -1035,8 +1035,11 @@ func (c *pqClient) lookupReceipt(ctx context.Context, record *pqRecord, evidence
 		data, retry, e := c.get(ctx, "/v1/signature/"+id+"?signing_algo="+c.Algorithm)
 		if e != nil {
 			var apiErr *Error
-			if !retry || (errors.As(e, &apiErr) && !apiErr.Retryable) {
+			if errors.As(e, &apiErr) && !apiErr.Retryable {
 				return VerifiedCompletionResult{}, e
+			}
+			if !retry {
+				break
 			}
 			continue
 		}

@@ -275,6 +275,24 @@ async def test_pinned_gateway_reuse(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('algorithm', ['ml-dsa-65', 'ml-dsa-87'])
+@pytest.mark.parametrize('body', [b'{', bytes([255])])
+async def test_invalid_model_evidence_json(algorithm, body):
+    async def respond(request):
+        assert request.url.path == '/v1/attestation/report'
+        return httpx.Response(200, content=body)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(respond), base_url='https://example.test/v1/'
+    ) as client:
+        with pytest.raises(ApiError, match='api.invalid_json') as caught:
+            await _exchange(
+                client, '/v1/chat/completions', {'model': 'm'}, algorithm=algorithm
+            )
+        assert caught.value.failure.details['resource'] == 'model_attestation'
+
+
+@pytest.mark.asyncio
 async def test_pq_rejects_an_unbound_quote_before_inference():
     case = json.loads(CASES.read_text())[0]
     signing = bytes(case['signing_size'])
@@ -482,11 +500,24 @@ async def test_lookup_retries_only_transient_errors_and_preserves_record():
         'address': receipt['signing_address'],
         'public_key': case['signing_key'],
     }
-    statuses = iter([503, 404, 200, 503, 503, 503, 403])
+
+    class Interrupted(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{'
+            raise httpx.ReadError('interrupted')
+
+    statuses = iter([None, 200, 503, 404, 200, 503, 503, 503, 403])
+    calls = 0
 
     async def respond(request):
         assert request.method == 'GET' and request.url.path == '/v1/signature/r.1'
+        nonlocal calls
+        calls += 1
         status = next(statuses)
+        if status is None:
+            return httpx.Response(
+                200, headers={'x-should-retry': 'false'}, stream=Interrupted()
+            )
         if status == 503:
             return httpx.Response(
                 200, json={'error_code': 'unavailable', 'message': 'pending'}
@@ -496,6 +527,23 @@ async def test_lookup_retries_only_transient_errors_and_preserves_record():
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(respond), base_url='https://example.test/v1/'
     ) as client:
+        async with InferenceClient(signing_algo=case['algorithm'], e2ee=True) as sdk:
+            body = asyncio.get_running_loop().create_future()
+            body.set_result(b'')
+            sdk._register_response(
+                record['id'],
+                b'',
+                body,
+                None,
+                generation=sdk._response_generation,
+                verify_receipt=lambda: _lookup(client, record),
+            )
+            with pytest.raises(ApiError, match='api.completion_signature_unavailable'):
+                await sdk.verify_response(record['id'])
+            assert calls == 1
+            assert await sdk.verify_response(record['id']) == receipt
+            assert calls == 2
+
         await _lookup(client, record)
         with pytest.raises(ApiError, match='receipt_unavailable') as caught:
             await _lookup(client, record)

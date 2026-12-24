@@ -62,12 +62,15 @@ account with the API key. HPKE Base doesn't identify the caller to the model.
 ### Chat Completions
 
 Start with your usual client settings and chat inputs. These examples assume
-a non-streaming request. The client selects an ephemeral model key automatically.
+a non-streaming request. The client verifies every eligible model report and
+randomly selects a verified replica for the session. If none pass verification,
+the request fails before inference.
 
 If the service returns HTTP 409 with `stale_model_key` or HTTP 429 or 503
 with `ephemeral_replica_unavailable`, the SDK retires the selected key.
-Your next call verifies another candidate from the cached report, or fetches
-fresh evidence if the cache has expired or no eligible candidate remains.
+Your next call selects another verified replica from the cache without
+extending its lifetime. The SDK fetches fresh evidence if the cache has
+expired or no verified replica remains.
 Ordinary rate limits and unclassified 503 responses keep the key in place
 and follow the configured retry policy.
 
