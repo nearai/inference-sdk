@@ -23,8 +23,7 @@ import {
 import { verifyDstackDeployment, verifyTdxQuote } from './dstack-attestation';
 
 type Prepared =
-  | { kind: 'tdx'; quote: string }
-  | ({ kind: 'sev-snp' } & EncodedSnpEvidence);
+  { kind: 'tdx'; quote: string } | ({ kind: 'sev-snp' } & EncodedSnpEvidence);
 type SnpClaims = {
   kind: 'sev-snp';
   report_data: string;

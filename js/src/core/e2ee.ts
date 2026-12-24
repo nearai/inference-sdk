@@ -36,8 +36,7 @@ type EcdsaE2eeClientKeyPair = {
 };
 
 export type E2eeClientKeyPair =
-  | Ed25519E2eeClientKeyPair
-  | EcdsaE2eeClientKeyPair;
+  Ed25519E2eeClientKeyPair | EcdsaE2eeClientKeyPair;
 
 /** Internal request encryption context; legacy callers omit associatedData. */
 export type E2eeEncryptionKey = E2eeModelKey & {
