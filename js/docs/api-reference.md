@@ -106,10 +106,11 @@ For a proxy that terminates TLS, or an HTTP endpoint, set
 ## Deployments and receipts
 
 **Before inference.** `await client.verify(model)` returns `gateway`, `models`,
-and `verifiedAt`. Every returned model report must verify. Models without NEAR
-model attestation use Gateway-only verification. Model E2EE and model deployment
-policies require verified model evidence. The verified Gateway and model
-attestations expose their original decoded reports in `report`.
+and `verifiedAt`. Models without NEAR model attestation use Gateway-only
+verification by default. Model E2EE, Golden Measurements, and model deployment
+policies require verified model evidence.
+The verified Gateway and model attestations expose their original decoded
+reports in `report`.
 Pass `{ forceRefresh: true }` as the second argument to refresh the model's cached reports and the built-in verifier's online Golden catalog, if enabled.
 
 **After inference.** `await client.verifyResponse(id)` verifies the signature
@@ -134,7 +135,7 @@ yourself. Use the same signing algorithm for evidence and signature lookups.
 
 1. `fetchModelMetadata(model)` reports attestation support. `fetchGatewayAttestation({ signingAlgo })` returns `attestation` and `clientBinding`. `fetchModelAttestations({ model, signingAlgo })` returns `attestations` and `clientBinding`. Use `signingAddress` to filter model reports.
 2. Pass each report and its matching `clientBinding` to `verifyGatewayAttestation` or `verifyModelAttestation`. Verified evidence includes the signer, TCB status, and measured deployment.
-3. Optionally call `await verifyGoldenMeasurements({ gateway, models })` with the verified Gateway and every verified model before inference. Pass an empty array for Gateway-only checks. [Gateway example](../../examples/example-js/gateway/chat-completions-bare.ts)
+3. To check Golden Measurements, call `await verifyGoldenMeasurements({ gateway, models })` with the verified Gateway and at least one verified model report. An empty model list fails with `policy.model_attestation_required`. [Gateway example](../../examples/example-js/gateway/chat-completions-bare.ts)
 4. After inference, call `fetchCompletionSignature({ completionId, signingAlgo })`. For `provider_tee`, `findModelAttestationsForSignature` selects verified reports with the same signing algorithm and address. The deprecated `findModelAttestationForSignature` returns the first match.
 5. Use `verifyModelResponse` or `verifyGatewayResponse` with `requestBody`, `responseBody`, `signature`, and the corresponding `attestation`. These functions throw on verification failure. For E2EE, supply the encrypted wire bytes.
 

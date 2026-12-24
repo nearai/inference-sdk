@@ -102,9 +102,8 @@ export type InferenceClientCommonOptions = {
   /**
    * Encrypt Chat payloads directly to the verified model key.
    * Defaults to `false`.
-   * Enabling E2EE requires verified NEAR model evidence. With E2EE disabled,
-   * supported NEAR deployments still use model verification and key routing;
-   * Incognito models use Gateway verification only.
+   * Enabling E2EE requires verified NEAR model evidence. Supported NEAR
+   * deployments still use model verification and key routing with E2EE off.
    */
   readonly e2ee?: boolean;
   /**
@@ -169,7 +168,7 @@ export type VerifyOptions = {
 export type AttestationVerificationResult = {
   goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsResult;
   readonly gateway: VerifiedGatewayAttestation;
-  /** Every returned model report. Empty for Gateway-only models. */
+  /** Verified model reports. Empty for Gateway-only models. */
   readonly models: readonly VerifiedModelAttestation[];
   /** Unix time in milliseconds when verification completed. */
   readonly verifiedAt: number;

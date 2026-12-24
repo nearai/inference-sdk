@@ -759,17 +759,36 @@ describe('Standalone Golden Measurements verification', () => {
     ).rejects.toThrow(TypeError);
   });
 
-  test('verifies the Gateway alone when no model reports are supplied', async () => {
-    const catalog = await fixtureCatalog();
-    const summary = await verifyGoldenMeasurements({ ...evidence, catalog });
-    const gatewayOnly = await verifyGoldenMeasurements({
-      ...evidence,
-      models: [],
-      catalog,
-    });
-    expect(gatewayOnly.gateway).toEqual(summary.gateway);
-    expect(gatewayOnly.models).toEqual([]);
-  });
+  test.each([
+    { name: 'array', models: [] },
+    { name: 'iterator', models: [].values() },
+  ])(
+    'rejects an empty model $name before fetching a catalog or invoking a custom verifier',
+    async ({ models }) => {
+      const input = {
+        gateway: evidence.gateway,
+        models: models as VerifiedModelAttestation[],
+      };
+      const error = { failure: { code: 'policy.model_attestation_required' } };
+      const fetch = blockFetch();
+      const catalog = await fixtureCatalog();
+      const verifier = jest.fn();
+      await expect(
+        verifyGoldenMeasurements({ ...input, catalog }),
+      ).rejects.toMatchObject(error);
+      await expect(
+        verifyGoldenMeasurements({ ...input, verifier }),
+      ).rejects.toMatchObject(error);
+      await expect(
+        createDefaultGoldenMeasurementsVerifier({ catalog })(input),
+      ).rejects.toMatchObject(error);
+      await expect(
+        createDefaultGoldenMeasurementsVerifier()(input),
+      ).rejects.toMatchObject(error);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(verifier).not.toHaveBeenCalled();
+    },
+  );
 
   test('checks boot measurements on the second model', async () => {
     const catalog = await fixtureCatalog();
@@ -850,6 +869,26 @@ describe('Standalone Golden Measurements verification', () => {
 });
 
 describe('Golden Measurements verifier and client', () => {
+  test('requires NEAR model attestation even with a fixed catalog and E2EE off', async () => {
+    const gateway = createTestGateway({
+      providerType: 'external',
+      attestationSupported: false,
+    });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
+    const catalog = await fixtureCatalog();
+    const check = jest.spyOn(catalog, checkGoldenBoot);
+    const client = new InferenceClient({
+      ...inferenceClientOptions(gateway),
+      e2ee: false,
+      goldenMeasurements: createDefaultGoldenMeasurementsVerifier({ catalog }),
+    });
+    await expect(client.verify(model)).rejects.toMatchObject({
+      failure: { code: 'policy.model_attestation_required' },
+    });
+    expect(check).not.toHaveBeenCalled();
+    expect(gateway.state.modelAttestationRequests).toBe(0);
+  });
+
   test('standalone and client checks share the verifier cache and honor a forced refresh', async () => {
     const gateway = createTestGateway({ attestationSupported: true });
     const signature = mockSignature();

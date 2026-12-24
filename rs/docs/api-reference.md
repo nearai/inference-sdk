@@ -114,10 +114,11 @@ an HTTP endpoint, set `gateway_verification.include_spki_fingerprint` to `false`
 ## Deployments and receipts
 
 **Before inference.** `client.verify(model).await?` returns `gateway`, `models`,
-and `verified_at`. Every returned model report must verify. Models without NEAR
-model attestation use Gateway-only verification. Model E2EE and model deployment
-policies require verified model evidence. The verified Gateway and model
-attestations expose their original decoded reports in `report`.
+and `verified_at`. Models without NEAR model attestation use Gateway-only
+verification by default. Model E2EE, Golden Measurements, and model deployment
+policies require verified model evidence.
+The verified Gateway and model attestations expose their original decoded
+reports in `report`.
 Call `verify_with_options(model, VerifyOptions { force_refresh: true })` to
 refresh the model's cached reports and the online Golden catalog, if enabled.
 
@@ -144,7 +145,7 @@ for evidence and signature lookups.
 
 1. `fetch_model_metadata` reports attestation support. `fetch_gateway_attestation` returns `attestation` and `client_binding`. `fetch_model_attestations` returns `attestations` and `client_binding` and accepts optional algorithm and signing-address filters.
 2. Pass each report and its matching `client_binding` to `verify_gateway_attestation` or `verify_model_attestation`. Verified evidence includes the signer, TCB status, and measured deployment.
-3. Optionally call `verify_golden_measurements(&gateway, &models, None).await?` before inference. It checks the verified Gateway and every verified model against the latest production catalog and returns a `GoldenMeasurementsResult`. Pass `&[]` for Gateway-only checks. [Gateway example](../../examples/example-rs/src/gateway/chat_completions_bare.rs)
+3. To check Golden Measurements, call `verify_golden_measurements(&gateway, &models, None).await?` with the verified Gateway and at least one verified model report. An empty model list fails with `policy.model_attestation_required`. [Gateway example](../../examples/example-rs/src/gateway/chat_completions_bare.rs)
 4. After inference, use `fetch_completion_signature` to retrieve the receipt. For `ProviderTee`, `find_model_attestations_for_signature` selects verified reports with the same signing algorithm and address. The deprecated `find_model_attestation_for_signature` returns the first match.
 5. Use `verify_model_response` or `verify_gateway_response` with the request bytes, response bytes, signature, and corresponding verified attestation. Both return `Result<(), VerificationError>`. For E2EE, supply the encrypted wire bytes.
 

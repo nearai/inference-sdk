@@ -18,7 +18,6 @@ async function main(): Promise<void> {
     goldenMeasurements: createDefaultGoldenMeasurementsVerifier(),
   });
   const result = await client.verify(MODEL);
-  if (!result.models.length) console.log('Gateway only');
   console.log(result.goldenMeasurements);
   if (!chat) return;
 

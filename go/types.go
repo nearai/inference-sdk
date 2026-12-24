@@ -234,7 +234,8 @@ type InferenceOptions struct {
 	ResponseTTL         *time.Duration
 	GatewayVerification VerificationOptions
 	ModelVerification   VerificationOptions
-	// GoldenMeasurements checks all verified reports before inference. Nil disables this check.
+	// GoldenMeasurements requires a verified Gateway and at least one verified model report.
+	// Nil disables this check.
 	GoldenMeasurements GoldenMeasurementsVerifier
 	DeploymentPolicy   func(context.Context, string, MeasuredDeployment) error
 }

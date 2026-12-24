@@ -613,6 +613,53 @@ async fn incognito_requires_explicitly_valid_metadata_and_rejects_model_policy()
         "policy.model_attestation_required"
     );
 }
+
+#[tokio::test]
+async fn golden_requires_model_attestation_for_builtin_and_custom_verifiers() {
+    struct Unreachable;
+
+    #[async_trait]
+    impl GoldenMeasurementsVerifier for Unreachable {
+        async fn verify(
+            &self,
+            _: &VerifiedGatewayAttestation,
+            _: &[VerifiedModelAttestation],
+        ) -> Result<GoldenMeasurementsResult, VerificationError> {
+            panic!("Golden verifier must not receive Gateway-only evidence")
+        }
+    }
+
+    // Keep the built-in verifier's parallel catalog request local.
+    let catalog = MockServer::start().await;
+    let built_in =
+        DefaultGoldenMeasurementsVerifier::from_url(catalog.uri(), Duration::ZERO).unwrap();
+    let verifiers: [Arc<dyn GoldenMeasurementsVerifier>; 2] =
+        [Arc::new(built_in), Arc::new(Unreachable)];
+    for verifier in verifiers {
+        for (provider, supported) in [("external", true), ("vllm", false)] {
+            let (_server, fixture, mut options) = setup(Fixture {
+                metadata: Mutex::new(Some(json!({
+                    "metadata": {"providerType": provider, "attestationSupported": supported}
+                }))),
+                ..Default::default()
+            })
+            .await;
+            options.golden_measurements = Some(verifier.clone());
+            let client = InferenceClient::with_options(options).unwrap();
+            for error in [
+                client.verify("vendor/model").await.unwrap_err(),
+                client.create_chat_completion(body()).await.unwrap_err(),
+            ] {
+                assert_eq!(error.code(), "policy.model_attestation_required");
+            }
+            // Neither attempt may cache a Gateway-only session.
+            assert_eq!(fixture.gateway.load(Ordering::SeqCst), 2);
+            assert_eq!(fixture.model.load(Ordering::SeqCst), 0);
+            assert_eq!(fixture.chat.load(Ordering::SeqCst), 0);
+        }
+    }
+}
+
 #[tokio::test]
 async fn malformed_metadata_never_falls_back_to_incognito() {
     for metadata in [

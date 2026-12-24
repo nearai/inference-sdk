@@ -175,8 +175,8 @@ class _InferenceTransport(httpx.AsyncBaseTransport):
 class InferenceClient:
     """Gateway inference with preflight and explicit response verification.
 
-    E2EE is opt-in. NEAR TEE models require model evidence; Incognito models
-    verify only the Gateway. All calls share the configured authentication.
+    E2EE is opt-in. NEAR TEE models and Golden Measurements require model
+    evidence. All calls share the configured authentication.
     Use ``async with`` or call ``aclose`` to release connections and caches.
     """
 
@@ -994,6 +994,7 @@ class InferenceClient:
         if not supports_near_model_attestation(metadata):
             if (
                 self._e2ee
+                or self._golden is not None
                 or self._deployment_policy is not None
                 or self._model_options.policy is not None
                 or (

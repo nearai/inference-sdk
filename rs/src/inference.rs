@@ -138,7 +138,7 @@ pub trait DeploymentPolicy: Send + Sync {
 }
 #[derive(Clone)]
 pub struct InferenceClientOptions {
-    /// Check every verified deployment before inference. Disabled by default.
+    /// Require model attestation and check every verified deployment before inference. Disabled by default.
     pub golden_measurements: Option<Arc<dyn GoldenMeasurementsVerifier>>,
     pub api_key: Option<String>,
     pub base_url: String,
@@ -487,7 +487,9 @@ impl InferenceClient {
         };
         let Some(cache) = verifier.built_in() else {
             let session = self.session_with_options(model, options).await?;
-            let summary = verifier.verify(&session.gateway, &session.models).await?;
+            let summary =
+                verify_golden_measurements(&session.gateway, &session.models, Some(verifier))
+                    .await?;
             return Ok((session, Some(summary)));
         };
         let cached = self
@@ -1505,6 +1507,7 @@ async fn create_session(
         let o = &options.model_verification;
         if !supports_near_model_attestation(&metadata) {
             if options.e2ee
+                || options.golden_measurements.is_some()
                 || o.policy.is_some()
                 || o.deployment.is_some()
                 || options.deployment_policy.is_some()
@@ -1790,7 +1793,10 @@ mod cache_tests {
     }
 
     fn golden_session(image: &str) -> Arc<Session> {
-        Arc::new(test_session(image))
+        Arc::new(Session {
+            models: vec![golden_measurements::model()],
+            ..test_session(image)
+        })
     }
 
     async fn allow_golden_once(options: InferenceClientOptions) -> InferenceClient {
@@ -1877,10 +1883,7 @@ mod cache_tests {
 
     #[tokio::test]
     async fn client_propagates_custom_golden_rejection_without_retry() {
-        let mut session = golden_session("ab");
-        Arc::make_mut(&mut session)
-            .models
-            .push(golden_measurements::model());
+        let session = golden_session("ab");
         let client = InferenceClient::with_options(InferenceClientOptions {
             golden_measurements: Some(Arc::new(golden_measurements::Reject)),
             ..Default::default()

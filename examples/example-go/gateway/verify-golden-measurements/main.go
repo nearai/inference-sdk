@@ -48,9 +48,6 @@ func run(ctx context.Context, chat bool) error {
 	if err != nil {
 		return err
 	}
-	if len(result.Models) == 0 {
-		fmt.Println("Gateway only")
-	}
 	fmt.Printf("%+v\n", result.GoldenMeasurements)
 	if !chat {
 		return nil
