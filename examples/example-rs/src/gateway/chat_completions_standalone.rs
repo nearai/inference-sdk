@@ -17,9 +17,24 @@ async fn main() -> Result<()> {
         golden_measurements: Some(Arc::new(DefaultGoldenMeasurementsVerifier::default())),
         ..Default::default()
     };
-    let request = chat_params_for(&golden_model());
+    let model = golden_model();
+    let preflight = PreflightOptions {
+        config: config.clone(),
+        ..Default::default()
+    };
+    let deployment = verify_deployment(&model, preflight).await?;
+    let golden = deployment
+        .golden_measurements
+        .ok_or("Missing Golden Measurements result")?;
+    println!(
+        "Verified the Gateway and {} model reports against Golden catalog {}.",
+        golden.models.len(),
+        golden.digest
+    );
 
-    // Each call checks Gateway and model attestations against Golden Measurements.
+    let request = chat_params_for(&model);
+
+    // Each standalone Chat request verifies the deployment again.
     let receipt = ResponseReceipt::new();
     let options = InferenceOptions {
         config: config.clone(),

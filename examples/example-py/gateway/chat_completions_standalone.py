@@ -6,6 +6,7 @@ from nearai_inference_sdk import (
     InferenceOptions,
     create_chat_completion,
     create_response_receipt,
+    verify_deployment,
     verify_response,
 )
 
@@ -25,7 +26,16 @@ async def main() -> None:
         golden_measurements=True,
     )
 
-    # Each call checks Gateway and model attestations against Golden Measurements.
+    deployment = await verify_deployment(MODEL, options=options)
+    golden = deployment.golden_measurements
+    if golden is None:
+        raise RuntimeError('Missing Golden Measurements result')
+    print(
+        f'Verified the Gateway and {len(golden["models"])} model reports '
+        f'against Golden catalog {golden["digest"]}.'
+    )
+
+    # Each standalone Chat request verifies the deployment again.
     options.receipt = create_response_receipt()
     completion = await create_chat_completion(
         model=MODEL,

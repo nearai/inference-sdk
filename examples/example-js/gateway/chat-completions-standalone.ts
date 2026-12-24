@@ -1,6 +1,7 @@
 import {
   createChatCompletion,
   createResponseReceipt,
+  verifyDeployment,
   verifyResponse,
 } from '@nearai/inference-sdk';
 import { transportOptions } from '../utils/transport-options.ts';
@@ -20,13 +21,21 @@ async function main(): Promise<void> {
     e2ee: true,
     goldenMeasurements: true,
   };
+
+  const deployment = await verifyDeployment(MODEL, options);
+  const golden = deployment.goldenMeasurements;
+  if (!golden) throw new Error('Missing Golden Measurements result');
+  console.log(
+    `Verified the Gateway and ${golden.models.length} model reports against Golden catalog ${golden.digest}.`,
+  );
+
   const request = {
     model: MODEL,
     messages: [{ role: 'user' as const, content: 'Reply with the word ok.' }],
     max_completion_tokens: 1024,
   };
 
-  // Each call checks Gateway and model attestations against Golden Measurements.
+  // Each standalone Chat request verifies the deployment again.
   const receipt = createResponseReceipt();
   const completion = await createChatCompletion(request, {
     ...options,

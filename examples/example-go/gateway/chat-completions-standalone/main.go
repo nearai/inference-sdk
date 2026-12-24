@@ -24,7 +24,7 @@ func main() {
 }
 
 func run(ctx context.Context, c demo.Config) error {
-	golden, err := nearai.CreateDefaultGoldenMeasurementsVerifier()
+	verifier, err := nearai.CreateDefaultGoldenMeasurementsVerifier()
 	if err != nil {
 		return err
 	}
@@ -33,15 +33,26 @@ func run(ctx context.Context, c demo.Config) error {
 		E2EE:               true,
 		OHTTP:              c.OHTTP,
 		SigningAlgo:        c.Algo,
-		GoldenMeasurements: golden,
+		GoldenMeasurements: verifier,
 	}
+
+	deployment, err := nearai.VerifyDeployment(ctx, c.Model, opts)
+	if err != nil {
+		return err
+	}
+	golden := deployment.GoldenMeasurements
+	if golden == nil {
+		return fmt.Errorf("missing Golden Measurements result")
+	}
+	fmt.Printf("Verified the Gateway and %d model reports against Golden catalog %s.\n", len(golden.Models), golden.Digest)
+
 	params := nearai.ChatCompletionsNewParams{
 		Model:               c.Model,
 		MaxCompletionTokens: openai.Int(1024),
 		Messages:            []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Reply with the word ok.")},
 	}
 
-	// Each call checks Gateway and model attestations against Golden Measurements.
+	// Each standalone Chat request verifies the deployment again.
 	opts.Receipt = nearai.NewResponseReceipt()
 	completion, err := nearai.NewChatCompletion(ctx, params, opts)
 	if err != nil {
