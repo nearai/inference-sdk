@@ -90,7 +90,6 @@ check cannot confirm whether KMS released a key.
 | **Rust** | [Encryption, streaming & policies](./rs/docs/verification-guide.md) | [Types & methods](./rs/docs/api-reference.md) |
 | **Go** | [Encryption, streaming & policies](./go/docs/verification-guide.md) | [Types & methods](./go/docs/api-reference.md) |
 
-- [Golden Measurements](./GOLDEN_MEASUREMENTS.md) — check deployments against a signed catalog.
 - [Runnable examples](./examples/README.md) — native clients, official SDKs, and standalone verification.
 - [Live E2E tests](./e2e/README.md) — real-service coverage and CI setup.
 - [Release process](./RELEASING.md) — package publishing and maintainer checks.

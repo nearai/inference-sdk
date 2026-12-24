@@ -129,14 +129,22 @@ fn verifies_messagepack_v2_runtime_events_against_the_signed_rtmr() {
             _config: String::new(),
         },
     };
-    let mut evidence =
-        Evidence::decode(&hex::encode(rmp_serde::to_vec_named(&wire).unwrap())).unwrap();
+    let encoded = hex::encode(rmp_serde::to_vec_named(&wire).unwrap());
+    let mut evidence = Evidence::decode(&encoded).unwrap();
     let claims = HardwareClaims::Tdx {
         report_data: vec![0x11; 64],
         rtmr3: replay.to_vec(),
         mr_config_id: mr.to_vec(),
     };
     assert!(evidence.verify_deployment(&claims, "{}").is_ok());
+    let mut incomplete = Evidence::decode(&encoded).unwrap();
+    incomplete.runtime_events[0].event = "boot".into();
+    for reason in ["missing_system_ready", "no_events"] {
+        let err = incomplete.verify_deployment(&claims, "{}").err().unwrap();
+        assert_eq!(err.downcast_ref::<CheckFailure>().unwrap().reason, reason);
+        incomplete.runtime_events.clear();
+    }
+
     let Platform::Tdx(tdx) = &mut evidence.platform else {
         unreachable!()
     };

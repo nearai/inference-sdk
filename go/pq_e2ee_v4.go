@@ -132,8 +132,8 @@ func (c *inferenceClient) releasePQClient(key pqClientKey, client *pqClient) {
 	}
 }
 
-func (c *inferenceClient) checkPQMeasurements(ctx context.Context, evidence AttestationVerificationResult, refresh bool) (*GoldenMeasurementsResult, error) {
-	verifier := c.options.GoldenMeasurements
+func (c *inferenceClient) checkPQMeasurements(ctx context.Context, evidence AttestationVerificationResult, refresh bool) (*goldenMeasurementsResult, error) {
+	verifier := c.options.goldenMeasurements
 	if verifier == nil {
 		return nil, nil
 	}
@@ -147,7 +147,7 @@ func (c *inferenceClient) checkPQMeasurements(ctx context.Context, evidence Atte
 		}
 		return builtIn.match(ctx, shared, catalog, *selected.Gateway, selected.Models)
 	}
-	return VerifyGoldenMeasurements(ctx, *selected.Gateway, selected.Models, verifier)
+	return verifyGoldenMeasurements(ctx, *selected.Gateway, selected.Models, verifier)
 }
 
 func (c *inferenceClient) verifyPQ(ctx context.Context, model string, refresh bool) (AttestationVerificationResult, error) {
@@ -165,7 +165,7 @@ func (c *inferenceClient) verifyPQ(ctx context.Context, model string, refresh bo
 	result := gateway.result
 	result.Models = []VerifiedAttestation{x.verified}
 	result.VerifiedAt = time.Now()
-	result.GoldenMeasurements, err = c.checkPQMeasurements(ctx, result, refresh)
+	result.goldenMeasurements, err = c.checkPQMeasurements(ctx, result, refresh)
 	if err != nil {
 		return AttestationVerificationResult{}, err
 	}
@@ -185,7 +185,7 @@ func (c *inferenceClient) sendPQ(req *http.Request, path, model string, body []b
 		reserve:  func(id string) (func(), error) { return c.reserveID(id, generation) },
 		register: func(id string, receipt responseRecord) error { return c.storeResponse(id, generation, receipt) },
 	}
-	if c.options.GoldenMeasurements != nil {
+	if c.options.goldenMeasurements != nil {
 		callbacks.checkMeasurements = func(model VerifiedAttestation) error {
 			evidence := gateway.result
 			evidence.Models = []VerifiedAttestation{model}

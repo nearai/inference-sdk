@@ -4,10 +4,7 @@ import re
 import pytest
 
 from e2e.helpers import CASES, required_env
-from nearai_inference_sdk import (
-    InferenceClient,
-    create_default_golden_measurements_verifier,
-)
+from nearai_inference_sdk import InferenceClient
 
 
 @pytest.mark.asyncio
@@ -19,10 +16,7 @@ async def test_golden_measurements() -> None:
     model = case['model']
     async with (
         asyncio.timeout(180),
-        InferenceClient(
-            base_url=base_url,
-            golden_measurements=create_default_golden_measurements_verifier(),
-        ) as client,
+        InferenceClient(base_url=base_url, golden_measurements=True) as client,
     ):
         result = await client.verify(model)
 

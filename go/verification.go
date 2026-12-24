@@ -48,10 +48,15 @@ func verifyReportDataClaim(claimedReportData string, authenticatedReportData []b
 	return nil
 }
 
-func unhex(s string) ([]byte, error) {
+func trimHexPrefix(s string) string {
 	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
-		s = s[2:]
+		return s[2:]
 	}
+	return s
+}
+
+func unhex(s string) ([]byte, error) {
+	s = trimHexPrefix(s)
 	if s == "" {
 		return nil, fmt.Errorf("empty hex")
 	}
@@ -317,11 +322,10 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 		managerOptions = &o
 	}
 	var q QuoteVerificationResult
-	var deployment MeasuredDeployment
+	var events runtimeEvidence
 	envelope := !gateway && a.DstackAttestation != ""
 	if envelope {
-		q, deployment.RuntimeMeasurements, e = verifyModelHardware(ctx, a, o)
-		deployment.AppCompose = a.AppCompose
+		q, events, e = verifyModelHardware(ctx, a, o)
 	} else {
 		q, e = verifyQuote(ctx, a.IntelQuote, o)
 	}
@@ -385,7 +389,7 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 		return v, failure("binding.report_data_mismatch", nil)
 	}
 	if !envelope {
-		deployment, e = verifyDstackDeployment(a, q)
+		events, e = verifyDstackDeployment(a.AppCompose, a.EventLog, q)
 		if e != nil {
 			return v, e
 		}
@@ -396,7 +400,7 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 		Signer:               a.Signer,
 		TCBStatus:            q.TCBStatus,
 		AdvisoryIDs:          append([]string(nil), q.AdvisoryIDs...),
-		Deployment:           deployment,
+		Deployment:           MeasuredDeployment{AppCompose: a.AppCompose, RuntimeMeasurements: events.measurements()},
 		DeploymentProvenance: "not_checked",
 		SPKIFingerprint:      a.SPKIFingerprint,
 		ModelName:            a.ModelName,
@@ -405,7 +409,8 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 		ModelKeyID:           modelKeyID,
 	}
 	if managerOptions != nil && a.ComposeManagerAttestation != nil {
-		v.Deployment.ComposeManager, e = verifyComposeManager(ctx, *a.ComposeManagerAttestation, a.AppCompose, b.Nonce, *managerOptions)
+		model := modelBoot{appCompose: a.AppCompose, registers: q.BootMeasurements, events: events}
+		v.Deployment.ComposeManager, e = verifyComposeManager(ctx, *a.ComposeManagerAttestation, model, b.Nonce, *managerOptions)
 		if e != nil {
 			return VerifiedAttestation{}, e
 		}
@@ -476,16 +481,12 @@ func verifyAttestedPublicKey(a Attestation, signer []byte) ([]byte, error) {
 	return key, nil
 }
 
-func verifyDstackDeployment(a Attestation, q QuoteVerificationResult) (MeasuredDeployment, error) {
-	compose := sha256.Sum256([]byte(a.AppCompose))
+func verifyDstackDeployment(appCompose string, log json.RawMessage, q QuoteVerificationResult) (runtimeEvidence, error) {
+	compose := sha256.Sum256([]byte(appCompose))
 	if q.MRConfigID[0] != 1 || !bytes.Equal(q.MRConfigID[1:33], compose[:]) {
-		return MeasuredDeployment{}, failure("measurement.app_compose_mrconfigid_mismatch", nil)
+		return runtimeEvidence{}, failure("measurement.app_compose_mrconfigid_mismatch", nil)
 	}
-	measurements, err := replayEvents(a.EventLog, q.RTMR3)
-	if err != nil {
-		return MeasuredDeployment{}, err
-	}
-	return MeasuredDeployment{AppCompose: a.AppCompose, RuntimeMeasurements: measurements}, nil
+	return replayEvents(log, q.RTMR3, compose)
 }
 
 func runDeploymentVerifier(ctx context.Context, deployment MeasuredDeployment, verifier DeploymentVerifier) (string, error) {
@@ -498,8 +499,8 @@ func runDeploymentVerifier(ctx context.Context, deployment MeasuredDeployment, v
 	return "verified", nil
 }
 
-func replayEvents(raw json.RawMessage, expected []byte) (RuntimeMeasurements, error) {
-	var result RuntimeMeasurements
+func replayEvents(raw json.RawMessage, expected []byte, compose [32]byte) (runtimeEvidence, error) {
+	var result runtimeEvidence
 	var encoded string
 	if json.Unmarshal(raw, &encoded) == nil {
 		raw = []byte(encoded)
@@ -515,9 +516,9 @@ func replayEvents(raw json.RawMessage, expected []byte) (RuntimeMeasurements, er
 		return result, failure("measurement.event_log_invalid", nil)
 	}
 	replay := make([]byte, 48)
-	count := 0
 	boot := true
-	var seenInstance, seenMRKMS, seenAppID bool
+	hasEvents := false
+	seen := make(map[string]bool)
 	for _, entry := range entries {
 		if entry.IMR == nil || entry.Digest == nil {
 			return result, failure("measurement.event_log_invalid", nil)
@@ -525,69 +526,59 @@ func replayEvents(raw json.RawMessage, expected []byte) (RuntimeMeasurements, er
 		if *entry.IMR != 3 {
 			continue
 		}
-		count++
-		var digest []byte
-		if entry.Type == 0x08000001 {
-			var payload []byte
-			var e error
-			if entry.Payload != "" {
-				payload, e = unhex(entry.Payload)
-			}
-			if e != nil {
-				return result, failure("measurement.event_log_invalid", e)
-			}
-			data := make([]byte, 4)
-			binary.LittleEndian.PutUint32(data, entry.Type)
-			data = append(data, []byte(":"+entry.Event+":")...)
-			data = append(data, payload...)
-			h := sha512.Sum384(data)
-			digest = h[:]
-			if *entry.Digest != "" && !sameHex(*entry.Digest, hex.EncodeToString(digest)) {
-				return result, failure("measurement.event_log_invalid", nil)
-			}
-			if entry.Event == "system-ready" {
-				boot = false
-			}
-			if boot && entry.Event == "instance-id" {
-				if !seenInstance && len(payload) == 20 {
-					result.InstanceID = hex.EncodeToString(payload)
-				} else {
-					result.InstanceID = ""
-				}
-				seenInstance = true
-			}
-			if boot && entry.Event == "mr-kms" {
-				if seenMRKMS {
-					return result, failure("measurement.event_log_invalid", nil)
-				}
-				seenMRKMS = true
-				result.MRKMS = entry.Payload
-			}
-			if boot && entry.Event == "app-id" {
-				if seenAppID {
-					return result, failure("measurement.event_log_invalid", nil)
-				}
-				seenAppID = true
-				result.AppID = entry.Payload
-			}
-			if boot && entry.Event == "os-image-hash" {
-				result.OSImageHash = entry.Payload
-			}
-			if boot && entry.Event == "compose-hash" {
-				result.ComposeHash = entry.Payload
-			}
-		} else {
-			var e error
-			digest, e = hexSize(*entry.Digest, 48)
-			if e != nil {
-				return result, failure("measurement.event_log_invalid", e)
-			}
+		hasEvents = true
+		if entry.Type != 0x08000001 || strings.Contains(entry.Event, ":") {
+			return result, failure("measurement.event_log_invalid", nil)
 		}
-		h := sha512.Sum384(append(replay, digest...))
+		payload, err := hex.DecodeString(trimHexPrefix(entry.Payload))
+		if err != nil {
+			return result, failure("measurement.event_log_invalid", err)
+		}
+		data := binary.LittleEndian.AppendUint32(nil, entry.Type)
+		data = append(data, ":"+entry.Event+":"...)
+		digest := sha512.Sum384(append(data, payload...))
+		if *entry.Digest != "" && !sameHex(*entry.Digest, hex.EncodeToString(digest[:])) {
+			return result, failure("measurement.event_log_invalid", nil)
+		}
+		h := sha512.Sum384(append(replay, digest[:]...))
 		replay = h[:]
+		if !boot {
+			continue
+		}
+		if seen[entry.Event] {
+			return result, failure("measurement.event_log_invalid", nil)
+		}
+		switch entry.Event {
+		case "system-ready":
+			boot = false
+		case "instance-id":
+			if len(payload) == 20 {
+				result.InstanceID = hex.EncodeToString(payload)
+			}
+		case "mr-kms":
+			result.MRKMS = &entry.Payload
+		case "app-id":
+			result.AppID = &entry.Payload
+		case "os-image-hash":
+			result.OSImageHash = &entry.Payload
+		case "compose-hash":
+			result.ComposeHash = entry.Payload
+		default:
+			continue
+		}
+		seen[entry.Event] = true
 	}
-	if count == 0 || !bytes.Equal(replay, expected) {
-		return result, failure("measurement.rtmr3_mismatch", nil)
+	if !hasEvents {
+		return result, detail("measurement.rtmr3_mismatch", "reason", "no_events")
+	}
+	if boot {
+		return result, detail("measurement.rtmr3_mismatch", "reason", "missing_system_ready")
+	}
+	if !bytes.Equal(replay, expected) {
+		return result, detail("measurement.rtmr3_mismatch", "reason", "replay_mismatch")
+	}
+	if seen["compose-hash"] && !sameHex(result.ComposeHash, hex.EncodeToString(compose[:])) {
+		return result, failure("measurement.app_compose_mrconfigid_mismatch", nil)
 	}
 	return result, nil
 }

@@ -42,5 +42,35 @@
       {"imr": 3, "event_type": 134217729, "event": "app-id", "event_payload": "3333333333333333333333333333333333333333", "digest": ""},
       {"imr": 3, "event_type": 134217729, "event": "mr-kms", "event_payload": "4444444444444444444444444444444444444444444444444444444444444444", "digest": ""}
     ]
+  },
+  {
+    "name": "conflicting os-image-hash",
+    "duplicate": true,
+    "rtmr3": "135e2561b96e3d97f43f24cd3858fe29900487c6c325886f886b6e2898e8ddbedd0211485bf3506e70d9bec5a3724051",
+    "events": [
+      {"imr": 3, "event_type": 134217729, "event": "os-image-hash", "event_payload": "1111111111111111111111111111111111111111111111111111111111111111", "digest": ""},
+      {"imr": 3, "event_type": 134217729, "event": "os-image-hash", "event_payload": "2222222222222222222222222222222222222222222222222222222222222222", "digest": ""},
+      {"imr": 3, "event_type": 134217729, "event": "system-ready", "event_payload": "", "digest": ""}
+    ]
+  },
+  {
+    "name": "conflicting compose-hash",
+    "duplicate": true,
+    "rtmr3": "5319bdb6ebe478abeb7a52deec888dfc4f54a343eb6364ebfa54ea4b31d0085b54e1c63677e3a5552d08f4c83228d63e",
+    "events": [
+      {"imr": 3, "event_type": 134217729, "event": "compose-hash", "event_payload": "1111111111111111111111111111111111111111111111111111111111111111", "digest": ""},
+      {"imr": 3, "event_type": 134217729, "event": "compose-hash", "event_payload": "2222222222222222222222222222222222222222222222222222222222222222", "digest": ""},
+      {"imr": 3, "event_type": 134217729, "event": "system-ready", "event_payload": "", "digest": ""}
+    ]
+  },
+  {
+    "name": "conflicting instance-id",
+    "duplicate": true,
+    "rtmr3": "695098fb741c6510ec030dbed61bd02c72c238525279d475aaf180900e098a782ba03ec7c47a7c17d1102aa74a58cba8",
+    "events": [
+      {"imr": 3, "event_type": 134217729, "event": "instance-id", "event_payload": "1111111111111111111111111111111111111111", "digest": ""},
+      {"imr": 3, "event_type": 134217729, "event": "instance-id", "event_payload": "2222222222222222222222222222222222222222", "digest": ""},
+      {"imr": 3, "event_type": 134217729, "event": "system-ready", "event_payload": "", "digest": ""}
+    ]
   }
 ]

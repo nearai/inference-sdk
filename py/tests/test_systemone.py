@@ -272,11 +272,12 @@ async def test_system_one_retry_uses_transport_http_decisions(monkeypatch):
 
 
 async def test_system_one_rechecks_golden_before_retry(monkeypatch):
-    gateway = DecisionGateway()
+    gateway = DecisionGateway(kind='provider_tee')
     gateway.response_fault = 'status'
     gateway.install(monkeypatch)
 
-    def verify(*_):
+    def verify(_, models):
+        assert models
         if gateway.requests:
             raise RuntimeError('revoked')
         return {
@@ -284,7 +285,7 @@ async def test_system_one_rechecks_golden_before_retry(monkeypatch):
             'digest': 'ab' * 32,
             'published_at': '2025-02-01T00:00:00Z',
             'gateway': {'boot': 'verified', 'mr_kms': 'verified'},
-            'models': [],
+            'models': [{'boot': 'verified', 'mr_kms': 'verified'} for _ in models],
         }
 
     async with gateway.client(

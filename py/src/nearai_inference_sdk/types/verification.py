@@ -31,7 +31,7 @@ class MeasuredDeployment:
 
 @dataclass(frozen=True, kw_only=True)
 class TdxBootMeasurements:
-    """TDX boot registers used to match a Golden Measurements catalog."""
+    """Verified TDX boot registers."""
 
     mr_td: bytes
     rt_mr0: bytes

@@ -336,24 +336,6 @@ def _catalog_urls(url: str) -> tuple[str, str]:
 
 
 async def _latest(document_url: str, bundle_url: str, certificate_identity: str):
-    if document_url == _PRODUCTION_CATALOG_URL:
-        try:
-            async with httpx.AsyncClient(follow_redirects=False, timeout=20) as client:
-                response = await client.head(
-                    'https://github.com/nearai/golden-measurements/releases/latest'
-                )
-        except httpx.HTTPError as exc:
-            raise _error('unavailable') from exc
-        match = re.fullmatch(
-            r'https://github\.com/nearai/golden-measurements/releases/tag/(prod-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\.[0-9]+)?)',
-            response.headers.get('location', ''),
-        )
-        if not response.has_redirect_location or not match:
-            raise _error('unavailable')
-        tag = match[1]
-        document_url, bundle_url = _catalog_urls(
-            _PRODUCTION_CATALOG_URL.replace('/latest/download/', f'/download/{tag}/')
-        )
     raw, bundle = await asyncio.gather(_download(document_url), _download(bundle_url))
     return await asyncio.to_thread(
         GoldenMeasurementsCatalog.from_signed,
@@ -455,6 +437,11 @@ def create_default_golden_measurements_verifier(
     )
 
 
+def _require_models(models: Sequence[VerifiedModelAttestation]) -> None:
+    if not isinstance(models, Sequence) or len(models) == 0:
+        raise verification_failure('policy.model_attestation_required')
+
+
 async def verify_golden_measurements(
     gateway: VerifiedGatewayAttestation,
     models: Sequence[VerifiedModelAttestation],
@@ -462,7 +449,8 @@ async def verify_golden_measurements(
     *,
     verifier: GoldenMeasurementsVerifier | None = None,
 ) -> GoldenMeasurementsResult:
-    """Check verified attestations online, with a local catalog, or with a custom verifier."""
+    """Check the verified Gateway and at least one verified model report."""
+    _require_models(models)
     if verifier is None:
         verifier = create_default_golden_measurements_verifier(catalog=catalog)
     elif catalog is not None:
@@ -622,6 +610,7 @@ class _DefaultGoldenMeasurementsVerifier:
         gateway: VerifiedGatewayAttestation,
         models: Sequence[VerifiedModelAttestation],
     ) -> GoldenMeasurementsResult:
+        _require_models(models)
         catalog, cached = await self._get_catalog(False)
         try:
             return await self._match(gateway, models, catalog)

@@ -112,7 +112,11 @@ export async function verifyDstackDeployment(verifiedQuote: {
     quote.rtMr3,
   );
   const { appCompose } = attestation;
-  await verifyAppComposeMrConfigBinding(appCompose, quote.mrConfigId);
+  await verifyAppComposeMrConfigBinding(
+    appCompose,
+    quote.mrConfigId,
+    runtimeMeasurements.composeHash,
+  );
   return {
     appCompose,
     runtimeMeasurements,

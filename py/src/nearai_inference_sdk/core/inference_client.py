@@ -41,6 +41,7 @@ from ..types.inference_client import (
     VerifiedCompletionResult,
     VerifiedGatewayCompletionResult,
     VerifiedModelCompletionResult,
+    _GoldenAttestationVerificationResult,
 )
 from ..types.systemone import SystemOneDecision
 from ..types.verification import (
@@ -389,12 +390,16 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
     async def verify(
         self, model: str, *, force_refresh: bool = False
     ) -> AttestationResult:
-        """Verify the deployment. A forced refresh also reloads the online Golden catalog."""
+        """Verify this model's deployment, optionally refreshing its cached session."""
         session, summary = await self._preflight(model, force_refresh)
         if summary is None:
             return session.attestation_result
-        return replace(
-            deepcopy(session.attestation_result), golden_measurements=summary
+        result = deepcopy(session.attestation_result)
+        return _GoldenAttestationVerificationResult(
+            gateway=result.gateway,
+            models=result.models,
+            verified_at=result.verified_at,
+            golden_measurements=summary,
         )
 
     async def send(self, request: httpx.Request) -> httpx.Response:
@@ -904,8 +909,8 @@ class InferenceClient(
 ):
     """Gateway Chat and System One with preflight and explicit response verification.
 
-    E2EE is opt-in. NEAR TEE models require model evidence; Incognito models
-    verify only the Gateway. All calls share the configured authentication.
+    E2EE is opt-in. NEAR TEE models require model evidence.
+    All calls share the configured authentication.
     """
 
     _supports_gateway_endpoints = True
@@ -924,7 +929,6 @@ class InferenceClient(
         signing_algo: SigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         response_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
-        golden_measurements: GoldenMeasurementsVerifier | None = None,
         gateway_verification: GatewayVerificationOptions | None = None,
         model_verification: ModelVerificationOptions | None = None,
         deployment_policy: DeploymentPolicy | None = None,
@@ -950,8 +954,6 @@ class InferenceClient(
                     'Install nearai-inference-sdk[pq] to use post-quantum profiles'
                 ) from exc
 
-        if golden_measurements is not None and not callable(golden_measurements):
-            raise TypeError('golden_measurements must be a GoldenMeasurementsVerifier')
         super().__init__(
             api_key,
             base_url=base_url,
@@ -969,7 +971,6 @@ class InferenceClient(
         )
         self._gateway_session: _GatewaySession | None = None
         self._gateway_task: asyncio.Task[_GatewaySession] | None = None
-        self._golden = golden_measurements
         self._gateway_options = gateway_verification or GatewayVerificationOptions()
         self.responses = _CreateResource(self._openai.responses.create)
         self._anthropic = ant.AsyncAnthropic(
@@ -1324,7 +1325,10 @@ class InferenceClient(
             return _SelectedEvidence(result), False
 
         _, summary = await run_golden_preflight(self._golden, load, force_refresh)
-        return replace(result, golden_measurements=summary)
+        return _GoldenAttestationVerificationResult(
+            gateway=result.gateway, models=result.models, verified_at=result.verified_at,
+            golden_measurements=summary,
+        )
 
     async def _pq_transport(self, force_refresh: bool = False):
         if self._chat_client.is_closed:
@@ -1397,6 +1401,7 @@ class InferenceClient(
         ):
             if (
                 self._e2ee
+                or self._golden is not None
                 or self._deployment_policy is not None
                 or self._model_options.policy is not None
                 or (

@@ -11,7 +11,6 @@ import {
   prepareE2eeChatRequest,
   verifyGatewayAttestation,
   verifyGatewayResponse,
-  verifyGoldenMeasurements,
   verifyModelAttestation,
   verifyModelResponse,
 } from '@nearai/inference-sdk/node';
@@ -52,9 +51,6 @@ async function main(): Promise<void> {
   });
   const modelAttestations =
     await fetchAndVerifyModelAttestations(attestationClient);
-
-  await verifyGoldenMeasurements({ gateway, models: modelAttestations });
-  console.log('Golden measurements verified.');
 
   // Encryption needs only the verified public key and its algorithm. Keep the
   // full model verification result separately for the response signature check.

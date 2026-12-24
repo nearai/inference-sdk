@@ -14,7 +14,6 @@ from nearai_inference_sdk import (
     prepare_e2ee_chat_request,
     verify_gateway_attestation,
     verify_gateway_response,
-    verify_golden_measurements,
     verify_model_attestation,
     verify_model_response,
 )
@@ -188,8 +187,6 @@ async def main() -> None:
         model_attestations = await fetch_and_verify_model_attestations(
             attestation_client
         )
-        await verify_golden_measurements(gateway, model_attestations)
-        print('Golden measurements verified.')
 
         selected_model_attestation = find_model_attestation_for_encryption(
             model_attestations

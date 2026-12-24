@@ -85,6 +85,7 @@ import {
   type GoldenMeasurementsVerifier,
   runGoldenPreflight,
 } from './golden-measurements';
+import { createSystemOne } from './legacy-systemone';
 import { verifyOhttpKeyConfig } from './ohttp-attestation';
 import { createOhttpFetch } from './ohttp-fetch';
 import { exchange, type PQRequestOptions } from './pq-e2ee-v4';
@@ -135,7 +136,6 @@ export type InferenceSessionTransport = {
 
 export type InferenceTransportOptions = InferenceClientCommonOptions &
   InferenceEncryptionOptions & {
-    goldenMeasurements?: GoldenMeasurementsVerifier;
     readonly baseUrl?: string;
     readonly apiKey?: string;
     readonly headers?: HeadersInit;
@@ -224,9 +224,8 @@ type VerifyModelAttestationsParams = {
  * supported fields are encrypted to a quote-bound model key and
  * integrity-checked on the way back.
  * With E2EE disabled, Chat fields remain plaintext. Gateway clients verify
- * model evidence and route to a verified key for supported NEAR deployments;
- * Incognito models use Gateway verification only. Direct clients always
- * require model attestation.
+ * model evidence and route to a verified key for supported NEAR deployments.
+ * Direct clients always require model attestation.
  */
 export abstract class VerifiedInferenceClientBase<
   VerificationResult,
@@ -254,6 +253,7 @@ export abstract class VerifiedInferenceClientBase<
     return this.gatewayAlgorithm ?? this.signingAlgo;
   }
   protected readonly ohttpEnabled: boolean;
+  /** @internal */
   protected readonly golden?: GoldenMeasurementsVerifier;
   private readonly options: InferenceTransportOptions;
   protected readonly requestConfiguration: CloudApiRequestConfiguration;
@@ -316,7 +316,6 @@ export abstract class VerifiedInferenceClientBase<
       });
     }
     this.ohttpEnabled = options.ohttp ?? false;
-    this.golden = options.goldenMeasurements;
     this.options = options;
     this.requestConfiguration = createCloudApiRequestConfiguration(options);
     this.responseCacheTimeToLiveMs =
@@ -1118,7 +1117,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       throw new VerificationError({
         code: 'binding.model_public_key_mismatch',
       });
-    return {
+    const result = {
       goldenMeasurements: await this.checkModelMeasurements(
         session.gatewayAttestation,
         evidence,
@@ -1128,6 +1127,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       models: [evidence],
       verifiedAt: Date.now(),
     };
+    return result;
   }
 
   private async sendModelRequest(
@@ -1586,7 +1586,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     return buildSession(eligibleModelAttestations);
   }
 
-  /** NEAR deployments use model evidence; Incognito sessions verify only the Gateway. */
+  /** Gateway-only sessions are available when the caller permits them. */
   private async verifyModelAttestations({
     model,
     transport,
@@ -1600,6 +1600,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       const { deploymentPolicy, modelVerification } = this.gatewayOptions;
       if (
         this.e2eeEnabled ||
+        this.golden !== undefined ||
         deploymentPolicy !== undefined ||
         modelVerification?.policy !== undefined ||
         modelVerification?.verifiers?.deployment !== undefined

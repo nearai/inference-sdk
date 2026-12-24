@@ -104,7 +104,6 @@ object or array). Use `assets` for images and `system_one_with_headers` for per-
 | `attestation_cache_ttl` | How long verified deployments can be reused. Defaults to one hour. Use `Duration::ZERO` to verify each request. |
 | `response_cache_ttl` | How long a completed response can be verified. Defaults to one hour. Use `Duration::ZERO` to disable retention. |
 | `gateway_verification`, `model_verification` | Set attestation policies and quote, deployment, or GPU verifiers. |
-| `golden_measurements` | Off by default. Use `Some(Arc::new(DefaultGoldenMeasurementsVerifier::default()))` for the production catalog or `Some(Arc::new(verifier))` for your own verifier. |
 | `deployment_policy` | Check the requested model and its measured deployment. Return an error to reject it. |
 
 Gateway TLS binding is enabled by default. For a proxy that terminates TLS or
@@ -114,12 +113,13 @@ an HTTP endpoint, set `gateway_verification.include_spki_fingerprint` to `false`
 ## Deployments and receipts
 
 **Before inference.** `client.verify(model).await?` returns `gateway`, `models`,
-and `verified_at`. Every returned model report must verify. Models without NEAR
-model attestation use Gateway-only verification. Model E2EE and model deployment
-policies require verified model evidence. The verified Gateway and model
-attestations expose their original decoded reports in `report`.
+and `verified_at`. Models without NEAR model attestation use Gateway-only
+verification by default. Model E2EE and model deployment
+policies require verified model evidence.
+The verified Gateway and model attestations expose their original decoded
+reports in `report`.
 Call `verify_with_options(model, VerifyOptions { force_refresh: true })` to
-refresh the model's cached reports and the online Golden catalog, if enabled.
+refresh the model's cached reports.
 
 **After inference.** `client.verify_response(id).await?` verifies the signature
 over the original request and response bytes. Read JSON responses before verification.
@@ -144,31 +144,15 @@ for evidence and signature lookups.
 
 1. `fetch_model_metadata` reports attestation support. `fetch_gateway_attestation` returns `attestation` and `client_binding`. `fetch_model_attestations` returns `attestations` and `client_binding` and accepts optional algorithm and signing-address filters.
 2. Pass each report and its matching `client_binding` to `verify_gateway_attestation` or `verify_model_attestation`. Verified evidence includes the signer, TCB status, and measured deployment.
-3. Optionally call `verify_golden_measurements(&gateway, &models, None).await?` before inference. It checks the verified Gateway and every verified model against the latest production catalog and returns a `GoldenMeasurementsResult`. Pass `&[]` for Gateway-only checks. [Gateway example](../../examples/example-rs/src/gateway/chat_completions_bare.rs)
-4. After inference, use `fetch_completion_signature` to retrieve the receipt. For `ProviderTee`, `find_model_attestations_for_signature` selects verified reports with the same signing algorithm and address. The deprecated `find_model_attestation_for_signature` returns the first match.
-5. Use `verify_model_response` or `verify_gateway_response` with the request bytes, response bytes, signature, and corresponding verified attestation. Both return `Result<(), VerificationError>`. For E2EE, supply the encrypted wire bytes.
+3. After inference, use `fetch_completion_signature` to retrieve the receipt. For `ProviderTee`, `find_model_attestations_for_signature` selects verified reports with the same signing algorithm and address. The deprecated `find_model_attestation_for_signature` returns the first match.
+4. Use `verify_model_response` or `verify_gateway_response` with the request bytes, response bytes, signature, and corresponding verified attestation. Both return `Result<(), VerificationError>`. For E2EE, supply the encrypted wire bytes.
 
 Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#recommended-flow) · [Evidence and result types](../src/types.rs)
 
-For `verify_gateway_attestation` and `verify_model_attestation`, pass `None` for
-the default policy or `Some(policy.as_ref())` for a policy held in an `Arc`.
-
-The third argument to `verify_golden_measurements` accepts a `GoldenMeasurementsVerifier`.
-For offline checks, call
-`GoldenMeasurementsCatalog::from_signed(&catalog_json, &signature_bundle, compose_files)?`
-with the original catalog bytes, the Sigstore bundle as JSON text and the original
-Compose file bytes. Pass `Some(&catalog)` to the function or
-`Some(Arc::new(catalog))` to the client. Missing Compose files fail verification.
-
-For a reusable verifier, use `DefaultGoldenMeasurementsVerifier::from_catalog(catalog)`, `from_url(url, catalog_ttl)?`,
-or `from_url_with_identity(url, catalog_ttl, certificate_identity)?`. Pass `Some(&verifier)`
-to the function or `Some(Arc::new(verifier))` to the client. The `catalog_ttl` applies
-only to the signed catalog. The built-in verifier checks validity and revocation
-against the current time on every call, even with cached attestations and Compose
-files. The client also calls custom verifiers on every check. They manage their
-own downloads, cache and retries.
+For both verification functions, pass `None` for the default policy or
+`Some(policy.as_ref())` for a policy held in an `Arc`.
 
 | Evidence | Verifier field | Built-in verifier | Custom trait |
 | --- | --- | --- | --- |

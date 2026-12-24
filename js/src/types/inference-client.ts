@@ -105,9 +105,8 @@ export type InferenceClientCommonOptions = {
   /**
    * Encrypt Chat payloads directly to the verified model key.
    * Defaults to `false` in both Gateway and direct clients.
-   * Enabling E2EE requires verified NEAR model evidence. With E2EE disabled,
-   * supported NEAR deployments still use model verification and key routing;
-   * Incognito models use Gateway verification only.
+   * Enabling E2EE requires verified NEAR model evidence. Supported NEAR
+   * deployments still use model verification and key routing with E2EE off.
    */
   readonly e2ee?: boolean;
   /**
@@ -149,8 +148,6 @@ export type InferenceEncryptionOptions<
 /** Configuration for browser-compatible verified Chat Completions. */
 export type InferenceClientOptions = Omit<AttestationClientOptions, 'fetch'> &
   InferenceClientCommonOptions & {
-    /** Verify the Gateway and model deployments before inference. Omit to disable. */
-    goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsVerifier;
     readonly gatewayVerification?: GatewayVerificationOptions;
   } & InferenceEncryptionOptions<SigningIdentity['signingAlgo']>;
 
@@ -160,21 +157,18 @@ export type NodeInferenceClientOptions = Omit<
   'fetch'
 > &
   InferenceClientCommonOptions & {
-    /** Verify the Gateway and model deployments before inference. Omit to disable. */
-    goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsVerifier;
     readonly gatewayVerification?: NodeGatewayVerificationOptions;
   } & InferenceEncryptionOptions<SigningIdentity['signingAlgo']>;
 
 export type VerifyOptions = {
-  /** Refresh this model's attestation and the online Golden catalog when enabled. */
+  /** Refresh this model's attestation even while its cached session is valid. */
   readonly forceRefresh?: boolean;
 };
 
 /** Gateway and model attestation results, shared by verify() and Chat for this model. */
 export type AttestationVerificationResult = {
-  goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsResult;
   readonly gateway: VerifiedGatewayAttestation;
-  /** Every returned model report. Empty for Gateway-only models. */
+  /** Verified model reports. Empty for Gateway-only models. */
   readonly models: readonly VerifiedModelAttestation[];
   /** Unix time in milliseconds when verification completed. */
   readonly verifiedAt: number;
