@@ -8,18 +8,13 @@ import type { CompletionSignature } from '../types/chat';
 import type {
   FetchCompletionSignatureParams,
   FetchedGatewayAttestation,
-  FetchedModelAttestations,
-  FetchModelAttestationsParams,
-  ModelMetadata,
 } from '../types/cloud-api';
 import type { E2eeModelKey, PreparedE2eeChatRequest } from '../types/e2ee';
 import type {
   AttestationVerificationResult,
   InferenceChat,
   InferenceChatCompletions,
-  InferenceClientCommonOptions,
   InferenceClientOptions,
-  InferenceEncryptionOptions,
   InferenceMessages,
   InferenceResponses,
   NodeInferenceClientOptions,
@@ -27,7 +22,6 @@ import type {
   VerifyOptions,
 } from '../types/inference-client';
 import type { OhttpAttestation } from '../types/ohttp';
-import type { Awaitable } from '../types/shared';
 import type { InferenceSystemOne } from '../types/legacy-systemone';
 import type {
   SystemOneParams,
@@ -94,54 +88,44 @@ import { createSystemOne } from './legacy-systemone';
 const OPENAI_WRAPPER_API_KEY = '@nearai/inference-sdk-internal';
 const DEFAULT_CACHE_TIME_TO_LIVE_MS = 60 * 60 * 1000;
 
-export type InferenceSession<
-  VerificationResult,
-  AttestationResult = unknown,
-> = {
-  readonly attestationResult: AttestationResult;
+export type InferenceSession = {
+  readonly attestationResult: AttestationVerificationResult;
   /** Verified NEAR key for routing and encryption. Absent in Gateway-only sessions. */
   readonly modelKey?: E2eeModelKey;
-  readonly nextCandidate?: () =>
-    | InferenceSession<VerificationResult, AttestationResult>
-    | undefined;
+  readonly nextCandidate?: () => InferenceSession | undefined;
   readonly transport: InferenceSessionTransport;
   readonly verifyResponse: (
     params: VerifySessionResponseParams,
-  ) => Awaitable<VerificationResult>;
+  ) => VerifiedCompletionResult;
 };
 
-export type VerifySessionResponseParams = {
+type VerifySessionResponseParams = {
   readonly id: string;
   readonly requestBody: Uint8Array;
   readonly responseBody: Uint8Array;
   readonly signature: CompletionSignature;
 };
 
-export type InferenceSessionTransport = {
+type InferenceSessionTransport = {
   readonly fetch: typeof globalThis.fetch;
   readonly fetchCompletionSignature: (
     params: FetchCompletionSignatureParams,
   ) => Promise<CompletionSignature>;
 };
 
-export type InferenceTransportOptions = InferenceClientCommonOptions &
-  InferenceEncryptionOptions & {
-    goldenMeasurements?: GoldenMeasurementsVerifier;
-    readonly baseUrl?: string;
-    readonly apiKey?: string;
-    readonly headers?: HeadersInit;
-  };
+type InferenceClientBaseOptions =
+  InferenceClientOptions | NodeInferenceClientOptions;
 
-type CachedVerification<VerificationResult, AttestationResult> = {
+type CachedVerification = {
   readonly expiresAt: number;
-  readonly session: InferenceSession<VerificationResult, AttestationResult>;
+  readonly session: InferenceSession;
 };
 
 type CompletionProtocol = 'chat' | 'responses' | 'messages';
 
-type ResponseRecord<VerificationResult> = {
-  captured?: VerifyCapturedResponseParams<VerificationResult>;
-  verification?: Promise<VerificationResult>;
+type ResponseRecord = {
+  captured?: VerifyCapturedResponseParams;
+  verification?: Promise<VerifiedCompletionResult>;
   expiresAt?: number;
   expiry?: ReturnType<typeof setTimeout>;
 };
@@ -158,10 +142,10 @@ type PreparePlaintextRequestParams = {
   readonly messages?: boolean;
 };
 
-type CapturedSecureCompletion<VerificationResult> = {
+type CapturedSecureCompletion = {
   readonly response: Response;
   readonly protocol: CompletionProtocol;
-  readonly session: InferenceSession<VerificationResult>;
+  readonly session: InferenceSession;
   readonly decryptJsonResponse:
     | PreparedE2eeChatRequest['decryptResponse']
     | undefined;
@@ -169,17 +153,17 @@ type CapturedSecureCompletion<VerificationResult> = {
   readonly wire: Uint8Array[] | undefined;
 };
 
-export type VerifyCapturedResponseParams<VerificationResult> = {
+export type VerifyCapturedResponseParams = {
   readonly id: string;
   readonly requestBody: Uint8Array;
   readonly responseBody: Promise<Uint8Array>;
-  readonly session: InferenceSession<VerificationResult>;
+  readonly session: InferenceSession;
   readonly gatewayOnly?: boolean;
 };
 
-type ClearPendingVerificationParams<VerificationResult> = {
+type ClearPendingVerificationParams = {
   readonly cacheKey: string;
-  readonly verification: Promise<InferenceSession<VerificationResult>>;
+  readonly verification: Promise<InferenceSession>;
 };
 
 type AwaitWithAbortParams<T> = {
@@ -193,21 +177,9 @@ type CreateOpenAiClientParams = {
   readonly requestConfiguration: CloudApiRequestConfiguration;
 };
 
-/** Internal Gateway operations used to fetch evidence and, after verification, send inference. */
-type GatewaySessionTransport = {
-  readonly fetch: typeof globalThis.fetch;
-  readonly fetchModelMetadata: (model: string) => Promise<ModelMetadata>;
-  readonly fetchModelAttestations: (
-    params: FetchModelAttestationsParams,
-  ) => Promise<FetchedModelAttestations>;
-  readonly fetchCompletionSignature: (
-    params: FetchCompletionSignatureParams,
-  ) => Promise<CompletionSignature>;
-};
-
 type VerifyModelAttestationsParams = {
   readonly model: string;
-  readonly transport: GatewaySessionTransport;
+  readonly client: CloudApiClient;
   readonly signal: AbortSignal;
 };
 
@@ -221,13 +193,9 @@ type VerifyModelAttestationsParams = {
  * integrity-checked on the way back.
  * With E2EE disabled, Chat fields remain plaintext. Gateway clients verify
  * model evidence and route to a verified key for supported NEAR deployments;
- * Incognito models use Gateway verification only. Direct clients always
- * require model attestation.
+ * Incognito models use Gateway verification only.
  */
-export abstract class VerifiedInferenceClientBase<
-  VerificationResult,
-  AttestationResult,
-> {
+export abstract class InferenceClientBase {
   protected readonly maxRetries: number;
   private readonly baseUrl: string;
   private readonly attestationCacheTimeToLiveMs: number;
@@ -236,29 +204,24 @@ export abstract class VerifiedInferenceClientBase<
   protected readonly modelKeyMode?: 'ephemeral';
   private readonly responseCacheTimeToLiveMs: number;
   protected responseCacheGeneration = 0;
-  private readonly responseRecords = new Map<
-    string,
-    ResponseRecord<VerificationResult>
-  >();
+  private readonly responseRecords = new Map<string, ResponseRecord>();
   readonly chat: InferenceChat;
+  readonly responses: InferenceResponses;
+  readonly messages: InferenceMessages;
   protected readonly openai: openai.OpenAI;
-  protected readonly supportsGatewayEndpoints: boolean = false;
   protected readonly signingAlgo: SigningAlgo;
   protected readonly ohttpEnabled: boolean;
   private readonly golden?: GoldenMeasurementsVerifier;
-  private readonly options: InferenceTransportOptions;
+  private readonly options: InferenceClientBaseOptions;
   private readonly requestConfiguration: CloudApiRequestConfiguration;
-  private readonly cachedVerifications = new Map<
-    string,
-    CachedVerification<VerificationResult, AttestationResult>
-  >();
+  private readonly cachedVerifications = new Map<string, CachedVerification>();
   /** Shares verification work for the same model while in progress. */
   private readonly pendingVerifications = new Map<
     string,
-    Promise<InferenceSession<VerificationResult, AttestationResult>>
+    Promise<InferenceSession>
   >();
 
-  protected constructor(options: InferenceTransportOptions) {
+  protected constructor(options: InferenceClientBaseOptions) {
     this.maxRetries = retryCount(options.maxRetries ?? 0);
     this.baseUrl = resolveCloudApiBaseUrl(options.baseUrl);
     const configuredTtl =
@@ -322,12 +285,40 @@ export abstract class VerifiedInferenceClientBase<
         'chat/completions',
       ),
     };
+    this.responses = createOnly(
+      this.openai.responses,
+      this.openai,
+      this.maxRetries,
+      'responses',
+    );
+    const anthropic = new ant.Anthropic({
+      apiKey: '@nearai/inference-sdk-internal',
+      defaultHeaders: {
+        'anthropic-version':
+          new Headers(options.headers).get('anthropic-version') ?? '2023-06-01',
+      },
+      baseURL: this.getBaseUrl(),
+      dangerouslyAllowBrowser: true,
+      maxRetries: 0,
+      fetch: (input, init) => {
+        const request = new Request(input, init);
+        const url = new URL(request.url);
+        // Anthropic includes v1 in its resource path; our base already names
+        // the API prefix. Adapt only this wrapper, preserving custom prefixes.
+        const sdkUrl = new URL('v1/messages', this.getBaseUrl());
+        if (url.origin === sdkUrl.origin && url.pathname === sdkUrl.pathname) {
+          url.pathname = new URL('messages', this.getBaseUrl()).pathname;
+        }
+        return this.nativeFetch(new Request(url, request), init);
+      },
+    });
+    this.messages = createOnly(
+      anthropic.messages,
+      anthropic,
+      this.maxRetries,
+      'messages',
+    );
   }
-
-  /** Verify every required report before creating a session. */
-  protected abstract createVerificationState(
-    model: string,
-  ): Promise<InferenceSession<VerificationResult, AttestationResult>>;
 
   /** Base URL to pair with this client's verified `fetch` implementation. */
   getBaseUrl(): string {
@@ -338,7 +329,7 @@ export abstract class VerifiedInferenceClientBase<
   async verify(
     model: string,
     { forceRefresh = false }: VerifyOptions = {},
-  ): Promise<AttestationResult> {
+  ): Promise<AttestationVerificationResult> {
     if (this.golden) {
       const { session, summary } = await this.preflight(model, forceRefresh);
       return {
@@ -464,19 +455,8 @@ export abstract class VerifiedInferenceClientBase<
     return decrypted;
   };
 
-  protected async sendSystemOneRequest(
-    _request: Request,
-    _maxRetries: number,
-  ): Promise<Response> {
-    throw invalidInput({
-      field: 'request',
-      reason: 'unsupported_value',
-      expected: 'a POST to the configured Chat Completions endpoint',
-    });
-  }
-
   /** Verify a captured response by ID. Consume streaming responses first. */
-  verifyResponse(id: string): Promise<VerificationResult> {
+  verifyResponse(id: string): Promise<VerifiedCompletionResult> {
     const record = this.getResponseRecord(id);
     if (record?.verification !== undefined) return record.verification;
     if (record?.captured === undefined) {
@@ -516,7 +496,7 @@ export abstract class VerifiedInferenceClientBase<
 
   /** All supported endpoints share byte retention, expiry, and verification retries. */
   protected registerResponse(
-    captured: VerifyCapturedResponseParams<VerificationResult>,
+    captured: VerifyCapturedResponseParams,
     generation: number,
   ): void {
     if (generation !== this.responseCacheGeneration) return;
@@ -525,7 +505,7 @@ export abstract class VerifiedInferenceClientBase<
     if (this.getResponseRecord(id) !== undefined) {
       throw new ApiError({ code: 'api.duplicate_completion_id' });
     }
-    const record: ResponseRecord<VerificationResult> = { captured };
+    const record: ResponseRecord = { captured };
     this.responseRecords.set(id, record);
     const expire = (): void => {
       if (this.responseRecords.get(id) !== record) return;
@@ -547,9 +527,7 @@ export abstract class VerifiedInferenceClientBase<
     void captured.responseBody.then(expire, expire);
   }
 
-  private getResponseRecord(
-    id: string,
-  ): ResponseRecord<VerificationResult> | undefined {
+  private getResponseRecord(id: string): ResponseRecord | undefined {
     const record = this.responseRecords.get(id);
     if (record?.expiresAt !== undefined && record.expiresAt <= Date.now()) {
       clearTimeout(record.expiry);
@@ -562,7 +540,7 @@ export abstract class VerifiedInferenceClientBase<
   private async sendSecureCompletion(
     parsed: ParsedSecureRequest,
     attempt?: NativeAttempt,
-  ): Promise<CapturedSecureCompletion<VerificationResult>> {
+  ): Promise<CapturedSecureCompletion> {
     if (parsed.request.signal.aborted) {
       throw parsed.request.signal.reason;
     }
@@ -673,7 +651,7 @@ export abstract class VerifiedInferenceClientBase<
     responseBody,
     session,
     gatewayOnly,
-  }: VerifyCapturedResponseParams<VerificationResult>): Promise<VerificationResult> {
+  }: VerifyCapturedResponseParams): Promise<VerifiedCompletionResult> {
     const bytes = await responseBody;
     const signature = await session.transport.fetchCompletionSignature({
       completionId: id,
@@ -707,7 +685,7 @@ export abstract class VerifiedInferenceClientBase<
         const session = await this.attestation(model, refresh);
         return {
           session,
-          evidence: session.attestationResult as AttestationVerificationResult,
+          evidence: session.attestationResult,
           cached: !refresh && session === cached?.session,
         };
       },
@@ -723,7 +701,7 @@ export abstract class VerifiedInferenceClientBase<
   private attestation(
     model: string,
     forceRefresh = false,
-  ): Promise<InferenceSession<VerificationResult, AttestationResult>> {
+  ): Promise<InferenceSession> {
     if (model === '') {
       throw invalidInput({
         field: 'model',
@@ -773,7 +751,7 @@ export abstract class VerifiedInferenceClientBase<
   private clearPendingVerification({
     cacheKey,
     verification,
-  }: ClearPendingVerificationParams<VerificationResult>): void {
+  }: ClearPendingVerificationParams): void {
     if (this.pendingVerifications.get(cacheKey) === verification) {
       this.pendingVerifications.delete(cacheKey);
     }
@@ -825,8 +803,7 @@ export abstract class VerifiedInferenceClientBase<
     if (
       request.method !== 'POST' ||
       url.origin !== baseUrl.origin ||
-      (url.pathname !== chatPath &&
-        !((responses || messages) && this.supportsGatewayEndpoints))
+      (url.pathname !== chatPath && !responses && !messages)
     ) {
       throw invalidInput({
         field: 'request',
@@ -878,17 +855,6 @@ export abstract class VerifiedInferenceClientBase<
       requestHeaders,
     });
   }
-}
-
-/** Gateway-specific preflight layered over the shared Chat/E2EE transport. */
-export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
-  VerifiedCompletionResult,
-  AttestationVerificationResult
-> {
-  private readonly gatewayOptions: NodeInferenceClientOptions;
-  protected override readonly supportsGatewayEndpoints = true;
-  readonly responses: InferenceResponses;
-  readonly messages: InferenceMessages;
 
   /** Send a TypeSafe decision request and verify its decisionId with verifyResponse(). */
   systemOne<const Q extends typesafe.Questions>(
@@ -947,44 +913,6 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     },
   };
 
-  protected constructor(options: NodeInferenceClientOptions) {
-    super(options);
-    this.gatewayOptions = options;
-    this.responses = createOnly(
-      this.openai.responses,
-      this.openai,
-      this.maxRetries,
-      'responses',
-    );
-    const anthropic = new ant.Anthropic({
-      apiKey: '@nearai/inference-sdk-internal',
-      defaultHeaders: {
-        'anthropic-version':
-          new Headers(options.headers).get('anthropic-version') ?? '2023-06-01',
-      },
-      baseURL: this.getBaseUrl(),
-      dangerouslyAllowBrowser: true,
-      maxRetries: 0,
-      fetch: (input, init) => {
-        const request = new Request(input, init);
-        const url = new URL(request.url);
-        // Anthropic includes v1 in its resource path; our base already names
-        // the API prefix. Adapt only this wrapper, preserving custom prefixes.
-        const sdkUrl = new URL('v1/messages', this.getBaseUrl());
-        if (url.origin === sdkUrl.origin && url.pathname === sdkUrl.pathname) {
-          url.pathname = new URL('messages', this.getBaseUrl()).pathname;
-        }
-        return this.nativeFetch(new Request(url, request), init);
-      },
-    });
-    this.messages = createOnly(
-      anthropic.messages,
-      anthropic,
-      this.maxRetries,
-      'messages',
-    );
-  }
-
   private createTypeSafeClient(attempt?: NativeAttempt) {
     const systemOneUrl = new URL('systemone', this.getBaseUrl());
     return new typesafe.TypeSafeClient({
@@ -1014,7 +942,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     });
   }
 
-  protected override async sendSystemOneRequest(
+  protected async sendSystemOneRequest(
     request: Request,
     maxRetries: number,
     mode: 'raw' | 'decision' = 'raw',
@@ -1047,18 +975,16 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     peerSpkiFingerprint?: string,
   ): typeof globalThis.fetch;
 
-  protected override async createVerificationState(
+  protected async createVerificationState(
     model: string,
-  ): Promise<
-    InferenceSession<VerifiedCompletionResult, AttestationVerificationResult>
-  > {
+  ): Promise<InferenceSession> {
     const gateway = await this.fetchGatewayAttestation();
     // Authenticate the Gateway before sending configured credentials to it.
     const gatewayAttestation = await verifyGatewayAttestation({
       attestation: gateway.attestation,
       clientBinding: gateway.clientBinding,
-      policy: this.gatewayOptions.gatewayVerification?.policy,
-      verifiers: this.gatewayOptions.gatewayVerification?.verifiers,
+      policy: this.options.gatewayVerification?.policy,
+      verifiers: this.options.gatewayVerification?.verifiers,
     });
     if (gatewayAttestation.signer.signingAlgo !== this.signingAlgo) {
       throw new VerificationError({ code: 'signature.signer_mismatch' });
@@ -1079,23 +1005,16 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     const controller = new AbortController();
     const { signal } = controller;
     const client = new CloudApiClient({
-      ...this.gatewayOptions,
+      ...this.options,
       // Evidence requests share the transport and cancellation owned by preflight.
       fetch: (input, init) => {
         signal.throwIfAborted();
         return gatewayFetch(new Request(input, { ...init, signal }));
       },
     });
-    const transport: GatewaySessionTransport = {
-      fetch: gatewayFetch,
-      fetchModelMetadata: (model) => client.fetchModelMetadata(model),
-      fetchModelAttestations: (params) => client.fetchModelAttestations(params),
-      fetchCompletionSignature: (params) =>
-        client.fetchCompletionSignature(params),
-    };
     const modelAttestations = await this.verifyModelAttestations({
       model,
-      transport,
+      client,
       signal,
     }).catch((cause: unknown) => {
       // Cancel outstanding evidence I/O before a retry can start a new preflight.
@@ -1111,10 +1030,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     const verifiedAt = Date.now();
     const buildSession = (
       candidates: VerifiedModelAttestation[],
-    ): InferenceSession<
-      VerifiedCompletionResult,
-      AttestationVerificationResult
-    > => {
+    ): InferenceSession => {
       const selectedModelAttestation =
         this.modelKeyMode === 'ephemeral' && candidates.length > 1
           ? candidates[Math.floor(Math.random() * candidates.length)]
@@ -1153,8 +1069,9 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
               }
             : undefined,
         transport: {
-          ...transport,
           fetch: completionFetch,
+          fetchCompletionSignature: (params) =>
+            client.fetchCompletionSignature(params),
         },
         verifyResponse: ({ id, requestBody, responseBody, signature }) => {
           if (
@@ -1214,13 +1131,13 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
   /** NEAR deployments use model evidence; Incognito sessions verify only the Gateway. */
   private async verifyModelAttestations({
     model,
-    transport,
+    client,
     signal,
   }: VerifyModelAttestationsParams): Promise<VerifiedModelAttestation[]> {
-    const metadata = await transport.fetchModelMetadata(model);
+    const metadata = await client.fetchModelMetadata(model);
     signal.throwIfAborted();
     if (!supportsNearModelAttestation(metadata)) {
-      const { deploymentPolicy, modelVerification } = this.gatewayOptions;
+      const { deploymentPolicy, modelVerification } = this.options;
       if (
         this.e2eeEnabled ||
         deploymentPolicy !== undefined ||
@@ -1234,7 +1151,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       return [];
     }
 
-    const fetchedModelAttestations = await transport.fetchModelAttestations({
+    const fetchedModelAttestations = await client.fetchModelAttestations({
       model,
       signingAlgo: this.signingAlgo,
       ...(this.modelKeyMode === undefined
@@ -1252,7 +1169,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       verifyModelAttestation({
         attestation,
         clientBinding: fetchedModelAttestations.clientBinding,
-        policy: this.gatewayOptions.modelVerification?.policy,
+        policy: this.options.modelVerification?.policy,
         verifiers: modelVerifiers,
       }),
     );

@@ -205,12 +205,6 @@ func VerifyModelAttestation(ctx context.Context, a Attestation, b ClientBinding,
 	return verifyAttestation(ctx, a, b, o, false)
 }
 
-// VerifyDirectModelAttestation authenticates an individual direct model report.
-// Its fingerprint is quote-bound but is not a claim about the observed TLS peer.
-func VerifyDirectModelAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions) (VerifiedAttestation, error) {
-	return verifyAttestation(ctx, a, b, o, false)
-}
-
 func verifyAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, gateway bool) (VerifiedAttestation, error) {
 	if b.KeyMode != "" || a.KeyMode != "" {
 		return VerifiedAttestation{}, failure("input.invalid", nil)
@@ -218,7 +212,7 @@ func verifyAttestation(ctx context.Context, a Attestation, b ClientBinding, o Ve
 	return verifyAttestationWithModel(ctx, a, b, o, gateway, "")
 }
 
-func ephemeralModelBinding(key []byte, model string, algo SigningAlgo, tls ...[]byte) [32]byte {
+func ephemeralModelBinding(key []byte, model string, algo SigningAlgo) [32]byte {
 	domain := "nearai-ephemeral-ed25519-model-key-v1\x00"
 	if algo == ECDSA {
 		domain = "nearai-ephemeral-ecdsa-model-key-v1\x00"
@@ -226,10 +220,6 @@ func ephemeralModelBinding(key []byte, model string, algo SigningAlgo, tls ...[]
 	data := append([]byte(domain), key...)
 	data = binary.BigEndian.AppendUint32(data, uint32(len(model)))
 	data = append(data, model...)
-	if len(tls) > 0 && tls[0] != nil {
-		data = append(data, 1)
-		return sha256.Sum256(append(data, tls[0]...))
-	}
 	return sha256.Sum256(append(data, 0))
 }
 

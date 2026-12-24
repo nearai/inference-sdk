@@ -1,7 +1,6 @@
 package nearai
 
 import (
-	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
@@ -15,7 +14,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"reflect"
 	"strings"
 	"time"
 
@@ -27,16 +25,10 @@ type AttestationClient struct {
 	base    *url.URL
 	headers http.Header
 	http    *http.Client
-	direct  bool
 }
 
-func NewAttestationClient(o ClientOptions) (*AttestationClient, error) { return newAPIClient(o, false) }
-
-func newAPIClient(o ClientOptions, direct bool) (*AttestationClient, error) {
+func NewAttestationClient(o ClientOptions) (*AttestationClient, error) {
 	if o.BaseURL == "" {
-		if direct {
-			return nil, failure("api.invalid_input", nil)
-		}
 		o.BaseURL = DefaultBaseURL
 	}
 	u, e := url.Parse(o.BaseURL)
@@ -57,7 +49,7 @@ func newAPIClient(o ClientOptions, direct bool) (*AttestationClient, error) {
 		*client = *o.HTTPClient
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &AttestationClient{base: u, headers: h, http: client, direct: direct}, nil
+	return &AttestationClient{base: u, headers: h, http: client}, nil
 }
 
 func (c *AttestationClient) endpoint(path string, q url.Values) string {
@@ -128,7 +120,7 @@ func (c *AttestationClient) get(ctx context.Context, path string, q url.Values) 
 		return nil, "", e
 	}
 	req.Header = c.headers.Clone()
-	if path == "attestation/report" && (c.direct || !q.Has("model")) {
+	if path == "attestation/report" && !q.Has("model") {
 		for _, name := range []string{"Authorization", "Api-Key", "X-Api-Key"} {
 			req.Header.Del(name)
 		}
@@ -255,7 +247,7 @@ func (c *AttestationClient) FetchGatewayAttestation(ctx context.Context, o Fetch
 
 func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model string, o FetchOptions) (FetchedModelAttestations, error) {
 	var out FetchedModelAttestations
-	if o.KeyMode != "" && (o.KeyMode != "ephemeral" || c.direct) {
+	if o.KeyMode != "" && o.KeyMode != "ephemeral" {
 		return out, failure("api.invalid_input", nil)
 	}
 	if o.KeyMode == "ephemeral" && o.SigningAlgo == "" {
@@ -268,15 +260,13 @@ func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model st
 	n := nonce()
 	q.Set("nonce", n)
 	q.Set("include_tls_fingerprint", "false")
-	if !c.direct {
-		if model == "" {
-			return out, failure("api.invalid_input", nil)
-		}
-		q.Set("model", model)
-		q.Set("provider", "near")
-		if o.KeyMode != "" {
-			q.Set("key_mode", o.KeyMode)
-		}
+	if model == "" {
+		return out, failure("api.invalid_input", nil)
+	}
+	q.Set("model", model)
+	q.Set("provider", "near")
+	if o.KeyMode != "" {
+		q.Set("key_mode", o.KeyMode)
 	}
 	b, _, e := c.get(ctx, "attestation/report", q)
 	if e != nil {
@@ -286,33 +276,16 @@ func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model st
 	if e = json.Unmarshal(b, &raw); e != nil || raw == nil {
 		return out, failure("api.invalid_response", e)
 	}
-	field := "model_attestations"
-	if c.direct {
-		field = "all_attestations"
-	}
 	var entries []json.RawMessage
-	if data, ok := raw[field]; ok {
+	if data, ok := raw["model_attestations"]; ok {
 		if e = json.Unmarshal(data, &entries); e != nil || entries == nil {
 			return out, failure("api.invalid_response", e)
 		}
 	}
 	var firstDecodeError error
 	for _, entry := range entries {
-		if c.direct {
-			// Only the serving envelope supplies manager evidence. Discard nested
-			// payloads before typed decoding, including unsupported future shapes.
-			var nested map[string]json.RawMessage
-			if e = json.Unmarshal(entry, &nested); e != nil || nested == nil {
-				return out, failure("api.invalid_response", e)
-			}
-			delete(nested, "compose_manager_attestation")
-			entry, e = json.Marshal(nested)
-			if e != nil {
-				return out, failure("api.invalid_response", e)
-			}
-		}
 		a, e := decodeAttestation(entry, true)
-		if e == nil && ((o.KeyMode != "ephemeral" && !sameHex(a.Nonce, n)) || a.SPKIFingerprint != "" || (c.direct && a.ModelName == "")) {
+		if e == nil && ((o.KeyMode != "ephemeral" && !sameHex(a.Nonce, n)) || a.SPKIFingerprint != "") {
 			e = failure("api.invalid_response", nil)
 		}
 		if e != nil {
@@ -328,26 +301,6 @@ func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model st
 	}
 	if len(out.Attestations) == 0 && firstDecodeError != nil {
 		return out, firstDecodeError
-	}
-	if c.direct {
-		a, e := decodeAttestation(b, true)
-		if e != nil {
-			return out, e
-		}
-		found := false
-		for i := range out.Attestations {
-			candidate := a
-			candidate.ComposeManagerAttestation = nil
-			if sameAttestation(candidate, out.Attestations[i]) {
-				out.Attestations[i].ComposeManagerAttestation = a.ComposeManagerAttestation
-				out.ServingAttestation = &out.Attestations[i]
-				found = true
-				break
-			}
-		}
-		if !found {
-			return out, failure("api.invalid_response", nil)
-		}
 	}
 	if data := raw["ohttp_attestation"]; len(data) > 0 {
 		if e = json.Unmarshal(data, &out.OHTTPAttestation); e != nil {
@@ -404,12 +357,6 @@ func (c *AttestationClient) FetchCompletionSignature(ctx context.Context, id str
 			Code:    "api.completion_signature_unavailable",
 			Details: map[string]any{"providerErrorCode": raw.ErrorCode, "providerMessage": raw.Message},
 		}
-	}
-	if c.direct {
-		if raw.Kind != "" && raw.Kind != "provider_tee" {
-			return sig, failure("api.invalid_response", nil)
-		}
-		raw.Kind = "provider_tee"
 	}
 	if raw.Text == nil || raw.Signature == nil || (raw.Kind != "gateway" && raw.Kind != "provider_tee") {
 		return sig, failure("api.invalid_response", nil)
@@ -576,23 +523,4 @@ func matchingModelAttestations(items []VerifiedAttestation, sig CompletionSignat
 		return nil, detail("api.model_attestation_not_found", "matches", 0)
 	}
 	return matches, nil
-}
-
-// Compare parsed event logs so JSON whitespace/key ordering cannot affect routing.
-// UseNumber preserves large integer values, and arrays remain ordered.
-func sameAttestation(a, b Attestation) bool {
-	parse := func(raw json.RawMessage, dstack string) (any, error) {
-		if raw == nil && dstack != "" {
-			return []any{}, nil
-		}
-		d := json.NewDecoder(bytes.NewReader(raw))
-		d.UseNumber()
-		var value any
-		err := d.Decode(&value)
-		return value, err
-	}
-	x, ex := parse(a.EventLog, a.DstackAttestation)
-	y, ey := parse(b.EventLog, b.DstackAttestation)
-	a.EventLog, b.EventLog = nil, nil
-	return ex == nil && ey == nil && reflect.DeepEqual(a, b) && reflect.DeepEqual(x, y)
 }

@@ -411,33 +411,15 @@ async fn custom_amd_verifier_replaces_hardware_checks_and_preserves_sdk_bindings
         verifiers.cpu.intel = Some(&intel);
         verify_model_attestation(&model, &client_binding(), policy, verifiers).await
     };
-    let mut direct_verifiers = ModelAttestationVerifiers::default();
-    direct_verifiers.cpu.amd = Some(&amd);
-    direct_verifiers.cpu.intel = Some(&intel);
-    let direct = nearai_inference_sdk::DirectModelAttestation {
-        attestation: model.clone(),
-        model_name: "test".into(),
-        instance_id: None,
-        spki_fingerprint: None,
-    };
-    let direct = nearai_inference_sdk::verify_direct_model_attestation(
-        &direct,
-        &client_binding(),
-        None,
-        direct_verifiers,
-    )
-    .await
-    .unwrap();
-    for verified in [verify(&amd, None).await.unwrap(), direct.attestation] {
-        assert_eq!(verified.evidence.tcb_status, TcbStatus::UpToDate);
-        let deployment = verified.evidence.deployment;
-        assert!(deployment.compose_manager.is_some());
-        assert_eq!(
-            deployment.runtime_measurements.snp_launch_measurement,
-            Some("42".repeat(48))
-        );
-    }
-    assert_eq!(amd.calls.load(Ordering::SeqCst), 2);
+    let verified = verify(&amd, None).await.unwrap();
+    assert_eq!(verified.evidence.tcb_status, TcbStatus::UpToDate);
+    let deployment = verified.evidence.deployment;
+    assert!(deployment.compose_manager.is_some());
+    assert_eq!(
+        deployment.runtime_measurements.snp_launch_measurement,
+        Some("42".repeat(48))
+    );
+    assert_eq!(amd.calls.load(Ordering::SeqCst), 1);
     let policy = ModelAttestationPolicy {
         accepted_tcb_statuses: Some(vec![TcbStatus::OutOfDate]),
         ..Default::default()
@@ -446,7 +428,7 @@ async fn custom_amd_verifier_replaces_hardware_checks_and_preserves_sdk_bindings
         verify(&amd, Some(&policy)).await.unwrap_err().code(),
         "policy.tcb_status_not_allowed"
     );
-    assert_eq!(amd.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(amd.calls.load(Ordering::SeqCst), 1);
     amd.claims.report_data[0] ^= 1;
     assert_eq!(
         verify(&amd, None).await.unwrap_err().code(),

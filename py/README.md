@@ -73,8 +73,8 @@ disabled and no model attestation policy or deployment checks configured.
   streaming, official SDK integration, encryption, deployment policies, and standalone verification.
 - [API reference](https://github.com/nearai/inference-sdk/blob/main/py/docs/api-reference.md):
   options, methods, and result fields.
-- [Runnable examples](https://github.com/nearai/inference-sdk/blob/main/examples/README.md#python-setup):
-  Gateway and experimental Direct workflows.
+- [Runnable examples](https://github.com/nearai/inference-sdk/blob/main/examples/README.md#python-setup)
+  for Gateway inference and standalone verification.
 - [Live E2E tests](https://github.com/nearai/inference-sdk/blob/main/e2e/README.md).
 
 ## Development checks

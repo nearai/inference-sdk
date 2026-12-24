@@ -184,14 +184,6 @@ Use `parse_model_collateral_params(report)` to get separate lookup parameters fo
 - **NVIDIA** — Keep each NRAS request body with its signed verdict because reports can share a nonce. Supply independently trusted public keys. The SDK checks the signature, issuer, validity period, nonce and verdict. Successful verification returns `verified` and satisfies `gpu_evidence='required'`.
 - **Compose Manager** — The report already contains the manager’s quote and action log. Use `compose_manager_attestation.intel_quote` to select its TDX collateral. Omitting `compose_manager` skips this check even when the report includes the evidence. If you require it, check `verified.deployment.compose_manager`.
 
-## Experimental Direct client
-
-Use `DirectInferenceClient` with the model endpoint in `base_url` to send Chat Completions directly.
-Call `verify_response(id)` with the completion ID to verify a response.
-The preflight result includes `serving_attestation` and `attestations`. The receipt’s `attestations` contains the reports matching its signer.
-For standalone verification, use `DirectAttestationClient`, `verify_direct_model_attestations`, and `verify_direct_model_response`.
-[Direct usage and examples](./verification-guide.md#direct-model-endpoints)
-
 ## Encryption and transport
 
 - `await prepare_e2ee_chat_request(request, model_key)` returns the encrypted `request` and its matching `decrypt_response` method.

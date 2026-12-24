@@ -61,10 +61,9 @@ type FetchedGatewayAttestation struct {
 	OHTTPAttestation *OHTTPAttestation
 }
 type FetchedModelAttestations struct {
-	Attestations       []Attestation
-	ClientBinding      ClientBinding
-	ServingAttestation *Attestation
-	OHTTPAttestation   *OHTTPAttestation
+	Attestations     []Attestation
+	ClientBinding    ClientBinding
+	OHTTPAttestation *OHTTPAttestation
 }
 type ModelMetadata struct {
 	ModelID              string `json:"model_id"`
@@ -186,7 +185,7 @@ type VerifiedCompletionResult struct {
 	CompletionID  string
 	SignatureKind string
 	Signature     CompletionSignature
-	// Attestation contains Gateway evidence for gateway receipts and is nil for Direct.
+	// Attestation contains Gateway evidence for gateway receipts.
 	// For provider_tee receipts, this field holds the report selected for the request
 	// key. Its use for model receipts is deprecated. Use Attestations instead.
 	Attestation *VerifiedAttestation
@@ -198,8 +197,8 @@ type VerifiedCompletionResult struct {
 // ClientOptions configures evidence retrieval. HTTPClient is borrowed, never closed.
 // A custom transport is part of the trust boundary and must perform normal TLS verification.
 type ClientOptions struct {
-	// API Key is optional. Gateway and direct reports omit authentication;
-	// model reports through the Gateway use it for organization access.
+	// APIKey is optional. Gateway reports omit authentication.
+	// Model reports use it for organization access.
 	APIKey     string
 	BaseURL    string
 	Headers    http.Header
@@ -239,10 +238,4 @@ type InferenceOptions struct {
 	// GoldenMeasurements checks all verified reports before inference. Nil disables this check.
 	GoldenMeasurements GoldenMeasurementsVerifier
 	DeploymentPolicy   func(context.Context, string, MeasuredDeployment) error
-}
-
-type VerifiedDirectModelAttestations struct {
-	ServingAttestation VerifiedAttestation
-	Attestations       []VerifiedAttestation
-	SPKIFingerprints   []string
 }

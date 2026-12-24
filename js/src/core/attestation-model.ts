@@ -24,7 +24,6 @@ import {
 import {
   verifyQuoteReportDataNonce,
   verifyReportDataBinding,
-  verifyReportDataBindingWithTlsFingerprint,
   verifyReportDataClaim,
   verifyReportedNonce,
 } from './attestation-common';
@@ -80,7 +79,7 @@ export async function verifyModelAttestation(
     };
   }
   const [deployment, gpuEvidence] = await Promise.all([
-    verifyModelCpuAttestation(params, undefined, managerVerifier),
+    verifyModelCpuAttestation(params, managerVerifier),
     verifyModelGpuEvidence(params),
   ]);
   return {
@@ -95,14 +94,13 @@ type VerifiedModelDeployment = Omit<
   'gpuEvidence' | 'report'
 >;
 
-export async function verifyModelCpuAttestation(
+async function verifyModelCpuAttestation(
   {
     attestation,
     clientBinding,
     policy,
     verifiers,
   }: VerifyModelAttestationParams,
-  fingerprint?: string,
   managerVerifier?: IntelCpuVerifier | null,
 ): Promise<VerifiedModelDeployment> {
   const { nonce } = clientBinding;
@@ -143,16 +141,10 @@ export async function verifyModelCpuAttestation(
       signingPublicKey,
       clientBinding.ephemeralModel,
       signer.signingAlgo,
-      fingerprint,
     );
   } else {
     if (attestation.keyMode !== undefined) throw modelKeyBindingMismatch();
-    if (fingerprint === undefined) verifyReportDataBinding(binding);
-    else
-      await verifyReportDataBindingWithTlsFingerprint({
-        ...binding,
-        reportedSpkiFingerprint: fingerprint,
-      });
+    verifyReportDataBinding(binding);
   }
   const composeManager =
     attestation.composeManagerAttestation === undefined ||
@@ -199,7 +191,6 @@ export async function verifyEphemeralModelReportData(
   publicKey: string,
   model: string,
   signingAlgo: 'ed25519' | 'ecdsa' = 'ed25519',
-  tlsFingerprint?: string,
 ): Promise<void> {
   const reportData = verifyQuoteReportDataNonce({
     reportData: evidence,
@@ -207,9 +198,6 @@ export async function verifyEphemeralModelReportData(
   });
   if (signingAlgo !== 'ed25519' && signingAlgo !== 'ecdsa')
     throw modelKeyBindingMismatch();
-  const tls =
-    tlsFingerprint === undefined ? undefined : hexToBuffer(tlsFingerprint);
-  if (tls !== undefined && tls.length !== 32) throw modelKeyBindingMismatch();
   const key = hexToBuffer(publicKey, 'attestation.signingPublicKey');
   const modelBytes = utf8(model);
   const length = Buffer.alloc(4);
@@ -227,9 +215,7 @@ export async function verifyEphemeralModelReportData(
       key,
       length,
       modelBytes,
-      tls === undefined
-        ? Buffer.from([0])
-        : Buffer.concat([Buffer.from([1]), tls]),
+      Buffer.from([0]), // The client observes the Gateway TLS peer only.
     ]),
   );
   if (!reportData.subarray(0, 32).equals(digest))
@@ -237,7 +223,7 @@ export async function verifyEphemeralModelReportData(
 }
 
 /** GPU verification is independent of the model's CPU quote and deployment. */
-export async function verifyModelGpuEvidence({
+async function verifyModelGpuEvidence({
   attestation: { nvidiaPayload: payload },
   clientBinding: { nonce },
   policy,

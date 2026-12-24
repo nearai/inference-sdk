@@ -69,5 +69,5 @@ disabled and no model attestation policy or deployment checks configured.
 - [Verification guide](./docs/verification-guide.md): streaming, official SDK integration,
   encryption, deployment policies, and standalone verification.
 - [API reference](./docs/api-reference.md): options, methods, and result fields.
-- [Runnable examples](../examples/README.md#rust-setup): Gateway and experimental Direct workflows.
+- [Runnable examples](../examples/README.md#rust-setup) for Gateway inference and standalone verification.
 - [Live E2E tests](../e2e/README.md).

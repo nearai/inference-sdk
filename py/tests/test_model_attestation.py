@@ -15,7 +15,6 @@ from nacl.signing import SigningKey
 
 from nearai_inference_sdk import (
     CpuVerifiers,
-    DirectModelAttestation,
     GpuVerifiers,
     ModelAttestation,
     ModelAttestationPolicy,
@@ -25,7 +24,6 @@ from nearai_inference_sdk import (
     TdxBootMeasurements,
     VerificationError,
     create_default_nvidia_gpu_verifier,
-    verify_direct_model_attestation,
     verify_model_attestation,
 )
 from nearai_inference_sdk.utils import nvidia
@@ -350,13 +348,8 @@ async def test_model_attestation_returns_verified_evidence(
     assert result.deployment_provenance == 'not_checked'
 
 
-@pytest.mark.parametrize(
-    'verify_attestation', [verify_model_attestation, verify_direct_model_attestation]
-)
 @pytest.mark.parametrize('failed_verifier', ['cpu', 'gpu'])
-async def test_failed_verification_awaits_sibling_cleanup(
-    verify_attestation, failed_verifier
-):
+async def test_failed_verification_awaits_sibling_cleanup(failed_verifier):
     started = asyncio.Event()
     cleaned_up = asyncio.Event()
     failure = verification_failure('policy.debug_enabled')
@@ -373,13 +366,10 @@ async def test_failed_verification_awaits_sibling_cleanup(
         await started.wait()
         raise failure
 
-    attestation = DirectModelAttestation(
-        **vars(create_model_attestation(nvidia_payload=json.dumps({'nonce': NONCE}))),
-        model_name='test-model',
-    )
+    attestation = create_model_attestation(nvidia_payload=json.dumps({'nonce': NONCE}))
     async with asyncio.timeout(1):
         with pytest.raises(VerificationError) as raised:
-            await verify_attestation(
+            await verify_model_attestation(
                 attestation,
                 MODEL_CLIENT_BINDING,
                 verifiers=ModelAttestationVerifiers(

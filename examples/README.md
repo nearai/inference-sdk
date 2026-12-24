@@ -25,8 +25,7 @@ For offline verification, pass the original catalog JSON bytes to the
 [offline constructor](../GOLDEN_MEASUREMENTS.md#choose-a-catalog-source).
 Reserializing the JSON can change the signed bytes.
 
-For Gateway inference examples, use your NEAR AI Cloud API key. For Direct examples,
-use an API key accepted by the model endpoint.
+Use your NEAR AI Cloud API key for inference examples.
 
 ```sh
 export NEARAI_API_KEY="your-api-key"
@@ -40,8 +39,8 @@ Each Chat, Responses, and Messages entry point runs JSON and SSE. Commands below
 run from `examples/example-js`, `examples/example-py`, `examples/example-rs`, or
 `examples/example-go`, respectively.
 
-Entry points are grouped under `gateway/` and `direct/` (`src/gateway/` and
-`src/direct/` in Rust). All languages share the entry-point names
+Entry points are under `gateway/` (`src/gateway/` in Rust).
+All languages share the entry-point names
 `chat-completions`, `systemone`, `messages`, and `responses`. Standalone verification
 adds `-bare`; official SDK integrations add `-with-<vendor>-sdk`. Python and Rust source filenames use
 underscores in place of hyphens.
@@ -59,9 +58,6 @@ underscores in place of hyphens.
 | Messages, official Anthropic SDK | `node gateway/messages-with-anthropic-sdk.ts` | `uv run python -m gateway.messages_with_anthropic_sdk` | — | `go run ./gateway/messages-with-anthropic-sdk` |
 | System One, native client | `node gateway/systemone.ts` | `uv run python -m gateway.systemone` | `cargo run --bin systemone` | `go run ./gateway/systemone` |
 | System One, official TypeSafe SDK | `node gateway/systemone-with-typesafe-sdk.ts` | `uv run python -m gateway.systemone_with_typesafe_sdk` | — | — |
-| Direct Chat, native client | `node direct/chat-completions.ts` | `uv run python -m direct.chat_completions` | `cargo run --bin direct-chat-completions` | `go run ./direct/chat-completions` |
-| Direct Chat, standalone verification | `node direct/chat-completions-bare.ts` | `uv run python -m direct.chat_completions_bare` | `cargo run --bin direct-chat-completions-bare` | `go run ./direct/chat-completions-bare` |
-| Direct Chat, official OpenAI SDK | `node direct/chat-completions-with-openai-sdk.ts` | `uv run python -m direct.chat_completions_with_openai_sdk` | — | `go run ./direct/chat-completions-with-openai-sdk` |
 
 The Gateway Chat `-bare` examples check the verified Gateway and model reports
 against the [signed Golden Measurements catalog](../GOLDEN_MEASUREMENTS.md)
@@ -146,10 +142,3 @@ Keep reusable example code in each language's helper directory:
 Run these commands from the corresponding language's example directory. Python
 example tests are also collected by the SDK's pytest configuration. Credentialed
 integration tests are described in the [live E2E guide](../e2e/README.md).
-
-## Direct endpoints
-
-Set `NEARAI_BASE_URL` to the model endpoint. The native and OpenAI examples
-enable E2EE. The bare examples send plaintext prompts over standard HTTPS with
-attested TLS pinning disabled. They verify the model reports before sending and
-the response signature afterward.

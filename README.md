@@ -58,12 +58,6 @@ A stale key or `ephemeral_replica_unavailable` switches the next attempt to
 another verified key. Ordinary rate limits keep the current key. The SDK refreshes
 evidence when it runs out of keys or the session expires (one hour by default).
 
-Direct model clients are experimental. See the guides for
-[TypeScript](./js/docs/verification-guide.md#use-a-direct-model-endpoint),
-[Python](./py/docs/verification-guide.md#direct-model-endpoints),
-[Rust](./rs/docs/verification-guide.md#experimental-direct-endpoints), and
-[Go](./go/docs/verification-guide.md#experimental-direct-endpoints).
-
 ### AMD model attestation
 
 The SDK automatically verifies AMD SEV-SNP v5 model reports. On AMD, `UpToDate`

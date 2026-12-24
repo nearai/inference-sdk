@@ -29,7 +29,6 @@ import (
 )
 
 type fakeCloud struct {
-	direct           bool
 	authorization    string
 	expectedHost     string
 	encrypt          bool
@@ -108,7 +107,7 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if f.expectedHost != "" && r.Host != f.expectedHost {
 		f.t.Errorf("unexpected authority %q", r.Host)
 	}
-	if strings.HasSuffix(r.URL.Path, "/attestation/report") && (f.direct || !r.URL.Query().Has("model")) {
+	if strings.HasSuffix(r.URL.Path, "/attestation/report") && !r.URL.Query().Has("model") {
 		for _, name := range []string{"Authorization", "Api-Key", "X-Api-Key"} {
 			if r.Header.Get(name) != "" {
 				f.t.Errorf("attestation sent %s", name)
@@ -165,7 +164,7 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			a["key_mode"] = keyMode
 			a["model_name"] = model
 		}
-		if f.a.ComposeManagerAttestation != nil && (f.direct || r.URL.Query().Get("model") != "") {
+		if f.a.ComposeManagerAttestation != nil && model != "" {
 			manager := *f.a.ComposeManagerAttestation
 			manager.Nonce = n
 			managerQuote := q
@@ -176,13 +175,10 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			manager.IntelQuote = string(managerQuoteBytes)
 			a["compose_manager_attestation"] = manager
 		}
-		if f.direct || r.URL.Query().Get("model") != "" {
+		if model != "" {
 			generation := f.modelReports.Add(1)
 			if f.missingModelKey {
 				delete(a, "signing_public_key")
-			}
-			if f.direct {
-				a["model_name"] = "canonical/model"
 			}
 			items := []any{a}
 			if f.sharedModel {
@@ -199,12 +195,6 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				encoded, _ := json.Marshal(otherQuote)
 				other["intel_quote"] = string(encoded)
 				items = append(items, other)
-			}
-			if f.direct {
-				root := maps.Clone(a)
-				root["all_attestations"] = items
-				json.NewEncoder(w).Encode(root)
-				return
 			}
 			if f.extraModel {
 				other := maps.Clone(a)

@@ -1,4 +1,4 @@
-//! Verified Chat clients, encrypted transports, and verification primitives for
+//! Verified Gateway Chat, encrypted transports, and verification primitives for
 //! NEAR AI Cloud attestations and completion signatures.
 //!
 //! The public API deliberately separates three operations:
@@ -103,17 +103,9 @@ pub use e2ee::{
     prepare_e2ee_v4_request_with_key_mode, E2eeModelKey, E2eeVersion, PreparedE2eeChatRequest,
 };
 pub use pinned_tls::create_pinned_tls_client;
-mod direct;
 mod inference;
 mod ohttp;
 mod sse;
-pub use direct::{
-    verify_direct_model_attestation, verify_direct_model_attestations,
-    verify_direct_model_response, DirectAttestationClient, DirectAttestationVerificationResult,
-    DirectClientBinding, DirectInferenceClient, DirectInferenceClientOptions,
-    DirectModelAttestation, FetchedDirectModelAttestations, VerifiedDirectCompletionResult,
-    VerifiedDirectModelAttestation,
-};
 pub use inference::{
     AttestationVerificationResult, ByteStream, ChatCompletionsStream, CreateChatCompletionParams,
     CreateMessageParams, CreateResponseParams, DeploymentPolicy, GatewayVerificationOptions,

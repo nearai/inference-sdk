@@ -20,6 +20,10 @@ func TestSignatureAPIErrorBoundaries(t *testing.T) {
 		{`{"error_code":"pending","message":"Try later","text":"abc"}`, "api.invalid_response"},
 		{`{}`, "api.invalid_response"},
 		{
+			`{"text":"abc","signature":"ff","signing_algo":"ed25519","signing_address":"` + strings.Repeat("22", 32) + `"}`,
+			"api.invalid_response",
+		},
+		{
 			`{"text":"abc","signature":"ff","signing_algo":"ed25519","signing_address":"ff","signature_kind":"gateway"}`,
 			"api.invalid_response",
 		},
@@ -194,42 +198,6 @@ func TestFindModelAttestationsForSignature(t *testing.T) {
 	}
 }
 
-func TestDstackAttestationOmittedEventLog(t *testing.T) {
-	a := Attestation{DstackAttestation: "0102"}
-	b := a
-	b.EventLog = json.RawMessage("[]")
-	if !sameAttestation(a, a) || !sameAttestation(a, b) || !sameAttestation(b, a) {
-		t.Fatal("omitted dstack event log must match an empty array")
-	}
-	for _, raw := range []string{"[1]", "null", "invalid"} {
-		b.EventLog = json.RawMessage(raw)
-		if sameAttestation(a, b) {
-			t.Fatalf("omitted event log matched %s", raw)
-		}
-	}
-	if sameAttestation(Attestation{}, Attestation{EventLog: json.RawMessage("[]")}) {
-		t.Fatal("legacy reports still require an event log")
-	}
-}
-
-func TestStructuralAttestationComparison(t *testing.T) {
-	a := Attestation{EventLog: json.RawMessage(`[{"imr":3,"nested":{"b":2,"a":9007199254740993}}]`)}
-	b := a
-	b.EventLog = json.RawMessage(`[ {"nested": {"a":9007199254740993,"b":2}, "imr":3} ]`)
-	if !sameAttestation(a, b) {
-		t.Fatal("JSON serialization changed report identity")
-	}
-	b.EventLog = json.RawMessage(`[{"imr":3,"nested":{"b":2,"a":9007199254740992}}]`)
-	if sameAttestation(a, b) {
-		t.Fatal("different integer values matched")
-	}
-	a.EventLog = json.RawMessage(`[1,2]`)
-	b.EventLog = json.RawMessage(`[2,1]`)
-	if sameAttestation(a, b) {
-		t.Fatal("array order ignored")
-	}
-}
-
 func TestReadBoundedMaximumLimit(t *testing.T) {
 	body, err := readBounded(strings.NewReader("completion"), math.MaxInt64)
 	if err != nil || string(body) != "completion" {
@@ -276,77 +244,60 @@ func TestUnlistedModelReportUsesConfiguredOrganizationKey(t *testing.T) {
 }
 
 func TestOptionalAPIKeyAndAttestationHeaders(t *testing.T) {
-	for _, direct := range []bool{false, true} {
-		for _, apiKey := range []string{"", "test"} {
-			for _, customHeaders := range []bool{false, true} {
-				t.Run(fmt.Sprintf("direct=%t/key=%s/headers=%t", direct, apiKey, customHeaders), func(t *testing.T) {
-					fixture := newFakeCloud(t)
-					fixture.direct = direct
-					fixture.authorization = ""
+	for _, apiKey := range []string{"", "test"} {
+		for _, customHeaders := range []bool{false, true} {
+			t.Run(fmt.Sprintf("key=%s/headers=%t", apiKey, customHeaders), func(t *testing.T) {
+				fixture := newFakeCloud(t)
+				fixture.authorization = ""
+				if apiKey != "" {
+					fixture.authorization = "Bearer test"
+				} else if customHeaders {
+					fixture.authorization = "Bearer custom"
+				}
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if customHeaders && r.Header.Get("X-Tenant") != "tenant" {
+						t.Error("custom header missing")
+					}
+					if r.URL.Path == "/v1/attestation/report" {
+						fixture.ServeHTTP(w, r)
+						return
+					}
+					want := ""
 					if apiKey != "" {
-						fixture.authorization = "Bearer test"
+						want = "Bearer test"
 					} else if customHeaders {
-						fixture.authorization = "Bearer custom"
+						want = "Bearer custom"
 					}
-					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						if customHeaders && r.Header.Get("X-Tenant") != "tenant" {
-							t.Error("custom header missing")
-						}
-						if r.URL.Path == "/v1/attestation/report" {
-							fixture.ServeHTTP(w, r)
-							return
-						}
-						want := ""
-						if apiKey != "" {
-							want = "Bearer test"
-						} else if customHeaders {
-							want = "Bearer custom"
-						}
-						if r.Header.Get("Authorization") != want {
-							t.Errorf("signature authorization = %q, want %q", r.Header.Get("Authorization"), want)
-						}
-						json.NewEncoder(w).Encode(map[string]string{
-							"text": "request:response", "signature": "aa", "signature_kind": "provider_tee",
-							"signing_algo": "ed25519", "signing_address": strings.Repeat("22", 32),
-						})
-					}))
-					defer server.Close()
-					options := ClientOptions{BaseURL: server.URL + "/v1", APIKey: apiKey}
-					if customHeaders {
-						options.Headers = http.Header{"Authorization": {"Bearer custom"}, "Api-Key": {"api-key"}, "X-Api-Key": {"x-api-key"}, "X-Tenant": {"tenant"}}
+					if r.Header.Get("Authorization") != want {
+						t.Errorf("signature authorization = %q, want %q", r.Header.Get("Authorization"), want)
 					}
-					ctx := context.Background()
-					if direct {
-						client, err := NewDirectAttestationClient(options)
-						if err != nil {
-							t.Fatal(err)
-						}
-						if _, err = client.FetchModelAttestations(ctx, FetchOptions{}); err != nil {
-							t.Fatal(err)
-						}
-						if _, err = client.FetchCompletionSignature(ctx, "test", Ed25519); err != nil {
-							t.Fatal(err)
-						}
-					} else {
-						client, err := NewAttestationClient(options)
-						if err != nil {
-							t.Fatal(err)
-						}
-						if _, err = client.FetchGatewayAttestation(ctx, FetchOptions{DisableTLSBinding: true}); err != nil {
-							t.Fatal(err)
-						}
-						if _, err = client.FetchModelAttestations(ctx, "canonical/model", FetchOptions{}); err != nil {
-							t.Fatal(err)
-						}
-						if _, err = client.FetchCompletionSignature(ctx, "test", Ed25519); err != nil {
-							t.Fatal(err)
-						}
-					}
-				})
-			}
+					json.NewEncoder(w).Encode(map[string]string{
+						"text": "request:response", "signature": "aa", "signature_kind": "provider_tee",
+						"signing_algo": "ed25519", "signing_address": strings.Repeat("22", 32),
+					})
+				}))
+				defer server.Close()
+				options := ClientOptions{BaseURL: server.URL + "/v1", APIKey: apiKey}
+				if customHeaders {
+					options.Headers = http.Header{"Authorization": {"Bearer custom"}, "Api-Key": {"api-key"}, "X-Api-Key": {"x-api-key"}, "X-Tenant": {"tenant"}}
+				}
+				ctx := context.Background()
+				client, err := NewAttestationClient(options)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = client.FetchGatewayAttestation(ctx, FetchOptions{DisableTLSBinding: true}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = client.FetchModelAttestations(ctx, "canonical/model", FetchOptions{}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = client.FetchCompletionSignature(ctx, "test", Ed25519); err != nil {
+					t.Fatal(err)
+				}
+			})
 		}
 	}
-
 }
 
 func TestAttestationAPIBindsEveryReport(t *testing.T) {
