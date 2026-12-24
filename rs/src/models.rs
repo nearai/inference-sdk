@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{de::DeserializeOwned, Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -87,12 +87,27 @@ pub struct DecimalPrice {
     pub currency: String,
 }
 
+// Only the optional cache price permits null. DecimalPrice rejects it.
+fn deserialize_price<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    if !value.is_object() && !value.is_null() {
+        return Err(serde::de::Error::custom("expected a price object"));
+    }
+    T::deserialize(value).map_err(serde::de::Error::custom)
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelCatalogPricing {
+    #[serde(deserialize_with = "deserialize_price")]
     pub input_cost_per_token: DecimalPrice,
+    #[serde(deserialize_with = "deserialize_price")]
     pub output_cost_per_token: DecimalPrice,
+    #[serde(deserialize_with = "deserialize_price")]
     pub cost_per_image: DecimalPrice,
+    #[serde(default, deserialize_with = "deserialize_price")]
     pub cache_read_cost_per_token: Option<DecimalPrice>,
     pub text_pricing: Option<Map<String, Value>>,
 }

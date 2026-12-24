@@ -111,8 +111,7 @@ impl AttestationClient {
         }
         let resource = ApiResource::ModelMetadata;
         let response = get_cloud_api_response(self, url, resource, None, false, true).await?;
-        let page: crate::ModelCatalog =
-            decode_wire_response(&response.body, resource, "model catalog")?;
+        let page: crate::ModelCatalog = decode_model_response(&response.body, "model catalog")?;
         page.models.iter().try_for_each(validate_catalog_entry)?;
         Ok(page)
     }
@@ -122,7 +121,7 @@ impl AttestationClient {
         let response =
             get_cloud_api_response(self, self.endpoint("models")?, resource, None, false, true)
                 .await?;
-        let list: crate::ModelList = decode_wire_response(&response.body, resource, "model list")?;
+        let list: crate::ModelList = decode_model_response(&response.body, "model list")?;
         if list.object != "list"
             || list
                 .data
@@ -155,11 +154,7 @@ impl AttestationClient {
         model: &str,
     ) -> Result<crate::ModelCatalogEntry, ApiError> {
         let response = self.fetch_model_response(model).await?;
-        let entry = decode_wire_response(
-            &response.body,
-            ApiResource::ModelMetadata,
-            "model catalog entry",
-        )?;
+        let entry = decode_model_response(&response.body, "model catalog entry")?;
         validate_catalog_entry(&entry)?;
         Ok(entry)
     }
@@ -578,6 +573,23 @@ fn peer_spki_fingerprint(response: &reqwest::Response) -> Option<String> {
 struct CloudApiResponse {
     body: String,
     peer_spki_fingerprint: Option<String>,
+}
+
+fn decode_model_response<T: serde::de::DeserializeOwned>(
+    body: &str,
+    root_path: &str,
+) -> Result<T, ApiError> {
+    let response = decode_wire_response(body, ApiResource::ModelMetadata, root_path)?;
+    // Serde can also decode a struct from a positional array. Check the root
+    // after parsing so malformed JSON keeps its original error.
+    if !body.trim_start().starts_with('{') {
+        return Err(ApiError::InvalidResponse {
+            path: root_path.into(),
+            expected: "a JSON object".into(),
+            actual: "array".into(),
+        });
+    }
+    Ok(response)
 }
 
 fn validate_catalog_entry(entry: &crate::ModelCatalogEntry) -> Result<(), ApiError> {
