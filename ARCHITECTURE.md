@@ -4,6 +4,42 @@
 evidence you need to verify the response. You can also combine standalone
 functions to run each step yourself.
 
+## Client and standalone functions
+
+Each branch maps a client operation to the standalone functions you can
+use in its place. Follow a verification branch to see which materials
+you can fetch separately and check locally.
+
+```mermaid
+flowchart LR
+    Client["InferenceClient"]
+    Client --> Deployment["verifyDeployment"]
+    Client --> Inference["Standalone inference"]
+    Client --> Response["verifyResponse"]
+
+    Deployment --> Gateway["verifyGatewayAttestation"]
+    Deployment --> Model["verifyModelAttestation"]
+    Deployment -. optional .-> Golden["verifyGoldenMeasurements"]
+
+    Gateway --> GFetch["fetchGatewayAttestation<br/>fetchGatewayCollateral"]
+    Gateway --> GVerify["Local verification"]
+
+    Model --> MFetch["fetchModelAttestations<br/>fetchModelCollateral"]
+    Model --> MVerify["Local verification"]
+
+    Golden --> GoldenFetch["fetchGoldenMeasurementsMaterials"]
+    Golden --> GoldenVerify["Local verification"]
+
+    Response --> Signature["fetchCompletionSignature"]
+    Response --> RVerify["verifyGatewayResponse<br/>verifyModelResponse"]
+```
+
+## One Chat request
+
+The arrows show how data flows through a Chat request. The model key
+pins the route for inference. The SDK uses the receipt ID to fetch the
+signature and the verified attestations to check who signed the response.
+
 ```mermaid
 flowchart LR
     D("verifyDeployment"):::entry -->|model key| I("createChatCompletion"):::entry
@@ -12,8 +48,6 @@ flowchart LR
 
     classDef entry fill:#4338A8,stroke:#37308F,color:#FFFFFF,stroke-width:1.5px
 ```
-
-## One Chat request
 
 With a client, verify the response by ID. For a stream, read it to the end
 first, even if the ID appears in the first chunk.
@@ -36,9 +70,9 @@ await verifyResponse(receipt, { apiKey, gateway, models });
 The [standalone Chat example](./examples/example-js/chat-completions-standalone.ts)
 uses the same deployment for a regular request and a streaming request.
 
-The diagrams below follow a model that supports attestation. Solid arrows
-show data flow. Dashed arrows show how an operation breaks down into
-standalone functions.
+The next three diagrams expand each step for a model that supports
+attestation. Solid arrows show data flow. Dashed arrows show how an
+operation breaks down into standalone functions.
 
 ### Deployment
 
