@@ -459,30 +459,6 @@ export type GoldenMeasurementsReport = GoldenMeasurementsResult['gateway'];
 
 const productionCatalogUrl =
   'https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json';
-async function latestProductionTag(): Promise<string> {
-  try {
-    const response = await fetch(
-      'https://github.com/nearai/golden-measurements/releases/latest',
-      {
-        method: 'HEAD',
-        redirect: 'manual',
-        credentials: 'omit',
-        cache: 'no-store',
-        signal: AbortSignal.timeout(20000),
-      },
-    );
-    const location = response.headers.get('location') ?? '';
-    const match =
-      /^https:\/\/github\.com\/nearai\/golden-measurements\/releases\/tag\/(prod-\d{4}-\d{2}-\d{2}(?:\.\d+)?)$/.exec(
-        location,
-      );
-    if ([301, 302, 303, 307, 308].includes(response.status) && match)
-      return match[1];
-  } catch {
-    fail('unavailable');
-  }
-  fail('unavailable');
-}
 
 async function download(url: string) {
   try {
@@ -575,17 +551,7 @@ export class DefaultGoldenMeasurementsVerifier {
     this.source = parsed;
     this.certificateIdentity = certificateIdentity;
   }
-  private async load(source: URL) {
-    const catalogUrl = new URL(source);
-    if (catalogUrl.href === productionCatalogUrl) {
-      if (typeof window !== 'undefined' || typeof self !== 'undefined')
-        fail('browser_requires_fixed_catalog');
-      const tag = await latestProductionTag();
-      catalogUrl.pathname = catalogUrl.pathname.replace(
-        '/latest/download/',
-        `/download/${tag}/`,
-      );
-    }
+  private async load(catalogUrl: URL) {
     const bundleUrl = new URL(catalogUrl);
     bundleUrl.pathname += '.sigstore.json';
     const [catalogJson, signatureBundle] = await Promise.all([

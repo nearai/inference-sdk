@@ -218,6 +218,7 @@ async fn verify_model(
             crate::compose_manager::verify_compose_manager_attestation(
                 manager,
                 &attestation.evidence.app_compose,
+                &hardware,
                 &client_binding.nonce,
                 common_policy.as_ref(),
                 verifier,

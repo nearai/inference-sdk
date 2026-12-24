@@ -143,7 +143,6 @@ export type InferenceEncryptionOptions =
 /** Configuration for browser-compatible verified Chat Completions. */
 export type InferenceClientOptions = Omit<AttestationClientOptions, 'fetch'> &
   InferenceClientCommonOptions & {
-    // goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsVerifier;
     readonly gatewayVerification?: GatewayVerificationOptions;
   } & InferenceEncryptionOptions;
 
@@ -153,7 +152,6 @@ export type NodeInferenceClientOptions = Omit<
   'fetch'
 > &
   InferenceClientCommonOptions & {
-    // goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsVerifier;
     readonly gatewayVerification?: NodeGatewayVerificationOptions;
   } & InferenceEncryptionOptions;
 
@@ -164,7 +162,6 @@ export type VerifyOptions = {
 
 /** Gateway and model attestation results, shared by verify() and Chat for this model. */
 export type AttestationVerificationResult = {
-  // goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsResult;
   readonly gateway: VerifiedGatewayAttestation;
   /** Verified model reports. Empty for Gateway-only models. */
   readonly models: readonly VerifiedModelAttestation[];

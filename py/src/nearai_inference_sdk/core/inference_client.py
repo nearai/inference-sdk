@@ -818,13 +818,10 @@ class InferenceClient(
         signing_algo: SigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         response_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
-        # golden_measurements: GoldenMeasurementsVerifier | None = None,
         gateway_verification: GatewayVerificationOptions | None = None,
         model_verification: ModelVerificationOptions | None = None,
         deployment_policy: DeploymentPolicy | None = None,
     ) -> None:
-        # if golden_measurements is not None and not callable(golden_measurements):
-        #     raise TypeError('golden_measurements must be a GoldenMeasurementsVerifier')
         super().__init__(
             api_key,
             base_url=base_url,
@@ -840,7 +837,6 @@ class InferenceClient(
             model_verification=model_verification,
             deployment_policy=deployment_policy,
         )
-        # self._golden = golden_measurements
         self._gateway_options = gateway_verification or GatewayVerificationOptions()
         self.responses = _CreateResource(self._openai.responses.create)
         self._anthropic = ant.AsyncAnthropic(

@@ -50,6 +50,50 @@ func TestGatewayBootMeasurements(t *testing.T) {
 	}
 }
 
+func TestGatewayRuntimeLog(t *testing.T) {
+	a, q, _ := attestationFixture(t, Ed25519)
+	verify := func() error {
+		_, err := VerifyGatewayAttestation(t.Context(), a, ClientBinding{Nonce: a.Nonce}, VerificationOptions{CPU: CPUVerifiers{Intel: fixedQuote(q)}})
+		return err
+	}
+	ready := runtimeEvent{"system-ready", ""}
+	hash := sha256.Sum256([]byte(a.AppCompose))
+	compose := runtimeEvent{"compose-hash", strings.ToUpper(hex.EncodeToString(hash[:]))}
+	a.EventLog, q.RTMR3 = runtimeLog(t, compose, ready)
+	if err := verify(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		events []runtimeEvent
+		reason string
+	}{
+		{nil, "no_events"},
+		{[]runtimeEvent{compose}, "missing_system_ready"},
+	} {
+		a.EventLog, q.RTMR3 = runtimeLog(t, tc.events...)
+		err := verify()
+		requireCode(t, err, "measurement.rtmr3_mismatch")
+		if got := err.(*Error).Details["reason"]; got != tc.reason {
+			t.Errorf("got reason %v, want %s", got, tc.reason)
+		}
+	}
+	a.EventLog, q.RTMR3 = runtimeLog(t, runtimeEvent{"compose-hash", strings.Repeat("11", 32)}, ready)
+	requireCode(t, verify(), "measurement.app_compose_mrconfigid_mismatch")
+	a.EventLog, q.RTMR3 = runtimeLog(t, runtimeEvent{"test:name", ""}, ready)
+	requireCode(t, verify(), "measurement.event_log_invalid")
+	a.EventLog, q.RTMR3 = runtimeLog(t, ready)
+	var events []map[string]any
+	if err := json.Unmarshal(a.EventLog, &events); err != nil {
+		t.Fatal(err)
+	}
+	events[0]["event_type"] = 0
+	a.EventLog = fixtureJSON(t, events)
+	requireCode(t, verify(), "measurement.event_log_invalid")
+	delete(events[0], "event_type")
+	a.EventLog = fixtureJSON(t, events)
+	requireCode(t, verify(), "measurement.event_log_invalid")
+}
+
 func TestGatewayAttestationTLSBinding(t *testing.T) {
 	a, q, _ := attestationFixture(t, Ed25519)
 	o := VerificationOptions{}

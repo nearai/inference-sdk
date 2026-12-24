@@ -189,9 +189,10 @@ pub fn verify_report_data_binding_with_tls_fingerprint(
     Ok(hex::encode(reported))
 }
 
-pub fn verify_app_compose_mrconfigid_binding(
+pub fn verify_app_compose_binding(
     app_compose: &str,
     mr_config_id: &[u8],
+    compose_hash: Option<&str>,
 ) -> Result<(), VerificationError> {
     if mr_config_id.len() < 33 {
         return Err(VerificationError::MrConfigIdInvalid {
@@ -204,7 +205,10 @@ pub fn verify_app_compose_mrconfigid_binding(
         });
     }
     let expected = sha256(app_compose.as_bytes());
-    if mr_config_id[1..33] != expected {
+    if mr_config_id[1..33] != expected
+        || compose_hash
+            .is_some_and(|hash| require_hex_length(hash, 32).as_deref() != Ok(expected.as_slice()))
+    {
         return Err(VerificationError::AppComposeMrConfigIdMismatch);
     }
     Ok(())

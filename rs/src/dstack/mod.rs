@@ -308,7 +308,12 @@ impl Evidence {
             "measurement.rtmr3_mismatch",
             "wrong_length",
         )?;
-        check(!boot, "measurement.rtmr3_mismatch", "no_events")?;
+        check(
+            !self.runtime_events.is_empty(),
+            "measurement.rtmr3_mismatch",
+            "no_events",
+        )?;
+        check(!boot, "measurement.rtmr3_mismatch", "missing_system_ready")?;
         check(
             rtmr3 == replay,
             "measurement.rtmr3_mismatch",

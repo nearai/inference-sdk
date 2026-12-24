@@ -79,7 +79,7 @@ export type AmdCpuVerifier = (
 export type NvidiaGpuVerifier = (payload: string) => Awaitable<void>;
 
 export type CreateDefaultIntelCpuVerifierParams = {
-  /** Collateral base URL. Defaults to the NEAR AI proxy in browsers and Intel in Node.js. */
+  /** Collateral base URL. Defaults to Intel PCS. */
   pccsUrl?: string;
 };
 
@@ -89,7 +89,7 @@ export type CreateDefaultAmdCpuVerifierParams = {
 };
 
 export type CreateDefaultNvidiaGpuVerifierParams = {
-  /** GPU attestation POST URL. Defaults to the NEAR AI proxy in browsers and NVIDIA NRAS in Node.js. */
+  /** GPU attestation POST URL. Defaults to NVIDIA NRAS. */
   nrasUrl?: string;
   /** Public-key GET URL. Defaults to NVIDIA's JWKS. Use only a trusted proxy. */
   jwksUrl?: string;

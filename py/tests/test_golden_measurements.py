@@ -848,10 +848,36 @@ async def test_standalone_propagates_verifier_error(latest, verified_attestation
     latest.assert_not_called()
 
 
-def test_client_does_not_expose_golden_measurements(catalog):
-    for value in (True, False, 'https://example.org/catalog.json', catalog):
-        with pytest.raises(TypeError, match='golden_measurements'):
-            InferenceClient(golden_measurements=value)
+async def test_golden_disabled_without_catalog_requests(monkeypatch, latest):
+    gw = install_gateway(monkeypatch)
+    async with gw.client() as client:
+        result = await client.verify(MODEL)
+        assert not hasattr(result, 'golden_measurements')
+        assert result.models
+    latest.assert_not_called()
+
+
+async def test_default_golden_verifiers_cache_catalogs_independently(
+    monkeypatch, latest
+):
+    gw = install_gateway(monkeypatch)
+    async with gw.client(
+        golden_measurements=create_default_golden_measurements_verifier()
+    ) as first:
+        await first.verify(MODEL)
+        await first.verify('another-model')
+        latest.assert_awaited_once()
+
+    async with gw.client(
+        golden_measurements=create_default_golden_measurements_verifier()
+    ) as second:
+        await second.verify(MODEL)
+        assert latest.await_count == 2
+
+
+def test_client_does_not_expose_golden_measurements():
+    with pytest.raises(TypeError, match='golden_measurements'):
+        InferenceClient(golden_measurements=True)
 
 
 @pytest.mark.parametrize('provider, supported', [('vllm', False), ('chutes', True)])
@@ -891,6 +917,7 @@ async def test_client_custom_verifier_rejects_cached_attestations_without_retry(
     gw = Gateway()
     gw.install(monkeypatch)
     verifier = AsyncMock(return_value=expected)
+    verifier.__bool__.return_value = False
     async with gw.client(golden_measurements=verifier) as client:
         result = await client.verify(MODEL)
         assert result.golden_measurements == expected

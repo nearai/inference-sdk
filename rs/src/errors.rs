@@ -229,7 +229,7 @@ pub enum VerificationError {
     #[error("MRCONFIGID is invalid: {reason}")]
     MrConfigIdInvalid { reason: &'static str },
 
-    #[error("app compose does not match the MRCONFIGID measurement")]
+    #[error("app compose does not match the verified measurements")]
     AppComposeMrConfigIdMismatch,
 
     #[error("NVIDIA payload is invalid: {reason}")]

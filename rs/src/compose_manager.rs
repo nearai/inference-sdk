@@ -2,10 +2,10 @@
 
 use crate::attestation::verify_tdx_quote_policy;
 use crate::bindings::{
-    verify_app_compose_mrconfigid_binding, verify_report_data_claim, verify_reported_nonce,
+    verify_app_compose_binding, verify_report_data_claim, verify_reported_nonce,
 };
 use crate::event_log::verify_and_replay_rtmr3;
-use crate::util::{require_hex_length, sha256};
+use crate::util::{decode_hex, require_hex_length, sha256};
 use crate::{
     AttestationEventLog, AttestationPolicy, IntelCpuVerifier, RuntimeMeasurements, TcbStatus,
     VerificationError,
@@ -63,6 +63,7 @@ pub struct VerifiedComposeManagerAttestation {
 pub(crate) async fn verify_compose_manager_attestation(
     attestation: &ComposeManagerAttestation,
     app_compose: &str,
+    model: &crate::model_hardware::ModelHardware,
     nonce: &str,
     policy: Option<&AttestationPolicy>,
     verifier: Option<&dyn IntelCpuVerifier>,
@@ -85,8 +86,26 @@ pub(crate) async fn verify_compose_manager_attestation(
     if hash.as_slice() != reported_hash || quote.report_data[..32] != hash {
         return Err(VerificationError::ComposeManagerActionsMismatch);
     }
-    verify_app_compose_mrconfigid_binding(app_compose, &quote.mr_config_id)?;
     let runtime_measurements = verify_and_replay_rtmr3(&attestation.event_log, &quote.rt_mr3)?;
+    verify_app_compose_binding(
+        app_compose,
+        &quote.mr_config_id,
+        runtime_measurements.compose_hash.as_deref(),
+    )?;
+    if let Some(boot) = model.boot_measurements {
+        let measured = &model.measurements;
+        let bytes = |value: &Option<String>| value.as_deref().map(decode_hex);
+        if boot != quote.boot_measurements
+            || bytes(&measured.os_image_hash) != bytes(&runtime_measurements.os_image_hash)
+            || bytes(&measured.app_id) != bytes(&runtime_measurements.app_id)
+            || bytes(&measured.mr_kms) != bytes(&runtime_measurements.mr_kms)
+        {
+            return Err(crate::errors::protocol(
+                "binding.compose_manager_boot_mismatch",
+                "Compose Manager and model boot measurements differ",
+            ));
+        }
+    }
     Ok(VerifiedComposeManagerAttestation {
         actions: attestation.actions.clone(),
         tcb_status: quote.tcb_status,
