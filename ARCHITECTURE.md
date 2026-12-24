@@ -32,6 +32,12 @@ flowchart LR
 
     Response --> Signature["fetchCompletionSignature"]
     Response --> RVerify["verifyGatewayResponse<br/>verifyModelResponse"]
+
+    classDef default fill:#E7F4FF,stroke:#70A9DE,color:#155A9F
+    style Client fill:#3657AA,stroke:#294898,color:#FFFFFF
+    style GVerify fill:#F3F1FC,stroke:#B8ABDE,color:#58408C
+    style MVerify fill:#F3F1FC,stroke:#B8ABDE,color:#58408C
+    style GoldenVerify fill:#F3F1FC,stroke:#B8ABDE,color:#58408C
 ```
 
 ## One Chat request
@@ -46,7 +52,7 @@ flowchart LR
     I -->|receipt id| V("verifyResponse"):::entry
     D -->|verified attestations| V
 
-    classDef entry fill:#4338A8,stroke:#37308F,color:#FFFFFF,stroke-width:1.5px
+    classDef entry fill:#3657AA,stroke:#294898,color:#FFFFFF,stroke-width:1.5px
 ```
 
 With a client, verify the response by ID. For a stream, read it to the end
@@ -99,9 +105,9 @@ flowchart TB
     E --> A
     M -->|model key| A
 
-    classDef fn fill:#EEF0FF,stroke:#6668D6,color:#312E81,stroke-width:1.5px
-    classDef data fill:#E5F8F2,stroke:#238C76,color:#064E43,stroke-width:1.5px
-    classDef entry fill:#4338A8,stroke:#37308F,color:#FFFFFF,stroke-width:1.5px
+    classDef fn fill:#E7F4FF,stroke:#70A9DE,color:#155A9F,stroke-width:1.5px
+    classDef data fill:#FFF3DC,stroke:#D9A354,color:#844B08,stroke-width:1.5px
+    classDef entry fill:#3657AA,stroke:#294898,color:#FFFFFF,stroke-width:1.5px
 ```
 
 ### Inference
@@ -118,16 +124,17 @@ flowchart TB
     Chat --> C["ChatCompletion"]:::data
     Chat --> S["ChatCompletionsStream"]:::data
 
-    classDef fn fill:#EEF0FF,stroke:#6668D6,color:#312E81,stroke-width:1.5px
-    classDef data fill:#E5F8F2,stroke:#238C76,color:#064E43,stroke-width:1.5px
-    classDef entry fill:#4338A8,stroke:#37308F,color:#FFFFFF,stroke-width:1.5px
+    classDef fn fill:#E7F4FF,stroke:#70A9DE,color:#155A9F,stroke-width:1.5px
+    classDef data fill:#FFF3DC,stroke:#D9A354,color:#844B08,stroke-width:1.5px
+    classDef entry fill:#3657AA,stroke:#294898,color:#FFFFFF,stroke-width:1.5px
 ```
 
 ### Response
 
 Pass the full receipt to `verifyResponse`. It uses the receipt ID to fetch
-the signature unless you supply one. The signature tells the SDK whether
-to check the response against the Gateway or model attestation.
+the signature unless you supply one. After checking the signature against
+the Gateway or model attestation, `verifyResponse` returns the corresponding
+verification result.
 
 ```mermaid
 flowchart TB
@@ -145,17 +152,15 @@ flowchart TB
         MR["VerifiedModelCompletionResult"]:::data
     end
     V -.->|gateway signature| VG
-    VG ~~~ GR
-    V --> GR
+    VG --> GR
     V -.->|model signature| VM
-    VM ~~~ MR
-    V --> MR
-    style G fill:none,stroke:#94A3B8,stroke-dasharray:4 3
-    style M fill:none,stroke:#94A3B8,stroke-dasharray:4 3
+    VM --> MR
+    style G fill:none,stroke:#A2AEBD,stroke-dasharray:4 3
+    style M fill:none,stroke:#A2AEBD,stroke-dasharray:4 3
 
-    classDef fn fill:#EEF0FF,stroke:#6668D6,color:#312E81,stroke-width:1.5px
-    classDef data fill:#E5F8F2,stroke:#238C76,color:#064E43,stroke-width:1.5px
-    classDef entry fill:#4338A8,stroke:#37308F,color:#FFFFFF,stroke-width:1.5px
+    classDef fn fill:#E7F4FF,stroke:#70A9DE,color:#155A9F,stroke-width:1.5px
+    classDef data fill:#FFF3DC,stroke:#D9A354,color:#844B08,stroke-width:1.5px
+    classDef entry fill:#3657AA,stroke:#294898,color:#FFFFFF,stroke-width:1.5px
 ```
 
 ## Online and offline verification
