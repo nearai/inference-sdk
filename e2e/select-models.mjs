@@ -69,15 +69,16 @@ async function main() {
       continue;
     }
 
-    const architecture = metadata.architecture;
-    const parameters = metadata.supportedSamplingParameters ?? [];
-    // Older Chat entries may omit architecture but still list token parameters.
+    const { architecture, supportedSamplingParameters: parameters } = metadata;
+    const supportsText = architecture?.inputModalities?.includes('text') &&
+      architecture.outputModalities?.includes('text');
+    const hasTokenLimit = Array.isArray(parameters) &&
+      (parameters.includes('max_tokens') || parameters.includes('max_completion_tokens'));
+    // Some NEAR models omit sampling parameters. Older entries may omit architecture.
     assert.ok(
-      (!architecture ||
-        (architecture.inputModalities.includes('text') &&
-          architecture.outputModalities.includes('text'))) &&
-      (parameters.includes('max_tokens') ||
-        parameters.includes('max_completion_tokens')),
+      parameters === undefined
+        ? provider === 'near' && supportsText
+        : hasTokenLimit && (!architecture || supportsText),
       `Expected a text generation model: ${id}`,
     );
     if (endpoint === 'responses' && provider === 'external') {

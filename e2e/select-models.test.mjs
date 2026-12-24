@@ -250,9 +250,26 @@ test('requires text generation capabilities for Chat, Responses and Messages', a
     { architecture: { inputModalities: ['image'], outputModalities: ['text'] } },
     { architecture: { inputModalities: ['text'], outputModalities: ['decisions'] } },
     { supportedSamplingParameters: [] },
+    { supportedSamplingParameters: ['temperature'] },
+    { supportedSamplingParameters: undefined, architecture: undefined },
+    {
+      supportedSamplingParameters: undefined,
+      architecture: { inputModalities: ['text'], outputModalities: ['image'] },
+    },
   ]) {
     await assert.rejects(runSelector(t, withMetadata('z-ai/glm-5.3-flash', metadata)), /Expected a text generation model/);
   }
+});
+
+test('allows omitted sampling parameters only for NEAR models with text input and output', async t => {
+  const metadata = { supportedSamplingParameters: undefined };
+  const { result } = await runSelector(t, withMetadata(expected[0].id, metadata));
+  assert.deepEqual(result, expected);
+
+  await assert.rejects(
+    runSelector(t, withMetadata('openai/gpt-6.1-sol', metadata)),
+    /Expected a text generation model/,
+  );
 });
 
 test('accepts legacy text metadata and max_completion_tokens', async t => {
