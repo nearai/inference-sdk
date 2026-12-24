@@ -15,6 +15,7 @@ import type {
 import type { E2eeModelKey, PreparedE2eeChatRequest } from '../types/e2ee';
 import type {
   AttestationVerificationResult,
+  GoldenMeasurementsClientOptions,
   InferenceChat,
   InferenceChatCompletions,
   InferenceClientCommonOptions,
@@ -26,12 +27,12 @@ import type {
   VerifiedCompletionResult,
   VerifyOptions,
 } from '../types/inference-client';
+import type { InferenceSystemOne } from '../types/legacy-systemone';
 import type { OhttpAttestation } from '../types/ohttp';
 import type { Awaitable } from '../types/shared';
-import type { InferenceSystemOne } from '../types/legacy-systemone';
 import type {
-  SystemOneParams,
   SystemOneDecision,
+  SystemOneParams,
   SystemOneRequestOptions,
 } from '../types/systemone';
 import type {
@@ -73,9 +74,11 @@ import {
   removeTransformedBodyHeaders,
 } from './e2ee-request';
 import {
+  createDefaultGoldenMeasurementsVerifier,
   type GoldenMeasurementsVerifier,
   runGoldenPreflight,
 } from './golden-measurements';
+import { createSystemOne } from './legacy-systemone';
 import { verifyOhttpKeyConfig } from './ohttp-attestation';
 import { createOhttpFetch } from './ohttp-fetch';
 import {
@@ -86,7 +89,6 @@ import {
   retryInference,
 } from './retry';
 import { captureSystemOne } from './systemone';
-import { createSystemOne } from './legacy-systemone';
 
 // OpenAI's client requires an API key even when a compatible aggregator uses
 // another authentication header. `createOpenAiDefaultHeaders` removes this
@@ -125,8 +127,8 @@ export type InferenceSessionTransport = {
 };
 
 export type InferenceTransportOptions = InferenceClientCommonOptions &
+  GoldenMeasurementsClientOptions &
   InferenceEncryptionOptions & {
-    goldenMeasurements?: GoldenMeasurementsVerifier;
     readonly baseUrl?: string;
     readonly apiKey?: string;
     readonly headers?: HeadersInit;
@@ -290,7 +292,10 @@ export abstract class VerifiedInferenceClientBase<
       });
     }
     this.ohttpEnabled = options.ohttp ?? false;
-    this.golden = options.goldenMeasurements;
+    this.golden =
+      options.goldenMeasurements === true
+        ? createDefaultGoldenMeasurementsVerifier()
+        : options.goldenMeasurements || undefined;
     this.options = options;
     this.requestConfiguration = createCloudApiRequestConfiguration(options);
     this.responseCacheTimeToLiveMs =

@@ -689,20 +689,13 @@ func TestVerifyGoldenMeasurementsOnline(t *testing.T) {
 	old := http.DefaultTransport
 	defer func() { http.DefaultTransport = old }()
 	var requests []string
-	const release = "https://github.com/nearai/golden-measurements/releases"
 	http.DefaultTransport = gpuTestTransport(func(req *http.Request) (*http.Response, error) {
 		requests = append(requests, req.Method+" "+req.URL.String())
-		res := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}"))}
-		if req.Method == http.MethodHead {
-			res.StatusCode = http.StatusFound
-			res.Header = http.Header{"Location": {release + "/tag/prod-2025-01-01"}}
-		}
-		return res, nil
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}"))}, nil
 	})
 	_, err := VerifyGoldenMeasurements(t.Context(), goldenGatewayReport(t, "ab"), []VerifiedAttestation{goldenModelReport(t)}, nil)
 	requireGoldenReason(t, err, "signature")
-	const document = release + "/download/prod-2025-01-01/golden-measurements.json"
-	want := []string{"HEAD " + release + "/latest", "GET " + document, "GET " + document + ".sigstore.json"}
+	want := []string{"GET " + productionGoldenCatalogURL, "GET " + productionGoldenCatalogURL + ".sigstore.json"}
 	if !reflect.DeepEqual(requests, want) {
 		t.Fatalf("got %v, want %v", requests, want)
 	}

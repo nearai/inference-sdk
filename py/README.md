@@ -59,6 +59,7 @@ Use the client as an asynchronous context manager, or close it with
 | Feature | Default |
 | --- | --- |
 | Gateway and supported model attestation | Enabled |
+| Golden Measurements | Disabled. Enable with `golden_measurements=True`. |
 | Signing algorithm | Ed25519; ECDSA also supported |
 | E2EE for supported Chat models | Disabled; enable with `e2ee=True` |
 | OHTTP for Chat, Responses, and Messages | Disabled; enable with `ohttp=True`; requires Ed25519 |

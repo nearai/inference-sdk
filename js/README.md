@@ -56,6 +56,7 @@ expose the TLS peer certificate. If CORS blocks a verification request,
 | Feature | Default |
 | --- | --- |
 | Gateway and supported model attestation | Enabled |
+| Golden Measurements | Disabled. Set `goldenMeasurements: true` for the production catalog. If CORS blocks the download, use a [mirror or local catalog](../GOLDEN_MEASUREMENTS.md#choose-a-catalog-source). |
 | Signing algorithm | Ed25519; ECDSA also supported |
 | E2EE for supported Chat models | Disabled; enable with `e2ee: true` |
 | OHTTP for Chat, Responses, and Messages | Disabled; enable with `ohttp: true`; requires Ed25519 |
