@@ -146,11 +146,25 @@ type ModelsService struct {
 	client *inferenceClient
 }
 
+func (s ModelsService) requestContext(ctx context.Context) (context.Context, context.CancelFunc, error) {
+	if s.client.ctx.Err() != nil {
+		return nil, nil, failure("api.client_closed", nil)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(s.client.ctx, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}, nil
+}
+
 // List returns the models available to this Gateway client.
 func (s ModelsService) List(ctx context.Context) (*ModelList, error) {
-	if s.client.ctx.Err() != nil {
-		return nil, failure("api.client_closed", nil)
+	ctx, cancel, err := s.requestContext(ctx)
+	if err != nil {
+		return nil, err
 	}
+	defer cancel()
 	b, _, err := s.client.api.get(ctx, "models", nil)
 	if err != nil {
 		return nil, err
@@ -162,9 +176,11 @@ func (s ModelsService) List(ctx context.Context) (*ModelList, error) {
 
 // ListCatalog returns one page of the public catalog with pricing and capabilities.
 func (s ModelsService) ListCatalog(ctx context.Context, params ModelCatalogParams) (*ModelCatalog, error) {
-	if s.client.ctx.Err() != nil {
-		return nil, failure("api.client_closed", nil)
+	ctx, cancel, err := s.requestContext(ctx)
+	if err != nil {
+		return nil, err
 	}
+	defer cancel()
 	q := url.Values{}
 	if params.Limit != nil {
 		q.Set("limit", strconv.Itoa(*params.Limit))
@@ -183,9 +199,11 @@ func (s ModelsService) ListCatalog(ctx context.Context, params ModelCatalogParam
 
 // Retrieve returns the Gateway catalog entry for a model ID.
 func (s ModelsService) Retrieve(ctx context.Context, model string) (*ModelCatalogEntry, error) {
-	if s.client.ctx.Err() != nil {
-		return nil, failure("api.client_closed", nil)
+	ctx, cancel, err := s.requestContext(ctx)
+	if err != nil {
+		return nil, err
 	}
+	defer cancel()
 	b, err := s.client.api.getModel(ctx, model)
 	if err != nil {
 		return nil, err

@@ -3,6 +3,7 @@ package nearai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func modelCatalogFixture(t *testing.T) (page, entry []byte) {
@@ -85,6 +87,44 @@ func TestListAndRetrieveModels(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, &entry) {
 		t.Fatal("retrieved model differs from catalog entry")
+	}
+}
+
+func TestCloseCancelsModelRequests(t *testing.T) {
+	started := make(chan struct{}, 3)
+	cancelled := make(chan struct{}, 3)
+	client, _ := fakeClient(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		<-r.Context().Done()
+		cancelled <- struct{}{}
+	}), nil)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 3)
+	go func() { _, err := client.Models.List(ctx); done <- err }()
+	go func() { _, err := client.Models.ListCatalog(ctx, ModelCatalogParams{}); done <- err }()
+	go func() { _, err := client.Models.Retrieve(ctx, "example/model"); done <- err }()
+
+	for range 3 {
+		select {
+		case <-started:
+		case err := <-done:
+			t.Fatalf("request finished before Close: %v", err)
+		case <-ctx.Done():
+			t.Fatal("model requests did not reach the server")
+		}
+	}
+	client.Close()
+	for range 3 {
+		select {
+		case <-cancelled:
+		case <-ctx.Done():
+			t.Fatal("server did not observe cancellation on Close")
+		}
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected cancellation, got %v", err)
+		}
 	}
 }
 
