@@ -56,7 +56,7 @@ function createTypeSafeClient(baseUrl: string, send: ProviderSend) {
   return new typesafe.TypeSafeClient({
     apiKey: '@nearai/inference-sdk-internal',
     baseURL: baseUrl,
-    defaultModel: '', // Require the caller's model for deployment verification.
+    defaultModel: '', // Require the caller's model.
     dangerouslyAllowBrowser: true,
     compression: false,
     retry: { maxRetries: 0 },

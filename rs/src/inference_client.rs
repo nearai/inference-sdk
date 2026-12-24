@@ -2,7 +2,7 @@
 use crate::{
     cloud_api::CloudApiClient,
     inference::{Endpoint, Inference},
-    receipts::Receipts,
+    session::Sessions,
     *,
 };
 use reqwest::header::HeaderMap;
@@ -13,6 +13,7 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct InferenceClient {
     pub(crate) inference: Inference,
+    pub(crate) sessions: Arc<Sessions>,
     // Public lookups never use a session's pinned connection.
     models: Arc<CloudApiClient>,
 }
@@ -26,12 +27,12 @@ impl InferenceClient {
     }
 
     pub fn with_options(options: InferenceClientOptions) -> Result<Self, InferenceError> {
-        let options = options.resolve()?;
-        let receipts = Receipts::new(options.response_cache_ttl);
-        let inference = Inference::new(options, RequestOptions::default(), receipts);
+        let options = Arc::new(options.resolve()?);
+        let sessions = Arc::new(Sessions::new(options.clone()));
         Ok(Self {
-            models: Arc::new(inference.options.api_client()?),
-            inference,
+            models: Arc::new(options.api_client()?),
+            inference: Inference::new(&options, sessions.clone()),
+            sessions,
         })
     }
 
@@ -123,10 +124,7 @@ impl InferenceClient {
         model: &str,
         options: VerifyOptions,
     ) -> Result<AttestationVerificationResult, InferenceError> {
-        self.inference
-            .sessions
-            .verify_deployment(model, options)
-            .await
+        self.sessions.verify_deployment(model, options).await
     }
 
     #[deprecated(note = "use create_chat_completion instead")]

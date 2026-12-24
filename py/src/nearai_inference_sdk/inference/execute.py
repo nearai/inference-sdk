@@ -28,7 +28,7 @@ from ..types.systemone import SystemOneDecision
 from ..utils.errors import api_failure
 from ..utils.json import parse_json
 from .endpoints import SYSTEM_ONE, create_router
-from .protocol import Operation, Reply
+from .protocol import Direct, Operation, Reply, Route
 from .request import parse_json_request
 from .systemone import send_system_one
 
@@ -66,16 +66,20 @@ async def _key_rejected(response: httpx.Response) -> bool:
 
 class Inference:
     def __init__(
-        self, sessions: Sessions, receipts: Receipts, *, max_retries: int | None = None
+        self,
+        connection: Sessions | Direct,
+        receipts: Receipts,
+        *,
+        max_retries: int | None = None,
     ):
-        self.sessions = sessions
+        self.connection = connection
         self.receipts = receipts
-        options = sessions.options
+        options = connection.options
         self.base_url = options.base_url
         self._headers = httpx.Headers(options.headers)
         self._api_key = options.api_key
         self._e2ee = options.e2ee
-        self._ohttp = options.ohttp
+        self._ohttp = isinstance(connection, Sessions) and connection.options.ohttp
         self.max_retries = options.max_retries if max_retries is None else max_retries
         self._route = create_router(self.base_url)
         self._openai: openai.AsyncOpenAI | None = None
@@ -102,7 +106,7 @@ class Inference:
         if self._openai is not None:
             await self._openai.close()
         await self.receipts.aclose()
-        await self.sessions.aclose()
+        await self.connection.aclose()
 
     async def send(self, request: httpx.Request) -> httpx.Response:
         endpoint = self._route(request)
@@ -113,7 +117,7 @@ class Inference:
             request,
             self._request_headers(request.headers),
             endpoint,
-            self.sessions.options,
+            self.connection.options,
         )
         reply = await self.exchange(operation)
         if not reply.response.is_success:
@@ -123,13 +127,19 @@ class Inference:
     async def exchange(
         self, operation: Operation, max_retries: int | None = None
     ) -> Reply:
+        async def send_to(route: Route) -> Reply:
+            wire, decrypt = operation.prepare(route)
+            response = await dispatch(route.http_client, wire, operation.resource)
+            return Reply(response, route, wire, decrypt)
+
         async def send_once() -> Reply:
-            session = await self.sessions.for_request(operation.model)
-            wire, decrypt = operation.prepare(session)
-            response = await dispatch(session.http_client, wire, operation.resource)
-            if session.ephemeral and await _key_rejected(response):
-                self.sessions.reject_key(operation.model, session)
-            return Reply(response, session, wire, decrypt)
+            if isinstance(self.connection, Direct):
+                return await send_to(self.connection)
+            session = await self.connection.for_request(operation.model)
+            reply = await send_to(session)
+            if session.ephemeral and await _key_rejected(reply.response):
+                self.connection.reject_key(operation.model, session)
+            return reply
 
         return await retry_inference(
             self.max_retries if max_retries is None else max_retries, send_once

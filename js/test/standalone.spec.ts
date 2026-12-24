@@ -5,9 +5,12 @@ import {
   createSignatureFetch,
   createTestGateway,
   inferenceClientOptions,
+  keyHex,
+  keyPair,
   mockNodeGatewayAttestation,
   model,
 } from './inference-client-fixtures';
+import { createOhttpEndpoint } from './ohttp-fixtures';
 import { decisionGateway, officialRequest } from './systemone-fixtures';
 
 const body = {
@@ -73,34 +76,72 @@ test('standalone preflight checks the Gateway and runs the model policy after GP
   );
 });
 
-test('preflight verifies without inference and does not authorize a later call', async () => {
+test.each([false, true])(
+  'Chat with only an API key sends a single POST (stream %s)',
+  async (stream) => {
+    const gateway = createTestGateway({
+      expectedRequestHeader: { name: 'authorization', value: 'Bearer test' },
+    });
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(gateway.fetch);
+    const response = await node.createChatCompletion(
+      { ...body, stream },
+      { apiKey: 'test' },
+    );
+    if ('choices' in response) {
+      expect(response.choices[0].message.content).toBe('plaintext response');
+    } else {
+      let text = '';
+      for await (const chunk of response)
+        text += chunk.choices[0]?.delta.content ?? '';
+      expect(text).toBe('plaintext response');
+    }
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const http = fetch.mock.calls[0][0] as Request;
+    expect(http.method).toBe('POST');
+    expect(new URL(http.url).pathname).toBe('/v1/chat/completions');
+    expect(http.headers.has('x-model-pub-key')).toBe(false);
+  },
+);
+
+test('a supplied key pins plaintext routing without a deployment lookup', async () => {
   const gateway = createTestGateway();
-  jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
-  const removed = new Error('deployment removed');
-  const goldenMeasurements = jest
-    .fn<
-      ReturnType<browser.GoldenMeasurementsVerifier>,
-      Parameters<browser.GoldenMeasurementsVerifier>
-    >()
-    .mockResolvedValueOnce({
-      schemaVersion: 1,
-      digest: 'ab'.repeat(32),
-      publishedAt: '2025-02-01T00:00:00Z',
-      gateway: { boot: 'verified', mrKms: 'verified' },
-      models: [{ boot: 'verified', mrKms: 'verified' }],
-    })
-    .mockRejectedValueOnce(removed);
-  const options = { ...inferenceClientOptions(gateway), goldenMeasurements };
-  const deployment = await browser.verifyDeployment(model, options);
-  expect(deployment.goldenMeasurements?.models).toHaveLength(1);
-  expect(gateway.state.completionRequests).toBe(0);
-  await expect(
-    browser.createChatCompletion(body, options),
-  ).rejects.toMatchObject({ cause: removed });
-  expect(gateway.state.gatewayAttestationRequests).toBe(2);
-  expect(gateway.state.modelAttestationRequests).toBe(2);
-  expect(goldenMeasurements).toHaveBeenCalledTimes(2);
-  expect(gateway.state.completionRequests).toBe(0);
+  const modelKey = {
+    signingAlgo: 'ed25519' as const,
+    publicKey: keyHex(keyPair(2).publicKey),
+  };
+  const { headers } = inferenceClientOptions(gateway);
+  const fetch = jest.fn(gateway.fetch);
+  const result = await browser.createChatCompletion(body, {
+    baseUrl,
+    headers,
+    fetch,
+    modelKey: {
+      ...modelKey,
+      publicKey: `0x${modelKey.publicKey.toUpperCase()}`,
+    },
+  });
+  expect(result.choices[0].message.content).toBe('plaintext response');
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(
+    gateway.state.completionRequestsSeen[0].headers.get('x-model-pub-key'),
+  ).toBe(modelKey.publicKey);
+});
+
+test('E2EE without a key fails before any request', () => {
+  const fetch = jest.fn();
+  expect(() =>
+    browser.createChatCompletion(body, { e2ee: true, fetch }),
+  ).toThrow(
+    expect.objectContaining({
+      failure: expect.objectContaining({
+        code: 'api.invalid_input',
+        details: expect.objectContaining({ field: 'modelKey' }),
+      }),
+    }),
+  );
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 test('standalone preflight keeps the verified Gateway when model evidence is missing', async () => {
@@ -193,12 +234,39 @@ test.each([
     if (runtime === 'Node') mockNodeGatewayAttestation({ gateway });
     jest.spyOn(globalThis, 'fetch').mockImplementation(fetch);
     const config = inferenceClientOptions(gateway);
-    const options = {
+    const goldenMeasurements = jest
+      .fn<
+        ReturnType<browser.GoldenMeasurementsVerifier>,
+        Parameters<browser.GoldenMeasurementsVerifier>
+      >()
+      .mockResolvedValueOnce({
+        schemaVersion: 1,
+        digest: 'ab'.repeat(32),
+        publishedAt: '2025-02-01T00:00:00Z',
+        gateway: { boot: 'verified', mrKms: 'verified' },
+        models: [{ boot: 'verified', mrKms: 'verified' }],
+      });
+    const deployment = await sdk.verifyDeployment(model, {
       ...config,
+      goldenMeasurements,
       gatewayVerification: {
         ...config.gatewayVerification,
         includeSpkiFingerprint: false as const,
       },
+    });
+    const { headers } = config;
+    const options = {
+      baseUrl,
+      headers,
+      modelKey: deployment.modelKey,
+      e2ee: true,
+      e2eeVersion: 3 as const,
+    };
+    const evidence = {
+      baseUrl,
+      headers,
+      gateway: deployment.gateway,
+      models: deployment.models,
     };
     const receipt = sdk.createResponseReceipt();
     const second = sdk.createResponseReceipt();
@@ -226,11 +294,17 @@ test.each([
       [second, id],
       [receipt, data.id],
     ] as const) {
-      await expect(sdk.verifyResponse(record)).resolves.toMatchObject({
-        id: expected,
-        signatureKind: 'provider_tee',
-      });
+      await expect(sdk.verifyResponse(record, evidence)).resolves.toMatchObject(
+        {
+          id: expected,
+          signatureKind: 'provider_tee',
+        },
+      );
     }
+    expect(goldenMeasurements).toHaveBeenCalledTimes(1);
+    expect(gateway.state.metadataModels).toEqual([model]);
+    expect(gateway.state.gatewayAttestationRequests).toBe(1);
+    expect(gateway.state.modelAttestationRequests).toBe(1);
     const requests = gateway.state.completionRequestsSeen;
     expect(requests).toHaveLength(2);
     expect(requests.some((r) => r.headers.get('x-test-call') === 'json')).toBe(
@@ -248,20 +322,96 @@ test.each([true, false])(
   'consumes a stream without keeping a receipt (E2EE %s)',
   async (e2ee) => {
     const gateway = createTestGateway();
-    jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
+    const fetch = jest.fn(gateway.fetch);
+    const { headers } = inferenceClientOptions(gateway);
+    const modelKey = {
+      signingAlgo: 'ed25519' as const,
+      publicKey: keyHex(keyPair(2).publicKey),
+    };
     const stream = await browser.createChatCompletion(
       { ...body, stream: true },
-      { ...inferenceClientOptions(gateway), e2ee },
+      { baseUrl, headers, fetch, e2ee, e2eeVersion: 3, modelKey },
     );
     let text = '';
     for await (const chunk of stream)
       text += chunk.choices[0]?.delta.content ?? '';
     expect(text).toContain(e2ee ? 'hello' : 'plaintext');
+    expect(fetch).toHaveBeenCalledTimes(1);
     expect(gateway.state.completionRequests).toBe(1);
   },
 );
 
-test('one receipt follows the successful retry of a Chat request', async () => {
+test('only inference uses the caller-supplied OHTTP transport', async () => {
+  const gateway = createTestGateway();
+  const endpoint = await createOhttpEndpoint({
+    fetch: createSignatureFetch(gateway),
+    signingKey: keyPair(1),
+  });
+  jest.spyOn(globalThis, 'fetch').mockImplementation(endpoint.fetch);
+  const config = inferenceClientOptions(gateway);
+  const deployment = await browser.verifyDeployment(model, {
+    ...config,
+    ohttp: true,
+    signingAlgo: 'ed25519',
+  });
+  const keyConfig = deployment.ohttpKeyConfig;
+  if (!keyConfig) throw new Error('Expected an authenticated OHTTP key');
+  const receipt = browser.createResponseReceipt();
+  const { headers } = config;
+  const result = await browser.createChatCompletion(body, {
+    baseUrl,
+    headers,
+    receipt,
+    modelKey: deployment.modelKey,
+    e2ee: true,
+    e2eeVersion: 3,
+    fetch: browser.createOhttpFetch({
+      baseUrl,
+      keyConfig,
+      fetch: endpoint.fetch,
+    }),
+  });
+  await browser.verifyResponse(receipt, { baseUrl, headers, ...deployment });
+  const paths = endpoint.requests.map((r) => new URL(r.url).pathname);
+  expect(paths.slice(-2)).toEqual(['/ohttp', `/v1/signature/${result.id}`]);
+  expect(gateway.state.gatewayAttestationRequests).toBe(1);
+});
+
+test('standalone retries keep the supplied ephemeral key', async () => {
+  const modelKey = {
+    signingAlgo: 'ed25519' as const,
+    publicKey: keyHex(keyPair(2).publicKey),
+  };
+  const seen: Request[] = [];
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    seen.push(new Request(input, init));
+    return Response.json(
+      { error: { code: 'stale_model_key' } },
+      {
+        status: 503,
+        headers: { 'retry-after-ms': '1' },
+      },
+    );
+  };
+  await expect(
+    browser.createChatCompletion(body, {
+      apiKey: 'test',
+      fetch,
+      modelKey,
+      e2ee: true,
+      modelKeyMode: 'ephemeral',
+      maxRetries: 1,
+    }),
+  ).rejects.toMatchObject({ status: 503 });
+  expect(seen).toHaveLength(2);
+  for (const req of seen) {
+    expect(new URL(req.url).pathname).toBe('/v1/chat/completions');
+    expect(req.headers.get('x-model-pub-key')).toBe(modelKey.publicKey);
+    expect(req.headers.get('x-key-mode')).toBe('ephemeral');
+  }
+});
+
+test('an unpinned receipt matches the signer of the successful Chat retry', async () => {
   const gateway = createTestGateway();
   const send = createSignatureFetch(gateway);
   let attempts = 0;
@@ -274,16 +424,32 @@ test('one receipt follows the successful retry of a Chat request', async () => {
       });
     return send(req);
   });
+  const config = inferenceClientOptions(gateway);
+  const deployment = await browser.verifyDeployment(model, config);
   const receipt = browser.createResponseReceipt();
   const response = await browser
     .createChatCompletion(body, {
-      ...inferenceClientOptions(gateway),
+      baseUrl,
+      headers: config.headers,
       maxRetries: 1,
       receipt,
     })
     .asResponse();
   const { id } = await response.json();
-  await expect(browser.verifyResponse(receipt)).resolves.toMatchObject({ id });
+  await expect(
+    browser.verifyResponse(receipt, {
+      baseUrl,
+      headers: config.headers,
+      ...deployment,
+    }),
+  ).resolves.toMatchObject({ id });
+  await expect(
+    browser.verifyResponse(receipt, {
+      baseUrl,
+      headers: config.headers,
+      gateway: deployment.gateway,
+    }),
+  ).rejects.toMatchObject({ failure: { code: 'signature.kind_mismatch' } });
   expect(attempts).toBe(2);
   expect(gateway.state.completionRequests).toBe(1);
 });
@@ -291,14 +457,25 @@ test('one receipt follows the successful retry of a Chat request', async () => {
 test('System One keeps its typed response and verifies the signed decision', async () => {
   const fixture = decisionGateway({});
   jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+  const config = inferenceClientOptions(fixture.gateway);
+  const { gateway } = await browser.verifyDeployment(model, {
+    ...config,
+    e2ee: false,
+  });
   const receipt = browser.createResponseReceipt();
   const result = await browser.systemOne(officialRequest, {
-    ...inferenceClientOptions(fixture.gateway),
-    e2ee: false,
+    baseUrl,
+    headers: config.headers,
     receipt,
   });
   expect(result.decisionId).toBeTruthy();
-  await expect(browser.verifyResponse(receipt)).resolves.toMatchObject({
+  await expect(
+    browser.verifyResponse(receipt, {
+      baseUrl,
+      headers: config.headers,
+      gateway,
+    }),
+  ).resolves.toMatchObject({
     id: result.decisionId,
   });
   expect(fixture.requests).toHaveLength(1);

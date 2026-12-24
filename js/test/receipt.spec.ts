@@ -1,9 +1,10 @@
 import vectors from '../../test-fixtures/response-signatures.json';
 import {
   ApiError,
+  type CompletionSignature,
   createChatCompletion,
   InferenceClient,
-  type CompletionSignature,
+  verifyDeployment,
   verifyResponse,
 } from '../src/browser';
 import * as node from '../src/node';
@@ -90,7 +91,7 @@ test.each(['data: [DONE]\r\n\r\n', 'data: [DONE]'])(
   },
 );
 
-test('shares a transient signature failure and retries only the lookup on demand', async () => {
+test('standalone verification repeats only the lookup and checks the supplied evidence each time', async () => {
   const gateway = createTestGateway();
   const fetch = createSignatureFetch(gateway);
   let lookups = 0;
@@ -103,32 +104,53 @@ test('shares a transient signature failure and retries only the lookup on demand
     }
     return fetch(request);
   });
+  const config = inferenceClientOptions(gateway);
+  const deployment = await verifyDeployment(model, config);
+  const evidence = {
+    baseUrl,
+    headers: config.headers,
+    gateway: deployment.gateway,
+    models: deployment.models,
+  };
   const receipt = node.createResponseReceipt();
-  await expect(verifyResponse(receipt)).rejects.toMatchObject({
+  await expect(verifyResponse(receipt, evidence)).rejects.toMatchObject({
     failure: { code: 'api.completion_not_found' },
   });
   const completion = await createChatCompletion(
     { model, messages: [{ role: 'user', content: 'hello' }] },
-    { ...inferenceClientOptions(gateway), receipt },
+    {
+      baseUrl,
+      headers: config.headers,
+      modelKey: deployment.modelKey,
+      receipt,
+    },
   );
-  expect(JSON.stringify(receipt)).toBe('{}');
   expect(lookups).toBe(0);
-
-  for (const pending of [
-    verifyResponse(receipt),
-    node.verifyResponse(receipt),
-  ]) {
-    await expect(pending).rejects.toMatchObject({
-      failure: { code: 'api.http_status' },
-      retryable: true,
-    });
-  }
-  expect(lookups).toBe(1);
-
-  for (const verify of [verifyResponse, node.verifyResponse]) {
-    await expect(verify(receipt)).resolves.toMatchObject({ id: completion.id });
-  }
-  expect(lookups).toBe(2);
+  await expect(verifyResponse(receipt, evidence)).rejects.toMatchObject({
+    failure: { code: 'api.http_status' },
+    retryable: true,
+  });
+  const report = deployment.models[0];
+  const otherMode = {
+    ...report,
+    report: { ...report.report, keyMode: 'ephemeral' },
+  };
+  await expect(
+    node.verifyResponse(receipt, { ...evidence, models: [otherMode, report] }),
+  ).resolves.toMatchObject({
+    id: completion.id,
+    attestations: [report],
+  });
+  const different = {
+    ...deployment.models[0],
+    signingPublicKey: '11'.repeat(32),
+  };
+  await expect(
+    verifyResponse(receipt, { ...evidence, models: [different] }),
+  ).rejects.toMatchObject({
+    failure: { code: 'signature.signer_mismatch' },
+  });
+  expect(lookups).toBe(3);
   expect(gateway.state.completionRequests).toBe(1);
 });
 

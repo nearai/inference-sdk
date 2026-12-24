@@ -40,6 +40,19 @@ pub struct E2eeModelKey {
     pub signing_algo: SigningAlgo,
     pub public_key: String,
 }
+
+impl E2eeModelKey {
+    pub(super) fn canonical(mut self) -> Result<Self, VerificationError> {
+        let (_, public) = canonical_reply_key(self.signing_algo, &self.public_key)?;
+        self.public_key = hex::encode(if self.signing_algo == SigningAlgo::Ecdsa {
+            &public[1..]
+        } else {
+            &public
+        });
+        Ok(self)
+    }
+}
+
 // No Debug/Serialize implementation: response secrets must never enter logs.
 pub(crate) enum ResponseKey {
     Ed25519(x25519_dalek::StaticSecret),

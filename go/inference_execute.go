@@ -13,32 +13,19 @@ func (c *inference) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	res, err := c.execute(input)
-	if !c.standalone {
-		return res, err
-	}
-	if err != nil {
-		c.Close()
-		return nil, err
-	}
-	// Official stream types own the body until they finish reading or are closed.
-	res.Body = &cancelBody{ReadCloser: res.Body, cancel: func() { c.Close() }}
-	return res, nil
+	return c.execute(input)
 }
 
 func (c *inference) execute(input *inferenceRequest) (*http.Response, error) {
 	if err := input.validate(c.options); err != nil {
 		return nil, err
 	}
-	// Authorize and prepare each attempt. Only the final response reaches receipt capture.
+	// Prepare each attempt from scratch. Only the final response reaches receipt capture.
 	ctx := input.original.Context()
 	var attempt *exchange
 	res, err := c.retryInference(ctx, func() (*http.Response, error) {
-		session, err := c.sessionForRequest(ctx, input.model)
-		if err != nil {
-			return nil, err
-		}
-		attempt, err = c.prepare(input, session)
+		var err error
+		attempt, err = c.prepare(input)
 		if err != nil {
 			return nil, err
 		}
@@ -52,7 +39,7 @@ func (c *inference) execute(input *inferenceRequest) (*http.Response, error) {
 
 func (x *exchange) send() (*http.Response, error) {
 	ctx, release := withClientLifetime(x.wire.Context(), x.client.ctx)
-	response, err := x.session.transport.RoundTrip(x.wire.WithContext(ctx))
+	response, err := x.transport.RoundTrip(x.wire.WithContext(ctx))
 	if err != nil {
 		release()
 		if x.input.endpoint == systemOneEndpoint {
@@ -61,7 +48,7 @@ func (x *exchange) send() (*http.Response, error) {
 		return nil, classifySendError(err)
 	}
 	response.Body = &cancelBody{ReadCloser: response.Body, cancel: release}
-	if x.client.options.ModelKeyMode == "ephemeral" {
+	if x.session != nil && x.client.options.ModelKeyMode == "ephemeral" {
 		return x.client.checkRejectedKey(x.input.model, x.session, response)
 	}
 	return response, nil

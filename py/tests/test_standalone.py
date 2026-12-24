@@ -1,28 +1,26 @@
-"""Exercise one-shot entry points and compare their behavior with the client."""
+"""Direct inference, explicit deployment checks, and receipt verification."""
 
 import asyncio
+import json
 from dataclasses import replace
-from typing import get_type_hints
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from nearai_inference_sdk import (
     ApiError,
-    CpuVerifiers,
-    GatewayAttestationVerifiers,
-    GatewayVerificationOptions,
+    E2eeModelKey,
     GatewayVerificationPolicy,
     InferenceClient,
     InferenceOptions,
-    ModelAttestationVerifiers,
-    ModelVerificationOptions,
     ModelVerificationPolicy,
     PreflightOptions,
-    ResponseReceipt,
     VerificationError,
     create_chat_completion,
     create_message,
+    create_ohttp_client,
+    create_pinned_tls_client,
     create_response,
     create_response_receipt,
     system_one,
@@ -30,67 +28,266 @@ from nearai_inference_sdk import (
     verify_response,
 )
 from nearai_inference_sdk.cloud_api import connection as cloud_api
+from nearai_inference_sdk.inference.e2ee import decrypt_e2ee_bytes_with_shared_secret
+from nearai_inference_sdk.inference.e2ee_v4 import (
+    E2EE_V4_FRAME_KIND_RESPONSE,
+    build_e2ee_v4_request_aad,
+    encrypt_e2ee_v4_blob,
+)
+from nearai_inference_sdk.inference.e2ee_v4_frames import decode_e2ee_v4_request_frame
 
 from .support.attestation import TLS_FINGERPRINT
 from .support.gateway import BASE_URL, MESSAGES, MODEL, Gateway
+from .support.gateway_ohttp import ObliviousGateway
 from .support.systemone import REQUEST, DecisionGateway
+from .test_ephemeral_model_key import model_reports
 from .test_messages import MessagesGateway
 from .test_responses import ResponsesGateway
 
 
-def test_inference_options_expose_receipt_type():
-    assert get_type_hints(InferenceOptions)['receipt'] == ResponseReceipt | None
-
-
-def connection(gateway):
-    cpu = CpuVerifiers(intel=gateway.quotes.__getitem__)
-    return {
-        'api_key': 'test-key',
-        'base_url': BASE_URL,
-        'gateway_verification': GatewayVerificationOptions(
-            verifiers=GatewayAttestationVerifiers(cpu=cpu)
-        ),
-        'model_verification': ModelVerificationOptions(
-            verifiers=ModelAttestationVerifiers(cpu=cpu)
-        ),
-    }
-
-
 @pytest.mark.parametrize('streaming', [False, True])
-async def test_chat_closes_connections_and_retains_pin(monkeypatch, streaming):
+async def test_plain_chat_only_posts_and_closes_its_connection(monkeypatch, streaming):
     gateway = Gateway()
     gateway.install(monkeypatch)
-    receipt = create_response_receipt()
-    options = InferenceOptions(
-        **connection(gateway), receipt=receipt, e2ee=True, e2ee_version=3
-    )
+    transport = gateway.install_direct(monkeypatch)
     result = await create_chat_completion(
-        model=MODEL, messages=MESSAGES, options=options, stream=streaming
+        model=MODEL,
+        messages=MESSAGES,
+        stream=streaming,
+        options=InferenceOptions(api_key='test-key'),
     )
     if streaming:
-        assert not gateway.transports[0].is_closed
+        assert not transport.is_closed
         chunks = [chunk async for chunk in result]
         assert chunks[0].id == 'chatcmpl-1'
     else:
         assert result.id == 'chatcmpl-1'
-    assert gateway.transports[0].is_closed
-    assert gateway.signature_requests == 0
+    assert transport.is_closed
+    assert not gateway.attestation_headers
+    assert len(gateway.headers) == 1
+    (request,) = gateway.completion_requests
+    assert request.method == 'POST'
+    assert request.headers['authorization'] == 'Bearer test-key'
+    assert 'x-model-pub-key' not in request.headers
+    assert b'Hello' in request.content
 
-    first, second = await asyncio.gather(
-        verify_response(receipt), verify_response(receipt)
+
+async def test_missing_key_never_sends_plaintext_or_fetches_evidence(monkeypatch):
+    send = AsyncMock()
+    monkeypatch.setattr(cloud_api, 'default_fetch', send)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as http:
+        with pytest.raises(ApiError, match='api.invalid_input') as error:
+            await create_chat_completion(
+                model=MODEL,
+                messages=MESSAGES,
+                options=InferenceOptions(http_client=http, e2ee=True),
+            )
+    assert error.value.failure.details['field'] == 'model_key'
+    send.assert_not_awaited()
+
+
+@pytest.mark.parametrize('streaming', [False, True])
+async def test_explicit_encryption_transport_and_signature_lookup(
+    monkeypatch, streaming
+):
+    gateway = ObliviousGateway()
+    gateway.install(monkeypatch)
+    deployment = await verify_deployment(
+        MODEL, options=gateway.preflight_options(e2ee=True, ohttp=True)
     )
-    assert first.id == second.id == 'chatcmpl-1'
-    assert first.signature_kind == 'provider_tee'
-    first.attestation.report.event_log.clear()
-    assert second.attestation.report.event_log
-    assert await verify_response(receipt) == second
-    assert gateway.signature_requests == 1
+    assert deployment.model_key == E2eeModelKey(
+        signing_algo='ed25519', public_key=gateway.public_key
+    )
+    assert deployment.ohttp_key_config == gateway.ohttp_gateway.key_config
+    receipt = create_response_receipt()
+    pin = deployment.gateway.tls_binding.spki_fingerprint
+    async with (
+        create_pinned_tls_client(pin) as pinned,
+        create_ohttp_client(
+            deployment.ohttp_key_config, base_url=BASE_URL, http_client=pinned
+        ) as encrypted,
+    ):
+        options = InferenceOptions(
+            api_key='send-key',
+            base_url=BASE_URL,
+            http_client=encrypted,
+            model_key=deployment.model_key,
+            e2ee=True,
+            e2ee_version=3,
+            receipt=receipt,
+        )
+        result = await create_chat_completion(
+            model=MODEL, messages=MESSAGES, options=options, stream=streaming
+        )
+        if streaming:
+            chunks = [chunk async for chunk in result]
+            assert chunks[0].choices[0].delta.content == 'Hello back'
+        else:
+            assert result.choices[0].message.content == 'Hello back'
+        assert not encrypted.is_closed
+        assert gateway.signature_requests == 0
+        assert b'Hello' not in gateway.completion_requests[0].content
+        assert gateway.outer_requests[0].headers['authorization'] == 'Bearer send-key'
+        verified = await verify_response(
+            receipt,
+            gateway=deployment.gateway,
+            models=deployment.models,
+            base_url=BASE_URL,
+            api_key='lookup-key',
+            http_client=pinned,
+            headers={'X-Request': 'verification'},
+        )
+        assert verified.id == 'chatcmpl-1'
+        assert verified.signature_kind == 'provider_tee'
+        assert gateway.headers[-1]['authorization'] == 'Bearer lookup-key'
+        assert gateway.headers[-1]['x-request'] == 'verification'
+        assert not pinned.is_closed
+        with pytest.raises(ApiError, match='api.invalid_input'):
+            await create_chat_completion(
+                model=MODEL, messages=MESSAGES, options=options
+            )
     assert gateway.pins == [TLS_FINGERPRINT, TLS_FINGERPRINT]
-    assert gateway.transports[1].is_closed
-    with pytest.raises(ApiError, match='api.invalid_input'):
+    assert gateway.transport_paths == [
+        '/v1/attestation/report',
+        f'/v1/model/{MODEL}',
+        '/v1/attestation/report',
+        '/ohttp',
+        '/v1/signature/chatcmpl-1',
+    ]
+
+
+@pytest.mark.parametrize('pinned', [False, True])
+async def test_each_lookup_uses_its_own_reports_and_the_sent_key(monkeypatch, pinned):
+    gateway = Gateway()
+    gateway.install(monkeypatch)
+    deployment = await verify_deployment(MODEL, options=gateway.preflight_options())
+    receipt = create_response_receipt()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(gateway.handle)) as http:
+        options = InferenceOptions(
+            http_client=http,
+            base_url=BASE_URL,
+            receipt=receipt,
+            model_key=deployment.model_key if pinned else None,
+        )
         await create_chat_completion(model=MODEL, messages=MESSAGES, options=options)
+    headers = gateway.completion_requests[0].headers
+    assert headers.get('x-model-pub-key') == (gateway.public_key if pinned else None)
+    assert 'x-client-pub-key' not in headers
+
+    async def verify(models):
+        return await verify_response(
+            receipt, gateway=deployment.gateway, models=models, base_url=BASE_URL
+        )
+
+    assert (await verify(deployment.models)).signature_kind == 'provider_tee'
+    with pytest.raises(VerificationError, match='signature.kind_mismatch'):
+        await verify([])
+    report = deployment.models[0]
+    if pinned:
+        mismatches = (
+            replace(
+                report, signing_public_key=Gateway(seed=bytes([8]) * 32).public_key
+            ),
+            replace(report, signer=replace(report.signer, signing_algo='ecdsa')),
+            replace(report, report=replace(report.report, key_mode='ephemeral')),
+        )
+        with pytest.raises(VerificationError, match='signature.signer_mismatch'):
+            await verify(mismatches)
+        verified = await verify([*mismatches, report])
+        assert verified.attestations == (report,)
+    else:
+        other = Gateway(seed=bytes([8]) * 32)
+        mismatch = replace(
+            report, signer=replace(report.signer, signing_address=other.address)
+        )
+        with pytest.raises(ApiError, match='api.model_attestation_signer_not_found'):
+            await verify([mismatch])
+        verified = await verify([mismatch, report])
+        assert verified.attestations == (report,)
+    assert gateway.signature_requests == 4
     assert gateway.gateway_requests == 1
-    assert len(gateway.completion_requests) == 1
+
+
+@pytest.mark.parametrize('kind', ['provider_tee', 'gateway'])
+async def test_ephemeral_retries_keep_the_key_and_require_a_model_signature(
+    monkeypatch, kind
+):
+    gateway = Gateway(kind=kind)
+    original = gateway.handle
+    path = '/v1/chat/completions'
+
+    async def handle(request):
+        if request.url.params.get('key_mode') == 'ephemeral':
+            reports = model_reports(
+                [gateway], request.url.params['nonce'], 'ed25519', True
+            )
+            return httpx.Response(200, json={'model_attestations': reports})
+        if request.url.path != path:
+            return await original(request)
+        gateway.completion_requests.append(request)
+        assert request.headers['x-key-mode'] == 'ephemeral'
+        assert request.headers['x-model-pub-key'] == gateway.public_key
+        if len(gateway.completion_requests) == 1:
+            return httpx.Response(
+                409,
+                json={'error': {'code': 'stale_model_key'}},
+                headers={'retry-after': '0'},
+            )
+        key = E2eeModelKey(
+            signing_algo='ed25519', public_key=request.headers['x-client-pub-key']
+        )
+        frame, secret = decrypt_e2ee_bytes_with_shared_secret(
+            json.loads(request.content)['encrypted_request'],
+            gateway.encryption_key,
+            'encrypted_request',
+            build_e2ee_v4_request_aad(key, path, MODEL, False),
+        )
+        encrypted = encrypt_e2ee_v4_blob(
+            {'id': 'chat-1', 'choices': []},
+            key,
+            secret,
+            decode_e2ee_v4_request_frame(frame).request_nonce,
+            bytes(16),
+            path,
+            False,
+            E2EE_V4_FRAME_KIND_RESPONSE,
+            0,
+            True,
+        )
+        body = json.dumps({'encrypted_response': encrypted}).encode()
+        return gateway.signed_chat_response(
+            request, 'chat-1', [body], 'application/json'
+        )
+
+    monkeypatch.setattr(gateway, 'handle', handle)
+    gateway.install(monkeypatch)
+    gateway.install_direct(monkeypatch)
+    deployment = await verify_deployment(
+        MODEL, options=gateway.preflight_options(e2ee=True, model_key_mode='ephemeral')
+    )
+    receipt = create_response_receipt()
+    result = await create_chat_completion(
+        model=MODEL,
+        messages=MESSAGES,
+        options=InferenceOptions(
+            model_key=deployment.model_key,
+            model_key_mode='ephemeral',
+            e2ee=True,
+            receipt=receipt,
+            max_retries=1,
+        ),
+    )
+    assert result.id == 'chat-1'
+    assert len(gateway.completion_requests) == 2
+    assert gateway.gateway_requests == 1
+    verification = verify_response(
+        receipt, gateway=deployment.gateway, models=deployment.models
+    )
+    if kind == 'gateway':
+        with pytest.raises(VerificationError, match='signature.kind_mismatch'):
+            await verification
+    else:
+        assert (await verification).signature_kind == 'provider_tee'
 
 
 async def test_stopped_chat_stream_has_no_verifiable_response(monkeypatch):
@@ -98,7 +295,14 @@ async def test_stopped_chat_stream_has_no_verifiable_response(monkeypatch):
     gateway.tail_gate = asyncio.Event()
     gateway.install(monkeypatch)
     receipt = create_response_receipt()
-    options = InferenceOptions(**connection(gateway), receipt=receipt)
+    gateway.install_direct(monkeypatch)
+    deployment = await verify_deployment(MODEL, options=gateway.preflight_options())
+    options = InferenceOptions(
+        api_key='test-key',
+        base_url=BASE_URL,
+        receipt=receipt,
+        model_key=deployment.model_key,
+    )
     stream = await create_chat_completion(
         model=MODEL, messages=MESSAGES, stream=True, options=options
     )
@@ -106,7 +310,7 @@ async def test_stopped_chat_stream_has_no_verifiable_response(monkeypatch):
         assert (await anext(stream)).id == 'chatcmpl-1'
     assert stream.response.is_closed
     with pytest.raises(ApiError, match='api.transport_failed'):
-        await verify_response(receipt)
+        await verify_response(receipt, gateway=deployment.gateway)
     assert gateway.signature_requests == 0
 
 
@@ -124,33 +328,60 @@ async def test_native_gateway_receipts(
     gateway = gateway_type(streaming=streaming)
     gateway.install(monkeypatch)
     receipt = create_response_receipt()
-    options = InferenceOptions(**connection(gateway), receipt=receipt)
+    gateway.install_direct(monkeypatch)
+    deployment = await verify_deployment(MODEL, options=gateway.preflight_options())
+    options = InferenceOptions(
+        api_key='test-key',
+        base_url=BASE_URL,
+        receipt=receipt,
+        model_key=deployment.model_key,
+    )
     result = await create(model=MODEL, options=options, stream=streaming, **kwargs)
     if streaming:
         async with result:
             assert [event async for event in result]
         assert result.response.is_closed
-    verified = await verify_response(receipt)
+    verified = await verify_response(
+        receipt, gateway=deployment.gateway, base_url=BASE_URL
+    )
     if not streaming:
         assert verified.id == result.id
     assert verified.signature_kind == 'gateway'
-    assert gateway.signature_requests == 1
+    assert gateway.gateway_requests == 1
+    gateway.signatures[verified.id]['signature_kind'] = 'provider_tee'
+    with pytest.raises(VerificationError, match='signature.kind_mismatch'):
+        await verify_response(
+            receipt,
+            gateway=deployment.gateway,
+            models=deployment.models,
+            base_url=BASE_URL,
+        )
 
 
 async def test_system_one_receipt(monkeypatch):
     gateway = DecisionGateway()
     gateway.install(monkeypatch)
     receipt = create_response_receipt()
+    gateway.install_direct(monkeypatch)
     result = await system_one(
-        **REQUEST, options=InferenceOptions(**connection(gateway), receipt=receipt)
+        **REQUEST,
+        options=InferenceOptions(
+            api_key='test-key', base_url=BASE_URL, receipt=receipt
+        ),
     )
-    assert (await verify_response(receipt)).id == result.decision_id
+    assert gateway.gateway_requests == 0
+    deployment = await verify_deployment(MODEL, options=gateway.preflight_options())
+    assert deployment.model_key is None
+    verified = await verify_response(
+        receipt, gateway=deployment.gateway, base_url=BASE_URL
+    )
+    assert verified.id == result.decision_id
 
 
 async def test_standalone_sessions_do_not_share_evidence(monkeypatch):
     gateway = Gateway()
     gateway.install(monkeypatch)
-    options = PreflightOptions(**connection(gateway))
+    options = gateway.preflight_options()
     assert len((await verify_deployment(MODEL, options=options)).models) == 1
     assert len((await verify_deployment(MODEL, options=options)).models) == 1
     assert gateway.gateway_requests == 2
@@ -193,7 +424,7 @@ async def test_golden_rejects_gateway_only_before_inference(monkeypatch, use_def
     gateway.install(monkeypatch)
     verifier = AsyncMock()
     golden = True if use_default else verifier
-    options = PreflightOptions(**connection(gateway), golden_measurements=golden)
+    options = gateway.preflight_options(golden_measurements=golden)
     with pytest.raises(
         VerificationError, match='policy.model_attestation_required'
     ) as exc:
@@ -227,11 +458,13 @@ async def test_provider_environment_is_not_forwarded_to_gateway(
     monkeypatch.setenv('OPENAI_PROJECT_ID', 'test-project')
     gateway = gateway_type()
     gateway.install(monkeypatch)
+    gateway.install_direct(monkeypatch)
+    await verify_deployment(MODEL, options=gateway.preflight_options())
     await create(
         model=MODEL,
         messages=MESSAGES,
         options=InferenceOptions(
-            **connection(gateway), headers={'X-User-Header': 'explicit'}
+            api_key='test-key', base_url=BASE_URL, headers={'X-User-Header': 'explicit'}
         ),
         extra_headers={'X-Request': 'request'},
         **kwargs,
@@ -252,8 +485,9 @@ async def test_encrypted_stream_validates_id_even_without_receipt(monkeypatch, c
     gateway = Gateway()
     gateway.chat_body = b'data: [DONE]\n\n'
     gateway.install(monkeypatch)
+    gateway.install_direct(monkeypatch)
     options = InferenceOptions(
-        **connection(gateway),
+        model_key=E2eeModelKey(signing_algo='ed25519', public_key=gateway.public_key),
         e2ee=True,
         e2ee_version=3,
         receipt=create_response_receipt() if capture else None,
@@ -267,28 +501,31 @@ async def test_encrypted_stream_validates_id_even_without_receipt(monkeypatch, c
     assert not gateway.signature_requests
 
 
-async def test_standalone_deployment_policies_apply_to_preflight_and_inference(
+async def test_standalone_deployment_policies_only_apply_to_preflight(
     monkeypatch,
 ):
     gateway = Gateway()
     gateway.install(monkeypatch)
-    config = connection(gateway)
+    gateway.install_direct(monkeypatch)
+    config = gateway.preflight_options()
     checked = []
-    config['gateway_verification'] = replace(
-        config['gateway_verification'],
+    config.gateway_verification = replace(
+        config.gateway_verification,
         policy=GatewayVerificationPolicy(deployment=checked.append),
     )
-    config['model_verification'] = replace(
-        config['model_verification'],
+    config.model_verification = replace(
+        config.model_verification,
         policy=ModelVerificationPolicy(
             deployment=lambda model, deployment: checked.append((model, deployment))
         ),
     )
-    result = await verify_deployment(MODEL, options=PreflightOptions(**config))
+    result = await verify_deployment(MODEL, options=config)
     expected = [result.gateway.deployment, (MODEL, result.models[0].deployment)]
     assert checked == expected
     await create_chat_completion(
-        model=MODEL, messages=MESSAGES, options=InferenceOptions(**config)
+        model=MODEL,
+        messages=MESSAGES,
+        options=InferenceOptions(model_key=result.model_key),
     )
-    assert checked == expected * 2
+    assert checked == expected
     assert len(gateway.completion_requests) == 1

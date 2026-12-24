@@ -8,16 +8,7 @@ export type {
   GatewayRequestOptions,
 } from './types/cloud-api';
 export type {
-  InferenceConfigInput,
   GatewaySettings,
+  InferenceConfigInput,
 } from './types/inference-client';
-export type {
-  CreateChatCompletion,
-  CreateEmbedding,
-  CreateMessage,
-  CreateResponse,
-  InferenceOptions,
-  PreflightOptions,
-  SystemOne,
-  VerifyDeployment,
-} from './types/standalone';
+export type { PreflightOptions, VerifyDeployment } from './types/standalone';

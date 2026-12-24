@@ -7,13 +7,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ..types.chat import CompletionSignature
+from ..types.e2ee import E2eeModelKey
 from ..types.inference_client import (
-    DeploymentEvidence,
     VerifiedCompletionResult,
     VerifiedGatewayCompletionResult,
     VerifiedModelCompletionResult,
 )
-from ..types.verification import VerifiedModelAttestation
+from ..types.verification import VerifiedGatewayAttestation, VerifiedModelAttestation
 from ..utils.errors import verification_failure
 from .signatures import verify_gateway_response, verify_model_response
 from .signers import find_model_attestations_for_signature
@@ -22,21 +22,48 @@ if TYPE_CHECKING:
     from ..session.gateway import Session
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Binding:
-    evidence: DeploymentEvidence
-    fetch_signature: Callable[[str], Awaitable[CompletionSignature]]
-    selected: VerifiedModelAttestation | None
+    gateway: VerifiedGatewayAttestation
+    models: tuple[VerifiedModelAttestation, ...]
     ephemeral: bool
+    gateway_only: bool
+    selected: VerifiedModelAttestation | None = None
+    model_key: E2eeModelKey | None = None
 
 
-def bind_receipt(session: Session, *, gateway_only: bool = False) -> Binding:
-    return Binding(
-        session.evidence,
-        session.fetch_signature,
-        None if gateway_only else session.selected,
-        session.ephemeral and not gateway_only,
+@dataclass(kw_only=True)
+class ClientBinding(Binding):
+    fetch_signature: Callable[[str], Awaitable[CompletionSignature]]
+
+
+def bind_receipt(session: Session, *, gateway_only: bool = False) -> ClientBinding:
+    return ClientBinding(
+        gateway=session.evidence.gateway,
+        models=session.evidence.models,
+        gateway_only=gateway_only or session.selected is None,
+        ephemeral=session.ephemeral and not gateway_only,
+        selected=session.selected,
+        fetch_signature=session.fetch_signature,
     )
+
+
+def _standalone_models(
+    binding: Binding, signature: CompletionSignature
+) -> tuple[VerifiedModelAttestation, ...]:
+    key = binding.model_key
+    if key is None:
+        return find_model_attestations_for_signature(binding.models, signature)
+    matches = tuple(
+        model
+        for model in binding.models
+        if model.signer.signing_algo == key.signing_algo
+        and model.signing_public_key == key.public_key
+        and model.report.key_mode == ('ephemeral' if binding.ephemeral else None)
+    )
+    if not matches:
+        raise verification_failure('signature.signer_mismatch')
+    return matches
 
 
 def verify_signature(
@@ -46,7 +73,7 @@ def verify_signature(
     response: bytes,
     signature: CompletionSignature,
 ) -> VerifiedCompletionResult:
-    gateway = binding.evidence.gateway
+    gateway = binding.gateway
     if signature.signer.signing_algo != gateway.signer.signing_algo:
         raise verification_failure('signature.signer_mismatch')
     if signature.kind == 'gateway':
@@ -59,16 +86,18 @@ def verify_signature(
         return VerifiedGatewayCompletionResult(
             id=id, signature=signature, attestation=gateway
         )
-    if binding.selected is None:
+    if binding.gateway_only or not binding.models:
         raise verification_failure(
             'signature.kind_mismatch', {'expected': 'gateway', 'actual': signature.kind}
         )
-    verify_model_response(request, response, signature, binding.selected)
+    selected = binding.selected
+    matches = None
+    if selected is None:
+        matches = _standalone_models(binding, signature)
+        selected = matches[0]
+    verify_model_response(request, response, signature, selected)
+    if matches is None:
+        matches = find_model_attestations_for_signature(binding.models, signature)
     return VerifiedModelCompletionResult(
-        id=id,
-        signature=signature,
-        attestation=binding.selected,
-        attestations=find_model_attestations_for_signature(
-            binding.evidence.models, signature
-        ),
+        id=id, signature=signature, attestation=selected, attestations=matches
     )

@@ -1,7 +1,7 @@
 //! NEAR AI inference, deployment verification and completion receipts.
 //!
-//! Use [`InferenceClient`] for repeated calls. Standalone functions accept
-//! explicit options and can share the same verifier instances.
+//! [`InferenceClient`] verifies deployments before inference. Standalone inference
+//! uses only the connection and optional model key supplied by the caller.
 
 mod attestation;
 mod boundaries;
@@ -30,7 +30,7 @@ pub use inference::{
 pub use inference_client::InferenceClient;
 pub use receipts::{
     find_model_attestations_for_signature, verify_response, ResponseReceipt,
-    VerifiedCompletionAttestation, VerifiedCompletionResult,
+    VerifiedCompletionAttestation, VerifiedCompletionResult, VerifyResponseOptions,
 };
 pub use session::{AttestationVerificationResult, DeploymentEvidence};
 pub use utils::errors::{

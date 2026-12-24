@@ -28,7 +28,7 @@ async def receive(
     receipts: Receipts,
     generation: int,
 ) -> httpx.Response:
-    response, request, session = reply.response, reply.request, reply.session
+    response, request = reply.response, reply.request
     decrypt_response = reply.decrypt_response
     streaming = is_server_sent_event_response(response)
     if endpoint is EMBEDDINGS and not is_json_response(response):
@@ -43,9 +43,9 @@ async def receive(
             completion_id,
             request_body,
             body,
-            session,
+            reply.route,
             generation=generation,
-            gateway_only=endpoint.gateway_only,
+            endpoint=endpoint,
         )
 
     if not streaming and (decrypt_response is not None or endpoint is EMBEDDINGS):

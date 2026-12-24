@@ -7,6 +7,7 @@ import {
   createResponseReceipt,
   type EmbeddingCreateParams,
   InferenceClient,
+  verifyDeployment,
   verifyResponse,
 } from '../src/browser';
 import { decryptE2eeBytesWithSharedSecret } from '../src/inference/e2ee';
@@ -163,17 +164,25 @@ test('standalone float embeddings verify the Gateway receipt from the successful
     gateway.createGatewaySignature,
   );
 
+  const config = inferenceClientOptions(gateway);
+  const deployment = await verifyDeployment(model, { ...config, e2ee: false });
   const receipt = createResponseReceipt();
   const { data: result } = await createEmbedding(params, {
-    ...inferenceClientOptions(gateway),
-    e2ee: false,
+    baseUrl,
+    headers: config.headers,
     maxRetries: 1,
     receipt,
   }).withResponse();
   expect(result.data[0].embedding).toEqual([1, -2]);
   expect(result.id).toBe(id);
   expect(attempts).toBe(2);
-  await expect(verifyResponse(receipt)).resolves.toMatchObject({
+  await expect(
+    verifyResponse(receipt, {
+      baseUrl,
+      headers: config.headers,
+      gateway: deployment.gateway,
+    }),
+  ).resolves.toMatchObject({
     id,
     signatureKind: 'gateway',
   });
@@ -239,33 +248,40 @@ test('explicit base64 stays encoded and a list without an ID has no receipt', as
     expect(await request.json()).toEqual(params);
     return jsonResponse(list);
   });
+  const config = inferenceClientOptions(gateway);
+  const deployment = await verifyDeployment(model, { ...config, e2ee: false });
   const receipt = createResponseReceipt();
   const result = await createEmbedding(params, {
-    ...inferenceClientOptions(gateway),
-    e2ee: false,
+    baseUrl,
+    headers: config.headers,
     receipt,
   });
   expect(result.data[0].embedding).toBe(list.data[0].embedding);
   expect(result.id).toBeUndefined();
-  await expect(verifyResponse(receipt)).rejects.toMatchObject({
+  await expect(
+    verifyResponse(receipt, {
+      baseUrl,
+      headers: config.headers,
+      gateway: deployment.gateway,
+    }),
+  ).rejects.toMatchObject({
     failure: { code: 'api.completion_not_found' },
   });
 });
 
-test('standalone E2EE stops before sending input when the model cannot attest', async () => {
-  const gateway = createTestGateway({ attestationSupported: false });
-  const send = jest.fn(() => jsonResponse(list));
-  mockEmbeddings(gateway, send);
-  await expect(
-    createEmbedding(
-      { model, input: 'hello' },
-      { ...inferenceClientOptions(gateway), e2eeVersion: 4, maxRetries: 1 },
-    ),
-  ).rejects.toMatchObject({
-    cause: { failure: { code: 'policy.model_attestation_required' } },
-  });
-  expect(gateway.state.metadataModels).toEqual([model]);
-  expect(send).not.toHaveBeenCalled();
+test('standalone E2EE requires a supplied key before sending input', () => {
+  const fetch = jest.fn();
+  expect(() =>
+    createEmbedding({ model, input: 'hello' }, { fetch, e2ee: true }),
+  ).toThrow(
+    expect.objectContaining({
+      failure: expect.objectContaining({
+        code: 'api.invalid_input',
+        details: expect.objectContaining({ field: 'modelKey' }),
+      }),
+    }),
+  );
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 test.each([

@@ -1,7 +1,6 @@
-"""One-shot requests share the same checked transport as InferenceClient."""
+"""Direct inference without deployment verification or session state."""
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from dataclasses import replace
 from typing import Literal, Unpack, overload
 
 import anthropic as ant
@@ -16,7 +15,6 @@ from pydantic import BaseModel
 from typing_extensions import TypedDict
 
 from ..receipts.records import Receipts
-from ..session.preflight import Sessions
 from ..types.inference_client import (
     ChatCompletion,
     ChatCompletionsStream,
@@ -28,7 +26,8 @@ from ..types.inference_client import (
 )
 from ..types.systemone import SystemOneDecision
 from .execute import Inference, _SystemOneOptions
-from .options import DEFAULT_CACHE_TIME_TO_LIVE_MS, InferenceOptions
+from .options import InferenceOptions, request_options
+from .protocol import Direct
 
 
 # The provider request-body types omit their per-call HTTP options.
@@ -56,7 +55,7 @@ class _MessageParams(messages.MessageCreateParamsBase, _RequestOptions):
 
 
 class _OwnedStream(httpx2.AsyncByteStream):
-    """Keep the pinned connection open until the provider stream closes."""
+    """Keep the connection open until the provider stream closes."""
 
     def __init__(self, stream: httpx2.AsyncByteStream, owner: Inference):
         self.stream = stream
@@ -76,18 +75,15 @@ class _OwnedStream(httpx2.AsyncByteStream):
 async def _one_shot[T](
     options: InferenceOptions | None, call: Callable[[Inference], Awaitable[T]]
 ) -> T:
-    options = options or InferenceOptions()
-    sessions = Sessions(
-        replace(options, receipt=None),
-        DEFAULT_CACHE_TIME_TO_LIVE_MS / 1000,
-        standalone=True,
-    )
-    inference = Inference(sessions, Receipts(0, options.receipt))
+    options = request_options(options or InferenceOptions())
+    receipts = Receipts(0, options.receipt)
+    inference = Inference(Direct(options), receipts)
     streaming = False
     try:
         result = await call(inference)
         if isinstance(result, (openai.AsyncStream, ant.AsyncStream)):
             response = result.response
+            assert isinstance(response.stream, httpx2.AsyncByteStream)
             response.stream = _OwnedStream(response.stream, inference)
             streaming = True
         return result

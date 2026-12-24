@@ -1,5 +1,9 @@
 use super::verify::{CapturedResponse, ReceiptBinding};
-use crate::{utils::errors::input, ApiError, InferenceError, VerifiedCompletionResult};
+use crate::{
+    fetch_completion_signature, utils::errors::input, ApiError, CloudApiOptions,
+    CompletionSignatureQuery, InferenceError, VerifiedCompletionResult, VerifiedGatewayAttestation,
+    VerifiedModelAttestation,
+};
 use bytes::Bytes;
 use futures_util::{
     future::{BoxFuture, Shared},
@@ -29,22 +33,39 @@ impl ResponseReceipt {
     }
 }
 
+/// Supply the connection for signature lookup and evidence authenticated by the caller.
+#[derive(Clone, Copy)]
+pub struct VerifyResponseOptions<'a> {
+    pub connection: &'a CloudApiOptions,
+    pub gateway: &'a VerifiedGatewayAttestation,
+    pub models: &'a [VerifiedModelAttestation],
+}
+
 /// Verify the exchange retained by a standalone inference call.
 ///
 /// Before the response ID is registered, this returns `api.completion_not_found`.
 /// Once registered, verification waits for the complete body. Finish reading
 /// the stream first if the same task is responsible for consuming it.
-/// Repeated verification shares the result. A transient signature lookup
-/// failure permits another lookup without replaying the inference request.
+/// Each call fetches the signature independently using the supplied connection.
 pub async fn verify_response(
     receipt: &ResponseReceipt,
+    options: VerifyResponseOptions<'_>,
 ) -> Result<VerifiedCompletionResult, InferenceError> {
-    receipt
-        .record
-        .get()
-        .ok_or(ApiError::CompletionNotFound)?
-        .verify()
-        .await
+    let record = receipt.record.get().ok_or(ApiError::CompletionNotFound)?;
+    let state = record.ready().await?;
+    let captured = match &*state.lock().unwrap() {
+        RecordState::Pending { captured, .. } => captured.clone(),
+        RecordState::Settled(_) => unreachable!("only client receipts cache results"),
+    };
+    let signature = fetch_completion_signature(
+        options.connection,
+        CompletionSignatureQuery {
+            completion_id: &record.id,
+            signing_algo: Some(options.gateway.evidence.signer.signing_algo),
+        },
+    )
+    .await?;
+    captured.verify_signature(&record.id, signature, options.gateway, options.models)
 }
 
 #[derive(Clone)]
@@ -303,7 +324,7 @@ impl Record {
         }
     }
 
-    async fn verify(&self) -> Result<VerifiedCompletionResult, InferenceError> {
+    async fn ready(&self) -> Result<&Mutex<RecordState>, InferenceError> {
         // Subscribe first, so finishing between the check and await cannot lose a wakeup.
         let ready = self.ready.notified();
         if self.finished.get().is_none() {
@@ -313,7 +334,11 @@ impl Record {
             .finished
             .get()
             .expect("body settled before notification");
-        let state = body.state.as_ref().map_err(Clone::clone)?;
+        body.state.as_ref().map_err(Clone::clone)
+    }
+
+    async fn verify(&self) -> Result<VerifiedCompletionResult, InferenceError> {
+        let state = self.ready().await?;
         let attempt = state.lock().unwrap().lookup(&self.id);
         let result = attempt.clone().await;
         state.lock().unwrap().complete(attempt, &result);

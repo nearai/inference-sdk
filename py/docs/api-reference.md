@@ -2,7 +2,7 @@
 
 Import functions, classes and result types from `nearai_inference_sdk`.
 Use `InferenceClient` to reuse verified deployments and retain receipts by ID.
-For one request, use a [standalone function](#standalone-inference).
+Use [standalone functions](#standalone-inference) to control when to verify a deployment.
 
 | Client method | Standalone function | Result after `await` |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ For one request, use a [standalone function](#standalone-inference).
 | `client.responses.create(...)` | `create_response(...)` | `Response` or `ResponsesStream` |
 | `client.messages.create(...)` | `create_message(...)` | `Message` or `MessagesStream` |
 | `client.system_one(...)` | `system_one(...)` | `SystemOneDecision` by default |
-| `client.verify_response(id)` | `verify_response(receipt)` | `VerifiedCompletionResult` |
+| `client.verify_response(id)` | `verify_response(receipt, gateway=..., models=...)` | `VerifiedCompletionResult` |
 | `client.send(request)` | — | `httpx.Response` |
 
 [Options](#client-options) · [Deployments and receipts](#deployments-and-receipts) · [Manual verification](#manual-verification) · [Errors](#errors) · [Migration](#migration)
@@ -42,31 +42,78 @@ supported endpoint under `client.base_url`. Read and close the response.
 
 ## Standalone inference
 
-Pass provider arguments by name, including `model`. Each call verifies
-the deployment independently. Use `InferenceOptions` for credentials,
-verification settings and an optional receipt.
+All five standalone inference functions send the request directly. They skip
+model metadata, attestation and Golden Measurements checks. For example, this
+call sends one Chat request using the default HTTPS connection.
+
+```python
+from nearai_inference_sdk import InferenceOptions, create_chat_completion
+
+completion = await create_chat_completion(
+    model=model, messages=messages, options=InferenceOptions(api_key=api_key)
+)
+```
+
+To check the deployment first, call `verify_deployment` with `PreflightOptions`.
+Pass the resulting key and a pinned HTTPX client explicitly. Use a fresh
+`ResponseReceipt` for each request you want to verify.
 
 ```python
 from nearai_inference_sdk import (
     InferenceOptions,
+    PreflightOptions,
     create_chat_completion,
+    create_pinned_tls_client,
     create_response_receipt,
+    verify_deployment,
     verify_response,
 )
 
-receipt = create_response_receipt()
-completion = await create_chat_completion(
-    model=model,
-    messages=[{'role': 'user', 'content': 'Hello'}],
-    options=InferenceOptions(api_key=api_key, e2ee=True, receipt=receipt),
+deployment = await verify_deployment(
+    model, options=PreflightOptions(api_key=api_key, e2ee=True)
 )
-await verify_response(receipt)
-print(completion.choices[0].message.content)
+pin = deployment.gateway.tls_binding.spki_fingerprint
+if pin is None or deployment.model_key is None:
+    raise RuntimeError('Missing verified TLS pin or model key')
+
+async with create_pinned_tls_client(pin) as http:
+    receipt = create_response_receipt()
+    completion = await create_chat_completion(
+        model=model,
+        messages=messages,
+        options=InferenceOptions(
+            api_key=api_key,
+            http_client=http,
+            e2ee=True,
+            model_key=deployment.model_key,
+            receipt=receipt,
+        ),
+    )
+    await verify_response(
+        receipt,
+        gateway=deployment.gateway,
+        models=deployment.models,
+        api_key=api_key,
+        http_client=http,
+    )
+    print(completion.choices[0].message.content)
 ```
 
-Use a fresh `ResponseReceipt` per call. Omit it to skip response retention.
-After a transient signature lookup failure, retry `verify_response` with
-the same receipt. [Standalone Chat example](../../examples/example-py/gateway/chat_completions_standalone.py)
+| `InferenceOptions` field | Behavior |
+| --- | --- |
+| `api_key`, `base_url`, `headers`, `max_retries` | Same defaults as [client options](#client-options). Retries use the same key and connection settings. |
+| `http_client` | Optional caller-owned `httpx.AsyncClient`. For OHTTP, pass the client created with `create_ohttp_client(deployment.ohttp_key_config, ...)`. |
+| `model_key` | An `E2eeModelKey` pins routing on Chat, Embeddings, Responses and System One, even with E2EE off. Messages ignores the key. |
+| `e2ee`, `e2ee_version`, `model_key_mode` | E2EE defaults to off. Enabling it requires an explicit model key before any network request. Match the version and key mode used during verification. |
+| `receipt` | Optional handle from `create_response_receipt()`. Finish reading the response or stream before verification. |
+
+Each `verify_response` call fetches the signature with its own `api_key`,
+`base_url`, `headers`, `http_client` and `max_retries` settings. Pass the
+verified `gateway` and any verified `models`. The receipt keeps the signed
+bytes, ID and routing information. It holds no credentials or deployment
+reports. Release it when finished.
+
+[Standalone Chat example with JSON, streaming and optional OHTTP](../../examples/example-py/gateway/chat_completions_standalone.py)
 
 ## Models
 
@@ -163,8 +210,8 @@ from the retry policy. Streaming, E2EE and OHTTP are unsupported.
 
 ## Client options
 
-The constructor, `PreflightOptions` and `InferenceOptions` share these settings.
-Cache lifetimes apply only to the client. Only `InferenceOptions` takes a receipt.
+The `InferenceClient` constructor and `PreflightOptions` share these settings.
+Cache lifetimes apply only to the client.
 
 | Option | Behavior |
 | --- | --- |
@@ -189,7 +236,9 @@ See [retry behavior](./verification-guide.md#signature-lookup-access-and-retries
 `await client.verify_deployment(model)` checks the deployment without sending a
 prompt. For a one-time check, use `await verify_deployment(model, options=PreflightOptions(...))`.
 Both return `gateway`, `models`, `verified_at` in Unix milliseconds and optional
-`golden_measurements`. Each attestation includes its decoded `report`.
+`golden_measurements`. The result also includes the selected `model_key` when
+one is available and the authenticated `ohttp_key_config` when OHTTP is enabled.
+Each attestation includes its decoded `report`.
 
 | Client setting | Default | Effect of `0` |
 | --- | --- | --- |
@@ -199,12 +248,17 @@ Both return `gateway`, `models`, `verified_at` in Unix milliseconds and optional
 Pass `force_refresh=True` to refresh the model's reports and the built-in
 verifier's online Golden catalog. [Cache behavior](./verification-guide.md#cache-deployment-verification)
 
-After reading the response, `await client.verify_response(id)` or
-`await verify_response(receipt)` verifies the signed bytes. Both results contain
-`id`, `signature` and `signature_kind`.
+After reading the response, verify its signed bytes by ID with
+`await client.verify_response(id)` or use the [standalone receipt](#standalone-inference).
+Both results contain `id`, `signature` and `signature_kind`.
 
-- `provider_tee` returns `attestations` with every verified report matching the model signer.
+- `provider_tee` returns `attestations` with the matching verified model reports.
 - `gateway` returns `attestation` with the verified Gateway report.
+
+A model signature requires a verified report for the signer. With a standalone
+key pin, only reports matching the key, algorithm and mode qualify. Ephemeral
+Chat requires a model signature. Responses and Messages require a Gateway
+signature.
 
 `client.clear_response_cache()` discards retained responses. An unrecorded,
 cleared or expired ID raises `api.completion_not_found`.

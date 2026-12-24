@@ -8,12 +8,9 @@ from dataclasses import replace
 from functools import partial
 from time import monotonic
 
-import httpx
-
 from ..attestation.verifiers import create_client_verifiers
 from ..cloud_api.connection import (
     CloudApiConnection,
-    _validate_base_url,
     validate_model_path_segment,
 )
 from ..golden.preflight import (
@@ -23,8 +20,8 @@ from ..golden.preflight import (
 )
 from ..inference.options import (
     PreflightOptions,
+    request_options,
     resolve_golden_verifier,
-    validate_options,
 )
 from ..transport.pinned_tls import GatewayConnections
 from ..types.inference_client import (
@@ -60,21 +57,13 @@ async def _check_golden(
 
 
 class Sessions:
-    def __init__(
-        self, options: PreflightOptions, ttl: float, *, standalone: bool = False
-    ):
-        validate_options(options)
+    def __init__(self, options: PreflightOptions, ttl: float):
+        self.options = request_options(options)
         self.golden = resolve_golden_verifier(options.golden_measurements)
-        url = _validate_base_url(options.base_url).rstrip('/') + '/'
-        headers = httpx.Headers(options.headers)
-        if options.api_key is not None:
-            headers['authorization'] = f'Bearer {options.api_key}'
-            headers.pop('api-key', None)
-        self.options = replace(options, base_url=url, headers=headers)
         self.cloud = CloudApiConnection(
             options.api_key,
-            base_url=url,
-            headers=headers,
+            base_url=self.options.base_url,
+            headers=self.options.headers,
             max_retries=options.max_retries,
         )
         gateway = options.gateway_verification or GatewayVerificationOptions()
@@ -84,7 +73,6 @@ class Sessions:
         )
         self.gateway_checks = replace(gateway, verifiers=gateway_verifiers)
         self.model_checks = replace(model, verifiers=model_verifiers)
-        self.standalone = standalone
         self.ttl = ttl
         self.cached: dict[str, tuple[float, Session]] = {}
         self.pending: dict[str, asyncio.Task[Session]] = {}
@@ -108,7 +96,6 @@ class Sessions:
             self.gateway_checks,
             self.model_checks,
             self.connections.connect,
-            standalone=self.standalone,
         )
         if self.ttl:
             self.cached[model] = (monotonic() + self.ttl, fresh)
@@ -189,6 +176,8 @@ class Sessions:
             models=evidence.models,
             verified_at=evidence.verified_at,
             golden_measurements=summary,
+            model_key=current.model_key,
+            ohttp_key_config=current.ohttp_key_config,
         )
 
 
@@ -199,7 +188,7 @@ async def verify_deployment(
     force_refresh: bool = False,
 ) -> AttestationVerificationResult:
     """Check a deployment without sending a prompt or retaining its session."""
-    sessions = Sessions(options or PreflightOptions(), 0, standalone=True)
+    sessions = Sessions(options or PreflightOptions(), 0)
     try:
         return await sessions.verify_deployment(model, force_refresh=force_refresh)
     finally:

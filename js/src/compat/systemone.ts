@@ -1,6 +1,6 @@
 import type * as v from 'valibot';
 import { mergeCloudApiRequestHeaders } from '../cloud-api/connection';
-import type { Inference } from '../inference/execute';
+import type { Inference } from '../inference/client';
 import type { InferenceConfig } from '../inference/options';
 import type { CapturedResponse } from '../receipts/verify';
 import type { Receipts } from '../receipts/records';

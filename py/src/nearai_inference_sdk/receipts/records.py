@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import TYPE_CHECKING
 
+from ..inference.protocol import Direct, Route
 from ..types.inference_client import VerifiedCompletionResult
 from ..utils.errors import (
     ApiError,
@@ -15,11 +16,11 @@ from ..utils.errors import (
     api_failure,
     error_from_failure,
 )
-from .verify import Binding, bind_receipt, verify_signature
+from .receipt import ResponseReceipt, _Capture
+from .verify import ClientBinding, bind_receipt, verify_signature
 
 if TYPE_CHECKING:
-    from ..session.gateway import Session
-    from .receipt import ResponseReceipt
+    from ..inference.endpoints import Endpoint
 
 
 @dataclass
@@ -27,7 +28,7 @@ class _Record:
     id: str
     request_body: bytes
     response_body: asyncio.Future[bytes] | None
-    binding: Binding | None
+    binding: ClientBinding | None
     verification: asyncio.Task[VerifiedCompletionResult] | None = None
     expiry: asyncio.TimerHandle | None = None
     expires_at: float | None = None
@@ -149,6 +150,7 @@ class Receipts:
             and record.expires_at <= monotonic()
         ):
             del self.records[id]
+            assert record.expiry is not None
             record.expiry.cancel()
             return None
         return record
@@ -158,25 +160,34 @@ class Receipts:
         id: str,
         request_body: bytes,
         response_body: asyncio.Future[bytes],
-        session: Session,
+        route: Route,
         *,
         generation: int,
-        gateway_only: bool = False,
+        endpoint: Endpoint,
     ) -> None:
         if self.closed:
             raise RuntimeError('InferenceClient is closed')
         if not self.enabled or generation != self.generation:
             return
+        if isinstance(route, Direct):
+            assert self.handle is not None
+            self.handle._record = _Capture(
+                id,
+                request_body,
+                response_body,
+                route.model_key if endpoint.pin_model_key else None,
+                route.ephemeral,
+                endpoint.gateway_only,
+            )
+            response_body.add_done_callback(self.handle._on_body_done)
+            return
         record = _Record(
             id,
             request_body,
             response_body,
-            bind_receipt(session, gateway_only=gateway_only),
+            bind_receipt(route, gateway_only=endpoint.gateway_only),
         )
         response_body.add_done_callback(record.on_body_done)
-        if self.handle is not None:
-            self.handle._record = record
-            return
         if self._get(id) is not None:
             raise api_failure('api.duplicate_completion_id')
         self.records[id] = record

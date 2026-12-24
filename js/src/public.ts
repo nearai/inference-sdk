@@ -30,7 +30,15 @@ export type {
   DecimalPrice,
 } from './types/cloud-api';
 
+// Standalone inference
+export type { InferenceOptions } from './types/standalone';
+
 // Chat Completions
+export {
+  createChatCompletion,
+  type CreateChatCompletion,
+} from './inference/standalone';
+export type { ChatCompletionOptions } from './types/standalone';
 export type {
   InferenceChat,
   InferenceChatCompletions,
@@ -41,6 +49,8 @@ export type {
 export type { ChatCompletionsStream } from './types/streams';
 
 // Embeddings
+export { createEmbedding, type CreateEmbedding } from './inference/standalone';
+export type { EmbeddingOptions } from './types/standalone';
 export type {
   InferenceEmbeddings,
   EmbeddingCreateParams,
@@ -48,6 +58,8 @@ export type {
 } from './types/inference-client';
 
 // Responses
+export { createResponse, type CreateResponse } from './inference/standalone';
+export type { ResponseOptions } from './types/standalone';
 export type {
   InferenceResponses,
   ResponsesCreateParams,
@@ -57,6 +69,8 @@ export type {
 export type { ResponsesStream } from './types/streams';
 
 // Messages
+export { createMessage, type CreateMessage } from './inference/standalone';
+export type { MessageOptions } from './types/standalone';
 export type {
   InferenceMessages,
   MessagesCreateParams,
@@ -66,6 +80,8 @@ export type {
 export type { MessagesStream } from './types/streams';
 
 // System One
+export { systemOne, type SystemOne } from './inference/standalone';
+export type { SystemOneOptions } from './types/standalone';
 export type { SystemOneParams, SystemOneDecision } from './types/systemone';
 
 // Provider SDKs
@@ -95,6 +111,7 @@ export {
   createResponseReceipt,
   verifyResponse,
   type ResponseReceipt,
+  type VerifyResponseOptions,
 } from './receipts/receipt';
 export type {
   VerifiedCompletionResult,

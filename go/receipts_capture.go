@@ -64,11 +64,8 @@ func (x *exchange) receiveJSON(res *http.Response) (*http.Response, error) {
 		return nil, err
 	}
 	if id != "" && x.client.retainResponse() {
-		record := &responseRecord{
-			request:  bytes.Clone(x.body),
-			response: bytes.Clone(wire),
-			binding:  x.bindReceipt(),
-		}
+		record := x.newResponseRecord()
+		record.response = bytes.Clone(wire)
 		if err := x.client.storeResponse(id, x.input.generation, record); err != nil {
 			return nil, err
 		}
@@ -156,15 +153,22 @@ type streamReceipt struct {
 	done       sync.Once
 }
 
+func (x *exchange) newResponseRecord() *responseRecord {
+	capture := &responseCapture{request: x.body}
+	if x.session == nil {
+		capture.modelKey = x.modelKey
+		capture.modelKeyMode = x.client.options.ModelKeyMode
+		capture.gatewayOnly = x.input.endpoint.gatewayOnly()
+	}
+	return &responseRecord{responseCapture: capture, binding: x.bindReceipt()}
+}
+
 func (x *exchange) streamReceipt() *streamReceipt {
 	if !x.client.retainResponse() {
 		return nil
 	}
-	record := &responseRecord{
-		ready:   make(chan struct{}),
-		request: x.body,
-		binding: x.bindReceipt(),
-	}
+	record := x.newResponseRecord()
+	record.ready = make(chan struct{})
 	return &streamReceipt{client: x.client, generation: x.input.generation, record: record}
 }
 
@@ -212,7 +216,7 @@ func (s *streamReceipt) resolve(body []byte, err error) {
 			r.request = nil
 		}
 		r.response = body
-		if !s.client.standalone {
+		if s.client.standalone == nil {
 			s.client.mu.Lock()
 			r.expires = time.Now().Add(s.client.responseTTL)
 			s.client.mu.Unlock()

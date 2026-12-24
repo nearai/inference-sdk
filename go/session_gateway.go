@@ -58,11 +58,8 @@ func (c *inference) connectGateway(verified *VerifiedAttestation, ohttp *OHTTPAt
 			return nil, err
 		}
 	}
-	s := &session{api: api, transport: api.http.Transport}
+	s := &session{api: api, transport: api.transport()}
 	s.result.Gateway = verified
-	if s.transport == nil {
-		s.transport = http.DefaultTransport
-	}
 	if !c.options.OHTTP {
 		return s, nil
 	}
@@ -74,7 +71,11 @@ func (c *inference) connectGateway(verified *VerifiedAttestation, ohttp *OHTTPAt
 		return nil, err
 	}
 	s.transport, err = NewOHTTPTransport(config, c.BaseURL(), s.transport, headerNames(api.headers))
-	return s, err
+	if err != nil {
+		return nil, err
+	}
+	s.result.OHTTPKeyConfig = config
+	return s, nil
 }
 
 type session struct {
@@ -84,4 +85,11 @@ type session struct {
 	api         *cloudAPI
 	transport   http.RoundTripper
 	expires     time.Time
+}
+
+func (s *session) modelKey() *E2EEModelKey {
+	if s.selected == nil {
+		return nil
+	}
+	return &E2EEModelKey{SigningAlgo: s.selected.Signer.SigningAlgo, PublicKey: s.selected.SigningPublicKey}
 }

@@ -44,29 +44,72 @@ endpoints below. [Provider setup](./verification-guide.md#use-the-official-opena
 
 ## Standalone inference
 
-Pass `ctx`, the request, `InferenceOptions` and any provider request options.
-Use a fresh `ResponseReceipt` for each call you want to verify. A zero-value
-receipt works. Never copy it after first use. Omit `Receipt` for client setup
-and deployment checks.
+The five inference functions send requests directly. They skip deployment
+attestation, model metadata and Golden Measurements. The following examples
+use the same connection settings and Chat parameters.
 
 ```go
-opts := nearai.InferenceOptions{
-    ClientOptions: nearai.ClientOptions{APIKey: apiKey},
-    Receipt:       nearai.NewResponseReceipt(),
-}
-completion, err := nearai.NewChatCompletion(ctx, nearai.ChatCompletionsNewParams{
+connection := nearai.ClientOptions{APIKey: apiKey}
+params := nearai.ChatCompletionsNewParams{
     Model:    model,
     Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Hello")},
-}, opts)
+}
+```
+
+For plaintext inference without a receipt, pass just the connection settings.
+
+```go
+completion, err := nearai.NewChatCompletion(ctx, params, nearai.StandaloneInferenceOptions{
+    ClientOptions: connection,
+})
+```
+
+For verified E2EE, start with `VerifyDeployment` before sending a prompt.
+Use the returned Gateway TLS fingerprint and model key, then check the
+receipt. Import `net/http` for the pinned connection.
+
+```go
+deployment, err := nearai.VerifyDeployment(ctx, model, nearai.PreflightOptions{
+    ClientOptions: connection,
+    E2EE:          true,
+})
 if err != nil {
     return err
 }
-verified, err := nearai.VerifyResponse(ctx, opts.Receipt)
+pinned, err := nearai.NewPinnedTransport(nil, deployment.Gateway.SPKIFingerprint)
+if err != nil {
+    return err
+}
+defer pinned.CloseIdleConnections()
+connection.HTTPClient = &http.Client{Transport: pinned}
+receipt := nearai.NewResponseReceipt()
+completion, err := nearai.NewChatCompletion(ctx, params, nearai.StandaloneInferenceOptions{
+    ClientOptions: connection,
+    E2EE:          true,
+    ModelKey:      deployment.ModelKey,
+    Receipt:       receipt,
+})
+if err != nil {
+    return err
+}
+verified, err := nearai.VerifyResponse(ctx, receipt, nearai.VerifyResponseOptions{
+    ClientOptions: connection,
+    Gateway:       deployment.Gateway,
+    Models:        deployment.Models,
+})
 if err != nil {
     return err
 }
 fmt.Println(completion.ID, verified.SignatureKind)
 ```
+
+| `StandaloneInferenceOptions` field | Behavior |
+| --- | --- |
+| `ClientOptions` | Supplies the API key, headers, base URL and borrowed `HTTPClient.Transport`. Configure TLS pinning and OHTTP on this transport. |
+| `MaxRetries` | Extra inference attempts, default zero. Retries keep the same model key. |
+| `ModelKey` | Caller-authenticated `*E2EEModelKey`. Pins routing where supported, even for plaintext requests. Messages omit this header. |
+| `E2EE`, `E2EEVersion`, `ModelKeyMode` | Same endpoint restrictions as the client. Enabling E2EE without a key fails before sending. |
+| `Receipt` | Optional destination for one request. Use a fresh zero value or `NewResponseReceipt()` each time. Never copy it after use. |
 
 For streams, use `NewStreaming` on the client resource or call
 `NewChatCompletionStreaming`, `NewResponseStreaming` or `NewMessageStreaming`.
@@ -184,7 +227,6 @@ or `nearai.SystemOneWithHeaders(ctx, request, opts, headers)`.
 | `OHTTP` | Off by default. Encapsulates supported inference exchanges to the Gateway. Requires Ed25519. |
 | `DisableTLSBinding` | Disables binding the Gateway TLS key to attestation. Leave false for verified TLS pinning. |
 | `AttestationTTL`, `ResponseTTL` | Client caches default to one hour each. A pointer to zero disables reuse of deployments or retention of responses, respectively. |
-| `Receipt` | Optional destination for one standalone inference call. |
 | `GatewayVerification` | `GatewayVerificationOptions` sets CPU checks and `GatewayVerificationPolicy`. |
 | `ModelVerification` | `ModelVerificationOptions` sets `CPU.Intel`, `CPU.AMD`, `GPU.NVIDIA` and `ModelVerificationPolicy`. |
 | `GatewayVerification.Policy.Deployment` | Receives an empty model ID and the verified Gateway deployment before model lookup. |
@@ -194,20 +236,35 @@ or `nearai.SystemOneWithHeaders(ctx, request, opts, headers)`.
 ## Deployments and receipts
 
 `client.VerifyDeployment(ctx, model)` and `nearai.VerifyDeployment(ctx, model, opts)`
-check the deployment before sending a prompt. Both accept a final
-`nearai.VerifyOptions{ForceRefresh: true}` to request fresh evidence and refresh
-the built-in online Golden catalog. The result includes `Gateway`, `Models`,
-`VerifiedAt` and an optional `GoldenMeasurements` summary. Each verified
-attestation includes its decoded `Report`.
+check a deployment without sending a prompt. The package function takes
+`PreflightOptions` with the connection, signing, encryption, transport and
+verification settings from [client options](#client-options). It retains no
+session or receipt cache. Both accept a final `nearai.VerifyOptions{ForceRefresh: true}`
+to request fresh evidence and refresh the built-in online Golden catalog.
+
+The result includes `Gateway`, `Models`, `VerifiedAt`, the selected `ModelKey`
+(nil for Gateway-only deployments) and an optional `GoldenMeasurements`
+summary. Each verified attestation includes its decoded `Report`. With
+`OHTTP: true`, pass the authenticated `OHTTPKeyConfig` to `NewOHTTPTransport`
+for standalone inference. Keep the pinned connection for signature lookups.
 
 After consuming the response or stream, call `client.VerifyResponse(ctx, id)`
-or `nearai.VerifyResponse(ctx, receipt)`. The SDK checks the signed request and
-response bytes against the deployment selected for that request.
+to check the signed bytes against the deployment selected for that request.
+
+For standalone calls, use `nearai.VerifyResponse(ctx, receipt, opts)`. Supply
+`VerifyResponseOptions` with `ClientOptions`, optional `MaxRetries`, the verified
+`Gateway` and any verified `Models`. Each call fetches a new signature using
+the supplied connection and the Gateway signing algorithm. A model signature
+must match a verified signer and, when pinned, the key, algorithm and key
+mode used for the request. Ephemeral keys require a model signature. Responses
+and Messages accept Gateway signatures only.
+
 `VerifiedCompletionResult` exposes `ID`, `Signature` and `SignatureKind`.
 
 - For `gateway`, `Attestation` holds the verified Gateway report.
 - For `provider_tee`, `Attestations` lists all verified model reports matching
-  the selected signer. The singular field is deprecated for model receipts.
+  the selected signer. Standalone requests with a pinned key also filter
+  these reports by key and mode. The singular field is deprecated for model receipts.
 
 Use `client.ClearResponseCache()` to drop retained responses while keeping the
 client open. [Verification guide](./verification-guide.md)

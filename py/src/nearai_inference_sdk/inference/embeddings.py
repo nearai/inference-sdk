@@ -6,10 +6,10 @@ from typing import Any
 
 from ..utils.errors import ApiError, api_failure
 from ..utils.json import parse_json
-from .options import PreflightOptions
+from .options import RequestOptions
 
 
-def validate_embedding_mode(options: PreflightOptions) -> None:
+def validate_embedding_mode(options: RequestOptions) -> None:
     if options.e2ee and (
         options.e2ee_version != 4 or options.model_key_mode is not None
     ):

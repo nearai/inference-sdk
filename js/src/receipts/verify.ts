@@ -1,31 +1,42 @@
-import { verifyGatewayResponse, verifyModelResponse } from './signatures';
-import { findModelAttestationsForSignature } from './signers';
 import type { Session } from '../session/gateway';
+import type { SigningAlgo } from '../types/attestation-common';
 import type { CompletionSignature } from '../types/chat';
+import type { CompletionSignatureQuery } from '../types/cloud-api';
+import type { E2eeModelKey } from '../types/e2ee';
 import type { VerifiedCompletionResult } from '../types/inference-client';
 import type {
   VerifiedGatewayAttestation,
   VerifiedModelAttestation,
 } from '../types/verification';
 import { VerificationError } from '../utils/errors';
+import { verifyGatewayResponse, verifyModelResponse } from './signatures';
+import { findModelAttestationsForSignature } from './signers';
 
 export type SignerPolicy = 'gatewayOnly' | 'gatewayOrModel';
 
-type ReceiptBinding = {
-  signingAlgo: Session['signingAlgo'];
-  gateway: VerifiedGatewayAttestation;
-  model?: {
-    selected: VerifiedModelAttestation;
-    reports: readonly VerifiedModelAttestation[];
-    required: boolean;
-  };
-  fetchSignature: Session['fetchSignature'];
+type ModelBinding = {
+  selected?: VerifiedModelAttestation;
+  key?: E2eeModelKey;
+  reports: readonly VerifiedModelAttestation[];
+  ephemeral: boolean;
 };
 
-export type CapturedResponse = {
+type ReceiptBinding = {
+  signingAlgo: SigningAlgo;
+  gateway: VerifiedGatewayAttestation;
+  model?: ModelBinding;
+  fetchSignature: (
+    query: CompletionSignatureQuery,
+  ) => Promise<CompletionSignature>;
+};
+
+export type WireExchange = {
   id: string;
   requestBody: Uint8Array;
   responseBody: Promise<Uint8Array>;
+};
+
+export type CapturedResponse = WireExchange & {
   binding: ReceiptBinding;
 };
 
@@ -42,7 +53,7 @@ export function bindReceipt(
         ? {
             selected: route.selected,
             reports: evidence.models,
-            required: route.ephemeral,
+            ephemeral: route.ephemeral,
           }
         : undefined,
     fetchSignature,
@@ -78,7 +89,7 @@ export function verifyReceipt(
     throw new VerificationError({ code: 'signature.signer_mismatch' });
   }
   if (signature.kind === 'gateway') {
-    if (model?.required) throw kindMismatch('provider_tee', signature.kind);
+    if (model?.ephemeral) throw kindMismatch('provider_tee', signature.kind);
     verifyGatewayResponse({
       requestBody,
       responseBody,
@@ -93,25 +104,53 @@ export function verifyReceipt(
       attestation: gateway,
     };
   }
-  if (!model) throw kindMismatch('gateway', signature.kind);
+  if (!model?.reports.length) throw kindMismatch('gateway', signature.kind);
+  let selected = model.selected;
+  let matches: readonly VerifiedModelAttestation[] | undefined;
+  if (!selected) {
+    matches = standaloneReports(model, signature);
+    selected = matches[0];
+  }
   verifyModelResponse({
     requestBody,
     responseBody,
     signature,
-    attestation: model.selected,
+    attestation: selected,
   });
-  const attestations = findModelAttestationsForSignature({
-    attestations: model.reports,
-    signature,
-  });
+  const attestations =
+    matches ??
+    findModelAttestationsForSignature({
+      attestations: model.reports,
+      signature,
+    });
   return {
     id,
     completionId: id,
-    attestation: model.selected,
+    attestation: selected,
     signatureKind: 'provider_tee',
     signature,
     attestations,
   };
+}
+
+function standaloneReports(
+  { key, reports, ephemeral }: ModelBinding,
+  signature: CompletionSignature,
+) {
+  if (!key)
+    return findModelAttestationsForSignature({
+      attestations: reports,
+      signature,
+    });
+  const matches = reports.filter(
+    (report) =>
+      report.report.keyMode === (ephemeral ? 'ephemeral' : undefined) &&
+      report.signer.signingAlgo === key.signingAlgo &&
+      report.signingPublicKey === key.publicKey,
+  );
+  if (!matches.length)
+    throw new VerificationError({ code: 'signature.signer_mismatch' });
+  return matches;
 }
 
 function kindMismatch(

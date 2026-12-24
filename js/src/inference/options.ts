@@ -1,10 +1,10 @@
 import type { DefaultVerifiers } from '../attestation/verifiers';
-import { legacyModelPolicy } from '../compat/verifiers';
 import { resolveCloudApiOptions } from '../cloud-api/connection';
+import { legacyModelPolicy } from '../compat/verifiers';
 import { createDefaultGoldenMeasurementsVerifier } from '../golden';
 import type {
-  InferenceConfigInput,
   E2eeOptions,
+  InferenceConfigInput,
 } from '../types/inference-client';
 import { invalidInput } from '../utils/errors';
 
@@ -21,7 +21,11 @@ function cacheDuration(field: string, value = 3_600_000) {
   return value;
 }
 
-function resolveE2ee({ e2ee, e2eeVersion = 4, modelKeyMode }: E2eeOptions) {
+export function resolveE2ee({
+  e2ee,
+  e2eeVersion = 4,
+  modelKeyMode,
+}: E2eeOptions) {
   if (e2eeVersion !== 3 && e2eeVersion !== 4) {
     throw invalidInput({
       field: 'e2eeVersion',

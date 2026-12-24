@@ -1,15 +1,15 @@
 import type * as anthropic from '@anthropic-ai/sdk';
 import type * as openai from 'openai';
 import type * as v from 'valibot';
-import type { InferenceRequestSchema } from '../schemas';
 import type {
   GoldenMeasurementsResult,
   GoldenMeasurementsVerifier,
 } from '../golden';
+import type { InferenceRequestSchema } from '../schemas';
 import type { SigningAlgo } from './attestation-common';
 import type { CompletionSignature } from './chat';
 import type { CloudApiOptions } from './cloud-api';
-import type { E2eeVersion } from './e2ee';
+import type { E2eeModelKey, E2eeVersion } from './e2ee';
 import type { Awaitable } from './shared';
 import type {
   AttestationPolicy,
@@ -116,11 +116,10 @@ type OhttpOptions =
 
 export type E2eeOptions = {
   /**
-   * Encrypt Chat or Embeddings payloads directly to the verified model key.
+   * Encrypt Chat or Embeddings payloads to the model key.
    * Embeddings require v4 with the default model key.
    * Defaults to `false`.
-   * Enabling E2EE requires verified NEAR model evidence. Supported NEAR
-   * deployments still use model verification and key routing with E2EE off.
+   * Clients select a verified key. Standalone calls require an explicit modelKey.
    */
   readonly e2ee?: boolean;
   /**
@@ -129,13 +128,12 @@ export type E2eeOptions = {
    */
   readonly e2eeVersion?: E2eeVersion;
   /**
-   * Request an attested process-scoped model key through the Gateway (E2EE v4).
-   * Choose an eligible verified report uniformly once per verification session.
+   * Use a process-scoped model key for Chat (E2EE v4).
    */
   readonly modelKeyMode?: 'ephemeral';
 };
 
-/** Request and verification settings used by both clients and standalone calls. */
+/** Deployment settings shared by clients and standalone preflight. */
 export type InferenceSettings = Omit<CloudApiOptions, 'fetch'> &
   OhttpOptions &
   E2eeOptions & {
@@ -176,6 +174,10 @@ export type DeploymentEvidence = {
 /** Successful preflight, including the Golden match when enabled. */
 export type AttestationVerificationResult = DeploymentEvidence & {
   goldenMeasurements?: GoldenMeasurementsResult;
+  /** Selected routing and encryption key for this deployment, if available. */
+  modelKey?: E2eeModelKey;
+  /** Authenticated OHTTP key configuration when OHTTP was requested. */
+  ohttpKeyConfig?: Uint8Array;
 };
 
 /** A response signature verified against the model evidence used for the request. */

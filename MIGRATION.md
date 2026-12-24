@@ -3,7 +3,7 @@
 ## Update dependencies and imports
 
 - In **JavaScript**, the root import selects the Node.js or browser entry.
-  Node.js now pins the Gateway certificate's public key by default. Use
+  The Node.js client and `verifyDeployment` now pin the Gateway TLS key by default. Use
   `@nearai/inference-sdk/browser` to keep the previous Fetch behavior or
   `@nearai/inference-sdk/node` to select Node.js explicitly. Replace the
   `/ant` import with `/anthropic`.

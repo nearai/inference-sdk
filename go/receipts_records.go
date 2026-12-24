@@ -20,14 +20,23 @@ func (c *inference) responseCacheGeneration() uint64 {
 	return c.responseGeneration
 }
 
-type responseRecord struct {
+// A standalone receipt retains only the wire capture and the request's
+// signer constraints. Session evidence and cached results belong to the client.
+type responseCapture struct {
 	request, response []byte
-	binding           *receiptBinding
 	bodyErr           error
 	ready             chan struct{}
-	expires           time.Time
-	mu                sync.Mutex
-	verifying         *pendingResponse
+	modelKey          *E2EEModelKey
+	modelKeyMode      string
+	gatewayOnly       bool
+}
+
+type responseRecord struct {
+	*responseCapture
+	binding   *receiptBinding
+	expires   time.Time
+	mu        sync.Mutex
+	verifying *pendingResponse
 }
 
 type pendingResponse struct {
@@ -37,18 +46,18 @@ type pendingResponse struct {
 }
 
 func (c *inference) retainResponse() bool {
-	if c.standalone {
-		return c.options.Receipt != nil
+	if c.standalone != nil {
+		return c.standalone.receipt != nil
 	}
 	return c.responseTTL != 0
 }
 
 func (c *inference) storeResponse(id string, generation uint64, record *responseRecord) error {
-	if c.standalone {
-		if c.options.Receipt == nil {
+	if c.standalone != nil {
+		if c.standalone.receipt == nil {
 			return nil
 		}
-		return c.options.Receipt.store(id, record)
+		return c.standalone.receipt.store(id, record.responseCapture)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -84,19 +93,26 @@ func (r *responseRecord) expired(now time.Time) bool {
 	return !r.expires.IsZero() && !now.Before(r.expires)
 }
 
+func (r *responseCapture) wait(ctx, lifetime context.Context) error {
+	if r == nil {
+		return failure("api.completion_not_found", nil)
+	}
+	if r.ready != nil {
+		if err := waitForReceipt(ctx, lifetime, r.ready); err != nil {
+			return err
+		}
+		if r.bodyErr != nil {
+			return r.bodyErr
+		}
+	}
+	return ctx.Err()
+}
+
 func (r *responseRecord) verify(ctx context.Context, id string, lifetime context.Context) (VerifiedCompletionResult, error) {
 	if r == nil {
 		return VerifiedCompletionResult{}, failure("api.completion_not_found", nil)
 	}
-	if r.ready != nil {
-		if err := waitForReceipt(ctx, lifetime, r.ready); err != nil {
-			return VerifiedCompletionResult{}, err
-		}
-		if r.bodyErr != nil {
-			return VerifiedCompletionResult{}, r.bodyErr
-		}
-	}
-	if err := ctx.Err(); err != nil {
+	if err := r.wait(ctx, lifetime); err != nil {
 		return VerifiedCompletionResult{}, err
 	}
 	r.mu.Lock()
@@ -110,13 +126,16 @@ func (r *responseRecord) verify(ctx context.Context, id string, lifetime context
 	if err := waitForReceipt(ctx, lifetime, p.done); err != nil {
 		return VerifiedCompletionResult{}, err
 	}
-	result := p.value
+	return p.value.clone(), p.err
+}
+
+func (result VerifiedCompletionResult) clone() VerifiedCompletionResult {
 	if result.Attestation != nil {
 		a := cloneAttestation(*result.Attestation)
 		result.Attestation = &a
 	}
 	result.Attestations = cloneAttestations(result.Attestations)
-	return result, p.err
+	return result
 }
 
 // Cancelling one waiter must not cancel the shared stream or signature lookup.

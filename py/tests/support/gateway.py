@@ -23,6 +23,7 @@ from nearai_inference_sdk import (
     InferenceClient,
     ModelAttestationVerifiers,
     ModelVerificationOptions,
+    PreflightOptions,
 )
 from nearai_inference_sdk.cloud_api import connection as cloud_api
 from nearai_inference_sdk.inference.e2ee import (
@@ -293,6 +294,32 @@ class Gateway:
         monkeypatch.setattr(
             'nearai_inference_sdk.transport.pinned_tls.open_gateway',
             lambda pin: httpx.AsyncClient(transport=create_transport(pin)),
+        )
+
+    def install_direct(self, monkeypatch: pytest.MonkeyPatch) -> GatewayTransport:
+        """Intercept HTTPX's default transport separately from verified connections."""
+        transport = GatewayTransport(self.handle)
+        monkeypatch.setattr(
+            httpx.AsyncHTTPTransport,
+            'handle_async_request',
+            transport.handle_async_request,
+        )
+        monkeypatch.setattr(httpx.AsyncHTTPTransport, 'aclose', transport.aclose)
+        return transport
+
+    def preflight_options(self, **options) -> PreflightOptions:
+        cpu = CpuVerifiers(intel=self.quotes.__getitem__)
+        return PreflightOptions(
+            api_key='test-key',
+            base_url=BASE_URL,
+            signing_algo=self.signing_algo,
+            gateway_verification=GatewayVerificationOptions(
+                verifiers=GatewayAttestationVerifiers(cpu=cpu)
+            ),
+            model_verification=ModelVerificationOptions(
+                verifiers=ModelAttestationVerifiers(cpu=cpu)
+            ),
+            **options,
         )
 
     def client(self, api_key: str | None = 'test-key', **options) -> InferenceClient:

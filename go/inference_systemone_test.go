@@ -633,13 +633,13 @@ func TestSystemOnePreservesStructuredLegendNumbers(t *testing.T) {
 
 func TestSystemOneAnswerTypeMismatchDoesNotCreateReceipt(t *testing.T) {
 	client, cloud := systemOneClient(t, true, Ed25519, nil)
-	o := standaloneTestOptions(client)
+	o, verify := standaloneTestOptions(t, client)
 	request := systemOneRequest()
 	// The response fixture contains a Noul answer under this name.
 	request.Questions["__proto__"] = SystemOneBoxQuestion{Instructions: "Locate the object"}
 	_, err := SystemOne(t.Context(), request, o)
 	requireCode(t, err, "api.invalid_response")
-	_, err = VerifyResponse(t.Context(), o.Receipt)
+	_, err = VerifyResponse(t.Context(), o.Receipt, verify)
 	requireCode(t, err, "api.completion_not_found")
 	if cloud.calls.Load() != 1 || cloud.f.signatureCalls.Load() != 0 {
 		t.Fatal("invalid decision was replayed or registered")

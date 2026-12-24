@@ -1,19 +1,19 @@
-import { parseJsonBytes } from '../utils/common';
 import { Buffer } from 'buffer';
 import * as v from 'valibot';
+import { NO_ALIASING_HEADER } from '../cloud-api/connection';
 import {
-  InferenceRequestSchema,
   hasSystemOneDecisionFields,
+  InferenceRequestSchema,
   SystemOneResponseSchema,
 } from '../schemas';
-import { ApiError, invalidInput as invalidRequest } from '../utils/errors';
-import { responseDelay, SendError } from '../transport/retry';
-import { NO_ALIASING_HEADER } from '../cloud-api/connection';
 import {
   mediaTypeEssence,
   removeE2eeHeaders,
   setJsonBodyHeaders,
 } from '../transport/headers';
+import { responseDelay, SendError } from '../transport/retry';
+import { parseJsonBytes } from '../utils/common';
+import { ApiError, invalidInput as invalidRequest } from '../utils/errors';
 import type { Operation, RequestContext } from './protocol';
 
 export function parseSystemOneResponse<T>(
@@ -47,14 +47,14 @@ export async function parseSystemOne({
   return {
     model,
     resource: 'systemone',
-    prepare(route) {
+    prepare(modelKey) {
       const wire = new Request(request.url, {
         method: 'POST',
         headers,
         body: requestBody,
         signal: request.signal,
       });
-      if (route) wire.headers.set('x-model-pub-key', route.modelKey.publicKey);
+      if (modelKey) wire.headers.set('x-model-pub-key', modelKey.publicKey);
       return { request: wire, requestBody };
     },
     async receive({ response, signal, register }) {

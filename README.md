@@ -34,7 +34,7 @@ who signed the response.
 
 ## How verification works
 
-1. **Check the deployment.** The SDK verifies the Gateway and, where supported,
+1. **Check the deployment.** `InferenceClient` verifies the Gateway and, where supported,
    the model. The Gateway uses Intel TDX. Models can use Intel TDX or AMD SEV-SNP.
    Enable [Golden Measurements](./GOLDEN_MEASUREMENTS.md) to check both deployments
    against a signed catalog.
@@ -45,8 +45,11 @@ who signed the response.
    the receipt. A `provider_tee` signature comes from the attested model signer.
    A `gateway` signature comes from the attested Gateway.
 
-An `InferenceClient` caches verified deployments and lets you verify responses
-by ID. For standalone calls, pass a receipt handle and verify it after the call.
+`InferenceClient` caches verified deployments and lets you verify responses
+by ID. Standalone functions send inference requests directly. To verify a
+deployment yourself, check it once and pass the selected key and transport
+to your requests. The [Standalone Chat examples](./examples/README.md)
+show how to verify each receipt against the same evidence.
 
 ## Documentation
 

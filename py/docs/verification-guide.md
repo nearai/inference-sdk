@@ -1,6 +1,7 @@
 # Python verification guide
 
-The SDK checks deployments before sending inference data. To authenticate
+`InferenceClient` checks deployments before sending inference data.
+[Standalone inference](./api-reference.md#standalone-inference) sends directly. To authenticate
 the answer, call `verify_response` after reading the response. These examples
 run inside an async function with `api_key` set to your NEAR AI Cloud key.
 See the [quickstart](../README.md) for a complete program and the
@@ -20,7 +21,7 @@ async with InferenceClient(api_key, e2ee=True) as client:
     print(receipt.signature_kind, completion.choices[0].message.content)
 ```
 
-The SDK verifies the Gateway and pins its TLS public key before checking
+The client verifies the Gateway and pins its TLS public key before checking
 model capabilities. For models supporting NEAR attestation, it requires at
 least one report and verifies every report by default. Other models use
 Gateway-only verification. E2EE, Golden Measurements and model policies
@@ -29,12 +30,12 @@ require model evidence.
 `e2ee=True` encrypts the full Chat or Embeddings payload. The model ID
 and Chat stream flag remain visible for routing. Chat also supports field
 encryption with `e2ee_version=3`. For v4 Chat, `model_key_mode='ephemeral'`
-selects a verified replica at random and requires a model signature. The SDK
+selects a verified replica at random and requires a model signature. The client
 can skip failed replicas if at least one eligible replica remains.
 
-If the service rejects an ephemeral key, the next attempt uses another
-verified key or refreshes the reports. An ordinary rate limit keeps the
-same key.
+If the service rejects an ephemeral key, the client tries another verified
+key or refreshes the reports on its next attempt. An ordinary rate limit
+keeps the same key. Standalone retries always keep the supplied key.
 
 ### Use OHTTP
 
@@ -49,7 +50,7 @@ the payload all the way to the model.
 Call `verify_deployment` to inspect the evidence before sending a prompt.
 The client reuses verified deployments per model for one hour by default.
 Set `attestation_cache_time_to_live_ms=0` to disable reuse after the check
-completes. Standalone calls always start a new session.
+completes. Standalone `verify_deployment` fetches fresh reports on every call.
 
 ```python
 async with InferenceClient(golden_measurements=True) as client:
@@ -66,10 +67,12 @@ expires or the refresh succeeds.
 
 ### Check Golden Measurements
 
-`golden_measurements=True` compares the Gateway and every verified model
-report with the signed catalog before each inference attempt, including
-cache hits. To share the online catalog and its Compose files, pass the
-same verifier from `create_default_golden_measurements_verifier()`.
+With `golden_measurements=True`, the client compares the Gateway and every
+verified model report with the signed catalog before each inference attempt,
+including cache hits. For standalone requests, enable the check in
+`PreflightOptions` when calling `verify_deployment`. To share the online catalog
+and its Compose files, pass the same verifier from
+`create_default_golden_measurements_verifier()`.
 [Golden Measurements](../../GOLDEN_MEASUREMENTS.md) · [Client example](../../examples/example-py/gateway/verify_golden_measurements.py)
 
 ## Verify a response
@@ -130,30 +133,21 @@ async with (
 
 ## Verify embeddings
 
-For one batch, use a fresh receipt with `create_embedding`. E2EE requires
-v4 with the default model key. You can combine it with OHTTP.
+Embeddings support E2EE v4 with the default model key and optional OHTTP.
 
 ```python
-from nearai_inference_sdk import (
-    InferenceOptions,
-    create_embedding,
-    create_response_receipt,
-    verify_response,
-)
-
-receipt = create_response_receipt()
-result = await create_embedding(
-    model='Qwen/Qwen3-Embedding-0.6B',
-    input=['hello', 'world'],
-    options=InferenceOptions(api_key=api_key, e2ee=True, receipt=receipt),
-)
-if getattr(result, 'id', None):
-    await verify_response(receipt)
-print([len(item.embedding) for item in result.data])
+async with InferenceClient(api_key, e2ee=True) as client:
+    result = await client.embeddings.create(
+        model='Qwen/Qwen3-Embedding-0.6B', input=['hello', 'world']
+    )
+    if receipt_id := getattr(result, 'id', None):
+        await client.verify_response(receipt_id)
+    print([len(item.embedding) for item in result.data])
 ```
 
 Without an ID the vectors remain available. Reject the batch if you require
-a signed result. For repeated batches, use `client.embeddings.create`.
+a signed result. For a [standalone batch](./api-reference.md#standalone-inference),
+use `create_embedding` with a fresh receipt and the verified key for the embedding model.
 [Client example](../../examples/example-py/gateway/embeddings.py) · [OpenAI example](../../examples/example-py/gateway/embeddings_with_openai_sdk.py)
 
 ## Responses and Messages
@@ -254,8 +248,8 @@ async with InferenceClient(
 ```
 
 The client reuses accepted deployments until the session refreshes.
-Use the same options with `PreflightOptions` or `InferenceOptions` for a
-standalone check or request.
+For a standalone check, pass these policies to `verify_deployment` through
+`PreflightOptions`. Only proceed with inference after the check succeeds.
 
 ## Configure attestation service URLs
 
@@ -405,4 +399,4 @@ except Exception as error:
 
 If the Gateway check succeeds before a later failure, `partial_result` can
 contain the Gateway and the model reports accepted so far. Treat this
-evidence as diagnostic only. The failed check still blocks inference.
+evidence as diagnostic only. The client blocks inference after a failed check.

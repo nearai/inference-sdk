@@ -3,9 +3,9 @@ import type {
   CloudApiCompletionSignatureResultSchema,
   CloudApiGatewayAttestationSchema,
   CloudApiModelAttestationSchema,
-  ModelAttestationCapabilitiesResponseSchema,
   DecimalPriceSchema,
   ModelArchitectureSchema,
+  ModelAttestationCapabilitiesResponseSchema,
   ModelCatalogEntrySchema,
   ModelCatalogMetadataSchema,
   ModelCatalogPricingSchema,
@@ -43,7 +43,7 @@ export type CloudApiOptions = {
   /** Additional request headers, subject to the authentication rules above. */
   readonly headers?: HeadersInit;
   /**
-   * Transport for model queries, reports, and signatures.
+   * Transport for model queries, reports, inference, and signatures.
    * Gateway reports use the default transport to capture their TLS peer.
    */
   readonly fetch?: typeof globalThis.fetch;

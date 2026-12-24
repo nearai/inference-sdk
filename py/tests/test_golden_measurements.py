@@ -16,7 +16,6 @@ from nearai_inference_sdk import (
     InferenceClient,
     InferenceOptions,
     MeasuredDeployment,
-    PreflightOptions,
     RuntimeMeasurements,
     VerificationError,
     VerifiedComposeManagerAttestation,
@@ -42,7 +41,6 @@ from .support.attestation import (
 )
 from .support.gateway import MESSAGES, MODEL, Gateway
 from .support.paths import SHARED_FIXTURES
-from .test_standalone import connection
 
 DOCUMENT = (SHARED_FIXTURES / 'golden-boot.json').read_bytes()
 SNAPSHOT = json.loads(DOCUMENT)
@@ -1314,13 +1312,15 @@ async def test_default_catalog_is_cached_and_refreshed_per_client(monkeypatch, l
 
 async def test_standalone_golden_owns_a_fresh_verifier_per_call(monkeypatch, latest):
     gw = install_gateway(monkeypatch)
-    preflight = PreflightOptions(**connection(gw), golden_measurements=True)
-    inference = InferenceOptions(**connection(gw), golden_measurements=True)
+    preflight = gw.preflight_options(golden_measurements=True)
+    gw.install_direct(monkeypatch)
+    inference = InferenceOptions(api_key='test-key')
     for _ in range(2):
         result = await verify_deployment(MODEL, options=preflight)
         assert result.golden_measurements['digest'] == latest.return_value.digest
         await create_chat_completion(model=MODEL, messages=MESSAGES, options=inference)
-    assert latest.await_count == 4
+    assert latest.await_count == 2
+    assert gw.gateway_requests == 2
 
 
 async def test_disabled_golden_allows_gateway_only(monkeypatch, latest):

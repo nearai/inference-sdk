@@ -2,7 +2,7 @@ use super::{verify::CapturedResponse, *};
 use crate::{
     inference::{protocol::invalid_response, Endpoint},
     session::{tests::empty_session, Session},
-    ApiError, ApiResource, ApiTransportReason, InferenceError, SigningAlgo,
+    ApiError, ApiResource, ApiTransportReason, InferenceError,
 };
 use bytes::Bytes;
 use futures_util::{FutureExt, StreamExt};
@@ -10,7 +10,7 @@ use std::{sync::Arc, time::Duration};
 use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]
-async fn receipt_keeps_its_session_until_lookup_reaches_a_terminal_result() {
+async fn client_receipt_keeps_its_session_until_lookup_reaches_a_terminal_result() {
     let server = MockServer::start().await;
     Mock::given(path("/signature/receipt"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -35,27 +35,26 @@ async fn receipt_keeps_its_session_until_lookup_reaches_a_terminal_result() {
         ..empty_session()
     });
     let retained = Arc::downgrade(&session);
-    let receipt = ResponseReceipt::new();
-    let records = Receipts::standalone(Some(&receipt)).unwrap();
+    let records = Receipts::new(Duration::from_secs(60));
     let record = records.reserve("receipt", 0).unwrap().unwrap();
     record.finish(Ok(CapturedResponse {
         response: Bytes::from_static(b"response"),
         binding: ReceiptBinding {
             request: vec![1],
-            session,
-            algo: SigningAlgo::Ed25519,
+            session: Some(session),
+            model_key: None,
             policy: SignerPolicy::GatewayOrModel,
         },
     }));
 
     assert_eq!(
-        verify_response(&receipt).await.unwrap_err().code(),
+        records.verify("receipt").await.unwrap_err().code(),
         "api.completion_signature_unavailable"
     );
     assert!(retained.upgrade().is_some());
     for _ in 0..2 {
         assert_eq!(
-            verify_response(&receipt).await.unwrap_err().code(),
+            records.verify("receipt").await.unwrap_err().code(),
             "signature.signer_mismatch"
         );
         assert!(retained.upgrade().is_none());
@@ -95,8 +94,8 @@ async fn transport_failure_after_done_withholds_the_terminal_event_and_fails_the
         receipts: Receipts::standalone(Some(&receipt)).unwrap(),
         binding: ReceiptBinding {
             request: vec![],
-            session: Arc::new(empty_session()),
-            algo: SigningAlgo::Ed25519,
+            session: None,
+            model_key: None,
             policy: SignerPolicy::GatewayOrModel,
         },
         endpoint: Endpoint::Chat,
@@ -115,7 +114,16 @@ async fn transport_failure_after_done_withholds_the_terminal_event_and_fails_the
     ]);
     let mut stream = Box::pin(capture.records::<Bytes>(Box::pin(source)));
     stream.next().await.unwrap().unwrap();
-    let mut waiter = Box::pin(verify_response(&receipt));
+    let connection = crate::CloudApiOptions::default();
+    let gateway = crate::golden::tests::gateway("gateway");
+    let mut waiter = Box::pin(verify_response(
+        &receipt,
+        VerifyResponseOptions {
+            connection: &connection,
+            gateway: &gateway,
+            models: &[],
+        },
+    ));
     assert!(futures_util::poll!(&mut waiter).is_pending());
     let failure = stream.next().await.unwrap().unwrap_err();
     for error in [failure, waiter.now_or_never().unwrap().unwrap_err()] {

@@ -1,6 +1,7 @@
 package nearai
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/hex"
@@ -81,6 +82,16 @@ func TestGatewayOHTTPVerificationPrecedesAuthenticatedRequests(t *testing.T) {
 			}
 			if _, ok := session.transport.(*ohttpTransport); !ok {
 				t.Fatal("valid OHTTP configuration was not installed")
+			}
+			for range 2 {
+				result, err := client.VerifyDeployment(t.Context(), "canonical/model")
+				if err != nil || result.ModelKey == nil || result.ModelKey.PublicKey != fixture.a.SigningPublicKey ||
+					!bytes.Equal(result.OHTTPKeyConfig, validConfig) {
+					t.Fatalf("client returned incorrect transport or model keys: %v", err)
+				}
+				// Changes to the returned keys must not affect the cached deployment.
+				result.ModelKey.PublicKey = ""
+				clear(result.OHTTPKeyConfig)
 			}
 			if fixture.metadata.Load() != 1 || fixture.attestations.Load() != 2 || len(session.result.Models) != 1 {
 				t.Fatal("valid OHTTP evidence did not allow authenticated model verification")

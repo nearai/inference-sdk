@@ -81,12 +81,7 @@ pub(crate) fn prepare_decoded_request(
             .into());
         }
 
-        let (_, public) = canonical_reply_key(model.signing_algo, &model.public_key)?;
-        canonical_model.public_key = hex::encode(if model.signing_algo == SigningAlgo::Ecdsa {
-            &public[1..]
-        } else {
-            &public
-        });
+        canonical_model = canonical_model.canonical()?;
     }
 
     let mut prepared = v4::prepare_decoded_v4(request, decoded, &canonical_model, resolved)?;

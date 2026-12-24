@@ -3,6 +3,10 @@ package nearai
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,12 +16,10 @@ import (
 func TestStandaloneReceiptLifecycle(t *testing.T) {
 	f := newFakeCloud(t)
 	c, _ := fakeClient(t, f, nil)
-	o := standaloneTestOptions(c)
+	o, verify := standaloneTestOptions(t, c)
 	ctx := t.Context()
-	_, err := VerifyResponse(ctx, o.Receipt)
+	_, err := VerifyResponse(ctx, o.Receipt, verify)
 	requireCode(t, err, "api.completion_not_found")
-	_, err = NewInferenceClient(o)
-	requireCode(t, err, "api.invalid_input")
 	var result *openai.ChatCompletion
 	result, err = NewChatCompletion(ctx, typedChatRequest(), o)
 	if err != nil {
@@ -29,13 +31,13 @@ func TestStandaloneReceiptLifecycle(t *testing.T) {
 	_, err = NewChatCompletion(ctx, typedChatRequest(), o)
 	requireCode(t, err, "api.invalid_input")
 	f.unavailable.Store(true)
-	_, err = VerifyResponse(ctx, o.Receipt)
+	_, err = VerifyResponse(ctx, o.Receipt, verify)
 	requireCode(t, err, "api.completion_signature_unavailable")
 	f.unavailable.Store(false)
 	checks := make(chan error, 8)
 	for range cap(checks) {
 		go func() {
-			v, err := VerifyResponse(ctx, o.Receipt)
+			v, err := VerifyResponse(ctx, o.Receipt, verify)
 			if err == nil && v.ID != result.ID {
 				err = errors.New("wrong receipt")
 			}
@@ -47,8 +49,8 @@ func TestStandaloneReceiptLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if f.chats.Load() != 1 || f.signatureCalls.Load() != 2 {
-		t.Fatal("replayed request or signature lookup")
+	if f.chats.Load() != 1 || f.signatureCalls.Load() != 1+int32(cap(checks)) {
+		t.Fatal("expected one request and an independent lookup per verification")
 	}
 	_, err = c.VerifyResponse(ctx, result.ID)
 	requireCode(t, err, "api.completion_not_found")
@@ -60,7 +62,7 @@ func TestStandaloneStreamLifecycle(t *testing.T) {
 			f := newFakeCloud(t)
 			f.stream = true
 			c, _ := fakeClient(t, f, nil)
-			o := standaloneTestOptions(c)
+			o, verify := standaloneTestOptions(t, c)
 			requestCtx, cancelRequest := context.WithCancel(t.Context())
 			defer cancelRequest()
 			stream := NewChatCompletionStreaming(requestCtx, typedChatRequest(), o)
@@ -74,7 +76,7 @@ func TestStandaloneStreamLifecycle(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 			defer cancel()
-			_, err := VerifyResponse(ctx, o.Receipt)
+			_, err := VerifyResponse(ctx, o.Receipt, verify)
 			if !errors.Is(err, context.DeadlineExceeded) || f.signatureCalls.Load() != 0 {
 				t.Fatalf("premature verification: %v", err)
 			}
@@ -86,7 +88,7 @@ func TestStandaloneStreamLifecycle(t *testing.T) {
 				}
 				wait, stop := context.WithTimeout(t.Context(), time.Second)
 				defer stop()
-				_, err = VerifyResponse(wait, o.Receipt)
+				_, err = VerifyResponse(wait, o.Receipt, verify)
 				requireCode(t, err, "api.transport_failed")
 				if f.signatureCalls.Load() != 0 {
 					t.Fatal("verified an interrupted response")
@@ -98,7 +100,7 @@ func TestStandaloneStreamLifecycle(t *testing.T) {
 			if err := stream.Err(); err != nil {
 				t.Fatal(err)
 			}
-			checkStandaloneReceipt(t, o, id)
+			checkStandaloneReceipt(t, o, verify, id)
 		})
 	}
 }
@@ -108,20 +110,245 @@ func TestDeploymentIsolationAndPartialEvidence(t *testing.T) {
 	f.tee = true
 	c, _ := fakeClient(t, f, nil)
 	for range 2 {
-		result, err := VerifyDeployment(t.Context(), "canonical/model", c.options)
-		if err != nil || len(result.Models) != 1 {
-			t.Fatalf("deployment: %v", err)
+		result, err := VerifyDeployment(t.Context(), "canonical/model", testPreflightOptions(c.options))
+		if err != nil || len(result.Models) != 1 || result.ModelKey == nil || result.ModelKey.PublicKey != f.a.SigningPublicKey || result.ModelKey.SigningAlgo != Ed25519 {
+			t.Fatalf("deployment did not select the verified model key: %v", err)
 		}
 	}
 	if f.modelReports.Load() != 2 || f.chats.Load() != 0 {
 		t.Fatal("shared standalone sessions or sent a prompt")
 	}
-	o := c.options
+	o := testPreflightOptions(c.options)
 	o.ModelVerification.Policy.Deployment = func(context.Context, string, MeasuredDeployment) error { return errors.New("rejected") }
 	_, err := VerifyDeployment(t.Context(), "canonical/model", o)
 	requireCode(t, err, "policy.deployment_rejected")
 	var sdk *Error
 	if !errors.As(err, &sdk) || sdk.PartialResult == nil || sdk.PartialResult.Gateway == nil || len(sdk.PartialResult.Models) != 0 {
 		t.Fatalf("expected only authenticated Gateway evidence: %v", err)
+	}
+}
+
+func TestStandaloneChatNeedsOnlyAPIKey(t *testing.T) {
+	f := newFakeCloud(t)
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = cloudTestTransport(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodPost || req.URL.String() != DefaultBaseURL+"/chat/completions" ||
+			req.Header.Get("X-Model-Pub-Key") != "" || req.Header.Get("X-Encryption-Version") != "" {
+			t.Fatalf("unexpected request: %s %s", req.Method, req.URL)
+		}
+		return f.RoundTrip(req)
+	})
+	o := StandaloneInferenceOptions{ClientOptions: ClientOptions{APIKey: "test"}}
+	result, err := NewChatCompletion(t.Context(), typedChatRequest(), o)
+	if err != nil || result.ID != "chat-1" {
+		t.Fatalf("standalone Chat: %v", err)
+	}
+	f.stream = true
+	consumeProviderStream(t, NewChatCompletionStreaming(t.Context(), typedChatRequest(), o))
+
+	o.E2EE = true
+	_, err = NewChatCompletion(t.Context(), typedChatRequest(), o)
+	requireCode(t, err, "api.invalid_input")
+	requireCode(t, NewChatCompletionStreaming(t.Context(), typedChatRequest(), o).Err(), "api.invalid_input")
+	_, err = NewEmbedding(t.Context(), embeddingParams(), o)
+	requireCode(t, err, "api.invalid_input")
+	if f.chats.Load() != 2 {
+		t.Fatal("encrypted request without a key reached the network")
+	}
+}
+
+func TestStandaloneVerificationUsesCallerConnectionAndEvidence(t *testing.T) {
+	f := newFakeCloud(t)
+	f.useECDSA()
+	preflight := testPreflightOptions(f.options())
+	preflight.SigningAlgo = ECDSA
+	deployment, err := VerifyDeployment(t.Context(), "canonical/model", preflight)
+	if err != nil || deployment.ModelKey != nil {
+		t.Fatalf("gateway-only deployment: %v", err)
+	}
+	o := StandaloneInferenceOptions{
+		ClientOptions: preflight.ClientOptions, Receipt: NewResponseReceipt(),
+		ModelKey: &E2EEModelKey{SigningAlgo: ECDSA, PublicKey: f.a.SigningPublicKey},
+	}
+	result, err := NewChatCompletion(t.Context(), typedChatRequest(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = VerifyResponse(t.Context(), o.Receipt, VerifyResponseOptions{})
+	requireCode(t, err, "api.invalid_input")
+
+	lookups := 0
+	f.authorization = "Bearer lookup"
+	transport := cloudTestTransport(func(req *http.Request) (*http.Response, error) {
+		lookups++
+		if req.Method != http.MethodGet || req.URL.Host != "lookup.test" || req.URL.Path != "/v1/signature/"+result.ID ||
+			req.URL.Query().Get("signing_algo") != "ecdsa" || req.Header.Get("X-Workspace") != "other" {
+			t.Fatalf("unexpected lookup: %s %s", req.Method, req.URL)
+		}
+		if lookups == 1 {
+			return &http.Response{StatusCode: 404, Header: http.Header{"Retry-After": {"0"}}, Body: http.NoBody}, nil
+		}
+		return f.RoundTrip(req)
+	})
+	verify := VerifyResponseOptions{
+		ClientOptions: ClientOptions{APIKey: "lookup", BaseURL: "https://lookup.test/v1",
+			Headers: http.Header{"X-Workspace": {"other"}}, HTTPClient: &http.Client{Transport: transport}},
+		MaxRetries: 1, Gateway: deployment.Gateway,
+	}
+	checkStandaloneReceipt(t, o, verify, result.ID)
+	verify.Gateway.Signer.SigningAddress = strings.Repeat("11", 20)
+	_, err = VerifyResponse(t.Context(), o.Receipt, verify)
+	requireCode(t, err, "signature.signer_mismatch")
+	if lookups != 3 || f.chats.Load() != 1 || f.attestations.Load() != 1 || f.metadata.Load() != 1 {
+		t.Fatal("expected independent verification without another preflight or inference")
+	}
+}
+
+func TestStandaloneModelReceiptUsesActualRoutingKey(t *testing.T) {
+	f := newFakeCloud(t)
+	f.tee, f.extraModel, f.sharedModel = true, true, true
+	client, _ := fakeClient(t, f, nil)
+	o, verify := standaloneTestOptions(t, client)
+	var pin string
+	o.HTTPClient = &http.Client{Transport: cloudTestTransport(func(req *http.Request) (*http.Response, error) {
+		pin = req.Header.Get("X-Model-Pub-Key")
+		return f.RoundTrip(req)
+	})}
+	result, err := NewChatCompletion(t.Context(), typedChatRequest(), o)
+	if err != nil || pin != f.a.SigningPublicKey {
+		t.Fatalf("unexpected plaintext routing key %q, %v", pin, err)
+	}
+	// Mutations after dispatch cannot replace the key recorded for the request.
+	o.ModelKey.PublicKey = verify.Models[1].SigningPublicKey
+	otherMode := verify.Models[0]
+	otherMode.Report.KeyMode = "ephemeral"
+	verify.Models = append(verify.Models, otherMode)
+	receipt, err := VerifyResponse(t.Context(), o.Receipt, verify)
+	if err != nil || len(receipt.Attestations) != 2 || receipt.ID != result.ID {
+		t.Fatalf("shared signer: %v", err)
+	}
+	for _, field := range []string{"key", "algorithm", "mode"} {
+		wrong := verify
+		wrong.Models = cloneAttestations(verify.Models[:1])
+		switch field {
+		case "key":
+			wrong.Models[0].SigningPublicKey = verify.Models[1].SigningPublicKey
+		case "algorithm":
+			wrong.Models[0].Signer.SigningAlgo = ECDSA
+		case "mode":
+			wrong.Models[0].Report.KeyMode = "ephemeral"
+		}
+		_, err := VerifyResponse(t.Context(), o.Receipt, wrong)
+		requireCode(t, err, "signature.signer_mismatch")
+	}
+
+	o.ModelKey, o.Receipt = nil, NewResponseReceipt()
+	result, err = NewChatCompletion(t.Context(), typedChatRequest(), o)
+	if err != nil || pin != "" {
+		t.Fatalf("unexpected key on an unpinned request: %q, %v", pin, err)
+	}
+	checkStandaloneReceipt(t, o, verify, result.ID)
+	verify.Models = verify.Models[1:2]
+	_, err = VerifyResponse(t.Context(), o.Receipt, verify)
+	requireCode(t, err, "api.model_attestation_signer_not_found")
+	verify.Models = nil
+	_, err = VerifyResponse(t.Context(), o.Receipt, verify)
+	requireCode(t, err, "signature.kind_mismatch")
+	if f.attestations.Load() != 2 || f.metadata.Load() != 1 {
+		t.Fatal("inference or verification repeated the deployment checks")
+	}
+}
+
+func TestStandaloneE2EEWithExplicitOHTTPTransport(t *testing.T) {
+	f := newFakeCloud(t)
+	f.tee, f.encrypt = true, true
+	handler := testOHTTPHandler(t, f, f, false)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/chat/completions" {
+			t.Error("bypassed the caller's OHTTP transport")
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+
+	preflight := testPreflightOptions(f.options())
+	preflight.BaseURL, preflight.HTTPClient = server.URL+"/v1", server.Client()
+	preflight.OHTTP, preflight.E2EE = true, true
+	var checks int
+	preflight.GoldenMeasurements = GoldenMeasurementsVerifierFunc(func(context.Context, VerifiedAttestation, []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
+		checks++
+		return &GoldenMeasurementsResult{}, nil
+	})
+	deployment, err := VerifyDeployment(t.Context(), "canonical/model", preflight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport, err := NewOHTTPTransport(deployment.OHTTPKeyConfig, preflight.BaseURL, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify := VerifyResponseOptions{ClientOptions: preflight.ClientOptions, Gateway: deployment.Gateway, Models: deployment.Models}
+	o := StandaloneInferenceOptions{
+		ClientOptions: preflight.ClientOptions, E2EE: true, E2EEVersion: E2EEVersion3,
+		ModelKey: deployment.ModelKey, Receipt: NewResponseReceipt(),
+	}
+	o.HTTPClient = &http.Client{Transport: transport}
+	result, err := NewChatCompletion(t.Context(), typedChatRequest(), o)
+	if err != nil || len(result.Choices) != 1 || result.Choices[0].Message.Content != "answer" {
+		t.Fatalf("decrypted response: %v", err)
+	}
+	checkStandaloneReceipt(t, o, verify, result.ID)
+	f.stream = true
+	o.Receipt = NewResponseReceipt()
+	consumeProviderStream(t, NewChatCompletionStreaming(t.Context(), typedChatRequest(), o))
+	checkStandaloneReceipt(t, o, verify, "chat-2")
+	if checks != 1 || f.attestations.Load() != 2 || f.metadata.Load() != 1 || f.chats.Load() != 2 || f.signatureCalls.Load() != 2 {
+		t.Fatal("expected one deployment check and two encrypted exchanges")
+	}
+}
+
+func TestStandaloneRetryNeverReplacesEphemeralKey(t *testing.T) {
+	f := newFakeCloud(t)
+	attempts := 0
+	transport := cloudTestTransport(func(req *http.Request) (*http.Response, error) {
+		attempts++
+		if req.URL.Path != "/v1/chat/completions" || req.Header.Get("X-Model-Pub-Key") != f.a.SigningPublicKey ||
+			req.Header.Get("X-Key-Mode") != "ephemeral" || req.Header.Get("X-Encryption-Version") != "4" {
+			t.Fatalf("unexpected request or model key: %s", req.URL)
+		}
+		return &http.Response{
+			StatusCode: http.StatusConflict, Header: http.Header{"Retry-After": {"0"}},
+			Body: io.NopCloser(strings.NewReader(`{"error":{"code":"stale_model_key"}}`)),
+		}, nil
+	})
+	o := StandaloneInferenceOptions{
+		ClientOptions: ClientOptions{HTTPClient: &http.Client{Transport: transport}},
+		ModelKey:      &E2EEModelKey{SigningAlgo: Ed25519, PublicKey: f.a.SigningPublicKey},
+		E2EE:          true, ModelKeyMode: "ephemeral", MaxRetries: 1,
+	}
+	_, err := NewChatCompletion(t.Context(), typedChatRequest(), o)
+	requireInferenceHTTPStatus(t, err, http.StatusConflict)
+	if attempts != 2 {
+		t.Fatalf("expected two attempts with the same key, got %d", attempts)
+	}
+}
+
+func TestStandaloneEphemeralStreamRequiresModelSignature(t *testing.T) {
+	for _, gateway := range []bool{false, true} {
+		f := newFakeCloud(t)
+		f.tee, f.gatewayReceipt = true, gateway
+		handler := v4StreamHandler(t, f, streamReceiptCase{Event: map[string]any{"id": "chat-1", "choices": []any{}}})
+		client, _ := fakeClient(t, handler, func(o *InferenceOptions) {
+			o.E2EE, o.E2EEVersion, o.ModelKeyMode = true, E2EEVersion4, "ephemeral"
+		})
+		o, verify := standaloneTestOptions(t, client)
+		consumeProviderStream(t, NewChatCompletionStreaming(t.Context(), typedChatRequest(), o))
+		if gateway {
+			_, err := VerifyResponse(t.Context(), o.Receipt, verify)
+			requireCode(t, err, "signature.kind_mismatch")
+		} else {
+			checkStandaloneReceipt(t, o, verify, "chat-1")
+		}
 	}
 }

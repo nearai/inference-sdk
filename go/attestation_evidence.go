@@ -62,6 +62,7 @@ func cloneResult(r AttestationVerificationResult) AttestationVerificationResult 
 		r.Gateway = &v
 	}
 	r.Models = cloneAttestations(r.Models)
+	r.OHTTPKeyConfig = bytes.Clone(r.OHTTPKeyConfig)
 	return r
 }
 

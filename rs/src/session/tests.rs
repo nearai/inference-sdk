@@ -113,9 +113,9 @@ pub(crate) fn empty_session() -> Session {
         models: Vec::new(),
         selected_index: None,
         verified_at: 0,
-        client: reqwest::Client::new(),
+        transport: crate::transport::Transport::Http(reqwest::Client::new()),
         api: CloudApiClient::new(None),
-        ohttp: None,
+        ohttp_key_config: None,
     }
 }
 
@@ -153,7 +153,6 @@ async fn allow_golden_once(options: InferenceClientOptions) -> InferenceClient {
     })
     .unwrap();
     client
-        .inference
         .sessions
         .state
         .lock()
@@ -233,7 +232,6 @@ async fn golden_refreshes_attestation_and_online_catalog_together() {
                 .boxed()
                 .shared();
             client
-                .inference
                 .sessions
                 .state
                 .lock()
@@ -290,7 +288,7 @@ async fn golden_mismatch_refreshes_the_catalog_before_cached_evidence() {
     .boxed()
     .shared();
     {
-        let mut state = client.inference.sessions.state.lock().await;
+        let mut state = client.sessions.state.lock().await;
         state
             .cached
             .insert("model".into(), (Instant::now(), golden_session("cd")));
@@ -319,7 +317,6 @@ async fn fixed_catalog_refreshes_cached_evidence_and_blocks_mismatched_chat() {
     })
     .unwrap();
     client
-        .inference
         .sessions
         .state
         .lock()
@@ -330,7 +327,6 @@ async fn fixed_catalog_refreshes_cached_evidence_and_blocks_mismatched_chat() {
         .boxed()
         .shared();
     client
-        .inference
         .sessions
         .state
         .lock()

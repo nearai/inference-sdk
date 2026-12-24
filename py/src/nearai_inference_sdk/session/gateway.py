@@ -17,9 +17,7 @@ from ..attestation.gateway import verify_gateway_attestation
 from ..attestation.ohttp import verify_ohttp_key_config
 from ..cloud_api.connection import CloudApiConnection
 from ..inference.options import PreflightOptions
-from ..transport import pinned_tls
 from ..transport.ohttp import create_ohttp_client
-from ..types.attestation_common import SigningAlgo
 from ..types.chat import CompletionSignature
 from ..types.e2ee import E2eeModelKey
 from ..types.inference_client import (
@@ -43,12 +41,13 @@ class Session:
     fetch_signature: Callable[[str], Awaitable[CompletionSignature]]
     evidence: DeploymentEvidence
     selected: VerifiedModelAttestation | None = None
+    ohttp_key_config: bytes | None = None
     ephemeral: bool = False
     alternatives: tuple[VerifiedModelAttestation, ...] = ()
 
     @property
     def model_key(self) -> E2eeModelKey | None:
-        if self.selected is None:
+        if self.selected is None or self.selected.signing_public_key is None:
             return None
         return E2eeModelKey(
             signing_algo=self.selected.signer.signing_algo,
@@ -62,19 +61,6 @@ class Session:
             self.alternatives, ephemeral=self.ephemeral
         )
         return replace(self, selected=selected, alternatives=alternatives)
-
-
-async def _standalone_signature(
-    fingerprint: str | None,
-    cloud: CloudApiConnection,
-    signing_algo: SigningAlgo,
-    completion_id: str,
-) -> CompletionSignature:
-    # The response stream has released its connection. Keep the original TLS pin.
-    async with pinned_tls.open_gateway(fingerprint) as client:
-        return await cloud._with_http_client(client).fetch_completion_signature(
-            completion_id, signing_algo=signing_algo
-        )
 
 
 async def _authenticate(
@@ -113,8 +99,6 @@ async def establish_session(
     gateway_checks: GatewayVerificationOptions,
     model_checks: ModelVerificationOptions,
     connect: Callable[[str | None], Awaitable[httpx.AsyncClient]],
-    *,
-    standalone: bool,
 ) -> Session:
     gateway, pin = await _authenticate(cloud, options, gateway_checks)
     models: list[VerifiedModelAttestation] = []
@@ -135,12 +119,8 @@ async def establish_session(
                 http_client=client,
                 forwarded_headers=tuple(options.headers or ()),
             )
-        signature = (
-            partial(_standalone_signature, pin, cloud, options.signing_algo)
-            if standalone
-            else partial(
-                pinned.fetch_completion_signature, signing_algo=options.signing_algo
-            )
+        signature = partial(
+            pinned.fetch_completion_signature, signing_algo=options.signing_algo
         )
         await collect_verified_models(pinned, model, options, model_checks, models)
         evidence = DeploymentEvidence(
@@ -152,6 +132,7 @@ async def establish_session(
             signature,
             evidence,
             selected=selected,
+            ohttp_key_config=ohttp_key,
             ephemeral=options.model_key_mode == 'ephemeral',
             alternatives=alternatives,
         )

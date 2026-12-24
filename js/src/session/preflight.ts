@@ -4,8 +4,12 @@ import {
   isGoldenMismatch,
   runGoldenVerifier,
 } from '../golden';
-import type { InferenceConfig } from '../inference/options';
-import type { AttestationVerificationResult } from '../types/inference-client';
+import { type InferenceConfig, resolveOptions } from '../inference/options';
+import type {
+  AttestationVerificationResult,
+  GatewaySettings,
+} from '../types/inference-client';
+import type { PreflightOptions, VerifyDeployment } from '../types/standalone';
 import { awaitWithAbort } from '../utils/abort';
 import { invalidInput, withPartialResult } from '../utils/errors';
 import { establishSession, nextCandidate, type Session } from './gateway';
@@ -64,8 +68,14 @@ export class Sessions {
     forceRefresh = false,
   ): Promise<AttestationVerificationResult> {
     const { session, summary } = await this.authorize(model, forceRefresh);
-    const evidence = structuredClone(session.evidence);
-    return summary ? { ...evidence, goldenMeasurements: summary } : evidence;
+    const result: AttestationVerificationResult = structuredClone(
+      session.evidence,
+    );
+    if (session.route) result.modelKey = { ...session.route.modelKey };
+    if (session.ohttpKeyConfig)
+      result.ohttpKeyConfig = new Uint8Array(session.ohttpKeyConfig);
+    if (summary) result.goldenMeasurements = summary;
+    return result;
   }
 
   async forRequest(model: string, signal?: AbortSignal): Promise<Session> {
@@ -108,4 +118,16 @@ export class Sessions {
     if (ttl) this.cached.set(model, { session, expiresAt: Date.now() + ttl });
     return session;
   }
+}
+
+export function bindVerifyDeployment<G extends GatewaySettings>(
+  createGatewayTransport: (options?: G) => GatewayTransport,
+): VerifyDeployment<PreflightOptions<G>> {
+  return async function verifyDeployment(model, options = {}) {
+    const sessions = new Sessions(
+      resolveOptions(options),
+      createGatewayTransport(options.gatewayVerification),
+    );
+    return sessions.verifyDeployment(model, options.forceRefresh);
+  };
 }

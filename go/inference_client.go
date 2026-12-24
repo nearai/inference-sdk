@@ -22,7 +22,7 @@ type InferenceClient struct {
 
 type inference struct {
 	options                     InferenceOptions
-	standalone                  bool
+	standalone                  *standaloneCall
 	api                         *cloudAPI
 	ctx                         context.Context
 	cancel                      context.CancelFunc
@@ -39,9 +39,6 @@ type inference struct {
 
 // NewInferenceClient creates an independent Gateway session and receipt cache.
 func NewInferenceClient(o InferenceOptions) (*InferenceClient, error) {
-	if o.Receipt != nil {
-		return nil, detail("api.invalid_input", "field", "Receipt")
-	}
 	c, err := newInference(o)
 	if err != nil {
 		return nil, err

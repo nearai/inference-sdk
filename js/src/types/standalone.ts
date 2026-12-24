@@ -1,37 +1,37 @@
-import type * as anthropic from '@anthropic-ai/sdk';
-import type * as typesafe from '@typesafe-ai/sdk';
-import type * as openai from 'openai';
 import type { ResponseReceipt } from '../receipts/receipt';
+import type { CloudApiOptions } from './cloud-api';
+import type { E2eeModelKey } from './e2ee';
 import type {
   AttestationVerificationResult,
-  ChatCompletion,
-  CreateEmbeddingResponse,
-  EmbeddingCreateParams,
-  EncodedEmbeddingResponse,
+  E2eeOptions,
   InferenceChatCompletions,
   InferenceMessages,
-  Response as InferenceResponse,
   InferenceResponses,
   InferenceSettings,
-  Message,
   VerifyOptions,
 } from './inference-client';
-import type {
-  ChatCompletionsStream,
-  MessagesStream,
-  ResponsesStream,
-} from './streams';
-import type { SystemOneDecision, SystemOneParams } from './systemone';
 
-export type DeploymentOptions<Gateway> = InferenceSettings & {
-  gatewayVerification?: Gateway;
-};
-export type PreflightOptions<Gateway> = DeploymentOptions<Gateway> &
-  VerifyOptions;
-export type InferenceOptions<Gateway> = DeploymentOptions<Gateway> & {
-  /** Capture the signed exchange for later verification. Use a new receipt per call. */
+export type PreflightOptions<Gateway> = InferenceSettings &
+  VerifyOptions & {
+    gatewayVerification?: Gateway;
+  };
+
+export type InferenceOptions = CloudApiOptions & {
+  /** Capture the wire exchange for later verification. Use a new receipt per call. */
   receipt?: ResponseReceipt;
 };
+
+type RoutedInferenceOptions = InferenceOptions & {
+  /** Pin routing even for plaintext requests. Required for E2EE. */
+  modelKey?: E2eeModelKey;
+};
+
+export type StandaloneOptions = RoutedInferenceOptions & E2eeOptions;
+export type ChatCompletionOptions = StandaloneOptions;
+export type EmbeddingOptions = RoutedInferenceOptions & { e2ee?: boolean };
+export type ResponseOptions = RoutedInferenceOptions;
+export type MessageOptions = InferenceOptions;
+export type SystemOneOptions = RoutedInferenceOptions;
 
 export type ChatInput = Parameters<InferenceChatCompletions['create']>[0];
 export type MessagesInput = Parameters<InferenceMessages['create']>[0];
@@ -44,86 +44,3 @@ export type VerifyDeployment<Options> = (
   model: string,
   options?: Options,
 ) => Promise<AttestationVerificationResult>;
-
-/** Send a verified Chat Completions request. */
-export type CreateChatCompletion<Options> = {
-  (
-    body: ChatInput & { stream?: false | null },
-    options?: Options,
-    requestOptions?: openai.OpenAI.RequestOptions,
-  ): openai.APIPromise<ChatCompletion>;
-  (
-    body: ChatInput & { stream: true },
-    options?: Options,
-    requestOptions?: openai.OpenAI.RequestOptions,
-  ): openai.APIPromise<ChatCompletionsStream>;
-  (
-    body: ChatInput,
-    options?: Options,
-    requestOptions?: openai.OpenAI.RequestOptions,
-  ): openai.APIPromise<ChatCompletion | ChatCompletionsStream>;
-};
-
-/** Send a verified Embeddings request. */
-export type CreateEmbedding<Options> = {
-  (
-    body: EmbeddingCreateParams & { encoding_format: 'base64' },
-    options?: Options,
-    requestOptions?: openai.OpenAI.RequestOptions,
-  ): openai.APIPromise<EncodedEmbeddingResponse>;
-  (
-    body: EmbeddingCreateParams & { encoding_format?: 'float' },
-    options?: Options,
-    requestOptions?: openai.OpenAI.RequestOptions,
-  ): openai.APIPromise<CreateEmbeddingResponse>;
-  (
-    body: EmbeddingCreateParams,
-    options?: Options,
-    requestOptions?: openai.OpenAI.RequestOptions,
-  ): openai.APIPromise<CreateEmbeddingResponse | EncodedEmbeddingResponse>;
-};
-
-/** Send a verified Responses request. */
-export type CreateResponse<Options> = {
-  (
-    body: ResponseInput & { stream?: false | null },
-    options?: Options,
-    requestOptions?: openai.OpenAI.RequestOptions,
-  ): openai.APIPromise<InferenceResponse>;
-  (
-    body: ResponseInput & { stream: true },
-    options?: Options,
-    requestOptions?: openai.OpenAI.RequestOptions,
-  ): openai.APIPromise<ResponsesStream>;
-  (
-    body: ResponseInput,
-    options?: Options,
-    requestOptions?: openai.OpenAI.RequestOptions,
-  ): openai.APIPromise<InferenceResponse | ResponsesStream>;
-};
-
-/** Send a verified Messages request. */
-export type CreateMessage<Options> = {
-  (
-    body: MessagesInput & { stream?: false },
-    options?: Options,
-    requestOptions?: anthropic.Anthropic.RequestOptions,
-  ): anthropic.APIPromise<Message>;
-  (
-    body: MessagesInput & { stream: true },
-    options?: Options,
-    requestOptions?: anthropic.Anthropic.RequestOptions,
-  ): anthropic.APIPromise<MessagesStream>;
-  (
-    body: MessagesInput,
-    options?: Options,
-    requestOptions?: anthropic.Anthropic.RequestOptions,
-  ): anthropic.APIPromise<Message | MessagesStream>;
-};
-
-/** Request a verified System One decision. */
-export type SystemOne<Options> = <const Q extends typesafe.Questions>(
-  body: SystemOneParams<Q>,
-  options?: Options,
-  requestOptions?: typesafe.RequestOptions,
-) => typesafe.APIPromise<SystemOneDecision<Q>>;

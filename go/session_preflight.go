@@ -15,7 +15,11 @@ type AttestationVerificationResult struct {
 	GoldenMeasurements *GoldenMeasurementsResult
 	Gateway            *VerifiedAttestation
 	Models             []VerifiedAttestation
-	VerifiedAt         time.Time
+	// ModelKey is the selected model routing and encryption key, if available.
+	ModelKey *E2EEModelKey
+	// OHTTPKeyConfig is the authenticated configuration when OHTTP is enabled.
+	OHTTPKeyConfig []byte
+	VerifiedAt     time.Time
 }
 
 type pendingSession struct {
@@ -76,11 +80,14 @@ func (c *inference) refreshSession(model string, p *pendingSession) {
 }
 
 // VerifyDeployment checks a deployment without sending a prompt or retaining a session.
-func VerifyDeployment(ctx context.Context, model string, o InferenceOptions, options ...VerifyOptions) (AttestationVerificationResult, error) {
-	if o.Receipt != nil {
-		return AttestationVerificationResult{}, detail("api.invalid_input", "field", "Receipt")
-	}
-	c, err := newStandalone(o)
+func VerifyDeployment(ctx context.Context, model string, o PreflightOptions, options ...VerifyOptions) (AttestationVerificationResult, error) {
+	c, err := newInference(InferenceOptions{
+		ClientOptions: o.ClientOptions, MaxRetries: o.MaxRetries, SigningAlgo: o.SigningAlgo,
+		E2EE: o.E2EE, E2EEVersion: o.E2EEVersion, ModelKeyMode: o.ModelKeyMode,
+		OHTTP: o.OHTTP, DisableTLSBinding: o.DisableTLSBinding,
+		GatewayVerification: o.GatewayVerification, ModelVerification: o.ModelVerification,
+		GoldenMeasurements: o.GoldenMeasurements,
+	})
 	if err != nil {
 		return AttestationVerificationResult{}, err
 	}
@@ -103,6 +110,7 @@ func (c *inference) verifyDeployment(ctx context.Context, model string, options 
 		return AttestationVerificationResult{}, err
 	}
 	result := cloneResult(s.result)
+	result.ModelKey = s.modelKey()
 	result.GoldenMeasurements = summary
 	return result, nil
 }

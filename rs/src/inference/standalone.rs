@@ -1,7 +1,7 @@
 use super::*;
+use crate::transport::{ordinary_client, Transport};
 
-/// Shared settings for one inference or preflight. Only explicit verifier handles
-/// can share state across independent calls.
+/// Verification settings shared by deployment checks and reusable clients.
 #[derive(Clone)]
 pub struct InferenceConfig {
     pub api_key: Option<String>,
@@ -91,13 +91,8 @@ pub async fn verify_deployment(
     model: &str,
     options: PreflightOptions,
 ) -> Result<AttestationVerificationResult, InferenceError> {
-    let scope = InferenceOptions {
-        config: options.config,
-        ..Default::default()
-    }
-    .scope()?;
-    scope
-        .sessions
+    let config = InferenceClientOptions::from(options.config).resolve()?;
+    Sessions::new(Arc::new(config))
         .verify_deployment(
             model,
             VerifyOptions {
@@ -107,11 +102,19 @@ pub async fn verify_deployment(
         .await
 }
 
-/// Settings for one standalone call and its internal retries.
+/// Standalone inference sends the request directly, without deployment checks.
+/// Supply a trusted model key for E2EE and a configured transport for TLS pinning or OHTTP.
 /// Use [`Self::with_receipt`] to retain the signed exchange for [`verify_response`].
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct InferenceOptions<'a> {
-    pub config: InferenceConfig,
+    pub connection: CloudApiOptions,
+    /// Optional routing pin. Required for E2EE. Ignored by Messages.
+    pub model_key: Option<E2eeModelKey>,
+    pub e2ee: bool,
+    pub e2ee_version: E2eeVersion,
+    pub model_key_mode: Option<ModelKeyMode>,
+    /// When present, inference uses this transport instead of `connection.http_client`.
+    pub ohttp_client: Option<OhttpClient>,
     pub request: RequestOptions,
     pub receipt: Option<&'a ResponseReceipt>,
 }
@@ -119,7 +122,7 @@ pub struct InferenceOptions<'a> {
 impl InferenceOptions<'_> {
     pub fn new(api_key: impl Into<Option<String>>) -> Self {
         Self {
-            config: InferenceConfig::new(api_key),
+            connection: CloudApiOptions::new(api_key),
             ..Default::default()
         }
     }
@@ -129,16 +132,42 @@ impl InferenceOptions<'_> {
     /// Use a new receipt for the next call even if this request later fails.
     pub fn with_receipt<'a>(self, receipt: &'a ResponseReceipt) -> InferenceOptions<'a> {
         InferenceOptions {
-            config: self.config,
-            request: self.request,
             receipt: Some(receipt),
+            ..self
         }
     }
 
     fn scope(self) -> Result<Inference, InferenceError> {
-        let options = InferenceClientOptions::from(self.config).resolve()?;
-        let receipts = Receipts::standalone(self.receipt)?;
-        Ok(Inference::new(options, self.request, receipts))
+        let mut connection = self.connection;
+        let base_url = crate::cloud_api::parse_base_url(&connection.base_url)?.to_string();
+        options::validate_key_mode(self.e2ee, self.e2ee_version, self.model_key_mode)?;
+        if self.e2ee && self.model_key.is_none() {
+            return Err(input("model_key", "E2EE requires an explicit model key").into());
+        }
+        let model_key = self.model_key.map(E2eeModelKey::canonical).transpose()?;
+        options::apply_auth(&mut connection.headers, connection.api_key.as_deref())?;
+        let transport = match (self.ohttp_client, connection.http_client) {
+            (Some(ohttp), _) => Transport::Ohttp(ohttp),
+            (None, Some(client)) => Transport::Http(client),
+            (None, None) => Transport::Http(ordinary_client()?),
+        };
+        Ok(Inference {
+            request: self.request,
+            receipts: Receipts::standalone(self.receipt)?,
+            options: Arc::new(SendOptions {
+                base_url,
+                headers: connection.headers,
+                max_retries: connection.max_retries,
+                e2ee: self.e2ee,
+                e2ee_version: self.e2ee_version,
+                model_key_mode: self.model_key_mode,
+                ohttp: matches!(transport, Transport::Ohttp(_)),
+                route: Route::Standalone {
+                    transport,
+                    model_key,
+                },
+            }),
+        })
     }
 }
 

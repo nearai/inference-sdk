@@ -77,10 +77,11 @@ System One example. Unset it for text questions.
 - **Chat, Responses and Messages** each send a JSON request and a streaming
   request. Treat streamed text as provisional until the stream ends and the
   receipt passes verification.
-- **Chat** and **Standalone Chat** use E2EE v4. **Standalone Chat** first
-  verifies the Gateway and model reports against Golden Measurements
-  without sending a prompt. Each standalone request repeats the deployment
-  check and uses its own receipt for response verification.
+- **Chat** and **Standalone Chat** use E2EE v4. **Standalone Chat** verifies
+  the Gateway and model reports against Golden Measurements once. It reuses
+  the pinned Gateway connection and selected model key for JSON and streaming,
+  then checks each receipt against the same evidence. When enabled, OHTTP
+  wraps only the inference requests.
 - The **Embeddings** example encrypts two inputs with E2EE v4 and prints
   the vector dimensions. It verifies the receipt only if the response
   includes an ID.

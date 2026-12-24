@@ -20,7 +20,7 @@ func run(ctx context.Context) error {
 		model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
 	}
 
-	// Both clients and standalone calls share the same verifier caches.
+	// Both clients and standalone deployment checks share the same verifier caches.
 	cpu := nearai.CPUVerifiers{
 		Intel: nearai.CreateDefaultIntelCPUVerifier(),
 		AMD:   nearai.CreateDefaultAMDCPUVerifier(),
@@ -56,8 +56,14 @@ func run(ctx context.Context) error {
 		return err
 	}
 
+	preflight := nearai.PreflightOptions{
+		ClientOptions:       options.ClientOptions,
+		GatewayVerification: options.GatewayVerification,
+		ModelVerification:   options.ModelVerification,
+		GoldenMeasurements:  golden,
+	}
 	for range 2 {
-		if _, err := nearai.VerifyDeployment(ctx, model, options); err != nil {
+		if _, err := nearai.VerifyDeployment(ctx, model, preflight); err != nil {
 			return err
 		}
 	}

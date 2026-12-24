@@ -52,7 +52,7 @@ impl Endpoint {
         })
     }
 
-    pub(super) fn validate(self, options: &InferenceClientOptions) -> Result<(), ApiError> {
+    pub(super) fn validate(self, options: &SendOptions) -> Result<(), ApiError> {
         match self {
             Self::SystemOne if options.ohttp || options.e2ee => {
                 Err(input("systemone", "requires a plaintext Gateway client"))
@@ -78,7 +78,7 @@ impl Endpoint {
         self != Self::Messages
     }
 
-    pub(super) fn signer_policy(self, options: &InferenceClientOptions) -> SignerPolicy {
+    pub(super) fn signer_policy(self, options: &SendOptions) -> SignerPolicy {
         match self {
             Self::Responses | Self::Messages => SignerPolicy::GatewayOnly,
             _ if options.uses_ephemeral_model_key() => SignerPolicy::ModelOnly,

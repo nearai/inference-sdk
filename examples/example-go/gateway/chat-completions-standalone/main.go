@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/http"
 	"time"
 
 	"example.com/nearai-inference-example/internal/demo"
@@ -28,23 +29,48 @@ func run(ctx context.Context, c demo.Config) error {
 	if err != nil {
 		return err
 	}
-	opts := nearai.InferenceOptions{
-		ClientOptions:      nearai.ClientOptions{APIKey: c.Key, BaseURL: c.BaseURL},
+	connection := nearai.ClientOptions{APIKey: c.Key, BaseURL: c.BaseURL}
+	deployment, err := nearai.VerifyDeployment(ctx, c.Model, nearai.PreflightOptions{
+		ClientOptions:      connection,
 		E2EE:               true,
 		OHTTP:              c.OHTTP,
 		SigningAlgo:        c.Algo,
 		GoldenMeasurements: verifier,
-	}
-
-	deployment, err := nearai.VerifyDeployment(ctx, c.Model, opts)
+	})
 	if err != nil {
 		return err
 	}
 	golden := deployment.GoldenMeasurements
-	if golden == nil {
-		return fmt.Errorf("missing Golden Measurements result")
+	if golden == nil || deployment.Gateway == nil || deployment.ModelKey == nil {
+		return fmt.Errorf("missing verified Gateway, model key or Golden Measurements result")
 	}
 	fmt.Printf("Verified the Gateway and %d model reports against Golden catalog %s.\n", len(golden.Models), golden.Digest)
+
+	// Pin both inference and signature lookups to the verified Gateway.
+	pinned, err := nearai.NewPinnedTransport(nil, deployment.Gateway.SPKIFingerprint)
+	if err != nil {
+		return err
+	}
+	defer pinned.CloseIdleConnections()
+	connection.HTTPClient = &http.Client{Transport: pinned}
+	verify := nearai.VerifyResponseOptions{
+		ClientOptions: connection,
+		Gateway:       deployment.Gateway,
+		Models:        deployment.Models,
+	}
+	opts := nearai.StandaloneInferenceOptions{
+		ClientOptions: connection,
+		E2EE:          true,
+		ModelKey:      deployment.ModelKey,
+	}
+	if c.OHTTP {
+		transport, err := nearai.NewOHTTPTransport(deployment.OHTTPKeyConfig, c.BaseURL, pinned, nil)
+		if err != nil {
+			return err
+		}
+		// Only the inference requests use the relay.
+		opts.HTTPClient = &http.Client{Transport: transport}
+	}
 
 	params := nearai.ChatCompletionsNewParams{
 		Model:               c.Model,
@@ -52,13 +78,13 @@ func run(ctx context.Context, c demo.Config) error {
 		Messages:            []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Reply with the word ok.")},
 	}
 
-	// Each standalone Chat request verifies the deployment again.
+	// Reuse the verified key and reports, with a separate receipt per request.
 	opts.Receipt = nearai.NewResponseReceipt()
 	completion, err := nearai.NewChatCompletion(ctx, params, opts)
 	if err != nil {
 		return err
 	}
-	verified, err := nearai.VerifyResponse(ctx, opts.Receipt)
+	verified, err := nearai.VerifyResponse(ctx, opts.Receipt, verify)
 	if err != nil {
 		return err
 	}
@@ -80,7 +106,7 @@ func run(ctx context.Context, c demo.Config) error {
 		return err
 	}
 	fmt.Println()
-	verified, err = nearai.VerifyResponse(ctx, opts.Receipt)
+	verified, err = nearai.VerifyResponse(ctx, opts.Receipt, verify)
 	if err != nil {
 		return err
 	}

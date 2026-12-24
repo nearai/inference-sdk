@@ -1,7 +1,7 @@
 import type * as typesafe from '@typesafe-ai/sdk';
 import { sendLegacySystemOne } from './compat/systemone';
 import { createRequest } from './cloud-api/connection';
-import { Inference } from './inference/execute';
+import { Inference } from './inference/client';
 import { type InferenceConfig, resolveOptions } from './inference/options';
 import { createModels } from './cloud-api/models';
 import { createAnthropicMessages } from './cloud-api/inference/anthropic';

@@ -73,11 +73,13 @@ func TestEmbeddingProviderAndStandaloneRetry(t *testing.T) {
 			opts := []option.RequestOption{option.WithHeader("X-Test", "pass"), option.WithMaxRetries(1)}
 			var result *openai.CreateEmbeddingResponse
 			var err error
-			o := standaloneTestOptions(client)
+			var o StandaloneInferenceOptions
+			var verify VerifyResponseOptions
 			switch mode {
 			case "client":
 				result, err = client.Embeddings.New(t.Context(), embeddingParams(), opts...)
 			case "standalone":
+				o, verify = standaloneTestOptions(t, client)
 				result, err = NewEmbedding(t.Context(), embeddingParams(), o, opts...)
 			case "external":
 				api := openai.NewClient(
@@ -101,7 +103,7 @@ func TestEmbeddingProviderAndStandaloneRetry(t *testing.T) {
 					t.Fatalf("unexpected model receipt %q, %v", receipt.SignatureKind, err)
 				}
 			} else {
-				checkStandaloneReceipt(t, o, id)
+				checkStandaloneReceipt(t, o, verify, id)
 			}
 			if cloud.chats.Load() != 2 || cloud.signatureCalls.Load() != 1 {
 				t.Fatal("expected one retry and one signature lookup")
@@ -140,7 +142,7 @@ func TestEmbeddingWithoutIDReturnsVectorsOnly(t *testing.T) {
 		w.Header().Set("X-Generation-Id", "unrelated")
 		io.WriteString(w, `{"data":[{"embedding":"AACAPwAAAMA="}]}`)
 	}, nil)
-	o := standaloneTestOptions(client)
+	o, verify := standaloneTestOptions(t, client)
 	params := embeddingParams()
 	params.EncodingFormat = openai.EmbeddingNewParamsEncodingFormatBase64
 	result, err := NewEmbedding(t.Context(), params, o)
@@ -150,7 +152,7 @@ func TestEmbeddingWithoutIDReturnsVectorsOnly(t *testing.T) {
 	if !strings.Contains(result.RawJSON(), "AACAPwAAAMA=") {
 		t.Error("base64 data missing from provider JSON")
 	}
-	_, err = VerifyResponse(t.Context(), o.Receipt)
+	_, err = VerifyResponse(t.Context(), o.Receipt, verify)
 	requireCode(t, err, "api.completion_not_found")
 	if cloud.signatureCalls.Load() != 0 {
 		t.Fatal("looked up a signature without a response ID")

@@ -1,7 +1,7 @@
 # TypeScript SDK API reference
 
 Use `InferenceClient` to reuse verified deployments and keep response receipts.
-For a single call, use the corresponding [standalone function](#standalone-inference).
+Use [standalone functions](#standalone-inference) to control when verification runs.
 
 | With an `InferenceClient` | Standalone | Result after `await` |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ For a single call, use the corresponding [standalone function](#standalone-infer
 | [`client.responses.create(body)`](#responses) | `createResponse(body)` | `Response` or `ResponsesStream` |
 | [`client.messages.create(body)`](#messages) | `createMessage(body)` | `Message` or `MessagesStream` |
 | [`client.systemOne(body)`](#system-one) | `systemOne(body)` | `SystemOneDecision` |
-| [`client.verifyResponse(id)`](#deployments-and-receipts) | `verifyResponse(receipt)` | `VerifiedCompletionResult` |
+| [`client.verifyResponse(id)`](#deployments-and-receipts) | `verifyResponse(receipt, options)` | `VerifiedCompletionResult` |
 | [`client.fetch(input, init?)`](#client-setup) | — | Fetch `Response` |
 
 [Client options](#client-options) · [Manual verification](#manual-verification) · [Golden Measurements](#golden-measurements) · [Encryption and transport](#encryption-and-transport) · [Errors](#errors) · [Migration](#migration)
@@ -49,32 +49,45 @@ that root. Read the body before verifying the response.
 
 ## Standalone inference
 
-All five inference functions take `(body, options?, requestOptions?)`.
-Include `model` in the body. Pass credentials, verification settings and
-an optional receipt in `InferenceOptions`, then provider request options.
-Each call verifies the deployment independently. Use a fresh receipt for
-each response you want to verify.
+Standalone functions send requests directly, without fetching model metadata
+or attestation reports. All five accept `(body, options?, requestOptions?)`.
+
+```ts
+import { createChatCompletion } from '@nearai/inference-sdk';
+
+const body = { model, messages: [{ role: 'user' as const, content: 'Hello' }] };
+const completion = await createChatCompletion(body, { apiKey });
+```
+
+For an encrypted request, supply a trusted `modelKey` with `publicKey` and
+`signingAlgo`, or obtain it from `verifyDeployment`. The key also pins routing
+when E2EE is off.
 
 ```ts
 import {
-  createChatCompletion,
   createResponseReceipt,
+  verifyDeployment,
   verifyResponse,
 } from '@nearai/inference-sdk';
 
+const { gateway, models, modelKey } = await verifyDeployment(model, {
+  apiKey, goldenMeasurements: true,
+});
 const receipt = createResponseReceipt();
-const completion = await createChatCompletion(
-  { model, messages: [{ role: 'user', content: 'Hello' }] },
-  { apiKey, e2ee: true, receipt },
-  { timeout: 60_000 },
-);
-await verifyResponse(receipt);
-console.log(completion.choices[0]?.message.content);
+const reply = await createChatCompletion(body, {
+  apiKey, modelKey, e2ee: true, receipt,
+});
+await verifyResponse(receipt, { apiKey, gateway, models });
+console.log(reply.choices[0]?.message.content);
 ```
 
-Consume a stream before verification. If signature retrieval fails temporarily,
-retry `verifyResponse` with the same receipt.
-[JSON and streaming example](../../examples/example-js/gateway/chat-completions-standalone.ts)
+Pass `fetch` explicitly for TLS pinning or OHTTP. The [Standalone Chat
+example](../../examples/example-js/gateway/chat-completions-standalone.ts)
+uses the same verified key for JSON and streaming requests. Each request
+gets its own receipt. Read the full response before calling `verifyResponse`.
+Each call looks up the signature again using the supplied connection and
+checks it against the reports you provide. Retrying a lookup never resends
+the prompt.
 
 ## Models
 
@@ -190,7 +203,7 @@ that inference request. Deployment checks and signature lookups use the
 client setting. `timeout` applies per attempt. An `AbortSignal` cancels
 the request or a pending retry.
 
-Node.js pins the Gateway TLS key by default. Setting
+The Node.js client pins the Gateway TLS key by default. Setting
 `gatewayVerification.includeSpkiFingerprint` to `false` disables pinning
 for a TLS-terminating proxy. Browsers only support the unpinned transport.
 [Client option types](../src/types/inference-client.ts) · [Verification guide](./verification-guide.md)
@@ -203,17 +216,19 @@ runs once. Both accept `forceRefresh: true` to refresh the reports and the
 built-in verifier's online Golden catalog.
 
 The result includes `gateway`, `models`, `verifiedAt` in Unix milliseconds
-and optional `goldenMeasurements`. Each attestation includes its decoded
-`report`. Gateway-only deployments have an empty `models` array. Model E2EE,
+and, when available, `modelKey`, `ohttpKeyConfig` and `goldenMeasurements`.
+Each attestation includes its decoded `report`. Gateway-only deployments
+have an empty `models` array. Model E2EE,
 Golden Measurements and model deployment policies require model evidence.
 
 After reading the [response or stream](./verification-guide.md#verify-a-response),
-call `client.verifyResponse(id)` or `verifyResponse(receipt)` to verify the
+call `client.verifyResponse(id)` or `verifyResponse(receipt, options)` to verify the
 signed request and response bytes. Both return `id`, `signature` and
 `signatureKind`.
 
 - For `gateway`, `attestation` contains the verified Gateway report.
-- For `provider_tee`, `attestations` lists all verified reports matching the selected model signer.
+- For `provider_tee`, `attestations` lists verified reports for the model signer.
+  If a standalone call pinned a key, the reports must also match that key and its mode.
 
 Use `client.clearResponseCache()` to discard retained responses.
 
@@ -323,7 +338,7 @@ reports that passed. `toJSON()` omits them. [Error handling](./verification-guid
 
 ## Migration
 
-- The root import now enables Gateway TLS pinning by default in Node.js.
+- The Node.js client and `verifyDeployment` pin the Gateway TLS key by default.
   Import from `@nearai/inference-sdk/browser` to keep the previous Fetch behavior.
 - Replace `ant` with `anthropic` and `@nearai/inference-sdk/ant` with
   `@nearai/inference-sdk/anthropic`.

@@ -132,7 +132,7 @@ func TestSystemOneUsesConfiguredAPIKeyHeader(t *testing.T) {
 		o.APIKey = ""
 		o.Headers = http.Header{"Api-Key": {"configured"}}
 	})
-	o := standaloneTestOptions(client)
+	o := StandaloneInferenceOptions{ClientOptions: client.options.ClientOptions}
 	result, err := SystemOneWithHeaders(t.Context(), systemOneRequest(), o, http.Header{
 		"Api-Key": {"overridden"}, "Authorization": {"overridden"}, "Accept": {"text/plain"},
 	})

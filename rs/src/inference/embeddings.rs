@@ -1,7 +1,7 @@
 //! Embeddings return a non-streaming list. Only replies with an ID have a receipt.
 use super::*;
 
-pub(super) fn validate_options(options: &InferenceClientOptions) -> Result<(), ApiError> {
+pub(super) fn validate_options(options: &SendOptions) -> Result<(), ApiError> {
     if options.e2ee
         && (options.e2ee_version != E2eeVersion::V4 || options.uses_ephemeral_model_key())
     {

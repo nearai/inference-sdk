@@ -1,8 +1,9 @@
 # NEAR AI Inference SDK for Go
 
 Send Chat Completions, Embeddings, Responses, Messages and System One requests
-through the NEAR AI Cloud Gateway. The SDK checks the deployment before inference
-and lets you verify each response by ID.
+through the NEAR AI Cloud Gateway. The inference client checks deployments
+automatically and lets you verify each response by ID. Standalone functions
+let you control when to verify deployments and responses.
 
 ## Install
 
@@ -71,11 +72,14 @@ Reuse the client to cache verified deployments. For streaming, use
 `client.Chat.Completions.NewStreaming`. Read the full stream and check
 `stream.Err()` before calling `VerifyResponse`.
 
-For a [standalone request](./docs/api-reference.md#standalone-inference),
-pass a fresh `nearai.NewResponseReceipt()` in `InferenceOptions.Receipt` to
-`nearai.NewChatCompletion` and call `nearai.VerifyResponse(ctx, receipt)` afterward.
+[Standalone inference](./docs/api-reference.md#standalone-inference) sends the
+request directly. An API key is enough for plaintext Chat. For E2EE, call
+`nearai.VerifyDeployment` first and pass the returned `ModelKey` to
+`StandaloneInferenceOptions`. The [standalone example](../examples/example-go/gateway/chat-completions-standalone/main.go)
+reuses the verified deployment for JSON and streaming, with a separate
+`ResponseReceipt` for each call.
 
-## Configuration
+## Client configuration
 
 | Feature | Default and options |
 | --- | --- |

@@ -6,6 +6,7 @@ import {
   createResponse,
   createResponseReceipt,
   InferenceClient,
+  verifyDeployment,
   verifyResponse,
 } from '../src/browser';
 import { createEcdsaGateway } from './ecdsa-gateway-fixtures';
@@ -104,19 +105,28 @@ describe('Responses API', () => {
   test('standalone calls verify a streamed response without a client or ID', async () => {
     const fixture = responsesGateway({ streaming: true });
     jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+    const config = inferenceClientOptions(fixture.gateway);
+    const { gateway, modelKey } = await verifyDeployment(model, {
+      ...config,
+      e2ee: false,
+    });
     const receipt = createResponseReceipt();
     const stream = await createResponse(
       { ...{ model, input: 'hello', store: false }, stream: true },
       {
-        ...inferenceClientOptions(fixture.gateway),
-        e2ee: false,
+        baseUrl,
+        headers: config.headers,
+        modelKey,
         receipt,
       },
     );
     const events = [];
     for await (const event of stream) events.push(event.type);
     expect(events.length).toBeGreaterThan(0);
-    await expect(verifyResponse(receipt)).resolves.toMatchObject({
+    expect(fixture.gateway.state.gatewayAttestationRequests).toBe(1);
+    await expect(
+      verifyResponse(receipt, { baseUrl, headers: config.headers, gateway }),
+    ).resolves.toMatchObject({
       id: 'resp_fixture',
       signatureKind: 'gateway',
     });
@@ -286,10 +296,25 @@ describe('Responses API', () => {
       ...inferenceClientOptions(fixture.gateway),
       e2ee: false,
     });
-    await client.responses.create({ model, input: 'Hello' });
-    await expect(client.verifyResponse('resp_fixture')).rejects.toMatchObject({
-      failure: { code: 'signature.kind_mismatch' },
+    const request = { model, input: 'Hello' };
+    const error = { failure: { code: 'signature.kind_mismatch' } };
+    await client.responses.create(request);
+    await expect(client.verifyResponse('resp_fixture')).rejects.toMatchObject(
+      error,
+    );
+
+    const deployment = await client.verifyDeployment(model);
+    const { headers } = inferenceClientOptions(fixture.gateway);
+    const receipt = createResponseReceipt();
+    await createResponse(request, {
+      baseUrl,
+      headers,
+      modelKey: deployment.modelKey,
+      receipt,
     });
+    await expect(
+      verifyResponse(receipt, { baseUrl, headers, ...deployment }),
+    ).rejects.toMatchObject(error);
   });
 
   const responseCreated =

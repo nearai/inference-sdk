@@ -45,6 +45,13 @@ type cloudAPI struct {
 	maxRetries int
 }
 
+func (c *cloudAPI) transport() http.RoundTripper {
+	if c.http.Transport == nil {
+		return http.DefaultTransport
+	}
+	return c.http.Transport
+}
+
 func cloudBaseURL(raw string) (*url.URL, error) {
 	if raw == "" {
 		raw = DefaultBaseURL

@@ -12,7 +12,7 @@ impl Operation {
     pub(super) fn parse(
         request: reqwest::Request,
         endpoint: Endpoint,
-        options: &InferenceClientOptions,
+        options: &SendOptions,
     ) -> Result<Self, ApiError> {
         endpoint.validate(options)?;
         let decoded = decode_request(&request)?;
@@ -33,15 +33,15 @@ impl Operation {
 
     pub(super) fn prepare(
         &self,
-        options: &InferenceClientOptions,
-        session: &Session,
+        options: &SendOptions,
+        model_key: Option<&E2eeModelKey>,
     ) -> Result<(reqwest::Request, Option<ResponseContext>), InferenceError> {
         let mut request = self
             .request
             .try_clone()
             .ok_or_else(|| input("body", "buffered body required"))?;
         if let Some(decoded) = &self.encrypted_input {
-            let model_key = session.model_key().ok_or_else(|| {
+            let model_key = model_key.ok_or_else(|| {
                 protocol(
                     "policy.model_attestation_required",
                     "E2EE requires model evidence",
@@ -50,7 +50,7 @@ impl Operation {
             let prepared = prepare_decoded_request(
                 request,
                 decoded,
-                &model_key,
+                model_key,
                 options.e2ee_version,
                 self.endpoint.encrypted_path()?,
                 options.model_key_mode,
@@ -60,10 +60,7 @@ impl Operation {
         let headers = request.headers_mut();
         remove_e2ee_headers(headers);
         headers.insert(NO_ALIASING_HEADER, HeaderValue::from_static("true"));
-        if let Some(key) = session
-            .model_key()
-            .filter(|_| self.endpoint.pin_model_key())
-        {
+        if let Some(key) = model_key {
             headers.insert(
                 "x-model-pub-key",
                 HeaderValue::from_str(&key.public_key)

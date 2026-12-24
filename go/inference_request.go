@@ -80,12 +80,24 @@ type exchange struct {
 	client     *inference
 	input      *inferenceRequest
 	session    *session
+	transport  http.RoundTripper
+	modelKey   *E2EEModelKey
 	wire       *http.Request
 	body       []byte
 	encryption *PreparedE2EEChatRequest
 }
 
-func (c *inference) prepare(input *inferenceRequest, s *session) (*exchange, error) {
+func (c *inference) prepare(input *inferenceRequest) (*exchange, error) {
+	x := &exchange{client: c, input: input, body: input.body}
+	if call := c.standalone; call != nil {
+		x.transport, x.modelKey = c.api.transport(), call.key
+	} else {
+		s, err := c.sessionForRequest(input.original.Context(), input.model)
+		if err != nil {
+			return nil, err
+		}
+		x.session, x.transport, x.modelKey = s, s.transport, s.modelKey()
+	}
 	req := input.original.Clone(input.original.Context())
 	req.Host = ""
 	req.Header = c.inferenceHeaders(input)
@@ -94,22 +106,24 @@ func (c *inference) prepare(input *inferenceRequest, s *session) (*exchange, err
 	req.TransferEncoding = nil
 	req.Trailer = nil
 	req.GetBody = nil
-	x := &exchange{client: c, input: input, session: s, wire: req, body: input.body}
+	x.wire = req
+	if input.endpoint == messagesEndpoint {
+		x.modelKey = nil
+	}
 	if !c.options.E2EE {
-		if s.selected != nil && input.endpoint != messagesEndpoint {
-			req.Header.Set("X-Model-Pub-Key", s.selected.SigningPublicKey)
+		if x.modelKey != nil {
+			req.Header.Set("X-Model-Pub-Key", x.modelKey.PublicKey)
 		}
 		return x, nil
 	}
-	if s.selected == nil {
+	if x.modelKey == nil {
 		return nil, failure("policy.model_attestation_required", nil)
 	}
-	key := E2EEModelKey{c.options.SigningAlgo, s.selected.SigningPublicKey}
 	var err error
 	if input.endpoint == embeddingsEndpoint {
-		x.encryption, err = PrepareE2EEV4Request(req, key, "/v1/embeddings")
+		x.encryption, err = PrepareE2EEV4Request(req, *x.modelKey, "/v1/embeddings")
 	} else {
-		x.encryption, err = PrepareE2EEChatRequestWithVersion(req, key, c.options.E2EEVersion, c.options.ModelKeyMode)
+		x.encryption, err = PrepareE2EEChatRequestWithVersion(req, *x.modelKey, c.options.E2EEVersion, c.options.ModelKeyMode)
 	}
 	if err != nil {
 		return nil, err

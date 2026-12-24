@@ -1,125 +1,82 @@
-import { parseJsonBytes } from '../utils/common';
-import * as v from 'valibot';
-import type { Receipts } from '../receipts/records';
-import { bindReceipt, type CapturedResponse } from '../receipts/verify';
-import type { Sessions } from '../session/preflight';
 import { mergeCloudApiRequestHeaders } from '../cloud-api/connection';
-import type { ProviderOptions } from '../cloud-api/inference/provider';
 import { dispatch } from '../cloud-api/inference/attempt';
+import type { SignerPolicy, WireExchange } from '../receipts/verify';
 import { retryRequest } from '../transport/retry';
+import type { E2eeModelKey } from '../types/e2ee';
 import { createRouter } from './endpoints';
-import type { InferenceConfig } from './options';
-import type { Operation } from './protocol';
+import type { Operation, RequestConfig } from './protocol';
 
-const rejectedKey = v.object({
-  error: v.object({
-    code: v.picklist(['stale_model_key', 'ephemeral_replica_unavailable']),
-  }),
-});
+type Target = {
+  fetch: typeof globalThis.fetch;
+  modelKey?: E2eeModelKey;
+  record?: (exchange: WireExchange, policy: SignerPolicy) => void;
+  onResponse?: (response: Response) => Promise<void>;
+};
 
-async function isKeyRejected(response: Response) {
-  if (![409, 429, 503].includes(response.status)) return false;
-  const body: unknown = await response
-    .clone()
-    .arrayBuffer()
-    .then(parseJsonBytes)
-    .catch(() => undefined);
-  return v.is(rejectedKey, body);
-}
-
-// Provider calls retry the native SDK operation. Raw fetch retries the wire request here.
-type Invocation = {
+export type SendOptions = {
   source: 'provider' | 'fetch';
   maxRetries?: number;
   deadline?: AbortSignal;
   headers?: Headers;
-  register?: (record: CapturedResponse) => void;
 };
 
-export class Inference {
-  private route;
-  readonly provider: ProviderOptions;
-  constructor(
-    private config: InferenceConfig,
-    private sessions: Sessions,
-    private receipts?: Pick<Receipts, 'generation' | 'register'>,
-  ) {
-    this.route = createRouter(config.cloud.baseUrl);
-    this.provider = {
-      cloud: config.cloud,
-      startRequest: () => {
-        const register = this.recorder();
-        return (request, deadline) =>
-          this.send(request, { source: 'provider', deadline, register });
-      },
-    };
-  }
+type Invocation = SendOptions & {
+  target: (model: string, signal: AbortSignal) => Target | Promise<Target>;
+};
 
-  private recorder() {
-    const receipts = this.receipts;
-    if (!receipts) return;
-    const generation = receipts.generation;
-    return (record: CapturedResponse) => receipts.register(record, generation);
-  }
+async function sendOnce(
+  operation: Operation,
+  signal: AbortSignal,
+  call: Invocation,
+) {
+  const target = await call.target(operation.model, signal);
+  signal.throwIfAborted();
+  const wire = operation.prepare(target.modelKey);
+  const response = await dispatch(
+    target.fetch,
+    wire.request,
+    operation.resource,
+    call.deadline,
+  );
+  if (target.onResponse) await target.onResponse(response);
+  return {
+    response,
+    record: target.record,
+    requestBody: wire.requestBody,
+    decryptResponse: wire.decryptResponse,
+  };
+}
 
-  async send(request: Request, invocation: Invocation) {
-    const endpoint = this.route(request);
-    const {
-      source,
-      maxRetries = 0,
-      deadline,
-      register = this.recorder(),
-    } = invocation;
+// Provider calls retry the native SDK operation. Raw fetch retries the wire request here.
+export function createSender(config: RequestConfig) {
+  const route = createRouter(config.cloud.baseUrl);
+  return async function send(request: Request, call: Invocation) {
+    const endpoint = route(request);
     const headers =
-      invocation.headers ??
+      call.headers ??
       mergeCloudApiRequestHeaders({
-        configuration: this.config.cloud.request,
+        configuration: config.cloud.request,
         requestHeaders: request.headers,
       });
     const operation = await endpoint.parse({
       request,
       headers,
-      config: this.config,
-      source,
+      config,
+      source: call.source,
     });
     const { signal } = request;
-    const { response, session, requestBody, decryptResponse } =
-      await retryRequest(maxRetries, signal, () =>
-        this.sendOnce(operation, signal, deadline),
+    const { response, record, requestBody, decryptResponse } =
+      await retryRequest(call.maxRetries ?? 0, signal, () =>
+        sendOnce(operation, signal, call),
       );
-    const binding = bindReceipt(session, endpoint.signerPolicy);
     return operation.receive({
       response,
       signal,
       decryptResponse,
-      register: register
+      register: record
         ? (id, responseBody) =>
-            register({ id, requestBody, responseBody, binding })
+            record({ id, requestBody, responseBody }, endpoint.signerPolicy)
         : undefined,
     });
-  }
-
-  private async sendOnce(
-    operation: Operation,
-    signal: AbortSignal,
-    deadline?: AbortSignal,
-  ) {
-    const session = await this.sessions.forRequest(operation.model, signal);
-    signal.throwIfAborted();
-    const wire = operation.prepare(session.route);
-    const response = await dispatch(
-      session.fetch,
-      wire.request,
-      operation.resource,
-      deadline,
-    );
-    if (session.route?.ephemeral && (await isKeyRejected(response)))
-      this.sessions.rejectKey(operation.model, session);
-    return {
-      response,
-      session,
-      requestBody: wire.requestBody,
-      decryptResponse: wire.decryptResponse,
-    };
-  }
+  };
 }

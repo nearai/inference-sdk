@@ -2,7 +2,7 @@ import { NO_ALIASING_HEADER } from '../cloud-api/connection';
 import { captureCompletion } from '../receipts/capture';
 import { removeE2eeHeaders } from '../transport/headers';
 import type { E2eeV4EndpointPath } from '../types/e2ee';
-import { VerificationError, invalidInput } from '../utils/errors';
+import { invalidInput, VerificationError } from '../utils/errors';
 import { decodeInferenceRequest, prepareDecodedRequest } from './e2ee-request';
 import type { Operation, RequestContext } from './protocol';
 
@@ -60,8 +60,7 @@ export async function parseJsonRequest(
   return {
     model: decoded.body.model,
     resource: 'completion',
-    prepare(route) {
-      const modelKey = route?.modelKey;
+    prepare(modelKey) {
       if (config.e2ee && protocol.encryptedPath) {
         if (!modelKey)
           throw new VerificationError({

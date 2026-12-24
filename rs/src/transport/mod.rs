@@ -7,6 +7,12 @@ pub(crate) mod sse;
 pub use ohttp::{create_ohttp_client, OhttpClient};
 pub use pinned_tls::create_pinned_tls_client;
 
+#[derive(Clone)]
+pub(crate) enum Transport {
+    Http(reqwest::Client),
+    Ohttp(OhttpClient),
+}
+
 pub(crate) fn ordinary_client() -> Result<reqwest::Client, crate::InferenceError> {
     reqwest::Client::builder()
         .retry(reqwest::retry::never())

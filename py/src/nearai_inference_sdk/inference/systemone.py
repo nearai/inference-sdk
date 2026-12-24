@@ -19,10 +19,9 @@ from ..types.cloud_api import NO_ALIASING_HEADER
 from ..utils.errors import ApiError, api_failure
 from ..utils.json import parse_json
 from .endpoints import SYSTEM_ONE
-from .protocol import Operation
+from .protocol import Operation, Route
 
 if TYPE_CHECKING:
-    from ..session.gateway import Session
     from .execute import Inference
 
 
@@ -59,7 +58,7 @@ async def _capture(
         request, request_headers, validate_decision
     )
 
-    def prepare(session: Session):
+    def prepare(route: Route):
         attempt = httpx.Request(
             request.method,
             request.url,
@@ -67,8 +66,8 @@ async def _capture(
             content=request_body,
             extensions=request.extensions,
         )
-        if SYSTEM_ONE.pin_model_key and session.model_key is not None:
-            attempt.headers['x-model-pub-key'] = session.model_key.public_key
+        if SYSTEM_ONE.pin_model_key and route.model_key is not None:
+            attempt.headers['x-model-pub-key'] = route.model_key.public_key
         return attempt, None
 
     reply = await client.exchange(Operation(model, 'systemone', prepare), max_retries)
@@ -87,9 +86,9 @@ async def _capture(
             decision_id,
             request_body,
             captured,
-            reply.session,
+            reply.route,
             generation=generation,
-            gateway_only=SYSTEM_ONE.gateway_only,
+            endpoint=SYSTEM_ONE,
         )
 
     # HTTPX decodes the body but retains the original compression headers.

@@ -1,7 +1,7 @@
-//! One parsed operation can make several attempts. Each attempt binds to its own session.
+//! Request attempts share the wire protocol. Only client attempts resolve verified sessions.
 use super::*;
 use crate::inference::e2ee::ResponseContext;
-use crate::transport::retry::Attempt;
+use crate::transport::{retry::Attempt, Transport};
 
 pub(super) struct Exchange {
     pub response: InferenceResponse,
@@ -111,10 +111,26 @@ impl Inference {
         operation: Operation,
         generation: u64,
     ) -> Result<Exchange, InferenceError> {
+        crate::cloud_api::validate_model_id(&operation.model)?;
         let mut index = 0;
         loop {
-            let session = self.sessions.for_request(&operation.model).await?;
-            let (request, enc_ctx) = operation.prepare(&self.options, &session)?;
+            let session;
+            let (transport, model_key, managed) = match &self.options.route {
+                Route::Client(sessions) => {
+                    session = sessions.for_request(&operation.model).await?;
+                    (
+                        &session.transport,
+                        session.model_key(),
+                        Some((sessions, &session)),
+                    )
+                }
+                Route::Standalone {
+                    transport,
+                    model_key,
+                } => (transport, model_key.clone(), None),
+            };
+            let model_key = model_key.filter(|_| operation.endpoint.pin_model_key());
+            let (request, enc_ctx) = operation.prepare(&self.options, model_key.as_ref())?;
             let request_body = if self.receipts.enabled() {
                 request
                     .body()
@@ -125,17 +141,15 @@ impl Inference {
                 Vec::new()
             };
             let mut attempt = Attempt::default();
-            let mut result = send_once(
-                &session,
-                request,
-                operation.endpoint.resource(),
-                &mut attempt,
-            )
-            .await;
+            let mut result = transport
+                .send_attempt(request, operation.endpoint.resource(), &mut attempt)
+                .await;
             if let Ok(response) = &mut result {
                 attempt.status(response.status, &response.headers);
-                if self.options.uses_ephemeral_model_key() && rejected_key(response).await {
-                    self.sessions.reject_key(&operation.model, &session).await;
+                if let Some((sessions, session)) = managed {
+                    if self.options.uses_ephemeral_model_key() && rejected_key(response).await {
+                        sessions.reject_key(&operation.model, session).await;
+                    }
                 }
             }
             match attempt.delay {
@@ -150,8 +164,8 @@ impl Inference {
                         generation,
                         binding: ReceiptBinding {
                             request: request_body,
-                            session,
-                            algo: self.options.signing_algo,
+                            session: managed.map(|(_, session)| session.clone()),
+                            model_key,
                             policy: operation.endpoint.signer_policy(&self.options),
                         },
                         enc_ctx,
@@ -162,33 +176,35 @@ impl Inference {
     }
 }
 
-async fn send_once(
-    session: &Session,
-    request: reqwest::Request,
-    resource: ApiResource,
-    attempt: &mut Attempt,
-) -> Result<InferenceResponse, InferenceError> {
-    if let Some(ohttp) = &session.ohttp {
-        return ohttp.send_attempt(request, attempt).await;
+impl Transport {
+    async fn send_attempt(
+        &self,
+        request: reqwest::Request,
+        resource: ApiResource,
+        attempt: &mut Attempt,
+    ) -> Result<InferenceResponse, InferenceError> {
+        let client = match self {
+            Self::Http(client) => client,
+            Self::Ohttp(ohttp) => return ohttp.send_attempt(request, attempt).await,
+        };
+        let response = client
+            .execute(request)
+            .await
+            .map_err(|e| attempt.transport(e, resource))?;
+        Ok(InferenceResponse {
+            status: response.status(),
+            headers: response.headers().clone(),
+            body: Box::pin(response.bytes_stream().map(move |chunk| {
+                chunk.map_err(|_| {
+                    ApiError::Transport {
+                        resource,
+                        reason: ApiTransportReason::ResponseBody,
+                    }
+                    .into()
+                })
+            })),
+        })
     }
-    let response = session
-        .client
-        .execute(request)
-        .await
-        .map_err(|e| attempt.transport(e, resource))?;
-    Ok(InferenceResponse {
-        status: response.status(),
-        headers: response.headers().clone(),
-        body: Box::pin(response.bytes_stream().map(move |chunk| {
-            chunk.map_err(|_| {
-                ApiError::Transport {
-                    resource,
-                    reason: ApiTransportReason::ResponseBody,
-                }
-                .into()
-            })
-        })),
-    })
 }
 
 // An interrupted error body can still permit an HTTP retry. It cannot retire a key.

@@ -1,10 +1,10 @@
-import { verifyGateway } from '../attestation/gateway';
 import { runDeploymentPolicy } from '../attestation/deployment';
+import { verifyGateway } from '../attestation/gateway';
 import { verifyOhttpKeyConfig } from '../attestation/ohttp';
-import type { InferenceConfig } from '../inference/options';
 import { getCompletionSignature } from '../cloud-api/signature';
-import type { CompletionSignature } from '../types/chat';
+import type { InferenceConfig } from '../inference/options';
 import { createOhttpFetch } from '../transport/ohttp';
+import type { CompletionSignature } from '../types/chat';
 import type { CompletionSignatureQuery } from '../types/cloud-api';
 import type { DeploymentEvidence } from '../types/inference-client';
 import type {
@@ -19,6 +19,7 @@ export type Session = {
   signingAlgo: InferenceConfig['signingAlgo'];
   evidence: DeploymentEvidence;
   route: ReturnType<typeof routeFor>;
+  ohttpKeyConfig?: Uint8Array;
   fetch: typeof globalThis.fetch;
   fetchSignature: (
     query: CompletionSignatureQuery,
@@ -59,7 +60,7 @@ function inferenceFetch(
   gateway: VerifiedGatewayAttestation,
   fetch: typeof globalThis.fetch,
 ) {
-  if (!config.ohttp) return fetch;
+  if (!config.ohttp) return { fetch };
 
   const { ohttpAttestation } = gateway.report;
   if (!ohttpAttestation)
@@ -68,12 +69,15 @@ function inferenceFetch(
     ohttpAttestation,
     signer: gateway.signer,
   });
-  return createOhttpFetch({
-    keyConfig,
-    baseUrl: config.cloud.baseUrl,
-    fetch,
-    forwardedHeaders: [...config.cloud.request.defaultHeaders.keys()],
-  });
+  return {
+    ohttpKeyConfig: keyConfig,
+    fetch: createOhttpFetch({
+      keyConfig,
+      baseUrl: config.cloud.baseUrl,
+      fetch,
+      forwardedHeaders: [...config.cloud.request.defaultHeaders.keys()],
+    }),
+  };
 }
 
 export async function establishSession(
@@ -89,14 +93,14 @@ export async function establishSession(
   try {
     const connection = transport.connect(clientBinding.spkiFingerprint);
     const cloud = { ...config.cloud, fetch: connection };
-    const fetch = inferenceFetch(config, gateway, connection);
+    const transportOptions = inferenceFetch(config, gateway, connection);
     await collectVerifiedModels(cloud, model, config, models);
     const route = routeFor(models, config);
     return {
       signingAlgo: config.signingAlgo,
       evidence: { gateway, models, verifiedAt: Date.now() },
       route,
-      fetch,
+      ...transportOptions,
       fetchSignature: (query) => getCompletionSignature(cloud, query),
     };
   } catch (error) {

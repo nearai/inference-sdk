@@ -2,6 +2,10 @@ use super::*;
 
 #[derive(Clone, Debug)]
 pub struct AttestationVerificationResult {
+    /// Model key selected from the verified reports for this deployment.
+    pub model_key: Option<E2eeModelKey>,
+    /// Authenticated Gateway key configuration when OHTTP was requested.
+    pub ohttp_key_config: Option<Vec<u8>>,
     pub golden_measurements: Option<GoldenMeasurementsResult>,
     pub gateway: VerifiedGatewayAttestation,
     pub models: Vec<VerifiedModelAttestation>,
@@ -58,6 +62,8 @@ impl Sessions {
     ) -> Result<AttestationVerificationResult, InferenceError> {
         let (session, golden_measurements) = self.preflight(model, options).await?;
         Ok(AttestationVerificationResult {
+            model_key: session.model_key(),
+            ohttp_key_config: session.ohttp_key_config.clone(),
             gateway: session.gateway.clone(),
             models: session.models.clone(),
             verified_at: session.verified_at,

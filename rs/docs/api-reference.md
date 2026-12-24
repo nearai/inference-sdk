@@ -23,29 +23,46 @@ and `max_retries: Option<u32>` for inference on the new handle.
 
 ## Standalone inference
 
-Pass the client method's input followed by `InferenceOptions<'_>`. Each
-call verifies the deployment independently. Use `config: InferenceConfig`
-for shared settings, `request: RequestOptions` for this request and a fresh
-`ResponseReceipt` for each response you want to verify.
+Pass the client method's input followed by `InferenceOptions<'_>`. Standalone
+calls send directly to the Gateway. They do no attestation, model lookup or
+Golden Measurements check. Use `InferenceClient` for automatic verification.
 
 ```rust
-use nearai_inference_sdk::{
-    create_chat_completion, verify_response, InferenceOptions, ResponseReceipt,
-};
+use nearai_inference_sdk::{create_chat_completion, InferenceOptions};
 use serde_json::json;
-use std::time::Duration;
 
-let receipt = ResponseReceipt::new();
-let mut options = InferenceOptions::new(api_key).with_receipt(&receipt);
-options.request.timeout = Some(Duration::from_secs(60));
 let request = json!({
     "model": model,
     "messages": [{"role": "user", "content": "Hello!"}]
 });
-let reply = create_chat_completion(request, options).await?;
-verify_response(&receipt).await?;
-println!("{reply}");
+let reply = create_chat_completion(request, InferenceOptions::new(api_key)).await?;
 ```
+
+| Field | Behavior |
+| --- | --- |
+| `connection` | `CloudApiOptions` with `api_key`, `base_url`, `headers`, `max_retries` and optional `http_client`. Use `create_pinned_tls_client` for explicit TLS pinning |
+| `model_key` | Optional `E2eeModelKey` for routing. Messages omit the pin. Supplying a key alone leaves E2EE off |
+| `e2ee`, `e2ee_version`, `model_key_mode` | E2EE requires a trusted `model_key` before sending. The endpoint restrictions below apply. Retries keep the same key |
+| `ohttp_client` | Optional `OhttpClient` built with `create_ohttp_client`. This transport takes precedence over `connection.http_client` for inference |
+| `request` | `RequestOptions` with extra headers, timeout and retry override for inference |
+| `receipt` | Optional `&ResponseReceipt`. Use `options.with_receipt(&receipt)` with a fresh receipt for each call you plan to verify |
+
+For explicit checks, call `verify_deployment` once and supply its selected
+`model_key` and the transport you build from its Gateway evidence.
+Use a fresh receipt for each request. After reading the response, verify it
+with the connection and reports you trust.
+
+```rust
+let verified = verify_response(&receipt, VerifyResponseOptions {
+    connection: &cloud,
+    gateway: &deployment.gateway,
+    models: &deployment.models,
+}).await?;
+```
+
+Each call fetches the signature using the supplied connection and Gateway
+signing algorithm. Pass `models: &[]` to accept only Gateway signatures
+where the endpoint permits them.
 
 [Standalone JSON and streaming example](../../examples/example-rs/src/gateway/chat_completions_standalone.rs)
 
@@ -91,8 +108,10 @@ them with `futures_util::StreamExt` or `TryStreamExt`.
 | Messages | `id` or `message_start.message.id` | Gateway | No | Yes |
 | System One | `decision_id` from `X-Generation-Id` | Gateway or selected model | No | No |
 
-A model signature requires a verified model route. Embeddings return float
-or base64 vectors. A response without an ID has no verifiable receipt.
+For a pinned standalone request, a model signature must match a verified
+report with the pinned key, algorithm and key mode. Without a pin, supply
+a verified report matching the model signer. Embeddings return float or
+base64 vectors. A response without an ID has no verifiable receipt.
 
 ### System One
 
@@ -152,22 +171,25 @@ disable the corresponding reuse or retention.
 | --- | --- | --- |
 | Inspect a deployment | `client.verify_deployment(model)` | `verify_deployment(model, PreflightOptions::default())` |
 | Refresh a deployment | `client.verify_deployment_with_options(model, VerifyOptions { force_refresh: true })` | Set `force_refresh: true` in `PreflightOptions` alongside `config` |
-| Verify signed bytes | `client.verify_response(id)` | `verify_response(&receipt)` |
+| Verify signed bytes | `client.verify_response(id)` | `verify_response(&receipt, options)` with `VerifyResponseOptions` |
 
 `AttestationVerificationResult` includes `gateway`, `models`, `verified_at`
-in Unix milliseconds and optional `golden_measurements`. Each verified
+in Unix milliseconds and optional `golden_measurements`. It also returns
+`model_key: Option<E2eeModelKey>` for the selected model and
+`ohttp_key_config: Option<Vec<u8>>` when OHTTP is enabled. Each verified
 attestation includes its decoded `report` and authenticated `evidence`.
 
 `VerifiedCompletionResult` includes `id`, `signature` and `signature_kind()`.
 For `CompletionSignatureKind::Gateway`, `attestation` contains
 `VerifiedCompletionAttestation::Gateway`. For `ProviderTee`,
-`attestations` lists every verified model report matching the selected signer.
+`attestations` lists verified reports matching the signer and any standalone
+model key pin.
 [Receipt lifecycle](verification-guide.md#verify-a-response)
 
 ## Manual verification
 
 `CloudApiOptions` supplies `api_key`, `base_url`, `headers`, `max_retries` and
-an optional `http_client: Option<reqwest::Client>` for standalone lookups.
+an optional `http_client: Option<reqwest::Client>` for standalone calls.
 Use the defaults for public queries. A custom client must disable redirects,
 avoid default credentials and expose peer information with `tls_info(true)`
 for TLS-bound Gateway evidence.

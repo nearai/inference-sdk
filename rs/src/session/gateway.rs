@@ -1,6 +1,6 @@
 use super::candidates::collect_models;
 use super::*;
-use crate::transport::ordinary_client;
+use crate::transport::{ordinary_client, Transport};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone)]
@@ -10,9 +10,9 @@ pub(crate) struct Session {
     pub models: Vec<VerifiedModelAttestation>,
     pub selected_index: Option<usize>,
     pub verified_at: u64,
-    pub client: reqwest::Client,
+    pub transport: Transport,
     pub api: CloudApiClient,
-    pub ohttp: Option<crate::OhttpClient>,
+    pub ohttp_key_config: Option<Vec<u8>>,
 }
 
 impl Session {
@@ -51,9 +51,10 @@ pub(super) async fn create_session(
         }
         GatewayTlsBinding::None => ordinary_client()?,
     };
-    let ohttp = if options.ohttp {
-        let transport =
-            connect_ohttp(&fetched, &gateway, options, client.clone()).map_err(|error| {
+    let api = api.with_http_client(client.clone());
+    let (transport, ohttp_key_config) = if options.ohttp {
+        let (transport, config) =
+            connect_ohttp(&fetched, &gateway, options, client).map_err(|error| {
                 DeploymentEvidence {
                     gateway: gateway.clone(),
                     models: Vec::new(),
@@ -61,11 +62,10 @@ pub(super) async fn create_session(
                 }
                 .failure(error)
             })?;
-        Some(transport)
+        (Transport::Ohttp(transport), Some(config))
     } else {
-        None
+        (Transport::Http(client), None)
     };
-    let api = api.with_http_client(client.clone());
     let mut models = Vec::new();
     let selection = collect_models(model, &api, options, &mut models).await;
     let verified_at = verified_at();
@@ -86,9 +86,9 @@ pub(super) async fn create_session(
         models,
         selected_index,
         verified_at,
-        client,
+        transport,
         api,
-        ohttp,
+        ohttp_key_config,
     }))
 }
 
@@ -124,7 +124,7 @@ fn connect_ohttp(
     gateway: &VerifiedGatewayAttestation,
     options: &InferenceClientOptions,
     client: reqwest::Client,
-) -> Result<OhttpClient, InferenceError> {
+) -> Result<(OhttpClient, Vec<u8>), InferenceError> {
     let raw = fetched.ohttp_attestation.as_ref().ok_or_else(|| {
         protocol(
             "ohttp.attestation_required",
@@ -132,12 +132,13 @@ fn connect_ohttp(
         )
     })?;
     let config = verify_ohttp_key_config(raw, &gateway.evidence.signer)?;
-    create_ohttp_client(
+    let transport = create_ohttp_client(
         &config,
         &options.base_url,
         client,
         options.headers.keys().map(|k| k.to_string()).collect(),
-    )
+    )?;
+    Ok((transport, config))
 }
 
 fn verified_at() -> u64 {

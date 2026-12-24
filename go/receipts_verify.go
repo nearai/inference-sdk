@@ -26,6 +26,7 @@ type receiptBinding struct {
 	gateway      *VerifiedAttestation
 	selected     *VerifiedAttestation
 	reports      []VerifiedAttestation
+	gatewayOnly  bool
 	requireModel bool
 }
 
@@ -37,7 +38,8 @@ func (x *exchange) bindReceipt() *receiptBinding {
 	}
 	options := &x.client.options
 	binding := &receiptBinding{api: s.api, algo: options.SigningAlgo, gateway: s.result.Gateway}
-	if !x.input.endpoint.gatewayOnly() {
+	binding.gatewayOnly = x.input.endpoint.gatewayOnly() || s.selected == nil
+	if !binding.gatewayOnly {
 		binding.selected = s.selected
 		binding.reports = s.result.Models
 		binding.requireModel = options.ModelKeyMode == "ephemeral"
@@ -70,12 +72,23 @@ func (b *receiptBinding) verify(ctx context.Context, id string, request, respons
 		result.Attestation = b.gateway
 		err = VerifyGatewayResponse(request, response, sig, *b.gateway)
 	case "provider_tee":
-		if b.selected == nil {
+		if b.gatewayOnly {
 			return VerifiedCompletionResult{}, signatureKindMismatch("gateway", sig.Kind)
 		}
+		if len(b.reports) == 0 {
+			return VerifiedCompletionResult{}, failure("signature.signer_mismatch", nil)
+		}
 		result.Attestation = b.selected
-		err = VerifyModelResponse(request, response, sig, *b.selected)
-		if err == nil {
+		if result.Attestation == nil {
+			// An unpinned standalone request can use any verified model signer.
+			result.Attestations, err = matchingModelAttestations(b.reports, sig)
+			if err != nil {
+				return VerifiedCompletionResult{}, err
+			}
+			result.Attestation = &result.Attestations[0]
+		}
+		err = VerifyModelResponse(request, response, sig, *result.Attestation)
+		if err == nil && result.Attestations == nil {
 			result.Attestations, err = matchingModelAttestations(b.reports, sig)
 		}
 	default:

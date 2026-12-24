@@ -8,6 +8,7 @@ import {
   createResponseReceipt,
   getSdkError,
   InferenceClient,
+  verifyDeployment,
   verifyResponse,
 } from '../src/browser';
 import { resolveCloudApiOptions } from '../src/cloud-api/connection';
@@ -112,6 +113,11 @@ describe('Messages API', () => {
   test('standalone calls verify a streamed response without a client or ID', async () => {
     const fixture = messagesGateway({ streaming: true });
     jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+    const config = inferenceClientOptions(fixture.gateway);
+    const { gateway } = await verifyDeployment(model, {
+      ...config,
+      e2ee: false,
+    });
     const receipt = createResponseReceipt();
     const stream = await createMessage(
       {
@@ -123,15 +129,18 @@ describe('Messages API', () => {
         stream: true,
       },
       {
-        ...inferenceClientOptions(fixture.gateway),
-        e2ee: false,
+        baseUrl,
+        headers: config.headers,
         receipt,
       },
     );
     const events = [];
     for await (const event of stream) events.push(event.type);
     expect(events.length).toBeGreaterThan(0);
-    await expect(verifyResponse(receipt)).resolves.toMatchObject({
+    expect(fixture.gateway.state.gatewayAttestationRequests).toBe(1);
+    await expect(
+      verifyResponse(receipt, { baseUrl, headers: config.headers, gateway }),
+    ).resolves.toMatchObject({
       id: 'msg_fixture',
       signatureKind: 'gateway',
     });
@@ -523,14 +532,24 @@ describe('Messages API', () => {
       ...inferenceClientOptions(fixture.gateway),
       e2ee: false,
     });
-    await client.messages.create({
+    const request = {
       model,
-      messages: [{ role: 'user', content: 'Hello' }],
+      messages: [{ role: 'user' as const, content: 'Hello' }],
       max_tokens: 128,
-    });
-    await expect(client.verifyResponse('msg_fixture')).rejects.toMatchObject({
-      failure: { code: 'signature.kind_mismatch' },
-    });
+    };
+    const error = { failure: { code: 'signature.kind_mismatch' } };
+    await client.messages.create(request);
+    await expect(client.verifyResponse('msg_fixture')).rejects.toMatchObject(
+      error,
+    );
+
+    const deployment = await client.verifyDeployment(model);
+    const { headers } = inferenceClientOptions(fixture.gateway);
+    const receipt = createResponseReceipt();
+    await createMessage(request, { baseUrl, headers, receipt });
+    await expect(
+      verifyResponse(receipt, { baseUrl, headers, ...deployment }),
+    ).rejects.toMatchObject(error);
   });
 
   test.each([false, true])(

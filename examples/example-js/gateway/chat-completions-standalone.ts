@@ -1,5 +1,7 @@
 import {
   createChatCompletion,
+  createOhttpFetch,
+  createPinnedTlsFetch,
   createResponseReceipt,
   verifyDeployment,
   verifyResponse,
@@ -7,27 +9,49 @@ import {
 import { transportOptions } from '../utils/transport-options.ts';
 
 const API_KEY = process.env.NEARAI_API_KEY;
-const BASE_URL = process.env.NEARAI_BASE_URL;
+const BASE_URL = process.env.NEARAI_BASE_URL ?? 'https://cloud-api.near.ai/v1/';
 const MODEL =
   process.env.NEARAI_MODEL ?? 'deepseek-ai/DeepSeek-V4.1-Flash-1017';
 
 async function main(): Promise<void> {
   if (!API_KEY) throw new Error('NEARAI_API_KEY is required');
 
-  const options = {
+  const deployment = await verifyDeployment(MODEL, {
     apiKey: API_KEY,
     baseUrl: BASE_URL,
     ...transportOptions(),
     e2ee: true,
     goldenMeasurements: true,
-  };
-
-  const deployment = await verifyDeployment(MODEL, options);
-  const golden = deployment.goldenMeasurements;
+  });
+  const {
+    gateway,
+    models,
+    modelKey,
+    ohttpKeyConfig,
+    goldenMeasurements: golden,
+  } = deployment;
   if (!golden) throw new Error('Missing Golden Measurements result');
   console.log(
     `Verified the Gateway and ${golden.models.length} model reports against Golden catalog ${golden.digest}.`,
   );
+
+  if (gateway.tlsBinding.kind !== 'attested')
+    throw new Error('Expected TLS-bound Gateway evidence');
+  const pinned = createPinnedTlsFetch(gateway.tlsBinding.spkiFingerprint);
+  const connection = { apiKey: API_KEY, baseUrl: BASE_URL, fetch: pinned };
+  const options = {
+    ...connection,
+    fetch: ohttpKeyConfig
+      ? createOhttpFetch({
+          keyConfig: ohttpKeyConfig,
+          baseUrl: BASE_URL,
+          fetch: pinned,
+        })
+      : pinned,
+    modelKey,
+    e2ee: true,
+  };
+  const verification = { ...connection, gateway, models };
 
   const request = {
     model: MODEL,
@@ -35,13 +59,12 @@ async function main(): Promise<void> {
     max_completion_tokens: 1024,
   };
 
-  // Each standalone Chat request verifies the deployment again.
   const receipt = createResponseReceipt();
   const completion = await createChatCompletion(request, {
     ...options,
     receipt,
   });
-  const verified = await verifyResponse(receipt);
+  const verified = await verifyResponse(receipt, verification);
   console.log(`Verified ${verified.signatureKind} response.`);
   console.log(completion.choices[0]?.message.content ?? '');
 
@@ -55,7 +78,7 @@ async function main(): Promise<void> {
     process.stdout.write(chunk.choices[0]?.delta.content ?? '');
   }
   process.stdout.write('\n');
-  const verifiedStream = await verifyResponse(streamReceipt);
+  const verifiedStream = await verifyResponse(streamReceipt, verification);
   console.log(`Verified ${verifiedStream.signatureKind} streaming response.`);
 }
 

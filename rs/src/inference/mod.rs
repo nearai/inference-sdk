@@ -15,7 +15,7 @@ pub use standalone::*;
 use crate::{
     cloud_api::CloudApiClient,
     receipts::{ReceiptBinding, Receipts, ResponseCapture, SignerPolicy},
-    session::{Session, Sessions},
+    session::Sessions,
     utils::errors::{input, invalid_api_input, protocol},
     *,
 };
@@ -74,23 +74,51 @@ impl InferenceResponse {
 #[derive(Clone)]
 pub(crate) struct Inference {
     pub(crate) request: RequestOptions,
-    pub(crate) options: Arc<InferenceClientOptions>,
-    pub(crate) sessions: Arc<Sessions>,
     pub(crate) receipts: Receipts,
+    options: Arc<SendOptions>,
+}
+
+// Only managed calls resolve a session or rotate a rejected replica key.
+enum Route {
+    Client(Arc<Sessions>),
+    Standalone {
+        transport: crate::transport::Transport,
+        model_key: Option<E2eeModelKey>,
+    },
+}
+
+struct SendOptions {
+    route: Route,
+    base_url: String,
+    headers: HeaderMap,
+    max_retries: u32,
+    e2ee: bool,
+    e2ee_version: E2eeVersion,
+    model_key_mode: Option<ModelKeyMode>,
+    ohttp: bool,
+}
+
+impl SendOptions {
+    fn uses_ephemeral_model_key(&self) -> bool {
+        self.model_key_mode == Some(ModelKeyMode::Ephemeral)
+    }
 }
 
 impl Inference {
-    pub(crate) fn new(
-        options: InferenceClientOptions,
-        request: RequestOptions,
-        receipts: Receipts,
-    ) -> Self {
-        let options = Arc::new(options);
+    pub(crate) fn new(options: &InferenceClientOptions, sessions: Arc<Sessions>) -> Self {
         Self {
-            request,
-            sessions: Arc::new(Sessions::new(options.clone())),
-            options,
-            receipts,
+            request: RequestOptions::default(),
+            receipts: Receipts::new(options.response_cache_ttl),
+            options: Arc::new(SendOptions {
+                route: Route::Client(sessions),
+                base_url: options.base_url.clone(),
+                headers: options.headers.clone(),
+                max_retries: options.max_retries,
+                e2ee: options.e2ee,
+                e2ee_version: options.e2ee_version,
+                model_key_mode: options.model_key_mode,
+                ohttp: options.ohttp,
+            }),
         }
     }
 

@@ -1,6 +1,6 @@
 # TypeScript verification guide
 
-The SDK verifies the Gateway before inference. Call `verifyResponse` after
+`InferenceClient` verifies the Gateway before inference. Call `verifyResponse` after
 reading the reply to check who signed the request and response bytes.
 The Node.js examples use `apiKey` for your server-side NEAR AI Cloud key.
 For browsers, see [Connect through an application proxy](#connect-through-an-application-proxy).
@@ -23,7 +23,7 @@ await client.verifyResponse(completion.id);
 console.log(completion.choices[0].message.content);
 ```
 
-Node pins the Gateway's attested TLS key before checking model capabilities.
+The Node client pins the Gateway TLS key before checking model capabilities.
 For models supporting NEAR attestation, the SDK requires at least one report
 and verifies every report by default. Other models use Gateway-only
 verification. E2EE, Golden Measurements and model policies require model
@@ -53,8 +53,8 @@ for (const report of result.models) {
 
 `models` is empty for Gateway-only verification. Each client caches
 deployments per model for one hour. Set `attestationCacheTimeToLiveMs: 0`
-to disable reuse. [Standalone calls](./api-reference.md#standalone-inference)
-start a new session.
+to disable reuse. For [standalone inference](./api-reference.md#standalone-inference),
+choose when to call `verifyDeployment` and which key to use.
 
 `client.verifyDeployment(model, { forceRefresh: true })` refreshes this
 model's reports and the online Golden catalog if enabled. Other requests can
@@ -122,15 +122,18 @@ Call `verifyResponse` only if the response includes an `id`.
 import {
   createEmbedding,
   createResponseReceipt,
+  verifyDeployment,
   verifyResponse,
 } from '@nearai/inference-sdk';
 
+const model = 'Qwen/Qwen3-Embedding-0.6B';
+const { gateway, models, modelKey } = await verifyDeployment(model, { apiKey });
 const receipt = createResponseReceipt();
 const result = await createEmbedding(
-  { model: 'Qwen/Qwen3-Embedding-0.6B', input: ['hello', 'world'] },
-  { apiKey, e2ee: true, receipt },
+  { model, input: ['hello', 'world'] },
+  { apiKey, modelKey, e2ee: true, receipt },
 );
-if (result.id) await verifyResponse(receipt);
+if (result.id) await verifyResponse(receipt, { apiKey, gateway, models });
 console.log(result.data.map(({ embedding }) => embedding.length));
 ```
 
@@ -284,11 +287,15 @@ E2EE v4 encrypts the request and response payloads for Chat and Embeddings.
 The model ID and Chat stream flag remain visible for routing. Embeddings
 use the default model key.
 
-For v4 Chat, `modelKeyMode: 'ephemeral'` selects a verified replica at random
-and requires a model signature. Replicas that fail attestation can be excluded
-if an eligible replica remains. Golden Measurements checks every retained report.
-If the service rejects the key, the next attempt uses another verified key
-or refreshes the reports. An ordinary rate limit keeps the same key.
+For v4 Chat, `modelKeyMode: 'ephemeral'` requires a model signature.
+During deployment verification the SDK selects a verified replica at random.
+Replicas that fail attestation can be excluded if an eligible replica remains.
+Golden Measurements checks every retained report.
+
+If the service rejects the key, the client tries another verified key or
+refreshes the reports on the next attempt. An ordinary rate limit keeps the
+same key. Standalone retries always use the supplied key. Run a new deployment
+check to select a replacement.
 
 For [v3 field encryption](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md),
 set `e2eeVersion: 3` and omit `modelKeyMode`. V3 encrypts message content,

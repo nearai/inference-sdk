@@ -692,12 +692,9 @@ async fn incognito_requires_explicitly_valid_metadata_and_rejects_model_policy()
     };
     let (_server, f, mut options) = setup(fixture).await;
     let client = InferenceClient::with_options(options.clone()).unwrap();
-    assert!(client
-        .verify_deployment("vendor/model")
-        .await
-        .unwrap()
-        .models
-        .is_empty());
+    let deployment = client.verify_deployment("vendor/model").await.unwrap();
+    assert!(deployment.models.is_empty());
+    assert!(deployment.model_key.is_none());
     let c = client.create_chat_completion(body()).await.unwrap();
     assert_eq!(
         client
@@ -1256,6 +1253,15 @@ async fn encrypted_json_and_sse_preserve_wire_receipts_for_both_algorithms() {
         let preflight = client.verify_deployment("vendor/model").await.unwrap();
         assert_eq!(preflight.models.len(), 4);
         assert!(preflight.models[0].signing_public_key.is_none());
+        let selected = preflight.model_key.unwrap();
+        assert_eq!(
+            Some(selected.public_key),
+            preflight.models[1].signing_public_key
+        );
+        assert_eq!(
+            selected.signing_algo,
+            preflight.models[1].evidence.signer.signing_algo
+        );
         let expected = vec![preflight.models[1].clone(), preflight.models[3].clone()];
         let completion = client.create_chat_completion(body()).await.unwrap();
         assert_eq!(completion["choices"][0]["message"]["content"], "Hello");

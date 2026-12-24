@@ -111,24 +111,9 @@ impl InferenceClientOptions {
             )
             .into());
         }
-        if self.uses_ephemeral_model_key() && (!self.e2ee || self.e2ee_version != E2eeVersion::V4) {
-            return Err(invalid_api_input(
-                "model_key_mode",
-                "unsupported_value",
-                Some("ephemeral with model E2EE v4 through the Gateway".into()),
-                None,
-            )
-            .into());
-        }
+        validate_key_mode(self.e2ee, self.e2ee_version, self.model_key_mode)?;
         self.resolve_verifiers();
-        if let Some(key) = &self.api_key {
-            self.headers.insert(
-                "authorization",
-                HeaderValue::from_str(&format!("Bearer {key}"))
-                    .map_err(|_| input("api_key", "invalid header"))?,
-            );
-            self.headers.remove("api-key");
-        }
+        apply_auth(&mut self.headers, self.api_key.as_deref())?;
         Ok(self)
     }
 
@@ -143,6 +128,34 @@ impl InferenceClientOptions {
     pub(crate) fn uses_ephemeral_model_key(&self) -> bool {
         self.model_key_mode == Some(crate::ModelKeyMode::Ephemeral)
     }
+}
+
+pub(super) fn validate_key_mode(
+    e2ee: bool,
+    version: E2eeVersion,
+    mode: Option<ModelKeyMode>,
+) -> Result<(), ApiError> {
+    if mode == Some(ModelKeyMode::Ephemeral) && (!e2ee || version != E2eeVersion::V4) {
+        return Err(invalid_api_input(
+            "model_key_mode",
+            "unsupported_value",
+            Some("ephemeral with model E2EE v4 through the Gateway".into()),
+            None,
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn apply_auth(headers: &mut HeaderMap, api_key: Option<&str>) -> Result<(), ApiError> {
+    if let Some(key) = api_key {
+        headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {key}"))
+                .map_err(|_| input("api_key", "invalid header"))?,
+        );
+        headers.remove("api-key");
+    }
+    Ok(())
 }
 
 impl Default for InferenceClientOptions {

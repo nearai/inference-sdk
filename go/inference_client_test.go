@@ -36,8 +36,12 @@ func TestInvalidInferenceOptionsBeforeDispatch(t *testing.T) {
 				return nil, errors.New("unexpected request")
 			})}
 			_, clientErr := NewInferenceClient(tc.options)
-			_, standaloneErr := VerifyDeployment(t.Context(), "canonical/model", tc.options)
-			for _, err := range []error{clientErr, standaloneErr} {
+			errs := []error{clientErr}
+			if tc.options.AttestationTTL == nil && tc.options.ResponseTTL == nil {
+				_, err := VerifyDeployment(t.Context(), "canonical/model", testPreflightOptions(tc.options))
+				errs = append(errs, err)
+			}
+			for _, err := range errs {
 				failure := requireCode(t, err, "api.invalid_input")
 				if failure.Details["field"] != tc.field || failure.Details["reason"] != "unsupported_value" || failure.Retryable {
 					t.Fatalf("expected invalid field %s, got %+v", tc.field, failure.Details)
@@ -562,11 +566,10 @@ func TestV4StreamAfterAuthenticatedID(t *testing.T) {
 	}
 }
 
-func testV4Stream(t *testing.T, tc streamReceiptCase) {
-	f := newFakeCloud(t)
-	f.tee = true
+func v4StreamHandler(t *testing.T, f *fakeCloud, tc streamReceiptCase) http.Handler {
+	t.Helper()
 	key := keyFromHexSecret(t, Ed25519, hex.EncodeToString(f.priv.Seed()), f.a.SigningPublicKey)
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
 			f.ServeHTTP(w, r)
 			return
@@ -623,12 +626,17 @@ func testV4Stream(t *testing.T, tc streamReceiptCase) {
 			fmt.Fprintf(&wire, "data: {\"encrypted_event\":%q}\n\ndata: {\"encrypted_end\":%q}\n\ndata: [DONE]\n\n", event, end)
 		}
 		f.mu.Lock()
-		f.signatures["chat-1"] = f.completionSignature(requestBody, wire.Bytes(), true)
+		f.signatures["chat-1"] = f.completionSignature(requestBody, wire.Bytes(), !f.gatewayReceipt)
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Write(wire.Bytes())
 	})
-	c, _ := fakeClient(t, handler, func(o *InferenceOptions) {
+}
+
+func testV4Stream(t *testing.T, tc streamReceiptCase) {
+	f := newFakeCloud(t)
+	f.tee = true
+	c, _ := fakeClient(t, v4StreamHandler(t, f, tc), func(o *InferenceOptions) {
 		o.E2EE = true
 		o.E2EEVersion = E2EEVersion4
 		o.MaxRetries = 1

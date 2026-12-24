@@ -3,11 +3,7 @@ package nearai
 import "net/http"
 
 func (c *inference) pinnedAPI(pin string) (*cloudAPI, error) {
-	transport := c.api.http.Transport
-	if transport == nil {
-		transport = http.DefaultTransport
-	}
-	base, _ := transport.(*http.Transport)
+	base, _ := c.api.transport().(*http.Transport)
 	if base == nil {
 		return nil, detail("api.invalid_input", "reason", "TLS pinning requires *http.Transport")
 	}

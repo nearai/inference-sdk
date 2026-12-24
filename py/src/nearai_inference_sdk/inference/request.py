@@ -1,10 +1,9 @@
-"""Parse a JSON inference request once, then prepare each verified send."""
+"""Parse a JSON inference request once, then prepare each send."""
 
 from __future__ import annotations
 
 import httpx
 
-from ..session.gateway import Session
 from ..transport.headers import remove_e2ee_headers
 from ..types.cloud_api import NO_ALIASING_HEADER
 from ..utils.errors import api_failure, verification_failure
@@ -12,15 +11,15 @@ from ..utils.json import parse_json
 from .e2ee_request import decode_inference_request, prepare_decoded_request
 from .embeddings import validate_embedding_mode, validate_embedding_request
 from .endpoints import EMBEDDINGS, MESSAGES, Endpoint
-from .options import PreflightOptions
-from .protocol import Operation
+from .options import RequestOptions
+from .protocol import Operation, Route
 
 
 async def parse_json_request(
     request: httpx.Request,
     headers: httpx.Headers,
     endpoint: Endpoint,
-    options: PreflightOptions,
+    options: RequestOptions,
 ) -> Operation:
     if options.e2ee and endpoint.encrypted_path is None:
         raise api_failure(
@@ -44,7 +43,7 @@ async def parse_json_request(
     headers.pop('transfer-encoding', None)
     headers.pop('trailer', None)
 
-    def prepare(session: Session):
+    def prepare(route: Route):
         wire = httpx.Request(
             request.method,
             request.url,
@@ -52,7 +51,7 @@ async def parse_json_request(
             content=request.content,
             extensions=request.extensions,
         )
-        model_key = session.model_key
+        model_key = route.model_key
         if options.e2ee and endpoint.encrypted_path is not None:
             if model_key is None:
                 raise verification_failure('policy.model_attestation_required')

@@ -11,6 +11,7 @@ import openai.types.chat
 import openai.types.responses
 
 from .chat import CompletionSignature
+from .e2ee import E2eeModelKey
 from .golden_measurements import GoldenMeasurementsResult
 from .verification import (
     AttestationPolicy,
@@ -82,6 +83,8 @@ class DeploymentEvidence:
 @dataclass(frozen=True, kw_only=True)
 class AttestationVerificationResult(DeploymentEvidence):
     golden_measurements: GoldenMeasurementsResult | None = None
+    model_key: E2eeModelKey | None = None
+    ohttp_key_config: bytes | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

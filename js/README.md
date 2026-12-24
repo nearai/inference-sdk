@@ -1,7 +1,7 @@
 # NEAR AI Inference SDK for TypeScript
 
 Send Chat Completions, Embeddings, Responses, Messages and System One requests
-through the NEAR AI Cloud Gateway. The SDK checks the deployment before inference
+through the NEAR AI Cloud Gateway. `InferenceClient` checks the deployment before inference
 and lets you verify each response by ID.
 
 ## Install
@@ -38,9 +38,9 @@ console.log(completion.choices[0]?.message.content ?? '');
 Reuse the client to cache verified deployments. For streaming, read the full
 response before calling `verifyResponse`.
 
-For a [standalone request](./docs/api-reference.md#standalone-inference),
-pass a fresh `createResponseReceipt()` handle to `createChatCompletion` and
-call `await verifyResponse(receipt)` afterward.
+[Standalone functions](./docs/api-reference.md#standalone-inference) send
+requests directly. Call `verifyDeployment` separately to obtain the model key
+and evidence for encrypted requests and response verification.
 
 ## Browsers
 
@@ -54,7 +54,7 @@ If a verification service blocks cross-origin requests,
 to use a proxy. For Golden Measurements, you can use a
 [mirror or local catalog](../GOLDEN_MEASUREMENTS.md#choose-a-catalog-source).
 
-## Configuration
+## Client configuration
 
 | Feature | Default and options |
 | --- | --- |
@@ -66,7 +66,7 @@ to use a proxy. For Golden Measurements, you can use a
 
 To inspect a deployment without sending a prompt, call
 `await client.verifyDeployment(model)`. For models without NEAR model attestation,
-the SDK verifies only the Gateway by default. E2EE, Golden Measurements
+the client verifies only the Gateway by default. E2EE, Golden Measurements
 and model policies require verified model evidence.
 
 ## Documentation

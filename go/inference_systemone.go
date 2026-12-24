@@ -9,17 +9,16 @@ import (
 )
 
 // SystemOne sends one decision request and returns its answers and receipt ID.
-func SystemOne(ctx context.Context, request SystemOneParams, o InferenceOptions) (SystemOneDecision, error) {
+func SystemOne(ctx context.Context, request SystemOneParams, o StandaloneInferenceOptions) (SystemOneDecision, error) {
 	return SystemOneWithHeaders(ctx, request, o, nil)
 }
 
 // SystemOneWithHeaders adds headers to a single decision request.
-func SystemOneWithHeaders(ctx context.Context, request SystemOneParams, o InferenceOptions, headers http.Header) (SystemOneDecision, error) {
+func SystemOneWithHeaders(ctx context.Context, request SystemOneParams, o StandaloneInferenceOptions, headers http.Header) (SystemOneDecision, error) {
 	c, err := newStandalone(o)
 	if err != nil {
 		return SystemOneDecision{}, err
 	}
-	defer c.Close()
 	return c.systemOne(ctx, request, headers)
 }
 

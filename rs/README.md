@@ -1,8 +1,8 @@
 # NEAR AI Inference SDK for Rust
 
 Send Chat Completions, Embeddings, Responses, Messages and System One requests
-through the NEAR AI Cloud Gateway. The SDK checks the deployment before inference
-and lets you verify each response by ID.
+through the NEAR AI Cloud Gateway. `InferenceClient` checks the deployment
+before inference and lets you verify each response by ID.
 
 ## Install
 
@@ -43,11 +43,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 Reuse the client to cache verified deployments. For streaming, read the entire
 `create_chat_completion_stream` result before calling `verify_response`.
 
-For a [standalone request](./docs/api-reference.md#standalone-inference),
-pass a fresh `ResponseReceipt` to `create_chat_completion` using
-`options.with_receipt(&receipt)`. Then call `verify_response(&receipt).await?`.
+[Standalone requests](./docs/api-reference.md#standalone-inference) send
+directly, without deployment checks. For explicit verification, call
+`verify_deployment`, supply the verified key and transport to inference,
+then call `verify_response(&receipt, options)` with the verified reports.
+[JSON and streaming example](../examples/example-rs/src/gateway/chat_completions_standalone.rs)
 
-## Configuration
+## Client configuration
 
 | Feature | Default and options |
 | --- | --- |

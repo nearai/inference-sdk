@@ -9,35 +9,57 @@ import (
 	"github.com/openai/openai-go/v3/packages/ssestream"
 )
 
-// Standalone calls keep a session only for retries of the same request.
-func newStandalone(o InferenceOptions) (*inference, error) {
-	c, err := newInference(o)
+type standaloneCall struct {
+	key     *E2EEModelKey
+	receipt *ResponseReceipt
+}
+
+// Standalone calls borrow the caller's transport and have no session or cache.
+func newStandalone(o StandaloneInferenceOptions) (*inference, error) {
+	options := InferenceOptions{
+		ClientOptions: o.ClientOptions, MaxRetries: o.MaxRetries,
+		E2EE: o.E2EE, E2EEVersion: o.E2EEVersion, ModelKeyMode: o.ModelKeyMode,
+	}
+	if err := options.validateRequestOptions(); err != nil {
+		return nil, err
+	}
+	if o.E2EE && o.ModelKey == nil {
+		err := invalidOption("ModelKey", "unsupported_value")
+		err.Details["expected"] = "a model key for E2EE"
+		return nil, err
+	}
+	call := &standaloneCall{receipt: o.Receipt}
+	if o.ModelKey != nil {
+		key, err := canonicalModelKey(*o.ModelKey)
+		if err != nil {
+			return nil, failure("e2ee.model_public_key_invalid", err)
+		}
+		call.key = &key
+	}
+	api, err := newCloudAPI(o.ClientOptions)
 	if err != nil {
 		return nil, err
 	}
-	c.standalone = true
 	if o.Receipt != nil {
 		if err := o.Receipt.claim(); err != nil {
-			c.Close()
 			return nil, err
 		}
 	}
-	return c, nil
+	return &inference{options: options, api: api, ctx: context.Background(), standalone: call}, nil
 }
 
 // NewChatCompletion sends one OpenAI Chat Completions request.
-func NewChatCompletion(ctx context.Context, params ChatCompletionsNewParams, o InferenceOptions, opts ...option.RequestOption) (*ChatCompletion, error) {
+func NewChatCompletion(ctx context.Context, params ChatCompletionsNewParams, o StandaloneInferenceOptions, opts ...option.RequestOption) (*ChatCompletion, error) {
 	c, err := newStandalone(o)
 	if err != nil {
 		return nil, err
 	}
-	defer c.Close()
 	return c.chatCompletions().New(ctx, params, opts...)
 }
 
 // NewChatCompletionStreaming starts one OpenAI Chat Completions stream.
 // Close the stream when finished, and check its Err method for failures.
-func NewChatCompletionStreaming(ctx context.Context, params ChatCompletionsNewParams, o InferenceOptions, opts ...option.RequestOption) ChatCompletionsStream {
+func NewChatCompletionStreaming(ctx context.Context, params ChatCompletionsNewParams, o StandaloneInferenceOptions, opts ...option.RequestOption) ChatCompletionsStream {
 	c, err := newStandalone(o)
 	if err != nil {
 		return ssestream.NewStream[ChatCompletionChunk](nil, err)
@@ -46,18 +68,17 @@ func NewChatCompletionStreaming(ctx context.Context, params ChatCompletionsNewPa
 }
 
 // NewResponse sends one OpenAI Responses request.
-func NewResponse(ctx context.Context, params ResponsesNewParams, o InferenceOptions, opts ...option.RequestOption) (*Response, error) {
+func NewResponse(ctx context.Context, params ResponsesNewParams, o StandaloneInferenceOptions, opts ...option.RequestOption) (*Response, error) {
 	c, err := newStandalone(o)
 	if err != nil {
 		return nil, err
 	}
-	defer c.Close()
 	return c.responsesService().New(ctx, params, opts...)
 }
 
 // NewResponseStreaming starts one OpenAI Responses stream.
 // Close the stream when finished, and check its Err method for failures.
-func NewResponseStreaming(ctx context.Context, params ResponsesNewParams, o InferenceOptions, opts ...option.RequestOption) ResponsesStream {
+func NewResponseStreaming(ctx context.Context, params ResponsesNewParams, o StandaloneInferenceOptions, opts ...option.RequestOption) ResponsesStream {
 	c, err := newStandalone(o)
 	if err != nil {
 		return ssestream.NewStream[ResponseStreamEvent](nil, err)
@@ -66,18 +87,17 @@ func NewResponseStreaming(ctx context.Context, params ResponsesNewParams, o Infe
 }
 
 // NewMessage sends one Anthropic Messages request.
-func NewMessage(ctx context.Context, params MessagesNewParams, o InferenceOptions, opts ...aoption.RequestOption) (*Message, error) {
+func NewMessage(ctx context.Context, params MessagesNewParams, o StandaloneInferenceOptions, opts ...aoption.RequestOption) (*Message, error) {
 	c, err := newStandalone(o)
 	if err != nil {
 		return nil, err
 	}
-	defer c.Close()
 	return c.messagesService().New(ctx, params, opts...)
 }
 
 // NewMessageStreaming starts one Anthropic Messages stream.
 // Close the stream when finished, and check its Err method for failures.
-func NewMessageStreaming(ctx context.Context, params MessagesNewParams, o InferenceOptions, opts ...aoption.RequestOption) MessagesStream {
+func NewMessageStreaming(ctx context.Context, params MessagesNewParams, o StandaloneInferenceOptions, opts ...aoption.RequestOption) MessagesStream {
 	c, err := newStandalone(o)
 	if err != nil {
 		return asse.NewStream[MessageStreamEvent](nil, err)
@@ -86,11 +106,10 @@ func NewMessageStreaming(ctx context.Context, params MessagesNewParams, o Infere
 }
 
 // NewEmbedding returns OpenAI embeddings. Responses without an ID have no receipt.
-func NewEmbedding(ctx context.Context, params EmbeddingsNewParams, o InferenceOptions, opts ...option.RequestOption) (*CreateEmbeddingResponse, error) {
+func NewEmbedding(ctx context.Context, params EmbeddingsNewParams, o StandaloneInferenceOptions, opts ...option.RequestOption) (*CreateEmbeddingResponse, error) {
 	c, err := newStandalone(o)
 	if err != nil {
 		return nil, err
 	}
-	defer c.Close()
 	return EmbeddingsService{client: c}.New(ctx, params, opts...)
 }

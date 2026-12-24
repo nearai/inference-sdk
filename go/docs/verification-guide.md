@@ -1,8 +1,9 @@
 # Go verification guide
 
-The SDK checks the deployment before sending inference requests. After receiving
-a result, call `VerifyResponse` to check who signed the request and response
-bytes. See the [API reference](./api-reference.md) for endpoint types and options.
+The inference client checks deployments before sending requests. Standalone
+inference sends requests directly. In both cases, call `VerifyResponse` after
+reading the response to check who signed the request and response bytes.
+See the [API reference](./api-reference.md) for endpoint types and options.
 
 ## Send and verify a completion
 
@@ -36,16 +37,22 @@ for _, choice := range completion.Choices {
 }
 ```
 
-For a [standalone call](../../examples/example-go/gateway/chat-completions-standalone/main.go),
-set `options.Receipt` to a fresh `nearai.NewResponseReceipt()` and call
-`nearai.VerifyResponse(ctx, options.Receipt)` after reading the reply.
+For [standalone inference](./api-reference.md#standalone-inference), call
+`nearai.VerifyDeployment` when you want to verify a deployment. Use its
+`Gateway.SPKIFingerprint` for TLS pinning and its `ModelKey` for routing or
+E2EE. Set `StandaloneInferenceOptions.Receipt` to a fresh receipt for each
+call. Pass the verified Gateway and model reports to
+`nearai.VerifyResponse(ctx, receipt, verifyOptions)` after reading the reply.
+The [standalone example](../../examples/example-go/gateway/chat-completions-standalone/main.go)
+also shows how to compose the OHTTP transport.
 
 ## Verify a deployment before Chat
 
 To inspect evidence without sending a prompt, call
 `client.VerifyDeployment(ctx, model)` or
-`nearai.VerifyDeployment(ctx, model, options)` with `nearai.InferenceOptions`.
-The latter creates no reusable session. Inference runs the checks automatically.
+`nearai.VerifyDeployment(ctx, model, options)` with `nearai.PreflightOptions`.
+The latter creates no reusable session. Only the client runs these checks
+automatically for inference.
 
 ```go
 evidence, err := client.VerifyDeployment(ctx, model)
@@ -67,13 +74,14 @@ one eligible verified replica remains.
 Gateway-only verification is possible when a model lacks NEAR attestation.
 E2EE, Golden Measurements, a model deployment callback or an explicit model
 TCB or GPU requirement all require model evidence. A failed metadata lookup
-stops inference.
+fails the deployment check and blocks client inference.
 
 ### Golden Measurements
 
 Enable [Golden Measurements](../../GOLDEN_MEASUREMENTS.md) to compare the
 Gateway and every verified model deployment with the signed catalog before
-each inference attempt. This also applies when the client reuses evidence.
+each client inference attempt, including when the client reuses evidence.
+Standalone deployment checks run Golden when you set `PreflightOptions.GoldenMeasurements`.
 
 ```go
 golden, err := nearai.CreateDefaultGoldenMeasurementsVerifier()
@@ -84,7 +92,7 @@ options.GoldenMeasurements = golden
 ```
 
 Set the verifier before constructing the client. Reuse it to share the
-catalog and Compose files across clients or standalone calls.
+catalog and Compose files across clients or standalone deployment checks.
 `client.VerifyDeployment(ctx, model, nearai.VerifyOptions{ForceRefresh: true})`
 refreshes the model's reports and the online catalog.
 
@@ -232,8 +240,8 @@ options.ModelVerification.Policy.Deployment = func(_ context.Context, model stri
 ```
 
 The client runs these checks when it establishes a session and reuses the
-result until refresh. Standalone inference and `VerifyDeployment` run them
-on each call. Returning an error rejects that deployment.
+result until refresh. The standalone `VerifyDeployment` function runs them on
+each call. Returning an error rejects that deployment.
 
 ### Configure attestation service URLs
 
@@ -273,11 +281,13 @@ still requires a fresh verdict.
 E2EE defaults to off. When enabled, Chat and Embeddings use v4 by default.
 The model name and Chat streaming flag remain visible for routing. Chat also
 supports v3 field encryption. Set `ModelKeyMode: "ephemeral"` only for E2EE
-v4 Chat. It selects a verified replica at random and requires a model signature.
+v4 Chat. Preflight selects a verified replica at random. Ephemeral requests
+require a model signature.
 
-If the service rejects an ephemeral key, the next attempt uses another
-verified key or refreshes the reports. An ordinary rate limit keeps the
-same key.
+If the service rejects an ephemeral key, the client tries another verified
+key or refreshes the reports on the next attempt. An ordinary rate limit
+keeps the same key. Standalone inference always retries with the supplied
+key. To select a new key, run another deployment check.
 
 OHTTP encapsulates supported inference requests to the Gateway and requires
 Ed25519. Authorization and configured forwarded headers can remain visible to
@@ -285,6 +295,9 @@ the relay. Chat and Embeddings can combine OHTTP and E2EE.
 
 The client binds the Gateway's TLS public key to the verified attestation by
 default. A custom transport must be an `*http.Transport` for pinning.
+For standalone inference, install `NewPinnedTransport` on the connection
+yourself. With OHTTP enabled at preflight, wrap that transport with
+`NewOHTTPTransport` using the returned `OHTTPKeyConfig`.
 
 ### Connect through an application proxy
 
@@ -345,14 +358,19 @@ on the same reports. For a custom certificate identity, use
 
 Reuse a client and close it when finished. The default `AttestationTTL` and
 `ResponseTTL` are each one hour. A pointer to zero disables the corresponding
-cache. A receipt retains request and response bytes until verification reaches
-a final result or the receipt expires. Verify responses before expiry or
+cache. A client receipt retains request and response bytes until verification
+reaches a final result or the receipt expires. Verify responses before expiry or
 `ClearResponseCache()`. The SDK borrows the caller's HTTP client.
+
+A standalone receipt keeps the wire bytes and signer constraints for its
+lifetime. It retains no connection credentials or deployment evidence.
+Each standalone verification uses the supplied connection and reports.
+Release the receipt when you finish verifying it.
 
 Hardware verifier instances can reuse verified Intel and AMD collateral and
 NVIDIA signing keys for up to 30 seconds. Share verifier instances across
-clients or standalone calls to reuse these materials. Each client keeps its
-own deployment sessions and receipts.
+clients or standalone deployment checks to reuse these materials. Each client
+keeps its own deployment sessions and receipts.
 
 [Cache example](../../examples/example-go/gateway/cache-reuse/main.go)
 
@@ -364,9 +382,10 @@ signature lookup can return HTTP 404 when the signature is pending, unknown
 or inaccessible. If a lookup fails transiently, retry verification of the
 existing receipt. Never resend the prompt just to obtain a signature.
 
-`InferenceOptions.MaxRetries` defaults to zero extra attempts for inference
-and Cloud API requests. Use `nearai.WithMaxRetries(ctx, n)` for a standalone
-Cloud API fetch, catalog query or inference request. The OpenAI and Anthropic
+`MaxRetries` defaults to zero extra attempts. Standalone deployment checks,
+inference and signature lookups each take their own retry budget. Use
+`nearai.WithMaxRetries(ctx, n)` for a standalone Cloud API fetch, catalog
+query or inference request. The OpenAI and Anthropic
 `option.WithMaxRetries(n)` settings also work on their corresponding native
 resource calls.
 

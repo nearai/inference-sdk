@@ -1,7 +1,7 @@
 # NEAR AI Inference SDK for Python
 
 Send Chat Completions, Embeddings, Responses, Messages and System One requests
-through the NEAR AI Cloud Gateway. The SDK checks the deployment before inference
+through the NEAR AI Cloud Gateway. `InferenceClient` checks the deployment before inference
 and lets you verify each response by ID.
 
 ## Install
@@ -42,11 +42,12 @@ Reuse the client to cache verified deployments. Finish reading streams and verif
 before leaving the `async with` block. Outside a context manager, call
 `await client.aclose()` when done.
 
-For a [standalone request](https://github.com/nearai/inference-sdk/blob/main/py/docs/api-reference.md#standalone-inference),
-pass a fresh `create_response_receipt()` handle in `InferenceOptions` to
-`create_chat_completion` and call `await verify_response(receipt)` afterward.
+[Standalone functions](https://github.com/nearai/inference-sdk/blob/main/py/docs/api-reference.md#standalone-inference)
+send directly without checking the deployment. For manual verification, call
+`verify_deployment` first, pass the selected key and transport to inference,
+then use `verify_response` with a fresh receipt and the verified reports.
 
-## Configuration
+## Client configuration
 
 | Feature | Default and options |
 | --- | --- |
@@ -58,7 +59,7 @@ pass a fresh `create_response_receipt()` handle in `InferenceOptions` to
 
 To inspect a deployment without sending a prompt, call
 `await client.verify_deployment(model)`. For models without NEAR model attestation,
-the SDK verifies only the Gateway by default. E2EE, Golden Measurements
+the client verifies only the Gateway by default. E2EE, Golden Measurements
 and model policies require verified model evidence.
 
 ## Documentation

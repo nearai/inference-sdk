@@ -1,6 +1,7 @@
 # Rust verification guide
 
-The SDK verifies deployments before inference. Call `verify_response` after
+`InferenceClient` verifies deployments before inference. Standalone inference
+sends directly with the options you provide. Call `verify_response` after
 reading the reply to check who signed the request and response bytes.
 
 The [quickstart](../README.md) covers installation. These examples run in
@@ -68,20 +69,39 @@ To require a model signature, check for `ProviderTee` before using the
 answer. The SDK checks the key selected for that request and returns every
 verified report sharing its signing address and algorithm.
 
-For a [standalone call](../../examples/example-rs/src/gateway/chat_completions_standalone.rs),
-use a fresh `ResponseReceipt` as shown below. You can repeat verification
-on the same receipt.
+For [standalone inference](../../examples/example-rs/src/gateway/chat_completions_standalone.rs),
+verify the deployment separately and decide when to refresh it. Pass a
+fresh `ResponseReceipt` for each call. A model signature must match the
+supplied verified evidence and, if pinned, the model key, algorithm and
+key mode used for that request.
 
 ### Streaming
 
 Consume the complete stream before awaiting verification in the same task.
-This example buffers the text until the signature succeeds.
+This standalone example verifies the deployment once, pins the Gateway TLS
+key, and encrypts to the selected model key. It buffers text until the
+signature succeeds.
 
 ```rust
 use futures_util::TryStreamExt;
 
+let mut preflight = PreflightOptions::default();
+preflight.config.e2ee = true;
+let deployment = verify_deployment(model, preflight).await?;
+let GatewayTlsBinding::Attested { spki_fingerprint } = &deployment.gateway.tls_binding else {
+    return Err("missing Gateway TLS binding".into());
+};
+let mut connection = CloudApiOptions::new(api_key);
+connection.http_client = Some(create_pinned_tls_client(std::slice::from_ref(spki_fingerprint))?);
+
 let receipt = ResponseReceipt::new();
-let options = InferenceOptions::new(api_key).with_receipt(&receipt);
+let options = InferenceOptions {
+    connection: connection.clone(),
+    e2ee: true,
+    model_key: deployment.model_key,
+    receipt: Some(&receipt),
+    ..Default::default()
+};
 let mut events = create_chat_completion_stream(request, options).await?;
 let mut answer = String::new();
 while let Some(event) = events.try_next().await? {
@@ -89,7 +109,11 @@ while let Some(event) = events.try_next().await? {
         answer.push_str(text);
     }
 }
-verify_response(&receipt).await?;
+verify_response(&receipt, VerifyResponseOptions {
+    connection: &connection,
+    gateway: &deployment.gateway,
+    models: &deployment.models,
+}).await?;
 println!("{answer}");
 ```
 
@@ -162,22 +186,27 @@ when using E2EE. Re-encoding decoded JSON can change those bytes.
 
 ## Encryption and TLS binding
 
-- **E2EE** encrypts the payload to a verified model key. Enable `e2ee: true`
-  for Chat or Embeddings. Chat also supports field encryption with
-  `E2eeVersion::V3`. The default v4 encrypts the full payload. Routing
+- **E2EE** encrypts the payload to a model key. Enable `e2ee: true`
+  for Chat or Embeddings. Standalone E2EE requires a trusted `model_key`
+  and fails before sending if it is missing. Chat also supports field
+  encryption with `E2eeVersion::V3`. The default v4 encrypts the full payload. Routing
   information such as the model ID remains visible to the Gateway.
 - **Ephemeral keys** use `model_key_mode: Some(ModelKeyMode::Ephemeral)`
-  with E2EE v4 Chat. The SDK can skip failed replicas if a verified one
+  with E2EE v4 Chat. The client can skip failed replicas if a verified one
   remains. It selects a verified replica at random and requires a model
   signature. If the service rejects the key, the next attempt uses another
   verified key or refreshes the reports. An ordinary rate limit keeps the
-  same key.
+  same key. Standalone retries keep the supplied key. Run a new deployment
+  check to select a replacement.
 - **OHTTP** encapsulates the inference exchange to the Gateway. Set
-  `ohttp: true` and use Ed25519. Evidence, model and signature lookups use
+  `ohttp: true` and use Ed25519 on the client or preflight. For standalone
+  inference, pass the verified `ohttp_key_config` to `create_ohttp_client`
+  and set `options.ohttp_client`. Evidence, model and signature lookups use
   the Gateway connection outside the OHTTP exchange. Responses and Messages
   support OHTTP with E2EE off. System One requires both options off.
-- **TLS binding** is enabled by default. A proxy that terminates TLS presents
-  its own public key. Setting `gateway_verification.include_spki_fingerprint`
+- **TLS binding** is enabled by default on the client and preflight.
+  Standalone calls use the HTTP client you supply. A proxy that terminates
+  TLS presents its own public key. Setting `gateway_verification.include_spki_fingerprint`
   to `false` allows an unbound connection. In that case your application must
   trust the intervening transport with credentials and any plaintext it sees.
 
@@ -210,7 +239,9 @@ lets you inspect the measured deployment directly.
 
 Enable [Golden Measurements](../../GOLDEN_MEASUREMENTS.md) to compare the
 Gateway and every verified model report with the signed catalog before
-each inference attempt, including cache hits.
+each client inference attempt, including cache hits. For standalone calls,
+configure `PreflightOptions.config.golden_measurements` for the explicit
+deployment check.
 
 ```rust
 let checked = InferenceClient::with_options(InferenceClientOptions {
@@ -235,8 +266,8 @@ production catalog.
 ## Cache lifetime
 
 `client.clone()` and `client.with_max_retries(n)` share sessions and receipts.
-Separate clients and standalone calls can share verifier caches by using
-the same `Arc`. [Cache example](../../examples/example-rs/src/gateway/cache_reuse.rs)
+Separate clients and standalone deployment checks can share verifier caches
+by using the same `Arc`. [Cache example](../../examples/example-rs/src/gateway/cache_reuse.rs)
 
 | State | Owner and retention |
 | --- | --- |
@@ -246,9 +277,11 @@ the same `Arc`. [Cache example](../../examples/example-rs/src/gateway/cache_reus
 | Client receipts | One hour from body completion. `response_cache_ttl: Duration::ZERO` disables retention. `client.clear_response_cache().await` invalidates existing IDs and prevents late responses from restoring them |
 | Standalone receipt | Held by the caller for one request |
 
-Receipts retain request and response bytes while verification is pending.
-A final verification result replaces those bytes and remains available for
-the lifetime of the receipt.
+Client receipts replace the retained bytes with the final verification
+result. Standalone receipts keep the request and response bytes, ID and
+routing details until dropped. They hold no connection, credentials or
+attestation reports. Each `verify_response` call looks up the signature
+again and checks it against the supplied evidence.
 
 ## Manual verification
 

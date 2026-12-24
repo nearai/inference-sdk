@@ -1,7 +1,7 @@
 use crate::{
-    session::Session, verify_gateway_response, verify_model_response, CompletionSignature,
-    CompletionSignatureKind, InferenceError, SigningAlgo, VerificationError,
-    VerifiedGatewayAttestation, VerifiedModelAttestation,
+    find_model_attestations_for_signature, session::Session, verify_gateway_response,
+    verify_model_response, CompletionSignature, CompletionSignatureKind, E2eeModelKey,
+    InferenceError, VerificationError, VerifiedGatewayAttestation, VerifiedModelAttestation,
 };
 use bytes::Bytes;
 use std::sync::Arc;
@@ -22,7 +22,7 @@ pub struct VerifiedCompletionResult {
     /// Gateway evidence or the deprecated single-model representative.
     /// For model receipts, use [`Self::attestations`].
     pub attestation: VerifiedCompletionAttestation,
-    /// Every verified Gateway model report sharing this response's signer.
+    /// Verified model reports matching the response signer and any standalone routing pin.
     /// Empty for Gateway-signed receipts.
     pub attestations: Vec<VerifiedModelAttestation>,
 }
@@ -38,11 +38,11 @@ pub(crate) enum SignerPolicy {
     ModelOnly,
 }
 
-/// The verified session for this attempt, independent of future key rotation or refreshes.
+/// Bind the exact attempt. Only client receipts retain a session for signature lookup.
 pub(crate) struct ReceiptBinding {
     pub request: Vec<u8>,
-    pub session: Arc<Session>,
-    pub algo: SigningAlgo,
+    pub session: Option<Arc<Session>>,
+    pub model_key: Option<E2eeModelKey>,
     pub policy: SignerPolicy,
 }
 
@@ -56,13 +56,23 @@ impl CapturedResponse {
         self: Arc<Self>,
         id: String,
     ) -> Result<VerifiedCompletionResult, InferenceError> {
-        let binding = &self.binding;
-        let signature = binding
-            .session
+        let session = self.binding.session.as_ref().expect("client receipt");
+        let signature = session
             .api
-            .fetch_completion_signature(&id, Some(binding.algo))
+            .fetch_completion_signature(&id, Some(session.gateway.evidence.signer.signing_algo))
             .await?;
-        if signature.signer.signing_algo != binding.algo {
+        self.verify_signature(&id, signature, &session.gateway, &session.models)
+    }
+
+    pub(super) fn verify_signature(
+        &self,
+        id: &str,
+        signature: CompletionSignature,
+        gateway: &VerifiedGatewayAttestation,
+        models: &[VerifiedModelAttestation],
+    ) -> Result<VerifiedCompletionResult, InferenceError> {
+        let binding = &self.binding;
+        if signature.signer.signing_algo != gateway.evidence.signer.signing_algo {
             return Err(VerificationError::SignatureSignerMismatch.into());
         }
         let mut attestations = Vec::new();
@@ -75,34 +85,49 @@ impl CapturedResponse {
                     }
                     .into());
                 }
-                let gateway = &binding.session.gateway;
                 verify_gateway_response(&binding.request, &self.response, &signature, gateway)?;
                 VerifiedCompletionAttestation::Gateway(gateway.clone())
             }
             CompletionSignatureKind::ProviderTee => {
-                let selected = binding
-                    .session
-                    .selected_model()
-                    .filter(|_| !matches!(binding.policy, SignerPolicy::GatewayOnly))
-                    .ok_or(VerificationError::SignatureKindMismatch {
+                if matches!(binding.policy, SignerPolicy::GatewayOnly) || models.is_empty() {
+                    return Err(VerificationError::SignatureKindMismatch {
                         expected: CompletionSignatureKind::Gateway,
                         actual: signature.kind,
-                    })?;
+                    }
+                    .into());
+                }
+                let mut matches = Vec::new();
+                let selected = if let Some(session) = &binding.session {
+                    session.selected_model()
+                } else if let Some(key) = &binding.model_key {
+                    let ephemeral = matches!(binding.policy, SignerPolicy::ModelOnly);
+                    matches = models
+                        .iter()
+                        .filter(|model| {
+                            model.evidence.signer.signing_algo == key.signing_algo
+                                && model.signing_public_key.as_ref() == Some(&key.public_key)
+                                && model.report.key_mode.as_deref()
+                                    == ephemeral.then_some("ephemeral")
+                        })
+                        .collect();
+                    matches.first().copied()
+                } else {
+                    matches = find_model_attestations_for_signature(models, &signature)?;
+                    matches.first().copied()
+                }
+                .ok_or(VerificationError::SignatureSignerMismatch)?;
                 verify_model_response(&binding.request, &self.response, &signature, selected)?;
-                attestations = crate::find_model_attestations_for_signature(
-                    &binding.session.models,
-                    &signature,
-                )?
-                .into_iter()
-                .cloned()
-                .collect();
+                if binding.session.is_some() {
+                    matches = find_model_attestations_for_signature(models, &signature)?;
+                }
+                attestations = matches.into_iter().cloned().collect();
                 #[allow(deprecated)]
                 let representative = VerifiedCompletionAttestation::Model(selected.clone());
                 representative
             }
         };
         Ok(VerifiedCompletionResult {
-            id,
+            id: id.to_owned(),
             signature,
             attestation,
             attestations,

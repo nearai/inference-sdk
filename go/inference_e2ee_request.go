@@ -138,6 +138,18 @@ func PrepareE2EEChatRequestWithVersion(req *http.Request, key E2EEModelKey, vers
 	return nil, failure("api.invalid_input", nil)
 }
 
+func canonicalModelKey(key E2EEModelKey) (E2EEModelKey, error) {
+	_, public, err := canonicalReplyKey(key.SigningAlgo, key.PublicKey)
+	if err != nil {
+		return E2EEModelKey{}, err
+	}
+	if key.SigningAlgo == ECDSA {
+		public = public[1:]
+	}
+	key.PublicKey = hex.EncodeToString(public)
+	return key, nil
+}
+
 // PrepareE2EEV4Request wraps and encrypts any supported E2EE v4 JSON request.
 // When endpointPath is empty, it is inferred from req.URL.Path.
 // An optional keyMode may be "ephemeral" for Gateway Chat Completions.
@@ -161,14 +173,10 @@ func PrepareE2EEV4Request(req *http.Request, key E2EEModelKey, endpointPath stri
 		if endpointPath != "/v1/chat/completions" {
 			return nil, failure("api.invalid_input", nil)
 		}
-		_, public, err := canonicalReplyKey(key.SigningAlgo, key.PublicKey)
+		key, err = canonicalModelKey(key)
 		if err != nil {
 			return nil, err
 		}
-		if key.SigningAlgo == ECDSA {
-			public = public[1:]
-		}
-		key.PublicKey = hex.EncodeToString(public)
 	}
 	b, e := io.ReadAll(req.Body)
 	if e != nil {

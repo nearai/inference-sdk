@@ -2,9 +2,9 @@ import {
   type anthropic,
   type ChatCompletion,
   type ChatCompletionsStream,
+  type CreateEmbeddingResponse,
   createChatCompletion,
   createEmbedding,
-  type CreateEmbeddingResponse,
   createMessage,
   createResponse,
   createResponseReceipt,
@@ -64,7 +64,7 @@ createEmbedding({
 }) satisfies openai.APIPromise<openai.CreateEmbeddingResponse>;
 const encoded = await node.createEmbedding(
   { ...embedding, encoding_format: 'base64' },
-  { gatewayVerification: { includeSpkiFingerprint: true } },
+  { fetch },
 );
 encoded.data[0].embedding satisfies string;
 encoded.id satisfies string | undefined;
@@ -105,14 +105,10 @@ systemOne({
   questions,
 }) satisfies typesafe.APIPromise<SystemOneDecision<typeof questions>>;
 
-node.createChatCompletion(chat, {
-  gatewayVerification: { includeSpkiFingerprint: true },
-});
-// @ts-expect-error Browsers cannot inspect the TLS peer.
-createChatCompletion(chat, {
-  gatewayVerification: { includeSpkiFingerprint: true },
-});
-// @ts-expect-error Verified Responses need an explicit model for preflight.
+node.createChatCompletion(chat, { fetch });
+// @ts-expect-error Verification settings belong to verifyDeployment.
+createChatCompletion(chat, { goldenMeasurements: true });
+// @ts-expect-error Responses require a model.
 createResponse({ input: 'hello' });
 // @ts-expect-error Session lifetime belongs to a client.
 verifyDeployment(model, { attestationCacheTimeToLiveMs: 0 });
