@@ -10,11 +10,11 @@ These commands work without an API key.
 
 | Example | Command |
 | --- | --- |
-| [Model attestation](src/verify-model-attestation.ts) | `node src/verify-model-attestation.ts` |
-| [Golden Measurements](src/verify-golden-measurements.ts) | `node src/verify-golden-measurements.ts` |
-| [Offline verification](src/verify-offline.ts) | `node src/verify-offline.ts` |
-| [Cache reuse](src/cache-reuse.ts) | `node src/cache-reuse.ts` |
-| [Models](src/models.ts) | `node src/models.ts` |
+| [Model attestation](verify-model-attestation.ts) | `node verify-model-attestation.ts` |
+| [Golden Measurements](verify-golden-measurements.ts) | `node verify-golden-measurements.ts` |
+| [Offline verification](verify-offline.ts) | `node verify-offline.ts` |
+| [Cache reuse](cache-reuse.ts) | `node cache-reuse.ts` |
+| [Models](models.ts) | `node models.ts` |
 
 ## Send inference requests
 
@@ -24,19 +24,17 @@ for receipt and streaming behavior.
 
 | Example | Command |
 | --- | --- |
-| [Chat](src/chat-completions.ts) | `node src/chat-completions.ts` |
-| [Standalone Chat](src/chat-completions-standalone.ts) | `node src/chat-completions-standalone.ts` |
-| [Chat with OpenAI](src/chat-completions-with-openai-sdk.ts) | `node src/chat-completions-with-openai-sdk.ts` |
-| [Embeddings](src/embeddings.ts) | `node src/embeddings.ts` |
-| [Embeddings with OpenAI](src/embeddings-with-openai-sdk.ts) | `node src/embeddings-with-openai-sdk.ts` |
-| [Responses](src/responses.ts) | `node src/responses.ts` |
-| [Responses with OpenAI](src/responses-with-openai-sdk.ts) | `node src/responses-with-openai-sdk.ts` |
-| [Messages](src/messages.ts) | `node src/messages.ts` |
-| [Messages with Anthropic](src/messages-with-anthropic-sdk.ts) | `node src/messages-with-anthropic-sdk.ts` |
-| [System One](src/systemone.ts) | `node src/systemone.ts` |
-| [System One with TypeSafe](src/systemone-with-typesafe-sdk.ts) | `node src/systemone-with-typesafe-sdk.ts` |
-
-`pnpm start:chat-completions` runs the native Chat example.
+| [Chat](chat-completions.ts) | `node chat-completions.ts` |
+| [Standalone Chat](chat-completions-standalone.ts) | `node chat-completions-standalone.ts` |
+| [Chat with OpenAI](chat-completions-with-openai-sdk.ts) | `node chat-completions-with-openai-sdk.ts` |
+| [Embeddings](embeddings.ts) | `node embeddings.ts` |
+| [Embeddings with OpenAI](embeddings-with-openai-sdk.ts) | `node embeddings-with-openai-sdk.ts` |
+| [Responses](responses.ts) | `node responses.ts` |
+| [Responses with OpenAI](responses-with-openai-sdk.ts) | `node responses-with-openai-sdk.ts` |
+| [Messages](messages.ts) | `node messages.ts` |
+| [Messages with Anthropic](messages-with-anthropic-sdk.ts) | `node messages-with-anthropic-sdk.ts` |
+| [System One](systemone.ts) | `node systemone.ts` |
+| [System One with TypeSafe](systemone-with-typesafe-sdk.ts) | `node systemone-with-typesafe-sdk.ts` |
 
 ## Local checks
 

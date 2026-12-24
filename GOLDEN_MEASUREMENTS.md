@@ -17,7 +17,7 @@ attestation even with E2EE off. Models without NEAR attestation fail with
 Set `model` to the model ID you want to check. These calls use the latest
 signed production catalog without sending a prompt.
 
-### [JavaScript](examples/example-js/src/verify-golden-measurements.ts)
+### [JavaScript](examples/example-js/verify-golden-measurements.ts)
 
 ```js
 import { InferenceClient } from '@nearai/inference-sdk';
@@ -89,7 +89,7 @@ a custom verifier.
 
 | SDK | Latest production catalog | [Local catalog](#choose-a-catalog-source) | Reuse a verifier |
 | --- | --- | --- | --- |
-| [JavaScript](examples/example-js/src/verify-offline.ts) | `await verifyGoldenMeasurements({ gateway, models })` | Add `catalog` | Add `verifier` |
+| [JavaScript](examples/example-js/verify-offline.ts) | `await verifyGoldenMeasurements({ gateway, models })` | Add `catalog` | Add `verifier` |
 | [Python](examples/example-py/verify_offline.py) | `await verify_golden_measurements(gateway, models)` | Add `catalog=catalog` | Add `verifier=verifier` |
 | [Go](examples/example-go/cmd/verify-offline/main.go) | `nearai.VerifyGoldenMeasurements(ctx, gateway, models, nil)` | Replace `nil` with `catalog` | Replace `nil` with `verifier` |
 | [Rust](examples/example-rs/src/bin/verify-offline.rs) | `verify_golden_measurements(&gateway, &models, None).await?` | Pass `Some(&catalog)` | Pass `Some(&verifier)` |
@@ -195,7 +195,7 @@ cache. The examples check those same reports against the catalog offline.
 
 | SDK | Fetch Golden materials | Offline verification |
 | --- | --- | --- |
-| JavaScript | `await fetchGoldenMeasurementsMaterials({ gateway, models })` | [Example](examples/example-js/src/verify-offline.ts) |
+| JavaScript | `await fetchGoldenMeasurementsMaterials({ gateway, models })` | [Example](examples/example-js/verify-offline.ts) |
 | Python | `await fetch_golden_measurements_materials(gateway, models)` | [Example](examples/example-py/verify_offline.py) |
 | Go | `nearai.FetchGoldenMeasurementsMaterials(ctx, gateway, models)` | [Example](examples/example-go/cmd/verify-offline/main.go) |
 | Rust | `fetch_golden_measurements_materials(&gateway, &models, &source).await?` | [Example](examples/example-rs/src/bin/verify-offline.rs) |
