@@ -6,6 +6,24 @@ export {
   NO_ALIASING_HEADER,
   supportsNearModelAttestation,
 } from './core/cloud-api';
+export {
+  createDefaultGoldenMeasurementsVerifier,
+  GoldenMeasurementsCatalog,
+  verifyGoldenMeasurements,
+} from './core/golden-measurements';
+export type {
+  CreateDefaultGoldenMeasurementsVerifierParams,
+  GoldenMeasurementsReport,
+  GoldenMeasurementsResult,
+  GoldenMeasurementsVerifier,
+  VerifyGoldenMeasurementsParams,
+} from './core/golden-measurements';
+export {
+  modelIntelQuote,
+  parseModelCollateralParams,
+  parseModelCpuCollateralParams,
+  type ModelCollateralParams,
+} from './core/model-hardware';
 export { InferenceClient } from './core/inference-client';
 export {
   DirectInferenceClient,
@@ -96,10 +114,20 @@ export type {
 } from './types/streams';
 export type { Awaitable } from './types/shared';
 
+export type * from './types/collateral';
+export type { NvidiaJwks } from './types/nvidia';
 export { verifyModelAttestation } from './core/attestation-model';
 export { verifyGatewayAttestation } from './core/attestation-gateway';
-export { createTdxQuoteVerifier } from './utils/intel';
-export { createGpuEvidenceVerifier } from './utils/nvidia';
+export { createDefaultAmdCpuVerifier } from './utils/amd';
+export {
+  createDefaultIntelCpuVerifier,
+  createTdxQuoteVerifier,
+  parseIntelCollateralParams,
+} from './utils/intel';
+export {
+  createDefaultNvidiaGpuVerifier,
+  createGpuEvidenceVerifier,
+} from './utils/nvidia';
 export { verifyGatewayResponse, verifyModelResponse } from './core/chat';
 export { fetchImageProvenance, verifyImageProvenance } from './core/provenance';
 export { verifyDeploymentImageProvenance } from './core/deployment-provenance';
@@ -140,6 +168,14 @@ export type {
 export type {
   AttestationPolicy,
   AttestationVerifiers,
+  CpuVerifiers,
+  GpuVerifiers,
+  IntelCpuVerifier,
+  AmdCpuVerifier,
+  NvidiaGpuVerifier,
+  CreateDefaultIntelCpuVerifierParams,
+  CreateDefaultAmdCpuVerifierParams,
+  CreateDefaultNvidiaGpuVerifierParams,
   CreateTdxQuoteVerifierParams,
   CreateGpuEvidenceVerifierParams,
   DeploymentProvenanceStatus,
@@ -153,7 +189,10 @@ export type {
   ModelAttestationPolicy,
   ModelAttestationVerifiers,
   TdxQuoteVerifier,
+  TdxBootMeasurements,
   TdxQuoteVerificationResult,
+  SnpReportEvidence,
+  SnpReportVerificationResult,
   RuntimeMeasurements,
   TcbStatus,
   VerifiedAttestationEvidence,

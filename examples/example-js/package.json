@@ -8,6 +8,8 @@
   },
   "scripts": {
     "check": "biome check . && tsc --noEmit && node --test tests/*.test.ts",
+    "start:verify-model-attestation": "node gateway/verify-model-attestation.ts",
+    "start:verify-golden-measurements": "node gateway/verify-golden-measurements.ts",
     "start:chat-completions-bare": "node gateway/chat-completions-bare.ts",
     "start:chat-completions": "node gateway/chat-completions.ts",
     "start:chat-completions-with-openai-sdk": "node gateway/chat-completions-with-openai-sdk.ts",
@@ -28,14 +30,14 @@
     "start:direct-client-openai-sdk": "node direct/chat-completions-with-openai-sdk.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.19.0",
+    "@anthropic-ai/sdk": "1.21.0",
     "@nearai/inference-sdk": "link:../../js",
     "@typesafe-ai/sdk": "0.7.0",
-    "openai": "7.72.0"
+    "openai": "7.74.1"
   },
   "devDependencies": {
-    "@types/node": "24.19.4",
+    "@types/node": "24.19.5",
     "typescript": "6.0.3",
-    "@biomejs/biome": "2.6.10"
+    "@biomejs/biome": "2.6.11"
   }
 }

@@ -104,7 +104,8 @@ async with InferenceClient(api_key, e2ee=True) as inference_client:
 verification time. `models` is empty for Gateway-only verification.
 Deployment verification is cached per model for one hour by default. Set
 `attestation_cache_time_to_live_ms` to `0` to verify every request.
-Use `await inference_client.verify(model, force_refresh=True)` to refresh one model before expiry.
+Use `await inference_client.verify(model, force_refresh=True)` to refresh this model's attestations
+and the shared [Golden catalog](../../GOLDEN_MEASUREMENTS.md#refresh-cached-data), if enabled.
 Other requests can use the current session until it expires or a successful refresh replaces it.
 
 ### Use OHTTP
@@ -631,8 +632,12 @@ deployment and must raise for every deployment the application does not accept.
 The SDK authenticates measured values; the callback decides which values are
 acceptable.
 
-Use `AttestationPolicy` for Gateway TCB requirements. Configure `verifiers.tdx_quote`
-and `verifiers.gpu_evidence` to supply custom quote and GPU verifiers.
+Use `AttestationPolicy` for Gateway TCB requirements. A custom `IntelCpuVerifier`
+receives the encoded TDX quote and returns a `TdxQuoteVerificationResult`.
+A custom `AmdCpuVerifier` receives `SnpReportEvidence` and returns a
+`SnpReportVerificationResult`.
+A custom `NvidiaGpuVerifier` receives the NVIDIA payload and raises on failure.
+All callbacks can be synchronous or asynchronous.
 
 ## Configure attestation service URLs
 
@@ -645,31 +650,61 @@ The built-in verifiers use these defaults:
 | NRAS evidence | `https://nras.attestation.nvidia.com/v3/attest/gpu` |
 | NVIDIA signing keys | `https://nras.attestation.nvidia.com/.well-known/jwks.json` |
 
-To use your own services, create verifier callbacks with custom URLs:
+The built-in verifiers reuse verified Intel DCAP collateral, AMD KDS collateral
+and NVIDIA signing keys for up to 30 seconds per service URL, including custom
+URLs. They verify each CPU report and submit each GPU payload to NRAS once. If
+the signing keys expire while waiting for the verdict or lack its key ID, the
+SDK refreshes them once without resubmitting the payload. Caller-supplied
+collateral bypasses these downloads and caches.
+
+For Intel PCCS and AMD KDS, include any proxy path prefix in the base URL
+and omit query strings and fragments. The SDK appends the collateral paths
+and derives the VCEK query parameters from the AMD report.
+
+Set `nras_url` to the full NRAS POST URL. The SDK still fetches signing keys
+from NVIDIA unless you set `jwks_url` to a trusted key endpoint.
+NRAS and JWKS URLs can include query strings. The SDK rejects fragments.
 
 ```python
 from nearai_inference_sdk import (
+    AttestationVerifiers,
+    CpuVerifiers,
+    GpuVerifiers,
     ModelAttestationVerifiers,
-    create_tdx_quote_verifier,
-    create_gpu_evidence_verifier,
+    create_default_amd_cpu_verifier,
+    create_default_intel_cpu_verifier,
+    create_default_nvidia_gpu_verifier,
 )
 
-verifiers = ModelAttestationVerifiers(
-    tdx_quote=create_tdx_quote_verifier(
+cpu = CpuVerifiers(
+    intel=create_default_intel_cpu_verifier(
         pccs_url='https://attestation.example.com/pccs',
     ),
-    gpu_evidence=create_gpu_evidence_verifier(
-        nras_url='https://attestation.example.com/nras/v3/attest/gpu',
+    amd=create_default_amd_cpu_verifier(
+        kds_url='https://attestation.example.com/kds',
     ),
 )
+gpu = GpuVerifiers(
+    nvidia=create_default_nvidia_gpu_verifier(
+        nras_url='https://attestation.example.com/nras/v3/attest/gpu',
+        jwks_url='https://attestation.example.com/nras/.well-known/jwks.json',
+    ),
+)
+verifiers = ModelAttestationVerifiers(cpu=cpu, gpu=gpu)
+gateway_verifiers = AttestationVerifiers(cpu=cpu)
 ```
 
-Pass `verifiers` to `verify_model_attestation`; Gateway verification accepts the
-same quote callback through `AttestationVerifiers(tdx_quote=...)`.
+Pass `verifiers` to `verify_model_attestation`, `verify_direct_model_attestations`,
+or `ModelVerificationOptions`. The Intel callback also verifies any Compose
+Manager quote. Pass `gateway_verifiers` to `verify_gateway_attestation` or
+`GatewayVerificationOptions` as the `verifiers` argument. Gateway quotes use
+only the Intel CPU verifier.
 
-DCAP builds the SGX and TDX collateral paths beneath `pccs_url`. `nras_url` is the
-complete GPU evidence POST URL. Signing keys come from NVIDIA; set `jwks_url`
-separately to use another trusted key source.
+The old `tdx_quote` and `gpu_evidence` verifier fields, `TdxQuoteVerifier` and
+`GpuEvidenceVerifier` types, and `create_tdx_quote_verifier` and
+`create_gpu_evidence_verifier` factories are deprecated. Each configured
+`cpu.intel` or `gpu.nvidia` callback takes precedence over its old field.
+The policy and verified result still use `gpu_evidence`.
 
 ### AMD model reports
 
@@ -677,7 +712,15 @@ separately to use another trusted key source.
 For AMD, check `snp_launch_measurement` in your deployment policy.
 The SDK leaves the OS image hash unset.
 
-The SDK fetches the revocation list and any missing certificates from AMD KDS.
+Your `cpu.amd` callback replaces the built-in SNP verifier and bypasses the
+KDS client and cache. It must verify the raw `report` signature, certificate
+chain, guest policy and firmware baseline. The `cert_chain` list is empty
+when the envelope omits certificates. Return authenticated `report_data`
+(64 bytes), `host_data` (32 bytes) and `measurement` (48 bytes), or raise on
+failure. The SDK still requires the policy to accept `UpToDate` and checks
+deployment and request bindings.
+
+The built-in verifier fetches the revocation list and missing certificates from AMD KDS.
 Concurrent checks share downloads for the same URL. After SNP verification succeeds,
 the SDK can reuse those certificates and revocation lists for up to 30 seconds.
 It verifies each report separately. On HTTP 429, it waits for the delay in

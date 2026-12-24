@@ -1,12 +1,14 @@
 # Go examples
 
-Set `NEARAI_API_KEY` and run the commands below from this directory with Go
-1.27.0 or later. The [shared example guide](../README.md) covers all four languages.
+Use Go 1.27.0 or later. Only inference examples need `NEARAI_API_KEY`.
+See the [shared guide](../README.md) for setup.
 
 | Command | Demonstrates |
 | --- | --- |
+| `go run ./gateway/verify-model-attestation` | Fetch a model attestation and pass it to `VerifyModelAttestation` with its collateral |
+| `go run ./gateway/verify-golden-measurements` | Use `InferenceClient` to check the Gateway and model against the signed Golden Measurements catalog |
 | `go run ./gateway/chat-completions` | Native Chat JSON/SSE, E2EE, and receipts |
-| `go run ./gateway/chat-completions-bare` | Standalone Gateway/model verification, pinned TLS, E2EE, and exact ciphertext receipts |
+| `go run ./gateway/chat-completions-bare` | Standalone Gateway and model verification, online Golden Measurements, pinned TLS, E2EE, and exact ciphertext receipts |
 | `go run ./gateway/chat-completions-with-openai-sdk` | Official OpenAI Chat JSON/SSE through the verified transport, with E2EE |
 | `go run ./gateway/responses` | Native Responses JSON/SSE and Gateway receipts |
 | `go run ./gateway/responses-with-openai-sdk` | Official OpenAI Responses JSON/SSE and Gateway receipts |

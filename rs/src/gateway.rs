@@ -13,17 +13,31 @@ use crate::types::{
 ///
 /// An attestation with a reported SPKI fingerprint uses the TLS-bound
 /// report-data layout. One without it uses the signer-and-nonce layout.
-pub async fn verify_gateway_attestation(
+pub async fn verify_gateway_attestation<'a>(
     attestation: &GatewayAttestation,
     client_binding: &GatewayClientBinding,
-    policy: Option<&AttestationPolicy>,
+    options: impl Into<crate::AttestationOptions<'a, AttestationPolicy, crate::GatewayCollateral>>,
     verifiers: AttestationVerifiers<'_>,
 ) -> Result<VerifiedGatewayAttestation, VerificationError> {
+    let crate::AttestationOptions { policy, collateral } = options.into();
+    let local = collateral.map(|c| crate::local_model::LocalQuoteVerifier(&c.cpu));
+    #[allow(deprecated)]
+    let intel = verifiers.cpu.intel.or(verifiers.tdx_quote);
+    if local.is_some() && (intel.is_some() || verifiers.cpu.amd.is_some()) {
+        return Err(crate::local_model::invalid(
+            "collateral",
+            "conflicting CPU verifier",
+        ));
+    }
+    let tdx_quote = local
+        .as_ref()
+        .map(|v| v as &dyn crate::IntelCpuVerifier)
+        .or(intel);
     let verified_quote = verify_dstack_quote(
         &attestation.evidence,
         &client_binding.nonce,
         policy,
-        verifiers.tdx_quote,
+        tdx_quote,
         Some(&attestation.reported_quote_data),
     )
     .await?;
@@ -52,6 +66,7 @@ pub async fn verify_gateway_attestation(
     let deployment = verify_dstack_deployment(&verified_quote)?;
     let deployment_provenance = run_deployment_verifier(&deployment, verifiers.deployment).await?;
     let evidence = VerifiedAttestationEvidence {
+        boot_measurements: Some(verified_quote.quote.boot_measurements),
         signer: verified_quote.signer,
         tcb_status: verified_quote.quote.tcb_status,
         advisory_ids: verified_quote.quote.advisory_ids,

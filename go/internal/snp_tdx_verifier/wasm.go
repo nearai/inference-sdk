@@ -1,4 +1,4 @@
-package wasm
+package snptdxverifier
 
 import (
 	"context"
@@ -11,26 +11,26 @@ import (
 )
 
 //go:embed snp-tdx-verifier.wasm
-var snpTDXWASM []byte
-var snpTDXRuntime = wazero.NewRuntimeWithConfig(context.Background(), wazero.NewRuntimeConfig().WithCloseOnContextDone(true))
-var snpTDXCompiled = sync.OnceValues(func() (wazero.CompiledModule, error) {
-	return snpTDXRuntime.CompileModule(context.Background(), snpTDXWASM)
+var verifierWASM []byte
+var runtime = wazero.NewRuntimeWithConfig(context.Background(), wazero.NewRuntimeConfig().WithCloseOnContextDone(true))
+var compiled = sync.OnceValues(func() (wazero.CompiledModule, error) {
+	return runtime.CompileModule(context.Background(), verifierWASM)
 })
 
 type CheckFailure struct{ Code, Reason string }
 
 func (e *CheckFailure) Error() string { return e.Code + ": " + e.Reason }
 
-func RunSNPTDX(ctx context.Context, request, result any) error {
+func run(ctx context.Context, request, result any) error {
 	input, err := json.Marshal(request)
 	if err != nil {
 		return err
 	}
-	code, err := snpTDXCompiled()
+	code, err := compiled()
 	if err != nil {
 		return err
 	}
-	module, err := snpTDXRuntime.InstantiateModule(ctx, code, wazero.NewModuleConfig().WithName(""))
+	module, err := runtime.InstantiateModule(ctx, code, wazero.NewModuleConfig().WithName(""))
 	if err != nil {
 		return err
 	}

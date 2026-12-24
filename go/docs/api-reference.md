@@ -120,6 +120,7 @@ For per-request retry limits, import `github.com/openai/openai-go/v3/option` as
 | `AttestationTTL` | How long verified deployments can be reused. Defaults to one hour. A pointer to zero verifies each request. |
 | `ResponseTTL` | How long a completed response can be verified. Defaults to one hour. A pointer to zero disables retention. |
 | `GatewayVerification`, `ModelVerification` | Set attestation policies and quote, deployment, or GPU verifiers. |
+| `GoldenMeasurements` | Pass a verifier from `nearai.CreateDefaultGoldenMeasurementsVerifier()` to check the [signed production catalog](../../GOLDEN_MEASUREMENTS.md). Omit to disable this check. |
 | `DeploymentPolicy` | Check the requested model and its measured deployment. Return an error to reject it. |
 
 Gateway TLS binding is enabled by default. For a proxy that terminates TLS or an
@@ -134,7 +135,8 @@ model attestation use Gateway-only verification. Model E2EE and model deployment
 policies require verified model evidence. The verified Gateway and model
 attestations expose their original decoded reports in `Report`.
 Call `VerifyWithOptions(ctx, model, nearai.VerifyOptions{ForceRefresh: true})`
-to refresh the model's cached reports.
+to refresh the model's cached reports and the built-in verifier's online Golden
+catalog. A custom verifier controls its own cache.
 
 **After inference.** `client.VerifyResponse(ctx, id)` verifies the signature
 over the original request and response bytes. Read JSON responses before verification.
@@ -158,12 +160,67 @@ and signed bytes yourself. Use the same signing algorithm for evidence and signa
 
 1. `FetchModelMetadata` reports attestation support. `FetchGatewayAttestation` returns `Attestation` and `ClientBinding`. `FetchModelAttestations` returns `Attestations` and `ClientBinding`. Set `SigningAlgo` and `SigningAddress` in `FetchOptions` to filter model reports.
 2. Pass each report and its matching `ClientBinding` to `VerifyGatewayAttestation` or `VerifyModelAttestation`. Verified evidence includes the signer, TCB status, and measured deployment.
-3. After inference, call `FetchCompletionSignature(ctx, id, algo)`. For `provider_tee`, `FindModelAttestationsForSignature` selects verified reports with the same signing algorithm and address. The deprecated `FindModelAttestationForSignature` returns the first match.
-4. Use `VerifyModelResponse` or `VerifyGatewayResponse` with the request bytes, response bytes, signature, and corresponding verified attestation. Each returns an error if verification fails. For E2EE, supply the encrypted wire bytes.
+3. To check Golden Measurements before inference, call `nearai.VerifyGoldenMeasurements(ctx, gateway, models, nil)` with the verified results. Pass `nil` for `models` to check only the Gateway.
+4. After inference, call `FetchCompletionSignature(ctx, id, algo)`. For `provider_tee`, `FindModelAttestationsForSignature` selects verified reports with the same signing algorithm and address. The deprecated `FindModelAttestationForSignature` returns the first match.
+5. Use `VerifyModelResponse` or `VerifyGatewayResponse` with the request bytes, response bytes, signature, and corresponding verified attestation. Each returns an error if verification fails. For E2EE, supply the encrypted wire bytes.
+
+The last argument to `VerifyGoldenMeasurements` selects the verifier. Pass `nil` for
+the latest signed catalog or a `*nearai.GoldenMeasurementsCatalog` from
+`nearai.NewGoldenMeasurementsCatalogFromSigned(catalogJSON, signatureBundle, composeFiles)`
+for offline verification. Supply the original bytes of the catalog, Sigstore bundle
+and required Compose files.
+To reuse the cache, create a verifier once with `nearai.CreateDefaultGoldenMeasurementsVerifier()`.
+Its optional `nearai.GoldenMeasurementsOptions` accepts `URL`, `CertificateIdentity`
+and `CatalogTTL` for online checks, or `Catalog` for offline checks.
+Every request checks the reports against the catalog again.
+A custom `nearai.GoldenMeasurementsVerifier`
+replaces the built-in downloads and checks.
 
 Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#manual-verification) · [Evidence and result types](../types.go)
+
+Set hardware callbacks on `VerificationOptions`. Each factory uses the SDK's
+default endpoints when called without arguments. Pass a URL or options to
+change endpoints while keeping the built-in checks and caches.
+
+| Callback | Evidence | Factory |
+| --- | --- | --- |
+| `CPU.Intel` | Intel TDX quote | `CreateDefaultIntelCPUVerifier(pccsURL)` |
+| `CPU.AMD` | AMD SEV-SNP report and embedded certificates | `CreateDefaultAMDCPUVerifier(kdsURL)` |
+| `GPU.NVIDIA` | NVIDIA GPU evidence | `CreateDefaultNVIDIAGPUVerifier(options)` |
+
+An `AMDCPUVerifier` receives a context and `SNPReportEvidence`. Its `CertChain`
+is empty for detached certificates. Return a `SNPReportVerificationResult`
+with authenticated `ReportData` (64 bytes), `HostData` (32 bytes) and
+`Measurement` (48 bytes), or an error to reject the report.
+
+[Service configuration](./verification-guide.md#configure-attestation-service-urls)
+
+The deprecated `QuoteVerifier` and `GPUVerifier` fields still work.
+`CPU.Intel` and `GPU.NVIDIA` take precedence over those fields, respectively.
+
+### Verify an attestation with caller-supplied collateral
+
+Pass the report and its matching client binding to `VerifyModelAttestation`
+or `VerifyGatewayAttestation`. Use the nonce from your request and, for TLS-bound
+reports, the peer SPKI fingerprint you observed.
+
+By default, the SDK fetches the collateral it needs. To supply it yourself,
+set `VerificationOptions.Collateral` to a `*ModelCollateral` or `*GatewayCollateral`.
+When you supply collateral, verification fails if a required input is missing
+or incompatible. The SDK will not fetch a replacement.
+Omit `Collateral` when using custom CPU or GPU verifiers. You can still set
+`Policy` and `DeploymentVerifier` with caller-supplied collateral.
+
+See the [model attestation example](../../examples/example-go/gateway/verify-model-attestation/main.go).
+
+Use `ParseModelCollateralParams(ctx, report)` to get separate lookup parameters for the model and any Compose Manager. Use `ParseModelCPUCollateralParams(ctx, report)` to skip the manager quote. Both helpers read unverified evidence without making network requests.
+
+- **Intel TDX** — For quotes with an embedded PCK chain, the helper returns the FMSPC and CA type. Keep the original PCS response bodies and issuer-chain headers. If the quote omits the chain, supply the PCK certificate separately.
+- **AMD SEV-SNP** — For model reports, supply `*AMDSNPCollateral`. Always include the CRL. Add the VCEK and signing chain only when the report lacks certificates. Use the raw response bytes from the returned AMD KDS paths.
+- **NVIDIA** — Keep each NRAS request body with its signed verdict because reports can share a nonce. Supply independently trusted public keys. The SDK checks the signature, issuer, validity period, nonce and verdict. Successful verification returns `verified` and satisfies `RequireGPUEvidence: true`.
+- **Compose Manager** — The report already contains the manager’s quote and action log. Use `ComposeManagerAttestation.IntelQuote` to select its TDX collateral. Omitting `ComposeManager` skips this check even when the report includes the evidence. If you require it, check `verified.Deployment.ComposeManager`.
 
 ## Experimental Direct client
 
@@ -179,9 +236,6 @@ For standalone verification, call `FetchModelAttestations(ctx, opts)` on the dir
 - `PrepareE2EEV4Request` encrypts the full JSON payload for Chat, text completions, embeddings, rerank, score, and image generation.
 - `VerifyOHTTPKeyConfig` authenticates the Gateway key configuration. Pass the resulting bytes to `NewOHTTPTransport` to create an OHTTP transport.
 - `NewPinnedTransport` pins an HTTPS transport to a single verified SPKI fingerprint.
-
-To customize quote or GPU verification, use `CreateTDXQuoteVerifier` or
-`CreateGPUEvidenceVerifier`. [Service configuration](./verification-guide.md#configure-attestation-service-urls)
 
 ## Image build provenance
 

@@ -18,6 +18,36 @@ import (
 	"golang.org/x/crypto/sha3"
 )
 
+func verifierOption[T any](values []T, field string) (T, error) {
+	var zero T
+	switch len(values) {
+	case 0:
+		return zero, nil
+	case 1:
+		return values[0], nil
+	default:
+		return zero, detail("api.invalid_input", "field", field)
+	}
+}
+
+func validateVerifierURL(raw, field string, allowQuery bool) error {
+	if strings.Contains(raw, "#") || (!allowQuery && strings.Contains(raw, "?")) {
+		return &Error{Code: "input.invalid", Details: map[string]any{"field": field, "reason": "invalid_url"}}
+	}
+	return nil
+}
+
+func verifyReportDataClaim(claimedReportData string, authenticatedReportData []byte) error {
+	if claimedReportData == "" {
+		return nil
+	}
+	claimed, err := hexSize(claimedReportData, 64)
+	if err != nil || !bytes.Equal(claimed, authenticatedReportData) {
+		return failure("binding.report_data_mismatch", err)
+	}
+	return nil
+}
+
 func unhex(s string) ([]byte, error) {
 	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
 		s = s[2:]
@@ -172,9 +202,6 @@ func VerifyModelAttestation(ctx context.Context, a Attestation, b ClientBinding,
 		}
 		return verifyAttestationWithModel(ctx, a, b, o, false, b.ModelName)
 	}
-	if b.KeyMode != "" || a.KeyMode != "" {
-		return VerifiedAttestation{}, failure("input.invalid", nil)
-	}
 	return verifyAttestation(ctx, a, b, o, false)
 }
 
@@ -185,6 +212,9 @@ func VerifyDirectModelAttestation(ctx context.Context, a Attestation, b ClientBi
 }
 
 func verifyAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, gateway bool) (VerifiedAttestation, error) {
+	if b.KeyMode != "" || a.KeyMode != "" {
+		return VerifiedAttestation{}, failure("input.invalid", nil)
+	}
 	return verifyAttestationWithModel(ctx, a, b, o, gateway, "")
 }
 
@@ -216,6 +246,16 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 	if e != nil {
 		return v, e
 	}
+	o.applyLegacyVerifiers()
+	var managerOptions *VerificationOptions
+	if o.Collateral != nil {
+		managerOptions, e = o.useCollateral(a, b.Nonce, gateway)
+		if e != nil {
+			return v, e
+		}
+	} else if !gateway {
+		managerOptions = &o
+	}
 	var q QuoteVerificationResult
 	var deployment MeasuredDeployment
 	envelope := !gateway && a.DstackAttestation != ""
@@ -231,11 +271,8 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 	if !bytes.Equal(nonce, q.ReportData[32:]) {
 		return v, failure("binding.nonce_mismatch", nil)
 	}
-	if a.ReportedQuoteData != "" {
-		advertised, e := hexSize(a.ReportedQuoteData, 64)
-		if e != nil || !bytes.Equal(advertised, q.ReportData) {
-			return v, failure("binding.report_data_mismatch", e)
-		}
+	if err := verifyReportDataClaim(a.ReportedQuoteData, q.ReportData); err != nil {
+		return v, err
 	}
 	binding := make([]byte, 32)
 	copy(binding, signer)
@@ -265,6 +302,7 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 		}
 	}
 	v = VerifiedAttestation{
+		BootMeasurements:     q.BootMeasurements,
 		Report:               a,
 		Signer:               a.Signer,
 		TCBStatus:            q.TCBStatus,
@@ -276,29 +314,23 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 		InstanceID:           a.InstanceID,
 		SigningPublicKey:     hex.EncodeToString(publicKey),
 	}
-	if !gateway {
-		return verifyModelEvidence(ctx, a, b, o, v, signer)
+	if managerOptions != nil && a.ComposeManagerAttestation != nil {
+		v.Deployment.ComposeManager, e = verifyComposeManager(ctx, *a.ComposeManagerAttestation, a.AppCompose, b.Nonce, *managerOptions)
+		if e != nil {
+			return VerifiedAttestation{}, e
+		}
 	}
 	v.DeploymentProvenance, e = runDeploymentVerifier(ctx, v.Deployment, o.DeploymentVerifier)
 	if e != nil {
 		return VerifiedAttestation{}, e
 	}
-	return v, ctx.Err()
+	if gateway {
+		return v, ctx.Err()
+	}
+	return verifyModelEvidence(ctx, a, b, o, v, signer)
 }
 
 func verifyModelEvidence(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions, v VerifiedAttestation, signer []byte) (VerifiedAttestation, error) {
-	if a.ComposeManagerAttestation != nil {
-		manager, err := verifyComposeManager(ctx, *a.ComposeManagerAttestation, a.AppCompose, b.Nonce, o)
-		if err != nil {
-			return VerifiedAttestation{}, err
-		}
-		v.Deployment.ComposeManager = manager
-	}
-	provenance, e := runDeploymentVerifier(ctx, v.Deployment, o.DeploymentVerifier)
-	if e != nil {
-		return VerifiedAttestation{}, e
-	}
-	v.DeploymentProvenance = provenance
 	v.GPUEvidence = "not_provided"
 	if a.NvidiaPayload == nil {
 		if o.Policy.RequireGPUEvidence {
@@ -311,11 +343,11 @@ func verifyModelEvidence(ctx context.Context, a Attestation, b ClientBinding, o 
 		if json.Unmarshal([]byte(*a.NvidiaPayload), &p) != nil || !sameHex(p.Nonce, b.Nonce) {
 			return VerifiedAttestation{}, failure("binding.nonce_mismatch", nil)
 		}
-		gpu := o.GPUVerifier
+		gpu := o.GPU.NVIDIA
 		if gpu == nil {
-			gpu = CreateGPUEvidenceVerifier(GPUVerifierOptions{})
+			gpu = CreateDefaultNVIDIAGPUVerifier()
 		}
-		if e = gpu(ctx, *a.NvidiaPayload); e != nil {
+		if e := gpu(ctx, *a.NvidiaPayload); e != nil {
 			return VerifiedAttestation{}, e
 		}
 		v.GPUEvidence = "verified"
@@ -394,6 +426,8 @@ func replayEvents(raw json.RawMessage, expected []byte) (RuntimeMeasurements, er
 	}
 	replay := make([]byte, 48)
 	count := 0
+	boot := true
+	var seenInstance, seenMRKMS, seenAppID bool
 	for _, entry := range entries {
 		if entry.IMR == nil || entry.Digest == nil {
 			return result, failure("measurement.event_log_invalid", nil)
@@ -421,10 +455,35 @@ func replayEvents(raw json.RawMessage, expected []byte) (RuntimeMeasurements, er
 			if *entry.Digest != "" && !sameHex(*entry.Digest, hex.EncodeToString(digest)) {
 				return result, failure("measurement.event_log_invalid", nil)
 			}
-			if entry.Event == "os-image-hash" {
+			if entry.Event == "system-ready" {
+				boot = false
+			}
+			if boot && entry.Event == "instance-id" {
+				if !seenInstance && len(payload) == 20 {
+					result.InstanceID = hex.EncodeToString(payload)
+				} else {
+					result.InstanceID = ""
+				}
+				seenInstance = true
+			}
+			if boot && entry.Event == "mr-kms" {
+				if seenMRKMS {
+					return result, failure("measurement.event_log_invalid", nil)
+				}
+				seenMRKMS = true
+				result.MRKMS = entry.Payload
+			}
+			if boot && entry.Event == "app-id" {
+				if seenAppID {
+					return result, failure("measurement.event_log_invalid", nil)
+				}
+				seenAppID = true
+				result.AppID = entry.Payload
+			}
+			if boot && entry.Event == "os-image-hash" {
 				result.OSImageHash = entry.Payload
 			}
-			if entry.Event == "compose-hash" {
+			if boot && entry.Event == "compose-hash" {
 				result.ComposeHash = entry.Payload
 			}
 		} else {
@@ -462,18 +521,22 @@ func VerifyOHTTPKeyConfig(a OHTTPAttestation, signer SigningIdentity) ([]byte, e
 	return config, nil
 }
 
+func cpuVerificationError(err error) error {
+	var sdk *Error
+	if errors.As(err, &sdk) {
+		return err
+	}
+	return failure("quote.verification_failed", err)
+}
+
 func verifyQuote(ctx context.Context, intelQuote string, o VerificationOptions) (QuoteVerificationResult, error) {
-	verifier := o.QuoteVerifier
+	verifier := o.CPU.Intel
 	if verifier == nil {
-		verifier = CreateTDXQuoteVerifier("")
+		verifier = CreateDefaultIntelCPUVerifier()
 	}
 	q, e := verifier(ctx, intelQuote)
 	if e != nil {
-		var sdk *Error
-		if errors.As(e, &sdk) {
-			return QuoteVerificationResult{}, e
-		}
-		return QuoteVerificationResult{}, failure("quote.verification_failed", e)
+		return QuoteVerificationResult{}, cpuVerificationError(e)
 	}
 	if len(q.ReportData) != 64 || len(q.MRConfigID) != 48 || len(q.RTMR3) != 48 {
 		return QuoteVerificationResult{}, failure("quote.invalid_result", nil)

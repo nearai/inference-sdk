@@ -1,23 +1,9 @@
-use super::{HardwareClaims, Measurements, Prepared, Snp};
-use crate::snp::{self, Collateral};
+use super::{Measurements, Snp};
 use anyhow::{ensure, Result};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 impl Snp {
-    pub(super) fn prepare(&self) -> Result<Prepared> {
-        snp::collateral_paths(&self.report, &self.cert_chain).map(Prepared::SevSnp)
-    }
-
-    pub(super) fn verify_report(
-        &self,
-        collateral: Collateral<'_>,
-        now: u64,
-    ) -> Result<HardwareClaims> {
-        snp::verify_report(&self.report, &self.cert_chain, collateral, now)
-            .map(HardwareClaims::SevSnp)
-    }
-
     pub(super) fn verify_snp_deployment(
         &self,
         host_data: &[u8; 32],
@@ -46,6 +32,8 @@ fn deployment_measurements(mr_config: &str, measurement: &[u8; 48]) -> Result<Me
         version: u8,
         key_provider: String,
         compose_hash: String,
+        app_id: Option<String>,
+        instance_id: Option<String>,
     }
     let config: Config = serde_json::from_str(mr_config)?;
     ensure!(
@@ -65,10 +53,18 @@ fn deployment_measurements(mr_config: &str, measurement: &[u8; 48]) -> Result<Me
         measurement.iter().any(|&b| b != 0),
         "empty SNP launch measurement"
     );
+    // Only the exact HOST_DATA-bound document authenticates these SNP identities.
+    let identity = |id: String| {
+        (id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| id.to_ascii_lowercase())
+    };
     Ok(Measurements {
+        app_id: config.app_id.and_then(identity),
+        instance_id: config.instance_id.and_then(identity),
         snp_launch_measurement: Some(hex::encode(measurement)),
         os_image_hash: None,
         compose_hash: Some(compose_hash),
+        ..Default::default()
     })
 }
 

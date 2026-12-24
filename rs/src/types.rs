@@ -2,6 +2,7 @@ use crate::errors::VerificationError;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
 
 /// Caller-approved GitHub build identity. This approves a source, not a model
 /// deployment: obtain the image digest from previously verified evidence.
@@ -117,6 +118,7 @@ pub enum AttestationEventLog {
 /// Evidence shared by NEAR model and Gateway attestations.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AttestationEvidence {
+    pub vm_config: Option<String>,
     pub nonce: String,
     pub signer: SigningIdentity,
     pub intel_quote: String,
@@ -155,6 +157,7 @@ impl ModelAttestation {
                 nonce,
                 signer,
                 app_compose,
+                vm_config: None,
                 intel_quote: String::new(),
                 event_log: AttestationEventLog::Entries(vec![]),
             },
@@ -181,7 +184,7 @@ pub struct GatewayAttestation {
     pub reported_quote_data: String,
 }
 
-/// CPU TCB status. On AMD, `UpToDate` means the SDK firmware baseline was met.
+/// CPU TCB status. On AMD, `UpToDate` means the verifier's firmware baseline was met.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum TcbStatus {
     #[serde(rename = "UpToDate")]
@@ -206,9 +209,19 @@ pub enum TcbStatus {
     Unknown,
 }
 
+/// TDX measurements of the initial trust domain and its boot sequence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TdxBootMeasurements {
+    pub mr_td: [u8; 48],
+    pub rt_mr0: [u8; 48],
+    pub rt_mr1: [u8; 48],
+    pub rt_mr2: [u8; 48],
+}
+
 /// Facts returned by a TDX quote verifier before SDK policy and binding checks.
 #[derive(Clone, Debug)]
 pub struct TdxQuoteVerificationResult {
+    pub boot_measurements: TdxBootMeasurements,
     pub tcb_status: TcbStatus,
     pub advisory_ids: Vec<String>,
     pub debug_enabled: bool,
@@ -221,17 +234,29 @@ pub struct TdxQuoteVerificationResult {
 /// Intel DCAP through PCCS, but tests and specialized deployments can supply
 /// their own implementation.
 #[async_trait]
-pub trait TdxQuoteVerifier: Send + Sync {
+pub trait IntelCpuVerifier: Send + Sync {
     async fn verify(
         &self,
         intel_quote: &str,
     ) -> Result<TdxQuoteVerificationResult, VerificationError>;
 }
 
-/// A caller-supplied GPU evidence verifier. The default implementation
+/// Verify an AMD SEV-SNP report, including its signature, certificate chain,
+/// revocation status, guest policy and firmware baseline. Success counts as
+/// [`TcbStatus::UpToDate`]. Return only authenticated report fields. The SDK
+/// checks dstack deployment measurements and client bindings separately.
+#[async_trait]
+pub trait AmdCpuVerifier: Send + Sync {
+    async fn verify(
+        &self,
+        evidence: &crate::SnpReportEvidence,
+    ) -> Result<crate::SnpReportVerificationResult, VerificationError>;
+}
+
+/// A caller-supplied NVIDIA evidence verifier. The default implementation
 /// delegates to NRAS over HTTPS.
 #[async_trait]
-pub trait GpuEvidenceVerifier: Send + Sync {
+pub trait NvidiaGpuVerifier: Send + Sync {
     async fn verify(&self, payload: &str) -> Result<(), VerificationError>;
 }
 
@@ -264,24 +289,72 @@ pub struct ModelAttestationPolicy {
     pub gpu_evidence: GpuEvidenceRequirement,
 }
 
+/// CPU verifiers by hardware vendor. Standalone calls borrow verifier instances
+/// and inference clients share them through `Arc`. Unset slots use SDK defaults.
+#[derive(Clone, Copy)]
+pub struct CpuVerifiers<I = Arc<dyn IntelCpuVerifier>, A = Arc<dyn AmdCpuVerifier>> {
+    pub intel: Option<I>,
+    pub amd: Option<A>,
+}
+
+impl<I, A> Default for CpuVerifiers<I, A> {
+    fn default() -> Self {
+        Self {
+            intel: None,
+            amd: None,
+        }
+    }
+}
+
+/// GPU verifiers by hardware vendor. Unset slots use SDK defaults.
+#[derive(Clone, Copy)]
+pub struct GpuVerifiers<N = Arc<dyn NvidiaGpuVerifier>> {
+    pub nvidia: Option<N>,
+}
+
+impl<N> Default for GpuVerifiers<N> {
+    fn default() -> Self {
+        Self { nvidia: None }
+    }
+}
+
 /// Optional verifier implementations used by a Gateway verification call.
-#[derive(Default)]
+/// Gateway reports currently use Intel TDX.
+#[derive(Clone, Copy, Default)]
 pub struct AttestationVerifiers<'a> {
-    pub tdx_quote: Option<&'a dyn TdxQuoteVerifier>,
+    pub cpu: CpuVerifiers<&'a dyn IntelCpuVerifier, &'a dyn AmdCpuVerifier>,
     pub deployment: Option<&'a dyn DeploymentVerifier>,
+    #[deprecated(note = "use cpu.intel")]
+    pub tdx_quote: Option<&'a dyn IntelCpuVerifier>,
 }
 
 /// Optional verifier implementations used by a model verification call.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct ModelAttestationVerifiers<'a> {
-    pub tdx_quote: Option<&'a dyn TdxQuoteVerifier>,
+    pub cpu: CpuVerifiers<&'a dyn IntelCpuVerifier, &'a dyn AmdCpuVerifier>,
+    pub gpu: GpuVerifiers<&'a dyn NvidiaGpuVerifier>,
     pub deployment: Option<&'a dyn DeploymentVerifier>,
-    pub gpu_evidence: Option<&'a dyn GpuEvidenceVerifier>,
+    #[deprecated(note = "use cpu.intel")]
+    pub tdx_quote: Option<&'a dyn IntelCpuVerifier>,
+    #[deprecated(note = "use gpu.nvidia")]
+    pub gpu_evidence: Option<&'a dyn NvidiaGpuVerifier>,
+}
+
+impl ModelAttestationVerifiers<'_> {
+    #[allow(deprecated)]
+    pub(crate) fn resolved(mut self) -> Self {
+        self.cpu.intel = self.cpu.intel.or(self.tdx_quote);
+        self.gpu.nvidia = self.gpu.nvidia.or(self.gpu_evidence);
+        self
+    }
 }
 
 /// Deployment measurements authenticated by Intel TDX or AMD SEV-SNP evidence.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RuntimeMeasurements {
+    pub app_id: Option<String>,
+    pub mr_kms: Option<String>,
+    pub instance_id: Option<String>,
     pub snp_launch_measurement: Option<String>,
     pub os_image_hash: Option<String>,
     pub compose_hash: Option<String>,
@@ -304,6 +377,7 @@ pub enum DeploymentProvenanceStatus {
 /// Measurements and signer identity established by a successful attestation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VerifiedAttestationEvidence {
+    pub boot_measurements: Option<TdxBootMeasurements>,
     pub signer: SigningIdentity,
     pub tcb_status: TcbStatus,
     pub advisory_ids: Vec<String>,

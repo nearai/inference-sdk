@@ -5,12 +5,12 @@ import type {
 } from '../types/compose-manager';
 import type {
   AttestationPolicy,
-  TdxQuoteVerifier,
+  IntelCpuVerifier,
 } from '../types/verification';
 import { requireByteLength, sha256, utf8 } from '../utils/common';
 import { VerificationError } from '../utils/errors';
 import {
-  verifyAdvertisedReportData,
+  verifyReportDataClaim,
   verifyAppComposeMrConfigBinding,
   verifyQuoteReportDataNonce,
   verifyReportedNonce,
@@ -23,7 +23,7 @@ type VerifyComposeManagerAttestationParams = {
   appCompose: string;
   nonce: string;
   policy?: AttestationPolicy;
-  tdxQuoteVerifier?: TdxQuoteVerifier;
+  tdxQuoteVerifier?: IntelCpuVerifier;
 };
 
 /**
@@ -48,7 +48,7 @@ export async function verifyComposeManagerAttestation({
     policy,
     verifier: tdxQuoteVerifier,
   });
-  verifyAdvertisedReportData(attestation.reportedQuoteData, quote.reportData);
+  verifyReportDataClaim(attestation.reportedQuoteData, quote.reportData);
   const reportData = verifyQuoteReportDataNonce({
     reportData: quote.reportData,
     nonce,

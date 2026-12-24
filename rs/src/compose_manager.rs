@@ -2,12 +2,12 @@
 
 use crate::attestation::verify_tdx_quote_policy;
 use crate::bindings::{
-    verify_advertised_report_data, verify_app_compose_mrconfigid_binding, verify_reported_nonce,
+    verify_app_compose_mrconfigid_binding, verify_report_data_claim, verify_reported_nonce,
 };
 use crate::event_log::verify_and_replay_rtmr3;
 use crate::util::{require_hex_length, sha256};
 use crate::{
-    AttestationEventLog, AttestationPolicy, RuntimeMeasurements, TcbStatus, TdxQuoteVerifier,
+    AttestationEventLog, AttestationPolicy, IntelCpuVerifier, RuntimeMeasurements, TcbStatus,
     VerificationError,
 };
 use serde::{Deserialize, Serialize};
@@ -65,11 +65,11 @@ pub(crate) async fn verify_compose_manager_attestation(
     app_compose: &str,
     nonce: &str,
     policy: Option<&AttestationPolicy>,
-    verifier: Option<&dyn TdxQuoteVerifier>,
+    verifier: Option<&dyn IntelCpuVerifier>,
 ) -> Result<VerifiedComposeManagerAttestation, VerificationError> {
     verify_reported_nonce(&attestation.nonce, nonce, "compose_manager_attestation")?;
     let quote = verify_tdx_quote_policy(&attestation.intel_quote, policy, verifier).await?;
-    verify_advertised_report_data(
+    verify_report_data_claim(
         attestation.reported_quote_data.as_deref(),
         &quote.report_data,
     )?;

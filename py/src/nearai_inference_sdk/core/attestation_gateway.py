@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..types.attestation_gateway import GatewayAttestation
+from ..types.collateral import GatewayCollateral
 from ..types.verification import (
     AttestationPolicy,
     AttestationVerifiers,
@@ -11,6 +12,7 @@ from ..types.verification import (
     VerifiedGatewayAttestation,
 )
 from ..utils.errors import verification_failure
+from ..utils.intel import local_quote_verifier
 from .attestation_common import (
     verify_peer_spki_fingerprint,
     verify_report_data_binding,
@@ -26,15 +28,26 @@ async def verify_gateway_attestation(
     *,
     policy: AttestationPolicy | None = None,
     verifiers: AttestationVerifiers | None = None,
+    collateral: GatewayCollateral | None = None,
 ) -> VerifiedGatewayAttestation:
     """Verify Gateway evidence and its quote-bound TLS identity when present."""
 
+    if verifiers is None:
+        verifiers = AttestationVerifiers()
+    if collateral is not None:
+        if collateral.cpu is None or verifiers._has_hardware_verifiers():
+            raise verification_failure(
+                'input.invalid', {'field': 'collateral', 'reason': 'invalid_collateral'}
+            )
+        intel = local_quote_verifier(collateral.cpu)
+    else:
+        intel = verifiers._cpu_verifiers().intel
     verified_quote = await verify_dstack_quote(
         attestation=attestation,
-        advertised_report_data=attestation.reported_quote_data,
+        reported_quote_data=attestation.reported_quote_data,
         nonce=client_binding.nonce,
         policy=policy,
-        tdx_quote_verifier=None if verifiers is None else verifiers.tdx_quote,
+        tdx_quote_verifier=intel,
     )
     if attestation.spki_fingerprint is not None:
         peer_spki_fingerprint = client_binding.spki_fingerprint
@@ -58,10 +71,9 @@ async def verify_gateway_attestation(
         )
         tls_binding = GatewayTlsBinding(kind='none')
     deployment = await verify_dstack_deployment(verified_quote)
-    provenance = await run_deployment_verifier(
-        deployment, None if verifiers is None else verifiers.deployment
-    )
+    provenance = await run_deployment_verifier(deployment, verifiers.deployment)
     return VerifiedGatewayAttestation(
+        boot_measurements=verified_quote.quote.boot_measurements,
         report=attestation,
         signer=verified_quote.signer,
         tcb_status=verified_quote.quote.tcb_status,

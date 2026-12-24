@@ -10,6 +10,7 @@ type ReceiptMode = { id: string } & (
   | { signing_algo: 'ecdsa'; ohttp: false }
 );
 export const cases: {
+  golden_measurements: { base_url: string; model: string };
   chat: (ReceiptMode & {
     e2ee: boolean;
     version?: 3 | 4;

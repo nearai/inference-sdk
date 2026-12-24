@@ -158,6 +158,9 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"report_data":        hex.EncodeToString(report),
 			"info":               map[string]any{"tcb_info": map[string]any{"app_compose": f.a.AppCompose}},
 		}
+		if f.a.VMConfig != "" {
+			a["info"].(map[string]any)["vm_config"] = f.a.VMConfig
+		}
 		if keyMode == "ephemeral" {
 			a["key_mode"] = keyMode
 			a["model_name"] = model
@@ -384,8 +387,8 @@ func fakeClient(t *testing.T, handler http.Handler, modify func(*InferenceOption
 		E2EEVersion:         E2EEVersion3,
 		ClientOptions:       ClientOptions{APIKey: "test", BaseURL: server.URL + "/v1"},
 		DisableTLSBinding:   true,
-		GatewayVerification: VerificationOptions{QuoteVerifier: fakeQuote},
-		ModelVerification:   VerificationOptions{QuoteVerifier: fakeQuote},
+		GatewayVerification: VerificationOptions{CPU: CPUVerifiers{Intel: fakeQuote}},
+		ModelVerification:   VerificationOptions{CPU: CPUVerifiers{Intel: fakeQuote}},
 	}
 	if modify != nil {
 		modify(&o)

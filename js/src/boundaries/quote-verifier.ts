@@ -27,9 +27,7 @@ export function decodeTdxQuoteVerifierOutput(value: unknown): VerifiedTdxQuote {
 
   const quote = parsed.output;
   return {
-    tcbStatus: quote.tcbStatus,
-    advisoryIds: [...quote.advisoryIds],
-    debugEnabled: quote.debugEnabled,
+    ...quote,
     reportData: Buffer.from(quote.reportData),
     mrConfigId: Buffer.from(quote.mrConfigId),
     rtMr3: Buffer.from(quote.rtMr3),

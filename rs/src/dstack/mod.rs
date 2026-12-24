@@ -1,7 +1,7 @@
 //! Decode the versioned proof returned by dstack Attest.
 mod snp;
 
-use crate::snp::{Claims, Collateral, CollateralPaths};
+use crate::snp::{Claims, SnpReportEvidence};
 use anyhow::{bail, ensure, Context, Result};
 use parity_scale_codec::Decode;
 use serde::{Deserialize, Serialize};
@@ -144,19 +144,7 @@ impl Evidence {
             "oversized dstack attestation"
         );
         let bytes = hex::decode(encoded).context("invalid dstack attestation hex")?;
-        let evidence = Self::decode_envelope(&bytes)?;
-        if let Platform::Snp(snp) = &evidence.platform {
-            let header = snp
-                .report
-                .get(..4)
-                .context("truncated SNP report version")?;
-            let version = u32::from_le_bytes(header.try_into()?);
-            ensure!(
-                version == 5,
-                "unsupported dstack SNP report version {version}: expected 5"
-            );
-        }
-        Ok(evidence)
+        Self::decode_envelope(&bytes)
     }
 
     fn decode_envelope(bytes: &[u8]) -> Result<Self> {
@@ -211,22 +199,14 @@ impl Evidence {
                     quote: hex::encode(&tdx.quote),
                 })
             }
-            Platform::Snp(snp) => snp.prepare(),
+            Platform::Snp(snp) => Ok(Prepared::SevSnp(SnpReportEvidence {
+                report: snp.report.clone(),
+                cert_chain: snp.cert_chain.clone(),
+            })),
         }
     }
 
-    pub fn verify_snp_report(
-        &self,
-        collateral: Collateral<'_>,
-        now: u64,
-    ) -> Result<HardwareClaims> {
-        let Platform::Snp(snp) = &self.platform else {
-            bail!("expected AMD evidence")
-        };
-        snp.verify_report(collateral, now)
-    }
-
-    /// Claims must come from the DCAP verifier or verify_snp_report.
+    /// Claims must come from the selected hardware verifier.
     pub fn verify_deployment(
         &self,
         claims: &HardwareClaims,
@@ -300,6 +280,16 @@ impl Evidence {
                 let slot = match event.event.as_str() {
                     "system-ready" => {
                         boot = false;
+                        continue;
+                    }
+                    "app-id" | "instance-id" | "mr-kms" => {
+                        let field = match event.event.as_str() {
+                            "app-id" => &mut measurements.app_id,
+                            "instance-id" => &mut measurements.instance_id,
+                            _ => &mut measurements.mr_kms,
+                        };
+                        ensure!(field.is_none(), "duplicate boot measurement");
+                        *field = Some(hex::encode(&event.payload));
                         continue;
                     }
                     "os-image-hash" => &mut measurements.os_image_hash,
@@ -380,15 +370,16 @@ impl HardwareClaims {
     }
 }
 
-#[derive(Serialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Prepared {
     Tdx { quote: String },
-    SevSnp(CollateralPaths),
+    SevSnp(SnpReportEvidence),
 }
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Measurements {
+    pub app_id: Option<String>,
+    pub mr_kms: Option<String>,
+    pub instance_id: Option<String>,
     pub snp_launch_measurement: Option<String>,
     pub os_image_hash: Option<String>,
     pub compose_hash: Option<String>,

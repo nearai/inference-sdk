@@ -1,10 +1,10 @@
 use crate::bindings::{verify_report_data_binding, verify_reported_nonce};
 use crate::deployment_verifier::run_deployment_verifier;
 use crate::errors::VerificationError;
-use crate::nvidia::NrasGpuEvidenceVerifier;
+use crate::nvidia::DefaultNvidiaGpuVerifier;
 use crate::types::{
-    AttestationPolicy, GpuEvidenceRequirement, GpuEvidenceStatus, GpuEvidenceVerifier,
-    ModelAttestation, ModelAttestationPolicy, ModelAttestationVerifiers, ModelClientBinding,
+    AttestationPolicy, GpuEvidenceRequirement, GpuEvidenceStatus, ModelAttestation,
+    ModelAttestationPolicy, ModelAttestationVerifiers, ModelClientBinding, NvidiaGpuVerifier,
     VerifiedAttestationEvidence, VerifiedModelAttestation,
 };
 use serde_json::Value;
@@ -13,13 +13,62 @@ use serde_json::Value;
 /// verification establishes the model signing identity and deployment
 /// measurements, but not a client-to-model TLS connection: the client talks to
 /// the Cloud Gateway rather than the upstream model CVM.
-pub async fn verify_model_attestation(
+pub async fn verify_model_attestation<'a>(
     attestation: &ModelAttestation,
     client_binding: &ModelClientBinding,
-    policy: Option<&ModelAttestationPolicy>,
+    options: impl Into<crate::AttestationOptions<'a, ModelAttestationPolicy, crate::ModelCollateral>>,
     verifiers: ModelAttestationVerifiers<'_>,
 ) -> Result<VerifiedModelAttestation, VerificationError> {
-    verify_model_with_binding(attestation, client_binding, policy, verifiers, None, None).await
+    use crate::local_model::{invalid, LocalGpuVerifier, LocalQuoteVerifier};
+    let crate::AttestationOptions { policy, collateral } = options.into();
+    let Some(c) = collateral else {
+        return verify_model_with_binding(
+            attestation,
+            client_binding,
+            policy,
+            verifiers,
+            None,
+            None,
+        )
+        .await;
+    };
+    let verifiers = verifiers.resolved();
+    if verifiers.cpu.intel.is_some()
+        || verifiers.cpu.amd.is_some()
+        || verifiers.gpu.nvidia.is_some()
+    {
+        return Err(invalid("collateral", "conflicting CPU or GPU verifier"));
+    }
+    if c.compose_manager.is_some() && attestation.compose_manager_attestation.is_none() {
+        return Err(invalid(
+            "attestation.compose_manager_attestation",
+            "missing Compose Manager report",
+        ));
+    }
+    let cpu = LocalQuoteVerifier(&c.cpu);
+    verify_model(
+        attestation,
+        client_binding,
+        policy,
+        ModelAttestationVerifiers {
+            cpu: crate::CpuVerifiers {
+                intel: Some(&cpu),
+                amd: Some(&cpu),
+            },
+            gpu: crate::GpuVerifiers {
+                nvidia: Some(&LocalGpuVerifier {
+                    collateral: c.gpu.as_ref(),
+                    nonce: &client_binding.nonce,
+                }),
+            },
+            deployment: verifiers.deployment,
+            ..Default::default()
+        },
+        None,
+        None,
+        Some(c),
+    )
+    .await
 }
 
 pub(crate) async fn verify_model_with_tls(
@@ -47,6 +96,27 @@ pub(crate) async fn verify_model_with_binding(
     verifiers: ModelAttestationVerifiers<'_>,
     fingerprint: Option<&str>,
     ephemeral_model: Option<(&str, crate::SigningAlgo)>,
+) -> Result<VerifiedModelAttestation, VerificationError> {
+    verify_model(
+        attestation,
+        client_binding,
+        policy,
+        verifiers.resolved(),
+        fingerprint,
+        ephemeral_model,
+        None,
+    )
+    .await
+}
+
+async fn verify_model(
+    attestation: &ModelAttestation,
+    client_binding: &ModelClientBinding,
+    policy: Option<&ModelAttestationPolicy>,
+    verifiers: ModelAttestationVerifiers<'_>,
+    fingerprint: Option<&str>,
+    ephemeral_model: Option<(&str, crate::SigningAlgo)>,
+    local: Option<&crate::ModelCollateral>,
 ) -> Result<VerifiedModelAttestation, VerificationError> {
     let expected = if client_binding.key_mode == Some(crate::ModelKeyMode::Ephemeral) {
         Some((
@@ -87,10 +157,10 @@ pub(crate) async fn verify_model_with_binding(
     let hardware = crate::model_hardware::verify_model_hardware(
         attestation,
         common_policy.as_ref(),
-        verifiers.tdx_quote,
+        verifiers.cpu,
     )
     .await?;
-    crate::bindings::verify_advertised_report_data(
+    crate::bindings::verify_report_data_claim(
         attestation.reported_quote_data.as_deref(),
         &hardware.report_data,
     )?;
@@ -132,14 +202,25 @@ pub(crate) async fn verify_model_with_binding(
         }
         verify_signing_public_key(attestation)?
     };
-    let manager = if let Some(manager) = &attestation.compose_manager_attestation {
+    let local_manager = local
+        .and_then(|c| c.compose_manager.as_ref())
+        .map(crate::local_model::LocalQuoteVerifier);
+    let manager = if let Some(manager) = attestation
+        .compose_manager_attestation
+        .as_ref()
+        .filter(|_| local.is_none() || local_manager.is_some())
+    {
+        let verifier = local_manager
+            .as_ref()
+            .map(|v| v as &dyn crate::IntelCpuVerifier)
+            .or(verifiers.cpu.intel);
         Some(
             crate::compose_manager::verify_compose_manager_attestation(
                 manager,
                 &attestation.evidence.app_compose,
                 &client_binding.nonce,
                 common_policy.as_ref(),
-                verifiers.tdx_quote,
+                verifier,
             )
             .await?,
         )
@@ -154,6 +235,7 @@ pub(crate) async fn verify_model_with_binding(
     let deployment_provenance = run_deployment_verifier(&deployment, verifiers.deployment).await?;
     let evidence = VerifiedAttestationEvidence {
         signer,
+        boot_measurements: hardware.boot_measurements,
         tcb_status: hardware.tcb_status,
         advisory_ids: hardware.advisory_ids,
         deployment,
@@ -165,7 +247,7 @@ pub(crate) async fn verify_model_with_binding(
         policy
             .map(|policy| policy.gpu_evidence)
             .unwrap_or(GpuEvidenceRequirement::IfPresent),
-        verifiers.gpu_evidence,
+        verifiers.gpu.nvidia,
     )
     .await?;
     Ok(VerifiedModelAttestation {
@@ -180,7 +262,7 @@ async fn verify_gpu_evidence(
     payload: Option<&str>,
     nonce: &str,
     requirement: GpuEvidenceRequirement,
-    verifier: Option<&dyn GpuEvidenceVerifier>,
+    verifier: Option<&dyn NvidiaGpuVerifier>,
 ) -> Result<GpuEvidenceStatus, VerificationError> {
     let Some(payload) = payload else {
         return match requirement {
@@ -201,9 +283,10 @@ async fn verify_gpu_evidence(
         })?;
     verify_reported_nonce(reported_nonce, nonce, "nvidia_payload")?;
 
-    let default_verifier = NrasGpuEvidenceVerifier::default();
-    let verifier = verifier.unwrap_or(&default_verifier);
-    verifier.verify(payload).await?;
+    match verifier {
+        Some(verifier) => verifier.verify(payload).await?,
+        None => DefaultNvidiaGpuVerifier::default().verify(payload).await?,
+    }
     Ok(GpuEvidenceStatus::Verified)
 }
 
@@ -241,4 +324,39 @@ fn verify_signing_public_key(
         return Err(invalid());
     }
     Ok(Some(hex::encode(key)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{local_model::LocalGpuVerifier, GpuCollateral};
+
+    #[tokio::test]
+    async fn required_gpu_evidence_accepts_matching_collateral_and_rejects_swaps() {
+        let nonce = "11".repeat(32);
+        let payload = |id| serde_json::json!({"nonce": nonce, "evidence": id}).to_string();
+        let (attestation_jwt, trusted_jwks) = crate::nvidia::tests::signed_verdict();
+        let collateral = GpuCollateral::Nvidia {
+            request_payload: payload("a"),
+            attestation_jwt,
+            trusted_jwks,
+        };
+        let verifier = LocalGpuVerifier {
+            collateral: Some(&collateral),
+            nonce: &nonce,
+        };
+        let verified = verify_gpu_evidence(
+            Some(&payload("a")),
+            &nonce,
+            GpuEvidenceRequirement::Required,
+            Some(&verifier),
+        )
+        .await
+        .unwrap();
+        assert_eq!(verified, GpuEvidenceStatus::Verified);
+        assert_eq!(
+            verifier.verify(&payload("b")).await.unwrap_err().code(),
+            "input.invalid"
+        );
+    }
 }

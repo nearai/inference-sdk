@@ -108,6 +108,9 @@ func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, erro
 	if at < 0 || rt < 0 {
 		return nil, failure("api.invalid_input", nil)
 	}
+	if direct && o.GoldenMeasurements != nil {
+		return nil, failure("api.invalid_input", nil)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &inferenceClient{
 		options:        o,
@@ -195,6 +198,11 @@ func (c *inferenceClient) Close() error {
 }
 
 func cloneAttestation(a VerifiedAttestation) VerifiedAttestation {
+	boot := &a.BootMeasurements
+	boot.MRTD = bytes.Clone(boot.MRTD)
+	boot.RTMR0 = bytes.Clone(boot.RTMR0)
+	boot.RTMR1 = bytes.Clone(boot.RTMR1)
+	boot.RTMR2 = bytes.Clone(boot.RTMR2)
 	a.AdvisoryIDs = append([]string(nil), a.AdvisoryIDs...)
 	a.Deployment = cloneDeployment(a.Deployment)
 	a.Report.EventLog = bytes.Clone(a.Report.EventLog)
@@ -234,18 +242,21 @@ func (c *InferenceClient) Verify(ctx context.Context, model string) (Attestation
 
 // VerifyWithOptions verifies a model's deployment with the requested cache behavior.
 func (c *InferenceClient) VerifyWithOptions(ctx context.Context, model string, options VerifyOptions) (AttestationVerificationResult, error) {
-	s, e := c.getSessionWithOptions(ctx, model, options)
+	s, summary, e := c.preflight(ctx, model, options)
 	if e != nil {
 		return AttestationVerificationResult{}, e
 	}
-	return cloneResult(s.result), nil
+	result := cloneResult(s.result)
+	result.GoldenMeasurements = summary
+	return result, nil
 }
 
 func (c *inferenceClient) getSession(ctx context.Context, model string) (*session, error) {
 	if c.retryCount(ctx) < 0 {
 		return nil, detail("api.invalid_input", "field", "MaxRetries")
 	}
-	return c.getSessionWithOptions(ctx, model, VerifyOptions{})
+	s, _, err := c.preflight(ctx, model, VerifyOptions{})
+	return s, err
 }
 
 func (c *inferenceClient) getSessionWithOptions(ctx context.Context, model string, options VerifyOptions) (*session, error) {

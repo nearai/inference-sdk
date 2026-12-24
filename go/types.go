@@ -25,6 +25,7 @@ type SigningIdentity struct {
 	SigningAddress string      `json:"signingAddress"`
 }
 type Attestation struct {
+	VMConfig                  string
 	ComposeManagerAttestation *ComposeManagerAttestation
 	Nonce                     string
 	Signer                    SigningIdentity
@@ -76,13 +77,20 @@ type CompletionSignature struct {
 	Signature  string          `json:"signature"`
 	Signer     SigningIdentity `json:"signer"`
 }
+
+// TDXBootMeasurements holds the boot registers matched against a Golden catalog.
+type TDXBootMeasurements struct {
+	MRTD, RTMR0, RTMR1, RTMR2 []byte
+}
+
 type QuoteVerificationResult struct {
+	BootMeasurements              TDXBootMeasurements
 	TCBStatus                     string
 	AdvisoryIDs                   []string
 	DebugEnabled                  bool
 	ReportData, MRConfigID, RTMR3 []byte
 }
-type RuntimeMeasurements struct{ OSImageHash, ComposeHash, SNPLaunchMeasurement string }
+type RuntimeMeasurements struct{ OSImageHash, ComposeHash, SNPLaunchMeasurement, AppID, MRKMS, InstanceID string }
 type MeasuredDeployment struct {
 	ComposeManager      *VerifiedComposeManagerAttestation
 	AppCompose          string
@@ -92,18 +100,61 @@ type AttestationPolicy struct {
 	AcceptedTCBStatuses []string
 	RequireGPUEvidence  bool
 }
-type QuoteVerifier func(context.Context, string) (QuoteVerificationResult, error)
-type GPUEvidenceVerifier func(context.Context, string) error
+
+// IntelCPUVerifier authenticates a hex-encoded Intel TDX quote.
+type IntelCPUVerifier func(context.Context, string) (QuoteVerificationResult, error)
+
+// SNPReportEvidence contains an unverified AMD report and its embedded certificates.
+// CertChain is empty when certificates must be obtained separately.
+type SNPReportEvidence struct {
+	Report    []byte
+	CertChain [][]byte
+}
+
+// SNPReportVerificationResult holds authenticated fields from an AMD SEV-SNP report.
+type SNPReportVerificationResult struct {
+	ReportData  []byte // 64 bytes
+	HostData    []byte // 32 bytes
+	Measurement []byte // 48 bytes
+}
+
+// AMDCPUVerifier authenticates an AMD SEV-SNP report.
+type AMDCPUVerifier func(context.Context, SNPReportEvidence) (SNPReportVerificationResult, error)
+
+// NVIDIAGPUVerifier authenticates the NVIDIA evidence payload.
+type NVIDIAGPUVerifier func(context.Context, string) error
+
+// CPUVerifiers selects the callback for each CPU vendor.
+type CPUVerifiers struct {
+	Intel IntelCPUVerifier
+	AMD   AMDCPUVerifier
+}
+
+// GPUVerifiers selects the callback for each GPU vendor.
+type GPUVerifiers struct {
+	NVIDIA NVIDIAGPUVerifier
+}
 
 // DeploymentVerifier inspects read-only evidence and returns an error to reject it.
 type DeploymentVerifier func(context.Context, MeasuredDeployment) error
+
+// VerificationOptions selects verifiers by hardware vendor. Unset callbacks use
+// the built-in verifiers. Collateral is incompatible with CPU and GPU callbacks.
 type VerificationOptions struct {
+	// Collateral disables SDK lookups. Supply *ModelCollateral or *GatewayCollateral.
+	Collateral         VerificationCollateral
 	Policy             AttestationPolicy
-	QuoteVerifier      QuoteVerifier
-	GPUVerifier        GPUEvidenceVerifier
+	CPU                CPUVerifiers
+	GPU                GPUVerifiers
 	DeploymentVerifier DeploymentVerifier
+
+	// Deprecated: Use CPU.Intel. This field is ignored when CPU.Intel is set.
+	QuoteVerifier QuoteVerifier
+	// Deprecated: Use GPU.NVIDIA. This field is ignored when GPU.NVIDIA is set.
+	GPUVerifier GPUEvidenceVerifier
 }
 type VerifiedAttestation struct {
+	BootMeasurements TDXBootMeasurements
 	// Report is the original decoded attestation for read-only inspection.
 	Report                Attestation
 	Signer                SigningIdentity
@@ -117,15 +168,17 @@ type VerifiedAttestation struct {
 	ModelName, InstanceID string
 }
 
-// VerifyOptions controls how VerifyWithOptions uses the model's cached attestation.
+// VerifyOptions controls how VerifyWithOptions uses cached verification data.
 type VerifyOptions struct {
+	// Refresh this model's attestation and the online Golden catalog when enabled.
 	ForceRefresh bool
 }
 
 type AttestationVerificationResult struct {
-	Gateway    *VerifiedAttestation
-	Models     []VerifiedAttestation
-	VerifiedAt time.Time
+	GoldenMeasurements *GoldenMeasurementsResult
+	Gateway            *VerifiedAttestation
+	Models             []VerifiedAttestation
+	VerifiedAt         time.Time
 }
 type VerifiedCompletionResult struct {
 	ID string
@@ -183,7 +236,9 @@ type InferenceOptions struct {
 	ResponseTTL         *time.Duration
 	GatewayVerification VerificationOptions
 	ModelVerification   VerificationOptions
-	DeploymentPolicy    func(context.Context, string, MeasuredDeployment) error
+	// GoldenMeasurements checks all verified reports before inference. Nil disables this check.
+	GoldenMeasurements GoldenMeasurementsVerifier
+	DeploymentPolicy   func(context.Context, string, MeasuredDeployment) error
 }
 
 type VerifiedDirectModelAttestations struct {

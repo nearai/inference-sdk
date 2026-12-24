@@ -92,6 +92,7 @@ subclass `SystemOneDecision`.
 | `attestation_cache_time_to_live_ms` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |
 | `response_cache_time_to_live_ms` | How long a completed response can be verified. Defaults to one hour. Set to `0` to disable retention. |
 | `gateway_verification`, `model_verification` | Set attestation policies and quote, deployment, or GPU verifiers. |
+| `golden_measurements` | Pass `create_default_golden_measurements_verifier()` or a custom [Golden Measurements](#golden-measurements) verifier. Defaults to `None`. |
 | `deployment_policy` | Check the requested model and its measured deployment. Raise an exception to reject it. |
 
 Gateway TLS binding is enabled by default. For a proxy that terminates TLS or
@@ -105,7 +106,7 @@ and `verified_at`. Every returned model report must verify. Models without NEAR
 model attestation use Gateway-only verification. Model E2EE and model deployment
 policies require verified model evidence. The verified Gateway and model
 attestations expose their original decoded reports in `report`.
-Pass `force_refresh=True` to refresh the model's cached reports.
+Pass `force_refresh=True` to refresh the model's cached reports and the online Golden catalog, if enabled.
 
 **After inference.** `await client.verify_response(id)` verifies the signature
 over the original request and response bytes. Read JSON responses before verification.
@@ -127,12 +128,61 @@ Create `evidence = AttestationClient(api_key=api_key)` to manage evidence and si
 
 1. `await evidence.fetch_model_metadata(model)` reports attestation support. Await `evidence.fetch_gateway_attestation()` for the Gateway report and `evidence.fetch_model_attestations(model)` for model reports. Each result includes its `client_binding`. Model lookups accept `signing_algo` and `signing_address` filters.
 2. Pass each report and its matching `client_binding` to `await verify_gateway_attestation(...)` or `await verify_model_attestation(...)`. Verified evidence includes the signer, TCB status, and measured deployment.
-3. After inference, call `await evidence.fetch_completion_signature(completion_id, signing_algo=algo)`. For `provider_tee`, `find_model_attestations_for_signature` selects verified reports with the same signing algorithm and address. The deprecated `find_model_attestation_for_signature` returns the first match.
-4. Use `verify_model_response` or `verify_gateway_response` with the request bytes, response bytes, signature, and corresponding verified attestation. These functions are synchronous and raise on verification failure. For E2EE, supply the encrypted wire bytes.
+3. Optionally, call `await verify_golden_measurements(gateway, models)` before inference. Pass the verified Gateway and every verified model, or an empty sequence for Gateway-only verification. The function returns a `GoldenMeasurementsResult`. [Gateway example](../../examples/example-py/gateway/chat_completions_bare.py)
+4. After inference, call `await evidence.fetch_completion_signature(completion_id, signing_algo=algo)`. For `provider_tee`, `find_model_attestations_for_signature` selects verified reports with the same signing algorithm and address. The deprecated `find_model_attestation_for_signature` returns the first match.
+5. Use `verify_model_response` or `verify_gateway_response` with the request bytes, response bytes, signature, and corresponding verified attestation. These functions are synchronous and raise on verification failure. For E2EE, supply the encrypted wire bytes.
 
 Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#standalone-workflow) · [Verification types](../src/nearai_inference_sdk/types/verification.py)
+
+Configure `verifiers.cpu.intel` with `create_default_intel_cpu_verifier(pccs_url=...)`,
+`verifiers.cpu.amd` with `create_default_amd_cpu_verifier(kds_url=...)`,
+and `verifiers.gpu.nvidia` with `create_default_nvidia_gpu_verifier(nras_url=..., jwks_url=...)`.
+Each omitted verifier uses the SDK default. See the
+[configuration and migration example](./verification-guide.md#configure-attestation-service-urls).
+
+### Golden Measurements
+
+By default, `verify_golden_measurements` fetches the [signed production catalog](../../GOLDEN_MEASUREMENTS.md).
+For offline checks, pass `catalog=GoldenMeasurementsCatalog.from_signed(catalog_json, signature_bundle, compose_files=compose_files)`.
+Use the original bytes of the catalog, Sigstore bundle, and required Compose files.
+Reserializing the JSON can change the signed bytes. Missing Compose files fail verification.
+
+To reuse the online cache, create `verifier = create_default_golden_measurements_verifier()`
+once and pass it to `await verify_golden_measurements(gateway, models, verifier=verifier)`.
+Use the same verifier in `InferenceClient(golden_measurements=verifier)`. The factory
+accepts `url`, `certificate_identity`, and `catalog_cache_time_to_live_ms` for online
+checks, or `catalog` alone to keep the catalog fixed across refreshes. The online
+catalog is cached for one hour by default. Set the lifetime to `0` to disable
+catalog caching. Verification runs on every call, even with cached inputs.
+
+A custom `GoldenMeasurementsVerifier` replaces the built-in checks. It receives
+`(gateway, models)` and returns a `GoldenMeasurementsResult` synchronously or
+asynchronously. Errors propagate without retry or fallback. Choose either
+`catalog` or `verifier` when calling `verify_golden_measurements`.
+
+### Verify an attestation with caller-supplied collateral
+
+Pass the report and its matching client binding to `verify_model_attestation`
+or `verify_gateway_attestation`. Use the nonce from your request and, for TLS-bound
+reports, the peer SPKI fingerprint you observed.
+
+By default, the SDK fetches the collateral it needs. To supply it yourself,
+pass `collateral=ModelCollateral(cpu=cpu, gpu=gpu, compose_manager=manager)` for a model or `collateral=GatewayCollateral(cpu=cpu)` for the Gateway.
+When you supply collateral, verification fails if a required input is missing
+or incompatible. The SDK will not fetch a replacement.
+Omit `collateral` when configuring a CPU or GPU verifier. You can still supply a
+`deployment` callback with offline collateral.
+
+See the [model attestation example](../../examples/example-py/gateway/verify_model_attestation.py).
+
+Use `parse_model_collateral_params(report)` to get separate lookup parameters for the model and any Compose Manager. Use `parse_model_cpu_collateral_params(report)` to skip the manager quote. Both helpers read unverified evidence without making network requests.
+
+- **Intel TDX** — For quotes with an embedded PCK chain, the helper returns the FMSPC and CA type. Keep the original PCS response bodies and issuer-chain headers. If the quote omits the chain, supply the PCK certificate separately.
+- **AMD SEV-SNP** — For model reports, supply `AmdSnpCollateral` with `kind='amd'`. Always include the CRL. Add the VCEK and signing chain only when the report lacks certificates. Use the raw response bytes from the returned AMD KDS paths.
+- **NVIDIA** — Keep each NRAS request body with its signed verdict because reports can share a nonce. Supply independently trusted public keys. The SDK checks the signature, issuer, validity period, nonce and verdict. Successful verification returns `verified` and satisfies `gpu_evidence='required'`.
+- **Compose Manager** — The report already contains the manager’s quote and action log. Use `compose_manager_attestation.intel_quote` to select its TDX collateral. Omitting `compose_manager` skips this check even when the report includes the evidence. If you require it, check `verified.deployment.compose_manager`.
 
 ## Experimental Direct client
 
@@ -148,9 +198,6 @@ For standalone verification, use `DirectAttestationClient`, `verify_direct_model
 - `prepare_e2ee_v4_request` encrypts the full JSON payload for Chat, text completions, embeddings, rerank, score, and image generation.
 - `verify_ohttp_key_config` authenticates the Gateway key configuration. Pass the resulting bytes to `create_ohttp_client` to create an OHTTP transport.
 - `create_pinned_tls_client` creates an HTTPS client pinned to one or more verified SPKI fingerprints.
-
-To customize quote or GPU verification, use `create_tdx_quote_verifier` or
-`create_gpu_evidence_verifier`. [Service configuration](./verification-guide.md#configure-attestation-service-urls)
 
 ## Image build provenance
 

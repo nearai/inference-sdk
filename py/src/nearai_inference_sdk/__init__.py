@@ -4,12 +4,17 @@ import anthropic as ant
 import openai
 import typesafe_sdk as typesafe
 
+from .core.amd import AmdSnpCollateralParams, create_default_amd_cpu_verifier
 from .core.attestation_direct import (
     verify_direct_model_attestation,
     verify_direct_model_attestations,
 )
-from .core.attestation_gateway import verify_gateway_attestation
-from .core.attestation_model import verify_model_attestation
+from .core.attestation_gateway import (
+    verify_gateway_attestation,
+)
+from .core.attestation_model import (
+    verify_model_attestation,
+)
 from .core.chat import verify_gateway_response, verify_model_response
 from .core.cloud_api import (
     AttestationClient,
@@ -26,7 +31,19 @@ from .core.direct_inference_client import (
     verify_direct_model_response,
 )
 from .core.e2ee_request import prepare_e2ee_chat_request, prepare_e2ee_v4_request
+from .core.golden_measurements import (
+    GoldenMeasurementsCatalog,
+    GoldenMeasurementsVerifier,
+    create_default_golden_measurements_verifier,
+    verify_golden_measurements,
+)
 from .core.inference_client import InferenceClient
+from .core.model_hardware import (
+    ModelCollateralParams,
+    model_intel_quote,
+    parse_model_collateral_params,
+    parse_model_cpu_collateral_params,
+)
 from .core.ohttp import create_ohttp_client
 from .core.ohttp_attestation import verify_ohttp_key_config
 from .core.pinned_tls import create_pinned_tls_client
@@ -56,6 +73,15 @@ from .types.cloud_api import (
     FetchedModelAttestations,
     ModelMetadata,
 )
+from .types.collateral import (
+    AmdSnpCollateral,
+    CpuCollateral,
+    GatewayCollateral,
+    GpuCollateral,
+    IntelPcsResponse,
+    IntelTdxCollateral,
+    ModelCollateral,
+)
 from .types.compose_manager import (
     ComposeManagerAction,
     ComposeManagerAttestation,
@@ -78,6 +104,10 @@ from .types.e2ee import (
     E2eeV4EndpointPath,
     E2eeVersion,
     PreparedE2eeChatRequest,
+)
+from .types.golden_measurements import (
+    GoldenMeasurementsReport,
+    GoldenMeasurementsResult,
 )
 from .types.inference_client import (
     AttestationVerificationResult,
@@ -113,17 +143,25 @@ from .types.ohttp import OhttpAttestation
 from .types.provenance import ImageProvenancePolicy, VerifiedImageProvenance
 from .types.systemone import SystemOneDecision, SystemOneParams
 from .types.verification import (
+    AmdCpuVerifier,
     AttestationPolicy,
     AttestationVerifiers,
+    CpuVerifiers,
     DeploymentVerifier,
     GatewayClientBinding,
     GatewayTlsBinding,
     GpuEvidenceVerifier,
+    GpuVerifiers,
+    IntelCpuVerifier,
     MeasuredDeployment,
     ModelAttestationPolicy,
     ModelAttestationVerifiers,
     ModelClientBinding,
+    NvidiaGpuVerifier,
     RuntimeMeasurements,
+    SnpReportEvidence,
+    SnpReportVerificationResult,
+    TdxBootMeasurements,
     TdxQuoteVerificationResult,
     TdxQuoteVerifier,
     VerifiedAttestationEvidence,
@@ -137,12 +175,23 @@ from .utils.errors import (
     VerificationFailure,
     get_sdk_error,
 )
-from .utils.intel import create_tdx_quote_verifier
-from .utils.nvidia import create_gpu_evidence_verifier
+from .utils.intel import (
+    IntelCollateralParams,
+    create_default_intel_cpu_verifier,
+    create_tdx_quote_verifier,
+    parse_intel_collateral_params,
+)
+from .utils.nvidia import (
+    create_default_nvidia_gpu_verifier,
+    create_gpu_evidence_verifier,
+)
 
 __all__ = [
     'DEFAULT_NEAR_AI_CLOUD_BASE_URL',
     'NO_ALIASING_HEADER',
+    'AmdCpuVerifier',
+    'AmdSnpCollateral',
+    'AmdSnpCollateralParams',
     'ApiError',
     'ApiFailure',
     'AttestationClient',
@@ -161,6 +210,8 @@ __all__ = [
     'ComposeManagerAction',
     'ComposeManagerAttestation',
     'ComposeManagerImagePolicy',
+    'CpuCollateral',
+    'CpuVerifiers',
     'DeploymentPolicy',
     'DeploymentVerifier',
     'DirectAttestationClient',
@@ -178,11 +229,22 @@ __all__ = [
     'FetchedModelAttestations',
     'GatewayAttestation',
     'GatewayClientBinding',
+    'GatewayCollateral',
     'GatewayTlsBinding',
     'GatewayVerificationOptions',
+    'GoldenMeasurementsCatalog',
+    'GoldenMeasurementsReport',
+    'GoldenMeasurementsResult',
+    'GoldenMeasurementsVerifier',
+    'GpuCollateral',
     'GpuEvidenceVerifier',
+    'GpuVerifiers',
     'ImageProvenancePolicy',
     'InferenceClient',
+    'IntelCollateralParams',
+    'IntelCpuVerifier',
+    'IntelPcsResponse',
+    'IntelTdxCollateral',
     'MeasuredDeployment',
     'Message',
     'MessagesCreateParams',
@@ -191,8 +253,11 @@ __all__ = [
     'ModelAttestationPolicy',
     'ModelAttestationVerifiers',
     'ModelClientBinding',
+    'ModelCollateral',
+    'ModelCollateralParams',
     'ModelMetadata',
     'ModelVerificationOptions',
+    'NvidiaGpuVerifier',
     'OhttpAttestation',
     'PreparedE2eeChatRequest',
     'RawMessageStreamEvent',
@@ -203,6 +268,8 @@ __all__ = [
     'RuntimeMeasurements',
     'SigningAlgo',
     'SigningIdentity',
+    'SnpReportEvidence',
+    'SnpReportVerificationResult',
     'SystemOneAnswer',
     'SystemOneBoxCoordinates',
     'SystemOneDecision',
@@ -213,6 +280,7 @@ __all__ = [
     'SystemOneResponse',
     'SystemOneResult',
     'TcbStatus',
+    'TdxBootMeasurements',
     'TdxQuoteVerificationResult',
     'TdxQuoteVerifier',
     'VerificationError',
@@ -229,6 +297,10 @@ __all__ = [
     'VerifiedModelAttestation',
     'VerifiedModelCompletionResult',
     'ant',
+    'create_default_amd_cpu_verifier',
+    'create_default_golden_measurements_verifier',
+    'create_default_intel_cpu_verifier',
+    'create_default_nvidia_gpu_verifier',
     'create_gpu_evidence_verifier',
     'create_ohttp_client',
     'create_pinned_tls_client',
@@ -237,7 +309,11 @@ __all__ = [
     'find_model_attestation_for_signature',
     'find_model_attestations_for_signature',
     'get_sdk_error',
+    'model_intel_quote',
     'openai',
+    'parse_intel_collateral_params',
+    'parse_model_collateral_params',
+    'parse_model_cpu_collateral_params',
     'prepare_e2ee_chat_request',
     'prepare_e2ee_v4_request',
     'supports_near_model_attestation',
@@ -249,6 +325,7 @@ __all__ = [
     'verify_direct_model_response',
     'verify_gateway_attestation',
     'verify_gateway_response',
+    'verify_golden_measurements',
     'verify_image_provenance',
     'verify_model_attestation',
     'verify_model_response',

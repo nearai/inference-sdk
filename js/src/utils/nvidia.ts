@@ -1,5 +1,11 @@
+import type { GpuCollateral } from '../types/collateral';
 import { Buffer } from 'buffer';
-import { createLocalJWKSet, errors, jwtVerify } from 'jose';
+import {
+  createLocalJWKSet,
+  errors,
+  jwtVerify,
+  type JWTVerifyGetKey,
+} from 'jose';
 import {
   decodeNrasOverallAttestationClaims,
   decodeNrasOverallAttestationJwt,
@@ -7,12 +13,15 @@ import {
   decodeNvidiaPayloadNonce,
 } from '../boundaries/nvidia';
 import type {
-  CreateGpuEvidenceVerifierParams,
-  GpuEvidenceVerifier,
+  ModelAttestationVerifiers,
+  CreateDefaultNvidiaGpuVerifierParams,
+  NvidiaGpuVerifier,
 } from '../types/verification';
+import { validateVerifierUrl } from './common';
 import { NVIDIA_GPU_VERIFIER_API_URL } from './consts';
-import { isVerificationError, VerificationError } from './errors';
+import { inputError, isVerificationError, VerificationError } from './errors';
 import type { VerificationFailure } from './errors';
+import { VerifiedCache } from './verified-cache';
 
 type NvidiaJwksResolver = ReturnType<typeof createLocalJWKSet>;
 type NvidiaJwtFailureReason = Extract<
@@ -22,6 +31,7 @@ type NvidiaJwtFailureReason = Extract<
   }
 >['details']['reason'];
 
+const signingKeys = new VerifiedCache<NvidiaJwksResolver>();
 const NVIDIA_ISSUER = 'https://nras.attestation.nvidia.com';
 const NVIDIA_JWKS_URL = `${NVIDIA_ISSUER}/.well-known/jwks.json`;
 
@@ -31,17 +41,28 @@ const NVIDIA_JWKS_URL = `${NVIDIA_ISSUER}/.well-known/jwks.json`;
  * trusted source of NVIDIA's public keys; it does not change the expected issuer.
  * Model verification separately binds that payload nonce to the client nonce.
  */
-export function createGpuEvidenceVerifier({
+export function createDefaultNvidiaGpuVerifier({
   nrasUrl = NVIDIA_GPU_VERIFIER_API_URL,
   jwksUrl = NVIDIA_JWKS_URL,
-}: CreateGpuEvidenceVerifierParams = {}): GpuEvidenceVerifier {
-  return async (nvidiaPayload) =>
-    nvidiaNrasVerifier({
+}: CreateDefaultNvidiaGpuVerifierParams = {}): NvidiaGpuVerifier {
+  return async (nvidiaPayload) => {
+    validateVerifierUrl(nrasUrl, 'nrasUrl', 'endpoint');
+    validateVerifierUrl(jwksUrl, 'jwksUrl', 'endpoint');
+    return nvidiaNrasVerifier({
       nvidiaPayload,
       nonce: decodeNvidiaPayloadNonce(nvidiaPayload),
       nrasUrl,
       jwksUrl,
     });
+  };
+}
+
+/** @deprecated Use createDefaultNvidiaGpuVerifier. */
+export const createGpuEvidenceVerifier = createDefaultNvidiaGpuVerifier;
+
+export function getNvidiaGpuVerifier(verifiers?: ModelAttestationVerifiers) {
+  const gpu = verifiers?.gpu;
+  return gpu?.nvidia?.bind(gpu) ?? verifiers?.gpuEvidence?.bind(verifiers);
 }
 
 type NvidiaNrasVerifierParams = {
@@ -62,16 +83,60 @@ async function nvidiaNrasVerifier({
   nrasUrl,
   jwksUrl,
 }: NvidiaNrasVerifierParams): Promise<void> {
-  const [token, jwks] = await Promise.all([
+  const cached = signingKeys.peek(jwksUrl);
+  const loadKeys = () =>
+    signingKeys.get(jwksUrl, () => fetchNvidiaJwks(jwksUrl));
+  const [token, initial] = await Promise.all([
     fetchNrasToken(nvidiaPayload, nrasUrl),
-    fetchNvidiaJwks(jwksUrl),
+    cached ?? loadKeys(),
   ]);
+  let jwks = initial;
+  await verifyNrasJwt(
+    token,
+    async (header, signature) => {
+      if (
+        initial.expiresAt <= performance.now() ||
+        !initial.value.jwks().keys.some((key) => key.kid === header.kid)
+      ) {
+        signingKeys.evict(initial);
+        jwks = await loadKeys();
+      }
+      return jwks.value(header, signature);
+    },
+    nonce,
+  );
+  if (jwks !== cached) signingKeys.remember(jwks);
+}
+
+export function localGpuVerifier(
+  collateral?: GpuCollateral,
+): NvidiaGpuVerifier {
+  return async (payload) => {
+    if (collateral?.kind !== 'nvidia' || collateral.requestPayload !== payload)
+      throw inputError({
+        field: 'collateral.gpu',
+        reason: 'invalid_collateral',
+      });
+    await verifyNrasJwt(
+      collateral.attestationJwt,
+      createLocalJWKSet(decodeNvidiaJwks(collateral.trustedJwks)),
+      decodeNvidiaPayloadNonce(payload),
+    );
+  };
+}
+
+async function verifyNrasJwt(
+  token: string,
+  jwks: JWTVerifyGetKey,
+  nonce: string,
+): Promise<void> {
   let payload: unknown;
   try {
     const verified = await jwtVerify(
       token,
       (header, signature) => {
-        if (header.kid === undefined) throw jwtFailure('key_not_found');
+        if (typeof header.kid !== 'string' || !header.kid)
+          throw jwtFailure('key_not_found');
         return jwks(header, signature);
       },
       {

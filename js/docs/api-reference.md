@@ -93,6 +93,7 @@ reads only `maxRetries` from the TypeSafe retry policy.
 | `attestationCacheTimeToLiveMs` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |
 | `responseCacheTimeToLiveMs` | How long a completed response can be verified. Defaults to one hour. Set to `0` to disable retention. |
 | `gatewayVerification`, `modelVerification` | Set attestation policies and quote, deployment, or GPU verifiers. |
+| `goldenMeasurements` | Pass `createDefaultGoldenMeasurementsVerifier()` to check the [signed production catalog](../../GOLDEN_MEASUREMENTS.md) before inference, or supply your own verifier. Omit to disable this check. |
 | `deploymentPolicy` | Check the requested model and its measured deployment. Throw to reject it. |
 
 `timeout` applies per attempt. Chat, Responses, and Messages retry timeouts only before
@@ -109,7 +110,7 @@ and `verifiedAt`. Every returned model report must verify. Models without NEAR
 model attestation use Gateway-only verification. Model E2EE and model deployment
 policies require verified model evidence. The verified Gateway and model
 attestations expose their original decoded reports in `report`.
-Pass `{ forceRefresh: true }` as the second argument to refresh the model's cached reports.
+Pass `{ forceRefresh: true }` as the second argument to refresh the model's cached reports and the built-in verifier's online Golden catalog, if enabled.
 
 **After inference.** `await client.verifyResponse(id)` verifies the signature
 over the original request and response bytes. Read JSON responses before verification.
@@ -133,12 +134,54 @@ yourself. Use the same signing algorithm for evidence and signature lookups.
 
 1. `fetchModelMetadata(model)` reports attestation support. `fetchGatewayAttestation({ signingAlgo })` returns `attestation` and `clientBinding`. `fetchModelAttestations({ model, signingAlgo })` returns `attestations` and `clientBinding`. Use `signingAddress` to filter model reports.
 2. Pass each report and its matching `clientBinding` to `verifyGatewayAttestation` or `verifyModelAttestation`. Verified evidence includes the signer, TCB status, and measured deployment.
-3. After inference, call `fetchCompletionSignature({ completionId, signingAlgo })`. For `provider_tee`, `findModelAttestationsForSignature` selects verified reports with the same signing algorithm and address. The deprecated `findModelAttestationForSignature` returns the first match.
-4. Use `verifyModelResponse` or `verifyGatewayResponse` with `requestBody`, `responseBody`, `signature`, and the corresponding `attestation`. These functions throw on verification failure. For E2EE, supply the encrypted wire bytes.
+3. Optionally call `await verifyGoldenMeasurements({ gateway, models })` with the verified Gateway and every verified model before inference. Pass an empty array for Gateway-only checks. [Gateway example](../../examples/example-js/gateway/chat-completions-bare.ts)
+4. After inference, call `fetchCompletionSignature({ completionId, signingAlgo })`. For `provider_tee`, `findModelAttestationsForSignature` selects verified reports with the same signing algorithm and address. The deprecated `findModelAttestationForSignature` returns the first match.
+5. Use `verifyModelResponse` or `verifyGatewayResponse` with `requestBody`, `responseBody`, `signature`, and the corresponding `attestation`. These functions throw on verification failure. For E2EE, supply the encrypted wire bytes.
 
 Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
 [Manual workflow](./verification-guide.md#verify-gateway-requests-manually) · [Verification types](../src/types/verification.ts)
+
+Use `createDefaultIntelCpuVerifier` for `verifiers.cpu.intel`,
+`createDefaultAmdCpuVerifier` for `verifiers.cpu.amd` and
+`createDefaultNvidiaGpuVerifier` for `verifiers.gpu.nvidia`.
+[Service configuration](./verification-guide.md#configure-attestation-service-urls)
+
+### Golden Measurements
+
+By default, `verifyGoldenMeasurements` fetches the latest signed catalog.
+For offline checks, pass a `catalog` created with
+`await GoldenMeasurementsCatalog.fromSigned(catalogJson, signatureBundle, composeFiles)`.
+Use the original catalog bytes (`Uint8Array`), the Sigstore bundle text (`string`)
+and the original Compose file bytes (`Uint8Array[]`).
+
+Pass `verifier` to reuse the client's verifier or supply your own.
+`createDefaultGoldenMeasurementsVerifier()` accepts `url`, `certificateIdentity`
+and `catalogCacheTimeToLiveMs` for online checks, or `catalog` for a fixed snapshot.
+A custom verifier receives `{ gateway, models }` and returns a `GoldenMeasurementsResult`
+or a promise for one. It replaces the built-in checks and manages its own cache.
+
+### Verify an attestation with caller-supplied collateral
+
+Pass the report and its matching client binding to `verifyModelAttestation`
+or `verifyGatewayAttestation`. Use the nonce from your request and, for TLS-bound
+reports, the peer SPKI fingerprint you observed.
+
+By default, the SDK fetches the collateral it needs. To supply it yourself,
+pass `collateral: { cpu, gpu, composeManager }` for a model or `collateral: { cpu }` for the Gateway.
+When you supply collateral, verification fails if a required input is missing
+or incompatible. The SDK will not fetch a replacement.
+Omit `collateral` when using custom CPU or GPU verifiers. You can still supply
+a `deployment` callback with offline collateral.
+
+See the [model attestation example](../../examples/example-js/gateway/verify-model-attestation.ts).
+
+Use `await parseModelCollateralParams(report)` to get separate lookup parameters for the model and any Compose Manager. Use `await parseModelCpuCollateralParams(report)` to skip the manager quote. Both helpers read unverified evidence without making network requests.
+
+- **Intel TDX** — For quotes with an embedded PCK chain, the helper returns the FMSPC and CA type. Keep the original PCS response bodies and issuer-chain headers. If the quote omits the chain, supply the PCK certificate separately.
+- **AMD SEV-SNP** — For model reports, supply `AmdSnpCollateral` with `kind: "amd"`. Always include the CRL. Add the VCEK and signing chain only when the report lacks certificates. Use the raw response bytes from the returned AMD KDS paths.
+- **NVIDIA** — Keep each NRAS request body with its signed verdict because reports can share a nonce. Supply independently trusted public keys. The SDK checks the signature, issuer, validity period, nonce and verdict. Successful verification returns `verified` and satisfies `gpuEvidence: 'required'`.
+- **Compose Manager** — The report already contains the manager’s quote and action log. Use `composeManagerAttestation.intelQuote` to select its TDX collateral. Omitting `composeManager` skips this check even when the report includes the evidence. If you require it, check `verified.deployment.composeManager`.
 
 ## Experimental Direct client
 
@@ -154,9 +197,6 @@ For standalone verification, use `DirectAttestationClient`, `verifyDirectModelAt
 - `prepareE2eeV4Request` encrypts the full JSON payload for Chat, text completions, embeddings, rerank, score, and image generation.
 - `verifyOhttpKeyConfig` authenticates the Gateway key configuration. Pass the resulting bytes to `createOhttpFetch` to create an OHTTP transport.
 - `createPinnedTlsFetch` from the Node entry point creates an HTTPS transport pinned to one or more verified SPKI fingerprints.
-
-To customize quote or GPU verification, use `createTdxQuoteVerifier` or
-`createGpuEvidenceVerifier`. [Service configuration](./verification-guide.md#configure-attestation-service-urls)
 
 ## Image build provenance
 

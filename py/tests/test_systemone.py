@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from nearai_inference_sdk import (
     ApiError,
     AttestationVerifiers,
+    CpuVerifiers,
     GatewayVerificationOptions,
     ModelAttestationVerifiers,
     ModelVerificationOptions,
@@ -268,6 +269,32 @@ async def test_system_one_retry_uses_transport_http_decisions(monkeypatch):
             )
         assert failed.value.status == 503
     assert len(gateway.requests) == 2
+
+
+async def test_system_one_rechecks_golden_before_retry(monkeypatch):
+    gateway = DecisionGateway()
+    gateway.response_fault = 'status'
+    gateway.install(monkeypatch)
+
+    def verify(*_):
+        if gateway.requests:
+            raise RuntimeError('revoked')
+        return {
+            'schema_version': 1,
+            'digest': 'ab' * 32,
+            'published_at': '2025-02-01T00:00:00Z',
+            'gateway': {'boot': 'verified', 'mr_kms': 'verified'},
+            'models': [],
+        }
+
+    async with gateway.client(
+        e2ee=False, max_retries=1, golden_measurements=verify
+    ) as client:
+        with pytest.raises(RuntimeError, match='revoked'):
+            await client.send(
+                httpx.Request('POST', client.base_url + 'systemone', json=REQUEST)
+            )
+    assert len(gateway.requests) == 1
 
 
 async def test_clear_response_cache_allows_reusing_decision_id(monkeypatch):
@@ -632,11 +659,11 @@ async def test_decision_model_requests_wait_for_gateway_verification(monkeypatch
     async with gateway.client(
         e2ee=False,
         gateway_verification=GatewayVerificationOptions(
-            verifiers=AttestationVerifiers(tdx_quote=verify_gateway_quote)
+            verifiers=AttestationVerifiers(cpu=CpuVerifiers(intel=verify_gateway_quote))
         ),
         model_verification=ModelVerificationOptions(
             verifiers=ModelAttestationVerifiers(
-                tdx_quote=gateway.quotes.__getitem__,
+                cpu=CpuVerifiers(intel=gateway.quotes.__getitem__),
                 deployment=verify_model_deployment,
             )
         ),

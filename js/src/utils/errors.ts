@@ -119,6 +119,7 @@ export type VerificationFailure =
           | 'wrong_length'
           | 'invalid_jwt'
           | 'invalid_url'
+          | 'invalid_collateral'
           | 'not_in_attestation_set';
         expected?: string;
         expectedBytes?: number;
@@ -146,6 +147,10 @@ export type VerificationFailure =
   | {
       code: 'quote.unsupported_report_type';
       details: { expected: 'TD10' };
+    }
+  | {
+      code: 'policy.golden_measurements';
+      details: { reason: string; actual?: number; supported?: number[] };
     }
   | {
       code: 'policy.debug_enabled';
@@ -213,6 +218,7 @@ export type VerificationFailure =
           | 'invalid_json'
           | 'invalid_type'
           | 'invalid_hex'
+          | 'duplicate_boot_measurement'
           | 'wrong_length'
           | 'digest_mismatch';
         expected?: string;
@@ -564,6 +570,8 @@ function formatFailureMessage(failure: SdkFailure): string {
       return `[${failure.code}] Quote verifier returned an invalid ${failure.details.path}: expected ${failure.details.expected}, received ${failure.details.actual}`;
     case 'quote.unsupported_report_type':
       return `[${failure.code}] Verified quote has an unsupported report type; expected ${failure.details.expected}`;
+    case 'policy.golden_measurements':
+      return `[${failure.code}] Golden measurements check failed (${failure.details.reason})`;
     case 'policy.debug_enabled':
       return `[${failure.code}] TDX debug mode is enabled`;
     case 'policy.tcb_status_not_allowed':
@@ -678,7 +686,9 @@ function formatInputFailure(
     case 'invalid_jwt':
       return `${subject} must be a valid JWT`;
     case 'invalid_url':
-      return `${subject} must be an absolute HTTP(S) URL`;
+      return `${subject} must be ${details.expected ?? 'an absolute HTTP(S) URL'}`;
+    case 'invalid_collateral':
+      return `${subject} is missing or invalid`;
     case 'not_in_attestation_set':
       return `${subject} must be one of the supplied attestations`;
   }

@@ -144,6 +144,8 @@ export type InferenceEncryptionOptions =
 /** Configuration for browser-compatible verified Chat Completions. */
 export type InferenceClientOptions = Omit<AttestationClientOptions, 'fetch'> &
   InferenceClientCommonOptions & {
+    /** Verify the Gateway and model deployments before inference. Omit to disable. */
+    goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsVerifier;
     readonly gatewayVerification?: GatewayVerificationOptions;
   } & InferenceEncryptionOptions;
 
@@ -153,16 +155,19 @@ export type NodeInferenceClientOptions = Omit<
   'fetch'
 > &
   InferenceClientCommonOptions & {
+    /** Verify the Gateway and model deployments before inference. Omit to disable. */
+    goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsVerifier;
     readonly gatewayVerification?: NodeGatewayVerificationOptions;
   } & InferenceEncryptionOptions;
 
 export type VerifyOptions = {
-  /** Refresh this model's attestation even while its cached session is valid. */
+  /** Refresh this model's attestation and the online Golden catalog when enabled. */
   readonly forceRefresh?: boolean;
 };
 
 /** Gateway and model attestation results, shared by verify() and Chat for this model. */
 export type AttestationVerificationResult = {
+  goldenMeasurements?: import('../core/golden-measurements').GoldenMeasurementsResult;
   readonly gateway: VerifiedGatewayAttestation;
   /** Every returned model report. Empty for Gateway-only models. */
   readonly models: readonly VerifiedModelAttestation[];
@@ -198,8 +203,7 @@ export type VerifiedGatewayCompletionResult = {
 
 /** Successful byte-exact response verification. */
 export type VerifiedCompletionResult =
-  | VerifiedModelCompletionResult
-  | VerifiedGatewayCompletionResult;
+  VerifiedModelCompletionResult | VerifiedGatewayCompletionResult;
 
 /** The supported OpenAI-compatible chat surface. */
 export type InferenceChat = {

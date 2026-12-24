@@ -5,12 +5,19 @@ use async_trait::async_trait;
 use ed25519_dalek::Signer;
 use nearai_inference_sdk::{
     AttestationEventLog, AttestationEvidence, CompletionSignature, CompletionSignatureKind,
-    DeploymentProvenanceStatus, GatewayAttestation, GpuEvidenceStatus, GpuEvidenceVerifier,
-    ModelAttestation, SigningAlgo, SigningIdentity, TcbStatus, TdxQuoteVerificationResult,
-    TdxQuoteVerifier, VerificationError, VerifiedAttestationEvidence, VerifiedGatewayAttestation,
-    VerifiedModelAttestation,
+    DeploymentProvenanceStatus, GatewayAttestation, GpuEvidenceStatus, IntelCpuVerifier,
+    ModelAttestation, NvidiaGpuVerifier, SigningAlgo, SigningIdentity, TcbStatus,
+    TdxBootMeasurements, TdxQuoteVerificationResult, VerificationError,
+    VerifiedAttestationEvidence, VerifiedGatewayAttestation, VerifiedModelAttestation,
 };
 use sha2::Digest;
+
+const BOOT_MEASUREMENTS: TdxBootMeasurements = TdxBootMeasurements {
+    mr_td: [1; 48],
+    rt_mr0: [2; 48],
+    rt_mr1: [3; 48],
+    rt_mr2: [4; 48],
+};
 
 pub const NONCE: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 pub const ECDSA_ADDRESS: &str = "2222222222222222222222222222222222222222";
@@ -19,10 +26,10 @@ pub const TLS_FINGERPRINT: &str =
 pub const APP_COMPOSE: &str = "{\"services\":{\"model\":\"example@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}";
 
 #[derive(Clone)]
-pub struct FixtureTdxQuoteVerifier(pub TdxQuoteVerificationResult);
+pub struct FixtureIntelCpuVerifier(pub TdxQuoteVerificationResult);
 
 #[async_trait]
-impl TdxQuoteVerifier for FixtureTdxQuoteVerifier {
+impl IntelCpuVerifier for FixtureIntelCpuVerifier {
     async fn verify(
         &self,
         _intel_quote: &str,
@@ -34,7 +41,7 @@ impl TdxQuoteVerifier for FixtureTdxQuoteVerifier {
 pub struct FixtureGpuVerifier;
 
 #[async_trait]
-impl GpuEvidenceVerifier for FixtureGpuVerifier {
+impl NvidiaGpuVerifier for FixtureGpuVerifier {
     async fn verify(&self, _payload: &str) -> Result<(), VerificationError> {
         Ok(())
     }
@@ -49,6 +56,7 @@ pub fn model_attestation(nvidia_payload: Option<&str>) -> ModelAttestation {
         signing_public_key: None,
         compose_manager_attestation: None,
         evidence: AttestationEvidence {
+            vm_config: None,
             nonce: NONCE.to_owned(),
             signer: SigningIdentity {
                 signing_algo: SigningAlgo::Ecdsa,
@@ -71,6 +79,7 @@ pub fn gateway_attestation() -> GatewayAttestation {
     let reported_quote_data = hex::encode(&quote.report_data);
     GatewayAttestation {
         evidence: AttestationEvidence {
+            vm_config: None,
             nonce: NONCE.to_owned(),
             signer: SigningIdentity {
                 signing_algo: SigningAlgo::Ecdsa,
@@ -93,6 +102,7 @@ pub fn gateway_attestation_without_tls_binding() -> GatewayAttestation {
     let reported_quote_data = hex::encode(&quote.report_data);
     GatewayAttestation {
         evidence: AttestationEvidence {
+            vm_config: None,
             nonce: NONCE.to_owned(),
             signer: SigningIdentity {
                 signing_algo: SigningAlgo::Ecdsa,
@@ -145,6 +155,7 @@ fn quote_with_report_data(
         debug_enabled: false,
         report_data,
         mr_config_id,
+        boot_measurements: BOOT_MEASUREMENTS,
         rt_mr3: sha384_bytes(&rtmr_input),
     }
 }
@@ -188,6 +199,7 @@ pub fn verified_gateway_attestation(signer: SigningIdentity) -> VerifiedGatewayA
 
 fn verified_evidence(signer: SigningIdentity) -> VerifiedAttestationEvidence {
     VerifiedAttestationEvidence {
+        boot_measurements: Some(BOOT_MEASUREMENTS),
         signer,
         tcb_status: TcbStatus::UpToDate,
         advisory_ids: vec![],

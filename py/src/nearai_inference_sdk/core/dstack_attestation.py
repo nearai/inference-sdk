@@ -12,19 +12,19 @@ from ..types.attestation_common import (
 )
 from ..types.verification import (
     AttestationPolicy,
+    IntelCpuVerifier,
     MeasuredDeployment,
     TdxQuoteVerificationResult,
-    TdxQuoteVerifier,
 )
 from ..utils.common import maybe_await, require_byte_length
 from ..utils.errors import (
     VerificationError,
     verification_failure,
 )
-from ..utils.intel import verify_dcap_quote
+from ..utils.intel import create_default_intel_cpu_verifier
 from .attestation_common import (
-    verify_advertised_report_data,
     verify_app_compose_mrconfig_binding,
+    verify_report_data_claim,
     verify_reported_nonce,
 )
 from .event_log import verify_and_replay_rtmr3
@@ -46,10 +46,10 @@ class VerifiedDstackQuote:
 async def verify_dstack_quote(
     *,
     attestation: AttestationEvidence,
-    advertised_report_data: str | None,
+    reported_quote_data: str | None,
     nonce: str,
     policy: AttestationPolicy | None,
-    tdx_quote_verifier: TdxQuoteVerifier | None,
+    tdx_quote_verifier: IntelCpuVerifier | None,
 ) -> VerifiedDstackQuote:
     verify_reported_nonce(attestation.nonce, nonce)
     signer = attestation.signer
@@ -60,17 +60,19 @@ async def verify_dstack_quote(
     )
 
     quote = await verify_tdx_quote(attestation.intel_quote, policy, tdx_quote_verifier)
-    verify_advertised_report_data(advertised_report_data, quote.report_data)
+    verify_report_data_claim(reported_quote_data, quote.report_data)
     return VerifiedDstackQuote(attestation=attestation, quote=quote, signer=signer)
 
 
 async def verify_tdx_quote(
     intel_quote: str,
     policy: AttestationPolicy | None,
-    tdx_quote_verifier: TdxQuoteVerifier | None,
+    tdx_quote_verifier: IntelCpuVerifier | None,
 ) -> TdxQuoteVerificationResult:
-    verifier: TdxQuoteVerifier = (
-        verify_dcap_quote if tdx_quote_verifier is None else tdx_quote_verifier
+    verifier = (
+        create_default_intel_cpu_verifier()
+        if tdx_quote_verifier is None
+        else tdx_quote_verifier
     )
     try:
         quote: TdxQuoteVerificationResult = await maybe_await(verifier(intel_quote))
