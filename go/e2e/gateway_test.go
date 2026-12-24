@@ -221,6 +221,7 @@ type chatMode struct {
 }
 type liveCases struct {
 	Chat      []chatMode
+	AMDKDSURL string `json:"amd_kds_url"`
 	Receipts  []receiptMode
 	SystemOne []nearai.SigningAlgo
 }
@@ -242,26 +243,31 @@ func readCases(t *testing.T) liveCases {
 	return cases
 }
 func TestChat(t *testing.T) {
-	for _, c := range readCases(t).Chat {
-		t.Run(c.ID, func(t *testing.T) { integrated(t, c) })
+	cases := readCases(t)
+	for _, c := range cases.Chat {
+		t.Run(c.ID, func(t *testing.T) { integrated(t, c, cases.AMDKDSURL) })
 	}
 }
 
-func integrated(t *testing.T, mode chatMode) {
+func integrated(t *testing.T, mode chatMode, kdsURL string) {
 	e2ee, algo, ohttp, version := mode.E2EE, mode.Algo, mode.OHTTP, mode.Version
 	base, key := required(t, "NEARAI_BASE_URL"), required(t, "NEARAI_API_KEY")
 	for index, m := range models(t, e2ee || ohttp) {
 		t.Run(m.ID, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 			defer cancel()
-			client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
+			options := nearai.InferenceOptions{
 				MaxRetries:    2,
 				ClientOptions: nearai.ClientOptions{APIKey: key, BaseURL: base},
 				SigningAlgo:   algo,
 				E2EE:          e2ee,
 				E2EEVersion:   version,
 				OHTTP:         ohttp,
-			})
+			}
+			if m.AMD {
+				options.ModelVerification.CPU.AMD = nearai.CreateDefaultAMDCPUVerifier(kdsURL)
+			}
+			client, err := nearai.NewInferenceClient(options)
 			if err != nil {
 				t.Fatal(err)
 			}

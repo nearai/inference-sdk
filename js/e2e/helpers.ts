@@ -15,6 +15,7 @@ export const cases: {
     version?: 3 | 4;
     verify_first: boolean;
   })[];
+  amd_kds_url: string;
   receipts: ReceiptMode[];
   systemone: ('ed25519' | 'ecdsa')[];
 } = JSON.parse(

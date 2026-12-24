@@ -8,10 +8,13 @@ from pathlib import Path
 
 from nearai_inference_sdk import (
     ApiError,
+    CpuVerifiers,
     ModelAttestationPolicy,
+    ModelAttestationVerifiers,
     ModelVerificationOptions,
     SigningIdentity,
     SystemOneParams,
+    create_default_amd_cpu_verifier,
 )
 
 CASES = json.loads(
@@ -19,11 +22,16 @@ CASES = json.loads(
 )
 
 
-def chat_model_verification(provider: str) -> ModelVerificationOptions | None:
-    if provider != 'near':
+def chat_model_verification(entry: dict) -> ModelVerificationOptions | None:
+    if entry['provider'] != 'near':
         return None
+    verifiers = None
+    if entry.get('amd'):
+        amd = create_default_amd_cpu_verifier(kds_url=CASES['amd_kds_url'])
+        verifiers = ModelAttestationVerifiers(cpu=CpuVerifiers(amd=amd))
     return ModelVerificationOptions(
-        policy=ModelAttestationPolicy(gpu_evidence='required')
+        policy=ModelAttestationPolicy(gpu_evidence='required'),
+        verifiers=verifiers,
     )
 
 

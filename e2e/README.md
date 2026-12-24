@@ -71,7 +71,9 @@ A failed configuration or SDK job sends the failed job names and a workflow run 
 
 To replace a model, change its `id` in [models.json](models.json) and keep its
 provider and endpoints. Chat entries with `"amd": true` require a verified
-SEV-SNP launch measurement on every model report.
+SEV-SNP launch measurement on every model report. In both environments, these
+cases fetch AMD certificates and revocation lists through the KDS proxy configured
+by `amd_kds_url` in [live-cases.json](live-cases.json).
 The first NEAR Chat model is the default for shared
 encryption and client tests. Live runs skip Chutes and Tinfoil. Validate the new ID in both environments.
 

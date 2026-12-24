@@ -25,6 +25,7 @@ struct ChatMode {
 #[derive(Deserialize)]
 struct LiveCases {
     chat: Vec<ChatMode>,
+    amd_kds_url: String,
     receipts: Vec<ReceiptMode>,
     systemone: Vec<nearai_inference_sdk::SigningAlgo>,
 }

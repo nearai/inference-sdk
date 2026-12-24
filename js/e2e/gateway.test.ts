@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type * as openai from 'openai';
+import { InferenceClient as GenericInferenceClient } from '../dist/index.js';
 import type {
   AttestationVerificationResult,
   SigningAlgo,
   VerifiedCompletionResult,
 } from '../dist/node.js';
-import { InferenceClient } from '../dist/node.js';
-import { InferenceClient as GenericInferenceClient } from '../dist/index.js';
+import { createDefaultAmdCpuVerifier, InferenceClient } from '../dist/node.js';
 import {
   cases,
   requiredEnv,
@@ -19,6 +19,7 @@ import {
 const BASE_URL = `${requiredEnv('NEARAI_BASE_URL').replace(/\/+$/, '')}/`;
 const API_KEY = requiredEnv('NEARAI_API_KEY');
 const MODELS = selectedModels('chat');
+const AMD_VERIFIER = createDefaultAmdCpuVerifier({ kdsUrl: cases.amd_kds_url });
 const MODEL = MODELS.find(({ provider }) => provider === 'near')?.id;
 assert.ok(MODEL, 'Expected a NEAR model for the E2EE/OHTTP client cases');
 const CHAT_REQUEST = {
@@ -37,6 +38,9 @@ for (const { id: model, provider, amd } of MODELS) {
         baseUrl: BASE_URL,
         maxRetries: 2,
         e2ee: mode.e2ee,
+        modelVerification: amd
+          ? { verifiers: { cpu: { amd: AMD_VERIFIER } } }
+          : undefined,
         ...(mode.version === undefined ? {} : { e2eeVersion: mode.version }),
         ...(mode.ohttp
           ? { ohttp: true as const, signingAlgo: mode.signing_algo }

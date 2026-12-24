@@ -56,6 +56,7 @@
       "verify_first": false
     }
   ],
+  "amd_kds_url": "https://cloud.near.ai/api/proxy/kds",
   "receipts": [
     {
       "id": "ed25519",

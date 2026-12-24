@@ -43,7 +43,7 @@ async def test_chat(mode, entry):
             e2ee=mode['e2ee'],
             **({'e2ee_version': mode['version']} if 'version' in mode else {}),
             ohttp=mode['ohttp'],
-            model_verification=chat_model_verification(provider),
+            model_verification=chat_model_verification(entry),
         ) as client,
     ):
         preflight = await client.verify(model) if mode['verify_first'] else None

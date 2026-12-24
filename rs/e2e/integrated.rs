@@ -2,11 +2,12 @@
 use super::{chat_chunks_id, checked_completion_id, required_env, LiveModel};
 use futures_util::TryStreamExt;
 use nearai_inference_sdk::{
-    CompletionSignatureKind, E2eeVersion, GatewayTlsBinding, GpuEvidenceStatus, InferenceClient,
-    InferenceClientOptions, InferenceError, SigningAlgo, VerifiedCompletionResult,
+    CompletionSignatureKind, DefaultAmdCpuVerifier, E2eeVersion, GatewayTlsBinding,
+    GpuEvidenceStatus, InferenceClient, InferenceClientOptions, InferenceError, SigningAlgo,
+    VerifiedCompletionResult,
 };
 use serde_json::json;
-use std::{error::Error, future::Future, time::Duration};
+use std::{error::Error, future::Future, sync::Arc, time::Duration};
 
 pub(super) async fn verify_chat(
     model: &LiveModel,
@@ -17,7 +18,7 @@ pub(super) async fn verify_chat(
     verify_first: bool,
     primary: bool,
 ) -> Result<(), Box<dyn Error>> {
-    let client = InferenceClient::with_options(InferenceClientOptions {
+    let mut options = InferenceClientOptions {
         api_key: Some(required_env("NEARAI_API_KEY")?),
         base_url: required_env("NEARAI_BASE_URL")?,
         e2ee,
@@ -26,7 +27,13 @@ pub(super) async fn verify_chat(
         ohttp,
         max_retries: 2,
         ..Default::default()
-    })?;
+    };
+    if model.amd {
+        options.model_verification.cpu.amd = Some(Arc::new(DefaultAmdCpuVerifier::new(
+            super::cases().amd_kds_url,
+        )));
+    }
+    let client = InferenceClient::with_options(options)?;
 
     let mut preflight = if verify_first {
         Some(client.verify(&model.id).await?)
