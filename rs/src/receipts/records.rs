@@ -1,8 +1,8 @@
 use super::verify::{CapturedResponse, ReceiptBinding};
 use crate::{
     fetch_completion_signature, utils::errors::input, ApiError, CloudApiOptions,
-    CompletionSignatureQuery, InferenceError, VerifiedCompletionResult, VerifiedGatewayAttestation,
-    VerifiedModelAttestation,
+    CompletionSignature, CompletionSignatureQuery, InferenceError, VerifiedCompletionResult,
+    VerifiedGatewayAttestation, VerifiedModelAttestation,
 };
 use bytes::Bytes;
 use futures_util::{
@@ -31,12 +31,27 @@ impl ResponseReceipt {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Return the response ID as soon as it is recorded, even while streaming.
+    /// Until then, this returns [`ApiError::CompletionNotFound`].
+    pub fn id(&self) -> Result<&str, ApiError> {
+        Ok(&self.record.get().ok_or(ApiError::CompletionNotFound)?.id)
+    }
 }
 
-/// Supply the connection for signature lookup and evidence authenticated by the caller.
+/// Where to obtain the signature for standalone response verification.
+#[derive(Clone, Copy)]
+pub enum SignatureSource<'a> {
+    /// Fetch the signature for this receipt with the Gateway's signing algorithm.
+    Online(&'a CloudApiOptions),
+    /// Use the supplied signature without any network requests.
+    Offline(&'a CompletionSignature),
+}
+
+/// Supply a signature source and evidence authenticated by the caller.
 #[derive(Clone, Copy)]
 pub struct VerifyResponseOptions<'a> {
-    pub connection: &'a CloudApiOptions,
+    pub signature: SignatureSource<'a>,
     pub gateway: &'a VerifiedGatewayAttestation,
     pub models: &'a [VerifiedModelAttestation],
 }
@@ -46,7 +61,9 @@ pub struct VerifyResponseOptions<'a> {
 /// Before the response ID is registered, this returns `api.completion_not_found`.
 /// Once registered, verification waits for the complete body. Finish reading
 /// the stream first if the same task is responsible for consuming it.
-/// Each call fetches the signature independently using the supplied connection.
+/// Online verification fetches a fresh signature on each call. For offline
+/// verification, supply a signature collected earlier with
+/// [`ResponseReceipt::id`] and [`fetch_completion_signature`].
 pub async fn verify_response(
     receipt: &ResponseReceipt,
     options: VerifyResponseOptions<'_>,
@@ -57,14 +74,19 @@ pub async fn verify_response(
         RecordState::Pending { captured, .. } => captured.clone(),
         RecordState::Settled(_) => unreachable!("only client receipts cache results"),
     };
-    let signature = fetch_completion_signature(
-        options.connection,
-        CompletionSignatureQuery {
-            completion_id: &record.id,
-            signing_algo: Some(options.gateway.evidence.signer.signing_algo),
-        },
-    )
-    .await?;
+    let signature = match options.signature {
+        SignatureSource::Online(connection) => {
+            fetch_completion_signature(
+                connection,
+                CompletionSignatureQuery {
+                    completion_id: &record.id,
+                    signing_algo: Some(options.gateway.evidence.signer.signing_algo),
+                },
+            )
+            .await?
+        }
+        SignatureSource::Offline(signature) => signature.clone(),
+    };
     captured.verify_signature(&record.id, signature, options.gateway, options.models)
 }
 

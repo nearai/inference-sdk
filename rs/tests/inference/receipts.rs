@@ -37,7 +37,7 @@ fn verification<'a>(
     deployment: &'a AttestationVerificationResult,
 ) -> VerifyResponseOptions<'a> {
     VerifyResponseOptions {
-        connection,
+        signature: SignatureSource::Online(connection),
         gateway: &deployment.gateway,
         models: &deployment.models,
     }
@@ -185,7 +185,7 @@ async fn standalone_receipt_binds_the_successful_attempt_and_retries_only_the_lo
 }
 
 #[tokio::test]
-async fn standalone_signatures_use_the_supplied_connection_and_reports_on_every_lookup() {
+async fn standalone_verification_rechecks_model_evidence_and_honors_the_supplied_connection() {
     let (server, fixture, options) = setup(Fixture {
         extra_model: true,
         ..Default::default()
@@ -204,11 +204,29 @@ async fn standalone_signatures_use_the_supplied_connection_and_reports_on_every_
         .unwrap();
     let result = verify_response(&unpinned, verify).await.unwrap();
     assert_eq!(result.attestations, deployment.models[1..]);
-    let other_signer = VerifyResponseOptions {
-        models: &deployment.models[..1],
+    let offline = VerifyResponseOptions {
+        signature: SignatureSource::Offline(&result.signature),
         ..verify
     };
-    assert!(verify_response(&unpinned, other_signer).await.is_err());
+    let other_signer = VerifyResponseOptions {
+        models: &deployment.models[..1],
+        ..offline
+    };
+    assert_eq!(
+        verify_response(&unpinned, other_signer)
+            .await
+            .unwrap_err()
+            .code(),
+        "api.model_attestation_signer_not_found"
+    );
+    assert_eq!(
+        verify_response(&unpinned, offline)
+            .await
+            .unwrap()
+            .attestations,
+        result.attestations
+    );
+    assert_eq!(fixture.signatures.load(Ordering::SeqCst), 1);
 
     let other = wiremock::MockServer::start().await;
     Mock::given(path("/signature/chat-0"))
@@ -225,7 +243,7 @@ async fn standalone_signatures_use_the_supplied_connection_and_reports_on_every_
     let error = verify_response(
         &unpinned,
         VerifyResponseOptions {
-            connection: &lookup,
+            signature: SignatureSource::Online(&lookup),
             ..verify
         },
     )
@@ -258,7 +276,7 @@ async fn standalone_signatures_use_the_supplied_connection_and_reports_on_every_
         deployment.model_key.unwrap().public_key
     );
     assert_eq!(fixture.model.load(Ordering::SeqCst), 1);
-    assert_eq!(fixture.signatures.load(Ordering::SeqCst), 4);
+    assert_eq!(fixture.signatures.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]
@@ -376,9 +394,19 @@ async fn standalone_ohttp_uses_the_explicit_transport_and_gateway_receipt() {
         .unwrap(),
     );
     let connection = request.connection.clone();
-    create_chat_completion(body(), request).await.unwrap();
+    let reply = create_chat_completion(body(), request).await.unwrap();
+    assert_eq!(receipt.id().unwrap(), reply["id"]);
+    let signature = fetch_completion_signature(
+        &connection,
+        CompletionSignatureQuery {
+            completion_id: receipt.id().unwrap(),
+            signing_algo: Some(deployment.gateway.evidence.signer.signing_algo),
+        },
+    )
+    .await
+    .unwrap();
     let verify = VerifyResponseOptions {
-        connection: &connection,
+        signature: SignatureSource::Offline(&signature),
         gateway: &deployment.gateway,
         models: &[],
     };
@@ -389,6 +417,19 @@ async fn standalone_ohttp_uses_the_explicit_transport_and_gateway_receipt() {
             .signature_kind(),
         CompletionSignatureKind::Gateway
     );
+    let mut invalid = signature.clone();
+    invalid.signed_text.clear();
+    let error = verify_response(
+        &receipt,
+        VerifyResponseOptions {
+            signature: SignatureSource::Offline(&invalid),
+            ..verify
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code(), "signature.payload_mismatch");
+    assert_eq!(fixture.signatures.load(Ordering::SeqCst), 1);
     assert_eq!(fixture.gateway.load(Ordering::SeqCst), 1);
     let sent = server.received_requests().await.unwrap();
     let posts: Vec<_> = sent
@@ -498,11 +539,13 @@ async fn standalone_stream_owns_its_transport_and_wakes_waiters_on_finish_or_dro
                 .await
                 .unwrap();
         drop(options);
+        assert!(matches!(receipt.id(), Err(ApiError::CompletionNotFound)));
         assert_eq!(
             verify_response(&receipt, verify).await.unwrap_err().code(),
             "api.completion_not_found"
         );
         assert_eq!(stream.try_next().await.unwrap().unwrap()["id"], "chat-0");
+        assert_eq!(receipt.id().unwrap(), "chat-0");
 
         let mut waiter = Box::pin(verify_response(&receipt, verify));
         assert!(poll!(&mut waiter).is_pending());
@@ -621,6 +664,7 @@ async fn standalone_endpoints_verify_independently_including_visible_terminal_ev
     .await
     .unwrap();
     assert!(embedding.get("id").is_none());
+    assert!(matches!(receipt.id(), Err(ApiError::CompletionNotFound)));
     assert!(!embedding["data"].as_array().unwrap().is_empty());
     assert_eq!(
         verify_response(&receipt, verify).await.unwrap_err().code(),

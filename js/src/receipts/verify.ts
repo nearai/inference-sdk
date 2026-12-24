@@ -60,13 +60,18 @@ export function bindReceipt(
   };
 }
 
-export async function verifyCapturedResponse(record: CapturedResponse) {
+export async function verifyCapturedResponse(
+  record: CapturedResponse,
+  signature?: CompletionSignature,
+) {
   const { id, requestBody, binding } = record;
   const responseBody = await record.responseBody;
-  const signature = await binding.fetchSignature({
-    completionId: id,
-    signingAlgo: binding.signingAlgo,
-  });
+  if (signature === undefined) {
+    signature = await binding.fetchSignature({
+      completionId: id,
+      signingAlgo: binding.signingAlgo,
+    });
+  }
   return verifyReceipt(binding, { id, requestBody, responseBody, signature });
 }
 

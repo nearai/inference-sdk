@@ -63,20 +63,28 @@ for inference.
 
 For explicit checks, call `verify_deployment` once and supply its selected
 `model_key` and the transport you build from its Gateway evidence.
-Use a fresh receipt for each request. After reading the response, verify it
-with the connection and reports you trust.
+Use a fresh receipt for each request. After reading the response, choose
+how to obtain its signature. Both modes work for JSON and streaming replies.
 
 ```rust
 let verified = verify_response(&receipt, VerifyResponseOptions {
-    connection: &cloud,
+    signature: SignatureSource::Online(&cloud),
     gateway: &deployment.gateway,
     models: &deployment.models,
 }).await?;
 ```
 
-Each call fetches the signature using the supplied connection and Gateway
-signing algorithm. Pass `models: &[]` to accept only Gateway signatures
-where the endpoint permits them.
+`SignatureSource::Online(&cloud)` fetches the signature on each call using
+the Gateway signing algorithm. Use `SignatureSource::Offline(&signature)`
+with a `CompletionSignature` from `fetch_completion_signature` or
+`verified.signature` to verify locally without a network fallback.
+Pass `models: &[]` to accept only Gateway signatures where the endpoint
+permits them.
+
+`receipt.id()` returns `Result<&str, ApiError>`. It returns
+`ApiError::CompletionNotFound` until a response ID is recorded.
+For streams the ID can appear before the full response is ready.
+[Fetch a signature and verify offline](verification-guide.md#streaming)
 
 [Standalone JSON and streaming example](../../examples/example-rs/src/bin/chat-completions-standalone.rs)
 

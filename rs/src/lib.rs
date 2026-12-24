@@ -30,7 +30,7 @@ pub use inference::{
 };
 pub use inference_client::InferenceClient;
 pub use receipts::{
-    find_model_attestations_for_signature, verify_response, ResponseReceipt,
+    find_model_attestations_for_signature, verify_response, ResponseReceipt, SignatureSource,
     VerifiedCompletionAttestation, VerifiedCompletionResult, VerifyResponseOptions,
 };
 pub use session::{AttestationVerificationResult, DeploymentEvidence};

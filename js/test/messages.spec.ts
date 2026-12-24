@@ -6,6 +6,7 @@ import streamCases from '../../test-fixtures/stream-receipts.json';
 import {
   createMessage,
   createResponseReceipt,
+  fetchCompletionSignature,
   getSdkError,
   InferenceClient,
   verifyDeployment,
@@ -21,11 +22,11 @@ import {
   chunkedBody,
   createTestGateway,
   inferenceClientOptions,
-  preflightOptions,
   jsonResponse,
   keyPair,
   mockNodeGatewayAttestation,
   model,
+  preflightOptions,
   signedStreamTail,
   TestNodeInferenceClient,
 } from './inference-client-fixtures';
@@ -111,7 +112,7 @@ describe('Messages API', () => {
     };
   }
 
-  test('standalone calls verify a streamed response without a client or ID', async () => {
+  test('a streamed Messages receipt exposes its ID for offline verification', async () => {
     const fixture = messagesGateway({ streaming: true });
     jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
     const config = preflightOptions(fixture.gateway);
@@ -136,8 +137,14 @@ describe('Messages API', () => {
     for await (const event of stream) events.push(event.type);
     expect(events.length).toBeGreaterThan(0);
     expect(fixture.gateway.state.gatewayAttestationRequests).toBe(1);
+    const signature = await fetchCompletionSignature({
+      baseUrl,
+      headers: config.headers,
+      completionId: receipt.id,
+      signingAlgo: gateway.signer.signingAlgo,
+    });
     await expect(
-      verifyResponse(receipt, { baseUrl, headers: config.headers, gateway }),
+      verifyResponse(receipt, { signature, gateway }),
     ).resolves.toMatchObject({
       id: 'msg_fixture',
       signatureKind: 'gateway',

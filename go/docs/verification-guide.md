@@ -41,10 +41,13 @@ For [standalone inference](./api-reference.md#standalone-inference), call
 `nearai.VerifyDeployment` when you want to verify a deployment. Use its
 `Gateway.SPKIFingerprint` for TLS pinning and its `ModelKey` for routing or
 E2EE. Set `ChatCompletionOptions.Receipt` to a fresh receipt for each
-call. Pass the verified Gateway and model reports to
-`nearai.VerifyResponse(ctx, receipt, verifyOptions)` after reading the reply.
+call. After reading the reply, pass the verified Gateway and model reports
+to `nearai.VerifyResponse(ctx, receipt, verifyOptions)`. By default it fetches
+the signature. For an offline check, pass a signature from
+`nearai.FetchCompletionSignature` or an earlier verification in
+`verifyOptions.Signature`. Both modes work with JSON and streams.
 The [standalone example](../../examples/example-go/cmd/chat-completions-standalone/main.go)
-uses the same verified deployment for JSON and streaming requests.
+shows online verification for JSON and a separate lookup for the stream.
 
 ## Verify a deployment before Chat
 
@@ -368,8 +371,8 @@ reaches a final result or the receipt expires. Verify responses before expiry or
 
 A standalone receipt keeps the wire bytes and signer constraints for its
 lifetime. It retains no connection credentials or deployment evidence.
-Each standalone verification uses the supplied connection and reports.
-Release the receipt when you finish verifying it.
+Each check uses the supplied reports and either the supplied signature or
+a fresh lookup. Release the receipt when you finish verifying it.
 
 Hardware verifier instances can reuse verified Intel and AMD collateral and
 NVIDIA signing keys for up to 30 seconds. Share verifier instances across

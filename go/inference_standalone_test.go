@@ -27,7 +27,9 @@ func TestStandaloneReceiptLifecycle(t *testing.T) {
 	c, _ := fakeClient(t, f, nil)
 	o, verify := standaloneChatOptions(t, c)
 	ctx := t.Context()
-	_, err := VerifyResponse(ctx, o.Receipt, verify)
+	_, err := o.Receipt.ID()
+	requireCode(t, err, "api.completion_not_found")
+	_, err = VerifyResponse(ctx, o.Receipt, verify)
 	requireCode(t, err, "api.completion_not_found")
 	var result *openai.ChatCompletion
 	result, err = NewChatCompletion(ctx, typedChatRequest(), o)
@@ -79,13 +81,13 @@ func TestStandaloneStreamLifecycle(t *testing.T) {
 			if !stream.Next() {
 				t.Fatal("missing first event", stream.Err())
 			}
-			id := stream.Current().ID
-			if id != "chat-1" {
-				t.Fatalf("unexpected stream ID %q", id)
+			id, err := o.Receipt.ID()
+			if err != nil || id != "chat-1" || id != stream.Current().ID {
+				t.Fatalf("unexpected stream ID %q, %v", id, err)
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 			defer cancel()
-			_, err := VerifyResponse(ctx, o.Receipt, verify)
+			_, err = VerifyResponse(ctx, o.Receipt, verify)
 			if !errors.Is(err, context.DeadlineExceeded) || f.signatureCalls.Load() != 0 {
 				t.Fatalf("premature verification: %v", err)
 			}
@@ -237,6 +239,46 @@ func TestStandaloneVerificationUsesCallerConnectionAndEvidence(t *testing.T) {
 	}
 }
 
+func fetchStandaloneSignature(t *testing.T, receipt *ResponseReceipt, verify VerifyResponseOptions) *CompletionSignature {
+	t.Helper()
+	id, err := receipt.ID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := FetchCompletionSignature(t.Context(), id, verify.ClientOptions, verify.Gateway.Signer.SigningAlgo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &sig
+}
+
+func TestStandaloneOfflineVerification(t *testing.T) {
+	f := newFakeCloud(t)
+	client, _ := fakeClient(t, f, nil)
+	o, verify := standaloneChatOptions(t, client)
+	result, err := NewChatCompletion(t.Context(), typedChatRequest(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify.Signature = fetchStandaloneSignature(t, o.Receipt, verify)
+	verify.BaseURL, verify.MaxRetries = "unused", -1
+	checkStandaloneReceipt(t, o.Receipt, verify, result.ID)
+
+	// Even with a working connection, invalid evidence must fail locally.
+	verify.ClientOptions, verify.MaxRetries = o.ClientOptions, 0
+	wrong := verify
+	wrong.Gateway = new(*verify.Gateway)
+	wrong.Gateway.Signer.SigningAddress = strings.Repeat("11", 32)
+	_, err = VerifyResponse(t.Context(), o.Receipt, wrong)
+	requireCode(t, err, "signature.signer_mismatch")
+	verify.Signature.SignedText += "changed"
+	_, err = VerifyResponse(t.Context(), o.Receipt, verify)
+	requireCode(t, err, "signature.payload_mismatch")
+	if f.signatureCalls.Load() != 1 || f.chats.Load() != 1 {
+		t.Fatal("offline verification repeated the lookup or request")
+	}
+}
+
 func TestStandaloneModelReceiptUsesActualRoutingKey(t *testing.T) {
 	f := newFakeCloud(t)
 	f.tee, f.extraModel, f.sharedModel = true, true, true
@@ -262,6 +304,7 @@ func TestStandaloneModelReceiptUsesActualRoutingKey(t *testing.T) {
 	}
 	for _, field := range []string{"key", "algorithm", "mode"} {
 		wrong := verify
+		wrong.Signature = &receipt.Signature
 		wrong.Models = cloneAttestations(verify.Models[:1])
 		switch field {
 		case "key":
@@ -376,11 +419,15 @@ func TestStandaloneEphemeralStreamRequiresModelSignature(t *testing.T) {
 		})
 		o, verify := standaloneChatOptions(t, client)
 		consumeProviderStream(t, NewChatCompletionStreaming(t.Context(), typedChatRequest(), o))
+		verify.Signature = fetchStandaloneSignature(t, o.Receipt, verify)
 		if gateway {
 			_, err := VerifyResponse(t.Context(), o.Receipt, verify)
 			requireCode(t, err, "signature.kind_mismatch")
 		} else {
 			checkStandaloneReceipt(t, o.Receipt, verify, "chat-1")
+		}
+		if f.signatureCalls.Load() != 1 {
+			t.Fatal("verification fetched a second signature")
 		}
 	}
 }

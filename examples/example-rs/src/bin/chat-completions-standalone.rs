@@ -14,13 +14,14 @@ async fn main() -> Result<()> {
         ..Default::default()
     };
     let deployment = verify_deployment(&model, preflight).await?;
-    let golden = deployment
+    let golden_measurements = deployment
         .golden_measurements
+        .as_ref()
         .ok_or("Missing Golden Measurements result")?;
     println!(
         "Verified the Gateway and {} model reports against Golden catalog {}.",
-        golden.models.len(),
-        golden.digest
+        golden_measurements.models.len(),
+        golden_measurements.digest
     );
 
     let GatewayTlsBinding::Attested { spki_fingerprint } = deployment.gateway.tls_binding.clone()
@@ -32,31 +33,34 @@ async fn main() -> Result<()> {
         http_client: Some(create_pinned_tls_client(&[spki_fingerprint])?),
         ..CloudApiOptions::new(api_key()?)
     };
-    let options = ChatCompletionOptions {
-        connection: connection.clone(),
-        e2ee: true,
-        model_key: deployment.model_key,
-        ..Default::default()
-    };
-    let verify = VerifyResponseOptions {
-        connection: &connection,
-        gateway: &deployment.gateway,
-        models: &deployment.models,
-    };
 
-    run_non_streaming_example(&model, options.clone(), verify).await?;
-    run_streaming_example(&model, options, verify).await
+    run_non_streaming_example(&model, &connection, &deployment).await?;
+    run_streaming_example(&model, &connection, &deployment).await
 }
 
 async fn run_non_streaming_example(
     model: &str,
-    options: ChatCompletionOptions<'_>,
-    verify: VerifyResponseOptions<'_>,
+    connection: &CloudApiOptions,
+    deployment: &AttestationVerificationResult,
 ) -> Result<()> {
-    let request = chat_params_for(model);
     let receipt = ResponseReceipt::new();
-    let completion = create_chat_completion(request, options.with_receipt(&receipt)).await?;
-    let verified = verify_response(&receipt, verify).await?;
+    let options = ChatCompletionOptions {
+        connection: connection.clone(),
+        e2ee: true,
+        model_key: deployment.model_key.clone(),
+        receipt: Some(&receipt),
+        ..Default::default()
+    };
+    let completion = create_chat_completion(chat_params_for(model), options).await?;
+    let verified = verify_response(
+        &receipt,
+        VerifyResponseOptions {
+            signature: SignatureSource::Online(connection),
+            gateway: &deployment.gateway,
+            models: &deployment.models,
+        },
+    )
+    .await?;
     println!("Verified {:?} response.", verified.signature_kind());
     println!(
         "{}",
@@ -69,15 +73,38 @@ async fn run_non_streaming_example(
 
 async fn run_streaming_example(
     model: &str,
-    options: ChatCompletionOptions<'_>,
-    verify: VerifyResponseOptions<'_>,
+    connection: &CloudApiOptions,
+    deployment: &AttestationVerificationResult,
 ) -> Result<()> {
-    let request = chat_params_for(model);
     let receipt = ResponseReceipt::new();
-    let stream = create_chat_completion_stream(request, options.with_receipt(&receipt)).await?;
+    let options = ChatCompletionOptions {
+        connection: connection.clone(),
+        e2ee: true,
+        model_key: deployment.model_key.clone(),
+        receipt: Some(&receipt),
+        ..Default::default()
+    };
+    let stream = create_chat_completion_stream(chat_params_for(model), options).await?;
     // Streamed text is provisional until the stream ends and the receipt verifies.
     display_chat_stream(stream).await?;
-    let verified = verify_response(&receipt, verify).await?;
+    // Fetch the signature once, then verify the receipt offline.
+    let signature = fetch_completion_signature(
+        connection,
+        CompletionSignatureQuery {
+            completion_id: receipt.id()?,
+            signing_algo: Some(deployment.gateway.evidence.signer.signing_algo),
+        },
+    )
+    .await?;
+    let verified = verify_response(
+        &receipt,
+        VerifyResponseOptions {
+            signature: SignatureSource::Offline(&signature),
+            gateway: &deployment.gateway,
+            models: &deployment.models,
+        },
+    )
+    .await?;
     println!(
         "Verified {:?} streaming response.",
         verified.signature_kind()

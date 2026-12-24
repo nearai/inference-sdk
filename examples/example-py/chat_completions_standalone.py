@@ -1,4 +1,4 @@
-"""Verify once, then use the selected key for two direct Chat requests."""
+"""Verify one deployment, then verify Chat responses online and offline."""
 
 import asyncio
 import os
@@ -12,6 +12,7 @@ from nearai_inference_sdk import (
     create_chat_completion,
     create_pinned_tls_client,
     create_response_receipt,
+    fetch_completion_signature,
     verify_deployment,
     verify_response,
 )
@@ -65,13 +66,19 @@ async def run_streaming_example(
                 print(chunk.choices[0].delta.content or '', end='', flush=True)
     print()
 
+    # Fetch the signature once so verification can run offline.
+    signature = await fetch_completion_signature(
+        receipt.id,
+        signing_algo=deployment.gateway.signer.signing_algo,
+        api_key=options.api_key,
+        base_url=options.base_url,
+        http_client=options.http_client,
+    )
     verified = await verify_response(
         receipt,
         gateway=deployment.gateway,
         models=deployment.models,
-        api_key=options.api_key,
-        base_url=options.base_url,
-        http_client=options.http_client,
+        signature=signature,
     )
     print(f'Verified {verified.signature_kind} streaming response.')
 
@@ -82,12 +89,11 @@ async def main() -> None:
         MODEL,
         options=PreflightOptions(base_url=BASE_URL, golden_measurements=True),
     )
-    golden = deployment.golden_measurements
-    if golden is None:
+    if deployment.golden_measurements is None:
         raise RuntimeError('Missing Golden Measurements result')
     print(
-        f'Verified the Gateway and {len(golden["models"])} model reports '
-        f'against Golden catalog {golden["digest"]}.'
+        f'Verified the Gateway and {len(deployment.golden_measurements["models"])} model reports '
+        f'against Golden catalog {deployment.golden_measurements["digest"]}.'
     )
 
     pin = deployment.gateway.tls_binding.spki_fingerprint

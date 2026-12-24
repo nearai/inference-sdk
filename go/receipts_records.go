@@ -153,7 +153,11 @@ func waitForReceipt(ctx, lifetime context.Context, ready <-chan struct{}) error 
 func (r *responseRecord) check(lifetime context.Context, id string, p *pendingResponse) {
 	ctx, cancel := context.WithTimeout(lifetime, 2*time.Minute)
 	defer cancel()
-	value, err := r.binding.verify(ctx, id, r.request, r.response)
+	var value VerifiedCompletionResult
+	sig, err := r.binding.api.fetchCompletionSignature(ctx, id, r.binding.algo)
+	if err == nil {
+		value, err = r.binding.verify(id, r.request, r.response, sig)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p.value, p.err = value, err

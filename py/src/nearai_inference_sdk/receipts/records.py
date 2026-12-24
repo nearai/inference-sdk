@@ -171,8 +171,8 @@ class Receipts:
             return
         if isinstance(route, Direct):
             assert self.handle is not None
+            self.handle._id = id
             self.handle._record = _Capture(
-                id,
                 request_body,
                 response_body,
                 route.model_key if endpoint.pin_model_key else None,

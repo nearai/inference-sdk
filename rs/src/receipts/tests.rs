@@ -114,12 +114,17 @@ async fn transport_failure_after_done_withholds_the_terminal_event_and_fails_the
     ]);
     let mut stream = Box::pin(capture.records::<Bytes>(Box::pin(source)));
     stream.next().await.unwrap().unwrap();
-    let connection = crate::CloudApiOptions::default();
     let gateway = crate::golden::tests::gateway("gateway");
+    let signature = CompletionSignature {
+        kind: CompletionSignatureKind::Gateway,
+        signer: gateway.evidence.signer.clone(),
+        signed_text: String::new(),
+        signature: String::new(),
+    };
     let mut waiter = Box::pin(verify_response(
         &receipt,
         VerifyResponseOptions {
-            connection: &connection,
+            signature: SignatureSource::Offline(&signature),
             gateway: &gateway,
             models: &[],
         },

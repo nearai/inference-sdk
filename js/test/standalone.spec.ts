@@ -4,11 +4,11 @@ import {
   baseUrl,
   createSignatureFetch,
   createTestGateway,
-  preflightOptions,
   keyHex,
   keyPair,
   mockNodeGatewayAttestation,
   model,
+  preflightOptions,
 } from './inference-client-fixtures';
 import { createOhttpEndpoint } from './ohttp-fixtures';
 import { decisionGateway, officialRequest } from './systemone-fixtures';
@@ -315,6 +315,7 @@ test.each([
       [second, id],
       [receipt, data.id],
     ] as const) {
+      expect(record.id).toBe(expected);
       await expect(sdk.verifyResponse(record, evidence)).resolves.toMatchObject(
         {
           id: expected,

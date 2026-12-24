@@ -44,8 +44,10 @@ before leaving the `async with` block. Outside a context manager, call
 
 [Standalone functions](https://github.com/nearai/inference-sdk/blob/main/py/docs/api-reference.md#standalone-inference)
 send directly without checking the deployment. For manual verification, call
-`verify_deployment` first, pass the selected key and transport to inference,
-then use `verify_response` with a fresh receipt and the verified reports.
+`verify_deployment` first and send each request with a fresh receipt, the
+selected key and the verified transport. After reading the response, call
+`verify_response` with the receipt and verified reports. It fetches the
+signature online unless you supply `signature` for offline verification.
 
 ## Client configuration
 

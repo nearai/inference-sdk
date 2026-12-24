@@ -1,8 +1,9 @@
 # Python verification guide
 
 `InferenceClient` checks deployments before sending inference data.
-[Standalone inference](./api-reference.md#standalone-inference) sends directly. To authenticate
-the answer, call `verify_response` after reading the response. These examples
+After reading the response, call `client.verify_response(id)` to authenticate it.
+[Standalone inference](./api-reference.md#standalone-inference) sends directly
+and supports online or offline verification with a receipt. These examples
 run inside an async function with `api_key` set to your NEAR AI Cloud key.
 See the [quickstart](../README.md) for a complete program and the
 [API reference](./api-reference.md) for request types and options.
@@ -361,8 +362,10 @@ protect the original client bindings and trusted NVIDIA public keys.
 ## Signature lookup access and retries
 
 Use a bearer credential from the original workspace. HTTP 404 can mean
-the signature is pending, unknown or inaccessible. Retry `verify_response`
-with the same ID or receipt to repeat only the lookup.
+the signature is pending, unknown or inaccessible. Retry `client.verify_response(id)`
+or standalone `verify_response` with the same receipt to repeat only the lookup.
+If you fetch the signature separately, retry `fetch_completion_signature` with
+`receipt.id`. Passing `signature` to `verify_response` skips the lookup entirely.
 
 `max_retries` defaults to zero extra attempts per Cloud request.
 Cloud requests can retry transient network errors and HTTP 408, 409, 429

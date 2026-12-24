@@ -45,8 +45,10 @@ Reuse the client to cache verified deployments. For streaming, read the entire
 
 [Standalone requests](./docs/api-reference.md#standalone-inference) send
 directly, without deployment checks. For explicit verification, call
-`verify_deployment`, supply the verified key and transport to inference,
-then call `verify_response(&receipt, options)` with the verified reports.
+`verify_deployment`, then supply the verified key, transport and a fresh
+`ResponseReceipt` to inference. Call `verify_response(&receipt, options)`
+with the verified reports and either `SignatureSource::Online(&connection)`
+to fetch the signature or `SignatureSource::Offline(&signature)` to reuse one.
 [JSON and streaming example](../examples/example-rs/src/bin/chat-completions-standalone.rs)
 
 ## Client configuration

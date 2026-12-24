@@ -26,6 +26,7 @@ from nearai_inference_sdk import (
     create_pinned_tls_client,
     create_response,
     create_response_receipt,
+    fetch_completion_signature,
     system_one,
     verify_deployment,
     verify_response,
@@ -144,7 +145,7 @@ async def test_explicit_encryption_transport_and_signature_lookup(
             http_client=pinned,
             headers={'X-Request': 'verification'},
         )
-        assert verified.id == 'chatcmpl-1'
+        assert verified.id == receipt.id == 'chatcmpl-1'
         assert verified.signature_kind == 'provider_tee'
         assert gateway.headers[-1]['authorization'] == 'Bearer lookup-key'
         assert gateway.headers[-1]['x-request'] == 'verification'
@@ -164,7 +165,9 @@ async def test_explicit_encryption_transport_and_signature_lookup(
 
 
 @pytest.mark.parametrize('pinned', [False, True])
-async def test_each_lookup_uses_its_own_reports_and_the_sent_key(monkeypatch, pinned):
+async def test_offline_verification_rechecks_reports_and_the_sent_key(
+    monkeypatch, pinned
+):
     gateway = Gateway()
     gateway.install(monkeypatch)
     deployment = await verify_deployment(MODEL, options=gateway.preflight_options())
@@ -180,13 +183,26 @@ async def test_each_lookup_uses_its_own_reports_and_the_sent_key(monkeypatch, pi
     headers = gateway.completion_requests[0].headers
     assert headers.get('x-model-pub-key') == (gateway.public_key if pinned else None)
     assert 'x-client-pub-key' not in headers
+    signature = await fetch_completion_signature(
+        receipt.id,
+        signing_algo=deployment.gateway.signer.signing_algo,
+        base_url=BASE_URL,
+    )
 
     async def verify(models):
         return await verify_response(
-            receipt, gateway=deployment.gateway, models=models, base_url=BASE_URL
+            receipt, gateway=deployment.gateway, models=models, signature=signature
         )
 
     assert (await verify(deployment.models)).signature_kind == 'provider_tee'
+    with pytest.raises(VerificationError, match='signature.payload_mismatch'):
+        await verify_response(
+            receipt,
+            gateway=deployment.gateway,
+            models=deployment.models,
+            signature=replace(signature, signed_text='wrong payload'),
+            base_url=BASE_URL,
+        )
     with pytest.raises(VerificationError, match='signature.kind_mismatch'):
         await verify([])
     report = deployment.models[0]
@@ -211,7 +227,7 @@ async def test_each_lookup_uses_its_own_reports_and_the_sent_key(monkeypatch, pi
             await verify([mismatch])
         verified = await verify([mismatch, report])
         assert verified.attestations == (report,)
-    assert gateway.signature_requests == 4
+    assert gateway.signature_requests == 1
     assert gateway.gateway_requests == 1
 
 
@@ -297,6 +313,42 @@ async def test_ephemeral_retries_keep_the_key_and_require_a_model_signature(
         assert (await verification).signature_kind == 'provider_tee'
 
 
+async def test_offline_verification_waits_for_the_signed_stream_tail(monkeypatch):
+    gateway = Gateway()
+    gateway.install(monkeypatch)
+    gateway.install_direct(monkeypatch)
+    deployment = await verify_deployment(MODEL, options=gateway.preflight_options())
+    receipt = create_response_receipt()
+    stream = await create_chat_completion(
+        model=MODEL,
+        messages=MESSAGES,
+        stream=True,
+        options=ChatCompletionOptions(base_url=BASE_URL, receipt=receipt),
+    )
+    async with stream:
+        with pytest.raises(ApiError, match='api.completion_not_found'):
+            _ = receipt.id
+        assert (await anext(stream)).id == receipt.id
+        signature = await fetch_completion_signature(
+            receipt.id,
+            signing_algo=deployment.gateway.signer.signing_algo,
+            base_url=BASE_URL,
+        )
+        verification = asyncio.create_task(
+            verify_response(
+                receipt,
+                gateway=deployment.gateway,
+                models=deployment.models,
+                signature=signature,
+            )
+        )
+        await asyncio.sleep(0)
+        assert not verification.done()
+        assert await anext(stream, None) is None
+    assert (await verification).id == receipt.id
+    assert gateway.signature_requests == 1
+
+
 async def test_stopped_chat_stream_has_no_verifiable_response(monkeypatch):
     gateway = Gateway()
     gateway.tail_gate = asyncio.Event()
@@ -314,10 +366,12 @@ async def test_stopped_chat_stream_has_no_verifiable_response(monkeypatch):
         model=MODEL, messages=MESSAGES, stream=True, options=options
     )
     async with stream:
-        assert (await anext(stream)).id == 'chatcmpl-1'
+        assert (await anext(stream)).id == receipt.id == 'chatcmpl-1'
     assert stream.response.is_closed
+    await asyncio.sleep(0)  # Let the receipt discard the failed stream.
     with pytest.raises(ApiError, match='api.transport_failed'):
         await verify_response(receipt, gateway=deployment.gateway)
+    assert receipt.id == 'chatcmpl-1'
     assert gateway.signature_requests == 0
 
 
@@ -360,6 +414,13 @@ async def test_native_gateway_receipts(
         assert verified.id == result.id
     assert verified.signature_kind == 'gateway'
     assert gateway.gateway_requests == 1
+    assert (
+        await verify_response(
+            receipt, gateway=deployment.gateway, signature=verified.signature
+        )
+        == verified
+    )
+    assert gateway.signature_requests == 1
     gateway.signatures[verified.id]['signature_kind'] = 'provider_tee'
     with pytest.raises(VerificationError, match='signature.kind_mismatch'):
         await verify_response(
@@ -368,6 +429,7 @@ async def test_native_gateway_receipts(
             models=deployment.models,
             base_url=BASE_URL,
         )
+    assert gateway.signature_requests == 2
 
 
 async def test_system_one_receipt(monkeypatch):

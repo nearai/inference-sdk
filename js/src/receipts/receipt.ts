@@ -1,4 +1,5 @@
 import { fetchCompletionSignature } from '../cloud-api/signature';
+import type { CompletionSignature } from '../types/chat';
 import type { CloudApiOptions } from '../types/cloud-api';
 import type { E2eeModelKey } from '../types/e2ee';
 import type { VerifiedCompletionResult } from '../types/inference-client';
@@ -16,6 +17,8 @@ import {
 export type VerifyResponseOptions = CloudApiOptions & {
   gateway: VerifiedGatewayAttestation;
   models?: readonly VerifiedModelAttestation[];
+  /** Verify locally with this signature. Omit it to fetch the signature by receipt ID. */
+  signature?: CompletionSignature;
 };
 
 /** One standalone request, including its retries. */
@@ -29,8 +32,17 @@ type Capture = WireExchange & {
 
 class Receipt {
   #claimed = false;
-  #capture?: Capture;
-  #failure?: { cause: unknown };
+  #record?: Capture | { id: string; cause: unknown };
+
+  /** The response ID used for signature lookup. Read it after consuming the response. */
+  get id(): string {
+    return this.#requireRecord().id;
+  }
+
+  #requireRecord() {
+    if (!this.#record) throw new ApiError({ code: 'api.completion_not_found' });
+    return this.#record;
+  }
 
   static claim(
     receipt: Receipt,
@@ -46,34 +58,36 @@ class Receipt {
     }
     receipt.#claimed = true;
     return (exchange: WireExchange, signerPolicy: SignerPolicy) => {
-      receipt.#capture = { ...exchange, signerPolicy, modelKey, ephemeral };
-      // A stream can fail before the caller attempts verification.
-      void exchange.responseBody.catch((cause: unknown) => {
-        receipt.#capture = undefined;
-        receipt.#failure = { cause };
+      receipt.#record = { ...exchange, signerPolicy, modelKey, ephemeral };
+      // On failure release the captured bytes but keep the ID and original error.
+      const { id, responseBody } = exchange;
+      void responseBody.catch((cause: unknown) => {
+        receipt.#record = { id, cause };
       });
     };
   }
 
   static async verify(receipt: Receipt, options: VerifyResponseOptions) {
-    if (receipt.#failure) throw receipt.#failure.cause;
-    const capture = receipt.#capture;
-    if (!capture) throw new ApiError({ code: 'api.completion_not_found' });
-    const { gateway, models = [], ...connection } = options;
+    const capture = receipt.#requireRecord();
+    if ('cause' in capture) throw capture.cause;
+    const { gateway, models = [], signature, ...connection } = options;
     const { signerPolicy, modelKey, ephemeral } = capture;
-    return verifyCapturedResponse({
-      ...capture,
-      binding: {
-        signingAlgo: gateway.signer.signingAlgo,
-        gateway,
-        model:
-          signerPolicy === 'gatewayOrModel'
-            ? { key: modelKey, reports: models, ephemeral }
-            : undefined,
-        fetchSignature: (query) =>
-          fetchCompletionSignature({ ...connection, ...query }),
+    return verifyCapturedResponse(
+      {
+        ...capture,
+        binding: {
+          signingAlgo: gateway.signer.signingAlgo,
+          gateway,
+          model:
+            signerPolicy === 'gatewayOrModel'
+              ? { key: modelKey, reports: models, ephemeral }
+              : undefined,
+          fetchSignature: (query) =>
+            fetchCompletionSignature({ ...connection, ...query }),
+        },
       },
-    });
+      signature,
+    );
   }
 }
 

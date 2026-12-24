@@ -9,11 +9,13 @@ import {
 } from '../src/browser';
 import * as node from '../src/node';
 import { captureCompletion } from '../src/receipts/capture';
+import { claimReceipt } from '../src/receipts/receipt';
 import {
   type ResponseRecord,
   retainResponse,
   verifyRecord,
 } from '../src/receipts/records';
+import type { CapturedResponse } from '../src/receipts/verify';
 import { createDeferred, createModelAttestation } from './fixtures';
 import {
   baseUrl,
@@ -21,8 +23,8 @@ import {
   createSignatureFetch,
   createTestGateway,
   inferenceClientOptions,
-  preflightOptions,
   model,
+  preflightOptions,
 } from './inference-client-fixtures';
 
 afterEach(() => {
@@ -92,7 +94,7 @@ test.each(['data: [DONE]\r\n\r\n', 'data: [DONE]'])(
   },
 );
 
-test('standalone verification repeats only the lookup and checks the supplied evidence each time', async () => {
+test('standalone verification retries the lookup and rechecks supplied signatures offline', async () => {
   const gateway = createTestGateway();
   const fetch = createSignatureFetch(gateway);
   let lookups = 0;
@@ -136,22 +138,32 @@ test('standalone verification repeats only the lookup and checks the supplied ev
     ...report,
     report: { ...report.report, keyMode: 'ephemeral' },
   };
+  const verified = await node.verifyResponse(receipt, {
+    ...evidence,
+    models: [otherMode, report],
+  });
+  expect(verified).toMatchObject({ id: completion.id, attestations: [report] });
+  const { signature } = verified;
+  const offline = { gateway: deployment.gateway, models: [report], signature };
+  await expect(verifyResponse(receipt, offline)).resolves.toEqual(verified);
   await expect(
-    node.verifyResponse(receipt, { ...evidence, models: [otherMode, report] }),
-  ).resolves.toMatchObject({
-    id: completion.id,
-    attestations: [report],
+    verifyResponse(receipt, {
+      ...evidence,
+      signature: { ...signature, signedText: 'another response' },
+    }),
+  ).rejects.toMatchObject({
+    failure: { code: 'signature.payload_mismatch' },
   });
   const different = {
     ...deployment.models[0],
     signingPublicKey: '11'.repeat(32),
   };
   await expect(
-    verifyResponse(receipt, { ...evidence, models: [different] }),
+    verifyResponse(receipt, { ...offline, models: [different] }),
   ).rejects.toMatchObject({
     failure: { code: 'signature.signer_mismatch' },
   });
-  expect(lookups).toBe(3);
+  expect(lookups).toBe(2);
   expect(gateway.state.completionRequests).toBe(1);
 });
 
@@ -164,7 +176,7 @@ function captureRecord() {
   const response = createDeferred<Uint8Array>();
   const fetchSignature = jest.fn(async () => signature);
   const record: ResponseRecord = {};
-  retainResponse(record, {
+  const captured: CapturedResponse = {
     id: 'chat-1',
     requestBody: Buffer.from(vectors.request),
     responseBody: response.promise,
@@ -183,9 +195,24 @@ function captureRecord() {
       signingAlgo: signer.signingAlgo,
       fetchSignature,
     },
-  });
-  return { record, response, fetchSignature };
+  };
+  retainResponse(record, captured);
+  return { record, response, fetchSignature, captured, signature };
 }
+
+test('a failed stream keeps its receipt ID but cannot be verified offline', async () => {
+  const { captured, response, signature } = captureRecord();
+  const receipt = node.createResponseReceipt();
+  const register = claimReceipt(receipt, undefined, false);
+  register(captured, 'gatewayOnly');
+  const evidence = { gateway: captured.binding.gateway, signature };
+  const failure = new Error('stream interrupted');
+  const pending = verifyResponse(receipt, evidence);
+  response.reject(failure);
+  await expect(pending).rejects.toThrow(failure);
+  expect(receipt.id).toBe(captured.id);
+  await expect(verifyResponse(receipt, evidence)).rejects.toThrow(failure);
+});
 
 test.each(['response', 'mismatch'])(
   'retains bytes for a signature retry and releases them on the final result (%s)',

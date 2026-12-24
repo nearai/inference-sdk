@@ -92,13 +92,28 @@ await verifyResponse(receipt, { apiKey, gateway, models });
 console.log(reply.choices[0]?.message.content);
 ```
 
-Pass `fetch` explicitly for TLS pinning or OHTTP. The [Standalone Chat
-example](../../examples/example-js/chat-completions-standalone.ts)
-uses the same verified key for JSON and streaming requests. Each request
-gets its own receipt. Read the full response before calling `verifyResponse`.
-Each call looks up the signature again using the supplied connection and
-checks it against the reports you provide. Retrying a lookup never resends
-the prompt.
+Use a fresh receipt per request. Read the full JSON response or stream
+before calling `verifyResponse`. By default, it looks up the signature by
+`receipt.id` and checks the recorded bytes. Retrying the lookup never
+resends the prompt.
+
+To verify offline, pass a signature from an earlier verification or fetch
+it separately. An invalid signature fails locally without a network request.
+
+```ts
+import { fetchCompletionSignature } from '@nearai/inference-sdk';
+
+const signature = await fetchCompletionSignature({
+  apiKey,
+  completionId: receipt.id,
+  signingAlgo: gateway.signer.signingAlgo,
+});
+await verifyResponse(receipt, { signature, gateway, models });
+```
+
+Reading `receipt.id` before the SDK captures an ID raises
+`api.completion_not_found`. The [Standalone Chat example](../../examples/example-js/chat-completions-standalone.ts)
+shares a TLS-pinned `fetch` between inference and signature lookup.
 
 ## Models
 

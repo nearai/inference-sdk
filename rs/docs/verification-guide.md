@@ -73,10 +73,12 @@ answer. The SDK checks the key selected for that request and returns every
 verified report sharing its signing address and algorithm.
 
 For [standalone inference](../../examples/example-rs/src/bin/chat-completions-standalone.rs),
-verify the deployment separately and decide when to refresh it. Pass a
-fresh `ResponseReceipt` for each call. A model signature must match the
-supplied verified evidence and, if pinned, the model key, algorithm and
-key mode used for that request.
+verify the deployment separately and pass a fresh `ResponseReceipt` for
+each call. For both JSON and streaming responses, use
+[`SignatureSource::Online(&connection)`](api-reference.md#standalone-inference)
+to fetch the signature during verification or `SignatureSource::Offline(&signature)`
+to supply it yourself. A model signature must match the verified evidence
+and, if pinned, the model key, algorithm and key mode used for that request.
 
 ### Streaming
 
@@ -110,19 +112,24 @@ while let Some(event) = events.try_next().await? {
         answer.push_str(text);
     }
 }
+let signature = fetch_completion_signature(&connection, CompletionSignatureQuery {
+    completion_id: receipt.id()?,
+    signing_algo: Some(deployment.gateway.evidence.signer.signing_algo),
+}).await?;
 verify_response(&receipt, VerifyResponseOptions {
-    connection: &connection,
+    signature: SignatureSource::Offline(&signature),
     gateway: &deployment.gateway,
     models: &deployment.models,
 }).await?;
 println!("{answer}");
 ```
 
-The returned stream owns its connection and can move to another task. After
-the first valid ID is registered, a separate task can wait for verification
-while the reader finishes. Before registration, lookup returns
-`api.completion_not_found`. Dropping an unfinished stream or encountering
-a body error fails the pending receipt locally.
+The returned stream owns its connection and can move to another task.
+`receipt.id()` and `verify_response` return `api.completion_not_found`
+until the first valid ID is recorded. From then on, `receipt.id()` returns
+immediately and verification can wait for the reader in a separate task.
+Dropping an unfinished stream or encountering a body error fails the pending
+receipt before either mode checks the signature.
 
 | Stream | What completes it |
 | --- | --- |
@@ -281,8 +288,9 @@ by using the same `Arc`. [Cache example](../../examples/example-rs/src/bin/cache
 Client receipts replace the retained bytes with the final verification
 result. Standalone receipts keep the request and response bytes, ID and
 routing details until dropped. They hold no connection, credentials or
-attestation reports. Each `verify_response` call looks up the signature
-again and checks it against the supplied evidence.
+attestation reports. Each online check fetches a fresh signature. Offline
+checks can reuse the same signature with different evidence and never fall
+back to a network request if verification fails.
 
 ## Manual verification
 

@@ -9,7 +9,7 @@ mod verify;
 
 pub(crate) use capture::ResponseCapture;
 pub(crate) use records::Receipts;
-pub use records::{verify_response, ResponseReceipt, VerifyResponseOptions};
+pub use records::{verify_response, ResponseReceipt, SignatureSource, VerifyResponseOptions};
 pub use signatures::*;
 #[allow(deprecated)]
 pub use signers::{find_model_attestation_for_signature, find_model_attestations_for_signature};

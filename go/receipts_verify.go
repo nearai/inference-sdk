@@ -55,15 +55,12 @@ func retrySignature(err error) bool {
 	return errors.As(err, &sdk) && (sdk.Retryable || sdk.Code == "api.completion_signature_unavailable")
 }
 
-func (b *receiptBinding) verify(ctx context.Context, id string, request, response []byte) (VerifiedCompletionResult, error) {
-	sig, err := b.api.fetchCompletionSignature(ctx, id, b.algo)
-	if err != nil {
-		return VerifiedCompletionResult{}, err
-	}
+func (b *receiptBinding) verify(id string, request, response []byte, sig CompletionSignature) (VerifiedCompletionResult, error) {
 	if sig.Signer.SigningAlgo != b.algo {
 		return VerifiedCompletionResult{}, failure("signature.signer_mismatch", nil)
 	}
 	result := VerifiedCompletionResult{ID: id, CompletionID: id, SignatureKind: sig.Kind, Signature: sig}
+	var err error
 	switch sig.Kind {
 	case "gateway":
 		if b.requireModel || b.gateway == nil {

@@ -36,6 +36,9 @@ func standaloneMessageOptions(t *testing.T, client *InferenceClient) (MessageOpt
 
 func checkStandaloneReceipt(t *testing.T, receipt *ResponseReceipt, verification VerifyResponseOptions, id string) {
 	t.Helper()
+	if got, err := receipt.ID(); err != nil || got != id {
+		t.Fatalf("receipt ID: got %q, %v, want %q", got, err, id)
+	}
 	result, err := VerifyResponse(t.Context(), receipt, verification)
 	if err != nil || id == "" || result.ID != id {
 		t.Fatalf("verify receipt for %q: got %q, %v", id, result.ID, err)

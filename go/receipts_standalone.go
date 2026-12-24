@@ -16,6 +16,25 @@ type ResponseReceipt struct {
 
 func NewResponseReceipt() *ResponseReceipt { return &ResponseReceipt{} }
 
+// ID returns the recorded response ID or api.completion_not_found if none
+// has been captured yet. A stream may expose its ID before it finishes.
+func (r *ResponseReceipt) ID() (string, error) {
+	id, _ := r.snapshot()
+	if id == "" {
+		return "", failure("api.completion_not_found", nil)
+	}
+	return id, nil
+}
+
+func (r *ResponseReceipt) snapshot() (string, *responseCapture) {
+	if r == nil {
+		return "", nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.id, r.capture
+}
+
 func (r *ResponseReceipt) claim() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -37,47 +56,54 @@ func (r *ResponseReceipt) store(id string, capture *responseCapture) error {
 	return nil
 }
 
-// VerifyResponseOptions supplies the connection for signature lookup and
-// the already verified Gateway and model reports for the request.
+// VerifyResponseOptions supplies the verified Gateway and model reports
+// for the request and an optional signature for offline verification.
 type VerifyResponseOptions struct {
 	ClientOptions
 	MaxRetries int
 	Gateway    *VerifiedAttestation
 	Models     []VerifiedAttestation
+	// Signature skips lookup when supplied. ClientOptions and MaxRetries
+	// apply only when Signature is nil.
+	Signature *CompletionSignature
 }
 
 // VerifyResponse checks a standalone receipt using the supplied evidence.
-// Each invocation fetches the signature again. Finish reading the stream first.
+// Finish reading the stream first. Each call fetches a signature unless one is supplied.
 func VerifyResponse(ctx context.Context, receipt *ResponseReceipt, o VerifyResponseOptions) (VerifiedCompletionResult, error) {
-	if receipt == nil {
-		return VerifiedCompletionResult{}, failure("api.completion_not_found", nil)
-	}
-	receipt.mu.Lock()
-	id, capture := receipt.id, receipt.capture
-	receipt.mu.Unlock()
+	id, capture := receipt.snapshot()
 	if err := capture.wait(ctx, context.Background()); err != nil {
 		return VerifiedCompletionResult{}, err
 	}
 	if o.Gateway == nil || o.Gateway.Signer.SigningAlgo == "" {
 		return VerifiedCompletionResult{}, detail("api.invalid_input", "field", "Gateway")
 	}
-	if o.MaxRetries < 0 {
-		return VerifiedCompletionResult{}, detail("api.invalid_input", "field", "MaxRetries")
+	var signature CompletionSignature
+	if o.Signature != nil {
+		signature = *o.Signature
+	} else {
+		if o.MaxRetries < 0 {
+			return VerifiedCompletionResult{}, detail("api.invalid_input", "field", "MaxRetries")
+		}
+		api, err := newCloudAPI(o.ClientOptions)
+		if err != nil {
+			return VerifiedCompletionResult{}, err
+		}
+		api.maxRetries = o.MaxRetries
+		signature, err = api.fetchCompletionSignature(ctx, id, o.Gateway.Signer.SigningAlgo)
+		if err != nil {
+			return VerifiedCompletionResult{}, err
+		}
 	}
-	api, err := newCloudAPI(o.ClientOptions)
-	if err != nil {
-		return VerifiedCompletionResult{}, err
-	}
-	api.maxRetries = o.MaxRetries
 	binding := receiptBinding{
-		api: api, algo: o.Gateway.Signer.SigningAlgo, gateway: o.Gateway,
+		algo: o.Gateway.Signer.SigningAlgo, gateway: o.Gateway,
 		gatewayOnly:  capture.gatewayOnly || len(o.Models) == 0,
 		requireModel: capture.modelKeyMode == "ephemeral",
 	}
 	if !binding.gatewayOnly {
 		binding.reports, binding.selected = capture.modelReports(o.Models)
 	}
-	result, err := binding.verify(ctx, id, capture.request, capture.response)
+	result, err := binding.verify(id, capture.request, capture.response, signature)
 	return result.clone(), err
 }
 

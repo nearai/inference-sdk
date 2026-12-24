@@ -39,8 +39,9 @@ Reuse the client to cache verified deployments. For streaming, read the full
 response before calling `verifyResponse`.
 
 [Standalone functions](./docs/api-reference.md#standalone-inference) send
-requests directly. Call `verifyDeployment` separately to obtain the model key
-and evidence for encrypted requests and response verification.
+requests directly. Call `verifyDeployment` to obtain the model key and evidence.
+Pass a fresh receipt to each request. After reading the response, call
+`verifyResponse` to fetch its signature or supply `signature` to verify offline.
 
 ## Browsers
 

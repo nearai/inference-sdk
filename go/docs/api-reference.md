@@ -262,13 +262,43 @@ for standalone inference. Keep the pinned connection for signature lookups.
 After consuming the response or stream, call `client.VerifyResponse(ctx, id)`
 to check the signed bytes against the deployment selected for that request.
 
-For standalone calls, use `nearai.VerifyResponse(ctx, receipt, opts)`. Supply
-`VerifyResponseOptions` with `ClientOptions`, optional `MaxRetries`, the verified
-`Gateway` and any verified `Models`. Each call fetches a new signature using
-the supplied connection and the Gateway signing algorithm. A model signature
-must match a verified signer and, when pinned, the key, algorithm and key
-mode used for the request. Ephemeral keys require a model signature. Responses
-and Messages accept Gateway signatures only.
+For standalone calls, use `nearai.VerifyResponse(ctx, receipt, opts)` with
+the verified `Gateway` and any verified `Models` in `VerifyResponseOptions`.
+Both JSON and streaming receipts support two modes.
+
+- **Online** verification fetches a signature on each call using `ClientOptions`,
+  optional `MaxRetries` and the Gateway signing algorithm. This is the default.
+- **Offline** verification takes a `*CompletionSignature` in `Signature`. It ignores
+  connection and retry settings and never falls back to a lookup on failure.
+
+To fetch the signature separately, call `receipt.ID()` after consuming the
+response. It returns `api.completion_not_found` until the SDK records an ID.
+For streams, the ID may be available before the last event. Finish reading
+and check `stream.Err()` before fetching the signature.
+
+```go
+id, err := receipt.ID()
+if err != nil {
+    return err
+}
+signature, err := nearai.FetchCompletionSignature(ctx, id, connection, deployment.Gateway.Signer.SigningAlgo)
+if err != nil {
+    return err
+}
+verified, err := nearai.VerifyResponse(ctx, receipt, nearai.VerifyResponseOptions{
+    Signature: &signature,
+    Gateway:   deployment.Gateway,
+    Models:    deployment.Models,
+})
+if err != nil {
+    return err
+}
+fmt.Println(verified.ID, verified.SignatureKind)
+```
+
+In both modes, a model signature must match a verified signer and, when pinned,
+the key, algorithm and key mode used for the request. Ephemeral keys require
+a model signature. Responses and Messages accept Gateway signatures only.
 
 `VerifiedCompletionResult` exposes `ID`, `Signature` and `SignatureKind`.
 

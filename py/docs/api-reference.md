@@ -15,7 +15,7 @@ Use [standalone functions](#standalone-inference) to control when to verify a de
 | `client.responses.create(...)` | `create_response(...)` | `Response` or `ResponsesStream` |
 | `client.messages.create(...)` | `create_message(...)` | `Message` or `MessagesStream` |
 | `client.system_one(...)` | `system_one(...)` | `SystemOneDecision` by default |
-| `client.verify_response(id)` | `verify_response(receipt, gateway=..., models=...)` | `VerifiedCompletionResult` |
+| `client.verify_response(id)` | `verify_response(receipt, gateway=..., models=..., signature=None, **options)` | `VerifiedCompletionResult` |
 | `client.send(request)` | — | `httpx.Response` |
 
 [Options](#client-options) · [Deployments and receipts](#deployments-and-receipts) · [Manual verification](#manual-verification) · [Errors](#errors) · [Migration](#migration)
@@ -64,6 +64,7 @@ from nearai_inference_sdk import (
     create_chat_completion,
     create_pinned_tls_client,
     create_response_receipt,
+    fetch_completion_signature,
     verify_deployment,
     verify_response,
 )
@@ -86,15 +87,37 @@ async with create_pinned_tls_client(pin) as http:
             receipt=receipt,
         ),
     )
-    await verify_response(
-        receipt,
-        gateway=deployment.gateway,
-        models=deployment.models,
+    signature = await fetch_completion_signature(
+        receipt.id,
+        signing_algo=deployment.gateway.signer.signing_algo,
         api_key=api_key,
         http_client=http,
     )
-    print(completion.choices[0].message.content)
+
+await verify_response(
+    receipt,
+    gateway=deployment.gateway,
+    models=deployment.models,
+    signature=signature,
+)
+print(completion.choices[0].message.content)
 ```
+
+For JSON and streaming responses, finish reading the body before verifying.
+`receipt.id` raises `api.completion_not_found` until the SDK captures an ID.
+If the stream later fails, the ID remains available and `verify_response`
+raises the stream error.
+
+- **Online** — Omit `signature` and pass `api_key`, `http_client` and any other
+  Cloud API options to `verify_response`. Each call looks up the signature.
+- **Offline** — Supply a `CompletionSignature` as shown above. Each call checks
+  the captured bytes against the supplied signature and verified reports.
+  A failed check never triggers a lookup.
+
+The receipt keeps the signed bytes, ID and routing information. It holds no
+credentials or deployment reports. Release it when finished.
+
+[Standalone JSON and streaming example](../../examples/example-py/chat_completions_standalone.py)
 
 All standalone inference options accept `api_key`, `base_url`, `headers` and
 `max_retries` with the [client defaults](#client-options). They also accept a
@@ -114,14 +137,6 @@ Omit it for Gateway-only deployments.
 E2EE requires an explicit key. For ephemeral Chat, set `model_key_mode='ephemeral'`
 in both `PreflightOptions` and `ChatCompletionOptions`, and enable E2EE v4 in
 `ChatCompletionOptions`.
-
-Each `verify_response` call fetches the signature with its own `api_key`,
-`base_url`, `headers`, `http_client` and `max_retries` settings. Pass the
-verified `gateway` and any verified `models`. The receipt keeps the signed
-bytes, ID and routing information. It holds no credentials or deployment
-reports. Release it when finished.
-
-[Standalone JSON and streaming example](../../examples/example-py/chat_completions_standalone.py)
 
 ## Models
 
@@ -287,9 +302,10 @@ queries also accept `signing_address` and `key_mode='ephemeral'`.
 | Find all reports for the model signer | `find_model_attestations_for_signature(models, signature)` |
 | Verify the exact signed bytes | `verify_model_response(request_body, response_body, signature, attestation)` or `verify_gateway_response(...)` |
 
-Await fetches and attestation checks. Signer matching and response
-verification are synchronous. Pass the verified attestation and the original
-request and response bytes to the verifier. [Manual workflow](./verification-guide.md#verify-gateway-requests-manually)
+Await fetches and attestation checks. Signer matching, `verify_model_response`
+and `verify_gateway_response` are synchronous. Pass the verified attestation
+and the original request and response bytes to the verifier.
+[Manual workflow](./verification-guide.md#verify-gateway-requests-manually)
 
 Model and signature lookups accept `base_url`, `api_key`, `headers`,
 `http_client` and `max_retries`. The caller owns any supplied HTTPX client.
