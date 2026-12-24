@@ -1,39 +1,19 @@
 # SDK architecture
 
 `InferenceClient` checks the deployment before inference and keeps the
-evidence you need to verify the response. The branches show how you can
-combine standalone functions to do the same work, down to fetching
-verification materials and checking them locally.
+evidence you need to verify the response. You can also combine standalone
+functions to run each step yourself.
 
 ```mermaid
 flowchart LR
-    Client["InferenceClient"]
-    Client --> Deployment["verifyDeployment"]
-    Client --> Inference["Standalone inference"]
-    Client --> Response["verifyResponse"]
+    D("verifyDeployment"):::entry -->|model key| I("createChatCompletion"):::entry
+    I -->|receipt id| V("verifyResponse"):::entry
+    D -->|verified attestations| V
 
-    Deployment --> Gateway["verifyGatewayAttestation"]
-    Deployment --> Model["verifyModelAttestation"]
-    Deployment -. optional .-> Golden["verifyGoldenMeasurements"]
-
-    Gateway --> GFetch["fetchGatewayAttestation<br/>fetchGatewayCollateral"]
-    Gateway --> GVerify["Local verification"]
-
-    Model --> MFetch["fetchModelAttestations<br/>fetchModelCollateral"]
-    Model --> MVerify["Local verification"]
-
-    Golden --> GoldenFetch["fetchGoldenMeasurementsMaterials"]
-    Golden --> GoldenVerify["Local verification"]
-
-    Response --> Signature["fetchCompletionSignature"]
-    Response --> RVerify["verifyGatewayResponse<br/>verifyModelResponse"]
+    classDef entry fill:#4338A8,stroke:#37308F,color:#FFFFFF,stroke-width:1.5px
 ```
 
 ## One Chat request
-
-`verifyDeployment` checks the Gateway and, where supported, the model.
-The model key pins routing for the request. The verified reports identify
-the signers you can trust for the response.
 
 With a client, verify the response by ID. For a stream, read it to the end
 first, even if the ID appears in the first chunk.
@@ -43,8 +23,8 @@ const reply = await client.chat.completions.create(body);
 await client.verifyResponse(reply.id);
 ```
 
-Standalone inference skips the deployment check. You can run it once,
-then pass a fresh receipt for each request.
+Standalone inference skips the deployment check. You can verify the
+deployment once, then pass a fresh receipt for each request.
 
 ```ts
 const { gateway, models, modelKey } = await verifyDeployment(body.model);
@@ -54,8 +34,95 @@ await verifyResponse(receipt, { apiKey, gateway, models });
 ```
 
 The [standalone Chat example](./examples/example-js/chat-completions-standalone.ts)
-reuses the pinned Gateway connection and model key across two requests.
-Each receipt records the bytes of one exchange.
+uses the same deployment for a regular request and a streaming request.
+
+The diagrams below follow a model that supports attestation. Solid arrows
+show data flow. Dashed arrows show how an operation breaks down into
+standalone functions.
+
+### Deployment
+
+`verifyDeployment` checks the Gateway and each model attestation, then
+selects a model key for routing. With Golden Measurements enabled, the
+Gateway and model attestations must also match the signed catalog.
+
+```mermaid
+flowchart TB
+    D("verifyDeployment"):::entry -.-> GA("fetchGatewayAttestation"):::fn
+    D -.-> MA("fetchModelAttestations"):::fn
+    GA --> GC("fetchGatewayCollateral"):::fn
+    MA --> MC("fetchModelCollateral"):::fn
+    GC --> GV("verifyGatewayAttestation"):::fn
+    MC --> MV("verifyModelAttestation"):::fn
+    GV --> G["VerifiedGatewayAttestation"]:::data
+    MV --> M["VerifiedModelAttestation[]"]:::data
+    G --> E["DeploymentEvidence"]:::data
+    M --> E
+    E -->|Golden enabled| F("fetchGoldenMeasurementsMaterials"):::fn
+    F --> C("GoldenMeasurementsCatalog.fromSigned"):::fn
+    C --> V("verifyGoldenMeasurements"):::fn
+    V --> A["AttestationVerificationResult"]:::data
+    E --> A
+    M -->|model key| A
+
+    classDef fn fill:#EEF0FF,stroke:#6668D6,color:#312E81,stroke-width:1.5px
+    classDef data fill:#E5F8F2,stroke:#238C76,color:#064E43,stroke-width:1.5px
+    classDef entry fill:#4338A8,stroke:#37308F,color:#FFFFFF,stroke-width:1.5px
+```
+
+### Inference
+
+`createChatCompletion` records the response ID and the exact request and
+response bytes in the receipt you pass in.
+
+```mermaid
+flowchart TB
+    New("createResponseReceipt"):::fn --> R["ResponseReceipt"]:::data
+    A["AttestationVerificationResult"]:::data -->|model key| Chat("createChatCompletion"):::entry
+    Body["ChatCompletionsCreateParams"]:::data --> Chat
+    R --> Chat
+    Chat --> C["ChatCompletion"]:::data
+    Chat --> S["ChatCompletionsStream"]:::data
+
+    classDef fn fill:#EEF0FF,stroke:#6668D6,color:#312E81,stroke-width:1.5px
+    classDef data fill:#E5F8F2,stroke:#238C76,color:#064E43,stroke-width:1.5px
+    classDef entry fill:#4338A8,stroke:#37308F,color:#FFFFFF,stroke-width:1.5px
+```
+
+### Response
+
+Pass the full receipt to `verifyResponse`. It uses the receipt ID to fetch
+the signature unless you supply one. The signature tells the SDK whether
+to check the response against the Gateway or model attestation.
+
+```mermaid
+flowchart TB
+    R["ResponseReceipt"]:::data -->|receipt id| Fetch("fetchCompletionSignature"):::fn
+    Fetch --> S["CompletionSignature"]:::data
+    S --> V("verifyResponse"):::entry
+    R --> V
+    A["AttestationVerificationResult"]:::data -->|verified attestations| V
+    subgraph G[" "]
+        VG("verifyGatewayResponse"):::fn
+        GR["VerifiedGatewayCompletionResult"]:::data
+    end
+    subgraph M[" "]
+        VM("verifyModelResponse"):::fn
+        MR["VerifiedModelCompletionResult"]:::data
+    end
+    V -.->|gateway signature| VG
+    VG ~~~ GR
+    V --> GR
+    V -.->|model signature| VM
+    VM ~~~ MR
+    V --> MR
+    style G fill:none,stroke:#94A3B8,stroke-dasharray:4 3
+    style M fill:none,stroke:#94A3B8,stroke-dasharray:4 3
+
+    classDef fn fill:#EEF0FF,stroke:#6668D6,color:#312E81,stroke-width:1.5px
+    classDef data fill:#E5F8F2,stroke:#238C76,color:#064E43,stroke-width:1.5px
+    classDef entry fill:#4338A8,stroke:#37308F,color:#FFFFFF,stroke-width:1.5px
+```
 
 ## Online and offline verification
 
@@ -69,8 +136,7 @@ collect the inputs for each check separately.
 | [Golden Measurements](./GOLDEN_MEASUREMENTS.md) (optional) | Catalog, signature bundle and Compose files selected by the verified reports | Authenticate the catalog and check both Gateway and model evidence against it. |
 | Response | Signature for the receipt ID | Verify the recorded bytes against the signature and the attested signer. |
 
-Standalone `verifyResponse` looks up the signature unless you supply it.
-Repeating the lookup never resends the prompt.
+Repeating a signature lookup never resends the prompt.
 
 ## State and caching
 
