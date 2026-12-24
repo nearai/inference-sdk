@@ -132,9 +132,9 @@ flowchart TB
 ### Response
 
 Pass the full receipt to `verifyResponse`. It uses the receipt ID to fetch
-the signature unless you supply one. After checking the signature against
-the Gateway or model attestation, `verifyResponse` returns the corresponding
-verification result.
+the signature unless you supply one. The `signatureKind` field on the
+returned `VerifiedCompletionResult` tells you whether the Gateway or the
+model signed the response.
 
 ```mermaid
 flowchart TB
@@ -143,20 +143,11 @@ flowchart TB
     S --> V("verifyResponse"):::entry
     R --> V
     A["AttestationVerificationResult"]:::data -->|verified attestations| V
-    subgraph G[" "]
-        VG("verifyGatewayResponse"):::fn
-        GR["VerifiedGatewayCompletionResult"]:::data
-    end
-    subgraph M[" "]
-        VM("verifyModelResponse"):::fn
-        MR["VerifiedModelCompletionResult"]:::data
-    end
-    V -.->|gateway signature| VG
-    VG --> GR
-    V -.->|model signature| VM
-    VM --> MR
-    style G fill:none,stroke:#A2AEBD,stroke-dasharray:4 3
-    style M fill:none,stroke:#A2AEBD,stroke-dasharray:4 3
+    V -.->|gateway signature| VG("verifyGatewayResponse"):::fn
+    V --> Result["VerifiedCompletionResult"]:::data
+    V -.->|model signature| VM("verifyModelResponse"):::fn
+    VG ~~~ Result
+    VM ~~~ Result
 
     classDef fn fill:#E7F4FF,stroke:#70A9DE,color:#155A9F,stroke-width:1.5px
     classDef data fill:#FFF3DC,stroke:#D9A354,color:#844B08,stroke-width:1.5px
