@@ -132,26 +132,86 @@ func (c *inferenceClient) releasePQClient(key pqClientKey, client *pqClient) {
 	}
 }
 
-func (c *inferenceClient) checkPQMeasurements(ctx context.Context, evidence AttestationVerificationResult, refresh bool) (*goldenMeasurementsResult, error) {
+// A mismatch can refresh reused evidence once, before any inference POST.
+var errRefreshPQEvidence = errors.New("refresh cached attestation evidence")
+
+type pqPreflight struct {
+	cachedGateway *session
+	catalog       *goldenMeasurementsCatalog
+	refresh       bool
+}
+
+func (c *inferenceClient) pqPreflight(refresh bool) *pqPreflight {
+	check := &pqPreflight{refresh: refresh}
+	if !refresh && c.options.goldenMeasurements != nil {
+		c.mu.Lock()
+		check.cachedGateway = c.sessions[gatewaySessionKey]
+		c.mu.Unlock()
+	}
+	return check
+}
+
+func (c *inferenceClient) checkPQMeasurements(ctx context.Context, check *pqPreflight, gateway *session, model VerifiedAttestation, modelHit bool) (*goldenMeasurementsResult, error) {
 	verifier := c.options.goldenMeasurements
 	if verifier == nil {
 		return nil, nil
 	}
-
+	evidence := gateway.result
+	evidence.Models = []VerifiedAttestation{model}
 	selected := cloneResult(evidence)
-	if builtIn, ok := verifier.(*goldenVerifier); ok && refresh {
-		shared := context.WithoutCancel(ctx)
+
+	var builtIn *goldenVerifier
+	switch v := verifier.(type) {
+	case *goldenVerifier:
+		builtIn = v
+	case *goldenMeasurementsCatalog:
+		builtIn = &goldenVerifier{fixed: v}
+	default:
+		return verifyGoldenMeasurements(ctx, *selected.Gateway, selected.Models, verifier)
+	}
+
+	shared := context.WithoutCancel(ctx)
+	var hit bool
+	if check.catalog == nil {
+		var err error
+		check.catalog, hit, err = builtIn.get(ctx, shared, check.refresh)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	result, err := builtIn.match(ctx, shared, check.catalog, *selected.Gateway, selected.Models)
+	if check.refresh || !shouldRefreshGoldenInputs(err) {
+		return result, err
+	}
+	if hit {
+		check.catalog = nil
+	}
+	if modelHit || gateway == check.cachedGateway {
+		return nil, errRefreshPQEvidence
+	}
+	if hit {
 		catalog, _, err := builtIn.get(ctx, shared, true)
 		if err != nil {
 			return nil, err
 		}
 		return builtIn.match(ctx, shared, catalog, *selected.Gateway, selected.Models)
 	}
-	return verifyGoldenMeasurements(ctx, *selected.Gateway, selected.Models, verifier)
+	return nil, err
 }
 
 func (c *inferenceClient) verifyPQ(ctx context.Context, model string, refresh bool) (AttestationVerificationResult, error) {
-	gateway, client, key, err := c.modelTransport(ctx, model, refresh)
+	check := c.pqPreflight(refresh)
+	result, err := c.verifyPQAttempt(ctx, model, check)
+	if errors.Is(err, errRefreshPQEvidence) {
+		check.refresh = true
+		return c.verifyPQAttempt(ctx, model, check)
+	}
+	return result, err
+}
+
+func (c *inferenceClient) verifyPQAttempt(ctx context.Context, model string, check *pqPreflight) (AttestationVerificationResult, error) {
+	gateway, client, key, err := c.modelTransport(ctx, model, check.refresh)
 	if err != nil {
 		return AttestationVerificationResult{}, err
 	}
@@ -165,7 +225,7 @@ func (c *inferenceClient) verifyPQ(ctx context.Context, model string, refresh bo
 	result := gateway.result
 	result.Models = []VerifiedAttestation{x.verified}
 	result.VerifiedAt = time.Now()
-	result.goldenMeasurements, err = c.checkPQMeasurements(ctx, result, refresh)
+	result.goldenMeasurements, err = c.checkPQMeasurements(ctx, check, gateway, x.verified, x.cached)
 	if err != nil {
 		return AttestationVerificationResult{}, err
 	}
@@ -173,8 +233,25 @@ func (c *inferenceClient) verifyPQ(ctx context.Context, model string, refresh bo
 }
 
 func (c *inferenceClient) sendPQ(req *http.Request, path, model string, body []byte, generation uint64) (*http.Response, error) {
-	ctx := req.Context()
-	gateway, client, key, err := c.modelTransport(ctx, model, false)
+	ctx, cancel := context.WithCancel(req.Context())
+	stop := context.AfterFunc(c.ctx, cancel)
+	release := func() { stop(); cancel() }
+	check := c.pqPreflight(false)
+	response, err := c.sendPQAttempt(ctx, req, path, model, body, generation, check)
+	if errors.Is(err, errRefreshPQEvidence) {
+		check.refresh = true
+		response, err = c.sendPQAttempt(ctx, req, path, model, body, generation, check)
+	}
+	if err != nil {
+		release()
+		return nil, err
+	}
+	response.Body = &cancelBody{ReadCloser: response.Body, cancel: release}
+	return response, nil
+}
+
+func (c *inferenceClient) sendPQAttempt(ctx context.Context, req *http.Request, path, model string, body []byte, generation uint64, check *pqPreflight) (*http.Response, error) {
+	gateway, client, key, err := c.modelTransport(ctx, model, check.refresh)
 	if err != nil {
 		return nil, err
 	}
@@ -186,10 +263,8 @@ func (c *inferenceClient) sendPQ(req *http.Request, path, model string, body []b
 		register: func(id string, receipt responseRecord) error { return c.storeResponse(id, generation, receipt) },
 	}
 	if c.options.goldenMeasurements != nil {
-		callbacks.checkMeasurements = func(model VerifiedAttestation) error {
-			evidence := gateway.result
-			evidence.Models = []VerifiedAttestation{model}
-			_, err := c.checkPQMeasurements(ctx, evidence, false)
+		callbacks.checkMeasurements = func(model VerifiedAttestation, cached bool) error {
+			_, err := c.checkPQMeasurements(ctx, check, gateway, model, cached)
 			return err
 		}
 	}
@@ -267,6 +342,9 @@ func (c *pqClient) send(ctx context.Context, path string, body []byte, pin strin
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
+		if body != nil && ctx.Err() == nil {
+			return nil, classifySendError(err)
+		}
 		return nil, err
 	}
 	if resp.StatusCode/100 != 2 {
@@ -321,6 +399,7 @@ func pqRead(r io.Reader, max int64) ([]byte, error) {
 }
 
 type pqExchange struct {
+	cached      bool
 	verified    VerifiedAttestation
 	path, model string
 	stream      bool
@@ -360,6 +439,7 @@ func (c *pqClient) attest(ctx context.Context, x *pqExchange, transport *pqClien
 		cached.tls == string(c.TLSFingerprint) && time.Since(cached.started) < ttl {
 		encryption, signing, err := c.selectCandidate(ctx, x, cached, cached, ttl)
 		if err == nil || len(cached.retired) == 0 || ctx.Err() != nil {
+			x.cached = err == nil
 			return encryption, signing, err
 		}
 	}
@@ -729,7 +809,7 @@ func (c *pqClient) transport(httpClient *http.Client) *pqClient {
 }
 
 type pqCallbacks struct {
-	checkMeasurements func(VerifiedAttestation) error
+	checkMeasurements func(VerifiedAttestation, bool) error
 	headers           http.Header
 	register          func(string, responseRecord) error
 	reserve           func(string) (func(), error)
@@ -805,7 +885,7 @@ func (c *pqClient) exchange(ctx context.Context, path string, raw json.RawMessag
 		return nil, err
 	}
 	if callbacks != nil && callbacks.checkMeasurements != nil {
-		if err := callbacks.checkMeasurements(x.verified); err != nil {
+		if err := callbacks.checkMeasurements(x.verified, x.cached); err != nil {
 			return nil, err
 		}
 	}
@@ -819,6 +899,9 @@ func (c *pqClient) exchange(ctx context.Context, path string, raw json.RawMessag
 	}
 	if callbacks == nil {
 		callbacks = &pqCallbacks{}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	resp, err := c.send(ctx, path, body, hex.EncodeToString(x.pin), callbacks.headers)
 	if err != nil {

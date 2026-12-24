@@ -40,7 +40,7 @@ from .e2ee_v4 import (
     encode_e2ee_v4_request_frame,
 )
 from .pq_model import _verify_model_binding
-from .retry import InferenceStatusError
+from .retry import InferenceStatusError, dispatch
 
 
 @dataclass(frozen=True)
@@ -350,51 +350,25 @@ def _validate_stream(path: str, payload: dict[str, Any]) -> bool:
     return stream
 
 
-async def _exchange(
-    client: httpx.AsyncClient,
-    path: str,
-    payload: dict[str, Any],
+@dataclass(frozen=True)
+class _Selection:
+    keys: tuple[bytes, bytes, str, VerifiedModelAttestation | None]
+    cache_key: tuple[str, str, str, bytes | None, bool]
+    cached: bool
+
+
+async def _prepare(
+    client,
+    model,
+    algorithm,
+    policy,
+    verifiers,
+    attestation_cache_ttl,
     *,
-    algorithm: str,
-    verify_quote: Callable[[dict[str, Any]], Awaitable[bytes]] | None = None,
-    verify_quote_with_challenge: Callable[[dict[str, Any], bytes], Awaitable[bytes]]
-    | None = None,
-    policy=None,
-    verifiers=None,
-    register=None,
-    reserve=None,
-    request_headers=None,
-    preflight=False,
-    check_measurements=None,
     force_refresh=False,
-    tls: bytes | None = None,
-    attestation_cache_ttl: float = 3600,
-):
-    """Verify the model before sending. Bind the receipt to the exact encrypted bytes."""
-    if (
-        algorithm not in ('ml-dsa-65', 'ml-dsa-87')
-        or path not in E2EE_V4_SUPPORTED_ENDPOINTS
-    ):
-        raise ValueError('Unsupported v4 request')
-    model = payload.get('model')
-    if not isinstance(model, str) or not model:
-        raise verification_failure('binding.model_public_key_mismatch')
-    stream = _validate_stream(path, payload)
-    verifier = verify_quote_with_challenge
-    if verify_quote is not None:
-        if verifier is not None:
-            raise ValueError('Specify only one quote verifier')
-
-        async def verifier(report, _challenge):
-            return await verify_quote(report)
-
-    raw = _compact(payload)
-    if tls is not None:
-        from .pinned_tls import requires_pin
-
-        if not requires_pin(client, tls):
-            raise verification_failure('binding.spki_fingerprint_mismatch')
-
+    verifier=None,
+    tls=None,
+) -> _Selection:
     scope = (str(client.base_url), model, algorithm, tls)
     cache = _cache.setdefault(client, {})
     cache_key = (*scope, verifier is not None)
@@ -420,6 +394,7 @@ async def _exchange(
                 entry, verifier, policy, verifiers
             )
 
+        hit = selected is not None
         if selected is None:
             nonce = os.urandom(32)
             params = {
@@ -466,14 +441,76 @@ async def _exchange(
                 entry = replace(entry, verified=selected)
             cache[cache_key] = entry
 
+    return _Selection(selected, cache_key, hit)
+
+
+async def _exchange(
+    client: httpx.AsyncClient,
+    path: str,
+    payload: dict[str, Any],
+    *,
+    algorithm: str,
+    verify_quote: Callable[[dict[str, Any]], Awaitable[bytes]] | None = None,
+    verify_quote_with_challenge: Callable[[dict[str, Any], bytes], Awaitable[bytes]]
+    | None = None,
+    policy=None,
+    verifiers=None,
+    register=None,
+    reserve=None,
+    request_headers=None,
+    selection: _Selection | None = None,
+    tls: bytes | None = None,
+    attestation_cache_ttl: float = 3600,
+):
+    """Verify the model before sending. Bind the receipt to the exact encrypted bytes."""
+    if (
+        algorithm not in ('ml-dsa-65', 'ml-dsa-87')
+        or path not in E2EE_V4_SUPPORTED_ENDPOINTS
+    ):
+        raise ValueError('Unsupported v4 request')
+    model = payload.get('model')
+    if not isinstance(model, str) or not model:
+        raise verification_failure('binding.model_public_key_mismatch')
+    stream = _validate_stream(path, payload)
+    verifier = verify_quote_with_challenge
+    if verify_quote is not None:
+        if verifier is not None:
+            raise ValueError('Specify only one quote verifier')
+
+        async def verifier(report, _challenge):
+            return await verify_quote(report)
+
+    raw = _compact(payload)
+    if tls is not None:
+        from .pinned_tls import requires_pin
+
+        if not requires_pin(client, tls):
+            raise verification_failure('binding.spki_fingerprint_mismatch')
+
+    if selection is None:
+        selection = await _prepare(
+            client,
+            model,
+            algorithm,
+            policy,
+            verifiers,
+            attestation_cache_ttl,
+            verifier=verifier,
+            tls=tls,
+        )
+    cache = _cache.setdefault(client, {})
+    cache_key = selection.cache_key
+    selected = selection.keys
+    current = cache.get(cache_key)
+    if cache_key != (
+        str(client.base_url),
+        model,
+        algorithm,
+        tls,
+        verifier is not None,
+    ) or (current and selected[:2] in current.retired):
+        raise verification_failure('binding.model_public_key_mismatch')
     encryption, signing, pin, verified = selected
-    if preflight:
-        return deepcopy(verified)
-    if check_measurements is not None:
-        await check_measurements(verified)
-        current = cache.get(cache_key)
-        if current and selected[:2] in current.retired:
-            raise verification_failure('binding.model_public_key_mismatch')
     address = sha512(signing).hexdigest()
     bundle = bytes.fromhex(pin)
     request_id = os.urandom(16)
@@ -564,7 +601,7 @@ async def _exchange(
         return value
 
     digest = sha512()
-    result = await client.send(request, stream=True, follow_redirects=False)
+    result = await dispatch(client, request, 'completion', follow_redirects=False)
     try:
         if not result.is_success:
             code = None

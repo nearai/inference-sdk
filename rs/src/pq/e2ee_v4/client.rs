@@ -134,7 +134,7 @@ impl Client {
         gateway: Option<&reqwest::Client>,
         refresh: bool,
         verify_quote: F,
-    ) -> Result<Selection, InferenceError>
+    ) -> Result<(Selection, bool), InferenceError>
     where
         F: Fn(Value, [u8; 32]) -> Fut,
         Fut: Future<
@@ -168,7 +168,7 @@ impl Client {
 
         if let Some(entry) = cached {
             if let Some(keys) = entry.verified.as_ref().filter(|_| builtin) {
-                return Ok(keys.clone());
+                return Ok((keys.clone(), true));
             }
 
             match self.select(entry, &verify_quote).await {
@@ -186,7 +186,7 @@ impl Client {
                         }
                     }
 
-                    return Ok(keys);
+                    return Ok((keys, true));
                 }
                 Err(error) if entry.retired.is_empty() => return Err(error.into()),
                 // The cached report has no eligible candidates left.
@@ -254,7 +254,7 @@ impl Client {
             }
         }
 
-        Ok(keys)
+        Ok((keys, false))
     }
 
     async fn select<F, Fut>(
@@ -437,7 +437,7 @@ impl Client {
     {
         let mut retries = 0;
         loop {
-            let selection = self
+            let (selection, _) = self
                 .attest(model, tls, None, false, |report, nonce| {
                     let verified = verify(report.clone(), nonce);
                     async move {

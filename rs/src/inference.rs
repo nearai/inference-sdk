@@ -25,11 +25,6 @@ use std::{
 };
 use tokio::sync::Mutex;
 
-#[cfg(test)]
-type ModelMeasurements = GoldenMeasurementsResult;
-#[cfg(not(test))]
-type ModelMeasurements = ();
-
 pub type CreateChatCompletionParams = Value;
 pub type CreateResponseParams = Value;
 pub type CreateMessageParams = Value;
@@ -517,11 +512,16 @@ impl InferenceClient {
         })
     }
 
-    async fn model_gateway(&self, refresh: bool) -> Result<Arc<GatewaySession>, InferenceError> {
+    async fn model_gateway(
+        &self,
+        refresh: bool,
+    ) -> Result<(Arc<GatewaySession>, bool), InferenceError> {
         let options = &self.inner.options;
         let ttl = options.effective_attestation_ttl();
         if ttl.is_zero() || !options.gateway_verification.include_spki_fingerprint {
-            return verified_gateway(options).await.map(Arc::new);
+            return verified_gateway(options)
+                .await
+                .map(|gateway| (Arc::new(gateway), false));
         }
 
         let pending = {
@@ -531,7 +531,7 @@ impl InferenceClient {
                     && created.elapsed() < ttl
                     && !session.pin_failed.load(Ordering::Acquire)
                 {
-                    return Ok(session.clone());
+                    return Ok((session.clone(), true));
                 }
             }
 
@@ -560,28 +560,20 @@ impl InferenceClient {
                 state.gateway = Some((Instant::now(), session.clone()));
             }
         }
-        result
+        result.map(|gateway| (gateway, false))
     }
 
-    async fn model_transport(
+    async fn load_model_session(
         &self,
         model: &str,
         profile: pq::Profile,
         refresh: bool,
-    ) -> Result<
-        (
-            Arc<GatewaySession>,
-            Arc<pq::e2ee_v4::Client>,
-            pq::e2ee_v4::Selection,
-            Option<ModelMeasurements>,
-        ),
-        InferenceError,
-    > {
+    ) -> Result<(ModelSession, bool), InferenceError> {
         if model.is_empty() {
             return Err(input("model", "missing model").into());
         }
         let options = &self.inner.options;
-        let gateway = self.model_gateway(refresh).await?;
+        let (gateway, gateway_hit) = self.model_gateway(refresh).await?;
         let client = {
             let mut state = self.inner.state.lock().await;
             let key = (model.to_owned(), profile.name());
@@ -605,7 +597,7 @@ impl InferenceClient {
                 client
             }
         };
-        let selection = client
+        let (selection, model_hit) = client
             .attest(
                 model,
                 None,
@@ -615,27 +607,61 @@ impl InferenceClient {
             )
             .await?;
 
-        #[cfg(not(test))]
-        let golden = None;
-        #[cfg(test)]
-        let golden = if let Some(verifier) = &options.golden_measurements {
-            let selected = selection.model.as_ref().ok_or_else(invalid_response)?;
-            let models = std::slice::from_ref(selected);
-            let summary = match verifier.built_in() {
-                Some(cache) if refresh => {
-                    let (catalog, _) = cache.get(true).await?;
-                    cache
-                        .verify_attestations(&gateway.gateway, models, &catalog)
-                        .await?
-                }
-                _ => verifier.verify(&gateway.gateway, models).await?,
-            };
-            Some(summary)
-        } else {
-            None
+        let session = ModelSession {
+            gateway,
+            client,
+            selection,
+            #[cfg(test)]
+            golden_measurements: None,
         };
 
-        Ok((gateway, client, selection, golden))
+        Ok((session, gateway_hit || model_hit))
+    }
+
+    async fn model_transport(
+        &self,
+        model: &str,
+        profile: pq::Profile,
+        refresh: bool,
+    ) -> Result<ModelSession, InferenceError> {
+        let (session, _evidence_hit) = self.load_model_session(model, profile, refresh).await?;
+
+        #[cfg(test)]
+        if let Some(verifier) = self.inner.options.golden_measurements.as_deref() {
+            let mut session = session;
+            let models = session.models()?;
+            let gateway = &session.gateway.gateway;
+            let Some(cache) = verifier.built_in() else {
+                session.golden_measurements = Some(verifier.verify(gateway, models).await?);
+                return Ok(session);
+            };
+
+            let (catalog, hit) = cache.get(refresh).await?;
+            let summary = match cache.verify_attestations(gateway, models, &catalog).await {
+                Ok(summary) => summary,
+                Err(err)
+                    if (_evidence_hit || hit)
+                        && crate::golden_measurements::should_refresh(&err) =>
+                {
+                    if _evidence_hit {
+                        session = self.load_model_session(model, profile, true).await?.0;
+                    }
+                    let catalog = if hit {
+                        cache.get(true).await?.0
+                    } else {
+                        catalog
+                    };
+                    cache
+                        .verify_attestations(&session.gateway.gateway, session.models()?, &catalog)
+                        .await?
+                }
+                Err(err) => return Err(err.into()),
+            };
+            session.golden_measurements = Some(summary);
+            return Ok(session);
+        }
+
+        Ok(session)
     }
 
     async fn model_values(
@@ -661,8 +687,12 @@ impl InferenceClient {
             .ok_or_else(|| input("model", "missing model"))?;
         let mut retries = 0;
         let (mut response, pending, client, gateway, evidence) = loop {
-            let (gateway, client, selection, _) =
-                self.model_transport(model, profile, false).await?;
+            let ModelSession {
+                gateway,
+                client,
+                selection,
+                ..
+            } = self.model_transport(model, profile, false).await?;
             let evidence = selection.model.clone().ok_or_else(invalid_response)?;
             let mut attempt = crate::retry::Attempt::default();
             let result = client
@@ -834,14 +864,14 @@ impl InferenceClient {
         options: VerifyOptions,
     ) -> Result<AttestationVerificationResult, InferenceError> {
         if let Some(profile) = self.inner.model_profile {
-            let (gateway, _, selection, _summary) = self
+            let session = self
                 .model_transport(model, profile, options.force_refresh)
                 .await?;
             return Ok(AttestationVerificationResult {
                 #[cfg(test)]
-                golden_measurements: _summary,
-                gateway: gateway.gateway.clone(),
-                models: vec![selection.model.ok_or_else(invalid_response)?],
+                golden_measurements: session.golden_measurements,
+                gateway: session.gateway.gateway.clone(),
+                models: vec![session.selection.model.ok_or_else(invalid_response)?],
                 verified_at: verified_at(),
             });
         }
@@ -2008,6 +2038,23 @@ impl DeploymentVerifier for PolicyVerifier<'_> {
         Ok(())
     }
 }
+
+struct ModelSession {
+    gateway: Arc<GatewaySession>,
+    client: Arc<pq::e2ee_v4::Client>,
+    selection: pq::e2ee_v4::Selection,
+    #[cfg(test)]
+    golden_measurements: Option<GoldenMeasurementsResult>,
+}
+
+#[cfg(test)]
+impl ModelSession {
+    fn models(&self) -> Result<&[VerifiedModelAttestation], InferenceError> {
+        let model = self.selection.model.as_ref().ok_or_else(invalid_response)?;
+        Ok(std::slice::from_ref(model))
+    }
+}
+
 struct GatewaySession {
     pin_failed: Arc<AtomicBool>,
     api: AttestationClient,
@@ -2457,7 +2504,8 @@ mod cache_tests {
         let cached = || (Instant::now(), session.clone());
         client.inner.state.lock().await.gateway = Some(cached());
 
-        let hit = client.model_gateway(false).await.unwrap();
+        let (hit, cache_hit) = client.model_gateway(false).await.unwrap();
+        assert!(cache_hit);
         assert!(Arc::ptr_eq(&hit, &session));
         assert!(client.model_gateway(true).await.is_err());
 

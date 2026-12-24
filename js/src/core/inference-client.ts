@@ -80,7 +80,6 @@ import {
   removeE2eeHeaders,
   removeTransformedBodyHeaders,
 } from './e2ee-request';
-import { createSystemOne } from './legacy-systemone';
 import {
   type GoldenMeasurementsVerifier,
   runGoldenPreflight,
@@ -992,24 +991,6 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
 > {
   private readonly encryptedSigningAlgorithm?: PQRequestOptions['algorithm'];
 
-  private async checkModelMeasurements(
-    gateway: AttestationVerificationResult['gateway'],
-    model: AttestationVerificationResult['models'][number],
-    force: boolean,
-  ) {
-    if (!this.golden) return;
-    const { summary } = await runGoldenPreflight(
-      this.golden,
-      async () => ({
-        evidence: { gateway, models: [model] },
-        session: undefined,
-        cached: false,
-      }),
-      force,
-    );
-    return summary;
-  }
-
   private modelGateway?: ModelGatewaySession;
   private pendingGateway?: Promise<ModelGatewaySession>;
 
@@ -1068,9 +1049,15 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     model: string,
     algorithm: PQRequestOptions['algorithm'],
     refresh = false,
+    signal?: AbortSignal,
   ) {
-    const session = await this.getModelGateway(refresh);
-    const gatewayAttestation = structuredClone(session.gatewayAttestation);
+    signal?.throwIfAborted();
+    const previous = this.modelGateway;
+    const pending = this.getModelGateway(refresh);
+    const session = await (signal
+      ? awaitWithAbort({ operation: pending, signal })
+      : pending);
+    const gateway = structuredClone(session.gatewayAttestation);
     const options: PQRequestOptions = {
       algorithm,
       baseUrl: this.baseUrl,
@@ -1080,17 +1067,41 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       policy: this.gatewayOptions.modelVerification?.policy,
       verifiers: this.getModelVerifiers(model),
       fetch: session.fetch,
-      checkMeasurements: this.golden
-        ? async (evidence) => {
-            await this.checkModelMeasurements(
-              gatewayAttestation,
-              evidence,
-              false,
-            );
-          }
-        : undefined,
+      signal,
     };
-    return { options, gatewayAttestation };
+    const selection = await exchange(
+      { ...options, preflight: true, forceRefresh: refresh },
+      '/v1/chat/completions',
+      { model },
+      this,
+    );
+    if (selection instanceof Response || !selection.keys.attestation)
+      throw new VerificationError({
+        code: 'binding.model_public_key_mismatch',
+      });
+    const evidence = {
+      gateway,
+      models: [structuredClone(selection.keys.attestation)],
+    };
+    return {
+      session: { options: { ...options, selection }, evidence },
+      evidence,
+      cached: (!refresh && previous === session) || selection.cached,
+    };
+  }
+
+  private async modelPreflight(
+    model: string,
+    algorithm: PQRequestOptions['algorithm'],
+    refresh = false,
+    signal?: AbortSignal,
+  ) {
+    const load = (force: boolean) =>
+      this.modelTransport(model, algorithm, force, signal);
+    if (!this.golden)
+      return { session: (await load(refresh)).session, summary: undefined };
+    const operation = runGoldenPreflight(this.golden, load, refresh);
+    return signal ? awaitWithAbort({ operation, signal }) : operation;
   }
 
   override async verify(
@@ -1098,35 +1109,13 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     options: VerifyOptions = {},
   ): Promise<AttestationVerificationResult> {
     if (!this.encryptedSigningAlgorithm) return super.verify(model, options);
-    const session = await this.modelTransport(
+    const { session, summary } = await this.modelPreflight(
       model,
       this.encryptedSigningAlgorithm,
       options.forceRefresh,
     );
-    const evidence = await exchange(
-      {
-        ...session.options,
-        preflight: true,
-        forceRefresh: options.forceRefresh,
-      },
-      '/v1/chat/completions',
-      { model },
-      this,
-    );
-    if (evidence instanceof Response)
-      throw new VerificationError({
-        code: 'binding.model_public_key_mismatch',
-      });
-    const result = {
-      goldenMeasurements: await this.checkModelMeasurements(
-        session.gatewayAttestation,
-        evidence,
-        options.forceRefresh ?? false,
-      ),
-      gateway: session.gatewayAttestation,
-      models: [evidence],
-      verifiedAt: Date.now(),
-    };
+    const result = { ...session.evidence, verifiedAt: Date.now() };
+    if (summary) Object.assign(result, { goldenMeasurements: summary });
     return result;
   }
 
@@ -1173,10 +1162,9 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     removeTransformedBodyHeaders(headers);
     const model = payload.model;
     const result = await retryInference(count, request.signal, async () => {
-      const { options } = await awaitWithAbort({
-        operation: this.modelTransport(model, algorithm),
-        signal: request.signal,
-      });
+      const {
+        session: { options },
+      } = await this.modelPreflight(model, algorithm, false, request.signal);
       const response = await exchange(
         {
           ...options,

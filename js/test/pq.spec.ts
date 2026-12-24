@@ -319,15 +319,18 @@ for (const v of JSON.parse(
     ] as const;
     const pins: string[] = [];
     const challenges = new Set<string>();
+    let offline = false;
     const alternate = hexToBytes(v.signing_key);
     alternate[0] ^= 1;
-    const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (init?.method === 'POST') {
-        expect(new Headers(init.headers).get('Idempotency-Key')).toBe(
-          'per-request',
-        );
+    const fetch = async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (input instanceof Request && input.method === 'POST') {
+        expect(input.headers.get('Idempotency-Key')).toBe('per-request');
+        if (offline) {
+          offline = false;
+          throw new TypeError('fetch failed');
+        }
         const [status, code] = failures[pins.length];
-        pins.push(new Headers(init.headers).get('X-Model-Pub-Key') ?? '');
+        pins.push(input.headers.get('X-Model-Pub-Key') ?? '');
         return Response.json(
           { error: { code } },
           { status, headers: { 'retry-after-ms': '0' } },
@@ -392,6 +395,7 @@ for (const v of JSON.parse(
     expect(challenges.size).toBe(2);
 
     pins.length = 0;
+    offline = true;
     const retryOwner = {};
     const attempt = async () => {
       await request(retryOwner);
@@ -406,8 +410,9 @@ for (const v of JSON.parse(
     const cold = {};
     pins.length = 0;
     const racing = async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (init?.method !== 'POST') return fetch(input, init);
-      pins.push(new Headers(init.headers).get('X-Model-Pub-Key') ?? '');
+      if (!(input instanceof Request) || input.method !== 'POST')
+        return fetch(input, init);
+      pins.push(input.headers.get('X-Model-Pub-Key') ?? '');
       const stale = pins.length === 2;
       return Response.json(
         { error: { code: stale ? 'stale_model_key' : 'other' } },
@@ -427,8 +432,8 @@ for (const v of JSON.parse(
     let challenge = '';
     let posts = 0;
     let gets = 0;
-    const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (init?.method === 'POST') {
+    const fetch = async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (input instanceof Request && input.method === 'POST') {
         posts++;
         return new Response(null, { status: 503 });
       }
@@ -475,9 +480,9 @@ for (const v of JSON.parse(
       }
     }
     const client = new PolicyClient({ deploymentPolicy: () => {} });
-    const request = () =>
+    const request = (signal?: AbortSignal) =>
       exchange(
-        { ...options, verifiers: client.verifiers('m') },
+        { ...options, signal, verifiers: client.verifiers('m') },
         '/v1/embeddings',
         { model: 'm' },
         client,
@@ -505,6 +510,34 @@ for (const v of JSON.parse(
       cause: { message: 'GPU challenge mismatch' },
     });
     expect([gets, posts]).toEqual([2, 2]);
+
+    let started!: () => void;
+    let release!: () => void;
+    const active = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    verifyQuote.mockImplementationOnce(async () => {
+      started();
+      await blocked;
+      throw new Error('cancelled verifier');
+    });
+    const controller = new AbortController();
+    const pending = request(controller.signal);
+    await active;
+    controller.abort();
+    try {
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      expect(posts).toBe(2);
+      await expect(request()).rejects.toMatchObject({
+        failure: { code: 'api.http_status', details: { status: 503 } },
+      });
+      expect(posts).toBe(3);
+    } finally {
+      release();
+    }
   });
 
   test(`receipt recovery after interrupted read ${v.algorithm}`, async () => {

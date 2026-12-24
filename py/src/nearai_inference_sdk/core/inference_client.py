@@ -13,7 +13,7 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from functools import wraps
 from time import monotonic, time
-from typing import Any, Literal, Self, TypedDict, Unpack, cast, overload
+from typing import TYPE_CHECKING, Any, Literal, Self, TypedDict, Unpack, cast, overload
 
 import anthropic as ant
 import httpx
@@ -88,6 +88,9 @@ from .pinned_tls import create_pinned_tls_client, pin_failures
 from .retry import dispatch, retry_inference, validate_retries
 from .systemone import native_system_one_client, send_system_one
 
+if TYPE_CHECKING:
+    from .pq_e2ee_v4 import _Selection
+
 
 @dataclass(frozen=True, slots=True)
 class _CreateResource[Create]:
@@ -144,6 +147,8 @@ _OPENAI_PLACEHOLDER = 'nearai-inference-sdk-internal'
 @dataclass(frozen=True)
 class _SelectedEvidence:
     attestation_result: AttestationVerificationResult
+    client: httpx.AsyncClient
+    selection: _Selection
 
 
 @dataclass(frozen=True)
@@ -1097,7 +1102,8 @@ class InferenceClient(
             generation = self._response_generation
 
             async def send():
-                gateway, client = await self._pq_transport()
+                session, _ = await self._pq_preflight(payload['model'])
+                client = session.client
                 from .pq_e2ee_v4 import _exchange, _lookup
 
                 def register(record, evidence):
@@ -1126,16 +1132,13 @@ class InferenceClient(
                         verify_receipt=verify,
                     )
 
-                async def check_measurements(evidence):
-                    await self._pq_measurements(gateway, evidence, False)
-
                 return await _exchange(
                     client,
                     path,
                     payload,
                     algorithm=self._pq_algorithm,
                     register=register,
-                    check_measurements=check_measurements if self._golden else None,
+                    selection=session.selection,
                     reserve=lambda id: self._reserve_response_id(id, generation),
                     request_headers=headers,
                     policy=self._model_options.policy,
@@ -1298,37 +1301,54 @@ class InferenceClient(
         if not self._pq_algorithm:
             return await super().verify(model, force_refresh=force_refresh)
 
-        from .pq_e2ee_v4 import _exchange
-
-        gateway, client = await self._pq_transport(force_refresh)
-        evidence = await _exchange(
-            client,
-            '/v1/chat/completions',
-            {'model': model},
-            algorithm=self._pq_algorithm,
-            policy=self._model_options.policy,
-            verifiers=self._get_model_verifiers(model),
-            attestation_cache_ttl=self._attestation_ttl,
-            preflight=True,
-            force_refresh=force_refresh,
-        )
-        return await self._pq_measurements(gateway, evidence, force_refresh)
-
-    async def _pq_measurements(self, gateway, evidence, force_refresh):
-        result = AttestationVerificationResult(
-            gateway=gateway, models=(evidence,), verified_at=int(time() * 1000)
-        )
-        if self._golden is None:
+        session, summary = await self._pq_preflight(model, force_refresh)
+        result = session.attestation_result
+        if summary is None:
             return result
-
-        async def load(_force):
-            return _SelectedEvidence(result), False
-
-        _, summary = await run_golden_preflight(self._golden, load, force_refresh)
         return _GoldenAttestationVerificationResult(
-            gateway=result.gateway, models=result.models, verified_at=result.verified_at,
+            gateway=result.gateway,
+            models=result.models,
+            verified_at=result.verified_at,
             golden_measurements=summary,
         )
+
+    async def _pq_preflight(self, model: str, force_refresh: bool = False):
+        from .pq_e2ee_v4 import _prepare
+
+        if not isinstance(model, str) or not model:
+            raise verification_failure('binding.model_public_key_mismatch')
+
+        async def load(force):
+            previous = self._gateway_session
+            gateway, client = await self._pq_transport(force)
+            gateway_hit = (
+                not force and previous is not None and previous is self._gateway_session
+            )
+            selection = await _prepare(
+                client,
+                model,
+                self._pq_algorithm,
+                self._model_options.policy,
+                self._get_model_verifiers(model),
+                self._attestation_ttl,
+                force_refresh=force,
+            )
+            attestation = selection.keys[3]
+            if attestation is None:
+                raise verification_failure('binding.model_public_key_mismatch')
+            result = AttestationVerificationResult(
+                gateway=gateway,
+                models=(deepcopy(attestation),),
+                verified_at=int(time() * 1000),
+            )
+            return _SelectedEvidence(
+                result, client, selection
+            ), gateway_hit or selection.cached
+
+        if self._golden is None:
+            session, _ = await load(force_refresh)
+            return session, None
+        return await run_golden_preflight(self._golden, load, force_refresh)
 
     async def _pq_transport(self, force_refresh: bool = False):
         if self._chat_client.is_closed:

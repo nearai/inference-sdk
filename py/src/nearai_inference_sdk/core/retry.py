@@ -91,9 +91,17 @@ def _network_error(error: BaseException | None) -> bool:
 
 
 async def dispatch(
-    client: httpx.AsyncClient, request: httpx.Request, resource: str
+    client: httpx.AsyncClient,
+    request: httpx.Request,
+    resource: str,
+    *,
+    follow_redirects: bool | None = None,
 ) -> httpx.Response:
     try:
+        if follow_redirects is not None:
+            return await client.send(
+                request, stream=True, follow_redirects=follow_redirects
+            )
         return await client.send(request, stream=True)
     except RelayStatusError as error:
         if error.delay is not None:

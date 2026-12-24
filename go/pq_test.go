@@ -531,6 +531,175 @@ func TestPQSNPModelPolicy(t *testing.T) {
 	}
 }
 
+func pqTestVerifier(tc pqKeyCase) func(context.Context, json.RawMessage, []byte) ([]byte, error) {
+	enc, _ := hex.DecodeString(tc.PublicKey)
+	return func(_ context.Context, report json.RawMessage, nonce []byte) ([]byte, error) {
+		var fields map[string]string
+		if err := json.Unmarshal(report, &fields); err != nil {
+			return nil, err
+		}
+		key, _ := hex.DecodeString(fields["signing_public_key"])
+		h := sha512.New()
+		h.Write([]byte("nearai-ephemeral-xwing-" + tc.Algorithm + "-model-key-v1\x00"))
+		h.Write(enc)
+		h.Write(key)
+		h.Write([]byte{0, 0, 0, 1, 'm', 0})
+		h.Write(nonce)
+		return h.Sum(nil), nil
+	}
+}
+
+func TestPQRefreshesCachedEvidenceOnce(t *testing.T) {
+	blockGoldenDownloads(t)
+	catalog := goldenCatalog(t)
+	owner := &inferenceClient{options: InferenceOptions{goldenMeasurements: catalog}}
+	model := goldenModelReport(t)
+	gateway := func(digest string) *session {
+		report := goldenGatewayReport(t, digest)
+		return &session{result: AttestationVerificationResult{Gateway: &report}}
+	}
+	for _, source := range []string{"model", "gateway"} {
+		t.Run(source, func(t *testing.T) {
+			stale := gateway("cd")
+			check := owner.pqPreflight(false)
+			if source == "gateway" {
+				check.cachedGateway = stale
+			}
+
+			_, err := owner.checkPQMeasurements(t.Context(), check, stale, model, source == "model")
+			if !errors.Is(err, errRefreshPQEvidence) {
+				t.Fatalf("expected evidence refresh, got %v", err)
+			}
+
+			check.refresh = true
+			_, err = owner.checkPQMeasurements(t.Context(), check, stale, model, true)
+			requireGoldenReason(t, err, "image")
+
+			result, err := owner.checkPQMeasurements(t.Context(), check, gateway("ab"), model, false)
+			if err != nil || result == nil || result.Digest != catalog.Digest() {
+				t.Fatalf("fresh evidence did not verify with the original catalog: %v", err)
+			}
+		})
+	}
+}
+
+func TestPQCloseCancelsInference(t *testing.T) {
+	for _, phase := range []string{"attestation", "stream"} {
+		t.Run(phase, func(t *testing.T) {
+			tc := pqKeyCases(t)[0]
+			key, _ := hex.DecodeString(tc.SigningKey)
+			var posts atomic.Int32
+			active := make(chan struct{})
+			release := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					if phase == "attestation" {
+						close(active)
+						<-release
+					}
+					json.NewEncoder(w).Encode(map[string]any{"model_attestations": []map[string]string{{
+						"model_name": "m", "key_mode": "ephemeral", "request_nonce": r.URL.Query().Get("nonce"),
+						"signing_algo": tc.Algorithm, "signing_address": pqDigest(key),
+						"signing_public_key": tc.SigningKey, "encryption_public_key": tc.PublicKey,
+					}}})
+					return
+				}
+				attempt := posts.Add(1)
+				if phase == "stream" && attempt == 1 {
+					// A closed connection before headers is eligible for one retry.
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					conn.Close()
+					return
+				}
+				if phase == "attestation" {
+					w.WriteHeader(400)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.(http.Flusher).Flush()
+				select {
+				case <-r.Context().Done():
+				case <-release:
+				}
+			}))
+			defer server.Close()
+			defer close(release)
+
+			c, err := NewInferenceClient(InferenceOptions{
+				ClientOptions: ClientOptions{BaseURL: server.URL + "/v1", HTTPClient: server.Client()},
+				E2EE:          true,
+				SigningAlgo:   SigningAlgo(tc.Algorithm),
+				MaxRetries:    1,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			_, err = c.loadSession(t.Context(), gatewaySessionKey, false, func(context.Context) (*session, error) {
+				return &session{api: c.api}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, transport, k, err := c.modelTransport(t.Context(), "m", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.releasePQClient(k, transport)
+			transport.VerifyQuoteWithChallenge = pqTestVerifier(tc)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/v1/chat/completions", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				resp, err := c.retryInference(ctx, func() (*http.Response, error) {
+					return c.sendPQ(req, "/v1/chat/completions", "m", []byte(`{"model":"m","stream":true}`), 0)
+				})
+				if err == nil {
+					defer resp.Body.Close()
+					close(active)
+					_, err = io.ReadAll(resp.Body)
+				}
+				done <- err
+			}()
+
+			select {
+			case <-active:
+			case err := <-done:
+				t.Fatalf("ended before close: %v", err)
+			case <-ctx.Done():
+				t.Fatal("request never started")
+			}
+			if err := c.Close(); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("expected cancelled inference")
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("close left a pending request")
+			}
+
+			if phase == "attestation" && posts.Load() != 0 {
+				t.Fatal("posted after close")
+			}
+			if phase == "stream" && posts.Load() != 2 {
+				t.Fatalf("got %d inference attempts", posts.Load())
+			}
+		})
+	}
+}
+
 func TestPQReplicaRecovery(t *testing.T) {
 	failures := []struct {
 		status int
@@ -545,7 +714,6 @@ func TestPQReplicaRecovery(t *testing.T) {
 	}
 	for _, tc := range pqKeyCases(t) {
 		t.Run(tc.Algorithm, func(t *testing.T) {
-			enc, _ := hex.DecodeString(tc.PublicKey)
 			signing, _ := hex.DecodeString(tc.SigningKey)
 			alternate := bytes.Clone(signing)
 			alternate[0] ^= 1
@@ -579,23 +747,9 @@ func TestPQReplicaRecovery(t *testing.T) {
 			}))
 			defer server.Close()
 
-			verify := func(_ context.Context, report json.RawMessage, nonce []byte) ([]byte, error) {
-				var fields map[string]string
-				if err := json.Unmarshal(report, &fields); err != nil {
-					return nil, err
-				}
-				key, _ := hex.DecodeString(fields["signing_public_key"])
-				h := sha512.New()
-				h.Write([]byte("nearai-ephemeral-xwing-" + tc.Algorithm + "-model-key-v1\x00"))
-				h.Write(enc)
-				h.Write(key)
-				h.Write([]byte{0, 0, 0, 1, 'm', 0})
-				h.Write(nonce)
-				return h.Sum(nil), nil
-			}
 			client := pqClient{
 				BaseURL: server.URL, HTTP: server.Client(), Algorithm: tc.Algorithm,
-				VerifyQuoteWithChallenge: verify,
+				VerifyQuoteWithChallenge: pqTestVerifier(tc),
 			}
 			var got []string
 			for i, failure := range failures {

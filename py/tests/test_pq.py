@@ -751,6 +751,47 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp)
     assert len(set(challenges)) == len(challenges) == 2
     assert not authenticated
 
+    from nearai_inference_sdk.core import golden_measurements as gm
+
+    verifier = gm.create_default_golden_measurements_verifier()
+    loads = []
+    matches = []
+
+    async def catalog(force):
+        loads.append(force)
+        return object(), not force
+
+    async def match(gateway_report, models, catalog):
+        matches.append(len(challenges))
+        if len(matches) != 2:
+            raise gm._error('image')
+        return {'digest': 'verified'}
+
+    monkeypatch.setattr(verifier, '_get_catalog', catalog)
+    monkeypatch.setattr(verifier, '_match', match)
+    async with gateway.build_client(
+        signing_algo=algorithm, model_verification=options
+    ) as client:
+        await client.verify(model)
+        warm = len(challenges)
+        client._golden = verifier
+        result = await client.verify(model)
+        assert result.golden_measurements == {'digest': 'verified'}
+        assert matches == [warm, warm + 1]
+        assert loads == [False, True]
+
+        with pytest.raises(VerificationError, match='policy.golden_measurements'):
+            await client.send(
+                httpx.Request(
+                    'POST',
+                    httpx.URL(client.base_url).join('embeddings'),
+                    json={'model': model},
+                )
+            )
+        assert matches == [warm, warm + 1, warm + 1, warm + 2]
+        assert loads == [False, True, False, True]
+        assert not posted
+
     def reject(gateway_report, models):
         assert gateway_report is not None
         assert models[0].signer.signing_algo == algorithm
@@ -791,8 +832,12 @@ async def test_replica_recovery(case):
     pins = []
     challenges = []
 
+    transport_errors = []
+
     async def respond(request):
         if request.method == 'POST':
+            if transport_errors:
+                raise transport_errors.pop(0)('before headers', request=request)
             status, code = failures[len(pins)]
             pins.append(request.headers['X-Model-Pub-Key'])
             return httpx.Response(
@@ -858,8 +903,10 @@ async def test_replica_recovery(case):
                 verify_quote_with_challenge=verify,
             )
 
+        transport_errors.extend([httpx.ConnectError, httpx.ReadTimeout])
         with pytest.raises(ApiError) as failure:
             await retry_inference(4, attempt)
+        assert not transport_errors
         assert failure.value.failure.details['status'] == 429
         assert pins == [first, first, first]
 
