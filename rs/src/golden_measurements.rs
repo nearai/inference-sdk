@@ -575,37 +575,6 @@ async fn fetch_catalog(
     url: Url,
     certificate_identity: String,
 ) -> Result<GoldenMeasurementsCatalog, VerificationError> {
-    let url = if url.as_str() == PRODUCTION_CATALOG_URL {
-        static TAG: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"^https://github\.com/nearai/golden-measurements/releases/tag/(prod-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\.[0-9]+)?)$").unwrap()
-        });
-        let response = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| error("unavailable"))?
-            .head("https://github.com/nearai/golden-measurements/releases/latest")
-            .timeout(Duration::from_secs(20))
-            .send()
-            .await
-            .map_err(|_| error("unavailable"))?;
-        if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
-            return Err(error("unavailable"));
-        }
-        let tag = response
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|location| TAG.captures(location))
-            .and_then(|m| m.get(1))
-            .ok_or_else(|| error("unavailable"))?
-            .as_str();
-        Url::parse(
-            &PRODUCTION_CATALOG_URL.replace("/latest/download/", &format!("/download/{tag}/")),
-        )
-        .map_err(|_| error("unavailable"))?
-    } else {
-        url
-    };
     let mut bundle_url = url.clone();
     bundle_url.set_path(&format!("{}.sigstore.json", url.path()));
     let (catalog_json, signature_bundle) =

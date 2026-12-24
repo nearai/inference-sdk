@@ -150,8 +150,11 @@ Use `createDefaultIntelCpuVerifier` for `verifiers.cpu.intel`,
 ### Golden Measurements
 
 `new InferenceClient({ goldenMeasurements: true })` creates a default verifier
-for the client. It uses the same signed production catalog as the standalone
-`verifyGoldenMeasurements` function.
+for the client. It downloads the same signed production catalog as the standalone
+`verifyGoldenMeasurements` function. If CORS blocks GitHub downloads in a browser
+or worker, pass `createDefaultGoldenMeasurementsVerifier({ url })` with the full
+catalog URL on a CORS-enabled mirror.
+
 For offline checks, pass a `catalog` created with
 `await GoldenMeasurementsCatalog.fromSigned(catalogJson, signatureBundle, composeFiles)`.
 Use the original catalog bytes (`Uint8Array`), the Sigstore bundle text (`string`)

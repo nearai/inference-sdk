@@ -21,9 +21,9 @@ const result = await client.verify(model);
 console.log(result.goldenMeasurements);
 ```
 
-In a browser, supply a [fixed catalog](#choose-a-catalog-source) or a CORS-enabled
-catalog URL. GitHub release redirects block automatic downloads. The SDK checks
-the signature in both cases.
+If CORS blocks the GitHub downloads in a browser, use a [CORS-enabled mirror
+or a local catalog](#choose-a-catalog-source). The SDK verifies the signature
+in both cases.
 
 ### [Python](examples/example-py/gateway/verify_golden_measurements.py)
 

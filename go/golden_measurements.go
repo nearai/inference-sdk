@@ -483,15 +483,6 @@ func newGoldenVerifier(options ...GoldenMeasurementsOptions) (*goldenVerifier, e
 		return nil, err
 	}
 	g.load = func(ctx context.Context) (*GoldenMeasurementsCatalog, error) {
-		documentURL, bundleURL := documentURL, bundleURL
-		if documentURL == productionGoldenCatalogURL {
-			tag, err := latestGoldenTag(ctx)
-			if err != nil {
-				return nil, err
-			}
-			documentURL = strings.Replace(documentURL, "/latest/download/", "/download/"+tag+"/", 1)
-			bundleURL = documentURL + ".sigstore.json"
-		}
 		catalogJSON, err := goldenDownload(ctx, documentURL)
 		if err != nil {
 			return nil, err
@@ -572,28 +563,6 @@ func (g *goldenVerifier) get(ctx, client context.Context, force bool) (*GoldenMe
 		}
 		return r.Val.(*GoldenMeasurementsCatalog), false, nil
 	}
-}
-
-var goldenTag = regexp.MustCompile(`^https://github\.com/nearai/golden-measurements/releases/tag/(prod-\d{4}-\d{2}-\d{2}(?:\.\d+)?)$`)
-
-func latestGoldenTag(ctx context.Context) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://github.com/nearai/golden-measurements/releases/latest", nil)
-	if err != nil {
-		return "", goldenError("unavailable")
-	}
-	client := http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", goldenError("unavailable")
-	}
-	defer resp.Body.Close()
-	switch resp.StatusCode {
-	case 301, 302, 303, 307, 308:
-		if match := goldenTag.FindStringSubmatch(resp.Header.Get("Location")); match != nil {
-			return match[1], nil
-		}
-	}
-	return "", goldenError("unavailable")
 }
 
 var goldenRepo = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$`)
