@@ -189,16 +189,20 @@ revocations and include all required Compose files.
 
 ### Prepare an offline check
 
-Pass the verified Gateway and model reports to download a fresh catalog,
-signature bundle and required Compose files independently of the verifier
-cache. The examples check those same reports against the catalog offline.
+Fetch a fresh catalog using the verified Gateway and model reports. The SDK
+authenticates the catalog and downloads the active Compose files. Pass the
+returned catalog directly to the [standalone check](#check-verified-attestations-directly)
+to verify the deployment offline.
 
-| SDK | Fetch Golden materials | Offline verification |
+| SDK | Fetch the catalog | Export the original files |
 | --- | --- | --- |
-| JavaScript | `await fetchGoldenMeasurementsMaterials({ gateway, models })` | [Example](examples/example-js/verify-offline.ts) |
-| Python | `await fetch_golden_measurements_materials(gateway, models)` | [Example](examples/example-py/verify_offline.py) |
-| Go | `nearai.FetchGoldenMeasurementsMaterials(ctx, gateway, models)` | [Example](examples/example-go/cmd/verify-offline/main.go) |
-| Rust | `fetch_golden_measurements_materials(&gateway, &models, &source).await?` | [Example](examples/example-rs/src/bin/verify-offline.rs) |
+| [JavaScript](examples/example-js/verify-offline.ts) | `await fetchGoldenMeasurementsCatalog({ gateway, models })` | `catalog.exportMaterials()` |
+| [Python](examples/example-py/verify_offline.py) | `await fetch_golden_measurements_catalog(gateway, models)` | `catalog.export_materials()` |
+| [Go](examples/example-go/cmd/verify-offline/main.go) | `nearai.FetchGoldenMeasurementsCatalog(ctx, gateway, models)` | `catalog.ExportMaterials()` |
+| [Rust](examples/example-rs/src/bin/verify-offline.rs) | `fetch_golden_measurements_catalog(&gateway, &models, &source).await?` | `catalog.export_materials()` |
+
+To verify on another device, transfer the exported `GoldenMeasurementsMaterials`
+and [load the original bytes](#pin-a-local-catalog) on that device.
 
 ### Trust another signing workflow
 

@@ -364,11 +364,33 @@ missing material is downloaded during replay.
   empty. Require a verified Manager explicitly if your policy depends on it.
 
 The [offline example](../../examples/example-rs/src/bin/verify-offline.rs)
-passes the verified reports to `fetch_golden_measurements_materials` to
-download the signed catalog and required Compose files. Rebuild the fixed
-catalog with `GoldenMeasurementsCatalog::from_signed` and call
-`verify_golden_measurements` on the same reports. Verification uses the
-current time, and a saved catalog cannot include later revocations.
+uses the verified reports to select Compose files from the authenticated
+catalog. Fetching checks the file digests. Use the returned catalog directly
+to check the deployments offline.
+
+```rust
+let source = GoldenMeasurementsSource::default();
+let catalog = fetch_golden_measurements_catalog(&gateway, &models, &source).await?;
+let result = verify_golden_measurements(&gateway, &models, Some(&catalog)).await?;
+```
+
+To transfer the signed bytes and Compose files to another verifier, export
+the materials. Rebuild the catalog at the destination and verify the reports.
+
+```rust
+let bytes = serde_json::to_vec(&catalog.export_materials())?;
+
+// On the receiving side, authenticate the catalog again.
+let files: GoldenMeasurementsMaterials = serde_json::from_slice(&bytes)?;
+let catalog = GoldenMeasurementsCatalog::from_signed(
+    &files.catalog_json, &files.signature_bundle, files.compose_files,
+)?;
+let result = verify_golden_measurements(&gateway, &models, Some(&catalog)).await?;
+```
+
+For another publisher, use `from_signed_with_identity` with an independently
+trusted identity. Verification uses the current time. A saved catalog cannot
+include later revocations.
 
 ## Signature lookup access and retries
 

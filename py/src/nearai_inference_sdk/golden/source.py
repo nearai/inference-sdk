@@ -76,11 +76,16 @@ def _compose_url(entry):
     )
 
 
-async def _compose(digest, entry, source, archive=None):
+async def _download_compose(digest, entry) -> bytes:
+    raw = await _download(_compose_url(entry))
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise golden_error('compose_digest')
+    return raw
+
+
+async def _compose(digest, entry, source):
     if source is None:
-        raw = await _download(_compose_url(entry))
-        if hashlib.sha256(raw).hexdigest() != digest:
-            raise golden_error('compose_digest')
+        raw = await _download_compose(digest, entry)
     else:
         raw = source.get(digest)
         if raw is None:
@@ -90,8 +95,6 @@ async def _compose(digest, entry, source, archive=None):
     except (UnicodeDecodeError, VerificationError):
         # The digest matched. Repeating the same download cannot repair malformed YAML.
         return None
-    if archive is not None:
-        archive.append(raw)
     return images
 
 

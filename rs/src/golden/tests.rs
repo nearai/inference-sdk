@@ -15,6 +15,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
+const TEST_BUNDLE: &str = "test-only bundle";
 const FIRST: &[u8] = include_bytes!("../../../test-fixtures/golden-managed-build.yaml");
 const SECOND: &[u8] = b"services: {}\r\n";
 const MIXED: &[u8] = include_bytes!("../../../test-fixtures/golden-mixed-images.yaml");
@@ -28,7 +29,7 @@ impl GoldenMeasurementsCatalog {
 
     fn fixture_with_files(files: Vec<Vec<u8>>) -> Self {
         let bytes = include_bytes!("../../../test-fixtures/golden-boot.json");
-        Self::from_verified(bytes, files, PRODUCTION_CERTIFICATE_IDENTITY).unwrap()
+        Self::from_verified(bytes, TEST_BUNDLE, files, PRODUCTION_CERTIFICATE_IDENTITY).unwrap()
     }
 }
 
@@ -242,8 +243,13 @@ fn rejects_invalid_signature_before_reading_the_schema_version() {
 #[test]
 fn checks_the_signed_schema_before_decoding_v1_fields() {
     let parse = |doc: &[u8]| {
-        GoldenMeasurementsCatalog::from_verified(doc, vec![], PRODUCTION_CERTIFICATE_IDENTITY)
-            .unwrap_err()
+        GoldenMeasurementsCatalog::from_verified(
+            doc,
+            TEST_BUNDLE,
+            vec![],
+            PRODUCTION_CERTIFICATE_IDENTITY,
+        )
+        .unwrap_err()
     };
     for newer in [
         r#"{"schema_version":2,"published_at":{}}"#,
@@ -280,8 +286,9 @@ fn signed_metadata_must_match_the_configured_identity() {
     let other = "https://example.org/publish";
     let doc = include_str!("../../../test-fixtures/golden-boot.json")
         .replace(PRODUCTION_CERTIFICATE_IDENTITY, other);
-    let parse =
-        |identity| GoldenMeasurementsCatalog::from_verified(doc.as_bytes(), vec![], identity);
+    let parse = |identity| {
+        GoldenMeasurementsCatalog::from_verified(doc.as_bytes(), TEST_BUNDLE, vec![], identity)
+    };
     parse(other).unwrap();
     assert!(matches!(
         parse(PRODUCTION_CERTIFICATE_IDENTITY),
@@ -606,14 +613,14 @@ async fn cached_compose_images_follow_current_catalog_and_revocations() {
         revoked: None,
     };
     catalog
-        .check_compose(&mut decision, &hash, &file, &mut ComposeSource::Fixed)
+        .check_compose(&mut decision, &hash, &file, ComposeSource::Fixed)
         .await
         .unwrap();
     let mut changed = catalog.clone();
     changed.snapshot = GoldenMeasurementsCatalog::fixture().snapshot;
     Arc::get_mut(&mut changed.snapshot).unwrap().images.clear();
     let error = changed
-        .check_compose(&mut decision, &hash, &file, &mut ComposeSource::Fixed)
+        .check_compose(&mut decision, &hash, &file, ComposeSource::Fixed)
         .await
         .unwrap_err();
     assert_eq!(reason(error), "image");
@@ -623,7 +630,7 @@ async fn cached_compose_images_follow_current_catalog_and_revocations() {
         revoked: None,
     };
     let error = catalog
-        .check_compose(&mut decision, &hash, &file, &mut ComposeSource::Fixed)
+        .check_compose(&mut decision, &hash, &file, ComposeSource::Fixed)
         .await
         .unwrap_err();
     assert_eq!(reason(error), "image");
@@ -633,6 +640,10 @@ async fn cached_compose_images_follow_current_catalog_and_revocations() {
 async fn offline_compose_files_are_selected_by_content_and_reported_in_digest_order() {
     let models = [model(), managed_model(manager())];
     let catalog = offline_catalog();
+    assert_eq!(
+        catalog.export_materials().compose_files,
+        [SECOND, &[0xff], FIRST]
+    );
     for catalog in [catalog.clone(), catalog] {
         let result = verify_models(&models, &catalog).await.unwrap();
         assert_eq!(result.models.len(), 2);
@@ -855,6 +866,7 @@ fn snapshot() -> Value {
 fn parse_snapshot(document: &Value) -> Result<GoldenMeasurementsCatalog, VerificationError> {
     GoldenMeasurementsCatalog::from_verified(
         &serde_json::to_vec(document).unwrap(),
+        TEST_BUNDLE,
         vec![],
         PRODUCTION_CERTIFICATE_IDENTITY,
     )
@@ -992,53 +1004,69 @@ async fn retry_uses_the_current_catalog_and_force_bypasses_it() {
 }
 
 #[tokio::test]
-async fn collect_only_the_active_files_once_in_selection_order_then_replay_offline() {
-    let catalog = GoldenMeasurementsCatalog::fixture();
-    let mut downloads = Vec::new();
-    for bytes in [FIRST, SECOND] {
-        let loaded = std::future::ready(compose::verify_download(
-            &digest(bytes),
-            bytes::Bytes::from_static(bytes),
-        ))
-        .boxed()
-        .shared();
-        catalog.indexed.lock().await.insert(
-            digest(bytes),
-            ComposeEntry::Pending(loaded.downgrade().unwrap()),
-        );
-        downloads.push(loaded);
-    }
-    let mut archive = GoldenMeasurementsMaterials {
-        catalog_json: include_bytes!("../../../test-fixtures/golden-boot.json").to_vec(),
-        signature_bundle: "test-only bundle".to_string(),
-        compose_files: vec![],
-    };
-    let models = [managed_model(manager()), managed_model(manager())];
-    let result = catalog
-        .match_reports(
-            &gateway("ab"),
-            &models,
-            ComposeSource::Collect(&mut archive.compose_files),
-        )
+async fn fetch_collects_active_files_once_and_defers_deployment_checks_until_offline_replay() {
+    let mut manager = manager();
+    let mut removed = compose_up("prod/mixed.yaml", MIXED);
+    manager.actions.push(removed.clone());
+    removed.action = "compose_down".into();
+    manager.actions.push(removed);
+    let mut models = [managed_model(manager.clone()), managed_model(manager)];
+    models[0].evidence.deployment.runtime_measurements.app_id = Some("99".repeat(20));
+    let mut downloads = [FIRST, SECOND].into_iter().enumerate();
+    let catalog = GoldenMeasurementsCatalog::fixture()
+        .fetch_compose_files(&gateway("ab"), &models, |url| {
+            let (index, bytes) = downloads.next().expect("unexpected download");
+            assert!(url.ends_with(&format!("/prod/{index}.yaml")));
+            std::future::ready(Ok(bytes::Bytes::from_static(bytes)))
+        })
         .await
         .unwrap();
+    assert_eq!(verify_models(&models, &catalog).await.unwrap_err(), "keys");
+    models[0] = models[1].clone();
+    let result = verify_models(&models, &catalog).await.unwrap();
     assert_eq!(result.models[0].compose_files, expected_digests());
-    assert!(downloads.iter().all(|request| request.peek().is_some()));
+
+    let archive = catalog.export_materials();
     assert_eq!(archive.compose_files, [FIRST, SECOND]);
+    assert_eq!(
+        archive.catalog_json,
+        include_bytes!("../../../test-fixtures/golden-boot.json")
+    );
+    assert_eq!(archive.signature_bundle, TEST_BUNDLE);
     let bytes = serde_json::to_vec(&archive).unwrap();
     let replay: GoldenMeasurementsMaterials = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(replay.signature_bundle, archive.signature_bundle);
-    assert_eq!(replay.catalog_json, archive.catalog_json);
     let fixed = GoldenMeasurementsCatalog::from_verified(
         &replay.catalog_json,
+        &replay.signature_bundle,
         replay.compose_files,
         PRODUCTION_CERTIFICATE_IDENTITY,
     )
     .unwrap();
-    assert_eq!(
-        verify_models(&models, &fixed).await.unwrap().digest,
-        result.digest
-    );
+    let replayed = verify_models(&models, &fixed).await.unwrap();
+    assert_eq!(replayed.digest, result.digest);
+    assert_eq!(replayed.models[1].compose_files, expected_digests());
+}
+
+#[tokio::test]
+async fn fetching_compose_files_defers_revocation_and_image_checks() {
+    let mut manager = manager();
+    manager.actions = vec![compose_up("prod/mixed.yaml", MIXED)];
+    let models = [managed_model(manager)];
+    let mut doc = snapshot();
+    for expected in ["image", "compose_file"] {
+        let catalog = parse_snapshot(&doc)
+            .unwrap()
+            .fetch_compose_files(&gateway("ab"), &models, |_| async {
+                Ok(bytes::Bytes::from_static(MIXED))
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            verify_models(&models, &catalog).await.unwrap_err(),
+            expected
+        );
+        doc["compose_files"][digest(MIXED)]["revoked_at"] = json!("2025-02-01T00:00:00Z");
+    }
 }
 
 #[tokio::test]
@@ -1059,30 +1087,34 @@ async fn malformed_evidence_and_source_fail_before_download_or_custom_checks() {
     );
     let failure = |result: Result<_, crate::InferenceError>| result.unwrap_err().code();
     assert_eq!(
-        failure(fetch_golden_measurements_materials(&invalid, &[model()], &source).await),
+        failure(fetch_golden_measurements_catalog(&invalid, &[model()], &source).await),
         "policy.golden_measurements"
     );
     assert_eq!(
-        failure(fetch_golden_measurements_materials(&gateway("ab"), &[], &source).await),
+        failure(fetch_golden_measurements_catalog(&gateway("ab"), &[], &source).await),
         "policy.model_attestation_required"
     );
     assert_eq!(
-        failure(fetch_golden_measurements_materials(&gateway("ab"), &[model()], &source).await),
+        failure(fetch_golden_measurements_catalog(&gateway("ab"), &[model()], &source).await),
         "api.invalid_input"
     );
 }
 
 #[tokio::test]
 async fn all_active_files_are_validated_before_reading_the_first_one() {
-    let mut manager = manager();
-    manager.actions[1].file_sha256 = Some("00".repeat(32));
-    let error = verify_models(
-        &[managed_model(manager)],
-        &GoldenMeasurementsCatalog::fixture(),
-    )
-    .await
-    .unwrap_err();
+    let mut invalid = manager();
+    invalid.actions[1].file_sha256 = Some("00".repeat(32));
+    let models = [managed_model(manager()), managed_model(invalid)];
+    let catalog = GoldenMeasurementsCatalog::fixture();
+    let error = verify_models(&models[1..], &catalog).await.unwrap_err();
     assert_eq!(error, "compose_file");
+    let error = catalog
+        .fetch_compose_files(&gateway("ab"), &models, |_| async {
+            panic!("unexpected download")
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(reason(error), "compose_file");
 }
 
 #[tokio::test]
@@ -1166,7 +1198,7 @@ async fn a_retriable_material_status_retries_download_but_a_bad_digest_never_doe
     let downloaded = source::download(format!("{}/compose", server.uri()))
         .await
         .unwrap();
-    let err = compose::verify_download(&digest(FIRST), downloaded).unwrap_err();
+    let err = compose::verify_download(&digest(FIRST), &downloaded).unwrap_err();
     assert!(!should_refresh(&err));
     assert_eq!(reason(err), "compose_digest");
 }

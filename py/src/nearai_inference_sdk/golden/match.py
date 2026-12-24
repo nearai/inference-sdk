@@ -20,18 +20,15 @@ from .source import _compose, _observe_download
 class _CatalogMatch:
     """Compose downloads belong to the signed catalog that selected them."""
 
-    def __init__(
-        self, catalog: GoldenMeasurementsCatalog, *, online=False, archive=None
-    ):
+    def __init__(self, catalog: GoldenMeasurementsCatalog, *, online=False):
         self.catalog = catalog
         self._files = None if online else catalog._files
-        self._archive = archive
         self._compose_tasks = {}
 
     async def _load_compose(self, digest, entry):
         async def load():
             try:
-                return await _compose(digest, entry, self._files, self._archive)
+                return await _compose(digest, entry, self._files)
             except BaseException:
                 self._compose_tasks.pop(digest, None)
                 raise

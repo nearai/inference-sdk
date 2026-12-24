@@ -1,5 +1,6 @@
 export {
   GoldenMeasurementsCatalog,
+  type GoldenMeasurementsMaterials,
   type GoldenMeasurementsReport,
   type GoldenMeasurementsResult,
 } from './match';
@@ -13,6 +14,5 @@ export {
 } from './preflight';
 export {
   type CreateDefaultGoldenMeasurementsVerifierParams,
-  fetchGoldenMeasurementsMaterials,
-  type GoldenMeasurementsMaterials,
+  fetchGoldenMeasurementsCatalog,
 } from './source';

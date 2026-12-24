@@ -4,13 +4,10 @@ import {
   fetchCompletionSignature,
   fetchGatewayAttestation,
   fetchGatewayCollateral,
-  fetchGoldenMeasurementsMaterials,
+  fetchGoldenMeasurementsCatalog,
   fetchModelAttestations,
   fetchModelCollateral,
-  GoldenMeasurementsCatalog,
-  type GoldenMeasurementsMaterials,
   type VerifiedGatewayAttestation,
-  type VerifiedModelAttestation,
   verifyGatewayAttestation,
   verifyGoldenMeasurements,
   verifyModelAttestation,
@@ -30,8 +27,8 @@ async function main(): Promise<void> {
   const { gateway, models } = await verifyAttestationsOffline(materials);
 
   // The verified reports determine which Compose files to download.
-  const files = await fetchGoldenMeasurementsMaterials({ gateway, models });
-  const result = await verifyGoldenMeasurementsOffline(gateway, models, files);
+  const catalog = await fetchGoldenMeasurementsCatalog({ gateway, models });
+  const result = await verifyGoldenMeasurements({ gateway, models, catalog });
   console.log(result);
   if (!apiKey) return;
 
@@ -72,19 +69,6 @@ async function verifyAttestationsOffline(
     materials.modelInputs.map(verifyModelAttestation),
   );
   return { gateway, models };
-}
-
-async function verifyGoldenMeasurementsOffline(
-  gateway: VerifiedGatewayAttestation,
-  models: VerifiedModelAttestation[],
-  files: GoldenMeasurementsMaterials,
-) {
-  const catalog = await GoldenMeasurementsCatalog.fromSigned(
-    files.catalogJson,
-    files.signatureBundle,
-    files.composeFiles,
-  );
-  return verifyGoldenMeasurements({ gateway, models, catalog });
 }
 
 async function fetchResponseMaterials(

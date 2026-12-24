@@ -77,7 +77,8 @@ func goldenFixture(t *testing.T, name string) []byte {
 
 func goldenCatalog(t *testing.T, files ...[]byte) *GoldenMeasurementsCatalog {
 	t.Helper()
-	catalog, err := goldenMeasurementsCatalogFromVerified(goldenFixture(t, "boot.json"), files, productionGoldenCertificateIdentity)
+	materials := GoldenMeasurementsMaterials{CatalogJSON: goldenFixture(t, "boot.json"), ComposeFiles: files}
+	catalog, err := goldenMeasurementsCatalogFromVerified(materials, productionGoldenCertificateIdentity)
 	if err != nil {
 		t.Fatal(err)
 	}

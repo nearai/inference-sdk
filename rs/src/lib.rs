@@ -50,7 +50,7 @@ pub use cloud_api::{
 // Attestations, collateral and Golden Measurements
 pub use attestation::*;
 pub use golden::{
-    fetch_golden_measurements_materials, verify_golden_measurements,
+    fetch_golden_measurements_catalog, verify_golden_measurements,
     verify_golden_measurements_with_options, DefaultGoldenMeasurementsVerifier,
     GoldenMeasurementsCatalog, GoldenMeasurementsMaterials, GoldenMeasurementsReport,
     GoldenMeasurementsResult, GoldenMeasurementsSource, GoldenMeasurementsVerifier,

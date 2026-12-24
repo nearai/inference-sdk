@@ -9,7 +9,9 @@ import type {
 } from '../types/verification';
 import {
   activeComposeFiles,
+  type ComposeFile,
   composeImages,
+  imageRefs,
   type ImageRef,
   indexComposeFile,
   type LoadCompose,
@@ -129,11 +131,20 @@ export type GoldenMeasurementsResult = {
   models: GoldenMeasurementsReport[];
 };
 
+/** Original signed bytes and Compose files for an independent offline check. */
+export type GoldenMeasurementsMaterials = {
+  catalogJson: Uint8Array;
+  signatureBundle: string;
+  composeFiles: Uint8Array[];
+};
+
 /** A verified production snapshot shared by Gateway and model policies. */
 export class GoldenMeasurementsCatalog {
   private constructor(
     private data: Snapshot,
     readonly digest: string,
+    private catalogJson: Uint8Array,
+    private signatureBundle: string,
     private composeFiles: Map<string, ManagedCompose>,
   ) {}
 
@@ -143,7 +154,7 @@ export class GoldenMeasurementsCatalog {
     composeFiles: Uint8Array[] = [],
     certificateIdentity?: string,
   ): Promise<GoldenMeasurementsCatalog> {
-    const { data, digest } = await verifySignedCatalog(
+    const { data, digest, catalogBytes } = await verifySignedCatalog(
       catalogJson,
       signatureBundle,
       certificateIdentity,
@@ -151,8 +162,46 @@ export class GoldenMeasurementsCatalog {
     return new GoldenMeasurementsCatalog(
       data,
       digest,
+      catalogBytes,
+      signatureBundle,
       new Map(await Promise.all(composeFiles.map(indexComposeFile))),
     );
+  }
+
+  /** Save the original inputs for GoldenMeasurementsCatalog.fromSigned. */
+  exportMaterials(): GoldenMeasurementsMaterials {
+    return {
+      catalogJson: this.catalogJson.slice(),
+      signatureBundle: this.signatureBundle,
+      composeFiles: Array.from(this.composeFiles.values(), (file) =>
+        file.bytes.slice(),
+      ),
+    };
+  }
+
+  private resolveComposeFiles(actions: readonly ComposeManagerAction[]) {
+    return activeComposeFiles(actions).map(({ path, digest }) => {
+      if (!/^[0-9a-f]{64}$/.test(digest)) fail('compose_file');
+      const entry = this.data.compose_files[digest];
+      if (!entry || entry.path !== path) fail('compose_file');
+      return { digest, entry };
+    });
+  }
+
+  /** @internal */
+  async collectComposeFiles(
+    { gateway, models }: GoldenEvidence,
+    load: LoadCompose,
+  ) {
+    const selected = new Map<string, ComposeFile>();
+    for (const report of [gateway, ...models]) {
+      const manager = report.deployment.composeManager;
+      if (!manager) continue;
+      const files = this.resolveComposeFiles(manager.actions);
+      for (const { digest, entry } of files) selected.set(digest, entry);
+    }
+    for (const [digest, entry] of selected)
+      this.composeFiles.set(digest, await load(digest, entry));
   }
 
   private checkBoot(
@@ -246,15 +295,13 @@ export class GoldenMeasurementsCatalog {
     decision: GoldenDecision,
     loadCompose?: LoadCompose,
   ) {
-    const active = activeComposeFiles(actions, (refs) =>
-      this.checkImages(refs, decision),
-    );
-    const files = active.map(({ path, digest }) => {
-      const entry = this.data.compose_files[digest];
-      if (!entry || entry.path !== path) fail('compose_file');
-      decision.check(entry, 'compose_file');
-      return { digest, entry };
-    });
+    for (const action of actions) {
+      if (action.action === 'compose_manager_started')
+        this.checkImages(imageRefs(action.image ?? ''), decision);
+    }
+    const files = this.resolveComposeFiles(actions);
+    if (!files.length) fail('compose_file');
+    for (const { entry } of files) decision.check(entry, 'compose_file');
     const hashes: string[] = [];
     for (const { digest, entry } of files) {
       let file = this.composeFiles.get(digest);

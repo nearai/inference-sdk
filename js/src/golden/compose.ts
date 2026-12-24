@@ -4,7 +4,11 @@ import { sha256 } from '../utils/common';
 import { fail, isMapping, validTimestamp } from './policy';
 
 export type ImageRef = [name: string, digest: string];
-export type ManagedCompose = { text: string; images?: ImageRef[] };
+export type ManagedCompose = {
+  bytes: Uint8Array;
+  text: string;
+  images?: ImageRef[];
+};
 export type ComposeFile = { repo: string; commit: string; path: string };
 export type LoadCompose = (
   digest: string,
@@ -16,6 +20,7 @@ export async function indexComposeFile(bytes: Uint8Array) {
   const raw = Uint8Array.from(bytes);
   const digest = (await sha256(raw)).toString('hex');
   const file: ManagedCompose = {
+    bytes: raw,
     get text() {
       try {
         return new TextDecoder('utf-8', {
@@ -34,7 +39,7 @@ export function stripComposeComments(text: string) {
   return text.replace(/(?:^|[ \t\r\n])#[^\r\n]*/g, ' ');
 }
 
-function imageRefs(text: string, managed = false): ImageRef[] {
+export function imageRefs(text: string, managed = false): ImageRef[] {
   const refs: ImageRef[] = [];
   for (const [, ref, digest] of text
     .toLowerCase()
@@ -124,15 +129,10 @@ function actionTime(timestamp: string) {
 }
 
 // For equal timestamps the last action in the authenticated log wins.
-export function activeComposeFiles(
-  actions: readonly ComposeManagerAction[],
-  checkImages: (refs: ImageRef[]) => void,
-) {
+export function activeComposeFiles(actions: readonly ComposeManagerAction[]) {
   const current = new Map<string, { when: bigint; digest?: string }>();
   for (const action of actions) {
     const when = actionTime(action.timestamp);
-    if (action.action === 'compose_manager_started')
-      checkImages(imageRefs(action.image ?? ''));
     if (action.action !== 'compose_up' && action.action !== 'compose_down')
       continue;
     if (!action.file) fail('invalid_evidence');
@@ -146,6 +146,5 @@ export function activeComposeFiles(
   for (const [path, { digest }] of current) {
     if (digest !== undefined) active.push({ path, digest });
   }
-  if (!active.length) fail('compose_file');
   return active;
 }

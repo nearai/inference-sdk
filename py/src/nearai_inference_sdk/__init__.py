@@ -27,7 +27,7 @@ from .compat.verifiers import create_gpu_evidence_verifier, create_tdx_quote_ver
 from .golden.preflight import (
     GoldenMeasurementsVerifier,
     create_default_golden_measurements_verifier,
-    fetch_golden_measurements_materials,
+    fetch_golden_measurements_catalog,
     verify_golden_measurements,
 )
 from .golden.signed_catalog import GoldenMeasurementsCatalog
@@ -270,7 +270,7 @@ __all__ = [  # noqa: RUF022 - Group the public API by feature.
     'VerifiedModelAttestation',
     # Golden Measurements
     'create_default_golden_measurements_verifier',
-    'fetch_golden_measurements_materials',
+    'fetch_golden_measurements_catalog',
     'verify_golden_measurements',
     'GoldenMeasurementsCatalog',
     'GoldenMeasurementsMaterials',

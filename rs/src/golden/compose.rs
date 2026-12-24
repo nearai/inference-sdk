@@ -5,7 +5,9 @@ use super::{
     source::download,
     GoldenMeasurementsCatalog,
 };
-use crate::VerificationError;
+use crate::{
+    ComposeManagerAction, VerificationError, VerifiedGatewayAttestation, VerifiedModelAttestation,
+};
 use chrono::{DateTime, Utc};
 use futures_util::{
     future::{BoxFuture, WeakShared},
@@ -16,6 +18,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
+    future::Future,
     sync::{Arc, LazyLock},
 };
 
@@ -159,14 +162,13 @@ impl ComposeFile {
     }
 }
 
-pub(super) enum ComposeSource<'a> {
+#[derive(Clone, Copy)]
+pub(super) enum ComposeSource {
     Fixed,
     Online,
-    Collect(&'a mut Vec<Vec<u8>>),
 }
 
-type ComposeDownload =
-    BoxFuture<'static, Result<(Arc<ImageRefs>, bytes::Bytes), VerificationError>>;
+type ComposeDownload = BoxFuture<'static, Result<Arc<ImageRefs>, VerificationError>>;
 
 pub(super) enum ComposeEntry {
     Pending(WeakShared<ComposeDownload>),
@@ -192,22 +194,45 @@ pub(super) fn index_compose(bytes: &[u8]) -> Result<Arc<ImageRefs>, Verification
     Ok(Arc::new(refs))
 }
 
-pub(super) fn verify_download(
-    digest: &str,
-    bytes: bytes::Bytes,
-) -> Result<(Arc<ImageRefs>, bytes::Bytes), VerificationError> {
-    if hex::encode(Sha256::digest(&bytes)) != digest {
+pub(super) fn verify_download(digest: &str, bytes: &[u8]) -> Result<(), VerificationError> {
+    if hex::encode(Sha256::digest(bytes)) != digest {
         return Err(error("compose_digest"));
     }
-    Ok((index_compose(&bytes)?, bytes))
+    Ok(())
 }
 
 impl GoldenMeasurementsCatalog {
+    pub(super) async fn fetch_compose_files<
+        F: Future<Output = Result<bytes::Bytes, VerificationError>>,
+    >(
+        mut self,
+        gateway: &VerifiedGatewayAttestation,
+        models: &[VerifiedModelAttestation],
+        mut fetch: impl FnMut(String) -> F,
+    ) -> Result<Self, VerificationError> {
+        let reports = std::iter::once(&gateway.evidence).chain(models.iter().map(|m| &m.evidence));
+        let mut downloads = Vec::new();
+        for manager in reports.filter_map(|report| report.deployment.compose_manager.as_ref()) {
+            for (hash, file) in self.active_files(&manager.actions)? {
+                downloads.push((hash.to_owned(), file.download_url()?));
+            }
+        }
+        for (hash, url) in downloads {
+            if self.file_indices.contains_key(&hash) {
+                continue;
+            }
+            let bytes = fetch(url).await?;
+            verify_download(&hash, &bytes)?;
+            self.add_compose_file(hash, bytes.into());
+        }
+        Ok(self)
+    }
+
     async fn compose(
         &self,
         digest: &str,
         file: &ComposeFile,
-        source: &mut ComposeSource<'_>,
+        source: ComposeSource,
     ) -> Result<Arc<ImageRefs>, VerificationError> {
         let pending = {
             let mut cache = self.indexed.lock().await;
@@ -221,18 +246,23 @@ impl GoldenMeasurementsCatalog {
             } else {
                 let url = match source {
                     ComposeSource::Fixed => None,
-                    _ => Some(file.download_url()?),
+                    ComposeSource::Online => Some(file.download_url()?),
                 };
-                let files = self.files.clone();
+                let file_indices = self.file_indices.clone();
+                let materials = self.materials.clone();
                 let hash = digest.to_owned();
                 let pending = async move {
                     match url {
-                        Some(url) => verify_download(&hash, download(url).await?),
+                        Some(url) => {
+                            let bytes = download(url).await?;
+                            verify_download(&hash, &bytes)?;
+                            index_compose(&bytes)
+                        }
                         None => {
-                            let bytes = files
+                            let index = file_indices
                                 .get(&hash)
                                 .ok_or_else(|| error("missing_compose_file"))?;
-                            Ok((index_compose(bytes)?, bytes::Bytes::new()))
+                            index_compose(&materials.compose_files[*index])
                         }
                     }
                 }
@@ -250,7 +280,7 @@ impl GoldenMeasurementsCatalog {
         let mut cache = self.indexed.lock().await;
         if let Some(ComposeEntry::Pending(slot)) = cache.get(digest) {
             if slot.upgrade().is_some_and(|active| active.ptr_eq(&pending)) {
-                if let Ok((refs, _)) = &result {
+                if let Ok(refs) = &result {
                     // Image references are stable. Approval depends on this decision's time.
                     cache.insert(digest.into(), ComposeEntry::Ready(refs.clone()));
                 } else {
@@ -258,12 +288,7 @@ impl GoldenMeasurementsCatalog {
                 }
             }
         }
-        drop(cache);
-        let (refs, bytes) = result?;
-        if let ComposeSource::Collect(files) = source {
-            files.push(bytes.into());
-        }
-        Ok(refs)
+        result
     }
 
     pub(super) async fn check_compose(
@@ -271,7 +296,7 @@ impl GoldenMeasurementsCatalog {
         decision: &mut Decision,
         digest: &str,
         file: &ComposeFile,
-        source: &mut ComposeSource<'_>,
+        source: ComposeSource,
     ) -> Result<(), VerificationError> {
         let refs = self.compose(digest, file, source).await?;
         for (name, digest) in refs.iter() {
@@ -280,38 +305,54 @@ impl GoldenMeasurementsCatalog {
         Ok(())
     }
 
-    // Resolve and validate the entire action log before requesting any selected file.
-    pub(super) fn active_files<'a>(
+    pub(super) fn check_active_files<'a>(
         &'a self,
-        actions: &'a [crate::ComposeManagerAction],
+        actions: &'a [ComposeManagerAction],
         decision: &mut Decision,
+    ) -> Result<Vec<(&'a str, &'a ComposeFile)>, VerificationError> {
+        for action in actions {
+            if action.action == "compose_manager_started" {
+                visit_images(
+                    action.image.as_deref().unwrap_or_default(),
+                    false,
+                    |name, digest| self.check_image(decision, name, digest),
+                )?;
+            }
+        }
+        let selected = self.active_files(actions)?;
+        if selected.is_empty()
+            || selected
+                .iter()
+                .any(|(_, file)| !decision.active(&file.window, "compose_file"))
+        {
+            return Err(error("compose_file"));
+        }
+        Ok(selected)
+    }
+
+    // Resolve every active path against the signed catalog before reading any file.
+    fn active_files<'a>(
+        &'a self,
+        actions: &'a [ComposeManagerAction],
     ) -> Result<Vec<(&'a str, &'a ComposeFile)>, VerificationError> {
         let mut current = HashMap::new();
         let mut paths = Vec::new();
         for a in actions {
             let when: DateTime<Utc> =
                 timestamp(&a.timestamp).ok_or_else(|| error("invalid_evidence"))?;
-            match a.action.as_str() {
-                "compose_manager_started" => visit_images(
-                    a.image.as_deref().unwrap_or_default(),
-                    false,
-                    |name, digest| self.check_image(decision, name, digest),
-                )?,
-                "compose_up" | "compose_down" => {
-                    let path = a
-                        .file
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(|| error("invalid_evidence"))?;
-                    let existing = current.entry(path).or_insert_with(|| {
-                        paths.push(path);
-                        (when, a)
-                    });
-                    if when >= existing.0 {
-                        *existing = (when, a);
-                    }
+            if matches!(a.action.as_str(), "compose_up" | "compose_down") {
+                let path = a
+                    .file
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| error("invalid_evidence"))?;
+                let existing = current.entry(path).or_insert_with(|| {
+                    paths.push(path);
+                    (when, a)
+                });
+                if when >= existing.0 {
+                    *existing = (when, a);
                 }
-                _ => {}
             }
         }
         let mut selected = Vec::new();
@@ -323,17 +364,17 @@ impl GoldenMeasurementsCatalog {
             let hash = a
                 .file_sha256
                 .as_deref()
+                .filter(|hash| {
+                    hash.len() == 64 && hash.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+                })
                 .ok_or_else(|| error("compose_file"))?;
             let file = self
                 .snapshot
                 .compose_files
                 .get(hash)
-                .filter(|f| f.path == path && decision.active(&f.window, "compose_file"))
+                .filter(|f| f.path == path)
                 .ok_or_else(|| error("compose_file"))?;
             selected.push((hash, file));
-        }
-        if selected.is_empty() {
-            return Err(error("compose_file"));
         }
         Ok(selected)
     }

@@ -303,8 +303,8 @@ client open. [Verification guide](./verification-guide.md)
 | Fetch model evidence | `FetchModelAttestations(ctx, model, opts, query)` |
 | Authenticate a report | `VerifyGatewayAttestation(ctx, report, binding, checks)` or `VerifyModelAttestation(ctx, report, binding, checks)` |
 | Gather verification materials | `FetchGatewayCollateral(ctx, report, binding)`, `FetchModelCollateral(ctx, report, binding)` |
-| Gather Golden inputs | `FetchGoldenMeasurementsMaterials(ctx, gateway, models)` |
-| Match verified evidence | `VerifyGoldenMeasurements(ctx, gateway, models, verifier)` |
+| Fetch a fixed Golden catalog | `FetchGoldenMeasurementsCatalog(ctx, gateway, models)` |
+| Check a signed catalog | `VerifyGoldenMeasurements(ctx, gateway, models, catalog)` |
 | Fetch a signature | `FetchCompletionSignature(ctx, id, opts, algo)` |
 | Match model signers | `FindModelAttestationsForSignature(models, signature)` |
 | Verify signed bytes | `VerifyGatewayResponse(request, response, signature, gateway)` or `VerifyModelResponse(request, response, signature, selected)` |
@@ -327,18 +327,13 @@ Pass `nil` to `VerifyGoldenMeasurements` for the production catalog.
 To share a cache, use `nearai.CreateDefaultGoldenMeasurementsVerifier()`
 and assign the verifier to `InferenceOptions.GoldenMeasurements`.
 Each check requires a verified Gateway and at least one verified model.
-For offline checks, save the signed catalog, bundle and Compose files.
-To use a custom source, pass `GoldenMeasurementsFetchOptions` with `URL`
-and `CertificateIdentity` to `FetchGoldenMeasurementsMaterials`.
+
+`FetchGoldenMeasurementsCatalog` authenticates the catalog and downloads the
+active Compose files selected by the reports. Pass the resulting catalog
+directly to `VerifyGoldenMeasurements` for an offline deployment check.
 
 ```go
-files, err := nearai.FetchGoldenMeasurementsMaterials(ctx, gateway, models)
-if err != nil {
-    return err
-}
-catalog, err := nearai.NewGoldenMeasurementsCatalogFromSigned(
-    files.CatalogJSON, files.SignatureBundle, files.ComposeFiles,
-)
+catalog, err := nearai.FetchGoldenMeasurementsCatalog(ctx, gateway, models)
 if err != nil {
     return err
 }
@@ -348,6 +343,29 @@ if err != nil {
 }
 fmt.Println(summary.Digest)
 ```
+
+To transfer the catalog, export the original JSON, Sigstore bundle and
+Compose files. Rebuild the catalog on the receiving side before verification.
+
+```go
+files := catalog.ExportMaterials()
+restored, err := nearai.NewGoldenMeasurementsCatalogFromSigned(
+    files.CatalogJSON, files.SignatureBundle, files.ComposeFiles,
+)
+if err != nil {
+    return err
+}
+replayed, err := nearai.VerifyGoldenMeasurements(ctx, gateway, models, restored)
+if err != nil {
+    return err
+}
+fmt.Println(replayed.Digest)
+```
+
+To use a custom source, pass `GoldenMeasurementsFetchOptions` with `URL`
+and `CertificateIdentity` to `FetchGoldenMeasurementsCatalog`. For a custom
+signer, restore with `NewGoldenMeasurementsCatalogFromSignedWithIdentity`
+and the same trusted identity.
 
 [Catalog sources and signer identity](../../GOLDEN_MEASUREMENTS.md#choose-a-catalog-source) · [Offline example](../../examples/example-go/cmd/verify-offline/main.go)
 

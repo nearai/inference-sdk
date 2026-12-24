@@ -114,7 +114,11 @@ export async function verifySignedCatalog(
   }
 
   const data = parseSnapshot(catalogBytes, certificateIdentity);
-  return { data, digest: (await sha256(catalogBytes)).toString('hex') };
+  return {
+    data,
+    digest: (await sha256(catalogBytes)).toString('hex'),
+    catalogBytes,
+  };
 }
 
 function parseSnapshot(

@@ -255,7 +255,8 @@ If you specify `signingAlgo`, use the same value for reports and signatures.
 | Fetch the model reports | `fetchModelAttestations({ model, signingAlgo })` | `FetchedModelAttestations` |
 | [Collect offline collateral](#verify-an-attestation-with-caller-supplied-collateral) | `fetchGatewayCollateral` or `fetchModelCollateral` | `GatewayCollateral` or `ModelCollateral` |
 | Verify one report | `verifyGatewayAttestation` or `verifyModelAttestation` | `VerifiedGatewayAttestation` or `VerifiedModelAttestation` |
-| [Check a signed catalog](#golden-measurements) | `verifyGoldenMeasurements({ gateway, models })` | `GoldenMeasurementsResult` |
+| Fetch a fixed Golden catalog | `fetchGoldenMeasurementsCatalog({ gateway, models })` | `GoldenMeasurementsCatalog` |
+| [Check a signed catalog](#golden-measurements) | `verifyGoldenMeasurements({ gateway, models, catalog })` | `GoldenMeasurementsResult` |
 | Fetch the response signature | `fetchCompletionSignature({ completionId, apiKey, signingAlgo })` | `CompletionSignature` |
 | Find reports for a model signer | `findModelAttestationsForSignature` | All matching verified model reports |
 | Verify the signed bytes | `verifyGatewayResponse` or `verifyModelResponse` | Throws on failure |
@@ -287,15 +288,24 @@ catalog from GitHub. If CORS blocks the download in a browser or worker,
 pass `createDefaultGoldenMeasurementsVerifier({ url })` as `verifier`
 with the full catalog URL on a CORS-enabled mirror.
 
-For offline checks, collect the signed catalog and Compose files while
-online and load them with `GoldenMeasurementsCatalog.fromSigned`.
+For offline verification, fetch the catalog once. The SDK authenticates its
+signature and downloads the Compose files referenced by the reports.
+Pass the catalog directly to check the deployment without network access.
 
 ```ts
-const files = await fetchGoldenMeasurementsMaterials({ gateway, models });
-const catalog = await GoldenMeasurementsCatalog.fromSigned(
+const catalog = await fetchGoldenMeasurementsCatalog({ gateway, models });
+await verifyGoldenMeasurements({ gateway, models, catalog });
+```
+
+To verify on another device, export the original files and authenticate
+them on that device with `fromSigned`.
+
+```ts
+const files = catalog.exportMaterials();
+const restored = await GoldenMeasurementsCatalog.fromSigned(
   files.catalogJson, files.signatureBundle, files.composeFiles,
 );
-await verifyGoldenMeasurements({ gateway, models, catalog });
+await verifyGoldenMeasurements({ gateway, models, catalog: restored });
 ```
 
 For another publisher, pass `url` and `certificateIdentity` to the download

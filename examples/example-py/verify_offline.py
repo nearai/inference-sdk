@@ -9,9 +9,6 @@ from nearai_inference_sdk import (
     CompletionSignature,
     FetchedGatewayAttestation,
     GatewayCollateral,
-    GoldenMeasurementsCatalog,
-    GoldenMeasurementsMaterials,
-    GoldenMeasurementsResult,
     ModelAttestation,
     ModelClientBinding,
     ModelCollateral,
@@ -23,7 +20,7 @@ from nearai_inference_sdk import (
     fetch_completion_signature,
     fetch_gateway_attestation,
     fetch_gateway_collateral,
-    fetch_golden_measurements_materials,
+    fetch_golden_measurements_catalog,
     fetch_model_attestations,
     fetch_model_collateral,
     verify_gateway_attestation,
@@ -44,8 +41,8 @@ async def main() -> None:
     gateway, models = await verify_attestations_offline(materials)
 
     # The verified reports determine which Compose files to download.
-    files = await fetch_golden_measurements_materials(gateway, models)
-    result = await verify_golden_measurements_offline(gateway, models, files)
+    catalog = await fetch_golden_measurements_catalog(gateway, models)
+    result = await verify_golden_measurements(gateway, models, catalog)
     print(result)
     if api_key is None:
         return
@@ -101,17 +98,6 @@ async def verify_attestations_offline(
         for report, collateral in materials.models
     ]
     return gateway, models
-
-
-async def verify_golden_measurements_offline(
-    gateway: VerifiedGatewayAttestation,
-    models: list[VerifiedModelAttestation],
-    files: GoldenMeasurementsMaterials,
-) -> GoldenMeasurementsResult:
-    catalog = GoldenMeasurementsCatalog.from_signed(
-        files.catalog_json, files.signature_bundle, compose_files=files.compose_files
-    )
-    return await verify_golden_measurements(gateway, models, catalog)
 
 
 async def fetch_response_materials(

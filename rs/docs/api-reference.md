@@ -225,6 +225,8 @@ key and removes `Authorization`, `api-key` and `x-api-key` from supplied headers
 | Fetch model evidence | `fetch_model_attestations(&cloud, ModelAttestationFetchOptions::new(model))` |
 | Gather hardware materials | `fetch_gateway_collateral(&report, &binding, &sources)` or `fetch_model_collateral(&report, &binding, &sources)` |
 | Authenticate evidence | `verify_gateway_attestation(&report, &binding, options, verifiers)` or `verify_model_attestation(&report, &binding, options, verifiers)` |
+| Fetch a fixed Golden catalog | `fetch_golden_measurements_catalog(&gateway, &models, &source)` |
+| Check a signed catalog | `verify_golden_measurements(&gateway, &models, Some(&catalog))` |
 | Fetch a signature | `fetch_completion_signature(&cloud, CompletionSignatureQuery::new(id))` |
 | Match model reports | `find_model_attestations_for_signature(&models, &signature)` |
 | Verify exact bytes | `verify_gateway_response(&request, &response, &signature, &gateway)` or `verify_model_response(&request, &response, &signature, &selected)` |
@@ -268,10 +270,15 @@ Custom verifiers implement `GoldenMeasurementsVerifier::verify`. Wrappers
 should also forward `verify_with_options` to preserve `force_refresh()`
 and `is_retry()`.
 
-`fetch_golden_measurements_materials(&gateway, &models, &source)` returns
-`GoldenMeasurementsMaterials` with `catalog_json`, `signature_bundle` and
-`compose_files`. `GoldenMeasurementsSource` takes optional `url` and
-`certificate_identity` values. [Collect and replay the materials](verification-guide.md#verify-evidence-offline)
+`fetch_golden_measurements_catalog(&gateway, &models, &source).await?` authenticates
+a `GoldenMeasurementsCatalog` and downloads the required Compose files.
+Pass `Some(&catalog)` to `verify_golden_measurements` to check the deployments
+offline. `GoldenMeasurementsSource` accepts optional `url` and
+`certificate_identity` values.
+
+`catalog.export_materials()` returns an owned `GoldenMeasurementsMaterials`
+with the original `catalog_json`, `signature_bundle` and `compose_files`.
+[Export and replay the materials](verification-guide.md#verify-evidence-offline)
 
 ## Encryption and transport
 
@@ -286,7 +293,7 @@ and `is_retry()`.
 
 ## Errors
 
-Inference and Golden material collection use `InferenceError`. Standalone
+Inference and Golden catalog downloads use `InferenceError`. Standalone
 Cloud queries use `ApiError` and evidence checks use `VerificationError`.
 Use `code()` and `retryable()` for decisions. The `retryable` field on
 `ApiError::HttpStatus` describes the response, even when the retry budget

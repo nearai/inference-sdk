@@ -27,7 +27,7 @@ flowchart LR
     Model --> MFetch["fetchModelAttestations<br/>fetchModelCollateral"]
     Model --> MVerify["Local verification"]
 
-    Golden --> GoldenFetch["fetchGoldenMeasurementsMaterials"]
+    Golden --> GoldenFetch["fetchGoldenMeasurementsCatalog"]
     Golden --> GoldenVerify["Local verification"]
 
     Response --> Signature["fetchCompletionSignature"]
@@ -99,8 +99,8 @@ flowchart TB
     MV --> M["VerifiedModelAttestation[]"]:::data
     G --> E["DeploymentEvidence"]:::data
     M --> E
-    E -->|Golden enabled| F("fetchGoldenMeasurementsMaterials"):::fn
-    F --> C("GoldenMeasurementsCatalog.fromSigned"):::fn
+    E -->|Golden enabled| F("fetchGoldenMeasurementsCatalog"):::fn
+    F --> C["GoldenMeasurementsCatalog"]:::data
     C --> V("verifyGoldenMeasurements"):::fn
     V --> A["AttestationVerificationResult"]:::data
     E --> A
@@ -164,7 +164,7 @@ collect the inputs for each check separately.
 | Check | Collect online | Verify locally |
 | --- | --- | --- |
 | Attestation | Gateway and model reports with their client bindings and hardware collateral | Check each report against its original binding and collateral. |
-| [Golden Measurements](./GOLDEN_MEASUREMENTS.md) (optional) | Catalog, signature bundle and Compose files selected by the verified reports | Authenticate the catalog and check both Gateway and model evidence against it. |
+| [Golden Measurements](./GOLDEN_MEASUREMENTS.md) (optional) | Authenticated catalog and required Compose files | Check the Gateway and model reports against the catalog. |
 | Response | Signature for the receipt ID | Verify the recorded bytes against the signature and the attested signer. |
 
 Repeating a signature lookup never resends the prompt.

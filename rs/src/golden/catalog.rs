@@ -3,7 +3,8 @@ use super::{
     compose::{visit_compose_images, ComposeEntry, ComposeFile, ComposeSource},
     error,
     policy::{parse_time, timestamp, Decision, Window},
-    require_evidence, GoldenMeasurementsReport, GoldenMeasurementsResult, ISSUER, SCHEMA_VERSION,
+    require_evidence, GoldenMeasurementsMaterials, GoldenMeasurementsReport,
+    GoldenMeasurementsResult, ISSUER, SCHEMA_VERSION,
 };
 use crate::{
     MeasuredDeployment, TdxBootMeasurements, VerificationError, VerifiedAttestationEvidence,
@@ -13,7 +14,11 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, sync::Arc, time::SystemTime};
+use std::{
+    collections::{hash_map::Entry, HashMap},
+    sync::Arc,
+    time::SystemTime,
+};
 use tokio::sync::Mutex;
 
 #[derive(Debug, PartialEq)]
@@ -154,7 +159,8 @@ pub(super) struct Snapshot {
 pub struct GoldenMeasurementsCatalog {
     pub(super) snapshot: Arc<Snapshot>,
     digest: Arc<str>,
-    pub(super) files: Arc<HashMap<String, Vec<u8>>>,
+    pub(super) materials: Arc<GoldenMeasurementsMaterials>,
+    pub(super) file_indices: Arc<HashMap<String, usize>>,
     // A new signed snapshot owns a fresh download table, even if its digest is unchanged.
     pub(super) indexed: Arc<Mutex<HashMap<String, ComposeEntry>>>,
 }
@@ -162,6 +168,7 @@ pub struct GoldenMeasurementsCatalog {
 impl GoldenMeasurementsCatalog {
     pub(super) fn from_verified(
         catalog_json: &[u8],
+        signature_bundle: &str,
         compose_files: Vec<Vec<u8>>,
         certificate_identity: &str,
     ) -> Result<Self, VerificationError> {
@@ -196,20 +203,34 @@ impl GoldenMeasurementsCatalog {
         {
             return Err(error("snapshot"));
         }
-        Ok(Self::new(s, catalog_json, compose_files))
-    }
-
-    fn new(s: Snapshot, catalog_json: &[u8], compose_files: Vec<Vec<u8>>) -> Self {
-        let files = compose_files
-            .into_iter()
-            .map(|bytes| (hex::encode(Sha256::digest(&bytes)), bytes))
-            .collect();
-        Self {
+        let mut catalog = Self {
             snapshot: Arc::new(s),
             digest: hex::encode(Sha256::digest(catalog_json)).into(),
-            files: Arc::new(files),
+            materials: Arc::new(GoldenMeasurementsMaterials {
+                catalog_json: catalog_json.into(),
+                signature_bundle: signature_bundle.into(),
+                compose_files: Vec::new(),
+            }),
+            file_indices: Arc::default(),
             indexed: Arc::default(),
+        };
+        for bytes in compose_files {
+            catalog.add_compose_file(hex::encode(Sha256::digest(&bytes)), bytes);
         }
+        Ok(catalog)
+    }
+
+    pub(super) fn add_compose_file(&mut self, digest: String, bytes: Vec<u8>) {
+        if let Entry::Vacant(slot) = Arc::make_mut(&mut self.file_indices).entry(digest) {
+            let files = &mut Arc::make_mut(&mut self.materials).compose_files;
+            slot.insert(files.len());
+            files.push(bytes);
+        }
+    }
+
+    /// Copy the original signed bytes, Sigstore bundle and Compose files for offline replay.
+    pub fn export_materials(&self) -> GoldenMeasurementsMaterials {
+        self.materials.as_ref().clone()
     }
 
     /// SHA-256 of the original signed bytes, in lowercase hex.
@@ -323,7 +344,7 @@ impl GoldenMeasurementsCatalog {
     async fn report(
         &self,
         decision: &mut Decision,
-        source: &mut ComposeSource<'_>,
+        source: ComposeSource,
         v: &VerifiedAttestationEvidence,
         config: Option<&str>,
         kind: &str,
@@ -361,7 +382,7 @@ impl GoldenMeasurementsCatalog {
         }) {
             return Err(error("instance_binding"));
         }
-        for (hash, file) in self.active_files(&manager.actions, decision)? {
+        for (hash, file) in self.check_active_files(&manager.actions, decision)? {
             self.check_compose(decision, hash, file, source).await?;
             result.compose_files.push(hash.to_string());
         }
@@ -373,14 +394,14 @@ impl GoldenMeasurementsCatalog {
         &self,
         gateway: &VerifiedGatewayAttestation,
         models: &[VerifiedModelAttestation],
-        mut source: ComposeSource<'_>,
+        source: ComposeSource,
     ) -> Result<GoldenMeasurementsResult, VerificationError> {
         require_evidence(gateway, models)?;
         let mut decision = Decision::new();
         let gateway = self
             .report(
                 &mut decision,
-                &mut source,
+                source,
                 &gateway.evidence,
                 gateway.report.evidence.vm_config.as_deref(),
                 "cloud_api",
@@ -391,7 +412,7 @@ impl GoldenMeasurementsCatalog {
             reports.push(
                 self.report(
                     &mut decision,
-                    &mut source,
+                    source,
                     &m.evidence,
                     m.report.evidence.vm_config.as_deref(),
                     "inference",

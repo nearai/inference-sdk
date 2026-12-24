@@ -14,13 +14,10 @@ async fn main() -> Result<()> {
     let (gateway, models) = verify_attestations_offline(materials).await?;
 
     // The verified reports determine which Compose files to download.
-    let files = fetch_golden_measurements_materials(
-        &gateway,
-        &models,
-        &GoldenMeasurementsSource::default(),
-    )
-    .await?;
-    let result = verify_golden_measurements_offline(&gateway, &models, files).await?;
+    let catalog =
+        fetch_golden_measurements_catalog(&gateway, &models, &GoldenMeasurementsSource::default())
+            .await?;
+    let result = verify_golden_measurements(&gateway, &models, Some(&catalog)).await?;
     println!("{result:#?}");
 
     if let Some(key) = chat_key {
@@ -102,19 +99,6 @@ async fn verify_attestations_offline(
         models.push(model);
     }
     Ok((gateway, models))
-}
-
-async fn verify_golden_measurements_offline(
-    gateway: &VerifiedGatewayAttestation,
-    models: &[VerifiedModelAttestation],
-    files: GoldenMeasurementsMaterials,
-) -> Result<GoldenMeasurementsResult> {
-    let catalog = GoldenMeasurementsCatalog::from_signed(
-        &files.catalog_json,
-        &files.signature_bundle,
-        files.compose_files,
-    )?;
-    Ok(verify_golden_measurements(gateway, models, Some(&catalog)).await?)
 }
 
 async fn fetch_response_materials(

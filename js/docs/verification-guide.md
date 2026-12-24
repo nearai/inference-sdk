@@ -432,8 +432,9 @@ and pinned connection. Verify the original encrypted bytes according to
 The [offline example](../../examples/example-js/verify-offline.ts)
 verifies the Gateway and model reports with downloaded hardware collateral.
 It then uses the verified reports to fetch the Golden catalog and required
-Compose files for a separate offline check. If you store the materials,
-protect the original client bindings and trusted NVIDIA public keys.
+Compose files for a separate offline check. To transfer the catalog, use
+[`catalog.exportMaterials()`](./api-reference.md#golden-measurements).
+Protect the original client bindings and trusted NVIDIA public keys.
 
 ## Signature lookup access and retries
 

@@ -352,11 +352,10 @@ Pass the saved materials via `GatewayVerificationOptions.Collateral` or
 Missing required inputs fail locally. Omitting the optional Compose Manager
 collateral skips that check.
 
-Pass the verified reports to `FetchGoldenMeasurementsMaterials` to download
-the signed catalog and required Compose files. Rebuild the fixed catalog with
-`NewGoldenMeasurementsCatalogFromSigned` and call `VerifyGoldenMeasurements`
-on the same reports. For a custom certificate identity, use
-`NewGoldenMeasurementsCatalogFromSignedWithIdentity`.
+Pass the verified reports to `FetchGoldenMeasurementsCatalog` to authenticate
+the catalog and download the required Compose files. Check the deployment
+offline with `VerifyGoldenMeasurements(ctx, gateway, models, catalog)`.
+To save or transfer the catalog, [export and restore the signed materials](./api-reference.md#golden-measurements).
 [Offline example](../../examples/example-go/cmd/verify-offline/main.go)
 
 ## Retention and lifecycle

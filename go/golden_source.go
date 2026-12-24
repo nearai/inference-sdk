@@ -2,8 +2,6 @@ package nearai
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -82,15 +80,15 @@ func newGoldenVerifier(options ...GoldenMeasurementsOptions) (*goldenVerifier, e
 		return nil, err
 	}
 	g.load = func(ctx context.Context) (*GoldenMeasurementsCatalog, error) {
-		catalog, _, err := downloadGoldenCatalog(ctx, documentURL, bundleURL, config.CertificateIdentity)
-		return catalog, err
+		return downloadGoldenCatalog(ctx, documentURL, bundleURL, config.CertificateIdentity)
 	}
 	return g, nil
 }
 
-// FetchGoldenMeasurementsMaterials verifies an online catalog and collects only
-// the Compose files selected by the authenticated reports.
-func FetchGoldenMeasurementsMaterials(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation, options ...GoldenMeasurementsFetchOptions) (*GoldenMeasurementsMaterials, error) {
+// FetchGoldenMeasurementsCatalog authenticates the signed catalog and downloads
+// the active Compose files selected by the reports. Call VerifyGoldenMeasurements
+// with the returned catalog to check the deployment offline.
+func FetchGoldenMeasurementsCatalog(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation, options ...GoldenMeasurementsFetchOptions) (*GoldenMeasurementsCatalog, error) {
 	if err := requireGoldenEvidence(gateway, models); err != nil {
 		return nil, err
 	}
@@ -102,15 +100,44 @@ func FetchGoldenMeasurementsMaterials(ctx context.Context, gateway VerifiedAttes
 	if err != nil {
 		return nil, err
 	}
-	catalog, materials, err := downloadGoldenCatalog(ctx, documentURL, bundleURL, o.CertificateIdentity)
+	catalog, err := downloadGoldenCatalog(ctx, documentURL, bundleURL, o.CertificateIdentity)
 	if err != nil {
 		return nil, err
 	}
-	matcher := &goldenMatch{GoldenMeasurementsCatalog: catalog, online: true, archive: materials}
-	if _, err := matcher.match(ctx, ctx, gateway, models); err != nil {
+	if err := catalog.fetchComposeFiles(ctx, gateway, models); err != nil {
 		return nil, err
 	}
-	return materials, nil
+	return catalog, nil
+}
+
+func (g *GoldenMeasurementsCatalog) fetchComposeFiles(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) error {
+	managers := []*VerifiedComposeManagerAttestation{gateway.Deployment.ComposeManager}
+	for i := range models {
+		managers = append(managers, models[i].Deployment.ComposeManager)
+	}
+	// Validate all selections against the signed catalog before downloading files.
+	var hashes []string
+	for _, manager := range managers {
+		if manager == nil {
+			continue
+		}
+		selected, err := g.activeComposeFiles(manager.Actions)
+		if err != nil {
+			return err
+		}
+		hashes = append(hashes, selected...)
+	}
+	for _, hash := range hashes {
+		if _, ok := g.files[hash]; ok {
+			continue
+		}
+		raw, err := downloadGoldenCompose(ctx, hash, g.snapshot.Files[hash])
+		if err != nil {
+			return err
+		}
+		g.addComposeFile(hash, raw)
+	}
+	return nil
 }
 
 func (g *goldenVerifier) get(ctx, client context.Context, force bool) (*goldenMatch, bool, error) {
@@ -153,7 +180,7 @@ func (g *goldenVerifier) get(ctx, client context.Context, force bool) (*goldenMa
 	}
 }
 
-func downloadGoldenCatalog(ctx context.Context, documentURL, bundleURL, identity string) (*GoldenMeasurementsCatalog, *GoldenMeasurementsMaterials, error) {
+func downloadGoldenCatalog(ctx context.Context, documentURL, bundleURL, identity string) (*GoldenMeasurementsCatalog, error) {
 	if identity == "" {
 		identity = productionGoldenCertificateIdentity
 	}
@@ -170,13 +197,9 @@ func downloadGoldenCatalog(ctx context.Context, documentURL, bundleURL, identity
 		return err
 	})
 	if err := downloads.Wait(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	catalog, err := NewGoldenMeasurementsCatalogFromSignedWithIdentity(raw, signature, nil, identity)
-	if err != nil {
-		return nil, nil, err
-	}
-	return catalog, &GoldenMeasurementsMaterials{CatalogJSON: raw, SignatureBundle: signature}, nil
+	return NewGoldenMeasurementsCatalogFromSignedWithIdentity(raw, signature, nil, identity)
 }
 
 func goldenURLs(document string) (string, string, error) {
@@ -235,6 +258,21 @@ func (entry goldenFile) downloadURL() (string, error) {
 	return "https://raw.githubusercontent.com/" + match[1] + "/" + entry.Commit + "/" + entry.Path, nil
 }
 
+func downloadGoldenCompose(ctx context.Context, hash string, entry goldenFile) ([]byte, error) {
+	url, err := entry.downloadURL()
+	if err != nil {
+		return nil, err
+	}
+	raw, err := goldenDownload(ctx, url)
+	if err != nil {
+		return nil, err
+	}
+	if hashText(raw) != hash {
+		return nil, goldenError("compose_digest")
+	}
+	return raw, nil
+}
+
 func (g *goldenMatch) compose(ctx, client context.Context, h string, entry goldenFile) (goldenImages, error) {
 	if !g.online {
 		parse, ok := g.GoldenMeasurementsCatalog.files[h]
@@ -250,22 +288,11 @@ func (g *goldenMatch) compose(ctx, client context.Context, h string, entry golde
 		if images, ok := g.files.Load(h); ok {
 			return images, nil
 		}
-		url, err := entry.downloadURL()
+		raw, err := downloadGoldenCompose(client, h, entry)
 		if err != nil {
 			return nil, err
-		}
-		raw, err := goldenDownload(client, url)
-		if err != nil {
-			return nil, err
-		}
-		hash := sha256.Sum256(raw)
-		if hex.EncodeToString(hash[:]) != h {
-			return nil, goldenError("compose_digest")
 		}
 		images, _ := composeImages(string(raw), true)
-		if g.archive != nil {
-			g.archive.ComposeFiles = append(g.archive.ComposeFiles, raw)
-		}
 		g.files.Store(h, images)
 		return images, nil
 	})

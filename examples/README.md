@@ -91,8 +91,8 @@ Each step collects its inputs online, then verifies them locally.
 
 1. Fetch the Gateway and model reports and their hardware collateral. Verify
    each report offline with its original client binding.
-2. Use the verified reports to download the signed Golden catalog and the
-   required Compose files. Check the same reports against that catalog offline.
+2. Use the verified reports to fetch the [Golden catalog](../GOLDEN_MEASUREMENTS.md#prepare-an-offline-check)
+   and required Compose files. Check the same reports against that catalog offline.
 3. Optionally, add `--chat` (`-- --chat` with Cargo) and set `NEARAI_API_KEY`.
    The example sends one Chat request without E2EE, fetches its signature,
    then verifies the receipt offline using the reports from step 1.

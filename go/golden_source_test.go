@@ -79,7 +79,7 @@ func TestGoldenCustomURL(t *testing.T) {
 	_, err := client.VerifyDeployment(t.Context(), "canonical/model")
 	requireGoldenReason(t, err, "signature")
 
-	_, err = FetchGoldenMeasurementsMaterials(t.Context(), goldenGatewayReport(t, "ab"), []VerifiedAttestation{goldenModelReport(t)},
+	_, err = FetchGoldenMeasurementsCatalog(t.Context(), goldenGatewayReport(t, "ab"), []VerifiedAttestation{goldenModelReport(t)},
 		GoldenMeasurementsFetchOptions{URL: server.URL + path + query})
 	requireGoldenReason(t, err, "signature")
 }
@@ -277,7 +277,8 @@ func TestGoldenLateComposeCannotChangeTheRefreshedCatalog(t *testing.T) {
 				gateway := goldenGatewayReport(t, "ab")
 				models := []VerifiedAttestation{goldenManagedActions(t, goldenComposeUp("prod/0.yaml", first))}
 				old := goldenCatalog(t)
-				fresh, err := goldenMeasurementsCatalogFromVerified(append(goldenFixture(t, "boot.json"), '\n'), nil, productionGoldenCertificateIdentity)
+				materials := GoldenMeasurementsMaterials{CatalogJSON: append(goldenFixture(t, "boot.json"), '\n')}
+				fresh, err := goldenMeasurementsCatalogFromVerified(materials, productionGoldenCertificateIdentity)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -335,10 +336,32 @@ func TestGoldenLateComposeCannotChangeTheRefreshedCatalog(t *testing.T) {
 	}
 }
 
-func TestGoldenArchiveReplaysOnlyActiveFiles(t *testing.T) {
+func TestGoldenFetchDefersDeploymentPolicy(t *testing.T) {
+	first, _ := goldenManagedFiles(t)
+	gateway := goldenGatewayReport(t, "ab")
+	model := goldenManagedActions(t, goldenComposeUp("prod/0.yaml", first))
+	model.Deployment.RuntimeMeasurements.AppID = strings.Repeat("00", 20)
+	models := []VerifiedAttestation{model}
+	calls := goldenComposeDownloads(t, func(_ int, _ string) (int, []byte) { return 200, first })
+	catalog := goldenCatalog(t)
+	if err := catalog.fetchComposeFiles(t.Context(), gateway, models); err != nil {
+		t.Fatal(err)
+	}
+	_, err := VerifyGoldenMeasurements(t.Context(), gateway, models, catalog)
+	requireGoldenReason(t, err, "keys")
+	if calls.Load() != 1 {
+		t.Fatalf("expected one Compose download, got %d", calls.Load())
+	}
+}
+
+func TestGoldenExportReplaysOnlyActiveFiles(t *testing.T) {
 	first, second := goldenManagedFiles(t)
-	archive := new(GoldenMeasurementsMaterials)
-	matcher := &goldenMatch{GoldenMeasurementsCatalog: goldenCatalog(t), online: true, archive: archive}
+	// Use the same preverified fixture boundary as the online verifier tests.
+	original := GoldenMeasurementsMaterials{CatalogJSON: goldenFixture(t, "boot.json"), SignatureBundle: []byte("{}\n")}
+	catalog, err := goldenMeasurementsCatalogFromVerified(original, productionGoldenCertificateIdentity)
+	if err != nil {
+		t.Fatal(err)
+	}
 	late := goldenComposeUp("prod/0.yaml", first)
 	late["timestamp"] = "2025-01-31T01:00:00Z"
 	unused := goldenComposeUp("prod/mixed.yaml", goldenFixture(t, "mixed-images.yaml"))
@@ -357,12 +380,31 @@ func TestGoldenArchiveReplaysOnlyActiveFiles(t *testing.T) {
 		t.Errorf("requested inactive file: %s", path)
 		return 404, nil
 	})
-	result, err := matcher.match(t.Context(), t.Context(), gateway, models)
-	if err != nil || calls.Load() != 2 || !reflect.DeepEqual(archive.ComposeFiles, [][]byte{first, second}) {
-		t.Fatalf("archive mismatch: %v, downloads %d", err, calls.Load())
+	if err := catalog.fetchComposeFiles(t.Context(), gateway, models); err != nil {
+		t.Fatal(err)
+	}
+	want := original
+	want.ComposeFiles = [][]byte{first, second}
+	archive := catalog.ExportMaterials()
+	if calls.Load() != 2 || !reflect.DeepEqual(archive, want) {
+		t.Fatalf("archive mismatch, downloads %d", calls.Load())
 	}
 	slices.Reverse(archive.ComposeFiles)
-	offline := goldenCatalog(t, archive.ComposeFiles...)
+	offline, err := goldenMeasurementsCatalogFromVerified(archive, productionGoldenCertificateIdentity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(archive.CatalogJSON)
+	clear(archive.SignatureBundle)
+	clear(archive.ComposeFiles[0])
+	if !reflect.DeepEqual(catalog.ExportMaterials(), want) ||
+		!bytes.Equal(offline.ExportMaterials().SignatureBundle, original.SignatureBundle) {
+		t.Fatal("mutating exported materials changed the catalog")
+	}
+	result, err := VerifyGoldenMeasurements(t.Context(), gateway, models, catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
 	replayed, err := VerifyGoldenMeasurements(t.Context(), gateway, models, offline)
 	if err != nil || calls.Load() != 2 || !reflect.DeepEqual(result, replayed) {
 		t.Fatalf("offline result mismatch: %v, downloads %d", err, calls.Load())

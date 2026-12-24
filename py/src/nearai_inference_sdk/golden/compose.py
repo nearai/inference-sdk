@@ -85,13 +85,12 @@ def _action_time(entry):
     return parsed, digits.ljust(9, '0')[6:]
 
 
-def _deployment_files(actions, data, decision):
+def active_files(actions, data):
+    """Resolve the active paths and digests against the authenticated catalog."""
     current = {}
     # Keep first-seen paths for downloads, with the last action winning ties.
     for action in actions:
         when = _action_time(action)
-        if action['action'] == 'compose_manager_started':
-            check_images(_image_refs(action.get('image', '')), data, decision)
         if action['action'] in ('compose_up', 'compose_down'):
             if not action.get('file'):
                 raise golden_error('invalid_evidence')
@@ -103,13 +102,12 @@ def _deployment_files(actions, data, decision):
         if action['action'] != 'compose_up':
             continue
         digest = action.get('file_sha256')
+        if not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}', digest):
+            raise golden_error('compose_file')
         entry = data['compose_files'].get(digest)
-        decision.check(entry, 'compose_file')
-        if entry['path'] != path:
+        if entry is None or entry['path'] != path:
             raise golden_error('compose_file')
         result[digest] = entry
-    if not result:
-        raise golden_error('compose_file')
     return result
 
 
@@ -130,4 +128,12 @@ def managed_files(deployment, data, decision):
         raise golden_error('instance_binding')
     if instance.lower() != (other or '').lower():
         raise golden_error('instance_binding')
-    return _deployment_files(manager.actions, data, decision)
+    for action in manager.actions:
+        if action['action'] == 'compose_manager_started':
+            check_images(_image_refs(action.get('image', '')), data, decision)
+    files = active_files(manager.actions, data)
+    if not files:
+        raise golden_error('compose_file')
+    for entry in files.values():
+        decision.check(entry, 'compose_file')
+    return files

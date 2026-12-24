@@ -10,6 +10,7 @@ from sigstore.models import Bundle
 from sigstore.verify import Verifier
 from sigstore.verify.policy import Identity
 
+from ..types.golden_measurements import GoldenMeasurementsMaterials
 from ..utils.errors import verification_failure
 from .policy import golden_error
 from .snapshot import validate_snapshot
@@ -70,6 +71,14 @@ class GoldenMeasurementsCatalog:
     def digest(self) -> str:
         """SHA-256 of the original signed bytes, in lowercase hex."""
         return self._digest
+
+    def export_materials(self) -> GoldenMeasurementsMaterials:
+        """Return the original release bytes and Compose files for offline replay."""
+        return GoldenMeasurementsMaterials(
+            catalog_json=self._catalog_json,
+            signature_bundle=self._signature_bundle,
+            compose_files=list(self._files.values()),
+        )
 
 
 def _parse(document, certificate_identity=_PRODUCTION_CERTIFICATE_IDENTITY):

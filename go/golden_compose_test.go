@@ -210,8 +210,17 @@ func TestGoldenSelectedComposeRequiresUTF8(t *testing.T) {
 func TestGoldenManagedComposeRejectsUnpinnedImage(t *testing.T) {
 	mixed := goldenFixture(t, "mixed-images.yaml")
 	managed := goldenManagedActions(t, goldenComposeUp("prod/mixed.yaml", mixed))
-	_, err := VerifyGoldenMeasurements(t.Context(), goldenGatewayReport(t, "ab"), []VerifiedAttestation{managed}, goldenCatalog(t, mixed))
+	calls := goldenComposeDownloads(t, func(_ int, _ string) (int, []byte) { return 200, mixed })
+	gateway, models := goldenGatewayReport(t, "ab"), []VerifiedAttestation{managed}
+	catalog := goldenCatalog(t)
+	if err := catalog.fetchComposeFiles(t.Context(), gateway, models); err != nil {
+		t.Fatal(err)
+	}
+	_, err := VerifyGoldenMeasurements(t.Context(), gateway, models, catalog)
 	requireGoldenReason(t, err, "image")
+	if calls.Load() != 1 {
+		t.Fatalf("expected one Compose download, got %d", calls.Load())
+	}
 }
 
 func TestGoldenComposeDownloadChecksDigestBeforeCaching(t *testing.T) {
@@ -254,7 +263,7 @@ func TestGoldenCachedComposeRechecksImagePolicy(t *testing.T) {
 	end := time.Now()
 	catalog := newGoldenMeasurementsCatalog(goldenSnapshot{Images: map[string]map[string]goldenWindow{
 		"demo": {digest: {From: goldenTime{end.Add(-time.Hour), true}, Revoked: goldenTime{end, true}}},
-	}}, nil, [][]byte{file})
+	}}, GoldenMeasurementsMaterials{ComposeFiles: [][]byte{file}})
 	verifier := &goldenMatch{GoldenMeasurementsCatalog: catalog}
 	check := func(now time.Time) error {
 		images, err := verifier.compose(t.Context(), t.Context(), hash, goldenFile{})
@@ -335,7 +344,10 @@ func TestGoldenUnknownFileBlocksAllComposeDownloads(t *testing.T) {
 	c := goldenCatalog(t)
 	v := testGoldenVerifier(t)
 	v.load = func(context.Context) (*GoldenMeasurementsCatalog, error) { return c, nil }
-	_, err := VerifyGoldenMeasurements(t.Context(), goldenGatewayReport(t, "ab"), []VerifiedAttestation{model}, v)
+	gateway := goldenGatewayReport(t, "ab")
+	valid := goldenManagedReport(t, first, second)
+	requireGoldenReason(t, c.fetchComposeFiles(t.Context(), gateway, []VerifiedAttestation{valid, model}), "compose_file")
+	_, err := VerifyGoldenMeasurements(t.Context(), gateway, []VerifiedAttestation{model}, v)
 	requireGoldenReason(t, err, "compose_file")
 }
 

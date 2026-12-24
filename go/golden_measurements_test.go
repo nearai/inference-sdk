@@ -21,7 +21,7 @@ func TestGoldenInvalidSignatureBeforeSchemaVersion(t *testing.T) {
 func TestGoldenSchemaVersion(t *testing.T) {
 	for _, version := range []string{"2", "2.0"} {
 		newer := []byte(`{"schema_version":` + version + `,"published_at":{}}`)
-		_, err := goldenMeasurementsCatalogFromVerified(newer, nil, productionGoldenCertificateIdentity)
+		_, err := goldenMeasurementsCatalogFromVerified(GoldenMeasurementsMaterials{CatalogJSON: newer}, productionGoldenCertificateIdentity)
 		requireGoldenReason(t, err, "unsupported_schema_version")
 		details := err.(*Error).Details
 		if details["actual"] != 2 || !reflect.DeepEqual(details["supported"], []int{1}) {
@@ -29,7 +29,7 @@ func TestGoldenSchemaVersion(t *testing.T) {
 		}
 	}
 	for _, doc := range []string{`{}`, `{"schema_version":"2"}`, `{"schema_version":0}`, `{"schema_version":1.5}`, `{"schema_version":9007199254740992}`, `{"schema_version":1}`} {
-		_, err := goldenMeasurementsCatalogFromVerified([]byte(doc), nil, productionGoldenCertificateIdentity)
+		_, err := goldenMeasurementsCatalogFromVerified(GoldenMeasurementsMaterials{CatalogJSON: []byte(doc)}, productionGoldenCertificateIdentity)
 		requireGoldenReason(t, err, "snapshot")
 	}
 }
@@ -50,7 +50,7 @@ func TestGoldenInvalidSignedFields(t *testing.T) {
 			if bytes.Equal(doc, raw) {
 				t.Fatal("snapshot field was not replaced")
 			}
-			_, err := goldenMeasurementsCatalogFromVerified(doc, nil, productionGoldenCertificateIdentity)
+			_, err := goldenMeasurementsCatalogFromVerified(GoldenMeasurementsMaterials{CatalogJSON: doc}, productionGoldenCertificateIdentity)
 			requireGoldenReason(t, err, "snapshot")
 		})
 	}
@@ -60,10 +60,10 @@ func TestGoldenCertificateIdentity(t *testing.T) {
 	raw := goldenFixture(t, "boot.json")
 	const other = "https://example.org/publish"
 	doc := bytes.Replace(raw, []byte(productionGoldenCertificateIdentity), []byte(other), 1)
-	if _, err := goldenMeasurementsCatalogFromVerified(doc, nil, other); err != nil {
+	if _, err := goldenMeasurementsCatalogFromVerified(GoldenMeasurementsMaterials{CatalogJSON: doc}, other); err != nil {
 		t.Fatal(err)
 	}
-	_, err := goldenMeasurementsCatalogFromVerified(doc, nil, productionGoldenCertificateIdentity)
+	_, err := goldenMeasurementsCatalogFromVerified(GoldenMeasurementsMaterials{CatalogJSON: doc}, productionGoldenCertificateIdentity)
 	requireGoldenReason(t, err, "snapshot")
 }
 
@@ -229,9 +229,9 @@ func TestVerifyGoldenMeasurementsGatewayOnly(t *testing.T) {
 		_, err = VerifyGoldenMeasurements(t.Context(), VerifiedAttestation{}, []VerifiedAttestation{goldenModelReport(t)}, v)
 		requireGoldenReason(t, err, "invalid_evidence")
 	}
-	_, err := FetchGoldenMeasurementsMaterials(t.Context(), gateway, nil)
+	_, err := FetchGoldenMeasurementsCatalog(t.Context(), gateway, nil)
 	requireCode(t, err, "policy.model_attestation_required")
-	_, err = FetchGoldenMeasurementsMaterials(t.Context(), VerifiedAttestation{}, []VerifiedAttestation{goldenModelReport(t)})
+	_, err = FetchGoldenMeasurementsCatalog(t.Context(), VerifiedAttestation{}, []VerifiedAttestation{goldenModelReport(t)})
 	requireGoldenReason(t, err, "invalid_evidence")
 }
 
@@ -303,7 +303,7 @@ func TestGoldenParsesOnlyCompleteSinglePlatformShapes(t *testing.T) {
 		t.Run(tc.Name, func(t *testing.T) {
 			const prefix = `"shapes": [`
 			doc := bytes.Replace(raw, []byte(prefix), []byte(prefix+string(tc.Shape)+","), 1)
-			_, err := goldenMeasurementsCatalogFromVerified(doc, nil, productionGoldenCertificateIdentity)
+			_, err := goldenMeasurementsCatalogFromVerified(GoldenMeasurementsMaterials{CatalogJSON: doc}, productionGoldenCertificateIdentity)
 			requireGoldenReason(t, err, "snapshot")
 		})
 	}
@@ -312,7 +312,7 @@ func TestGoldenParsesOnlyCompleteSinglePlatformShapes(t *testing.T) {
 func TestGoldenShapeMetadataAndConstraints(t *testing.T) {
 	raw := goldenFixture(t, "boot.json")
 	doc := bytes.ReplaceAll(raw, []byte(`"vm_config":`), []byte(`"metadata":{"revision":2},"vm_config":`))
-	catalog, err := goldenMeasurementsCatalogFromVerified(doc, nil, productionGoldenCertificateIdentity)
+	catalog, err := goldenMeasurementsCatalogFromVerified(GoldenMeasurementsMaterials{CatalogJSON: doc}, productionGoldenCertificateIdentity)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,7 +324,7 @@ func TestGoldenShapeMetadataAndConstraints(t *testing.T) {
 	}
 	const prefix = `"vm_config": {`
 	modified := bytes.Replace(doc, []byte(prefix), []byte(prefix+`"revision":2,`), 2)
-	updated, err := goldenMeasurementsCatalogFromVerified(modified, nil, productionGoldenCertificateIdentity)
+	updated, err := goldenMeasurementsCatalogFromVerified(GoldenMeasurementsMaterials{CatalogJSON: modified}, productionGoldenCertificateIdentity)
 	if err != nil {
 		t.Fatal(err)
 	}

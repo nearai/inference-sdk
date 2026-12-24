@@ -23,6 +23,7 @@ from nearai_inference_sdk import (
     VerifiedModelAttestation,
     create_chat_completion,
     create_default_golden_measurements_verifier,
+    fetch_golden_measurements_catalog,
     verify_deployment,
     verify_golden_measurements,
 )
@@ -350,8 +351,8 @@ async def test_default_source_downloads_only_the_catalog_and_bundle(
         ]
     )
     monkeypatch.setattr(source, 'fetch_material', material)
-    archive = await golden.fetch_golden_measurements_materials(gateway, [model])
-    assert archive.compose_files == []
+    catalog = await fetch_golden_measurements_catalog(gateway, [model])
+    assert catalog.export_materials().compose_files == []
     document = source._PRODUCTION_CATALOG_URL
     assert [call.args[0] for call in material.await_args_list] == [
         document,
@@ -672,13 +673,15 @@ async def test_selected_file_must_be_utf8_even_inside_comments(
     assert exc.value.failure.details == {'reason': 'image'}
 
 
-async def test_managed_compose_rejects_tag_only_service(
-    verified_attestations, offline_catalog
+async def test_managed_compose_rejects_tag_only_service_during_verification(
+    verified_attestations, latest, download
 ):
     gateway, model = verified_attestations
     managed = managed_model(model, compose_up('prod/mixed.yaml', MIXED))
+    download.return_value = MIXED
+    catalog = await fetch_golden_measurements_catalog(gateway, [managed])
     with pytest.raises(VerificationError) as err:
-        await verify_golden_measurements(gateway, [managed], offline_catalog([MIXED]))
+        await verify_golden_measurements(gateway, [managed], catalog)
     assert err.value.failure.details['reason'] == 'image'
 
 
@@ -734,13 +737,16 @@ async def test_unknown_active_file_blocks_all_compose_downloads(
     verified_attestations, latest, download
 ):
     gateway, model = verified_attestations
-    managed = managed_model(
+    valid = managed_model(model, compose_up('prod/0.yaml', FIRST))
+    invalid = managed_model(
         model, compose_up('prod/0.yaml', FIRST), compose_up('prod/unknown.yaml', SECOND)
     )
     with pytest.raises(VerificationError) as exc:
-        await verify_golden_measurements(gateway, [managed])
+        await verify_golden_measurements(gateway, [invalid])
     assert exc.value.failure.details['reason'] == 'compose_file'
-    latest.assert_awaited_once()
+    with pytest.raises(VerificationError) as exc:
+        await fetch_golden_measurements_catalog(gateway, [valid, invalid])
+    assert exc.value.failure.details['reason'] == 'compose_file'
     download.assert_not_awaited()
 
 
@@ -966,13 +972,16 @@ async def test_failed_compose_download_after_waiter_cancellation_is_not_cached(
     assert download.await_count == 2
 
 
-async def test_online_verifier_rejects_changed_compose_bytes(
-    verified_attestations, latest, download
+@pytest.mark.parametrize(
+    'operation', [verify_golden_measurements, fetch_golden_measurements_catalog]
+)
+async def test_rejects_changed_compose_bytes(
+    verified_attestations, latest, download, operation
 ):
     gateway, model = verified_attestations
     download.return_value = FIRST + b'\n'
     with pytest.raises(VerificationError) as err:
-        await verify_golden_measurements(gateway, [managed_model(model)])
+        await operation(gateway, [managed_model(model)])
     assert err.value.failure.details['reason'] == 'compose_digest'
     download.assert_awaited_once()
     latest.assert_awaited_once()
@@ -1071,7 +1080,7 @@ async def test_standalone_rejects_empty_models_before_download_or_custom_verific
         (verify_golden_measurements, {'verifier': custom}),
         (create_default_golden_measurements_verifier(catalog=catalog), {}),
         (create_default_golden_measurements_verifier(), {}),
-        (golden.fetch_golden_measurements_materials, {}),
+        (fetch_golden_measurements_catalog, {}),
     ):
         with pytest.raises(VerificationError) as exc:
             await verify(gateway, models, **options)
@@ -1086,7 +1095,7 @@ async def test_gateway_signer_required_before_network_or_custom_policy(
     gateway = replace(gateway, signer=replace(gateway.signer, signing_address=''))
     custom = AsyncMock()
     for verify in [
-        golden.fetch_golden_measurements_materials,
+        fetch_golden_measurements_catalog,
         create_default_golden_measurements_verifier(),
     ]:
         with pytest.raises(VerificationError) as err:
@@ -1098,10 +1107,27 @@ async def test_gateway_signer_required_before_network_or_custom_policy(
     custom.assert_not_called()
 
 
-async def test_downloaded_golden_materials_replay_offline(
-    verified_attestations,
-    latest,
-    download,
+async def test_fetch_catalog_leaves_deployment_matching_to_verification(
+    verified_attestations, latest, download
+):
+    gateway, model = verified_attestations
+    runtime = replace(MEASURED, app_id='00' * 20)
+    model = replace(
+        model, deployment=replace(model.deployment, runtime_measurements=runtime)
+    )
+    models = [managed_model(model, compose_up('prod/0.yaml', FIRST))]
+    download.return_value = FIRST
+    catalog = await fetch_golden_measurements_catalog(gateway, models)
+    assert catalog.export_materials().compose_files == [FIRST]
+    with pytest.raises(VerificationError) as exc:
+        await verify_golden_measurements(gateway, models, catalog)
+    assert exc.value.failure.details == {'reason': 'keys'}
+    download.assert_awaited_once()
+    latest.assert_awaited_once()
+
+
+async def test_fetched_catalog_and_exported_materials_replay_offline(
+    verified_attestations, make_catalog, download
 ):
     gateway, model = verified_attestations
     unused = compose_up('prod/mixed.yaml', MIXED)
@@ -1113,22 +1139,26 @@ async def test_downloaded_golden_materials_replay_offline(
         dict(unused, action='compose_down'),
     )
     models = [managed, managed]
-    download.side_effect = lambda url: FIRST if url.endswith('/prod/0.yaml') else SECOND
-    archived = await golden.fetch_golden_measurements_materials(gateway, models)
+    bundle = b'{}\n'
+    download.side_effect = [DOCUMENT, bundle, FIRST, SECOND]
+    catalog = await fetch_golden_measurements_catalog(gateway, models)
+    result = await verify_golden_measurements(gateway, models, catalog)
+    assert result['models'][1]['compose_files'] == COMPOSE_DIGESTS
+    signed_catalog.Verifier.production.return_value.verify_artifact.assert_called_once()
+    archived = catalog.export_materials()
     assert archived.catalog_json == DOCUMENT
-    assert archived.signature_bundle == b'{}'
+    assert archived.signature_bundle == bundle
     assert archived.compose_files == [FIRST, SECOND]
-    catalog = GoldenMeasurementsCatalog.from_signed(
+    restored = GoldenMeasurementsCatalog.from_signed(
         archived.catalog_json,
         archived.signature_bundle,
         compose_files=archived.compose_files[::-1],
     )
-    result = await verify_golden_measurements(
-        gateway, models, catalog, force_refresh=True
+    assert (
+        await verify_golden_measurements(gateway, models, restored, force_refresh=True)
+        == result
     )
-    assert result['models'][1]['compose_files'] == COMPOSE_DIGESTS
-    assert download.await_count == 2
-    latest.assert_awaited_once()
+    assert download.await_count == 4
 
 
 async def test_force_refresh_reloads_catalog_and_compose_files(

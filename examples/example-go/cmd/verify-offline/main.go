@@ -38,11 +38,11 @@ func main() {
 	}
 
 	// The verified reports determine which Compose files to download.
-	files, err := nearai.FetchGoldenMeasurementsMaterials(ctx, gateway, models)
+	catalog, err := nearai.FetchGoldenMeasurementsCatalog(ctx, gateway, models)
 	if err != nil {
 		log.Fatal(err)
 	}
-	result, err := verifyGoldenMeasurementsOffline(ctx, gateway, models, files)
+	result, err := nearai.VerifyGoldenMeasurements(ctx, gateway, models, catalog)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -136,19 +136,6 @@ func verifyAttestationsOffline(
 		models = append(models, model)
 	}
 	return gateway, models, nil
-}
-
-func verifyGoldenMeasurementsOffline(
-	ctx context.Context,
-	gateway nearai.VerifiedAttestation,
-	models []nearai.VerifiedAttestation,
-	files *nearai.GoldenMeasurementsMaterials,
-) (*nearai.GoldenMeasurementsResult, error) {
-	catalog, err := nearai.NewGoldenMeasurementsCatalogFromSigned(files.CatalogJSON, files.SignatureBundle, files.ComposeFiles)
-	if err != nil {
-		return nil, err
-	}
-	return nearai.VerifyGoldenMeasurements(ctx, gateway, models, catalog)
 }
 
 func fetchResponseMaterials(

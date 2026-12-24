@@ -7,7 +7,7 @@ mod source;
 
 pub use catalog::GoldenMeasurementsCatalog;
 pub use source::{
-    fetch_golden_measurements_materials, GoldenMeasurementsMaterials, GoldenMeasurementsSource,
+    fetch_golden_measurements_catalog, GoldenMeasurementsMaterials, GoldenMeasurementsSource,
 };
 
 use crate::{ApiError, VerificationError, VerifiedGatewayAttestation, VerifiedModelAttestation};
@@ -307,7 +307,6 @@ impl DefaultGoldenMeasurementsVerifier {
                 download
             } else {
                 let download = fetch_catalog(url.clone(), certificate_identity.clone())
-                    .map(|result| result.map(|(catalog, _)| catalog))
                     .boxed()
                     .shared();
                 state.pending = download.downgrade();

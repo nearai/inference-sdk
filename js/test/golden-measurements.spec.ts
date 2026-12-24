@@ -16,7 +16,7 @@ import retryCases from '../../test-fixtures/golden-retries.json';
 import snpVm from '../../test-fixtures/golden-snp-vm.json';
 import {
   createDefaultGoldenMeasurementsVerifier,
-  fetchGoldenMeasurementsMaterials,
+  fetchGoldenMeasurementsCatalog,
   GoldenMeasurementsCatalog,
   type GoldenMeasurementsMaterials,
   type GoldenMeasurementsReport,
@@ -666,6 +666,14 @@ describe('Golden Measurements Compose Manager', () => {
       goldenFailure('compose_file'),
     );
     expect(fetch).toHaveBeenCalledTimes(2);
+    await expect(
+      fetchGoldenMeasurementsCatalog({
+        gateway: evidence.gateway,
+        models: [...managedEvidence().models, ...evidence.models],
+        url: customCatalog,
+      }),
+    ).rejects.toMatchObject(goldenFailure('compose_file'));
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 
   test.each([
@@ -770,9 +778,15 @@ describe('Golden Measurements Compose Manager', () => {
     const evidence = managedEvidence({
       actions: [composeUp('prod/mixed.yaml', mixed)],
     });
-    await expect(fixed([mixed], evidence)).rejects.toMatchObject(
-      goldenFailure('image'),
-    );
+    const { fetch } = onlineVerifier(snapshot, () => new Response(mixed));
+    const catalog = await fetchGoldenMeasurementsCatalog({
+      ...evidence,
+      url: customCatalog,
+    });
+    await expect(
+      verifyGoldenMeasurements({ ...evidence, catalog }),
+    ).rejects.toMatchObject(goldenFailure('image'));
+    expect(fetch).toHaveBeenCalledTimes(3);
   });
 
   test('rejects the revoked Gateway image before checking missing model files', async () => {
@@ -875,12 +889,12 @@ describe('Golden Measurements Compose Manager', () => {
         if (String(input).endsWith(secondUp.file)) return new Response(second);
         throw new Error('unexpected download');
       });
-    const files: GoldenMeasurementsMaterials =
-      await fetchGoldenMeasurementsMaterials({
-        ...evidence,
-        url: customCatalog,
-        certificateIdentity: identity,
-      });
+    const fetched = await fetchGoldenMeasurementsCatalog({
+      ...evidence,
+      url: customCatalog,
+      certificateIdentity: identity,
+    });
+    const files: GoldenMeasurementsMaterials = fetched.exportMaterials();
     expect(fetch).toHaveBeenCalledTimes(4);
     expect(files.catalogJson).toEqual(new Uint8Array(json));
     expect(files.signatureBundle).toBe(bundle);
@@ -896,6 +910,13 @@ describe('Golden Measurements Compose Manager', () => {
     );
 
     fetch.mockClear().mockRejectedValue(new Error('offline'));
+    const direct = await verifyGoldenMeasurements({
+      ...evidence,
+      catalog: fetched,
+    });
+    expect(direct.models.map((m) => m.composeFiles)).toEqual([hashes, hashes]);
+    expect(verify).toHaveBeenCalledTimes(1);
+
     const catalog = await GoldenMeasurementsCatalog.fromSigned(
       files.catalogJson,
       files.signatureBundle,
@@ -903,7 +924,7 @@ describe('Golden Measurements Compose Manager', () => {
       identity,
     );
     const result = await verifyGoldenMeasurements({ ...evidence, catalog });
-    expect(result.models.map((m) => m.composeFiles)).toEqual([hashes, hashes]);
+    expect(result).toEqual(direct);
     expect(verify).toHaveBeenCalledTimes(2);
     const incomplete = await GoldenMeasurementsCatalog.fromSigned(
       files.catalogJson,
@@ -924,11 +945,11 @@ describe('Golden Measurements Compose Manager', () => {
     );
     const input = { ...managedEvidence(), url: customCatalog };
     signature.mockResolvedValueOnce(false);
-    await expect(fetchGoldenMeasurementsMaterials(input)).rejects.toMatchObject(
+    await expect(fetchGoldenMeasurementsCatalog(input)).rejects.toMatchObject(
       goldenFailure('signature'),
     );
     expect(fetch).toHaveBeenCalledTimes(2);
-    await expect(fetchGoldenMeasurementsMaterials(input)).rejects.toMatchObject(
+    await expect(fetchGoldenMeasurementsCatalog(input)).rejects.toMatchObject(
       goldenFailure('compose_digest'),
     );
     expect(fetch).toHaveBeenCalledTimes(5);
@@ -1247,8 +1268,8 @@ describe('Standalone Golden Measurements verification', () => {
     const fetch = blockFetch()
       .mockResolvedValueOnce(new Response(new Uint8Array(snapshot)))
       .mockResolvedValueOnce(new Response('{}'));
-    const files = await fetchGoldenMeasurementsMaterials(evidence);
-    expect(files.composeFiles).toEqual([]);
+    const catalog = await fetchGoldenMeasurementsCatalog(evidence);
+    expect(catalog.exportMaterials().composeFiles).toEqual([]);
     expect(fetch.mock.calls.map(([input]) => input)).toEqual([
       defaultCatalog,
       `${defaultCatalog}.sigstore.json`,
@@ -1257,6 +1278,22 @@ describe('Standalone Golden Measurements verification', () => {
       expect(init?.credentials).toBe('omit');
       expect(init?.headers).toBeUndefined();
     }
+  });
+
+  test('fetches the catalog before checking the deployment App ID', async () => {
+    const { fetch } = onlineVerifier();
+    const input = {
+      gateway: gatewayReport('ab', '00'.repeat(20)),
+      models: evidence.models,
+    };
+    const catalog = await fetchGoldenMeasurementsCatalog({
+      ...input,
+      url: customCatalog,
+    });
+    await expect(
+      verifyGoldenMeasurements({ ...input, catalog }),
+    ).rejects.toMatchObject(goldenFailure('keys'));
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   test('a fixed verifier returns the same summary as its catalog', async () => {
@@ -1301,9 +1338,9 @@ describe('Standalone Golden Measurements verification', () => {
       await expect(
         createDefaultGoldenMeasurementsVerifier()(input),
       ).rejects.toMatchObject(error);
-      await expect(
-        fetchGoldenMeasurementsMaterials(input),
-      ).rejects.toMatchObject(error);
+      await expect(fetchGoldenMeasurementsCatalog(input)).rejects.toMatchObject(
+        error,
+      );
       expect(fetch).not.toHaveBeenCalled();
       expect(verifier).not.toHaveBeenCalled();
     },
@@ -1318,7 +1355,7 @@ describe('Standalone Golden Measurements verification', () => {
     const input = { ...evidence, gateway };
     const verifier = jest.fn();
     const error = goldenFailure('invalid_evidence');
-    await expect(fetchGoldenMeasurementsMaterials(input)).rejects.toMatchObject(
+    await expect(fetchGoldenMeasurementsCatalog(input)).rejects.toMatchObject(
       error,
     );
     await expect(

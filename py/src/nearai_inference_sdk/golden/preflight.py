@@ -8,17 +8,21 @@ from collections.abc import Awaitable, Sequence
 from time import monotonic
 from typing import Protocol
 
-from ..types.golden_measurements import (
-    GoldenMeasurementsMaterials,
-    GoldenMeasurementsResult,
-)
+from ..types.golden_measurements import GoldenMeasurementsResult
 from ..types.verification import VerifiedGatewayAttestation, VerifiedModelAttestation
 from ..utils.common import maybe_await
 from ..utils.errors import VerificationError, verification_failure
+from .compose import active_files
 from .match import _CatalogMatch
 from .policy import golden_error
 from .signed_catalog import _PRODUCTION_CERTIFICATE_IDENTITY, GoldenMeasurementsCatalog
-from .source import _PRODUCTION_CATALOG_URL, _catalog_urls, _latest, _observe_download
+from .source import (
+    _PRODUCTION_CATALOG_URL,
+    _catalog_urls,
+    _download_compose,
+    _latest,
+    _observe_download,
+)
 
 _DEFAULT_CATALOG_TTL_MS = 60 * 60 * 1000
 
@@ -69,14 +73,14 @@ def _require_evidence(gateway, models):
         raise golden_error('invalid_evidence')
 
 
-async def fetch_golden_measurements_materials(
+async def fetch_golden_measurements_catalog(
     gateway: VerifiedGatewayAttestation,
     models: Sequence[VerifiedModelAttestation],
     *,
     url: str | None = None,
     certificate_identity: str | None = None,
-) -> GoldenMeasurementsMaterials:
-    """Download and verify a signed snapshot and the active Compose files."""
+) -> GoldenMeasurementsCatalog:
+    """Authenticate a catalog and its active Compose files for later verification."""
     _require_evidence(gateway, models)
     catalog = await _latest(
         *_catalog_urls(_PRODUCTION_CATALOG_URL if url is None else url),
@@ -84,13 +88,17 @@ async def fetch_golden_measurements_materials(
         if certificate_identity is None
         else certificate_identity,
     )
-    files: list[bytes] = []
-    await _CatalogMatch(catalog, online=True, archive=files).match(gateway, models)
-    return GoldenMeasurementsMaterials(
-        catalog_json=catalog._catalog_json,
-        signature_bundle=catalog._signature_bundle,
-        compose_files=files,
-    )
+    files = {}
+    try:
+        for report in (gateway, *models):
+            manager = report.deployment.compose_manager
+            if manager is not None:
+                files.update(active_files(manager.actions, catalog._snapshot))
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise golden_error('invalid_evidence') from exc
+    for digest, entry in files.items():
+        catalog._files[digest] = await _download_compose(digest, entry)
+    return catalog
 
 
 async def verify_golden_measurements(

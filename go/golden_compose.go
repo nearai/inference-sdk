@@ -12,6 +12,7 @@ import (
 
 var goldenComment = regexp.MustCompile(`(^|[ \t\r\n])#[^\r\n]*`)
 
+var goldenComposeDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var goldenDigest = regexp.MustCompile(`@sha256:[0-9a-f]{64}`)
 var goldenRef = regexp.MustCompile(`(?i)(?:\$\{[a-z_][a-z0-9_]*:?-)?([a-z0-9][a-z0-9._:/-]*)@(sha256:[0-9a-f]{64})\b`)
 var goldenHub = regexp.MustCompile(`^(?:index\.|registry-1\.)?docker\.io/(?:library/)?`)
@@ -118,8 +119,8 @@ func (g *GoldenMeasurementsCatalog) checkImages(images goldenImages, decision *g
 	return nil
 }
 
-// Validate the full action log and its signed file selections before any file download.
-func (catalog *GoldenMeasurementsCatalog) activeComposeFiles(actions []ComposeManagerAction, decision *goldenDecision) ([]string, error) {
+// Resolve the latest action for each path against the signed catalog.
+func (catalog *GoldenMeasurementsCatalog) activeComposeFiles(actions []ComposeManagerAction) ([]string, error) {
 	type action struct {
 		when time.Time
 		up   bool
@@ -129,30 +130,24 @@ func (catalog *GoldenMeasurementsCatalog) activeComposeFiles(actions []ComposeMa
 	var paths []string
 	current := map[string]action{}
 	for _, a := range actions {
-		timestamp, _ := a["timestamp"].(string)
-		when, ok := parseGoldenTime(timestamp)
+		when, ok := parseGoldenTime(actionString(a, "timestamp"))
 		if !ok {
 			return nil, goldenError("invalid_evidence")
 		}
-		switch a["action"] {
-		case "compose_manager_started":
-			image, _ := a["image"].(string)
-			if err := catalog.images(image, decision, false); err != nil {
-				return nil, err
-			}
-		case "compose_up", "compose_down":
-			file, _ := a["file"].(string)
-			if file == "" {
-				return nil, goldenError("invalid_evidence")
-			}
-			last, seen := current[file]
-			if !seen {
-				paths = append(paths, file)
-			}
-			if !seen || !when.Before(last.when) {
-				digest, _ := a["file_sha256"].(string)
-				current[file] = action{when, a["action"] == "compose_up", digest}
-			}
+		kind := actionString(a, "action")
+		if kind != "compose_up" && kind != "compose_down" {
+			continue
+		}
+		file := actionString(a, "file")
+		if file == "" {
+			return nil, goldenError("invalid_evidence")
+		}
+		last, seen := current[file]
+		if !seen {
+			paths = append(paths, file)
+		}
+		if !seen || !when.Before(last.when) {
+			current[file] = action{when, kind == "compose_up", actionString(a, "file_sha256")}
 		}
 	}
 	var hashes []string
@@ -162,13 +157,33 @@ func (catalog *GoldenMeasurementsCatalog) activeComposeFiles(actions []ComposeMa
 			continue
 		}
 		entry := catalog.snapshot.Files[a.hash]
-		if entry.Path != path || !decision.active(entry.goldenWindow, "compose_file") {
+		if entry.Path != path || !goldenComposeDigest.MatchString(a.hash) {
 			return nil, goldenError("compose_file")
 		}
 		hashes = append(hashes, a.hash)
 	}
+	return hashes, nil
+}
+
+func (catalog *GoldenMeasurementsCatalog) checkComposeFiles(actions []ComposeManagerAction, decision *goldenDecision) ([]string, error) {
+	for _, a := range actions {
+		if a["action"] == "compose_manager_started" {
+			if err := catalog.images(actionString(a, "image"), decision, false); err != nil {
+				return nil, err
+			}
+		}
+	}
+	hashes, err := catalog.activeComposeFiles(actions)
+	if err != nil {
+		return nil, err
+	}
 	if len(hashes) == 0 {
 		return nil, goldenError("compose_file")
+	}
+	for _, hash := range hashes {
+		if !decision.active(catalog.snapshot.Files[hash].goldenWindow, "compose_file") {
+			return nil, goldenError("compose_file")
+		}
 	}
 	return hashes, nil
 }

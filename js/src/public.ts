@@ -180,7 +180,7 @@ export type { NvidiaJwks } from './types/nvidia';
 export {
   verifyGoldenMeasurements,
   createDefaultGoldenMeasurementsVerifier,
-  fetchGoldenMeasurementsMaterials,
+  fetchGoldenMeasurementsCatalog,
   GoldenMeasurementsCatalog,
   type VerifyGoldenMeasurementsParams,
   type GoldenMeasurementsVerifier,

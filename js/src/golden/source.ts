@@ -16,12 +16,6 @@ export type CreateDefaultGoldenMeasurementsVerifierParams = {
   catalogCacheTimeToLiveMs?: number;
 };
 
-export type GoldenMeasurementsMaterials = {
-  catalogJson: Uint8Array;
-  signatureBundle: string;
-  composeFiles: Uint8Array[];
-};
-
 export type CatalogLoad = {
   catalog: GoldenMeasurementsCatalog;
   loadCompose?: LoadCompose;
@@ -67,13 +61,12 @@ async function downloadCatalog(catalogUrl: URL, certificateIdentity?: string) {
     download(bundleUrl.href),
   ]);
   const signatureBundle = new TextDecoder().decode(bundle);
-  const catalog = await GoldenMeasurementsCatalog.fromSigned(
+  return GoldenMeasurementsCatalog.fromSigned(
     catalogJson,
     signatureBundle,
     [],
     certificateIdentity,
   );
-  return { catalog, catalogJson, signatureBundle };
 }
 
 export function composeFileUrl(entry: ComposeFile) {
@@ -92,27 +85,27 @@ export function composeFileUrl(entry: ComposeFile) {
   return `https://raw.githubusercontent.com/${repo}/${entry.commit}/${entry.path}`;
 }
 
-function createComposeLoader(archive?: Uint8Array[]): LoadCompose {
+async function downloadComposeFile(digest: string, entry: ComposeFile) {
+  const bytes = await download(composeFileUrl(entry));
+  const [actual, file] = await indexComposeFile(bytes);
+  if (actual !== digest) fail('compose_digest');
+  return file;
+}
+
+function createComposeLoader(): LoadCompose {
   const files = new Map<string, Promise<ManagedCompose>>();
-  async function downloadFile(digest: string, entry: ComposeFile) {
-    const bytes = await download(composeFileUrl(entry));
-    const [actual, file] = await indexComposeFile(bytes);
-    if (actual !== digest) fail('compose_digest');
-    archive?.push(bytes);
-    return file;
-  }
   return (digest, entry) => {
     const cached = files.get(digest);
     if (cached) return cached;
-    const pending = downloadFile(digest, entry);
+    const pending = downloadComposeFile(digest, entry);
     files.set(digest, pending);
     void pending.catch(() => files.delete(digest));
     return pending;
   };
 }
 
-/** Download and verify the signed catalog and active Compose files for offline use. */
-export async function fetchGoldenMeasurementsMaterials({
+/** Authenticate the catalog and fetch the active Compose files for offline verification. */
+export async function fetchGoldenMeasurementsCatalog({
   gateway,
   models,
   url,
@@ -120,15 +113,14 @@ export async function fetchGoldenMeasurementsMaterials({
 }: GoldenEvidence & {
   url?: string;
   certificateIdentity?: string;
-}): Promise<GoldenMeasurementsMaterials> {
+}): Promise<GoldenMeasurementsCatalog> {
   requireEvidence({ gateway, models });
-  const { catalog, catalogJson, signatureBundle } = await downloadCatalog(
+  const catalog = await downloadCatalog(
     catalogAddress(url),
     certificateIdentity,
   );
-  const composeFiles: Uint8Array[] = [];
-  await catalog.match({ gateway, models }, createComposeLoader(composeFiles));
-  return { catalogJson, signatureBundle, composeFiles };
+  await catalog.collectComposeFiles({ gateway, models }, downloadComposeFile);
+  return catalog;
 }
 
 export function createCatalogSource({
@@ -160,7 +152,7 @@ export function createCatalogSource({
       if (!force && cached && Date.now() < cached.expiresAt)
         return { ...cached.load, origin: 'cached' };
       pending ??= downloadCatalog(address, certificateIdentity)
-        .then(({ catalog }) => {
+        .then((catalog) => {
           const load: CatalogLoad = {
             catalog,
             loadCompose: createComposeLoader(),

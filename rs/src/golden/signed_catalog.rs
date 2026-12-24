@@ -43,6 +43,11 @@ impl GoldenMeasurementsCatalog {
         {
             return Err(error("signature"));
         }
-        Self::from_verified(catalog_json, compose_files, certificate_identity)
+        Self::from_verified(
+            catalog_json,
+            signature_bundle,
+            compose_files,
+            certificate_identity,
+        )
     }
 }

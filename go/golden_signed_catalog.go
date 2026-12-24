@@ -2,9 +2,7 @@ package nearai
 
 import (
 	"bytes"
-	"crypto/sha256"
 	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"math"
 	"regexp"
@@ -53,10 +51,13 @@ func NewGoldenMeasurementsCatalogFromSignedWithIdentity(catalogJSON, signatureBu
 	if _, err = verifier.Verify(&b, verify.NewPolicy(verify.WithArtifact(bytes.NewReader(catalogJSON)), verify.WithCertificateIdentity(identity))); err != nil {
 		return nil, goldenError("signature")
 	}
-	return goldenMeasurementsCatalogFromVerified(catalogJSON, composeFiles, certificateIdentity)
+	return goldenMeasurementsCatalogFromVerified(GoldenMeasurementsMaterials{
+		CatalogJSON: catalogJSON, SignatureBundle: signatureBundle, ComposeFiles: composeFiles,
+	}, certificateIdentity)
 }
 
-func goldenMeasurementsCatalogFromVerified(catalogJSON []byte, composeFiles [][]byte, certificateIdentity string) (*GoldenMeasurementsCatalog, error) {
+func goldenMeasurementsCatalogFromVerified(materials GoldenMeasurementsMaterials, certificateIdentity string) (*GoldenMeasurementsCatalog, error) {
+	catalogJSON := materials.CatalogJSON
 	var header struct {
 		Version float64 `json:"schema_version"`
 	}
@@ -95,21 +96,48 @@ func goldenMeasurementsCatalogFromVerified(catalogJSON []byte, composeFiles [][]
 			return nil, goldenError("snapshot")
 		}
 	}
-	return newGoldenMeasurementsCatalog(s, catalogJSON, composeFiles), nil
+	return newGoldenMeasurementsCatalog(s, materials), nil
 }
 
-func newGoldenMeasurementsCatalog(s goldenSnapshot, catalogJSON []byte, composeFiles [][]byte) *GoldenMeasurementsCatalog {
-	files := make(map[string]func() goldenImages, len(composeFiles))
-	for _, raw := range composeFiles {
-		hash := sha256.Sum256(raw)
-		text := string(raw)
-		files[hex.EncodeToString(hash[:])] = sync.OnceValue(func() goldenImages {
-			images, _ := composeImages(text, true)
-			return images
-		})
+func newGoldenMeasurementsCatalog(s goldenSnapshot, materials GoldenMeasurementsMaterials) *GoldenMeasurementsCatalog {
+	catalog := &GoldenMeasurementsCatalog{
+		snapshot: s,
+		digest:   hashText(materials.CatalogJSON),
+		materials: GoldenMeasurementsMaterials{
+			CatalogJSON:     bytes.Clone(materials.CatalogJSON),
+			SignatureBundle: bytes.Clone(materials.SignatureBundle),
+		},
+		files: make(map[string]func() goldenImages, len(materials.ComposeFiles)),
 	}
-	digest := sha256.Sum256(catalogJSON)
-	return &GoldenMeasurementsCatalog{snapshot: s, digest: hex.EncodeToString(digest[:]), files: files}
+	for _, raw := range materials.ComposeFiles {
+		hash := hashText(raw)
+		if _, exists := catalog.files[hash]; !exists {
+			catalog.addComposeFile(hash, bytes.Clone(raw))
+		}
+	}
+	return catalog
+}
+
+// addComposeFile takes ownership of raw while the catalog is being built.
+func (g *GoldenMeasurementsCatalog) addComposeFile(hash string, raw []byte) {
+	g.materials.ComposeFiles = append(g.materials.ComposeFiles, raw)
+	g.files[hash] = sync.OnceValue(func() goldenImages {
+		images, _ := composeImages(string(raw), true)
+		return images
+	})
+}
+
+// ExportMaterials returns independent copies of the original signed bytes and Compose files.
+// Pass them to NewGoldenMeasurementsCatalogFromSigned to verify them again offline.
+func (g *GoldenMeasurementsCatalog) ExportMaterials() GoldenMeasurementsMaterials {
+	out := GoldenMeasurementsMaterials{
+		CatalogJSON:     bytes.Clone(g.materials.CatalogJSON),
+		SignatureBundle: bytes.Clone(g.materials.SignatureBundle),
+	}
+	for _, raw := range g.materials.ComposeFiles {
+		out.ComposeFiles = append(out.ComposeFiles, bytes.Clone(raw))
+	}
+	return out
 }
 
 type goldenShape struct {

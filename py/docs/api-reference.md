@@ -281,6 +281,8 @@ queries also accept `signing_address` and `key_mode='ephemeral'`.
 | Fetch model reports and their shared client binding | `fetch_model_attestations(model)` |
 | Collect verification materials | `fetch_gateway_collateral(report, binding)` or `fetch_model_collateral(report, binding)` |
 | Authenticate a report | `verify_gateway_attestation(report, binding)` or `verify_model_attestation(report, binding)` |
+| Fetch a fixed Golden catalog | `fetch_golden_measurements_catalog(gateway, models)` |
+| Check a signed catalog | `verify_golden_measurements(gateway, models, catalog=catalog)` |
 | Look up the response signature | `fetch_completion_signature(completion_id, api_key=api_key)` |
 | Find all reports for the model signer | `find_model_attestations_for_signature(models, signature)` |
 | Verify the exact signed bytes | `verify_model_response(request_body, response_body, signature, attestation)` or `verify_gateway_response(...)` |
@@ -301,18 +303,31 @@ and `include_spki_fingerprint`. They omit authentication headers.
 Supply at least one verified model report. Pass either `verifier=` to reuse a
 verifier or `catalog=` to check a fixed snapshot.
 
+`fetch_golden_measurements_catalog` authenticates the signed catalog and
+downloads the active Compose files referenced by the verified reports.
+Call `verify_golden_measurements` with that catalog to check the deployment offline.
+
 ```python
 from nearai_inference_sdk import (
-    GoldenMeasurementsCatalog,
-    fetch_golden_measurements_materials,
+    fetch_golden_measurements_catalog,
     verify_golden_measurements,
 )
 
-files = await fetch_golden_measurements_materials(gateway, models)
-catalog = GoldenMeasurementsCatalog.from_signed(
+catalog = await fetch_golden_measurements_catalog(gateway, models)
+await verify_golden_measurements(gateway, models, catalog=catalog)
+```
+
+To save or transfer the original bytes, export `GoldenMeasurementsMaterials`.
+On the receiving side, authenticate them again with `from_signed`.
+
+```python
+from nearai_inference_sdk import GoldenMeasurementsCatalog
+
+files = catalog.export_materials()
+restored = GoldenMeasurementsCatalog.from_signed(
     files.catalog_json, files.signature_bundle, compose_files=files.compose_files
 )
-await verify_golden_measurements(gateway, models, catalog=catalog)
+await verify_golden_measurements(gateway, models, catalog=restored)
 ```
 
 For another publisher, supply `url` and `certificate_identity` to the download

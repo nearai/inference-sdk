@@ -15,9 +15,10 @@ import (
 
 // GoldenMeasurementsCatalog holds a verified production snapshot shared by Gateway and model policies.
 type GoldenMeasurementsCatalog struct {
-	snapshot goldenSnapshot
-	digest   string
-	files    map[string]func() goldenImages
+	snapshot  goldenSnapshot
+	materials GoldenMeasurementsMaterials
+	digest    string
+	files     map[string]func() goldenImages
 }
 
 // Digest returns the SHA-256 of the original signed bytes as lowercase hex.
@@ -46,7 +47,6 @@ type goldenMatch struct {
 	online   bool
 	files    sync.Map
 	requests singleflight.Group
-	archive  *GoldenMeasurementsMaterials
 }
 
 var goldenAliases = map[string]string{"vcpus": "cpu_count", "memory_bytes": "memory_size", "qemu": "qemu_version", "gpus": "num_gpus", "nvswitches": "num_nvswitches"}
@@ -163,7 +163,7 @@ func (catalog *goldenMatch) report(ctx, client context.Context, decision *golden
 	if !goldenInstanceID.MatchString(id) || !strings.EqualFold(id, manager.RuntimeMeasurements.InstanceID) {
 		return out, goldenError("instance_binding")
 	}
-	hashes, err := catalog.activeComposeFiles(manager.Actions, decision)
+	hashes, err := catalog.checkComposeFiles(manager.Actions, decision)
 	if err != nil {
 		return out, err
 	}

@@ -1,5 +1,5 @@
 use super::{
-    error, require_evidence, ComposeSource, GoldenMeasurementsCatalog, PRODUCTION_CATALOG_URL,
+    error, require_evidence, GoldenMeasurementsCatalog, PRODUCTION_CATALOG_URL,
     PRODUCTION_CERTIFICATE_IDENTITY,
 };
 use crate::{transport::retry::fetch_material, InferenceError};
@@ -27,27 +27,23 @@ pub struct GoldenMeasurementsMaterials {
     pub compose_files: Vec<Vec<u8>>,
 }
 
-/// Authenticate an online catalog, match every report and collect its offline inputs.
-pub async fn fetch_golden_measurements_materials(
+/// Authenticate a catalog and download the Compose files selected by the reports.
+/// Call [`crate::verify_golden_measurements`] with this catalog to check the deployments offline.
+pub async fn fetch_golden_measurements_catalog(
     gateway: &VerifiedGatewayAttestation,
     models: &[VerifiedModelAttestation],
     source: &GoldenMeasurementsSource,
-) -> Result<GoldenMeasurementsMaterials, InferenceError> {
+) -> Result<GoldenMeasurementsCatalog, InferenceError> {
     require_evidence(gateway, models)?;
     let url = catalog_url(source.url.as_deref().unwrap_or(PRODUCTION_CATALOG_URL))?;
     let identity = source
         .certificate_identity
         .as_deref()
         .unwrap_or(PRODUCTION_CERTIFICATE_IDENTITY);
-    let (catalog, mut archive) = fetch_catalog(url, identity.to_owned()).await?;
-    catalog
-        .match_reports(
-            gateway,
-            models,
-            ComposeSource::Collect(&mut archive.compose_files),
-        )
-        .await?;
-    Ok(archive)
+    let catalog = fetch_catalog(url, identity.to_owned()).await?;
+    Ok(catalog
+        .fetch_compose_files(gateway, models, download)
+        .await?)
 }
 
 pub(super) fn catalog_url(endpoint: &str) -> Result<Url, ApiError> {
@@ -103,25 +99,17 @@ pub(super) async fn download(
 pub(super) async fn fetch_catalog(
     url: Url,
     certificate_identity: String,
-) -> Result<(GoldenMeasurementsCatalog, GoldenMeasurementsMaterials), VerificationError> {
+) -> Result<GoldenMeasurementsCatalog, VerificationError> {
     let mut bundle_url = url.clone();
     bundle_url.set_path(&format!("{}.sigstore.json", url.path()));
     let (catalog_json, signature_bundle) =
         futures_util::future::try_join(download(url), download(bundle_url)).await?;
     let signature_bundle =
-        String::from_utf8(signature_bundle.into()).map_err(|_| error("signature"))?;
-    let catalog = GoldenMeasurementsCatalog::from_signed_with_identity(
+        std::str::from_utf8(&signature_bundle).map_err(|_| error("signature"))?;
+    GoldenMeasurementsCatalog::from_signed_with_identity(
         &catalog_json,
-        &signature_bundle,
+        signature_bundle,
         Vec::new(),
         &certificate_identity,
-    )?;
-    Ok((
-        catalog,
-        GoldenMeasurementsMaterials {
-            catalog_json: catalog_json.into(),
-            signature_bundle,
-            compose_files: Vec::new(),
-        },
-    ))
+    )
 }
