@@ -302,11 +302,6 @@ func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model st
 	if len(out.Attestations) == 0 && firstDecodeError != nil {
 		return out, firstDecodeError
 	}
-	if data := raw["ohttp_attestation"]; len(data) > 0 {
-		if e = json.Unmarshal(data, &out.OHTTPAttestation); e != nil {
-			return out, failure("api.invalid_response", e)
-		}
-	}
 	out.ClientBinding = ClientBinding{Nonce: n}
 	if o.KeyMode == "ephemeral" {
 		out.ClientBinding.ModelName = model

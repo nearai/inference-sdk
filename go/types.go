@@ -61,9 +61,8 @@ type FetchedGatewayAttestation struct {
 	OHTTPAttestation *OHTTPAttestation
 }
 type FetchedModelAttestations struct {
-	Attestations     []Attestation
-	ClientBinding    ClientBinding
-	OHTTPAttestation *OHTTPAttestation
+	Attestations  []Attestation
+	ClientBinding ClientBinding
 }
 type ModelMetadata struct {
 	ModelID              string `json:"model_id"`

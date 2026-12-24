@@ -300,6 +300,30 @@ func TestOptionalAPIKeyAndAttestationHeaders(t *testing.T) {
 	}
 }
 
+func TestModelAttestationsIgnoreGatewayOHTTPMetadata(t *testing.T) {
+	fixture := newFakeCloud(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		response := httptest.NewRecorder()
+		fixture.ServeHTTP(response, r)
+		var envelope map[string]any
+		if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+			t.Error(err)
+			return
+		}
+		envelope["ohttp_attestation"] = "unused"
+		json.NewEncoder(w).Encode(envelope)
+	}))
+	defer server.Close()
+	client, err := NewAttestationClient(ClientOptions{APIKey: "test", BaseURL: server.URL + "/v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := client.FetchModelAttestations(context.Background(), "canonical/model", FetchOptions{})
+	if err != nil || len(report.Attestations) != 1 {
+		t.Fatalf("expected one model report, got %d: %v", len(report.Attestations), err)
+	}
+}
+
 func TestAttestationAPIBindsEveryReport(t *testing.T) {
 	for _, kind := range []string{"gateway", "model"} {
 		for _, invalid := range []string{"nonce", "TLS layout", "secondary report"} {
