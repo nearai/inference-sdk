@@ -1,7 +1,7 @@
 import { runDeploymentPolicy } from '../attestation/deployment';
 import { legacyDeployment } from '../compat/verifiers';
 import { verifyModel } from '../attestation/model';
-import type { InferenceConfig } from '../inference/options';
+import type { DeploymentConfig } from '../inference/options';
 import { getModelAttestations } from '../cloud-api/attestation';
 import type { CloudApiConnection } from '../cloud-api/connection';
 import {
@@ -18,7 +18,7 @@ function modelRequired() {
 export async function collectVerifiedModels(
   cloud: CloudApiConnection,
   model: string,
-  config: InferenceConfig,
+  config: DeploymentConfig,
   verified: VerifiedModelAttestation[],
 ) {
   const capabilities = await getModelAttestationCapabilities(cloud, model);
@@ -30,7 +30,7 @@ export async function collectVerifiedModels(
     return;
   }
 
-  const keyMode = config.e2ee?.keyMode;
+  const keyMode = config.modelKeyMode;
   const { attestations, clientBinding } = await getModelAttestations(cloud, {
     model,
     signingAlgo: config.signingAlgo,
@@ -87,7 +87,7 @@ export function selectCandidate(candidates: Candidate[], ephemeral: boolean) {
 
 export function routeFor(
   models: VerifiedModelAttestation[],
-  config: InferenceConfig,
+  config: DeploymentConfig,
 ) {
   if (!models.length) return undefined;
   const eligible = models.filter(
@@ -95,5 +95,5 @@ export function routeFor(
       model.signer.signingAlgo === config.signingAlgo &&
       model.signingPublicKey !== undefined,
   );
-  return selectCandidate(eligible, config.e2ee?.keyMode === 'ephemeral');
+  return selectCandidate(eligible, config.modelKeyMode === 'ephemeral');
 }

@@ -36,14 +36,13 @@ type InferenceOptions struct {
 	DeploymentPolicy func(context.Context, string, MeasuredDeployment) error
 }
 
-// PreflightOptions configures a single VerifyDeployment call. E2EE requires
-// a verified model key. OHTTP requires a verified Gateway key configuration.
+// PreflightOptions configures a single VerifyDeployment call.
+// Set ModelKeyMode to "ephemeral" to require an attested process key.
+// OHTTP requires a verified Gateway key configuration.
 type PreflightOptions struct {
 	ClientOptions
 	MaxRetries          int
 	SigningAlgo         SigningAlgo
-	E2EE                bool
-	E2EEVersion         E2EEVersion
 	ModelKeyMode        string
 	OHTTP               bool
 	DisableTLSBinding   bool
@@ -52,10 +51,10 @@ type PreflightOptions struct {
 	GoldenMeasurements  GoldenMeasurementsVerifier
 }
 
-// StandaloneInferenceOptions configures one request without deployment verification.
+// ChatCompletionOptions configures a standalone Chat request.
 // Supply an authenticated ModelKey for routing or E2EE. Configure TLS pinning
 // or OHTTP on HTTPClient.Transport. Use a fresh Receipt for each captured call.
-type StandaloneInferenceOptions struct {
+type ChatCompletionOptions struct {
 	ClientOptions
 	MaxRetries   int
 	E2EE         bool
@@ -65,6 +64,35 @@ type StandaloneInferenceOptions struct {
 	Receipt      *ResponseReceipt
 }
 
+// EmbeddingOptions configures a standalone Embeddings request.
+// E2EE uses v4 and requires an authenticated ModelKey.
+type EmbeddingOptions struct {
+	ClientOptions
+	MaxRetries int
+	E2EE       bool
+	ModelKey   *E2EEModelKey
+	Receipt    *ResponseReceipt
+}
+
+// ResponseOptions configures a standalone Responses request.
+// An optional ModelKey pins routing to the selected model.
+type ResponseOptions struct {
+	ClientOptions
+	MaxRetries int
+	ModelKey   *E2EEModelKey
+	Receipt    *ResponseReceipt
+}
+
+// SystemOneOptions configures a standalone System One request.
+type SystemOneOptions = ResponseOptions
+
+// MessageOptions configures a standalone Messages request.
+type MessageOptions struct {
+	ClientOptions
+	MaxRetries int
+	Receipt    *ResponseReceipt
+}
+
 func cacheTTL(ttl *time.Duration) time.Duration {
 	if ttl == nil {
 		return time.Hour
@@ -72,7 +100,7 @@ func cacheTTL(ttl *time.Duration) time.Duration {
 	return *ttl
 }
 
-func validateInferenceOptions(o InferenceOptions) error {
+func (o InferenceOptions) validateSessionOptions() error {
 	if o.OHTTP && o.SigningAlgo != Ed25519 {
 		err := invalidOption("SigningAlgo", "unsupported_value")
 		err.Details["expected"] = "ed25519 when OHTTP is enabled"
@@ -90,13 +118,16 @@ func validateInferenceOptions(o InferenceOptions) error {
 	if cacheTTL(o.ResponseTTL) < 0 {
 		return invalidOption("ResponseTTL", "unsupported_value")
 	}
-	return o.validateRequestOptions()
-}
-
-func (o InferenceOptions) validateRequestOptions() error {
 	if o.MaxRetries < 0 {
 		return detail("api.invalid_input", "field", "MaxRetries")
 	}
+	if o.ModelKeyMode != "" && o.ModelKeyMode != "ephemeral" {
+		return invalidOption("ModelKeyMode", "unsupported_value")
+	}
+	return nil
+}
+
+func (o InferenceOptions) validateEncryption() error {
 	if o.E2EEVersion != 0 && o.E2EEVersion != E2EEVersion3 && o.E2EEVersion != E2EEVersion4 {
 		err := invalidOption("E2EEVersion", "unsupported_value")
 		err.Details["expected"] = "3 or 4"

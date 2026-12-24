@@ -4,7 +4,7 @@ import {
   isGoldenMismatch,
   runGoldenVerifier,
 } from '../golden';
-import { type InferenceConfig, resolveOptions } from '../inference/options';
+import { type DeploymentConfig, resolveDeployment } from '../inference/options';
 import type {
   AttestationVerificationResult,
   GatewaySettings,
@@ -37,7 +37,7 @@ export class Sessions {
   private pending = new Map<string, Promise<Session>>();
 
   constructor(
-    private config: InferenceConfig,
+    private config: DeploymentConfig,
     private transport: GatewayTransport,
   ) {}
 
@@ -125,7 +125,7 @@ export function bindVerifyDeployment<G extends GatewaySettings>(
 ): VerifyDeployment<PreflightOptions<G>> {
   return async function verifyDeployment(model, options = {}) {
     const sessions = new Sessions(
-      resolveOptions(options),
+      resolveDeployment(options),
       createGatewayTransport(options.gatewayVerification),
     );
     return sessions.verifyDeployment(model, options.forceRefresh);

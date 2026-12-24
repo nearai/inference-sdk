@@ -83,8 +83,7 @@ func (c *inference) refreshSession(model string, p *pendingSession) {
 func VerifyDeployment(ctx context.Context, model string, o PreflightOptions, options ...VerifyOptions) (AttestationVerificationResult, error) {
 	c, err := newInference(InferenceOptions{
 		ClientOptions: o.ClientOptions, MaxRetries: o.MaxRetries, SigningAlgo: o.SigningAlgo,
-		E2EE: o.E2EE, E2EEVersion: o.E2EEVersion, ModelKeyMode: o.ModelKeyMode,
-		OHTTP: o.OHTTP, DisableTLSBinding: o.DisableTLSBinding,
+		ModelKeyMode: o.ModelKeyMode, OHTTP: o.OHTTP, DisableTLSBinding: o.DisableTLSBinding,
 		GatewayVerification: o.GatewayVerification, ModelVerification: o.ModelVerification,
 		GoldenMeasurements: o.GoldenMeasurements,
 	})

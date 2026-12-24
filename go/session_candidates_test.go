@@ -84,7 +84,7 @@ func testFetchAndVerifyEphemeralModelAttestation(t *testing.T, algo SigningAlgo)
 		t.Fatal(err)
 	}
 
-	fetched, err := client.fetchModelAttestations(ctx, model, FetchOptions{
+	fetched, err := client.fetchModelAttestations(ctx, model, ModelAttestationFetchOptions{
 		SigningAlgo: algo,
 		KeyMode:     "ephemeral",
 	})
@@ -386,7 +386,7 @@ func TestEphemeralFetchRejectsUnusableResponses(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = client.fetchModelAttestations(context.Background(), "model", FetchOptions{KeyMode: "ephemeral"})
+			_, err = client.fetchModelAttestations(context.Background(), "model", ModelAttestationFetchOptions{KeyMode: "ephemeral"})
 			requireCode(t, err, "api.invalid_response")
 		})
 	}

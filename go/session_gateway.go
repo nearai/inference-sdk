@@ -26,7 +26,7 @@ func (c *inference) createSession(ctx context.Context, model string) (*session, 
 
 func (c *inference) authenticateGateway(ctx context.Context) (*session, error) {
 	o := c.options
-	fetched, err := c.api.fetchGatewayAttestation(ctx, FetchOptions{SigningAlgo: o.SigningAlgo, DisableTLSBinding: o.DisableTLSBinding})
+	fetched, err := c.api.fetchGatewayAttestation(ctx, o.SigningAlgo, "", o.DisableTLSBinding)
 	if err != nil {
 		return nil, err
 	}

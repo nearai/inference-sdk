@@ -13,7 +13,7 @@ from ..attestation.deployment import (
 from ..attestation.model import verify_model_attestation
 from ..cloud_api.connection import CloudApiConnection
 from ..cloud_api.models import supports_near_model_attestation
-from ..inference.options import PreflightOptions
+from ..inference.options import ClientOptions, PreflightOptions
 from ..types.inference_client import ModelVerificationOptions
 from ..types.verification import VerifiedModelAttestation
 from ..utils.errors import ApiError, VerificationError, verification_failure
@@ -26,8 +26,9 @@ async def collect_verified_models(
     checks: ModelVerificationOptions,
     verified: list[VerifiedModelAttestation],
 ) -> None:
+    client = options if isinstance(options, ClientOptions) else None
     hardware, deployment_policies = split_model_policy(
-        checks.policy, options.deployment_policy
+        checks.policy, client.deployment_policy if client else None
     )
     capabilities = await cloud._model_attestation_capabilities(model)
     if not supports_near_model_attestation(capabilities):
@@ -36,7 +37,10 @@ async def collect_verified_models(
             or legacy_deployment(checks.verifiers) is not None
             or deployment_policies
         )
-        if options.e2ee or options.golden_measurements is not False or needs_policy:
+        needs_key = options.model_key_mode == 'ephemeral' or (
+            client is not None and client.e2ee
+        )
+        if needs_key or options.golden_measurements is not False or needs_policy:
             raise verification_failure('policy.model_attestation_required')
         return
 

@@ -10,29 +10,33 @@ import (
 func testPreflightOptions(o InferenceOptions) PreflightOptions {
 	return PreflightOptions{
 		ClientOptions: o.ClientOptions, MaxRetries: o.MaxRetries, SigningAlgo: o.SigningAlgo,
-		E2EE: o.E2EE, E2EEVersion: o.E2EEVersion, ModelKeyMode: o.ModelKeyMode,
-		OHTTP: o.OHTTP, DisableTLSBinding: o.DisableTLSBinding,
+		ModelKeyMode: o.ModelKeyMode, OHTTP: o.OHTTP, DisableTLSBinding: o.DisableTLSBinding,
 		GatewayVerification: o.GatewayVerification, ModelVerification: o.ModelVerification,
 		GoldenMeasurements: o.GoldenMeasurements,
 	}
 }
 
-func standaloneTestOptions(t *testing.T, client *InferenceClient) (StandaloneInferenceOptions, VerifyResponseOptions) {
+func standaloneTestOptions(t *testing.T, client *InferenceClient) (ResponseOptions, VerifyResponseOptions) {
 	t.Helper()
 	o := testPreflightOptions(client.options)
 	deployment, err := VerifyDeployment(t.Context(), "canonical/model", o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return StandaloneInferenceOptions{
-		ClientOptions: o.ClientOptions, ModelKey: deployment.ModelKey,
-		E2EE: o.E2EE, E2EEVersion: o.E2EEVersion, ModelKeyMode: o.ModelKeyMode, Receipt: new(ResponseReceipt),
+	return ResponseOptions{
+		ClientOptions: o.ClientOptions, ModelKey: deployment.ModelKey, Receipt: NewResponseReceipt(),
 	}, VerifyResponseOptions{ClientOptions: o.ClientOptions, Gateway: deployment.Gateway, Models: deployment.Models}
 }
 
-func checkStandaloneReceipt(t *testing.T, o StandaloneInferenceOptions, verification VerifyResponseOptions, id string) {
+func standaloneMessageOptions(t *testing.T, client *InferenceClient) (MessageOptions, VerifyResponseOptions) {
 	t.Helper()
-	result, err := VerifyResponse(t.Context(), o.Receipt, verification)
+	o, verify := standaloneTestOptions(t, client)
+	return MessageOptions{ClientOptions: o.ClientOptions, Receipt: o.Receipt}, verify
+}
+
+func checkStandaloneReceipt(t *testing.T, receipt *ResponseReceipt, verification VerifyResponseOptions, id string) {
+	t.Helper()
+	result, err := VerifyResponse(t.Context(), receipt, verification)
 	if err != nil || id == "" || result.ID != id {
 		t.Fatalf("verify receipt for %q: got %q, %v", id, result.ID, err)
 	}
@@ -47,17 +51,17 @@ func TestStandaloneNativeProviders(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		checkStandaloneReceipt(t, o, verify, result.ID)
+		checkStandaloneReceipt(t, o.Receipt, verify, result.ID)
 	})
 	t.Run("messages", func(t *testing.T) {
 		client, _ := messagesClient(t, false, nil)
-		o, verify := standaloneTestOptions(t, client)
+		o, verify := standaloneMessageOptions(t, client)
 		var result *ant.Message
 		result, err := NewMessage(t.Context(), messageParams(), o)
 		if err != nil {
 			t.Fatal(err)
 		}
-		checkStandaloneReceipt(t, o, verify, result.ID)
+		checkStandaloneReceipt(t, o.Receipt, verify, result.ID)
 	})
 	t.Run("systemone", func(t *testing.T) {
 		client, cloud := systemOneClient(t, true, Ed25519, nil)
@@ -66,7 +70,7 @@ func TestStandaloneNativeProviders(t *testing.T) {
 		if err != nil || result.DecisionID != cloud.id {
 			t.Fatalf("decision ID %q, error %v", result.DecisionID, err)
 		}
-		checkStandaloneReceipt(t, o, verify, result.DecisionID)
+		checkStandaloneReceipt(t, o.Receipt, verify, result.DecisionID)
 	})
 }
 
@@ -93,22 +97,21 @@ func TestStandaloneProviderStreams(t *testing.T) {
 		client, _ := responsesClient(t, true, nil)
 		o, verify := standaloneTestOptions(t, client)
 		consumeProviderStream(t, NewResponseStreaming(t.Context(), responseParams(), o))
-		checkStandaloneReceipt(t, o, verify, "resp_fixture")
+		checkStandaloneReceipt(t, o.Receipt, verify, "resp_fixture")
 	})
 	t.Run("messages", func(t *testing.T) {
 		client, _ := messagesClient(t, true, nil)
-		o, verify := standaloneTestOptions(t, client)
+		o, verify := standaloneMessageOptions(t, client)
 		consumeProviderStream(t, NewMessageStreaming(t.Context(), messageParams(), o))
-		checkStandaloneReceipt(t, o, verify, "msg_fixture")
+		checkStandaloneReceipt(t, o.Receipt, verify, "msg_fixture")
 	})
 }
 
 func TestStandaloneStreamSetupErrors(t *testing.T) {
-	o := StandaloneInferenceOptions{MaxRetries: -1}
 	for _, stream := range []providerStream{
-		NewChatCompletionStreaming(t.Context(), typedChatRequest(), o),
-		NewResponseStreaming(t.Context(), responseParams(), o),
-		NewMessageStreaming(t.Context(), messageParams(), o),
+		NewChatCompletionStreaming(t.Context(), typedChatRequest(), ChatCompletionOptions{MaxRetries: -1}),
+		NewResponseStreaming(t.Context(), responseParams(), ResponseOptions{MaxRetries: -1}),
+		NewMessageStreaming(t.Context(), messageParams(), MessageOptions{MaxRetries: -1}),
 	} {
 		if stream.Next() {
 			t.Fatal("received an event after setup failed")
@@ -134,7 +137,7 @@ func TestStandaloneGatewayOnlyEndpointsRejectModelSignatures(t *testing.T) {
 	t.Run("messages", func(t *testing.T) {
 		client, fixture := messagesClient(t, true, nil)
 		fixture.provider = true
-		o, verify := standaloneTestOptions(t, client)
+		o, verify := standaloneMessageOptions(t, client)
 		consumeProviderStream(t, NewMessageStreaming(t.Context(), messageParams(), o))
 		_, err := VerifyResponse(t.Context(), o.Receipt, verify)
 		requireCode(t, err, "signature.kind_mismatch")

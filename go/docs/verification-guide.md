@@ -40,7 +40,7 @@ for _, choice := range completion.Choices {
 For [standalone inference](./api-reference.md#standalone-inference), call
 `nearai.VerifyDeployment` when you want to verify a deployment. Use its
 `Gateway.SPKIFingerprint` for TLS pinning and its `ModelKey` for routing or
-E2EE. Set `StandaloneInferenceOptions.Receipt` to a fresh receipt for each
+E2EE. Set `ChatCompletionOptions.Receipt` to a fresh receipt for each
 call. Pass the verified Gateway and model reports to
 `nearai.VerifyResponse(ctx, receipt, verifyOptions)` after reading the reply.
 The [standalone example](../../examples/example-go/cmd/chat-completions-standalone/main.go)
@@ -51,7 +51,9 @@ uses the same verified deployment for JSON and streaming requests.
 To inspect evidence without sending a prompt, call
 `client.VerifyDeployment(ctx, model)` or
 `nearai.VerifyDeployment(ctx, model, options)` with `nearai.PreflightOptions`.
-The latter creates no reusable session. Only the client runs these checks
+The package function creates no reusable session. For public models, start
+with `nearai.PreflightOptions{}`. Set an API key in `ClientOptions` when the
+model requires authenticated access. Only the client runs these checks
 automatically for inference.
 
 ```go
@@ -72,8 +74,9 @@ must pass. With ephemeral keys, failed replicas can be excluded if at least
 one eligible verified replica remains.
 
 Gateway-only verification is possible when a model lacks NEAR attestation.
-E2EE, Golden Measurements, a model deployment callback or an explicit model
-TCB or GPU requirement all require model evidence. A failed metadata lookup
+Ephemeral keys, Golden Measurements, a model deployment callback or an
+explicit model TCB or GPU requirement all require model evidence. Enabling
+E2EE on the client also requires model evidence. A failed metadata lookup
 fails the deployment check and blocks client inference.
 
 ### Golden Measurements
@@ -280,9 +283,10 @@ still requires a fresh verdict.
 
 E2EE defaults to off. When enabled, Chat and Embeddings use v4 by default.
 The model name and Chat streaming flag remain visible for routing. Chat also
-supports v3 field encryption. Set `ModelKeyMode: "ephemeral"` only for E2EE
-v4 Chat. Preflight selects a verified replica at random. Ephemeral requests
-require a model signature.
+supports v3 field encryption. Set `ModelKeyMode: "ephemeral"` on preflight
+to select a verified replica at random. For standalone Chat, pass the returned
+`ModelKey`, the same key mode and `E2EE: true`. Ephemeral requests require
+E2EE v4 and a model signature.
 
 If the service rejects an ephemeral key, the client tries another verified
 key or refreshes the reports on the next attempt. An ordinary rate limit
@@ -316,16 +320,16 @@ If your application manages HTTP itself, keep the original challenge, peer
 TLS fingerprint, reports and signed bytes together.
 
 1. Fetch Gateway evidence with `nearai.FetchGatewayAttestation(ctx, opts, query)`.
-   Use `ClientOptions` for the connection and `FetchOptions` for the signing
-   algorithm. Authenticate the report with `VerifyGatewayAttestation` and its
-   matching `ClientBinding`.
+   Use `ClientOptions` for the connection and `GatewayAttestationFetchOptions`
+   for the signing algorithm and TLS binding. Authenticate the report with
+   `VerifyGatewayAttestation` and its matching `ClientBinding`.
 2. Call `NewPinnedTransport(nil, gateway.SPKIFingerprint)`. Use the pinned
    transport in `opts.HTTPClient` for metadata, model reports, inference and
    signature lookup. Reject redirects when sending inference.
 3. Read the model with `RetrieveModel(ctx, model, opts)`. If it supports NEAR
-   attestation, call `FetchModelAttestations(ctx, model, opts, query)` and
-   verify each report with `VerifyModelAttestation`. Enforce your policy
-   before sending inputs.
+   attestation, call `FetchModelAttestations(ctx, model, opts, query)` with
+   `ModelAttestationFetchOptions`. Verify each report with `VerifyModelAttestation`
+   and enforce your policy before sending inputs.
 4. Retain the exact request and response payloads, including all stream bytes.
    With E2EE, retain the encrypted bytes before decryption.
 5. Fetch the signature with `FetchCompletionSignature(ctx, id, opts, algo)`.

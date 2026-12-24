@@ -17,9 +17,7 @@ async function main(): Promise<void> {
   if (!API_KEY) throw new Error('NEARAI_API_KEY is required');
 
   const deployment = await verifyDeployment(MODEL, {
-    apiKey: API_KEY,
     baseUrl: BASE_URL,
-    e2ee: true,
     goldenMeasurements: true,
   });
   const { gateway, models, modelKey, goldenMeasurements: golden } = deployment;

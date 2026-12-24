@@ -28,7 +28,7 @@ func (c *cloudAPI) fetchCompletionSignature(ctx context.Context, id string, algo
 	if id == "" || id == "." || id == ".." {
 		return sig, invalidOption("completionID", "unsupported_value")
 	}
-	q, e := optionsQuery(FetchOptions{SigningAlgo: algo})
+	q, e := signingQuery(algo, "")
 	if e != nil {
 		return sig, e
 	}

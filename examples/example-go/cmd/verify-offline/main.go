@@ -51,12 +51,11 @@ func fetchAttestationMaterials(ctx context.Context) (*attestationMaterials, erro
 		model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
 	}
 	options := nearai.ClientOptions{BaseURL: os.Getenv("NEARAI_BASE_URL")}
-	query := nearai.FetchOptions{}
-	report, err := nearai.FetchGatewayAttestation(ctx, options, query)
+	report, err := nearai.FetchGatewayAttestation(ctx, options, nearai.GatewayAttestationFetchOptions{})
 	if err != nil {
 		return nil, err
 	}
-	reports, err := nearai.FetchModelAttestations(ctx, model, options, query)
+	reports, err := nearai.FetchModelAttestations(ctx, model, options, nearai.ModelAttestationFetchOptions{})
 	if err != nil {
 		return nil, err
 	}

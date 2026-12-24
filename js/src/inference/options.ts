@@ -1,14 +1,20 @@
 import type { DefaultVerifiers } from '../attestation/verifiers';
+import { validateModelKeyMode } from '../cloud-api/attestation';
 import { resolveCloudApiOptions } from '../cloud-api/connection';
 import { legacyModelPolicy } from '../compat/verifiers';
 import { createDefaultGoldenMeasurementsVerifier } from '../golden';
 import type {
+  DeploymentSettings,
   E2eeOptions,
   InferenceConfigInput,
 } from '../types/inference-client';
 import { invalidInput } from '../utils/errors';
 
-export type InferenceConfig = ReturnType<typeof resolveOptions>;
+export type DeploymentConfig = ReturnType<typeof resolveDeployment> & {
+  sessionTtl?: number;
+};
+
+export type InferenceConfig = ReturnType<typeof resolveClientOptions>;
 
 function cacheDuration(field: string, value = 3_600_000) {
   if (!Number.isFinite(value) || value < 0) {
@@ -47,8 +53,9 @@ export function resolveE2ee({
   return e2ee ? { version: e2eeVersion, keyMode: modelKeyMode } : undefined;
 }
 
-export function resolveOptions(options: InferenceConfigInput) {
+export function resolveDeployment(options: DeploymentSettings) {
   const { goldenMeasurements, baseUrl, apiKey, headers, maxRetries } = options;
+  validateModelKeyMode(options.modelKeyMode, 'modelKeyMode');
   const signingAlgo = options.signingAlgo ?? 'ed25519';
   if (options.ohttp && signingAlgo !== 'ed25519') {
     throw invalidInput({
@@ -58,7 +65,6 @@ export function resolveOptions(options: InferenceConfigInput) {
       actual: signingAlgo,
     });
   }
-  const e2ee = resolveE2ee(options);
   const golden =
     goldenMeasurements === true
       ? createDefaultGoldenMeasurementsVerifier()
@@ -67,6 +73,22 @@ export function resolveOptions(options: InferenceConfigInput) {
   return {
     cloud: resolveCloudApiOptions({ baseUrl, apiKey, headers, maxRetries }),
     signingAlgo,
+    ohttp: options.ohttp ?? false,
+    modelKeyMode: options.modelKeyMode,
+    defaultVerifiers,
+    gatewayVerification: options.gatewayVerification,
+    modelVerification: options.modelVerification,
+    legacyModelPolicy: legacyModelPolicy(options),
+    golden,
+    requireModel: Boolean(options.modelKeyMode || golden),
+  };
+}
+
+export function resolveClientOptions(options: InferenceConfigInput) {
+  const deployment = resolveDeployment(options);
+  const e2ee = resolveE2ee(options);
+  return {
+    ...deployment,
     sessionTtl: cacheDuration(
       'attestationCacheTimeToLiveMs',
       options.attestationCacheTimeToLiveMs,
@@ -76,12 +98,6 @@ export function resolveOptions(options: InferenceConfigInput) {
       options.responseCacheTimeToLiveMs,
     ),
     e2ee,
-    ohttp: options.ohttp ?? false,
-    defaultVerifiers,
-    gatewayVerification: options.gatewayVerification,
-    modelVerification: options.modelVerification,
-    legacyModelPolicy: legacyModelPolicy(options),
-    golden,
-    requireModel: Boolean(e2ee || golden),
+    requireModel: deployment.requireModel || Boolean(e2ee),
   };
 }

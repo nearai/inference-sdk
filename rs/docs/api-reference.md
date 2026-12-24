@@ -23,29 +23,43 @@ and `max_retries: Option<u32>` for inference on the new handle.
 
 ## Standalone inference
 
-Pass the client method's input followed by `InferenceOptions<'_>`. Standalone
+Pass the client method's input followed by the endpoint's options. Standalone
 calls send directly to the Gateway. They do no attestation, model lookup or
 Golden Measurements check. Use `InferenceClient` for automatic verification.
 
 ```rust
-use nearai_inference_sdk::{create_chat_completion, InferenceOptions};
+use nearai_inference_sdk::{create_chat_completion, ChatCompletionOptions};
 use serde_json::json;
 
 let request = json!({
     "model": model,
     "messages": [{"role": "user", "content": "Hello!"}]
 });
-let reply = create_chat_completion(request, InferenceOptions::new(api_key)).await?;
+let reply = create_chat_completion(request, ChatCompletionOptions::new(api_key)).await?;
 ```
+
+| Endpoint | Options | Additional fields |
+| --- | --- | --- |
+| Chat Completions | `ChatCompletionOptions` | `model_key`, `e2ee`, `e2ee_version`, `model_key_mode`, `ohttp_client` |
+| Embeddings | `EmbeddingOptions` | `model_key`, `e2ee` (v4 only), `ohttp_client` |
+| Responses | `ResponseOptions` | `model_key`, `ohttp_client` |
+| Messages | `MessageOptions` | `ohttp_client` |
+| System One | `SystemOneOptions` | `model_key` |
+
+Each options type provides `new(api_key)`, `with_receipt(&receipt)` and
+the following fields.
 
 | Field | Behavior |
 | --- | --- |
 | `connection` | `CloudApiOptions` with `api_key`, `base_url`, `headers`, `max_retries` and optional `http_client`. Use `create_pinned_tls_client` for explicit TLS pinning |
-| `model_key` | Optional `E2eeModelKey` for routing. Messages omit the pin. Supplying a key alone leaves E2EE off |
-| `e2ee`, `e2ee_version`, `model_key_mode` | E2EE requires a trusted `model_key` before sending. The endpoint restrictions below apply. Retries keep the same key |
-| `ohttp_client` | Optional `OhttpClient` built with `create_ohttp_client`. This transport takes precedence over `connection.http_client` for inference |
 | `request` | `RequestOptions` with extra headers, timeout and retry override for inference |
 | `receipt` | Optional `&ResponseReceipt`. Use `options.with_receipt(&receipt)` with a fresh receipt for each call you plan to verify |
+
+Where supported, `model_key` pins routing across retries. Omit it for
+Gateway-only deployments. E2EE requires a
+trusted key and an explicit `e2ee: true`. For OHTTP, supply an `ohttp_client`
+built with `create_ohttp_client`. It takes precedence over `connection.http_client`
+for inference.
 
 For explicit checks, call `verify_deployment` once and supply its selected
 `model_key` and the transport you build from its Gateway evidence.
@@ -143,9 +157,8 @@ or use `bytes().await?` for `Vec<u8>` or `json().await?` for `Value`.
 
 ## Client options
 
-`InferenceClientOptions` and `InferenceConfig` share these fields. Use
-`..Default::default()` for the others. Convert a config to client options
-with `config.into()`.
+Set the fields you need on `InferenceClientOptions` and use
+`..Default::default()` for the others.
 
 | Field | Behavior |
 | --- | --- |
@@ -160,8 +173,8 @@ with `config.into()`.
 | `model_verification` | `ModelVerificationOptions` with optional `policy`, `cpu.intel`, `cpu.amd` and `gpu.nvidia` overrides |
 | `golden_measurements` | Optional `Arc<dyn GoldenMeasurementsVerifier>`. Requires verified model evidence |
 
-Only `InferenceClientOptions` has `attestation_cache_ttl` and
-`response_cache_ttl`. Each defaults to one hour. Use `Duration::ZERO` to
+The client cache settings `attestation_cache_ttl` and `response_cache_ttl`
+each default to one hour. Use `Duration::ZERO` to
 disable the corresponding reuse or retention.
 [Cache ownership](verification-guide.md#cache-lifetime) · [Policies](verification-guide.md#deployment-policies)
 
@@ -170,8 +183,14 @@ disable the corresponding reuse or retention.
 | Operation | Client | Standalone |
 | --- | --- | --- |
 | Inspect a deployment | `client.verify_deployment(model)` | `verify_deployment(model, PreflightOptions::default())` |
-| Refresh a deployment | `client.verify_deployment_with_options(model, VerifyOptions { force_refresh: true })` | Set `force_refresh: true` in `PreflightOptions` alongside `config` |
+| Refresh a deployment | `client.verify_deployment_with_options(model, VerifyOptions { force_refresh: true })` | Set `force_refresh: true` in `PreflightOptions` |
 | Verify signed bytes | `client.verify_response(id)` | `verify_response(&receipt, options)` with `VerifyResponseOptions` |
+
+`PreflightOptions` accepts `base_url`, optional `api_key`, `headers`, `max_retries`,
+`signing_algo`, `ohttp`, `gateway_verification`, `model_verification`,
+`golden_measurements`, `model_key_mode` and `force_refresh`. Public checks
+need no API key. Set `model_key_mode: Some(ModelKeyMode::Ephemeral)` to require
+a verified process key. Configure encryption on the inference call.
 
 `AttestationVerificationResult` includes `gateway`, `models`, `verified_at`
 in Unix milliseconds and optional `golden_measurements`. It also returns
@@ -192,7 +211,8 @@ model key pin.
 an optional `http_client: Option<reqwest::Client>` for standalone calls.
 Use the defaults for public queries. A custom client must disable redirects,
 avoid default credentials and expose peer information with `tls_info(true)`
-for TLS-bound Gateway evidence.
+for TLS-bound Gateway evidence. The Gateway report request omits the API
+key and removes `Authorization`, `api-key` and `x-api-key` from supplied headers.
 
 | Task | Call |
 | --- | --- |

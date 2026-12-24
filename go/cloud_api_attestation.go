@@ -9,11 +9,17 @@ import (
 	"net/url"
 )
 
-type FetchOptions struct {
-	KeyMode           string // "ephemeral" selects an attested process key.
+// GatewayAttestationFetchOptions selects the Gateway signer and TLS binding.
+type GatewayAttestationFetchOptions struct {
 	SigningAlgo       SigningAlgo
-	SigningAddress    string
 	DisableTLSBinding bool
+}
+
+// ModelAttestationFetchOptions filters model reports by signer or key mode.
+type ModelAttestationFetchOptions struct {
+	SigningAlgo    SigningAlgo
+	SigningAddress string
+	KeyMode        string // "ephemeral" selects an attested process key.
 }
 
 func nonce() string {
@@ -48,41 +54,41 @@ func apiSigningAddress(s SigningIdentity, field string) ([]byte, error) {
 	return nil, invalidOption(field, "wrong_length")
 }
 
-func optionsQuery(o FetchOptions) (url.Values, error) {
+func signingQuery(algo SigningAlgo, address string) (url.Values, error) {
 	q := url.Values{}
-	if o.SigningAlgo != "" {
-		if o.SigningAlgo != Ed25519 && o.SigningAlgo != ECDSA {
+	if algo != "" {
+		if algo != Ed25519 && algo != ECDSA {
 			return nil, invalidOption("SigningAlgo", "unsupported_value")
 		}
-		q.Set("signing_algo", string(o.SigningAlgo))
+		q.Set("signing_algo", string(algo))
 	}
-	if o.SigningAddress != "" {
-		if _, err := apiSigningAddress(SigningIdentity{o.SigningAlgo, o.SigningAddress}, "SigningAddress"); err != nil {
+	if address != "" {
+		if _, err := apiSigningAddress(SigningIdentity{algo, address}, "SigningAddress"); err != nil {
 			return nil, err
 		}
-		q.Set("signing_address", o.SigningAddress)
+		q.Set("signing_address", address)
 	}
 	return q, nil
 }
 
 // FetchGatewayAttestation requests Gateway evidence without authentication headers.
-func FetchGatewayAttestation(ctx context.Context, opts ClientOptions, query FetchOptions) (FetchedGatewayAttestation, error) {
+func FetchGatewayAttestation(ctx context.Context, opts ClientOptions, query GatewayAttestationFetchOptions) (FetchedGatewayAttestation, error) {
 	api, err := newCloudAPI(opts)
 	if err != nil {
 		return FetchedGatewayAttestation{}, err
 	}
-	return api.fetchGatewayAttestation(ctx, query)
+	return api.fetchGatewayAttestation(ctx, query.SigningAlgo, "", query.DisableTLSBinding)
 }
 
-func (c *cloudAPI) fetchGatewayAttestation(ctx context.Context, o FetchOptions) (FetchedGatewayAttestation, error) {
+func (c *cloudAPI) fetchGatewayAttestation(ctx context.Context, algo SigningAlgo, address string, disableTLSBinding bool) (FetchedGatewayAttestation, error) {
 	var out FetchedGatewayAttestation
-	q, e := optionsQuery(o)
+	q, e := signingQuery(algo, address)
 	if e != nil {
 		return out, e
 	}
 	n := nonce()
 	q.Set("nonce", n)
-	q.Set("include_tls_fingerprint", fmt.Sprint(!o.DisableTLSBinding))
+	q.Set("include_tls_fingerprint", fmt.Sprint(!disableTLSBinding))
 	b, fp, e := c.get(ctx, "gateway_attestation", "attestation/report", q)
 	if e != nil {
 		return out, e
@@ -104,7 +110,7 @@ func (c *cloudAPI) fetchGatewayAttestation(ctx context.Context, o FetchOptions) 
 	if a.ReportedQuoteData == "" {
 		return out, detail("api.invalid_response", "path", "gateway_attestation.report_data")
 	}
-	if (a.SPKIFingerprint != "") == o.DisableTLSBinding {
+	if (a.SPKIFingerprint != "") == disableTLSBinding {
 		return out, detail("api.invalid_response", "path", "gateway_attestation.tls_cert_fingerprint")
 	}
 	if proof := raw.OHTTP; proof != nil {
@@ -121,7 +127,7 @@ func (c *cloudAPI) fetchGatewayAttestation(ctx context.Context, o FetchOptions) 
 			return out, detail("api.invalid_response", "path", "ohttp_attestation.signature")
 		}
 	}
-	if o.DisableTLSBinding {
+	if disableTLSBinding {
 		fp = ""
 	} else if fp == "" {
 		return out, failure("binding.spki_fingerprint_required", nil)
@@ -130,7 +136,7 @@ func (c *cloudAPI) fetchGatewayAttestation(ctx context.Context, o FetchOptions) 
 }
 
 // FetchModelAttestations requests reports for one model with a fresh client nonce.
-func FetchModelAttestations(ctx context.Context, model string, opts ClientOptions, query FetchOptions) (FetchedModelAttestations, error) {
+func FetchModelAttestations(ctx context.Context, model string, opts ClientOptions, query ModelAttestationFetchOptions) (FetchedModelAttestations, error) {
 	api, err := newCloudAPI(opts)
 	if err != nil {
 		return FetchedModelAttestations{}, err
@@ -138,7 +144,7 @@ func FetchModelAttestations(ctx context.Context, model string, opts ClientOption
 	return api.fetchModelAttestations(ctx, model, query)
 }
 
-func (c *cloudAPI) fetchModelAttestations(ctx context.Context, model string, o FetchOptions) (FetchedModelAttestations, error) {
+func (c *cloudAPI) fetchModelAttestations(ctx context.Context, model string, o ModelAttestationFetchOptions) (FetchedModelAttestations, error) {
 	var out FetchedModelAttestations
 	if model == "" {
 		return out, invalidOption("model", "missing_model")
@@ -149,7 +155,7 @@ func (c *cloudAPI) fetchModelAttestations(ctx context.Context, model string, o F
 	if o.KeyMode == "ephemeral" && o.SigningAlgo == "" {
 		o.SigningAlgo = Ed25519
 	}
-	q, e := optionsQuery(o)
+	q, e := signingQuery(o.SigningAlgo, o.SigningAddress)
 	if e != nil {
 		return out, e
 	}

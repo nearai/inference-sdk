@@ -310,7 +310,6 @@ class Gateway:
     def preflight_options(self, **options) -> PreflightOptions:
         cpu = CpuVerifiers(intel=self.quotes.__getitem__)
         return PreflightOptions(
-            api_key='test-key',
             base_url=BASE_URL,
             signing_algo=self.signing_algo,
             gateway_verification=GatewayVerificationOptions(

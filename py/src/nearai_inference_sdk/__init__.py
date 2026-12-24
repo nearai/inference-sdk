@@ -43,7 +43,14 @@ from .hardware.nvidia import (
     create_default_nvidia_gpu_verifier,
 )
 from .inference.e2ee_request import prepare_e2ee_chat_request, prepare_e2ee_v4_request
-from .inference.options import InferenceOptions, PreflightOptions
+from .inference.options import (
+    ChatCompletionOptions,
+    EmbeddingOptions,
+    MessageOptions,
+    PreflightOptions,
+    ResponseOptions,
+    SystemOneOptions,
+)
 from .inference.standalone import (
     create_chat_completion,
     create_embedding,
@@ -194,7 +201,6 @@ from .utils.errors import (
 __all__ = [  # noqa: RUF022 - Group the public API by feature.
     # Gateway client and request options
     'InferenceClient',
-    'InferenceOptions',
     'PreflightOptions',
     'DEFAULT_NEAR_AI_CLOUD_BASE_URL',
     'NO_ALIASING_HEADER',
@@ -220,28 +226,33 @@ __all__ = [  # noqa: RUF022 - Group the public API by feature.
     'ModelAttestationCapabilities',
     # Chat Completions
     'create_chat_completion',
+    'ChatCompletionOptions',
     'ChatCompletionsCreateParams',
     'ChatCompletion',
     'ChatCompletionChunk',
     'ChatCompletionsStream',
     # Embeddings
     'create_embedding',
+    'EmbeddingOptions',
     'EmbeddingCreateParams',
     'CreateEmbeddingResponse',
     # Responses
     'create_response',
+    'ResponseOptions',
     'ResponsesCreateParams',
     'Response',
     'ResponseStreamEvent',
     'ResponsesStream',
     # Messages
     'create_message',
+    'MessageOptions',
     'MessagesCreateParams',
     'Message',
     'RawMessageStreamEvent',
     'MessagesStream',
     # System One
     'system_one',
+    'SystemOneOptions',
     'SystemOneParams',
     'SystemOneDecision',
     # Provider SDKs

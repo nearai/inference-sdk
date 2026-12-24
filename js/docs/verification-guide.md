@@ -127,7 +127,7 @@ import {
 } from '@nearai/inference-sdk';
 
 const model = 'Qwen/Qwen3-Embedding-0.6B';
-const { gateway, models, modelKey } = await verifyDeployment(model, { apiKey });
+const { gateway, models, modelKey } = await verifyDeployment(model);
 const receipt = createResponseReceipt();
 const result = await createEmbedding(
   { model, input: ['hello', 'world'] },
@@ -389,7 +389,7 @@ if (gateway.tlsBinding.kind !== 'attested') {
   throw new Error('Expected TLS-bound Gateway evidence');
 }
 const pinnedTlsFetch = createPinnedTlsFetch(gateway.tlsBinding.spkiFingerprint);
-const connection = { apiKey, fetch: pinnedTlsFetch };
+const connection = { fetch: pinnedTlsFetch };
 
 const { metadata } = await retrieveModel({ model, ...connection });
 if (!supportsNearModelAttestation(metadata)) {

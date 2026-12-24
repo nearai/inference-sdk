@@ -540,10 +540,12 @@ export function createTestGateway({
 export function inferenceClientOptions(
   gateway: TestGateway,
 ): InferenceClientBaseOptions {
+  return { ...preflightOptions(gateway), e2ee: true, e2eeVersion: 3 };
+}
+
+export function preflightOptions(gateway: TestGateway) {
   return {
     baseUrl,
-    e2ee: true,
-    e2eeVersion: 3,
     headers: { [aggregatorHeader.name]: aggregatorHeader.value },
     gatewayVerification: {
       verifiers: { cpu: { intel: gateway.tdxQuoteVerifier } },

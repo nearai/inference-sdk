@@ -28,6 +28,7 @@ from ..types.systemone import SystemOneDecision
 from ..utils.errors import api_failure
 from ..utils.json import parse_json
 from .endpoints import SYSTEM_ONE, create_router
+from .options import ClientOptions
 from .protocol import Direct, Operation, Reply, Route
 from .request import parse_json_request
 from .systemone import send_system_one
@@ -67,7 +68,7 @@ async def _key_rejected(response: httpx.Response) -> bool:
 class Inference:
     def __init__(
         self,
-        connection: Sessions | Direct,
+        connection: Sessions[ClientOptions] | Direct,
         receipts: Receipts,
         *,
         max_retries: int | None = None,

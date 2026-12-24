@@ -112,3 +112,7 @@ createChatCompletion(chat, { goldenMeasurements: true });
 createResponse({ input: 'hello' });
 // @ts-expect-error Session lifetime belongs to a client.
 verifyDeployment(model, { attestationCacheTimeToLiveMs: 0 });
+// @ts-expect-error Encryption is selected when sending a request.
+verifyDeployment(model, { e2ee: true });
+// @ts-expect-error Preflight verifies keys independently of the wire version.
+node.verifyDeployment(model, { e2eeVersion: 4 });

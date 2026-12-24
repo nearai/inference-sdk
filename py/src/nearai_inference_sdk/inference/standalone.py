@@ -26,7 +26,15 @@ from ..types.inference_client import (
 )
 from ..types.systemone import SystemOneDecision
 from .execute import Inference, _SystemOneOptions
-from .options import InferenceOptions, request_options
+from .options import (
+    ChatCompletionOptions,
+    EmbeddingOptions,
+    InferenceOptions,
+    MessageOptions,
+    ResponseOptions,
+    SystemOneOptions,
+    direct_options,
+)
 from .protocol import Direct
 
 
@@ -75,9 +83,9 @@ class _OwnedStream(httpx2.AsyncByteStream):
 async def _one_shot[T](
     options: InferenceOptions | None, call: Callable[[Inference], Awaitable[T]]
 ) -> T:
-    options = request_options(options or InferenceOptions())
-    receipts = Receipts(0, options.receipt)
-    inference = Inference(Direct(options), receipts)
+    settings = direct_options(options)
+    receipts = Receipts(0, settings.receipt)
+    inference = Inference(Direct(settings), receipts)
     streaming = False
     try:
         result = await call(inference)
@@ -96,25 +104,25 @@ async def _one_shot[T](
 async def create_chat_completion(
     *,
     stream: Literal[False] = False,
-    options: InferenceOptions | None = None,
+    options: ChatCompletionOptions | None = None,
     **request: Unpack[_ChatParams],
 ) -> ChatCompletion: ...
 @overload
 async def create_chat_completion(
     *,
     stream: Literal[True],
-    options: InferenceOptions | None = None,
+    options: ChatCompletionOptions | None = None,
     **request: Unpack[_ChatParams],
 ) -> ChatCompletionsStream: ...
 @overload
 async def create_chat_completion(
     *,
     stream: bool,
-    options: InferenceOptions | None = None,
+    options: ChatCompletionOptions | None = None,
     **request: Unpack[_ChatParams],
 ) -> ChatCompletion | ChatCompletionsStream: ...
 async def create_chat_completion(
-    *, options: InferenceOptions | None = None, **request
+    *, options: ChatCompletionOptions | None = None, **request
 ) -> ChatCompletion | ChatCompletionsStream:
     """Send one OpenAI Chat Completions request."""
     return await _one_shot(
@@ -123,7 +131,7 @@ async def create_chat_completion(
 
 
 async def create_embedding(
-    *, options: InferenceOptions | None = None, **request: Unpack[_EmbeddingParams]
+    *, options: EmbeddingOptions | None = None, **request: Unpack[_EmbeddingParams]
 ) -> CreateEmbeddingResponse:
     """Create embeddings with the native OpenAI response format."""
     return await _one_shot(
@@ -135,25 +143,25 @@ async def create_embedding(
 async def create_response(
     *,
     stream: Literal[False] = False,
-    options: InferenceOptions | None = None,
+    options: ResponseOptions | None = None,
     **request: Unpack[_ResponseParams],
 ) -> Response: ...
 @overload
 async def create_response(
     *,
     stream: Literal[True],
-    options: InferenceOptions | None = None,
+    options: ResponseOptions | None = None,
     **request: Unpack[_ResponseParams],
 ) -> ResponsesStream: ...
 @overload
 async def create_response(
     *,
     stream: bool,
-    options: InferenceOptions | None = None,
+    options: ResponseOptions | None = None,
     **request: Unpack[_ResponseParams],
 ) -> Response | ResponsesStream: ...
 async def create_response(
-    *, options: InferenceOptions | None = None, **request
+    *, options: ResponseOptions | None = None, **request
 ) -> Response | ResponsesStream:
     """Send one OpenAI Responses request."""
     return await _one_shot(
@@ -165,25 +173,25 @@ async def create_response(
 async def create_message(
     *,
     stream: Literal[False] = False,
-    options: InferenceOptions | None = None,
+    options: MessageOptions | None = None,
     **request: Unpack[_MessageParams],
 ) -> Message: ...
 @overload
 async def create_message(
     *,
     stream: Literal[True],
-    options: InferenceOptions | None = None,
+    options: MessageOptions | None = None,
     **request: Unpack[_MessageParams],
 ) -> MessagesStream: ...
 @overload
 async def create_message(
     *,
     stream: bool,
-    options: InferenceOptions | None = None,
+    options: MessageOptions | None = None,
     **request: Unpack[_MessageParams],
 ) -> Message | MessagesStream: ...
 async def create_message(
-    *, options: InferenceOptions | None = None, **request
+    *, options: MessageOptions | None = None, **request
 ) -> Message | MessagesStream:
     """Send one Anthropic Messages request."""
     return await _one_shot(
@@ -198,7 +206,7 @@ async def system_one(
     *,
     model: str,
     response_model: None = None,
-    options: InferenceOptions | None = None,
+    options: SystemOneOptions | None = None,
     **kwargs: Unpack[_SystemOneOptions],
 ) -> SystemOneDecision: ...
 @overload
@@ -208,7 +216,7 @@ async def system_one[Result: BaseModel](
     *,
     model: str,
     response_model: type[Result],
-    options: InferenceOptions | None = None,
+    options: SystemOneOptions | None = None,
     **kwargs: Unpack[_SystemOneOptions],
 ) -> Result: ...
 async def system_one(
@@ -216,7 +224,7 @@ async def system_one(
     questions: Mapping[str, typesafe.Question],
     *,
     model: str,
-    options: InferenceOptions | None = None,
+    options: SystemOneOptions | None = None,
     **kwargs,
 ) -> BaseModel:
     """Return a TypeSafe decision and its receipt ID."""

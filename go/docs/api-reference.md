@@ -59,22 +59,22 @@ params := nearai.ChatCompletionsNewParams{
 For plaintext inference without a receipt, pass just the connection settings.
 
 ```go
-completion, err := nearai.NewChatCompletion(ctx, params, nearai.StandaloneInferenceOptions{
+completion, err := nearai.NewChatCompletion(ctx, params, nearai.ChatCompletionOptions{
     ClientOptions: connection,
 })
 ```
 
 For verified E2EE, start with `VerifyDeployment` before sending a prompt.
 Use the returned Gateway TLS fingerprint and model key, then check the
-receipt. Import `net/http` for the pinned connection.
+receipt. This example also imports `fmt` and `net/http`.
 
 ```go
-deployment, err := nearai.VerifyDeployment(ctx, model, nearai.PreflightOptions{
-    ClientOptions: connection,
-    E2EE:          true,
-})
+deployment, err := nearai.VerifyDeployment(ctx, model, nearai.PreflightOptions{})
 if err != nil {
     return err
+}
+if deployment.ModelKey == nil {
+    return fmt.Errorf("E2EE requires a verified model key")
 }
 pinned, err := nearai.NewPinnedTransport(nil, deployment.Gateway.SPKIFingerprint)
 if err != nil {
@@ -83,7 +83,7 @@ if err != nil {
 defer pinned.CloseIdleConnections()
 connection.HTTPClient = &http.Client{Transport: pinned}
 receipt := nearai.NewResponseReceipt()
-completion, err := nearai.NewChatCompletion(ctx, params, nearai.StandaloneInferenceOptions{
+completion, err := nearai.NewChatCompletion(ctx, params, nearai.ChatCompletionOptions{
     ClientOptions: connection,
     E2EE:          true,
     ModelKey:      deployment.ModelKey,
@@ -103,13 +103,21 @@ if err != nil {
 fmt.Println(completion.ID, verified.SignatureKind)
 ```
 
-| `StandaloneInferenceOptions` field | Behavior |
+All five option types include `ClientOptions`, `MaxRetries` and an optional
+`Receipt`. Configure TLS pinning or OHTTP on `HTTPClient.Transport`.
+`MaxRetries` defaults to zero. Retries keep the same model key.
+Use a fresh `ResponseReceipt` for each captured call. Never copy it after use.
+
+| Options type | Additional fields |
 | --- | --- |
-| `ClientOptions` | Supplies the API key, headers, base URL and borrowed `HTTPClient.Transport`. Configure TLS pinning and OHTTP on this transport. |
-| `MaxRetries` | Extra inference attempts, default zero. Retries keep the same model key. |
-| `ModelKey` | Caller-authenticated `*E2EEModelKey`. Pins routing where supported, even for plaintext requests. Messages omit this header. |
-| `E2EE`, `E2EEVersion`, `ModelKeyMode` | Same endpoint restrictions as the client. Enabling E2EE without a key fails before sending. |
-| `Receipt` | Optional destination for one request. Use a fresh zero value or `NewResponseReceipt()` each time. Never copy it after use. |
+| `ChatCompletionOptions` | `ModelKey`, `E2EE`, `E2EEVersion`, `ModelKeyMode` |
+| `EmbeddingOptions` | `ModelKey`, `E2EE` (v4 only) |
+| `ResponseOptions`, `SystemOneOptions` | `ModelKey` |
+| `MessageOptions` | None |
+
+An authenticated `ModelKey` pins routing even for plaintext requests.
+Omit it for Gateway-only deployments.
+Enabling E2EE without a key fails before sending.
 
 For streams, use `NewStreaming` on the client resource or call
 `NewChatCompletionStreaming`, `NewResponseStreaming` or `NewMessageStreaming`.
@@ -236,11 +244,14 @@ or `nearai.SystemOneWithHeaders(ctx, request, opts, headers)`.
 ## Deployments and receipts
 
 `client.VerifyDeployment(ctx, model)` and `nearai.VerifyDeployment(ctx, model, opts)`
-check a deployment without sending a prompt. The package function takes
-`PreflightOptions` with the connection, signing, encryption, transport and
-verification settings from [client options](#client-options). It retains no
-session or receipt cache. Both accept a final `nearai.VerifyOptions{ForceRefresh: true}`
-to request fresh evidence and refresh the built-in online Golden catalog.
+check a deployment without sending a prompt. The package function accepts
+`PreflightOptions` with connection, retry, signing, key mode, transport and
+verification settings from [client options](#client-options). Supply an API
+key only when the model requires authenticated access. Set `ModelKeyMode` to
+`"ephemeral"` to require an attested process key. Configure E2EE on the
+inference request. The package function retains no session or receipt cache.
+Both calls accept a final `nearai.VerifyOptions{ForceRefresh: true}` to request
+fresh evidence and refresh the built-in online Golden catalog.
 
 The result includes `Gateway`, `Models`, `VerifiedAt`, the selected `ModelKey`
 (nil for Gateway-only deployments) and an optional `GoldenMeasurements`
@@ -283,9 +294,11 @@ client open. [Verification guide](./verification-guide.md)
 | Match model signers | `FindModelAttestationsForSignature(models, signature)` |
 | Verify signed bytes | `VerifyGatewayResponse(request, response, signature, gateway)` or `VerifyModelResponse(request, response, signature, selected)` |
 
-Use `ClientOptions` for `opts` and `FetchOptions` for `query`. Filter by
-`SigningAlgo` and `SigningAddress`, or set `KeyMode: "ephemeral"` for process
-keys. Gateway fetches bind the TLS peer fingerprint by default.
+Use `ClientOptions` for `opts`. For Gateway reports, `query` takes
+`GatewayAttestationFetchOptions` with `SigningAlgo` and `DisableTLSBinding`.
+Gateway fetches omit API keys and bind the TLS peer fingerprint by default.
+For model reports, `ModelAttestationFetchOptions` accepts `SigningAlgo`,
+`SigningAddress` and `KeyMode`. Set `KeyMode: "ephemeral"` for process keys.
 
 Verify each report with its original `ClientBinding` and either
 `GatewayVerificationOptions` or `ModelVerificationOptions`. For offline
@@ -300,6 +313,8 @@ To share a cache, use `nearai.CreateDefaultGoldenMeasurementsVerifier()`
 and assign the verifier to `InferenceOptions.GoldenMeasurements`.
 Each check requires a verified Gateway and at least one verified model.
 For offline checks, save the signed catalog, bundle and Compose files.
+To use a custom source, pass `GoldenMeasurementsFetchOptions` with `URL`
+and `CertificateIdentity` to `FetchGoldenMeasurementsMaterials`.
 
 ```go
 files, err := nearai.FetchGoldenMeasurementsMaterials(ctx, gateway, models)

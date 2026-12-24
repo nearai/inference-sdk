@@ -1293,51 +1293,52 @@ async fn encrypted_json_and_sse_preserve_wire_receipts_for_both_algorithms() {
 #[tokio::test]
 async fn incompatible_options_fail_before_client_or_standalone_preflight() {
     let server = MockServer::start().await;
-    let defaults = InferenceConfig {
+    let defaults = InferenceClientOptions {
         base_url: format!("{}/v1", server.uri()),
         ..Default::default()
     };
-    let ohttp = InferenceConfig {
+    let ohttp = InferenceClientOptions {
         ohttp: true,
         signing_algo: SigningAlgo::Ecdsa,
         ..defaults.clone()
     };
-    let ephemeral = InferenceConfig {
+    let preflight = PreflightOptions {
+        base_url: defaults.base_url.clone(),
+        ohttp: true,
+        signing_algo: SigningAlgo::Ecdsa,
+        ..Default::default()
+    };
+    let ephemeral = InferenceClientOptions {
         model_key_mode: Some(ModelKeyMode::Ephemeral),
         ..defaults
     };
-    let v3 = InferenceConfig {
+    let v3 = InferenceClientOptions {
         e2ee: true,
         e2ee_version: E2eeVersion::V3,
         ..ephemeral.clone()
     };
-    for (config, field) in [
-        (ohttp, "signing_algo"),
-        (ephemeral, "model_key_mode"),
-        (v3, "model_key_mode"),
+    for (error, field) in [
+        (
+            verify_deployment("example/model", preflight).await.err(),
+            "signing_algo",
+        ),
+        (InferenceClient::with_options(ohttp).err(), "signing_algo"),
+        (
+            InferenceClient::with_options(ephemeral).err(),
+            "model_key_mode",
+        ),
+        (InferenceClient::with_options(v3).err(), "model_key_mode"),
     ] {
-        let client = InferenceClient::with_options(config.clone().into()).err();
-        let bare = verify_deployment(
-            "example/model",
-            PreflightOptions {
-                config,
-                ..Default::default()
-            },
-        )
-        .await
-        .err();
-        for error in [client, bare] {
-            let Some(InferenceError::Api(ApiError::InvalidInput {
-                field: actual_field,
-                reason,
-                ..
-            })) = error
-            else {
-                panic!("expected invalid {field}, got {error:?}");
-            };
-            assert_eq!(actual_field, field);
-            assert_eq!(reason, "unsupported_value");
-        }
+        let Some(InferenceError::Api(ApiError::InvalidInput {
+            field: actual_field,
+            reason,
+            ..
+        })) = error
+        else {
+            panic!("expected invalid {field}, got {error:?}");
+        };
+        assert_eq!(actual_field, field);
+        assert_eq!(reason, "unsupported_value");
     }
     assert!(server.received_requests().await.unwrap().is_empty());
 }

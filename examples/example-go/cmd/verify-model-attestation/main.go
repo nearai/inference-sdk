@@ -28,7 +28,7 @@ func main() {
 
 func verifyModel(ctx context.Context, model string) error {
 	options := nearai.ClientOptions{BaseURL: os.Getenv("NEARAI_BASE_URL")}
-	fetched, err := nearai.FetchModelAttestations(ctx, model, options, nearai.FetchOptions{})
+	fetched, err := nearai.FetchModelAttestations(ctx, model, options, nearai.ModelAttestationFetchOptions{})
 	if err != nil {
 		return err
 	}

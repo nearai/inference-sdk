@@ -75,11 +75,11 @@ def signed_response(gateway, request, payload):
     return response
 
 
-@pytest.mark.parametrize('ohttp', [False, True])
+@pytest.mark.parametrize('mode', ['client', 'ohttp', 'standalone'])
 async def test_v4_embeds_token_arrays_and_verifies_encrypted_wire_bytes(
-    monkeypatch, ohttp
+    monkeypatch, mode
 ):
-    gateway = ObliviousGateway() if ohttp else Gateway()
+    gateway = ObliviousGateway() if mode == 'ohttp' else Gateway()
 
     def respond(request):
         assert gateway.model_requests == [MODEL]
@@ -122,17 +122,26 @@ async def test_v4_embeds_token_arrays_and_verifies_encrypted_wire_bytes(
         )
 
     install(monkeypatch, gateway, respond)
-    async with gateway.client(e2ee_version=4) as client:
-        result = await client.embeddings.create(
-            model=MODEL, input=[[1, 2]], dimensions=2
+    request = {'model': MODEL, 'input': [[1, 2]], 'dimensions': 2}
+    if mode == 'standalone':
+        options, deployment = await prepare_standalone(monkeypatch, gateway, e2ee=True)
+        result = await sdk.create_embedding(**request, options=options)
+        receipt = await sdk.verify_response(
+            options.receipt,
+            gateway=deployment.gateway,
+            models=deployment.models,
+            base_url=BASE_URL,
         )
-        assert result.data[0].embedding == [1.0, -2.0]
-        assert result.usage.total_tokens == 2
-        assert result.id == ID
-        receipt = await client.verify_response(result.id)
-        assert receipt.signature_kind == 'provider_tee'
+    else:
+        async with gateway.client(e2ee_version=4) as client:
+            result = await client.embeddings.create(**request)
+            receipt = await client.verify_response(result.id)
+    assert result.data[0].embedding == [1.0, -2.0]
+    assert result.usage.total_tokens == 2
+    assert result.id == ID
+    assert receipt.signature_kind == 'provider_tee'
     assert gateway.signature_requests == 1
-    if ohttp:
+    if mode == 'ohttp':
         assert len(gateway.outer_requests) == 1
         outer = gateway.outer_requests[0]
         assert 'x-client-pub-key' not in outer.headers
@@ -140,16 +149,18 @@ async def test_v4_embeds_token_arrays_and_verifies_encrypted_wire_bytes(
         assert b'encrypted_request' not in outer.content
 
 
-async def prepare_standalone(monkeypatch, gateway):
+async def prepare_standalone(monkeypatch, gateway, *, e2ee=False):
     gateway.install_direct(monkeypatch)
     deployment = await sdk.verify_deployment(MODEL, options=gateway.preflight_options())
-    options = sdk.InferenceOptions(
+    options = sdk.EmbeddingOptions(
         api_key='test-key',
         base_url=BASE_URL,
         max_retries=1,
+        model_key=deployment.model_key,
+        e2ee=e2ee,
         receipt=sdk.create_response_receipt(),
     )
-    return options, deployment.gateway
+    return options, deployment
 
 
 async def test_standalone_float_embedding_verifies_the_successful_retry(monkeypatch):
@@ -169,7 +180,7 @@ async def test_standalone_float_embedding_verifies_the_successful_retry(monkeypa
         )
 
     install(monkeypatch, gateway, respond)
-    options, verified_gateway = await prepare_standalone(monkeypatch, gateway)
+    options, deployment = await prepare_standalone(monkeypatch, gateway)
     result = await sdk.create_embedding(
         model=MODEL,
         input='hello',
@@ -182,7 +193,7 @@ async def test_standalone_float_embedding_verifies_the_successful_retry(monkeypa
     assert gateway.gateway_requests == 1
     assert (
         await sdk.verify_response(
-            options.receipt, gateway=verified_gateway, base_url=BASE_URL
+            options.receipt, gateway=deployment.gateway, base_url=BASE_URL
         )
     ).signature_kind == 'gateway'
 
@@ -196,7 +207,7 @@ async def test_standalone_base64_without_id_has_no_verifiable_receipt(monkeypatc
         return httpx.Response(200, json=embedding_list())
 
     install(monkeypatch, gateway, respond)
-    options, verified_gateway = await prepare_standalone(monkeypatch, gateway)
+    options, deployment = await prepare_standalone(monkeypatch, gateway)
     result = await sdk.create_embedding(
         model=MODEL,
         input=['hello'],
@@ -207,7 +218,7 @@ async def test_standalone_base64_without_id_has_no_verifiable_receipt(monkeypatc
     assert getattr(result, 'id', None) is None
     with pytest.raises(ApiError) as raised:
         await sdk.verify_response(
-            options.receipt, gateway=verified_gateway, base_url=BASE_URL
+            options.receipt, gateway=deployment.gateway, base_url=BASE_URL
         )
     assert raised.value.failure.code == 'api.completion_not_found'
     assert gateway.signature_requests == 0

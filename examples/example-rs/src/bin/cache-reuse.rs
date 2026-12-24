@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Cloning the config shares the same verifier instances through Arc.
-    let mut shared = InferenceConfig {
+    // Cloning the options shares the same verifier instances through Arc.
+    let mut shared = InferenceClientOptions {
         base_url: gateway(),
         golden_measurements: Some(Arc::new(DefaultGoldenMeasurementsVerifier::default())),
         ..Default::default()
@@ -17,14 +17,17 @@ async fn main() -> Result<()> {
     shared.model_verification.gpu.nvidia = Some(Arc::new(DefaultNvidiaGpuVerifier::default()));
 
     let model = golden_model();
-    let client_a = InferenceClient::with_options(shared.clone().into())?;
-    let client_b = InferenceClient::with_options(shared.clone().into())?;
+    let client_a = InferenceClient::with_options(shared.clone())?;
+    let client_b = InferenceClient::with_options(shared.clone())?;
 
     client_a.verify_deployment(&model).await?;
     client_b.verify_deployment(&model).await?;
 
     let options = PreflightOptions {
-        config: shared,
+        base_url: shared.base_url,
+        gateway_verification: shared.gateway_verification,
+        model_verification: shared.model_verification,
+        golden_measurements: shared.golden_measurements,
         ..Default::default()
     };
     verify_deployment(&model, options.clone()).await?;

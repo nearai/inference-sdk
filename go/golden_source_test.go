@@ -65,6 +65,7 @@ func TestGoldenCustomURL(t *testing.T) {
 	defer func() {
 		server.Close()
 		want := []string{path + query, path + ".sigstore.json" + query}
+		want = append(want, want...) // The verifier and standalone download each request both files.
 		slices.Sort(want)
 		slices.Sort(requests)
 		if !reflect.DeepEqual(requests, want) {
@@ -76,6 +77,10 @@ func TestGoldenCustomURL(t *testing.T) {
 		o.GoldenMeasurements = v
 	})
 	_, err := client.VerifyDeployment(t.Context(), "canonical/model")
+	requireGoldenReason(t, err, "signature")
+
+	_, err = FetchGoldenMeasurementsMaterials(t.Context(), goldenGatewayReport(t, "ab"), []VerifiedAttestation{goldenModelReport(t)},
+		GoldenMeasurementsFetchOptions{URL: server.URL + path + query})
 	requireGoldenReason(t, err, "signature")
 }
 

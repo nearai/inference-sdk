@@ -79,7 +79,7 @@ func TestModelAttestationHTTPStatus(t *testing.T) {
 				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})
 			opts := ClientOptions{HTTPClient: &http.Client{Transport: transport}}
-			_, err := FetchModelAttestations(t.Context(), "openai/gpt-5", opts, FetchOptions{})
+			_, err := FetchModelAttestations(t.Context(), "openai/gpt-5", opts, ModelAttestationFetchOptions{})
 			requireCode(t, err, "api.http_status")
 			e := err.(*Error)
 			if e.Details["status"] != tc.status || e.Details["resource"] != "model_attestation" || e.Retryable != tc.retryable {
@@ -163,12 +163,12 @@ func TestCloudAPIInputs(t *testing.T) {
 		_, err = client.VerifyDeployment(t.Context(), id)
 		check(err, "model", reason)
 	}
-	_, err = FetchModelAttestations(t.Context(), "", opts, FetchOptions{})
+	_, err = FetchModelAttestations(t.Context(), "", opts, ModelAttestationFetchOptions{})
 	check(err, "model", "missing_model")
 	signer := SigningIdentity{SigningAlgo: ECDSA, SigningAddress: strings.Repeat("22", 20)}
 	for _, tc := range cases.Signers {
 		bad := SigningIdentity{SigningAlgo: ECDSA, SigningAddress: tc.Address}
-		_, err := FetchModelAttestations(t.Context(), "canonical/model", opts, FetchOptions{SigningAddress: tc.Address})
+		_, err := FetchModelAttestations(t.Context(), "canonical/model", opts, ModelAttestationFetchOptions{SigningAddress: tc.Address})
 		check(err, "SigningAddress", tc.Reason)
 		_, err = FindModelAttestationsForSignature(nil, CompletionSignature{Kind: "provider_tee", Signer: bad})
 		check(err, "signature.Signer.SigningAddress", tc.Reason)
@@ -180,12 +180,12 @@ func TestCloudAPIInputs(t *testing.T) {
 func TestAddressOnlyAttestationFilter(t *testing.T) {
 	for _, length := range []int{20, 32} {
 		address := strings.Repeat("ab", length)
-		q, err := optionsQuery(FetchOptions{SigningAddress: address})
+		q, err := signingQuery("", address)
 		if err != nil || q.Get("signing_address") != address || q.Get("signing_algo") != "" {
 			t.Fatalf("%v %v", q, err)
 		}
 	}
-	if _, err := optionsQuery(FetchOptions{SigningAlgo: Ed25519, SigningAddress: strings.Repeat("ab", 20)}); err == nil {
+	if _, err := signingQuery(Ed25519, strings.Repeat("ab", 20)); err == nil {
 		t.Fatal("algorithm length mismatch accepted")
 	}
 }
@@ -244,10 +244,10 @@ func TestOptionalAPIKeyAndAttestationHeaders(t *testing.T) {
 					options.Headers = http.Header{"Authorization": {"Bearer custom"}, "Api-Key": {"api-key"}, "X-Api-Key": {"x-api-key"}, "X-Tenant": {"tenant"}}
 				}
 				ctx := context.Background()
-				if _, err := FetchGatewayAttestation(ctx, options, FetchOptions{DisableTLSBinding: true}); err != nil {
+				if _, err := FetchGatewayAttestation(ctx, options, GatewayAttestationFetchOptions{DisableTLSBinding: true}); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := FetchModelAttestations(ctx, "unlisted-model", options, FetchOptions{}); err != nil {
+				if _, err := FetchModelAttestations(ctx, "unlisted-model", options, ModelAttestationFetchOptions{}); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := FetchCompletionSignature(ctx, "test", options, Ed25519); err != nil {
@@ -306,13 +306,12 @@ func TestAttestationAPIBindsEveryReport(t *testing.T) {
 				defer server.Close()
 				ctx := context.Background()
 				options := ClientOptions{APIKey: "test", BaseURL: server.URL + "/v1"}
-				opts := FetchOptions{DisableTLSBinding: true}
 				fetch := func() error {
 					if kind == "gateway" {
-						_, err := FetchGatewayAttestation(ctx, options, opts)
+						_, err := FetchGatewayAttestation(ctx, options, GatewayAttestationFetchOptions{DisableTLSBinding: true})
 						return err
 					}
-					_, err := FetchModelAttestations(ctx, "canonical/model", options, opts)
+					_, err := FetchModelAttestations(ctx, "canonical/model", options, ModelAttestationFetchOptions{})
 					return err
 				}
 				if err := fetch(); err != nil {
@@ -360,7 +359,7 @@ func TestFetchGatewayRejectsMalformedOHTTPProof(t *testing.T) {
 			case "signature":
 				f.ohttp.Signature = "aa"
 			}
-			_, err := FetchGatewayAttestation(WithMaxRetries(t.Context(), 2), ClientOptions{HTTPClient: &http.Client{Transport: f}}, FetchOptions{DisableTLSBinding: true})
+			_, err := FetchGatewayAttestation(WithMaxRetries(t.Context(), 2), ClientOptions{HTTPClient: &http.Client{Transport: f}}, GatewayAttestationFetchOptions{DisableTLSBinding: true})
 			requireCode(t, err, "api.invalid_response")
 			if f.attestations.Load() != 1 || err.(*Error).Details["path"] != "ohttp_attestation."+field {
 				t.Fatalf("unexpected proof error: %v", err)

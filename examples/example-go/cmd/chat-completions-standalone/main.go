@@ -29,10 +29,8 @@ func run(ctx context.Context, c demo.Config) error {
 	if err != nil {
 		return err
 	}
-	connection := nearai.ClientOptions{APIKey: c.Key, BaseURL: c.BaseURL}
 	deployment, err := nearai.VerifyDeployment(ctx, c.Model, nearai.PreflightOptions{
-		ClientOptions:      connection,
-		E2EE:               true,
+		ClientOptions:      nearai.ClientOptions{BaseURL: c.BaseURL},
 		GoldenMeasurements: verifier,
 	})
 	if err != nil {
@@ -50,13 +48,15 @@ func run(ctx context.Context, c demo.Config) error {
 		return err
 	}
 	defer pinned.CloseIdleConnections()
-	connection.HTTPClient = &http.Client{Transport: pinned}
+	connection := nearai.ClientOptions{
+		APIKey: c.Key, BaseURL: c.BaseURL, HTTPClient: &http.Client{Transport: pinned},
+	}
 	verify := nearai.VerifyResponseOptions{
 		ClientOptions: connection,
 		Gateway:       deployment.Gateway,
 		Models:        deployment.Models,
 	}
-	opts := nearai.StandaloneInferenceOptions{
+	opts := nearai.ChatCompletionOptions{
 		ClientOptions: connection,
 		E2EE:          true,
 		ModelKey:      deployment.ModelKey,
@@ -77,7 +77,7 @@ func run(ctx context.Context, c demo.Config) error {
 func runNonStreamingExample(
 	ctx context.Context,
 	params nearai.ChatCompletionsNewParams,
-	opts nearai.StandaloneInferenceOptions,
+	opts nearai.ChatCompletionOptions,
 	verify nearai.VerifyResponseOptions,
 ) error {
 	opts.Receipt = nearai.NewResponseReceipt()
@@ -99,7 +99,7 @@ func runNonStreamingExample(
 func runStreamingExample(
 	ctx context.Context,
 	params nearai.ChatCompletionsNewParams,
-	opts nearai.StandaloneInferenceOptions,
+	opts nearai.ChatCompletionOptions,
 	verify nearai.VerifyResponseOptions,
 ) error {
 	opts.Receipt = nearai.NewResponseReceipt()

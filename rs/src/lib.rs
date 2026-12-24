@@ -21,11 +21,12 @@ pub use inference::systemone::types::*;
 pub use inference::{
     create_chat_completion, create_chat_completion_stream, create_embedding, create_message,
     create_message_stream, create_response, create_response_stream, system_one, verify_deployment,
-    ByteStream, ChatCompletionsStream, CreateChatCompletionParams, CreateEmbeddingParams,
-    CreateMessageParams, CreateResponseParams, DeploymentPolicy, GatewayDeploymentPolicy,
-    GatewayVerificationOptions, GatewayVerificationPolicy, InferenceClientOptions, InferenceConfig,
-    InferenceOptions, InferenceResponse, MessagesStream, ModelVerificationOptions,
-    ModelVerificationPolicy, PreflightOptions, RequestOptions, ResponsesStream, VerifyOptions,
+    ByteStream, ChatCompletionOptions, ChatCompletionsStream, CreateChatCompletionParams,
+    CreateEmbeddingParams, CreateMessageParams, CreateResponseParams, DeploymentPolicy,
+    EmbeddingOptions, GatewayDeploymentPolicy, GatewayVerificationOptions,
+    GatewayVerificationPolicy, InferenceClientOptions, InferenceResponse, MessageOptions,
+    MessagesStream, ModelVerificationOptions, ModelVerificationPolicy, PreflightOptions,
+    RequestOptions, ResponseOptions, ResponsesStream, SystemOneOptions, VerifyOptions,
 };
 pub use inference_client::InferenceClient;
 pub use receipts::{

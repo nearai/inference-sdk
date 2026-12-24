@@ -71,9 +71,17 @@ jobs:
           from pathlib import Path
           from typing import get_type_hints
 
-          from nearai_inference_sdk import InferenceOptions
+          import nearai_inference_sdk as sdk
 
-          get_type_hints(InferenceOptions)
+          for options in (
+              sdk.PreflightOptions,
+              sdk.ChatCompletionOptions,
+              sdk.EmbeddingOptions,
+              sdk.ResponseOptions,
+              sdk.MessageOptions,
+              sdk.SystemOneOptions,
+          ):
+              get_type_hints(options)
           for example in Path().glob('*.py'):
               import_module(example.stem)
           PY

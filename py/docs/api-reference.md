@@ -47,21 +47,20 @@ model metadata, attestation and Golden Measurements checks. For example, this
 call sends one Chat request using the default HTTPS connection.
 
 ```python
-from nearai_inference_sdk import InferenceOptions, create_chat_completion
+from nearai_inference_sdk import ChatCompletionOptions, create_chat_completion
 
 completion = await create_chat_completion(
-    model=model, messages=messages, options=InferenceOptions(api_key=api_key)
+    model=model, messages=messages, options=ChatCompletionOptions(api_key=api_key)
 )
 ```
 
-To check the deployment first, call `verify_deployment` with `PreflightOptions`.
-Pass the resulting key and a pinned HTTPX client explicitly. Use a fresh
+To encrypt a Chat request, call `verify_deployment` first. Pass the verified
+model key and a pinned HTTPX client to `create_chat_completion`. Use a fresh
 `ResponseReceipt` for each request you want to verify.
 
 ```python
 from nearai_inference_sdk import (
-    InferenceOptions,
-    PreflightOptions,
+    ChatCompletionOptions,
     create_chat_completion,
     create_pinned_tls_client,
     create_response_receipt,
@@ -69,9 +68,7 @@ from nearai_inference_sdk import (
     verify_response,
 )
 
-deployment = await verify_deployment(
-    model, options=PreflightOptions(api_key=api_key, e2ee=True)
-)
+deployment = await verify_deployment(model)
 pin = deployment.gateway.tls_binding.spki_fingerprint
 if pin is None or deployment.model_key is None:
     raise RuntimeError('Missing verified TLS pin or model key')
@@ -81,7 +78,7 @@ async with create_pinned_tls_client(pin) as http:
     completion = await create_chat_completion(
         model=model,
         messages=messages,
-        options=InferenceOptions(
+        options=ChatCompletionOptions(
             api_key=api_key,
             http_client=http,
             e2ee=True,
@@ -99,13 +96,24 @@ async with create_pinned_tls_client(pin) as http:
     print(completion.choices[0].message.content)
 ```
 
-| `InferenceOptions` field | Behavior |
-| --- | --- |
-| `api_key`, `base_url`, `headers`, `max_retries` | Same defaults as [client options](#client-options). Retries use the same key and connection settings. |
-| `http_client` | Optional caller-owned `httpx.AsyncClient`. For OHTTP, pass the client created with `create_ohttp_client(deployment.ohttp_key_config, ...)`. |
-| `model_key` | An `E2eeModelKey` pins routing on Chat, Embeddings, Responses and System One, even with E2EE off. Messages ignores the key. |
-| `e2ee`, `e2ee_version`, `model_key_mode` | E2EE defaults to off. Enabling it requires an explicit model key before any network request. Match the version and key mode used during verification. |
-| `receipt` | Optional handle from `create_response_receipt()`. Finish reading the response or stream before verification. |
+All standalone inference options accept `api_key`, `base_url`, `headers` and
+`max_retries` with the [client defaults](#client-options). They also accept a
+caller-owned `http_client` and an optional `receipt`. For OHTTP, pass the client
+from `create_ohttp_client(deployment.ohttp_key_config, ...)` to a supported endpoint.
+
+| Function | Options | Additional fields |
+| --- | --- | --- |
+| `create_chat_completion` | `ChatCompletionOptions` | `model_key`, `e2ee`, `e2ee_version`, `model_key_mode` |
+| `create_embedding` | `EmbeddingOptions` | `model_key`, `e2ee` (v4 only) |
+| `create_response` | `ResponseOptions` | `model_key` |
+| `create_message` | `MessageOptions` | — |
+| `system_one` | `SystemOneOptions` | `model_key` |
+
+A `model_key` pins routing across retries, even with E2EE off (the default).
+Omit it for Gateway-only deployments.
+E2EE requires an explicit key. For ephemeral Chat, set `model_key_mode='ephemeral'`
+in both `PreflightOptions` and `ChatCompletionOptions`, and enable E2EE v4 in
+`ChatCompletionOptions`.
 
 Each `verify_response` call fetches the signature with its own `api_key`,
 `base_url`, `headers`, `http_client` and `max_retries` settings. Pass the
@@ -210,18 +218,18 @@ from the retry policy. Streaming, E2EE and OHTTP are unsupported.
 
 ## Client options
 
-The `InferenceClient` constructor and `PreflightOptions` share these settings.
-Cache lifetimes apply only to the client.
+`InferenceClient` accepts all settings below. Standalone `PreflightOptions`
+omits `e2ee` and `e2ee_version`. Set encryption when sending the request.
 
 | Option | Behavior |
 | --- | --- |
-| `api_key`, `headers` | A configured API key takes precedence over an Authorization header. |
+| `api_key`, `headers` | An optional API key takes precedence over an Authorization header. Preflight uses it for model metadata and model reports. Gateway attestation omits authentication headers. |
 | `base_url` | Defaults to `https://cloud-api.near.ai/v1`. |
 | `max_retries` | Extra attempts per Cloud API request. Defaults to `0`. |
 | `signing_algo` | Defaults to `'ed25519'`. Also accepts `'ecdsa'`. |
 | `e2ee`, `e2ee_version` | Off by default. Version 4 encrypts the full Chat or Embeddings payload. Only Chat supports version 3. |
-| `model_key_mode` | For Chat E2EE v4, `'ephemeral'` selects a process key and requires a model signature. |
-| `ohttp` | Off by default. Encapsulates supported HTTP exchanges to the Gateway and requires Ed25519. |
+| `model_key_mode` | `'ephemeral'` requires model evidence and selects a process key. Inference with that key requires Chat E2EE v4 and a model signature. |
+| `ohttp` | Off by default. Preflight verifies the Gateway's OHTTP key and requires Ed25519. The client also encapsulates supported inference requests. |
 | `gateway_verification`, `model_verification` | Set policies and verifiers with `GatewayVerificationOptions` and `ModelVerificationOptions`. Gateway TLS binding defaults to enabled. |
 | `golden_measurements` | Off by default. Use `True` for the signed production catalog or pass a `GoldenMeasurementsVerifier`. Requires model evidence. |
 | `gateway_verification.policy.deployment` | Receives the verified Gateway deployment before model lookup. |
@@ -238,6 +246,7 @@ prompt. For a one-time check, use `await verify_deployment(model, options=Prefli
 Both return `gateway`, `models`, `verified_at` in Unix milliseconds and optional
 `golden_measurements`. The result also includes the selected `model_key` when
 one is available and the authenticated `ohttp_key_config` when OHTTP is enabled.
+For a Gateway-only deployment, `models` is empty and `model_key` is `None`.
 Each attestation includes its decoded `report`.
 
 | Client setting | Default | Effect of `0` |

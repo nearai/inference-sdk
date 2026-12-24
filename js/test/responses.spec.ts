@@ -17,6 +17,7 @@ import {
   chunkedBody,
   createTestGateway,
   inferenceClientOptions,
+  preflightOptions,
   jsonResponse,
   keyPair,
   mockNodeGatewayAttestation,
@@ -105,11 +106,8 @@ describe('Responses API', () => {
   test('standalone calls verify a streamed response without a client or ID', async () => {
     const fixture = responsesGateway({ streaming: true });
     jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
-    const config = inferenceClientOptions(fixture.gateway);
-    const { gateway, modelKey } = await verifyDeployment(model, {
-      ...config,
-      e2ee: false,
-    });
+    const config = preflightOptions(fixture.gateway);
+    const { gateway, modelKey } = await verifyDeployment(model, config);
     const receipt = createResponseReceipt();
     const stream = await createResponse(
       { ...{ model, input: 'hello', store: false }, stream: true },

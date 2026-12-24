@@ -59,9 +59,20 @@ const body = { model, messages: [{ role: 'user' as const, content: 'Hello' }] };
 const completion = await createChatCompletion(body, { apiKey });
 ```
 
-For an encrypted request, supply a trusted `modelKey` with `publicKey` and
-`signingAlgo`, or obtain it from `verifyDeployment`. The key also pins routing
-when E2EE is off.
+All five functions accept `baseUrl`, `apiKey`, `headers`, `maxRetries`,
+`fetch` and a per-request `receipt`.
+
+| Function | Options | Additional fields |
+| --- | --- | --- |
+| `createChatCompletion` | `ChatCompletionOptions` | `modelKey`, `e2ee`, `e2eeVersion`, `modelKeyMode` |
+| `createEmbedding` | `EmbeddingOptions` | `modelKey`, `e2ee` (v4 only) |
+| `createResponse` | `ResponseOptions` | `modelKey` |
+| `createMessage` | `MessageOptions` | — |
+| `systemOne` | `SystemOneOptions` | `modelKey` |
+
+A verified `modelKey` pins routing even when E2EE is off. Omit it for
+Gateway-only deployments. For encrypted Chat or Embeddings, supply a trusted
+key or obtain one from `verifyDeployment`.
 
 ```ts
 import {
@@ -71,7 +82,7 @@ import {
 } from '@nearai/inference-sdk';
 
 const { gateway, models, modelKey } = await verifyDeployment(model, {
-  apiKey, goldenMeasurements: true,
+  goldenMeasurements: true,
 });
 const receipt = createResponseReceipt();
 const reply = await createChatCompletion(body, {
@@ -215,11 +226,15 @@ caches the result for inference. The standalone `verifyDeployment(model, options
 runs once. Both accept `forceRefresh: true` to refresh the reports and the
 built-in verifier's online Golden catalog.
 
+Public deployment checks need no API key. For ephemeral Chat, set
+`modelKeyMode: 'ephemeral'` on both `verifyDeployment` and `createChatCompletion`.
+Enable E2EE v4 on the Chat request.
+
 The result includes `gateway`, `models`, `verifiedAt` in Unix milliseconds
 and, when available, `modelKey`, `ohttpKeyConfig` and `goldenMeasurements`.
 Each attestation includes its decoded `report`. Gateway-only deployments
-have an empty `models` array. Model E2EE,
-Golden Measurements and model deployment policies require model evidence.
+have an empty `models` array. Golden Measurements, ephemeral keys and model
+policies require model evidence. Clients also require it when E2EE is enabled.
 
 After reading the [response or stream](./verification-guide.md#verify-a-response),
 call `client.verifyResponse(id)` or `verifyResponse(receipt, options)` to verify the

@@ -100,7 +100,12 @@ pub struct InferenceClientOptions {
     pub deployment_policy: Option<Arc<dyn DeploymentPolicy>>,
 }
 impl InferenceClientOptions {
-    pub(crate) fn resolve(mut self) -> Result<Self, InferenceError> {
+    pub(crate) fn resolve(self) -> Result<Self, InferenceError> {
+        validate_key_mode(self.e2ee, self.e2ee_version, self.model_key_mode)?;
+        self.resolve_preflight()
+    }
+
+    pub(super) fn resolve_preflight(mut self) -> Result<Self, InferenceError> {
         self.base_url = crate::cloud_api::parse_base_url(&self.base_url)?.to_string();
         if self.ohttp && self.signing_algo != SigningAlgo::Ed25519 {
             return Err(invalid_api_input(
@@ -111,7 +116,6 @@ impl InferenceClientOptions {
             )
             .into());
         }
-        validate_key_mode(self.e2ee, self.e2ee_version, self.model_key_mode)?;
         self.resolve_verifiers();
         apply_auth(&mut self.headers, self.api_key.as_deref())?;
         Ok(self)
@@ -160,7 +164,7 @@ pub(super) fn apply_auth(headers: &mut HeaderMap, api_key: Option<&str>) -> Resu
 
 impl Default for InferenceClientOptions {
     fn default() -> Self {
-        InferenceConfig::default().into()
+        PreflightOptions::default().into_session_options()
     }
 }
 
@@ -242,6 +246,7 @@ impl InferenceClientOptions {
     pub(crate) fn requires_model(&self) -> bool {
         let model = &self.model_verification;
         self.e2ee
+            || self.uses_ephemeral_model_key()
             || self.golden_measurements.is_some()
             || model.policy.is_some()
             || model.deployment.is_some()

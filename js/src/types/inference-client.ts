@@ -94,7 +94,7 @@ export type GatewaySettings = {
   readonly verifiers?: GatewayAttestationVerifiers;
 };
 
-/** Advanced verification settings for model evidence used by `InferenceClient`. */
+/** Verification policy and hardware verifiers for model reports. */
 export type ModelVerificationOptions = {
   readonly policy?: ModelVerificationPolicy;
   readonly verifiers?: ModelAttestationVerifiers;
@@ -103,7 +103,7 @@ export type ModelVerificationOptions = {
 /** The Gateway signs OHTTP key attestations with Ed25519. */
 type OhttpOptions =
   | {
-      /** Encapsulate inference requests with OHTTP. Defaults to false. Independent of E2EE. */
+      /** Verify the OHTTP key configuration. Clients also use it for inference. */
       readonly ohttp?: false;
       /** Signing and field-encryption algorithm. Defaults to ed25519. */
       readonly signingAlgo?: SigningAlgo;
@@ -114,7 +114,12 @@ type OhttpOptions =
       readonly signingAlgo?: 'ed25519';
     };
 
-export type E2eeOptions = {
+type ModelKeyOptions = {
+  /** Request a process-scoped model key. Sending with this key requires Chat E2EE v4. */
+  readonly modelKeyMode?: 'ephemeral';
+};
+
+export type E2eeOptions = ModelKeyOptions & {
   /**
    * Encrypt Chat or Embeddings payloads to the model key.
    * Embeddings require v4 with the default model key.
@@ -127,35 +132,35 @@ export type E2eeOptions = {
    * Defaults to `4`.
    */
   readonly e2eeVersion?: E2eeVersion;
-  /**
-   * Use a process-scoped model key for Chat (E2EE v4).
-   */
-  readonly modelKeyMode?: 'ephemeral';
 };
 
 /** Deployment settings shared by clients and standalone preflight. */
-export type InferenceSettings = Omit<CloudApiOptions, 'fetch'> &
+export type DeploymentSettings<Gateway = GatewaySettings> = Omit<
+  CloudApiOptions,
+  'fetch'
+> &
   OhttpOptions &
-  E2eeOptions & {
+  ModelKeyOptions & {
     /** Set true to check Gateway and model evidence against the production catalog, or supply a verifier. Defaults to false. */
     goldenMeasurements?: boolean | GoldenMeasurementsVerifier;
-    /** @deprecated Use modelVerification.policy.deployment with the same callback. */
-    readonly deploymentPolicy?: DeploymentPolicy;
+    readonly gatewayVerification?: Gateway;
     readonly modelVerification?: ModelVerificationOptions;
   };
 
 export type InferenceConfigInput<Gateway = GatewaySettings> =
-  InferenceSettings & {
-    readonly gatewayVerification?: Gateway;
-    /**
-     * How long to reuse a successfully verified Gateway/model session for the
-     * same model across verifyDeployment() and inference requests.
-     * Defaults to 60 minutes. Set `0` to verify every request.
-     */
-    readonly attestationCacheTimeToLiveMs?: number;
-    /** Retain response verification records for this long after the body finishes. Defaults to 60 minutes. */
-    readonly responseCacheTimeToLiveMs?: number;
-  };
+  DeploymentSettings<Gateway> &
+    E2eeOptions & {
+      /** @deprecated Use modelVerification.policy.deployment with the same callback. */
+      readonly deploymentPolicy?: DeploymentPolicy;
+      /**
+       * How long to reuse a successfully verified Gateway/model session for the
+       * same model across verifyDeployment() and inference requests.
+       * Defaults to 60 minutes. Set `0` to verify every request.
+       */
+      readonly attestationCacheTimeToLiveMs?: number;
+      /** Retain response verification records for this long after the body finishes. Defaults to 60 minutes. */
+      readonly responseCacheTimeToLiveMs?: number;
+    };
 
 export type VerifyOptions = {
   /** Refresh this model's attestation and the online Golden catalog when enabled. */

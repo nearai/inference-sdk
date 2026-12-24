@@ -1,6 +1,6 @@
 import { createDefaultIntelCpuVerifier } from '../hardware/intel';
 import { createDefaultNvidiaGpuVerifier } from '../hardware/nvidia';
-import type { InferenceSettings } from '../types/inference-client';
+import type { InferenceConfigInput } from '../types/inference-client';
 import type {
   GatewayAttestationVerifiers,
   CreateDefaultIntelCpuVerifierParams,
@@ -24,7 +24,7 @@ export function legacyDeployment(verifiers?: Verifiers) {
   return verifiers?.deployment?.bind(verifiers);
 }
 
-export function legacyModelPolicy(options: InferenceSettings) {
+export function legacyModelPolicy(options: InferenceConfigInput) {
   return options.deploymentPolicy;
 }
 

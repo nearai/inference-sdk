@@ -32,7 +32,7 @@ impl HardwareSources {
     }
 }
 
-/// Fetch the materials for offline verification of a single Gateway report.
+/// Fetch Intel TDX materials for a Gateway report using only `sources.pccs_url`.
 /// Authenticate the report separately with [`crate::verify_gateway_attestation`].
 pub async fn fetch_gateway_collateral(
     attestation: &GatewayAttestation,

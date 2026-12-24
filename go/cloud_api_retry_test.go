@@ -56,7 +56,7 @@ func TestCloudRetryHTTPPolicy(t *testing.T) {
 				}
 				return &http.Response{StatusCode: tc.Status, Header: headers, Body: http.NoBody}, nil
 			})}}
-			_, err := FetchGatewayAttestation(WithMaxRetries(t.Context(), 1), opts, FetchOptions{})
+			_, err := FetchGatewayAttestation(WithMaxRetries(t.Context(), 1), opts, GatewayAttestationFetchOptions{})
 			requireCode(t, err, "api.http_status")
 			e := err.(*Error)
 			if calls != tc.Sends || e.Retryable != tc.Retryable || e.Details["status"] != tc.Status || e.Details["resource"] != "gateway_attestation" {
@@ -108,7 +108,7 @@ func TestCloudRetryGatewayUsesSuccessfulPeer(t *testing.T) {
 			}
 			return res, nil
 		})}}
-	got, err := FetchGatewayAttestation(WithMaxRetries(t.Context(), 1), opts, FetchOptions{})
+	got, err := FetchGatewayAttestation(WithMaxRetries(t.Context(), 1), opts, GatewayAttestationFetchOptions{})
 	expected := sha256.Sum256([]byte{2})
 	if err != nil || len(nonces) != 2 || nonces[0] != nonces[1] || nonces[1] != got.ClientBinding.Nonce || got.ClientBinding.SPKIFingerprint != hex.EncodeToString(expected[:]) {
 		t.Fatalf("gateway binding %+v, %v", got.ClientBinding, err)
@@ -173,7 +173,7 @@ func TestCloudRetryNeverReplaysParsingOrPinFailures(t *testing.T) {
 				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
 			})}}
-			_, err := FetchModelAttestations(WithMaxRetries(t.Context(), 2), "example/model", opts, FetchOptions{})
+			_, err := FetchModelAttestations(WithMaxRetries(t.Context(), 2), "example/model", opts, ModelAttestationFetchOptions{})
 			requireCode(t, err, tc.code)
 			if calls != 1 {
 				t.Fatalf("got %d calls, want 1", calls)

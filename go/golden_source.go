@@ -31,6 +31,12 @@ type GoldenMeasurementsOptions struct {
 	CatalogTTL *time.Duration
 }
 
+// GoldenMeasurementsFetchOptions selects the online catalog and its trusted signer.
+type GoldenMeasurementsFetchOptions struct {
+	URL                 string
+	CertificateIdentity string
+}
+
 // GoldenMeasurementsMaterials holds the signed bytes and active Compose files
 // needed to reconstruct a fixed catalog using NewGoldenMeasurementsCatalogFromSigned.
 type GoldenMeasurementsMaterials struct {
@@ -84,16 +90,13 @@ func newGoldenVerifier(options ...GoldenMeasurementsOptions) (*goldenVerifier, e
 
 // FetchGoldenMeasurementsMaterials verifies an online catalog and collects only
 // the Compose files selected by the authenticated reports.
-func FetchGoldenMeasurementsMaterials(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation, options ...GoldenMeasurementsOptions) (*GoldenMeasurementsMaterials, error) {
+func FetchGoldenMeasurementsMaterials(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation, options ...GoldenMeasurementsFetchOptions) (*GoldenMeasurementsMaterials, error) {
 	if err := requireGoldenEvidence(gateway, models); err != nil {
 		return nil, err
 	}
 	o, err := verifierOption(options, "GoldenMeasurements")
 	if err != nil {
 		return nil, err
-	}
-	if o.Catalog != nil || o.CatalogTTL != nil {
-		return nil, detail("api.invalid_input", "field", "GoldenMeasurements")
 	}
 	documentURL, bundleURL, err := goldenURLs(o.URL)
 	if err != nil {

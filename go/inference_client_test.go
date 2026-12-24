@@ -37,8 +37,15 @@ func TestInvalidInferenceOptionsBeforeDispatch(t *testing.T) {
 			})}
 			_, clientErr := NewInferenceClient(tc.options)
 			errs := []error{clientErr}
-			if tc.options.AttestationTTL == nil && tc.options.ResponseTTL == nil {
+			switch tc.field {
+			case "SigningAlgo":
 				_, err := VerifyDeployment(t.Context(), "canonical/model", testPreflightOptions(tc.options))
+				errs = append(errs, err)
+			case "E2EEVersion", "ModelKeyMode":
+				_, err := NewChatCompletion(t.Context(), typedChatRequest(), ChatCompletionOptions{
+					ClientOptions: tc.options.ClientOptions, E2EE: tc.options.E2EE,
+					E2EEVersion: tc.options.E2EEVersion, ModelKeyMode: tc.options.ModelKeyMode,
+				})
 				errs = append(errs, err)
 			}
 			for _, err := range errs {

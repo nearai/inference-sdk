@@ -56,8 +56,8 @@ async def _check_golden(
         raise own from error.__cause__
 
 
-class Sessions:
-    def __init__(self, options: PreflightOptions, ttl: float):
+class Sessions[Options: PreflightOptions]:
+    def __init__(self, options: Options, ttl: float):
         self.options = request_options(options)
         self.golden = resolve_golden_verifier(options.golden_measurements)
         self.cloud = CloudApiConnection(

@@ -5,8 +5,13 @@ import fixture from '../../test-fixtures/ephemeral-model-key.json';
 import { verifyEphemeralModelReportData } from '../src/attestation/model';
 import { decodeEphemeralCandidates } from '../src/boundaries/cloud-api';
 import { prepareE2eeV4Request } from '../src/inference/e2ee-request';
-import { resolveOptions } from '../src/inference/options';
-import { InferenceClient, type InferenceClientOptions } from '../src/browser';
+import { resolveClientOptions } from '../src/inference/options';
+import {
+  InferenceClient,
+  type InferenceClientOptions,
+  type PreflightOptions,
+  verifyDeployment,
+} from '../src/browser';
 import { createGatewayTransport } from '../src/browser/gateway';
 import { bindReceipt, verifyReceipt } from '../src/receipts/verify';
 import { nextCandidate } from '../src/session/gateway';
@@ -14,6 +19,7 @@ import { Sessions } from '../src/session/preflight';
 import {
   createTestGateway,
   inferenceClientOptions,
+  preflightOptions,
   model,
 } from './inference-client-fixtures';
 import { createOhttpEndpoint } from './ohttp-fixtures';
@@ -190,9 +196,8 @@ async function ephemeralChat(
     .spyOn(globalThis, 'fetch')
     .mockImplementation(endpoint?.fetch ?? innerFetch);
 
-  const client = new InferenceClient({
-    ...inferenceClientOptions(gateway),
-    e2eeVersion: 4,
+  const preflight: PreflightOptions = {
+    ...preflightOptions(gateway),
     ...(ohttp ? { ohttp: true as const } : { ohttp: undefined }),
     signingAlgo: 'ed25519',
     modelKeyMode: 'ephemeral',
@@ -209,15 +214,32 @@ async function ephemeralChat(
         },
       },
     },
-  });
+  };
+  const client = new InferenceClient({ ...preflight, e2ee: true });
   const request = {
     model,
     stream,
     messages: [{ role: 'user' as const, content: 'hello' }],
   };
 
-  return { client, request, gateway, pins, fetch };
+  return { client, preflight, request, gateway, pins, fetch };
 }
+
+test('standalone preflight selects an ephemeral key without sending a prompt', async () => {
+  const { preflight, pins, fetch } = await ephemeralChat(false, false, () => {
+    throw new Error('unexpected Chat request');
+  });
+  try {
+    const { models, modelKey } = await verifyDeployment(model, preflight);
+    expect(models).toHaveLength(2);
+    expect(models.map((report) => report.signingPublicKey)).toContain(
+      modelKey?.publicKey,
+    );
+    expect(pins).toHaveLength(0);
+  } finally {
+    fetch.mockRestore();
+  }
+});
 
 test.each(
   fixture.recovery.flatMap((testCase) =>
@@ -289,7 +311,7 @@ test('an interrupted key refusal retries by status without rotating', async () =
 
 function testSessions(options: InferenceClientOptions) {
   return new Sessions(
-    resolveOptions(options),
+    resolveClientOptions(options),
     createGatewayTransport(options.gatewayVerification),
   );
 }

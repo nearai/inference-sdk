@@ -14,23 +14,43 @@ type standaloneCall struct {
 	receipt *ResponseReceipt
 }
 
-// Standalone calls borrow the caller's transport and have no session or cache.
-func newStandalone(o StandaloneInferenceOptions) (*inference, error) {
-	options := InferenceOptions{
+func (o ChatCompletionOptions) standalone() (*inference, error) {
+	return newStandalone(InferenceOptions{
 		ClientOptions: o.ClientOptions, MaxRetries: o.MaxRetries,
 		E2EE: o.E2EE, E2EEVersion: o.E2EEVersion, ModelKeyMode: o.ModelKeyMode,
+	}, o.ModelKey, o.Receipt)
+}
+
+func (o EmbeddingOptions) standalone() (*inference, error) {
+	return newStandalone(InferenceOptions{
+		ClientOptions: o.ClientOptions, MaxRetries: o.MaxRetries, E2EE: o.E2EE,
+	}, o.ModelKey, o.Receipt)
+}
+
+func (o ResponseOptions) standalone() (*inference, error) {
+	return newStandalone(InferenceOptions{ClientOptions: o.ClientOptions, MaxRetries: o.MaxRetries}, o.ModelKey, o.Receipt)
+}
+
+func (o MessageOptions) standalone() (*inference, error) {
+	return newStandalone(InferenceOptions{ClientOptions: o.ClientOptions, MaxRetries: o.MaxRetries}, nil, o.Receipt)
+}
+
+// Standalone calls borrow the caller's transport and have no session or cache.
+func newStandalone(o InferenceOptions, modelKey *E2EEModelKey, receipt *ResponseReceipt) (*inference, error) {
+	if o.MaxRetries < 0 {
+		return nil, detail("api.invalid_input", "field", "MaxRetries")
 	}
-	if err := options.validateRequestOptions(); err != nil {
+	if err := o.validateEncryption(); err != nil {
 		return nil, err
 	}
-	if o.E2EE && o.ModelKey == nil {
+	if o.E2EE && modelKey == nil {
 		err := invalidOption("ModelKey", "unsupported_value")
 		err.Details["expected"] = "a model key for E2EE"
 		return nil, err
 	}
-	call := &standaloneCall{receipt: o.Receipt}
-	if o.ModelKey != nil {
-		key, err := canonicalModelKey(*o.ModelKey)
+	call := &standaloneCall{receipt: receipt}
+	if modelKey != nil {
+		key, err := canonicalModelKey(*modelKey)
 		if err != nil {
 			return nil, failure("e2ee.model_public_key_invalid", err)
 		}
@@ -40,17 +60,17 @@ func newStandalone(o StandaloneInferenceOptions) (*inference, error) {
 	if err != nil {
 		return nil, err
 	}
-	if o.Receipt != nil {
-		if err := o.Receipt.claim(); err != nil {
+	if receipt != nil {
+		if err := receipt.claim(); err != nil {
 			return nil, err
 		}
 	}
-	return &inference{options: options, api: api, ctx: context.Background(), standalone: call}, nil
+	return &inference{options: o, api: api, ctx: context.Background(), standalone: call}, nil
 }
 
 // NewChatCompletion sends one OpenAI Chat Completions request.
-func NewChatCompletion(ctx context.Context, params ChatCompletionsNewParams, o StandaloneInferenceOptions, opts ...option.RequestOption) (*ChatCompletion, error) {
-	c, err := newStandalone(o)
+func NewChatCompletion(ctx context.Context, params ChatCompletionsNewParams, o ChatCompletionOptions, opts ...option.RequestOption) (*ChatCompletion, error) {
+	c, err := o.standalone()
 	if err != nil {
 		return nil, err
 	}
@@ -59,8 +79,8 @@ func NewChatCompletion(ctx context.Context, params ChatCompletionsNewParams, o S
 
 // NewChatCompletionStreaming starts one OpenAI Chat Completions stream.
 // Close the stream when finished, and check its Err method for failures.
-func NewChatCompletionStreaming(ctx context.Context, params ChatCompletionsNewParams, o StandaloneInferenceOptions, opts ...option.RequestOption) ChatCompletionsStream {
-	c, err := newStandalone(o)
+func NewChatCompletionStreaming(ctx context.Context, params ChatCompletionsNewParams, o ChatCompletionOptions, opts ...option.RequestOption) ChatCompletionsStream {
+	c, err := o.standalone()
 	if err != nil {
 		return ssestream.NewStream[ChatCompletionChunk](nil, err)
 	}
@@ -68,8 +88,8 @@ func NewChatCompletionStreaming(ctx context.Context, params ChatCompletionsNewPa
 }
 
 // NewResponse sends one OpenAI Responses request.
-func NewResponse(ctx context.Context, params ResponsesNewParams, o StandaloneInferenceOptions, opts ...option.RequestOption) (*Response, error) {
-	c, err := newStandalone(o)
+func NewResponse(ctx context.Context, params ResponsesNewParams, o ResponseOptions, opts ...option.RequestOption) (*Response, error) {
+	c, err := o.standalone()
 	if err != nil {
 		return nil, err
 	}
@@ -78,8 +98,8 @@ func NewResponse(ctx context.Context, params ResponsesNewParams, o StandaloneInf
 
 // NewResponseStreaming starts one OpenAI Responses stream.
 // Close the stream when finished, and check its Err method for failures.
-func NewResponseStreaming(ctx context.Context, params ResponsesNewParams, o StandaloneInferenceOptions, opts ...option.RequestOption) ResponsesStream {
-	c, err := newStandalone(o)
+func NewResponseStreaming(ctx context.Context, params ResponsesNewParams, o ResponseOptions, opts ...option.RequestOption) ResponsesStream {
+	c, err := o.standalone()
 	if err != nil {
 		return ssestream.NewStream[ResponseStreamEvent](nil, err)
 	}
@@ -87,8 +107,8 @@ func NewResponseStreaming(ctx context.Context, params ResponsesNewParams, o Stan
 }
 
 // NewMessage sends one Anthropic Messages request.
-func NewMessage(ctx context.Context, params MessagesNewParams, o StandaloneInferenceOptions, opts ...aoption.RequestOption) (*Message, error) {
-	c, err := newStandalone(o)
+func NewMessage(ctx context.Context, params MessagesNewParams, o MessageOptions, opts ...aoption.RequestOption) (*Message, error) {
+	c, err := o.standalone()
 	if err != nil {
 		return nil, err
 	}
@@ -97,8 +117,8 @@ func NewMessage(ctx context.Context, params MessagesNewParams, o StandaloneInfer
 
 // NewMessageStreaming starts one Anthropic Messages stream.
 // Close the stream when finished, and check its Err method for failures.
-func NewMessageStreaming(ctx context.Context, params MessagesNewParams, o StandaloneInferenceOptions, opts ...aoption.RequestOption) MessagesStream {
-	c, err := newStandalone(o)
+func NewMessageStreaming(ctx context.Context, params MessagesNewParams, o MessageOptions, opts ...aoption.RequestOption) MessagesStream {
+	c, err := o.standalone()
 	if err != nil {
 		return asse.NewStream[MessageStreamEvent](nil, err)
 	}
@@ -106,8 +126,8 @@ func NewMessageStreaming(ctx context.Context, params MessagesNewParams, o Standa
 }
 
 // NewEmbedding returns OpenAI embeddings. Responses without an ID have no receipt.
-func NewEmbedding(ctx context.Context, params EmbeddingsNewParams, o StandaloneInferenceOptions, opts ...option.RequestOption) (*CreateEmbeddingResponse, error) {
-	c, err := newStandalone(o)
+func NewEmbedding(ctx context.Context, params EmbeddingsNewParams, o EmbeddingOptions, opts ...option.RequestOption) (*CreateEmbeddingResponse, error) {
+	c, err := o.standalone()
 	if err != nil {
 		return nil, err
 	}

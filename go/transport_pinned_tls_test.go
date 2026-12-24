@@ -111,12 +111,12 @@ func TestPinnedTLSProtectsChatAndEvidenceBeforeSending(t *testing.T) {
 				case "metadata":
 					_, err = api.modelAttestationCapabilities(ctx, "model")
 				case "model":
-					_, err = api.fetchModelAttestations(ctx, "model", FetchOptions{})
+					_, err = api.fetchModelAttestations(ctx, "model", ModelAttestationFetchOptions{})
 				case "signature":
 					_, err = api.fetchCompletionSignature(ctx, "completion", Ed25519)
 				case "gateway":
 					var fetched FetchedGatewayAttestation
-					fetched, err = api.fetchGatewayAttestation(ctx, FetchOptions{})
+					fetched, err = api.fetchGatewayAttestation(ctx, "", "", false)
 					if err == nil && fetched.ClientBinding.SPKIFingerprint != fingerprint {
 						t.Fatal("Gateway peer was not captured from the evidence connection")
 					}

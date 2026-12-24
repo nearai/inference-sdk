@@ -9,7 +9,7 @@ import (
 func (o InferenceOptions) requiresModelEvidence() bool {
 	p := o.ModelVerification.Policy
 	hasPolicy := p.AcceptedTCBStatuses != nil || p.RequireGPUEvidence || p.Deployment != nil
-	return o.E2EE || o.GoldenMeasurements != nil || hasPolicy || o.hasLegacyModelPolicy()
+	return o.E2EE || o.ModelKeyMode == "ephemeral" || o.GoldenMeasurements != nil || hasPolicy || o.hasLegacyModelPolicy()
 }
 
 func (c *inference) collectModels(ctx context.Context, model string, s *session) error {
@@ -24,7 +24,7 @@ func (c *inference) collectModels(ctx context.Context, model string, s *session)
 		}
 		return nil
 	}
-	fetched, err := s.api.fetchModelAttestations(ctx, model, FetchOptions{SigningAlgo: o.SigningAlgo, KeyMode: o.ModelKeyMode})
+	fetched, err := s.api.fetchModelAttestations(ctx, model, ModelAttestationFetchOptions{SigningAlgo: o.SigningAlgo, KeyMode: o.ModelKeyMode})
 	if err != nil {
 		return err
 	}

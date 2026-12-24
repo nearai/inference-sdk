@@ -74,8 +74,9 @@ Reuse the client to cache verified deployments. For streaming, use
 
 [Standalone inference](./docs/api-reference.md#standalone-inference) sends the
 request directly. An API key is enough for plaintext Chat. For E2EE, call
-`nearai.VerifyDeployment` first and pass the returned `ModelKey` to
-`StandaloneInferenceOptions`. The [standalone example](../examples/example-go/cmd/chat-completions-standalone/main.go)
+`nearai.VerifyDeployment` first, then set `E2EE: true` and pass the returned
+`ModelKey` in `ChatCompletionOptions`.
+The [standalone example](../examples/example-go/cmd/chat-completions-standalone/main.go)
 reuses the verified deployment for JSON and streaming, with a separate
 `ResponseReceipt` for each call.
 

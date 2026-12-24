@@ -7,7 +7,7 @@ from dataclasses import replace
 from nearai_inference_sdk import (
     DEFAULT_NEAR_AI_CLOUD_BASE_URL,
     AttestationVerificationResult,
-    InferenceOptions,
+    ChatCompletionOptions,
     PreflightOptions,
     create_chat_completion,
     create_pinned_tls_client,
@@ -23,7 +23,7 @@ MODEL = os.environ.get('NEARAI_MODEL', 'deepseek-ai/DeepSeek-V4.1-Flash-1017')
 
 
 async def run_non_streaming_example(
-    options: InferenceOptions,
+    options: ChatCompletionOptions,
     deployment: AttestationVerificationResult,
 ) -> None:
     receipt = create_response_receipt()
@@ -47,7 +47,7 @@ async def run_non_streaming_example(
 
 
 async def run_streaming_example(
-    options: InferenceOptions,
+    options: ChatCompletionOptions,
     deployment: AttestationVerificationResult,
 ) -> None:
     receipt = create_response_receipt()
@@ -80,12 +80,7 @@ async def main() -> None:
     api_key = required('NEARAI_API_KEY')
     deployment = await verify_deployment(
         MODEL,
-        options=PreflightOptions(
-            api_key=api_key,
-            base_url=BASE_URL,
-            e2ee=True,
-            golden_measurements=True,
-        ),
+        options=PreflightOptions(base_url=BASE_URL, golden_measurements=True),
     )
     golden = deployment.golden_measurements
     if golden is None:
@@ -100,7 +95,7 @@ async def main() -> None:
         raise RuntimeError('Missing verified Gateway TLS pin or model key')
 
     async with create_pinned_tls_client(pin) as pinned:
-        options = InferenceOptions(
+        options = ChatCompletionOptions(
             api_key=api_key,
             base_url=BASE_URL,
             http_client=pinned,

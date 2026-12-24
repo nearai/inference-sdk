@@ -12,7 +12,7 @@ import type {
   GatewayAttestationQuery,
 } from '../types/cloud-api';
 import { generateNonce, trimHexPrefix } from '../utils/common';
-import { ApiError } from '../utils/errors';
+import { ApiError, invalidInput } from '../utils/errors';
 import {
   type CloudApiConnection,
   createCloudApiRequest,
@@ -99,6 +99,20 @@ export async function getGatewayAttestation(
   };
 }
 
+export function validateModelKeyMode(
+  mode: ModelAttestationsQuery['keyMode'],
+  field: 'keyMode' | 'modelKeyMode',
+) {
+  if (mode !== undefined && mode !== 'ephemeral') {
+    throw invalidInput({
+      field,
+      reason: 'unsupported_value',
+      expected: 'ephemeral',
+      actual: String(mode),
+    });
+  }
+}
+
 function resolveModelQuery({
   model,
   signingAlgo,
@@ -111,17 +125,7 @@ function resolveModelQuery({
       details: { field: 'model', reason: 'missing_model' },
     });
   }
-  if (keyMode !== undefined && keyMode !== 'ephemeral') {
-    throw new ApiError({
-      code: 'api.invalid_input',
-      details: {
-        field: 'keyMode',
-        reason: 'unsupported_value',
-        expected: 'ephemeral',
-        actual: String(keyMode),
-      },
-    });
-  }
+  validateModelKeyMode(keyMode, 'keyMode');
   const ephemeral =
     keyMode === 'ephemeral'
       ? {

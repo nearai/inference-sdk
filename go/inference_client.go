@@ -39,6 +39,9 @@ type inference struct {
 
 // NewInferenceClient creates an independent Gateway session and receipt cache.
 func NewInferenceClient(o InferenceOptions) (*InferenceClient, error) {
+	if err := o.validateEncryption(); err != nil {
+		return nil, err
+	}
 	c, err := newInference(o)
 	if err != nil {
 		return nil, err
@@ -59,7 +62,7 @@ func newInference(o InferenceOptions) (*inference, error) {
 	if o.SigningAlgo == "" {
 		o.SigningAlgo = Ed25519
 	}
-	if err := validateInferenceOptions(o); err != nil {
+	if err := o.validateSessionOptions(); err != nil {
 		return nil, err
 	}
 	api, err := newCloudAPI(o.ClientOptions)

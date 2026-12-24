@@ -8,13 +8,13 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from nearai_inference_sdk import (
+    ChatCompletionOptions,
     GatewayTlsBinding,
     GoldenMeasurementsCatalog,
     GoldenMeasurementsReport,
     GoldenMeasurementsResult,
     GoldenMeasurementsVerifier,
     InferenceClient,
-    InferenceOptions,
     MeasuredDeployment,
     RuntimeMeasurements,
     VerificationError,
@@ -1314,7 +1314,7 @@ async def test_standalone_golden_owns_a_fresh_verifier_per_call(monkeypatch, lat
     gw = install_gateway(monkeypatch)
     preflight = gw.preflight_options(golden_measurements=True)
     gw.install_direct(monkeypatch)
-    inference = InferenceOptions(api_key='test-key')
+    inference = ChatCompletionOptions(api_key='test-key')
     for _ in range(2):
         result = await verify_deployment(MODEL, options=preflight)
         assert result.golden_measurements['digest'] == latest.return_value.digest

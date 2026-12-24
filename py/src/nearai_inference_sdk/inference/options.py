@@ -29,36 +29,87 @@ from .e2ee import canonical_e2ee_public_key
 
 
 @dataclass(kw_only=True)
-class RequestOptions:
+class _ConnectionOptions:
     api_key: str | None = field(default=None, repr=False)
     base_url: str = DEFAULT_NEAR_AI_CLOUD_BASE_URL
     headers: Mapping[str, str] | None = field(default=None, repr=False)
     max_retries: int = 0
+
+
+@dataclass(kw_only=True)
+class PreflightOptions(_ConnectionOptions):
+    """Gateway connection and verification policy for one deployment check."""
+
+    model_key_mode: Literal['ephemeral'] | None = None
+    ohttp: bool = False
+    signing_algo: SigningAlgo = 'ed25519'
+    golden_measurements: bool | GoldenMeasurementsVerifier = False
+    gateway_verification: GatewayVerificationOptions | None = None
+    model_verification: ModelVerificationOptions | None = None
+
+
+@dataclass(kw_only=True)
+class ClientOptions(PreflightOptions):
+    e2ee: bool = False
+    e2ee_version: E2eeVersion = 4
+    #: Deprecated: use ``model_verification.policy.deployment``.
+    deployment_policy: DeploymentPolicy | None = None
+
+
+@dataclass(kw_only=True)
+class _StandaloneOptions(_ConnectionOptions):
+    http_client: httpx.AsyncClient | None = field(default=None, repr=False)
+    receipt: ResponseReceipt | None = None
+
+
+@dataclass(kw_only=True)
+class MessageOptions(_StandaloneOptions):
+    """Send Messages with a Gateway receipt and no model key."""
+
+
+@dataclass(kw_only=True)
+class ResponseOptions(_StandaloneOptions):
+    """Send Responses with optional model key pinning."""
+
+    model_key: E2eeModelKey | None = None
+
+
+@dataclass(kw_only=True)
+class SystemOneOptions(_StandaloneOptions):
+    """Send a System One decision with optional model key pinning."""
+
+    model_key: E2eeModelKey | None = None
+
+
+@dataclass(kw_only=True)
+class EmbeddingOptions(_StandaloneOptions):
+    """Send Embeddings with optional E2EE v4 using the default model key."""
+
+    model_key: E2eeModelKey | None = None
+    e2ee: bool = False
+
+
+@dataclass(kw_only=True)
+class DirectOptions(_StandaloneOptions):
+    model_key: E2eeModelKey | None = None
     e2ee: bool = False
     e2ee_version: E2eeVersion = 4
     model_key_mode: Literal['ephemeral'] | None = None
 
 
 @dataclass(kw_only=True)
-class PreflightOptions(RequestOptions):
-    """Gateway connection and verification policy for one deployment check."""
-
-    ohttp: bool = False
-    signing_algo: SigningAlgo = 'ed25519'
-    golden_measurements: bool | GoldenMeasurementsVerifier = False
-    gateway_verification: GatewayVerificationOptions | None = None
-    model_verification: ModelVerificationOptions | None = None
-    #: Deprecated: use ``model_verification.policy.deployment``.
-    deployment_policy: DeploymentPolicy | None = None
+class ChatCompletionOptions(DirectOptions):
+    """Send Chat Completions with optional E2EE and model key pinning."""
 
 
-@dataclass(kw_only=True)
-class InferenceOptions(RequestOptions):
-    """Send directly with an optional caller-owned HTTP client and model key."""
-
-    http_client: httpx.AsyncClient | None = field(default=None, repr=False)
-    model_key: E2eeModelKey | None = None
-    receipt: ResponseReceipt | None = None
+type InferenceOptions = (
+    ChatCompletionOptions
+    | EmbeddingOptions
+    | ResponseOptions
+    | MessageOptions
+    | SystemOneOptions
+)
+type RequestOptions = ClientOptions | DirectOptions
 
 
 DEFAULT_CACHE_TIME_TO_LIVE_MS = 60 * 60 * 1000
@@ -91,24 +142,45 @@ def resolve_golden_verifier(
     return value
 
 
-def request_options[T: RequestOptions](options: T) -> T:
+def direct_options(options: InferenceOptions | None) -> DirectOptions:
+    if options is None:
+        return request_options(DirectOptions())
+    if isinstance(options, DirectOptions):
+        return request_options(options)
+    key = None if isinstance(options, MessageOptions) else options.model_key
+    return request_options(
+        DirectOptions(
+            api_key=options.api_key,
+            base_url=options.base_url,
+            headers=options.headers,
+            max_retries=options.max_retries,
+            http_client=options.http_client,
+            receipt=options.receipt,
+            model_key=key,
+            e2ee=isinstance(options, EmbeddingOptions) and options.e2ee,
+        )
+    )
+
+
+def request_options[T: PreflightOptions | DirectOptions](options: T) -> T:
     """Snapshot connection settings before the first request or retry."""
     validate_retries(options.max_retries)
     if isinstance(options, PreflightOptions):
         _validate_preflight(options)
-    _validate_e2ee(options)
+    if isinstance(options, (ClientOptions, DirectOptions)):
+        _validate_e2ee(options)
     url = _validate_base_url(options.base_url).rstrip('/') + '/'
     headers = httpx.Headers(options.headers)
     if options.api_key is not None:
         headers['authorization'] = f'Bearer {options.api_key}'
         headers.pop('api-key', None)
     snapshot = replace(options, base_url=url, headers=headers)
-    if isinstance(snapshot, InferenceOptions):
+    if isinstance(snapshot, DirectOptions):
         snapshot.model_key = _standalone_model_key(snapshot)
     return snapshot
 
 
-def _standalone_model_key(options: InferenceOptions) -> E2eeModelKey | None:
+def _standalone_model_key(options: DirectOptions) -> E2eeModelKey | None:
     """Use the same canonical key for routing, encryption and later verification."""
     key = options.model_key
     if key is None:
@@ -162,6 +234,15 @@ def _validate_e2ee(options: RequestOptions) -> None:
 
 
 def _validate_preflight(options: PreflightOptions) -> None:
+    if options.model_key_mode not in (None, 'ephemeral'):
+        raise api_failure(
+            'api.invalid_input',
+            {
+                'field': 'model_key_mode',
+                'reason': 'unsupported_value',
+                'expected': 'ephemeral',
+            },
+        )
     if options.ohttp and options.signing_algo != 'ed25519':
         raise api_failure(
             'api.invalid_input',

@@ -48,6 +48,14 @@ func writeSignedEmbedding(cloud *fakeCloud, w http.ResponseWriter, request, resp
 	writeEncodedResponse(cloud.t, w, response, "gzip")
 }
 
+func standaloneEmbeddingOptions(t *testing.T, client *InferenceClient) (EmbeddingOptions, VerifyResponseOptions) {
+	t.Helper()
+	o, verify := standaloneTestOptions(t, client)
+	return EmbeddingOptions{
+		ClientOptions: o.ClientOptions, ModelKey: o.ModelKey, Receipt: o.Receipt, E2EE: client.options.E2EE,
+	}, verify
+}
+
 func TestEmbeddingProviderAndStandaloneRetry(t *testing.T) {
 	for _, mode := range []string{"client", "standalone", "external"} {
 		t.Run(mode, func(t *testing.T) {
@@ -73,13 +81,13 @@ func TestEmbeddingProviderAndStandaloneRetry(t *testing.T) {
 			opts := []option.RequestOption{option.WithHeader("X-Test", "pass"), option.WithMaxRetries(1)}
 			var result *openai.CreateEmbeddingResponse
 			var err error
-			var o StandaloneInferenceOptions
+			var o EmbeddingOptions
 			var verify VerifyResponseOptions
 			switch mode {
 			case "client":
 				result, err = client.Embeddings.New(t.Context(), embeddingParams(), opts...)
 			case "standalone":
-				o, verify = standaloneTestOptions(t, client)
+				o, verify = standaloneEmbeddingOptions(t, client)
 				result, err = NewEmbedding(t.Context(), embeddingParams(), o, opts...)
 			case "external":
 				api := openai.NewClient(
@@ -103,7 +111,7 @@ func TestEmbeddingProviderAndStandaloneRetry(t *testing.T) {
 					t.Fatalf("unexpected model receipt %q, %v", receipt.SignatureKind, err)
 				}
 			} else {
-				checkStandaloneReceipt(t, o, verify, id)
+				checkStandaloneReceipt(t, o.Receipt, verify, id)
 			}
 			if cloud.chats.Load() != 2 || cloud.signatureCalls.Load() != 1 {
 				t.Fatal("expected one retry and one signature lookup")
@@ -142,7 +150,7 @@ func TestEmbeddingWithoutIDReturnsVectorsOnly(t *testing.T) {
 		w.Header().Set("X-Generation-Id", "unrelated")
 		io.WriteString(w, `{"data":[{"embedding":"AACAPwAAAMA="}]}`)
 	}, nil)
-	o, verify := standaloneTestOptions(t, client)
+	o, verify := standaloneEmbeddingOptions(t, client)
 	params := embeddingParams()
 	params.EncodingFormat = openai.EmbeddingNewParamsEncodingFormatBase64
 	result, err := NewEmbedding(t.Context(), params, o)
@@ -258,6 +266,13 @@ func TestEmbeddingV4VerifiesEncryptedWireBytes(t *testing.T) {
 	if err != nil || verified.SignatureKind != "provider_tee" {
 		t.Fatalf("encrypted wire receipt: %q, %v", verified.SignatureKind, err)
 	}
+
+	o, verify := standaloneEmbeddingOptions(t, client)
+	result, err = NewEmbedding(t.Context(), params, o)
+	if err != nil || len(result.Data) != 1 || !slices.Equal(result.Data[0].Embedding, []float64{1, -2}) {
+		t.Fatalf("unexpected standalone vector %v, %v", result, err)
+	}
+	checkStandaloneReceipt(t, o.Receipt, verify, "emb-1")
 }
 
 func TestEmbeddingHTTPClientPreservesRequestBytes(t *testing.T) {

@@ -34,6 +34,9 @@ func (f *responsesFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Authorization") != "Bearer test" || r.Header.Get(NoAliasingHeader) != "true" || r.Header.Get("X-Client-Pub-Key") != "" {
 		f.cloud.t.Error("incorrect inference headers")
 	}
+	if r.Header.Get("X-Model-Pub-Key") != f.cloud.a.SigningPublicKey {
+		f.cloud.t.Error("missing model routing key")
+	}
 	body, _ := io.ReadAll(r.Body)
 	var request map[string]any
 	json.Unmarshal(body, &request)

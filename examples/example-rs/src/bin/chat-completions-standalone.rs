@@ -5,20 +5,12 @@ use std::sync::Arc;
 #[tokio::main]
 async fn main() -> Result<()> {
     let model = golden_model();
-    let mut connection = CloudApiOptions {
-        base_url: gateway(),
-        ..CloudApiOptions::new(api_key()?)
-    };
+    let base_url = gateway();
 
     // Verify once and explicitly reuse this deployment for both requests.
     let preflight = PreflightOptions {
-        config: InferenceConfig {
-            base_url: connection.base_url.clone(),
-            api_key: connection.api_key.clone(),
-            e2ee: true,
-            golden_measurements: Some(Arc::new(DefaultGoldenMeasurementsVerifier::default())),
-            ..Default::default()
-        },
+        base_url: base_url.clone(),
+        golden_measurements: Some(Arc::new(DefaultGoldenMeasurementsVerifier::default())),
         ..Default::default()
     };
     let deployment = verify_deployment(&model, preflight).await?;
@@ -35,8 +27,12 @@ async fn main() -> Result<()> {
     else {
         return Err("Missing Gateway TLS binding".into());
     };
-    connection.http_client = Some(create_pinned_tls_client(&[spki_fingerprint])?);
-    let options = InferenceOptions {
+    let connection = CloudApiOptions {
+        base_url,
+        http_client: Some(create_pinned_tls_client(&[spki_fingerprint])?),
+        ..CloudApiOptions::new(api_key()?)
+    };
+    let options = ChatCompletionOptions {
         connection: connection.clone(),
         e2ee: true,
         model_key: deployment.model_key,
@@ -54,7 +50,7 @@ async fn main() -> Result<()> {
 
 async fn run_non_streaming_example(
     model: &str,
-    options: InferenceOptions<'_>,
+    options: ChatCompletionOptions<'_>,
     verify: VerifyResponseOptions<'_>,
 ) -> Result<()> {
     let request = chat_params_for(model);
@@ -73,7 +69,7 @@ async fn run_non_streaming_example(
 
 async fn run_streaming_example(
     model: &str,
-    options: InferenceOptions<'_>,
+    options: ChatCompletionOptions<'_>,
     verify: VerifyResponseOptions<'_>,
 ) -> Result<()> {
     let request = chat_params_for(model);

@@ -2,7 +2,7 @@ import { runDeploymentPolicy } from '../attestation/deployment';
 import { verifyGateway } from '../attestation/gateway';
 import { verifyOhttpKeyConfig } from '../attestation/ohttp';
 import { getCompletionSignature } from '../cloud-api/signature';
-import type { InferenceConfig } from '../inference/options';
+import type { DeploymentConfig } from '../inference/options';
 import { createOhttpFetch } from '../transport/ohttp';
 import type { CompletionSignature } from '../types/chat';
 import type { CompletionSignatureQuery } from '../types/cloud-api';
@@ -16,7 +16,7 @@ import { collectVerifiedModels, routeFor, selectCandidate } from './candidates';
 import type { GatewayTransport } from './transport';
 
 export type Session = {
-  signingAlgo: InferenceConfig['signingAlgo'];
+  signingAlgo: DeploymentConfig['signingAlgo'];
   evidence: DeploymentEvidence;
   route: ReturnType<typeof routeFor>;
   ohttpKeyConfig?: Uint8Array;
@@ -27,7 +27,7 @@ export type Session = {
 };
 
 async function authenticateGateway(
-  config: InferenceConfig,
+  config: DeploymentConfig,
   transport: GatewayTransport,
 ) {
   const { attestation, clientBinding } = await transport.report(
@@ -56,7 +56,7 @@ async function authenticateGateway(
 }
 
 function inferenceFetch(
-  config: InferenceConfig,
+  config: DeploymentConfig,
   gateway: VerifiedGatewayAttestation,
   fetch: typeof globalThis.fetch,
 ) {
@@ -82,7 +82,7 @@ function inferenceFetch(
 
 export async function establishSession(
   model: string,
-  config: InferenceConfig,
+  config: DeploymentConfig,
   transport: GatewayTransport,
 ): Promise<Session> {
   const { gateway, clientBinding } = await authenticateGateway(

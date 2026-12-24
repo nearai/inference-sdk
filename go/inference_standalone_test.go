@@ -13,10 +13,19 @@ import (
 	"github.com/openai/openai-go/v3"
 )
 
+func standaloneChatOptions(t *testing.T, client *InferenceClient) (ChatCompletionOptions, VerifyResponseOptions) {
+	t.Helper()
+	o, verify := standaloneTestOptions(t, client)
+	return ChatCompletionOptions{
+		ClientOptions: o.ClientOptions, ModelKey: o.ModelKey, Receipt: o.Receipt,
+		E2EE: client.options.E2EE, E2EEVersion: client.options.E2EEVersion, ModelKeyMode: client.options.ModelKeyMode,
+	}, verify
+}
+
 func TestStandaloneReceiptLifecycle(t *testing.T) {
 	f := newFakeCloud(t)
 	c, _ := fakeClient(t, f, nil)
-	o, verify := standaloneTestOptions(t, c)
+	o, verify := standaloneChatOptions(t, c)
 	ctx := t.Context()
 	_, err := VerifyResponse(ctx, o.Receipt, verify)
 	requireCode(t, err, "api.completion_not_found")
@@ -62,7 +71,7 @@ func TestStandaloneStreamLifecycle(t *testing.T) {
 			f := newFakeCloud(t)
 			f.stream = true
 			c, _ := fakeClient(t, f, nil)
-			o, verify := standaloneTestOptions(t, c)
+			o, verify := standaloneChatOptions(t, c)
 			requestCtx, cancelRequest := context.WithCancel(t.Context())
 			defer cancelRequest()
 			stream := NewChatCompletionStreaming(requestCtx, typedChatRequest(), o)
@@ -100,7 +109,7 @@ func TestStandaloneStreamLifecycle(t *testing.T) {
 			if err := stream.Err(); err != nil {
 				t.Fatal(err)
 			}
-			checkStandaloneReceipt(t, o, verify, id)
+			checkStandaloneReceipt(t, o.Receipt, verify, id)
 		})
 	}
 }
@@ -128,6 +137,29 @@ func TestDeploymentIsolationAndPartialEvidence(t *testing.T) {
 	}
 }
 
+func TestStandalonePreflightRequiresEphemeralEvidence(t *testing.T) {
+	f := newFakeCloud(t)
+	f.authorization = ""
+	o := testPreflightOptions(f.options())
+	o.APIKey = ""
+	o.ModelKeyMode = "unsupported"
+	_, err := VerifyDeployment(t.Context(), "canonical/model", o)
+	if requireCode(t, err, "api.invalid_input").Details["field"] != "ModelKeyMode" || f.attestations.Load() != 0 {
+		t.Fatal("invalid key mode reached the Gateway")
+	}
+
+	o.ModelKeyMode = "ephemeral"
+	_, err = VerifyDeployment(t.Context(), "canonical/model", o)
+	requireCode(t, err, "policy.model_attestation_required")
+
+	f.tee = true
+	deployment, err := VerifyDeployment(t.Context(), "canonical/model", o)
+	if err != nil || deployment.ModelKey == nil || deployment.ModelKey.PublicKey != f.a.SigningPublicKey ||
+		len(deployment.Models) != 1 || deployment.Models[0].Report.KeyMode != "ephemeral" || f.chats.Load() != 0 {
+		t.Fatalf("expected an attested process key without inference: %v", err)
+	}
+}
+
 func TestStandaloneChatNeedsOnlyAPIKey(t *testing.T) {
 	f := newFakeCloud(t)
 	original := http.DefaultTransport
@@ -139,7 +171,7 @@ func TestStandaloneChatNeedsOnlyAPIKey(t *testing.T) {
 		}
 		return f.RoundTrip(req)
 	})
-	o := StandaloneInferenceOptions{ClientOptions: ClientOptions{APIKey: "test"}}
+	o := ChatCompletionOptions{ClientOptions: ClientOptions{APIKey: "test"}}
 	result, err := NewChatCompletion(t.Context(), typedChatRequest(), o)
 	if err != nil || result.ID != "chat-1" {
 		t.Fatalf("standalone Chat: %v", err)
@@ -151,7 +183,7 @@ func TestStandaloneChatNeedsOnlyAPIKey(t *testing.T) {
 	_, err = NewChatCompletion(t.Context(), typedChatRequest(), o)
 	requireCode(t, err, "api.invalid_input")
 	requireCode(t, NewChatCompletionStreaming(t.Context(), typedChatRequest(), o).Err(), "api.invalid_input")
-	_, err = NewEmbedding(t.Context(), embeddingParams(), o)
+	_, err = NewEmbedding(t.Context(), embeddingParams(), EmbeddingOptions{ClientOptions: o.ClientOptions, E2EE: true})
 	requireCode(t, err, "api.invalid_input")
 	if f.chats.Load() != 2 {
 		t.Fatal("encrypted request without a key reached the network")
@@ -167,7 +199,7 @@ func TestStandaloneVerificationUsesCallerConnectionAndEvidence(t *testing.T) {
 	if err != nil || deployment.ModelKey != nil {
 		t.Fatalf("gateway-only deployment: %v", err)
 	}
-	o := StandaloneInferenceOptions{
+	o := ChatCompletionOptions{
 		ClientOptions: preflight.ClientOptions, Receipt: NewResponseReceipt(),
 		ModelKey: &E2EEModelKey{SigningAlgo: ECDSA, PublicKey: f.a.SigningPublicKey},
 	}
@@ -196,7 +228,7 @@ func TestStandaloneVerificationUsesCallerConnectionAndEvidence(t *testing.T) {
 			Headers: http.Header{"X-Workspace": {"other"}}, HTTPClient: &http.Client{Transport: transport}},
 		MaxRetries: 1, Gateway: deployment.Gateway,
 	}
-	checkStandaloneReceipt(t, o, verify, result.ID)
+	checkStandaloneReceipt(t, o.Receipt, verify, result.ID)
 	verify.Gateway.Signer.SigningAddress = strings.Repeat("11", 20)
 	_, err = VerifyResponse(t.Context(), o.Receipt, verify)
 	requireCode(t, err, "signature.signer_mismatch")
@@ -209,7 +241,7 @@ func TestStandaloneModelReceiptUsesActualRoutingKey(t *testing.T) {
 	f := newFakeCloud(t)
 	f.tee, f.extraModel, f.sharedModel = true, true, true
 	client, _ := fakeClient(t, f, nil)
-	o, verify := standaloneTestOptions(t, client)
+	o, verify := standaloneChatOptions(t, client)
 	var pin string
 	o.HTTPClient = &http.Client{Transport: cloudTestTransport(func(req *http.Request) (*http.Response, error) {
 		pin = req.Header.Get("X-Model-Pub-Key")
@@ -248,7 +280,7 @@ func TestStandaloneModelReceiptUsesActualRoutingKey(t *testing.T) {
 	if err != nil || pin != "" {
 		t.Fatalf("unexpected key on an unpinned request: %q, %v", pin, err)
 	}
-	checkStandaloneReceipt(t, o, verify, result.ID)
+	checkStandaloneReceipt(t, o.Receipt, verify, result.ID)
 	verify.Models = verify.Models[1:2]
 	_, err = VerifyResponse(t.Context(), o.Receipt, verify)
 	requireCode(t, err, "api.model_attestation_signer_not_found")
@@ -274,7 +306,7 @@ func TestStandaloneE2EEWithExplicitOHTTPTransport(t *testing.T) {
 
 	preflight := testPreflightOptions(f.options())
 	preflight.BaseURL, preflight.HTTPClient = server.URL+"/v1", server.Client()
-	preflight.OHTTP, preflight.E2EE = true, true
+	preflight.OHTTP = true
 	var checks int
 	preflight.GoldenMeasurements = GoldenMeasurementsVerifierFunc(func(context.Context, VerifiedAttestation, []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
 		checks++
@@ -289,7 +321,7 @@ func TestStandaloneE2EEWithExplicitOHTTPTransport(t *testing.T) {
 		t.Fatal(err)
 	}
 	verify := VerifyResponseOptions{ClientOptions: preflight.ClientOptions, Gateway: deployment.Gateway, Models: deployment.Models}
-	o := StandaloneInferenceOptions{
+	o := ChatCompletionOptions{
 		ClientOptions: preflight.ClientOptions, E2EE: true, E2EEVersion: E2EEVersion3,
 		ModelKey: deployment.ModelKey, Receipt: NewResponseReceipt(),
 	}
@@ -298,11 +330,11 @@ func TestStandaloneE2EEWithExplicitOHTTPTransport(t *testing.T) {
 	if err != nil || len(result.Choices) != 1 || result.Choices[0].Message.Content != "answer" {
 		t.Fatalf("decrypted response: %v", err)
 	}
-	checkStandaloneReceipt(t, o, verify, result.ID)
+	checkStandaloneReceipt(t, o.Receipt, verify, result.ID)
 	f.stream = true
 	o.Receipt = NewResponseReceipt()
 	consumeProviderStream(t, NewChatCompletionStreaming(t.Context(), typedChatRequest(), o))
-	checkStandaloneReceipt(t, o, verify, "chat-2")
+	checkStandaloneReceipt(t, o.Receipt, verify, "chat-2")
 	if checks != 1 || f.attestations.Load() != 2 || f.metadata.Load() != 1 || f.chats.Load() != 2 || f.signatureCalls.Load() != 2 {
 		t.Fatal("expected one deployment check and two encrypted exchanges")
 	}
@@ -322,7 +354,7 @@ func TestStandaloneRetryNeverReplacesEphemeralKey(t *testing.T) {
 			Body: io.NopCloser(strings.NewReader(`{"error":{"code":"stale_model_key"}}`)),
 		}, nil
 	})
-	o := StandaloneInferenceOptions{
+	o := ChatCompletionOptions{
 		ClientOptions: ClientOptions{HTTPClient: &http.Client{Transport: transport}},
 		ModelKey:      &E2EEModelKey{SigningAlgo: Ed25519, PublicKey: f.a.SigningPublicKey},
 		E2EE:          true, ModelKeyMode: "ephemeral", MaxRetries: 1,
@@ -342,13 +374,13 @@ func TestStandaloneEphemeralStreamRequiresModelSignature(t *testing.T) {
 		client, _ := fakeClient(t, handler, func(o *InferenceOptions) {
 			o.E2EE, o.E2EEVersion, o.ModelKeyMode = true, E2EEVersion4, "ephemeral"
 		})
-		o, verify := standaloneTestOptions(t, client)
+		o, verify := standaloneChatOptions(t, client)
 		consumeProviderStream(t, NewChatCompletionStreaming(t.Context(), typedChatRequest(), o))
 		if gateway {
 			_, err := VerifyResponse(t.Context(), o.Receipt, verify)
 			requireCode(t, err, "signature.kind_mismatch")
 		} else {
-			checkStandaloneReceipt(t, o, verify, "chat-1")
+			checkStandaloneReceipt(t, o.Receipt, verify, "chat-1")
 		}
 	}
 }

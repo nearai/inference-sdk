@@ -48,7 +48,10 @@ checking model capabilities.
 For models with `provider_type == "vllm"` and `attestation_supported == true`,
 the SDK requires at least one report and a matching signing key. Every
 report must pass by default. Other models use Gateway-only verification.
-E2EE, Golden Measurements and model policies require model evidence.
+Golden Measurements, model policies and `model_key_mode: Some(ModelKeyMode::Ephemeral)`
+require model evidence. A client with E2EE enabled also requires model evidence.
+Standalone checks return the selected `model_key` whenever a model is verified.
+Choose encryption when sending the request.
 
 ## Verify a response
 
@@ -85,9 +88,7 @@ signature succeeds.
 ```rust
 use futures_util::TryStreamExt;
 
-let mut preflight = PreflightOptions::default();
-preflight.config.e2ee = true;
-let deployment = verify_deployment(model, preflight).await?;
+let deployment = verify_deployment(model, PreflightOptions::default()).await?;
 let GatewayTlsBinding::Attested { spki_fingerprint } = &deployment.gateway.tls_binding else {
     return Err("missing Gateway TLS binding".into());
 };
@@ -95,7 +96,7 @@ let mut connection = CloudApiOptions::new(api_key);
 connection.http_client = Some(create_pinned_tls_client(std::slice::from_ref(spki_fingerprint))?);
 
 let receipt = ResponseReceipt::new();
-let options = InferenceOptions {
+let options = ChatCompletionOptions {
     connection: connection.clone(),
     e2ee: true,
     model_key: deployment.model_key,
@@ -240,7 +241,7 @@ lets you inspect the measured deployment directly.
 Enable [Golden Measurements](../../GOLDEN_MEASUREMENTS.md) to compare the
 Gateway and every verified model report with the signed catalog before
 each client inference attempt, including cache hits. For standalone calls,
-configure `PreflightOptions.config.golden_measurements` for the explicit
+configure `PreflightOptions.golden_measurements` for the explicit
 deployment check.
 
 ```rust

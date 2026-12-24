@@ -3,18 +3,16 @@ import type { CloudApiOptions } from './cloud-api';
 import type { E2eeModelKey } from './e2ee';
 import type {
   AttestationVerificationResult,
+  DeploymentSettings,
   E2eeOptions,
   InferenceChatCompletions,
   InferenceMessages,
   InferenceResponses,
-  InferenceSettings,
   VerifyOptions,
 } from './inference-client';
 
-export type PreflightOptions<Gateway> = InferenceSettings &
-  VerifyOptions & {
-    gatewayVerification?: Gateway;
-  };
+export type PreflightOptions<Gateway> = DeploymentSettings<Gateway> &
+  VerifyOptions;
 
 export type InferenceOptions = CloudApiOptions & {
   /** Capture the wire exchange for later verification. Use a new receipt per call. */

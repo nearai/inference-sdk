@@ -21,6 +21,7 @@ import {
   createSignatureFetch,
   createTestGateway,
   inferenceClientOptions,
+  preflightOptions,
   model,
 } from './inference-client-fixtures';
 
@@ -104,7 +105,7 @@ test('standalone verification repeats only the lookup and checks the supplied ev
     }
     return fetch(request);
   });
-  const config = inferenceClientOptions(gateway);
+  const config = preflightOptions(gateway);
   const deployment = await verifyDeployment(model, config);
   const evidence = {
     baseUrl,

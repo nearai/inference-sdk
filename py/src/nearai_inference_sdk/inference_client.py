@@ -17,7 +17,7 @@ from .golden.preflight import GoldenMeasurementsVerifier
 from .inference.execute import Inference
 from .inference.options import (
     DEFAULT_CACHE_TIME_TO_LIVE_MS,
-    PreflightOptions,
+    ClientOptions,
     cache_seconds,
 )
 from .receipts.records import Receipts
@@ -57,7 +57,7 @@ class InferenceClient(_Calls):
         deployment_policy: DeploymentPolicy | None = None,
     ) -> None:
         """``deployment_policy`` is deprecated. Use ``model_verification.policy.deployment``."""
-        options = PreflightOptions(
+        options = ClientOptions(
             api_key=api_key,
             base_url=base_url,
             headers=headers,

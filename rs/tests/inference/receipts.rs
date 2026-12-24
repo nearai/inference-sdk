@@ -5,28 +5,29 @@ use serde_json::json;
 use std::{sync::atomic::Ordering, time::Duration};
 use wiremock::{matchers::path, Mock, ResponseTemplate};
 
-fn standalone(options: &InferenceClientOptions) -> InferenceOptions<'static> {
-    InferenceOptions {
-        connection: CloudApiOptions {
-            api_key: options.api_key.clone(),
-            base_url: options.base_url.clone(),
-            headers: options.headers.clone(),
-            ..Default::default()
-        },
+fn connection(options: &InferenceClientOptions) -> CloudApiOptions {
+    CloudApiOptions {
+        api_key: options.api_key.clone(),
+        base_url: options.base_url.clone(),
+        headers: options.headers.clone(),
+        ..Default::default()
+    }
+}
+
+fn chat(options: &InferenceClientOptions) -> ChatCompletionOptions<'static> {
+    ChatCompletionOptions {
+        connection: connection(options),
         ..Default::default()
     }
 }
 
 fn preflight(options: &InferenceClientOptions) -> PreflightOptions {
     PreflightOptions {
-        config: InferenceConfig {
-            api_key: options.api_key.clone(),
-            base_url: options.base_url.clone(),
-            headers: options.headers.clone(),
-            gateway_verification: options.gateway_verification.clone(),
-            model_verification: options.model_verification.clone(),
-            ..Default::default()
-        },
+        api_key: options.api_key.clone(),
+        base_url: options.base_url.clone(),
+        headers: options.headers.clone(),
+        gateway_verification: options.gateway_verification.clone(),
+        model_verification: options.model_verification.clone(),
         ..Default::default()
     }
 }
@@ -63,7 +64,7 @@ async fn standalone_chat_posts_json_and_sse_without_any_lookups() {
         .expect(2)
         .mount(&server)
         .await;
-    let mut options = InferenceOptions::new("fixture".to_owned());
+    let mut options = ChatCompletionOptions::new("fixture".to_owned());
     options.connection.base_url = format!("{}/v1", server.uri());
     let reply = create_chat_completion(body(), options.clone())
         .await
@@ -83,14 +84,18 @@ async fn standalone_chat_posts_json_and_sse_without_any_lookups() {
 async fn invalid_standalone_config_leaves_the_receipt_available() {
     let (server, _, options) = setup(Fixture::default()).await;
     let receipt = ResponseReceipt::new();
-    let mut invalid = standalone(&options).with_receipt(&receipt);
-    invalid.model_key_mode = Some(ModelKeyMode::Ephemeral);
-    let error = create_chat_completion(body(), invalid).await.unwrap_err();
-    assert!(matches!(
-        error,
-        InferenceError::Api(ApiError::InvalidInput { field, .. }) if field == "model_key_mode"
-    ));
-    let mut missing_key = standalone(&options).with_receipt(&receipt);
+    for (e2ee, version) in [(false, E2eeVersion::V4), (true, E2eeVersion::V3)] {
+        let mut invalid = chat(&options).with_receipt(&receipt);
+        invalid.e2ee = e2ee;
+        invalid.e2ee_version = version;
+        invalid.model_key_mode = Some(ModelKeyMode::Ephemeral);
+        let error = create_chat_completion(body(), invalid).await.unwrap_err();
+        assert!(matches!(
+            error,
+            InferenceError::Api(ApiError::InvalidInput { field, .. }) if field == "model_key_mode"
+        ));
+    }
+    let mut missing_key = chat(&options).with_receipt(&receipt);
     missing_key.e2ee = true;
     let error = create_chat_completion(body(), missing_key)
         .await
@@ -101,13 +106,13 @@ async fn invalid_standalone_config_leaves_the_receipt_available() {
     ));
     assert!(server.received_requests().await.unwrap().is_empty());
 
-    let reply = create_chat_completion(body(), standalone(&options).with_receipt(&receipt))
+    let reply = create_chat_completion(body(), chat(&options).with_receipt(&receipt))
         .await
         .unwrap();
     let deployment = verify_deployment("vendor/model", preflight(&options))
         .await
         .unwrap();
-    let connection = standalone(&options).connection;
+    let connection = connection(&options);
     let verify = verification(&connection, &deployment);
     assert_eq!(
         verify_response(&receipt, verify).await.unwrap().id,
@@ -132,22 +137,21 @@ async fn standalone_receipt_binds_the_successful_attempt_and_retries_only_the_lo
     let deployment = verify_deployment("vendor/model", preflight(&options))
         .await
         .unwrap();
-    let connection = standalone(&options).connection;
+    let connection = connection(&options);
     let verify = verification(&connection, &deployment);
     let receipt = ResponseReceipt::new();
     assert_eq!(
         verify_response(&receipt, verify).await.unwrap_err().code(),
         "api.completion_not_found"
     );
-    let mut request = standalone(&options).with_receipt(&receipt);
+    let mut request = chat(&options).with_receipt(&receipt);
     request.request.max_retries = Some(1);
     request.model_key = deployment.model_key.clone();
     request.e2ee = true;
     request.e2ee_version = E2eeVersion::V3;
     let value = create_chat_completion(body(), request).await.unwrap();
     let id = value["id"].as_str().unwrap();
-    let duplicate =
-        create_chat_completion(body(), standalone(&options).with_receipt(&receipt)).await;
+    let duplicate = create_chat_completion(body(), chat(&options).with_receipt(&receipt)).await;
     assert_eq!(duplicate.unwrap_err().code(), "api.invalid_input");
 
     let client = InferenceClient::with_options(options).unwrap();
@@ -191,7 +195,7 @@ async fn standalone_signatures_use_the_supplied_connection_and_reports_on_every_
     let deployment = verify_deployment("vendor/model", preflight(&options))
         .await
         .unwrap();
-    let mut request = standalone(&options);
+    let mut request = chat(&options);
     let connection = request.connection.clone();
     let verify = verification(&connection, &deployment);
     let unpinned = ResponseReceipt::new();
@@ -264,8 +268,7 @@ async fn standalone_ephemeral_retry_keeps_the_pin_and_requires_its_model_signatu
     let default = verify_deployment("vendor/model", check.clone())
         .await
         .unwrap();
-    check.config.e2ee = true;
-    check.config.model_key_mode = Some(ModelKeyMode::Ephemeral);
+    check.model_key_mode = Some(ModelKeyMode::Ephemeral);
     let deployment = verify_deployment("vendor/model", check).await.unwrap();
     let provider = fixture.clone();
     Mock::given(path("/v1/chat/completions"))
@@ -292,7 +295,7 @@ async fn standalone_ephemeral_retry_keeps_the_pin_and_requires_its_model_signatu
         .mount(&server)
         .await;
     let receipt = ResponseReceipt::new();
-    let mut request = standalone(&options).with_receipt(&receipt);
+    let mut request = chat(&options).with_receipt(&receipt);
     request.e2ee = true;
     request.model_key_mode = Some(ModelKeyMode::Ephemeral);
     request.model_key = deployment.model_key.clone();
@@ -357,12 +360,12 @@ async fn standalone_ohttp_uses_the_explicit_transport_and_gateway_receipt() {
     })
     .await;
     let mut check = preflight(&options);
-    check.config.ohttp = true;
+    check.ohttp = true;
     let deployment = verify_deployment("vendor/model", check).await.unwrap();
     let raw = deployment.ohttp_key_config.as_ref().unwrap();
     assert_eq!(*raw, config.encode().unwrap());
     let receipt = ResponseReceipt::new();
-    let mut request = standalone(&options).with_receipt(&receipt);
+    let mut request = chat(&options).with_receipt(&receipt);
     request.ohttp_client = Some(
         create_ohttp_client(
             raw,
@@ -397,8 +400,39 @@ async fn standalone_ohttp_uses_the_explicit_transport_and_gateway_receipt() {
 }
 
 #[tokio::test]
+async fn standalone_embeddings_use_v4_with_the_verified_model_key() {
+    let (_server, counts, options) = setup(Fixture::default()).await;
+    let deployment = verify_deployment("vendor/model", preflight(&options))
+        .await
+        .unwrap();
+    let connection = connection(&options);
+    let receipt = ResponseReceipt::new();
+    let embedding = create_embedding(
+        json!({"model":"vendor/model", "input":[[1,2]], "dimensions":2}),
+        EmbeddingOptions {
+            connection: connection.clone(),
+            model_key: deployment.model_key.clone(),
+            e2ee: true,
+            receipt: Some(&receipt),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(embedding["data"][0]["embedding"], json!([1.0, -2.0]));
+    let verified = verify_response(&receipt, verification(&connection, &deployment))
+        .await
+        .unwrap();
+    assert_eq!(
+        verified.signature_kind(),
+        CompletionSignatureKind::ProviderTee
+    );
+    assert_eq!(counts.model.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn standalone_responses_and_messages_reject_a_model_signature() {
-    let (_server, fixture, options) = setup(Fixture {
+    let (server, fixture, options) = setup(Fixture {
         response_provider_receipt: true,
         ..Default::default()
     })
@@ -406,24 +440,40 @@ async fn standalone_responses_and_messages_reject_a_model_signature() {
     let deployment = verify_deployment("vendor/model", preflight(&options))
         .await
         .unwrap();
-    let connection = standalone(&options).connection;
+    let connection = connection(&options);
     let verify = verification(&connection, &deployment);
-    let mut request = standalone(&options);
-    request.model_key = deployment.model_key.clone();
     let response = ResponseReceipt::new();
     create_response(
         response_request_body(false),
-        request.clone().with_receipt(&response),
+        ResponseOptions {
+            connection: connection.clone(),
+            model_key: deployment.model_key.clone(),
+            receipt: Some(&response),
+            ..Default::default()
+        },
     )
     .await
     .unwrap();
     let message = ResponseReceipt::new();
     create_message(
         super::messages::message_request_body(false),
-        request.with_receipt(&message),
+        MessageOptions {
+            connection: connection.clone(),
+            receipt: Some(&message),
+            ..Default::default()
+        },
     )
     .await
     .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    let routed = requests
+        .iter()
+        .find(|r| r.url.path() == "/v1/responses")
+        .unwrap();
+    assert_eq!(
+        routed.headers["x-model-pub-key"],
+        deployment.model_key.as_ref().unwrap().public_key
+    );
     for receipt in [&response, &message] {
         assert_eq!(
             verify_response(receipt, verify).await.unwrap_err().code(),
@@ -440,11 +490,11 @@ async fn standalone_stream_owns_its_transport_and_wakes_waiters_on_finish_or_dro
         let deployment = verify_deployment("vendor/model", preflight(&options))
             .await
             .unwrap();
-        let connection = standalone(&options).connection;
+        let connection = connection(&options);
         let verify = verification(&connection, &deployment);
         let receipt = ResponseReceipt::new();
         let mut stream =
-            create_chat_completion_stream(body(), standalone(&options).with_receipt(&receipt))
+            create_chat_completion_stream(body(), chat(&options).with_receipt(&receipt))
                 .await
                 .unwrap();
         drop(options);
@@ -496,12 +546,16 @@ async fn standalone_endpoints_verify_independently_including_visible_terminal_ev
     let deployment = verify_deployment("vendor/model", preflight(&options))
         .await
         .unwrap();
-    let connection = standalone(&options).connection;
+    let connection = connection(&options);
     let verify = verification(&connection, &deployment);
     let receipt = ResponseReceipt::new();
     let mut stream = create_response_stream(
         response_request_body(false),
-        standalone(&options).with_receipt(&receipt),
+        ResponseOptions {
+            connection: connection.clone(),
+            receipt: Some(&receipt),
+            ..Default::default()
+        },
     )
     .await
     .unwrap();
@@ -519,7 +573,11 @@ async fn standalone_endpoints_verify_independently_including_visible_terminal_ev
     let receipt = ResponseReceipt::new();
     let mut stream = create_message_stream(
         super::messages::message_request_body(false),
-        standalone(&options).with_receipt(&receipt),
+        MessageOptions {
+            connection: connection.clone(),
+            receipt: Some(&receipt),
+            ..Default::default()
+        },
     )
     .await
     .unwrap();
@@ -535,9 +593,17 @@ async fn standalone_endpoints_verify_independently_including_visible_terminal_ev
     assert_eq!(verified.signature_kind(), CompletionSignatureKind::Gateway);
 
     let receipt = ResponseReceipt::new();
-    let mut request = standalone(&options).with_receipt(&receipt);
-    request.model_key = deployment.model_key.clone();
-    let decision = system_one(&systemone_request(), request).await.unwrap();
+    let decision = system_one(
+        &systemone_request(),
+        SystemOneOptions {
+            connection: connection.clone(),
+            model_key: deployment.model_key.clone(),
+            receipt: Some(&receipt),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(
         verify_response(&receipt, verify).await.unwrap().id,
         decision.decision_id
@@ -546,7 +612,11 @@ async fn standalone_endpoints_verify_independently_including_visible_terminal_ev
     let receipt = ResponseReceipt::new();
     let embedding = create_embedding(
         json!({"model":"vendor/model", "input":[[1,2]], "dimensions":2}),
-        standalone(&options).with_receipt(&receipt),
+        EmbeddingOptions {
+            connection: connection.clone(),
+            receipt: Some(&receipt),
+            ..Default::default()
+        },
     )
     .await
     .unwrap();
@@ -568,7 +638,7 @@ async fn stream_validation_runs_even_without_retention_and_preserves_earlier_eve
         ..Fixture::default()
     })
     .await;
-    let mut stream = create_chat_completion_stream(body(), standalone(&options))
+    let mut stream = create_chat_completion_stream(body(), chat(&options))
         .await
         .unwrap();
     assert_eq!(stream.try_next().await.unwrap().unwrap()["id"], "chat-0");
@@ -630,6 +700,45 @@ async fn v4_receipt_requires_the_complete_authenticated_stream_after_its_first_i
 }
 
 #[tokio::test]
+async fn standalone_preflight_accepts_public_gateway_only_models_unless_model_evidence_is_required()
+{
+    let (server, counts, options) = setup(Fixture::default()).await;
+    Mock::given(wiremock::matchers::path_regex("^/v1/model/"))
+        .respond_with(|request: &wiremock::Request| {
+            assert!(!request.headers.contains_key("authorization"));
+            ResponseTemplate::new(200).set_body_json(json!({
+                "metadata": {"providerType":"external", "attestationSupported":false}
+            }))
+        })
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let mut check = preflight(&options);
+    check.api_key = None;
+    let deployment = verify_deployment("vendor/model", check.clone())
+        .await
+        .unwrap();
+    assert!(deployment.models.is_empty());
+    assert!(deployment.model_key.is_none());
+
+    let mut ephemeral = check.clone();
+    ephemeral.model_key_mode = Some(ModelKeyMode::Ephemeral);
+    let mut golden = check;
+    golden.golden_measurements = Some(std::sync::Arc::new(
+        DefaultGoldenMeasurementsVerifier::from_url(server.uri(), Duration::ZERO).unwrap(),
+    ));
+    for required in [ephemeral, golden] {
+        let error = verify_deployment("vendor/model", required)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "policy.model_attestation_required");
+        assert!(error.partial_result().unwrap().models.is_empty());
+    }
+    assert_eq!(counts.model.load(Ordering::SeqCst), 0);
+    assert_eq!(counts.chat.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn standalone_preflight_is_isolated_and_only_returns_accepted_evidence() {
     struct Reject;
     #[async_trait::async_trait]
@@ -661,7 +770,7 @@ async fn standalone_preflight_is_isolated_and_only_returns_accepted_evidence() {
         assert!(result.ohttp_key_config.is_none());
     }
     assert_eq!(counts.model.load(Ordering::SeqCst), 2);
-    preflight.config.model_verification.policy = Some(ModelVerificationPolicy {
+    preflight.model_verification.policy = Some(ModelVerificationPolicy {
         deployment: Some(std::sync::Arc::new(Reject)),
         ..Default::default()
     });

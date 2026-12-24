@@ -2,7 +2,10 @@ import type * as typesafe from '@typesafe-ai/sdk';
 import { sendLegacySystemOne } from './compat/systemone';
 import { createRequest } from './cloud-api/connection';
 import { Inference } from './inference/client';
-import { type InferenceConfig, resolveOptions } from './inference/options';
+import {
+  type InferenceConfig,
+  resolveClientOptions,
+} from './inference/options';
 import { createModels } from './cloud-api/models';
 import { createAnthropicMessages } from './cloud-api/inference/anthropic';
 import { createOpenAiResources } from './cloud-api/inference/openai';
@@ -44,7 +47,7 @@ export abstract class InferenceClientBase {
     options: InferenceClientBaseOptions,
     private transport: GatewayTransport,
   ) {
-    const config = resolveOptions(options);
+    const config = resolveClientOptions(options);
     this.config = config;
     this.signingAlgo = config.signingAlgo;
     this.models = createModels(config.cloud);

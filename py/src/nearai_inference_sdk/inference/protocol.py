@@ -9,7 +9,7 @@ from typing import Literal
 import httpx
 
 from ..session.gateway import Session
-from .options import InferenceOptions
+from .options import DirectOptions
 
 type DecryptResponse = Callable[[httpx.Response], Awaitable[httpx.Response]]
 
@@ -17,7 +17,7 @@ type DecryptResponse = Callable[[httpx.Response], Awaitable[httpx.Response]]
 class Direct:
     """A single route supplied by the caller, fixed across retries."""
 
-    def __init__(self, options: InferenceOptions):
+    def __init__(self, options: DirectOptions):
         self.options = options
         self.model_key = options.model_key
         self.ephemeral = options.model_key_mode == 'ephemeral'

@@ -85,6 +85,7 @@ impl<'a> ModelAttestationFetchOptions<'a> {
     }
 }
 
+/// Fetch a Gateway report without sending the connection's API key or authentication headers.
 pub async fn fetch_gateway_attestation(
     options: &CloudApiOptions,
     query: GatewayAttestationFetchOptions,

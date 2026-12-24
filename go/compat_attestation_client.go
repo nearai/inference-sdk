@@ -25,14 +25,24 @@ func (c *AttestationClient) FetchModelMetadata(ctx context.Context, model string
 	return c.api.modelAttestationCapabilities(ctx, model)
 }
 
+// Deprecated: Use GatewayAttestationFetchOptions or ModelAttestationFetchOptions.
+type FetchOptions struct {
+	KeyMode           string // "ephemeral" selects an attested process key.
+	SigningAlgo       SigningAlgo
+	SigningAddress    string
+	DisableTLSBinding bool
+}
+
 // Deprecated: Use FetchGatewayAttestation.
 func (c *AttestationClient) FetchGatewayAttestation(ctx context.Context, o FetchOptions) (FetchedGatewayAttestation, error) {
-	return c.api.fetchGatewayAttestation(ctx, o)
+	return c.api.fetchGatewayAttestation(ctx, o.SigningAlgo, o.SigningAddress, o.DisableTLSBinding)
 }
 
 // Deprecated: Use FetchModelAttestations.
 func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model string, o FetchOptions) (FetchedModelAttestations, error) {
-	return c.api.fetchModelAttestations(ctx, model, o)
+	return c.api.fetchModelAttestations(ctx, model, ModelAttestationFetchOptions{
+		SigningAlgo: o.SigningAlgo, SigningAddress: o.SigningAddress, KeyMode: o.KeyMode,
+	})
 }
 
 // Deprecated: Use FetchCompletionSignature.
