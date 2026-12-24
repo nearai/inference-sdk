@@ -108,16 +108,17 @@ All five option types include `ClientOptions`, `MaxRetries` and an optional
 `MaxRetries` defaults to zero. Retries keep the same model key.
 Use a fresh `ResponseReceipt` for each captured call. Never copy it after use.
 
-| Options type | Additional fields |
-| --- | --- |
-| `ChatCompletionOptions` | `ModelKey`, `E2EE`, `E2EEVersion`, `ModelKeyMode` |
-| `EmbeddingOptions` | `ModelKey`, `E2EE` (v4 only) |
-| `ResponseOptions`, `SystemOneOptions` | `ModelKey` |
-| `MessageOptions` | None |
+| Endpoint | Options | Additional fields |
+| --- | --- | --- |
+| Chat Completions | `ChatCompletionOptions` | `ModelKey`, `E2EE`, `E2EEVersion`, `ModelKeyMode` |
+| Embeddings | `EmbeddingOptions` | `ModelKey`, `E2EE` (v4 only) |
+| Responses | `ResponseOptions` | `ModelKey` |
+| Messages | `MessageOptions` | — |
+| System One | `SystemOneOptions` | `ModelKey` |
 
-An authenticated `ModelKey` pins routing even for plaintext requests.
-Omit it for Gateway-only deployments.
-Enabling E2EE without a key fails before sending.
+Pass the verified `deployment.ModelKey` to pin routing even with E2EE off.
+Omit it for Gateway-only deployments. E2EE requires a trusted model key.
+[Routing and signatures by endpoint](../../ARCHITECTURE.md#routing-and-signatures)
 
 For streams, use `NewStreaming` on the client resource or call
 `NewChatCompletionStreaming`, `NewResponseStreaming` or `NewMessageStreaming`.
@@ -371,8 +372,8 @@ and the same trusted identity.
 
 ## Encryption and transport
 
-- `PrepareE2EEChatRequest` prepares Chat encryption and returns `Request`, `DecryptJSON` and `DecryptSSE`. Select a version with `PrepareE2EEChatRequestWithVersion`.
-- `PrepareE2EEV4Request` encrypts JSON for supported endpoint paths, including Chat and Embeddings.
+- `PrepareE2EEChatRequest` encrypts Chat requests. Select a version with `PrepareE2EEChatRequestWithVersion`.
+- `PrepareE2EEV4Request` takes a `ModelKey` and returns a `*PreparedE2EERequest` for supported paths, including Chat and Embeddings. Send its `Request` and call `DecryptJSON` or `DecryptSSE` on the response.
 - `VerifyOHTTPKeyConfig` authenticates the Gateway key configuration for `NewOHTTPTransport`.
 - `NewPinnedTransport` pins HTTPS to a verified SPKI fingerprint.
 
@@ -383,6 +384,9 @@ describe the failure. `PartialResult` can hold verified evidence for diagnostics
 [Error handling](./verification-guide.md#handle-errors)
 
 ## Migration
+
+`ModelKey` is an alias for `E2EEModelKey`, and `PreparedE2EERequest` is an
+alias for `PreparedE2EEChatRequest`. Both work without conversion.
 
 Use `VerifyDeployment` in place of `Verify` and `VerifyWithOptions`. The standalone
 fetch functions replace `NewAttestationClient` for reports and signatures. Prefer the

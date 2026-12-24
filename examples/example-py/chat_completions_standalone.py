@@ -22,6 +22,37 @@ BASE_URL = os.environ.get('NEARAI_BASE_URL', DEFAULT_NEAR_AI_CLOUD_BASE_URL)
 MODEL = os.environ.get('NEARAI_MODEL', 'deepseek-ai/DeepSeek-V4.1-Flash-1017')
 
 
+async def main() -> None:
+    api_key = required('NEARAI_API_KEY')
+    deployment = await verify_deployment(
+        MODEL,
+        options=PreflightOptions(base_url=BASE_URL, golden_measurements=True),
+    )
+    golden = deployment.golden_measurements
+    if golden is None:
+        raise RuntimeError('Missing Golden Measurements result')
+    print(
+        f'Verified the Gateway and {len(golden["models"])} model reports '
+        f'against Golden catalog {golden["digest"]}.'
+    )
+
+    pin = deployment.gateway.tls_binding.spki_fingerprint
+    if pin is None or deployment.model_key is None:
+        raise RuntimeError('Missing verified Gateway TLS pin or model key')
+
+    async with create_pinned_tls_client(pin) as pinned:
+        options = ChatCompletionOptions(
+            api_key=api_key,
+            base_url=BASE_URL,
+            http_client=pinned,
+            e2ee=True,
+            model_key=deployment.model_key,
+        )
+
+        await run_non_streaming_example(options, deployment)
+        await run_streaming_example(options, deployment)
+
+
 async def run_non_streaming_example(
     options: ChatCompletionOptions,
     deployment: AttestationVerificationResult,
@@ -43,7 +74,8 @@ async def run_non_streaming_example(
         http_client=options.http_client,
     )
     print(f'Verified {verified.signature_kind} response.')
-    print((completion.choices[0].message.content or '') if completion.choices else '')
+    if completion.choices:
+        print(completion.choices[0].message.content or '')
 
 
 async def run_streaming_example(
@@ -74,36 +106,6 @@ async def run_streaming_example(
         http_client=options.http_client,
     )
     print(f'Verified {verified.signature_kind} streaming response.')
-
-
-async def main() -> None:
-    api_key = required('NEARAI_API_KEY')
-    deployment = await verify_deployment(
-        MODEL,
-        options=PreflightOptions(base_url=BASE_URL, golden_measurements=True),
-    )
-    if deployment.golden_measurements is None:
-        raise RuntimeError('Missing Golden Measurements result')
-    print(
-        f'Verified the Gateway and {len(deployment.golden_measurements["models"])} model reports '
-        f'against Golden catalog {deployment.golden_measurements["digest"]}.'
-    )
-
-    pin = deployment.gateway.tls_binding.spki_fingerprint
-    if pin is None or deployment.model_key is None:
-        raise RuntimeError('Missing verified Gateway TLS pin or model key')
-
-    async with create_pinned_tls_client(pin) as pinned:
-        options = ChatCompletionOptions(
-            api_key=api_key,
-            base_url=BASE_URL,
-            http_client=pinned,
-            e2ee=True,
-            model_key=deployment.model_key,
-        )
-
-        await run_non_streaming_example(options, deployment)
-        await run_streaming_example(options, deployment)
 
 
 if __name__ == '__main__':

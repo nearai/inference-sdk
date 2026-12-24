@@ -77,8 +77,9 @@ System One example. Unset it for text questions.
   receipt passes verification.
 - **Chat** and **Standalone Chat** use E2EE v4. **Standalone Chat** verifies
   the Gateway and model reports against Golden Measurements once. It reuses
-  the pinned Gateway connection and selected model key. For both JSON and
-  streaming responses, the verifier fetches the signature by receipt ID.
+  the pinned Gateway connection and selected model key. Each request gets
+  a fresh receipt. After reading the JSON response or stream, the example
+  verifies that receipt against the original deployment evidence.
 - The **Embeddings** example encrypts two inputs with E2EE v4 and prints
   the vector dimensions. It verifies the receipt only if the response
   includes an ID.

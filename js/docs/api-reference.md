@@ -67,9 +67,10 @@ All five functions accept `baseUrl`, `apiKey`, `headers`, `maxRetries`,
 | `createMessage` | `MessageOptions` | — |
 | `systemOne` | `SystemOneOptions` | `modelKey` |
 
-A verified `modelKey` pins routing even when E2EE is off. Omit it for
-Gateway-only deployments. For encrypted Chat or Embeddings, supply a trusted
-key or obtain one from `verifyDeployment`.
+Pass the `ModelKey` from `verifyDeployment` as `modelKey` to pin routing
+across retries, even with E2EE off. Omit it for Gateway-only deployments.
+Encrypted Chat and Embeddings require a trusted model key.
+[Routing and signatures by endpoint](../../ARCHITECTURE.md#routing-and-signatures)
 
 ```ts
 import {
@@ -203,10 +204,16 @@ for a TLS-terminating proxy. Browsers only support the unpinned transport.
 
 ## Deployments and receipts
 
-Check a deployment without sending a prompt. `client.verifyDeployment(model, options)`
-caches the result for inference. The standalone `verifyDeployment(model, options)`
-runs once. Both accept `forceRefresh: true` to refresh the reports and the
-built-in verifier's online Golden catalog.
+Check a deployment without sending a prompt. Both calls return an
+`AttestationVerificationResult`.
+
+| Call | Options | Session |
+| --- | --- | --- |
+| `client.verifyDeployment(model, options)` | `VerifyOptions` | The client reuses the verified session for inference. |
+| `verifyDeployment(model, options)` | `PreflightOptions` | Each call verifies the deployment independently. |
+
+Set `forceRefresh: true` to refresh the reports and the built-in verifier's
+online Golden catalog.
 
 Public deployment checks need no API key. For ephemeral Chat, set
 `modelKeyMode: 'ephemeral'` on both `verifyDeployment` and `createChatCompletion`.
@@ -342,8 +349,16 @@ These helpers parse unverified evidence locally.
 
 ## Encryption and transport
 
-- `prepareE2eeChatRequest({ request, modelKey })` returns an encrypted `request` and its `decryptResponse` function.
+### Model encryption
+
+Both E2EE helpers return a `PreparedE2eeRequest` with the encrypted `request`
+and its matching `decryptResponse` function for JSON or SSE.
+
+- `prepareE2eeChatRequest({ request, modelKey })` encrypts the full Chat payload by default. Set `version: 3` for field encryption.
 - `prepareE2eeV4Request` encrypts the full JSON payload for Chat, text completions, embeddings, rerank, score, and image generation.
+
+### Gateway transport
+
 - `verifyOhttpKeyConfig` authenticates the Gateway key configuration. Pass the resulting bytes to `createOhttpFetch` to create an OHTTP transport.
 - `createPinnedTlsFetch` from the Node entry point creates an HTTPS transport pinned to one or more verified SPKI fingerprints.
 
@@ -358,6 +373,9 @@ If preflight fails after Gateway verification, `partialResult` contains the
 reports that passed. `toJSON()` omits them. [Error handling](./verification-guide.md#handle-errors)
 
 ## Migration
+
+`E2eeModelKey` and `PreparedE2eeChatRequest` remain available as aliases of
+`ModelKey` and `PreparedE2eeRequest`.
 
 - The Node.js client and `verifyDeployment` pin the Gateway TLS key by default.
   Import from `@nearai/inference-sdk/browser` to keep the previous Fetch behavior.

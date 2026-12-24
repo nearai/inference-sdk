@@ -42,8 +42,9 @@ who signed the response.
    (E2EE) to encrypt the payload for the model. You can also use Oblivious HTTP
    (OHTTP) to encrypt supported requests to the Gateway.
 3. **Verify the response.** After reading the full response or stream, check
-   the receipt. A `provider_tee` signature comes from the attested model signer.
-   A `gateway` signature comes from the attested Gateway.
+   the receipt. The [accepted signer](./ARCHITECTURE.md#routing-and-signatures)
+   depends on the endpoint. The result identifies the attested model
+   (`provider_tee`) or Gateway (`gateway`).
 
 `InferenceClient` caches verified deployments and lets you verify responses
 by ID. Standalone functions send inference requests directly. To verify a

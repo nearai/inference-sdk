@@ -141,6 +141,25 @@ flowchart TB
     classDef entry fill:#3657AA,stroke:#294898,color:#FFFFFF,stroke-width:1.5px
 ```
 
+## Routing and signatures
+
+A routing pin asks the Gateway to use a replica with the specified model
+key. The endpoint determines whose signature the SDK accepts. Responses
+can pin a model key and still require a Gateway signature.
+
+| Endpoint | Supports a model key pin | Model E2EE | Accepted signer |
+| --- | --- | --- | --- |
+| Chat Completions | Yes | v4 or v3 | Gateway or model |
+| Embeddings | Yes | v4 with the default key | Gateway or model |
+| Responses | Yes | No | Gateway |
+| Messages | No | No | Gateway |
+| System One | Yes | No | Gateway or model |
+
+A model signature requires a matching verified report. Chat with an
+ephemeral key requires v4 and a signature from the selected model.
+If the service rejects the key, a client can select another verified key
+on retry. Standalone calls keep the key you supplied.
+
 ## Online and offline verification
 
 The built-in verifiers fetch the materials they need during deployment
@@ -167,10 +186,3 @@ Repeating a signature lookup never resends the prompt.
 independent clients and standalone calls reuse materials. Each client keeps
 its own sessions and receipts. With Golden enabled, the client checks the
 reports against the catalog on every request, even when it reuses a session.
-
-## Across languages
-
-Each endpoint defines which signers it accepts. For example, Chat can
-accept a Gateway or model signature, while Messages requires a Gateway
-signature. TypeScript, Python, Go and Rust apply the same rules to client
-and standalone requests.

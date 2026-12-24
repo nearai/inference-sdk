@@ -44,7 +44,7 @@ E2EE. Set `ChatCompletionOptions.Receipt` to a fresh receipt for each
 call. After reading the reply, pass the verified Gateway and model reports
 to `nearai.VerifyResponse(ctx, receipt, verifyOptions)`.
 The [standalone example](../../examples/example-go/cmd/chat-completions-standalone/main.go)
-uses the same signature lookup for JSON and streaming responses.
+reuses one verified deployment and checks each response with its own receipt.
 
 ## Verify a deployment before Chat
 

@@ -25,6 +25,7 @@ for receipt and streaming behavior.
 | --- | --- |
 | [Chat](chat_completions.py) | `uv run chat_completions.py` |
 | [Standalone Chat](chat_completions_standalone.py) | `uv run chat_completions_standalone.py` |
+| [Verify a Chat receipt offline](verify_offline.py) | `uv run verify_offline.py --chat` |
 | [Chat with OpenAI](chat_completions_with_openai_sdk.py) | `uv run chat_completions_with_openai_sdk.py` |
 | [Embeddings](embeddings.py) | `uv run embeddings.py` |
 | [Embeddings with OpenAI](embeddings_with_openai_sdk.py) | `uv run embeddings_with_openai_sdk.py` |

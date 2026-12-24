@@ -1,8 +1,9 @@
 import {
-  type AttestationVerificationResult,
+  type ChatCompletionOptions,
   createChatCompletion,
   createPinnedTlsFetch,
   createResponseReceipt,
+  type VerifyResponseOptions,
   verifyDeployment,
   verifyResponse,
 } from '@nearai/inference-sdk';
@@ -12,12 +13,6 @@ const BASE_URL = process.env.NEARAI_BASE_URL ?? 'https://cloud-api.near.ai/v1/';
 const MODEL =
   process.env.NEARAI_MODEL ?? 'deepseek-ai/DeepSeek-V4.1-Flash-1017';
 
-type Connection = {
-  apiKey: string;
-  baseUrl: string;
-  fetch: typeof fetch;
-};
-
 async function main(): Promise<void> {
   if (!API_KEY) throw new Error('NEARAI_API_KEY is required');
 
@@ -25,28 +20,32 @@ async function main(): Promise<void> {
     baseUrl: BASE_URL,
     goldenMeasurements: true,
   });
-  const { gateway, goldenMeasurements } = deployment;
+  const { gateway, models, modelKey, goldenMeasurements } = deployment;
   if (!goldenMeasurements)
     throw new Error('Missing Golden Measurements result');
   console.log(
     `Verified the Gateway and ${goldenMeasurements.models.length} model reports against Golden catalog ${goldenMeasurements.digest}.`,
   );
 
-  if (gateway.tlsBinding.kind !== 'attested')
-    throw new Error('Expected TLS-bound Gateway evidence');
+  if (gateway.tlsBinding.kind !== 'attested' || !modelKey)
+    throw new Error('Missing verified Gateway TLS pin or model key');
+
   const connection = {
     apiKey: API_KEY,
     baseUrl: BASE_URL,
     fetch: createPinnedTlsFetch(gateway.tlsBinding.spkiFingerprint),
   };
 
-  await runNonStreamingExample(connection, deployment);
-  await runStreamingExample(connection, deployment);
+  const options = { ...connection, modelKey, e2ee: true };
+  const verification = { ...connection, gateway, models };
+
+  await runNonStreamingExample(options, verification);
+  await runStreamingExample(options, verification);
 }
 
 async function runNonStreamingExample(
-  connection: Connection,
-  { gateway, models, modelKey }: AttestationVerificationResult,
+  options: ChatCompletionOptions,
+  verification: VerifyResponseOptions,
 ): Promise<void> {
   const receipt = createResponseReceipt();
   const completion = await createChatCompletion(
@@ -55,21 +54,17 @@ async function runNonStreamingExample(
       messages: [{ role: 'user', content: 'Reply with the word ok.' }],
       max_completion_tokens: 1024,
     },
-    { ...connection, modelKey, e2ee: true, receipt },
+    { ...options, receipt },
   );
 
-  const verified = await verifyResponse(receipt, {
-    ...connection,
-    gateway,
-    models,
-  });
+  const verified = await verifyResponse(receipt, verification);
   console.log(`Verified ${verified.signatureKind} response.`);
   console.log(completion.choices[0]?.message.content ?? '');
 }
 
 async function runStreamingExample(
-  connection: Connection,
-  { gateway, models, modelKey }: AttestationVerificationResult,
+  options: ChatCompletionOptions,
+  verification: VerifyResponseOptions,
 ): Promise<void> {
   const receipt = createResponseReceipt();
   const stream = await createChatCompletion(
@@ -79,7 +74,7 @@ async function runStreamingExample(
       max_completion_tokens: 1024,
       stream: true,
     },
-    { ...connection, modelKey, e2ee: true, receipt },
+    { ...options, receipt },
   );
   // Streamed text is provisional until the stream ends and the receipt verifies.
   for await (const chunk of stream) {
@@ -87,11 +82,7 @@ async function runStreamingExample(
   }
   process.stdout.write('\n');
 
-  const verified = await verifyResponse(receipt, {
-    ...connection,
-    gateway,
-    models,
-  });
+  const verified = await verifyResponse(receipt, verification);
   console.log(`Verified ${verified.signatureKind} streaming response.`);
 }
 

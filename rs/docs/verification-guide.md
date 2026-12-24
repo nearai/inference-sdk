@@ -200,8 +200,9 @@ when using E2EE. Re-encoding decoded JSON can change those bytes.
   remains. It selects a verified replica at random and requires a model
   signature. If the service rejects the key, the next attempt uses another
   verified key or refreshes the reports. An ordinary rate limit keeps the
-  same key. Standalone retries keep the supplied key. Run a new deployment
-  check to select a replacement.
+  same key. Standalone retries keep the supplied key. If a standalone call
+  returns `ApiError::StaleModelKey` (HTTP 409), run a new deployment check
+  to select a replacement.
 - **OHTTP** encapsulates the inference exchange to the Gateway. Set
   `ohttp: true` and use Ed25519 on the client or preflight. For standalone
   inference, pass the verified `ohttp_key_config` to `create_ohttp_client`
@@ -298,8 +299,9 @@ Use these lower-level steps if your application owns the transport.
 2. Set `CloudApiOptions.http_client` to the pinned client. Fetch the model
    reports and verify each with the matching model binding. Apply your
    deployment policy and any Golden checks before selecting a model key.
-3. For E2EE, use `prepare_e2ee_chat_request` with the verified key. Keep
-   the exact encrypted request and response bodies before decryption.
+3. For E2EE, pass the verified key to `prepare_e2ee_chat_request` for Chat
+   or `prepare_e2ee_v4_request` for Embeddings. Keep the exact encrypted
+   request and response bodies before decryption.
 4. Call `fetch_completion_signature` with the response ID and the signing
    algorithm used for the request. Check a Gateway signature with
    `verify_gateway_response`. For a model signature, call

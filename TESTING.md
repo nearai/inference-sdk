@@ -35,7 +35,9 @@ the SDK sends.
   validation, signer addresses and nonce reuse on Gateway retries.
 - [Inference retries](test-fixtures/inference-retry.json) and
   [ephemeral key recovery](test-fixtures/ephemeral-model-key.json) distinguish
-  resending with the same key from repeating preflight to select another key.
+  client recovery from standalone retries. When the service rejects a key,
+  the client can select another verified key. A standalone request keeps
+  the supplied key on every attempt.
 - [Malformed streams](test-fixtures/stream-receipts.json) cover Chat,
   Responses and Messages. A signature lookup retry must never resend inference.
 - [System One](test-fixtures/systemone-requests.json), [E2EE](test-fixtures/e2ee-requests.json)

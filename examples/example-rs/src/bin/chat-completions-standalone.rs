@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let api_key = api_key()?;
     let model = golden_model();
     let base_url = gateway();
 
@@ -31,36 +32,33 @@ async fn main() -> Result<()> {
     let connection = CloudApiOptions {
         base_url,
         http_client: Some(create_pinned_tls_client(&[spki_fingerprint])?),
-        ..CloudApiOptions::new(api_key()?)
+        ..CloudApiOptions::new(api_key)
+    };
+    let options = ChatCompletionOptions {
+        connection: connection.clone(),
+        model_key: deployment.model_key,
+        e2ee: true,
+        ..Default::default()
+    };
+    let verification = VerifyResponseOptions {
+        signature: SignatureSource::Online(&connection),
+        gateway: &deployment.gateway,
+        models: &deployment.models,
     };
 
-    run_non_streaming_example(&model, &connection, &deployment).await?;
-    run_streaming_example(&model, &connection, &deployment).await
+    run_non_streaming_example(&model, options.clone(), verification).await?;
+    run_streaming_example(&model, options, verification).await
 }
 
 async fn run_non_streaming_example(
     model: &str,
-    connection: &CloudApiOptions,
-    deployment: &AttestationVerificationResult,
+    options: ChatCompletionOptions<'_>,
+    verification: VerifyResponseOptions<'_>,
 ) -> Result<()> {
     let receipt = ResponseReceipt::new();
-    let options = ChatCompletionOptions {
-        connection: connection.clone(),
-        e2ee: true,
-        model_key: deployment.model_key.clone(),
-        receipt: Some(&receipt),
-        ..Default::default()
-    };
-    let completion = create_chat_completion(chat_params_for(model), options).await?;
-    let verified = verify_response(
-        &receipt,
-        VerifyResponseOptions {
-            signature: SignatureSource::Online(connection),
-            gateway: &deployment.gateway,
-            models: &deployment.models,
-        },
-    )
-    .await?;
+    let completion =
+        create_chat_completion(chat_params_for(model), options.with_receipt(&receipt)).await?;
+    let verified = verify_response(&receipt, verification).await?;
     println!("Verified {:?} response.", verified.signature_kind());
     println!(
         "{}",
@@ -73,29 +71,16 @@ async fn run_non_streaming_example(
 
 async fn run_streaming_example(
     model: &str,
-    connection: &CloudApiOptions,
-    deployment: &AttestationVerificationResult,
+    options: ChatCompletionOptions<'_>,
+    verification: VerifyResponseOptions<'_>,
 ) -> Result<()> {
     let receipt = ResponseReceipt::new();
-    let options = ChatCompletionOptions {
-        connection: connection.clone(),
-        e2ee: true,
-        model_key: deployment.model_key.clone(),
-        receipt: Some(&receipt),
-        ..Default::default()
-    };
-    let stream = create_chat_completion_stream(chat_params_for(model), options).await?;
+    let stream =
+        create_chat_completion_stream(chat_params_for(model), options.with_receipt(&receipt))
+            .await?;
     // Streamed text is provisional until the stream ends and the receipt verifies.
     display_chat_stream(stream).await?;
-    let verified = verify_response(
-        &receipt,
-        VerifyResponseOptions {
-            signature: SignatureSource::Online(connection),
-            gateway: &deployment.gateway,
-            models: &deployment.models,
-        },
-    )
-    .await?;
+    let verified = verify_response(&receipt, verification).await?;
     println!(
         "Verified {:?} streaming response.",
         verified.signature_kind()

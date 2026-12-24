@@ -57,33 +57,35 @@ func run(ctx context.Context, c demo.Config) error {
 		Messages:            []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Reply with the word ok.")},
 	}
 
-	if err := runNonStreamingExample(ctx, params, connection, deployment); err != nil {
+	chat := nearai.ChatCompletionOptions{
+		ClientOptions: connection,
+		E2EE:          true,
+		ModelKey:      deployment.ModelKey,
+	}
+	verify := nearai.VerifyResponseOptions{
+		ClientOptions: connection,
+		Gateway:       deployment.Gateway,
+		Models:        deployment.Models,
+	}
+
+	if err := runNonStreamingExample(ctx, params, chat, verify); err != nil {
 		return err
 	}
-	return runStreamingExample(ctx, params, connection, deployment)
+	return runStreamingExample(ctx, params, chat, verify)
 }
 
 func runNonStreamingExample(
 	ctx context.Context,
 	params nearai.ChatCompletionsNewParams,
-	connection nearai.ClientOptions,
-	deployment nearai.AttestationVerificationResult,
+	chat nearai.ChatCompletionOptions,
+	verify nearai.VerifyResponseOptions,
 ) error {
-	receipt := nearai.NewResponseReceipt()
-	completion, err := nearai.NewChatCompletion(ctx, params, nearai.ChatCompletionOptions{
-		ClientOptions: connection,
-		E2EE:          true,
-		ModelKey:      deployment.ModelKey,
-		Receipt:       receipt,
-	})
+	chat.Receipt = nearai.NewResponseReceipt()
+	completion, err := nearai.NewChatCompletion(ctx, params, chat)
 	if err != nil {
 		return err
 	}
-	verified, err := nearai.VerifyResponse(ctx, receipt, nearai.VerifyResponseOptions{
-		ClientOptions: connection,
-		Gateway:       deployment.Gateway,
-		Models:        deployment.Models,
-	})
+	verified, err := nearai.VerifyResponse(ctx, chat.Receipt, verify)
 	if err != nil {
 		return err
 	}
@@ -97,16 +99,11 @@ func runNonStreamingExample(
 func runStreamingExample(
 	ctx context.Context,
 	params nearai.ChatCompletionsNewParams,
-	connection nearai.ClientOptions,
-	deployment nearai.AttestationVerificationResult,
+	chat nearai.ChatCompletionOptions,
+	verify nearai.VerifyResponseOptions,
 ) error {
-	receipt := nearai.NewResponseReceipt()
-	stream := nearai.NewChatCompletionStreaming(ctx, params, nearai.ChatCompletionOptions{
-		ClientOptions: connection,
-		E2EE:          true,
-		ModelKey:      deployment.ModelKey,
-		Receipt:       receipt,
-	})
+	chat.Receipt = nearai.NewResponseReceipt()
+	stream := nearai.NewChatCompletionStreaming(ctx, params, chat)
 	defer stream.Close()
 	// Streamed text is provisional until the stream ends and the receipt verifies.
 	for stream.Next() {
@@ -119,11 +116,7 @@ func runStreamingExample(
 	}
 	fmt.Println()
 
-	verified, err := nearai.VerifyResponse(ctx, receipt, nearai.VerifyResponseOptions{
-		ClientOptions: connection,
-		Gateway:       deployment.Gateway,
-		Models:        deployment.Models,
-	})
+	verified, err := nearai.VerifyResponse(ctx, chat.Receipt, verify)
 	if err != nil {
 		return err
 	}

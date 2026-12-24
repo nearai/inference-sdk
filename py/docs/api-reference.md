@@ -116,11 +116,12 @@ from `create_ohttp_client(deployment.ohttp_key_config, ...)` to a supported endp
 | `create_message` | `MessageOptions` | — |
 | `system_one` | `SystemOneOptions` | `model_key` |
 
-A `model_key` pins routing across retries, even with E2EE off (the default).
-Omit it for Gateway-only deployments.
+Pass the verified `deployment.model_key` (a `ModelKey`) to pin routing across
+retries, even with E2EE off (the default). Omit it for Gateway-only deployments.
 E2EE requires an explicit key. For ephemeral Chat, set `model_key_mode='ephemeral'`
 in both `PreflightOptions` and `ChatCompletionOptions`, and enable E2EE v4 in
 `ChatCompletionOptions`.
+[Routing and signatures by endpoint](../../ARCHITECTURE.md#routing-and-signatures)
 
 ## Inference endpoints
 
@@ -352,8 +353,12 @@ model CPU parameters. Neither helper authenticates evidence or uses the network.
 
 ## Encryption and transport
 
-- `await prepare_e2ee_chat_request(request, model_key)` returns an encrypted HTTPX request and its matching `decrypt_response` method.
-- `await prepare_e2ee_v4_request(...)` encrypts the full payload for supported raw endpoints.
+Use `await prepare_e2ee_chat_request(request, model_key)` for Chat or
+`await prepare_e2ee_v4_request(request, model_key)` for any supported v4 endpoint.
+Both return a `PreparedE2eeRequest` with an encrypted HTTPX `request` and its
+matching `decrypt_response` callable. The original names `E2eeModelKey` and
+`PreparedE2eeChatRequest` remain aliases of `ModelKey` and `PreparedE2eeRequest`.
+
 - `verify_ohttp_key_config` authenticates the Gateway key configuration. Pass the returned bytes to `create_ohttp_client`.
 - `create_pinned_tls_client` creates an HTTPS client pinned to one or more verified TLS public key fingerprints.
 

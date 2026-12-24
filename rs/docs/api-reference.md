@@ -55,11 +55,13 @@ the following fields.
 | `request` | `RequestOptions` with extra headers, timeout and retry override for inference |
 | `receipt` | Optional `&ResponseReceipt`. Use `options.with_receipt(&receipt)` with a fresh receipt for each call you plan to verify |
 
-Where supported, `model_key` pins routing across retries. Omit it for
-Gateway-only deployments. E2EE requires a
-trusted key and an explicit `e2ee: true`. For OHTTP, supply an `ohttp_client`
-built with `create_ohttp_client`. It takes precedence over `connection.http_client`
-for inference.
+Pass a verified `ModelKey` as `model_key: Some(key)` to pin routing across
+retries, even with encryption off. Omit the pin for Gateway-only deployments.
+E2EE requires a trusted key and `e2ee: true`.
+[Routing and signatures by endpoint](../../ARCHITECTURE.md#routing-and-signatures)
+
+For OHTTP, supply an `ohttp_client` built with `create_ohttp_client`.
+It takes precedence over `connection.http_client` for inference.
 
 For explicit checks, call `verify_deployment` once and supply its selected
 `model_key` and the transport you build from its Gateway evidence.
@@ -183,7 +185,7 @@ a verified process key. Configure encryption on the inference call.
 
 `AttestationVerificationResult` includes `gateway`, `models`, `verified_at`
 in Unix milliseconds and optional `golden_measurements`. It also returns
-`model_key: Option<E2eeModelKey>` for the selected model and
+`model_key: Option<ModelKey>` for the selected model and
 `ohttp_key_config: Option<Vec<u8>>` when OHTTP is enabled. Each verified
 attestation includes its decoded `report` and authenticated `evidence`.
 
@@ -283,13 +285,19 @@ with the original `catalog_json`, `signature_bundle` and `compose_files`.
 ## Encryption and transport
 
 - `create_pinned_tls_client(&fingerprints)` pins HTTPS to verified Gateway TLS keys.
-- `prepare_e2ee_chat_request(request, &key)` returns a `PreparedE2eeChatRequest`
-  with an encrypted `request` and matching `decrypt_json` and `decrypt_sse`.
+- `prepare_e2ee_chat_request(request, &key)` prepares a Chat request.
   Use `prepare_e2ee_chat_request_with_version` or
   `prepare_e2ee_chat_request_with_key_mode` for explicit choices.
-- `prepare_e2ee_v4_request` encrypts a full JSON payload for a supported path.
+- `prepare_e2ee_v4_request(request, &key, endpoint_path)` encrypts the full JSON
+  payload for a supported path. Pass `None` to use the request URL's path.
+  `prepare_e2ee_v4_request_with_key_mode` also accepts an ephemeral key for Chat.
 - `verify_ohttp_key_config(&attestation, &signer)` authenticates Gateway key
   configuration for `create_ohttp_client`.
+
+The E2EE helpers return a `PreparedE2eeRequest` with an encrypted `request`
+and matching `decrypt_json` and `decrypt_sse` methods. The names
+`PreparedE2eeChatRequest` and `E2eeModelKey` remain available for
+`PreparedE2eeRequest` and `ModelKey` respectively.
 
 ## Errors
 
