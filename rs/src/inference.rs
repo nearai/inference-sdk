@@ -423,18 +423,12 @@ impl InferenceClient {
         options.base_url = crate::cloud_api::parse_base_url(&options.base_url)?.to_string();
         let profile = options.signing_algo.pq_profile();
         let model_profile = profile.filter(|_| options.e2ee);
-        if profile.is_some() {
-            if options.ohttp || options.e2ee_version != E2eeVersion::V4 {
-                return Err(input(
-                    "signing_algo",
-                    "ML-DSA requires a Gateway client without OHTTP or E2EE v3",
-                )
-                .into());
-            }
-            // Authenticate the Gateway independently of the model receipt.
-            if options.e2ee {
-                options.signing_algo = SigningAlgo::Ed25519;
-            }
+        if profile.is_some() && (options.ohttp || options.e2ee_version != E2eeVersion::V4) {
+            return Err(input(
+                "signing_algo",
+                "ML-DSA requires a Gateway client without OHTTP or E2EE v3",
+            )
+            .into());
         }
         #[cfg(test)]
         {

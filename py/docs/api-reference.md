@@ -86,7 +86,7 @@ subclass `SystemOneDecision`.
 | `max_retries` | Extra inference attempts (default `0`). Override with `client.with_options(max_retries=n)`. |
 | `api_key`, `headers` | Bearer credential and additional request headers. |
 | `base_url` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
-| `signing_algo` | `'ed25519'` by default, or `'ecdsa'`. |
+| `signing_algo` | Defaults to `'ed25519'`. Also accepts `'ecdsa'`, `'ml-dsa-65'` and `'ml-dsa-87'`. With ML-DSA and E2EE v4, the client verifies the Gateway and model separately using the selected algorithm. The model signs the response. With plaintext ML-DSA requests, the Gateway signs the response. |
 | `e2ee`, `e2ee_version` | Chat E2EE is off by default. When enabled, v4 encrypts the full payload. Set `e2ee_version=3` to use v3 field encryption. |
 | `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `False` and requires Ed25519. |
 | `attestation_cache_time_to_live_ms` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |

@@ -244,8 +244,6 @@ class InferenceClient:
                     'expected': 'ML-DSA without OHTTP or E2EE v3',
                 },
             )
-        # Model signing and Gateway authentication use separate identities.
-        signing_algo = 'ed25519' if self._pq_algorithm else signing_algo
         if pq:
             try:
                 from . import pq_e2ee_v4  # noqa: F401
@@ -254,17 +252,14 @@ class InferenceClient:
                     'Install nearai-inference-sdk[pq] to use post-quantum profiles'
                 ) from exc
 
-        self._gateway_receipt = signing_algo in (
-            'ml-dsa-65',
-            'ml-dsa-87',
-        )
-        if not self._gateway_receipt and signing_algo not in ('ed25519', 'ecdsa'):
+        self._gateway_receipt = pq and not e2ee
+        if not pq and signing_algo not in ('ed25519', 'ecdsa'):
             raise api_failure(
                 'api.invalid_input',
                 {
                     'field': 'signing_algo',
                     'reason': 'unsupported_value',
-                    'expected': 'ed25519 or ecdsa',
+                    'expected': 'ed25519, ecdsa, ml-dsa-65 or ml-dsa-87',
                 },
             )
         if ohttp and signing_algo != 'ed25519':

@@ -64,7 +64,7 @@ const maxPQClients = 32
 type pqClientKey struct{ algorithm, model string }
 
 func (c *inferenceClient) modelTransport(ctx context.Context, model string, refresh bool) (*session, *pqClient, pqClientKey, error) {
-	key := pqClientKey{string(c.modelProfile), model}
+	key := pqClientKey{string(c.options.SigningAlgo), model}
 	if model == "" {
 		return nil, nil, key, invalidCiphertext()
 	}

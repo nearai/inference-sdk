@@ -176,6 +176,27 @@ async def test_invalid_stream_rejected_before_gateway(monkeypatch, path, stream)
         assert caught.value.failure.details['field'] == 'stream'
 
 
+@pytest.mark.parametrize('algorithm', ['ml-dsa-65', 'ml-dsa-87'])
+async def test_rejects_classical_gateway_before_model_request(monkeypatch, algorithm):
+    from .support.gateway import Gateway
+
+    gateway = Gateway()
+    handle = gateway.handle
+
+    async def wrong_signer(request):
+        assert request.url.params['signing_algo'] == algorithm
+        request.url = request.url.copy_set_param('signing_algo', 'ed25519')
+        return await handle(request)
+
+    monkeypatch.setattr(gateway, 'handle', wrong_signer)
+    gateway.install(monkeypatch)
+    async with gateway.build_client(signing_algo=algorithm) as client:
+        with pytest.raises(VerificationError, match='signature.signer_mismatch'):
+            await client.verify('m')
+    assert gateway.gateway_requests == 1
+    assert not gateway.model_requests
+
+
 @pytest.mark.asyncio
 async def test_pinned_gateway_reuse(monkeypatch):
     from nearai_inference_sdk.core import inference_client
@@ -741,6 +762,7 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp)
     ) as client:
         first, second = await asyncio.gather(client.verify(model), client.verify(model))
         assert len(challenges) == 1
+        assert first.gateway.signer.signing_algo == algorithm
         assert first.models == second.models
         assert first.models[0].signer.signing_algo == algorithm
         if snp:
@@ -1017,22 +1039,7 @@ async def test_plaintext_gateway_receipts(monkeypatch, algorithm):
             assert 'model' not in request.url.params
             nonce = request.url.params['nonce']
             report = gateway.attestation(nonce)
-            digest = sha512(
-                b'nearai-gateway-key-v1\0'
-                + algorithm.encode()
-                + b'\0'
-                + public
-                + b'\0'
-                + bytes.fromhex(nonce)
-            ).digest()
-            quote = report['intel_quote']
-            gateway.quotes[quote] = replace(gateway.quotes[quote], report_data=digest)
-            report.update(
-                signing_algo=algorithm,
-                signing_public_key=public.hex(),
-                signing_address=address,
-                report_data=digest.hex(),
-            )
+            gateway.bind_gateway_key(report, algorithm, public)
             return httpx.Response(200, json={'gateway_attestation': report})
 
         assert request.headers['x-signing-algo'] == algorithm

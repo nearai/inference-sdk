@@ -1051,6 +1051,7 @@ async def test_pq_gateway_pin_is_not_a_model_tls_binding(monkeypatch):
     assert gateway.pins == [TLS_FINGERPRINT]
     [request] = requests
     assert request.url.path == '/v1/attestation/report'
+    assert request.url.params['signing_algo'] == 'ml-dsa-87'
     assert request.url.params['key_mode'] == 'ephemeral'
     assert 'include_tls_fingerprint' not in request.url.params
 

@@ -27,9 +27,13 @@ in JavaScript, `verify_response(id)` in Python or Rust, or
 
 ## Encrypted model receipts
 
-Enable E2EE v4 explicitly. Enabling E2EE alone keeps the classical default.
-The client verifies Gateway and model evidence before sending the encrypted
-prompt. Both profiles support Intel TDX and AMD SEV-SNP model attestation.
+Enable E2EE v4 and select an ML-DSA algorithm. Enabling E2EE alone keeps
+the classical default. The client verifies the Gateway before sending the
+API key, then verifies the model before sending the encrypted prompt.
+The Gateway and model use separate signing keys. Both must match the
+selected algorithm.
+
+Both profiles support Intel TDX and AMD SEV-SNP model attestation.
 The SDK checks that the hardware report binds the X-Wing and ML-DSA public
 keys to the model and a fresh challenge. Gateway attestation uses Intel TDX.
 Use a deployment policy to restrict which workloads you trust.

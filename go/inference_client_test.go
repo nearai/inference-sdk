@@ -69,22 +69,57 @@ func TestFirstEncryptedChatDefaultsToV4(t *testing.T) {
 func TestRejectedGatewayDoesNotFetchModelReports(t *testing.T) {
 	fixture := newFakeCloud(t)
 	fixture.tee = true
+	key := make([]byte, 1952)
+	fixture.a.Signer = SigningIdentity{MLDSA65, pqDigest(key)}
+	fixture.a.SigningPublicKey = hex.EncodeToString(key)
+
 	client, _ := fakeClient(t, fixture, func(options *InferenceOptions) {
 		options.E2EE, options.E2EEVersion, options.SigningAlgo = true, E2EEVersion4, MLDSA65
 		options.GatewayVerification.CPU.Intel = func(context.Context, string) (QuoteVerificationResult, error) {
 			return QuoteVerificationResult{}, failure("policy.debug_enabled", nil)
 		}
 	})
-	if _, err := client.Verify(context.Background(), "canonical/model"); err == nil {
-		t.Fatal("expected Gateway verification rejection")
-	}
+
+	_, err := client.Verify(t.Context(), "canonical/model")
+	requireCode(t, err, "policy.debug_enabled")
+
 	raw, _ := json.Marshal(map[string]string{"model": "canonical/model"})
-	if _, err := client.HTTPClient().Post(client.BaseURL()+"embeddings", "application/json", bytes.NewReader(raw)); err == nil {
-		t.Fatal("expected PQ Gateway verification rejection")
-	}
+	_, err = client.HTTPClient().Post(client.BaseURL()+"embeddings", "application/json", bytes.NewReader(raw))
+	requireCode(t, err, "policy.debug_enabled")
 
 	if fixture.attestations.Load() != 2 || fixture.chats.Load() != 0 {
 		t.Fatal("rejected Gateway was used for further requests")
+	}
+}
+
+func TestEncryptedMLDSARejectsClassicalGatewayBeforeModelRequests(t *testing.T) {
+	for _, algo := range []SigningAlgo{MLDSA65, MLDSA87} {
+		t.Run(string(algo), func(t *testing.T) {
+			fixture := newFakeCloud(t)
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				query := r.URL.Query()
+				if query.Get("signing_algo") != string(algo) || query.Has("model") {
+					t.Errorf("expected %s Gateway attestation", algo)
+				}
+				fixture.ServeHTTP(w, r)
+			})
+			client, _ := fakeClient(t, handler, func(options *InferenceOptions) {
+				options.E2EE = true
+				options.E2EEVersion = E2EEVersion4
+				options.SigningAlgo = algo
+			})
+
+			_, err := client.Verify(t.Context(), "canonical/model")
+			requireCode(t, err, "signature.signer_mismatch")
+
+			raw, _ := json.Marshal(map[string]string{"model": "canonical/model"})
+			_, err = client.HTTPClient().Post(client.BaseURL()+"embeddings", "application/json", bytes.NewReader(raw))
+			requireCode(t, err, "signature.signer_mismatch")
+
+			if fixture.attestations.Load() != 2 || fixture.chats.Load() != 0 {
+				t.Fatal("rejected Gateway was used for further requests")
+			}
+		})
 	}
 }
 

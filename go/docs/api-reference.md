@@ -114,7 +114,7 @@ For per-request retry limits, import `github.com/openai/openai-go/v3/option` as
 | `MaxRetries` | Extra inference attempts (default `0`). Use `openaioption.WithMaxRetries(n)` for Chat and Responses or `antoption.WithMaxRetries(n)` for Messages. Use `nearai.WithMaxRetries(ctx, n)` for System One or raw HTTP requests. |
 | `ClientOptions.APIKey`, `ClientOptions.Headers` | Bearer credential and additional request headers. |
 | `ClientOptions.BaseURL`, `ClientOptions.HTTPClient` | API root and optional HTTP client. The root defaults to `https://cloud-api.near.ai/v1`. |
-| `SigningAlgo` | `nearai.Ed25519` by default, or `nearai.ECDSA`. |
+| `SigningAlgo` | Defaults to `nearai.Ed25519`. Also accepts `nearai.ECDSA`, `nearai.MLDSA65` and `nearai.MLDSA87`. With ML-DSA and E2EE v4, the client verifies the Gateway and model separately using the selected algorithm. The model signs the response. With plaintext ML-DSA requests, the Gateway signs the response. |
 | `E2EE`, `E2EEVersion` | Chat E2EE is off by default. When enabled, v4 encrypts the full payload. Set `E2EEVersion: nearai.E2EEVersion3` to use v3 field encryption. |
 | `OHTTP` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |
 | `AttestationTTL` | How long verified deployments can be reused. Defaults to one hour. A pointer to zero verifies each request. |

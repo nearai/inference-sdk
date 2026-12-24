@@ -98,7 +98,7 @@ object or array). Use `assets` for images and `system_one_with_headers` for per-
 | `api_key`, `headers` | Bearer credential and additional request headers. |
 | `base_url` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
 | `max_retries` | Extra inference attempts (default `0`). Override with `client.with_max_retries(n)`. |
-| `signing_algo` | `SigningAlgo::Ed25519` by default, or `SigningAlgo::Ecdsa`. |
+| `signing_algo` | Defaults to `SigningAlgo::Ed25519`. Also accepts `SigningAlgo::Ecdsa`, `SigningAlgo::MlDsa65` and `SigningAlgo::MlDsa87`. With ML-DSA and E2EE v4, the client verifies the Gateway and model separately using the selected algorithm. The model signs the response. With plaintext ML-DSA requests, the Gateway signs the response. |
 | `e2ee`, `e2ee_version` | Chat E2EE is off by default. When enabled, v4 encrypts the full payload. Set `e2ee_version: E2eeVersion::V3` to use v3 field encryption. |
 | `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |
 | `attestation_cache_ttl` | How long verified deployments can be reused. Defaults to one hour. Use `Duration::ZERO` to verify each request. |

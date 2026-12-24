@@ -494,6 +494,31 @@ async fn gateway_verification_precedes_authenticated_requests() {
 }
 
 #[tokio::test]
+async fn encrypted_ml_dsa_rejects_a_classical_gateway_before_model_requests() {
+    for signing_algo in [SigningAlgo::MlDsa65, SigningAlgo::MlDsa87] {
+        let (server, _, mut options) = setup(Fixture::default()).await;
+        options.e2ee = true;
+        options.e2ee_version = E2eeVersion::V4;
+        options.signing_algo = signing_algo;
+        let client = InferenceClient::with_options(options).unwrap();
+
+        let failure = client.verify("vendor/model").await.unwrap_err();
+        let requests = server.received_requests().await.unwrap();
+
+        assert_eq!(failure.code(), "signature.signer_mismatch");
+        assert_eq!(requests.len(), 1);
+        assert!(!requests[0].headers.contains_key("authorization"));
+
+        let query = requests[0]
+            .url
+            .query_pairs()
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(query["signing_algo"], signing_algo.to_string());
+        assert!(!query.contains_key("model"));
+    }
+}
+
+#[tokio::test]
 async fn clear_response_cache_preserves_session_and_applies_to_clones() {
     for tee in [false, true] {
         let fixture = Fixture::default();

@@ -52,7 +52,6 @@ type InferenceClient struct {
 }
 
 type inferenceClient struct {
-	modelProfile                SigningAlgo
 	options                     InferenceOptions
 	api                         *AttestationClient
 	ctx                         context.Context
@@ -78,15 +77,8 @@ func NewInferenceClient(o InferenceOptions) (*InferenceClient, error) {
 	if o.SigningAlgo == "" {
 		o.SigningAlgo = Ed25519
 	}
-	var profile SigningAlgo
-	if o.SigningAlgo.isMLDSA() {
-		if o.OHTTP || o.E2EEVersion == E2EEVersion3 {
-			return nil, detail("api.invalid_input", "field", "SigningAlgo")
-		}
-		// The Gateway authenticates the transport independently of the model receipt.
-		if o.E2EE {
-			profile, o.SigningAlgo = o.SigningAlgo, Ed25519
-		}
+	if o.SigningAlgo.isMLDSA() && (o.OHTTP || o.E2EEVersion == E2EEVersion3) {
+		return nil, detail("api.invalid_input", "field", "SigningAlgo")
 	}
 	if (o.SigningAlgo != Ed25519 && o.SigningAlgo != ECDSA && !o.SigningAlgo.isMLDSA()) || (o.OHTTP && o.SigningAlgo != Ed25519) {
 		return nil, failure("api.invalid_input", nil)
@@ -114,7 +106,6 @@ func NewInferenceClient(o InferenceOptions) (*InferenceClient, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &inferenceClient{
-		modelProfile:   profile,
 		options:        o,
 		api:            a,
 		ctx:            ctx,
@@ -255,7 +246,7 @@ func (c *InferenceClient) Verify(ctx context.Context, model string) (Attestation
 
 // VerifyWithOptions verifies a model's deployment with the requested cache behavior.
 func (c *InferenceClient) VerifyWithOptions(ctx context.Context, model string, options VerifyOptions) (AttestationVerificationResult, error) {
-	if c.modelProfile != "" {
+	if c.options.E2EE && c.options.SigningAlgo.isMLDSA() {
 		return c.verifyPQ(ctx, model, options.ForceRefresh)
 	}
 	s, summary, e := c.preflight(ctx, model, options)
@@ -528,7 +519,7 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	responses := u.String() == responsesURL.String()
 	messages := u.String() == messagesURL.String()
 	gatewayOnly := responses || messages
-	if c.options.SigningAlgo.isMLDSA() {
+	if !c.options.E2EE && c.options.SigningAlgo.isMLDSA() {
 		path := strings.TrimPrefix(u.Path, c.api.base.Path)
 		if path == "completions" || headerReceiptRoute(path) {
 			expected.Path = u.Path
@@ -537,7 +528,7 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, failure("api.invalid_input", nil)
 		}
 	}
-	if c.modelProfile != "" {
+	if c.options.E2EE && c.options.SigningAlgo.isMLDSA() {
 		if req.Method != http.MethodPost || req.Body == nil || req.URL.RawQuery != "" {
 			return nil, failure("api.invalid_input", nil)
 		}
@@ -568,7 +559,7 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, failure("api.invalid_input", nil)
 	}
 	return c.retryInference(req.Context(), func() (*http.Response, error) {
-		if c.modelProfile != "" {
+		if c.options.E2EE && c.options.SigningAlgo.isMLDSA() {
 			return c.sendPQ(req, u.Path, model, body, generation)
 		}
 		return c.sendCompletion(req, model, body, messages, responses, generation)

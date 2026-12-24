@@ -3027,6 +3027,37 @@ describe('inference client', () => {
     },
   );
 
+  test.each(['ml-dsa-65', 'ml-dsa-87'] as const)(
+    'rejects a different Gateway signer before requesting %s model evidence',
+    async (signingAlgo) => {
+      const gateway = createTestGateway();
+      const calls: URL[] = [];
+      jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          const request = new Request(input, init);
+          const url = new URL(request.url);
+          calls.push(new URL(url));
+          url.searchParams.set('signing_algo', 'ed25519');
+          return gateway.fetch(new Request(url, request));
+        });
+
+      const client = new InferenceClient({
+        ...inferenceClientOptions(gateway),
+        e2ee: true,
+        e2eeVersion: 4,
+        ohttp: false,
+        signingAlgo,
+      });
+      await expect(client.verify(model)).rejects.toMatchObject({
+        failure: { code: 'signature.signer_mismatch' },
+      });
+      expect(calls).toHaveLength(1);
+      expect(calls[0].searchParams.get('signing_algo')).toBe(signingAlgo);
+      expect(calls[0].searchParams.has('model')).toBe(false);
+    },
+  );
+
   test('aborting a PQ caller does not wait for Gateway attestation', async () => {
     const gateway = createTestGateway();
     let ready!: () => void;
@@ -3141,6 +3172,7 @@ describe('inference client', () => {
       expect(client.pinnedSpkiFingerprints).toContain(tlsFingerprint);
       expect(requests).toHaveLength(1);
       expect(requests[0].pathname).toBe('/v1/attestation/report');
+      expect(requests[0].searchParams.get('signing_algo')).toBe('ml-dsa-65');
       expect(requests[0].searchParams.get('key_mode')).toBe('ephemeral');
       expect(requests[0].searchParams.has('include_tls_fingerprint')).toBe(
         false,

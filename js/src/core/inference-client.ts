@@ -3,10 +3,7 @@ import * as typesafe from '@typesafe-ai/sdk';
 import * as openai from 'openai';
 import * as v from 'valibot';
 import { CompletionResponseIdSchema } from '../schemas';
-import type {
-  ClassicalSigningAlgo,
-  SigningIdentity,
-} from '../types/attestation-common';
+import type { SigningAlgo, SigningIdentity } from '../types/attestation-common';
 import type { CompletionSignature } from '../types/chat';
 import type {
   FetchCompletionSignatureParams,
@@ -96,6 +93,12 @@ import { captureSystemOne } from './systemone';
 // placeholder before the secure transport receives the request.
 const OPENAI_WRAPPER_API_KEY = '@nearai/inference-sdk-internal';
 const DEFAULT_CACHE_TIME_TO_LIVE_MS = 60 * 60 * 1000;
+
+function isMLDSA(
+  algorithm: SigningAlgo,
+): algorithm is PQRequestOptions['algorithm'] {
+  return algorithm === 'ml-dsa-65' || algorithm === 'ml-dsa-87';
+}
 
 export type InferenceSession = {
   readonly attestationResult: AttestationVerificationResult;
@@ -219,9 +222,7 @@ export abstract class InferenceClientBase {
   readonly responses: InferenceResponses;
   readonly messages: InferenceMessages;
   protected readonly openai: openai.OpenAI;
-  protected readonly signingAlgo: ClassicalSigningAlgo;
-  private readonly gatewayAlgorithm?: PQRequestOptions['algorithm'];
-  private readonly encryptedSigningAlgorithm?: PQRequestOptions['algorithm'];
+  protected readonly signingAlgo: SigningAlgo;
   protected readonly ohttpEnabled: boolean;
   /** @internal */
   protected readonly golden?: GoldenMeasurementsVerifier;
@@ -262,9 +263,8 @@ export abstract class InferenceClientBase {
     }
     this.e2eeVersion = e2eeVersion;
     const algorithm = options.signingAlgo ?? 'ed25519';
-    const pq = algorithm === 'ml-dsa-65' || algorithm === 'ml-dsa-87';
-    this.signingAlgo = pq ? 'ed25519' : algorithm;
-    if (pq) {
+    this.signingAlgo = algorithm;
+    if (isMLDSA(algorithm)) {
       if (this.e2eeVersion !== 4 || options.ohttp) {
         throw invalidInput({
           field: 'signingAlgo',
@@ -272,18 +272,11 @@ export abstract class InferenceClientBase {
           expected: 'ML-DSA without OHTTP or E2EE v3',
         });
       }
-      if (this.e2eeEnabled) {
-        this.encryptedSigningAlgorithm = algorithm;
-      } else {
-        this.gatewayAlgorithm = algorithm;
-      }
-    }
-
-    if (this.signingAlgo !== 'ecdsa' && this.signingAlgo !== 'ed25519') {
+    } else if (algorithm !== 'ecdsa' && algorithm !== 'ed25519') {
       throw invalidInput({
         field: 'signingAlgo',
         reason: 'unsupported_value',
-        expected: 'ed25519 or ecdsa',
+        expected: 'ed25519, ecdsa, ml-dsa-65 or ml-dsa-87',
       });
     }
     this.modelKeyMode = options.modelKeyMode;
@@ -365,8 +358,10 @@ export abstract class InferenceClientBase {
     );
   }
 
-  protected get receiptAlgorithm() {
-    return this.gatewayAlgorithm ?? this.signingAlgo;
+  private get gatewayAlgorithm() {
+    return !this.e2eeEnabled && isMLDSA(this.signingAlgo)
+      ? this.signingAlgo
+      : undefined;
   }
 
   /** Base URL to pair with this client's verified `fetch` implementation. */
@@ -379,10 +374,10 @@ export abstract class InferenceClientBase {
     model: string,
     { forceRefresh = false }: VerifyOptions = {},
   ): Promise<AttestationVerificationResult> {
-    if (this.encryptedSigningAlgorithm) {
+    if (this.e2eeEnabled && isMLDSA(this.signingAlgo)) {
       const { session, summary } = await this.modelPreflight(
         model,
-        this.encryptedSigningAlgorithm,
+        this.signingAlgo,
         forceRefresh,
       );
       const result = { ...session.evidence, verifiedAt: Date.now() };
@@ -458,12 +453,12 @@ export abstract class InferenceClientBase {
     const generation =
       attempt?.generation(this.responseCacheGeneration) ??
       this.responseCacheGeneration;
-    if (this.encryptedSigningAlgorithm) {
+    if (this.e2eeEnabled && isMLDSA(this.signingAlgo)) {
       return this.sendModelRequest(
         request,
         generation,
         count,
-        this.encryptedSigningAlgorithm,
+        this.signingAlgo,
       );
     }
     const url = new URL(request.url);
@@ -754,10 +749,10 @@ export abstract class InferenceClientBase {
     const bytes = await responseBody;
     const signature = await session.transport.fetchCompletionSignature({
       completionId: id,
-      signingAlgo: this.receiptAlgorithm,
+      signingAlgo: this.signingAlgo,
     });
 
-    if (signature.signer.signingAlgo !== this.receiptAlgorithm) {
+    if (signature.signer.signingAlgo !== this.signingAlgo) {
       throw new VerificationError({ code: 'signature.signer_mismatch' });
     }
     if (gatewayOnly && signature.kind !== 'gateway') {
@@ -1333,7 +1328,7 @@ export abstract class InferenceClientBase {
       policy: this.options.gatewayVerification?.policy,
       verifiers: this.options.gatewayVerification?.verifiers,
     });
-    if (gatewayAttestation.signer.signingAlgo !== this.receiptAlgorithm) {
+    if (gatewayAttestation.signer.signingAlgo !== this.signingAlgo) {
       throw new VerificationError({ code: 'signature.signer_mismatch' });
     }
     return { gateway, gatewayAttestation };
@@ -1396,7 +1391,8 @@ export abstract class InferenceClientBase {
         throw new VerificationError({ code: 'e2ee.model_public_key_required' });
       }
       const modelKey =
-        selectedModelAttestation?.signingPublicKey !== undefined
+        selectedModelAttestation?.signingPublicKey !== undefined &&
+        !isMLDSA(this.signingAlgo)
           ? {
               signingAlgo: this.signingAlgo,
               publicKey: selectedModelAttestation.signingPublicKey,
@@ -1565,7 +1561,7 @@ export class InferenceClient extends InferenceClientBase {
 
   protected override fetchGatewayAttestation(): Promise<FetchedGatewayAttestation> {
     return this.attestationClient.fetchGatewayAttestation({
-      signingAlgo: this.receiptAlgorithm,
+      signingAlgo: this.signingAlgo,
       includeSpkiFingerprint: false,
     });
   }
