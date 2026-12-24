@@ -1,6 +1,6 @@
 [
   {
-    "id": "Qwen/Qwen3-VL-30B-A3B-Instruct",
+    "id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
     "provider": "near",
     "endpoints": ["chat", "responses"]
   },
