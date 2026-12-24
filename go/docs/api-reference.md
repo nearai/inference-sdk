@@ -2,7 +2,7 @@
 
 `InferenceClient` verifies Gateway and model deployments before sending inference requests.
 
-[Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
+[Models](#models) · [Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
 ## Client setup
 
@@ -32,6 +32,22 @@ Use `client.HTTPClient()` as the transport for an external SDK.
 
 `NewStreaming` returns `nearai.ChatCompletionsStream`, `nearai.ResponsesStream`,
 or `nearai.MessagesStream` according to the endpoint.
+
+## Models
+
+Use `Models.List` to see available models. For pricing and attestation
+support, browse the public catalog or look up a model by ID.
+
+| Call | Endpoint | Result |
+| --- | --- | --- |
+| `client.Models.List(ctx)` | `GET /v1/models` | `*nearai.ModelList` |
+| `client.Models.ListCatalog(ctx, nearai.ModelCatalogParams{})` | `GET /v1/model/list` | `*nearai.ModelCatalog` |
+| `client.Models.Retrieve(ctx, modelID)` | `GET /v1/model/{id}` | `*nearai.ModelCatalogEntry` |
+
+All three calls work without an API key. If you provide one, the model list
+reflects your organization's access.
+
+To page through the catalog, set `Limit` and `Offset` in `nearai.ModelCatalogParams`.
 
 ## Chat Completions
 

@@ -37,21 +37,6 @@ the exact request and response bytes.
 
 See each language guide for runtime requirements and configuration.
 
-## Find models
-
-Use the Gateway client to find models available to your API key or browse
-the public catalog for pricing and attestation support.
-
-| SDK | Available models | Public catalog | Single model |
-| --- | --- | --- | --- |
-| JavaScript | `await client.models.list()` | `await client.models.listCatalog()` | `await client.models.retrieve(modelId)` |
-| Python | `await client.models.list()` | `await client.models.list_catalog()` | `await client.models.retrieve(model_id)` |
-| Go | `client.Models.List(ctx)` | `client.Models.ListCatalog(ctx, nearai.ModelCatalogParams{})` | `client.Models.Retrieve(ctx, modelID)` |
-| Rust | `client.list_models().await?` | `client.list_model_catalog(Default::default()).await?` | `client.retrieve_model(model_id).await?` |
-
-The catalog accepts `limit` and `offset` for pagination. If you already know
-the model ID, retrieve its `ModelCatalogEntry` directly.
-
 ## How verification works
 
 1. **Check the deployment.** The Gateway client verifies Gateway evidence and
