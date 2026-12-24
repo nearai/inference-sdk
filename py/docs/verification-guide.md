@@ -359,12 +359,11 @@ Gateway. Signer matching alone cannot authenticate the response.
 
 ### Verify evidence offline
 
-Prepare a [local archive](../../examples/example-py/gateway/verify_offline.py)
-while online. Keep the original reports, client bindings, collateral and
-signed catalog bytes together. Only use archives you trust, since they
-supply the original nonces and NVIDIA signing keys. Offline verification
-checks validity at verification time. Expired material can fail, and a
-snapshot cannot include later revocations.
+The [offline example](../../examples/example-py/gateway/verify_offline.py)
+uses `prepare()` to collect the reports, client bindings, hardware collateral
+and signed Golden files online. Its `verify()` function checks them without
+network access. If you store the materials, protect the original bindings
+and trusted NVIDIA public keys.
 
 ## Signature lookup access and retries
 

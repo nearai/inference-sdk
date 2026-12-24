@@ -332,10 +332,9 @@ from `fetch_golden_measurements_materials`. Rebuild the fixed catalog with
 `GoldenMeasurementsCatalog::from_signed` and call `verify_golden_measurements`
 on the reverified reports.
 
-The [offline example](../../examples/example-rs/README.md#offline-verification)
-keeps trusted bindings and NVIDIA keys in a separate file. Offline verification
-uses the current time. Expired materials can fail, and a saved catalog cannot
-include later revocations.
+The [offline example](../../examples/example-rs/src/gateway/verify_offline.rs)
+passes the materials from `prepare()` to `verify()` in memory. Verification
+uses the current time, and a saved catalog cannot include later revocations.
 
 ## Signature lookup access and retries
 

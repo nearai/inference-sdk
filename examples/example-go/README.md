@@ -12,6 +12,7 @@ These commands work without an API key.
 | --- | --- |
 | [Model attestation](gateway/verify-model-attestation/main.go) | `go run ./gateway/verify-model-attestation` |
 | [Golden Measurements](gateway/verify-golden-measurements/main.go) | `go run ./gateway/verify-golden-measurements` |
+| [Offline verification](gateway/verify-offline/main.go) | `go run ./gateway/verify-offline` |
 | [Cache reuse](gateway/cache-reuse/main.go) | `go run ./gateway/cache-reuse` |
 | [Models](gateway/models/main.go) | `go run ./gateway/models` |
 
@@ -36,16 +37,6 @@ for receipt and streaming behavior.
 | [System One](gateway/systemone/main.go) | `go run ./gateway/systemone` |
 
 `go run .` runs the OpenAI Chat example.
-
-## Offline verification
-
-Run [`prepare`](gateway/verify-offline/main.go) online, then `verify` offline.
-Use [trusted archives](../README.md#offline-verification) only.
-
-```sh
-go run ./gateway/verify-offline prepare evidence.gob
-go run ./gateway/verify-offline verify evidence.gob
-```
 
 ## Local checks
 

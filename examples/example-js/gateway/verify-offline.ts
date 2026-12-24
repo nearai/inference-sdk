@@ -1,5 +1,3 @@
-import { readFile, writeFile } from 'node:fs/promises';
-import { deserialize, serialize } from 'node:v8';
 import {
   createPinnedTlsFetch,
   fetchGatewayAttestation,
@@ -13,29 +11,19 @@ import {
   verifyModelAttestation,
 } from '@nearai/inference-sdk';
 
+const BASE_URL = process.env.NEARAI_BASE_URL;
+const MODEL =
+  process.env.NEARAI_MODEL ?? 'deepseek-ai/DeepSeek-V4.1-Flash-1017';
+
 async function main(): Promise<void> {
-  const [action, path, ...extra] = process.argv.slice(2);
-  if (!extra.length && path && action === 'prepare') {
-    // V8 serialization preserves binary collateral and the signed catalog bytes.
-    await writeFile(path, serialize(await prepare()), {
-      flag: 'wx',
-      mode: 0o600,
-    });
-  } else if (!extra.length && path && action === 'verify') {
-    // Only load trusted files. They supply the nonces and NVIDIA public keys.
-    console.log(await verify(deserialize(await readFile(path))));
-  } else {
-    throw new Error(
-      'Usage: node gateway/verify-offline.ts <prepare|verify> <file>',
-    );
-  }
+  // Only prepare() needs network access.
+  const materials = await prepare();
+  const result = await verify(materials);
+  console.log(result);
 }
 
 async function prepare() {
-  const baseUrl = process.env.NEARAI_BASE_URL;
-  const model =
-    process.env.NEARAI_MODEL ?? 'deepseek-ai/DeepSeek-V4.1-Flash-1017';
-  const report = await fetchGatewayAttestation({ baseUrl });
+  const report = await fetchGatewayAttestation({ baseUrl: BASE_URL });
   const gatewayInput = {
     ...report,
     collateral: await fetchGatewayCollateral(report),
@@ -45,8 +33,8 @@ async function prepare() {
     throw new Error('Missing Gateway TLS binding');
 
   const { attestations, clientBinding } = await fetchModelAttestations({
-    model,
-    baseUrl,
+    model: MODEL,
+    baseUrl: BASE_URL,
     fetch: createPinnedTlsFetch(gateway.tlsBinding.spkiFingerprint),
   });
   if (!attestations.length) throw new Error('No model attestation returned');
@@ -56,28 +44,20 @@ async function prepare() {
     modelInputs.push({ ...item, collateral: await fetchModelCollateral(item) });
   }
   const models = await Promise.all(modelInputs.map(verifyModelAttestation));
-  const files = await fetchGoldenMeasurementsMaterials({ gateway, models });
-  return { gatewayInput, modelInputs, files };
+  const golden = await fetchGoldenMeasurementsMaterials({ gateway, models });
+  return { gatewayInput, modelInputs, golden };
 }
 
-async function verify({
-  gatewayInput,
-  modelInputs,
-  files,
-}: Awaited<ReturnType<typeof prepare>>) {
-  if (!modelInputs.length) throw new Error('Missing model attestation');
-  // Omitting collateral would let the SDK fetch it online.
-  if ([gatewayInput, ...modelInputs].some((input) => !input.collateral))
-    throw new Error('Missing offline collateral');
-
+async function verify(materials: Awaited<ReturnType<typeof prepare>>) {
+  const { gatewayInput, modelInputs, golden } = materials;
   const gateway = await verifyGatewayAttestation(gatewayInput);
   if (gateway.tlsBinding.kind !== 'attested')
     throw new Error('Missing Gateway TLS binding');
   const models = await Promise.all(modelInputs.map(verifyModelAttestation));
   const catalog = await GoldenMeasurementsCatalog.fromSigned(
-    files.catalogJson,
-    files.signatureBundle,
-    files.composeFiles,
+    golden.catalogJson,
+    golden.signatureBundle,
+    golden.composeFiles,
   );
   return verifyGoldenMeasurements({ gateway, models, catalog });
 }

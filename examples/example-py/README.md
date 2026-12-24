@@ -12,6 +12,7 @@ These commands work without an API key.
 | --- | --- |
 | [Model attestation](gateway/verify_model_attestation.py) | `uv run python -m gateway.verify_model_attestation` |
 | [Golden Measurements](gateway/verify_golden_measurements.py) | `uv run python -m gateway.verify_golden_measurements` |
+| [Offline verification](gateway/verify_offline.py) | `uv run python -m gateway.verify_offline` |
 | [Cache reuse](gateway/cache_reuse.py) | `uv run python -m gateway.cache_reuse` |
 | [Models](gateway/models.py) | `uv run python -m gateway.models` |
 
@@ -35,16 +36,6 @@ for receipt and streaming behavior.
 | [Messages with Anthropic](gateway/messages_with_anthropic_sdk.py) | `uv run python -m gateway.messages_with_anthropic_sdk` |
 | [System One](gateway/systemone.py) | `uv run python -m gateway.systemone` |
 | [System One with TypeSafe](gateway/systemone_with_typesafe_sdk.py) | `uv run python -m gateway.systemone_with_typesafe_sdk` |
-
-## Offline verification
-
-Run [`prepare`](gateway/verify_offline.py) online, then `verify` offline.
-Use [trusted archives](../README.md#offline-verification) only.
-
-```sh
-uv run python -m gateway.verify_offline prepare evidence.json
-uv run --offline python -m gateway.verify_offline verify evidence.json
-```
 
 ## Local checks
 

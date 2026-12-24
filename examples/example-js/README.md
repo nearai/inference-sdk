@@ -12,6 +12,7 @@ These commands work without an API key.
 | --- | --- |
 | [Model attestation](gateway/verify-model-attestation.ts) | `node gateway/verify-model-attestation.ts` |
 | [Golden Measurements](gateway/verify-golden-measurements.ts) | `node gateway/verify-golden-measurements.ts` |
+| [Offline verification](gateway/verify-offline.ts) | `node gateway/verify-offline.ts` |
 | [Cache reuse](gateway/cache-reuse.ts) | `node gateway/cache-reuse.ts` |
 | [Models](gateway/models.ts) | `node gateway/models.ts` |
 
@@ -37,16 +38,6 @@ for receipt and streaming behavior.
 | [System One with TypeSafe](gateway/systemone-with-typesafe-sdk.ts) | `node gateway/systemone-with-typesafe-sdk.ts` |
 
 `pnpm start:chat-completions` runs the native Chat example.
-
-## Offline verification
-
-Run [`prepare`](gateway/verify-offline.ts) online, then `verify` offline.
-Use [trusted archives](../README.md#offline-verification) only.
-
-```sh
-node gateway/verify-offline.ts prepare evidence.bin
-node gateway/verify-offline.ts verify evidence.bin
-```
 
 ## Local checks
 

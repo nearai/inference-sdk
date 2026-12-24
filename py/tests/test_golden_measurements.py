@@ -1711,13 +1711,9 @@ async def test_cache_reuse_example(monkeypatch, latest):
     latest.assert_awaited_once()
 
 
-async def test_offline_example_archives_binary_inputs(
-    monkeypatch, latest, tmp_path, verified_attestations, capsys
+async def test_offline_example_reuses_prepared_materials(
+    monkeypatch, latest, download, verified_attestations
 ):
-    import sys
-
-    from pydantic import ValidationError
-
     from nearai_inference_sdk import (
         FetchedGatewayAttestation,
         FetchedModelAttestations,
@@ -1761,15 +1757,16 @@ async def test_offline_example_archives_binary_inputs(
     )
     send = AsyncMock(side_effect=lambda url, **kwargs: pcs_response(url))
     monkeypatch.setattr('nearai_inference_sdk.transport.verification.fetch', send)
-    path = tmp_path / 'archive.json'
-    monkeypatch.setattr(sys, 'argv', ['verify_offline.py', 'prepare', str(path)])
-    await verify_offline.main()
-    assert path.stat().st_mode & 0o077 == 0
-    assert send.await_count == 8
-    send.side_effect = AssertionError('unexpected network request during replay')
-    monkeypatch.setattr(sys, 'argv', ['verify_offline.py', 'verify', str(path)])
-    await verify_offline.main()
-    assert latest.return_value.digest in capsys.readouterr().out
+    materials = await verify_offline.prepare()
+
+    send.reset_mock()
+    latest.reset_mock()
+    download.reset_mock()
+    result = await verify_offline.verify(materials)
+    assert result['digest'] == latest.return_value.digest
+    send.assert_not_awaited()
+    latest.assert_not_awaited()
+    download.assert_not_awaited()
     for verify in (
         verify_offline.verify_gateway_attestation,
         verify_offline.verify_model_attestation,
@@ -1777,9 +1774,3 @@ async def test_offline_example_archives_binary_inputs(
         first, second = verify.await_args_list
         assert first == second
         assert second.kwargs['collateral'] is not None
-    latest.assert_awaited_once()
-    incomplete = json.loads(path.read_bytes())
-    del incomplete['gateway_collateral']
-    path.write_text(json.dumps(incomplete))
-    with pytest.raises(ValidationError, match='gateway_collateral'):
-        await verify_offline.main()

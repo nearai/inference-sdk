@@ -339,7 +339,7 @@ from `FetchGoldenMeasurementsMaterials`. Rebuild the fixed catalog with
 `NewGoldenMeasurementsCatalogFromSigned` and call `VerifyGoldenMeasurements`
 on the reverified reports. For a custom certificate identity, use
 `NewGoldenMeasurementsCatalogFromSignedWithIdentity`.
-[Offline archive example](../../examples/example-go/gateway/verify-offline/main.go)
+[Offline example](../../examples/example-go/gateway/verify-offline/main.go)
 
 ## Retention and lifecycle
 

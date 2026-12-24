@@ -425,10 +425,11 @@ and pinned connection. Verify the original encrypted bytes according to
 
 ### Verify evidence offline
 
-[Archive the inputs](../../examples/example-js/gateway/verify-offline.ts)
-while online. Keep the reports, original client bindings, hardware collateral
-and signed Golden files. Protect the nonces and trusted NVIDIA signing keys.
-Offline checks use the current time, so expired materials can fail.
+The [offline example](../../examples/example-js/gateway/verify-offline.ts)
+uses `prepare()` to collect the reports, client bindings, hardware collateral
+and signed Golden files online. Its `verify()` function checks them without
+network access. If you store the materials, protect the original bindings
+and trusted NVIDIA public keys.
 
 ## Signature lookup access and retries
 

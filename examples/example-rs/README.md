@@ -12,6 +12,7 @@ These commands work without an API key.
 | --- | --- |
 | [Model attestation](src/gateway/verify_model_attestation.rs) | `cargo run --locked --bin gateway-verify-model-attestation` |
 | [Golden Measurements](src/gateway/verify_golden_measurements.rs) | `cargo run --locked --bin gateway-verify-golden-measurements` |
+| [Offline verification](src/gateway/verify_offline.rs) | `cargo run --locked --bin gateway-verify-offline` |
 | [Cache reuse](src/gateway/cache_reuse.rs) | `cargo run --locked --bin gateway-cache-reuse` |
 | [Models](src/gateway/models.rs) | `cargo run --locked --bin gateway-models` |
 
@@ -31,20 +32,6 @@ for receipt and streaming behavior.
 | [Responses](src/gateway/responses.rs) | `cargo run --locked --bin responses` |
 | [Messages](src/gateway/messages.rs) | `cargo run --locked --bin messages` |
 | [System One](src/gateway/systemone.rs) | `cargo run --locked --bin systemone` |
-
-## Offline verification
-
-Run [`prepare`](src/gateway/verify_offline.rs) online, then `verify` offline.
-Use [trusted archives](../README.md#offline-verification) only.
-
-```sh
-cargo run --locked --bin gateway-verify-offline -- prepare evidence.json trusted.json
-cargo run --offline --locked --bin gateway-verify-offline -- verify evidence.json trusted.json
-```
-
-Keep the original `trusted.json` on the verifier. It contains the challenge
-bindings, Gateway TLS fingerprint and trusted NVIDIA public keys. Anyone
-who can replace this file can choose those trust inputs.
 
 ## Local checks
 

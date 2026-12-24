@@ -190,10 +190,10 @@ revocations and include all required Compose files.
 ### Prepare an offline check
 
 These functions download a fresh catalog, signature bundle and required
-Compose files independently of the verifier cache. The examples also save
-the hardware reports, challenges and collateral.
+Compose files independently of the verifier cache. The examples use these
+files to verify the Gateway and model reports offline.
 
-| SDK | Fetch Golden materials | Save and verify |
+| SDK | Fetch Golden materials | Offline verification |
 | --- | --- | --- |
 | JavaScript | `await fetchGoldenMeasurementsMaterials({ gateway, models })` | [Example](examples/example-js/gateway/verify-offline.ts) |
 | Python | `await fetch_golden_measurements_materials(gateway, models)` | [Example](examples/example-py/gateway/verify_offline.py) |

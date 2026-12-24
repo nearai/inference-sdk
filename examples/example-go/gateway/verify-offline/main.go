@@ -1,11 +1,7 @@
-// Prepare a private archive online, then authenticate it without network lookups.
-// Only open your own trusted archives. They supply the nonces and NVIDIA public keys.
 package main
 
 import (
 	"context"
-	"encoding/gob"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -15,89 +11,54 @@ import (
 	nearai "github.com/nearai/inference-sdk/go"
 )
 
-// Keep each report paired with its downloaded materials. Passing a non-nil
-// collateral object also prevents online fallback when a field is missing.
-type modelEvidence struct {
-	Report     nearai.Attestation
-	Collateral nearai.ModelCollateral
-}
-
-type archive struct {
-	Gateway           nearai.FetchedGatewayAttestation
-	GatewayCollateral nearai.GatewayCollateral
-	ModelBinding      nearai.ClientBinding
-	Models            []modelEvidence
-	Golden            nearai.GoldenMeasurementsMaterials
-}
-
 func main() {
-	if len(os.Args) != 3 || (os.Args[1] != "prepare" && os.Args[1] != "verify") {
-		log.Fatal("usage: verify-offline <prepare|verify> <archive.gob>")
-	}
-	registerArchiveTypes()
-	if err := run(context.Background(), os.Args[1], os.Args[2]); err != nil {
+	ctx := context.Background()
+	// Only prepare needs network access.
+	materials, err := prepare(ctx)
+	if err != nil {
 		log.Fatal(err)
 	}
-}
-
-func registerArchiveTypes() {
-	// These are the concrete types stored behind Go interfaces in an archive.
-	gob.Register(&nearai.IntelTDXCollateral{})
-	gob.Register(&nearai.AMDSNPCollateral{})
-	gob.Register(&nearai.NvidiaCollateral{})
-	gob.Register([]string{})
-}
-
-func run(ctx context.Context, action, path string) error {
-	if action == "prepare" {
-		data, err := prepare(ctx)
-		if err != nil {
-			return err
-		}
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err != nil {
-			return err
-		}
-		err = gob.NewEncoder(file).Encode(data)
-		return errors.Join(err, file.Close())
-	}
-	file, err := os.Open(path)
+	result, err := verify(ctx, materials)
 	if err != nil {
-		return err
-	}
-	defer file.Close()
-	var data archive
-	if err := gob.NewDecoder(file).Decode(&data); err != nil {
-		return err
-	}
-	result, err := data.verify(ctx)
-	if err != nil {
-		return err
+		log.Fatal(err)
 	}
 	fmt.Printf("%+v\n", result)
-	return nil
 }
 
-func prepare(ctx context.Context) (*archive, error) {
+type modelInput struct {
+	attestation nearai.Attestation
+	collateral  nearai.ModelCollateral
+}
+
+type offlineMaterials struct {
+	gateway           nearai.FetchedGatewayAttestation
+	gatewayCollateral nearai.GatewayCollateral
+	modelInputs       []modelInput
+	modelBinding      nearai.ClientBinding
+	golden            nearai.GoldenMeasurementsMaterials
+}
+
+func prepare(ctx context.Context) (*offlineMaterials, error) {
 	model := os.Getenv("NEARAI_MODEL")
 	if model == "" {
 		model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
 	}
 	options := nearai.ClientOptions{BaseURL: os.Getenv("NEARAI_BASE_URL")}
 	query := nearai.FetchOptions{}
-	fetched, err := nearai.FetchGatewayAttestation(ctx, options, query)
+	report, err := nearai.FetchGatewayAttestation(ctx, options, query)
 	if err != nil {
 		return nil, err
 	}
-	collateral, err := nearai.FetchGatewayCollateral(ctx, fetched.Attestation, fetched.ClientBinding)
+	collateral, err := nearai.FetchGatewayCollateral(ctx, report.Attestation, report.ClientBinding)
 	if err != nil {
 		return nil, err
 	}
-	data := &archive{Gateway: fetched, GatewayCollateral: *collateral}
-	gateway, err := data.verifyGateway(ctx)
+	materials := &offlineMaterials{gateway: report, gatewayCollateral: *collateral}
+	gateway, err := materials.verifyGateway(ctx)
 	if err != nil {
 		return nil, err
 	}
+
 	transport, err := nearai.NewPinnedTransport(nil, gateway.SPKIFingerprint)
 	if err != nil {
 		return nil, err
@@ -108,61 +69,68 @@ func prepare(ctx context.Context) (*archive, error) {
 	if err != nil {
 		return nil, err
 	}
-	data.ModelBinding = reports.ClientBinding
-	for _, report := range reports.Attestations {
-		material, err := nearai.FetchModelCollateral(ctx, report, reports.ClientBinding)
+	materials.modelBinding = reports.ClientBinding
+	for _, attestation := range reports.Attestations {
+		collateral, err := nearai.FetchModelCollateral(ctx, attestation, reports.ClientBinding)
 		if err != nil {
 			return nil, err
 		}
-		data.Models = append(data.Models, modelEvidence{Report: report, Collateral: *material})
+		materials.modelInputs = append(materials.modelInputs, modelInput{
+			attestation: attestation,
+			collateral:  *collateral,
+		})
 	}
-	models, err := data.verifyModels(ctx)
+	models, err := materials.verifyModels(ctx)
 	if err != nil {
 		return nil, err
 	}
-	golden, err := nearai.FetchGoldenMeasurementsMaterials(ctx, gateway, models)
+	files, err := nearai.FetchGoldenMeasurementsMaterials(ctx, gateway, models)
 	if err != nil {
 		return nil, err
 	}
-	data.Golden = *golden
-	return data, nil
+	materials.golden = *files
+	return materials, nil
 }
 
-func (a *archive) verifyGateway(ctx context.Context) (nearai.VerifiedAttestation, error) {
-	gateway, err := nearai.VerifyGatewayAttestation(ctx, a.Gateway.Attestation, a.Gateway.ClientBinding, nearai.GatewayVerificationOptions{Collateral: &a.GatewayCollateral})
+func verify(ctx context.Context, materials *offlineMaterials) (*nearai.GoldenMeasurementsResult, error) {
+	gateway, err := materials.verifyGateway(ctx)
+	if err != nil {
+		return nil, err
+	}
+	models, err := materials.verifyModels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	files := materials.golden
+	catalog, err := nearai.NewGoldenMeasurementsCatalogFromSigned(files.CatalogJSON, files.SignatureBundle, files.ComposeFiles)
+	if err != nil {
+		return nil, err
+	}
+	return nearai.VerifyGoldenMeasurements(ctx, gateway, models, catalog)
+}
+
+// Passing non-nil collateral to both verifiers disables online lookups.
+func (m *offlineMaterials) verifyGateway(ctx context.Context) (nearai.VerifiedAttestation, error) {
+	gateway, err := nearai.VerifyGatewayAttestation(ctx, m.gateway.Attestation, m.gateway.ClientBinding,
+		nearai.GatewayVerificationOptions{Collateral: &m.gatewayCollateral})
 	if err == nil && gateway.SPKIFingerprint == "" {
 		return gateway, fmt.Errorf("missing Gateway TLS binding")
 	}
 	return gateway, err
 }
 
-func (a *archive) verifyModels(ctx context.Context) ([]nearai.VerifiedAttestation, error) {
-	if len(a.Models) == 0 {
+func (m *offlineMaterials) verifyModels(ctx context.Context) ([]nearai.VerifiedAttestation, error) {
+	if len(m.modelInputs) == 0 {
 		return nil, fmt.Errorf("missing model attestation")
 	}
-	models := make([]nearai.VerifiedAttestation, 0, len(a.Models))
-	for _, item := range a.Models {
-		model, err := nearai.VerifyModelAttestation(ctx, item.Report, a.ModelBinding, nearai.ModelVerificationOptions{Collateral: &item.Collateral})
+	models := make([]nearai.VerifiedAttestation, 0, len(m.modelInputs))
+	for _, input := range m.modelInputs {
+		model, err := nearai.VerifyModelAttestation(ctx, input.attestation, m.modelBinding,
+			nearai.ModelVerificationOptions{Collateral: &input.collateral})
 		if err != nil {
 			return nil, err
 		}
 		models = append(models, model)
 	}
 	return models, nil
-}
-
-func (a *archive) verify(ctx context.Context) (*nearai.GoldenMeasurementsResult, error) {
-	gateway, err := a.verifyGateway(ctx)
-	if err != nil {
-		return nil, err
-	}
-	models, err := a.verifyModels(ctx)
-	if err != nil {
-		return nil, err
-	}
-	catalog, err := nearai.NewGoldenMeasurementsCatalogFromSigned(a.Golden.CatalogJSON, a.Golden.SignatureBundle, a.Golden.ComposeFiles)
-	if err != nil {
-		return nil, err
-	}
-	return nearai.VerifyGoldenMeasurements(ctx, gateway, models, catalog)
 }

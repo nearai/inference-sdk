@@ -948,7 +948,6 @@ dependencies = [
     { name = "httpx" },
     { name = "nearai-inference-sdk" },
     { name = "openai" },
-    { name = "pydantic" },
     { name = "typesafe-sdk" },
 ]
 
@@ -958,7 +957,6 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28.1,<0.30" },
     { name = "nearai-inference-sdk", editable = "../../py" },
     { name = "openai", specifier = ">=3.74.1,<4" },
-    { name = "pydantic", specifier = ">=2.12.5" },
     { name = "typesafe-sdk", specifier = "==0.7.6" },
 ]
 

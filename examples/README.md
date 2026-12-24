@@ -90,12 +90,10 @@ System One example. Unset it for text questions.
 
 ## Offline verification
 
-Run `prepare` online with a new file path to save the reports, bindings,
-hardware collateral, signed catalog and Compose files. Run `verify` offline
-with the same language and files. [Rust](example-rs/README.md#offline-verification)
-keeps the trust inputs in a separate file.
+The example runs both steps in memory. `prepare()` fetches the reports,
+hardware collateral, signed Golden catalog and Compose files online.
+`verify()` checks the reports and catalog without making network requests.
 
-**Only load files you created and trust.** The verifier relies on the saved
-nonces, Gateway TLS fingerprint and any trusted NVIDIA public keys.
-Verification checks collateral at the current time. The saved catalog cannot
-reflect later revocations, and replay cannot authenticate a new connection.
+If you save the materials for later, protect the original client bindings
+and trusted NVIDIA public keys. Verification uses the current time, and a
+saved catalog cannot reflect later revocations.

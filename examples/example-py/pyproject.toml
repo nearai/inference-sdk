@@ -6,7 +6,6 @@ dependencies = [
     "anthropic>=2.23.0,<3",
     "httpx>=0.28.1,<0.30",
     "openai>=3.74.1,<4",
-    "pydantic>=2.12.5",
     "nearai-inference-sdk",
     "typesafe-sdk==0.7.6",
 ]
