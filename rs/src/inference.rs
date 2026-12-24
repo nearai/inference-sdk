@@ -1,4 +1,6 @@
 //! Verified Gateway Chat, shared admission checks, and exact-byte receipts.
+mod model_session;
+
 use crate::*;
 use crate::{
     e2ee::{decode_request, decrypt_response_ctx, invalid_response, remove_e2ee_headers},
@@ -9,6 +11,7 @@ use futures_util::{
     stream::BoxStream,
     FutureExt, Stream, StreamExt,
 };
+use model_session::{CachedModelReceipt, EvidenceCache, Selection};
 use rand::Rng;
 use reqwest::{
     header::{HeaderMap, HeaderValue},
@@ -263,7 +266,7 @@ struct Record {
     state: StdMutex<RecordState>,
 }
 struct RecordState {
-    pq: Option<Arc<pq::e2ee_v4::Receipt>>,
+    pq: Option<Arc<CachedModelReceipt>>,
     captured: Option<Arc<CapturedResponse>>,
     verification: Option<ReceiptFuture>,
 }
@@ -277,7 +280,7 @@ struct CapturedResponse {
 struct State {
     gateway: Option<(Instant, Arc<GatewaySession>)>,
     pending_gateway: Option<PendingSession<GatewaySession>>,
-    pq_clients: HashMap<(String, &'static str), Arc<pq::e2ee_v4::Client>>,
+    model_evidence: HashMap<(String, &'static str), Arc<EvidenceCache>>,
     sessions: HashMap<String, (Instant, Arc<Session>)>,
     pending: HashMap<String, PendingSession<Session>>,
     responses: HashMap<String, Arc<Record>>,
@@ -528,41 +531,23 @@ impl InferenceClient {
         }
         let options = &self.inner.options;
         let (gateway, gateway_hit) = self.model_gateway(refresh).await?;
-        let client = {
+        let cache = {
             let mut state = self.inner.state.lock().await;
             let key = (model.to_owned(), profile.name());
-            if let Some(client) = state.pq_clients.get(&key) {
-                client.clone()
-            } else {
-                let mut client = pq::e2ee_v4::Client::new(
-                    options
-                        .base_url
-                        .parse()
-                        .map_err(|_| protocol("input.invalid", "invalid base URL"))?,
-                    profile,
-                )?;
-                client.attestation_cache_ttl = options.attestation_cache_ttl;
-                client.headers = options.headers.clone();
-                let client = Arc::new(client);
-                if state.pq_clients.len() >= 32 {
-                    state.pq_clients.clear();
-                }
-                state.pq_clients.insert(key, client.clone());
-                client
+            if state.model_evidence.len() >= 32 && !state.model_evidence.contains_key(&key) {
+                state.model_evidence.clear();
             }
+            state.model_evidence.entry(key).or_default().clone()
         };
-        let (selection, model_hit) = client
-            .attest(
-                model,
-                Some(&gateway.client),
-                refresh,
-                |report, challenge| pq::e2ee_v4::authenticate(report, challenge, model, options),
-            )
+        let (selection, model_hit) = cache
+            .attest(&gateway.api, model, options, refresh, |report, binding| {
+                model_session::authenticate(report, binding, model, options)
+            })
             .await?;
 
         let session = ModelSession {
             gateway,
-            client,
+            cache,
             selection,
             #[cfg(test)]
             golden_measurements: None,
@@ -582,7 +567,7 @@ impl InferenceClient {
         #[cfg(test)]
         if let Some(verifier) = self.inner.options.golden_measurements.as_deref() {
             let mut session = session;
-            let models = session.models()?;
+            let models = std::slice::from_ref(&session.selection.model);
             let gateway = &session.gateway.gateway;
             let Some(cache) = verifier.built_in() else {
                 session.golden_measurements = Some(verifier.verify(gateway, models).await?);
@@ -605,7 +590,11 @@ impl InferenceClient {
                         catalog
                     };
                     cache
-                        .verify_attestations(&session.gateway.gateway, session.models()?, &catalog)
+                        .verify_attestations(
+                            &session.gateway.gateway,
+                            std::slice::from_ref(&session.selection.model),
+                            &catalog,
+                        )
                         .await?
                 }
                 Err(err) => return Err(err.into()),
@@ -639,29 +628,15 @@ impl InferenceClient {
             .as_str()
             .ok_or_else(|| input("model", "missing model"))?;
         let mut retries = 0;
-        let (mut response, pending, client, gateway, evidence) = loop {
-            let ModelSession {
-                gateway,
-                client,
-                selection,
-                ..
-            } = self.model_transport(model, profile, false).await?;
-            let evidence = selection.model.clone().ok_or_else(invalid_response)?;
+        let (mut response, pending, gateway, evidence) = loop {
+            let session = self.model_transport(model, profile, false).await?;
+            let request = self.model_request(path, &payload, request_headers)?;
             let mut attempt = crate::retry::Attempt::default();
-            let result = client
-                .start(
-                    path,
-                    &payload,
-                    request_headers,
-                    &gateway.client,
-                    selection,
-                    &mut attempt,
-                )
-                .await;
+            let result = session.start(request, &mut attempt).await;
 
             if !attempt.wait_for_retry(retries, self.max_retries).await {
                 let (response, pending) = result?;
-                break (response, pending, client, gateway, evidence);
+                break (response, pending, session.gateway, session.selection.model);
             }
             retries += 1;
         };
@@ -702,17 +677,15 @@ impl InferenceClient {
                 }
                 (None, decoder.finish()?)
             } else {
-                let wire = pq::e2ee_v4::read_json(response).await?;
+                let wire = cloud_api::bounded_body(response, ApiResource::Completion, 64 << 20).await?;
                 let (value, check) = pending.open_json(&wire)?;
                 bind_response_id(&mut id, &value)?;
                 (Some(value), check)
             };
 
             if !id.is_empty() {
-                let receipt = pq::e2ee_v4::Receipt {
-                    client,
-                    http: gateway.client.clone(),
-                    pin_failed: gateway.pin_failed.clone(),
+                let receipt = CachedModelReceipt {
+                    gateway,
                     record: check.record(id.clone()),
                     model: evidence,
                 };
@@ -824,7 +797,7 @@ impl InferenceClient {
                 #[cfg(test)]
                 golden_measurements: session.golden_measurements,
                 gateway: session.gateway.gateway.clone(),
-                models: vec![session.selection.model.ok_or_else(invalid_response)?],
+                models: vec![session.selection.model],
                 verified_at: verified_at(),
             });
         }
@@ -1201,7 +1174,7 @@ impl InferenceClient {
         &self,
         body: CreateChatCompletionParams,
     ) -> Result<reqwest::Request, InferenceError> {
-        self.json_request("chat/completions", body)
+        self.json_request("chat/completions", &body)
     }
 
     pub async fn create_response(
@@ -1223,7 +1196,7 @@ impl InferenceClient {
         &self,
         body: CreateResponseParams,
     ) -> Result<reqwest::Request, InferenceError> {
-        self.json_request("responses", body)
+        self.json_request("responses", &body)
     }
 
     pub async fn create_message(&self, body: CreateMessageParams) -> Result<Value, InferenceError> {
@@ -1242,7 +1215,7 @@ impl InferenceClient {
         &self,
         body: CreateMessageParams,
     ) -> Result<reqwest::Request, InferenceError> {
-        self.json_request("messages", body)
+        self.json_request("messages", &body)
     }
 
     async fn create_json(&self, path: &str, body: Value) -> Result<Value, InferenceError> {
@@ -1289,7 +1262,7 @@ impl InferenceClient {
         path: &str,
         body: Value,
     ) -> Result<(InferenceResponse, ResponseCapture), InferenceError> {
-        let (response, capture) = self.exchange(self.json_request(path, body)?).await?;
+        let (response, capture) = self.exchange(self.json_request(path, &body)?).await?;
         if !response.status.is_success() {
             let status = response.status;
             if self.inner.options.uses_ephemeral_model_key()
@@ -1308,7 +1281,33 @@ impl InferenceClient {
         Ok((response, capture))
     }
 
-    fn json_request(&self, path: &str, body: Value) -> Result<reqwest::Request, InferenceError> {
+    fn model_request(
+        &self,
+        path: &str,
+        payload: &Value,
+        headers: &HeaderMap,
+    ) -> Result<reqwest::Request, InferenceError> {
+        let mut request = self.json_request(path, payload)?;
+        let mut extra = headers.clone();
+        for name in [
+            "authorization",
+            "proxy-authorization",
+            "api-key",
+            "x-api-key",
+            "cookie",
+            "host",
+            "content-type",
+        ] {
+            extra.remove(name);
+        }
+        request
+            .headers_mut()
+            .extend(self.inner.options.headers.clone());
+        request.headers_mut().extend(extra);
+        Ok(request)
+    }
+
+    fn json_request(&self, path: &str, body: &Value) -> Result<reqwest::Request, InferenceError> {
         let url = crate::cloud_api::parse_base_url(self.base_url())?
             .join(path)
             .map_err(|_| input("base_url", "invalid URL"))?;
@@ -1495,11 +1494,7 @@ impl InferenceClient {
         let mut response = if let Some(ohttp) = &session.ohttp {
             ohttp.send_attempt(request, attempt).await?
         } else {
-            let response = session
-                .client
-                .execute(request)
-                .await
-                .map_err(|e| attempt.transport(e, ApiResource::Completion))?;
+            let response = execute_completion(&session.client, request, attempt).await?;
             let status = response.status();
             let headers = response.headers().clone();
             let body = Box::pin(
@@ -1525,14 +1520,7 @@ impl InferenceClient {
             let headers = response.headers.clone();
             let body = bytes::Bytes::from(response.bytes().await?);
 
-            let replica_unavailable =
-                serde_json::from_slice::<Value>(&body)
-                    .ok()
-                    .is_some_and(|value| {
-                        value.pointer("/error/code").and_then(Value::as_str)
-                            == Some("ephemeral_replica_unavailable")
-                    });
-            if is_stale_model_key(&body) || replica_unavailable {
+            if is_stale_model_key(&body) || replica_unavailable(&body) {
                 let mut state = self.inner.state.lock().await;
                 if let Some((expiry, cached)) = state.sessions.get(model) {
                     if Arc::ptr_eq(cached, &session) {
@@ -1919,12 +1907,29 @@ fn transport(reason: ApiTransportReason) -> ApiError {
     }
 }
 
+async fn execute_completion(
+    client: &reqwest::Client,
+    request: reqwest::Request,
+    attempt: &mut retry::Attempt,
+) -> Result<reqwest::Response, ApiError> {
+    client
+        .execute(request)
+        .await
+        .map_err(|error| attempt.transport(error, ApiResource::Completion))
+}
+
+fn replica_unavailable(body: &[u8]) -> bool {
+    has_error_code(body, "ephemeral_replica_unavailable")
+}
+
 fn is_stale_model_key(body: &[u8]) -> bool {
+    has_error_code(body, "stale_model_key")
+}
+
+fn has_error_code(body: &[u8], code: &str) -> bool {
     serde_json::from_slice::<Value>(body)
         .ok()
-        .is_some_and(|error| {
-            error.pointer("/error/code").and_then(Value::as_str) == Some("stale_model_key")
-        })
+        .is_some_and(|error| error.pointer("/error/code").and_then(Value::as_str) == Some(code))
 }
 
 fn verified_at() -> u64 {
@@ -1960,18 +1965,10 @@ impl DeploymentVerifier for PolicyVerifier<'_> {
 
 struct ModelSession {
     gateway: Arc<GatewaySession>,
-    client: Arc<pq::e2ee_v4::Client>,
-    selection: pq::e2ee_v4::Selection,
+    cache: Arc<EvidenceCache>,
+    selection: Selection,
     #[cfg(test)]
     golden_measurements: Option<GoldenMeasurementsResult>,
-}
-
-#[cfg(test)]
-impl ModelSession {
-    fn models(&self) -> Result<&[VerifiedModelAttestation], InferenceError> {
-        let model = self.selection.model.as_ref().ok_or_else(invalid_response)?;
-        Ok(std::slice::from_ref(model))
-    }
 }
 
 struct GatewaySession {

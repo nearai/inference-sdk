@@ -1,8 +1,4 @@
 //! Post-quantum v4 requests. InferenceClient uses the configured model policy.
-mod client;
-pub(crate) use client::{authenticate, read_json};
-pub(crate) use client::{Client, Receipt, Selection};
-
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{verify_signature, MlDsa65, MlDsa87, Profile};
@@ -28,7 +24,7 @@ use crate::{
     InferenceError, VerificationError,
 };
 
-fn invalid() -> VerificationError {
+pub(crate) fn invalid() -> VerificationError {
     protocol(
         "e2ee.decryption_failed",
         "invalid PQ v4 binding or ciphertext",
@@ -513,18 +509,7 @@ pub(crate) fn verify_model_receipt(
         &hex::encode(Sha512::digest(response)),
     );
 
-    let invalid_signature = || VerificationError::SignatureInvalid {
-        signing_algo: signature.signer.signing_algo,
-    };
-    let bytes = crate::util::decode_hex(&signature.signature).map_err(|_| invalid_signature())?;
-    record
-        .verify(
-            profile.name(),
-            &signature.signer.signing_address,
-            &signature.signed_text,
-            &bytes,
-        )
-        .map_err(|_| invalid_signature())
+    record.verify_signature(signature, attestation.evidence.signer.signing_algo)
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -536,6 +521,29 @@ pub struct Record {
 }
 
 impl Record {
+    pub(crate) fn verify_signature(
+        &self,
+        signature: &crate::CompletionSignature,
+        signing_algo: crate::SigningAlgo,
+    ) -> Result<(), VerificationError> {
+        let invalid_signature = || VerificationError::SignatureInvalid { signing_algo };
+        if signature.kind != crate::CompletionSignatureKind::ProviderTee
+            || signature.signer.signing_algo != signing_algo
+        {
+            return Err(invalid_signature());
+        }
+
+        let bytes =
+            crate::util::decode_hex(&signature.signature).map_err(|_| invalid_signature())?;
+        self.verify(
+            &signing_algo.to_string(),
+            &signature.signer.signing_address,
+            &signature.signed_text,
+            &bytes,
+        )
+        .map_err(|_| invalid_signature())
+    }
+
     pub fn verify(
         &self,
         algorithm: &str,

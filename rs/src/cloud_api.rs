@@ -108,15 +108,14 @@ impl AttestationClient {
             .map_err(|_| invalid_base_url())?
             .pop_if_empty()
             .push(model);
-        let response =
-            get_cloud_api_response(self, url, ApiResource::ModelMetadata, None, false, true)
-                .await?;
+        let resource = ApiResource::ModelMetadata;
+        let response = send_cloud_api_request(self, url, resource, false).await?;
+        let body = read_cloud_api_body(response, resource, None).await?;
         #[derive(Deserialize)]
         struct MetadataResponse {
             metadata: crate::ModelMetadata,
         }
-        let response: MetadataResponse =
-            decode_wire_response(&response.body, ApiResource::ModelMetadata, "model metadata")?;
+        let response: MetadataResponse = decode_wire_response(&body, resource, "model metadata")?;
         Ok(response.metadata)
     }
 
@@ -190,26 +189,18 @@ impl AttestationClient {
                 query.append_pair("signing_address", signing_address);
             }
         }
-        let cloud_response = get_cloud_api_response(
-            self,
-            url,
-            ApiResource::ModelAttestation,
-            Some((NO_ALIASING_HEADER, "true")),
-            false,
-            true,
-        )
-        .await?;
+
+        let resource = ApiResource::ModelAttestation;
+        let response = send_cloud_api_request(self, url, resource, false).await?;
+        let body = read_cloud_api_body(response, resource, signing_algo).await?;
         let attestations = if ephemeral {
             #[derive(Deserialize)]
             struct Envelope {
                 #[serde(default)]
                 model_attestations: Vec<serde_json::Value>,
             }
-            let response: Envelope = decode_wire_response(
-                &cloud_response.body,
-                ApiResource::ModelAttestation,
-                "model_attestations",
-            )?;
+            let response: Envelope =
+                decode_wire_response(&body, ApiResource::ModelAttestation, "model_attestations")?;
 
             let mut reports = Vec::new();
             let mut first_error = None;
@@ -238,11 +229,8 @@ impl AttestationClient {
             }
             reports
         } else {
-            let response: WireModelAttestationResponse = decode_wire_response(
-                &cloud_response.body,
-                ApiResource::ModelAttestation,
-                "model_attestations",
-            )?;
+            let response: WireModelAttestationResponse =
+                decode_wire_response(&body, ApiResource::ModelAttestation, "model_attestations")?;
             response
                 .model_attestations
                 .into_iter()
@@ -297,17 +285,17 @@ impl AttestationClient {
                 },
             );
         }
-        let cloud_response = get_cloud_api_response(
-            self,
-            url,
-            ApiResource::GatewayAttestation,
-            None,
-            options.include_spki_fingerprint,
-            false,
-        )
-        .await?;
+
+        let resource = ApiResource::GatewayAttestation;
+        let response =
+            send_cloud_api_request(self, url, resource, options.include_spki_fingerprint).await?;
+        let spki_fingerprint = options
+            .include_spki_fingerprint
+            .then(|| peer_spki_fingerprint(&response))
+            .flatten();
+        let body = read_cloud_api_body(response, resource, None).await?;
         let response: WireGatewayAttestationResponse = decode_wire_response(
-            &cloud_response.body,
+            &body,
             ApiResource::GatewayAttestation,
             "gateway_attestation",
         )?;
@@ -343,7 +331,7 @@ impl AttestationClient {
             attestation,
             client_binding: GatewayClientBinding {
                 nonce,
-                spki_fingerprint: cloud_response.peer_spki_fingerprint,
+                spki_fingerprint,
             },
         })
     }
@@ -362,6 +350,16 @@ impl AttestationClient {
         completion_id: &str,
         signing_algo: Option<SigningAlgo>,
     ) -> Result<CompletionSignature, ApiError> {
+        self.signature_response(completion_id, signing_algo)
+            .await?
+            .signature
+    }
+
+    pub(crate) async fn signature_response(
+        &self,
+        completion_id: &str,
+        signing_algo: Option<SigningAlgo>,
+    ) -> Result<SignatureLookup, ApiError> {
         let mut url = self.endpoint("signature")?;
         url.path_segments_mut()
             .map_err(|_| invalid_base_url())?
@@ -370,22 +368,29 @@ impl AttestationClient {
             url.query_pairs_mut()
                 .append_pair("signing_algo", &signing_algo.to_string());
         }
-        let cloud_response = get_cloud_api_response(
-            self,
-            url,
-            ApiResource::CompletionSignature,
-            None,
-            false,
-            true,
-        )
-        .await?;
-        let response: WireCompletionSignatureResponse = decode_wire_response(
-            &cloud_response.body,
-            ApiResource::CompletionSignature,
-            "signature",
-        )?;
-        map_completion_signature(response)
+
+        let resource = ApiResource::CompletionSignature;
+        let response = send_cloud_api_request(self, url, resource, false).await?;
+        let allow_retry = response
+            .headers()
+            .get("x-should-retry")
+            .is_none_or(|hint| hint != "false");
+
+        let signature = read_cloud_api_body(response, resource, signing_algo)
+            .await
+            .and_then(|body| decode_wire_response(&body, resource, "signature"))
+            .and_then(map_completion_signature);
+
+        Ok(SignatureLookup {
+            signature,
+            allow_retry,
+        })
     }
+}
+
+pub(crate) struct SignatureLookup {
+    pub(crate) signature: Result<CompletionSignature, ApiError>,
+    pub(crate) allow_retry: bool,
 }
 
 /// Return every verified model report sharing a `provider_tee` signature's key.
@@ -432,21 +437,27 @@ pub fn find_model_attestation_for_signature<'a>(
     Ok(matching_model_attestations(attestations, signature)?[0])
 }
 
-async fn get_cloud_api_response(
+async fn send_cloud_api_request(
     client: &AttestationClient,
     url: Url,
     resource: ApiResource,
-    extra_header: Option<(&str, &str)>,
     capture_peer_spki_fingerprint: bool,
-    authenticate: bool,
-) -> Result<CloudApiResponse, ApiError> {
+) -> Result<reqwest::Response, ApiError> {
+    let authenticate = matches!(
+        resource,
+        ApiResource::ModelAttestation
+            | ApiResource::ModelMetadata
+            | ApiResource::CompletionSignature
+    );
+    let extra_header =
+        (resource == ApiResource::ModelAttestation).then_some((NO_ALIASING_HEADER, "true"));
     let headers = build_cloud_api_headers(client, authenticate, extra_header)?;
     let http_client = if capture_peer_spki_fingerprint {
         &client.gateway_client
     } else {
         &client.client
     };
-    let response = http_client
+    http_client
         .get(url)
         .headers(headers)
         .send()
@@ -454,21 +465,29 @@ async fn get_cloud_api_response(
         .map_err(|_| ApiError::Transport {
             resource,
             reason: ApiTransportReason::Request,
-        })?;
-    let status = response.status().as_u16();
-    let peer_spki_fingerprint = capture_peer_spki_fingerprint
-        .then(|| peer_spki_fingerprint(&response))
-        .flatten();
-    let body = response.text().await.map_err(|_| ApiError::Transport {
+        })
+}
+
+async fn read_cloud_api_body(
+    response: reqwest::Response,
+    resource: ApiResource,
+    signing_algo: Option<SigningAlgo>,
+) -> Result<String, ApiError> {
+    if !response.status().is_success() {
+        return Err(ApiError::HttpStatus {
+            resource,
+            status: response.status().as_u16(),
+        });
+    }
+
+    if signing_algo.and_then(SigningAlgo::pq_profile).is_some() {
+        let bytes = bounded_body(response, resource, 8 << 20).await?;
+        return String::from_utf8(bytes).map_err(|_| ApiError::InvalidJson { resource });
+    }
+
+    response.text().await.map_err(|_| ApiError::Transport {
         resource,
         reason: ApiTransportReason::ResponseBody,
-    })?;
-    if !(200..300).contains(&status) {
-        return Err(ApiError::HttpStatus { resource, status });
-    }
-    Ok(CloudApiResponse {
-        body,
-        peer_spki_fingerprint,
     })
 }
 
@@ -518,9 +537,22 @@ fn peer_spki_fingerprint(response: &reqwest::Response) -> Option<String> {
     Some(hex::encode(sha256(spki)))
 }
 
-struct CloudApiResponse {
-    body: String,
-    peer_spki_fingerprint: Option<String>,
+pub(crate) async fn bounded_body(
+    mut response: reqwest::Response,
+    resource: ApiResource,
+    max: usize,
+) -> Result<Vec<u8>, ApiError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| ApiError::Transport {
+        resource,
+        reason: ApiTransportReason::ResponseBody,
+    })? {
+        if bytes.len() + chunk.len() > max {
+            return Err(ApiError::BodyTooLarge { resource });
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 pub(crate) fn parse_base_url(value: &str) -> Result<Url, ApiError> {
@@ -695,6 +727,7 @@ fn response_error_path(root_path: &str, nested_path: &str) -> String {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn decode_model_value(value: &serde_json::Value) -> Result<ModelAttestation, ApiError> {
     let wire = serde_path_to_error::deserialize(value)
         .map_err(|error| invalid_wire_shape("attestation", error.path()))?;
@@ -933,6 +966,7 @@ impl<'de> Deserialize<'de> for WireTcbInfo {
 
 #[derive(Deserialize)]
 struct WireCompletionSignatureResponse {
+    status: Option<serde_json::Value>,
     #[serde(default, deserialize_with = "deserialize_optional_signature_field")]
     text: OptionalSignatureField<String>,
     #[serde(default, deserialize_with = "deserialize_optional_signature_field")]
@@ -951,16 +985,18 @@ struct WireCompletionSignatureResponse {
 
 impl WireCompletionSignatureResponse {
     fn unavailable(&self) -> Option<(&str, &str)> {
-        let (Some(error_code), Some(message)) = (&self.error_code, &self.message) else {
-            return None;
-        };
         if self.text.is_missing()
             && self.signature.is_missing()
             && self.signing_address.is_missing()
             && self.signing_algo.is_missing()
             && self.signature_kind.is_missing()
         {
-            return Some((error_code, message));
+            if let (Some(code), Some(message)) = (&self.error_code, &self.message) {
+                return Some((code, message));
+            }
+            if self.status.as_ref().and_then(serde_json::Value::as_str) == Some("unavailable") {
+                return Some(("receipt_unavailable", "Model receipt unavailable"));
+            }
         }
         None
     }

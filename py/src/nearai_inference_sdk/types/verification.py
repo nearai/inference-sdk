@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
-from .attestation_common import GatewaySigningAlgo, SigningIdentity, TcbStatus
+from .attestation_common import SigningAlgo, SigningIdentity, TcbStatus
 from .attestation_gateway import GatewayAttestation
 from .attestation_model import ModelAttestation
 from .compose_manager import VerifiedComposeManagerAttestation
@@ -143,7 +143,7 @@ class ModelClientBinding:
 
     nonce: str
     ephemeral_model: str | None = None
-    ephemeral_signing_algo: GatewaySigningAlgo | None = None
+    ephemeral_signing_algo: SigningAlgo | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

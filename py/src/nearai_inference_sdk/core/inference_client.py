@@ -25,7 +25,7 @@ from typing_extensions import deprecated
 
 from ..integrations.httpx2 import _create_httpx2_client
 from ..schemas import CompletionResponseIdSchema
-from ..types.attestation_common import GatewaySigningAlgo
+from ..types.attestation_common import SigningAlgo
 from ..types.chat import CompletionSignature
 from ..types.cloud_api import (
     DEFAULT_NEAR_AI_CLOUD_BASE_URL,
@@ -211,7 +211,7 @@ class InferenceClient:
         e2ee_version: E2eeVersion = 4,
         model_key_mode: Literal['ephemeral'] | None = None,
         ohttp: bool = False,
-        signing_algo: GatewaySigningAlgo = 'ed25519',
+        signing_algo: SigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         response_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         gateway_verification: GatewayVerificationOptions | None = None,
