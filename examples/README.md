@@ -72,9 +72,8 @@ System One example. Unset it for text questions.
 - **[Golden Measurements](../GOLDEN_MEASUREMENTS.md)** checks the Gateway
   and model reports against a signed catalog. Append `--chat` (`-- --chat`
   with Cargo) to send one JSON request with Ed25519, E2EE off and OHTTP off.
-- **Cache reuse** shares verifiers across two clients and two standalone
-  calls. Only the first client's two calls share a Gateway nonce. All five
-  calls check Golden Measurements.
+- **Cache reuse** shares verifier instances across two clients and two standalone
+  calls so they can reuse hardware collateral and the signed Golden catalog.
 - **Chat, Responses and Messages** each send a JSON request and a streaming
   request. Treat streamed text as provisional until the stream ends and the
   receipt passes verification.
