@@ -46,9 +46,10 @@ if __name__ == '__main__':
     asyncio.run(main())
 ```
 
-The client uses the NEAR AI Cloud Gateway by default. It verifies the Gateway and
-every returned model report before inference. Call `verify_response(id)` to verify
-the response signature. For streams, you can verify as soon as the terminal event arrives.
+The client uses the NEAR AI Cloud Gateway by default. Before inference, it
+verifies the Gateway and supported model deployments.
+Call `verify_response(id)` to verify the response signature.
+For streams, you can verify as soon as the terminal event arrives.
 
 Use the client as an asynchronous context manager, or close it with
 `await client.aclose()` when finished.
@@ -64,8 +65,9 @@ Use the client as an asynchronous context manager, or close it with
 
 Call `await client.verify(model)` to verify a deployment before sending a prompt.
 Use deployment and image provenance policies to restrict accepted deployments.
-For models without model attestation, use Gateway-only verification with E2EE
-disabled and no model attestation policy or deployment checks configured.
+For models without NEAR model attestation, the SDK can verify just the Gateway.
+To allow this, leave E2EE disabled and omit model
+attestation policies and deployment checks.
 
 ## Documentation
 
@@ -73,8 +75,8 @@ disabled and no model attestation policy or deployment checks configured.
   streaming, official SDK integration, encryption, deployment policies, and standalone verification.
 - [API reference](https://github.com/nearai/inference-sdk/blob/main/py/docs/api-reference.md):
   options, methods, and result fields.
-- [Runnable examples](https://github.com/nearai/inference-sdk/blob/main/examples/README.md#python-setup):
-  Gateway and experimental Direct workflows.
+- [Runnable examples](https://github.com/nearai/inference-sdk/blob/main/examples/README.md#python-setup)
+  for Gateway inference and standalone verification.
 - [Live E2E tests](https://github.com/nearai/inference-sdk/blob/main/e2e/README.md).
 
 ## Development checks

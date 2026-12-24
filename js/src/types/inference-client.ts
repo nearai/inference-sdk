@@ -101,10 +101,9 @@ export type InferenceClientCommonOptions = {
   readonly responseCacheTimeToLiveMs?: number;
   /**
    * Encrypt Chat payloads directly to the verified model key.
-   * Defaults to `false` in both Gateway and direct clients.
-   * Enabling E2EE requires verified NEAR model evidence. With E2EE disabled,
-   * supported NEAR deployments still use model verification and key routing;
-   * Incognito models use Gateway verification only.
+   * Defaults to `false`.
+   * Enabling E2EE requires verified NEAR model evidence. Supported NEAR
+   * deployments still use model verification and key routing with E2EE off.
    */
   readonly e2ee?: boolean;
   /**
@@ -127,7 +126,7 @@ export type InferenceClientCommonOptions = {
   readonly modelVerification?: ModelVerificationOptions;
 };
 
-/** OHTTP key attestations are signed with Ed25519 on both endpoint types. */
+/** OHTTP key attestations are signed with Ed25519 by the Gateway. */
 export type InferenceEncryptionOptions =
   | {
       /** Encapsulate Chat requests with OHTTP. Defaults to false. Independent of Chat E2EE. */
@@ -164,7 +163,7 @@ export type VerifyOptions = {
 /** Gateway and model attestation results, shared by verify() and Chat for this model. */
 export type AttestationVerificationResult = {
   readonly gateway: VerifiedGatewayAttestation;
-  /** Every returned model report. Empty for Gateway-only models. */
+  /** Verified model reports. Empty for Gateway-only models. */
   readonly models: readonly VerifiedModelAttestation[];
   /** Unix time in milliseconds when verification completed. */
   readonly verifiedAt: number;
@@ -198,8 +197,7 @@ export type VerifiedGatewayCompletionResult = {
 
 /** Successful byte-exact response verification. */
 export type VerifiedCompletionResult =
-  | VerifiedModelCompletionResult
-  | VerifiedGatewayCompletionResult;
+  VerifiedModelCompletionResult | VerifiedGatewayCompletionResult;
 
 /** The supported OpenAI-compatible chat surface. */
 export type InferenceChat = {

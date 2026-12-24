@@ -119,8 +119,7 @@ export type VerificationFailure =
           | 'wrong_length'
           | 'invalid_jwt'
           | 'invalid_url'
-          | 'invalid_collateral'
-          | 'not_in_attestation_set';
+          | 'invalid_collateral';
         expected?: string;
         expectedBytes?: number;
         actualBytes?: number;
@@ -147,6 +146,10 @@ export type VerificationFailure =
   | {
       code: 'quote.unsupported_report_type';
       details: { expected: 'TD10' };
+    }
+  | {
+      code: 'policy.golden_measurements';
+      details: { reason: string; actual?: number; supported?: number[] };
     }
   | {
       code: 'policy.debug_enabled';
@@ -177,6 +180,9 @@ export type VerificationFailure =
     }
   | {
       code: 'binding.compose_manager_actions_mismatch';
+    }
+  | {
+      code: 'binding.compose_manager_boot_mismatch';
     }
   | {
       code: 'binding.report_data_invalid';
@@ -214,6 +220,9 @@ export type VerificationFailure =
           | 'invalid_json'
           | 'invalid_type'
           | 'invalid_hex'
+          | 'invalid_event_type'
+          | 'invalid_event_name'
+          | 'duplicate_boot_measurement'
           | 'wrong_length'
           | 'digest_mismatch';
         expected?: string;
@@ -224,7 +233,11 @@ export type VerificationFailure =
   | {
       code: 'measurement.rtmr3_mismatch';
       details: {
-        reason: 'wrong_length' | 'no_events' | 'replay_mismatch';
+        reason:
+          | 'wrong_length'
+          | 'no_events'
+          | 'missing_system_ready'
+          | 'replay_mismatch';
         expectedBytes?: number;
         actualBytes?: number;
       };
@@ -565,6 +578,8 @@ function formatFailureMessage(failure: SdkFailure): string {
       return `[${failure.code}] Quote verifier returned an invalid ${failure.details.path}: expected ${failure.details.expected}, received ${failure.details.actual}`;
     case 'quote.unsupported_report_type':
       return `[${failure.code}] Verified quote has an unsupported report type; expected ${failure.details.expected}`;
+    case 'policy.golden_measurements':
+      return `[${failure.code}] Golden measurements check failed (${failure.details.reason})`;
     case 'policy.debug_enabled':
       return `[${failure.code}] TDX debug mode is enabled`;
     case 'policy.tcb_status_not_allowed':
@@ -577,6 +592,8 @@ function formatFailureMessage(failure: SdkFailure): string {
       return `[${failure.code}] Attestation requires an observed TLS peer fingerprint`;
     case 'binding.nonce_mismatch':
       return `[${failure.code}] Nonce in ${failure.details.source} does not match`;
+    case 'binding.compose_manager_boot_mismatch':
+      return `[${failure.code}] Compose Manager boot measurements do not match the model`;
     case 'binding.compose_manager_actions_mismatch':
       return `[${failure.code}] Compose Manager actions do not match their quoted hash`;
     case 'binding.report_data_invalid':
@@ -594,7 +611,7 @@ function formatFailureMessage(failure: SdkFailure): string {
     case 'measurement.mrconfigid_invalid':
       return `[${failure.code}] Quote MRCONFIGID is invalid: ${failure.details.reason}`;
     case 'measurement.app_compose_mrconfigid_mismatch':
-      return `[${failure.code}] App compose does not match quote MRCONFIGID`;
+      return `[${failure.code}] App compose does not match the verified measurements`;
     case 'gpu.payload_invalid':
       return `[${failure.code}] GPU evidence payload is invalid: ${failure.details.reason}`;
     case 'gpu.nras_request_failed':
@@ -682,7 +699,5 @@ function formatInputFailure(
       return `${subject} must be ${details.expected ?? 'an absolute HTTP(S) URL'}`;
     case 'invalid_collateral':
       return `${subject} is missing or invalid`;
-    case 'not_in_attestation_set':
-      return `${subject} must be one of the supplied attestations`;
   }
 }

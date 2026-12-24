@@ -9,6 +9,7 @@ from nearai_inference_sdk import (
     ModelAttestation,
     ModelClientBinding,
     SigningIdentity,
+    TdxBootMeasurements,
     TdxQuoteVerificationResult,
 )
 from nearai_inference_sdk.utils.common import sha256, sha384
@@ -17,10 +18,40 @@ NONCE = '11' * 32
 MODEL_CLIENT_BINDING = ModelClientBinding(nonce=NONCE)
 SIGNING_ADDRESS = f'0x{"22" * 20}'
 TLS_FINGERPRINT = '33' * 32
+BOOT_MEASUREMENTS = TdxBootMeasurements(
+    mr_td=b'\x01' * 48,
+    rt_mr0=b'\x02' * 48,
+    rt_mr1=b'\x03' * 48,
+    rt_mr2=b'\x04' * 48,
+)
 APP_COMPOSE = (
     '{"services":{"model":"example@sha256:'
     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}'
 )
+
+
+def runtime_log(*events: tuple[str, str]) -> tuple[list[object], bytes]:
+    log: list[object] = []
+    rtmr = bytes(48)
+    event_type = 0x08000001
+    for name, payload in events:
+        data = (
+            event_type.to_bytes(4, 'little')
+            + f':{name}:'.encode()
+            + bytes.fromhex(payload)
+        )
+        digest = sha384(data)
+        rtmr = sha384(rtmr + digest)
+        log.append(
+            {
+                'imr': 3,
+                'event_type': event_type,
+                'event': name,
+                'event_payload': payload,
+                'digest': digest.hex(),
+            }
+        )
+    return log, rtmr
 
 
 def create_gateway_tls_quote(
@@ -37,7 +68,7 @@ def create_gateway_tls_quote(
         debug_enabled=False,
         report_data=report_prefix + bytes.fromhex(NONCE),
         mr_config_id=b'\x01' + sha256(APP_COMPOSE.encode()) + bytes(15),
-        rt_mr3=sha384(bytes(48) + bytes(48)),
+        rt_mr3=runtime_log(('system-ready', ''))[1],
     )
     return replace(quote, **overrides)
 
@@ -55,7 +86,7 @@ def create_model_quote(
         debug_enabled=False,
         report_data=report_prefix + bytes.fromhex(NONCE),
         mr_config_id=b'\x01' + sha256(APP_COMPOSE.encode()) + bytes(15),
-        rt_mr3=sha384(bytes(48) + bytes(48)),
+        rt_mr3=runtime_log(('system-ready', ''))[1],
     )
     return replace(quote, **overrides)
 
@@ -65,15 +96,7 @@ def create_model_attestation(**overrides: object) -> ModelAttestation:
         nonce=NONCE,
         signer=SigningIdentity(signing_algo='ecdsa', signing_address=SIGNING_ADDRESS),
         intel_quote='aa',
-        event_log=[
-            {
-                'digest': '00' * 48,
-                'event_type': 0,
-                'event': 'compose-hash',
-                'event_payload': 'beef',
-                'imr': 3,
-            }
-        ],
+        event_log=runtime_log(('system-ready', ''))[0],
         app_compose=APP_COMPOSE,
     )
     return replace(attestation, **overrides)
@@ -85,15 +108,7 @@ def create_gateway_attestation(**overrides: object) -> GatewayAttestation:
         nonce=NONCE,
         signer=SigningIdentity(signing_algo='ecdsa', signing_address=SIGNING_ADDRESS),
         intel_quote='aa',
-        event_log=[
-            {
-                'digest': '00' * 48,
-                'event_type': 0,
-                'event': 'compose-hash',
-                'event_payload': 'beef',
-                'imr': 3,
-            }
-        ],
+        event_log=runtime_log(('system-ready', ''))[0],
         app_compose=APP_COMPOSE,
         spki_fingerprint=TLS_FINGERPRINT,
         reported_quote_data=quote.report_data.hex(),

@@ -129,10 +129,11 @@ HTTP endpoint, set `DisableTLSBinding` to `true`.
 ## Deployments and receipts
 
 **Before inference.** `client.Verify(ctx, model)` returns `Gateway`, `Models`,
-and `VerifiedAt`. Every returned model report must verify. Models without NEAR
-model attestation use Gateway-only verification. Model E2EE and model deployment
-policies require verified model evidence. The verified Gateway and model
-attestations expose their original decoded reports in `Report`.
+and `VerifiedAt`. Models without NEAR model attestation use Gateway-only
+verification by default. Model E2EE and model deployment
+policies require verified model evidence.
+The verified Gateway and model attestations expose their original decoded
+reports in `Report`.
 Call `VerifyWithOptions(ctx, model, nearai.VerifyOptions{ForceRefresh: true})`
 to refresh the model's cached reports.
 
@@ -206,14 +207,6 @@ Use `ParseModelCollateralParams(ctx, report)` to get separate lookup parameters 
 - **AMD SEV-SNP** — For model reports, supply `*AMDSNPCollateral`. Always include the CRL. Add the VCEK and signing chain only when the report lacks certificates. Use the raw response bytes from the returned AMD KDS paths.
 - **NVIDIA** — Keep each NRAS request body with its signed verdict because reports can share a nonce. Supply independently trusted public keys. The SDK checks the signature, issuer, validity period, nonce and verdict. Successful verification returns `verified` and satisfies `RequireGPUEvidence: true`.
 - **Compose Manager** — The report already contains the manager’s quote and action log. Use `ComposeManagerAttestation.IntelQuote` to select its TDX collateral. Omitting `ComposeManager` skips this check even when the report includes the evidence. If you require it, check `verified.Deployment.ComposeManager`.
-
-## Experimental Direct client
-
-Set `ClientOptions.BaseURL` to the model endpoint and call `NewDirectInferenceClient` to get a `*DirectInferenceClient` for direct Chat Completions.
-Call `VerifyResponse(ctx, id)` with the completion ID to verify a response.
-Pass model connection and verification settings in `DirectInferenceOptions`. `Verify` returns the serving report and all verified model reports. The receipt’s `Attestations` contains the reports matching its signer.
-For standalone verification, call `FetchModelAttestations(ctx, opts)` on the direct attestation client. `VerifyDirectModelResponse(request, response, signature, attestations)` returns the matching reports.
-[Direct usage and examples](./verification-guide.md#experimental-direct-endpoints)
 
 ## Encryption and transport
 

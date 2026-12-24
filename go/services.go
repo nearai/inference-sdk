@@ -105,15 +105,14 @@ func (c *InferenceClient) messageOptions(ctx context.Context, opts []aoption.Req
 	return slices.Concat([]aoption.RequestOption{initial}, opts, []aoption.RequestOption{aoption.WithBaseURL(c.BaseURL()), aoption.WithHTTPClient(c.HTTPClient()), hook})
 }
 
-func (c *inferenceClient) chatService() ChatService {
-	chat := openai.NewChatCompletionService()
-	return ChatService{Completions: verified(&chat, c.openAIOptions)}
-}
 func (c *InferenceClient) initGatewayServices() {
+	chat := openai.NewChatCompletionService()
+	c.Chat = ChatService{Completions: verified(&chat, c.openAIOptions)}
 	response := responses.NewResponseService()
 	c.Responses = verified(&response, c.openAIOptions)
 	messages := ant.NewMessageService()
 	c.Messages = verified(&messages, c.messageOptions)
+	c.Models = ModelsService{client: c.inferenceClient}
 }
 
 // The Anthropic SDK appends v1/messages to the configured API prefix.

@@ -136,8 +136,10 @@ async def verify_model_hardware(
             quote.tcb_status,
             tuple(quote.advisory_ids),
             deployment.runtime_measurements,
+            quote.boot_measurements,
         )
 
+    boot = None
     if proof['kind'] == 'tdx':
         quote = await verify_tdx_quote(proof['quote'], policy, cpu.intel)
         claims = {
@@ -146,6 +148,7 @@ async def verify_model_hardware(
             'rtmr3': quote.rt_mr3.hex(),
             'mr_config_id': quote.mr_config_id.hex(),
         }
+        boot = quote.boot_measurements
         status, advisories = quote.tcb_status, tuple(quote.advisory_ids)
     else:
         status, advisories = 'UpToDate', ()
@@ -178,4 +181,5 @@ async def verify_model_hardware(
         status,
         advisories,
         RuntimeMeasurements(**measured),
+        boot,
     )

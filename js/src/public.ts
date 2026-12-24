@@ -6,6 +6,20 @@ export {
   NO_ALIASING_HEADER,
   supportsNearModelAttestation,
 } from './core/cloud-api';
+/*
+export {
+  createDefaultGoldenMeasurementsVerifier,
+  GoldenMeasurementsCatalog,
+  verifyGoldenMeasurements,
+} from './core/golden-measurements';
+export type {
+  CreateDefaultGoldenMeasurementsVerifierParams,
+  GoldenMeasurementsReport,
+  GoldenMeasurementsResult,
+  GoldenMeasurementsVerifier,
+  VerifyGoldenMeasurementsParams,
+} from './core/golden-measurements';
+*/
 export {
   modelIntelQuote,
   parseModelCollateralParams,
@@ -13,35 +27,6 @@ export {
   type ModelCollateralParams,
 } from './core/model-hardware';
 export { InferenceClient } from './core/inference-client';
-export {
-  DirectInferenceClient,
-  verifyDirectModelResponse,
-} from './core/direct-inference-client';
-export {
-  verifyDirectModelAttestation,
-  verifyDirectModelAttestations,
-} from './core/attestation-direct';
-export type {
-  DirectAttestationClientOptions,
-  DirectClientBinding,
-  DirectModelAttestation,
-  DirectModelAttestations,
-  FetchedDirectModelAttestations,
-} from './types/direct-api';
-export type {
-  VerifiedDirectModelAttestation,
-  VerifiedDirectModelAttestations,
-  DirectTlsBinding,
-  VerifyDirectModelAttestationParams,
-  VerifyDirectModelAttestationsParams,
-} from './types/direct-verification';
-export type {
-  DirectInferenceClientOptions,
-  DirectModelVerificationOptions,
-  VerifiedDirectCompletionResult,
-  DirectAttestationVerificationResult,
-  VerifyDirectModelResponseParams,
-} from './types/direct-inference-client';
 export {
   prepareE2eeChatRequest,
   prepareE2eeV4Request,
@@ -192,6 +177,7 @@ export type {
   ModelAttestationPolicy,
   ModelAttestationVerifiers,
   TdxQuoteVerifier,
+  TdxBootMeasurements,
   TdxQuoteVerificationResult,
   SnpReportEvidence,
   SnpReportVerificationResult,

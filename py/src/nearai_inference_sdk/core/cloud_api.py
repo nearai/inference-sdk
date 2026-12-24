@@ -20,8 +20,6 @@ from ..schemas import (
     CloudModelAttestationResponseSchema,
     CloudModelAttestationSchema,
     CloudUnavailableSignatureSchema,
-    DirectCompletionSignatureSchema,
-    DirectModelAttestationSchema,
     ModelMetadataResponseSchema,
     OhttpAttestationSchema,
 )
@@ -84,8 +82,13 @@ class _CloudApiJsonResponse:
     peer_spki_fingerprint: str | None
 
 
-class _ApiClient:
-    """Shared HTTP configuration and signature retrieval for both endpoint types."""
+class AttestationClient:
+    """Fetch Gateway evidence, model reports, metadata, and signatures.
+
+    ``http_client`` supplies the transport for model reports, metadata, and
+    completion signatures.
+    Gateway evidence uses the default transport to capture its own TLS peer.
+    """
 
     def __init__(
         self,
@@ -126,7 +129,7 @@ class _ApiClient:
             ),
             'completion_signature',
         )
-        return self._decode_signature(response.json)
+        return _decode_completion_signature(response.json)
 
     async def _get_json(
         self,
@@ -190,62 +193,6 @@ class _ApiClient:
             json=json_body,
             peer_spki_fingerprint=response.peer_spki_fingerprint,
         )
-
-    @staticmethod
-    def _decode_signature(value: object) -> CompletionSignature:
-        return _decode_completion_signature(value)
-
-
-@dataclass(frozen=True, slots=True)
-class _Models:
-    _api: AttestationClient
-    _ensure_open: Callable[[], None]
-
-    async def list_catalog(
-        self, *, limit: int | None = None, offset: int | None = None
-    ) -> ModelCatalog:
-        self._ensure_open()
-        query = {}
-        if limit is not None:
-            query['limit'] = str(limit)
-        if offset is not None:
-            query['offset'] = str(offset)
-        response = await self._api._get_json(
-            _endpoint(self._api._base_url, 'model/list', query), 'model_metadata'
-        )
-        try:
-            return ModelCatalog.model_validate(response.json)
-        except ValidationError as error:
-            _raise_invalid_wire_response(error, root='model catalog')
-
-    async def retrieve(self, model: str) -> ModelCatalogEntry:
-        self._ensure_open()
-        if not model:
-            raise _invalid_input('model', 'unsupported_value')
-        response = await self._api._get_model(model)
-        try:
-            return ModelCatalogEntry.model_validate(response.json)
-        except ValidationError as error:
-            _raise_invalid_wire_response(error, root='model catalog entry')
-
-    async def list(self) -> ModelList:
-        self._ensure_open()
-        response = await self._api._get_json(
-            _endpoint(self._api._base_url, 'models', {}), 'model_metadata'
-        )
-        try:
-            return ModelList.model_validate(response.json)
-        except ValidationError as error:
-            _raise_invalid_wire_response(error, root='model list')
-
-
-class AttestationClient(_ApiClient):
-    """Fetch Gateway evidence, model reports, metadata, and signatures.
-
-    ``http_client`` supplies the transport for model reports, metadata, and
-    completion signatures.
-    Gateway evidence uses the default transport to capture its own TLS peer.
-    """
 
     async def _get_model(self, model: str) -> _CloudApiJsonResponse:
         if model in {'.', '..'}:
@@ -377,6 +324,49 @@ class AttestationClient(_ApiClient):
         )
 
 
+@dataclass(frozen=True, slots=True)
+class _Models:
+    _api: AttestationClient
+    _ensure_open: Callable[[], None]
+
+    async def list_catalog(
+        self, *, limit: int | None = None, offset: int | None = None
+    ) -> ModelCatalog:
+        self._ensure_open()
+        query = {}
+        if limit is not None:
+            query['limit'] = str(limit)
+        if offset is not None:
+            query['offset'] = str(offset)
+        response = await self._api._get_json(
+            _endpoint(self._api._base_url, 'model/list', query), 'model_metadata'
+        )
+        try:
+            return ModelCatalog.model_validate(response.json)
+        except ValidationError as error:
+            _raise_invalid_wire_response(error, root='model catalog')
+
+    async def retrieve(self, model: str) -> ModelCatalogEntry:
+        self._ensure_open()
+        if not model:
+            raise _invalid_input('model', 'unsupported_value')
+        response = await self._api._get_model(model)
+        try:
+            return ModelCatalogEntry.model_validate(response.json)
+        except ValidationError as error:
+            _raise_invalid_wire_response(error, root='model catalog entry')
+
+    async def list(self) -> ModelList:
+        self._ensure_open()
+        response = await self._api._get_json(
+            _endpoint(self._api._base_url, 'models', {}), 'model_metadata'
+        )
+        try:
+            return ModelList.model_validate(response.json)
+        except ValidationError as error:
+            _raise_invalid_wire_response(error, root='model list')
+
+
 def find_model_attestations_for_signature(
     attestations: tuple[VerifiedModelAttestation, ...] | list[VerifiedModelAttestation],
     signature: CompletionSignatureReference,
@@ -504,10 +494,9 @@ def _decode_gateway_attestation_report(value: object) -> GatewayAttestation:
 
 
 def _map_model_attestation(
-    raw: CloudModelAttestationSchema | DirectModelAttestationSchema, label: str
+    raw: CloudModelAttestationSchema, label: str
 ) -> ModelAttestation:
-    # Direct reports carry manager evidence only on the response envelope.
-    manager = getattr(raw, 'compose_manager_attestation', None)
+    manager = raw.compose_manager_attestation
     if raw.signing_public_key is not None:
         _api_hex_to_bytes(raw.signing_public_key, f'{label}.signing_public_key')
     return ModelAttestation(
@@ -517,11 +506,12 @@ def _map_model_attestation(
         intel_quote=raw.intel_quote,
         event_log=raw.event_log,
         app_compose=raw.info.tcb_info.app_compose,
+        vm_config=raw.info.vm_config if isinstance(raw.info.vm_config, str) else None,
         reported_quote_data=raw.report_data,
         nvidia_payload=raw.nvidia_payload,
         signing_public_key=raw.signing_public_key,
         reported_model_name=raw.model_name,
-        key_mode=raw.key_mode if isinstance(raw, CloudModelAttestationSchema) else None,
+        key_mode=raw.key_mode,
         compose_manager_attestation=(
             None
             if manager is None
@@ -549,6 +539,7 @@ def _map_gateway_attestation(
         intel_quote=raw.intel_quote,
         event_log=raw.event_log,
         app_compose=raw.info.tcb_info.app_compose,
+        vm_config=raw.info.vm_config if isinstance(raw.info.vm_config, str) else None,
         spki_fingerprint=raw.tls_cert_fingerprint,
         reported_quote_data=raw.report_data,
         ohttp_attestation=ohttp_attestation,
@@ -575,12 +566,7 @@ def _map_ohttp_attestation(raw: OhttpAttestationSchema) -> OhttpAttestation:
     )
 
 
-def _decode_completion_signature(
-    value: object,
-    schema: type[
-        CloudCompletionSignatureSchema | DirectCompletionSignatureSchema
-    ] = CloudCompletionSignatureSchema,
-) -> CompletionSignature:
+def _decode_completion_signature(value: object) -> CompletionSignature:
     if isinstance(value, dict) and not (SIGNATURE_RESPONSE_FIELDS & set(value)):
         try:
             unavailable = CloudUnavailableSignatureSchema.model_validate(value)
@@ -594,7 +580,7 @@ def _decode_completion_signature(
             },
         )
     try:
-        raw = schema.model_validate(value)
+        raw = CloudCompletionSignatureSchema.model_validate(value)
     except ValidationError as error:
         _raise_invalid_wire_response(error, root='signature')
     return CompletionSignature(

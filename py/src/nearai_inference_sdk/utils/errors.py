@@ -218,6 +218,8 @@ def _format_failure(failure: ApiFailure | VerificationFailure) -> str:
                 f'[{code}] Verified quote has an unsupported report type; expected '
                 f'{_detail(details, "expected")}'
             )
+        case 'policy.golden_measurements':
+            return f'[{code}] Golden measurements check failed ({_detail(details, "reason")})'
         case 'policy.debug_enabled':
             return f'[{code}] TDX debug mode is enabled'
         case 'policy.tcb_status_not_allowed':
@@ -251,6 +253,8 @@ def _format_failure(failure: ApiFailure | VerificationFailure) -> str:
                 f'[{code}] {_detail(details, "source")} does not match the '
                 'verified quote'
             )
+        case 'binding.compose_manager_boot_mismatch':
+            return f'[{code}] Compose Manager and model boot measurements differ'
         case 'binding.spki_fingerprint_mismatch':
             return (
                 f'[{code}] Attestation SPKI fingerprint does not match the observed '
@@ -269,7 +273,7 @@ def _format_failure(failure: ApiFailure | VerificationFailure) -> str:
         case 'measurement.mrconfigid_invalid':
             return f'[{code}] Quote MRCONFIGID is invalid: {_detail(details, "reason")}'
         case 'measurement.app_compose_mrconfigid_mismatch':
-            return f'[{code}] App compose does not match quote MRCONFIGID'
+            return f'[{code}] App compose does not match the verified measurements'
         case 'gpu.payload_invalid':
             return f'[{code}] GPU evidence payload is invalid: {_detail(details, "reason")}'
         case 'gpu.nras_request_failed':

@@ -15,6 +15,7 @@ import {
   mockNodeGatewayAttestation,
   model,
   retainedCapture,
+  GoldenTestClient,
   TestNodeInferenceClient,
 } from './inference-client-fixtures';
 
@@ -299,6 +300,35 @@ describe('systemone decisions', () => {
       }),
     ).rejects.toMatchObject({ status: 503 });
     expect(fixture.requests).toHaveLength(2);
+  });
+
+  test('rechecks Golden before retrying a System One fetch', async () => {
+    const fixture = decisionGateway({ status: 503, tee: true });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+    const revoked = new Error('revoked');
+    const client = new GoldenTestClient({
+      ...inferenceClientOptions(fixture.gateway),
+      e2ee: false,
+      maxRetries: 1,
+      goldenMeasurements: () => {
+        if (fixture.requests.length) throw revoked;
+        return {
+          schemaVersion: 1,
+          digest: 'ab'.repeat(32),
+          publishedAt: '2025-02-01T00:00:00Z',
+          gateway: { boot: 'verified', mrKms: 'verified' },
+          models: [{ boot: 'verified', mrKms: 'verified' }],
+        };
+      },
+    });
+    await expect(
+      client.fetch(`${baseUrl}systemone`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(decisionRequest),
+      }),
+    ).rejects.toBe(revoked);
+    expect(fixture.requests).toHaveLength(1);
   });
 
   test('drops stale body headers from native System One requests', async () => {

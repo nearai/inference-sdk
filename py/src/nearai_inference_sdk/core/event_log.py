@@ -36,24 +36,32 @@ def verify_and_replay_rtmr3(
         )
 
     replayed = bytes(48)
-    count = 0
-    os_image_hash: str | None = None
-    compose_hash: str | None = None
+    measurements: dict[str, str] = {}
+    boot = True
+    has_rtmr3_events = False
     for index, entry in enumerate(events):
         if entry.imr != 3:
             continue
-        count += 1
+        has_rtmr3_events = True
         path = f'eventLog[{index}]'
         replayed = sha384(replayed + _event_digest(entry, path))
-        if entry.event_type == DSTACK_RUNTIME_EVENT_TYPE:
-            if entry.event == 'os-image-hash':
-                os_image_hash = entry.event_payload
-            elif entry.event == 'compose-hash':
-                compose_hash = entry.event_payload
+        if entry.event == 'system-ready':
+            boot = False
+        if boot and entry.event in {
+            'app-id',
+            'mr-kms',
+            'instance-id',
+            'os-image-hash',
+            'compose-hash',
+        }:
+            if entry.event in measurements:
+                raise _invalid_event(f'{path}.event', 'duplicate_boot_measurement')
+            measurements[entry.event] = entry.event_payload
 
-    if count == 0:
+    if boot:
         raise verification_failure(
-            'measurement.rtmr3_mismatch', {'reason': 'no_events'}
+            'measurement.rtmr3_mismatch',
+            {'reason': 'missing_system_ready' if has_rtmr3_events else 'no_events'},
         )
     if replayed != quoted_rtmr3:
         raise verification_failure(
@@ -61,8 +69,11 @@ def verify_and_replay_rtmr3(
             {'reason': 'replay_mismatch'},
         )
     return RuntimeMeasurements(
-        os_image_hash=os_image_hash,
-        compose_hash=compose_hash,
+        os_image_hash=measurements.get('os-image-hash'),
+        compose_hash=measurements.get('compose-hash'),
+        app_id=measurements.get('app-id'),
+        mr_kms=measurements.get('mr-kms'),
+        instance_id=measurements.get('instance-id'),
     )
 
 
@@ -102,43 +113,31 @@ def _event_log_expected(location: tuple[int | str, ...]) -> str:
 
 
 def _event_digest(entry: DstackEventLogEntrySchema, path: str) -> bytes:
-    if entry.event_type == DSTACK_RUNTIME_EVENT_TYPE:
-        payload = _decode_event_hex(
-            entry.event_payload, f'{path}.event_payload', allow_empty=True
-        )
-        computed = sha384(
-            DSTACK_RUNTIME_EVENT_TYPE.to_bytes(4, 'little')
-            + b':'
-            + entry.event.encode('utf-8')
-            + b':'
-            + payload
-        )
-        if entry.digest:
-            stored = _decode_event_hex(entry.digest, f'{path}.digest')
-            if len(stored) != 48 or stored != computed:
-                details: dict[str, object] = {
-                    'path': f'{path}.digest',
-                    'reason': 'digest_mismatch'
-                    if len(stored) == 48
-                    else 'wrong_length',
-                }
-                if len(stored) != 48:
-                    details.update({'expectedBytes': 48, 'actualBytes': len(stored)})
-                raise verification_failure('measurement.event_log_invalid', details)
-        return computed
-
-    digest = _decode_event_hex(entry.digest, f'{path}.digest')
-    if len(digest) != 48:
-        raise verification_failure(
-            'measurement.event_log_invalid',
-            {
+    if entry.event_type != DSTACK_RUNTIME_EVENT_TYPE:
+        raise _invalid_event(f'{path}.event_type', 'invalid_event_type')
+    if ':' in entry.event:
+        raise _invalid_event(f'{path}.event', 'invalid_event_name')
+    payload = _decode_event_hex(
+        entry.event_payload, f'{path}.event_payload', allow_empty=True
+    )
+    computed = sha384(
+        DSTACK_RUNTIME_EVENT_TYPE.to_bytes(4, 'little')
+        + b':'
+        + entry.event.encode('utf-8')
+        + b':'
+        + payload
+    )
+    if entry.digest:
+        stored = _decode_event_hex(entry.digest, f'{path}.digest')
+        if len(stored) != 48 or stored != computed:
+            details: dict[str, object] = {
                 'path': f'{path}.digest',
-                'reason': 'wrong_length',
-                'expectedBytes': 48,
-                'actualBytes': len(digest),
-            },
-        )
-    return digest
+                'reason': 'digest_mismatch' if len(stored) == 48 else 'wrong_length',
+            }
+            if len(stored) != 48:
+                details.update({'expectedBytes': 48, 'actualBytes': len(stored)})
+            raise verification_failure('measurement.event_log_invalid', details)
+    return computed
 
 
 def _decode_event_hex(value: str, path: str, *, allow_empty: bool = False) -> bytes:

@@ -69,6 +69,7 @@ export async function verifyGatewayAttestation({
 
   return {
     signer: verifiedQuote.signer,
+    bootMeasurements: verifiedQuote.quote.bootMeasurements,
     tcbStatus: verifiedQuote.quote.tcbStatus,
     advisoryIds: verifiedQuote.quote.advisoryIds,
     deployment,

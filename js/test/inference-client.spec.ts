@@ -23,6 +23,7 @@ import {
   createTestGateway,
   encryptE2eeText,
   eventLog,
+  GoldenTestClient,
   inferenceClientOptions,
   jsonResponse,
   keyHex,
@@ -2879,6 +2880,10 @@ describe('inference client', () => {
     test.each([
       { name: 'field encryption', options: { e2ee: true } },
       {
+        name: 'Golden Measurements',
+        options: { goldenMeasurements: jest.fn() },
+      },
+      {
         name: 'deployment policy',
         options: { deploymentPolicy: () => undefined },
       },
@@ -2895,7 +2900,7 @@ describe('inference client', () => {
     ])('rejects explicit $name requirements', async ({ options }) => {
       const gateway = createTestGateway(metadata);
       jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
-      const client = new InferenceClient({
+      const client = new GoldenTestClient({
         ...inferenceClientOptions(gateway),
         e2ee: false,
         ...options,
@@ -2909,6 +2914,8 @@ describe('inference client', () => {
       ).rejects.toMatchObject({
         failure: { code: 'policy.model_attestation_required' },
       });
+      if (options.goldenMeasurements)
+        expect(options.goldenMeasurements).not.toHaveBeenCalled();
       expect(gateway.state).toMatchObject({
         metadataModels: [model],
         modelAttestationRequests: 0,

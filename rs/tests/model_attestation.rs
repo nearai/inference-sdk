@@ -192,6 +192,10 @@ async fn accepts_missing_gpu_evidence() {
     .await
     .unwrap();
 
+    assert_eq!(
+        verified.evidence.boot_measurements,
+        Some(tdx_quote.0.boot_measurements)
+    );
     assert_eq!(*verified.report, attestation);
     assert_eq!(verified.evidence.tcb_status, TcbStatus::OutOfDate);
     assert_eq!(verified.gpu_evidence, GpuEvidenceStatus::NotProvided);
@@ -335,6 +339,76 @@ async fn rejects_an_empty_gpu_payload() {
     ));
 }
 
+fn manager_report() -> nearai_inference_sdk::ComposeManagerAttestation {
+    nearai_inference_sdk::ComposeManagerAttestation {
+        actions: vec![],
+        actions_hash: hex::encode(sha2::Sha256::digest(b"[]")),
+        nonce: NONCE.into(),
+        intel_quote: "manager".into(),
+        event_log: model_attestation(None).evidence.event_log,
+        reported_quote_data: None,
+    }
+}
+
+#[tokio::test]
+async fn checks_manager_boot_measurements_against_the_tdx_model() {
+    struct Quotes(nearai_inference_sdk::TdxQuoteVerificationResult);
+    #[async_trait]
+    impl nearai_inference_sdk::IntelCpuVerifier for Quotes {
+        async fn verify(
+            &self,
+            quote: &str,
+        ) -> Result<nearai_inference_sdk::TdxQuoteVerificationResult, VerificationError> {
+            Ok(if quote == "manager" {
+                self.0.clone()
+            } else {
+                model_quote(TcbStatus::UpToDate)
+            })
+        }
+    }
+    for (field, payload) in [
+        ("mrtd", ""),
+        ("rtmr0", ""),
+        ("rtmr1", ""),
+        ("rtmr2", ""),
+        ("app-id", "ab"),
+        ("os-image-hash", "ab"),
+        ("mr-kms", "ab"),
+        ("app-id", ""),
+        ("os-image-hash", ""),
+        ("mr-kms", ""),
+    ] {
+        let mut quote = model_quote(TcbStatus::UpToDate);
+        quote.report_data[..32].copy_from_slice(&sha2::Sha256::digest(b"[]"));
+        let mut manager = manager_report();
+        match field {
+            "mrtd" => quote.boot_measurements.mr_td[0] ^= 1,
+            "rtmr0" => quote.boot_measurements.rt_mr0[0] ^= 1,
+            "rtmr1" => quote.boot_measurements.rt_mr1[0] ^= 1,
+            "rtmr2" => quote.boot_measurements.rt_mr2[0] ^= 1,
+            _ => {
+                let (events, replay) =
+                    support::runtime_events(&[(field, payload), ("system-ready", "")]);
+                manager.event_log = AttestationEventLog::Entries(events);
+                quote.rt_mr3 = replay;
+            }
+        }
+        let mut model = model_attestation(None);
+        model.compose_manager_attestation = Some(manager);
+        let quotes = Quotes(quote);
+        let mut verifiers = ModelAttestationVerifiers::default();
+        verifiers.cpu.intel = Some(&quotes);
+        let error = verify_model_attestation(&model, &client_binding(), None, verifiers)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.code(),
+            "binding.compose_manager_boot_mismatch",
+            "{field} {payload:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn custom_amd_verifier_replaces_hardware_checks_and_preserves_sdk_bindings() {
     use nearai_inference_sdk::{AmdCpuVerifier, SnpReportEvidence, SnpReportVerificationResult};
@@ -377,14 +451,7 @@ async fn custom_amd_verifier_replaces_hardware_checks_and_preserves_sdk_bindings
     quote.mr_config_id[1..33].copy_from_slice(&sha2::Sha256::digest(b"{}"));
     quote.report_data[..32].copy_from_slice(&actions_hash);
     let intel = FixtureIntelCpuVerifier(quote);
-    model.compose_manager_attestation = Some(nearai_inference_sdk::ComposeManagerAttestation {
-        actions: vec![],
-        actions_hash: hex::encode(actions_hash),
-        nonce: NONCE.into(),
-        intel_quote: "manager".into(),
-        event_log: model_attestation(None).evidence.event_log,
-        reported_quote_data: None,
-    });
+    model.compose_manager_attestation = Some(manager_report());
     let mut amd = CustomAmd {
         calls: AtomicUsize::new(0),
         claims: SnpReportVerificationResult {
@@ -407,33 +474,15 @@ async fn custom_amd_verifier_replaces_hardware_checks_and_preserves_sdk_bindings
         verifiers.cpu.intel = Some(&intel);
         verify_model_attestation(&model, &client_binding(), policy, verifiers).await
     };
-    let mut direct_verifiers = ModelAttestationVerifiers::default();
-    direct_verifiers.cpu.amd = Some(&amd);
-    direct_verifiers.cpu.intel = Some(&intel);
-    let direct = nearai_inference_sdk::DirectModelAttestation {
-        attestation: model.clone(),
-        model_name: "test".into(),
-        instance_id: None,
-        spki_fingerprint: None,
-    };
-    let direct = nearai_inference_sdk::verify_direct_model_attestation(
-        &direct,
-        &client_binding(),
-        None,
-        direct_verifiers,
-    )
-    .await
-    .unwrap();
-    for verified in [verify(&amd, None).await.unwrap(), direct.attestation] {
-        assert_eq!(verified.evidence.tcb_status, TcbStatus::UpToDate);
-        let deployment = verified.evidence.deployment;
-        assert!(deployment.compose_manager.is_some());
-        assert_eq!(
-            deployment.runtime_measurements.snp_launch_measurement,
-            Some("42".repeat(48))
-        );
-    }
-    assert_eq!(amd.calls.load(Ordering::SeqCst), 2);
+    let verified = verify(&amd, None).await.unwrap();
+    assert_eq!(verified.evidence.tcb_status, TcbStatus::UpToDate);
+    let deployment = verified.evidence.deployment;
+    assert!(deployment.compose_manager.is_some());
+    assert_eq!(
+        deployment.runtime_measurements.snp_launch_measurement,
+        Some("42".repeat(48))
+    );
+    assert_eq!(amd.calls.load(Ordering::SeqCst), 1);
     let policy = ModelAttestationPolicy {
         accepted_tcb_statuses: Some(vec![TcbStatus::OutOfDate]),
         ..Default::default()
@@ -442,7 +491,7 @@ async fn custom_amd_verifier_replaces_hardware_checks_and_preserves_sdk_bindings
         verify(&amd, Some(&policy)).await.unwrap_err().code(),
         "policy.tcb_status_not_allowed"
     );
-    assert_eq!(amd.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(amd.calls.load(Ordering::SeqCst), 1);
     amd.claims.report_data[0] ^= 1;
     assert_eq!(
         verify(&amd, None).await.unwrap_err().code(),
@@ -521,13 +570,6 @@ async fn verifies_ephemeral_key_from_dstack_tdx_envelope() {
     model.reported_quote_data = Some(vector["report_data"].as_str().unwrap().into());
     let mut quote = model_quote(TcbStatus::UpToDate);
     quote.report_data = hex::decode(model.reported_quote_data.as_ref().unwrap()).unwrap();
-    let event =
-        sha2::Sha384::digest([&0x0800_0001u32.to_le_bytes()[..], b":system-ready:"].concat());
-    quote.rt_mr3 = sha2::Sha384::new()
-        .chain_update([0; 48])
-        .chain_update(event)
-        .finalize()
-        .to_vec();
     // SCALE envelope v0: TDX quote and platform events, then dstack runtime evidence.
     let report_data: [u8; 64] = quote.report_data.as_slice().try_into().unwrap();
     let envelope = parity_scale_codec::Encode::encode(&(
@@ -716,6 +758,26 @@ async fn rejects_unbound_evidence_before_running_deployment_policy() {
         ("short rtmr", "measurement.rtmr3_mismatch", "wrong_length"),
         ("no rtmr events", "measurement.rtmr3_mismatch", "no_events"),
         (
+            "no system-ready",
+            "measurement.rtmr3_mismatch",
+            "missing_system_ready",
+        ),
+        (
+            "absent type",
+            "measurement.event_log_invalid",
+            "invalid_event_type",
+        ),
+        (
+            "zero type",
+            "measurement.event_log_invalid",
+            "invalid_event_type",
+        ),
+        (
+            "event name",
+            "measurement.event_log_invalid",
+            "invalid_event_name",
+        ),
+        (
             "invalid event JSON",
             "measurement.event_log_invalid",
             "invalid_json",
@@ -765,6 +827,21 @@ async fn rejects_unbound_evidence_before_running_deployment_policy() {
             "no rtmr events" => {
                 model_attestation.evidence.event_log = AttestationEventLog::Entries(vec![])
             }
+            "absent type" | "zero type" | "event name" | "no system-ready" => {
+                let event = match case {
+                    "event name" => "name:value",
+                    "no system-ready" => "other",
+                    _ => "system-ready",
+                };
+                let (mut events, replay) = support::runtime_events(&[(event, "")]);
+                quote.rt_mr3 = replay;
+                if case == "absent type" {
+                    events[0].as_object_mut().unwrap().remove("event_type");
+                } else if case == "zero type" {
+                    events[0]["event_type"] = 0.into();
+                }
+                model_attestation.evidence.event_log = AttestationEventLog::Entries(events);
+            }
             "invalid event JSON" => {
                 model_attestation.evidence.event_log = AttestationEventLog::Json("[".into())
             }
@@ -808,34 +885,34 @@ async fn rejects_unbound_evidence_before_running_deployment_policy() {
 
 #[tokio::test]
 async fn authenticates_runtime_metadata_by_recomputing_event_payload_hashes() {
-    let mut replayed = vec![0; 48];
-    let mut entries = vec![];
-    for (event, payload) in [("os-image-hash", "aabb"), ("compose-hash", "ccdd")] {
-        let mut measured = 0x0800_0001_u32.to_le_bytes().to_vec();
-        measured.extend_from_slice(format!(":{event}:").as_bytes());
-        measured.extend_from_slice(&hex::decode(payload).unwrap());
-        let digest = sha2::Sha384::digest(measured);
-        let mut extended = replayed;
-        extended.extend_from_slice(&digest);
-        replayed = sha2::Sha384::digest(extended).to_vec();
-        entries.push(serde_json::json!({"imr": 3, "event_type": 0x0800_0001_u32,
-            "event": event, "event_payload": payload, "digest": hex::encode(digest)}));
-    }
+    let compose_hash = hex::encode_upper(sha2::Sha256::digest(APP_COMPOSE));
+    let (mut entries, replayed) = support::runtime_events(&[
+        ("os-image-hash", "aabb"),
+        ("compose-hash", compose_hash.as_str()),
+        ("system-ready", ""),
+    ]);
     entries.push(serde_json::json!({"imr": 2, "event_type": 0x0800_0001_u32,
         "event": "os-image-hash", "event_payload": "ffff", "digest": ""}));
     let mut quote = model_quote(TcbStatus::UpToDate);
     quote.rt_mr3 = replayed;
-    let tdx_quote = FixtureIntelCpuVerifier(quote);
     for serialized in [false, true] {
-        for mutation in ["none", "omitted digest", "payload", "digest"] {
+        for mutation in ["none", "omitted digest", "payload", "digest", "compose"] {
+            let mut model_attestation = model_attestation(None);
+            let mut quote = quote.clone();
             let mut entries = entries.clone();
             match mutation {
                 "omitted digest" => entries[0]["digest"] = "".into(),
                 "payload" => entries[0]["event_payload"] = "eeee".into(),
                 "digest" => entries[0]["digest"] = "00".repeat(48).into(),
+                "compose" => {
+                    model_attestation.evidence.app_compose.push(' ');
+                    quote.mr_config_id[1..33].copy_from_slice(&sha2::Sha256::digest(
+                        &model_attestation.evidence.app_compose,
+                    ));
+                }
                 _ => {}
             }
-            let mut model_attestation = model_attestation(None);
+            let tdx_quote = FixtureIntelCpuVerifier(quote);
             model_attestation.evidence.event_log = if serialized {
                 AttestationEventLog::Json(serde_json::to_string(&entries).unwrap())
             } else {
@@ -857,7 +934,15 @@ async fn authenticates_runtime_metadata_by_recomputing_event_payload_hashes() {
             if mutation == "none" || mutation == "omitted digest" {
                 let measurements = result.unwrap().evidence.deployment.runtime_measurements;
                 assert_eq!(measurements.os_image_hash.as_deref(), Some("aabb"));
-                assert_eq!(measurements.compose_hash.as_deref(), Some("ccdd"));
+                assert_eq!(
+                    measurements.compose_hash.as_deref(),
+                    Some(compose_hash.as_str())
+                );
+            } else if mutation == "compose" {
+                assert!(matches!(
+                    result,
+                    Err(VerificationError::AppComposeMrConfigIdMismatch)
+                ));
             } else {
                 assert!(
                     matches!(

@@ -11,9 +11,9 @@ The [README example](../README.md#send-and-verify-a-chat-completion) sends
 encrypted Chat and verifies its response. Use `InferenceClientOptions` to
 configure the endpoint, credentials, encryption, and deployment policies.
 
-The Gateway client verifies Gateway evidence and every returned model report
-before inference. Models without NEAR model attestation use Gateway-only
-verification. E2EE and model deployment policies require model attestation.
+The client verifies the Gateway before inference. For models that support NEAR
+attestation, it also verifies the model deployment. E2EE
+and model deployment policies require NEAR model attestation.
 
 ### Streaming
 
@@ -353,8 +353,8 @@ async fn verify_with_proxies(
 }
 ```
 
-Standalone verification borrows the verifiers. Inference clients share
-instances using `Arc`. Both Gateway and Direct clients accept `model_verification`.
+Standalone verification borrows the verifiers. `InferenceClient` shares
+verifier instances through `Arc` in `model_verification`.
 To share a PCCS proxy across Gateway and model verification, configure both
 independently.
 
@@ -503,15 +503,6 @@ On Gateway inference clients, set `model_verification.deployment`.
 The policy runs for every model report and requires Compose Manager evidence in
 each one. See the [API reference](./api-reference.md#image-build-provenance)
 for file selection, GitHub access, and standalone verification options.
-
-## Experimental direct endpoints
-
-The experimental Direct client sends Chat requests to the configured model
-endpoint. It verifies every supplied model report before inference. E2EE is off
-by default. Enable it to encrypt the prompt with a verified model key. A receipt
-must match the selected model signer and includes all matching reports.
-
-[Native Chat example](../../examples/example-rs/src/direct/chat_completions.rs) · [Standalone verification example](../../examples/example-rs/src/direct/chat_completions_bare.rs)
 
 ## Signature lookup access and retries
 

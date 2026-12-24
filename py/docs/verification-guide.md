@@ -23,9 +23,9 @@ async def chat(api_key: str) -> None:
         print(completion.choices[0].message.content)
 ```
 
-The Gateway client verifies Gateway evidence and every returned model report
-before inference. Models without NEAR model attestation use Gateway-only
-verification. E2EE and model deployment policies require model attestation.
+The client verifies the Gateway before inference. For models that support NEAR
+attestation, it also verifies the model deployment. E2EE
+and model deployment policies require NEAR model attestation.
 
 `verified.attestations` contains all reports sharing the selected model signer.
 For a Gateway receipt, use `verified.attestation`.
@@ -100,8 +100,8 @@ async with InferenceClient(api_key, e2ee=True) as inference_client:
     verified = await inference_client.verify_response(completion.id)
 ```
 
-`verify(model)` returns the verified Gateway, all model reports, and the
-verification time. `models` is empty for Gateway-only verification.
+`verify(model)` returns the verified attestations and the verification time.
+`models` is empty for Gateway-only verification.
 Deployment verification is cached per model for one hour by default. Set
 `attestation_cache_time_to_live_ms` to `0` to verify every request.
 Use `await inference_client.verify(model, force_refresh=True)` to refresh one model before expiry.
@@ -693,9 +693,9 @@ verifiers = ModelAttestationVerifiers(cpu=cpu, gpu=gpu)
 gateway_verifiers = AttestationVerifiers(cpu=cpu)
 ```
 
-Pass `verifiers` to `verify_model_attestation`, `verify_direct_model_attestations`,
-or `ModelVerificationOptions`. The Intel callback also verifies any Compose
-Manager quote. Pass `gateway_verifiers` to `verify_gateway_attestation` or
+Pass `verifiers` to `verify_model_attestation` or `ModelVerificationOptions`.
+The Intel callback also verifies any Compose Manager quote.
+Pass `gateway_verifiers` to `verify_gateway_attestation` or
 `GatewayVerificationOptions` as the `verifiers` argument. Gateway quotes use
 only the Intel CPU verifier.
 
@@ -725,15 +725,6 @@ the SDK can reuse those certificates and revocation lists for up to 30 seconds.
 It verifies each report separately. On HTTP 429, it waits for the delay in
 `Retry-After`, or 10 seconds if the header is unavailable. It retries once if
 the wait fits within the original 15-second timeout.
-
-## Direct model endpoints
-
-The experimental Direct client sends Chat requests to the configured model
-endpoint. It verifies every supplied model report before inference. E2EE is off
-by default. Enable it to encrypt the prompt with a verified model key. A receipt
-must match the selected model signer and includes all matching reports.
-
-[Native Chat example](../../examples/example-py/direct/chat_completions.py) · [Standalone verification example](../../examples/example-py/direct/chat_completions_bare.py)
 
 ## Signature lookup access and retries
 

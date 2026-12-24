@@ -32,8 +32,7 @@ import { trimHexPrefix } from '../utils/common';
 import { ApiError } from '../utils/errors';
 
 type CloudApiAttestation =
-  | CloudApiGatewayAttestation
-  | CloudApiModelAttestation;
+  CloudApiGatewayAttestation | CloudApiModelAttestation;
 
 type MapAttestationEvidenceParams = {
   attestation: CloudApiAttestation;
@@ -177,8 +176,7 @@ export function decodeGatewayAttestationReport(
   };
 }
 
-/** Map report-level OHTTP metadata shared by Gateway and direct endpoints. */
-export function mapOhttpAttestation(
+function mapOhttpAttestation(
   attestation: OhttpAttestationResponse,
 ): OhttpAttestation {
   return {
@@ -216,7 +214,7 @@ export function decodeCompletionSignature(value: unknown): CompletionSignature {
 }
 
 /** Map a decoded wire signature without parsing an HTTP response a second time. */
-export function mapCompletionSignature(
+function mapCompletionSignature(
   response: CloudApiCompletionSignatureResult,
 ): CompletionSignature {
   if ('error_code' in response) {
@@ -243,7 +241,7 @@ export function mapCompletionSignature(
   };
 }
 
-export function mapModelAttestation(
+function mapModelAttestation(
   attestation: CloudApiModelAttestation,
   label: string,
 ): ModelAttestation {
@@ -332,6 +330,9 @@ function mapAttestationEvidence({
     intelQuote: attestation.intel_quote ?? '',
     eventLog: attestation.event_log ?? [],
     appCompose: attestation.info.tcb_info.app_compose,
+    ...(typeof attestation.info.vm_config === 'string'
+      ? { vmConfig: attestation.info.vm_config }
+      : {}),
   };
 }
 
@@ -394,7 +395,7 @@ function validateWireHex({
   return value;
 }
 
-export function invalidCloudApiResponse({
+function invalidCloudApiResponse({
   ...params
 }: InvalidCloudApiResponseParams): ApiError {
   const details =

@@ -5,7 +5,6 @@ import {
   hasSystemOneDecisionFields,
   SystemOneResponseSchema,
 } from '../schemas';
-import type { VerifiedCompletionResult } from '../types/inference-client';
 import { ApiError } from '../utils/errors';
 import { NO_ALIASING_HEADER } from './cloud-api';
 import { removeE2eeHeaders } from './e2ee-request';
@@ -23,9 +22,7 @@ type SendSystemOneParams = {
   readonly encryptionEnabled: boolean;
   readonly validateDecision?: boolean;
   readonly headers: Headers;
-  readonly getSession: (
-    model: string,
-  ) => Promise<InferenceSession<VerifiedCompletionResult>>;
+  readonly getSession: (model: string) => Promise<InferenceSession>;
 };
 
 export function parseSystemOneResponse<T>(
@@ -52,7 +49,7 @@ export async function captureSystemOne({
   getSession,
 }: SendSystemOneParams): Promise<{
   response: Response;
-  record: VerifyCapturedResponseParams<VerifiedCompletionResult>;
+  record: VerifyCapturedResponseParams;
 }> {
   if (encryptionEnabled)
     throw invalidInput('System One requires e2ee: false and ohttp: false');
@@ -109,27 +106,28 @@ export async function captureSystemOne({
       throw invalidInput('a state and named questions with instructions');
     questions = result.output.questions;
   }
-  const session = await getSession(result.output.model);
-  request.signal.throwIfAborted();
   removeE2eeHeaders(headers);
-  if (session.modelKey !== undefined)
-    headers.set('x-model-pub-key', session.modelKey.publicKey);
   for (const name of ['content-length', 'transfer-encoding', 'trailer'])
     headers.delete(name);
   headers.set(NO_ALIASING_HEADER, 'true');
   headers.set('accept', 'application/json');
   headers.set('accept-encoding', 'identity');
-  const { response } = await retryInference(
+  const { response, session } = await retryInference(
     maxRetries,
     request.signal,
     async () => {
+      const session = await getSession(result.output.model);
+      request.signal.throwIfAborted();
       const httpRequest = new Request(request.url, {
         method: 'POST',
         headers,
         body: requestBody,
         signal: request.signal,
       });
+      if (session.modelKey !== undefined)
+        httpRequest.headers.set('x-model-pub-key', session.modelKey.publicKey);
       return {
+        session,
         response: await dispatch(
           session.transport.fetch,
           httpRequest,

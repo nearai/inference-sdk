@@ -39,3 +39,4 @@ class AttestationEvidence:
     intel_quote: str
     event_log: AttestationEventLog
     app_compose: str
+    vm_config: str | None = None

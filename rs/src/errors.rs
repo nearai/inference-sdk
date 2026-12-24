@@ -184,6 +184,16 @@ pub enum VerificationError {
 
     #[error("quote was created with debug enabled")]
     DebugEnabled,
+    #[cfg(test)]
+    #[error("Golden measurements check failed ({reason})")]
+    GoldenMeasurements { reason: &'static str },
+
+    #[cfg(test)]
+    #[error("Golden measurements check failed (unsupported_schema_version, actual {actual}, supported {supported:?})")]
+    UnsupportedGoldenSchemaVersion {
+        actual: u32,
+        supported: &'static [u32],
+    },
 
     #[error("TCB status {actual:?} is not accepted by policy")]
     TcbStatusNotAllowed {
@@ -219,7 +229,7 @@ pub enum VerificationError {
     #[error("MRCONFIGID is invalid: {reason}")]
     MrConfigIdInvalid { reason: &'static str },
 
-    #[error("app compose does not match the MRCONFIGID measurement")]
+    #[error("app compose does not match the verified measurements")]
     AppComposeMrConfigIdMismatch,
 
     #[error("NVIDIA payload is invalid: {reason}")]
@@ -326,6 +336,10 @@ impl VerificationError {
             Self::QuoteVerificationFailed { .. } => "quote.verification_failed",
             Self::QuoteInvalidResult { .. } => "quote.invalid_result",
             Self::QuoteUnsupportedReportType => "quote.unsupported_report_type",
+            #[cfg(test)]
+            Self::GoldenMeasurements { .. } | Self::UnsupportedGoldenSchemaVersion { .. } => {
+                "policy.golden_measurements"
+            }
             Self::DebugEnabled => "policy.debug_enabled",
             Self::TcbStatusNotAllowed { .. } => "policy.tcb_status_not_allowed",
             Self::GpuEvidenceRequired => "policy.gpu_evidence_required",

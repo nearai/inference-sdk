@@ -118,6 +118,7 @@ pub enum AttestationEventLog {
 /// Evidence shared by NEAR model and Gateway attestations.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AttestationEvidence {
+    pub vm_config: Option<String>,
     pub nonce: String,
     pub signer: SigningIdentity,
     pub intel_quote: String,
@@ -156,6 +157,7 @@ impl ModelAttestation {
                 nonce,
                 signer,
                 app_compose,
+                vm_config: None,
                 intel_quote: String::new(),
                 event_log: AttestationEventLog::Entries(vec![]),
             },
@@ -207,9 +209,19 @@ pub enum TcbStatus {
     Unknown,
 }
 
+/// TDX measurements of the initial trust domain and its boot sequence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TdxBootMeasurements {
+    pub mr_td: [u8; 48],
+    pub rt_mr0: [u8; 48],
+    pub rt_mr1: [u8; 48],
+    pub rt_mr2: [u8; 48],
+}
+
 /// Facts returned by a TDX quote verifier before SDK policy and binding checks.
 #[derive(Clone, Debug)]
 pub struct TdxQuoteVerificationResult {
+    pub boot_measurements: TdxBootMeasurements,
     pub tcb_status: TcbStatus,
     pub advisory_ids: Vec<String>,
     pub debug_enabled: bool,
@@ -340,6 +352,9 @@ impl ModelAttestationVerifiers<'_> {
 /// Deployment measurements authenticated by Intel TDX or AMD SEV-SNP evidence.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RuntimeMeasurements {
+    pub app_id: Option<String>,
+    pub mr_kms: Option<String>,
+    pub instance_id: Option<String>,
     pub snp_launch_measurement: Option<String>,
     pub os_image_hash: Option<String>,
     pub compose_hash: Option<String>,
@@ -362,6 +377,7 @@ pub enum DeploymentProvenanceStatus {
 /// Measurements and signer identity established by a successful attestation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VerifiedAttestationEvidence {
+    pub boot_measurements: Option<TdxBootMeasurements>,
     pub signer: SigningIdentity,
     pub tcb_status: TcbStatus,
     pub advisory_ids: Vec<String>,

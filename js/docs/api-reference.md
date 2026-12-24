@@ -105,10 +105,11 @@ For a proxy that terminates TLS, or an HTTP endpoint, set
 ## Deployments and receipts
 
 **Before inference.** `await client.verify(model)` returns `gateway`, `models`,
-and `verifiedAt`. Every returned model report must verify. Models without NEAR
-model attestation use Gateway-only verification. Model E2EE and model deployment
-policies require verified model evidence. The verified Gateway and model
-attestations expose their original decoded reports in `report`.
+and `verifiedAt`. Models without NEAR model attestation use Gateway-only
+verification by default. Model E2EE and model deployment
+policies require verified model evidence.
+The verified Gateway and model attestations expose their original decoded
+reports in `report`.
 Pass `{ forceRefresh: true }` as the second argument to refresh the model's cached reports.
 
 **After inference.** `await client.verifyResponse(id)` verifies the signature
@@ -166,14 +167,6 @@ Use `await parseModelCollateralParams(report)` to get separate lookup parameters
 - **AMD SEV-SNP** — For model reports, supply `AmdSnpCollateral` with `kind: "amd"`. Always include the CRL. Add the VCEK and signing chain only when the report lacks certificates. Use the raw response bytes from the returned AMD KDS paths.
 - **NVIDIA** — Keep each NRAS request body with its signed verdict because reports can share a nonce. Supply independently trusted public keys. The SDK checks the signature, issuer, validity period, nonce and verdict. Successful verification returns `verified` and satisfies `gpuEvidence: 'required'`.
 - **Compose Manager** — The report already contains the manager’s quote and action log. Use `composeManagerAttestation.intelQuote` to select its TDX collateral. Omitting `composeManager` skips this check even when the report includes the evidence. If you require it, check `verified.deployment.composeManager`.
-
-## Experimental Direct client
-
-Use `DirectInferenceClient` with the model endpoint in `baseUrl` to send Chat Completions directly.
-Call `verifyResponse(id)` with the completion ID to verify a response.
-The preflight result includes `servingAttestation` and `attestations`. The receipt’s `attestations` contains the reports matching its signer.
-For standalone verification, use `DirectAttestationClient`, `verifyDirectModelAttestations`, and `verifyDirectModelResponse`.
-[Direct usage and examples](./verification-guide.md#use-a-direct-model-endpoint)
 
 ## Encryption and transport
 

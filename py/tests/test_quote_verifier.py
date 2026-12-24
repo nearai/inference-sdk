@@ -9,30 +9,37 @@ import pytest
 from nearai_inference_sdk import VerificationError, create_default_intel_cpu_verifier
 from nearai_inference_sdk.core.dstack_attestation import verify_tdx_quote
 from nearai_inference_sdk.types.attestation_common import TcbStatus
-from nearai_inference_sdk.types.verification import AttestationPolicy
+from nearai_inference_sdk.types.verification import (
+    AttestationPolicy,
+    TdxQuoteVerificationResult,
+)
 from nearai_inference_sdk.utils import intel
 
-from .support.attestation import create_model_quote
+from .support.attestation import BOOT_MEASUREMENTS, create_model_quote
+
+
+def _td10(quote: TdxQuoteVerificationResult) -> dict[str, str]:
+    return {
+        'report_data': quote.report_data.hex(),
+        'mr_config_id': quote.mr_config_id.hex(),
+        'mr_td': BOOT_MEASUREMENTS.mr_td.hex(),
+        'rt_mr0': BOOT_MEASUREMENTS.rt_mr0.hex(),
+        'rt_mr1': BOOT_MEASUREMENTS.rt_mr1.hex(),
+        'rt_mr2': BOOT_MEASUREMENTS.rt_mr2.hex(),
+        'rt_mr3': quote.rt_mr3.hex(),
+        'td_attributes': '00' * 8,
+    }
 
 
 async def test_quote_factories_route_collateral_and_keep_configuration_isolated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    quote = create_model_quote()
+    quote = create_model_quote(boot_measurements=BOOT_MEASUREMENTS)
     collateral = object()
     requests: list[tuple[str, bytes]] = []
     verified_quotes: list[tuple[bytes, object, int]] = []
     parsed_quotes: list[bytes] = []
-    report = {
-        'report': {
-            'TD10': {
-                'report_data': quote.report_data.hex(),
-                'mr_config_id': quote.mr_config_id.hex(),
-                'rt_mr3': quote.rt_mr3.hex(),
-                'td_attributes': '00' * 8,
-            }
-        }
-    }
+    report = {'report': {'TD10': _td10(quote)}}
 
     async def get_collateral(url: str, raw: bytes) -> object:
         requests.append((url, raw))
@@ -97,14 +104,8 @@ async def test_dcap_td15_reports_and_tcb_policy(
     status: TcbStatus,
     accepted_by_default: bool,
 ) -> None:
-    quote = create_model_quote()
-    td10 = {
-        'report_data': quote.report_data.hex(),
-        'mr_config_id': quote.mr_config_id.hex(),
-        'rt_mr3': quote.rt_mr3.hex(),
-        'td_attributes': '00' * 8,
-    }
-    report_body = {'base': td10}
+    quote = create_model_quote(boot_measurements=BOOT_MEASUREMENTS)
+    report_body = {'base': _td10(quote)}
     if report_type == 'TD15Ex':
         report_body = {'base': report_body}
     verified = SimpleNamespace(
@@ -131,6 +132,7 @@ async def test_dcap_td15_reports_and_tcb_policy(
     assert result.report_data == quote.report_data
     assert result.mr_config_id == quote.mr_config_id
     assert result.rt_mr3 == quote.rt_mr3
+    assert result.boot_measurements == BOOT_MEASUREMENTS
     assert result.tcb_status == status
     if accepted_by_default:
         assert await verify_tdx_quote('aabb', None, None) == result
