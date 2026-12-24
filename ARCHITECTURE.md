@@ -103,12 +103,13 @@ even if the ID appears in the first chunk.
 
 ```mermaid
 flowchart TB
+    New("createResponseReceipt"):::fn --> R["ResponseReceipt"]:::data
     A["AttestationVerificationResult"]:::data -->|model key| Chat("createChatCompletion"):::entry
     Body["ChatCompletionsCreateParams"]:::data --> Chat
-    New("createResponseReceipt"):::fn -->|empty receipt| Chat
+    R --> Chat
+    Chat -->|fills| R
     Chat --> C["ChatCompletion"]:::data
     Chat --> S["ChatCompletionsStream"]:::data
-    Chat -->|fills| R["ResponseReceipt"]:::data
 
     classDef fn fill:#E7F4FF,stroke:#70A9DE,color:#155A9F,stroke-width:1.5px
     classDef data fill:#FFF3DC,stroke:#D9A354,color:#844B08,stroke-width:1.5px
