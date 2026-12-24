@@ -138,7 +138,8 @@ pub trait DeploymentPolicy: Send + Sync {
 }
 #[derive(Clone)]
 pub struct InferenceClientOptions {
-    /// Check every verified deployment before inference. Disabled by default.
+    #[cfg(test)]
+    /// Require model attestation and check every verified deployment before inference. Disabled by default.
     pub golden_measurements: Option<Arc<dyn GoldenMeasurementsVerifier>>,
     pub api_key: Option<String>,
     pub base_url: String,
@@ -181,6 +182,7 @@ impl Default for InferenceClientOptions {
             attestation_cache_ttl: Duration::from_secs(3600),
             response_cache_ttl: Duration::from_secs(3600),
             gateway_verification: GatewayVerificationOptions::default(),
+            #[cfg(test)]
             golden_measurements: None,
             model_verification: ModelVerificationOptions::default(),
             deployment_policy: None,
@@ -189,11 +191,12 @@ impl Default for InferenceClientOptions {
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct VerifyOptions {
-    /// Refresh this model's attestation and the online Golden catalog when enabled.
+    /// Start or join a fresh verification even when this model has an unexpired session.
     pub force_refresh: bool,
 }
 #[derive(Clone, Debug)]
 pub struct AttestationVerificationResult {
+    #[cfg(test)]
     pub golden_measurements: Option<GoldenMeasurementsResult>,
     pub gateway: VerifiedGatewayAttestation,
     pub models: Vec<VerifiedModelAttestation>,
@@ -255,6 +258,7 @@ pub(crate) struct Session {
     pub ohttp: Option<crate::OhttpClient>,
 }
 impl Session {
+    #[cfg(test)]
     fn verified_gateway(&self) -> Result<&VerifiedGatewayAttestation, VerificationError> {
         self.gateway
             .as_ref()
@@ -441,9 +445,12 @@ impl InferenceClient {
         direct: bool,
     ) -> Result<Self, InferenceError> {
         options.base_url = crate::cloud_api::parse_base_url(&options.base_url)?.to_string();
-        options.golden_measurements = options
-            .golden_measurements
-            .map(|v| v.into_client_verifier());
+        #[cfg(test)]
+        {
+            options.golden_measurements = options
+                .golden_measurements
+                .map(|v| v.into_client_verifier());
+        }
         if options.uses_ephemeral_model_key()
             && (direct || !options.e2ee || options.e2ee_version != E2eeVersion::V4)
         {
@@ -504,8 +511,12 @@ impl InferenceClient {
         model: &str,
         options: VerifyOptions,
     ) -> Result<AttestationVerificationResult, InferenceError> {
+        #[cfg(not(test))]
+        let session = self.session_with_options(model, options).await?;
+        #[cfg(test)]
         let (session, golden_measurements) = self.preflight(model, options).await?;
         Ok(AttestationVerificationResult {
+            #[cfg(test)]
             golden_measurements,
             gateway: session
                 .gateway
@@ -516,9 +527,15 @@ impl InferenceClient {
         })
     }
     pub(crate) async fn session(&self, model: &str) -> Result<Arc<Session>, InferenceError> {
-        Ok(self.preflight(model, VerifyOptions::default()).await?.0)
+        #[cfg(test)]
+        if self.inner.options.golden_measurements.is_some() {
+            return Ok(self.preflight(model, VerifyOptions::default()).await?.0);
+        }
+        self.session_with_options(model, VerifyOptions::default())
+            .await
     }
 
+    #[cfg(test)]
     async fn preflight(
         &self,
         model: &str,
@@ -529,9 +546,12 @@ impl InferenceClient {
         };
         let Some(cache) = verifier.built_in() else {
             let session = self.session_with_options(model, options).await?;
-            let summary = verifier
-                .verify(session.verified_gateway()?, &session.models)
-                .await?;
+            let summary = verify_golden_measurements(
+                session.verified_gateway()?,
+                &session.models,
+                Some(verifier),
+            )
+            .await?;
             return Ok((session, Some(summary)));
         };
         let cached = self
@@ -1576,11 +1596,13 @@ async fn create_session(
         let metadata = api.fetch_model_metadata(model).await?;
         let o = &options.model_verification;
         if !supports_near_model_attestation(&metadata) {
-            if options.e2ee
+            let required = options.e2ee
                 || o.policy.is_some()
                 || o.deployment.is_some()
-                || options.deployment_policy.is_some()
-            {
+                || options.deployment_policy.is_some();
+            #[cfg(test)]
+            let required = required || options.golden_measurements.is_some();
+            if required {
                 return Err(protocol(
                     "policy.model_attestation_required",
                     "model does not support NEAR attestation",
@@ -1873,6 +1895,7 @@ mod cache_tests {
     fn golden_session(image: &str) -> Arc<Session> {
         Arc::new(Session {
             gateway: Some(golden_measurements::gateway(image)),
+            models: vec![golden_measurements::model()],
             ..empty_session()
         })
     }
@@ -1961,10 +1984,7 @@ mod cache_tests {
 
     #[tokio::test]
     async fn client_propagates_custom_golden_rejection_without_retry() {
-        let mut session = golden_session("ab");
-        Arc::make_mut(&mut session)
-            .models
-            .push(golden_measurements::model());
+        let session = golden_session("ab");
         let client = InferenceClient::with_options(InferenceClientOptions {
             golden_measurements: Some(Arc::new(golden_measurements::Reject)),
             ..Default::default()

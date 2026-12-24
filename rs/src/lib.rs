@@ -15,6 +15,7 @@ mod dstack;
 mod errors;
 mod event_log;
 mod gateway;
+#[cfg(test)]
 mod golden_measurements;
 mod intel_collateral;
 mod local_model;
@@ -42,6 +43,7 @@ pub use compose_manager::{
 };
 pub use errors::{ApiError, ApiResource, ApiTransportReason, InferenceError, VerificationError};
 pub use gateway::verify_gateway_attestation;
+#[cfg(test)]
 pub use golden_measurements::{
     verify_golden_measurements, DefaultGoldenMeasurementsVerifier, GoldenMeasurementsCatalog,
     GoldenMeasurementsReport, GoldenMeasurementsResult, GoldenMeasurementsVerifier,

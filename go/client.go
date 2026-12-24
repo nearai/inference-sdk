@@ -108,7 +108,7 @@ func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, erro
 	if at < 0 || rt < 0 {
 		return nil, failure("api.invalid_input", nil)
 	}
-	if direct && o.GoldenMeasurements != nil {
+	if direct && o.goldenMeasurements != nil {
 		return nil, failure("api.invalid_input", nil)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -247,7 +247,7 @@ func (c *InferenceClient) VerifyWithOptions(ctx context.Context, model string, o
 		return AttestationVerificationResult{}, e
 	}
 	result := cloneResult(s.result)
-	result.GoldenMeasurements = summary
+	result.goldenMeasurements = summary
 	return result, nil
 }
 
@@ -439,7 +439,7 @@ func (c *inferenceClient) createSession(ctx context.Context, model string) (*ses
 			if len(s.result.Models) == 0 {
 				return nil, firstVerificationError
 			}
-		} else if o.E2EE || o.DeploymentPolicy != nil || opts.DeploymentVerifier != nil ||
+		} else if o.E2EE || o.goldenMeasurements != nil || o.DeploymentPolicy != nil || opts.DeploymentVerifier != nil ||
 			opts.Policy.AcceptedTCBStatuses != nil || opts.Policy.RequireGPUEvidence {
 			return nil, failure("policy.model_attestation_required", nil)
 		}

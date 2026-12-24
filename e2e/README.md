@@ -61,10 +61,6 @@ The [workflow](../.github/workflows/e2e.yml) tests all four SDKs in both environ
 on pushes to `main`, daily at 03:00 UTC and on manual dispatch from `main`.
 Failing live tests block releases.
 
-The Golden Measurements case runs only in production. It checks the Gateway
-and every attestation for `golden_model` in [live-cases.json](live-cases.json)
-against the signed catalog without sending a Chat request.
-
 ### Slack failure notifications
 
 For optional failure alerts, create a [Slack incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)

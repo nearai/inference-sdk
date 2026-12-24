@@ -28,12 +28,13 @@ from .core.direct_inference_client import (
     verify_direct_model_response,
 )
 from .core.e2ee_request import prepare_e2ee_chat_request, prepare_e2ee_v4_request
-from .core.golden_measurements import (
-    GoldenMeasurementsCatalog,
-    GoldenMeasurementsVerifier,
-    create_default_golden_measurements_verifier,
-    verify_golden_measurements,
-)
+
+# from .core.golden_measurements import (
+#     GoldenMeasurementsCatalog,
+#     GoldenMeasurementsVerifier,
+#     create_default_golden_measurements_verifier,
+#     verify_golden_measurements,
+# )
 from .core.inference_client import InferenceClient
 from .core.model_hardware import (
     ModelCollateralParams,
@@ -96,10 +97,11 @@ from .types.e2ee import (
     E2eeVersion,
     PreparedE2eeChatRequest,
 )
-from .types.golden_measurements import (
-    GoldenMeasurementsReport,
-    GoldenMeasurementsResult,
-)
+
+# from .types.golden_measurements import (
+#     GoldenMeasurementsReport,
+#     GoldenMeasurementsResult,
+# )
 from .types.inference_client import (
     AttestationVerificationResult,
     ChatCompletion,
@@ -221,10 +223,10 @@ __all__ = [
     'GatewayCollateral',
     'GatewayTlsBinding',
     'GatewayVerificationOptions',
-    'GoldenMeasurementsCatalog',
-    'GoldenMeasurementsReport',
-    'GoldenMeasurementsResult',
-    'GoldenMeasurementsVerifier',
+    # 'GoldenMeasurementsCatalog',
+    # 'GoldenMeasurementsReport',
+    # 'GoldenMeasurementsResult',
+    # 'GoldenMeasurementsVerifier',
     'GpuCollateral',
     'GpuEvidenceVerifier',
     'GpuVerifiers',
@@ -285,7 +287,7 @@ __all__ = [
     'VerifiedModelCompletionResult',
     'ant',
     'create_default_amd_cpu_verifier',
-    'create_default_golden_measurements_verifier',
+    # 'create_default_golden_measurements_verifier',
     'create_default_intel_cpu_verifier',
     'create_default_nvidia_gpu_verifier',
     'create_gpu_evidence_verifier',
@@ -309,7 +311,7 @@ __all__ = [
     'verify_direct_model_response',
     'verify_gateway_attestation',
     'verify_gateway_response',
-    'verify_golden_measurements',
+    # 'verify_golden_measurements',
     'verify_model_attestation',
     'verify_model_response',
     'verify_ohttp_key_config',

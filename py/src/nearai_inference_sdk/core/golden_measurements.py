@@ -44,6 +44,7 @@ _IMAGE = re.compile(
     r'(?:\$\{[A-Za-z_][A-Za-z0-9_]*:?-)?([A-Za-z0-9][A-Za-z0-9._:/-]*)@(sha256:[0-9a-f]{64})\b',
     re.IGNORECASE | re.ASCII,
 )
+_MANAGER_IMAGES = {'nearaidev/compose-manager', 'nearaidev/compose-manager-launcher'}
 
 
 def _error(reason: str):
@@ -241,13 +242,17 @@ def _check(data, kind, boot_measurements, deployment, vm_config, decision):
         raise _error('image') from exc
     if not isinstance(text, str):
         raise _error('image')
-    _check_images(_compose_images(text), data, decision)
+    images, requires_manager = _compose_images(text)
+    _check_images(images, data, decision)
+    if kind == 'inference' and requires_manager and deployment.compose_manager is None:
+        raise _error('missing_manager')
 
 
 def _compose_images(text, *, managed=False):
     refs = _image_refs(
         _strip_compose_comments(text) if managed else text, managed=managed
     )
+    requires_manager = False
     try:
         compose = YAML(typ='safe').load(text) or {}
         for service in compose.get('services', {'main': compose}).values():
@@ -266,10 +271,13 @@ def _compose_images(text, *, managed=False):
                 re.IGNORECASE | re.ASCII,
             ):
                 raise _error('image')
-            refs.update(_image_refs(service['image']))
+            service_refs = _image_refs(service['image'])
+            refs.update(service_refs)
+            if any(name in _MANAGER_IMAGES for name, _ in service_refs):
+                requires_manager = True
     except (YAMLError, TypeError, AttributeError) as exc:
         raise _error('image') from exc
-    return refs
+    return refs, requires_manager
 
 
 def _image_refs(text, *, managed=False):
@@ -328,24 +336,6 @@ def _catalog_urls(url: str) -> tuple[str, str]:
 
 
 async def _latest(document_url: str, bundle_url: str, certificate_identity: str):
-    if document_url == _PRODUCTION_CATALOG_URL:
-        try:
-            async with httpx.AsyncClient(follow_redirects=False, timeout=20) as client:
-                response = await client.head(
-                    'https://github.com/nearai/golden-measurements/releases/latest'
-                )
-        except httpx.HTTPError as exc:
-            raise _error('unavailable') from exc
-        match = re.fullmatch(
-            r'https://github\.com/nearai/golden-measurements/releases/tag/(prod-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\.[0-9]+)?)',
-            response.headers.get('location', ''),
-        )
-        if not response.has_redirect_location or not match:
-            raise _error('unavailable')
-        tag = match[1]
-        document_url, bundle_url = _catalog_urls(
-            _PRODUCTION_CATALOG_URL.replace('/latest/download/', f'/download/{tag}/')
-        )
     raw, bundle = await asyncio.gather(_download(document_url), _download(bundle_url))
     return await asyncio.to_thread(
         GoldenMeasurementsCatalog.from_signed,
@@ -413,7 +403,8 @@ async def _compose(digest, entry, source):
         raw = source.get(digest)
         if raw is None:
             raise _error('missing_compose_file')
-    return _compose_images(raw.decode(), managed=True)
+    images, _ = _compose_images(raw.decode(), managed=True)
+    return images
 
 
 def _strip_compose_comments(text: str) -> str:
@@ -446,6 +437,11 @@ def create_default_golden_measurements_verifier(
     )
 
 
+def _require_models(models: Sequence[VerifiedModelAttestation]) -> None:
+    if not isinstance(models, Sequence) or len(models) == 0:
+        raise verification_failure('policy.model_attestation_required')
+
+
 async def verify_golden_measurements(
     gateway: VerifiedGatewayAttestation,
     models: Sequence[VerifiedModelAttestation],
@@ -453,7 +449,8 @@ async def verify_golden_measurements(
     *,
     verifier: GoldenMeasurementsVerifier | None = None,
 ) -> GoldenMeasurementsResult:
-    """Check verified attestations online, with a local catalog, or with a custom verifier."""
+    """Check the verified Gateway and at least one verified model report."""
+    _require_models(models)
     if verifier is None:
         verifier = create_default_golden_measurements_verifier(catalog=catalog)
     elif catalog is not None:
@@ -574,12 +571,6 @@ class _DefaultGoldenMeasurementsVerifier:
                 }
                 manager = report.deployment.compose_manager
                 if manager is None:
-                    if (
-                        kind == 'inference'
-                        and 'nearaidev/compose-manager'
-                        in report.deployment.app_compose.lower()
-                    ):
-                        raise _error('missing_manager')
                     return result
                 if runtime.snp_launch_measurement is not None:
                     raise _error('unsupported_snp_manager')
@@ -619,6 +610,7 @@ class _DefaultGoldenMeasurementsVerifier:
         gateway: VerifiedGatewayAttestation,
         models: Sequence[VerifiedModelAttestation],
     ) -> GoldenMeasurementsResult:
+        _require_models(models)
         catalog, cached = await self._get_catalog(False)
         try:
             return await self._match(gateway, models, catalog)

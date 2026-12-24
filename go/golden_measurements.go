@@ -90,25 +90,25 @@ type goldenSnapshot struct {
 	OS     map[string]goldenOS `json:"os_images"`
 }
 
-// GoldenMeasurementsCatalog holds a verified production snapshot shared by Gateway and model policies.
-type GoldenMeasurementsCatalog struct {
+// goldenMeasurementsCatalog holds a verified production snapshot shared by Gateway and model policies.
+type goldenMeasurementsCatalog struct {
 	snapshot goldenSnapshot
 	digest   string
 	files    map[string]func() goldenImages
 }
 
 // Digest returns the SHA-256 of the original signed bytes as lowercase hex.
-func (g *GoldenMeasurementsCatalog) Digest() string { return g.digest }
+func (g *goldenMeasurementsCatalog) Digest() string { return g.digest }
 
 func goldenError(reason string) error { return detail("policy.golden_measurements", "reason", reason) }
 
-// NewGoldenMeasurementsCatalogFromSigned verifies the release and indexes the supplied Compose files by SHA-256.
-func NewGoldenMeasurementsCatalogFromSigned(catalogJSON, signatureBundle []byte, composeFiles [][]byte) (*GoldenMeasurementsCatalog, error) {
-	return NewGoldenMeasurementsCatalogFromSignedWithIdentity(catalogJSON, signatureBundle, composeFiles, productionGoldenCertificateIdentity)
+// newGoldenMeasurementsCatalogFromSigned verifies the release and indexes the supplied Compose files by SHA-256.
+func newGoldenMeasurementsCatalogFromSigned(catalogJSON, signatureBundle []byte, composeFiles [][]byte) (*goldenMeasurementsCatalog, error) {
+	return newGoldenMeasurementsCatalogFromSignedWithIdentity(catalogJSON, signatureBundle, composeFiles, productionGoldenCertificateIdentity)
 }
 
-// NewGoldenMeasurementsCatalogFromSignedWithIdentity requires the given certificate identity in both the signature and the catalog.
-func NewGoldenMeasurementsCatalogFromSignedWithIdentity(catalogJSON, signatureBundle []byte, composeFiles [][]byte, certificateIdentity string) (*GoldenMeasurementsCatalog, error) {
+// newGoldenMeasurementsCatalogFromSignedWithIdentity requires the given certificate identity in both the signature and the catalog.
+func newGoldenMeasurementsCatalogFromSignedWithIdentity(catalogJSON, signatureBundle []byte, composeFiles [][]byte, certificateIdentity string) (*goldenMeasurementsCatalog, error) {
 	var b bundle.Bundle
 	if json.Unmarshal(signatureBundle, &b) != nil || b.GetMessageSignature() == nil {
 		return nil, goldenError("signature")
@@ -131,7 +131,7 @@ func NewGoldenMeasurementsCatalogFromSignedWithIdentity(catalogJSON, signatureBu
 	return goldenMeasurementsCatalogFromVerified(catalogJSON, composeFiles, certificateIdentity)
 }
 
-func goldenMeasurementsCatalogFromVerified(catalogJSON []byte, composeFiles [][]byte, certificateIdentity string) (*GoldenMeasurementsCatalog, error) {
+func goldenMeasurementsCatalogFromVerified(catalogJSON []byte, composeFiles [][]byte, certificateIdentity string) (*goldenMeasurementsCatalog, error) {
 	var header struct {
 		Version int `json:"schema_version"`
 	}
@@ -150,17 +150,18 @@ func goldenMeasurementsCatalogFromVerified(catalogJSON []byte, composeFiles [][]
 	return newGoldenMeasurementsCatalog(s, catalogJSON, composeFiles), nil
 }
 
-func newGoldenMeasurementsCatalog(s goldenSnapshot, catalogJSON []byte, composeFiles [][]byte) *GoldenMeasurementsCatalog {
+func newGoldenMeasurementsCatalog(s goldenSnapshot, catalogJSON []byte, composeFiles [][]byte) *goldenMeasurementsCatalog {
 	files := make(map[string]func() goldenImages, len(composeFiles))
 	for _, raw := range composeFiles {
 		hash := sha256.Sum256(raw)
 		text := string(raw)
 		files[hex.EncodeToString(hash[:])] = sync.OnceValue(func() goldenImages {
-			return composeImages(text, true)
+			images, _ := composeImages(text, true)
+			return images
 		})
 	}
 	digest := sha256.Sum256(catalogJSON)
-	return &GoldenMeasurementsCatalog{snapshot: s, digest: hex.EncodeToString(digest[:]), files: files}
+	return &goldenMeasurementsCatalog{snapshot: s, digest: hex.EncodeToString(digest[:]), files: files}
 }
 
 var goldenAliases = map[string]string{"vcpus": "cpu_count", "memory_bytes": "memory_size", "qemu": "qemu_version", "gpus": "num_gpus", "nvswitches": "num_nvswitches"}
@@ -208,7 +209,7 @@ var goldenDigest = regexp.MustCompile(`@sha256:[0-9a-f]{64}`)
 var goldenRef = regexp.MustCompile(`(?i)(?:\$\{[a-z_][a-z0-9_]*:?-)?([a-z0-9][a-z0-9._:/-]*)@(sha256:[0-9a-f]{64})\b`)
 var goldenHub = regexp.MustCompile(`^(?:index\.|registry-1\.)?docker\.io/(?:library/)?`)
 
-func (g *GoldenMeasurementsCatalog) check(kind string, boot TDXBootMeasurements, d MeasuredDeployment, config string, decision *goldenDecision) error {
+func (g *goldenMeasurementsCatalog) check(kind string, boot TDXBootMeasurements, d MeasuredDeployment, config string, decision *goldenDecision) error {
 	s := &g.snapshot
 	m := d.RuntimeMeasurements
 	snp := m.SNPLaunchMeasurement
@@ -251,7 +252,14 @@ func (g *GoldenMeasurementsCatalog) check(kind string, boot TDXBootMeasurements,
 	if json.Unmarshal([]byte(d.AppCompose), &app) != nil {
 		return goldenError("image")
 	}
-	return g.checkImages(composeImages(app.Compose, false), decision)
+	images, requiresManager := composeImages(app.Compose, false)
+	if err := g.checkImages(images, decision); err != nil {
+		return err
+	}
+	if kind == "inference" && requiresManager && d.ComposeManager == nil {
+		return goldenError("missing_manager")
+	}
+	return nil
 }
 
 // Compose bytes determine image references. Approval depends on the current
@@ -259,7 +267,7 @@ func (g *GoldenMeasurementsCatalog) check(kind string, boot TDXBootMeasurements,
 type goldenImage struct{ name, digest string }
 type goldenImages map[goldenImage]struct{}
 
-func composeImages(text string, managed bool) goldenImages {
+func composeImages(text string, managed bool) (images goldenImages, requiresManager bool) {
 	type service struct {
 		Image      *string
 		Build      any
@@ -270,9 +278,9 @@ func composeImages(text string, managed bool) goldenImages {
 		Services map[string]service
 	}
 	if yaml.Unmarshal([]byte(text), &compose) != nil {
-		return nil
+		return nil, false
 	}
-	images := make(goldenImages)
+	images = make(goldenImages)
 	if compose.Services == nil {
 		compose.Services = map[string]service{"main": compose.service}
 	}
@@ -284,13 +292,22 @@ func composeImages(text string, managed bool) goldenImages {
 			continue
 		}
 		if !goldenPinnedImage.MatchString(*svc.Image) || !images.add(*svc.Image, false) {
-			return nil
+			return nil, false
+		}
+	}
+	// Only boot service images require manager evidence. Still check every pinned reference below.
+	if !managed {
+		for image := range images {
+			if image.name == "nearaidev/compose-manager" || image.name == "nearaidev/compose-manager-launcher" {
+				requiresManager = true
+				break
+			}
 		}
 	}
 	if !images.add(text, managed) {
-		return nil
+		return nil, false
 	}
-	return images
+	return images, requiresManager
 }
 
 var goldenPinnedImage = regexp.MustCompile("(?i)^(?:\\$\\{[a-z_][a-z0-9_]*:?-)?[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}\\}?$")
@@ -318,7 +335,7 @@ func (images goldenImages) add(input string, managed bool) bool {
 	return true
 }
 
-func (g *GoldenMeasurementsCatalog) images(input string, decision *goldenDecision, managed bool) error {
+func (g *goldenMeasurementsCatalog) images(input string, decision *goldenDecision, managed bool) error {
 	images := make(goldenImages)
 	if !images.add(input, managed) {
 		return goldenError("image")
@@ -326,7 +343,7 @@ func (g *GoldenMeasurementsCatalog) images(input string, decision *goldenDecisio
 	return g.checkImages(images, decision)
 }
 
-func (g *GoldenMeasurementsCatalog) checkImages(images goldenImages, decision *goldenDecision) error {
+func (g *goldenMeasurementsCatalog) checkImages(images goldenImages, decision *goldenDecision) error {
 	if images == nil {
 		return goldenError("image")
 	}
@@ -338,54 +355,67 @@ func (g *GoldenMeasurementsCatalog) checkImages(images goldenImages, decision *g
 	return nil
 }
 
-// GoldenMeasurementsVerifier checks authenticated Gateway and model evidence.
+// goldenMeasurementsVerifier checks a verified Gateway and one or more verified model reports.
 // Return a non-nil result on success or an error to reject the deployment.
-type GoldenMeasurementsVerifier interface {
-	Verify(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*GoldenMeasurementsResult, error)
+type goldenMeasurementsVerifier interface {
+	Verify(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*goldenMeasurementsResult, error)
 }
 
-// GoldenMeasurementsVerifierFunc adapts a function to a GoldenMeasurementsVerifier.
-type GoldenMeasurementsVerifierFunc func(context.Context, VerifiedAttestation, []VerifiedAttestation) (*GoldenMeasurementsResult, error)
+// goldenMeasurementsVerifierFunc adapts a function to a goldenMeasurementsVerifier.
+type goldenMeasurementsVerifierFunc func(context.Context, VerifiedAttestation, []VerifiedAttestation) (*goldenMeasurementsResult, error)
 
-func (f GoldenMeasurementsVerifierFunc) Verify(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
+func (f goldenMeasurementsVerifierFunc) Verify(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*goldenMeasurementsResult, error) {
 	if f == nil {
-		return nil, detail("api.invalid_input", "field", "GoldenMeasurements")
+		return nil, detail("api.invalid_input", "field", "goldenMeasurements")
+	}
+	if err := validateGoldenModels(ctx, models); err != nil {
+		return nil, err
 	}
 	return f(ctx, gateway, models)
 }
 
-// GoldenMeasurementsOptions configures the built-in verifier.
+// goldenMeasurementsOptions configures the built-in verifier.
 // The zero value uses the latest production release.
-type GoldenMeasurementsOptions struct {
+type goldenMeasurementsOptions struct {
 	URL                 string
 	CertificateIdentity string
-	Catalog             *GoldenMeasurementsCatalog
+	Catalog             *goldenMeasurementsCatalog
 	// CatalogTTL controls how long the online catalog is cached. Nil means one hour.
 	CatalogTTL *time.Duration
 }
 
-// GoldenMeasurementsReport summarizes the checks for one deployment.
-type GoldenMeasurementsReport struct {
+// goldenMeasurementsReport summarizes the checks for one deployment.
+type goldenMeasurementsReport struct {
 	Boot           string
 	MRKMS          string
 	ComposeManager string
 	ComposeFiles   []string
 }
 
-// GoldenMeasurementsResult identifies the catalog and the deployments checked against it.
-type GoldenMeasurementsResult struct {
+// goldenMeasurementsResult identifies the catalog and the deployments checked against it.
+type goldenMeasurementsResult struct {
 	SchemaVersion int
 	Digest        string
 	PublishedAt   time.Time
-	Gateway       GoldenMeasurementsReport
-	Models        []GoldenMeasurementsReport
+	Gateway       goldenMeasurementsReport
+	Models        []goldenMeasurementsReport
 }
 
-// VerifyGoldenMeasurements checks the results of VerifyGatewayAttestation and
-// VerifyModelAttestation. Pass nil for the latest production catalog, a
-// *GoldenMeasurementsCatalog for offline matching or a reusable verifier.
-func VerifyGoldenMeasurements(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation, verifier GoldenMeasurementsVerifier) (*GoldenMeasurementsResult, error) {
+func validateGoldenModels(ctx context.Context, models []VerifiedAttestation) error {
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(models) == 0 {
+		return failure("policy.model_attestation_required", nil)
+	}
+	return nil
+}
+
+// verifyGoldenMeasurements checks the result of VerifyGatewayAttestation and
+// at least one result of VerifyModelAttestation. Pass nil for the latest production catalog, a
+// *goldenMeasurementsCatalog for offline matching or a reusable verifier.
+func verifyGoldenMeasurements(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation, verifier goldenMeasurementsVerifier) (*goldenMeasurementsResult, error) {
+	if err := validateGoldenModels(ctx, models); err != nil {
 		return nil, err
 	}
 	if verifier == nil {
@@ -406,14 +436,14 @@ func VerifyGoldenMeasurements(ctx context.Context, gateway VerifiedAttestation, 
 }
 
 // Verify checks the supplied reports using only the signed catalog and local Compose files.
-func (g *GoldenMeasurementsCatalog) Verify(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
+func (g *goldenMeasurementsCatalog) Verify(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*goldenMeasurementsResult, error) {
 	return (&goldenVerifier{fixed: g}).verify(ctx, ctx, gateway, models)
 }
 
-// CreateDefaultGoldenMeasurementsVerifier returns a reusable verifier for the
+// createDefaultGoldenMeasurementsVerifier returns a reusable verifier for the
 // latest production release. Pass one options value to configure it.
 // Calls share the catalog cache and downloaded Compose files.
-func CreateDefaultGoldenMeasurementsVerifier(options ...GoldenMeasurementsOptions) (GoldenMeasurementsVerifier, error) {
+func createDefaultGoldenMeasurementsVerifier(options ...goldenMeasurementsOptions) (goldenMeasurementsVerifier, error) {
 	v, err := newGoldenVerifier(options...)
 	if err != nil {
 		return nil, err
@@ -422,20 +452,20 @@ func CreateDefaultGoldenMeasurementsVerifier(options ...GoldenMeasurementsOption
 }
 
 type goldenVerifier struct {
-	fixed      *GoldenMeasurementsCatalog
+	fixed      *goldenMeasurementsCatalog
 	catalogTTL time.Duration
 	mu         sync.Mutex
-	current    *GoldenMeasurementsCatalog
+	current    *goldenMeasurementsCatalog
 	expires    time.Time
 	files      sync.Map
 	requests   singleflight.Group
-	load       func(context.Context) (*GoldenMeasurementsCatalog, error)
+	load       func(context.Context) (*goldenMeasurementsCatalog, error)
 }
 
-func newGoldenVerifier(options ...GoldenMeasurementsOptions) (*goldenVerifier, error) {
-	var config GoldenMeasurementsOptions
+func newGoldenVerifier(options ...goldenMeasurementsOptions) (*goldenVerifier, error) {
+	var config goldenMeasurementsOptions
 	if len(options) > 1 {
-		return nil, detail("api.invalid_input", "field", "GoldenMeasurements")
+		return nil, detail("api.invalid_input", "field", "goldenMeasurements")
 	}
 	if len(options) == 1 {
 		config = options[0]
@@ -465,16 +495,7 @@ func newGoldenVerifier(options ...GoldenMeasurementsOptions) (*goldenVerifier, e
 	if err != nil {
 		return nil, err
 	}
-	g.load = func(ctx context.Context) (*GoldenMeasurementsCatalog, error) {
-		documentURL, bundleURL := documentURL, bundleURL
-		if documentURL == productionGoldenCatalogURL {
-			tag, err := latestGoldenTag(ctx)
-			if err != nil {
-				return nil, err
-			}
-			documentURL = strings.Replace(documentURL, "/latest/download/", "/download/"+tag+"/", 1)
-			bundleURL = documentURL + ".sigstore.json"
-		}
+	g.load = func(ctx context.Context) (*goldenMeasurementsCatalog, error) {
 		catalogJSON, err := goldenDownload(ctx, documentURL)
 		if err != nil {
 			return nil, err
@@ -483,7 +504,7 @@ func newGoldenVerifier(options ...GoldenMeasurementsOptions) (*goldenVerifier, e
 		if err != nil {
 			return nil, err
 		}
-		return NewGoldenMeasurementsCatalogFromSignedWithIdentity(catalogJSON, signatureBundle, nil, identity)
+		return newGoldenMeasurementsCatalogFromSignedWithIdentity(catalogJSON, signatureBundle, nil, identity)
 	}
 	return g, nil
 }
@@ -521,12 +542,12 @@ func goldenDownload(ctx context.Context, url string) ([]byte, error) {
 	return raw, nil
 }
 
-func (g *goldenVerifier) get(ctx, client context.Context, force bool) (*GoldenMeasurementsCatalog, bool, error) {
+func (g *goldenVerifier) get(ctx, client context.Context, force bool) (*goldenMeasurementsCatalog, bool, error) {
 	if g.fixed != nil {
 		return g.fixed, false, nil
 	}
 	if g.load == nil {
-		// A typed nil *GoldenMeasurementsCatalog must not trigger an online check.
+		// A typed nil *goldenMeasurementsCatalog must not trigger an online check.
 		return nil, false, detail("api.invalid_input", "field", "GoldenMeasurements.Catalog")
 	}
 	g.mu.Lock()
@@ -553,30 +574,8 @@ func (g *goldenVerifier) get(ctx, client context.Context, force bool) (*GoldenMe
 		if r.Err != nil {
 			return nil, false, r.Err
 		}
-		return r.Val.(*GoldenMeasurementsCatalog), false, nil
+		return r.Val.(*goldenMeasurementsCatalog), false, nil
 	}
-}
-
-var goldenTag = regexp.MustCompile(`^https://github\.com/nearai/golden-measurements/releases/tag/(prod-\d{4}-\d{2}-\d{2}(?:\.\d+)?)$`)
-
-func latestGoldenTag(ctx context.Context) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://github.com/nearai/golden-measurements/releases/latest", nil)
-	if err != nil {
-		return "", goldenError("unavailable")
-	}
-	client := http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", goldenError("unavailable")
-	}
-	defer resp.Body.Close()
-	switch resp.StatusCode {
-	case 301, 302, 303, 307, 308:
-		if match := goldenTag.FindStringSubmatch(resp.Header.Get("Location")); match != nil {
-			return match[1], nil
-		}
-	}
-	return "", goldenError("unavailable")
 }
 
 var goldenRepo = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$`)
@@ -624,7 +623,7 @@ func (g *goldenVerifier) compose(ctx, client context.Context, h string, entry go
 		if hex.EncodeToString(hash[:]) != h {
 			return nil, goldenError("compose_digest")
 		}
-		images := composeImages(string(raw), true)
+		images, _ := composeImages(string(raw), true)
 		g.files.Store(h, images)
 		return images, nil
 	})
@@ -639,8 +638,8 @@ func (g *goldenVerifier) compose(ctx, client context.Context, h string, entry go
 	}
 }
 
-func (g *goldenVerifier) report(ctx, client context.Context, decision *goldenDecision, catalog *GoldenMeasurementsCatalog, v VerifiedAttestation, kind string) (GoldenMeasurementsReport, error) {
-	var out GoldenMeasurementsReport
+func (g *goldenVerifier) report(ctx, client context.Context, decision *goldenDecision, catalog *goldenMeasurementsCatalog, v VerifiedAttestation, kind string) (goldenMeasurementsReport, error) {
+	var out goldenMeasurementsReport
 	if err := catalog.check(kind, v.BootMeasurements, v.Deployment, v.Report.VMConfig, decision); err != nil {
 		return out, err
 	}
@@ -651,9 +650,6 @@ func (g *goldenVerifier) report(ctx, client context.Context, decision *goldenDec
 	}
 	manager := v.Deployment.ComposeManager
 	if manager == nil {
-		if kind == "inference" && strings.Contains(strings.ToLower(v.Deployment.AppCompose), "nearaidev/compose-manager") {
-			return out, goldenError("missing_manager")
-		}
 		return out, nil
 	}
 	if v.Deployment.RuntimeMeasurements.SNPLaunchMeasurement != "" {
@@ -717,13 +713,13 @@ func (g *goldenVerifier) report(ctx, client context.Context, decision *goldenDec
 	return out, nil
 }
 
-func (g *goldenVerifier) Verify(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
+func (g *goldenVerifier) Verify(ctx context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*goldenMeasurementsResult, error) {
 	// A canceled caller must not abort another caller's shared download.
 	return g.verify(ctx, context.WithoutCancel(ctx), gateway, models)
 }
 
-func (g *goldenVerifier) verify(ctx, shared context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
-	if err := ctx.Err(); err != nil {
+func (g *goldenVerifier) verify(ctx, shared context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*goldenMeasurementsResult, error) {
+	if err := validateGoldenModels(ctx, models); err != nil {
 		return nil, err
 	}
 	for force := false; ; force = true {
@@ -738,8 +734,8 @@ func (g *goldenVerifier) verify(ctx, shared context.Context, gateway VerifiedAtt
 	}
 }
 
-func (g *goldenVerifier) match(ctx, client context.Context, catalog *GoldenMeasurementsCatalog, gateway VerifiedAttestation, models []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
-	out := &GoldenMeasurementsResult{SchemaVersion: goldenSchemaVersion, Digest: catalog.digest, PublishedAt: catalog.snapshot.Published}
+func (g *goldenVerifier) match(ctx, client context.Context, catalog *goldenMeasurementsCatalog, gateway VerifiedAttestation, models []VerifiedAttestation) (*goldenMeasurementsResult, error) {
+	out := &goldenMeasurementsResult{SchemaVersion: goldenSchemaVersion, Digest: catalog.digest, PublishedAt: catalog.snapshot.Published}
 	var err error
 	decision := &goldenDecision{now: time.Now()}
 	out.Gateway, err = g.report(ctx, client, decision, catalog, gateway, "cloud_api")
@@ -771,15 +767,15 @@ func shouldRefreshGoldenInputs(err error) bool {
 	return true
 }
 
-func (c *inferenceClient) preflight(ctx context.Context, model string, o VerifyOptions) (*session, *GoldenMeasurementsResult, error) {
+func (c *inferenceClient) preflight(ctx context.Context, model string, o VerifyOptions) (*session, *goldenMeasurementsResult, error) {
 	var builtIn *goldenVerifier
-	switch verifier := c.options.GoldenMeasurements.(type) {
+	switch verifier := c.options.goldenMeasurements.(type) {
 	case nil:
 		s, err := c.getSessionWithOptions(ctx, model, o)
 		return s, nil, err
 	case *goldenVerifier:
 		builtIn = verifier
-	case *GoldenMeasurementsCatalog:
+	case *goldenMeasurementsCatalog:
 		builtIn = &goldenVerifier{fixed: verifier}
 	default:
 		s, err := c.getSessionWithOptions(ctx, model, o)
@@ -788,7 +784,7 @@ func (c *inferenceClient) preflight(ctx context.Context, model string, o VerifyO
 		}
 		// Keep callback mutations out of cached attestations and request keys.
 		evidence := cloneResult(s.result)
-		result, err := VerifyGoldenMeasurements(ctx, *evidence.Gateway, evidence.Models, verifier)
+		result, err := verifyGoldenMeasurements(ctx, *evidence.Gateway, evidence.Models, verifier)
 		return s, result, err
 	}
 	// Closing one client should stop its wait without canceling a shared download.
@@ -801,7 +797,7 @@ func (c *inferenceClient) preflight(ctx context.Context, model string, o VerifyO
 	cached := c.sessions[model]
 	c.mu.Unlock()
 	var s *session
-	var catalog *GoldenMeasurementsCatalog
+	var catalog *goldenMeasurementsCatalog
 	var attestationHit, catalogHit bool
 	for attempt := 0; ; attempt++ {
 		var attErr, catErr error

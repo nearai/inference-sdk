@@ -41,13 +41,15 @@ console.log(`Verified ${verified.signatureKind} response`);
 console.log(completion.choices[0]?.message.content ?? '');
 ```
 
-The client uses the NEAR AI Cloud Gateway by default. It verifies the Gateway and
-every returned model report before inference. Call `verifyResponse(id)` to verify
-the response signature. For streams, you can verify as soon as the terminal event arrives.
+The client uses the NEAR AI Cloud Gateway by default. Before inference, it
+verifies the Gateway and supported model deployments.
+Call `verifyResponse(id)` to verify the response signature.
+For streams, you can verify as soon as the terminal event arrives.
 
 In Node.js, import from `@nearai/inference-sdk/node` for attested Gateway TLS
 pinning. In browsers, import from `@nearai/inference-sdk`; browser Fetch does not
-expose the TLS peer certificate.
+expose the TLS peer certificate. If CORS blocks a verification request,
+[configure a proxy for the affected service](./docs/verification-guide.md#configure-attestation-service-urls).
 
 ## Configuration
 
@@ -59,9 +61,10 @@ expose the TLS peer certificate.
 | OHTTP for Chat, Responses, and Messages | Disabled; enable with `ohttp: true`; requires Ed25519 |
 
 Call `await client.verify(model)` to verify a deployment before sending a prompt.
-Use [Golden Measurements](../GOLDEN_MEASUREMENTS.md) to check deployments against a signed catalog.
-For models without model attestation, use Gateway-only verification with E2EE
-disabled and no model attestation policy or deployment checks configured.
+Use a deployment policy to restrict which deployments you accept.
+For models without NEAR model attestation, the SDK can verify just the Gateway.
+To allow this, leave E2EE disabled and omit model
+attestation policies and deployment checks.
 
 ## Documentation
 

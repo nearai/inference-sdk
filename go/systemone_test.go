@@ -358,14 +358,14 @@ func TestSystemOneSharesChatSession(t *testing.T) {
 }
 
 func TestSystemOneRechecksGoldenBeforeRetry(t *testing.T) {
-	client, cloud := systemOneClient(t, false, Ed25519, func(f *systemOneCloud, o *InferenceOptions) {
+	client, cloud := systemOneClient(t, true, Ed25519, func(f *systemOneCloud, o *InferenceOptions) {
 		f.status = http.StatusServiceUnavailable
 		o.MaxRetries = 1
-		o.GoldenMeasurements = GoldenMeasurementsVerifierFunc(func(context.Context, VerifiedAttestation, []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
+		o.goldenMeasurements = goldenMeasurementsVerifierFunc(func(context.Context, VerifiedAttestation, []VerifiedAttestation) (*goldenMeasurementsResult, error) {
 			if f.calls.Load() > 0 {
 				return nil, goldenError("revoked")
 			}
-			return &GoldenMeasurementsResult{Digest: "custom"}, nil
+			return &goldenMeasurementsResult{Digest: "custom"}, nil
 		})
 	})
 	_, err := client.SystemOne(t.Context(), systemOneRequest())

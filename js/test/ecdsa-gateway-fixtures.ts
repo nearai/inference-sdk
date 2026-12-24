@@ -12,7 +12,7 @@ import {
 } from '../src/core/e2ee';
 import { appCompose, createGatewayTlsQuote } from './fixtures';
 
-import { model } from './inference-client-fixtures';
+import { eventLog, model } from './inference-client-fixtures';
 
 const gatewayKey = new ethers.Wallet(
   '0x0123456789012345678901234567890123456789012345678901234567890123',
@@ -21,15 +21,6 @@ const modelKey = new ethers.Wallet(
   '0xabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd',
 );
 export const modelPublicKey = modelKey.signingKey.publicKey.slice(4);
-const eventLog = [
-  {
-    digest: '00'.repeat(48),
-    imr: 3,
-    event_type: 0,
-    event: 'compose-hash',
-    event_payload: 'beef',
-  },
-];
 
 type EcdsaGatewayState = {
   readonly requests: Request[];

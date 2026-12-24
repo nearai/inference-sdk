@@ -43,9 +43,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The client uses the NEAR AI Cloud Gateway by default. It verifies the Gateway and
-every returned model report before inference. Call `verify_response(id)` to verify
-the response signature. For streaming Chat, finish iterating before verifying the completion ID.
+The client uses the NEAR AI Cloud Gateway by default. Before inference, it
+verifies the Gateway and supported model deployments.
+Call `verify_response(id)` to verify the response signature.
+For streaming Chat, finish iterating before verifying the completion ID.
 
 Use `create_chat_completion()` for JSON and `create_chat_completion_stream()` for streaming.
 The [runnable project](../examples/example-rs) includes the Tokio setup.
@@ -60,9 +61,10 @@ The [runnable project](../examples/example-rs) includes the Tokio setup.
 | OHTTP for Chat, Responses, and Messages | Disabled; enable with `ohttp: true`; requires Ed25519 |
 
 Call `client.verify(model).await?` to verify a deployment before sending a prompt.
-Use [Golden Measurements](../GOLDEN_MEASUREMENTS.md) to check deployments against a signed catalog.
-For models without model attestation, use Gateway-only verification with E2EE
-disabled and no model attestation policy or deployment checks configured.
+Use a deployment policy to restrict which deployments you accept.
+For models without NEAR model attestation, the SDK can verify just the Gateway.
+To allow this, leave E2EE disabled and omit model
+attestation policies and deployment checks.
 
 ## Documentation
 

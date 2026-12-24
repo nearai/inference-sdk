@@ -140,8 +140,9 @@ function imageRefs(text: string, managed = false): ImageRef[] {
   return refs;
 }
 
-function composeImages(text: string, managed = false): ImageRef[] {
+function composeImages(text: string, managed = false) {
   const refs = imageRefs(managed ? stripComposeComments(text) : text, managed);
+  let requiresManager = false;
   let compose: { services?: Record<string, unknown> };
   try {
     compose = parse(text, { merge: true, maxAliasCount: managed ? 512 : 100 });
@@ -170,9 +171,15 @@ function composeImages(text: string, managed = false): ImageRef[] {
       )
     )
       fail('image');
-    refs.push(...imageRefs(image));
+    const [ref] = imageRefs(image);
+    refs.push(ref);
+    if (
+      ref[0] === 'nearaidev/compose-manager' ||
+      ref[0] === 'nearaidev/compose-manager-launcher'
+    )
+      requiresManager = true;
   }
-  return refs;
+  return { refs, requiresManager };
 }
 
 function actionTime(timestamp: string) {
@@ -187,6 +194,12 @@ function actionTime(timestamp: string) {
 
 type GoldenEvidence = Pick<AttestationVerificationResult, 'gateway' | 'models'>;
 
+function requireModels(models: readonly VerifiedModelAttestation[]) {
+  if (!Array.isArray(models) || models.length === 0)
+    throw new VerificationError({ code: 'policy.model_attestation_required' });
+}
+
+/** Receives the verified Gateway and at least one verified NEAR model report. */
 export type GoldenMeasurementsVerifier = (
   evidence: GoldenEvidence,
 ) => Awaitable<GoldenMeasurementsResult>;
@@ -340,7 +353,10 @@ export class GoldenMeasurementsCatalog {
       fail('shape');
     const text = parseObject(deployment.appCompose)?.docker_compose_file;
     if (typeof text !== 'string') fail('image');
-    this.checkImages(composeImages(text), decision);
+    const { refs, requiresManager } = composeImages(text);
+    this.checkImages(refs, decision);
+    if (kind === 'inference' && requiresManager && !deployment.composeManager)
+      fail('missing_manager');
   }
 
   private checkImages(refs: ImageRef[], decision: GoldenDecision) {
@@ -372,16 +388,7 @@ export class GoldenMeasurementsCatalog {
           ? ('verified' as const)
           : ('unavailable' as const);
       const manager = report.deployment.composeManager;
-      if (!manager) {
-        if (
-          role === 'inference' &&
-          report.deployment.appCompose
-            .toLowerCase()
-            .includes('nearaidev/compose-manager')
-        )
-          fail('missing_manager');
-        return { boot: 'verified' as const, mrKms };
-      }
+      if (!manager) return { boot: 'verified' as const, mrKms };
       if (
         report.deployment.runtimeMeasurements.snpLaunchMeasurement !== undefined
       )
@@ -418,7 +425,7 @@ export class GoldenMeasurementsCatalog {
           if (!loadCompose) fail('missing_compose_file');
           file = await loadCompose(digest, entry);
         }
-        file.images ??= composeImages(file.text, true);
+        file.images ??= composeImages(file.text, true).refs;
         this.checkImages(file.images, decision);
         hashes.push(digest);
       }
@@ -452,30 +459,6 @@ export type GoldenMeasurementsReport = GoldenMeasurementsResult['gateway'];
 
 const productionCatalogUrl =
   'https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json';
-async function latestProductionTag(): Promise<string> {
-  try {
-    const response = await fetch(
-      'https://github.com/nearai/golden-measurements/releases/latest',
-      {
-        method: 'HEAD',
-        redirect: 'manual',
-        credentials: 'omit',
-        cache: 'no-store',
-        signal: AbortSignal.timeout(20000),
-      },
-    );
-    const location = response.headers.get('location') ?? '';
-    const match =
-      /^https:\/\/github\.com\/nearai\/golden-measurements\/releases\/tag\/(prod-\d{4}-\d{2}-\d{2}(?:\.\d+)?)$/.exec(
-        location,
-      );
-    if ([301, 302, 303, 307, 308].includes(response.status) && match)
-      return match[1];
-  } catch {
-    fail('unavailable');
-  }
-  fail('unavailable');
-}
 
 async function download(url: string) {
   try {
@@ -568,17 +551,7 @@ export class DefaultGoldenMeasurementsVerifier {
     this.source = parsed;
     this.certificateIdentity = certificateIdentity;
   }
-  private async load(source: URL) {
-    const catalogUrl = new URL(source);
-    if (catalogUrl.href === productionCatalogUrl) {
-      if (typeof window !== 'undefined' || typeof self !== 'undefined')
-        fail('browser_requires_fixed_catalog');
-      const tag = await latestProductionTag();
-      catalogUrl.pathname = catalogUrl.pathname.replace(
-        '/latest/download/',
-        `/download/${tag}/`,
-      );
-    }
+  private async load(catalogUrl: URL) {
     const bundleUrl = new URL(catalogUrl);
     bundleUrl.pathname += '.sigstore.json';
     const [catalogJson, signatureBundle] = await Promise.all([
@@ -629,6 +602,7 @@ export class DefaultGoldenMeasurementsVerifier {
   }
 
   async verify(evidence: GoldenEvidence) {
+    requireModels(evidence.models);
     const { catalog, cached } = await this.getCatalog(false);
     try {
       return await this.verifyAttestations(evidence, catalog);
@@ -712,13 +686,14 @@ export function createDefaultGoldenMeasurementsVerifier(
   return verify;
 }
 
-/** Match authenticated reports online, against local files, or with a custom verifier. */
+/** Check the verified Gateway and a nonempty set of verified model reports. */
 export async function verifyGoldenMeasurements({
   gateway,
   models,
   catalog,
   verifier,
 }: VerifyGoldenMeasurementsParams): Promise<GoldenMeasurementsResult> {
+  requireModels(models);
   const evidence = { gateway, models };
   if (catalog !== undefined) {
     if (verifier !== undefined)

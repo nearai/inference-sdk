@@ -33,12 +33,46 @@ export function sha384(value: Uint8Array): Buffer {
   return createHash('sha384').update(value).digest();
 }
 
+const DSTACK_RUNTIME_EVENT_TYPE = 0x08000001;
+
+type EventLogDigest = {
+  digest: string;
+};
+
+export function createRuntimeEvent(event: string, eventPayload = '') {
+  const eventType = Buffer.alloc(4);
+  eventType.writeUInt32LE(DSTACK_RUNTIME_EVENT_TYPE);
+  const digest = sha384(
+    Buffer.concat([
+      eventType,
+      Buffer.from(':'),
+      Buffer.from(event),
+      Buffer.from(':'),
+      Buffer.from(eventPayload, 'hex'),
+    ]),
+  );
+
+  return {
+    digest: digest.toString('hex'),
+    event_type: DSTACK_RUNTIME_EVENT_TYPE,
+    event,
+    event_payload: eventPayload,
+    imr: 3,
+  };
+}
+
+export function replayRtmr3(events: readonly EventLogDigest[]) {
+  let rtmr3: Uint8Array = Buffer.alloc(48);
+  for (const event of events) {
+    rtmr3 = sha384(Buffer.concat([rtmr3, Buffer.from(event.digest, 'hex')]));
+  }
+  return Buffer.from(rtmr3);
+}
+
 /** A quote using the Gateway TLS report-data layout. */
 export function createGatewayTlsQuote(
   overrides: Partial<VerifiedTdxQuote> = {},
 ): VerifiedTdxQuote {
-  const runtimeDigest = Buffer.alloc(48);
-  const rtmr3 = sha384(Buffer.concat([Buffer.alloc(48), runtimeDigest]));
   const reportData = Buffer.concat([
     sha256(
       Buffer.concat([
@@ -60,7 +94,7 @@ export function createGatewayTlsQuote(
     debugEnabled: false,
     reportData,
     mrConfigId,
-    rtMr3: rtmr3,
+    rtMr3: replayRtmr3([createRuntimeEvent('system-ready')]),
     ...overrides,
   };
 }
@@ -86,15 +120,7 @@ export function createModelAttestation(
     nonce,
     signer: { signingAlgo: 'ecdsa', signingAddress },
     intelQuote: 'aa',
-    eventLog: [
-      {
-        digest: '00'.repeat(48),
-        event_type: 0,
-        event: 'compose-hash',
-        event_payload: 'beef',
-        imr: 3,
-      },
-    ],
+    eventLog: [createRuntimeEvent('system-ready')],
     appCompose,
     ...overrides,
   };

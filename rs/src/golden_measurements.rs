@@ -310,9 +310,13 @@ impl GoldenMeasurementsCatalog {
         let text = app["docker_compose_file"]
             .as_str()
             .ok_or_else(|| error("image"))?;
-        visit_compose_images(text, false, |name, digest| {
+        let has_manager = visit_compose_images(text, false, |name, digest| {
             self.check_image(decision, name, digest)
-        })
+        })?;
+        if kind == "inference" && has_manager && d.compose_manager.is_none() {
+            return Err(error("missing_manager"));
+        }
+        Ok(())
     }
 
     fn check_image(
@@ -337,11 +341,12 @@ impl GoldenMeasurementsCatalog {
 type ImageRefs = HashSet<(String, String)>;
 static COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(^|[ \t\r\n])#[^\r\n]*").unwrap());
 
+/// Visits all image references and reports whether a service runs Compose Manager.
 fn visit_compose_images(
     text: &str,
     managed: bool,
     mut visit: impl FnMut(&str, &str) -> Result<(), VerificationError>,
-) -> Result<(), VerificationError> {
+) -> Result<bool, VerificationError> {
     let mut compose: yaml_serde::Value = yaml_serde::from_str(text).map_err(|_| error("image"))?;
     compose.apply_merge().map_err(|_| error("image"))?;
     static PINNED: LazyLock<Regex> = LazyLock::new(|| {
@@ -350,6 +355,7 @@ fn visit_compose_images(
         )
         .unwrap()
     });
+    let mut has_manager = false;
     let mut check_image = |service: &yaml_serde::Value| {
         if let Some(image) = service.get("image") {
             let image = image.as_str().ok_or_else(|| error("image"))?;
@@ -363,7 +369,13 @@ fn visit_compose_images(
             if !PINNED.is_match(image) {
                 return Err(error("image"));
             }
-            visit_images(image, false, &mut visit)?;
+            visit_images(image, false, |name, digest| {
+                has_manager |= matches!(
+                    name,
+                    "nearaidev/compose-manager" | "nearaidev/compose-manager-launcher"
+                );
+                visit(name, digest)
+            })?;
         }
         Ok(())
     };
@@ -379,10 +391,11 @@ fn visit_compose_images(
         check_image(&compose)?;
     }
     if managed {
-        visit_images(&COMMENT.replace_all(text, " "), true, visit)
+        visit_images(&COMMENT.replace_all(text, " "), true, visit)?;
     } else {
-        visit_images(text, false, visit)
+        visit_images(text, false, visit)?;
     }
+    Ok(has_manager)
 }
 
 fn visit_images(
@@ -490,7 +503,7 @@ pub struct GoldenMeasurementsResult {
     pub models: Vec<GoldenMeasurementsReport>,
 }
 
-/// Check authenticated Gateway and model attestations against a deployment policy.
+/// Check the verified Gateway and a nonempty set of verified model attestations.
 #[async_trait]
 pub trait GoldenMeasurementsVerifier: std::any::Any + Send + Sync {
     async fn verify(
@@ -516,7 +529,17 @@ impl dyn GoldenMeasurementsVerifier {
     }
 }
 
-/// Check a verified Gateway and every verified model. Pass an empty slice for Gateway only.
+fn require_models(models: &[VerifiedModelAttestation]) -> Result<(), VerificationError> {
+    if models.is_empty() {
+        return Err(crate::errors::protocol(
+            "policy.model_attestation_required",
+            "Golden Measurements requires at least one verified model report",
+        ));
+    }
+    Ok(())
+}
+
+/// Check the verified Gateway and every verified model. At least one model report is required.
 /// `None` fetches the latest production catalog. Pass a [`GoldenMeasurementsCatalog`] for offline checks
 /// or a custom [`GoldenMeasurementsVerifier`] to replace the built-in check.
 pub async fn verify_golden_measurements(
@@ -524,6 +547,7 @@ pub async fn verify_golden_measurements(
     models: &[VerifiedModelAttestation],
     verifier: Option<&dyn GoldenMeasurementsVerifier>,
 ) -> Result<GoldenMeasurementsResult, VerificationError> {
+    require_models(models)?;
     match verifier {
         Some(verifier) => verifier.verify(gateway, models).await,
         None => {
@@ -562,37 +586,6 @@ async fn fetch_catalog(
     url: Url,
     certificate_identity: String,
 ) -> Result<GoldenMeasurementsCatalog, VerificationError> {
-    let url = if url.as_str() == PRODUCTION_CATALOG_URL {
-        static TAG: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"^https://github\.com/nearai/golden-measurements/releases/tag/(prod-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\.[0-9]+)?)$").unwrap()
-        });
-        let response = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| error("unavailable"))?
-            .head("https://github.com/nearai/golden-measurements/releases/latest")
-            .timeout(Duration::from_secs(20))
-            .send()
-            .await
-            .map_err(|_| error("unavailable"))?;
-        if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
-            return Err(error("unavailable"));
-        }
-        let tag = response
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|location| TAG.captures(location))
-            .and_then(|m| m.get(1))
-            .ok_or_else(|| error("unavailable"))?
-            .as_str();
-        Url::parse(
-            &PRODUCTION_CATALOG_URL.replace("/latest/download/", &format!("/download/{tag}/")),
-        )
-        .map_err(|_| error("unavailable"))?
-    } else {
-        url
-    };
     let mut bundle_url = url.clone();
     bundle_url.set_path(&format!("{}.sigstore.json", url.path()));
     let (catalog_json, signature_bundle) =
@@ -653,6 +646,7 @@ impl GoldenMeasurementsVerifier for DefaultGoldenMeasurementsVerifier {
         gateway: &VerifiedGatewayAttestation,
         models: &[VerifiedModelAttestation],
     ) -> Result<GoldenMeasurementsResult, VerificationError> {
+        require_models(models)?;
         let (catalog, cached) = self.get(false).await?;
         match self.verify_attestations(gateway, models, &catalog).await {
             Err(e) if cached && should_refresh(&e) => {
@@ -828,14 +822,6 @@ impl DefaultGoldenMeasurementsVerifier {
             compose_files: vec![],
         };
         let Some(manager) = &v.deployment.compose_manager else {
-            if kind == "inference"
-                && v.deployment
-                    .app_compose
-                    .to_ascii_lowercase()
-                    .contains("nearaidev/compose-manager")
-            {
-                return Err(error("missing_manager"));
-            }
             return Ok(result);
         };
         if v.deployment
@@ -906,6 +892,7 @@ impl DefaultGoldenMeasurementsVerifier {
         models: &[VerifiedModelAttestation],
         g: &GoldenMeasurementsCatalog,
     ) -> Result<GoldenMeasurementsResult, VerificationError> {
+        require_models(models)?;
         let mut decision = Decision::new();
         let gateway = self
             .report(
@@ -1353,6 +1340,30 @@ pub(crate) mod tests {
         assert_eq!(check_model(&model, &mut Decision::new()), Err("image"));
     }
 
+    #[tokio::test]
+    async fn only_manager_service_images_require_manager_evidence() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!(
+            "../../test-fixtures/golden-boot-services.json"
+        ))
+        .unwrap();
+        let catalog = GoldenMeasurementsCatalog::fixture();
+        for case in cases {
+            let mut model = model();
+            model.evidence.deployment.app_compose =
+                json!({ "docker_compose_file": case["compose"] }).to_string();
+            let expected = case["requires_manager"]
+                .as_bool()
+                .unwrap()
+                .then_some("missing_manager");
+            assert_eq!(
+                verify_models(&[model], &catalog).await.err(),
+                expected,
+                "{}",
+                case["name"]
+            );
+        }
+    }
+
     #[test]
     fn tdx_rejects_an_altered_boot_register() {
         let mut model = model();
@@ -1607,12 +1618,8 @@ pub(crate) mod tests {
                 visit_compose_images(case["compose"].as_str().unwrap(), true, |name, digest| {
                     catalog.check_image(&mut decision, name, digest)
                 });
-            let expected = if case["accepted"].as_bool().unwrap() {
-                Ok(())
-            } else {
-                Err("image")
-            };
-            assert_eq!(result.map_err(reason), expected, "{}", case["name"]);
+            let expected = (!case["accepted"].as_bool().unwrap()).then_some("image");
+            assert_eq!(result.err().map(reason), expected, "{}", case["name"]);
         }
     }
 
@@ -1628,18 +1635,27 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn standalone_checks_gateway_without_models() {
+    async fn empty_models_fail_before_catalog_download_or_custom_verification() {
+        let gateway = gateway("ab");
         let catalog = GoldenMeasurementsCatalog::fixture();
-        let result = verify_models(&[], &catalog).await.unwrap();
-        assert_eq!(result.digest, catalog.digest());
-        assert_eq!(result.gateway.boot, "verified");
-        assert!(result.models.is_empty());
+        let verifier = DefaultGoldenMeasurementsVerifier::default();
+        let download = verifier.queue_catalog(catalog.clone()).await;
+        for result in [
+            verify_golden_measurements(&gateway, &[], Some(&Reject)).await,
+            catalog.verify(&gateway, &[]).await,
+            verifier.verify(&gateway, &[]).await,
+        ] {
+            let error = result.unwrap_err();
+            assert_eq!(error.code(), "policy.model_attestation_required");
+            assert!(!should_refresh(&error));
+        }
+        assert!(download.peek().is_none());
     }
 
     #[tokio::test]
-    async fn standalone_rejects_revoked_gateway_without_models() {
+    async fn standalone_rejects_revoked_gateway() {
         let catalog = GoldenMeasurementsCatalog::fixture();
-        let err = verify_golden_measurements(&gateway("cd"), &[], Some(&catalog))
+        let err = verify_golden_measurements(&gateway("cd"), &[model()], Some(&catalog))
             .await
             .unwrap_err();
         assert_eq!(reason(err), "image");
@@ -1691,14 +1707,16 @@ pub(crate) mod tests {
         let catalog = GoldenMeasurementsCatalog::fixture();
         let first = verifier.queue_catalog(catalog.clone()).await;
         let gateway = gateway("ab");
-        let result = verify_golden_measurements(&gateway, &[], Some(&verifier))
+        let result = verify_golden_measurements(&gateway, &[model()], Some(&verifier))
             .await
             .unwrap();
         assert_eq!(result.digest, catalog.digest());
+        assert_eq!(result.gateway.boot, "verified");
+        assert_eq!(result.models.len(), 1);
         assert!(first.peek().is_some());
 
         let refresh = verifier.queue_catalog(catalog).await;
-        verify_golden_measurements(&gateway, &[], Some(&verifier))
+        verify_golden_measurements(&gateway, &[model()], Some(&verifier))
             .await
             .unwrap();
         assert!(refresh.peek().is_none());
@@ -1711,7 +1729,7 @@ pub(crate) mod tests {
         let _first = verifier.queue_catalog(catalog.clone()).await;
         verifier.get(false).await.unwrap();
         let refresh = verifier.queue_catalog(catalog).await;
-        let err = verify_golden_measurements(&gateway("cd"), &[], Some(&verifier))
+        let err = verify_golden_measurements(&gateway("cd"), &[model()], Some(&verifier))
             .await
             .unwrap_err();
         assert_eq!(reason(err), "image");

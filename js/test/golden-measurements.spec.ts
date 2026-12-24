@@ -3,25 +3,25 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { SigstoreVerifier } from '@freedomofpress/sigstore-browser';
+import bootServiceCases from '../../test-fixtures/golden-boot-services.json';
 import composeCases from '../../test-fixtures/golden-compose.json';
 import composeRepos from '../../test-fixtures/golden-compose-repos.json';
 import managedPullCases from '../../test-fixtures/golden-managed-pull.json';
 import refreshSteps from '../../test-fixtures/golden-refresh.json';
 import snpVm from '../../test-fixtures/golden-snp-vm.json';
+import type {
+  RuntimeMeasurements,
+  VerifiedComposeManagerAttestation,
+  VerifiedGatewayAttestation,
+  VerifiedModelAttestation,
+} from '../src';
 import {
   createDefaultGoldenMeasurementsVerifier,
   GoldenMeasurementsCatalog,
   type GoldenMeasurementsReport,
   type GoldenMeasurementsResult,
   type GoldenMeasurementsVerifier,
-  InferenceClient,
-  type RuntimeMeasurements,
-  type VerifiedComposeManagerAttestation,
-  type VerifiedGatewayAttestation,
-  type VerifiedModelAttestation,
   verifyGoldenMeasurements,
-} from '../src';
-import {
   checkGoldenBoot,
   composeFileUrl,
   DefaultGoldenMeasurementsVerifier,
@@ -30,6 +30,7 @@ import {
 } from '../src/core/golden-measurements';
 import { createModelAttestation } from './fixtures';
 import {
+  GoldenTestClient as InferenceClient,
   createSignatureFetch,
   createTestGateway,
   inferenceClientOptions,
@@ -210,31 +211,6 @@ describe('Golden Measurements catalog', () => {
     }
   });
 
-  test('browser clients verify supplied catalog bytes without requesting a GitHub release', async () => {
-    Object.defineProperty(globalThis, 'window', {
-      configurable: true,
-      value: globalThis,
-    });
-    const fetch = blockFetch();
-    try {
-      await expect(
-        new DefaultGoldenMeasurementsVerifier().getCatalog(false),
-      ).rejects.toMatchObject(goldenFailure('browser_requires_fixed_catalog'));
-      const verify = mockSignature();
-      const fixed = await GoldenMeasurementsCatalog.fromSigned(snapshot, '{}');
-      const { catalog } = await new DefaultGoldenMeasurementsVerifier({
-        catalog: fixed,
-      }).getCatalog(false);
-      expect(catalog.digest).toBe(
-        createHash('sha256').update(snapshot).digest('hex'),
-      );
-      expect(verify).toHaveBeenCalledTimes(1);
-      expect(fetch).not.toHaveBeenCalled();
-    } finally {
-      Reflect.deleteProperty(globalThis, 'window');
-    }
-  });
-
   test.each([
     '',
     'catalog.json',
@@ -312,20 +288,6 @@ describe('Golden Measurements catalog', () => {
       customCatalog + query,
       `${customCatalog}.sigstore.json${query}`,
     ]);
-  });
-
-  test('latest release rejects a redirect outside the production repository', async () => {
-    const fetch = jest
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(
-        Response.redirect(
-          'https://github.com/other/golden-measurements/releases/tag/prod-2025-01-01',
-        ),
-      );
-    await expect(
-      new DefaultGoldenMeasurementsVerifier().getCatalog(false),
-    ).rejects.toMatchObject(goldenFailure('unavailable'));
-    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -532,6 +494,31 @@ describe('Golden Measurements Compose Manager', () => {
     return verifyGoldenMeasurements({ ...evidence, catalog });
   }
 
+  test.each(bootServiceCases)(
+    'boot services: $name',
+    async ({ compose, requires_manager }) => {
+      const base = modelReport(runtimeMeasurements);
+      const appCompose = JSON.stringify({ docker_compose_file: compose });
+      const model = {
+        ...base,
+        report: { ...base.report, appCompose },
+        deployment: { ...base.deployment, appCompose },
+      };
+      const result = verifyGoldenMeasurements({
+        gateway: gatewayReport(),
+        models: [model],
+        catalog: await fixtureCatalog(),
+      });
+      if (requires_manager) {
+        await expect(result).rejects.toMatchObject(
+          goldenFailure('missing_manager'),
+        );
+      } else {
+        expect((await result).models[0].boot).toBe('verified');
+      }
+    },
+  );
+
   test('selects fixed files by digest and returns sorted active hashes without downloading', async () => {
     const fetch = blockFetch();
     const summary = await fixed([second, Buffer.from('unused'), first, second]);
@@ -733,17 +720,36 @@ describe('Standalone Golden Measurements verification', () => {
     ).rejects.toThrow(TypeError);
   });
 
-  test('verifies the Gateway alone when no model reports are supplied', async () => {
-    const catalog = await fixtureCatalog();
-    const summary = await verifyGoldenMeasurements({ ...evidence, catalog });
-    const gatewayOnly = await verifyGoldenMeasurements({
-      ...evidence,
-      models: [],
-      catalog,
-    });
-    expect(gatewayOnly.gateway).toEqual(summary.gateway);
-    expect(gatewayOnly.models).toEqual([]);
-  });
+  test.each([
+    { name: 'array', models: [] },
+    { name: 'iterator', models: [].values() },
+  ])(
+    'rejects an empty model $name before fetching a catalog or invoking a custom verifier',
+    async ({ models }) => {
+      const input = {
+        gateway: evidence.gateway,
+        models: models as VerifiedModelAttestation[],
+      };
+      const error = { failure: { code: 'policy.model_attestation_required' } };
+      const fetch = blockFetch();
+      const catalog = await fixtureCatalog();
+      const verifier = jest.fn();
+      await expect(
+        verifyGoldenMeasurements({ ...input, catalog }),
+      ).rejects.toMatchObject(error);
+      await expect(
+        verifyGoldenMeasurements({ ...input, verifier }),
+      ).rejects.toMatchObject(error);
+      await expect(
+        createDefaultGoldenMeasurementsVerifier({ catalog })(input),
+      ).rejects.toMatchObject(error);
+      await expect(
+        createDefaultGoldenMeasurementsVerifier()(input),
+      ).rejects.toMatchObject(error);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(verifier).not.toHaveBeenCalled();
+    },
+  );
 
   test('checks boot measurements on the second model', async () => {
     const catalog = await fixtureCatalog();
@@ -824,6 +830,26 @@ describe('Standalone Golden Measurements verification', () => {
 });
 
 describe('Golden Measurements verifier and client', () => {
+  test('requires NEAR model attestation even with a fixed catalog and E2EE off', async () => {
+    const gateway = createTestGateway({
+      providerType: 'external',
+      attestationSupported: false,
+    });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
+    const catalog = await fixtureCatalog();
+    const check = jest.spyOn(catalog, checkGoldenBoot);
+    const client = new InferenceClient({
+      ...inferenceClientOptions(gateway),
+      e2ee: false,
+      goldenMeasurements: createDefaultGoldenMeasurementsVerifier({ catalog }),
+    });
+    await expect(client.verify(model)).rejects.toMatchObject({
+      failure: { code: 'policy.model_attestation_required' },
+    });
+    expect(check).not.toHaveBeenCalled();
+    expect(gateway.state.modelAttestationRequests).toBe(0);
+  });
+
   test('standalone and client checks share the verifier cache and honor a forced refresh', async () => {
     const gateway = createTestGateway({ attestationSupported: true });
     const signature = mockSignature();
@@ -1025,25 +1051,17 @@ describe('Golden Measurements verifier and client', () => {
 
   function refreshClient(source?: string) {
     const gateway = createTestGateway();
-    const requests = { releases: 0, catalogs: 0, bundles: 0 };
-    const releases = 'https://github.com/nearai/golden-measurements/releases';
+    const requests = { catalogs: 0, bundles: 0 };
+    const url =
+      source === undefined
+        ? 'https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json'
+        : customCatalog;
+    const suffix = source === undefined ? '' : query;
     const check = jest
       .spyOn(GoldenMeasurementsCatalog.prototype, checkGoldenBoot)
       .mockImplementation(() => {});
     mockSignature();
     jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      if (source === undefined && input === `${releases}/latest`) {
-        expect(init?.redirect).toBe('manual');
-        expect(init?.method).toBe('HEAD');
-        return Response.redirect(
-          `${releases}/tag/prod-2025-01-01.${++requests.releases}`,
-        );
-      }
-      const url =
-        source === undefined
-          ? `${releases}/download/prod-2025-01-01.${requests.releases}/golden-measurements.json`
-          : customCatalog;
-      const suffix = source === undefined ? '' : query;
       if (input === url + suffix || input === `${url}.sigstore.json${suffix}`) {
         expect(init?.credentials).toBe('omit');
         expect(init?.headers).toBeUndefined();
@@ -1058,13 +1076,70 @@ describe('Golden Measurements verifier and client', () => {
     });
     const client = new InferenceClient({
       ...inferenceClientOptions(gateway),
-      goldenMeasurements:
-        source === undefined
-          ? createDefaultGoldenMeasurementsVerifier()
-          : createDefaultGoldenMeasurementsVerifier({ url: source }),
+      goldenMeasurements: createDefaultGoldenMeasurementsVerifier({
+        url: source,
+      }),
     });
     return { client, check, requests, gateway };
   }
+
+  test('the client skips the catalog without a verifier', async () => {
+    const { gateway, requests } = refreshClient();
+    const client = new InferenceClient(inferenceClientOptions(gateway));
+    const result = await client.verify(model);
+    expect(result.goldenMeasurements).toBeUndefined();
+    expect(result.models).not.toHaveLength(0);
+    expect(requests).toEqual({ catalogs: 0, bundles: 0 });
+  });
+
+  test.each(['window', 'worker'])(
+    'loads the signed catalog in a %s',
+    async (context) => {
+      const scope: { self?: unknown; window?: unknown } = globalThis;
+      scope.self = globalThis;
+      if (context === 'window') scope.window = globalThis;
+      try {
+        const { client, gateway, requests } = refreshClient();
+        const result = await client.verify(model);
+        expect(result.goldenMeasurements?.gateway.boot).toBe('verified');
+        expect(requests).toEqual({ catalogs: 1, bundles: 1 });
+
+        const catalog = await GoldenMeasurementsCatalog.fromSigned(
+          snapshot,
+          '{}',
+        );
+        const fixed = new InferenceClient({
+          ...inferenceClientOptions(gateway),
+          goldenMeasurements: createDefaultGoldenMeasurementsVerifier({
+            catalog,
+          }),
+        });
+        expect((await fixed.verify(model)).goldenMeasurements?.digest).toBe(
+          catalog.digest,
+        );
+        expect(requests).toEqual({ catalogs: 1, bundles: 1 });
+        expect(gateway.state.completionRequests).toBe(0);
+      } finally {
+        delete scope.window;
+        delete scope.self;
+      }
+    },
+  );
+
+  test('default verifiers cache catalogs independently', async () => {
+    const { client, gateway, requests } = refreshClient();
+    await client.verify(model);
+    await client.verify('another-model');
+    expect(requests.catalogs).toBe(1);
+
+    const other = new InferenceClient({
+      ...inferenceClientOptions(gateway),
+      goldenMeasurements: createDefaultGoldenMeasurementsVerifier(),
+    });
+    const result = await other.verify(model);
+    expect(result.goldenMeasurements?.gateway.boot).toBe('verified');
+    expect(requests.catalogs).toBe(2);
+  });
 
   describe.each([
     { name: 'production', source: undefined },
@@ -1084,7 +1159,6 @@ describe('Golden Measurements verifier and client', () => {
         expect(requests).toEqual({
           catalogs: step.catalogs,
           bundles: step.catalogs,
-          releases: source === undefined ? step.catalogs : 0,
         });
         expect(gateway.state.gatewayAttestationRequests).toBe(
           step.attestations,

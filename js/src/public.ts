@@ -6,6 +6,7 @@ export {
   NO_ALIASING_HEADER,
   supportsNearModelAttestation,
 } from './core/cloud-api';
+/*
 export {
   createDefaultGoldenMeasurementsVerifier,
   GoldenMeasurementsCatalog,
@@ -18,6 +19,7 @@ export type {
   GoldenMeasurementsVerifier,
   VerifyGoldenMeasurementsParams,
 } from './core/golden-measurements';
+*/
 export {
   modelIntelQuote,
   parseModelCollateralParams,

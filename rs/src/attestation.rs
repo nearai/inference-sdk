@@ -1,5 +1,5 @@
 use crate::bindings::{
-    validate_signing_identity, verify_app_compose_mrconfigid_binding, verify_report_data_claim,
+    validate_signing_identity, verify_app_compose_binding, verify_report_data_claim,
     verify_reported_nonce,
 };
 use crate::errors::VerificationError;
@@ -71,9 +71,10 @@ pub(crate) fn verify_dstack_deployment(
 ) -> Result<MeasuredDeployment, VerificationError> {
     let runtime_measurements =
         verify_and_replay_rtmr3(&verified.attestation.event_log, &verified.quote.rt_mr3)?;
-    verify_app_compose_mrconfigid_binding(
+    verify_app_compose_binding(
         &verified.attestation.app_compose,
         &verified.quote.mr_config_id,
+        runtime_measurements.compose_hash.as_deref(),
     )?;
     Ok(MeasuredDeployment {
         compose_manager: None,

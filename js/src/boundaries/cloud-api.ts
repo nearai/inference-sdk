@@ -26,8 +26,7 @@ import { trimHexPrefix } from '../utils/common';
 import { ApiError } from '../utils/errors';
 
 type CloudApiAttestation =
-  | CloudApiGatewayAttestation
-  | CloudApiModelAttestation;
+  CloudApiGatewayAttestation | CloudApiModelAttestation;
 
 type MapAttestationEvidenceParams = {
   attestation: CloudApiAttestation;
