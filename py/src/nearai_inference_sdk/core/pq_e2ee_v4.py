@@ -483,6 +483,95 @@ async def _exchange(
         raise verification_failure('binding.model_public_key_mismatch')
     encryption, signing, pin, verified = selected
     address = sha512(signing).hexdigest()
+    body, headers, response_context = _seal_request(
+        algorithm, model, path, stream, raw, pin, encryption, request_headers
+    )
+    request = client.build_request('POST', path, content=body, headers=headers)
+    result = await dispatch(client, request, 'completion', follow_redirects=False)
+    try:
+        if not result.is_success:
+            code = None
+            if result.status_code in (409, 429, 503):
+                try:
+                    error = _strict_json_loads(
+                        (await _read_metadata(result, 64 << 10)).decode()
+                    )
+                    code = error.get('error', {}).get('code')
+                except (ValueError, AttributeError):
+                    pass
+            stale = result.status_code == 409 and code == 'stale_model_key'
+            unavailable = (
+                result.status_code in (429, 503)
+                and code == 'ephemeral_replica_unavailable'
+            )
+            current = cache.get(cache_key)
+            if (stale or unavailable) and current is not None:
+                failed = (encryption, signing)
+                active = current.verified
+                cache[cache_key] = replace(
+                    current,
+                    verified=None if active and active[:2] == failed else active,
+                    retired=current.retired | {failed},
+                )
+            failure = api_failure(
+                'api.http_status',
+                {'resource': 'completion', 'status': result.status_code},
+                retryable=stale or result.status_code in (408, 429, 500, 502, 503, 504),
+            )
+            if stale or unavailable:
+                raise failure
+            raise InferenceStatusError(failure, result)
+    except BaseException:
+        await result.aclose()
+        raise
+
+    def complete(lookup, response_hash):
+        expected = _model_receipt_text(
+            algorithm,
+            address,
+            pin,
+            response_context.nonce,
+            path,
+            model,
+            stream,
+            body,
+            response_hash,
+        )
+        record = {
+            'id': lookup,
+            'algorithm': algorithm,
+            'address': address,
+            'text': expected,
+            'public_key': signing.hex(),
+        }
+
+        if lookup and register is not None:
+            register(record, deepcopy(verified))
+
+    return _decrypt_response(
+        result, request, response_context, reserve, complete if register else None
+    )
+
+
+@dataclass(frozen=True, repr=False)
+class _ResponseContext:
+    bundle: bytes
+    nonce: bytes
+    path: str
+    stream: bool
+    sender: Any
+
+
+def _seal_request(
+    algorithm: str,
+    model: str,
+    path: str,
+    stream: bool,
+    raw: bytes,
+    pin: str,
+    encryption: bytes,
+    request_headers: httpx.Headers | None,
+) -> tuple[bytes, httpx.Headers, _ResponseContext]:
     bundle = bytes.fromhex(pin)
     request_id = os.urandom(16)
     frame = encode_e2ee_v4_request_frame(int(time.time()), request_id, raw)
@@ -514,7 +603,18 @@ async def _exchange(
             'X-Signing-Algo': algorithm,
         }
     )
-    request = client.build_request('POST', path, content=body, headers=headers)
+    return body, headers, _ResponseContext(bundle, request_id, path, stream, context)
+
+
+def _decrypt_response(
+    result: httpx.Response,
+    request: httpx.Request,
+    state: _ResponseContext,
+    reserve=None,
+    complete=None,
+) -> httpx.Response:
+    bundle, request_id = state.bundle, state.nonce
+    path, stream, context = state.path, state.stream, state.sender
     salt = None
 
     stream_id = None
@@ -571,44 +671,7 @@ async def _exchange(
             stream_id = identifier
         return value
 
-    digest = sha512()
-    result = await dispatch(client, request, 'completion', follow_redirects=False)
-    try:
-        if not result.is_success:
-            code = None
-            if result.status_code in (409, 429, 503):
-                try:
-                    error = _strict_json_loads(
-                        (await _read_metadata(result, 64 << 10)).decode()
-                    )
-                    code = error.get('error', {}).get('code')
-                except (ValueError, AttributeError):
-                    pass
-            stale = result.status_code == 409 and code == 'stale_model_key'
-            unavailable = (
-                result.status_code in (429, 503)
-                and code == 'ephemeral_replica_unavailable'
-            )
-            current = cache.get(cache_key)
-            if (stale or unavailable) and current is not None:
-                failed = (encryption, signing)
-                active = current.verified
-                cache[cache_key] = replace(
-                    current,
-                    verified=None if active and active[:2] == failed else active,
-                    retired=current.retired | {failed},
-                )
-            failure = api_failure(
-                'api.http_status',
-                {'resource': 'completion', 'status': result.status_code},
-                retryable=stale or result.status_code in (408, 429, 500, 502, 503, 504),
-            )
-            if stale or unavailable:
-                raise failure
-            raise InferenceStatusError(failure, result)
-    except BaseException:
-        await result.aclose()
-        raise
+    digest = sha512() if complete else None
 
     async def read():
         count = 0
@@ -628,7 +691,8 @@ async def _exchange(
                             'actual': 'response too large',
                         },
                     )
-                digest.update(chunk)
+                if digest is not None:
+                    digest.update(chunk)
                 pending += decoder.decode(chunk)
                 if not stream:
                     continue
@@ -709,27 +773,8 @@ async def _exchange(
             or not re.fullmatch(r'[a-zA-Z0-9_.:-]{1,255}', lookup)
         ):
             raise verification_failure('e2ee.decryption_failed', {'field': 'response'})
-        expected = _model_receipt_text(
-            algorithm,
-            address,
-            pin,
-            request_id,
-            path,
-            model,
-            stream,
-            body,
-            digest.hexdigest(),
-        )
-        record = {
-            'id': lookup,
-            'algorithm': algorithm,
-            'address': address,
-            'text': expected,
-            'public_key': signing.hex(),
-        }
-
-        if lookup and register is not None:
-            register(record, deepcopy(verified))
+        if lookup and complete is not None:
+            complete(lookup, digest.hexdigest())
         if stream:
             yield b'data: [DONE]\n\n'
         else:

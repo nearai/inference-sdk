@@ -260,6 +260,9 @@ func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model st
 	if o.KeyMode != "" && o.KeyMode != "ephemeral" {
 		return out, failure("api.invalid_input", nil)
 	}
+	if o.SigningAlgo.isMLDSA() {
+		o.KeyMode = "ephemeral"
+	}
 	if o.KeyMode == "ephemeral" && o.SigningAlgo == "" {
 		o.SigningAlgo = Ed25519
 	}

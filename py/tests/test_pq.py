@@ -12,6 +12,7 @@ from nearai_inference_sdk import (
     AttestationVerifiers,
     CompletionSignature,
     CpuVerifiers,
+    E2eeModelKey,
     GatewayClientBinding,
     GatewayVerificationOptions,
     InferenceClient,
@@ -19,6 +20,8 @@ from nearai_inference_sdk import (
     SigningIdentity,
     SnpReportVerificationResult,
     VerificationError,
+    prepare_e2ee_chat_request,
+    prepare_e2ee_v4_request,
     verify_gateway_attestation,
     verify_gateway_response,
     verify_model_response,
@@ -1114,3 +1117,51 @@ async def test_duplicate_stream_id_reservations():
         with pytest.raises(ApiError, match='api.duplicate_completion_id'):
             client._reserve_response_id('id', 0)
         current()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'case', json.loads(CASES.with_name('pq-interop.json').read_text())
+)
+async def test_standalone_v4_keys(case):
+    key = E2eeModelKey(
+        signing_algo=case['algorithm'],
+        public_key=case['signing_key'],
+        encryption_public_key=case['public_key'],
+    )
+    request = httpx.Request(
+        'POST',
+        'https://example.test' + case['path'],
+        headers={'x-client-pub-key': 'stale'},
+        json={'model': case['model'], 'stream': case['stream']},
+    )
+    prepared = await prepare_e2ee_chat_request(request, key)
+    assert prepared.endpoint_path == case['path']
+    assert len(prepared.request_nonce) == 16
+    assert prepared.request.headers['x-model-pub-key'] == case['pin']
+    assert prepared.request.headers['x-key-mode'] == 'ephemeral'
+    assert 'x-client-pub-key' not in prepared.request.headers
+
+    failure = httpx.Response(409)
+    assert await prepared.decrypt_response(failure) is failure
+    with pytest.raises(VerificationError):
+        response = await prepared.decrypt_response(
+            httpx.Response(200, content=case['response'])
+        )
+        await response.aread()
+
+    req = httpx.Request(
+        'POST', 'https://example.test/v1/embeddings', json={'model': case['model']}
+    )
+    other = await prepare_e2ee_v4_request(req, key, key_mode='ephemeral')
+    assert other.endpoint_path == '/v1/embeddings'
+    assert other.request_nonce != prepared.request_nonce
+    assert 'stream' not in json.loads(other.request.content)
+    with pytest.raises(ApiError):
+        await prepare_e2ee_chat_request(request, key, version=3)
+    for bad in (
+        replace(key, encryption_public_key=None),
+        replace(key, public_key=case['public_key']),
+    ):
+        with pytest.raises(ApiError):
+            await prepare_e2ee_v4_request(req, bad)

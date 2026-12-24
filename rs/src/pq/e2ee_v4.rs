@@ -83,6 +83,26 @@ impl Profile {
         tls: Option<&[u8; 32]>,
         report_data: &[u8],
     ) -> Result<ModelKeys, VerificationError> {
+        let (keys, data) = self.model_keys(model, encryption, signing)?;
+        let mut hash = Sha512::new_with_prefix(&data);
+        hash.update([u8::from(tls.is_some())]);
+        if let Some(fp) = tls {
+            hash.update(fp);
+        }
+        hash.update(nonce);
+        if &hash.finalize()[..] != report_data {
+            return Err(invalid());
+        }
+
+        Ok(keys)
+    }
+
+    pub(crate) fn model_keys(
+        self,
+        model: &str,
+        encryption: &[u8],
+        signing: &[u8],
+    ) -> Result<(ModelKeys, Vec<u8>), VerificationError> {
         let size = match self {
             Self::MlDsa65 => 1952,
             Self::MlDsa87 => 2592,
@@ -100,27 +120,19 @@ impl Profile {
             model.as_bytes(),
         ]
         .concat();
-        let mut hash = Sha512::new_with_prefix(&data);
-        hash.update([u8::from(tls.is_some())]);
-        if let Some(fp) = tls {
-            hash.update(fp);
-        }
-        hash.update(nonce);
-        if &hash.finalize()[..] != report_data {
-            return Err(invalid());
-        }
-
         let digest = Sha512::new_with_prefix(b"nearai-e2ee-bundle-v1\0")
-            .chain_update(data)
+            .chain_update(&data)
             .finalize()
             .into();
-        Ok(ModelKeys {
+        let keys = ModelKeys {
             profile: self,
             model: model.into(),
             digest,
             encryption: encryption.to_owned(),
             signing: signing.to_owned(),
-        })
+        };
+
+        Ok((keys, data))
     }
 }
 
@@ -141,14 +153,27 @@ impl ModelKeys {
     /// Encrypt a buffered POST and retain its original signer for receipt verification.
     pub fn prepare(
         &self,
-        mut request: reqwest::Request,
+        request: reqwest::Request,
     ) -> Result<(reqwest::Request, Pending), InferenceError> {
         let path = v4::resolve_endpoint_path(request.url().path())?;
         let raw = request
             .body()
             .and_then(reqwest::Body::as_bytes)
             .ok_or_else(invalid)?;
-        let value: Value = serde_json::from_slice(raw).map_err(|_| invalid())?;
+        let value = serde_json::from_slice(raw).map_err(|_| invalid())?;
+        self.prepare_at(request, path, &value)
+    }
+
+    pub(crate) fn prepare_at(
+        &self,
+        mut request: reqwest::Request,
+        path: &'static str,
+        value: &Value,
+    ) -> Result<(reqwest::Request, Pending), InferenceError> {
+        let raw = request
+            .body()
+            .and_then(reqwest::Body::as_bytes)
+            .ok_or_else(invalid)?;
         if request.method() != reqwest::Method::POST || value["model"].as_str() != Some(&self.model)
         {
             return Err(invalid().into());
@@ -232,6 +257,10 @@ pub struct Pending {
 }
 
 impl ResponseCipher for Pending {
+    fn response_context(&self) -> (&'static str, [u8; 16]) {
+        (self.receipt.path, self.receipt.id)
+    }
+
     fn streaming(&self) -> bool {
         self.receipt.stream
     }

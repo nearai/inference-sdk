@@ -163,6 +163,7 @@ impl AttestationClient {
         signing_address: Option<&str>,
         ephemeral: bool,
     ) -> Result<FetchedModelAttestations, ApiError> {
+        let ephemeral = ephemeral || signing_algo.and_then(SigningAlgo::pq_profile).is_some();
         let signing_algo = if ephemeral {
             Some(signing_algo.unwrap_or(SigningAlgo::Ed25519))
         } else {

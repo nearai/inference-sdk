@@ -3,17 +3,10 @@
 from hashlib import sha512
 
 
-def _verify_model_binding(
-    *,
-    algorithm: str,
-    model: str,
-    encryption: bytes,
-    signing: bytes,
-    nonce: bytes,
-    report_data: bytes,
-    tls: bytes | None = None,
-) -> str:
-    """Return the routing pin after checking an authenticated quote's report data."""
+def _model_binding(
+    algorithm: str, model: str, encryption: bytes, signing: bytes
+) -> tuple[bytes, str]:
+    """Encode authenticated public keys and compute their v4 routing pin."""
     match algorithm:
         case 'ml-dsa-65':
             suite, size = 3, 1952
@@ -28,8 +21,6 @@ def _verify_model_binding(
         or len(name) > 0xFFFFFFFF
         or len(encryption) != 1216
         or len(signing) != size
-        or len(nonce) != 32
-        or (tls is not None and len(tls) != 32)
     ):
         raise ValueError('Invalid PQ model binding inputs')
 
@@ -40,9 +31,26 @@ def _verify_model_binding(
         + len(name).to_bytes(4, 'big')
         + name
     )
+    digest = sha512(b'nearai-e2ee-bundle-v1\0' + data).digest()
+    return data, (bytes([suite]) + digest).hex()
+
+
+def _verify_model_binding(
+    *,
+    algorithm: str,
+    model: str,
+    encryption: bytes,
+    signing: bytes,
+    nonce: bytes,
+    report_data: bytes,
+    tls: bytes | None = None,
+) -> str:
+    """Return the routing pin after checking an authenticated quote's report data."""
+    if len(nonce) != 32 or (tls is not None and len(tls) != 32):
+        raise ValueError('Invalid PQ model binding inputs')
+    data, pin = _model_binding(algorithm, model, encryption, signing)
     fingerprint = b'\x00' if tls is None else b'\x01' + tls
     if sha512(data + fingerprint + nonce).digest() != report_data:
         raise ValueError('PQ model binding mismatch')
 
-    digest = sha512(b'nearai-e2ee-bundle-v1\0' + data).digest()
-    return (bytes([suite]) + digest).hex()
+    return pin

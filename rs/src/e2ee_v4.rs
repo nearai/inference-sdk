@@ -9,7 +9,7 @@ use crate::{
     e2ee::{
         canonical_reply_key, decrypt_symmetric, derive_hkdf_sha256,
         encrypt_bytes_with_aad_and_shared_secret, invalid, remove_body_headers,
-        remove_e2ee_headers, E2eeModelKey, PreparedE2eeChatRequest, ResponseContext, ResponseKey,
+        remove_e2ee_headers, E2eeModelKeys, PreparedE2eeChatRequest, ResponseContext, ResponseKey,
     },
     errors::protocol,
     util::decode_hex,
@@ -357,9 +357,10 @@ pub(crate) fn resolve_endpoint_path(path: &str) -> Result<&'static str, ApiError
     })
 }
 
-pub fn prepare_e2ee_v4_request(
+/// Supply both verified public keys for ML-DSA. See [E2eeModelKeys].
+pub fn prepare_e2ee_v4_request<'a>(
     mut request: reqwest::Request,
-    model: &E2eeModelKey,
+    model: impl Into<E2eeModelKeys<'a>>,
     endpoint_path: Option<&str>,
 ) -> Result<PreparedE2eeChatRequest, InferenceError> {
     if request.method() != reqwest::Method::POST {
@@ -402,6 +403,20 @@ pub fn prepare_e2ee_v4_request(
             actual: None,
         })?
         .to_owned();
+    let keys = model.into();
+    if let Some(profile) = keys.signing.signing_algo.pq_profile() {
+        let encryption = decode_hex(keys.encryption.ok_or_else(invalid)?).map_err(|_| invalid())?;
+        let signing = decode_hex(&keys.signing.public_key).map_err(|_| invalid())?;
+        let (recipient, _) = profile.model_keys(&outer_model, &encryption, &signing)?;
+
+        let (request, pending) = recipient.prepare_at(request, resolved_path, &value)?;
+        return Ok(PreparedE2eeChatRequest {
+            request,
+            ctx: ResponseContext::V4(Box::new(pending)),
+        });
+    }
+
+    let model = keys.classical()?;
     let allow_stream = supports_stream(resolved_path);
     let outer_stream = if allow_stream {
         match value.get("stream") {
@@ -421,7 +436,7 @@ pub fn prepare_e2ee_v4_request(
         false
     };
 
-    let (key, public) = ResponseKey::generate(model.signing_algo)?;
+    let (_, public) = ResponseKey::generate(model.signing_algo)?;
     let mut request_nonce = [0u8; 16];
     OsRng.fill_bytes(&mut request_nonce);
     let now_secs = SystemTime::now()
@@ -465,21 +480,19 @@ pub fn prepare_e2ee_v4_request(
     *request.body_mut() = Some(Value::Object(outer).to_string().into());
     Ok(PreparedE2eeChatRequest {
         request,
-        ctx: ResponseContext {
-            key,
-            v4: Some(V4DecryptContext {
-                algo: model.signing_algo,
-                reply_public: public,
-                request_nonce,
-                request_shared_secret,
-                endpoint_path: resolved_path,
-                outer_stream,
-            }),
-        },
+        ctx: ResponseContext::V4(Box::new(V4DecryptContext {
+            algo: model.signing_algo,
+            reply_public: public,
+            request_nonce,
+            request_shared_secret,
+            endpoint_path: resolved_path,
+            outer_stream,
+        })),
     })
 }
 
 pub(crate) trait ResponseCipher {
+    fn response_context(&self) -> (&'static str, [u8; 16]);
     fn streaming(&self) -> bool;
     fn open_frame(
         &self,
@@ -492,6 +505,10 @@ pub(crate) trait ResponseCipher {
 }
 
 impl ResponseCipher for V4DecryptContext {
+    fn response_context(&self) -> (&'static str, [u8; 16]) {
+        (self.endpoint_path, self.request_nonce)
+    }
+
     fn streaming(&self) -> bool {
         self.outer_stream
     }
@@ -545,7 +562,7 @@ impl ResponseCipher for V4DecryptContext {
 
 pub(crate) fn decrypt_payload(
     ciphertext: &str,
-    v4: &impl ResponseCipher,
+    v4: &dyn ResponseCipher,
     frame_kind: u8,
     chunk_seq: u64,
     is_final: bool,
@@ -577,7 +594,7 @@ pub(crate) fn decrypt_payload(
 
 pub(crate) fn decrypt_response_json(
     value: &Value,
-    v4: &impl ResponseCipher,
+    v4: &dyn ResponseCipher,
 ) -> Result<Value, VerificationError> {
     if v4.streaming() {
         return Err(decryption_failed("streaming request cannot decode JSON"));
@@ -633,7 +650,7 @@ impl V4SseState {
     pub(crate) fn transform_event(
         &mut self,
         body: &mut Value,
-        v4: &impl ResponseCipher,
+        v4: &dyn ResponseCipher,
     ) -> Result<bool, InferenceError> {
         if !v4.streaming() {
             return Err(decryption_failed("non-streaming request cannot decode SSE").into());
@@ -809,7 +826,7 @@ mod tests {
     use super::*;
     use crate::e2ee::{
         encrypt_symmetric, prepare_e2ee_chat_request, prepare_e2ee_chat_request_with_version,
-        E2eeVersion,
+        E2eeModelKey, E2eeVersion,
     };
     use futures_util::StreamExt;
     use serde_json::json;

@@ -353,7 +353,7 @@ impl ResponseCapture {
             let mut wire = Vec::new();
             let mut decoder = crate::sse::SseDecoder::default();
             let mut events = crate::sse::SseStream::new(self.mode);
-            let is_v4 = self.enc_ctx.as_ref().is_some_and(|c| c.v4.is_some());
+            let is_v4 = self.enc_ctx.as_ref().is_some_and(|c| c.v4().is_some());
             let mut terminal = None;
             loop {
                 let chunk = source.next().await.transpose()?;
@@ -1609,8 +1609,8 @@ impl InferenceClient {
             generation,
         };
         if response.status.is_success() {
-            if let Some(v4_ctx) = capture.enc_ctx.as_ref().and_then(|c| c.v4.as_ref()) {
-                let expected = if v4_ctx.outer_stream {
+            if let Some(v4_ctx) = capture.enc_ctx.as_ref().and_then(|c| c.v4()) {
+                let expected = if v4_ctx.streaming() {
                     "text/event-stream"
                 } else {
                     "application/json"

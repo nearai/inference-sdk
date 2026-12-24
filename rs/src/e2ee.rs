@@ -29,15 +29,62 @@ pub struct E2eeModelKey {
     pub signing_algo: SigningAlgo,
     pub public_key: String,
 }
+
+/// A single model key or a signing key paired with its verified encryption key.
+/// Pass `&key` for Ed25519 or ECDSA and `(&key, encryption_public_key)` for ML-DSA.
+#[derive(Clone, Copy)]
+pub struct E2eeModelKeys<'a> {
+    signing: &'a E2eeModelKey,
+    encryption: Option<&'a str>,
+}
+
+impl<'a> From<&'a E2eeModelKey> for E2eeModelKeys<'a> {
+    fn from(signing: &'a E2eeModelKey) -> Self {
+        Self {
+            signing,
+            encryption: None,
+        }
+    }
+}
+
+impl<'a> From<(&'a E2eeModelKey, &'a str)> for E2eeModelKeys<'a> {
+    fn from((signing, encryption): (&'a E2eeModelKey, &'a str)) -> Self {
+        Self {
+            signing,
+            encryption: Some(encryption),
+        }
+    }
+}
+
+impl<'a> E2eeModelKeys<'a> {
+    fn classical(self) -> Result<&'a E2eeModelKey, VerificationError> {
+        if self.signing.signing_algo.pq_profile().is_some() || self.encryption.is_some() {
+            return Err(invalid());
+        }
+        Ok(self.signing)
+    }
+}
+
 // No Debug/Serialize implementation: response secrets must never enter logs.
 pub(crate) enum ResponseKey {
     Ed25519(x25519_dalek::StaticSecret),
     Ecdsa(k256::SecretKey),
 }
-pub(crate) struct ResponseContext {
-    pub(crate) key: ResponseKey,
-    pub(crate) v4: Option<v4::V4DecryptContext>,
+
+pub(crate) enum ResponseContext {
+    V3(ResponseKey),
+    V4(Box<dyn v4::ResponseCipher + Send + Sync>),
 }
+
+impl ResponseContext {
+    pub(crate) fn v4(&self) -> Option<&dyn v4::ResponseCipher> {
+        match self {
+            Self::V3(_) => None,
+            Self::V4(cipher) => Some(cipher.as_ref()),
+        }
+    }
+}
+
 pub(crate) fn invalid() -> VerificationError {
     protocol("e2ee.model_public_key_invalid", "invalid model public key")
 }
@@ -54,9 +101,9 @@ pub(crate) fn derive_hkdf_sha256(
 }
 
 /// Prepare a Chat request with an explicit model-key mode. Ephemeral keys require v4.
-pub fn prepare_e2ee_chat_request_with_key_mode(
+pub fn prepare_e2ee_chat_request_with_key_mode<'a>(
     request: reqwest::Request,
-    model: &E2eeModelKey,
+    model: impl Into<E2eeModelKeys<'a>>,
     version: E2eeVersion,
     key_mode: Option<crate::ModelKeyMode>,
 ) -> Result<PreparedE2eeChatRequest, InferenceError> {
@@ -81,14 +128,20 @@ pub fn prepare_e2ee_chat_request_with_key_mode(
     prepare_e2ee_chat_request_with_version(request, model, version)
 }
 
-/// Prepare a v4 JSON request; ephemeral mode is limited to Gateway Chat Completions.
-pub fn prepare_e2ee_v4_request_with_key_mode(
+/// Prepare a v4 JSON request. ML-DSA always uses ephemeral keys.
+pub fn prepare_e2ee_v4_request_with_key_mode<'a>(
     request: reqwest::Request,
-    model: &E2eeModelKey,
+    model: impl Into<E2eeModelKeys<'a>>,
     endpoint_path: Option<&str>,
     key_mode: Option<crate::ModelKeyMode>,
 ) -> Result<PreparedE2eeChatRequest, InferenceError> {
     let resolved = v4::resolve_endpoint_path(endpoint_path.unwrap_or(request.url().path()))?;
+    let keys = model.into();
+    if keys.signing.signing_algo.pq_profile().is_some() {
+        return prepare_e2ee_v4_request(request, keys, Some(resolved));
+    }
+
+    let model = keys.classical()?;
     let mut canonical_model = model.clone();
     if key_mode.is_some() {
         if resolved != "/v1/chat/completions" {
@@ -645,6 +698,11 @@ pub struct PreparedE2eeChatRequest {
     pub(crate) ctx: ResponseContext,
 }
 impl PreparedE2eeChatRequest {
+    /// Save the v4 endpoint and nonce for verify_model_response before consuming the request.
+    pub fn response_context(&self) -> Option<(&'static str, [u8; 16])> {
+        self.ctx.v4().map(v4::ResponseCipher::response_context)
+    }
+
     pub fn decrypt_json(&self, bytes: &[u8]) -> Result<Value, InferenceError> {
         let mut value: Value = serde_json::from_slice(bytes).map_err(|_| invalid_response())?;
         if !value.is_object() {
@@ -659,11 +717,12 @@ pub(crate) fn decrypt_response_ctx(
     ctx: &ResponseContext,
     stream: bool,
 ) -> Result<(), VerificationError> {
-    if let Some(v4_ctx) = ctx.v4.as_ref() {
-        *value = v4::decrypt_response_json(value, v4_ctx)?;
-        Ok(())
-    } else {
-        decrypt_response(value, &ctx.key, stream)
+    match ctx {
+        ResponseContext::V3(key) => decrypt_response(value, key, stream),
+        ResponseContext::V4(cipher) => {
+            *value = v4::decrypt_response_json(value, cipher.as_ref())?;
+            Ok(())
+        }
     }
 }
 pub(crate) fn invalid_response() -> ApiError {
@@ -724,21 +783,21 @@ pub(crate) fn remove_e2ee_headers(headers: &mut reqwest::header::HeaderMap) {
         headers.remove(name);
     }
 }
-pub fn prepare_e2ee_chat_request_with_version(
+pub fn prepare_e2ee_chat_request_with_version<'a>(
     request: reqwest::Request,
-    model: &E2eeModelKey,
+    model: impl Into<E2eeModelKeys<'a>>,
     version: E2eeVersion,
 ) -> Result<PreparedE2eeChatRequest, InferenceError> {
     match version {
-        E2eeVersion::V3 => prepare_e2ee_v3_chat_request(request, model),
+        E2eeVersion::V3 => prepare_e2ee_v3_chat_request(request, model.into().classical()?),
         E2eeVersion::V4 => prepare_e2ee_v4_request(request, model, Some("/v1/chat/completions")),
     }
 }
 
 /// Prepare a Chat request using the default E2EE version.
-pub fn prepare_e2ee_chat_request(
+pub fn prepare_e2ee_chat_request<'a>(
     request: reqwest::Request,
-    model: &E2eeModelKey,
+    model: impl Into<E2eeModelKeys<'a>>,
 ) -> Result<PreparedE2eeChatRequest, InferenceError> {
     prepare_e2ee_chat_request_with_version(request, model, E2eeVersion::default())
 }
@@ -774,7 +833,7 @@ fn prepare_e2ee_v3_chat_request(
     *request.body_mut() = Some(value.to_string().into());
     Ok(PreparedE2eeChatRequest {
         request,
-        ctx: ResponseContext { key, v4: None },
+        ctx: ResponseContext::V3(key),
     })
 }
 impl PreparedE2eeChatRequest {
@@ -798,7 +857,7 @@ impl PreparedE2eeChatRequest {
                     yield out;
                 }
             }
-            let is_v4 = self.ctx.v4.is_some();
+            let is_v4 = self.ctx.v4().is_some();
             events.finish_decrypt(is_v4)?;
             if is_v4 && events.is_terminal() {
                 yield bytes::Bytes::from_static(b"data: [DONE]\n\n");
@@ -1105,7 +1164,7 @@ mod tests {
                     reqwest::Method::POST,
                     "https://example.com".parse().unwrap(),
                 ),
-                ctx: ResponseContext { key, v4: None },
+                ctx: ResponseContext::V3(key),
             };
             let source = Box::pin(futures_util::stream::iter([chunk]));
             let mut output = prepared.decrypt_sse(source);
@@ -1126,10 +1185,7 @@ mod tests {
                     reqwest::Method::POST,
                     "https://example.com".parse().unwrap(),
                 ),
-                ctx: ResponseContext {
-                    key: fixed_key(SigningAlgo::Ed25519).0,
-                    v4: None,
-                },
+                ctx: ResponseContext::V3(fixed_key(SigningAlgo::Ed25519).0),
             };
             let chunks: Vec<_> = raw
                 .chunks(chunk_size)
@@ -1284,7 +1340,7 @@ mod tests {
                         reqwest::Method::POST,
                         "https://example.test".parse().unwrap(),
                     ),
-                    ctx: ResponseContext { key, v4: None },
+                    ctx: ResponseContext::V3(key),
                 };
                 let body = json!({"id":"chat-containers","choices":[choice.clone()]});
                 assert!(

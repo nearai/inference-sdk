@@ -215,6 +215,39 @@ Use `ParseModelCollateralParams(ctx, report)` to get separate lookup parameters 
 - `VerifyOHTTPKeyConfig` authenticates the Gateway key configuration. Pass the resulting bytes to `NewOHTTPTransport` to create an OHTTP transport.
 - `NewPinnedTransport` pins an HTTPS transport to a single verified SPKI fingerprint.
 
+### Standalone ML-DSA receipts
+
+Select `ml-dsa-65` or `ml-dsa-87` when fetching model evidence. The SDK
+requests ephemeral keys automatically. Take both the signing public key
+and the X-Wing encryption public key from the same verified model report.
+Use v4 for ML-DSA. V3 supports only Ed25519 and ECDSA.
+
+Pass both keys to `PrepareE2EEChatRequest` or `PrepareE2EEV4Request`.
+Existing Ed25519 and ECDSA callers can keep passing `E2EEModelKey`.
+
+```go
+keys := nearai.E2EEModelKeys{
+    E2EEModelKey: nearai.E2EEModelKey{
+        SigningAlgo: verified.Signer.SigningAlgo,
+        PublicKey:   verified.SigningPublicKey,
+    },
+    EncryptionPublicKey: verified.Report.EncryptionPublicKey,
+}
+prepared, err := nearai.PrepareE2EEV4Request(request, keys, "")
+if err != nil {
+    return err
+}
+```
+
+After reading the entire response and fetching the signature, call
+`VerifyModelResponse` with the original encrypted bytes and the saved context.
+
+```go
+return nearai.VerifyModelResponse(
+    requestBody, responseBody, signature, verified, prepared.ResponseContext(),
+)
+```
+
 ## Image build provenance
 
 `VerifyDeploymentImageProvenance` checks the digest-pinned images in a verified

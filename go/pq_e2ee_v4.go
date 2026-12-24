@@ -303,6 +303,17 @@ func (c *inferenceClient) cachePQClient(key pqClientKey, client *pqClient) {
 	delete(c.pqPending, key)
 }
 
+func setPQHeaders(headers http.Header, algorithm, pin string) {
+	removeBodyHeaders(headers)
+	removeE2EEHeaders(headers)
+	headers.Set("Content-Type", "application/json")
+	headers.Set("X-Encryption-Version", "4")
+	headers.Set("X-Signing-Algo", algorithm)
+	headers.Set("X-Key-Mode", "ephemeral")
+	headers.Set("X-No-Aliasing", "true")
+	headers.Set("X-Model-Pub-Key", pin)
+}
+
 func (c *pqClient) send(ctx context.Context, path string, body []byte, pin string, extra http.Header) (*http.Response, error) {
 	method := http.MethodGet
 	if body != nil {
@@ -327,14 +338,7 @@ func (c *pqClient) send(ctx context.Context, path string, body []byte, pin strin
 			}
 			req.Header[name] = slices.Clone(values)
 		}
-		removeBodyHeaders(req.Header)
-		removeE2EEHeaders(req.Header)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Encryption-Version", "4")
-		req.Header.Set("X-Signing-Algo", c.Algorithm)
-		req.Header.Set("X-Key-Mode", "ephemeral")
-		req.Header.Set("X-No-Aliasing", "true")
-		req.Header.Set("X-Model-Pub-Key", pin)
+		setPQHeaders(req.Header, c.Algorithm, pin)
 	}
 	client := *c.HTTP
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -810,15 +814,8 @@ func (c *pqClient) retire(encryption, signing []byte) {
 	}
 }
 
-func (c *pqClient) exchange(ctx context.Context, path string, raw json.RawMessage, httpClient *http.Client, callbacks *pqCallbacks) (*http.Response, error) {
-	if c.VerifyQuote != nil && c.VerifyQuoteWithChallenge != nil {
-		return nil, invalidCiphertext()
-	}
-	endpoint, err := resolveV4EndpointPath(path)
-	if err != nil || endpoint != path || c.HTTP == nil || !utf8.Valid(raw) {
-		return nil, invalidCiphertext()
-	}
-	if c.Algorithm != "ml-dsa-65" && c.Algorithm != "ml-dsa-87" {
+func newPQExchange(path string, raw []byte) (*pqExchange, error) {
+	if !utf8.Valid(raw) {
 		return nil, invalidCiphertext()
 	}
 	var fields map[string]json.RawMessage
@@ -829,15 +826,32 @@ func (c *pqClient) exchange(ctx context.Context, path string, raw json.RawMessag
 		Model  string `json:"model"`
 		Stream *bool  `json:"stream"`
 	}
-	if json.Unmarshal(raw, &input) != nil || input.Model == "" || input.Stream != nil && !e2eeV4SupportsStream(path) {
+	if json.Unmarshal(raw, &input) != nil || strings.TrimSpace(input.Model) == "" || input.Stream != nil && !e2eeV4SupportsStream(path) {
 		return nil, invalidCiphertext()
 	}
 
-	x := pqExchange{path: path, model: input.Model, stream: input.Stream != nil && *input.Stream}
+	return &pqExchange{path: path, model: input.Model, stream: input.Stream != nil && *input.Stream}, nil
+}
+
+func (c *pqClient) exchange(ctx context.Context, path string, raw json.RawMessage, httpClient *http.Client, callbacks *pqCallbacks) (*http.Response, error) {
+	if c.VerifyQuote != nil && c.VerifyQuoteWithChallenge != nil {
+		return nil, invalidCiphertext()
+	}
+	endpoint, err := resolveV4EndpointPath(path)
+	if err != nil || endpoint != path || c.HTTP == nil {
+		return nil, invalidCiphertext()
+	}
+	if c.Algorithm != "ml-dsa-65" && c.Algorithm != "ml-dsa-87" {
+		return nil, invalidCiphertext()
+	}
+	x, err := newPQExchange(path, raw)
+	if err != nil {
+		return nil, err
+	}
 	owner := c
 	c = owner.transport(httpClient)
 
-	encryption, signing, err := owner.attest(ctx, &x, c)
+	encryption, signing, err := owner.attest(ctx, x, c)
 	if err != nil {
 		return nil, err
 	}
@@ -868,14 +882,9 @@ func (c *pqClient) exchange(ctx context.Context, path string, raw json.RawMessag
 		}
 		return nil, err
 	}
-	reader, writer := io.Pipe()
-	wire := resp.Body
-	closeWire := sync.OnceValue(wire.Close)
-	go func() {
-		defer closeWire()
-		err := c.decodeBody(wire, writer, &x, body, signing, callbacks)
-		_ = writer.CloseWithError(err)
-	}()
+	decrypted := pqResponseStream(resp.Body, func(wire io.Reader, writer io.Writer) error {
+		return c.decodeBody(wire, writer, x, body, signing, callbacks)
+	})
 	headers := http.Header{}
 	headers.Set("Content-Type", "application/json")
 	if x.stream {
@@ -884,7 +893,17 @@ func (c *pqClient) exchange(ctx context.Context, path string, raw json.RawMessag
 	if status := resp.Header.Get("X-Receipt-Status"); status != "" {
 		headers.Set("X-Receipt-Status", status)
 	}
-	return &http.Response{StatusCode: resp.StatusCode, Status: resp.Status, Header: headers, ContentLength: -1, Body: &pqBody{reader, closeWire}}, nil
+	return &http.Response{StatusCode: resp.StatusCode, Status: resp.Status, Header: headers, ContentLength: -1, Body: decrypted}, nil
+}
+
+func pqResponseStream(wire io.ReadCloser, decode func(io.Reader, io.Writer) error) io.ReadCloser {
+	reader, writer := io.Pipe()
+	closeWire := sync.OnceValue(wire.Close)
+	go func() {
+		defer closeWire()
+		_ = writer.CloseWithError(decode(wire, writer))
+	}()
+	return &pqBody{reader, closeWire}
 }
 
 type pqBody struct {

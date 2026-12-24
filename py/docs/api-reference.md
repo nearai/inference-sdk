@@ -170,6 +170,39 @@ Use `parse_model_collateral_params(report)` to get separate lookup parameters fo
 - `verify_ohttp_key_config` authenticates the Gateway key configuration. Pass the resulting bytes to `create_ohttp_client` to create an OHTTP transport.
 - `create_pinned_tls_client` creates an HTTPS client pinned to one or more verified SPKI fingerprints.
 
+### Standalone ML-DSA receipts
+
+Select `ml-dsa-65` or `ml-dsa-87` when fetching model evidence. The SDK
+requests ephemeral keys automatically. Take both the signing public key
+and the X-Wing encryption public key from the same verified model report.
+Use v4 for ML-DSA. V3 supports only Ed25519 and ECDSA.
+
+Install the `pq` extra. Pass the verified keys to `prepare_e2ee_chat_request`
+or `prepare_e2ee_v4_request`.
+
+```python
+model_key = E2eeModelKey(
+    signing_algo=verified.signer.signing_algo,
+    public_key=verified.signing_public_key,
+    encryption_public_key=verified.report.encryption_public_key,
+)
+prepared = await prepare_e2ee_v4_request(request, model_key)
+```
+
+After consuming the response and fetching its signature, verify the original
+encrypted bytes with the endpoint and nonce from the prepared request.
+
+```python
+verify_model_response(
+    request_body,
+    response_body,
+    signature,
+    verified,
+    endpoint_path=prepared.endpoint_path,
+    request_nonce=prepared.request_nonce,
+)
+```
+
 ## Image build provenance
 
 `verify_deployment_image_provenance` checks the digest-pinned images in a verified

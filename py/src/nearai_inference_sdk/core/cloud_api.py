@@ -226,6 +226,8 @@ class AttestationClient:
                 'api.invalid_input',
                 {'field': 'key_mode', 'reason': 'unsupported_value'},
             )
+        if signing_algo in ('ml-dsa-65', 'ml-dsa-87'):
+            key_mode = 'ephemeral'
         if key_mode == 'ephemeral' and signing_algo is None:
             signing_algo = 'ed25519'
 

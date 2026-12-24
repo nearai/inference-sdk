@@ -418,6 +418,7 @@ func TestPQInterop(t *testing.T) {
 }
 
 type pqKeyCase struct {
+	Model, Pin string
 	Algorithm  string
 	PublicKey  string `json:"public_key"`
 	SigningKey string `json:"signing_key"`
@@ -922,5 +923,58 @@ func TestModelBodyConcurrentClose(t *testing.T) {
 	wg.Wait()
 	if calls.Load() != 1 {
 		t.Fatal("wire closed more than once")
+	}
+}
+
+func TestStandaloneModelKeys(t *testing.T) {
+	for _, tc := range pqKeyCases(t) {
+		t.Run(tc.Algorithm, func(t *testing.T) {
+			request := func(path string) *http.Request {
+				body, _ := json.Marshal(map[string]string{"model": tc.Model})
+				req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+				req.Header.Set("X-Client-Pub-Key", "stale")
+				return req
+			}
+			key := E2EEModelKey{SigningAlgo: SigningAlgo(tc.Algorithm), PublicKey: tc.SigningKey}
+			keys := E2EEModelKeys{E2EEModelKey: key, EncryptionPublicKey: tc.PublicKey}
+
+			prepared, err := PrepareE2EEChatRequest(request("/v1/chat/completions"), keys)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := prepared.Request.Header
+			if h.Get("X-Model-Pub-Key") != tc.Pin || h.Get("X-Key-Mode") != "ephemeral" || h.Get("X-Client-Pub-Key") != "" || h.Get("X-Signing-Algo") != tc.Algorithm {
+				t.Fatal("incorrect v4 headers")
+			}
+			original := prepared.ResponseContext()
+			if len(original.RequestNonce) != 16 || original.EndpointPath != "/v1/chat/completions" {
+				t.Fatal("missing receipt context")
+			}
+			original.RequestNonce[0] ^= 1
+			if bytes.Equal(original.RequestNonce, prepared.ResponseContext().RequestNonce) {
+				t.Fatal("nonce is mutable")
+			}
+
+			emb, err := PrepareE2EEV4Request(request("/v1/embeddings"), keys, "", "ephemeral")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if emb.ResponseContext().EndpointPath != "/v1/embeddings" || bytes.Equal(emb.ResponseContext().RequestNonce, prepared.ResponseContext().RequestNonce) {
+				t.Fatal("incorrect embedding context")
+			}
+			if _, err := emb.DecryptJSON(nil); err == nil {
+				t.Fatal("accepted missing ciphertext")
+			}
+			if _, err := PrepareE2EEChatRequestWithVersion(request("/v1/chat/completions"), keys, E2EEVersion3); err == nil {
+				t.Fatal("accepted v3")
+			}
+			if _, err := PrepareE2EEChatRequest(request("/v1/chat/completions"), key); err == nil {
+				t.Fatal("accepted missing encryption key")
+			}
+			keys.EncryptionPublicKey = tc.SigningKey
+			if _, err := PrepareE2EEChatRequest(request("/v1/chat/completions"), keys); err == nil {
+				t.Fatal("accepted signing key for encryption")
+			}
+		})
 	}
 }

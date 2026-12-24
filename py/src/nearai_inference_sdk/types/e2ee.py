@@ -8,7 +8,7 @@ from typing import Literal
 
 import httpx
 
-from .attestation_common import ClassicalSigningAlgo
+from .attestation_common import SigningAlgo
 
 type E2eeVersion = Literal[3, 4]
 type E2eeV4EndpointPath = Literal[
@@ -25,8 +25,10 @@ type E2eeV4EndpointPath = Literal[
 class E2eeModelKey:
     """A model public key obtained from verified attestation evidence."""
 
-    signing_algo: ClassicalSigningAlgo
+    signing_algo: SigningAlgo
     public_key: str
+    # Required for ML-DSA. Both keys must come from the same verified report.
+    encryption_public_key: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -35,3 +37,5 @@ class PreparedE2eeChatRequest:
 
     request: httpx.Request
     decrypt_response: Callable[[httpx.Response], Awaitable[httpx.Response]]
+    endpoint_path: E2eeV4EndpointPath | None = None
+    request_nonce: bytes | None = None
