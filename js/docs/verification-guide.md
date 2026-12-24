@@ -356,8 +356,7 @@ the response body before verification.
 
 ## Verify Gateway requests manually
 
-The [manual Chat example](../../examples/example-js/gateway/chat-completions-manual.ts)
-shows how to control the transport for JSON and streaming requests.
+Use these steps when your application sends its own HTTP requests.
 
 ### Verify Gateway and model evidence
 

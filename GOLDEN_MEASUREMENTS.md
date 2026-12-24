@@ -89,10 +89,10 @@ a custom verifier.
 
 | SDK | Latest production catalog | [Local catalog](#choose-a-catalog-source) | Reuse a verifier |
 | --- | --- | --- | --- |
-| [JavaScript](examples/example-js/gateway/chat-completions-manual.ts) | `await verifyGoldenMeasurements({ gateway, models })` | Add `catalog` | Add `verifier` |
-| [Python](examples/example-py/gateway/chat_completions_manual.py) | `await verify_golden_measurements(gateway, models)` | Add `catalog=catalog` | Add `verifier=verifier` |
-| [Go](examples/example-go/gateway/chat-completions-manual/main.go) | `nearai.VerifyGoldenMeasurements(ctx, gateway, models, nil)` | Replace `nil` with `catalog` | Replace `nil` with `verifier` |
-| [Rust](examples/example-rs/src/gateway/chat_completions_manual.rs) | `verify_golden_measurements(&gateway, &models, None).await?` | Pass `Some(&catalog)` | Pass `Some(&verifier)` |
+| [JavaScript](examples/example-js/gateway/verify-offline.ts) | `await verifyGoldenMeasurements({ gateway, models })` | Add `catalog` | Add `verifier` |
+| [Python](examples/example-py/gateway/verify_offline.py) | `await verify_golden_measurements(gateway, models)` | Add `catalog=catalog` | Add `verifier=verifier` |
+| [Go](examples/example-go/gateway/verify-offline/main.go) | `nearai.VerifyGoldenMeasurements(ctx, gateway, models, nil)` | Replace `nil` with `catalog` | Replace `nil` with `verifier` |
+| [Rust](examples/example-rs/src/gateway/verify_offline.rs) | `verify_golden_measurements(&gateway, &models, None).await?` | Pass `Some(&catalog)` | Pass `Some(&verifier)` |
 
 A local catalog works offline. To share downloads across calls or clients,
 reuse an online verifier. A custom verifier handles the entire Golden check,

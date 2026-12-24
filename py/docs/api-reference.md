@@ -66,7 +66,7 @@ print(completion.choices[0].message.content)
 
 Use a fresh `ResponseReceipt` per call. Omit it to skip response retention.
 After a transient signature lookup failure, retry `verify_response` with
-the same receipt. [Standalone Chat example](../../examples/example-py/gateway/chat_completions_bare.py)
+the same receipt. [Standalone Chat example](../../examples/example-py/gateway/chat_completions_standalone.py)
 
 ## Models
 

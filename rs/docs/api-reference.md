@@ -47,6 +47,8 @@ verify_response(&receipt).await?;
 println!("{reply}");
 ```
 
+[Standalone JSON and streaming example](../../examples/example-rs/src/gateway/chat_completions_standalone.rs)
+
 ## Models
 
 | Client | Standalone | Result |

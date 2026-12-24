@@ -71,7 +71,7 @@ fmt.Println(completion.ID, verified.SignatureKind)
 For streams, use `NewStreaming` on the client resource or call
 `NewChatCompletionStreaming`, `NewResponseStreaming` or `NewMessageStreaming`.
 Check `stream.Err()` after iteration, even for an empty stream, then close it.
-[Standalone JSON and streaming example](../../examples/example-go/gateway/chat-completions-bare/main.go)
+[Standalone JSON and streaming example](../../examples/example-go/gateway/chat-completions-standalone/main.go)
 
 ## Models
 

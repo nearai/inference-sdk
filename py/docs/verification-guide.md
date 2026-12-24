@@ -314,10 +314,9 @@ up to 30 seconds. Each GPU challenge still requires a fresh verdict.
 
 ## Verify Gateway requests manually
 
-The [manual Chat example](../../examples/example-py/gateway/chat_completions_manual.py)
-uses a pinned HTTPX connection for inference and signature lookup. Verify
-the Gateway's TLS binding before sending credentials. Verify each model
-report with the client binding from the same fetch.
+Verify the Gateway's TLS binding before sending credentials. Use the pinned
+connection for inference and signature lookup. Verify each model report
+with the client binding from the same fetch.
 
 ```python
 from nearai_inference_sdk import (

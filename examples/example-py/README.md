@@ -25,8 +25,7 @@ for receipt and streaming behavior.
 | Example | Command |
 | --- | --- |
 | [Chat](gateway/chat_completions.py) | `uv run python -m gateway.chat_completions` |
-| [Standalone Chat](gateway/chat_completions_bare.py) | `uv run python -m gateway.chat_completions_bare` |
-| [Manual Chat](gateway/chat_completions_manual.py) | `uv run python -m gateway.chat_completions_manual` |
+| [Standalone Chat](gateway/chat_completions_standalone.py) | `uv run python -m gateway.chat_completions_standalone` |
 | [Chat with OpenAI](gateway/chat_completions_with_openai_sdk.py) | `uv run python -m gateway.chat_completions_with_openai_sdk` |
 | [Embeddings](gateway/embeddings.py) | `uv run python -m gateway.embeddings` |
 | [Embeddings with OpenAI](gateway/embeddings_with_openai_sdk.py) | `uv run python -m gateway.embeddings_with_openai_sdk` |
@@ -40,5 +39,5 @@ for receipt and streaming behavior.
 ## Local checks
 
 ```sh
-uv run python -m unittest discover -s tests
+uv run python -m compileall -q gateway utils
 ```

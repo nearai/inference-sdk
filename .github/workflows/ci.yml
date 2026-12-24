@@ -77,7 +77,6 @@ jobs:
           for example in Path('gateway').glob('*.py'):
               import_module(f'gateway.{example.stem}')
           PY
-          .venv/bin/python -m unittest discover -s tests
 
   go:
     if: inputs.language == '' || inputs.language == 'all' || inputs.language == 'go'

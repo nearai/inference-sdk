@@ -36,7 +36,7 @@ for _, choice := range completion.Choices {
 }
 ```
 
-For a [standalone call](../../examples/example-go/gateway/chat-completions-bare/main.go),
+For a [standalone call](../../examples/example-go/gateway/chat-completions-standalone/main.go),
 set `options.Receipt` to a fresh `nearai.NewResponseReceipt()` and call
 `nearai.VerifyResponse(ctx, options.Receipt)` after reading the reply.
 
@@ -321,7 +321,7 @@ TLS fingerprint, reports and signed bytes together.
    for a model receipt. `FindModelAttestationsForSignature` lists all verified
    reports sharing the signer's algorithm and address.
 
-[Manual Chat example](../../examples/example-go/gateway/chat-completions-manual/main.go) · [Model evidence example](../../examples/example-go/gateway/verify-model-attestation/main.go)
+[Model evidence example](../../examples/example-go/gateway/verify-model-attestation/main.go)
 
 ### Verify evidence offline
 

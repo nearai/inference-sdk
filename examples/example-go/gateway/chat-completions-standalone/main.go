@@ -18,7 +18,7 @@ func main() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
-	if err = run(ctx, c); err != nil {
+	if err := run(ctx, c); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -34,13 +34,15 @@ func run(ctx context.Context, c demo.Config) error {
 		OHTTP:              c.OHTTP,
 		SigningAlgo:        c.Algo,
 		GoldenMeasurements: golden,
-		Receipt:            nearai.NewResponseReceipt(),
 	}
-	params := openai.ChatCompletionNewParams{
+	params := nearai.ChatCompletionsNewParams{
 		Model:               c.Model,
 		MaxCompletionTokens: openai.Int(1024),
 		Messages:            []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Reply with the word ok.")},
 	}
+
+	// Each call checks Gateway and model attestations against Golden Measurements.
+	opts.Receipt = nearai.NewResponseReceipt()
 	completion, err := nearai.NewChatCompletion(ctx, params, opts)
 	if err != nil {
 		return err
@@ -51,13 +53,13 @@ func run(ctx context.Context, c demo.Config) error {
 	}
 	fmt.Printf("Verified %s response.\n", verified.SignatureKind)
 	if len(completion.Choices) > 0 {
-		fmt.Print(completion.Choices[0].Message.Content)
+		fmt.Println(completion.Choices[0].Message.Content)
 	}
-	fmt.Println()
 
 	opts.Receipt = nearai.NewResponseReceipt()
 	stream := nearai.NewChatCompletionStreaming(ctx, params, opts)
 	defer stream.Close()
+	// Streamed text is provisional until the stream ends and the receipt verifies.
 	for stream.Next() {
 		if choices := stream.Current().Choices; len(choices) > 0 {
 			fmt.Print(choices[0].Delta.Content)

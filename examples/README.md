@@ -56,7 +56,7 @@ cargo build --locked --bins
 | `NEARAI_MODEL` | Required for System One. Overrides the example's default model otherwise. |
 | `NEARAI_BASE_URL` | Override the Gateway API root, `https://cloud-api.near.ai/v1/`. |
 | `NEARAI_SIGNING_ALGO` | Set to `ecdsa` to switch from Ed25519 for inference. |
-| `NEARAI_OHTTP` | Set to `true` with Ed25519 for Chat, Embeddings, Responses or Messages. Manual Chat uses pinned HTTPS. |
+| `NEARAI_OHTTP` | Set to `true` with Ed25519 for Chat, Embeddings, Responses or Messages. |
 
 ### System One images
 
@@ -77,11 +77,10 @@ System One example. Unset it for text questions.
 - **Chat, Responses and Messages** each send a JSON request and a streaming
   request. Treat streamed text as provisional until the stream ends and the
   receipt passes verification.
-- **Chat** uses E2EE v4. Standalone Chat also checks Golden Measurements.
-  Manual Chat pins the Gateway TLS key, verifies the model reports and checks
-  Golden Measurements before selecting an encryption key. It verifies the
-  signature over the encrypted request and response bytes. Only a model
-  signature identifies the model signer.
+- **Chat** and **Standalone Chat** use E2EE v4. **Standalone Chat** calls
+  SDK functions directly, checks Gateway and model attestations against
+  Golden Measurements before each request, and verifies each response
+  with its own receipt.
 - The **Embeddings** example encrypts two inputs with E2EE v4 and prints
   the vector dimensions. It verifies the receipt only if the response
   includes an ID.

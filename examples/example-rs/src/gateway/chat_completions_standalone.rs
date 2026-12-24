@@ -1,7 +1,10 @@
-// Each standalone call keeps a separate receipt, independent of the response ID.
 use example_rs::utils::*;
+use futures_util::TryStreamExt;
 use nearai_inference_sdk::*;
-use std::sync::Arc;
+use std::{
+    io::{self, Write},
+    sync::Arc,
+};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -16,17 +19,19 @@ async fn main() -> Result<()> {
     };
     let request = chat_params_for(&golden_model());
 
+    // Each call checks Gateway and model attestations against Golden Measurements.
     let receipt = ResponseReceipt::new();
     let options = InferenceOptions {
         config: config.clone(),
         ..Default::default()
     };
-    let reply = create_chat_completion(request.clone(), options.with_receipt(&receipt)).await?;
+    let completion =
+        create_chat_completion(request.clone(), options.with_receipt(&receipt)).await?;
     let verified = verify_response(&receipt).await?;
     println!("Verified {:?} response.", verified.signature_kind());
     println!(
         "{}",
-        reply["choices"][0]["message"]["content"]
+        completion["choices"][0]["message"]["content"]
             .as_str()
             .unwrap_or_default()
     );
@@ -36,9 +41,16 @@ async fn main() -> Result<()> {
         config,
         ..Default::default()
     };
-    let events =
+    let mut stream =
         create_chat_completion_stream(request, options.with_receipt(&stream_receipt)).await?;
-    display_chat_stream(events).await?;
+    // Streamed text is provisional until the stream ends and the receipt verifies.
+    while let Some(chunk) = stream.try_next().await? {
+        if let Some(text) = chunk["choices"][0]["delta"]["content"].as_str() {
+            print!("{text}");
+            io::stdout().flush()?;
+        }
+    }
+    println!();
     let verified = verify_response(&stream_receipt).await?;
     println!(
         "Verified {:?} streaming response.",

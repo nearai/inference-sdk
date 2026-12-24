@@ -68,7 +68,7 @@ To require a model signature, check for `ProviderTee` before using the
 answer. The SDK checks the key selected for that request and returns every
 verified report sharing its signing address and algorithm.
 
-For a [standalone call](../../examples/example-rs/src/gateway/chat_completions_bare.rs),
+For a [standalone call](../../examples/example-rs/src/gateway/chat_completions_standalone.rs),
 use a fresh `ResponseReceipt` as shown below. You can repeat verification
 on the same receipt.
 
@@ -253,8 +253,6 @@ the lifetime of the receipt.
 ## Manual verification
 
 Use these lower-level steps if your application owns the transport.
-The [manual Chat example](../../examples/example-rs/src/gateway/chat_completions_manual.rs)
-implements the sequence for JSON and streaming.
 
 1. Fetch and verify the Gateway report with its original client binding.
    Require `GatewayTlsBinding::Attested` and pin the verified fingerprint

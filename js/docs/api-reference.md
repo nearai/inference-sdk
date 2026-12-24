@@ -74,7 +74,7 @@ console.log(completion.choices[0]?.message.content);
 
 Consume a stream before verification. If signature retrieval fails temporarily,
 retry `verifyResponse` with the same receipt.
-[JSON and streaming example](../../examples/example-js/gateway/chat-completions-bare.ts)
+[JSON and streaming example](../../examples/example-js/gateway/chat-completions-standalone.ts)
 
 ## Models
 
@@ -246,7 +246,7 @@ returned `clientBinding`. Signature lookup requires a bearer credential
 with access to the completion. Pass the matching verified `attestation`,
 `signature`, `requestBody` and `responseBody` to the response verifier.
 For E2EE, use the encrypted bytes.
-[Manual example](../../examples/example-js/gateway/chat-completions-manual.ts) · [Verification types](../src/types/verification.ts)
+[Manual verification](./verification-guide.md#verify-gateway-requests-manually) · [Verification types](../src/types/verification.ts)
 
 Use `createDefaultIntelCpuVerifier` for `verifiers.cpu.intel`,
 `createDefaultAmdCpuVerifier` for `verifiers.cpu.amd` and

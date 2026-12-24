@@ -26,6 +26,7 @@ async function main(): Promise<void> {
     max_completion_tokens: 1024,
   };
 
+  // Each call checks Gateway and model attestations against Golden Measurements.
   const receipt = createResponseReceipt();
   const completion = await createChatCompletion(request, {
     ...options,
@@ -40,6 +41,7 @@ async function main(): Promise<void> {
     { ...request, stream: true },
     { ...options, receipt: streamReceipt },
   );
+  // Streamed text is provisional until the stream ends and the receipt verifies.
   for await (const chunk of stream) {
     process.stdout.write(chunk.choices[0]?.delta.content ?? '');
   }

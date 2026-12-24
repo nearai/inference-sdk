@@ -25,8 +25,7 @@ for receipt and streaming behavior.
 | Example | Command |
 | --- | --- |
 | [Chat](gateway/chat-completions.ts) | `node gateway/chat-completions.ts` |
-| [Standalone Chat](gateway/chat-completions-bare.ts) | `node gateway/chat-completions-bare.ts` |
-| [Manual Chat](gateway/chat-completions-manual.ts) | `node gateway/chat-completions-manual.ts` |
+| [Standalone Chat](gateway/chat-completions-standalone.ts) | `node gateway/chat-completions-standalone.ts` |
 | [Chat with OpenAI](gateway/chat-completions-with-openai-sdk.ts) | `node gateway/chat-completions-with-openai-sdk.ts` |
 | [Embeddings](gateway/embeddings.ts) | `node gateway/embeddings.ts` |
 | [Embeddings with OpenAI](gateway/embeddings-with-openai-sdk.ts) | `node gateway/embeddings-with-openai-sdk.ts` |
