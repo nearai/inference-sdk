@@ -11,7 +11,11 @@ from typing_extensions import deprecated
 
 from ..types.attestation_common import SUPPORTED_TCB_STATUSES, TcbStatus
 from ..types.collateral import CpuCollateral, IntelTdxCollateral
-from ..types.verification import IntelCpuVerifier, TdxQuoteVerificationResult
+from ..types.verification import (
+    IntelCpuVerifier,
+    TdxBootMeasurements,
+    TdxQuoteVerificationResult,
+)
 from .common import hex_to_bytes, validate_verifier_url
 from .consts import INTEL_PCCS_API_URL
 from .errors import VerificationError, verification_failure
@@ -143,6 +147,12 @@ def _verify_with_collateral(
         report_data = _decode_quote_bytes(td10['report_data'], 'report_data')
         mr_config_id = _decode_quote_bytes(td10['mr_config_id'], 'mr_config_id')
         rt_mr3 = _decode_quote_bytes(td10['rt_mr3'], 'rt_mr3')
+        boot_measurements = TdxBootMeasurements(
+            mr_td=_decode_quote_bytes(td10['mr_td'], 'mr_td'),
+            rt_mr0=_decode_quote_bytes(td10['rt_mr0'], 'rt_mr0'),
+            rt_mr1=_decode_quote_bytes(td10['rt_mr1'], 'rt_mr1'),
+            rt_mr2=_decode_quote_bytes(td10['rt_mr2'], 'rt_mr2'),
+        )
         attributes = _decode_quote_bytes(td10['td_attributes'], 'td_attributes')
         status = verified.status
         advisory_ids = tuple(verified.advisory_ids)
@@ -171,6 +181,7 @@ def _verify_with_collateral(
         report_data=report_data,
         mr_config_id=mr_config_id,
         rt_mr3=rt_mr3,
+        boot_measurements=boot_measurements,
     )
 
 

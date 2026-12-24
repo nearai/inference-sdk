@@ -13,6 +13,8 @@ The JavaScript example also verifies `deepseek-ai/DeepSeek-V4.1-Flash-1214`
 with the default AMD verifier. Set `NEARAI_MODEL` to run a single model.
 No API key is needed.
 
+The Gateway bare Chat examples use `deepseek-ai/DeepSeek-V4.1-Flash-1017`.
+
 For Gateway inference examples, use your NEAR AI Cloud API key. For Direct examples,
 use an API key accepted by the model endpoint.
 

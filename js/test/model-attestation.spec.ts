@@ -19,51 +19,18 @@ import {
   createModelAttestation,
   createModelQuote,
   nonce,
-  sha384,
+  sha256,
+  createRuntimeEvent,
+  replayRtmr3,
   signingAddress,
 } from './fixtures';
 
-const DSTACK_RUNTIME_EVENT_TYPE = 0x08000001;
 const NRAS_KEYS = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
 const NRAS_JWKS = {
   keys: [
     { ...NRAS_KEYS.publicKey.export({ format: 'jwk' }), kid: 'test-nras' },
   ],
 };
-type EventLogDigest = {
-  digest: string;
-};
-
-function createRuntimeEvent(event: string, eventPayload: string) {
-  const eventType = Buffer.alloc(4);
-  eventType.writeUInt32LE(DSTACK_RUNTIME_EVENT_TYPE);
-  const digest = sha384(
-    Buffer.concat([
-      eventType,
-      Buffer.from(':'),
-      Buffer.from(event),
-      Buffer.from(':'),
-      Buffer.from(eventPayload, 'hex'),
-    ]),
-  );
-
-  return {
-    digest: digest.toString('hex'),
-    event_type: DSTACK_RUNTIME_EVENT_TYPE,
-    event,
-    event_payload: eventPayload,
-    imr: 3,
-  };
-}
-
-function createQuoteForEventLog(events: readonly EventLogDigest[]) {
-  let rtmr3: Uint8Array = Buffer.alloc(48);
-  for (const event of events) {
-    rtmr3 = sha384(Buffer.concat([rtmr3, Buffer.from(event.digest, 'hex')]));
-  }
-  return createModelQuote({ rtMr3: Buffer.from(rtmr3) });
-}
-
 function createModelQuoteForSigner(signer: string) {
   const signerBinding = Buffer.alloc(32);
   Buffer.from(signer.startsWith('0x') ? signer.slice(2) : signer, 'hex').copy(
@@ -424,18 +391,64 @@ describe('model attestation verification', () => {
     });
   });
 
+  test.each([
+    [{ event_type: 0 }, 'invalid_event_type'],
+    [{ event_type: undefined }, 'invalid_event_type'],
+    [{ event: 'a:b' }, 'invalid_event_name'],
+  ] as const)(
+    'rejects invalid runtime events %p',
+    async (overrides, reason) => {
+      const eventLog = [
+        { ...createRuntimeEvent('system-ready'), ...overrides },
+      ];
+      await expect(
+        verifyModelAttestation({
+          attestation: createModelAttestation({ eventLog }),
+          clientBinding: { nonce },
+          verifiers: { cpu: { intel: tdxQuoteVerifier } },
+        }),
+      ).rejects.toMatchObject({
+        failure: { code: 'measurement.event_log_invalid', details: { reason } },
+      });
+    },
+  );
+
+  test.each([
+    { events: [], reason: 'no_events' },
+    {
+      events: [createRuntimeEvent('app-id', 'aa')],
+      reason: 'missing_system_ready',
+    },
+  ])('requires system-ready in RTMR3 ($reason)', async ({ events, reason }) => {
+    const eventLog = [
+      ...events,
+      { ...createRuntimeEvent('system-ready'), imr: 2 },
+    ];
+    await expect(
+      verifyModelAttestation({
+        attestation: createModelAttestation({ eventLog }),
+        clientBinding: { nonce },
+        verifiers: {
+          cpu: {
+            intel: () => createModelQuote({ rtMr3: replayRtmr3(events) }),
+          },
+        },
+      }),
+    ).rejects.toMatchObject({
+      failure: {
+        code: 'measurement.rtmr3_mismatch',
+        details: { reason },
+      },
+    });
+  });
+
   test('rejects an event log that cannot replay the quoted RTMR3', async () => {
     await expect(
       verifyModelAttestation({
         attestation: createModelAttestation({
           eventLog: [
-            {
-              digest: 'ff'.repeat(48),
-              event_type: 0,
-              event: 'compose-hash',
-              event_payload: 'beef',
-              imr: 3,
-            },
+            createRuntimeEvent('system-ready'),
+            createRuntimeEvent('app-id', 'aa'),
           ],
         }),
         clientBinding: { nonce },
@@ -464,6 +477,29 @@ describe('model attestation verification', () => {
       },
     });
   });
+
+  test.each(['', 'aa'.repeat(32)])(
+    'rejects a mismatched boot compose hash (%s)',
+    async (hash) => {
+      const eventLog = [
+        createRuntimeEvent('compose-hash', hash),
+        createRuntimeEvent('system-ready'),
+      ];
+      await expect(
+        verifyModelAttestation({
+          attestation: createModelAttestation({ eventLog }),
+          clientBinding: { nonce },
+          verifiers: {
+            cpu: {
+              intel: () => createModelQuote({ rtMr3: replayRtmr3(eventLog) }),
+            },
+          },
+        }),
+      ).rejects.toMatchObject({
+        failure: { code: 'measurement.app_compose_mrconfigid_mismatch' },
+      });
+    },
+  );
 
   test('rejects NVIDIA evidence with a different nonce', async () => {
     const gpuEvidence = jest.fn(createDefaultNvidiaGpuVerifier());
@@ -970,8 +1006,14 @@ describe('model attestation verification', () => {
 
   test('passes raw measured configuration to a deployment verifier', async () => {
     const osImageEvent = createRuntimeEvent('os-image-hash', 'cafe');
-    const composeEvent = createRuntimeEvent('compose-hash', 'beef');
-    const quote = createQuoteForEventLog([osImageEvent, composeEvent]);
+    const composeHash = sha256(appCompose).toString('hex').toUpperCase();
+    const composeEvent = createRuntimeEvent('compose-hash', composeHash);
+    const eventLog = [
+      osImageEvent,
+      composeEvent,
+      createRuntimeEvent('system-ready'),
+    ];
+    const quote = createModelQuote({ rtMr3: replayRtmr3(eventLog) });
     const verifiedDeployments: MeasuredDeployment[] = [];
 
     async function verifyDeployment(
@@ -982,7 +1024,7 @@ describe('model attestation verification', () => {
 
     const result = await verifyModelAttestation({
       attestation: createModelAttestation({
-        eventLog: [osImageEvent, composeEvent],
+        eventLog,
       }),
       clientBinding: { nonce },
       verifiers: {
@@ -996,7 +1038,7 @@ describe('model attestation verification', () => {
         appCompose,
         runtimeMeasurements: {
           osImageHash: 'cafe',
-          composeHash: 'beef',
+          composeHash,
         },
       },
     ]);

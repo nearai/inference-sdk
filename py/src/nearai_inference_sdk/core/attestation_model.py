@@ -19,6 +19,7 @@ from ..types.verification import (
     ModelAttestationVerifiers,
     ModelClientBinding,
     NvidiaGpuVerifier,
+    RuntimeMeasurements,
     VerifiedAttestationEvidence,
     VerifiedModelAttestation,
 )
@@ -27,6 +28,7 @@ from ..utils.common import (
     hex_to_bytes,
     maybe_await,
     require_byte_length,
+    trim_hex_prefix,
 )
 from ..utils.errors import (
     VerificationError,
@@ -99,6 +101,7 @@ async def verify_model_attestation(
     )
     return VerifiedModelAttestation(
         report=attestation,
+        boot_measurements=evidence.boot_measurements,
         signer=evidence.signer,
         tcb_status=evidence.tcb_status,
         advisory_ids=evidence.advisory_ids,
@@ -126,7 +129,7 @@ async def verify_model_cpu_attestation(
         'attestation.signer.signing_address',
     )
     cpu = verifiers._cpu_verifiers()
-    data, status, advisories, measurements = await verify_model_hardware(
+    data, status, advisories, measurements, boot = await verify_model_hardware(
         attestation, policy, cpu
     )
     verify_report_data_claim(attestation.reported_quote_data, data)
@@ -165,7 +168,7 @@ async def verify_model_cpu_attestation(
     if attestation.compose_manager_attestation is not None and (
         local is None or local.compose_manager is not None
     ):
-        manager = await verify_compose_manager_attestation(
+        manager, manager_boot = await verify_compose_manager_attestation(
             attestation.compose_manager_attestation,
             attestation.app_compose,
             nonce,
@@ -174,6 +177,19 @@ async def verify_model_cpu_attestation(
             if local is not None and local.compose_manager is not None
             else cpu.intel,
         )
+        if measurements.snp_launch_measurement is None and (
+            manager_boot != boot
+            or (
+                boot is not None
+                and any(
+                    len(register) != 48
+                    for register in (boot.mr_td, boot.rt_mr0, boot.rt_mr1, boot.rt_mr2)
+                )
+            )
+            or _boot_identity(manager.runtime_measurements)
+            != _boot_identity(measurements)
+        ):
+            raise verification_failure('binding.compose_manager_boot_mismatch')
     deployment = MeasuredDeployment(
         app_compose=attestation.app_compose,
         runtime_measurements=measurements,
@@ -182,10 +198,22 @@ async def verify_model_cpu_attestation(
     provenance = await run_deployment_verifier(deployment, verifiers.deployment)
     return VerifiedAttestationEvidence(
         signer=signer,
+        boot_measurements=boot,
         tcb_status=status,
         advisory_ids=advisories,
         deployment=deployment,
         deployment_provenance=provenance,
+    )
+
+
+def _boot_identity(measurements: RuntimeMeasurements) -> tuple[bytes | None, ...]:
+    return tuple(
+        bytes.fromhex(trim_hex_prefix(value)) if value is not None else None
+        for value in (
+            measurements.os_image_hash,
+            measurements.app_id,
+            measurements.mr_kms,
+        )
     )
 
 

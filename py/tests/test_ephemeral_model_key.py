@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from e2e.helpers import CASES, verify_chat_evidence
 from nearai_inference_sdk.core.attestation_model import (
     verify_ephemeral_model_report_data,
 )
@@ -192,35 +193,29 @@ def test_shared_vectors_cover_algorithms_utf8_and_tls():
                 verify_ephemeral_model_report_data(*args)
 
 
-@pytest.mark.parametrize('streaming', [False, True])
-@pytest.mark.parametrize('oblivious', [False, True])
-@pytest.mark.parametrize('status', [409, 429, 503])
-async def test_ephemeral_refresh_after_error_without_replay(
-    monkeypatch, streaming, oblivious, status
-):
+def _chat_error(status, code):
+    import httpx
+
+    return httpx.Response(
+        status, headers={'retry-after-ms': '1'}, json={'error': {'code': code}}
+    )
+
+
+def _install_ephemeral_gateway(monkeypatch, gateway, on_chat):
     import hashlib
     from dataclasses import replace
 
     import httpx
-    import openai
 
-    from .support.gateway import MODEL, Gateway
+    from .support.gateway import MODEL
     from .support.gateway_ohttp import ObliviousGateway
 
-    gateway = ObliviousGateway() if oblivious else Gateway()
     original = gateway.handle
-    submitted = 0
-
-    async def reject(request):
-        nonlocal submitted
-        submitted += 1
-        assert request.headers['x-key-mode'] == 'ephemeral'
-        assert json.loads(request.content)['stream'] == streaming
-        return httpx.Response(status, json={'error': {'code': 'stale_model_key'}})
+    algo = gateway.signing_algo
 
     async def handle(request):
         if request.url.path == '/v1/chat/completions':
-            return await reject(request)
+            return await on_chat(request)
         response = await original(request)
         if (
             request.url.path == '/v1/attestation/report'
@@ -230,7 +225,7 @@ async def test_ephemeral_refresh_after_error_without_replay(
             for report in payload['model_attestations']:
                 name = MODEL.encode()
                 data = hashlib.sha256(
-                    b'nearai-ephemeral-ed25519-model-key-v1\0'
+                    f'nearai-ephemeral-{algo}-model-key-v1\0'.encode()
                     + bytes.fromhex(report['signing_public_key'])
                     + len(name).to_bytes(4, 'big')
                     + name
@@ -247,9 +242,33 @@ async def test_ephemeral_refresh_after_error_without_replay(
         return response
 
     monkeypatch.setattr(gateway, 'handle', handle)
-    if oblivious:
-        gateway.ohttp_gateway.handler = reject
+    if isinstance(gateway, ObliviousGateway):
+        gateway.ohttp_gateway.handler = on_chat
     gateway.install(monkeypatch)
+
+
+@pytest.mark.parametrize('streaming', [False, True])
+@pytest.mark.parametrize('oblivious', [False, True])
+@pytest.mark.parametrize('status', [409, 429, 503])
+async def test_ephemeral_refresh_after_error_without_replay(
+    monkeypatch, streaming, oblivious, status
+):
+    import openai
+
+    from .support.gateway import MODEL, Gateway
+    from .support.gateway_ohttp import ObliviousGateway
+
+    gateway = ObliviousGateway() if oblivious else Gateway()
+    submitted = 0
+
+    async def reject(request):
+        nonlocal submitted
+        submitted += 1
+        assert request.headers['x-key-mode'] == 'ephemeral'
+        assert json.loads(request.content)['stream'] == streaming
+        return _chat_error(status, 'stale_model_key')
+
+    _install_ephemeral_gateway(monkeypatch, gateway, reject)
     async with gateway.client(e2ee_version=4, model_key_mode='ephemeral') as client:
         assert client._attestation_ttl == 3600
         for attempt in (1, 2):
@@ -262,6 +281,69 @@ async def test_ephemeral_refresh_after_error_without_replay(
             assert error.value.status_code == status
             assert submitted == attempt
             assert len(gateway.model_requests) == attempt
+
+
+@pytest.mark.parametrize(
+    'mode',
+    [
+        pytest.param(mode, id=mode['id'])
+        for mode in CASES['chat']
+        if mode.get('model_key_mode') == 'ephemeral'
+    ],
+)
+@pytest.mark.parametrize('retry_stream', [False, True], ids=['json', 'sse'])
+@pytest.mark.parametrize(
+    'status,code,expected_fetches',
+    [
+        (409, 'stale_model_key', 2),
+        (503, 'ephemeral_replica_unavailable', 2),
+        (429, 'rate_limit_exceeded', 1),
+    ],
+)
+async def test_ephemeral_receipt_after_retry(
+    monkeypatch, mode, retry_stream, status, code, expected_fetches
+):
+    from .support.gateway import MESSAGES, MODEL, Gateway
+    from .support.gateway_ohttp import ObliviousGateway
+
+    gateway = ObliviousGateway() if mode['ohttp'] else Gateway(mode['signing_algo'])
+    original = gateway.handle_inner if mode['ohttp'] else gateway.handle
+    attempts = []
+
+    async def retry_once(request):
+        assert request.headers['x-key-mode'] == 'ephemeral'
+        stream = json.loads(request.content)['stream']
+        attempts.append(stream)
+        if stream == retry_stream and attempts.count(stream) == 1:
+            return _chat_error(status, code)
+        return await original(request)
+
+    _install_ephemeral_gateway(monkeypatch, gateway, retry_once)
+    async with gateway.client(
+        e2ee_version=mode['version'], model_key_mode='ephemeral', max_retries=2
+    ) as client:
+        preflight = await client.verify(MODEL) if mode['verify_first'] else None
+        for stream in (False, True):
+            completion = await client.chat.completions.create(
+                model=MODEL, messages=MESSAGES, stream=stream
+            )
+            if stream:
+                chunks = [chunk async for chunk in completion]
+                completion_id = chunks[0].id
+            else:
+                completion_id = completion.id
+
+            receipt = await client.verify_response(completion_id)
+            preflight = await verify_chat_evidence(
+                client, MODEL, receipt, preflight, 'ephemeral'
+            )
+            assert receipt.signature_kind == 'provider_tee'
+            assert receipt.signature.signer.signing_algo == mode['signing_algo']
+            assert receipt.attestations == preflight.models
+
+    assert attempts == [False, retry_stream, True]
+    assert gateway.signature_requests == 2
+    assert gateway.model_requests == [MODEL] * expected_fetches
 
 
 async def test_manual_ephemeral_mode_and_runtime_validation():

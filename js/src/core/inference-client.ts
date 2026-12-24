@@ -26,12 +26,12 @@ import type {
   VerifiedCompletionResult,
   VerifyOptions,
 } from '../types/inference-client';
+import type { InferenceSystemOne } from '../types/legacy-systemone';
 import type { OhttpAttestation } from '../types/ohttp';
 import type { Awaitable } from '../types/shared';
-import type { InferenceSystemOne } from '../types/legacy-systemone';
 import type {
-  SystemOneParams,
   SystemOneDecision,
+  SystemOneParams,
   SystemOneRequestOptions,
 } from '../types/systemone';
 import type {
@@ -72,6 +72,11 @@ import {
   removeE2eeHeaders,
   removeTransformedBodyHeaders,
 } from './e2ee-request';
+import {
+  type GoldenMeasurementsVerifier,
+  runGoldenPreflight,
+} from './golden-measurements';
+import { createSystemOne } from './legacy-systemone';
 import { verifyOhttpKeyConfig } from './ohttp-attestation';
 import { createOhttpFetch } from './ohttp-fetch';
 import {
@@ -82,7 +87,6 @@ import {
   retryInference,
 } from './retry';
 import { captureSystemOne } from './systemone';
-import { createSystemOne } from './legacy-systemone';
 
 // OpenAI's client requires an API key even when a compatible aggregator uses
 // another authentication header. `createOpenAiDefaultHeaders` removes this
@@ -215,9 +219,8 @@ type VerifyModelAttestationsParams = {
  * supported fields are encrypted to a quote-bound model key and
  * integrity-checked on the way back.
  * With E2EE disabled, Chat fields remain plaintext. Gateway clients verify
- * model evidence and route to a verified key for supported NEAR deployments;
- * Incognito models use Gateway verification only. Direct clients always
- * require model attestation.
+ * model evidence and route to a verified key for supported NEAR deployments.
+ * Direct clients always require model attestation.
  */
 export abstract class VerifiedInferenceClientBase<
   VerificationResult,
@@ -240,6 +243,8 @@ export abstract class VerifiedInferenceClientBase<
   protected readonly supportsGatewayEndpoints: boolean = false;
   protected readonly signingAlgo: SigningAlgo;
   protected readonly ohttpEnabled: boolean;
+  /** @internal */
+  protected readonly golden?: GoldenMeasurementsVerifier;
   private readonly options: InferenceTransportOptions;
   private readonly requestConfiguration: CloudApiRequestConfiguration;
   private readonly cachedVerifications = new Map<
@@ -332,6 +337,13 @@ export abstract class VerifiedInferenceClientBase<
     model: string,
     { forceRefresh = false }: VerifyOptions = {},
   ): Promise<AttestationResult> {
+    if (this.golden) {
+      const { session, summary } = await this.preflight(model, forceRefresh);
+      return {
+        ...structuredClone(session.attestationResult),
+        goldenMeasurements: summary,
+      };
+    }
     const session = await this.startVerification(model, forceRefresh);
     return session.attestationResult;
   }
@@ -471,7 +483,8 @@ export abstract class VerifiedInferenceClientBase<
     record.verification = this.verifyCapturedResponse(record.captured).then(
       (result) => {
         record.captured = undefined;
-        return result;
+        // Later Golden checks reuse the session's reports. Detach the receipt once.
+        return this.golden ? structuredClone(result) : result;
       },
       (cause: unknown) => {
         // Keep the captured bytes so a later call can retry a transient lookup.
@@ -683,7 +696,29 @@ export abstract class VerifiedInferenceClientBase<
     });
   }
 
-  protected startVerification(
+  private preflight(model: string, force: boolean) {
+    if (!this.golden) throw new Error('Golden verification is disabled');
+    return runGoldenPreflight(
+      this.golden,
+      async (refresh) => {
+        const cached = this.cachedVerifications.get(model);
+        const session = await this.attestation(model, refresh);
+        return {
+          session,
+          evidence: session.attestationResult as AttestationVerificationResult,
+          cached: !refresh && session === cached?.session,
+        };
+      },
+      force,
+    );
+  }
+
+  protected startVerification(model: string, forceRefresh = false) {
+    if (!this.golden) return this.attestation(model, forceRefresh);
+    return this.preflight(model, forceRefresh).then(({ session }) => session);
+  }
+
+  private attestation(
     model: string,
     forceRefresh = false,
   ): Promise<InferenceSession<VerificationResult, AttestationResult>> {
@@ -1174,7 +1209,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     return buildSession(eligibleModelAttestations);
   }
 
-  /** NEAR deployments use model evidence; Incognito sessions verify only the Gateway. */
+  /** Gateway-only sessions are available when the caller permits them. */
   private async verifyModelAttestations({
     model,
     transport,
@@ -1186,6 +1221,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       const { deploymentPolicy, modelVerification } = this.gatewayOptions;
       if (
         this.e2eeEnabled ||
+        this.golden !== undefined ||
         deploymentPolicy !== undefined ||
         modelVerification?.policy !== undefined ||
         modelVerification?.verifiers?.deployment !== undefined

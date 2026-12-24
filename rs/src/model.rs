@@ -218,6 +218,7 @@ async fn verify_model(
             crate::compose_manager::verify_compose_manager_attestation(
                 manager,
                 &attestation.evidence.app_compose,
+                &hardware,
                 &client_binding.nonce,
                 common_policy.as_ref(),
                 verifier,
@@ -235,6 +236,7 @@ async fn verify_model(
     let deployment_provenance = run_deployment_verifier(&deployment, verifiers.deployment).await?;
     let evidence = VerifiedAttestationEvidence {
         signer,
+        boot_measurements: hardware.boot_measurements,
         tcb_status: hardware.tcb_status,
         advisory_ids: hardware.advisory_ids,
         deployment,

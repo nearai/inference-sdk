@@ -10,11 +10,10 @@ from e2e.helpers import (
     live_models,
     required_env,
     retry_receipt,
-    same_signer,
     selected_models,
+    verify_chat_evidence,
 )
 from nearai_inference_sdk import (
-    AttestationVerificationResult,
     InferenceClient,
     SigningAlgo,
     VerifiedCompletionResult,
@@ -26,13 +25,16 @@ from nearai_inference_sdk import (
     'mode, entry',
     [
         pytest.param(mode, entry, id=f'{mode["id"]}/{entry["id"]}')
-        for entry in live_models('chat')
         for mode in CASES['chat']
+        for entry in live_models(
+            'chat', ephemeral=mode.get('model_key_mode') == 'ephemeral'
+        )
         if not mode['e2ee'] or entry['provider'] == 'near'
     ],
 )
 async def test_chat(mode, entry):
     model, provider = entry['id'], entry['provider']
+    key_mode = mode.get('model_key_mode')
     async with (
         asyncio.timeout(180),
         InferenceClient(
@@ -41,6 +43,7 @@ async def test_chat(mode, entry):
             base_url=required_env('NEARAI_BASE_URL'),
             signing_algo=mode['signing_algo'],
             e2ee=mode['e2ee'],
+            model_key_mode=key_mode,
             **({'e2ee_version': mode['version']} if 'version' in mode else {}),
             ohttp=mode['ohttp'],
             model_verification=chat_model_verification(entry),
@@ -51,9 +54,10 @@ async def test_chat(mode, entry):
             receipt = await verify_client_chat(
                 client, model, mode['signing_algo'], stream
             )
-            if preflight is None:
-                preflight = await client.verify(model)
-            if not stream:
+            preflight = await verify_chat_evidence(
+                client, model, receipt, preflight, key_mode
+            )
+            if not stream or key_mode == 'ephemeral':
                 assert preflight.gateway.tls_binding.kind == 'attested'
                 assert bool(preflight.models) == (provider == 'near')
                 for report in preflight.models:
@@ -61,8 +65,13 @@ async def test_chat(mode, entry):
                     if entry.get('amd'):
                         measurements = report.deployment.runtime_measurements
                         assert len(measurements.snp_launch_measurement or '') == 96
+                    if key_mode == 'ephemeral':
+                        assert report.report.key_mode == 'ephemeral'
+                        assert report.report.reported_model_name == model
+                        assert report.signer.signing_algo == mode['signing_algo']
+                        assert report.signing_public_key
                 assert await client.verify(model) == preflight
-            assert_receipt_evidence(receipt, preflight)
+
             if provider != 'near':
                 assert receipt.signature_kind == 'gateway'
             elif mode.get('version', 4) == 4 or (
@@ -119,25 +128,3 @@ async def verify_client_chat(
     assert verified.signature.signer.signing_algo == signing_algo
     assert await inference_client.verify_response(completion_id) == verified
     return verified
-
-
-def assert_receipt_evidence(
-    verified: VerifiedCompletionResult, preflight: AttestationVerificationResult
-) -> None:
-    if verified.signature_kind == 'provider_tee':
-        selected = next(
-            report
-            for report in preflight.models
-            if report.signer.signing_algo == verified.signature.signer.signing_algo
-            and report.signing_public_key is not None
-        )
-        expected = tuple(
-            report
-            for report in preflight.models
-            if same_signer(report.signer, selected.signer)
-        )
-        assert same_signer(verified.signature.signer, selected.signer)
-        assert verified.attestations == expected
-    else:
-        assert verified.attestation is preflight.gateway
-        assert not hasattr(verified, 'attestations')

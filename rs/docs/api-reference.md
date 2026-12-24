@@ -113,10 +113,11 @@ an HTTP endpoint, set `gateway_verification.include_spki_fingerprint` to `false`
 ## Deployments and receipts
 
 **Before inference.** `client.verify(model).await?` returns `gateway`, `models`,
-and `verified_at`. Every returned model report must verify. Models without NEAR
-model attestation use Gateway-only verification. Model E2EE and model deployment
-policies require verified model evidence. The verified Gateway and model
-attestations expose their original decoded reports in `report`.
+and `verified_at`. Models without NEAR model attestation use Gateway-only
+verification by default. Model E2EE and model deployment
+policies require verified model evidence.
+The verified Gateway and model attestations expose their original decoded
+reports in `report`.
 Call `verify_with_options(model, VerifyOptions { force_refresh: true })` to
 refresh the model's cached reports.
 

@@ -42,7 +42,10 @@ async function main() {
   const endpoints = ['chat', 'responses', 'messages', 'systemone'];
   const selected = endpoints.flatMap(endpoint =>
     fixedModels.filter(model => model.endpoints.includes(endpoint))
-      .map(({ id, provider, amd }) => ({ id, provider, endpoint, amd })),
+      .map(({ id, provider, ephemeral, amd }) => ({
+        id, provider, endpoint,
+        ...(endpoint === 'chat' ? { ephemeral, amd } : {}),
+      })),
   );
   console.log(JSON.stringify(selected));
 }

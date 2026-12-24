@@ -29,32 +29,51 @@ pub fn verify_and_replay_rtmr3(
 
     let events = parse_event_log(event_log)?;
     let mut replayed = vec![0u8; 48];
-    let mut count = 0usize;
     let mut measurements = RuntimeMeasurements::default();
 
+    let mut boot = true;
+    let mut has_rtmr3_events = false;
     for event in events {
         if event.imr != 3 {
             continue;
         }
-        count += 1;
+        has_rtmr3_events = true;
         let digest = event_digest(&event)?;
         let mut input = Vec::with_capacity(replayed.len() + digest.len());
         input.extend_from_slice(&replayed);
         input.extend_from_slice(&digest);
         replayed = sha384(input);
 
-        if event.event_type == DSTACK_RUNTIME_EVENT_TYPE {
-            match event.event.as_str() {
-                "os-image-hash" => measurements.os_image_hash = Some(event.event_payload),
-                "compose-hash" => measurements.compose_hash = Some(event.event_payload),
-                _ => {}
-            }
+        if event.event == "system-ready" {
+            boot = false;
         }
+        if !boot {
+            continue;
+        }
+        let field = match event.event.as_str() {
+            "instance-id" => &mut measurements.instance_id,
+            "app-id" => &mut measurements.app_id,
+            "mr-kms" => &mut measurements.mr_kms,
+            "os-image-hash" => &mut measurements.os_image_hash,
+            "compose-hash" => &mut measurements.compose_hash,
+            _ => continue,
+        };
+        if field.is_some() {
+            return Err(VerificationError::EventLogInvalid {
+                path: format!("{}.event", event.path),
+                reason: "duplicate_boot_measurement",
+            });
+        }
+        *field = Some(event.event_payload);
     }
 
-    if count == 0 {
+    if boot {
         return Err(VerificationError::Rtmr3Mismatch {
-            reason: "no_events",
+            reason: if has_rtmr3_events {
+                "missing_system_ready"
+            } else {
+                "no_events"
+            },
         });
     }
     if replayed != quoted_rtmr3 {
@@ -117,46 +136,47 @@ fn parse_event_log_entry(value: &Value, index: usize) -> Result<EventLogEntry, V
 }
 
 fn event_digest(entry: &EventLogEntry) -> Result<Vec<u8>, VerificationError> {
-    if entry.event_type == DSTACK_RUNTIME_EVENT_TYPE {
-        let payload = decode_event_hex(
-            &entry.event_payload,
-            &format!("{}.event_payload", entry.path),
-            true,
-        )?;
-        let mut data = Vec::new();
-        data.extend_from_slice(&DSTACK_RUNTIME_EVENT_TYPE.to_le_bytes());
-        data.extend_from_slice(b":");
-        data.extend_from_slice(entry.event.as_bytes());
-        data.extend_from_slice(b":");
-        data.extend_from_slice(&payload);
-        let computed = sha384(data);
-
-        if !entry.digest.is_empty() {
-            let stored = decode_event_hex(&entry.digest, &format!("{}.digest", entry.path), false)?;
-            if stored.len() != 48 {
-                return Err(VerificationError::EventLogInvalid {
-                    path: format!("{}.digest", entry.path),
-                    reason: "wrong_length",
-                });
-            }
-            if stored != computed {
-                return Err(VerificationError::EventLogInvalid {
-                    path: format!("{}.digest", entry.path),
-                    reason: "digest_mismatch",
-                });
-            }
-        }
-        return Ok(computed);
-    }
-
-    let digest = decode_event_hex(&entry.digest, &format!("{}.digest", entry.path), false)?;
-    if digest.len() != 48 {
+    if entry.event_type != DSTACK_RUNTIME_EVENT_TYPE {
         return Err(VerificationError::EventLogInvalid {
-            path: format!("{}.digest", entry.path),
-            reason: "wrong_length",
+            path: format!("{}.event_type", entry.path),
+            reason: "invalid_event_type",
         });
     }
-    Ok(digest)
+    if entry.event.contains(':') {
+        return Err(VerificationError::EventLogInvalid {
+            path: format!("{}.event", entry.path),
+            reason: "invalid_event_name",
+        });
+    }
+    let payload = decode_event_hex(
+        &entry.event_payload,
+        &format!("{}.event_payload", entry.path),
+        true,
+    )?;
+    let mut data = Vec::new();
+    data.extend_from_slice(&DSTACK_RUNTIME_EVENT_TYPE.to_le_bytes());
+    data.extend_from_slice(b":");
+    data.extend_from_slice(entry.event.as_bytes());
+    data.extend_from_slice(b":");
+    data.extend_from_slice(&payload);
+    let computed = sha384(data);
+
+    if !entry.digest.is_empty() {
+        let stored = decode_event_hex(&entry.digest, &format!("{}.digest", entry.path), false)?;
+        if stored.len() != 48 {
+            return Err(VerificationError::EventLogInvalid {
+                path: format!("{}.digest", entry.path),
+                reason: "wrong_length",
+            });
+        }
+        if stored != computed {
+            return Err(VerificationError::EventLogInvalid {
+                path: format!("{}.digest", entry.path),
+                reason: "digest_mismatch",
+            });
+        }
+    }
+    Ok(computed)
 }
 
 fn decode_event_hex(

@@ -282,6 +282,16 @@ impl Evidence {
                         boot = false;
                         continue;
                     }
+                    "app-id" | "instance-id" | "mr-kms" => {
+                        let field = match event.event.as_str() {
+                            "app-id" => &mut measurements.app_id,
+                            "instance-id" => &mut measurements.instance_id,
+                            _ => &mut measurements.mr_kms,
+                        };
+                        ensure!(field.is_none(), "duplicate boot measurement");
+                        *field = Some(hex::encode(&event.payload));
+                        continue;
+                    }
                     "os-image-hash" => &mut measurements.os_image_hash,
                     "compose-hash" => &mut measurements.compose_hash,
                     _ => continue,
@@ -298,7 +308,12 @@ impl Evidence {
             "measurement.rtmr3_mismatch",
             "wrong_length",
         )?;
-        check(!boot, "measurement.rtmr3_mismatch", "no_events")?;
+        check(
+            !self.runtime_events.is_empty(),
+            "measurement.rtmr3_mismatch",
+            "no_events",
+        )?;
+        check(!boot, "measurement.rtmr3_mismatch", "missing_system_ready")?;
         check(
             rtmr3 == replay,
             "measurement.rtmr3_mismatch",
@@ -367,6 +382,9 @@ pub enum Prepared {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Measurements {
+    pub app_id: Option<String>,
+    pub mr_kms: Option<String>,
+    pub instance_id: Option<String>,
     pub snp_launch_measurement: Option<String>,
     pub os_image_hash: Option<String>,
     pub compose_hash: Option<String>,

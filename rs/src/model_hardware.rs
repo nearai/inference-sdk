@@ -8,6 +8,7 @@ use crate::types::{
 use crate::{AmdSnpCollateralParams, DefaultAmdCpuVerifier};
 
 pub(crate) struct ModelHardware {
+    pub boot_measurements: Option<crate::TdxBootMeasurements>,
     pub report_data: Vec<u8>,
     pub measurements: RuntimeMeasurements,
     pub tcb_status: TcbStatus,
@@ -96,13 +97,14 @@ pub(crate) async fn verify_model_hardware(
         let measurements =
             crate::attestation::verify_dstack_deployment(&verified)?.runtime_measurements;
         return Ok(ModelHardware {
+            boot_measurements: Some(verified.quote.boot_measurements),
             report_data: verified.quote.report_data,
             tcb_status: verified.quote.tcb_status,
             advisory_ids: verified.quote.advisory_ids,
             measurements,
         });
     };
-    let (claims, tcb_status, advisory_ids) = match prepared {
+    let (claims, tcb_status, advisory_ids, boot_measurements) = match prepared {
         Prepared::Tdx { quote } => {
             let verified = verify_tdx_quote_policy(&quote, policy, cpu.intel).await?;
             (
@@ -113,6 +115,7 @@ pub(crate) async fn verify_model_hardware(
                 },
                 verified.tcb_status,
                 verified.advisory_ids,
+                Some(verified.boot_measurements),
             )
         }
         Prepared::SevSnp(evidence) => {
@@ -129,18 +132,27 @@ pub(crate) async fn verify_model_hardware(
                 Some(verifier) => verifier.verify(&evidence).await,
                 None => DefaultAmdCpuVerifier::default().verify(&evidence).await,
             }?;
-            (HardwareClaims::SevSnp(claims), TcbStatus::UpToDate, vec![])
+            (
+                HardwareClaims::SevSnp(claims),
+                TcbStatus::UpToDate,
+                vec![],
+                None,
+            )
         }
     };
     let measurements = proof
         .verify_deployment(&claims, app_compose)
         .map_err(invalid_evidence)?;
     Ok(ModelHardware {
+        boot_measurements,
         report_data: claims.report_data().to_vec(),
         measurements: RuntimeMeasurements {
             snp_launch_measurement: measurements.snp_launch_measurement,
             os_image_hash: measurements.os_image_hash,
             compose_hash: measurements.compose_hash,
+            app_id: measurements.app_id,
+            mr_kms: measurements.mr_kms,
+            instance_id: measurements.instance_id,
         },
         tcb_status,
         advisory_ids,

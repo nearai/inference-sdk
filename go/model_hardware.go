@@ -81,9 +81,26 @@ func ModelIntelQuote(ctx context.Context, model Attestation) (string, error) {
 	return proof.Quote, nil
 }
 
-func verifyModelHardware(ctx context.Context, model Attestation, options VerificationOptions) (QuoteVerificationResult, RuntimeMeasurements, error) {
+// Retain absent boot events separately from events with empty payloads until
+// the model and Compose Manager have been compared.
+type runtimeEvidence snptdxverifier.Measurements
+
+func (m runtimeEvidence) measurements() RuntimeMeasurements {
+	value := func(s *string) string {
+		if s == nil {
+			return ""
+		}
+		return *s
+	}
+	return RuntimeMeasurements{
+		AppID: value(m.AppID), MRKMS: value(m.MRKMS), OSImageHash: value(m.OSImageHash),
+		InstanceID: m.InstanceID, SNPLaunchMeasurement: m.SNPLaunchMeasurement, ComposeHash: m.ComposeHash,
+	}
+}
+
+func verifyModelHardware(ctx context.Context, model Attestation, options VerificationOptions) (QuoteVerificationResult, runtimeEvidence, error) {
 	var quote QuoteVerificationResult
-	var measurements RuntimeMeasurements
+	var measurements runtimeEvidence
 	proof, err := prepareModel(ctx, model)
 	if err != nil {
 		return quote, measurements, err
@@ -128,13 +145,12 @@ func verifyModelHardware(ctx context.Context, model Attestation, options Verific
 	if err != nil {
 		var check *snptdxverifier.CheckFailure
 		if errors.As(err, &check) {
+			if check.Code == "measurement.rtmr3_mismatch" {
+				return quote, measurements, &Error{Code: check.Code, Details: map[string]any{"reason": check.Reason}, Cause: check}
+			}
 			return quote, measurements, failure(check.Code, check)
 		}
 		return quote, measurements, failure("quote.verification_failed", err)
 	}
-	return quote, RuntimeMeasurements{
-		SNPLaunchMeasurement: measured.SNPLaunchMeasurement,
-		OSImageHash:          measured.OSImageHash,
-		ComposeHash:          measured.ComposeHash,
-	}, nil
+	return quote, runtimeEvidence(measured), nil
 }

@@ -1,5 +1,5 @@
 use crate::errors::VerificationError;
-use crate::types::{IntelCpuVerifier, TcbStatus, TdxQuoteVerificationResult};
+use crate::types::{IntelCpuVerifier, TcbStatus, TdxBootMeasurements, TdxQuoteVerificationResult};
 use crate::util::{decode_hex, sha256, validate_verifier_url};
 use crate::verified_cache::{Download, VerifiedCache};
 use async_trait::async_trait;
@@ -119,6 +119,12 @@ fn quote_result(
         .ok_or(VerificationError::QuoteUnsupportedReportType)?;
 
     Ok(TdxQuoteVerificationResult {
+        boot_measurements: TdxBootMeasurements {
+            mr_td: td10.mr_td,
+            rt_mr0: td10.rt_mr0,
+            rt_mr1: td10.rt_mr1,
+            rt_mr2: td10.rt_mr2,
+        },
         tcb_status: parse_tcb_status(&verified.status)?,
         advisory_ids: verified.advisory_ids,
         debug_enabled: (td10.td_attributes[0] & 0x01) != 0,

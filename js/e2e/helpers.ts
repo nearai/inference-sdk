@@ -10,9 +10,11 @@ type ReceiptMode = { id: string } & (
   | { signing_algo: 'ecdsa'; ohttp: false }
 );
 export const cases: {
+  golden_measurements: { base_url: string; model: string };
   chat: (ReceiptMode & {
     e2ee: boolean;
     version?: 3 | 4;
+    model_key_mode?: 'ephemeral';
     verify_first: boolean;
   })[];
   amd_kds_url: string;
@@ -75,6 +77,7 @@ export function selectedModels(
   endpoint: 'chat' | 'systemone' | 'responses' | 'messages',
 ): {
   id: string;
+  ephemeral?: boolean;
   provider: 'near' | 'chutes' | 'tinfoil' | 'external';
   amd?: boolean;
   endpoint: 'chat' | 'systemone' | 'responses' | 'messages';

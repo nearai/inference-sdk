@@ -20,6 +20,9 @@ export type TcbStatus =
   | 'Unknown';
 
 export type RuntimeMeasurements = {
+  readonly appId?: string;
+  readonly mrKms?: string;
+  readonly instanceId?: string;
   readonly snpLaunchMeasurement?: string;
   readonly osImageHash?: string;
   readonly composeHash?: string;
@@ -32,6 +35,14 @@ export type MeasuredDeployment = {
   readonly composeManager?: VerifiedComposeManagerAttestation;
 };
 
+/** Intel TDX registers measured at boot. */
+export type TdxBootMeasurements = {
+  mrTd: Uint8Array;
+  rtMr0: Uint8Array;
+  rtMr1: Uint8Array;
+  rtMr2: Uint8Array;
+};
+
 /** Facts returned by a quote verifier before SDK policy and binding checks. */
 export type TdxQuoteVerificationResult = {
   tcbStatus: TcbStatus;
@@ -40,6 +51,7 @@ export type TdxQuoteVerificationResult = {
   reportData: Uint8Array;
   mrConfigId: Uint8Array;
   rtMr3: Uint8Array;
+  bootMeasurements?: TdxBootMeasurements;
 };
 
 export type IntelCpuVerifier = (
@@ -67,7 +79,7 @@ export type AmdCpuVerifier = (
 export type NvidiaGpuVerifier = (payload: string) => Awaitable<void>;
 
 export type CreateDefaultIntelCpuVerifierParams = {
-  /** Collateral base URL. Defaults to the NEAR AI proxy in browsers and Intel in Node.js. */
+  /** Collateral base URL. Defaults to Intel PCS. */
   pccsUrl?: string;
 };
 
@@ -77,7 +89,7 @@ export type CreateDefaultAmdCpuVerifierParams = {
 };
 
 export type CreateDefaultNvidiaGpuVerifierParams = {
-  /** GPU attestation POST URL. Defaults to the NEAR AI proxy in browsers and NVIDIA NRAS in Node.js. */
+  /** GPU attestation POST URL. Defaults to NVIDIA NRAS. */
   nrasUrl?: string;
   /** Public-key GET URL. Defaults to NVIDIA's JWKS. Use only a trusted proxy. */
   jwksUrl?: string;
@@ -185,6 +197,7 @@ export type DeploymentProvenanceStatus = 'not_checked' | 'verified';
 
 /** Measurements and identity established by a successful attestation check. */
 export type VerifiedAttestationEvidence = {
+  bootMeasurements?: TdxBootMeasurements;
   /** Verified signer that a later response signature must match. */
   readonly signer: Readonly<SigningIdentity>;
   /** CPU TCB status accepted under the applied policy. */

@@ -28,7 +28,7 @@ from .e2ee_request import remove_e2ee_headers
 from .retry import dispatch, retry_inference
 
 if TYPE_CHECKING:
-    from .inference_client import InferenceClient
+    from .inference_client import InferenceClient, _VerifiedSession
 
 
 @asynccontextmanager
@@ -152,11 +152,11 @@ async def _capture(
     request_headers[NO_ALIASING_HEADER] = 'true'
     request_headers['accept'] = 'application/json'
     request_headers['accept-encoding'] = 'identity'
-    session = await client._start_verification(model)
-    if session.model_key is not None:
-        request_headers['x-model-pub-key'] = session.model_key.public_key
+    session: _VerifiedSession
 
     async def send() -> httpx.Response:
+        nonlocal session
+        session = await client._start_verification(model)
         attempt = httpx.Request(
             request.method,
             request.url,
@@ -164,6 +164,8 @@ async def _capture(
             content=request_body,
             extensions=request.extensions,
         )
+        if session.model_key is not None:
+            attempt.headers['x-model-pub-key'] = session.model_key.public_key
         return await dispatch(session.http_client, attempt, 'systemone')
 
     response = await retry_inference(

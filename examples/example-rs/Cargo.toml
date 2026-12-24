@@ -17,6 +17,10 @@ nearai-inference-sdk = { path = "../../rs" }
 name = "gateway-verify-model-attestation"
 path = "src/gateway/verify_model_attestation.rs"
 
+# [[bin]]
+# name = "gateway-verify-golden-measurements"
+# path = "src/gateway/verify_golden_measurements.rs"
+
 [[bin]]
 name = "gateway-chat-completions-bare"
 path = "src/gateway/chat_completions_bare.rs"

@@ -129,10 +129,11 @@ HTTP endpoint, set `DisableTLSBinding` to `true`.
 ## Deployments and receipts
 
 **Before inference.** `client.Verify(ctx, model)` returns `Gateway`, `Models`,
-and `VerifiedAt`. Every returned model report must verify. Models without NEAR
-model attestation use Gateway-only verification. Model E2EE and model deployment
-policies require verified model evidence. The verified Gateway and model
-attestations expose their original decoded reports in `Report`.
+and `VerifiedAt`. Models without NEAR model attestation use Gateway-only
+verification by default. Model E2EE and model deployment
+policies require verified model evidence.
+The verified Gateway and model attestations expose their original decoded
+reports in `Report`.
 Call `VerifyWithOptions(ctx, model, nearai.VerifyOptions{ForceRefresh: true})`
 to refresh the model's cached reports.
 

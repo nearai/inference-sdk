@@ -161,6 +161,10 @@ export async function verifyModelCpuAttestation(
       : await verifyComposeManagerAttestation({
           attestation: attestation.composeManagerAttestation,
           appCompose: attestation.appCompose,
+          modelTdx:
+            hardware.measurements.snpLaunchMeasurement === undefined
+              ? hardware
+              : undefined,
           nonce,
           policy,
           tdxQuoteVerifier: managerVerifier ?? intel,
@@ -180,6 +184,7 @@ export async function verifyModelCpuAttestation(
 
   return {
     signer,
+    bootMeasurements: hardware.bootMeasurements,
     tcbStatus: hardware.tcbStatus,
     advisoryIds: hardware.advisoryIds,
     deployment,

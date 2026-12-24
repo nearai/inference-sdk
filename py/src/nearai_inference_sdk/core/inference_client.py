@@ -9,6 +9,7 @@ import re
 import traceback
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from functools import wraps
 from time import monotonic, time
@@ -40,6 +41,7 @@ from ..types.inference_client import (
     VerifiedCompletionResult,
     VerifiedGatewayCompletionResult,
     VerifiedModelCompletionResult,
+    _GoldenAttestationVerificationResult,
 )
 from ..types.systemone import SystemOneDecision
 from ..types.verification import (
@@ -78,6 +80,7 @@ from .e2ee_request import (
     remove_e2ee_headers,
     transformed_body_headers,
 )
+from .golden_measurements import GoldenMeasurementsVerifier, run_golden_preflight
 from .legacy_systemone import InferenceSystemOne
 from .ohttp import create_ohttp_client
 from .ohttp_attestation import verify_ohttp_key_config
@@ -266,6 +269,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             )
         self._model_key_mode = model_key_mode
         self._ohttp = ohttp
+        self._golden: GoldenMeasurementsVerifier | None = None
         self._attestation_ttl = attestation_cache_time_to_live_ms / 1000
         self._response_ttl = response_cache_time_to_live_ms / 1000
         self._model_options = model_verification or ModelVerificationOptions()
@@ -357,8 +361,16 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         self, model: str, *, force_refresh: bool = False
     ) -> AttestationResult:
         """Verify this model's deployment, optionally refreshing its cached session."""
-        session = await self._start_verification(model, force_refresh=force_refresh)
-        return session.attestation_result
+        session, summary = await self._preflight(model, force_refresh)
+        if summary is None:
+            return session.attestation_result
+        result = deepcopy(session.attestation_result)
+        return _GoldenAttestationVerificationResult(
+            gateway=result.gateway,
+            models=result.models,
+            verified_at=result.verified_at,
+            golden_measurements=summary,
+        )
 
     async def send(self, request: httpx.Request) -> httpx.Response:
         """Send a Chat or Gateway Responses request; read or stream the body.
@@ -630,9 +642,11 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                     'signature.kind_mismatch',
                     {'expected': 'gateway', 'actual': signature.kind},
                 )
-            return record.session.verify_response(
+            result = record.session.verify_response(
                 id, record.request_body, body, signature
             )
+            # Later Golden checks reuse the session's reports. Detach the receipt once.
+            return deepcopy(result) if self._golden is not None else result
         except ApiError as error:
             # Reset shared retry state even when every waiter has been cancelled.
             if (
@@ -642,7 +656,22 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                 record.verification = None
             raise
 
-    async def _start_verification(
+    async def _preflight(self, model, force_refresh=False):
+        if self._golden is None:
+            return await self._attestation(model, force_refresh=force_refresh), None
+
+        async def get_session(force):
+            cached = self._sessions.get(model)
+            session = await self._attestation(model, force_refresh=force)
+            return session, not force and cached is not None and cached[1] is session
+
+        return await run_golden_preflight(self._golden, get_session, force_refresh)
+
+    async def _start_verification(self, model: str, *, force_refresh: bool = False):
+        session, _ = await self._preflight(model, force_refresh)
+        return session
+
+    async def _attestation(
         self, model: str, *, force_refresh: bool = False
     ) -> _VerifiedSession[Result, AttestationResult]:
         if model == '':
@@ -769,8 +798,8 @@ class InferenceClient(
 ):
     """Gateway Chat and System One with preflight and explicit response verification.
 
-    E2EE is opt-in. NEAR TEE models require model evidence; Incognito models
-    verify only the Gateway. All calls share the configured authentication.
+    E2EE is opt-in. NEAR TEE models require model evidence.
+    All calls share the configured authentication.
     """
 
     _supports_gateway_endpoints = True
@@ -1057,6 +1086,7 @@ class InferenceClient(
         if not supports_near_model_attestation(metadata):
             if (
                 self._e2ee
+                or self._golden is not None
                 or self._deployment_policy is not None
                 or self._model_options.policy is not None
                 or (

@@ -357,6 +357,24 @@ func TestSystemOneSharesChatSession(t *testing.T) {
 	}
 }
 
+func TestSystemOneRechecksGoldenBeforeRetry(t *testing.T) {
+	client, cloud := systemOneClient(t, true, Ed25519, func(f *systemOneCloud, o *InferenceOptions) {
+		f.status = http.StatusServiceUnavailable
+		o.MaxRetries = 1
+		o.goldenMeasurements = goldenMeasurementsVerifierFunc(func(context.Context, VerifiedAttestation, []VerifiedAttestation) (*goldenMeasurementsResult, error) {
+			if f.calls.Load() > 0 {
+				return nil, goldenError("revoked")
+			}
+			return &goldenMeasurementsResult{Digest: "custom"}, nil
+		})
+	})
+	_, err := client.SystemOne(t.Context(), systemOneRequest())
+	requireGoldenReason(t, err, "revoked")
+	if got := cloud.calls.Load(); got != 1 {
+		t.Fatalf("sent %d requests, want 1", got)
+	}
+}
+
 func TestSystemOneFailuresAndUnsupportedRequests(t *testing.T) {
 	for _, mode := range []string{"429", "503", "truncated", "invalid", "non-json", "probability", "missing-answer", "id", "tamper", "signer", "bad-model", "missing-key", "e2ee", "ohttp", "direct", "no-state", "no-questions", "missing-instructions"} {
 		t.Run(mode, func(t *testing.T) {

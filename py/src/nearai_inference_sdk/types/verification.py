@@ -17,6 +17,9 @@ class RuntimeMeasurements:
     snp_launch_measurement: str | None = None
     os_image_hash: str | None = None
     compose_hash: str | None = None
+    app_id: str | None = None
+    mr_kms: str | None = None
+    instance_id: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -27,6 +30,16 @@ class MeasuredDeployment:
 
 
 @dataclass(frozen=True, kw_only=True)
+class TdxBootMeasurements:
+    """Verified TDX boot registers."""
+
+    mr_td: bytes
+    rt_mr0: bytes
+    rt_mr1: bytes
+    rt_mr2: bytes
+
+
+@dataclass(frozen=True, kw_only=True)
 class TdxQuoteVerificationResult:
     tcb_status: TcbStatus
     advisory_ids: tuple[str, ...]
@@ -34,6 +47,7 @@ class TdxQuoteVerificationResult:
     report_data: bytes
     mr_config_id: bytes
     rt_mr3: bytes
+    boot_measurements: TdxBootMeasurements | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -153,6 +167,7 @@ class VerifiedAttestationEvidence:
     advisory_ids: tuple[str, ...]
     deployment: MeasuredDeployment
     deployment_provenance: Literal['not_checked', 'verified']
+    boot_measurements: TdxBootMeasurements | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -187,6 +202,7 @@ __all__ = [
     'RuntimeMeasurements',
     'SnpReportEvidence',
     'SnpReportVerificationResult',
+    'TdxBootMeasurements',
     'TdxQuoteVerificationResult',
     'TdxQuoteVerifier',
     'VerifiedAttestationEvidence',

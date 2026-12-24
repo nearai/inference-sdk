@@ -23,9 +23,9 @@ async def chat(api_key: str) -> None:
         print(completion.choices[0].message.content)
 ```
 
-The Gateway client verifies Gateway evidence and every returned model report
-before inference. Models without NEAR model attestation use Gateway-only
-verification. E2EE and model deployment policies require model attestation.
+The client verifies the Gateway before inference. For models that support NEAR
+attestation, it also verifies the model deployment. E2EE
+and model deployment policies require NEAR model attestation.
 
 `verified.attestations` contains all reports sharing the selected model signer.
 For a Gateway receipt, use `verified.attestation`.
@@ -100,8 +100,8 @@ async with InferenceClient(api_key, e2ee=True) as inference_client:
     verified = await inference_client.verify_response(completion.id)
 ```
 
-`verify(model)` returns the verified Gateway, all model reports, and the
-verification time. `models` is empty for Gateway-only verification.
+`verify(model)` returns the verified attestations and the verification time.
+`models` is empty for Gateway-only verification.
 Deployment verification is cached per model for one hour by default. Set
 `attestation_cache_time_to_live_ms` to `0` to verify every request.
 Use `await inference_client.verify(model, force_refresh=True)` to refresh one model before expiry.
