@@ -15,7 +15,6 @@ use std::{
 #[derive(Clone)]
 struct Evidence {
     model: String,
-    tls: Option<[u8; 32]>,
     started: Instant,
     nonce: [u8; 32],
     report: Value,
@@ -130,7 +129,6 @@ impl Client {
     pub(crate) async fn attest<F, Fut>(
         &self,
         model: &str,
-        tls: Option<&[u8; 32]>,
         gateway: Option<&reqwest::Client>,
         refresh: bool,
         verify_quote: F,
@@ -145,10 +143,7 @@ impl Client {
         >,
     {
         let builtin = gateway.is_some();
-        let pinned = tls
-            .map(|pin| crate::create_pinned_tls_client(&[hex::encode(pin)]))
-            .transpose()?;
-        let http = pinned.as_ref().or(gateway).unwrap_or(&self.http);
+        let http = gateway.unwrap_or(&self.http);
         let algorithm = self.profile.name();
         // Each integrated client is scoped to a model and profile. Let concurrent
         // callers observe the completed cache fill before starting a challenge.
@@ -160,10 +155,7 @@ impl Client {
 
         let snapshot = self.evidence.lock().map_err(|_| invalid())?.clone();
         let cached = snapshot.as_ref().filter(|entry| {
-            !refresh
-                && entry.model == model
-                && entry.tls.as_ref() == tls
-                && entry.started.elapsed() < self.attestation_cache_ttl
+            !refresh && entry.model == model && entry.started.elapsed() < self.attestation_cache_ttl
         });
 
         if let Some(entry) = cached {
@@ -198,16 +190,12 @@ impl Client {
         let mut nonce = [0; 32];
         OsRng.fill_bytes(&mut nonce);
         let challenge = hex::encode(nonce);
-        let mut query = vec![
+        let query = [
             ("key_mode", "ephemeral"),
             ("signing_algo", algorithm),
             ("model", model),
             ("nonce", challenge.as_str()),
         ];
-        if tls.is_some() {
-            query.push(("include_tls_fingerprint", "true"));
-        }
-
         let (evidence, _) = self
             .get(
                 http,
@@ -219,7 +207,6 @@ impl Client {
 
         let mut entry = Evidence {
             model: model.to_owned(),
-            tls: tls.copied(),
             started,
             nonce,
             report: evidence,
@@ -274,25 +261,9 @@ impl Client {
         let model = entry.model.as_str();
         let algorithm = self.profile.name();
 
-        if let Some(all) = entry.report.get("all_attestations") {
-            let mut serving = entry.report.clone();
-            let object = serving.as_object_mut().ok_or_else(invalid)?;
-            for field in [
-                "all_attestations",
-                "compose_manager_attestation",
-                "ohttp_key_config",
-                "ohttp_attestation",
-            ] {
-                object.remove(field);
-            }
-            if !all.as_array().is_some_and(|items| items.contains(&serving)) {
-                return Err(invalid());
-            }
-        }
-        let candidates = match entry.report.get("model_attestations") {
-            Some(items) => items.as_array().ok_or_else(invalid)?.as_slice(),
-            None => std::slice::from_ref(&entry.report),
-        };
+        let candidates = entry.report["model_attestations"]
+            .as_array()
+            .ok_or_else(invalid)?;
         let mut selected = Err(invalid());
         for report in candidates {
             if report["signing_algo"] != algorithm
@@ -427,7 +398,6 @@ impl Client {
     async fn test_exchange<F, Fut>(
         &self,
         model: &str,
-        tls: Option<&[u8; 32]>,
         max_retries: u32,
         verify: F,
     ) -> Result<(), InferenceError>
@@ -438,7 +408,7 @@ impl Client {
         let mut retries = 0;
         loop {
             let (selection, _) = self
-                .attest(model, tls, None, false, |report, nonce| {
+                .attest(model, None, false, |report, nonce| {
                     let verified = verify(report.clone(), nonce);
                     async move {
                         let data = verified.await?;
@@ -447,7 +417,7 @@ impl Client {
                             &decode(&report, "encryption_public_key")?,
                             &decode(&report, "signing_public_key")?,
                             &nonce,
-                            tls,
+                            None,
                             &data,
                         )?;
 
@@ -632,16 +602,9 @@ pub(crate) async fn authenticate(
     };
     let verifiers = o.verifiers(Some(&policy)).resolved();
 
-    let (verified, keys) = crate::model::verify_model(
-        &report,
-        &binding,
-        o.policy.as_ref(),
-        verifiers,
-        None,
-        None,
-        None,
-    )
-    .await?;
+    let (verified, keys) =
+        crate::model::verify_model(&report, &binding, o.policy.as_ref(), verifiers, None, None)
+            .await?;
     Ok((keys.ok_or_else(invalid)?, Some(verified)))
 }
 
@@ -664,7 +627,6 @@ mod tests {
         let stale = key_id(&keys.encryption, &[3]);
         let mut entry = Evidence {
             model: keys.model.clone(),
-            tls: None,
             started: Instant::now(),
             nonce: [1; 32],
             report: Value::Null,
@@ -847,7 +809,7 @@ mod tests {
             let client = exchange_client(&server, profile);
             for (_, code) in failures {
                 let error = client
-                    .test_exchange("m", None, 1, |report, nonce| async move {
+                    .test_exchange("m", 1, |report, nonce| async move {
                         let digest = Sha512::new_with_prefix(format!(
                             "nearai-ephemeral-xwing-{}-model-key-v1\0",
                             profile.name()
@@ -928,7 +890,8 @@ mod tests {
                     let (_, challenge) = req.url.query_pairs().find(|(k, _)| k == "nonce").unwrap();
                     let mut current = report.clone();
                     current["request_nonce"] = json!(challenge);
-                    ResponseTemplate::new(200).set_body_json(current)
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"model_attestations":[current]}))
                 })
                 .expect(1)
                 .mount(&server)
@@ -961,7 +924,7 @@ mod tests {
                 .finalize();
                 std::future::ready(Ok(digest.into()))
             };
-            let request = || client.test_exchange("m", None, 0, verify);
+            let request = || client.test_exchange("m", 0, verify);
 
             assert_eq!(
                 request().await.unwrap_err().code(),
@@ -1011,21 +974,16 @@ mod tests {
         });
         Mock::given(matchers::method("GET"))
             .and(matchers::path("/v1/attestation/report"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(report))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"model_attestations":[report]})),
+            )
             .expect(1)
             .mount(&server)
             .await;
 
         let client = Client::new(server.uri().parse().unwrap(), Profile::MlDsa65).unwrap();
-        let unpinned = client
-            .test_exchange("model", Some(&[0; 32]), 0, |_, _| async { Ok([0; 64]) })
-            .await;
-
-        assert!(unpinned.is_err());
-        assert!(server.received_requests().await.unwrap().is_empty());
-
         let result = client
-            .test_exchange("model", None, 0, |_, _| async { Ok([0; 64]) })
+            .test_exchange("model", 0, |_, _| async { Ok([0; 64]) })
             .await;
 
         assert_eq!(result.unwrap_err().code(), "e2ee.decryption_failed");

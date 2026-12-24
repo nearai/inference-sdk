@@ -152,7 +152,7 @@ async def test_chat_json_and_stream_receipts_keep_their_preflight_snapshot(
     )
 
 
-@pytest.fixture(params=['direct', 'ohttp'])
+@pytest.fixture(params=['https', 'ohttp'])
 def gateway(request):
     if request.param == 'ohttp':
         return ObliviousGateway()

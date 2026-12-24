@@ -29,7 +29,7 @@ from ..utils.errors import (
     verification_failure,
 )
 from ..utils.sse import get_sse_event, get_sse_record_data, take_complete_sse_records
-from .attestation_model import _verify_model_evidence
+from .attestation_model import verify_model_attestation
 from .cloud_api import _map_model_attestation
 from .e2ee_v4 import (
     _STREAM_ENDPOINTS,
@@ -45,7 +45,7 @@ from .retry import InferenceStatusError, dispatch
 
 @dataclass(frozen=True)
 class _Evidence:
-    scope: tuple[str, str, str, bytes | None]
+    scope: tuple[str, str, str]
     started: float
     nonce: bytes
     body: bytes
@@ -63,26 +63,11 @@ _cache: WeakKeyDictionary[httpx.AsyncClient, dict[tuple, _Evidence]] = (
 
 
 async def _select(entry, verify_quote, policy, verifiers):
-    _, model, algorithm, tls = entry.scope
+    _, model, algorithm = entry.scope
     evidence = _strict_json_loads(entry.body.decode())
     if not isinstance(evidence, dict):
         raise verification_failure('binding.model_public_key_mismatch')
-    reports = evidence.get('model_attestations', [evidence])
-    if 'all_attestations' in evidence:
-        serving = {
-            key: value
-            for key, value in evidence.items()
-            if key
-            not in (
-                'all_attestations',
-                'compose_manager_attestation',
-                'ohttp_key_config',
-                'ohttp_attestation',
-            )
-        }
-        all_reports = evidence['all_attestations']
-        if not isinstance(all_reports, list) or serving not in all_reports:
-            raise verification_failure('binding.model_public_key_mismatch')
+    reports = evidence.get('model_attestations')
     if not isinstance(reports, list):
         raise verification_failure('binding.model_public_key_mismatch')
     failure = None
@@ -108,16 +93,15 @@ async def _select(entry, verify_quote, policy, verifiers):
                 evidence = _map_model_attestation(
                     CloudModelAttestationSchema.model_validate(report), 'model'
                 )
-                verified = await _verify_model_evidence(
+                verified = await verify_model_attestation(
                     evidence,
                     ModelClientBinding(
                         nonce=entry.nonce.hex(),
                         ephemeral_model=model,
                         ephemeral_signing_algo=algorithm,
                     ),
-                    policy,
-                    verifiers,
-                    fingerprint=tls.hex() if tls is not None else None,
+                    policy=policy,
+                    verifiers=verifiers,
                 )
                 return encryption, signing, verified.model_key_id, verified
             pin = _verify_model_binding(
@@ -126,7 +110,6 @@ async def _select(entry, verify_quote, policy, verifiers):
                 encryption=encryption,
                 signing=signing,
                 nonce=entry.nonce,
-                tls=tls,
                 report_data=data,
             )
             return encryption, signing, pin, verified
@@ -367,9 +350,8 @@ async def _prepare(
     *,
     force_refresh=False,
     verifier=None,
-    tls=None,
 ) -> _Selection:
-    scope = (str(client.base_url), model, algorithm, tls)
+    scope = (str(client.base_url), model, algorithm)
     cache = _cache.setdefault(client, {})
     cache_key = (*scope, verifier is not None)
 
@@ -403,8 +385,6 @@ async def _prepare(
                 'key_mode': 'ephemeral',
                 'signing_algo': algorithm,
             }
-            if tls is not None:
-                params['include_tls_fingerprint'] = 'true'
             async with client.stream(
                 'GET',
                 '/v1/attestation/report',
@@ -459,7 +439,6 @@ async def _exchange(
     reserve=None,
     request_headers=None,
     selection: _Selection | None = None,
-    tls: bytes | None = None,
     attestation_cache_ttl: float = 3600,
 ):
     """Verify the model before sending. Bind the receipt to the exact encrypted bytes."""
@@ -481,12 +460,6 @@ async def _exchange(
             return await verify_quote(report)
 
     raw = _compact(payload)
-    if tls is not None:
-        from .pinned_tls import requires_pin
-
-        if not requires_pin(client, tls):
-            raise verification_failure('binding.spki_fingerprint_mismatch')
-
     if selection is None:
         selection = await _prepare(
             client,
@@ -496,7 +469,6 @@ async def _exchange(
             verifiers,
             attestation_cache_ttl,
             verifier=verifier,
-            tls=tls,
         )
     cache = _cache.setdefault(client, {})
     cache_key = selection.cache_key
@@ -506,7 +478,6 @@ async def _exchange(
         str(client.base_url),
         model,
         algorithm,
-        tls,
         verifier is not None,
     ) or (current and selected[:2] in current.retired):
         raise verification_failure('binding.model_public_key_mismatch')

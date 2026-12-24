@@ -376,7 +376,7 @@ func TestSystemOneRechecksGoldenBeforeRetry(t *testing.T) {
 }
 
 func TestSystemOneFailuresAndUnsupportedRequests(t *testing.T) {
-	for _, mode := range []string{"429", "503", "truncated", "invalid", "non-json", "probability", "missing-answer", "id", "tamper", "signer", "bad-model", "missing-key", "e2ee", "ohttp", "direct", "no-state", "no-questions", "missing-instructions"} {
+	for _, mode := range []string{"429", "503", "truncated", "invalid", "non-json", "probability", "missing-answer", "id", "tamper", "signer", "bad-model", "missing-key", "e2ee", "ohttp", "no-state", "no-questions", "missing-instructions"} {
 		t.Run(mode, func(t *testing.T) {
 			c, f := systemOneClient(t, true, Ed25519, func(f *systemOneCloud, o *InferenceOptions) {
 				if mode != "429" && mode != "503" {
@@ -423,9 +423,6 @@ func TestSystemOneFailuresAndUnsupportedRequests(t *testing.T) {
 			if mode == "no-questions" {
 				request.Questions = nil
 			}
-			if mode == "direct" {
-				c.api.direct = true
-			}
 			result, err := c.SystemOne(context.Background(), request)
 			if mode == "tamper" || mode == "signer" {
 				if err != nil {
@@ -457,7 +454,7 @@ func TestSystemOneFailuresAndUnsupportedRequests(t *testing.T) {
 				}
 			}
 			want := int32(1)
-			if mode == "bad-model" || mode == "missing-key" || mode == "e2ee" || mode == "ohttp" || mode == "direct" || mode == "no-state" || mode == "no-questions" || mode == "missing-instructions" {
+			if mode == "bad-model" || mode == "missing-key" || mode == "e2ee" || mode == "ohttp" || mode == "no-state" || mode == "no-questions" || mode == "missing-instructions" {
 				want = 0
 			}
 			if f.calls.Load() != want {

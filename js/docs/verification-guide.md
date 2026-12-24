@@ -773,15 +773,6 @@ For model-signed `verifyResponse()` results (`signatureKind === 'provider_tee'`)
 read the matching model reports from `result.attestations`. For `'gateway'`,
 read the Gateway report from `result.attestation`.
 
-## Use a direct model endpoint
-
-The experimental Direct client sends Chat requests to the configured model
-endpoint. It verifies every supplied model report before inference. E2EE is off
-by default. Enable it to encrypt the prompt with a verified model key. A receipt
-must match the selected model signer and includes all matching reports.
-
-[Native Chat example](../../examples/example-js/direct/chat-completions.ts) · [Standalone verification example](../../examples/example-js/direct/chat-completions-bare.ts)
-
 ## Signature lookup access and retries
 
 **A bearer credential is required for the Gateway signature API.** Configure

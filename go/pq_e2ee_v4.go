@@ -18,7 +18,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -42,7 +41,6 @@ type pqClient struct {
 	BaseURL             string
 	APIKey              string
 	Algorithm           string
-	TLSFingerprint      []byte
 	VerifyQuote         func(context.Context, json.RawMessage) ([]byte, error)
 	// VerifyQuoteWithChallenge receives independent copies of the report and the original challenge.
 	VerifyQuoteWithChallenge func(context.Context, json.RawMessage, []byte) ([]byte, error)
@@ -411,12 +409,12 @@ type pqExchange struct {
 }
 
 type pqEvidence struct {
-	retired                     [][64]byte
-	verified                    VerifiedAttestation
-	encryption, signing, pin    []byte
-	base, model, algorithm, tls string
-	started                     time.Time
-	nonce, body                 []byte
+	retired                  [][64]byte
+	verified                 VerifiedAttestation
+	encryption, signing, pin []byte
+	base, model, algorithm   string
+	started                  time.Time
+	nonce, body              []byte
 }
 
 func (c *pqClient) attest(ctx context.Context, x *pqExchange, transport *pqClient) ([]byte, []byte, error) {
@@ -436,7 +434,7 @@ func (c *pqClient) attest(ctx context.Context, x *pqExchange, transport *pqClien
 	}
 	cached := c.evidence.Load()
 	if cached != nil && cached.base == c.BaseURL && cached.model == x.model && cached.algorithm == c.Algorithm &&
-		cached.tls == string(c.TLSFingerprint) && time.Since(cached.started) < ttl {
+		time.Since(cached.started) < ttl {
 		encryption, signing, err := c.selectCandidate(ctx, x, cached, cached, ttl)
 		if err == nil || len(cached.retired) == 0 || ctx.Err() != nil {
 			x.cached = err == nil
@@ -454,16 +452,13 @@ func (c *pqClient) attest(ctx context.Context, x *pqExchange, transport *pqClien
 		"key_mode":     {"ephemeral"},
 		"nonce":        {hex.EncodeToString(nonce)},
 	}
-	if c.TLSFingerprint != nil {
-		query.Set("include_tls_fingerprint", "true")
-	}
 
 	body, err := transport.get(ctx, "/v1/attestation/report?"+query.Encode())
 	if err != nil {
 		return nil, nil, err
 	}
 	entry := &pqEvidence{
-		base: c.BaseURL, model: x.model, algorithm: c.Algorithm, tls: string(c.TLSFingerprint),
+		base: c.BaseURL, model: x.model, algorithm: c.Algorithm,
 		started: started, nonce: nonce, body: body,
 	}
 	return c.selectCandidate(ctx, x, entry, cached, ttl)
@@ -477,35 +472,11 @@ func (c *pqClient) selectCandidate(ctx context.Context, x *pqExchange, entry, ca
 	}
 	var wrapper struct {
 		Reports []json.RawMessage `json:"model_attestations"`
-		All     []json.RawMessage `json:"all_attestations"`
 	}
 	if json.Unmarshal(entry.body, &wrapper) != nil {
 		return nil, nil, invalidCiphertext()
 	}
 	candidates := wrapper.Reports
-	if wrapper.All != nil {
-		var report map[string]any
-		if json.Unmarshal(entry.body, &report) != nil {
-			return nil, nil, invalidCiphertext()
-		}
-		for _, field := range []string{"all_attestations", "compose_manager_attestation", "ohttp_key_config", "ohttp_attestation"} {
-			delete(report, field)
-		}
-		found := false
-		for _, item := range wrapper.All {
-			var candidate map[string]any
-			if json.Unmarshal(item, &candidate) == nil && reflect.DeepEqual(report, candidate) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return nil, nil, invalidCiphertext()
-		}
-	}
-	if candidates == nil {
-		candidates = []json.RawMessage{entry.body}
-	}
 	var last error = invalidCiphertext()
 	for _, report := range candidates {
 		encryption, signing, err := c.selectKeys(ctx, x, entry, report)
@@ -543,7 +514,7 @@ func (c *pqClient) authenticate(ctx context.Context, report json.RawMessage, x *
 	if err != nil {
 		return nil, err
 	}
-	binding := ClientBinding{Nonce: hex.EncodeToString(nonce), ModelName: x.model, KeyMode: "ephemeral", SigningAlgo: SigningAlgo(c.Algorithm), SPKIFingerprint: hex.EncodeToString(c.TLSFingerprint)}
+	binding := ClientBinding{Nonce: hex.EncodeToString(nonce), ModelName: x.model, KeyMode: "ephemeral", SigningAlgo: SigningAlgo(c.Algorithm)}
 	x.verified, err = VerifyModelAttestation(ctx, a, binding, c.options.modelOptions(x.model))
 	if err != nil {
 		return nil, err
@@ -583,7 +554,7 @@ func (c *pqClient) selectKeys(ctx context.Context, x *pqExchange, entry *pqEvide
 		x.pin = data
 		return encryption, signing, nil
 	}
-	pin, err := verifyPQModelBinding(c.Algorithm, x.model, encryption, signing, entry.nonce, c.TLSFingerprint, data)
+	pin, err := verifyPQModelBinding(c.Algorithm, x.model, encryption, signing, entry.nonce, nil, data)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -864,20 +835,6 @@ func (c *pqClient) exchange(ctx context.Context, path string, raw json.RawMessag
 
 	x := pqExchange{path: path, model: input.Model, stream: input.Stream != nil && *input.Stream}
 	owner := c
-	if c.TLSFingerprint != nil {
-		base, ok := c.HTTP.Transport.(*http.Transport)
-		if !strings.HasPrefix(c.BaseURL, "https://") || (!ok && c.HTTP.Transport != nil) {
-			return nil, invalidCiphertext()
-		}
-		pinned, e := NewPinnedTransport(base, hex.EncodeToString(c.TLSFingerprint))
-		if e != nil {
-			return nil, e
-		}
-		defer pinned.CloseIdleConnections()
-		client := *c.HTTP
-		client.Transport = pinned
-		httpClient = &client
-	}
 	c = owner.transport(httpClient)
 
 	encryption, signing, err := owner.attest(ctx, &x, c)

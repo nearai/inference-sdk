@@ -22,15 +22,8 @@ pub async fn verify_model_attestation<'a>(
     use crate::local_model::{invalid, LocalGpuVerifier, LocalQuoteVerifier};
     let crate::AttestationOptions { policy, collateral } = options.into();
     let Some(c) = collateral else {
-        return verify_model_with_binding(
-            attestation,
-            client_binding,
-            policy,
-            verifiers,
-            None,
-            None,
-        )
-        .await;
+        return verify_model_with_binding(attestation, client_binding, policy, verifiers, None)
+            .await;
     };
     let verifiers = verifiers.resolved();
     if verifiers.cpu.intel.is_some()
@@ -65,29 +58,10 @@ pub async fn verify_model_attestation<'a>(
             ..Default::default()
         },
         None,
-        None,
         Some(c),
     )
     .await
     .map(|(verified, _)| verified)
-}
-
-pub(crate) async fn verify_model_with_tls(
-    attestation: &ModelAttestation,
-    client_binding: &ModelClientBinding,
-    policy: Option<&ModelAttestationPolicy>,
-    verifiers: ModelAttestationVerifiers<'_>,
-    fingerprint: Option<&str>,
-) -> Result<VerifiedModelAttestation, VerificationError> {
-    verify_model_with_binding(
-        attestation,
-        client_binding,
-        policy,
-        verifiers,
-        fingerprint,
-        None,
-    )
-    .await
 }
 
 pub(crate) async fn verify_model_with_binding(
@@ -95,7 +69,6 @@ pub(crate) async fn verify_model_with_binding(
     client_binding: &ModelClientBinding,
     policy: Option<&ModelAttestationPolicy>,
     verifiers: ModelAttestationVerifiers<'_>,
-    fingerprint: Option<&str>,
     ephemeral_model: Option<(&str, crate::SigningAlgo)>,
 ) -> Result<VerifiedModelAttestation, VerificationError> {
     verify_model(
@@ -103,7 +76,6 @@ pub(crate) async fn verify_model_with_binding(
         client_binding,
         policy,
         verifiers.resolved(),
-        fingerprint,
         ephemeral_model,
         None,
     )
@@ -116,7 +88,6 @@ pub(crate) async fn verify_model(
     client_binding: &ModelClientBinding,
     policy: Option<&ModelAttestationPolicy>,
     verifiers: ModelAttestationVerifiers<'_>,
-    fingerprint: Option<&str>,
     ephemeral_model: Option<(&str, crate::SigningAlgo)>,
     local: Option<&crate::ModelCollateral>,
 ) -> Result<
@@ -189,18 +160,17 @@ pub(crate) async fn verify_model(
                 attestation,
                 model,
                 &client_binding.nonce,
-                fingerprint,
+                None,
                 &hardware.report_data,
             )?;
             model_keys = Some(keys);
         } else {
-            crate::bindings::verify_ephemeral_model_binding_with_tls(
+            crate::bindings::verify_ephemeral_model_binding(
                 &hardware.report_data,
                 &client_binding.nonce,
                 &key,
                 model,
                 algo,
-                fingerprint,
             )?;
         }
         Some(key)
@@ -214,21 +184,11 @@ pub(crate) async fn verify_model(
                 binding: "ephemeral_model",
             });
         }
-        if let Some(fingerprint) = fingerprint {
-            crate::bindings::verify_report_data_binding_with_tls_fingerprint(
-                &hardware.report_data,
-                &client_binding.nonce,
-                &signer.signing_address,
-                fingerprint,
-                fingerprint,
-            )?;
-        } else {
-            verify_report_data_binding(
-                &hardware.report_data,
-                &client_binding.nonce,
-                &signer.signing_address,
-            )?;
-        }
+        verify_report_data_binding(
+            &hardware.report_data,
+            &client_binding.nonce,
+            &signer.signing_address,
+        )?;
         verify_signing_public_key(attestation)?
     };
     let local_manager = local

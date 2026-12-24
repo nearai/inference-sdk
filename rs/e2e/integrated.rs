@@ -1,34 +1,42 @@
 //! Real Gateway coverage for the integrated transport; never use mock verifiers.
-use super::{chat_chunks_id, checked_completion_id, required_env, LiveModel};
+use super::{chat_chunks_id, checked_completion_id, required_env, ChatMode, LiveModel};
 use futures_util::TryStreamExt;
 use nearai_inference_sdk::{
     CompletionSignatureKind, E2eeVersion, GatewayTlsBinding, GpuEvidenceStatus, InferenceClient,
-    InferenceClientOptions, InferenceError, SigningAlgo, VerifiedCompletionResult,
+    InferenceClientOptions, InferenceError, ModelKeyMode, SigningAlgo, VerifiedCompletionResult,
 };
 use serde_json::json;
 use std::{error::Error, future::Future, time::Duration};
 
 pub(super) async fn verify_chat(
     model: &LiveModel,
-    e2ee: bool,
-    signing_algo: SigningAlgo,
-    ohttp: bool,
+    mode: &ChatMode,
     e2ee_version: E2eeVersion,
-    verify_first: bool,
     primary: bool,
 ) -> Result<(), Box<dyn Error>> {
+    let e2ee = mode.e2ee;
+    let signing_algo = mode.receipt.signing_algo;
+    let ohttp = mode.receipt.ohttp;
+    let model_key_mode = match mode.model_key_mode.as_deref() {
+        Some("ephemeral") => Some(ModelKeyMode::Ephemeral),
+        Some(other) => panic!("Unknown model key mode {other}"),
+        None => None,
+    };
+    let ephemeral = model_key_mode == Some(ModelKeyMode::Ephemeral);
+
     let client = InferenceClient::with_options(InferenceClientOptions {
         api_key: Some(required_env("NEARAI_API_KEY")?),
         base_url: required_env("NEARAI_BASE_URL")?,
         e2ee,
         e2ee_version,
+        model_key_mode,
         signing_algo,
         ohttp,
         max_retries: 2,
         ..Default::default()
     })?;
 
-    let mut preflight = if verify_first {
+    let mut preflight = if mode.verify_first {
         Some(client.verify(&model.id).await?)
     } else {
         None
@@ -57,19 +65,30 @@ pub(super) async fn verify_chat(
         };
         let receipt = verify_receipt_with_retry(&client, &id).await?;
 
-        if preflight.is_none() {
+        // A retry can replace the cached evidence even for the same signer.
+        if ephemeral || preflight.is_none() {
             preflight = Some(client.verify(&model.id).await?);
         }
+
         let verified = preflight.as_ref().unwrap();
-        if !stream {
+
+        if !stream || ephemeral {
             assert!(matches!(
                 verified.gateway.tls_binding,
                 GatewayTlsBinding::Attested { .. }
             ));
+
             if model.provider == "near" {
                 assert!(!verified.models.is_empty(), "Expected NEAR model evidence");
                 for report in &verified.models {
                     assert_eq!(report.gpu_evidence, GpuEvidenceStatus::Verified);
+
+                    if ephemeral {
+                        assert_eq!(report.report.key_mode.as_deref(), Some("ephemeral"));
+                        assert_eq!(report.report.model_name.as_deref(), Some(model.id.as_str()));
+                        assert_eq!(report.evidence.signer.signing_algo, signing_algo);
+                        assert!(report.signing_public_key.is_some());
+                    }
                 }
             } else {
                 assert!(
@@ -83,11 +102,13 @@ pub(super) async fn verify_chat(
             assert_eq!(again.gateway, verified.gateway);
             assert_eq!(again.models, verified.models);
         }
+
         let cached = client.verify_response(&id).await?;
         assert_eq!(cached.signature, receipt.signature);
         assert_eq!(cached.attestations, receipt.attestations);
         assert_eq!(receipt.id, id);
         assert_eq!(receipt.signature.signer.signing_algo, signing_algo);
+
         if e2ee_version == E2eeVersion::V4
             || (primary && e2ee && signing_algo == SigningAlgo::Ed25519 && !ohttp)
         {
@@ -106,6 +127,11 @@ pub(super) async fn verify_chat(
                 .find(|report| {
                     report.evidence.signer.signing_algo == signing_algo
                         && report.signing_public_key.is_some()
+                        && (!ephemeral
+                            || super::same_signer(
+                                &report.evidence.signer,
+                                &receipt.signature.signer,
+                            ))
                 })
                 .expect("Expected a verified model key");
             assert!(super::same_signer(

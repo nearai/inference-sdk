@@ -45,7 +45,6 @@ from .amd import local_amd_cpu_verifier
 from .attestation_common import (
     _verify_quote_report_data_length_and_nonce,
     verify_report_data_binding,
-    verify_report_data_binding_with_tls_fingerprint,
     verify_report_data_claim,
     verify_reported_nonce,
 )
@@ -63,19 +62,6 @@ async def verify_model_attestation(
     collateral: ModelCollateral | None = None,
 ) -> VerifiedModelAttestation:
     """Verify model evidence using supplied collateral or the default providers."""
-    return await _verify_model_evidence(
-        attestation, client_binding, policy, verifiers, collateral
-    )
-
-
-async def _verify_model_evidence(
-    attestation: ModelAttestation,
-    client_binding: ModelClientBinding,
-    policy: ModelAttestationPolicy | None,
-    verifiers: ModelAttestationVerifiers | None,
-    collateral: ModelCollateral | None = None,
-    fingerprint: str | None = None,
-) -> VerifiedModelAttestation:
     if verifiers is None:
         verifiers = ModelAttestationVerifiers()
     if collateral is not None:
@@ -108,7 +94,6 @@ async def _verify_model_evidence(
             client_binding,
             policy,
             verifiers,
-            fingerprint,
             local=collateral,
         ),
         _verify_gpu_evidence(
@@ -144,7 +129,7 @@ async def verify_model_cpu_attestation(
     client_binding: ModelClientBinding,
     policy: ModelAttestationPolicy | None,
     verifiers: ModelAttestationVerifiers,
-    fingerprint: str | None = None,
+    *,
     local: ModelCollateral | None = None,
 ) -> _ModelEvidence:
     nonce = client_binding.nonce
@@ -191,7 +176,6 @@ async def verify_model_cpu_attestation(
                 ),
                 nonce=bytes.fromhex(nonce),
                 report_data=data,
-                tls=bytes.fromhex(fingerprint) if fingerprint is not None else None,
             )
         except ValueError as exc:
             raise verification_failure(
@@ -205,15 +189,7 @@ async def verify_model_cpu_attestation(
     elif client_binding.ephemeral_model is None:
         if attestation.key_mode is not None:
             raise verification_failure('binding.model_public_key_mismatch')
-        if fingerprint is None:
-            verify_report_data_binding(report_data=data, nonce=nonce, signer=signer)
-        else:
-            verify_report_data_binding_with_tls_fingerprint(
-                report_data=data,
-                nonce=nonce,
-                signer=signer,
-                reported_spki_fingerprint=fingerprint,
-            )
+        verify_report_data_binding(report_data=data, nonce=nonce, signer=signer)
     else:
         if (
             attestation.key_mode != 'ephemeral'
@@ -231,7 +207,6 @@ async def verify_model_cpu_attestation(
             key,
             client_binding.ephemeral_model,
             signer.signing_algo,
-            fingerprint,
         )
     manager = None
     if attestation.compose_manager_attestation is not None and (
@@ -293,17 +268,9 @@ def verify_ephemeral_model_report_data(
     public_key: str,
     model: str,
     signing_algo: ClassicalSigningAlgo = 'ed25519',
-    tls_fingerprint: str | None = None,
 ) -> None:
     _verify_quote_report_data_length_and_nonce(report_data, nonce)
     if signing_algo not in ('ed25519', 'ecdsa'):
-        raise verification_failure('binding.model_public_key_mismatch')
-    tls = (
-        None
-        if tls_fingerprint is None
-        else hex_to_bytes(tls_fingerprint, 'tls_fingerprint')
-    )
-    if tls is not None and len(tls) != 32:
         raise verification_failure('binding.model_public_key_mismatch')
     key = hex_to_bytes(public_key, 'attestation.signing_public_key')
     model_bytes = model.encode('utf-8')
@@ -319,7 +286,7 @@ def verify_ephemeral_model_report_data(
         + key
         + len(model_bytes).to_bytes(4, 'big')
         + model_bytes
-        + (b'\0' if tls is None else b'\1' + tls)
+        + b'\0'  # Model reports fetched through the Gateway have no TLS binding.
     ).digest()
     if report_data[:32] != binding:
         raise verification_failure('binding.model_public_key_mismatch')

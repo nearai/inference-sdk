@@ -13,7 +13,6 @@ import {
   CloudApiClient,
   type GatewayAttestationHttpResponse,
 } from '../core/cloud-api';
-import { pinnedFetchDigest } from '../core/pinned-fetch';
 import type {
   FetchedGatewayAttestation,
   NodeFetchGatewayAttestationParams,
@@ -33,8 +32,7 @@ type VerifyPinnedPeerParams = {
   readonly expectedSpkiFingerprints: readonly Uint8Array[];
 };
 
-/** Internal HTTPS result shared by the Node attestation clients. */
-export type HttpsResponse = {
+type HttpsResponse = {
   readonly response: Response;
   readonly peerSpkiFingerprint?: string;
 };
@@ -90,20 +88,16 @@ export function createPinnedTlsFetch(
     requireByteLength({ value, byteLength: 32, label: 'spkiFingerprint' }),
   );
 
-  const pinned: typeof globalThis.fetch = async (input, init) => {
+  return async (input, init) => {
     const request = new Request(input, init);
     if (new URL(request.url).protocol !== 'https:') {
       throw new TypeError('TLS-pinned fetch requires an HTTPS URL');
     }
     return (await requestHttps({ request, expectedSpkiFingerprints })).response;
   };
-  if (fingerprints.length === 1) {
-    pinnedFetchDigest.set(pinned, fingerprints[0].toLowerCase());
-  }
-  return pinned;
 }
 
-export function requestHttps({
+function requestHttps({
   request,
   capturePeerSpkiFingerprint = false,
   expectedSpkiFingerprints,

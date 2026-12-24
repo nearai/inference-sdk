@@ -2,10 +2,7 @@ import type * as ant from '@anthropic-ai/sdk';
 import type * as openai from 'openai';
 import type * as v from 'valibot';
 import type { ChatCompletionRequestSchema } from '../schemas';
-import type {
-  ClassicalSigningAlgo,
-  SigningIdentity,
-} from './attestation-common';
+import type { SigningAlgo } from './attestation-common';
 import type { CompletionSignature } from './chat';
 import type { AttestationClientOptions } from './cloud-api';
 import type { E2eeVersion } from './e2ee';
@@ -104,7 +101,7 @@ export type InferenceClientCommonOptions = {
   readonly responseCacheTimeToLiveMs?: number;
   /**
    * Encrypt Chat payloads directly to the verified model key.
-   * Defaults to `false` in both Gateway and direct clients.
+   * Defaults to `false`.
    * Enabling E2EE requires verified NEAR model evidence. Supported NEAR
    * deployments still use model verification and key routing with E2EE off.
    */
@@ -129,15 +126,13 @@ export type InferenceClientCommonOptions = {
   readonly modelVerification?: ModelVerificationOptions;
 };
 
-/** OHTTP key attestations are signed with Ed25519 on both endpoint types. */
-export type InferenceEncryptionOptions<
-  Algorithm extends SigningIdentity['signingAlgo'] = ClassicalSigningAlgo,
-> =
+/** OHTTP key attestations are signed with Ed25519 by the Gateway. */
+export type InferenceEncryptionOptions =
   | {
       /** Encapsulate Chat requests with OHTTP. Defaults to false. Independent of Chat E2EE. */
       readonly ohttp?: false;
       /** Defaults to ed25519. ML-DSA selects Gateway receipts for plaintext or X-Wing model receipts with E2EE v4. */
-      readonly signingAlgo?: Algorithm;
+      readonly signingAlgo?: SigningAlgo;
     }
   | {
       readonly ohttp: true;
@@ -149,7 +144,7 @@ export type InferenceEncryptionOptions<
 export type InferenceClientOptions = Omit<AttestationClientOptions, 'fetch'> &
   InferenceClientCommonOptions & {
     readonly gatewayVerification?: GatewayVerificationOptions;
-  } & InferenceEncryptionOptions<SigningIdentity['signingAlgo']>;
+  } & InferenceEncryptionOptions;
 
 /** Options accepted by the Node-specific `InferenceClient`. */
 export type NodeInferenceClientOptions = Omit<
@@ -158,7 +153,7 @@ export type NodeInferenceClientOptions = Omit<
 > &
   InferenceClientCommonOptions & {
     readonly gatewayVerification?: NodeGatewayVerificationOptions;
-  } & InferenceEncryptionOptions<SigningIdentity['signingAlgo']>;
+  } & InferenceEncryptionOptions;
 
 export type VerifyOptions = {
   /** Refresh this model's attestation even while its cached session is valid. */

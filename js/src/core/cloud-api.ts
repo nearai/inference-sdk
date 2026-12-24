@@ -418,22 +418,15 @@ export class CloudApiClient {
     extraHeaders = {},
     authenticate = true,
   }: CreateCloudApiRequestParams): Request {
-    return createEvidenceRequest(url, {
-      configuration: this.requestConfiguration,
-      requestHeaders: extraHeaders,
-      authenticate,
+    return new Request(url, {
+      headers: mergeCloudApiRequestHeaders({
+        configuration: this.requestConfiguration,
+        requestHeaders: extraHeaders,
+        authenticate,
+      }),
+      redirect: 'error',
     });
   }
-}
-
-export function createEvidenceRequest(
-  url: URL,
-  options: MergeCloudApiRequestHeadersParams,
-): Request {
-  return new Request(url, {
-    headers: mergeCloudApiRequestHeaders(options),
-    redirect: 'error',
-  });
 }
 
 function invalidHeaderInput(
@@ -478,7 +471,7 @@ export function supportsNearModelAttestation(metadata: ModelMetadata): boolean {
   return metadata.providerType === 'vllm' && metadata.attestationSupported;
 }
 
-export async function readCloudApiJson({
+async function readCloudApiJson({
   response,
   resource,
 }: ReadCloudApiJsonParams): Promise<unknown> {
@@ -585,7 +578,7 @@ function requireProviderSignature(
   return signature.signer;
 }
 
-export function validateApiSigningAddress({
+function validateApiSigningAddress({
   signingAddress,
   signingAlgo,
   field,
@@ -680,7 +673,7 @@ type RequireMatchingApiNonceParams = {
 };
 
 /** Reject a response that does not echo the nonce sent in its request. */
-export function requireMatchingApiNonce({
+function requireMatchingApiNonce({
   reportedNonce,
   requestedNonce,
   resource,

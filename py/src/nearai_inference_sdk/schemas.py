@@ -122,7 +122,7 @@ class CloudInfoSchema(ApiSchema):
 
 class CloudAttestationSchema(ApiSchema):
     request_nonce: StrictStr
-    signing_algo: Literal['ecdsa', 'ed25519']
+    signing_algo: Literal['ecdsa', 'ed25519', 'ml-dsa-65', 'ml-dsa-87']
     signing_address: StrictStr
     intel_quote: StrictStr
     event_log: StrictStr | list[Any]
@@ -153,13 +153,21 @@ class ComposeManagerAttestationSchema(ApiSchema):
     report_data: StrictStr | None = None
 
 
-class ModelCpuSchema(CloudAttestationSchema):
+class CloudModelAttestationSchema(CloudAttestationSchema):
+    encryption_public_key: StrictStr | None = None
     intel_quote: StrictStr = ''
     event_log: StrictStr | list[Any] = Field(default_factory=list)
     dstack_attestation: StrictStr | None = Field(default=None, min_length=1)
+    model_name: str | None = None
+    key_mode: str | None = None
+    info: CloudInfoSchema
+    report_data: StrictStr | None = None
+    nvidia_payload: StrictStr | None = None
+    signing_public_key: StrictStr | None = None
+    compose_manager_attestation: ComposeManagerAttestationSchema | None = None
 
     @model_validator(mode='after')
-    def require_cpu_evidence(self) -> ModelCpuSchema:
+    def require_cpu_evidence(self) -> CloudModelAttestationSchema:
         if self.dstack_attestation is None and (
             'dstack_attestation' in self.model_fields_set
             or not self.intel_quote
@@ -171,20 +179,7 @@ class ModelCpuSchema(CloudAttestationSchema):
         return self
 
 
-class CloudModelAttestationSchema(ModelCpuSchema):
-    signing_algo: Literal['ecdsa', 'ed25519', 'ml-dsa-65', 'ml-dsa-87']
-    encryption_public_key: StrictStr | None = None
-    model_name: str | None = None
-    key_mode: str | None = None
-    info: CloudInfoSchema
-    report_data: StrictStr | None = None
-    nvidia_payload: StrictStr | None = None
-    signing_public_key: StrictStr | None = None
-    compose_manager_attestation: ComposeManagerAttestationSchema | None = None
-
-
 class CloudGatewayAttestationSchema(CloudAttestationSchema):
-    signing_algo: Literal['ecdsa', 'ed25519', 'ml-dsa-65', 'ml-dsa-87']
     signing_public_key: StrictStr | None = None
     info: CloudInfoSchema
     report_data: StrictStr
@@ -216,39 +211,12 @@ class CloudGatewayAttestationResponseSchema(ApiSchema):
     ohttp_attestation: OhttpAttestationSchema | None = None
 
 
-class CompletionSignatureFieldsSchema(ApiSchema):
+class CloudCompletionSignatureSchema(ApiSchema):
     text: StrictStr
     signature: StrictStr
     signing_address: StrictStr
-    signing_algo: Literal['ecdsa', 'ed25519']
-
-
-class CloudCompletionSignatureSchema(CompletionSignatureFieldsSchema):
     signing_algo: Literal['ecdsa', 'ed25519', 'ml-dsa-65', 'ml-dsa-87']
     signature_kind: Literal['provider_tee', 'gateway']
-
-
-class DirectInfoSchema(CloudInfoSchema):
-    instance_id: StrictStr | None = None
-
-
-class DirectModelAttestationSchema(ModelCpuSchema):
-    model_name: StrictStr = Field(min_length=1)
-    info: DirectInfoSchema
-    report_data: StrictStr | None = None
-    nvidia_payload: StrictStr | None = None
-    signing_public_key: StrictStr | None = None
-
-
-class DirectAttestationReportSchema(DirectModelAttestationSchema):
-    compose_manager_attestation: ComposeManagerAttestationSchema | None = None
-    all_attestations: list[DirectModelAttestationSchema] = Field(min_length=1)
-    ohttp_attestation: OhttpAttestationSchema | None = None
-
-
-class DirectCompletionSignatureSchema(CompletionSignatureFieldsSchema):
-    # The direct endpoint itself establishes the signature's trust boundary.
-    signature_kind: Literal['provider_tee'] = 'provider_tee'
 
 
 class CloudUnavailableSignatureSchema(ApiSchema):

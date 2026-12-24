@@ -139,33 +139,19 @@ test('a rejected quote stops the request before inference', async () => {
   const fetch = jest.fn(async (input: RequestInfo | URL) => {
     const url = new URL(input instanceof Request ? input.url : input);
     return Response.json({
-      signing_algo: 'ml-dsa-65',
-      model_name: cases[0].model,
-      request_nonce: url.searchParams.get('nonce'),
-      key_mode: 'ephemeral',
-      signing_address: bytesToHex(sha512(signing)),
-      signing_public_key: bytesToHex(signing),
-      encryption_public_key: bytesToHex(new Uint8Array(1216)),
+      model_attestations: [
+        {
+          signing_algo: 'ml-dsa-65',
+          model_name: cases[0].model,
+          request_nonce: url.searchParams.get('nonce'),
+          key_mode: 'ephemeral',
+          signing_address: bytesToHex(sha512(signing)),
+          signing_public_key: bytesToHex(signing),
+          encryption_public_key: bytesToHex(new Uint8Array(1216)),
+        },
+      ],
     });
   });
-
-  await expect(
-    exchange(
-      {
-        baseUrl: 'https://example.test',
-        apiKey: '',
-        algorithm: 'ml-dsa-65',
-        tls: new Uint8Array(32),
-        fetch,
-        verifyQuote,
-      },
-      '/v1/embeddings',
-      { model: cases[0].model },
-    ),
-  ).rejects.toMatchObject({
-    failure: { code: 'binding.model_public_key_mismatch' },
-  });
-  expect(fetch).not.toHaveBeenCalled();
 
   await expect(
     exchange(
@@ -273,17 +259,21 @@ for (const v of JSON.parse(
       const fetch = jest.fn(async (input: RequestInfo | URL) => {
         const url = new URL(input instanceof Request ? input.url : input);
         return Response.json({
-          model_name: v.model,
-          key_mode: 'ephemeral',
-          request_nonce: url.searchParams.get('nonce'),
-          signing_algo: v.algorithm,
-          signing_address: v.receipt.signing_address,
-          signing_public_key: v.signing_key,
-          encryption_public_key: v.public_key,
-          info: { tcb_info: { app_compose: '{}' } },
-          intel_quote: proof === envelope ? '' : 'aa',
-          event_log: [],
-          dstack_attestation: proof,
+          model_attestations: [
+            {
+              model_name: v.model,
+              key_mode: 'ephemeral',
+              request_nonce: url.searchParams.get('nonce'),
+              signing_algo: v.algorithm,
+              signing_address: v.receipt.signing_address,
+              signing_public_key: v.signing_key,
+              encryption_public_key: v.public_key,
+              info: { tcb_info: { app_compose: '{}' } },
+              intel_quote: proof === envelope ? '' : 'aa',
+              event_log: [],
+              dstack_attestation: proof,
+            },
+          ],
         });
       });
       const request = exchange(
@@ -441,13 +431,17 @@ for (const v of JSON.parse(
       challenge = url.searchParams.get('nonce') ?? '';
       gets++;
       return Response.json({
-        model_name: 'm',
-        key_mode: 'ephemeral',
-        signing_algo: v.algorithm,
-        signing_address: v.receipt.signing_address,
-        signing_public_key: v.signing_key,
-        encryption_public_key: v.public_key,
-        request_nonce: gets === 1 ? '00'.repeat(32) : challenge,
+        model_attestations: [
+          {
+            model_name: 'm',
+            key_mode: 'ephemeral',
+            signing_algo: v.algorithm,
+            signing_address: v.receipt.signing_address,
+            signing_public_key: v.signing_key,
+            encryption_public_key: v.public_key,
+            request_nonce: gets === 1 ? '00'.repeat(32) : challenge,
+          },
+        ],
       });
     };
     const verifyQuote = jest.fn(async (_report: unknown, nonce: Uint8Array) => {

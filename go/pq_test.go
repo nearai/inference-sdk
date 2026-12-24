@@ -3,7 +3,6 @@ package nearai
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
@@ -188,7 +187,7 @@ func TestPQClientStopsAtUnboundQuote(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]string{
+		_ = json.NewEncoder(w).Encode(map[string]any{"model_attestations": []map[string]string{{
 			"model_name":            r.URL.Query().Get("model"),
 			"request_nonce":         r.URL.Query().Get("nonce"),
 			"signing_algo":          "ml-dsa-87",
@@ -196,15 +195,14 @@ func TestPQClientStopsAtUnboundQuote(t *testing.T) {
 			"signing_address":       pqDigest(signing),
 			"signing_public_key":    hex.EncodeToString(signing),
 			"encryption_public_key": hex.EncodeToString(make([]byte, 1216)),
-		})
+		}}})
 	}))
 	defer server.Close()
 	verified := false
 	client := pqClient{
-		TLSFingerprint: make([]byte, 32),
-		HTTP:           server.Client(),
-		BaseURL:        server.URL,
-		Algorithm:      "ml-dsa-87",
+		HTTP:      server.Client(),
+		BaseURL:   server.URL,
+		Algorithm: "ml-dsa-87",
 		VerifyQuote: func(context.Context, json.RawMessage) ([]byte, error) {
 			verified = true
 			return make([]byte, 64), nil
@@ -212,11 +210,6 @@ func TestPQClientStopsAtUnboundQuote(t *testing.T) {
 	}
 
 	raw, _ := json.Marshal(map[string]string{"model": t.Name()})
-	if _, err := client.exchange(t.Context(), "/v1/embeddings", raw, client.HTTP, nil); err == nil || verified {
-		t.Fatal("a pinned client must reject plaintext before fetching evidence")
-	}
-
-	client.TLSFingerprint = nil
 	result, err := client.exchange(t.Context(), "/v1/embeddings", raw, client.HTTP, nil)
 
 	if !verified || err == nil || result != nil {
@@ -263,40 +256,6 @@ func TestPQDelayedStreamID(t *testing.T) {
 		if x.checkStreamID([]byte(`{"id":"b"}`), nil, 2) == nil || x.checkStreamID(nil, map[string]any{"id": "b"}, 3) == nil {
 			t.Fatal("accepted a conflicting stream ID")
 		}
-	}
-}
-
-func TestPQClientBindsDirectAttestationToPinnedPeer(t *testing.T) {
-	var requests atomic.Int32
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		query := r.URL.Query()
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/attestation/report" ||
-			query.Get("key_mode") != "ephemeral" || query.Get("include_tls_fingerprint") != "true" {
-			t.Error("expected a TLS-bound direct model attestation request")
-		}
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	defer server.Close()
-
-	client := pqClient{
-		HTTP:           server.Client(),
-		BaseURL:        server.URL,
-		Algorithm:      "ml-dsa-65",
-		TLSFingerprint: make([]byte, 32),
-	}
-	body, err := json.Marshal(map[string]string{"model": t.Name()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := client.exchange(t.Context(), "/v1/embeddings", body, client.HTTP, nil); err == nil || requests.Load() != 0 {
-		t.Fatal("mismatched pin allowed a request")
-	}
-
-	pin := sha256.Sum256(server.Certificate().RawSubjectPublicKeyInfo)
-	client.TLSFingerprint = pin[:]
-	if _, err := client.exchange(t.Context(), "/v1/embeddings", body, client.HTTP, nil); err == nil || requests.Load() != 1 {
-		t.Fatal("expected one direct attestation request followed by a service error")
 	}
 }
 
@@ -804,7 +763,7 @@ func TestPQFreshAndCachedChallenge(t *testing.T) {
 				if gets.Add(1) == 1 {
 					nonce = hex.EncodeToString(make([]byte, 32))
 				}
-				_ = json.NewEncoder(w).Encode(map[string]string{
+				_ = json.NewEncoder(w).Encode(map[string]any{"model_attestations": []map[string]string{{
 					"model_name":            "m",
 					"key_mode":              "ephemeral",
 					"request_nonce":         nonce,
@@ -812,7 +771,7 @@ func TestPQFreshAndCachedChallenge(t *testing.T) {
 					"signing_address":       pqDigest(signing),
 					"signing_public_key":    tc.SigningKey,
 					"encryption_public_key": tc.PublicKey,
-				})
+				}}})
 			}))
 			defer server.Close()
 

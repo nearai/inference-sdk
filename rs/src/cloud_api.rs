@@ -31,7 +31,7 @@ pub fn supports_near_model_attestation(metadata: &ModelMetadata) -> bool {
 /// NEAR AI Cloud.
 ///
 /// The client owns its optional API key, base URL, and HTTP clients.
-/// Gateway and direct reports omit Authorization, api-key, and x-api-key headers.
+/// Gateway reports omit Authorization, api-key, and x-api-key headers.
 /// Model reports through the Gateway use configured authentication.
 #[derive(Clone)]
 pub struct AttestationClient {
@@ -81,7 +81,7 @@ impl AttestationClient {
         }
     }
 
-    /// Use additional headers; Gateway and direct reports omit authentication headers.
+    /// Set extra headers. Gateway reports omit authentication headers.
     pub fn with_headers(mut self, headers: HeaderMap) -> Self {
         self.headers = headers;
         self
@@ -118,55 +118,6 @@ impl AttestationClient {
         let response: MetadataResponse =
             decode_wire_response(&response.body, ApiResource::ModelMetadata, "model metadata")?;
         Ok(response.metadata)
-    }
-
-    pub(crate) async fn fetch_value(
-        &self,
-        path: &str,
-        query: &[(&str, String)],
-        resource: ApiResource,
-    ) -> Result<serde_json::Value, ApiError> {
-        let mut url = self.endpoint(path)?;
-        url.query_pairs_mut()
-            .extend_pairs(query.iter().map(|(k, v)| (*k, v.as_str())));
-        let response = get_cloud_api_response(self, url, resource, None, false, false).await?;
-        decode_wire_response(&response.body, resource, path)
-    }
-
-    pub(crate) async fn direct_signature(
-        &self,
-        id: &str,
-        algo: Option<SigningAlgo>,
-    ) -> Result<CompletionSignature, ApiError> {
-        let mut url = self.endpoint("signature")?;
-        url.path_segments_mut()
-            .map_err(|_| invalid_base_url())?
-            .push(id);
-        if let Some(algo) = algo {
-            url.query_pairs_mut()
-                .append_pair("signing_algo", &algo.to_string());
-        }
-        let response = get_cloud_api_response(
-            self,
-            url,
-            ApiResource::CompletionSignature,
-            None,
-            false,
-            true,
-        )
-        .await?;
-        let mut wire: WireCompletionSignatureResponse = decode_wire_response(
-            &response.body,
-            ApiResource::CompletionSignature,
-            "signature",
-        )?;
-        if !wire.signature.is_missing() && wire.signature_kind.is_missing() {
-            wire.signature_kind =
-                OptionalSignatureField::Value(CompletionSignatureKind::ProviderTee);
-        }
-        let signature = map_completion_signature(wire)?;
-        require_provider_signature(&signature)?;
-        Ok(signature)
     }
 
     fn endpoint(&self, path: &str) -> Result<Url, ApiError> {
@@ -618,7 +569,7 @@ fn validate_input_signer(signer: &SigningIdentity, field: &str) -> Result<Vec<u8
     )
 }
 
-pub(crate) fn validate_input_signing_address(
+fn validate_input_signing_address(
     signing_address: &str,
     signing_algo: Option<SigningAlgo>,
     field: &str,
@@ -741,6 +692,12 @@ fn response_error_path(root_path: &str, nested_path: &str) -> String {
         _ if nested_path.starts_with('[') => format!("{root_path}{nested_path}"),
         _ => format!("{root_path}.{nested_path}"),
     }
+}
+
+pub(crate) fn decode_model_value(value: &serde_json::Value) -> Result<ModelAttestation, ApiError> {
+    let wire = serde_path_to_error::deserialize(value)
+        .map_err(|error| invalid_wire_shape("attestation", error.path()))?;
+    map_model_attestation(wire, "attestation")
 }
 
 fn map_model_attestation(
@@ -1077,12 +1034,6 @@ fn require_signature_field<T>(
     }
 }
 
-pub(crate) fn decode_model_value(value: &serde_json::Value) -> Result<ModelAttestation, ApiError> {
-    let wire = serde_path_to_error::deserialize(value)
-        .map_err(|error| invalid_wire_shape("attestation", error.path()))?;
-    map_model_attestation(wire, "attestation")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1111,13 +1062,18 @@ mod tests {
 
     #[test]
     fn malformed_model_public_key_is_a_response_error() {
-        let error = decode_model_value(&json!({
-            "request_nonce": "11".repeat(32), "signing_algo": "ed25519",
-            "signing_address": "22".repeat(32), "signing_public_key": "not hex",
-            "intel_quote": "aa", "event_log": [],
-            "info": {"tcb_info": {"app_compose": "{}"}},
-        }))
-        .unwrap_err();
+        let report: WireModelAttestation = decode_test_wire(
+            json!({
+                "request_nonce": "11".repeat(32), "signing_algo": "ed25519",
+                "signing_address": "22".repeat(32), "signing_public_key": "not hex",
+                "intel_quote": "aa", "event_log": [],
+                "info": {"tcb_info": {"app_compose": "{}"}},
+            }),
+            ApiResource::ModelAttestation,
+            "attestation",
+        )
+        .unwrap();
+        let error = map_model_attestation(report, "attestation").unwrap_err();
         assert!(
             matches!(error, ApiError::InvalidResponse { path, .. } if path == "attestation.signing_public_key")
         );

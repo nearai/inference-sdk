@@ -89,11 +89,3 @@ def pin_failures(client: httpx.AsyncClient) -> int:
     """Invalidate cached evidence on a pin mismatch, including during receipt lookup."""
     transport = client._transport_for_url(client.base_url)
     return transport.pin_failures if isinstance(transport, _PinnedTlsTransport) else 0
-
-
-def requires_pin(client: httpx.AsyncClient, expected: bytes) -> bool:
-    """Check the transport that will handle requests at this origin."""
-    transport = client._transport_for_url(client.base_url)
-    return isinstance(
-        transport, _PinnedTlsTransport
-    ) and transport._expected_spki_fingerprint == {expected}

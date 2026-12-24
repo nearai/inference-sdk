@@ -22,7 +22,6 @@ import type {
   ModelAttestationVerifiers,
   VerifiedModelAttestation,
 } from '../types/verification';
-import { serializeAttestation } from '../utils/direct-attestation';
 import { ApiError, VerificationError } from '../utils/errors';
 import { awaitWithAbort } from '../utils/abort';
 import {
@@ -30,7 +29,7 @@ import {
   getSseRecordData,
   takeCompleteSseRecords,
 } from '../utils/sse';
-import { verifyModelEvidence } from './attestation-model';
+import { verifyModelAttestation } from './attestation-model';
 import {
   decodeE2eeV4ResponseFrame,
   E2EE_V4_REQUEST_DOMAIN,
@@ -40,7 +39,6 @@ import {
   validateV4OuterEnvelope,
 } from './e2ee-v4';
 
-import { pinnedFetchDigest } from './pinned-fetch';
 import { type PQModelBinding, verifyPQModelBinding } from './pq-model';
 import { dispatch, withRetryDelay } from './retry';
 
@@ -48,7 +46,6 @@ export type PQRequestOptions = {
   baseUrl: string;
   apiKey: string;
   algorithm: PQModelBinding['algorithm'];
-  tls?: Uint8Array;
   /** Reuse this options object for cached evidence. Zero disables caching. */
   attestationCacheTtlMs?: number;
   policy?: ModelAttestationPolicy;
@@ -69,7 +66,7 @@ export type PQRequestOptions = {
     report: SecureChatJsonObject,
     challenge: Uint8Array,
   ) => Promise<Uint8Array>;
-  /** Caller-managed transport. An explicit TLS pin requires createPinnedTlsFetch. */
+  /** Gateway transport, including TLS pinning when configured. */
   fetch?: typeof globalThis.fetch;
   signal?: AbortSignal;
 };
@@ -195,29 +192,10 @@ async function select(
   entry: Entry,
   model: string,
   options: PQRequestOptions,
-  tls?: Uint8Array,
 ): Promise<Selected | undefined> {
   const { algorithm, verifyQuote } = options;
   const evidence = object(JSON.parse(entry.evidence));
-  const reports = evidence.model_attestations ?? [evidence];
-  if ('all_attestations' in evidence) {
-    const serving = { ...evidence };
-    for (const field of [
-      'all_attestations',
-      'compose_manager_attestation',
-      'ohttp_key_config',
-      'ohttp_attestation',
-    ])
-      Reflect.deleteProperty(serving, field);
-    const identity = serializeAttestation(serving);
-    if (
-      !Array.isArray(evidence.all_attestations) ||
-      !evidence.all_attestations.some(
-        (v) => serializeAttestation(v) === identity,
-      )
-    )
-      throw bindingError();
-  }
+  const reports = evidence.model_attestations;
   if (!Array.isArray(reports)) throw bindingError();
   let failure: unknown;
   for (const candidate of reports) {
@@ -248,27 +226,23 @@ async function select(
           signing,
           encryption,
           nonce: challenge,
-          tls,
           reportData,
         });
         return { pin, signing, encryption, attestation: undefined };
       }
-      const attestation = await verifyModelEvidence(
-        {
-          attestation: mapModelAttestation(
-            v.parse(CloudApiModelAttestationSchema, report),
-            'model',
-          ),
-          clientBinding: {
-            nonce: bytesToHex(challenge),
-            ephemeralModel: model,
-            ephemeralSigningAlgo: algorithm,
-          },
-          policy: options.policy,
-          verifiers: options.verifiers,
+      const attestation = await verifyModelAttestation({
+        attestation: mapModelAttestation(
+          v.parse(CloudApiModelAttestationSchema, report),
+          'model',
+        ),
+        clientBinding: {
+          nonce: bytesToHex(challenge),
+          ephemeralModel: model,
+          ephemeralSigningAlgo: algorithm,
         },
-        tls && bytesToHex(tls),
-      );
+        policy: options.policy,
+        verifiers: options.verifiers,
+      });
       if (!attestation.modelKeyId) throw bindingError();
       return { pin: attestation.modelKeyId, signing, encryption, attestation };
     } catch (error) {
@@ -464,17 +438,9 @@ export async function exchange(
     }
     return response;
   };
-  const tls = options.tls?.slice();
-  if (tls && pinnedFetchDigest.get(transport) !== bytesToHex(tls))
-    throw bindingError();
   const cache = evidenceCache.get(owner) ?? new Map<string, Entry>();
   evidenceCache.set(owner, cache);
-  const scope = JSON.stringify([
-    baseUrl,
-    model,
-    algorithm,
-    tls && bytesToHex(tls),
-  ]);
+  const scope = JSON.stringify([baseUrl, model, algorithm]);
   const ttl = options.attestationCacheTtlMs ?? 3_600_000;
   let entry: Entry | undefined;
   let keys: Selected | undefined;
@@ -484,7 +450,7 @@ export async function exchange(
       ?.retired?.has(digest(concatBytes(keys.encryption, keys.signing)));
   const verifyEntry = (candidate: Entry) => {
     signal?.throwIfAborted();
-    const operation = select(candidate, model, options, tls);
+    const operation = select(candidate, model, options);
     return signal ? awaitWithAbort({ operation, signal }) : operation;
   };
   let hit = false;
@@ -518,7 +484,6 @@ export async function exchange(
           key_mode: 'ephemeral',
           nonce: bytesToHex(challenge),
         });
-        if (tls) query.set('include_tls_fingerprint', 'true');
         const evidence = await readMetadata(
           await send(`/v1/attestation/report?${query}`),
         );

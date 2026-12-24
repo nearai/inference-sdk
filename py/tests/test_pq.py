@@ -105,13 +105,17 @@ async def test_pq_stream_control_records(monkeypatch, terminal):
         return httpx.Response(
             200,
             json={
-                'model_name': model,
-                'key_mode': 'ephemeral',
-                'signing_algo': algorithm,
-                'signing_address': case['receipt']['signing_address'],
-                'signing_public_key': case['signing_key'],
-                'encryption_public_key': case['public_key'],
-                'request_nonce': request.url.params['nonce'],
+                'model_attestations': [
+                    {
+                        'model_name': model,
+                        'key_mode': 'ephemeral',
+                        'signing_algo': algorithm,
+                        'signing_address': case['receipt']['signing_address'],
+                        'signing_public_key': case['signing_key'],
+                        'encryption_public_key': case['public_key'],
+                        'request_nonce': request.url.params['nonce'],
+                    }
+                ]
             },
         )
 
@@ -226,13 +230,17 @@ async def test_pq_rejects_an_unbound_quote_before_inference():
         return httpx.Response(
             200,
             json={
-                'signing_algo': case['algorithm'],
-                'model_name': case['model'],
-                'request_nonce': request.url.params['nonce'],
-                'key_mode': 'ephemeral',
-                'signing_address': sha512(signing).hexdigest(),
-                'signing_public_key': signing.hex(),
-                'encryption_public_key': bytes(1216).hex(),
+                'model_attestations': [
+                    {
+                        'signing_algo': case['algorithm'],
+                        'model_name': case['model'],
+                        'request_nonce': request.url.params['nonce'],
+                        'key_mode': 'ephemeral',
+                        'signing_address': sha512(signing).hexdigest(),
+                        'signing_public_key': signing.hex(),
+                        'encryption_public_key': bytes(1216).hex(),
+                    }
+                ]
             },
         )
 
@@ -242,18 +250,6 @@ async def test_pq_rejects_an_unbound_quote_before_inference():
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(respond), base_url='https://example.test'
     ) as client:
-        with pytest.raises(VerificationError):
-            await _exchange(
-                client,
-                '/v1/embeddings',
-                {'model': case['model']},
-                algorithm=case['algorithm'],
-                tls=bytes(32),
-                verify_quote=verify,
-            )
-
-        assert requests == []
-
         with pytest.raises(
             VerificationError, match='binding.model_public_key_mismatch'
         ):
@@ -575,15 +571,19 @@ async def test_fresh_and_cached_challenge(case):
         return httpx.Response(
             200,
             json={
-                'model_name': 'm',
-                'key_mode': 'ephemeral',
-                'signing_algo': algorithm,
-                'signing_address': case['receipt']['signing_address'],
-                'signing_public_key': case['signing_key'],
-                'encryption_public_key': case['public_key'],
-                'request_nonce': '00' * 32
-                if len(challenges) == 1
-                else challenges[-1].hex(),
+                'model_attestations': [
+                    {
+                        'model_name': 'm',
+                        'key_mode': 'ephemeral',
+                        'signing_algo': algorithm,
+                        'signing_address': case['receipt']['signing_address'],
+                        'signing_public_key': case['signing_key'],
+                        'encryption_public_key': case['public_key'],
+                        'request_nonce': '00' * 32
+                        if len(challenges) == 1
+                        else challenges[-1].hex(),
+                    }
+                ]
             },
         )
 

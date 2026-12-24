@@ -82,31 +82,12 @@ pub fn verify_report_data_binding(
     Ok(())
 }
 
-#[cfg(test)]
-fn verify_ephemeral_model_binding(
+pub(crate) fn verify_ephemeral_model_binding(
     report_data: &[u8],
     nonce: &str,
     public_key: &str,
     model: &str,
     signing_algo: crate::SigningAlgo,
-) -> Result<(), VerificationError> {
-    verify_ephemeral_model_binding_with_tls(
-        report_data,
-        nonce,
-        public_key,
-        model,
-        signing_algo,
-        None,
-    )
-}
-
-pub(crate) fn verify_ephemeral_model_binding_with_tls(
-    report_data: &[u8],
-    nonce: &str,
-    public_key: &str,
-    model: &str,
-    signing_algo: crate::SigningAlgo,
-    tls_fingerprint: Option<&str>,
 ) -> Result<(), VerificationError> {
     verify_quote_report_data_nonce(report_data, nonce)?;
     let (key_len, domain) = match signing_algo {
@@ -131,17 +112,8 @@ pub(crate) fn verify_ephemeral_model_binding_with_tls(
     binding.extend_from_slice(&key);
     binding.extend_from_slice(&model_len.to_be_bytes());
     binding.extend_from_slice(model.as_bytes());
-    if let Some(fingerprint) = tls_fingerprint {
-        let fingerprint = require_hex_length(fingerprint, 32).map_err(|_| {
-            VerificationError::ReportDataInvalid {
-                reason: "tls_fingerprint",
-            }
-        })?;
-        binding.push(1);
-        binding.extend_from_slice(&fingerprint);
-    } else {
-        binding.push(0);
-    }
+    // Model reports through the Gateway have no client-to-model TLS binding.
+    binding.push(0);
 
     if report_data[..32] != sha256(binding) {
         return Err(VerificationError::ReportDataMismatch {
@@ -268,15 +240,19 @@ mod ephemeral_model_tests {
             let report = hex::decode(vector["report_data"].as_str().unwrap()).unwrap();
             let key = vector["public_key"].as_str().unwrap();
             let model = vector["model"].as_str().unwrap();
-            let tls = vector["tls_fingerprint"].as_str();
-
-            verify_ephemeral_model_binding_with_tls(&report, nonce, key, model, algo, tls).unwrap();
-            assert!(verify_ephemeral_model_binding_with_tls(
-                &report, nonce, key, "other", algo, tls
-            )
-            .is_err());
-            if tls.is_some() {
-                assert!(verify_ephemeral_model_binding(&report, nonce, key, model, algo).is_err());
+            let result = verify_ephemeral_model_binding(&report, nonce, key, model, algo);
+            if vector["tls_fingerprint"].is_string() {
+                assert!(matches!(
+                    result,
+                    Err(VerificationError::ReportDataMismatch {
+                        binding: "ephemeral_model"
+                    })
+                ));
+            } else {
+                result.unwrap();
+                assert!(
+                    verify_ephemeral_model_binding(&report, nonce, key, "other", algo).is_err()
+                );
             }
         }
     }

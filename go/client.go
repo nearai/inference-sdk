@@ -17,7 +17,6 @@ import (
 type session struct {
 	retiredKeys []string
 	result      AttestationVerificationResult
-	direct      *VerifiedDirectModelAttestations
 	selected    *VerifiedAttestation
 	api         *AttestationClient
 	transport   http.RoundTripper
@@ -73,16 +72,6 @@ type inferenceClient struct {
 }
 
 func NewInferenceClient(o InferenceOptions) (*InferenceClient, error) {
-	core, err := newInferenceClient(o, false)
-	if err != nil {
-		return nil, err
-	}
-	c := &InferenceClient{inferenceClient: core, Chat: core.chatService()}
-	c.initGatewayServices()
-	return c, nil
-}
-
-func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, error) {
 	if o.MaxRetries < 0 {
 		return nil, detail("api.invalid_input", "field", "MaxRetries")
 	}
@@ -91,7 +80,7 @@ func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, erro
 	}
 	var profile SigningAlgo
 	if o.SigningAlgo.isMLDSA() {
-		if direct || o.OHTTP || o.E2EEVersion == E2EEVersion3 {
+		if o.OHTTP || o.E2EEVersion == E2EEVersion3 {
 			return nil, detail("api.invalid_input", "field", "SigningAlgo")
 		}
 		// The Gateway authenticates the transport independently of the model receipt.
@@ -102,14 +91,14 @@ func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, erro
 	if (o.SigningAlgo != Ed25519 && o.SigningAlgo != ECDSA && !o.SigningAlgo.isMLDSA()) || (o.OHTTP && o.SigningAlgo != Ed25519) {
 		return nil, failure("api.invalid_input", nil)
 	}
-	if o.ModelKeyMode != "" && (o.ModelKeyMode != "ephemeral" || direct || !o.E2EE ||
+	if o.ModelKeyMode != "" && (o.ModelKeyMode != "ephemeral" || !o.E2EE ||
 		(o.E2EEVersion != 0 && o.E2EEVersion != E2EEVersion4)) {
 		return nil, failure("api.invalid_input", nil)
 	}
 	if o.E2EEVersion != 0 && o.E2EEVersion != E2EEVersion3 && o.E2EEVersion != E2EEVersion4 {
 		return nil, failure("api.invalid_input", nil)
 	}
-	a, e := newAPIClient(o.ClientOptions, direct)
+	a, e := NewAttestationClient(o.ClientOptions)
 	if e != nil {
 		return nil, e
 	}
@@ -121,9 +110,6 @@ func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, erro
 		rt = *o.ResponseTTL
 	}
 	if at < 0 || rt < 0 {
-		return nil, failure("api.invalid_input", nil)
-	}
-	if direct && o.goldenMeasurements != nil {
 		return nil, failure("api.invalid_input", nil)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -158,7 +144,9 @@ func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, erro
 			}
 		}
 	}()
-	return c, nil
+	client := &InferenceClient{inferenceClient: c}
+	client.initGatewayServices()
+	return client, nil
 }
 
 func (c *inferenceClient) prune(now time.Time) {
@@ -413,90 +401,63 @@ func (c *inferenceClient) verifiedGateway(ctx context.Context) (*session, *OHTTP
 
 func (c *inferenceClient) createSession(ctx context.Context, model string) (*session, error) {
 	o := c.options
-	s := &session{api: c.api}
-	transport := c.api.http.Transport
-	if transport == nil {
-		transport = http.DefaultTransport
-	}
-	s.transport = transport
 	opts := o.modelOptions(model)
-	configureOHTTP := func(attestation *OHTTPAttestation, signer SigningIdentity) error {
-		if !o.OHTTP {
-			return nil
-		}
+	s, attestation, e := c.verifiedGateway(ctx)
+	if e != nil {
+		return nil, e
+	}
+	if o.OHTTP {
 		if attestation == nil {
-			return failure("ohttp.attestation_required", nil)
+			return nil, failure("ohttp.attestation_required", nil)
 		}
-		config, e := VerifyOHTTPKeyConfig(*attestation, signer)
+		config, e := VerifyOHTTPKeyConfig(*attestation, s.result.Gateway.Signer)
 		if e != nil {
-			return e
+			return nil, e
 		}
 		s.transport, e = NewOHTTPTransport(config, c.BaseURL(), s.transport, headerNames(c.api.headers))
-		return e
+		if e != nil {
+			return nil, e
+		}
 	}
-	if c.api.direct {
-		fetched, e := c.api.FetchModelAttestations(ctx, model, FetchOptions{SigningAlgo: o.SigningAlgo})
-		if e != nil {
-			return nil, e
-		}
-		verified, e := verifyDirectModelAttestations(ctx, fetched, opts)
-		if e != nil {
-			return nil, e
-		}
-		s.direct = &verified
-		s.result.Models = verified.Attestations
-		if e := configureOHTTP(fetched.OHTTPAttestation, verified.ServingAttestation.Signer); e != nil {
-			return nil, e
-		}
-	} else {
-		gateway, attestation, e := c.verifiedGateway(ctx)
-		if e != nil {
-			return nil, e
-		}
-		s = gateway
-		if e := configureOHTTP(attestation, s.result.Gateway.Signer); e != nil {
-			return nil, e
-		}
-		if o.SigningAlgo.isMLDSA() {
-			if opts.DeploymentVerifier != nil || opts.Policy.AcceptedTCBStatuses != nil || opts.Policy.RequireGPUEvidence {
-				return nil, failure("policy.model_attestation_required", nil)
-			}
-			s.result.VerifiedAt = time.Now()
-			return s, nil
-		}
-		metadata, e := s.api.FetchModelMetadata(ctx, model)
-		if e != nil {
-			return nil, e
-		}
-		if SupportsNearModelAttestation(metadata) {
-			fetchedModelAttestations, e := s.api.FetchModelAttestations(ctx, model, FetchOptions{SigningAlgo: o.SigningAlgo, KeyMode: o.ModelKeyMode})
-			if e != nil {
-				return nil, e
-			}
-			if len(fetchedModelAttestations.Attestations) == 0 {
-				return nil, failure("policy.model_attestation_required", nil)
-			}
-			var firstVerificationError error
-			for _, report := range fetchedModelAttestations.Attestations {
-				modelReport, e := VerifyModelAttestation(ctx, report, fetchedModelAttestations.ClientBinding, opts)
-				if e != nil {
-					if o.ModelKeyMode != "ephemeral" {
-						return nil, e
-					}
-					if firstVerificationError == nil {
-						firstVerificationError = e
-					}
-					continue
-				}
-				s.result.Models = append(s.result.Models, modelReport)
-			}
-			if len(s.result.Models) == 0 {
-				return nil, firstVerificationError
-			}
-		} else if o.E2EE || o.goldenMeasurements != nil || o.DeploymentPolicy != nil || opts.DeploymentVerifier != nil ||
-			opts.Policy.AcceptedTCBStatuses != nil || opts.Policy.RequireGPUEvidence {
+	if o.SigningAlgo.isMLDSA() {
+		if opts.DeploymentVerifier != nil || opts.Policy.AcceptedTCBStatuses != nil || opts.Policy.RequireGPUEvidence {
 			return nil, failure("policy.model_attestation_required", nil)
 		}
+		s.result.VerifiedAt = time.Now()
+		return s, nil
+	}
+	metadata, e := s.api.FetchModelMetadata(ctx, model)
+	if e != nil {
+		return nil, e
+	}
+	if SupportsNearModelAttestation(metadata) {
+		fetchedModelAttestations, e := s.api.FetchModelAttestations(ctx, model, FetchOptions{SigningAlgo: o.SigningAlgo, KeyMode: o.ModelKeyMode})
+		if e != nil {
+			return nil, e
+		}
+		if len(fetchedModelAttestations.Attestations) == 0 {
+			return nil, failure("policy.model_attestation_required", nil)
+		}
+		var firstVerificationError error
+		for _, report := range fetchedModelAttestations.Attestations {
+			modelReport, e := VerifyModelAttestation(ctx, report, fetchedModelAttestations.ClientBinding, opts)
+			if e != nil {
+				if o.ModelKeyMode != "ephemeral" {
+					return nil, e
+				}
+				if firstVerificationError == nil {
+					firstVerificationError = e
+				}
+				continue
+			}
+			s.result.Models = append(s.result.Models, modelReport)
+		}
+		if len(s.result.Models) == 0 {
+			return nil, firstVerificationError
+		}
+	} else if o.E2EE || o.goldenMeasurements != nil || o.DeploymentPolicy != nil || opts.DeploymentVerifier != nil ||
+		opts.Policy.AcceptedTCBStatuses != nil || opts.Policy.RequireGPUEvidence {
+		return nil, failure("policy.model_attestation_required", nil)
 	}
 	s.selected = selectModelAttestation(s, o, rand.IntN)
 
@@ -512,9 +473,6 @@ func selectModelAttestation(s *session, o InferenceOptions, choose func(int) int
 	for i := range s.result.Models {
 		candidate := &s.result.Models[i]
 		if candidate.Signer.SigningAlgo != o.SigningAlgo || candidate.SigningPublicKey == "" {
-			continue
-		}
-		if s.direct != nil && o.OHTTP && (candidate.Signer.SigningAlgo != s.direct.ServingAttestation.Signer.SigningAlgo || !sameHex(candidate.Signer.SigningAddress, s.direct.ServingAttestation.Signer.SigningAddress)) {
 			continue
 		}
 		retired := false
@@ -594,7 +552,7 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, failure("api.invalid_input", nil)
 	}
 	defer req.Body.Close()
-	if gatewayOnly && (c.api.direct || c.options.E2EE) {
+	if gatewayOnly && c.options.E2EE {
 		return nil, detail("api.invalid_input", "expected", "Gateway Responses or Messages with field-level E2EE disabled")
 	}
 	body, e := io.ReadAll(req.Body)
@@ -1061,11 +1019,10 @@ func (c *inferenceClient) verifyRecord(ctx context.Context, id string, r *respon
 			return VerifiedCompletionResult{}, e
 		}
 	}
-	result := VerifiedCompletionResult{ID: id, CompletionID: id, SignatureKind: sig.Kind, Signature: sig, Attestations: attestations}
-	if !c.api.direct {
-		result.Attestation = a
-	}
-	return result, nil
+	return VerifiedCompletionResult{
+		ID: id, CompletionID: id, SignatureKind: sig.Kind, Signature: sig,
+		Attestation: a, Attestations: attestations,
+	}, nil
 }
 
 const staleModelKeyCode = "stale_model_key"
