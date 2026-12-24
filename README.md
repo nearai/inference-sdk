@@ -54,6 +54,7 @@ show how to verify each receipt against the same evidence.
 ## Documentation
 
 - [Runnable examples](./examples/README.md)
+- [SDK architecture](./ARCHITECTURE.md)
 - [Migration guide](./MIGRATION.md)
 - [Test suites and shared fixtures](./TESTING.md)
 - [Live E2E tests](./e2e/README.md)
