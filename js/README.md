@@ -48,7 +48,8 @@ For streams, you can verify as soon as the terminal event arrives.
 
 In Node.js, import from `@nearai/inference-sdk/node` for attested Gateway TLS
 pinning. In browsers, import from `@nearai/inference-sdk`; browser Fetch does not
-expose the TLS peer certificate.
+expose the TLS peer certificate. If CORS blocks a verification request,
+[configure a proxy for the affected service](./docs/verification-guide.md#configure-attestation-service-urls).
 
 ## Configuration
 
