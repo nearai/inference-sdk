@@ -1,9 +1,10 @@
 # Golden Measurements
 
-Enable Golden Measurements to check the Gateway and supported model deployments
-against the [signed production catalog](https://github.com/nearai/golden-measurements/releases/latest)
-before sending a prompt. The Gateway uses Intel TDX. Models can use Intel TDX
-or AMD SEV-SNP. A mismatch stops the request.
+Enable Golden Measurements to check the Gateway and model deployments against the
+[signed production catalog](https://github.com/nearai/golden-measurements/releases/latest)
+before sending a prompt. The client rejects models without NEAR model attestation
+and stops the request on any mismatch. The Gateway uses Intel TDX. Models can
+use Intel TDX or AMD SEV-SNP.
 
 > [!WARNING]
 > Do not rely on Golden Measurements in production yet. Some deployed models
@@ -81,9 +82,8 @@ println!("{:?}", result.golden_measurements);
 
 ## Check verified attestations directly
 
-If you already verified the Gateway and model reports, pass them to the
-standalone function before selecting an encryption key. Pass an empty model
-list for a Gateway-only check.
+Pass the verified Gateway and at least one verified model report to the
+standalone function. An empty model list fails with `policy.model_attestation_required`.
 
 | SDK | Latest production catalog | [Local catalog](#choose-a-catalog-source) | Reuse the verifier above |
 | --- | --- | --- | --- |
@@ -102,8 +102,7 @@ Golden check, including downloads, caching and retries. An error stops inference
 ## Read the result
 
 The result identifies the catalog by digest, publication time and schema version.
-It lists the Gateway and each verified model deployment. An empty model list
-means only the Gateway was checked.
+It lists the Gateway and each verified model deployment.
 
 The SDK checks the application ID, VM configuration and container images.
 External images must include an approved SHA-256 digest. When a managed

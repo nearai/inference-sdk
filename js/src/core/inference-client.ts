@@ -220,9 +220,8 @@ type VerifyModelAttestationsParams = {
  * supported fields are encrypted to a quote-bound model key and
  * integrity-checked on the way back.
  * With E2EE disabled, Chat fields remain plaintext. Gateway clients verify
- * model evidence and route to a verified key for supported NEAR deployments;
- * Incognito models use Gateway verification only. Direct clients always
- * require model attestation.
+ * model evidence and route to a verified key for supported NEAR deployments.
+ * Direct clients always require model attestation.
  */
 export abstract class VerifiedInferenceClientBase<
   VerificationResult,
@@ -1212,7 +1211,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     return buildSession(eligibleModelAttestations);
   }
 
-  /** NEAR deployments use model evidence; Incognito sessions verify only the Gateway. */
+  /** Gateway-only sessions are available when the caller permits them. */
   private async verifyModelAttestations({
     model,
     transport,
@@ -1224,6 +1223,7 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
       const { deploymentPolicy, modelVerification } = this.gatewayOptions;
       if (
         this.e2eeEnabled ||
+        this.golden !== undefined ||
         deploymentPolicy !== undefined ||
         modelVerification?.policy !== undefined ||
         modelVerification?.verifiers?.deployment !== undefined

@@ -61,6 +61,7 @@ type fakeCloud struct {
 	missingModelKey  bool
 	onlyLastModelKey bool
 	tee              bool
+	modelMetadata    *ModelMetadata
 	stream           bool
 	tamper           bool
 	badModel         bool
@@ -124,11 +125,13 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if path := r.URL.EscapedPath(); path != "/v1/model/canonical%2Fmodel" && path != "/v1/model/other%2Fmodel" {
 			f.t.Errorf("model URL %s", r.URL.EscapedPath())
 		}
-		provider := "proxy"
-		if f.tee {
+		provider, supported := "proxy", f.tee
+		if f.modelMetadata != nil {
+			provider, supported = f.modelMetadata.ProviderType, f.modelMetadata.AttestationSupported
+		} else if f.tee {
 			provider = "vllm"
 		}
-		json.NewEncoder(w).Encode(map[string]any{"metadata": map[string]any{"providerType": provider, "attestationSupported": f.tee}})
+		json.NewEncoder(w).Encode(map[string]any{"metadata": map[string]any{"providerType": provider, "attestationSupported": supported}})
 	case strings.HasSuffix(r.URL.Path, "/attestation/report"):
 		f.attestations.Add(1)
 		if f.slow != nil {

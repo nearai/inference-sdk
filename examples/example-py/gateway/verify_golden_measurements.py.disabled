@@ -19,8 +19,6 @@ async def main() -> None:
         golden_measurements=create_default_golden_measurements_verifier(),
     ) as client:
         result = await client.verify(MODEL)
-        if not result.models:
-            print('Gateway only')
         print(result.golden_measurements)
         if not chat:
             return

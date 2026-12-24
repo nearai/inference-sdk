@@ -798,8 +798,8 @@ class InferenceClient(
 ):
     """Gateway Chat and System One with preflight and explicit response verification.
 
-    E2EE is opt-in. NEAR TEE models require model evidence; Incognito models
-    verify only the Gateway. All calls share the configured authentication.
+    E2EE is opt-in. NEAR TEE models require model evidence.
+    All calls share the configured authentication.
     """
 
     _supports_gateway_endpoints = True
@@ -1090,6 +1090,7 @@ class InferenceClient(
         if not supports_near_model_attestation(metadata):
             if (
                 self._e2ee
+                or self._golden is not None
                 or self._deployment_policy is not None
                 or self._model_options.policy is not None
                 or (

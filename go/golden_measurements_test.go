@@ -55,6 +55,22 @@ func goldenGateway(t *testing.T, digest string) *fakeCloud {
 	return goldenDeployment(t, digest, "22", "66")
 }
 
+func goldenClient(t *testing.T, digest string, verifier goldenMeasurementsVerifier) (*InferenceClient, *fakeCloud) {
+	t.Helper()
+	gateway := goldenGateway(t, digest)
+	gateway.tee = true
+	model := goldenDeployment(t, "ab", "11", "55")
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/attestation/report" && r.URL.Query().Has("model") {
+			model.ServeHTTP(w, r)
+			return
+		}
+		gateway.ServeHTTP(w, r)
+	})
+	client, _ := fakeClient(t, handler, func(o *InferenceOptions) { o.goldenMeasurements = verifier })
+	return client, gateway
+}
+
 func goldenDeployment(t *testing.T, digest, appID, osHash string) *fakeCloud {
 	t.Helper()
 	f := newFakeCloud(t)
@@ -261,9 +277,7 @@ func TestGoldenCustomURL(t *testing.T) {
 		}
 	}()
 	v := testGoldenVerifier(t, goldenMeasurementsOptions{URL: server.URL + path + query + "#ignored"})
-	client, _ := fakeClient(t, goldenGateway(t, "ab"), func(o *InferenceOptions) {
-		o.goldenMeasurements = v
-	})
+	client, _ := goldenClient(t, "ab", v)
 	v.current = &goldenMeasurementsCatalog{}
 	v.expires = time.Now().Add(time.Hour)
 	_, cached, err := v.get(t.Context(), client.ctx, false)
@@ -696,7 +710,7 @@ func TestVerifyGoldenMeasurementsOnline(t *testing.T) {
 		}
 		return res, nil
 	})
-	_, err := verifyGoldenMeasurements(t.Context(), VerifiedAttestation{}, nil, nil)
+	_, err := verifyGoldenMeasurements(t.Context(), goldenGatewayReport(t, "ab"), []VerifiedAttestation{goldenModelReport(t)}, nil)
 	requireGoldenReason(t, err, "signature")
 	const document = release + "/download/prod-2025-01-01/golden-measurements.json"
 	want := []string{"HEAD " + release + "/latest", "GET " + document, "GET " + document + ".sigstore.json"}
@@ -705,11 +719,22 @@ func TestVerifyGoldenMeasurementsOnline(t *testing.T) {
 	}
 }
 
-func TestVerifyGoldenMeasurementsGatewayOnly(t *testing.T) {
+func TestVerifyGoldenMeasurementsRequiresModels(t *testing.T) {
 	blockGoldenDownloads(t)
-	only, err := verifyGoldenMeasurements(t.Context(), goldenGatewayReport(t, "ab"), nil, goldenCatalog(t))
-	if err != nil || only.Gateway.Boot != "verified" || len(only.Models) != 0 {
-		t.Fatalf("Gateway only: %+v, %v", only, err)
+	gateway := goldenGatewayReport(t, "ab")
+	custom := goldenMeasurementsVerifierFunc(func(context.Context, VerifiedAttestation, []VerifiedAttestation) (*goldenMeasurementsResult, error) {
+		t.Fatal("custom verifier received empty model evidence")
+		return nil, nil
+	})
+	for _, verifier := range []goldenMeasurementsVerifier{nil, testGoldenVerifier(t), goldenCatalog(t), custom} {
+		for _, models := range [][]VerifiedAttestation{nil, {}} {
+			_, err := verifyGoldenMeasurements(t.Context(), gateway, models, verifier)
+			requireCode(t, err, "policy.model_attestation_required")
+			if verifier != nil {
+				_, err = verifier.Verify(t.Context(), gateway, models)
+				requireCode(t, err, "policy.model_attestation_required")
+			}
+		}
 	}
 }
 
@@ -728,7 +753,7 @@ func TestVerifyGoldenMeasurementsReportsMRKMSByPlatform(t *testing.T) {
 func TestVerifyGoldenMeasurementsRejectsSwappedRoles(t *testing.T) {
 	catalog := goldenCatalog(t)
 	gateway, model := goldenGatewayReport(t, "ab"), goldenModelReport(t)
-	_, err := verifyGoldenMeasurements(t.Context(), model, nil, catalog)
+	_, err := verifyGoldenMeasurements(t.Context(), model, []VerifiedAttestation{model}, catalog)
 	requireGoldenReason(t, err, "keys")
 	_, err = verifyGoldenMeasurements(t.Context(), gateway, []VerifiedAttestation{model, gateway}, catalog)
 	requireGoldenReason(t, err, "keys")
@@ -777,14 +802,15 @@ func TestVerifyGoldenMeasurementsReusableVerifier(t *testing.T) {
 func TestVerifyGoldenMeasurementsRechecksRevocation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		report := goldenGatewayReport(t, "cd")
+		models := []VerifiedAttestation{goldenModelReport(t)}
 		v := testGoldenVerifier(t, goldenMeasurementsOptions{Catalog: goldenCatalog(t)})
 		end := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
 		time.Sleep(time.Until(end) - time.Second)
-		if _, err := verifyGoldenMeasurements(t.Context(), report, nil, v); err != nil {
+		if _, err := verifyGoldenMeasurements(t.Context(), report, models, v); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(time.Second)
-		_, err := verifyGoldenMeasurements(t.Context(), report, nil, v)
+		_, err := verifyGoldenMeasurements(t.Context(), report, models, v)
 		requireGoldenReason(t, err, "image")
 	})
 }
@@ -809,8 +835,9 @@ func TestVerifyGoldenMeasurementsRefreshesCachedMismatchOnce(t *testing.T) {
 
 func TestGoldenRejectsTypedNilVerifier(t *testing.T) {
 	blockGoldenDownloads(t)
+	gateway, models := goldenGatewayReport(t, "ab"), []VerifiedAttestation{goldenModelReport(t)}
 	for _, missing := range []goldenMeasurementsVerifier{(*goldenMeasurementsCatalog)(nil), goldenMeasurementsVerifierFunc(nil)} {
-		_, err := verifyGoldenMeasurements(t.Context(), VerifiedAttestation{}, nil, missing)
+		_, err := verifyGoldenMeasurements(t.Context(), gateway, models, missing)
 		requireCode(t, err, "api.invalid_input")
 	}
 }
@@ -833,25 +860,49 @@ func TestGoldenCustomVerifier(t *testing.T) {
 }
 
 func TestGoldenCustomVerifierFailure(t *testing.T) {
+	gateway, models := goldenGatewayReport(t, "ab"), []VerifiedAttestation{goldenModelReport(t)}
 	var rejection error
 	verify := goldenMeasurementsVerifierFunc(func(context.Context, VerifiedAttestation, []VerifiedAttestation) (*goldenMeasurementsResult, error) {
 		return nil, rejection
 	})
-	_, err := verifyGoldenMeasurements(t.Context(), VerifiedAttestation{}, nil, verify)
+	_, err := verifyGoldenMeasurements(t.Context(), gateway, models, verify)
 	requireGoldenReason(t, err, "invalid_result")
 	rejection = errors.New("rejected")
-	_, err = verifyGoldenMeasurements(t.Context(), VerifiedAttestation{}, nil, verify)
+	_, err = verifyGoldenMeasurements(t.Context(), gateway, models, verify)
 	if !errors.Is(err, rejection) {
 		t.Fatalf("lost verifier error: %v", err)
 	}
 }
 
+func TestGoldenClientRequiresModelAttestation(t *testing.T) {
+	for _, metadata := range []ModelMetadata{
+		{ProviderType: "proxy", AttestationSupported: false},
+		{ProviderType: "vllm", AttestationSupported: false},
+		{ProviderType: "tinfoil", AttestationSupported: true},
+	} {
+		t.Run(metadata.ProviderType, func(t *testing.T) {
+			custom := goldenMeasurementsVerifierFunc(func(context.Context, VerifiedAttestation, []VerifiedAttestation) (*goldenMeasurementsResult, error) {
+				t.Fatal("custom verifier called for a model without attestation")
+				return nil, nil
+			})
+			for _, verifier := range []goldenMeasurementsVerifier{goldenCatalog(t), custom} {
+				f := newFakeCloud(t)
+				f.modelMetadata = &metadata
+				client, _ := fakeClient(t, f, func(o *InferenceOptions) { o.goldenMeasurements = verifier })
+				_, err := client.Verify(t.Context(), "canonical/model")
+				requireCode(t, err, "policy.model_attestation_required")
+				_, err = client.Chat.Completions.New(t.Context(), typedChatRequest())
+				requireCode(t, err, "policy.model_attestation_required")
+				if f.modelReports.Load() != 0 || f.chats.Load() != 0 {
+					t.Fatal("unsupported model reached model attestation or inference")
+				}
+			}
+		})
+	}
+}
+
 func TestGoldenMismatchBlocksChat(t *testing.T) {
-	g := goldenCatalog(t)
-	f := goldenGateway(t, "cd")
-	c, _ := fakeClient(t, f, func(o *InferenceOptions) {
-		o.goldenMeasurements = g
-	})
+	c, f := goldenClient(t, "cd", goldenCatalog(t))
 	_, err := c.Verify(t.Context(), "canonical/model")
 	requireGoldenReason(t, err, "image")
 	_, err = c.Chat.Completions.New(t.Context(), typedChatRequest())
@@ -862,8 +913,6 @@ func TestGoldenMismatchBlocksChat(t *testing.T) {
 }
 
 func TestGoldenClientRunsCustomVerifierOnEveryRequestWithCachedAttestation(t *testing.T) {
-	f := goldenGateway(t, "ab")
-	f.tee = true
 	calls := 0
 	verify := func(_ context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*goldenMeasurementsResult, error) {
 		calls++
@@ -877,9 +926,7 @@ func TestGoldenClientRunsCustomVerifierOnEveryRequestWithCachedAttestation(t *te
 		}
 		return nil, goldenError("keys")
 	}
-	client, _ := fakeClient(t, f, func(o *InferenceOptions) {
-		o.goldenMeasurements = goldenMeasurementsVerifierFunc(verify)
-	})
+	client, f := goldenClient(t, "ab", goldenMeasurementsVerifierFunc(verify))
 	result, err := client.Verify(t.Context(), "canonical/model")
 	if err != nil || result.goldenMeasurements == nil || result.goldenMeasurements.Digest != "custom" {
 		t.Fatalf("custom client verification: %+v, %v", result.goldenMeasurements, err)
@@ -907,9 +954,8 @@ func TestGoldenRefresh(t *testing.T) {
 	var calls int
 	ctx := t.Context()
 	catalog := goldenCatalog(t)
-	f := goldenGateway(t, "ab")
 	v := testGoldenVerifier(t)
-	client, _ := fakeClient(t, f, func(o *InferenceOptions) { o.goldenMeasurements = v })
+	client, f := goldenClient(t, "ab", v)
 	v.load = func(context.Context) (*goldenMeasurementsCatalog, error) { calls++; return catalog, nil }
 	for _, step := range steps {
 		o := VerifyOptions{ForceRefresh: step.Force}
@@ -920,7 +966,7 @@ func TestGoldenRefresh(t *testing.T) {
 		if result.goldenMeasurements == nil || result.goldenMeasurements.Digest != catalog.Digest() {
 			t.Fatalf("%s: wrong Golden digest", step.Name)
 		}
-		if result.goldenMeasurements.Gateway.MRKMS != "verified" {
+		if result.goldenMeasurements.Gateway.MRKMS != "verified" || len(result.goldenMeasurements.Models) != 1 || result.goldenMeasurements.Models[0].MRKMS != "verified" {
 			t.Fatalf("%s: missing TDX KMS check", step.Name)
 		}
 		standalone, err := verifyGoldenMeasurements(ctx, *result.Gateway, result.Models, v)
@@ -936,10 +982,9 @@ func TestGoldenRefresh(t *testing.T) {
 }
 
 func TestGoldenRefreshKeepsFixedCatalog(t *testing.T) {
-	f := goldenGateway(t, "ab")
 	catalog := goldenCatalog(t)
 	ctx := t.Context()
-	fixed, _ := fakeClient(t, f, func(o *InferenceOptions) { o.goldenMeasurements = catalog })
+	fixed, f := goldenClient(t, "ab", catalog)
 	if _, err := fixed.Verify(ctx, "canonical/model"); err != nil {
 		t.Fatal(err)
 	}
@@ -954,9 +999,8 @@ func TestGoldenRefreshKeepsFixedCatalog(t *testing.T) {
 }
 
 func TestGoldenMismatchRefreshesOnlyCachedInputs(t *testing.T) {
-	f := newFakeCloud(t)
 	v := testGoldenVerifier(t)
-	client, _ := fakeClient(t, f, func(o *InferenceOptions) { o.goldenMeasurements = v })
+	client, f := goldenClient(t, "ab", v)
 	var calls int
 	v.load = func(context.Context) (*goldenMeasurementsCatalog, error) {
 		calls++
