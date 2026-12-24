@@ -76,7 +76,7 @@ type CompletionSignature struct {
 	Signer     SigningIdentity `json:"signer"`
 }
 
-// TDXBootMeasurements holds the boot registers matched against a Golden catalog.
+// TDXBootMeasurements holds the verified TDX boot registers.
 type TDXBootMeasurements struct {
 	MRTD, RTMR0, RTMR1, RTMR2 []byte
 }
@@ -168,12 +168,12 @@ type VerifiedAttestation struct {
 
 // VerifyOptions controls how VerifyWithOptions uses cached verification data.
 type VerifyOptions struct {
-	// Refresh this model's attestation and the online Golden catalog when enabled.
+	// Refresh this model's attestation even while its cached session is valid.
 	ForceRefresh bool
 }
 
 type AttestationVerificationResult struct {
-	GoldenMeasurements *GoldenMeasurementsResult
+	goldenMeasurements *goldenMeasurementsResult
 	Gateway            *VerifiedAttestation
 	Models             []VerifiedAttestation
 	VerifiedAt         time.Time
@@ -234,8 +234,7 @@ type InferenceOptions struct {
 	ResponseTTL         *time.Duration
 	GatewayVerification VerificationOptions
 	ModelVerification   VerificationOptions
-	// GoldenMeasurements requires a verified Gateway and at least one verified model report.
-	// Nil disables this check.
-	GoldenMeasurements GoldenMeasurementsVerifier
+	// goldenMeasurements requires Gateway and model evidence. Nil disables this check.
+	goldenMeasurements goldenMeasurementsVerifier
 	DeploymentPolicy   func(context.Context, string, MeasuredDeployment) error
 }

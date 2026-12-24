@@ -102,16 +102,21 @@ export async function verifyTdxQuote({
 }
 
 /** Verify the compose binding and replay dstack runtime measurements. */
-export async function verifyDstackDeployment(
-  verifiedQuote: VerifiedDstackQuote,
-): Promise<MeasuredDeployment> {
+export async function verifyDstackDeployment(verifiedQuote: {
+  attestation: Pick<AttestationEvidence, 'appCompose' | 'eventLog'>;
+  quote: VerifiedTdxQuote;
+}): Promise<MeasuredDeployment> {
   const { attestation, quote } = verifiedQuote;
   const runtimeMeasurements = await verifyAndReplayRtmr3(
     attestation.eventLog,
     quote.rtMr3,
   );
   const { appCompose } = attestation;
-  await verifyAppComposeMrConfigBinding(appCompose, quote.mrConfigId);
+  await verifyAppComposeMrConfigBinding(
+    appCompose,
+    quote.mrConfigId,
+    runtimeMeasurements.composeHash,
+  );
   return {
     appCompose,
     runtimeMeasurements,

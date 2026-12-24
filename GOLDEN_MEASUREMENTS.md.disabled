@@ -19,25 +19,23 @@ Set `model` to the model ID you plan to use.
 ### [JavaScript](examples/example-js/gateway/verify-golden-measurements.ts)
 
 ```js
-import { createDefaultGoldenMeasurementsVerifier, InferenceClient } from '@nearai/inference-sdk/node';
+import { InferenceClient } from '@nearai/inference-sdk/node';
 
-const verifier = createDefaultGoldenMeasurementsVerifier();
-const client = new InferenceClient({ goldenMeasurements: verifier });
+const client = new InferenceClient({ goldenMeasurements: true });
 const result = await client.verify(model);
 console.log(result.goldenMeasurements);
 ```
 
-In a browser, supply a [fixed catalog](#choose-a-catalog-source) or a CORS-enabled
-catalog URL. GitHub release redirects block automatic downloads. The SDK checks
-the signature in both cases.
+If CORS blocks the GitHub downloads in a browser, use a [CORS-enabled mirror
+or a local catalog](#choose-a-catalog-source). The SDK verifies the signature
+in both cases.
 
 ### [Python](examples/example-py/gateway/verify_golden_measurements.py)
 
 ```python
-from nearai_inference_sdk import InferenceClient, create_default_golden_measurements_verifier
+from nearai_inference_sdk import InferenceClient
 
-verifier = create_default_golden_measurements_verifier()
-async with InferenceClient(golden_measurements=verifier) as client:
+async with InferenceClient(golden_measurements=True) as client:
     result = await client.verify(model)
     print(result.golden_measurements)
 ```
@@ -85,15 +83,16 @@ println!("{:?}", result.golden_measurements);
 Pass the verified Gateway and at least one verified model report to the
 standalone function. An empty model list fails with `policy.model_attestation_required`.
 
-| SDK | Latest production catalog | [Local catalog](#choose-a-catalog-source) | Reuse the verifier above |
+| SDK | Latest production catalog | [Local catalog](#choose-a-catalog-source) | Reuse a verifier |
 | --- | --- | --- | --- |
 | [JavaScript](examples/example-js/gateway/chat-completions-bare.ts) | `await verifyGoldenMeasurements({ gateway, models })` | Add `catalog` | Add `verifier` |
 | [Python](examples/example-py/gateway/chat_completions_bare.py) | `await verify_golden_measurements(gateway, models)` | Add `catalog=catalog` | Add `verifier=verifier` |
 | [Go](examples/example-go/internal/demo/demo.go) | `nearai.VerifyGoldenMeasurements(ctx, gateway, models, nil)` | Replace `nil` with `catalog` | Replace `nil` with `verifier` |
 | [Rust](examples/example-rs/src/gateway/chat_completions_bare.rs) | `verify_golden_measurements(&gateway, &models, None).await?` | Use `Some(&catalog)` | Use `Some(verifier.as_ref())` |
 
-A standalone check with a local catalog runs offline. Reuse an online verifier
-to share its catalog and Compose file cache across calls and clients.
+A standalone check with a local catalog runs offline. In JavaScript and Python,
+enabling Golden with a boolean gives each client its own verifier. Pass the same
+online verifier to share its catalog and Compose file cache across calls and clients.
 
 You can supply your own verifier to the standalone function or the client.
 It receives the verified Gateway and model reports and takes over the entire

@@ -61,11 +61,6 @@ The [workflow](../.github/workflows/e2e.yml) tests all four SDKs in both environ
 on pushes to `main`, daily at 03:00 UTC and on manual dispatch from `main`.
 Failing live tests block releases.
 
-The Golden Measurements case uses the `golden_measurements` section of
-[live-cases.json](live-cases.json). It runs only when `NEARAI_BASE_URL`
-matches `base_url` and checks the Gateway and every attestation for `model`
-against the signed catalog without sending a Chat request.
-
 ### Slack failure notifications
 
 For optional failure alerts, create a [Slack incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)
@@ -85,5 +80,10 @@ node --test e2e/select-models.test.mjs
 NEARAI_BASE_URL=https://cloud-stg-api.near.ai/v1 node e2e/select-models.mjs
 NEARAI_BASE_URL=https://cloud-api.near.ai/v1 node e2e/select-models.mjs
 ```
+
+Set `ephemeral` to `true` on a NEAR Chat model in [models.json](models.json) to
+also test ephemeral keys. The E2EE v4 cases cover Ed25519, ECDSA and Ed25519
+over OHTTP. For both JSON and streaming responses, each SDK checks that the
+model signer matches a verified ephemeral key for the requested model.
 
 See [live-cases.json](live-cases.json) for each endpoint’s signing and encryption modes.

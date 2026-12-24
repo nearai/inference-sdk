@@ -326,10 +326,6 @@ func RunBare(ctx context.Context, c Config) error {
 		modelAttestations = append(modelAttestations, verified)
 	}
 	fmt.Printf("Verified %d model attestations.\n", len(modelAttestations))
-	if _, err := nearai.VerifyGoldenMeasurements(ctx, gateway, modelAttestations, nil); err != nil {
-		return err
-	}
-	fmt.Println("Golden measurements verified.")
 
 	var selectedModelAttestation *nearai.VerifiedAttestation
 	for i := range modelAttestations {

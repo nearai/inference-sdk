@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ..types.attestation_common import SigningIdentity
-from ..utils.common import hex_to_bytes, require_byte_length, sha256
+from ..utils.common import hex_to_bytes, require_byte_length, sha256, trim_hex_prefix
 from ..utils.errors import VerificationError, verification_failure
 
 
@@ -114,7 +114,9 @@ def verify_peer_spki_fingerprint(
         raise verification_failure('binding.spki_fingerprint_mismatch')
 
 
-def verify_app_compose_mrconfig_binding(app_compose: str, mr_config_id: bytes) -> None:
+def verify_app_compose_binding(
+    app_compose: str, mr_config_id: bytes, compose_hash: str | None
+) -> None:
     if len(mr_config_id) < 33:
         raise verification_failure(
             'measurement.mrconfigid_invalid',
@@ -129,7 +131,11 @@ def verify_app_compose_mrconfig_binding(app_compose: str, mr_config_id: bytes) -
             'measurement.mrconfigid_invalid',
             {'reason': 'unsupported_version', 'version': mr_config_id[0]},
         )
-    if mr_config_id[1:33] != sha256(app_compose.encode('utf-8')):
+    expected = sha256(app_compose.encode('utf-8'))
+    if mr_config_id[1:33] != expected or (
+        compose_hash is not None
+        and bytes.fromhex(trim_hex_prefix(compose_hash)) != expected
+    ):
         raise verification_failure('measurement.app_compose_mrconfigid_mismatch')
 
 

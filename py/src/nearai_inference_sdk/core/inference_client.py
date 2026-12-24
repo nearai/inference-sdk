@@ -41,6 +41,7 @@ from ..types.inference_client import (
     VerifiedCompletionResult,
     VerifiedGatewayCompletionResult,
     VerifiedModelCompletionResult,
+    _GoldenAttestationVerificationResult,
 )
 from ..types.systemone import SystemOneDecision
 from ..types.verification import (
@@ -175,8 +176,8 @@ class _InferenceTransport(httpx.AsyncBaseTransport):
 class InferenceClient:
     """Gateway inference with preflight and explicit response verification.
 
-    E2EE is opt-in. NEAR TEE models and Golden Measurements require model
-    evidence. All calls share the configured authentication.
+    E2EE is opt-in. NEAR TEE models require model evidence.
+    All calls share the configured authentication.
     Use ``async with`` or call ``aclose`` to release connections and caches.
     """
 
@@ -194,13 +195,10 @@ class InferenceClient:
         signing_algo: SigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         response_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
-        golden_measurements: GoldenMeasurementsVerifier | None = None,
         gateway_verification: GatewayVerificationOptions | None = None,
         model_verification: ModelVerificationOptions | None = None,
         deployment_policy: DeploymentPolicy | None = None,
     ) -> None:
-        if golden_measurements is not None and not callable(golden_measurements):
-            raise TypeError('golden_measurements must be a GoldenMeasurementsVerifier')
         count = validate_retries(max_retries)
         self._max_retries = ContextVar[int]('max_retries', default=count)
         for field, value in (
@@ -260,7 +258,7 @@ class InferenceClient:
         self._ohttp = ohttp
         self._attestation_ttl = attestation_cache_time_to_live_ms / 1000
         self._response_ttl = response_cache_time_to_live_ms / 1000
-        self._golden = golden_measurements
+        self._golden: GoldenMeasurementsVerifier | None = None
         self._gateway_options = gateway_verification or GatewayVerificationOptions()
         self._model_options = model_verification or ModelVerificationOptions()
         self._deployment_policy = deployment_policy
@@ -364,12 +362,16 @@ class InferenceClient:
     async def verify(
         self, model: str, *, force_refresh: bool = False
     ) -> AttestationVerificationResult:
-        """Verify the deployment. A forced refresh also reloads the online Golden catalog."""
+        """Verify this model's deployment, optionally refreshing its cached session."""
         session, summary = await self._preflight(model, force_refresh)
         if summary is None:
             return session.attestation_result
-        return replace(
-            deepcopy(session.attestation_result), golden_measurements=summary
+        result = deepcopy(session.attestation_result)
+        return _GoldenAttestationVerificationResult(
+            gateway=result.gateway,
+            models=result.models,
+            verified_at=result.verified_at,
+            golden_measurements=summary,
         )
 
     async def send(self, request: httpx.Request) -> httpx.Response:

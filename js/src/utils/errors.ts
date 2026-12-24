@@ -182,6 +182,9 @@ export type VerificationFailure =
       code: 'binding.compose_manager_actions_mismatch';
     }
   | {
+      code: 'binding.compose_manager_boot_mismatch';
+    }
+  | {
       code: 'binding.report_data_invalid';
       details: {
         source: 'quoteReportData' | 'reportedQuoteData';
@@ -217,6 +220,8 @@ export type VerificationFailure =
           | 'invalid_json'
           | 'invalid_type'
           | 'invalid_hex'
+          | 'invalid_event_type'
+          | 'invalid_event_name'
           | 'duplicate_boot_measurement'
           | 'wrong_length'
           | 'digest_mismatch';
@@ -228,7 +233,11 @@ export type VerificationFailure =
   | {
       code: 'measurement.rtmr3_mismatch';
       details: {
-        reason: 'wrong_length' | 'no_events' | 'replay_mismatch';
+        reason:
+          | 'wrong_length'
+          | 'no_events'
+          | 'missing_system_ready'
+          | 'replay_mismatch';
         expectedBytes?: number;
         actualBytes?: number;
       };
@@ -583,6 +592,8 @@ function formatFailureMessage(failure: SdkFailure): string {
       return `[${failure.code}] Attestation requires an observed TLS peer fingerprint`;
     case 'binding.nonce_mismatch':
       return `[${failure.code}] Nonce in ${failure.details.source} does not match`;
+    case 'binding.compose_manager_boot_mismatch':
+      return `[${failure.code}] Compose Manager boot measurements do not match the model`;
     case 'binding.compose_manager_actions_mismatch':
       return `[${failure.code}] Compose Manager actions do not match their quoted hash`;
     case 'binding.report_data_invalid':
@@ -600,7 +611,7 @@ function formatFailureMessage(failure: SdkFailure): string {
     case 'measurement.mrconfigid_invalid':
       return `[${failure.code}] Quote MRCONFIGID is invalid: ${failure.details.reason}`;
     case 'measurement.app_compose_mrconfigid_mismatch':
-      return `[${failure.code}] App compose does not match quote MRCONFIGID`;
+      return `[${failure.code}] App compose does not match the verified measurements`;
     case 'gpu.payload_invalid':
       return `[${failure.code}] GPU evidence payload is invalid: ${failure.details.reason}`;
     case 'gpu.nras_request_failed':

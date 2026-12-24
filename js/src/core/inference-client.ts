@@ -21,11 +21,11 @@ import type {
   VerifiedCompletionResult,
   VerifyOptions,
 } from '../types/inference-client';
-import type { OhttpAttestation } from '../types/ohttp';
 import type { InferenceSystemOne } from '../types/legacy-systemone';
+import type { OhttpAttestation } from '../types/ohttp';
 import type {
-  SystemOneParams,
   SystemOneDecision,
+  SystemOneParams,
   SystemOneRequestOptions,
 } from '../types/systemone';
 import type {
@@ -70,6 +70,7 @@ import {
   type GoldenMeasurementsVerifier,
   runGoldenPreflight,
 } from './golden-measurements';
+import { createSystemOne } from './legacy-systemone';
 import { verifyOhttpKeyConfig } from './ohttp-attestation';
 import { createOhttpFetch } from './ohttp-fetch';
 import {
@@ -80,7 +81,6 @@ import {
   retryInference,
 } from './retry';
 import { captureSystemOne } from './systemone';
-import { createSystemOne } from './legacy-systemone';
 
 // OpenAI's client requires an API key even when a compatible aggregator uses
 // another authentication header. `createOpenAiDefaultHeaders` removes this
@@ -193,7 +193,6 @@ type VerifyModelAttestationsParams = {
  * integrity-checked on the way back.
  * With E2EE disabled, Chat fields remain plaintext. Gateway clients verify
  * model evidence and route to a verified key for supported NEAR deployments.
- * Golden Measurements requires model attestation.
  */
 export abstract class InferenceClientBase {
   protected readonly maxRetries: number;
@@ -211,7 +210,8 @@ export abstract class InferenceClientBase {
   protected readonly openai: openai.OpenAI;
   protected readonly signingAlgo: SigningAlgo;
   protected readonly ohttpEnabled: boolean;
-  private readonly golden?: GoldenMeasurementsVerifier;
+  /** @internal */
+  protected readonly golden?: GoldenMeasurementsVerifier;
   private readonly options: InferenceClientBaseOptions;
   private readonly requestConfiguration: CloudApiRequestConfiguration;
   private readonly cachedVerifications = new Map<string, CachedVerification>();
@@ -254,7 +254,6 @@ export abstract class InferenceClientBase {
       });
     }
     this.ohttpEnabled = options.ohttp ?? false;
-    this.golden = options.goldenMeasurements;
     this.options = options;
     this.requestConfiguration = createCloudApiRequestConfiguration(options);
     this.responseCacheTimeToLiveMs =
@@ -332,10 +331,11 @@ export abstract class InferenceClientBase {
   ): Promise<AttestationVerificationResult> {
     if (this.golden) {
       const { session, summary } = await this.preflight(model, forceRefresh);
-      return {
+      const result = {
         ...structuredClone(session.attestationResult),
         goldenMeasurements: summary,
       };
+      return result;
     }
     const session = await this.startVerification(model, forceRefresh);
     return session.attestationResult;

@@ -12,7 +12,7 @@ encrypted Chat and verifies its response. Use `InferenceClientOptions` to
 configure the endpoint, credentials, encryption, and deployment policies.
 
 The client verifies the Gateway before inference. For models that support NEAR
-attestation, it also verifies the model deployment. E2EE, Golden Measurements,
+attestation, it also verifies the model deployment. E2EE
 and model deployment policies require NEAR model attestation.
 
 ### Streaming
@@ -46,9 +46,7 @@ builder and `send`. [Rust examples](../../examples/README.md#rust-setup)
 Both caches default to one hour. Set `attestation_cache_ttl` to `Duration::ZERO`
 to verify every request. Verify responses before `response_cache_ttl` expires.
 Use `client.verify_with_options(model, VerifyOptions { force_refresh: true }).await?`
-to refresh this model's attestations
-and the shared [Golden catalog](../../GOLDEN_MEASUREMENTS.md#refresh-cached-data), if enabled.
-Other requests can use the current session until it expires or a successful refresh replaces it.
+to refresh one model before expiry. Other requests can use the current session until it expires or a successful refresh replaces it.
 
 ### Verification policies and TLS
 

@@ -17,7 +17,7 @@ fn manager_report() -> ComposeManagerAttestation {
     let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
     serde_json::from_value(json!({
         "actions": fixture["actions"], "actions_hash": fixture["actions_hash"],
-        "nonce": NONCE, "quote": "bb", "event_log": [{"imr": 3, "digest": "00".repeat(48)}],
+        "nonce": NONCE, "quote": "bb", "event_log": support::boot_events(),
     }))
     .unwrap()
 }

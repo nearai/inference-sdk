@@ -14,6 +14,7 @@ export const cases: {
   chat: (ReceiptMode & {
     e2ee: boolean;
     version?: 3 | 4;
+    model_key_mode?: 'ephemeral';
     verify_first: boolean;
   })[];
   receipts: ReceiptMode[];
@@ -75,6 +76,7 @@ export function selectedModels(
   endpoint: 'chat' | 'systemone' | 'responses' | 'messages',
 ): {
   id: string;
+  ephemeral?: boolean;
   provider: 'near' | 'chutes' | 'tinfoil' | 'external';
   endpoint: 'chat' | 'systemone' | 'responses' | 'messages';
 }[] {
