@@ -4,11 +4,11 @@ import {
   SecureChatCompletionStreamChunkSchema,
 } from '../schemas';
 import type {
-  SecureChatCompletionRequest,
+  InferenceRequestBody,
   SecureChatCompletionResponse,
   SecureChatCompletionStreamChunk,
-  SecureChatJsonObject,
 } from '../types/inference-client';
+import type { JsonObject } from '../types/shared';
 import { concatChunks } from '../utils/common';
 import {
   ApiError,
@@ -35,12 +35,12 @@ export type ParseE2eeChatStreamChunkParams = {
 };
 
 export type EncryptE2eeChatRequestParams = {
-  readonly body: SecureChatCompletionRequest;
+  readonly body: InferenceRequestBody;
   readonly modelKey: E2eeEncryptionKey;
 };
 
 export type EncryptedE2eeChatRequest = {
-  readonly body: SecureChatCompletionRequest;
+  readonly body: InferenceRequestBody;
 };
 
 export type DecryptE2eeChatResponseParams = {
@@ -94,7 +94,7 @@ export function encryptE2eeChatRequest({
   body,
   modelKey,
 }: EncryptE2eeChatRequestParams): EncryptedE2eeChatRequest {
-  const encrypted: SecureChatJsonObject = { ...body };
+  const encrypted: JsonObject = { ...body };
   if (Array.isArray(body.messages)) {
     encrypted.messages = body.messages.map((message) =>
       encryptMessage(message, modelKey),
@@ -125,7 +125,7 @@ export function encryptE2eeChatRequest({
       modelKey,
     );
   }
-  return { body: encrypted as SecureChatCompletionRequest };
+  return { body: encrypted as InferenceRequestBody };
 }
 
 /** Decrypt a parsed, complete Chat Completions response. */
@@ -280,7 +280,7 @@ function encryptTool(value: unknown, key: E2eeEncryptionKey) {
 }
 
 function encryptFields(
-  record: SecureChatJsonObject,
+  record: JsonObject,
   fields: string[],
   path: string,
   key: E2eeEncryptionKey,
@@ -346,7 +346,7 @@ function decryptChoices<
 }
 
 function decryptMessage(
-  message: SecureChatJsonObject,
+  message: JsonObject,
   path: string,
   key: E2eeClientKeyPair,
 ) {
@@ -396,11 +396,7 @@ function decryptMessage(
   return result;
 }
 
-function decryptDelta(
-  delta: SecureChatJsonObject,
-  path: string,
-  key: E2eeClientKeyPair,
-) {
+function decryptDelta(delta: JsonObject, path: string, key: E2eeClientKeyPair) {
   const result = decryptMessage(delta, path, key);
   const toolPath = `${path}.nearai_tool_result`;
   const tool = responseObject(delta.nearai_tool_result, toolPath);
@@ -410,7 +406,7 @@ function decryptDelta(
 }
 
 function decryptLogprobs(
-  logprobs: SecureChatJsonObject,
+  logprobs: JsonObject,
   path: string,
   key: E2eeClientKeyPair,
 ) {
@@ -451,7 +447,7 @@ function decryptLogprobsEntries(
 }
 
 function decryptFields(
-  record: SecureChatJsonObject,
+  record: JsonObject,
   fields: string[],
   path: string,
   key: E2eeClientKeyPair,
@@ -462,7 +458,7 @@ function decryptFields(
 }
 
 function decryptField(
-  record: SecureChatJsonObject,
+  record: JsonObject,
   field: string,
   path: string,
   clientKeyPair: E2eeClientKeyPair,
@@ -480,10 +476,7 @@ function decryptField(
   });
 }
 
-function requiredResponseObject(
-  value: unknown,
-  path: string,
-): SecureChatJsonObject {
+function requiredResponseObject(value: unknown, path: string): JsonObject {
   const result = asJsonObject(value);
   if (result === undefined) {
     throw decryptionFailed(path);
@@ -491,10 +484,7 @@ function requiredResponseObject(
   return result;
 }
 
-function responseObject(
-  value: unknown,
-  path: string,
-): SecureChatJsonObject | undefined {
+function responseObject(value: unknown, path: string): JsonObject | undefined {
   return value == null ? undefined : requiredResponseObject(value, path);
 }
 
@@ -509,11 +499,11 @@ function responseArray(
   return value;
 }
 
-function asJsonObject(value: unknown): SecureChatJsonObject | undefined {
+function asJsonObject(value: unknown): JsonObject | undefined {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     return undefined;
   }
-  return value as SecureChatJsonObject;
+  return value as JsonObject;
 }
 
 function transformSseRecord(

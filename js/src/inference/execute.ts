@@ -1,15 +1,15 @@
 import { mergeCloudApiRequestHeaders } from '../cloud-api/connection';
 import { dispatch } from '../cloud-api/inference/attempt';
-import type { SignerPolicy, WireExchange } from '../receipts/verify';
+import type { RecordExchange } from '../receipts/capture';
 import { retryRequest } from '../transport/retry';
-import type { E2eeModelKey } from '../types/e2ee';
-import { createRouter } from './endpoints';
-import type { Operation, RequestConfig } from './protocol';
+import type { ModelKey } from '../types/e2ee';
+import { createRouter, type Endpoint } from './endpoints';
+import type { Operation, Reply, RequestConfig } from './protocol';
 
-type Target = {
+export type RequestTarget = {
   fetch: typeof globalThis.fetch;
-  modelKey?: E2eeModelKey;
-  record?: (exchange: WireExchange, policy: SignerPolicy) => void;
+  modelKey?: ModelKey;
+  recordExchange?: RecordExchange;
   onResponse?: (response: Response) => Promise<void>;
 };
 
@@ -21,31 +21,11 @@ export type SendOptions = {
 };
 
 type Invocation = SendOptions & {
-  target: (model: string, signal: AbortSignal) => Target | Promise<Target>;
+  target: (
+    model: string,
+    signal: AbortSignal,
+  ) => RequestTarget | Promise<RequestTarget>;
 };
-
-async function sendOnce(
-  operation: Operation,
-  signal: AbortSignal,
-  call: Invocation,
-) {
-  const target = await call.target(operation.model, signal);
-  signal.throwIfAborted();
-  const wire = operation.prepare(target.modelKey);
-  const response = await dispatch(
-    target.fetch,
-    wire.request,
-    operation.resource,
-    call.deadline,
-  );
-  if (target.onResponse) await target.onResponse(response);
-  return {
-    response,
-    record: target.record,
-    requestBody: wire.requestBody,
-    decryptResponse: wire.decryptResponse,
-  };
-}
 
 // Provider calls retry the native SDK operation. Raw fetch retries the wire request here.
 export function createSender(config: RequestConfig) {
@@ -63,20 +43,41 @@ export function createSender(config: RequestConfig) {
       headers,
       config,
       source: call.source,
+      encryptedPath: endpoint.encryptedPath,
     });
     const { signal } = request;
-    const { response, record, requestBody, decryptResponse } =
-      await retryRequest(call.maxRetries ?? 0, signal, () =>
-        sendOnce(operation, signal, call),
-      );
-    return operation.receive({
-      response,
-      signal,
-      decryptResponse,
-      register: record
-        ? (id, responseBody) =>
-            record({ id, requestBody, responseBody }, endpoint.signerPolicy)
-        : undefined,
-    });
+    const reply = await retryRequest(call.maxRetries ?? 0, signal, () =>
+      sendOnce(endpoint, operation, signal, call),
+    );
+    return operation.receive(reply);
+  };
+}
+
+async function sendOnce(
+  endpoint: Endpoint,
+  operation: Operation,
+  signal: AbortSignal,
+  call: Invocation,
+): Promise<Reply> {
+  const target = await call.target(operation.model, signal);
+  signal.throwIfAborted();
+  const { request, requestBody, decryptResponse } = operation.prepare(
+    endpoint.pinModelKey ? target.modelKey : undefined,
+  );
+  const response = await dispatch(
+    target.fetch,
+    request,
+    operation.resource,
+    call.deadline,
+  );
+  if (target.onResponse) await target.onResponse(response);
+  const { recordExchange } = target;
+  return {
+    response,
+    signal,
+    decryptResponse,
+    receipt: recordExchange
+      ? { requestBody, signerPolicy: endpoint.signerPolicy, recordExchange }
+      : undefined,
   };
 }

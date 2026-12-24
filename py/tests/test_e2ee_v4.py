@@ -11,7 +11,13 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from nacl.signing import SigningKey
 
-from nearai_inference_sdk import InferenceClient
+from nearai_inference_sdk import (
+    E2eeModelKey,
+    InferenceClient,
+    ModelKey,
+    PreparedE2eeChatRequest,
+    PreparedE2eeRequest,
+)
 from nearai_inference_sdk.inference.e2ee import (
     E2eeClientKeyPair,
     EcdsaE2eeClientKeyPair,
@@ -44,7 +50,6 @@ from nearai_inference_sdk.inference.e2ee_v4_frames import (
     padme_len,
 )
 from nearai_inference_sdk.types.attestation_common import SigningAlgo
-from nearai_inference_sdk.types.e2ee import E2eeModelKey
 from nearai_inference_sdk.utils.errors import ApiError, VerificationError
 
 from .support.paths import SHARED_FIXTURES
@@ -124,7 +129,7 @@ async def test_strict_e2ee_version_validation() -> None:
         'https://example.test/v1/chat/completions',
         json={'model': 'm', 'messages': []},
     )
-    model_key = E2eeModelKey(
+    model_key = ModelKey(
         signing_algo='ed25519', public_key=ed_suite['model_public_key_hex']
     )
     for bad_ver in ('4', 2, 4.0):
@@ -273,9 +278,7 @@ async def test_roundtrip_and_malicious_responses(suite: dict[str, Any]) -> None:
     model_pair = _pair_from_secret(
         algo, suite['model_private_key_hex'], suite['model_public_key_hex']
     )
-    model_key = E2eeModelKey(
-        signing_algo=algo, public_key=suite['model_public_key_hex']
-    )
+    model_key = ModelKey(signing_algo=algo, public_key=suite['model_public_key_hex'])
 
     # 1. Non-streaming chat JSON round-trip
     json_req = httpx.Request(
@@ -631,6 +634,8 @@ async def test_roundtrip_and_malicious_responses(suite: dict[str, Any]) -> None:
         content=b'\xef\xbb\xbf' + raw_embedding,
     )
     prepared_emb = await prepare_e2ee_v4_request(emb_req, model_key)
+    assert isinstance(prepared_emb, PreparedE2eeRequest)
+    assert isinstance(prepared_emb, PreparedE2eeChatRequest)
     wire_emb = json.loads(prepared_emb.request.content.decode('utf-8'))
     assert sorted(wire_emb.keys()) == ['encrypted_request', 'model']
     emb_reply_key = E2eeModelKey(

@@ -88,7 +88,7 @@ pub async fn verify_deployment(
 pub struct ChatCompletionOptions<'a> {
     pub connection: CloudApiOptions,
     /// Optional routing pin. Required for E2EE.
-    pub model_key: Option<E2eeModelKey>,
+    pub model_key: Option<ModelKey>,
     pub e2ee: bool,
     pub e2ee_version: E2eeVersion,
     pub model_key_mode: Option<ModelKeyMode>,
@@ -102,7 +102,7 @@ pub struct ChatCompletionOptions<'a> {
 #[derive(Clone, Default)]
 pub struct EmbeddingOptions<'a> {
     pub connection: CloudApiOptions,
-    pub model_key: Option<E2eeModelKey>,
+    pub model_key: Option<ModelKey>,
     pub e2ee: bool,
     pub ohttp_client: Option<OhttpClient>,
     pub request: RequestOptions,
@@ -113,7 +113,7 @@ pub struct EmbeddingOptions<'a> {
 #[derive(Clone, Default)]
 pub struct ResponseOptions<'a> {
     pub connection: CloudApiOptions,
-    pub model_key: Option<E2eeModelKey>,
+    pub model_key: Option<ModelKey>,
     pub ohttp_client: Option<OhttpClient>,
     pub request: RequestOptions,
     pub receipt: Option<&'a ResponseReceipt>,
@@ -132,7 +132,7 @@ pub struct MessageOptions<'a> {
 #[derive(Clone, Default)]
 pub struct SystemOneOptions<'a> {
     pub connection: CloudApiOptions,
-    pub model_key: Option<E2eeModelKey>,
+    pub model_key: Option<ModelKey>,
     pub request: RequestOptions,
     pub receipt: Option<&'a ResponseReceipt>,
 }
@@ -223,7 +223,7 @@ impl SystemOneOptions<'_> {
 
 #[derive(Default)]
 struct RoutingOptions {
-    model_key: Option<E2eeModelKey>,
+    model_key: Option<ModelKey>,
     ohttp_client: Option<OhttpClient>,
     e2ee: bool,
     e2ee_version: E2eeVersion,
@@ -242,7 +242,7 @@ impl RoutingOptions {
         if self.e2ee && self.model_key.is_none() {
             return Err(input("model_key", "E2EE requires an explicit model key").into());
         }
-        let model_key = self.model_key.map(E2eeModelKey::canonical).transpose()?;
+        let model_key = self.model_key.map(ModelKey::canonical).transpose()?;
         options::apply_auth(&mut connection.headers, connection.api_key.as_deref())?;
         let transport = match (self.ohttp_client, connection.http_client) {
             (Some(ohttp), _) => Transport::Ohttp(ohttp),
@@ -267,16 +267,6 @@ impl RoutingOptions {
             }),
         })
     }
-}
-
-/// Request a System One decision and check the answer types.
-/// The receipt ID comes from the response's `X-Generation-Id` header.
-/// System One requires E2EE and OHTTP to be disabled.
-pub async fn system_one(
-    request: &SystemOneParams,
-    options: SystemOneOptions<'_>,
-) -> Result<SystemOneDecision, InferenceError> {
-    options.scope()?.system_one(request, HeaderMap::new()).await
 }
 
 /// Create a single Chat Completions reply. For streamed chunks, use
@@ -359,4 +349,14 @@ pub async fn create_message_stream(
         .scope()?
         .create_stream(Endpoint::Messages, request)
         .await
+}
+
+/// Request a System One decision and check the answer types.
+/// The receipt ID comes from the response's `X-Generation-Id` header.
+/// System One requires E2EE and OHTTP to be disabled.
+pub async fn system_one(
+    request: &SystemOneParams,
+    options: SystemOneOptions<'_>,
+) -> Result<SystemOneDecision, InferenceError> {
+    options.scope()?.system_one(request, HeaderMap::new()).await
 }

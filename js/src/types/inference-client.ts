@@ -9,8 +9,8 @@ import type { InferenceRequestSchema } from '../schemas';
 import type { SigningAlgo } from './attestation-common';
 import type { CompletionSignature } from './chat';
 import type { CloudApiOptions } from './cloud-api';
-import type { E2eeModelKey, E2eeVersion } from './e2ee';
-import type { Awaitable } from './shared';
+import type { ModelKey, E2eeVersion } from './e2ee';
+import type { Awaitable, JsonObject } from './shared';
 import type {
   AttestationPolicy,
   GatewayAttestationVerifiers,
@@ -47,23 +47,13 @@ export type MessagesCreateParams = anthropic.Anthropic.MessageCreateParams;
 export type Message = anthropic.Anthropic.Message;
 export type RawMessageStreamEvent = anthropic.Anthropic.RawMessageStreamEvent;
 
-/** Parsed JSON used to identify a Chat Completions request. */
-export type ChatCompletionRequest = v.InferOutput<
-  typeof InferenceRequestSchema
->;
-
-/** JSON object preserved by the secure Chat transport. */
-export type SecureChatJsonObject = Record<string, unknown>;
-
-/** Parsed JSON accepted by the E2EE Chat Completions path. */
-export type SecureChatCompletionRequest = ChatCompletionRequest &
-  SecureChatJsonObject;
+export type InferenceRequestBody = v.InferOutput<typeof InferenceRequestSchema>;
 
 /** Parsed JSON returned by the secure Chat Completions path. */
-export type SecureChatCompletionResponse = SecureChatJsonObject;
+export type SecureChatCompletionResponse = JsonObject;
 
 /** Parsed JSON in one secure Chat Completions SSE event. */
-export type SecureChatCompletionStreamChunk = SecureChatJsonObject;
+export type SecureChatCompletionStreamChunk = JsonObject;
 
 /** Check the Gateway before requesting model information. */
 export type GatewayDeploymentPolicy = (
@@ -180,7 +170,7 @@ export type DeploymentEvidence = {
 export type AttestationVerificationResult = DeploymentEvidence & {
   goldenMeasurements?: GoldenMeasurementsResult;
   /** Selected routing and encryption key for this deployment, if available. */
-  modelKey?: E2eeModelKey;
+  modelKey?: ModelKey;
   /** Authenticated OHTTP key configuration when OHTTP was requested. */
   ohttpKeyConfig?: Uint8Array;
 };

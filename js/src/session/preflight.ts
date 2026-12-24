@@ -120,9 +120,9 @@ export class Sessions {
   }
 }
 
-export function bindVerifyDeployment<G extends GatewaySettings>(
-  createGatewayTransport: (options?: G) => GatewayTransport,
-): VerifyDeployment<PreflightOptions<G>> {
+export function bindVerifyDeployment<Gateway extends GatewaySettings>(
+  createGatewayTransport: (options?: Gateway) => GatewayTransport,
+): VerifyDeployment<PreflightOptions<Gateway>> {
   return async function verifyDeployment(model, options = {}) {
     const sessions = new Sessions(
       resolveDeployment(options),

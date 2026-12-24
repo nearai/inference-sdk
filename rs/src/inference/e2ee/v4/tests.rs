@@ -268,7 +268,7 @@ async fn prepare_v4_round_trip_and_malicious_responses() {
         };
         let model_priv =
             response_key_from_secret(algo, suite["model_private_key_hex"].as_str().unwrap());
-        let model = E2eeModelKey {
+        let model = ModelKey {
             signing_algo: algo,
             public_key: suite["model_public_key_hex"].as_str().unwrap().to_owned(),
         };

@@ -34,7 +34,7 @@ import {
   paddedFrameLen,
   padmeLen,
 } from '../src/inference/e2ee-v4-frames';
-import type { SecureChatJsonObject } from '../src/types/inference-client';
+import type { JsonObject } from '../src/types/shared';
 import { ApiError, VerificationError } from '../src/utils/errors';
 
 type PadmeCase = {
@@ -50,7 +50,7 @@ type FrameVector = {
   is_final: boolean;
   response_key_hex?: string;
   aad_hex: string;
-  plaintext: SecureChatJsonObject;
+  plaintext: JsonObject;
   ciphertext_hex: string;
 };
 
@@ -69,7 +69,7 @@ type SuiteVector = {
   response_salt_hex: string;
   request: {
     stream: boolean;
-    inner_json: SecureChatJsonObject;
+    inner_json: JsonObject;
     aad_hex: string;
     shared_secret_hex: string;
     ciphertext_hex: string;
@@ -77,7 +77,7 @@ type SuiteVector = {
   json_response: FrameVector;
   stream_request: {
     stream: boolean;
-    inner_json: SecureChatJsonObject;
+    inner_json: JsonObject;
     aad_hex: string;
     shared_secret_hex: string;
     ciphertext_hex: string;
@@ -539,7 +539,7 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
     ) as Record<string, unknown>;
     expect(innerJsonReq.tools).toEqual([{ type: 'web_context_search' }]);
 
-    const authInnerResponse: SecureChatJsonObject = {
+    const authInnerResponse: JsonObject = {
       id: 'chatcmpl-real',
       object: 'chat.completion',
       created: 123,
@@ -659,7 +659,7 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
     const sseSalt = nacl.randomBytes(16);
 
     const encSse = (
-      payload: SecureChatJsonObject | string,
+      payload: JsonObject | string,
       frameKind: E2eeV4FrameKind,
       chunkSeq: number,
       isFinal: boolean,
@@ -847,7 +847,7 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
       }),
     });
     const decodedEmbFrame = decodeE2eeV4RequestFrame(decEmbReq.plaintext);
-    const innerEmbResp: SecureChatJsonObject = {
+    const innerEmbResp: JsonObject = {
       object: 'list',
       model: 'embed-model',
       data: [{ index: 0, embedding: [0.1, 0.2] }],

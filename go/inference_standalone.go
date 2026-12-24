@@ -10,7 +10,7 @@ import (
 )
 
 type standaloneCall struct {
-	key     *E2EEModelKey
+	key     *ModelKey
 	receipt *ResponseReceipt
 }
 
@@ -36,7 +36,7 @@ func (o MessageOptions) standalone() (*inference, error) {
 }
 
 // Standalone calls borrow the caller's transport and have no session or cache.
-func newStandalone(o InferenceOptions, modelKey *E2EEModelKey, receipt *ResponseReceipt) (*inference, error) {
+func newStandalone(o InferenceOptions, modelKey *ModelKey, receipt *ResponseReceipt) (*inference, error) {
 	if o.MaxRetries < 0 {
 		return nil, detail("api.invalid_input", "field", "MaxRetries")
 	}
@@ -87,6 +87,15 @@ func NewChatCompletionStreaming(ctx context.Context, params ChatCompletionsNewPa
 	return c.chatCompletions().NewStreaming(ctx, params, opts...)
 }
 
+// NewEmbedding returns OpenAI embeddings. Responses without an ID have no receipt.
+func NewEmbedding(ctx context.Context, params EmbeddingsNewParams, o EmbeddingOptions, opts ...option.RequestOption) (*CreateEmbeddingResponse, error) {
+	c, err := o.standalone()
+	if err != nil {
+		return nil, err
+	}
+	return EmbeddingsService{client: c}.New(ctx, params, opts...)
+}
+
 // NewResponse sends one OpenAI Responses request.
 func NewResponse(ctx context.Context, params ResponsesNewParams, o ResponseOptions, opts ...option.RequestOption) (*Response, error) {
 	c, err := o.standalone()
@@ -123,13 +132,4 @@ func NewMessageStreaming(ctx context.Context, params MessagesNewParams, o Messag
 		return asse.NewStream[MessageStreamEvent](nil, err)
 	}
 	return c.messagesService().NewStreaming(ctx, params, opts...)
-}
-
-// NewEmbedding returns OpenAI embeddings. Responses without an ID have no receipt.
-func NewEmbedding(ctx context.Context, params EmbeddingsNewParams, o EmbeddingOptions, opts ...option.RequestOption) (*CreateEmbeddingResponse, error) {
-	c, err := o.standalone()
-	if err != nil {
-		return nil, err
-	}
-	return EmbeddingsService{client: c}.New(ctx, params, opts...)
 }

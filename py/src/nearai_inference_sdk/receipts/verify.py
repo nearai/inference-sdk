@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ..types.chat import CompletionSignature
-from ..types.e2ee import E2eeModelKey
+from ..types.e2ee import ModelKey
 from ..types.inference_client import (
     VerifiedCompletionResult,
     VerifiedGatewayCompletionResult,
@@ -27,9 +27,9 @@ class Binding:
     gateway: VerifiedGatewayAttestation
     models: tuple[VerifiedModelAttestation, ...]
     ephemeral: bool
-    gateway_only: bool
+    requires_gateway_signature: bool
     selected: VerifiedModelAttestation | None = None
-    model_key: E2eeModelKey | None = None
+    model_key: ModelKey | None = None
 
 
 @dataclass(kw_only=True)
@@ -37,12 +37,16 @@ class ClientBinding(Binding):
     fetch_signature: Callable[[str], Awaitable[CompletionSignature]]
 
 
-def bind_receipt(session: Session, *, gateway_only: bool = False) -> ClientBinding:
+def bind_receipt(
+    session: Session, *, requires_gateway_signature: bool = False
+) -> ClientBinding:
     return ClientBinding(
         gateway=session.evidence.gateway,
         models=session.evidence.models,
-        gateway_only=gateway_only or session.selected is None,
-        ephemeral=session.ephemeral and not gateway_only,
+        requires_gateway_signature=(
+            requires_gateway_signature or session.selected is None
+        ),
+        ephemeral=session.ephemeral and not requires_gateway_signature,
         selected=session.selected,
         fetch_signature=session.fetch_signature,
     )
@@ -86,7 +90,7 @@ def verify_signature(
         return VerifiedGatewayCompletionResult(
             id=id, signature=signature, attestation=gateway
         )
-    if binding.gateway_only or not binding.models:
+    if binding.requires_gateway_signature or not binding.models:
         raise verification_failure(
             'signature.kind_mismatch', {'expected': 'gateway', 'actual': signature.kind}
         )

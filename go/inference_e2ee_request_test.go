@@ -270,7 +270,7 @@ func TestE2EEV4WrongMediaTypeClosesSource(t *testing.T) {
 		}
 		x := exchange{
 			input:      &inferenceRequest{endpoint: chatEndpoint},
-			encryption: &PreparedE2EEChatRequest{version: E2EEVersion4, v4OuterStream: stream},
+			encryption: &PreparedE2EERequest{version: E2EEVersion4, v4OuterStream: stream},
 		}
 		_, err := x.receive(&http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {media}}, Body: source})
 		requireCode(t, err, "e2ee.decryption_failed")

@@ -97,10 +97,10 @@ func VerifyResponse(ctx context.Context, receipt *ResponseReceipt, o VerifyRespo
 	}
 	binding := receiptBinding{
 		algo: o.Gateway.Signer.SigningAlgo, gateway: o.Gateway,
-		gatewayOnly:  capture.gatewayOnly || len(o.Models) == 0,
-		requireModel: capture.modelKeyMode == "ephemeral",
+		requireGatewaySigner: capture.requireGatewaySigner || len(o.Models) == 0,
+		requireModelSigner:   capture.modelKeyMode == "ephemeral",
 	}
-	if !binding.gatewayOnly {
+	if !binding.requireGatewaySigner {
 		binding.reports, binding.selected = capture.modelReports(o.Models)
 	}
 	result, err := binding.verify(id, capture.request, capture.response, signature)

@@ -23,12 +23,12 @@ func (c *inference) responseCacheGeneration() uint64 {
 // A standalone receipt retains only the wire capture and the request's
 // signer constraints. Session evidence and cached results belong to the client.
 type responseCapture struct {
-	request, response []byte
-	bodyErr           error
-	ready             chan struct{}
-	modelKey          *E2EEModelKey
-	modelKeyMode      string
-	gatewayOnly       bool
+	request, response    []byte
+	bodyErr              error
+	ready                chan struct{}
+	modelKey             *ModelKey
+	modelKeyMode         string
+	requireGatewaySigner bool
 }
 
 type responseRecord struct {

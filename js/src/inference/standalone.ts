@@ -1,4 +1,3 @@
-import { Buffer } from 'buffer';
 import type * as anthropic from '@anthropic-ai/sdk';
 import type * as typesafe from '@typesafe-ai/sdk';
 import type * as openai from 'openai';
@@ -8,7 +7,7 @@ import { createOpenAiResources } from '../cloud-api/inference/openai';
 import type { ProviderOptions } from '../cloud-api/inference/provider';
 import { systemOne as createDecision } from '../cloud-api/inference/typesafe';
 import { claimReceipt } from '../receipts/receipt';
-import type { E2eeModelKey } from '../types/e2ee';
+import type { ModelKey } from '../types/e2ee';
 import type {
   ChatCompletion,
   CreateEmbeddingResponse,
@@ -19,10 +18,10 @@ import type {
 } from '../types/inference-client';
 import type {
   ChatCompletionOptions,
-  ChatInput,
+  ChatCompletionInput,
   EmbeddingOptions,
   MessageOptions,
-  MessagesInput,
+  MessageInput,
   ResponseInput,
   ResponseOptions,
   StandaloneOptions,
@@ -35,19 +34,13 @@ import type {
 } from '../types/streams';
 import type { SystemOneDecision, SystemOneParams } from '../types/systemone';
 import { invalidInput, VerificationError } from '../utils/errors';
-import { canonicalE2eePublicKey } from './e2ee';
+import { modelKeyPin } from './e2ee';
 import { createSender } from './execute';
 import { resolveE2ee } from './options';
 
-// Use the same key representation for routing, encryption, and receipt verification.
-function canonicalModelKey(key: E2eeModelKey): E2eeModelKey {
+function resolveModelKey(key: ModelKey): ModelKey {
   try {
-    const bytes = canonicalE2eePublicKey(key);
-    const raw = key.signingAlgo === 'ecdsa' ? bytes.subarray(1) : bytes;
-    return {
-      signingAlgo: key.signingAlgo,
-      publicKey: Buffer.from(raw).toString('hex'),
-    };
+    return { signingAlgo: key.signingAlgo, publicKey: modelKeyPin(key) };
   } catch (cause) {
     throw new VerificationError(
       { code: 'e2ee.model_public_key_invalid' },
@@ -59,7 +52,7 @@ function canonicalModelKey(key: E2eeModelKey): E2eeModelKey {
 function providerOptions(options: StandaloneOptions): ProviderOptions {
   const cloud = resolveCloudApiOptions(options);
   const e2ee = resolveE2ee(options);
-  const modelKey = options.modelKey && canonicalModelKey(options.modelKey);
+  const modelKey = options.modelKey && resolveModelKey(options.modelKey);
   if (e2ee && !modelKey) {
     throw invalidInput({
       field: 'modelKey',
@@ -72,7 +65,7 @@ function providerOptions(options: StandaloneOptions): ProviderOptions {
   const target = {
     fetch: options.fetch ?? globalThis.fetch,
     modelKey,
-    record:
+    recordExchange:
       options.receipt &&
       claimReceipt(options.receipt, modelKey, e2ee?.keyMode === 'ephemeral'),
   };
@@ -85,22 +78,22 @@ function providerOptions(options: StandaloneOptions): ProviderOptions {
 
 /** Create a Chat completion using the supplied connection. */
 export function createChatCompletion(
-  body: ChatInput & { stream?: false | null },
+  body: ChatCompletionInput & { stream?: false | null },
   options?: ChatCompletionOptions,
   requestOptions?: openai.OpenAI.RequestOptions,
 ): openai.APIPromise<ChatCompletion>;
 export function createChatCompletion(
-  body: ChatInput & { stream: true },
+  body: ChatCompletionInput & { stream: true },
   options?: ChatCompletionOptions,
   requestOptions?: openai.OpenAI.RequestOptions,
 ): openai.APIPromise<ChatCompletionsStream>;
 export function createChatCompletion(
-  body: ChatInput,
+  body: ChatCompletionInput,
   options?: ChatCompletionOptions,
   requestOptions?: openai.OpenAI.RequestOptions,
 ): openai.APIPromise<ChatCompletion | ChatCompletionsStream>;
 export function createChatCompletion(
-  body: ChatInput,
+  body: ChatCompletionInput,
   options: ChatCompletionOptions = {},
   requestOptions?: openai.OpenAI.RequestOptions,
 ) {
@@ -165,22 +158,22 @@ export function createResponse(
 
 /** Create a Message using the supplied connection. */
 export function createMessage(
-  body: MessagesInput & { stream?: false },
+  body: MessageInput & { stream?: false },
   options?: MessageOptions,
   requestOptions?: anthropic.Anthropic.RequestOptions,
 ): anthropic.APIPromise<Message>;
 export function createMessage(
-  body: MessagesInput & { stream: true },
+  body: MessageInput & { stream: true },
   options?: MessageOptions,
   requestOptions?: anthropic.Anthropic.RequestOptions,
 ): anthropic.APIPromise<MessagesStream>;
 export function createMessage(
-  body: MessagesInput,
+  body: MessageInput,
   options?: MessageOptions,
   requestOptions?: anthropic.Anthropic.RequestOptions,
 ): anthropic.APIPromise<Message | MessagesStream>;
 export function createMessage(
-  body: MessagesInput,
+  body: MessageInput,
   options: MessageOptions = {},
   requestOptions?: anthropic.Anthropic.RequestOptions,
 ) {
@@ -190,11 +183,11 @@ export function createMessage(
   );
 }
 
-export function systemOne<const Q extends typesafe.Questions>(
-  body: SystemOneParams<Q>,
+export function systemOne<const Questions extends typesafe.Questions>(
+  body: SystemOneParams<Questions>,
   options: SystemOneOptions = {},
   requestOptions?: typesafe.RequestOptions,
-): typesafe.APIPromise<SystemOneDecision<Q>> {
+): typesafe.APIPromise<SystemOneDecision<Questions>> {
   return createDecision(providerOptions(options), body, requestOptions);
 }
 

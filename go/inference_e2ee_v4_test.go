@@ -252,7 +252,7 @@ func TestE2EEV4SharedVectorsAndRoundTrip(t *testing.T) {
 			}
 
 			// 3. Round-trip with explicit prefixed endpointPath normalization + malicious JSON checks
-			pubModel := E2EEModelKey{SigningAlgo: suite.SigningAlgo, PublicKey: suite.ModelPublicKeyHex}
+			pubModel := ModelKey{SigningAlgo: suite.SigningAlgo, PublicKey: suite.ModelPublicKeyHex}
 			jsonReq, _ := http.NewRequest("POST", "https://example.test/api/v1/chat/completions", strings.NewReader(`{"model":"test-model","stream":null,"messages":[{"role":"user","content":"secret"}]}`))
 			preparedJSON, err := PrepareE2EEV4Request(jsonReq, pubModel, "/api/v1/chat/completions")
 			if err != nil {
@@ -334,7 +334,7 @@ func TestE2EEV4SharedVectorsAndRoundTrip(t *testing.T) {
 			sseReq, _ := http.NewRequest("POST", "https://example.test/v1/chat/completions", strings.NewReader(`{"model":"test-model","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
 			preparedSSE, err := PrepareE2EEChatRequest(sseReq, pubModel)
 			if err != nil {
-				t.Fatalf("PrepareE2EEChatRequestWithVersion sse: %v", err)
+				t.Fatalf("PrepareE2EEChatRequest sse: %v", err)
 			}
 			// Streaming request must reject DecryptJSON.
 			if _, err := preparedSSE.DecryptJSON(wireJSON); err == nil {

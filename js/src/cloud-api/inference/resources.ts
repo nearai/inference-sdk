@@ -14,26 +14,29 @@ type RequestOptions = Pick<
   'maxRetries' | 'signal' | 'fetchOptions' | 'stream'
 >;
 
-type Resource = {
+type ProviderResource = {
   create(body: never, options: RequestOptions): ProviderCall;
 };
 
-export type ProviderAdapter<C extends ProviderClient> = {
-  clientFor: (send: ProviderSend) => C;
+export type ProviderAdapter<Client extends ProviderClient> = {
+  clientFor: (send: ProviderSend) => Client;
   abortError: () => Error;
   wrap: (
-    client: C,
+    client: Client,
     retry: ReturnType<typeof createWithRetries>,
   ) => ProviderCall;
 };
 
 // Keep the provider's create overloads and leave its other methods private.
-export function createOnly<C extends ProviderClient, T extends Resource>(
-  adapter: ProviderAdapter<C>,
-  select: (client: C) => T,
+export function createOnly<
+  Client extends ProviderClient,
+  Resource extends ProviderResource,
+>(
+  adapter: ProviderAdapter<Client>,
+  select: (client: Client) => Resource,
   provider: ProviderOptions,
   path: string,
-): Pick<T, 'create'> {
+): Pick<Resource, 'create'> {
   return {
     create(body: never, options?: RequestOptions) {
       const count = retryCount(
@@ -66,7 +69,7 @@ function requestSignal(controller: AbortController, options: RequestOptions) {
 
 function createWithRetries(
   abortError: () => Error,
-  resource: Resource,
+  resource: ProviderResource,
   operation: ReturnType<typeof createProviderRequest>,
   request: { path: string; body: never; options: RequestOptions },
 ) {

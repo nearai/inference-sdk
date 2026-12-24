@@ -2,7 +2,7 @@ import type { Session } from '../session/gateway';
 import type { SigningAlgo } from '../types/attestation-common';
 import type { CompletionSignature } from '../types/chat';
 import type { CompletionSignatureQuery } from '../types/cloud-api';
-import type { E2eeModelKey } from '../types/e2ee';
+import type { ModelKey } from '../types/e2ee';
 import type { VerifiedCompletionResult } from '../types/inference-client';
 import type {
   VerifiedGatewayAttestation,
@@ -16,7 +16,7 @@ export type SignerPolicy = 'gatewayOnly' | 'gatewayOrModel';
 
 type ModelBinding = {
   selected?: VerifiedModelAttestation;
-  key?: E2eeModelKey;
+  key?: ModelKey;
   reports: readonly VerifiedModelAttestation[];
   ephemeral: boolean;
 };

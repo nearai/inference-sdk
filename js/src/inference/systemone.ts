@@ -1,6 +1,7 @@
 import { Buffer } from 'buffer';
 import * as v from 'valibot';
 import { NO_ALIASING_HEADER } from '../cloud-api/connection';
+import { fillReceipt } from '../receipts/capture';
 import {
   hasSystemOneDecisionFields,
   InferenceRequestSchema,
@@ -57,10 +58,11 @@ export async function parseSystemOne({
       if (modelKey) wire.headers.set('x-model-pub-key', modelKey.publicKey);
       return { request: wire, requestBody };
     },
-    async receive({ response, signal, register }) {
+    async receive({ response, signal, receipt }) {
       const { decisionId, responseBody } = await readDecision(response, signal);
       if (questions) verifyAnswers(responseBody, questions);
-      register?.(decisionId, Promise.resolve(responseBody));
+      if (receipt)
+        fillReceipt(receipt, decisionId, Promise.resolve(responseBody));
       // Fetch may retain compression headers after decoding the body.
       const responseHeaders = new Headers(response.headers);
       responseHeaders.delete('content-encoding');

@@ -10,7 +10,8 @@ pub(crate) use request::{prepare_decoded_request, remove_e2ee_headers};
 pub use request::{
     prepare_e2ee_chat_request, prepare_e2ee_chat_request_with_key_mode,
     prepare_e2ee_chat_request_with_version, prepare_e2ee_v4_request,
-    prepare_e2ee_v4_request_with_key_mode, PreparedE2eeChatRequest,
+    prepare_e2ee_v4_request_with_key_mode, PreparedE2eeRequest,
+    PreparedE2eeRequest as PreparedE2eeChatRequest,
 };
 
 use super::protocol::{decode_request, invalid_response, json_bytes, remove_body_headers};
@@ -35,11 +36,14 @@ pub enum E2eeVersion {
     V4,
 }
 
+/// Public key used to pin a model route and, when enabled, encrypt a request.
 #[derive(Clone, Debug)]
 pub struct E2eeModelKey {
     pub signing_algo: SigningAlgo,
     pub public_key: String,
 }
+
+pub use E2eeModelKey as ModelKey;
 
 impl E2eeModelKey {
     pub(super) fn canonical(mut self) -> Result<Self, VerificationError> {

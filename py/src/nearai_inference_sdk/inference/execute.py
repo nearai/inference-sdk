@@ -29,7 +29,7 @@ from ..utils.errors import api_failure
 from ..utils.json import parse_json
 from .endpoints import SYSTEM_ONE, create_router
 from .options import ClientOptions
-from .protocol import Direct, Operation, Reply, Route
+from .protocol import Operation, Reply, Route, StandaloneRoute
 from .request import parse_json_request
 from .systemone import send_system_one
 
@@ -68,7 +68,7 @@ async def _key_rejected(response: httpx.Response) -> bool:
 class Inference:
     def __init__(
         self,
-        connection: Sessions[ClientOptions] | Direct,
+        connection: Sessions[ClientOptions] | StandaloneRoute,
         receipts: Receipts,
         *,
         max_retries: int | None = None,
@@ -134,7 +134,7 @@ class Inference:
             return Reply(response, route, wire, decrypt)
 
         async def send_once() -> Reply:
-            if isinstance(self.connection, Direct):
+            if isinstance(self.connection, StandaloneRoute):
                 return await send_to(self.connection)
             session = await self.connection.for_request(operation.model)
             reply = await send_to(session)

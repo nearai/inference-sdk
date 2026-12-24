@@ -34,7 +34,7 @@ impl Operation {
     pub(super) fn prepare(
         &self,
         options: &SendOptions,
-        model_key: Option<&E2eeModelKey>,
+        model_key: Option<&ModelKey>,
     ) -> Result<(reqwest::Request, Option<ResponseContext>), InferenceError> {
         let mut request = self
             .request

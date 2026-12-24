@@ -51,6 +51,10 @@ type PreflightOptions struct {
 	GoldenMeasurements  GoldenMeasurementsVerifier
 }
 
+// ModelKey is a model public key for routing and optional end-to-end encryption.
+// Use the key returned by VerifyDeployment or authenticate it independently.
+type ModelKey = E2EEModelKey
+
 // ChatCompletionOptions configures a standalone Chat request.
 // Supply an authenticated ModelKey for routing or E2EE. Configure TLS pinning
 // or OHTTP on HTTPClient.Transport. Use a fresh Receipt for each captured call.
@@ -60,7 +64,7 @@ type ChatCompletionOptions struct {
 	E2EE         bool
 	E2EEVersion  E2EEVersion
 	ModelKeyMode string
-	ModelKey     *E2EEModelKey
+	ModelKey     *ModelKey
 	Receipt      *ResponseReceipt
 }
 
@@ -70,7 +74,7 @@ type EmbeddingOptions struct {
 	ClientOptions
 	MaxRetries int
 	E2EE       bool
-	ModelKey   *E2EEModelKey
+	ModelKey   *ModelKey
 	Receipt    *ResponseReceipt
 }
 
@@ -79,12 +83,9 @@ type EmbeddingOptions struct {
 type ResponseOptions struct {
 	ClientOptions
 	MaxRetries int
-	ModelKey   *E2EEModelKey
+	ModelKey   *ModelKey
 	Receipt    *ResponseReceipt
 }
-
-// SystemOneOptions configures a standalone System One request.
-type SystemOneOptions = ResponseOptions
 
 // MessageOptions configures a standalone Messages request.
 type MessageOptions struct {
@@ -92,6 +93,9 @@ type MessageOptions struct {
 	MaxRetries int
 	Receipt    *ResponseReceipt
 }
+
+// SystemOneOptions configures a standalone System One request.
+type SystemOneOptions = ResponseOptions
 
 func cacheTTL(ttl *time.Duration) time.Duration {
 	if ttl == nil {

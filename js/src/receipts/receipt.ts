@@ -1,13 +1,14 @@
 import { fetchCompletionSignature } from '../cloud-api/signature';
 import type { CompletionSignature } from '../types/chat';
 import type { CloudApiOptions } from '../types/cloud-api';
-import type { E2eeModelKey } from '../types/e2ee';
+import type { ModelKey } from '../types/e2ee';
 import type { VerifiedCompletionResult } from '../types/inference-client';
 import type {
   VerifiedGatewayAttestation,
   VerifiedModelAttestation,
 } from '../types/verification';
 import { ApiError, invalidInput } from '../utils/errors';
+import type { RecordExchange } from './capture';
 import {
   type SignerPolicy,
   verifyCapturedResponse,
@@ -26,7 +27,7 @@ export interface ResponseReceipt extends Receipt {}
 
 type Capture = WireExchange & {
   signerPolicy: SignerPolicy;
-  modelKey?: E2eeModelKey;
+  modelKey?: ModelKey;
   ephemeral: boolean;
 };
 
@@ -46,9 +47,9 @@ class Receipt {
 
   static claim(
     receipt: Receipt,
-    modelKey: E2eeModelKey | undefined,
+    modelKey: ModelKey | undefined,
     ephemeral: boolean,
-  ) {
+  ): RecordExchange {
     if (!(receipt instanceof Receipt) || receipt.#claimed) {
       throw invalidInput({
         field: 'receipt',
@@ -57,7 +58,7 @@ class Receipt {
       });
     }
     receipt.#claimed = true;
-    return (exchange: WireExchange, signerPolicy: SignerPolicy) => {
+    return (exchange, signerPolicy) => {
       receipt.#record = { ...exchange, signerPolicy, modelKey, ephemeral };
       // On failure release the captured bytes but keep the ID and original error.
       const { id, responseBody } = exchange;

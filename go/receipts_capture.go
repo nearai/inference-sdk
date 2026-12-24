@@ -158,7 +158,7 @@ func (x *exchange) newResponseRecord() *responseRecord {
 	if x.session == nil {
 		capture.modelKey = x.modelKey
 		capture.modelKeyMode = x.client.options.ModelKeyMode
-		capture.gatewayOnly = x.input.endpoint.gatewayOnly()
+		capture.requireGatewaySigner = x.input.endpoint.requireGatewaySigner
 	}
 	return &responseRecord{responseCapture: capture, binding: x.bindReceipt()}
 }

@@ -1,4 +1,9 @@
-import type { E2eeModelKey, PreparedE2eeChatRequest } from '../types/e2ee';
+import type { PendingReceipt } from '../receipts/capture';
+import type {
+  E2eeV4EndpointPath,
+  ModelKey,
+  PreparedE2eeRequest,
+} from '../types/e2ee';
 import type { InferenceConfig } from './options';
 
 export type RequestConfig = Pick<InferenceConfig, 'cloud' | 'e2ee' | 'ohttp'>;
@@ -8,13 +13,14 @@ export type RequestContext = {
   config: RequestConfig;
   source: 'provider' | 'fetch';
   headers: Headers;
+  encryptedPath?: E2eeV4EndpointPath;
 };
 
 export type Reply = {
   response: Response;
   signal: AbortSignal;
-  decryptResponse?: PreparedE2eeChatRequest['decryptResponse'];
-  register?: (id: string, body: Promise<Uint8Array>) => void;
+  decryptResponse?: PreparedE2eeRequest['decryptResponse'];
+  receipt?: PendingReceipt;
 };
 
 // Parse once per call. Prepare a fresh wire request for each attempt.
@@ -22,10 +28,10 @@ export type Reply = {
 export type Operation = {
   model: string;
   resource: 'completion' | 'systemone';
-  prepare: (modelKey?: E2eeModelKey) => {
+  prepare: (modelKey?: ModelKey) => {
     request: Request;
     requestBody: Uint8Array;
-    decryptResponse?: PreparedE2eeChatRequest['decryptResponse'];
+    decryptResponse?: PreparedE2eeRequest['decryptResponse'];
   };
   receive: (reply: Reply) => Promise<Response>;
 };

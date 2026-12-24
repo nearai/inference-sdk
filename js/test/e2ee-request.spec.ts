@@ -12,7 +12,10 @@ import {
   decodeInferenceRequest,
   prepareDecodedRequest,
 } from '../src/inference/e2ee-request';
-import { captureCompletion } from '../src/receipts/capture';
+import {
+  captureCompletion,
+  type RecordExchange,
+} from '../src/receipts/capture';
 import type { SigningAlgo } from '../src/types/attestation-common';
 
 const endpoint = 'https://gateway.test/v1/chat/completions';
@@ -184,7 +187,7 @@ describe.each(['ed25519', 'ecdsa'] as const)(
       });
 
       const wire = Buffer.from(` ${JSON.stringify(body)}\r\n`);
-      const register = jest.fn<void, [string, Promise<Uint8Array>]>();
+      const recordExchange = jest.fn<void, Parameters<RecordExchange>>();
       const captured = await captureCompletion('chat', {
         response: new Response(
           new ReadableStream({
@@ -198,13 +201,17 @@ describe.each(['ed25519', 'ecdsa'] as const)(
         ),
         signal: prepared.request.signal,
         decryptResponse: prepared.decryptResponse,
-        register,
+        receipt: {
+          requestBody: new Uint8Array(),
+          signerPolicy: 'gatewayOrModel',
+          recordExchange,
+        },
       });
       expect((await captured.json()).choices[0].message.content).toBe(
         utf8Sample,
       );
-      expect(register).toHaveBeenCalledTimes(1);
-      const [id, signed] = register.mock.calls[0];
+      expect(recordExchange).toHaveBeenCalledTimes(1);
+      const [{ id, responseBody: signed }] = recordExchange.mock.calls[0];
       expect(id).toBe(body.id);
       expect(Buffer.from(await signed)).toEqual(wire);
 
@@ -653,14 +660,20 @@ test.each([false, true])(
       modelKey,
     });
     const cancel = jest.fn();
-    const register = jest.fn();
+    const recordExchange = jest.fn();
     const result = captureCompletion('chat', {
       response: new Response(new ReadableStream({ cancel }), {
         headers: { 'content-type': 'application/json' },
       }),
       signal: prepared.request.signal,
       decryptResponse: prepared.decryptResponse,
-      register: retain ? register : undefined,
+      receipt: retain
+        ? {
+            requestBody: new Uint8Array(),
+            signerPolicy: 'gatewayOrModel',
+            recordExchange,
+          }
+        : undefined,
     });
     await expect(result).rejects.toMatchObject({
       failure: {
@@ -669,7 +682,7 @@ test.each([false, true])(
       },
     });
     expect(cancel).toHaveBeenCalledTimes(1);
-    expect(register).not.toHaveBeenCalled();
+    expect(recordExchange).not.toHaveBeenCalled();
   },
   2000,
 );

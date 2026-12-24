@@ -1,4 +1,4 @@
-"""Routing and per-endpoint key and receipt policies."""
+"""Model key routing, encryption and signature requirements by endpoint."""
 
 from __future__ import annotations
 
@@ -14,24 +14,36 @@ from ..utils.errors import api_failure
 class Endpoint:
     path: str
     pin_model_key: bool
-    gateway_only: bool
+    requires_gateway_signature: bool
     encrypted_path: E2eeV4EndpointPath | None = None
 
 
 CHAT = Endpoint(
     path='chat/completions',
     pin_model_key=True,
-    gateway_only=False,
+    requires_gateway_signature=False,
     encrypted_path='/v1/chat/completions',
 )
-RESPONSES = Endpoint(path='responses', pin_model_key=True, gateway_only=True)
-MESSAGES = Endpoint(path='messages', pin_model_key=False, gateway_only=True)
-SYSTEM_ONE = Endpoint(path='systemone', pin_model_key=True, gateway_only=False)
 EMBEDDINGS = Endpoint(
     path='embeddings',
     pin_model_key=True,
-    gateway_only=False,
+    requires_gateway_signature=False,
     encrypted_path='/v1/embeddings',
+)
+RESPONSES = Endpoint(
+    path='responses',
+    pin_model_key=True,
+    requires_gateway_signature=True,
+)
+MESSAGES = Endpoint(
+    path='messages',
+    pin_model_key=False,
+    requires_gateway_signature=True,
+)
+SYSTEM_ONE = Endpoint(
+    path='systemone',
+    pin_model_key=True,
+    requires_gateway_signature=False,
 )
 
 
@@ -39,7 +51,7 @@ def create_router(base_url: str):
     base = httpx.URL(base_url)
     routes = {
         base.join(endpoint.path): endpoint
-        for endpoint in (CHAT, RESPONSES, MESSAGES, SYSTEM_ONE, EMBEDDINGS)
+        for endpoint in (CHAT, EMBEDDINGS, RESPONSES, MESSAGES, SYSTEM_ONE)
     }
 
     def route(request: httpx.Request) -> Endpoint:

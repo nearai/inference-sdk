@@ -68,7 +68,7 @@ function verifyOnce(
 }
 
 export class Receipts {
-  generation = 0;
+  private generation = 0;
   private records = new Map<string, ResponseRecord>();
   constructor(private ttl: number) {}
 
@@ -85,9 +85,15 @@ export class Receipts {
     this.records.clear();
   }
 
-  /** All supported endpoints share byte retention, expiry, and verification retries. */
-  register(captured: CapturedResponse, generation: number): void {
-    if (generation !== this.generation || this.ttl === 0) return;
+  // A request that started before clear() must not repopulate the cache on retry.
+  recorder() {
+    const generation = this.generation;
+    return (captured: CapturedResponse) => {
+      if (generation === this.generation && this.ttl !== 0) this.save(captured);
+    };
+  }
+
+  private save(captured: CapturedResponse): void {
     const id = captured.id;
     if (this.get(id) !== undefined) {
       throw new ApiError({ code: 'api.duplicate_completion_id' });

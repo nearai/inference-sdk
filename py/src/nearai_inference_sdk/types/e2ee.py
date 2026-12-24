@@ -1,4 +1,4 @@
-"""Inputs and prepared HTTP messages for standalone Chat E2EE."""
+"""Model keys and prepared HTTP requests for encrypted inference."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ type E2eeV4EndpointPath = Literal[
 
 @dataclass(frozen=True, kw_only=True)
 class E2eeModelKey:
-    """A model public key obtained from verified attestation evidence."""
+    """A model public key for routing and optional request encryption."""
 
     signing_algo: SigningAlgo
     public_key: str
@@ -35,3 +35,8 @@ class PreparedE2eeChatRequest:
 
     request: httpx.Request
     decrypt_response: Callable[[httpx.Response], Awaitable[httpx.Response]]
+
+
+# Keep the original classes so existing imports and pickles continue to work.
+ModelKey = E2eeModelKey
+PreparedE2eeRequest = PreparedE2eeChatRequest

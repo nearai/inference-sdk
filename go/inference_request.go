@@ -81,22 +81,26 @@ type exchange struct {
 	input      *inferenceRequest
 	session    *session
 	transport  http.RoundTripper
-	modelKey   *E2EEModelKey
+	modelKey   *ModelKey
 	wire       *http.Request
 	body       []byte
-	encryption *PreparedE2EEChatRequest
+	encryption *PreparedE2EERequest
 }
 
 func (c *inference) prepare(input *inferenceRequest) (*exchange, error) {
 	x := &exchange{client: c, input: input, body: input.body}
+	var key *ModelKey
 	if call := c.standalone; call != nil {
-		x.transport, x.modelKey = c.api.transport(), call.key
+		x.transport, key = c.api.transport(), call.key
 	} else {
 		s, err := c.sessionForRequest(input.original.Context(), input.model)
 		if err != nil {
 			return nil, err
 		}
-		x.session, x.transport, x.modelKey = s, s.transport, s.modelKey()
+		x.session, x.transport, key = s, s.transport, s.modelKey()
+	}
+	if input.endpoint.pinModelKey {
+		x.modelKey = key
 	}
 	req := input.original.Clone(input.original.Context())
 	req.Host = ""
@@ -107,9 +111,6 @@ func (c *inference) prepare(input *inferenceRequest) (*exchange, error) {
 	req.Trailer = nil
 	req.GetBody = nil
 	x.wire = req
-	if input.endpoint == messagesEndpoint {
-		x.modelKey = nil
-	}
 	if !c.options.E2EE {
 		if x.modelKey != nil {
 			req.Header.Set("X-Model-Pub-Key", x.modelKey.PublicKey)

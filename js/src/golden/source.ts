@@ -8,6 +8,11 @@ import {
 import { GoldenMeasurementsCatalog } from './match';
 import { fail, type GoldenEvidence, requireEvidence } from './policy';
 
+export type FetchGoldenMeasurementsCatalogParams = GoldenEvidence & {
+  url?: string;
+  certificateIdentity?: string;
+};
+
 export type CreateDefaultGoldenMeasurementsVerifierParams = {
   catalog?: GoldenMeasurementsCatalog;
   url?: string;
@@ -110,10 +115,7 @@ export async function fetchGoldenMeasurementsCatalog({
   models,
   url,
   certificateIdentity,
-}: GoldenEvidence & {
-  url?: string;
-  certificateIdentity?: string;
-}): Promise<GoldenMeasurementsCatalog> {
+}: FetchGoldenMeasurementsCatalogParams): Promise<GoldenMeasurementsCatalog> {
   requireEvidence({ gateway, models });
   const catalog = await downloadCatalog(
     catalogAddress(url),

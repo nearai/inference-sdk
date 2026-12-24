@@ -7,7 +7,7 @@ import ed2curve from 'ed2curve';
 import { ethers } from 'ethers';
 import nacl from 'tweetnacl';
 import type { SigningAlgo } from '../types/attestation-common';
-import type { E2eeModelKey } from '../types/e2ee';
+import type { E2eeModelKey, ModelKey } from '../types/e2ee';
 import { hexToBuffer, utf8 } from '../utils/common';
 import { VerificationError } from '../utils/errors';
 
@@ -51,6 +51,13 @@ export function canonicalE2eePublicKey(key: E2eeModelKey): Uint8Array {
   const publicKey = hexToBuffer(key.publicKey, 'replyPublicKey');
   toX25519PublicKey(key.publicKey);
   return new Uint8Array(publicKey);
+}
+
+/** Routing uses X || Y without the SEC1 format byte for ECDSA. */
+export function modelKeyPin(key: ModelKey): string {
+  const bytes = canonicalE2eePublicKey(key);
+  const raw = key.signingAlgo === 'ecdsa' ? bytes.subarray(1) : bytes;
+  return Buffer.from(raw).toString('hex');
 }
 
 /** Build the canonical reply-key prefix for v3 field AAD. */

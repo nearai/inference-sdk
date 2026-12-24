@@ -21,13 +21,13 @@ type VerifiedCompletionResult struct {
 }
 
 type receiptBinding struct {
-	api          *cloudAPI
-	algo         SigningAlgo
-	gateway      *VerifiedAttestation
-	selected     *VerifiedAttestation
-	reports      []VerifiedAttestation
-	gatewayOnly  bool
-	requireModel bool
+	api                  *cloudAPI
+	algo                 SigningAlgo
+	gateway              *VerifiedAttestation
+	selected             *VerifiedAttestation
+	reports              []VerifiedAttestation
+	requireGatewaySigner bool
+	requireModelSigner   bool
 }
 
 // Keep the signer and signature lookup selected for this particular send.
@@ -38,11 +38,11 @@ func (x *exchange) bindReceipt() *receiptBinding {
 	}
 	options := &x.client.options
 	binding := &receiptBinding{api: s.api, algo: options.SigningAlgo, gateway: s.result.Gateway}
-	binding.gatewayOnly = x.input.endpoint.gatewayOnly() || s.selected == nil
-	if !binding.gatewayOnly {
+	binding.requireGatewaySigner = x.input.endpoint.requireGatewaySigner || s.selected == nil
+	if !binding.requireGatewaySigner {
 		binding.selected = s.selected
 		binding.reports = s.result.Models
-		binding.requireModel = options.ModelKeyMode == "ephemeral"
+		binding.requireModelSigner = options.ModelKeyMode == "ephemeral"
 	}
 	return binding
 }
@@ -63,13 +63,13 @@ func (b *receiptBinding) verify(id string, request, response []byte, sig Complet
 	var err error
 	switch sig.Kind {
 	case "gateway":
-		if b.requireModel || b.gateway == nil {
+		if b.requireModelSigner || b.gateway == nil {
 			return VerifiedCompletionResult{}, signatureKindMismatch("provider_tee", sig.Kind)
 		}
 		result.Attestation = b.gateway
 		err = VerifyGatewayResponse(request, response, sig, *b.gateway)
 	case "provider_tee":
-		if b.gatewayOnly {
+		if b.requireGatewaySigner {
 			return VerifiedCompletionResult{}, signatureKindMismatch("gateway", sig.Kind)
 		}
 		if len(b.reports) == 0 {

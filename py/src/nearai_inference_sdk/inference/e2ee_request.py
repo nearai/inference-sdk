@@ -20,15 +20,17 @@ from ..types.e2ee import (
     E2eeModelKey,
     E2eeV4EndpointPath,
     E2eeVersion,
+    ModelKey,
     PreparedE2eeChatRequest,
+    PreparedE2eeRequest,
 )
 from ..utils.errors import api_failure, verification_failure
 from ..utils.json import parse_json
 from .e2ee import (
     E2eeClientKeyPair,
     build_e2ee_request_aad,
-    canonical_e2ee_public_key,
     create_e2ee_client_key_pair,
+    model_key_pin,
 )
 from .e2ee_chat import (
     decrypt_e2ee_chat_response,
@@ -119,13 +121,13 @@ async def prepare_e2ee_chat_request(
 
 def prepare_decoded_request(
     request: httpx.Request,
-    model_key: E2eeModelKey,
+    model_key: ModelKey,
     body: dict[str, Any],
     version: E2eeVersion,
     *,
     endpoint_path: E2eeV4EndpointPath = '/v1/chat/completions',
     key_mode: Literal['ephemeral'] | None = None,
-) -> PreparedE2eeChatRequest:
+) -> PreparedE2eeRequest:
     if version == 4:
         return _prepare_v4_body(request, model_key, body, endpoint_path, key_mode)
     if endpoint_path != '/v1/chat/completions' or key_mode is not None:
@@ -152,7 +154,7 @@ def prepare_decoded_request(
     async def decrypt_response(response: httpx.Response) -> httpx.Response:
         return await _decrypt_response(response, client_key_pair)
 
-    return PreparedE2eeChatRequest(
+    return PreparedE2eeRequest(
         request=httpx.Request(
             request.method,
             request.url,
@@ -166,11 +168,11 @@ def prepare_decoded_request(
 
 async def prepare_e2ee_v4_request(
     request: httpx.Request,
-    model_key: E2eeModelKey,
+    model_key: ModelKey,
     *,
     endpoint_path: E2eeV4EndpointPath | None = None,
     key_mode: Literal['ephemeral'] | None = None,
-) -> PreparedE2eeChatRequest:
+) -> PreparedE2eeRequest:
     """Prepare v4 JSON; ephemeral mode is limited to Gateway Chat Completions."""
 
     if request.method != 'POST':
@@ -201,28 +203,34 @@ async def prepare_e2ee_v4_request(
 
 def _encryption_headers(
     original: httpx.Headers,
-    model_key: E2eeModelKey,
+    model_key: ModelKey,
     client_public_key: str,
     version: E2eeVersion,
+    *,
+    key_mode: Literal['ephemeral'] | None = None,
 ) -> httpx.Headers:
     headers = transformed_body_headers(original)
     headers['content-type'] = 'application/json'
     remove_e2ee_headers(headers)
     headers['x-signing-algo'] = model_key.signing_algo
     headers['x-client-pub-key'] = client_public_key
-    headers['x-model-pub-key'] = model_key.public_key
+    headers['x-model-pub-key'] = (
+        model_key_pin(model_key) if key_mode is not None else model_key.public_key
+    )
     headers['x-encryption-version'] = str(version)
     headers['x-no-aliasing'] = 'true'
+    if key_mode is not None:
+        headers['x-key-mode'] = key_mode
     return headers
 
 
 def _prepare_v4_body(
     request: httpx.Request,
-    model_key: E2eeModelKey,
+    model_key: ModelKey,
     body: dict[str, Any],
     resolved_path: E2eeV4EndpointPath,
     key_mode: Literal['ephemeral'] | None = None,
-) -> PreparedE2eeChatRequest:
+) -> PreparedE2eeRequest:
     client_key_pair = create_e2ee_client_key_pair(model_key.signing_algo)
     # The caller may include numeric literals that cannot round-trip through a float.
     encrypted = encrypt_e2ee_v4_request(
@@ -237,14 +245,8 @@ def _prepare_v4_body(
         public_key=client_key_pair.public_key,
     )
     headers = _encryption_headers(
-        request.headers, model_key, client_key_pair.public_key, 4
+        request.headers, model_key, client_key_pair.public_key, 4, key_mode=key_mode
     )
-    if key_mode is not None:
-        _, public = canonical_e2ee_public_key(model_key)
-        headers['x-model-pub-key'] = (
-            public[1:] if model_key.signing_algo == 'ecdsa' else public
-        ).hex()
-        headers['x-key-mode'] = key_mode
 
     async def decrypt_response(response: httpx.Response) -> httpx.Response:
         return await _decrypt_v4_response(
@@ -256,7 +258,7 @@ def _prepare_v4_body(
             encrypted.outer_stream,
         )
 
-    return PreparedE2eeChatRequest(
+    return PreparedE2eeRequest(
         request=httpx.Request(
             request.method,
             request.url,

@@ -19,10 +19,12 @@ import (
 	"golang.org/x/crypto/hkdf"
 )
 
+// E2EEModelKey pairs the model's signing algorithm with its public key.
 type E2EEModelKey struct {
 	SigningAlgo SigningAlgo
 	PublicKey   string
 }
+
 type e2eeKey struct {
 	algo   SigningAlgo
 	public string

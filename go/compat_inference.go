@@ -12,7 +12,7 @@ import (
 //
 // Deprecated: Use Chat.Completions.New instead.
 func (c *inference) CreateChatCompletion(ctx context.Context, request any) (json.RawMessage, error) {
-	return c.createJSON(ctx, "chat/completions", request)
+	return c.createJSON(ctx, chatEndpoint, request)
 }
 
 // CreateResponse sends a Gateway Responses request and retains its exact wire
@@ -20,22 +20,22 @@ func (c *inference) CreateChatCompletion(ctx context.Context, request any) (json
 //
 // Deprecated: Use Responses.New instead.
 func (c *InferenceClient) CreateResponse(ctx context.Context, request any) (json.RawMessage, error) {
-	return c.createJSON(ctx, "responses", request)
+	return c.createJSON(ctx, responsesEndpoint, request)
 }
 
 // CreateMessage sends an Anthropic Messages request and captures a Gateway receipt.
 //
 // Deprecated: Use Messages.New instead.
 func (c *InferenceClient) CreateMessage(ctx context.Context, request any) (json.RawMessage, error) {
-	return c.createJSON(ctx, "messages", request)
+	return c.createJSON(ctx, messagesEndpoint, request)
 }
 
-func (c *inference) createJSON(ctx context.Context, path string, request any) (json.RawMessage, error) {
+func (c *inference) createJSON(ctx context.Context, endpoint inferenceEndpoint, request any) (json.RawMessage, error) {
 	body, e := json.Marshal(request)
 	if e != nil {
 		return nil, e
 	}
-	if path == "responses" || path == "messages" {
+	if endpoint == responsesEndpoint || endpoint == messagesEndpoint {
 		parsed, err := decodeObject(body)
 		if err != nil {
 			return nil, err
@@ -44,7 +44,7 @@ func (c *inference) createJSON(ctx context.Context, path string, request any) (j
 			return nil, detail("api.invalid_input", "expected", "use HTTPClient for streaming Responses or Messages")
 		}
 	}
-	req, e := http.NewRequestWithContext(ctx, "POST", c.api.endpoint(path, nil), bytes.NewReader(body))
+	req, e := http.NewRequestWithContext(ctx, "POST", c.api.endpoint(endpoint.path, nil), bytes.NewReader(body))
 	if e != nil {
 		return nil, e
 	}
@@ -54,7 +54,7 @@ func (c *inference) createJSON(ctx context.Context, path string, request any) (j
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		if path == "chat/completions" && c.options.ModelKeyMode == "ephemeral" &&
+		if endpoint == chatEndpoint && c.options.ModelKeyMode == "ephemeral" &&
 			res.StatusCode == http.StatusConflict {
 			body, err := io.ReadAll(res.Body)
 			if err != nil {

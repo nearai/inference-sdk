@@ -21,7 +21,7 @@ export async function sendLegacySystemOne<
   request: SystemOneRequest<Questions>,
   options?: SystemOneRequestOptions,
 ): Promise<SystemOneResult> {
-  const generation = receipts.generation;
+  const saveReceipt = receipts.recorder();
   const maxRetries = retryCount(options?.maxRetries ?? config.cloud.maxRetries);
   if ('stream' in request)
     throw invalidInput('System One does not support streaming');
@@ -43,7 +43,7 @@ export async function sendLegacySystemOne<
     source: 'fetch',
     maxRetries,
     headers,
-    register(record) {
+    saveReceipt(record) {
       captured = record;
     },
   });
@@ -51,7 +51,7 @@ export async function sendLegacySystemOne<
     await captured.responseBody,
     LegacySystemOneResponseSchema,
   );
-  receipts.register(captured, generation);
+  saveReceipt(captured);
   return { data, decisionId: captured.id };
 }
 

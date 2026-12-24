@@ -1,4 +1,4 @@
-"""Direct inference without deployment verification or session state."""
+"""Standalone inference without deployment verification or session state."""
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import Literal, Unpack, overload
@@ -33,9 +33,9 @@ from .options import (
     MessageOptions,
     ResponseOptions,
     SystemOneOptions,
-    direct_options,
+    standalone_options,
 )
-from .protocol import Direct
+from .protocol import StandaloneRoute
 
 
 # The provider request-body types omit their per-call HTTP options.
@@ -83,9 +83,9 @@ class _OwnedStream(httpx2.AsyncByteStream):
 async def _one_shot[T](
     options: InferenceOptions | None, call: Callable[[Inference], Awaitable[T]]
 ) -> T:
-    settings = direct_options(options)
+    settings = standalone_options(options)
     receipts = Receipts(0, settings.receipt)
-    inference = Inference(Direct(settings), receipts)
+    inference = Inference(StandaloneRoute(settings), receipts)
     streaming = False
     try:
         result = await call(inference)

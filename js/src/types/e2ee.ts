@@ -12,12 +12,14 @@ export type E2eeV4EndpointPath =
   | '/v1/score'
   | '/v1/images/generations';
 
-/** Model public key and signing algorithm used by the E2EE protocol. */
-export type E2eeModelKey = {
+/** Model public key and signing algorithm used for routing, encryption, and signature verification. */
+export type ModelKey = {
   readonly signingAlgo: SigningAlgo;
   /** Hexadecimal model public key, obtained from verified attestation evidence. */
   readonly publicKey: string;
 };
+
+export type E2eeModelKey = ModelKey;
 
 export type PrepareE2eeChatRequestParams = {
   readonly keyMode?: 'ephemeral';
@@ -30,14 +32,16 @@ export type PrepareE2eeChatRequestParams = {
 export type PrepareE2eeV4RequestParams = {
   readonly keyMode?: 'ephemeral';
   readonly request: Request;
-  readonly modelKey: E2eeModelKey;
+  readonly modelKey: ModelKey;
   /** Canonical endpoint path bound into v4 request AAD. Inferred from `request.url` when omitted. */
   readonly endpointPath?: E2eeV4EndpointPath;
 };
 
 /** One encrypted request and the matching response decryption operation. */
-export type PreparedE2eeChatRequest = {
+export type PreparedE2eeRequest = {
   readonly request: Request;
   /** Decrypt JSON or SSE; unsuccessful HTTP responses pass through unchanged. */
   readonly decryptResponse: (response: Response) => Promise<Response>;
 };
+
+export type PreparedE2eeChatRequest = PreparedE2eeRequest;

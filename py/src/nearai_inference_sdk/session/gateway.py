@@ -19,7 +19,7 @@ from ..cloud_api.connection import CloudApiConnection
 from ..inference.options import PreflightOptions
 from ..transport.ohttp import create_ohttp_client
 from ..types.chat import CompletionSignature
-from ..types.e2ee import E2eeModelKey
+from ..types.e2ee import ModelKey
 from ..types.inference_client import (
     DeploymentEvidence,
     GatewayVerificationOptions,
@@ -46,10 +46,10 @@ class Session:
     alternatives: tuple[VerifiedModelAttestation, ...] = ()
 
     @property
-    def model_key(self) -> E2eeModelKey | None:
+    def model_key(self) -> ModelKey | None:
         if self.selected is None or self.selected.signing_public_key is None:
             return None
-        return E2eeModelKey(
+        return ModelKey(
             signing_algo=self.selected.signer.signing_algo,
             public_key=self.selected.signing_public_key,
         )

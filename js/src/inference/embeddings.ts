@@ -14,8 +14,6 @@ export function parseEmbeddings(context: RequestContext) {
       expected: 'E2EE v4 with the default model key for embeddings',
     });
   return parseJsonRequest(context, {
-    pinModelKey: true,
-    encryptedPath: '/v1/embeddings',
     validate(body) {
       if (body.stream === true)
         throw invalidInput({

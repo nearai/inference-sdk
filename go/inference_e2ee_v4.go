@@ -330,7 +330,7 @@ func parseExactUint64(v any) (uint64, bool) {
 	}
 }
 
-func (p *PreparedE2EEChatRequest) newSSEDecryptor() (func([]byte) ([]byte, error), func() error) {
+func (p *PreparedE2EERequest) newSSEDecryptor() (func([]byte) ([]byte, error), func() error) {
 	if p.version != E2EEVersion4 {
 		return p.transformSSE, nil
 	}
@@ -346,7 +346,7 @@ func formatV4Event(raw []byte) []byte {
 }
 
 type v4Stream struct {
-	request    *PreparedE2EEChatRequest
+	request    *PreparedE2EERequest
 	chunkSeq   uint64
 	pinnedSalt *[16]byte
 	streamID   string

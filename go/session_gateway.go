@@ -87,9 +87,9 @@ type session struct {
 	expires     time.Time
 }
 
-func (s *session) modelKey() *E2EEModelKey {
+func (s *session) modelKey() *ModelKey {
 	if s.selected == nil {
 		return nil
 	}
-	return &E2EEModelKey{SigningAlgo: s.selected.Signer.SigningAlgo, PublicKey: s.selected.SigningPublicKey}
+	return &ModelKey{SigningAlgo: s.selected.Signer.SigningAlgo, PublicKey: s.selected.SigningPublicKey}
 }

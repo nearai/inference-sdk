@@ -3,7 +3,7 @@ use super::*;
 #[derive(Clone, Debug)]
 pub struct AttestationVerificationResult {
     /// Model key selected from the verified reports for this deployment.
-    pub model_key: Option<E2eeModelKey>,
+    pub model_key: Option<ModelKey>,
     /// Authenticated Gateway key configuration when OHTTP was requested.
     pub ohttp_key_config: Option<Vec<u8>>,
     pub golden_measurements: Option<GoldenMeasurementsResult>,

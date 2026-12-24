@@ -1,12 +1,15 @@
 import type { SignerPolicy } from '../receipts/verify';
+import type { E2eeV4EndpointPath } from '../types/e2ee';
 import { invalidInput } from '../utils/errors';
 import { parseEmbeddings } from './embeddings';
 import type { Operation, RequestContext } from './protocol';
 import { parseChat, parseMessages, parseResponses } from './request';
 import { parseSystemOne } from './systemone';
 
-type Endpoint = {
+export type Endpoint = {
   path: string;
+  pinModelKey: boolean;
+  encryptedPath?: E2eeV4EndpointPath;
   signerPolicy: SignerPolicy;
   parse: (context: RequestContext) => Promise<Operation>;
 };
@@ -14,28 +17,35 @@ type Endpoint = {
 const endpoints: Endpoint[] = [
   {
     path: 'chat/completions',
+    pinModelKey: true,
+    encryptedPath: '/v1/chat/completions',
     signerPolicy: 'gatewayOrModel',
     parse: parseChat,
   },
   {
+    path: 'embeddings',
+    pinModelKey: true,
+    encryptedPath: '/v1/embeddings',
+    signerPolicy: 'gatewayOrModel',
+    parse: parseEmbeddings,
+  },
+  {
     path: 'responses',
+    pinModelKey: true,
     signerPolicy: 'gatewayOnly',
     parse: parseResponses,
   },
   {
     path: 'messages',
+    pinModelKey: false,
     signerPolicy: 'gatewayOnly',
     parse: parseMessages,
   },
   {
     path: 'systemone',
+    pinModelKey: true,
     signerPolicy: 'gatewayOrModel',
     parse: parseSystemOne,
-  },
-  {
-    path: 'embeddings',
-    signerPolicy: 'gatewayOrModel',
-    parse: parseEmbeddings,
   },
 ];
 

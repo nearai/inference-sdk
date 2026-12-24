@@ -16,7 +16,7 @@ type AttestationVerificationResult struct {
 	Gateway            *VerifiedAttestation
 	Models             []VerifiedAttestation
 	// ModelKey is the selected model routing and encryption key, if available.
-	ModelKey *E2EEModelKey
+	ModelKey *ModelKey
 	// OHTTPKeyConfig is the authenticated configuration when OHTTP is enabled.
 	OHTTPKeyConfig []byte
 	VerifiedAt     time.Time

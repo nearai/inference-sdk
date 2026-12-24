@@ -139,7 +139,7 @@ func (c *inference) messagesService() MessagesService {
 func (c *inference) routeMessages(req *http.Request, next aoption.MiddlewareNext) (*http.Response, error) {
 	if req.URL.Scheme == c.api.base.Scheme && req.URL.Host == c.api.base.Host && req.URL.Path == c.api.base.Path+"v1/messages" {
 		req = req.Clone(req.Context())
-		req.URL.Path = c.api.base.Path + "messages"
+		req.URL.Path = c.api.base.Path + messagesEndpoint.path
 		req.URL.RawPath = ""
 	}
 	return next(req)

@@ -104,10 +104,10 @@ export abstract class InferenceClientBase {
   };
 
   /** Send a TypeSafe decision request and verify its decisionId with verifyResponse(). */
-  systemOne<const Q extends typesafe.Questions>(
-    request: SystemOneParams<Q>,
+  systemOne<const Questions extends typesafe.Questions>(
+    request: SystemOneParams<Questions>,
     options?: typesafe.RequestOptions,
-  ): typesafe.APIPromise<SystemOneDecision<Q>> {
+  ): typesafe.APIPromise<SystemOneDecision<Questions>> {
     return systemOne(this.inference.provider, request, options);
   }
 

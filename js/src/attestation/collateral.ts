@@ -68,9 +68,16 @@ export type HardwareSources = CreateDefaultIntelCpuVerifierParams &
   CreateDefaultAmdCpuVerifierParams &
   CreateDefaultNvidiaGpuVerifierParams;
 
+export type FetchGatewayCollateralParams = FetchedGatewayAttestation;
+
+export type FetchModelCollateralParams = {
+  attestation: ModelAttestation;
+  clientBinding: ModelClientBinding;
+};
+
 /** Prepare local inputs. Authenticate the evidence with verifyGatewayAttestation. */
 export async function fetchGatewayCollateral(
-  { attestation, clientBinding }: FetchedGatewayAttestation,
+  { attestation, clientBinding }: FetchGatewayCollateralParams,
   sources: HardwareSources = {},
 ): Promise<GatewayCollateral> {
   verifyReportedNonce({
@@ -84,13 +91,7 @@ export async function fetchGatewayCollateral(
 
 /** Prepare materials for one model report, including its optional Manager and GPU. */
 export async function fetchModelCollateral(
-  {
-    attestation,
-    clientBinding,
-  }: {
-    attestation: ModelAttestation;
-    clientBinding: ModelClientBinding;
-  },
+  { attestation, clientBinding }: FetchModelCollateralParams,
   sources: HardwareSources = {},
 ): Promise<ModelCollateral> {
   const { nonce } = clientBinding;

@@ -1,4 +1,4 @@
-"""Independent options for deployment verification and direct inference."""
+"""Independent options for deployment verification and standalone inference."""
 
 from __future__ import annotations
 
@@ -18,14 +18,14 @@ from ..receipts.receipt import ResponseReceipt
 from ..transport.retry import validate_retries
 from ..types.attestation_common import SigningAlgo
 from ..types.cloud_api import DEFAULT_NEAR_AI_CLOUD_BASE_URL
-from ..types.e2ee import E2eeModelKey, E2eeVersion
+from ..types.e2ee import E2eeVersion, ModelKey
 from ..types.inference_client import (
     DeploymentPolicy,
     GatewayVerificationOptions,
     ModelVerificationOptions,
 )
 from ..utils.errors import VerificationError, api_failure, verification_failure
-from .e2ee import canonical_e2ee_public_key
+from .e2ee import model_key_pin
 
 
 @dataclass(kw_only=True)
@@ -57,49 +57,49 @@ class ClientOptions(PreflightOptions):
 
 
 @dataclass(kw_only=True)
-class _StandaloneOptions(_ConnectionOptions):
+class _StandaloneConnection(_ConnectionOptions):
     http_client: httpx.AsyncClient | None = field(default=None, repr=False)
     receipt: ResponseReceipt | None = None
 
 
 @dataclass(kw_only=True)
-class MessageOptions(_StandaloneOptions):
-    """Send Messages with a Gateway receipt and no model key."""
-
-
-@dataclass(kw_only=True)
-class ResponseOptions(_StandaloneOptions):
-    """Send Responses with optional model key pinning."""
-
-    model_key: E2eeModelKey | None = None
-
-
-@dataclass(kw_only=True)
-class SystemOneOptions(_StandaloneOptions):
-    """Send a System One decision with optional model key pinning."""
-
-    model_key: E2eeModelKey | None = None
-
-
-@dataclass(kw_only=True)
-class EmbeddingOptions(_StandaloneOptions):
-    """Send Embeddings with optional E2EE v4 using the default model key."""
-
-    model_key: E2eeModelKey | None = None
-    e2ee: bool = False
-
-
-@dataclass(kw_only=True)
-class DirectOptions(_StandaloneOptions):
-    model_key: E2eeModelKey | None = None
+class StandaloneOptions(_StandaloneConnection):
+    model_key: ModelKey | None = None
     e2ee: bool = False
     e2ee_version: E2eeVersion = 4
     model_key_mode: Literal['ephemeral'] | None = None
 
 
 @dataclass(kw_only=True)
-class ChatCompletionOptions(DirectOptions):
+class ChatCompletionOptions(StandaloneOptions):
     """Send Chat Completions with optional E2EE and model key pinning."""
+
+
+@dataclass(kw_only=True)
+class EmbeddingOptions(_StandaloneConnection):
+    """Send Embeddings with optional E2EE v4 using the default model key."""
+
+    model_key: ModelKey | None = None
+    e2ee: bool = False
+
+
+@dataclass(kw_only=True)
+class ResponseOptions(_StandaloneConnection):
+    """Send Responses with optional model key pinning."""
+
+    model_key: ModelKey | None = None
+
+
+@dataclass(kw_only=True)
+class MessageOptions(_StandaloneConnection):
+    """Send Messages with a Gateway receipt and no model key."""
+
+
+@dataclass(kw_only=True)
+class SystemOneOptions(_StandaloneConnection):
+    """Send a System One decision with optional model key pinning."""
+
+    model_key: ModelKey | None = None
 
 
 type InferenceOptions = (
@@ -109,7 +109,7 @@ type InferenceOptions = (
     | MessageOptions
     | SystemOneOptions
 )
-type RequestOptions = ClientOptions | DirectOptions
+type RequestOptions = ClientOptions | StandaloneOptions
 
 
 DEFAULT_CACHE_TIME_TO_LIVE_MS = 60 * 60 * 1000
@@ -142,14 +142,14 @@ def resolve_golden_verifier(
     return value
 
 
-def direct_options(options: InferenceOptions | None) -> DirectOptions:
+def standalone_options(options: InferenceOptions | None) -> StandaloneOptions:
     if options is None:
-        return request_options(DirectOptions())
-    if isinstance(options, DirectOptions):
+        return request_options(StandaloneOptions())
+    if isinstance(options, StandaloneOptions):
         return request_options(options)
     key = None if isinstance(options, MessageOptions) else options.model_key
     return request_options(
-        DirectOptions(
+        StandaloneOptions(
             api_key=options.api_key,
             base_url=options.base_url,
             headers=options.headers,
@@ -162,12 +162,12 @@ def direct_options(options: InferenceOptions | None) -> DirectOptions:
     )
 
 
-def request_options[T: PreflightOptions | DirectOptions](options: T) -> T:
+def request_options[T: PreflightOptions | StandaloneOptions](options: T) -> T:
     """Snapshot connection settings before the first request or retry."""
     validate_retries(options.max_retries)
     if isinstance(options, PreflightOptions):
         _validate_preflight(options)
-    if isinstance(options, (ClientOptions, DirectOptions)):
+    if isinstance(options, (ClientOptions, StandaloneOptions)):
         _validate_e2ee(options)
     url = _validate_base_url(options.base_url).rstrip('/') + '/'
     headers = httpx.Headers(options.headers)
@@ -175,12 +175,12 @@ def request_options[T: PreflightOptions | DirectOptions](options: T) -> T:
         headers['authorization'] = f'Bearer {options.api_key}'
         headers.pop('api-key', None)
     snapshot = replace(options, base_url=url, headers=headers)
-    if isinstance(snapshot, DirectOptions):
+    if isinstance(snapshot, StandaloneOptions):
         snapshot.model_key = _standalone_model_key(snapshot)
     return snapshot
 
 
-def _standalone_model_key(options: DirectOptions) -> E2eeModelKey | None:
+def _standalone_model_key(options: StandaloneOptions) -> ModelKey | None:
     """Use the same canonical key for routing, encryption and later verification."""
     key = options.model_key
     if key is None:
@@ -197,14 +197,12 @@ def _standalone_model_key(options: DirectOptions) -> E2eeModelKey | None:
     if key.signing_algo not in ('ed25519', 'ecdsa'):
         raise verification_failure('e2ee.model_public_key_invalid')
     try:
-        _, public = canonical_e2ee_public_key(key)
+        pin = model_key_pin(key)
     except (RuntimeError, ValueError, VerificationError) as error:
         raise verification_failure(
             'e2ee.model_public_key_invalid', cause=error
         ) from error
-    if key.signing_algo == 'ecdsa':
-        public = public[1:]
-    return replace(key, public_key=public.hex())
+    return replace(key, public_key=pin)
 
 
 def _validate_e2ee(options: RequestOptions) -> None:

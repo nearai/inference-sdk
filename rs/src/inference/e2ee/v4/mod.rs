@@ -11,7 +11,7 @@ use crate::{
     inference::e2ee::{
         canonical_reply_key, decrypt_symmetric, derive_hkdf_sha256,
         encrypt_bytes_with_aad_and_shared_secret, invalid, remove_body_headers,
-        remove_e2ee_headers, E2eeModelKey, PreparedE2eeChatRequest, ResponseContext, ResponseKey,
+        remove_e2ee_headers, ModelKey, PreparedE2eeRequest, ResponseContext, ResponseKey,
     },
     utils::decode_hex,
     ApiError, InferenceError, SigningAlgo, VerificationError,
@@ -206,9 +206,9 @@ pub(super) fn resolve_endpoint_path(path: &str) -> Result<&'static str, ApiError
 pub(super) fn prepare_decoded_v4(
     mut request: reqwest::Request,
     value: &Value,
-    model: &E2eeModelKey,
+    model: &ModelKey,
     resolved_path: &'static str,
-) -> Result<PreparedE2eeChatRequest, InferenceError> {
+) -> Result<PreparedE2eeRequest, InferenceError> {
     let raw_bytes = crate::inference::protocol::request_json(&request)?;
     let outer_model = value
         .get("model")
@@ -282,7 +282,7 @@ pub(super) fn prepare_decoded_v4(
         );
     }
     *request.body_mut() = Some(Value::Object(outer).to_string().into());
-    Ok(PreparedE2eeChatRequest {
+    Ok(PreparedE2eeRequest {
         request,
         ctx: ResponseContext {
             key,

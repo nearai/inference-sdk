@@ -13,8 +13,11 @@ import (
 	"unicode/utf8"
 )
 
-// PreparedE2EEChatRequest encrypts for a caller-authenticated key. This helper
-// does not verify that key or completion signatures. Retain original wire bytes.
+// PreparedE2EERequest holds an encrypted request and decrypts its response.
+// Authenticate the model key separately and retain the wire bytes for signature verification.
+type PreparedE2EERequest = PreparedE2EEChatRequest
+
+// PreparedE2EEChatRequest is the original name for PreparedE2EERequest.
 type PreparedE2EEChatRequest struct {
 	Request       *http.Request
 	key           e2eeKey
@@ -91,7 +94,7 @@ func prepareE2EEV3ChatRequest(req *http.Request, key E2EEModelKey) (*PreparedE2E
 	return &PreparedE2EEChatRequest{Request: r, key: clientKey, version: E2EEVersion3}, nil
 }
 
-func (p *PreparedE2EEChatRequest) DecryptJSON(wire []byte) ([]byte, error) {
+func (p *PreparedE2EERequest) DecryptJSON(wire []byte) ([]byte, error) {
 	wire = bytes.TrimPrefix(wire, []byte("\ufeff"))
 	if p.version == E2EEVersion4 {
 		if p.v4OuterStream {
@@ -138,10 +141,10 @@ func PrepareE2EEChatRequestWithVersion(req *http.Request, key E2EEModelKey, vers
 	return nil, failure("api.invalid_input", nil)
 }
 
-func canonicalModelKey(key E2EEModelKey) (E2EEModelKey, error) {
+func canonicalModelKey(key ModelKey) (ModelKey, error) {
 	_, public, err := canonicalReplyKey(key.SigningAlgo, key.PublicKey)
 	if err != nil {
-		return E2EEModelKey{}, err
+		return ModelKey{}, err
 	}
 	if key.SigningAlgo == ECDSA {
 		public = public[1:]
@@ -153,7 +156,7 @@ func canonicalModelKey(key E2EEModelKey) (E2EEModelKey, error) {
 // PrepareE2EEV4Request wraps and encrypts any supported E2EE v4 JSON request.
 // When endpointPath is empty, it is inferred from req.URL.Path.
 // An optional keyMode may be "ephemeral" for Gateway Chat Completions.
-func PrepareE2EEV4Request(req *http.Request, key E2EEModelKey, endpointPath string, keyMode ...string) (*PreparedE2EEChatRequest, error) {
+func PrepareE2EEV4Request(req *http.Request, key ModelKey, endpointPath string, keyMode ...string) (*PreparedE2EERequest, error) {
 	if len(keyMode) > 1 || (len(keyMode) == 1 && keyMode[0] != "" && keyMode[0] != "ephemeral") {
 		return nil, failure("api.invalid_input", nil)
 	}
@@ -253,7 +256,7 @@ func PrepareE2EEV4Request(req *http.Request, key E2EEModelKey, endpointPath stri
 	if len(keyMode) == 1 && keyMode[0] != "" {
 		r.Header.Set("X-Key-Mode", keyMode[0])
 	}
-	return &PreparedE2EEChatRequest{
+	return &PreparedE2EERequest{
 		Request:       r,
 		key:           clientKey,
 		version:       E2EEVersion4,
@@ -265,7 +268,7 @@ func PrepareE2EEV4Request(req *http.Request, key E2EEModelKey, endpointPath stri
 }
 
 // DecryptSSE streams protocol fields while retaining SSE controls. It owns source.
-func (p *PreparedE2EEChatRequest) DecryptSSE(source io.ReadCloser) io.ReadCloser {
+func (p *PreparedE2EERequest) DecryptSSE(source io.ReadCloser) io.ReadCloser {
 	dec, fin := p.newSSEDecryptor()
 	return &sseReader{
 		source:     source,

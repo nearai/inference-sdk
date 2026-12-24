@@ -66,7 +66,8 @@ pub use receipts::{
 pub use inference::e2ee::{
     prepare_e2ee_chat_request, prepare_e2ee_chat_request_with_key_mode,
     prepare_e2ee_chat_request_with_version, prepare_e2ee_v4_request,
-    prepare_e2ee_v4_request_with_key_mode, E2eeModelKey, E2eeVersion, PreparedE2eeChatRequest,
+    prepare_e2ee_v4_request_with_key_mode, E2eeModelKey, E2eeVersion, ModelKey,
+    PreparedE2eeChatRequest, PreparedE2eeRequest,
 };
 pub use transport::{create_ohttp_client, create_pinned_tls_client, OhttpClient};
 

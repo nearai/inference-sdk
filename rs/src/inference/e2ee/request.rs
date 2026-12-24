@@ -23,19 +23,19 @@ pub fn prepare_e2ee_chat_request_with_key_mode(
 /// Prepare one full-body v4 request for a supported model endpoint.
 pub fn prepare_e2ee_v4_request(
     request: reqwest::Request,
-    model: &E2eeModelKey,
+    model: &ModelKey,
     endpoint_path: Option<&str>,
-) -> Result<PreparedE2eeChatRequest, InferenceError> {
+) -> Result<PreparedE2eeRequest, InferenceError> {
     prepare_e2ee_v4_request_with_key_mode(request, model, endpoint_path, None)
 }
 
 /// Prepare a v4 JSON request. Ephemeral mode is limited to Gateway Chat Completions.
 pub fn prepare_e2ee_v4_request_with_key_mode(
     request: reqwest::Request,
-    model: &E2eeModelKey,
+    model: &ModelKey,
     endpoint_path: Option<&str>,
     key_mode: Option<crate::ModelKeyMode>,
-) -> Result<PreparedE2eeChatRequest, InferenceError> {
+) -> Result<PreparedE2eeRequest, InferenceError> {
     let resolved = v4::resolve_endpoint_path(endpoint_path.unwrap_or(request.url().path()))?;
     let decoded = decode_request(&request)?;
     prepare_decoded_request(
@@ -53,11 +53,11 @@ pub fn prepare_e2ee_v4_request_with_key_mode(
 pub(crate) fn prepare_decoded_request(
     request: reqwest::Request,
     decoded: &Value,
-    model: &E2eeModelKey,
+    model: &ModelKey,
     version: E2eeVersion,
     resolved: &'static str,
     key_mode: Option<crate::ModelKeyMode>,
-) -> Result<PreparedE2eeChatRequest, InferenceError> {
+) -> Result<PreparedE2eeRequest, InferenceError> {
     if version == E2eeVersion::V3 {
         if key_mode.is_some() || resolved != "/v1/chat/completions" {
             return Err(crate::utils::errors::input(
@@ -96,16 +96,9 @@ pub(crate) fn prepare_decoded_request(
 }
 
 /// Encrypted request and a private response key. Caller must authenticate the model key first.
-pub struct PreparedE2eeChatRequest {
+pub struct PreparedE2eeRequest {
     pub request: reqwest::Request,
     pub(crate) ctx: ResponseContext,
-}
-
-impl PreparedE2eeChatRequest {
-    pub fn decrypt_json(&self, bytes: &[u8]) -> Result<Value, InferenceError> {
-        let (value, _) = self.ctx.decrypt_json(bytes)?;
-        Ok(value)
-    }
 }
 
 impl ResponseContext {
@@ -191,9 +184,14 @@ fn prepare_e2ee_v3_chat_request(
     })
 }
 
-impl PreparedE2eeChatRequest {
-    /// Decrypt SSE under consumer backpressure. This helper performs no attestation
-    /// or receipt verification; retain the original wire bytes separately.
+impl PreparedE2eeRequest {
+    pub fn decrypt_json(&self, bytes: &[u8]) -> Result<Value, InferenceError> {
+        let (value, _) = self.ctx.decrypt_json(bytes)?;
+        Ok(value)
+    }
+
+    /// Decrypt SSE under consumer backpressure. Retain the original wire bytes
+    /// separately for receipt verification.
     pub fn decrypt_sse(self, mut source: crate::ByteStream) -> crate::ByteStream {
         use futures_util::StreamExt;
         Box::pin(async_stream::try_stream! {

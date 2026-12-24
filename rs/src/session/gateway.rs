@@ -1,4 +1,4 @@
-use super::candidates::collect_models;
+use super::candidates::{collect_models, route_for};
 use super::*;
 use crate::transport::{ordinary_client, Transport};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -20,9 +20,9 @@ impl Session {
         self.models.get(self.selected_index?)
     }
 
-    pub(crate) fn model_key(&self) -> Option<E2eeModelKey> {
+    pub(crate) fn model_key(&self) -> Option<ModelKey> {
         self.selected_model().and_then(|m| {
-            m.signing_public_key.as_ref().map(|key| E2eeModelKey {
+            m.signing_public_key.as_ref().map(|key| ModelKey {
                 signing_algo: m.evidence.signer.signing_algo,
                 public_key: key.clone(),
             })
@@ -67,7 +67,9 @@ pub(super) async fn create_session(
         (Transport::Http(client), None)
     };
     let mut models = Vec::new();
-    let selection = collect_models(model, &api, options, &mut models).await;
+    let selection = collect_models(model, &api, options, &mut models)
+        .await
+        .and_then(|()| route_for(&models, options));
     let verified_at = verified_at();
     let selected_index = match selection {
         Ok(index) => index,

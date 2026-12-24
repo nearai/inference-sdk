@@ -66,6 +66,49 @@ async fn pins(server: &MockServer) -> Vec<reqwest::header::HeaderValue> {
 }
 
 #[tokio::test]
+async fn standalone_retries_keep_the_supplied_ephemeral_key() {
+    let server = MockServer::start().await;
+    Mock::given(path(CHAT))
+        .respond_with(
+            ResponseTemplate::new(409)
+                .insert_header("retry-after", "0")
+                .set_body_json(json!({"error":{"code":"stale_model_key"}})),
+        )
+        .mount(&server)
+        .await;
+
+    let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]).verifying_key();
+    let public_key = hex::encode(key.as_bytes());
+    let options = ChatCompletionOptions {
+        connection: CloudApiOptions {
+            base_url: format!("{}/v1", server.uri()),
+            max_retries: 1,
+            ..Default::default()
+        },
+        model_key: Some(ModelKey {
+            signing_algo: SigningAlgo::Ed25519,
+            public_key: public_key.clone(),
+        }),
+        model_key_mode: Some(ModelKeyMode::Ephemeral),
+        e2ee: true,
+        ..Default::default()
+    };
+    let error = create_chat_completion(body(), options).await.unwrap_err();
+    assert!(matches!(
+        error,
+        InferenceError::Api(ApiError::StaleModelKey)
+    ));
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        assert_eq!(request.url.path(), CHAT);
+        assert_eq!(request.headers["x-model-pub-key"], public_key);
+        assert_eq!(request.headers["x-key-mode"], "ephemeral");
+        assert_eq!(request.headers["x-encryption-version"], "4");
+    }
+}
+
+#[tokio::test]
 async fn reuses_candidates_and_preserves_gateway_limits() {
     for case in cases().recovery {
         let (server, fixture, client) = replicas().await;

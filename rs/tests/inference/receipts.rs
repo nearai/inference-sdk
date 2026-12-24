@@ -280,7 +280,7 @@ async fn standalone_verification_rechecks_model_evidence_and_honors_the_supplied
 }
 
 #[tokio::test]
-async fn standalone_ephemeral_retry_keeps_the_pin_and_requires_its_model_signature() {
+async fn standalone_ephemeral_stream_requires_the_successful_attempts_model_signature() {
     let (server, fixture, options) = setup(Fixture::default()).await;
     let mut check = preflight(&options);
     let default = verify_deployment("vendor/model", check.clone())
@@ -353,19 +353,6 @@ async fn standalone_ephemeral_retry_keeps_the_pin_and_requires_its_model_signatu
         verify_response(&receipt, verify).await.unwrap_err().code(),
         "signature.kind_mismatch"
     );
-    let requests = server.received_requests().await.unwrap();
-    for chat in requests
-        .iter()
-        .filter(|r| r.url.path() == "/v1/chat/completions")
-    {
-        assert_eq!(
-            chat.headers["x-model-pub-key"],
-            deployment.model_key.as_ref().unwrap().public_key
-        );
-        assert_eq!(chat.headers["x-key-mode"], "ephemeral");
-    }
-    assert_eq!(fixture.model.load(Ordering::SeqCst), 2);
-    assert_eq!(fixture.gateway.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]

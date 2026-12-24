@@ -22,12 +22,32 @@ pub(super) fn select_model_index(
     }
 }
 
+pub(super) fn route_for(
+    models: &[VerifiedModelAttestation],
+    options: &InferenceClientOptions,
+) -> Result<Option<usize>, InferenceError> {
+    if models.is_empty() {
+        return Ok(None);
+    }
+    let selected = select_model_index(models, options, &[], |count| {
+        rand::thread_rng().gen_range(0..count)
+    });
+    if selected.is_none() {
+        return Err(protocol(
+            "e2ee.model_public_key_required",
+            "no matching verified model public key",
+        )
+        .into());
+    }
+    Ok(selected)
+}
+
 pub(super) async fn collect_models(
     model: &str,
     api: &CloudApiClient,
     options: &InferenceClientOptions,
     models: &mut Vec<VerifiedModelAttestation>,
-) -> Result<Option<usize>, InferenceError> {
+) -> Result<(), InferenceError> {
     let capabilities = api.fetch_model_capabilities(model).await?;
     if !supports_near_model_attestation(&capabilities) {
         if options.requires_model() {
@@ -37,7 +57,7 @@ pub(super) async fn collect_models(
             )
             .into());
         }
-        return Ok(None);
+        return Ok(());
     }
     let ephemeral = options.uses_ephemeral_model_key();
     let fetched = api
@@ -85,15 +105,5 @@ pub(super) async fn collect_models(
             return Err(error.into());
         }
     }
-    let selected = select_model_index(models, options, &[], |count| {
-        rand::thread_rng().gen_range(0..count)
-    });
-    if selected.is_none() {
-        return Err(protocol(
-            "e2ee.model_public_key_required",
-            "no matching verified model public key",
-        )
-        .into());
-    }
-    Ok(selected)
+    Ok(())
 }

@@ -9,15 +9,15 @@ from typing import Literal
 import httpx
 
 from ..session.gateway import Session
-from .options import DirectOptions
+from .options import StandaloneOptions
 
 type DecryptResponse = Callable[[httpx.Response], Awaitable[httpx.Response]]
 
 
-class Direct:
+class StandaloneRoute:
     """A single route supplied by the caller, fixed across retries."""
 
-    def __init__(self, options: DirectOptions):
+    def __init__(self, options: StandaloneOptions):
         self.options = options
         self.model_key = options.model_key
         self.ephemeral = options.model_key_mode == 'ephemeral'
@@ -32,7 +32,7 @@ class Direct:
             await self.http_client.aclose()
 
 
-type Route = Direct | Session
+type Route = StandaloneRoute | Session
 
 
 @dataclass(frozen=True)

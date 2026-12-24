@@ -410,7 +410,7 @@ test('standalone retries keep the supplied ephemeral key', async () => {
     return Response.json(
       { error: { code: 'stale_model_key' } },
       {
-        status: 503,
+        status: 409,
         headers: { 'retry-after-ms': '1' },
       },
     );
@@ -424,12 +424,13 @@ test('standalone retries keep the supplied ephemeral key', async () => {
       modelKeyMode: 'ephemeral',
       maxRetries: 1,
     }),
-  ).rejects.toMatchObject({ status: 503 });
+  ).rejects.toMatchObject({ status: 409 });
   expect(seen).toHaveLength(2);
   for (const req of seen) {
     expect(new URL(req.url).pathname).toBe('/v1/chat/completions');
     expect(req.headers.get('x-model-pub-key')).toBe(modelKey.publicKey);
     expect(req.headers.get('x-key-mode')).toBe('ephemeral');
+    expect(req.headers.get('x-encryption-version')).toBe('4');
   }
 });
 

@@ -1,7 +1,7 @@
 use crate::{
     find_model_attestations_for_signature, session::Session, verify_gateway_response,
-    verify_model_response, CompletionSignature, CompletionSignatureKind, E2eeModelKey,
-    InferenceError, VerificationError, VerifiedGatewayAttestation, VerifiedModelAttestation,
+    verify_model_response, CompletionSignature, CompletionSignatureKind, InferenceError, ModelKey,
+    VerificationError, VerifiedGatewayAttestation, VerifiedModelAttestation,
 };
 use bytes::Bytes;
 use std::sync::Arc;
@@ -42,7 +42,7 @@ pub(crate) enum SignerPolicy {
 pub(crate) struct ReceiptBinding {
     pub request: Vec<u8>,
     pub session: Option<Arc<Session>>,
-    pub model_key: Option<E2eeModelKey>,
+    pub model_key: Option<ModelKey>,
     pub policy: SignerPolicy,
 }
 

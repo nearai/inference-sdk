@@ -54,14 +54,14 @@ impl Endpoint {
 
     pub(super) fn validate(self, options: &SendOptions) -> Result<(), ApiError> {
         match self {
-            Self::SystemOne if options.ohttp || options.e2ee => {
-                Err(input("systemone", "requires a plaintext Gateway client"))
-            }
-            Self::Messages | Self::Responses if options.e2ee => Err(input(
+            Self::Embeddings => embeddings::validate_options(options),
+            Self::Responses | Self::Messages if options.e2ee => Err(input(
                 "e2ee",
                 "Responses and Messages require E2EE disabled",
             )),
-            Self::Embeddings => embeddings::validate_options(options),
+            Self::SystemOne if options.ohttp || options.e2ee => {
+                Err(input("systemone", "requires a plaintext Gateway client"))
+            }
             _ => Ok(()),
         }
     }
@@ -75,14 +75,17 @@ impl Endpoint {
     }
 
     pub(super) fn pin_model_key(self) -> bool {
-        self != Self::Messages
+        match self {
+            Self::Chat | Self::Embeddings | Self::Responses | Self::SystemOne => true,
+            Self::Messages => false,
+        }
     }
 
     pub(super) fn signer_policy(self, options: &SendOptions) -> SignerPolicy {
         match self {
+            Self::Chat if options.uses_ephemeral_model_key() => SignerPolicy::ModelOnly,
+            Self::Chat | Self::Embeddings | Self::SystemOne => SignerPolicy::GatewayOrModel,
             Self::Responses | Self::Messages => SignerPolicy::GatewayOnly,
-            _ if options.uses_ephemeral_model_key() => SignerPolicy::ModelOnly,
-            _ => SignerPolicy::GatewayOrModel,
         }
     }
 

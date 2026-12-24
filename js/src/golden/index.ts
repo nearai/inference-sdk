@@ -15,4 +15,5 @@ export {
 export {
   type CreateDefaultGoldenMeasurementsVerifierParams,
   fetchGoldenMeasurementsCatalog,
+  type FetchGoldenMeasurementsCatalogParams,
 } from './source';

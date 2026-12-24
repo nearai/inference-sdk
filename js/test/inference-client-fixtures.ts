@@ -23,7 +23,7 @@ import {
 } from '../src/node';
 import type { InferenceClientBaseOptions } from '../src/inference-client';
 import * as nodeHttps from '../src/node/https';
-import type { SecureChatJsonObject } from '../src/types/inference-client';
+import type { JsonObject } from '../src/types/shared';
 import {
   appCompose,
   createGatewayTlsQuote,
@@ -137,7 +137,7 @@ export function encryptE2eeText({
 export function v4ChatStream(
   request: Request,
   body: Uint8Array,
-  event: SecureChatJsonObject | null,
+  event: JsonObject | null,
 ): Uint8Array {
   const endpointPath = '/v1/chat/completions';
   const replyKey = {
@@ -162,11 +162,7 @@ export function v4ChatStream(
   });
   const { requestNonce } = decodeE2eeV4RequestFrame(plaintext);
   const responseSalt = nacl.randomBytes(16);
-  function record(
-    payload: SecureChatJsonObject,
-    chunkSeq: number,
-    isFinal = false,
-  ) {
+  function record(payload: JsonObject, chunkSeq: number, isFinal = false) {
     const blob = encryptE2eeV4Blob({
       payload,
       replyKey,

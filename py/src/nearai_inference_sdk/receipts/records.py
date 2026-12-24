@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import TYPE_CHECKING
 
-from ..inference.protocol import Direct, Route
+from ..inference.protocol import Route, StandaloneRoute
 from ..types.inference_client import VerifiedCompletionResult
 from ..utils.errors import (
     ApiError,
@@ -169,15 +169,15 @@ class Receipts:
             raise RuntimeError('InferenceClient is closed')
         if not self.enabled or generation != self.generation:
             return
-        if isinstance(route, Direct):
+        if isinstance(route, StandaloneRoute):
             assert self.handle is not None
             self.handle._id = id
             self.handle._record = _Capture(
-                request_body,
-                response_body,
-                route.model_key if endpoint.pin_model_key else None,
-                route.ephemeral,
-                endpoint.gateway_only,
+                request_body=request_body,
+                response_body=response_body,
+                model_key=route.model_key if endpoint.pin_model_key else None,
+                ephemeral=route.ephemeral,
+                requires_gateway_signature=endpoint.requires_gateway_signature,
             )
             response_body.add_done_callback(self.handle._on_body_done)
             return
@@ -185,7 +185,9 @@ class Receipts:
             id,
             request_body,
             response_body,
-            bind_receipt(route, gateway_only=endpoint.gateway_only),
+            bind_receipt(
+                route, requires_gateway_signature=endpoint.requires_gateway_signature
+            ),
         )
         response_body.add_done_callback(record.on_body_done)
         if self._get(id) is not None:

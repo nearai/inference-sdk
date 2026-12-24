@@ -12,12 +12,33 @@ import {
   parseCompletionId,
   type StreamProtocol,
 } from './events';
+import type { SignerPolicy, WireExchange } from './verify';
+
+export type RecordExchange = (
+  exchange: WireExchange,
+  signerPolicy: SignerPolicy,
+) => void;
+
+export type PendingReceipt = {
+  requestBody: Uint8Array;
+  signerPolicy: SignerPolicy;
+  recordExchange: RecordExchange;
+};
+
+// A stream can supply its ID before the signed bytes are complete.
+export function fillReceipt(
+  { requestBody, signerPolicy, recordExchange }: PendingReceipt,
+  id: string,
+  responseBody: Promise<Uint8Array>,
+) {
+  recordExchange({ id, requestBody, responseBody }, signerPolicy);
+}
 
 export async function captureCompletion(
   protocol: StreamProtocol,
   reply: Reply,
 ) {
-  const { response, signal, register, decryptResponse } = reply;
+  const { response, signal, receipt, decryptResponse } = reply;
   if (!response.ok) return response;
   if (!response.body) {
     if (decryptResponse) return decryptResponse(response);
@@ -26,15 +47,15 @@ export async function captureCompletion(
   if (!isServerSentEventResponse(response))
     return captureJson(reply, parseCompletionId);
   if (!decryptResponse)
-    return captureStream(response, protocol, signal, register);
+    return captureStream(response, protocol, signal, receipt);
   // Capture ciphertext while observing IDs and terminal events in plaintext.
-  const chunks: Uint8Array[] | undefined = register ? [] : undefined;
+  const chunks: Uint8Array[] | undefined = receipt ? [] : undefined;
   const stream = await decryptResponse(captureWire(response, chunks));
-  return captureStream(stream, protocol, signal, register, chunks);
+  return captureStream(stream, protocol, signal, receipt, chunks);
 }
 
 export async function captureJson(
-  { response, register, decryptResponse }: Reply,
+  { response, receipt, decryptResponse }: Reply,
   receiptId: (value: unknown) => string | undefined,
 ) {
   function capture(bytes: Uint8Array, wire = bytes) {
@@ -45,10 +66,11 @@ export async function captureJson(
       throw invalidCompletionId(cause);
     }
     const id = receiptId(value);
-    if (id !== undefined) register?.(id, Promise.resolve(wire));
+    if (receipt && id !== undefined)
+      fillReceipt(receipt, id, Promise.resolve(wire));
   }
   if (decryptResponse) {
-    const chunks: Uint8Array[] | undefined = register ? [] : undefined;
+    const chunks: Uint8Array[] | undefined = receipt ? [] : undefined;
     const decrypted = await decryptResponse(captureWire(response, chunks));
     capture(
       new Uint8Array(await decrypted.clone().arrayBuffer()),
@@ -89,11 +111,11 @@ function captureStream(
   response: Response,
   protocol: StreamProtocol,
   signal: AbortSignal,
-  register?: Reply['register'],
+  receipt?: PendingReceipt,
   wire?: Uint8Array[],
 ) {
   if (!response.body) return response;
-  const capture = new ReceiptTransform(protocol, register, wire);
+  const capture = new ReceiptTransform(protocol, receipt, wire);
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>(
     capture,
   );
@@ -127,11 +149,11 @@ class ReceiptTransform implements Transformer<Uint8Array, Uint8Array> {
 
   constructor(
     private readonly protocol: StreamProtocol,
-    private readonly register?: Reply['register'],
+    private readonly receipt?: PendingReceipt,
     wire?: Uint8Array[],
   ) {
     this.chunks = wire ?? [];
-    this.capturePlaintext = !wire && !!register;
+    this.capturePlaintext = !wire && !!receipt;
   }
 
   transform(chunk: Uint8Array, controller: StreamController) {
@@ -195,13 +217,13 @@ class ReceiptTransform implements Transformer<Uint8Array, Uint8Array> {
 
   private startReceipt(id: string) {
     this.id = id;
-    if (!this.register) return;
+    if (!this.receipt) return;
     const body = new Promise<Uint8Array>((resolve, reject) => {
       this.resolveBody = resolve;
       this.rejectBody = reject;
     });
     void body.catch(() => undefined);
-    this.register(id, body);
+    fillReceipt(this.receipt, id, body);
   }
 
   private fail(controller: StreamController, error: ApiError) {

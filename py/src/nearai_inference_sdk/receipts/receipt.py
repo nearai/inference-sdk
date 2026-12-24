@@ -9,7 +9,7 @@ from typing import Unpack
 from ..cloud_api.signature import fetch_completion_signature
 from ..types.chat import CompletionSignature
 from ..types.cloud_api import CloudApiOptions
-from ..types.e2ee import E2eeModelKey
+from ..types.e2ee import ModelKey
 from ..types.inference_client import VerifiedCompletionResult
 from ..types.verification import VerifiedGatewayAttestation, VerifiedModelAttestation
 from ..utils.errors import (
@@ -27,9 +27,9 @@ from .verify import Binding, verify_signature
 class _Capture:
     request_body: bytes
     response_body: asyncio.Future[bytes]
-    model_key: E2eeModelKey | None
+    model_key: ModelKey | None
     ephemeral: bool
-    gateway_only: bool
+    requires_gateway_signature: bool
 
 
 @dataclass(slots=True, eq=False)
@@ -88,7 +88,7 @@ async def verify_response(
             models=reports,
             model_key=record.model_key,
             ephemeral=record.ephemeral,
-            gateway_only=record.gateway_only,
+            requires_gateway_signature=record.requires_gateway_signature,
         ),
         response_id,
         record.request_body,

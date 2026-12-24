@@ -203,7 +203,7 @@ func TestStandaloneVerificationUsesCallerConnectionAndEvidence(t *testing.T) {
 	}
 	o := ChatCompletionOptions{
 		ClientOptions: preflight.ClientOptions, Receipt: NewResponseReceipt(),
-		ModelKey: &E2EEModelKey{SigningAlgo: ECDSA, PublicKey: f.a.SigningPublicKey},
+		ModelKey: &ModelKey{SigningAlgo: ECDSA, PublicKey: f.a.SigningPublicKey},
 	}
 	result, err := NewChatCompletion(t.Context(), typedChatRequest(), o)
 	if err != nil {
@@ -383,24 +383,27 @@ func TestStandaloneE2EEWithExplicitOHTTPTransport(t *testing.T) {
 	}
 }
 
-func TestStandaloneRetryNeverReplacesEphemeralKey(t *testing.T) {
-	f := newFakeCloud(t)
+func TestStandaloneRetriesKeepTheSuppliedEphemeralKey(t *testing.T) {
+	publicKey := newFakeCloud(t).a.SigningPublicKey
 	attempts := 0
 	transport := cloudTestTransport(func(req *http.Request) (*http.Response, error) {
 		attempts++
-		if req.URL.Path != "/v1/chat/completions" || req.Header.Get("X-Model-Pub-Key") != f.a.SigningPublicKey ||
+		if req.URL.Path != "/v1/chat/completions" || req.Header.Get("X-Model-Pub-Key") != publicKey ||
 			req.Header.Get("X-Key-Mode") != "ephemeral" || req.Header.Get("X-Encryption-Version") != "4" {
-			t.Fatalf("unexpected request or model key: %s", req.URL)
+			t.Fatalf("attempt %d expected v4 Chat with the supplied ephemeral key, got %s", attempts, req.URL)
 		}
 		return &http.Response{
-			StatusCode: http.StatusConflict, Header: http.Header{"Retry-After": {"0"}},
-			Body: io.NopCloser(strings.NewReader(`{"error":{"code":"stale_model_key"}}`)),
+			StatusCode: http.StatusConflict,
+			Header:     http.Header{"Retry-After": {"0"}},
+			Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"stale_model_key"}}`)),
 		}, nil
 	})
 	o := ChatCompletionOptions{
 		ClientOptions: ClientOptions{HTTPClient: &http.Client{Transport: transport}},
-		ModelKey:      &E2EEModelKey{SigningAlgo: Ed25519, PublicKey: f.a.SigningPublicKey},
-		E2EE:          true, ModelKeyMode: "ephemeral", MaxRetries: 1,
+		ModelKey:      &ModelKey{SigningAlgo: Ed25519, PublicKey: publicKey},
+		E2EE:          true,
+		ModelKeyMode:  "ephemeral",
+		MaxRetries:    1,
 	}
 	_, err := NewChatCompletion(t.Context(), typedChatRequest(), o)
 	requireInferenceHTTPStatus(t, err, http.StatusConflict)

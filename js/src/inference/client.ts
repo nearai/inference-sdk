@@ -4,7 +4,7 @@ import type { Receipts } from '../receipts/records';
 import { bindReceipt, type CapturedResponse } from '../receipts/verify';
 import type { Sessions } from '../session/preflight';
 import { parseJsonBytes } from '../utils/common';
-import { createSender, type SendOptions } from './execute';
+import { createSender, type RequestTarget, type SendOptions } from './execute';
 import type { InferenceConfig } from './options';
 
 const rejectedKey = v.object({
@@ -24,7 +24,7 @@ async function isKeyRejected(response: Response) {
 }
 
 type ClientInvocation = SendOptions & {
-  register?: (record: CapturedResponse) => void;
+  saveReceipt?: (record: CapturedResponse) => void;
 };
 
 export class Inference {
@@ -39,41 +39,40 @@ export class Inference {
     this.provider = {
       cloud: config.cloud,
       startRequest: () => {
-        const register = this.recorder();
+        const saveReceipt = this.receipts?.recorder();
         return (request, deadline) =>
-          this.send(request, { source: 'provider', deadline, register });
+          this.send(request, { source: 'provider', deadline, saveReceipt });
       },
     };
   }
 
-  private recorder() {
-    const receipts = this.receipts;
-    if (!receipts) return;
-    const generation = receipts.generation;
-    return (record: CapturedResponse) => receipts.register(record, generation);
-  }
-
   send(request: Request, invocation: ClientInvocation) {
-    const register = invocation.register ?? this.recorder();
+    const saveReceipt = invocation.saveReceipt ?? this.receipts?.recorder();
     return this.execute(request, {
       ...invocation,
-      target: async (model, signal) => {
-        const session = await this.sessions.forRequest(model, signal);
-        return {
-          fetch: session.fetch,
-          modelKey: session.route?.modelKey,
-          record: register
-            ? (exchange, policy) =>
-                register({ ...exchange, binding: bindReceipt(session, policy) })
-            : undefined,
-          onResponse: session.route?.ephemeral
-            ? async (response) => {
-                if (await isKeyRejected(response))
-                  this.sessions.rejectKey(model, session);
-              }
-            : undefined,
-        };
-      },
+      target: (model, signal) => this.requestTarget(model, signal, saveReceipt),
     });
+  }
+
+  private async requestTarget(
+    model: string,
+    signal: AbortSignal,
+    saveReceipt: ClientInvocation['saveReceipt'],
+  ): Promise<RequestTarget> {
+    const session = await this.sessions.forRequest(model, signal);
+    return {
+      fetch: session.fetch,
+      modelKey: session.route?.modelKey,
+      recordExchange: saveReceipt
+        ? (exchange, policy) =>
+            saveReceipt({ ...exchange, binding: bindReceipt(session, policy) })
+        : undefined,
+      onResponse: session.route?.ephemeral
+        ? async (response) => {
+            if (await isKeyRejected(response))
+              this.sessions.rejectKey(model, session);
+          }
+        : undefined,
+    };
   }
 }

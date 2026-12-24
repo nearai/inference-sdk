@@ -83,7 +83,7 @@ enum Route {
     Client(Arc<Sessions>),
     Standalone {
         transport: crate::transport::Transport,
-        model_key: Option<E2eeModelKey>,
+        model_key: Option<ModelKey>,
     },
 }
 

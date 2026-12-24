@@ -72,7 +72,7 @@ func (s *openSSESource) Close() error {
 func TestE2EEInvalidUTF8BeforeRecordEnds(t *testing.T) {
 	for name, version := range map[string]E2EEVersion{"v3": E2EEVersion3, "v4": E2EEVersion4} {
 		t.Run(name, func(t *testing.T) {
-			prepared := PreparedE2EEChatRequest{version: version, v4OuterStream: true}
+			prepared := PreparedE2EERequest{version: version, v4OuterStream: true}
 			source := &openSSESource{data: []byte{0xff}, err: io.ErrUnexpectedEOF}
 			reader := prepared.DecryptSSE(source)
 			defer reader.Close()
@@ -108,7 +108,7 @@ func TestSSEInterruptedUTF8(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			source := &openSSESource{data: []byte("data: \xe2"), err: end}
-			prepared := PreparedE2EEChatRequest{version: E2EEVersion4, v4OuterStream: true}
+			prepared := PreparedE2EERequest{version: E2EEVersion4, v4OuterStream: true}
 			reader := prepared.DecryptSSE(source)
 			defer reader.Close()
 			visible, err := io.ReadAll(reader)

@@ -2,7 +2,7 @@ import { Buffer } from 'buffer';
 import { createScanner } from 'jsonc-parser';
 import nacl from 'tweetnacl';
 import type { E2eeModelKey, E2eeV4EndpointPath } from '../types/e2ee';
-import type { SecureChatJsonObject } from '../types/inference-client';
+import type { JsonObject } from '../types/shared';
 import { concatChunks, hexToBuffer, utf8 } from '../utils/common';
 import {
   ApiError,
@@ -70,7 +70,7 @@ function validOuterMetadata(key: string, value: unknown): boolean {
 }
 
 function validateV4OuterEnvelope(
-  obj: SecureChatJsonObject,
+  obj: JsonObject,
   allowedCiphertextKeys: readonly string[],
   isSse: boolean,
 ): void {
@@ -243,7 +243,7 @@ export function buildE2eeV4ResponseAad({
 }
 
 export type EncryptE2eeV4RequestParams = {
-  readonly body: SecureChatJsonObject;
+  readonly body: JsonObject;
   readonly rawBodyBytes?: Uint8Array;
   readonly endpointPath: E2eeV4EndpointPath;
   readonly modelKey: E2eeModelKey;
@@ -253,7 +253,7 @@ export type EncryptE2eeV4RequestParams = {
 };
 
 export type EncryptedE2eeV4Request = {
-  readonly body: SecureChatJsonObject;
+  readonly body: JsonObject;
   readonly requestNonce: Uint8Array;
   readonly requestSharedSecret: Uint8Array;
   readonly endpointPath: E2eeV4EndpointPath;
@@ -322,7 +322,7 @@ export function encryptE2eeV4Request({
       modelKey: { ...modelKey, associatedData },
     });
 
-  const envelope: SecureChatJsonObject = supportsStream
+  const envelope: JsonObject = supportsStream
     ? {
         model: outerModel,
         stream: outerStream,
@@ -342,7 +342,7 @@ export function encryptE2eeV4Request({
 }
 
 export type EncryptE2eeV4BlobParams = {
-  readonly payload: SecureChatJsonObject;
+  readonly payload: JsonObject;
   readonly rawPayloadBytes?: Uint8Array;
   readonly replyKey: E2eeModelKey;
   readonly requestSharedSecret: Uint8Array;
@@ -419,7 +419,7 @@ export type DecryptE2eeV4PayloadParams = {
 };
 
 export type DecryptedE2eeV4Payload = {
-  readonly payload: SecureChatJsonObject;
+  readonly payload: JsonObject;
   readonly responseSalt: Uint8Array;
   readonly rawText: string;
 };
@@ -514,11 +514,11 @@ export type E2eeV4ResponseContext = {
 };
 
 export type DecryptE2eeV4ResponseParams = E2eeV4ResponseContext & {
-  readonly body: SecureChatJsonObject;
+  readonly body: JsonObject;
 };
 
 export type DecryptedE2eeV4ResponseRaw = {
-  readonly payload: SecureChatJsonObject;
+  readonly payload: JsonObject;
   readonly rawText: string;
 };
 
@@ -567,7 +567,7 @@ export function decryptE2eeV4ResponseRaw({
  */
 export function decryptE2eeV4Response(
   params: DecryptE2eeV4ResponseParams,
-): SecureChatJsonObject {
+): JsonObject {
   return decryptE2eeV4ResponseRaw(params).payload;
 }
 
@@ -606,7 +606,7 @@ function requireTerminalCount(
   }
 }
 
-function streamAbort(error: SecureChatJsonObject, rawText: string) {
+function streamAbort(error: JsonObject, rawText: string) {
   const { message, type, code } = error;
   if (typeof message !== 'string' || !message)
     throw decryptionFailed('encrypted_abort');
@@ -817,11 +817,11 @@ function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
-function asJsonObject(value: unknown): SecureChatJsonObject | undefined {
+function asJsonObject(value: unknown): JsonObject | undefined {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     return undefined;
   }
-  return value as SecureChatJsonObject;
+  return value as JsonObject;
 }
 
 function asSseError(cause: unknown): ApiError | VerificationError | Error {

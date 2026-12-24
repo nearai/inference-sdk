@@ -5,6 +5,7 @@ export { supportsNearModelAttestation } from './cloud-api/metadata';
 export type { ModelAttestationCapabilities } from './types/cloud-api';
 
 // Standalone inference
+export type { ModelKey } from './types/e2ee';
 export type { InferenceOptions } from './types/standalone';
 
 // Chat Completions
@@ -161,6 +162,8 @@ export {
   parseModelCollateralParams,
   parseModelCpuCollateralParams,
   modelIntelQuote,
+  type FetchGatewayCollateralParams,
+  type FetchModelCollateralParams,
   type HardwareSources,
   type ModelCollateralParams,
 } from './attestation/collateral';
@@ -181,6 +184,7 @@ export {
   verifyGoldenMeasurements,
   createDefaultGoldenMeasurementsVerifier,
   fetchGoldenMeasurementsCatalog,
+  type FetchGoldenMeasurementsCatalogParams,
   GoldenMeasurementsCatalog,
   type VerifyGoldenMeasurementsParams,
   type GoldenMeasurementsVerifier,
@@ -222,6 +226,7 @@ export type {
   E2eeV4EndpointPath,
   PrepareE2eeChatRequestParams,
   PrepareE2eeV4RequestParams,
+  PreparedE2eeRequest,
   PreparedE2eeChatRequest,
 } from './types/e2ee';
 

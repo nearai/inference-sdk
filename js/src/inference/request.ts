@@ -1,14 +1,11 @@
 import { NO_ALIASING_HEADER } from '../cloud-api/connection';
 import { captureCompletion } from '../receipts/capture';
 import { removeE2eeHeaders } from '../transport/headers';
-import type { E2eeV4EndpointPath } from '../types/e2ee';
 import { invalidInput, VerificationError } from '../utils/errors';
 import { decodeInferenceRequest, prepareDecodedRequest } from './e2ee-request';
 import type { Operation, RequestContext } from './protocol';
 
 type JsonProtocol = {
-  pinModelKey: boolean;
-  encryptedPath?: E2eeV4EndpointPath;
   validate?: (body: Record<string, unknown>) => void;
   headers?: (headers: Headers, defaults: Headers) => void;
   receive: Operation['receive'];
@@ -16,22 +13,18 @@ type JsonProtocol = {
 
 export function parseChat(context: RequestContext) {
   return parseJsonRequest(context, {
-    pinModelKey: true,
-    encryptedPath: '/v1/chat/completions',
     receive: (reply) => captureCompletion('chat', reply),
   });
 }
 
 export function parseResponses(context: RequestContext) {
   return parseJsonRequest(context, {
-    pinModelKey: true,
     receive: (reply) => captureCompletion('responses', reply),
   });
 }
 
 export function parseMessages(context: RequestContext) {
   return parseJsonRequest(context, {
-    pinModelKey: false,
     headers(headers, defaults) {
       // Ignore any unrelated key inserted by the Anthropic wrapper.
       const key = defaults.get('x-api-key');
@@ -45,10 +38,10 @@ export function parseMessages(context: RequestContext) {
 }
 
 export async function parseJsonRequest(
-  { request, config, headers }: RequestContext,
+  { request, config, headers, encryptedPath }: RequestContext,
   protocol: JsonProtocol,
 ): Promise<Operation> {
-  if (config.e2ee && !protocol.encryptedPath) {
+  if (config.e2ee && !encryptedPath) {
     throw invalidInput({
       field: 'e2ee',
       reason: 'unsupported_value',
@@ -61,7 +54,7 @@ export async function parseJsonRequest(
     model: decoded.body.model,
     resource: 'completion',
     prepare(modelKey) {
-      if (config.e2ee && protocol.encryptedPath) {
+      if (config.e2ee && encryptedPath) {
         if (!modelKey)
           throw new VerificationError({
             code: 'policy.model_attestation_required',
@@ -74,15 +67,14 @@ export async function parseJsonRequest(
             ...config.e2ee,
           },
           decoded,
-          protocol.encryptedPath,
+          encryptedPath,
         );
       }
       const plain = new Headers(headers);
       plain.set(NO_ALIASING_HEADER, 'true');
       removeE2eeHeaders(plain);
       protocol.headers?.(plain, config.cloud.request.defaultHeaders);
-      if (protocol.pinModelKey && modelKey)
-        plain.set('x-model-pub-key', modelKey.publicKey);
+      if (modelKey) plain.set('x-model-pub-key', modelKey.publicKey);
       return {
         request: new Request(request, {
           headers: plain,

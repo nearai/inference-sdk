@@ -73,7 +73,8 @@ pub enum ApiError {
         retryable: bool,
     },
 
-    /// The cached key was discarded. A new caller-initiated request re-attests the model.
+    /// The Gateway rejected the ephemeral key with HTTP 409. Managed requests can
+    /// select another verified replica. Standalone callers must supply a replacement.
     #[error("model key is stale; refresh attestation before retrying")]
     StaleModelKey,
 

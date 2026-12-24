@@ -8,7 +8,10 @@ import {
   verifyResponse,
 } from '../src/browser';
 import * as node from '../src/node';
-import { captureCompletion } from '../src/receipts/capture';
+import {
+  captureCompletion,
+  type RecordExchange,
+} from '../src/receipts/capture';
 import { claimReceipt } from '../src/receipts/receipt';
 import {
   type ResponseRecord,
@@ -38,13 +41,17 @@ async function captureChat(contentType: string, chunks: Iterable<Uint8Array>) {
       controller.close();
     },
   });
-  const register = jest.fn<void, [string, Promise<Uint8Array>]>();
+  const recordExchange = jest.fn<void, Parameters<RecordExchange>>();
   const response = await captureCompletion('chat', {
     response: new Response(body, { headers: { 'content-type': contentType } }),
     signal: new AbortController().signal,
-    register,
+    receipt: {
+      requestBody: new Uint8Array(),
+      signerPolicy: 'gatewayOrModel',
+      recordExchange,
+    },
   });
-  return { response, register };
+  return { response, recordExchange };
 }
 
 test.each([
@@ -59,7 +66,7 @@ test.each([
     const json = '{"id":"chat-1","text":"hello"}';
     const first = stream ? `data: ${json}\n\n` : json;
     const last = stream ? 'data: [DONE]\n\n' : '\n';
-    const { response, register } = await captureChat(contentType, [
+    const { response, recordExchange } = await captureChat(contentType, [
       kind === 'Buffer' ? Buffer.from(first) : new TextEncoder().encode(first),
       new TextEncoder().encode(last),
     ]);
@@ -70,8 +77,8 @@ test.each([
     chunk.value[first.indexOf('hello')] = 'H'.charCodeAt(0);
     await reader.read();
     expect((await reader.read()).done).toBe(true);
-    expect(register).toHaveBeenCalledTimes(1);
-    const [id, signed] = register.mock.calls[0];
+    expect(recordExchange).toHaveBeenCalledTimes(1);
+    const [{ id, responseBody: signed }] = recordExchange.mock.calls[0];
     expect(id).toBe('chat-1');
     expect(Buffer.from(await signed)).toEqual(Buffer.from(first + last));
   },
@@ -82,13 +89,13 @@ test.each(['data: [DONE]\r\n\r\n', 'data: [DONE]'])(
   async (terminal) => {
     const visible = `data: {"id":"chat-1","text":"🌍"}\r\n\r\n${terminal}`;
     const wire = Buffer.from(visible + (terminal.endsWith('\n') ? 'tail' : ''));
-    const { response, register } = await captureChat(
+    const { response, recordExchange } = await captureChat(
       'text/event-stream',
       Array.from(wire, (byte) => Uint8Array.of(byte)),
     );
     await expect(response.text()).resolves.toBe(visible);
-    expect(register).toHaveBeenCalledTimes(1);
-    const [id, signed] = register.mock.calls[0];
+    expect(recordExchange).toHaveBeenCalledTimes(1);
+    const [{ id, responseBody: signed }] = recordExchange.mock.calls[0];
     expect(id).toBe('chat-1');
     expect(Buffer.from(await signed)).toEqual(wire);
   },
@@ -203,8 +210,8 @@ function captureRecord() {
 test('a failed stream keeps its receipt ID but cannot be verified offline', async () => {
   const { captured, response, signature } = captureRecord();
   const receipt = node.createResponseReceipt();
-  const register = claimReceipt(receipt, undefined, false);
-  register(captured, 'gatewayOnly');
+  const recordExchange = claimReceipt(receipt, undefined, false);
+  recordExchange(captured, 'gatewayOnly');
   const evidence = { gateway: captured.binding.gateway, signature };
   const failure = new Error('stream interrupted');
   const pending = verifyResponse(receipt, evidence);

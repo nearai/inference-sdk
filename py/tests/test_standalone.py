@@ -1,4 +1,4 @@
-"""Direct inference, explicit deployment checks, and receipt verification."""
+"""Standalone inference, explicit deployment checks, and receipt verification."""
 
 import asyncio
 import json
@@ -6,6 +6,7 @@ from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import httpx
+import openai
 import pytest
 
 from nearai_inference_sdk import (
@@ -15,6 +16,7 @@ from nearai_inference_sdk import (
     GatewayVerificationPolicy,
     InferenceClient,
     MessageOptions,
+    ModelKey,
     ModelVerificationPolicy,
     PreflightOptions,
     ResponseOptions,
@@ -103,7 +105,7 @@ async def test_explicit_encryption_transport_and_signature_lookup(
         'Bearer preflight-key',
         'Bearer preflight-key',
     ]
-    assert deployment.model_key == E2eeModelKey(
+    assert deployment.model_key == ModelKey(
         signing_algo='ed25519', public_key=gateway.public_key
     )
     assert deployment.ohttp_key_config == gateway.ohttp_gateway.key_config
@@ -231,13 +233,47 @@ async def test_offline_verification_rechecks_reports_and_the_sent_key(
     assert gateway.gateway_requests == 1
 
 
+async def test_standalone_retries_keep_the_supplied_ephemeral_key():
+    model_key = ModelKey(signing_algo='ed25519', public_key=Gateway().public_key)
+    attempts = []
+
+    def reject(request):
+        attempts.append(request)
+        return httpx.Response(
+            409,
+            json={'error': {'code': 'stale_model_key'}},
+            headers={'retry-after': '0'},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reject)) as http:
+        options = ChatCompletionOptions(
+            base_url=BASE_URL,
+            http_client=http,
+            model_key=model_key,
+            model_key_mode='ephemeral',
+            e2ee=True,
+            max_retries=1,
+        )
+        with pytest.raises(openai.APIStatusError) as error:
+            await create_chat_completion(
+                model=MODEL, messages=MESSAGES, options=options
+            )
+
+    assert error.value.status_code == 409
+    assert len(attempts) == 2
+    for request in attempts:
+        assert request.url == BASE_URL + 'chat/completions'
+        assert request.headers['x-model-pub-key'] == model_key.public_key
+        assert request.headers['x-key-mode'] == 'ephemeral'
+        assert request.headers['x-encryption-version'] == '4'
+
+
 @pytest.mark.parametrize('kind', ['provider_tee', 'gateway'])
-async def test_ephemeral_retries_keep_the_key_and_require_a_model_signature(
+async def test_standalone_ephemeral_chat_requires_a_model_signature_after_retry(
     monkeypatch, kind
 ):
     gateway = Gateway(kind=kind)
     original = gateway.handle
-    path = '/v1/chat/completions'
 
     async def handle(request):
         if request.url.params.get('key_mode') == 'ephemeral':
@@ -245,42 +281,16 @@ async def test_ephemeral_retries_keep_the_key_and_require_a_model_signature(
                 [gateway], request.url.params['nonce'], 'ed25519', True
             )
             return httpx.Response(200, json={'model_attestations': reports})
-        if request.url.path != path:
+        if request.url.path != '/v1/chat/completions':
             return await original(request)
         gateway.completion_requests.append(request)
-        assert request.headers['x-key-mode'] == 'ephemeral'
-        assert request.headers['x-model-pub-key'] == gateway.public_key
         if len(gateway.completion_requests) == 1:
             return httpx.Response(
                 409,
                 json={'error': {'code': 'stale_model_key'}},
                 headers={'retry-after': '0'},
             )
-        key = E2eeModelKey(
-            signing_algo='ed25519', public_key=request.headers['x-client-pub-key']
-        )
-        frame, secret = decrypt_e2ee_bytes_with_shared_secret(
-            json.loads(request.content)['encrypted_request'],
-            gateway.encryption_key,
-            'encrypted_request',
-            build_e2ee_v4_request_aad(key, path, MODEL, False),
-        )
-        encrypted = encrypt_e2ee_v4_blob(
-            {'id': 'chat-1', 'choices': []},
-            key,
-            secret,
-            decode_e2ee_v4_request_frame(frame).request_nonce,
-            bytes(16),
-            path,
-            False,
-            E2EE_V4_FRAME_KIND_RESPONSE,
-            0,
-            True,
-        )
-        body = json.dumps({'encrypted_response': encrypted}).encode()
-        return gateway.signed_chat_response(
-            request, 'chat-1', [body], 'application/json'
-        )
+        return _signed_v4_chat_response(gateway, request)
 
     monkeypatch.setattr(gateway, 'handle', handle)
     gateway.install(monkeypatch)
@@ -311,6 +321,33 @@ async def test_ephemeral_retries_keep_the_key_and_require_a_model_signature(
             await verification
     else:
         assert (await verification).signature_kind == 'provider_tee'
+
+
+def _signed_v4_chat_response(gateway, request):
+    path = request.url.path
+    key = E2eeModelKey(
+        signing_algo='ed25519', public_key=request.headers['x-client-pub-key']
+    )
+    frame, secret = decrypt_e2ee_bytes_with_shared_secret(
+        json.loads(request.content)['encrypted_request'],
+        gateway.encryption_key,
+        'encrypted_request',
+        build_e2ee_v4_request_aad(key, path, MODEL, False),
+    )
+    encrypted = encrypt_e2ee_v4_blob(
+        {'id': 'chat-1', 'choices': []},
+        key,
+        secret,
+        decode_e2ee_v4_request_frame(frame).request_nonce,
+        bytes(16),
+        path,
+        False,
+        E2EE_V4_FRAME_KIND_RESPONSE,
+        0,
+        True,
+    )
+    body = json.dumps({'encrypted_response': encrypted}).encode()
+    return gateway.signed_chat_response(request, 'chat-1', [body], 'application/json')
 
 
 async def test_offline_verification_waits_for_the_signed_stream_tail(monkeypatch):
@@ -597,7 +634,7 @@ async def test_encrypted_stream_validates_id_even_without_receipt(monkeypatch, c
     gateway.install(monkeypatch)
     gateway.install_direct(monkeypatch)
     options = ChatCompletionOptions(
-        model_key=E2eeModelKey(signing_algo='ed25519', public_key=gateway.public_key),
+        model_key=ModelKey(signing_algo='ed25519', public_key=gateway.public_key),
         e2ee=True,
         e2ee_version=3,
         receipt=create_response_receipt() if capture else None,

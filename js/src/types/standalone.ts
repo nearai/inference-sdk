@@ -1,6 +1,6 @@
 import type { ResponseReceipt } from '../receipts/receipt';
 import type { CloudApiOptions } from './cloud-api';
-import type { E2eeModelKey } from './e2ee';
+import type { ModelKey } from './e2ee';
 import type {
   AttestationVerificationResult,
   DeploymentSettings,
@@ -21,7 +21,7 @@ export type InferenceOptions = CloudApiOptions & {
 
 type RoutedInferenceOptions = InferenceOptions & {
   /** Pin routing even for plaintext requests. Required for E2EE. */
-  modelKey?: E2eeModelKey;
+  modelKey?: ModelKey;
 };
 
 export type StandaloneOptions = RoutedInferenceOptions & E2eeOptions;
@@ -31,11 +31,13 @@ export type ResponseOptions = RoutedInferenceOptions;
 export type MessageOptions = InferenceOptions;
 export type SystemOneOptions = RoutedInferenceOptions;
 
-export type ChatInput = Parameters<InferenceChatCompletions['create']>[0];
-export type MessagesInput = Parameters<InferenceMessages['create']>[0];
+export type ChatCompletionInput = Parameters<
+  InferenceChatCompletions['create']
+>[0];
 export type ResponseInput = Parameters<InferenceResponses['create']>[0] & {
   model: string;
 };
+export type MessageInput = Parameters<InferenceMessages['create']>[0];
 
 /** Check the deployment for a model without sending a prompt. */
 export type VerifyDeployment<Options> = (

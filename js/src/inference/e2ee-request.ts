@@ -1,6 +1,5 @@
-import { parseJsonBytes } from '../utils/common';
-import { Buffer } from 'buffer';
 import * as v from 'valibot';
+import { NO_ALIASING_HEADER } from '../cloud-api/connection';
 import { InferenceRequestSchema } from '../schemas';
 import {
   isJsonContentType,
@@ -11,14 +10,15 @@ import {
 import type {
   E2eeVersion,
   E2eeV4EndpointPath,
+  ModelKey,
+  PreparedE2eeRequest,
   PreparedE2eeChatRequest,
   PrepareE2eeChatRequestParams,
   PrepareE2eeV4RequestParams,
 } from '../types/e2ee';
-import type {
-  SecureChatCompletionRequest,
-  SecureChatJsonObject,
-} from '../types/inference-client';
+import type { InferenceRequestBody } from '../types/inference-client';
+import type { JsonObject } from '../types/shared';
+import { parseJsonBytes } from '../utils/common';
 import {
   ApiError,
   invalidInput,
@@ -26,10 +26,9 @@ import {
   isVerificationError,
   VerificationError,
 } from '../utils/errors';
-import { NO_ALIASING_HEADER } from '../cloud-api/connection';
 import {
   buildE2eeRequestAad,
-  canonicalE2eePublicKey,
+  modelKeyPin,
   createE2eeClientKeyPair,
   type E2eeClientKeyPair,
 } from './e2ee';
@@ -56,13 +55,19 @@ type DecryptE2eeResponseParams = {
   readonly clientKeyPair: E2eeClientKeyPair;
 };
 
-type EncryptionOptions = PrepareE2eeChatRequestParams & { headers?: Headers };
+type EncryptionOptions = {
+  request: Request;
+  headers?: Headers;
+  modelKey: ModelKey;
+  version?: E2eeVersion;
+  keyMode?: 'ephemeral';
+};
 
 function encryptedRequest(
   request: Request,
   headers: Headers,
-  body: SecureChatJsonObject,
-  decryptResponse: PreparedE2eeChatRequest['decryptResponse'],
+  body: JsonObject,
+  decryptResponse: PreparedE2eeRequest['decryptResponse'],
 ) {
   const requestBody = new TextEncoder().encode(JSON.stringify(body));
   return {
@@ -72,19 +77,17 @@ function encryptedRequest(
   };
 }
 
-// Only the inference client retains the wire bytes for a receipt.
-function publicRequest({ request, decryptResponse }: PreparedE2eeChatRequest) {
+// Keep the wire bytes internal to receipt capture.
+function publicRequest({ request, decryptResponse }: PreparedE2eeRequest) {
   return { request, decryptResponse };
 }
 
 /**
  * Prepare one Chat Completions request using the supplied model E2EE key.
  *
- * Each call creates a fresh response key pair. The returned decryption
- * operation handles JSON and SSE without exposing the private key. By default, v4 encrypts the full
- * payload. Select v3 to encrypt individual Chat fields.
- * The caller verifies the key's attestation before preparing the request.
- * This operation performs no network requests or completion-signature checks.
+ * Verify the model key first. By default, v4 encrypts the entire payload.
+ * Select v3 to encrypt individual Chat fields. Each request gets a fresh key
+ * pair and a matching decryptResponse function for JSON or SSE.
  */
 export async function prepareE2eeChatRequest({
   request,
@@ -134,7 +137,7 @@ export async function prepareE2eeChatRequest({
 
 export function prepareDecodedRequest(
   options: EncryptionOptions,
-  decoded: { body: SecureChatCompletionRequest; rawBytes: Uint8Array },
+  decoded: { body: InferenceRequestBody; rawBytes: Uint8Array },
   endpointPath: E2eeV4EndpointPath,
 ) {
   if (options.version === 4)
@@ -167,7 +170,7 @@ export async function prepareE2eeV4Request({
   modelKey,
   endpointPath,
   keyMode,
-}: PrepareE2eeV4RequestParams): Promise<PreparedE2eeChatRequest> {
+}: PrepareE2eeV4RequestParams): Promise<PreparedE2eeRequest> {
   request.signal.throwIfAborted();
   if (request.method !== 'POST') {
     throw invalidInput({
@@ -201,7 +204,7 @@ export async function prepareE2eeV4Request({
 }
 
 function encryptionHeaders(
-  { request, modelKey, headers: defaults }: EncryptionOptions,
+  { request, modelKey, keyMode, headers: defaults }: EncryptionOptions,
   clientPublicKey: string,
   version: E2eeVersion,
 ) {
@@ -211,7 +214,11 @@ function encryptionHeaders(
   headers.set('content-type', 'application/json');
   headers.set('x-signing-algo', modelKey.signingAlgo);
   headers.set('x-client-pub-key', clientPublicKey);
-  headers.set('x-model-pub-key', modelKey.publicKey);
+  headers.set(
+    'x-model-pub-key',
+    keyMode === 'ephemeral' ? modelKeyPin(modelKey) : modelKey.publicKey,
+  );
+  if (keyMode === 'ephemeral') headers.set('x-key-mode', keyMode);
   headers.set('x-encryption-version', String(version));
   headers.set(NO_ALIASING_HEADER, 'true');
   return headers;
@@ -220,10 +227,10 @@ function encryptionHeaders(
 function prepareV4Body(
   options: EncryptionOptions,
   resolvedPath: E2eeV4EndpointPath,
-  body: SecureChatJsonObject,
+  body: JsonObject,
   rawBytes: Uint8Array,
 ) {
-  const { request, modelKey, keyMode } = options;
+  const { request, modelKey } = options;
   request.signal.throwIfAborted();
   const clientKeyPair = createE2eeClientKeyPair(modelKey.signingAlgo);
   const encrypted = encryptE2eeV4Request({
@@ -234,16 +241,6 @@ function prepareV4Body(
     clientKeyPair,
   });
   const headers = encryptionHeaders(options, clientKeyPair.publicKey, 4);
-  if (keyMode === 'ephemeral') {
-    const canonicalKey = canonicalE2eePublicKey(modelKey);
-    // The routing pin uses X || Y without the SEC1 format byte for ECDSA.
-    const pinnedKey =
-      modelKey.signingAlgo === 'ecdsa'
-        ? canonicalKey.subarray(1)
-        : canonicalKey;
-    headers.set('x-model-pub-key', Buffer.from(pinnedKey).toString('hex'));
-    headers.set('x-key-mode', keyMode);
-  }
 
   const { signingAlgo, publicKey } = clientKeyPair;
   const { requestSharedSecret, requestNonce, endpointPath, outerStream } =
@@ -310,7 +307,7 @@ async function decryptV4Response(
   }
   const { rawText } = decryptE2eeV4ResponseRaw({
     ...context,
-    body: body as SecureChatJsonObject,
+    body: body as JsonObject,
   });
   headers.set('content-type', 'application/json');
   return new Response(rawText, init);

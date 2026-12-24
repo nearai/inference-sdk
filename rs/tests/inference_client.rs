@@ -1644,7 +1644,8 @@ async fn public_ephemeral_fetch_and_verify_and_manual_headers() {
                 Err(InferenceError::Api(ApiError::InvalidInput { field, .. })) if field == "key_mode"
             ));
         } else {
-            assert_eq!(result.unwrap().request.headers()["x-key-mode"], "ephemeral");
+            let prepared: PreparedE2eeRequest = result.unwrap();
+            assert_eq!(prepared.request.headers()["x-key-mode"], "ephemeral");
         }
     }
 }
@@ -1686,7 +1687,8 @@ fn manual_ephemeral_ecdsa_pin_and_endpoints() {
                 Some(ModelKeyMode::Ephemeral),
             );
             if endpoint == "/v1/chat/completions" {
-                assert_eq!(result.unwrap().request.headers()["x-model-pub-key"], public);
+                let prepared: PreparedE2eeChatRequest = result.unwrap();
+                assert_eq!(prepared.request.headers()["x-model-pub-key"], public);
             } else {
                 assert!(matches!(
                     result,

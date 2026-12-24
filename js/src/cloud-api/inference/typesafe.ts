@@ -9,11 +9,11 @@ import { retryCount } from '../../transport/retry';
 import type { SystemOneDecision, SystemOneParams } from '../../types/systemone';
 import { isApiError, isVerificationError } from '../../utils/errors';
 
-export function systemOne<const Q extends typesafe.Questions>(
+export function systemOne<const Questions extends typesafe.Questions>(
   provider: ProviderOptions,
-  request: SystemOneParams<Q>,
+  request: SystemOneParams<Questions>,
   options?: typesafe.RequestOptions,
-): typesafe.APIPromise<SystemOneDecision<Q>> {
+): typesafe.APIPromise<SystemOneDecision<Questions>> {
   const { retry, ...requestOptions } = options ?? {};
   const count = retryCount(retry?.maxRetries ?? provider.cloud.maxRetries);
   const operation = createProviderRequest(provider, count);

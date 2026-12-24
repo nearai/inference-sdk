@@ -231,7 +231,7 @@ func decryptLogprobs(value any, f func(string) (string, error)) error {
 	return nil
 }
 
-func (p *PreparedE2EEChatRequest) transformSSE(record []byte) ([]byte, error) {
+func (p *PreparedE2EERequest) transformSSE(record []byte) ([]byte, error) {
 	fields := parseSSEFields(record)
 	if fields.data == "" || fields.data == "[DONE]" || fields.event == "error" {
 		return record, nil

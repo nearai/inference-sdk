@@ -129,7 +129,7 @@ func decodeSystemOneInput(body []byte) (systemOneInput, error) {
 
 // sendSystemOne adapts a typed decision to the same request path used by HTTPClient.
 func (c *inference) sendSystemOne(ctx context.Context, model string, body []byte, headers http.Header, validate func([]byte) error) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.api.endpoint("systemone", nil), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.api.endpoint(systemOneEndpoint.path, nil), nil)
 	if err != nil {
 		return "", err
 	}

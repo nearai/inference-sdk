@@ -103,7 +103,9 @@ from .types.e2ee import (
     E2eeModelKey,
     E2eeV4EndpointPath,
     E2eeVersion,
+    ModelKey,
     PreparedE2eeChatRequest,
+    PreparedE2eeRequest,
 )
 from .types.golden_measurements import (
     GoldenMeasurementsMaterials,
@@ -324,9 +326,11 @@ __all__ = [  # noqa: RUF022 - Group the public API by feature.
     'create_pinned_tls_client',
     'create_ohttp_client',
     'verify_ohttp_key_config',
+    'ModelKey',
     'E2eeModelKey',
     'E2eeVersion',
     'E2eeV4EndpointPath',
+    'PreparedE2eeRequest',
     'PreparedE2eeChatRequest',
     'OhttpAttestation',
     # Errors

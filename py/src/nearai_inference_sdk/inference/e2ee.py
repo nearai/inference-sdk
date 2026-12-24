@@ -14,7 +14,7 @@ from nacl import bindings
 from nacl.signing import SigningKey
 
 from ..types.attestation_common import SigningAlgo
-from ..types.e2ee import E2eeModelKey
+from ..types.e2ee import E2eeModelKey, ModelKey
 from ..utils.common import hex_to_bytes
 from ..utils.errors import verification_failure
 
@@ -68,6 +68,14 @@ def canonical_e2ee_public_key(key: E2eeModelKey) -> tuple[int, bytes]:
         return 1, public
     bindings.crypto_sign_ed25519_pk_to_curve25519(public)
     return 2, public
+
+
+def model_key_pin(key: ModelKey) -> str:
+    """Encode the routing key without the ECDSA point prefix used in AAD."""
+    _, public = canonical_e2ee_public_key(key)
+    if key.signing_algo == 'ecdsa':
+        public = public[1:]
+    return public.hex()
 
 
 def build_e2ee_request_aad(reply_key: E2eeModelKey) -> bytes:
