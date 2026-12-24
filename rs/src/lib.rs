@@ -10,8 +10,6 @@ mod attestation;
 mod bindings;
 mod cloud_api;
 mod compose_manager;
-mod compose_manager_provenance;
-mod deployment_provenance;
 mod deployment_verifier;
 mod dstack;
 mod errors;
@@ -24,7 +22,6 @@ mod local_model;
 mod model;
 mod model_hardware;
 mod nvidia;
-mod provenance;
 mod quote;
 mod response;
 mod retry;
@@ -43,14 +40,6 @@ pub use cloud_api::{
 pub use compose_manager::{
     ComposeManagerAction, ComposeManagerActionValue, ComposeManagerAttestation,
     VerifiedComposeManagerAttestation,
-};
-pub use compose_manager_provenance::{
-    verify_compose_manager_deployment_image_provenance,
-    ComposeManagerDeploymentImageProvenanceOptions, ComposeManagerImagePolicy,
-};
-pub use deployment_provenance::{
-    verify_deployment_image_provenance, verify_deployment_image_provenance_with_options,
-    verify_deployment_image_provenance_with_signer_identities, DeploymentImageProvenanceOptions,
 };
 pub use errors::{ApiError, ApiResource, ApiTransportReason, InferenceError, VerificationError};
 pub use gateway::verify_gateway_attestation;
@@ -72,10 +61,6 @@ pub use model_hardware::{
     CpuCollateralParams, ModelCollateralParams,
 };
 pub use nvidia::{DefaultNvidiaGpuVerifier, DEFAULT_NVIDIA_JWKS_URL, DEFAULT_NVIDIA_NRAS_URL};
-pub use provenance::{
-    fetch_image_provenance, fetch_image_provenance_with_options, verify_image_provenance,
-    verify_image_provenance_with_signer_identity, ImageProvenanceFetchOptions,
-};
 pub use quote::{verify_tdx_quote, DefaultIntelCpuVerifier, DEFAULT_INTEL_PCCS_URL};
 pub use response::{verify_gateway_response, verify_model_response};
 pub use snp::{

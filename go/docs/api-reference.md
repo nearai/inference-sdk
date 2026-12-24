@@ -223,22 +223,6 @@ For standalone verification, call `FetchModelAttestations(ctx, opts)` on the dir
 - `VerifyOHTTPKeyConfig` authenticates the Gateway key configuration. Pass the resulting bytes to `NewOHTTPTransport` to create an OHTTP transport.
 - `NewPinnedTransport` pins an HTTPS transport to a single verified SPKI fingerprint.
 
-## Image build provenance
-
-`VerifyDeploymentImageProvenance` checks the digest-pinned images in a verified
-`AppCompose` against the required image policies. `ImageProvenancePolicy` identifies
-a build repository and workflow and can restrict its source ref, commit, or signing identity.
-
-`VerifyComposeManagerDeploymentImageProvenance` checks images from the recorded
-Compose file and the Compose Manager startup image. Pass the measured deployment,
-image policies, and options with `ComposeManagerImagePolicy`. Use `ComposeFile` to
-select a specific file and `ComposeRepository` to select its repository.
-
-For a single digest, `FetchImageProvenance` retrieves the Sigstore bundles and
-`VerifyImageProvenance` returns the verified build identity. In `ProvenanceOptions`,
-use `GitHubToken` for GitHub or `GitHubAPIURL` for a compatible backend.
-[Provenance API](../provenance.go) · [Compose Manager example](./verification-guide.md#images-deployed-by-compose-manager)
-
 ## Errors
 
 Use `errors.As` to extract a `*nearai.Error` from a returned error. `Code` identifies

@@ -178,22 +178,6 @@ For standalone verification, use `DirectAttestationClient`, `verify_direct_model
 - `verify_ohttp_key_config` authenticates the Gateway key configuration. Pass the resulting bytes to `create_ohttp_client` to create an OHTTP transport.
 - `create_pinned_tls_client` creates an HTTPS client pinned to one or more verified SPKI fingerprints.
 
-## Image build provenance
-
-`verify_deployment_image_provenance` checks the digest-pinned images in a verified
-`app_compose` against the required `image_policies`. Each policy identifies a build
-repository and workflow and can restrict its source ref, commit, or signing identity.
-
-`verify_compose_manager_deployment_image_provenance` checks images from the
-recorded Compose file and the Compose Manager startup image. Pass the measured
-`deployment`, `image_policies`, and `compose_manager_image_policy`. Use `compose_file`
-to select a specific file and `compose_repository` to select its repository.
-
-For a single digest, `fetch_image_provenance` retrieves the Sigstore bundles and
-`verify_image_provenance` returns the verified build identity. Use `github_token`
-for GitHub or `github_api_url` for a compatible backend.
-[Provenance options](../src/nearai_inference_sdk/types/provenance.py) · [Compose Manager example](./verification-guide.md#model-images-deployed-by-compose-manager)
-
 ## Errors
 
 `ApiError` reports request or retrieval failures. `VerificationError` reports

@@ -286,80 +286,9 @@ options := nearai.InferenceOptions{
 }
 ```
 
-Pass these options to `NewInferenceClient`.
-
-Use `DeploymentPolicy` for model-aware admission. For example, this function
-checks every configured image repository against your application-owned build
-policies before prompts are sent:
-
-```go
-func imagePolicy(
-	policies map[string]nearai.ImageProvenancePolicy,
-	provenance nearai.ProvenanceOptions,
-) func(context.Context, string, nearai.MeasuredDeployment) error {
-	return func(ctx context.Context, model string, deployment nearai.MeasuredDeployment) error {
-		if err := nearai.VerifyDeploymentImageProvenance(
-			ctx, deployment.AppCompose, policies, provenance,
-		); err != nil {
-			return fmt.Errorf("reject deployment for %s: %w", model, err)
-		}
-		return nil
-	}
-}
-```
-
-Assign the returned callback to `options.DeploymentPolicy`. Supply nonempty
-policies keyed by image repository, specifying the trusted GitHub repository,
-workflow, and source constraints. Use `Commit` to pin reviewed source. See the
-[image provenance API](./api-reference.md#image-build-provenance) for policy configuration.
-The `imagePolicy` helper applies only to `options.DeploymentPolicy`, which runs
-for model deployments. Gateway verification uses a callback without a model
-argument. Use a separate helper for `options.GatewayVerification.DeploymentVerifier`:
-
-```go
-func gatewayImagePolicy(
-	policies map[string]nearai.ImageProvenancePolicy,
-	provenance nearai.ProvenanceOptions,
-) nearai.DeploymentVerifier {
-	return func(ctx context.Context, deployment nearai.MeasuredDeployment) error {
-		return nearai.VerifyDeploymentImageProvenance(
-			ctx, deployment.AppCompose, policies, provenance,
-		)
-	}
-}
-```
-
-Use separate callbacks for model and Gateway image policies.
-
-## Images deployed by Compose Manager
-
-Use a model deployment callback to require authenticated deployment actions and
-published-image provenance. The compose file and manager have independent policies:
-
-```go
-modelImages := map[string]nearai.ImageProvenancePolicy{
-    "nearaidev/vllm-proxy-rs": {
-        Repository: "nearai/inference-proxy", Workflow: ".github/workflows/build.yml",
-    },
-}
-check := func(ctx context.Context, deployment nearai.MeasuredDeployment) error {
-    return nearai.VerifyComposeManagerDeploymentImageProvenance(ctx, deployment, modelImages,
-        nearai.ComposeManagerDeploymentImageProvenanceOptions{
-            ComposeManagerImagePolicy: nearai.ComposeManagerImagePolicy{
-                ImageRepository: "nearaidev/compose-manager",
-                Build: nearai.ImageProvenancePolicy{
-                    Repository: "nearai/compose-manager", Workflow: ".github/workflows/build.yml",
-                },
-            },
-        })
-}
-// Gateway: ModelVerification: nearai.VerificationOptions{DeploymentVerifier: check}
-```
-
-This checks container image builds recorded by Compose Manager. Set source
-commit or ref pins to restrict accepted builds. See the
-[API reference](./api-reference.md#image-build-provenance) for file
-selection and GitHub access options.
+Pass these options to `NewInferenceClient`. Use `options.DeploymentPolicy` for
+model-aware checks and `options.GatewayVerification.DeploymentVerifier` for
+Gateway checks.
 
 ## Configure attestation service URLs
 
