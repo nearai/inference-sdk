@@ -41,6 +41,7 @@ from ..types.inference_client import (
     VerifiedCompletionResult,
     VerifiedGatewayCompletionResult,
     VerifiedModelCompletionResult,
+    _GoldenAttestationVerificationResult,
 )
 from ..types.systemone import SystemOneDecision
 from ..types.verification import (
@@ -79,11 +80,7 @@ from .e2ee_request import (
     remove_e2ee_headers,
     transformed_body_headers,
 )
-from .golden_measurements import (
-    GoldenMeasurementsVerifier,
-    create_default_golden_measurements_verifier,
-    run_golden_preflight,
-)
+from .golden_measurements import GoldenMeasurementsVerifier, run_golden_preflight
 from .legacy_systemone import InferenceSystemOne
 from .ohttp import create_ohttp_client
 from .ohttp_attestation import verify_ohttp_key_config
@@ -363,12 +360,16 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
     async def verify(
         self, model: str, *, force_refresh: bool = False
     ) -> AttestationResult:
-        """Verify the deployment. A forced refresh also reloads the online Golden catalog."""
+        """Verify this model's deployment, optionally refreshing its cached session."""
         session, summary = await self._preflight(model, force_refresh)
         if summary is None:
             return session.attestation_result
-        return replace(
-            deepcopy(session.attestation_result), golden_measurements=summary
+        result = deepcopy(session.attestation_result)
+        return _GoldenAttestationVerificationResult(
+            gateway=result.gateway,
+            models=result.models,
+            verified_at=result.verified_at,
+            golden_measurements=summary,
         )
 
     async def send(self, request: httpx.Request) -> httpx.Response:
@@ -797,8 +798,8 @@ class InferenceClient(
 ):
     """Gateway Chat and System One with preflight and explicit response verification.
 
-    E2EE is opt-in. NEAR TEE models and Golden Measurements require model
-    evidence. All calls share the configured authentication.
+    E2EE is opt-in. NEAR TEE models require model evidence.
+    All calls share the configured authentication.
     """
 
     _supports_gateway_endpoints = True
@@ -817,21 +818,10 @@ class InferenceClient(
         signing_algo: SigningAlgo = 'ed25519',
         attestation_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
         response_cache_time_to_live_ms: float = DEFAULT_CACHE_TIME_TO_LIVE_MS,
-        golden_measurements: bool | GoldenMeasurementsVerifier = False,
         gateway_verification: GatewayVerificationOptions | None = None,
         model_verification: ModelVerificationOptions | None = None,
         deployment_policy: DeploymentPolicy | None = None,
     ) -> None:
-        if golden_measurements is True:
-            golden = create_default_golden_measurements_verifier()
-        elif golden_measurements is False:
-            golden = None
-        elif callable(golden_measurements):
-            golden = golden_measurements
-        else:
-            raise TypeError(
-                'golden_measurements must be a bool or GoldenMeasurementsVerifier'
-            )
         super().__init__(
             api_key,
             base_url=base_url,
@@ -847,7 +837,6 @@ class InferenceClient(
             model_verification=model_verification,
             deployment_policy=deployment_policy,
         )
-        self._golden = golden
         self._gateway_options = gateway_verification or GatewayVerificationOptions()
         self.responses = _CreateResource(self._openai.responses.create)
         self._anthropic = ant.AsyncAnthropic(

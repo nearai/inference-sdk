@@ -11,10 +11,6 @@ import pytest
 
 from nearai_inference_sdk import (
     GatewayTlsBinding,
-    GoldenMeasurementsCatalog,
-    GoldenMeasurementsReport,
-    GoldenMeasurementsResult,
-    GoldenMeasurementsVerifier,
     InferenceClient,
     MeasuredDeployment,
     RuntimeMeasurements,
@@ -22,16 +18,22 @@ from nearai_inference_sdk import (
     VerifiedComposeManagerAttestation,
     VerifiedGatewayAttestation,
     VerifiedModelAttestation,
-    create_default_golden_measurements_verifier,
-    verify_golden_measurements,
 )
 from nearai_inference_sdk.core import golden_measurements as golden
 from nearai_inference_sdk.core import inference_client
 from nearai_inference_sdk.core.golden_measurements import (
+    GoldenMeasurementsCatalog,
+    GoldenMeasurementsVerifier,
     _check,
     _compose,
     _compose_url,
     _parse,
+    create_default_golden_measurements_verifier,
+    verify_golden_measurements,
+)
+from nearai_inference_sdk.types.golden_measurements import (
+    GoldenMeasurementsReport,
+    GoldenMeasurementsResult,
 )
 
 from .support.attestation import (
@@ -846,32 +848,36 @@ async def test_standalone_propagates_verifier_error(latest, verified_attestation
     latest.assert_not_called()
 
 
-@pytest.mark.parametrize('options', [{}, {'golden_measurements': False}])
-async def test_golden_disabled_without_catalog_requests(monkeypatch, latest, options):
+async def test_golden_disabled_without_catalog_requests(monkeypatch, latest):
     gw = install_gateway(monkeypatch)
-    async with gw.client(**options) as client:
+    async with gw.client() as client:
         result = await client.verify(MODEL)
-        assert result.golden_measurements is None
+        assert not hasattr(result, 'golden_measurements')
         assert result.models
     latest.assert_not_called()
 
 
-async def test_default_golden_verifier_is_scoped_to_one_client(monkeypatch, latest):
+async def test_default_golden_verifiers_cache_catalogs_independently(
+    monkeypatch, latest
+):
     gw = install_gateway(monkeypatch)
-    async with gw.client(golden_measurements=True) as first:
+    async with gw.client(
+        golden_measurements=create_default_golden_measurements_verifier()
+    ) as first:
         await first.verify(MODEL)
         await first.verify('another-model')
         latest.assert_awaited_once()
 
-    async with gw.client(golden_measurements=True) as second:
+    async with gw.client(
+        golden_measurements=create_default_golden_measurements_verifier()
+    ) as second:
         await second.verify(MODEL)
         assert latest.await_count == 2
 
 
-def test_client_requires_a_boolean_or_verifier(catalog):
-    for value in (None, 0, 1, 'https://example.org/catalog.json', catalog):
-        with pytest.raises(TypeError, match='GoldenMeasurementsVerifier'):
-            InferenceClient(golden_measurements=value)
+def test_client_does_not_expose_golden_measurements():
+    with pytest.raises(TypeError, match='golden_measurements'):
+        InferenceClient(golden_measurements=True)
 
 
 @pytest.mark.parametrize('provider, supported', [('vllm', False), ('chutes', True)])
@@ -1008,7 +1014,8 @@ async def test_online_force_refresh_updates_attestations_and_catalog(
     monkeypatch, catalog, latest
 ):
     gw = install_gateway(monkeypatch)
-    async with gw.client(golden_measurements=True) as client:
+    online = create_default_golden_measurements_verifier()
+    async with gw.client(golden_measurements=online) as client:
         for step in json.loads((SHARED_FIXTURES / 'golden-refresh.json').read_text()):
             result = await client.verify(MODEL, force_refresh=step['force'])
             assert result.golden_measurements is not None
@@ -1027,7 +1034,8 @@ async def test_online_force_refresh_updates_attestations_and_catalog(
 
 async def test_cached_mismatch_refreshes_both_inputs_once(monkeypatch, latest, clock):
     gw = install_gateway(monkeypatch, digest='cd')
-    async with gw.client(golden_measurements=True) as client:
+    online = create_default_golden_measurements_verifier()
+    async with gw.client(golden_measurements=online) as client:
         await client.verify(MODEL)
         assert latest.await_count == gw.gateway_requests == 1
         clock.now.return_value = datetime.fromisoformat('2025-02-01T00:00:00Z')

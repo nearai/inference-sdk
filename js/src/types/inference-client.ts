@@ -1,10 +1,6 @@
 import type * as ant from '@anthropic-ai/sdk';
 import type * as openai from 'openai';
 import type * as v from 'valibot';
-import type {
-  GoldenMeasurementsResult,
-  GoldenMeasurementsVerifier,
-} from '../core/golden-measurements';
 import type { ChatCompletionRequestSchema } from '../schemas';
 import type { SigningAlgo } from './attestation-common';
 import type { CompletionSignature } from './chat';
@@ -144,18 +140,9 @@ export type InferenceEncryptionOptions =
       readonly signingAlgo?: 'ed25519';
     };
 
-export type GoldenMeasurementsClientOptions = {
-  /**
-   * Check Gateway and model attestations with the default verifier (`true`)
-   * or a custom {@link GoldenMeasurementsVerifier}. Defaults to `false`.
-   */
-  goldenMeasurements?: boolean | GoldenMeasurementsVerifier;
-};
-
 /** Configuration for browser-compatible verified Chat Completions. */
 export type InferenceClientOptions = Omit<AttestationClientOptions, 'fetch'> &
-  InferenceClientCommonOptions &
-  GoldenMeasurementsClientOptions & {
+  InferenceClientCommonOptions & {
     readonly gatewayVerification?: GatewayVerificationOptions;
   } & InferenceEncryptionOptions;
 
@@ -164,19 +151,17 @@ export type NodeInferenceClientOptions = Omit<
   AttestationClientOptions,
   'fetch'
 > &
-  InferenceClientCommonOptions &
-  GoldenMeasurementsClientOptions & {
+  InferenceClientCommonOptions & {
     readonly gatewayVerification?: NodeGatewayVerificationOptions;
   } & InferenceEncryptionOptions;
 
 export type VerifyOptions = {
-  /** Refresh this model's attestation and the online Golden catalog when enabled. */
+  /** Refresh this model's attestation even while its cached session is valid. */
   readonly forceRefresh?: boolean;
 };
 
 /** Gateway and model attestation results, shared by verify() and Chat for this model. */
 export type AttestationVerificationResult = {
-  goldenMeasurements?: GoldenMeasurementsResult;
   readonly gateway: VerifiedGatewayAttestation;
   /** Verified model reports. Empty for Gateway-only models. */
   readonly models: readonly VerifiedModelAttestation[];

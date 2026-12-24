@@ -9,20 +9,19 @@ import composeRepos from '../../test-fixtures/golden-compose-repos.json';
 import managedPullCases from '../../test-fixtures/golden-managed-pull.json';
 import refreshSteps from '../../test-fixtures/golden-refresh.json';
 import snpVm from '../../test-fixtures/golden-snp-vm.json';
+import type {
+  RuntimeMeasurements,
+  VerifiedComposeManagerAttestation,
+  VerifiedGatewayAttestation,
+  VerifiedModelAttestation,
+} from '../src';
 import {
   createDefaultGoldenMeasurementsVerifier,
   GoldenMeasurementsCatalog,
   type GoldenMeasurementsReport,
   type GoldenMeasurementsResult,
   type GoldenMeasurementsVerifier,
-  InferenceClient,
-  type RuntimeMeasurements,
-  type VerifiedComposeManagerAttestation,
-  type VerifiedGatewayAttestation,
-  type VerifiedModelAttestation,
   verifyGoldenMeasurements,
-} from '../src';
-import {
   checkGoldenBoot,
   composeFileUrl,
   DefaultGoldenMeasurementsVerifier,
@@ -31,6 +30,7 @@ import {
 } from '../src/core/golden-measurements';
 import { createModelAttestation } from './fixtures';
 import {
+  GoldenTestClient as InferenceClient,
   createSignatureFetch,
   createTestGateway,
   inferenceClientOptions,
@@ -1076,27 +1076,24 @@ describe('Golden Measurements verifier and client', () => {
     });
     const client = new InferenceClient({
       ...inferenceClientOptions(gateway),
-      goldenMeasurements:
-        source === undefined
-          ? true
-          : createDefaultGoldenMeasurementsVerifier({ url: source }),
+      goldenMeasurements: createDefaultGoldenMeasurementsVerifier({
+        url: source,
+      }),
     });
     return { client, check, requests, gateway };
   }
 
-  test('an omitted or false Golden option skips the catalog', async () => {
+  test('the client skips the catalog without a verifier', async () => {
     const { gateway, requests } = refreshClient();
-    const options = inferenceClientOptions(gateway);
-    for (const config of [options, { ...options, goldenMeasurements: false }]) {
-      const result = await new InferenceClient(config).verify(model);
-      expect(result.goldenMeasurements).toBeUndefined();
-      expect(result.models).not.toHaveLength(0);
-    }
+    const client = new InferenceClient(inferenceClientOptions(gateway));
+    const result = await client.verify(model);
+    expect(result.goldenMeasurements).toBeUndefined();
+    expect(result.models).not.toHaveLength(0);
     expect(requests).toEqual({ catalogs: 0, bundles: 0 });
   });
 
   test.each(['window', 'worker'])(
-    'loads the signed catalog through the public client in a %s',
+    'loads the signed catalog in a %s',
     async (context) => {
       const scope: { self?: unknown; window?: unknown } = globalThis;
       scope.self = globalThis;
@@ -1129,7 +1126,7 @@ describe('Golden Measurements verifier and client', () => {
     },
   );
 
-  test('true shares the default catalog across models within one client only', async () => {
+  test('default verifiers cache catalogs independently', async () => {
     const { client, gateway, requests } = refreshClient();
     await client.verify(model);
     await client.verify('another-model');
@@ -1137,7 +1134,7 @@ describe('Golden Measurements verifier and client', () => {
 
     const other = new InferenceClient({
       ...inferenceClientOptions(gateway),
-      goldenMeasurements: true,
+      goldenMeasurements: createDefaultGoldenMeasurementsVerifier(),
     });
     const result = await other.verify(model);
     expect(result.goldenMeasurements?.gateway.boot).toBe('verified');

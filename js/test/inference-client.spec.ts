@@ -23,6 +23,7 @@ import {
   createTestGateway,
   encryptE2eeText,
   eventLog,
+  GoldenTestClient,
   inferenceClientOptions,
   jsonResponse,
   keyHex,
@@ -2899,7 +2900,7 @@ describe('inference client', () => {
     ])('rejects explicit $name requirements', async ({ options }) => {
       const gateway = createTestGateway(metadata);
       jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
-      const client = new InferenceClient({
+      const client = new GoldenTestClient({
         ...inferenceClientOptions(gateway),
         e2ee: false,
         ...options,

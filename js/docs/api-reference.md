@@ -93,7 +93,6 @@ reads only `maxRetries` from the TypeSafe retry policy.
 | `attestationCacheTimeToLiveMs` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |
 | `responseCacheTimeToLiveMs` | How long a completed response can be verified. Defaults to one hour. Set to `0` to disable retention. |
 | `gatewayVerification`, `modelVerification` | Set attestation policies and quote, deployment, or GPU verifiers. |
-| `goldenMeasurements` | Set to `true` to check the [signed production catalog](../../GOLDEN_MEASUREMENTS.md) before inference, or pass a verifier. Defaults to `false`. |
 | `deploymentPolicy` | Check the requested model and its measured deployment. Throw to reject it. |
 
 `timeout` applies per attempt. Chat, Responses, and Messages retry timeouts only before
@@ -107,11 +106,11 @@ For a proxy that terminates TLS, or an HTTP endpoint, set
 
 **Before inference.** `await client.verify(model)` returns `gateway`, `models`,
 and `verifiedAt`. Models without NEAR model attestation use Gateway-only
-verification by default. Model E2EE, Golden Measurements, and model deployment
+verification by default. Model E2EE and model deployment
 policies require verified model evidence.
 The verified Gateway and model attestations expose their original decoded
 reports in `report`.
-Pass `{ forceRefresh: true }` as the second argument to refresh the model's cached reports and the built-in verifier's online Golden catalog, if enabled.
+Pass `{ forceRefresh: true }` as the second argument to refresh the model's cached reports.
 
 **After inference.** `await client.verifyResponse(id)` verifies the signature
 over the original request and response bytes. Read JSON responses before verification.
@@ -135,9 +134,8 @@ yourself. Use the same signing algorithm for evidence and signature lookups.
 
 1. `fetchModelMetadata(model)` reports attestation support. `fetchGatewayAttestation({ signingAlgo })` returns `attestation` and `clientBinding`. `fetchModelAttestations({ model, signingAlgo })` returns `attestations` and `clientBinding`. Use `signingAddress` to filter model reports.
 2. Pass each report and its matching `clientBinding` to `verifyGatewayAttestation` or `verifyModelAttestation`. Verified evidence includes the signer, TCB status, and measured deployment.
-3. To check Golden Measurements, call `await verifyGoldenMeasurements({ gateway, models })` with the verified Gateway and at least one verified model report. An empty model list fails with `policy.model_attestation_required`. [Gateway example](../../examples/example-js/gateway/chat-completions-bare.ts)
-4. After inference, call `fetchCompletionSignature({ completionId, signingAlgo })`. For `provider_tee`, `findModelAttestationsForSignature` selects verified reports with the same signing algorithm and address. The deprecated `findModelAttestationForSignature` returns the first match.
-5. Use `verifyModelResponse` or `verifyGatewayResponse` with `requestBody`, `responseBody`, `signature`, and the corresponding `attestation`. These functions throw on verification failure. For E2EE, supply the encrypted wire bytes.
+3. After inference, call `fetchCompletionSignature({ completionId, signingAlgo })`. For `provider_tee`, `findModelAttestationsForSignature` selects verified reports with the same signing algorithm and address. The deprecated `findModelAttestationForSignature` returns the first match.
+4. Use `verifyModelResponse` or `verifyGatewayResponse` with `requestBody`, `responseBody`, `signature`, and the corresponding `attestation`. These functions throw on verification failure. For E2EE, supply the encrypted wire bytes.
 
 Signature lookup requires a bearer credential with access to the completion.
 The default transport rejects redirects for metadata, attestation, and signature requests.
@@ -147,27 +145,6 @@ Use `createDefaultIntelCpuVerifier` for `verifiers.cpu.intel`,
 `createDefaultAmdCpuVerifier` for `verifiers.cpu.amd` and
 `createDefaultNvidiaGpuVerifier` for `verifiers.gpu.nvidia`.
 [Service configuration](./verification-guide.md#configure-attestation-service-urls)
-
-### Golden Measurements
-
-`new InferenceClient({ goldenMeasurements: true })` creates a default verifier
-for the client. It downloads the same signed production catalog as the standalone
-`verifyGoldenMeasurements` function. If CORS blocks GitHub downloads in a browser
-or worker, pass `createDefaultGoldenMeasurementsVerifier({ url })` with the full
-catalog URL on a CORS-enabled mirror.
-
-For offline checks, pass a `catalog` created with
-`await GoldenMeasurementsCatalog.fromSigned(catalogJson, signatureBundle, composeFiles)`.
-Use the original catalog bytes (`Uint8Array`), the Sigstore bundle text (`string`)
-and the original Compose file bytes (`Uint8Array[]`).
-
-To share the online cache, pass the same verifier to
-`new InferenceClient({ goldenMeasurements: verifier })` and
-`await verifyGoldenMeasurements({ gateway, models, verifier })`.
-`createDefaultGoldenMeasurementsVerifier()` accepts `url`, `certificateIdentity`
-and `catalogCacheTimeToLiveMs` for online checks, or `catalog` for a fixed snapshot.
-A custom verifier receives `{ gateway, models }` and returns a `GoldenMeasurementsResult`
-or a promise for one. It replaces the built-in checks and manages its own cache.
 
 ### Verify an attestation with caller-supplied collateral
 

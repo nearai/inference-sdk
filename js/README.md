@@ -56,7 +56,6 @@ expose the TLS peer certificate. If CORS blocks a verification request,
 | Feature | Default |
 | --- | --- |
 | Gateway and supported model attestation | Enabled |
-| Golden Measurements | Disabled. Set `goldenMeasurements: true` for the production catalog. If CORS blocks the download, use a [mirror or local catalog](../GOLDEN_MEASUREMENTS.md#choose-a-catalog-source). |
 | Signing algorithm | Ed25519; ECDSA also supported |
 | E2EE for supported Chat models | Disabled; enable with `e2ee: true` |
 | OHTTP for Chat, Responses, and Messages | Disabled; enable with `ohttp: true`; requires Ed25519 |
@@ -64,7 +63,7 @@ expose the TLS peer certificate. If CORS blocks a verification request,
 Call `await client.verify(model)` to verify a deployment before sending a prompt.
 Use deployment and image provenance policies to restrict accepted deployments.
 For models without NEAR model attestation, the SDK can verify just the Gateway.
-To allow this, leave E2EE and Golden Measurements disabled and omit model
+To allow this, leave E2EE disabled and omit model
 attestation policies and deployment checks.
 
 ## Documentation

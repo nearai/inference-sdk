@@ -15,7 +15,6 @@ import type {
 import type { E2eeModelKey, PreparedE2eeChatRequest } from '../types/e2ee';
 import type {
   AttestationVerificationResult,
-  GoldenMeasurementsClientOptions,
   InferenceChat,
   InferenceChatCompletions,
   InferenceClientCommonOptions,
@@ -74,7 +73,6 @@ import {
   removeTransformedBodyHeaders,
 } from './e2ee-request';
 import {
-  createDefaultGoldenMeasurementsVerifier,
   type GoldenMeasurementsVerifier,
   runGoldenPreflight,
 } from './golden-measurements';
@@ -127,7 +125,6 @@ export type InferenceSessionTransport = {
 };
 
 export type InferenceTransportOptions = InferenceClientCommonOptions &
-  GoldenMeasurementsClientOptions &
   InferenceEncryptionOptions & {
     readonly baseUrl?: string;
     readonly apiKey?: string;
@@ -223,7 +220,7 @@ type VerifyModelAttestationsParams = {
  * integrity-checked on the way back.
  * With E2EE disabled, Chat fields remain plaintext. Gateway clients verify
  * model evidence and route to a verified key for supported NEAR deployments.
- * Golden Measurements and direct clients require model attestation.
+ * Direct clients always require model attestation.
  */
 export abstract class VerifiedInferenceClientBase<
   VerificationResult,
@@ -246,6 +243,7 @@ export abstract class VerifiedInferenceClientBase<
   protected readonly supportsGatewayEndpoints: boolean = false;
   protected readonly signingAlgo: SigningAlgo;
   protected readonly ohttpEnabled: boolean;
+  /** @internal */
   protected readonly golden?: GoldenMeasurementsVerifier;
   private readonly options: InferenceTransportOptions;
   private readonly requestConfiguration: CloudApiRequestConfiguration;
@@ -292,10 +290,6 @@ export abstract class VerifiedInferenceClientBase<
       });
     }
     this.ohttpEnabled = options.ohttp ?? false;
-    this.golden =
-      options.goldenMeasurements === true
-        ? createDefaultGoldenMeasurementsVerifier()
-        : options.goldenMeasurements || undefined;
     this.options = options;
     this.requestConfiguration = createCloudApiRequestConfiguration(options);
     this.responseCacheTimeToLiveMs =

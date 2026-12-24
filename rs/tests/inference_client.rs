@@ -642,6 +642,7 @@ async fn incognito_requires_explicitly_valid_metadata_and_rejects_model_policy()
     );
 }
 
+/* Golden Measurements is only available to unit tests.
 #[tokio::test]
 async fn golden_requires_model_attestation_for_builtin_and_custom_verifiers() {
     struct Unreachable;
@@ -687,6 +688,7 @@ async fn golden_requires_model_attestation_for_builtin_and_custom_verifiers() {
         }
     }
 }
+*/
 
 #[tokio::test]
 async fn malformed_metadata_never_falls_back_to_incognito() {

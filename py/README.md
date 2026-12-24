@@ -59,7 +59,6 @@ Use the client as an asynchronous context manager, or close it with
 | Feature | Default |
 | --- | --- |
 | Gateway and supported model attestation | Enabled |
-| Golden Measurements | Disabled. Enable with `golden_measurements=True`. |
 | Signing algorithm | Ed25519; ECDSA also supported |
 | E2EE for supported Chat models | Disabled; enable with `e2ee=True` |
 | OHTTP for Chat, Responses, and Messages | Disabled; enable with `ohttp=True`; requires Ed25519 |
@@ -67,7 +66,7 @@ Use the client as an asynchronous context manager, or close it with
 Call `await client.verify(model)` to verify a deployment before sending a prompt.
 Use deployment and image provenance policies to restrict accepted deployments.
 For models without NEAR model attestation, the SDK can verify just the Gateway.
-To allow this, leave E2EE and Golden Measurements disabled and omit model
+To allow this, leave E2EE disabled and omit model
 attestation policies and deployment checks.
 
 ## Documentation
